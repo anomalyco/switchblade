@@ -8,8 +8,8 @@ Download the latest `dev` build:
 
 | Platform | Download (`dev`) |
 | --- | --- |
-| **macOS** | [Apple Silicon (`.dmg`)](https://anoma.ly/release/switchblade/desktop/dev/macos-arm64-dmg) · [Apple Silicon (`.zip`)](https://anoma.ly/release/switchblade/desktop/dev/macos-arm64) |
-| **Linux x64** | [AppImage](https://anoma.ly/release/switchblade/desktop/dev/linux-x64-appimage) · [DEB](https://anoma.ly/release/switchblade/desktop/dev/linux-x64-deb) · [RPM](https://anoma.ly/release/switchblade/desktop/dev/linux-x64-rpm) · [Executable](https://anoma.ly/release/switchblade/desktop/dev/linux-x64) |
+| **macOS** | [Apple Silicon (`.dmg`)](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg) · [Apple Silicon (`.zip`)](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64) |
+| **Linux x64** | [AppImage](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage) · [DEB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb) · [RPM](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm) · [Executable](https://anoma.ly/release/switchblade/desktop/stable/linux-x64) |
 
 <sub>macOS builds are signed, notarized, and auto-update in the background on <code>dev</code>. On Linux, set <code>chmod +x</code> on the AppImage or standalone executable (placing the standalone executable in a writable <code>PATH</code> directory enables atomic self-updates), then run <code>switchblade --background</code> and bind your compositor shortcut to <code>switchblade</code>.</sub>
 

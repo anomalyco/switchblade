@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Switchblade: a small, sharp launcher for macOS and Linux</title>
-<meta name="description" content="Switchblade opens apps, finds files, searches your clipboard and answers quick questions. A native launcher for macOS and Linux in a 7.7 MB download.">
+<meta name="description" content="Switchblade opens apps, finds files, searches your clipboard and answers quick questions. A native launcher for macOS and Linux in a 7.9 MB download.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0B0A0B">
 <link rel="canonical" href="https://anoma.ly/switchblade/">
@@ -17,7 +17,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Switchblade">
 <meta property="og:title" content="Switchblade: a small, sharp launcher">
-<meta property="og:description" content="Open apps, find files, search your clipboard and get quick answers. Native on macOS and Linux, in a 7.7 MB download.">
+<meta property="og:description" content="Open apps, find files, search your clipboard and get quick answers. Native on macOS and Linux, in a 7.9 MB download.">
 <meta property="og:url" content="https://anoma.ly/switchblade/">
 <meta property="og:locale" content="en_US">
 <meta property="og:image" content="https://anoma.ly/switchblade/og.png">
@@ -29,7 +29,7 @@
 <meta name="twitter:site" content="@anomalyco">
 <meta name="twitter:creator" content="@anomalyco">
 <meta name="twitter:title" content="Switchblade: a small, sharp launcher">
-<meta name="twitter:description" content="Open apps, find files, search your clipboard and get quick answers. Native on macOS and Linux, in a 7.7 MB download.">
+<meta name="twitter:description" content="Open apps, find files, search your clipboard and get quick answers. Native on macOS and Linux, in a 7.9 MB download.">
 <meta name="twitter:image" content="https://anoma.ly/switchblade/og.png">
 <meta name="twitter:image:alt" content="The Switchblade app icon and the words “A small, sharp launcher.” above the Switchblade window.">
 <script type="application/ld+json">
@@ -42,12 +42,12 @@
       "name": "Switchblade",
       "description": "A native launcher for macOS and Linux that opens apps, finds files, searches your clipboard and answers quick questions.",
       "url": "https://anoma.ly/switchblade/",
-      "downloadUrl": "https://anoma.ly/release/switchblade/desktop/dev/macos-arm64-dmg",
+      "downloadUrl": "https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "macOS 15, Linux",
       "processorRequirements": "Apple Silicon (arm64) or x86-64 Linux",
-      "softwareVersion": "0.1.0-dev.250",
-      "fileSize": "7.7 MB",
+      "softwareVersion": "0.1.0",
+      "fileSize": "7.9 MB",
       "image": "https://anoma.ly/switchblade/icon-512.png",
       "screenshot": "https://anoma.ly/switchblade/og.png",
       "isAccessibleForFree": true,
@@ -119,6 +119,11 @@ nav a:hover,.foot a:hover{color:var(--ink)}
 .icon:active{transform:scale(.97)}
 h1{font-size:78px;line-height:1.04;letter-spacing:-.038em;word-spacing:.05em;font-weight:600;margin-left:-.05em;white-space:nowrap}
 .lead{max-width:34rem;margin-top:20px;font-size:19px;line-height:1.5;letter-spacing:-.012em;color:#B4B1B4;text-wrap:pretty}
+.blood-chip{display:inline-flex;align-items:baseline;gap:.28em;line-height:1;padding:.19em .48em .21em .38em;margin:-.19em .06em;border-radius:.44em;background:rgba(220,31,58,.11);box-shadow:inset 0 0 0 1px rgba(220,31,58,.30);color:#ff4760;font-weight:600;letter-spacing:-.01em;white-space:nowrap;vertical-align:baseline;transition:background .18s ease,box-shadow .18s ease,color .18s ease}
+.blood-chip svg{flex:none;width:.58em;height:.81em;position:relative;top:.07em;overflow:visible;transition:transform .28s cubic-bezier(.25,1.4,.5,1)}
+.blood-chip:hover,.blood-chip:focus-visible{background:rgba(220,31,58,.19);box-shadow:inset 0 0 0 1px rgba(240,56,82,.60),0 0 18px -4px rgba(220,31,58,.38);color:#ff6378}
+.blood-chip:hover svg,.blood-chip:focus-visible svg{transform:translateY(-.05em) scale(1.08)}
+.blood-chip:focus-visible{border-radius:.44em;outline-offset:3px}
 .get{display:flex;align-items:center;flex-wrap:wrap;gap:14px 20px;margin-top:32px}
 .cta{display:inline-flex;align-items:center;height:46px;padding:0 20px;border-radius:11px;background:#EFEDEE;color:#120B0D;font-weight:600;letter-spacing:-.01em;
   box-shadow:inset 0 -2px 0 rgba(30,8,12,.2),0 1px 2px rgba(0,0,0,.5);transition:background .15s}
@@ -253,11 +258,11 @@ h3{margin-top:40px;font-size:13px;line-height:1.5;font-weight:500;color:var(--st
         <img src="./assets/icon-handle.webp" width="400" height="400" alt="">
       </button>
       <h1>A small, sharp launcher.</h1>
-      <p class="lead">Press a key to open apps, find files, search your clipboard and get quick answers. Switchblade is native on macOS and Linux.</p>
+      <p class="lead">Press a key to open apps, find files, search your clipboard and get quick answers. Written in <a class="blood-chip" href="https://blood-lang.org" target="_blank" rel="noopener"><svg viewBox="346 292 332 462" aria-hidden="true"><path d="M 494.75 307.37 A 20.0 20.0 0 0 1 529.25 307.37 L 648.24 509.99 A 158.0 158.0 0 1 1 375.76 509.99 Z" fill="#e5243f"/></svg>Blood</a>, native on macOS and Linux.</p>
       <div class="get">
-        <a class="cta on-mac" href="https://anoma.ly/release/switchblade/desktop/dev/macos-arm64-dmg">Download for macOS</a>
-        <a class="cta on-linux" href="https://anoma.ly/release/switchblade/desktop/dev/linux-x64-appimage">Download for Linux</a>
-        <p><span class="on-mac">7.7 MB · Apple Silicon · Updates itself<br><a href="#download">Also for Linux, on Wayland and X11</a></span><span class="on-linux">9.4 MB AppImage · x64 · Wayland and X11<br><a href="#download">Also DEB, RPM and macOS</a></span></p>
+        <a class="cta on-mac" href="https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg">Download for macOS</a>
+        <a class="cta on-linux" href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage">Download for Linux</a>
+        <p><span class="on-mac">7.9 MB · Apple Silicon · Updates itself<br><a href="#download">Also for Linux, on Wayland and X11</a></span><span class="on-linux">9.5 MB AppImage · x64 · Wayland and X11<br><a href="#download">Also DEB, RPM and macOS</a></span></p>
       </div>
     </div>
 
@@ -352,7 +357,7 @@ arg = <span class="q">"Search query"</span></code></pre>
     <span class="t">plugin.Clipboard</span>.copy(word)?
     <span class="t">plugin.Notify</span>.toast(<span class="q">"Flipped $word (copied)"</span>)
 }</code></pre>
-          <p>Plugins are written in <a href="https://github.com/anomalyco/blood">Blood</a> and run as sandboxed WebAssembly, with only the permissions you approve when you install them.</p>
+          <p>Plugins are written in <a href="https://blood-lang.org">Blood</a> and run as sandboxed WebAssembly, with only the permissions you approve when you install them.</p>
         </div>
       </div>
       <div class="cmd"><code>switchblade ext install github:owner/repo</code><button type="button" hidden>Copy</button></div>
@@ -361,7 +366,7 @@ arg = <span class="q">"Search query"</span></code></pre>
     <section class="col" aria-labelledby="native">
       <h2 id="native">Native and private</h2>
       <dl class="rows">
-        <div><dt>120 Hz</dt><dd>Written in <a href="https://github.com/anomalyco/blood">Blood</a> and drawn directly with Metal on macOS and Vulkan on Linux. There’s no Electron and no web view.</dd></div>
+        <div><dt>120 Hz</dt><dd>Written in <a href="https://blood-lang.org">Blood</a> and drawn directly with Metal on macOS and Vulkan on Linux. There’s no Electron and no web view.</dd></div>
         <div><dt>12 MB</dt><dd>The whole Mac app, installed.</dd></div>
         <div><dt>On your disk</dt><dd>Clipboard history stays in files only your account can read. Switchblade skips anything copied from a password manager.</dd></div>
         <div><dt>No telemetry</dt><dd>It goes online for updates and for the things that need it, like weather, prices and translation.</dd></div>
@@ -372,24 +377,24 @@ arg = <span class="q">"Search query"</span></code></pre>
       <h2 id="dl">Download</h2>
       <h3>macOS 15 or later, Apple Silicon</h3>
       <ul class="files">
-        <li><a href="https://anoma.ly/release/switchblade/desktop/dev/macos-arm64-dmg">Disk image (.dmg)<kbd aria-hidden="true">↵</kbd><span>7.7 MB</span></a></li>
-        <li><a href="https://anoma.ly/release/switchblade/desktop/dev/macos-arm64">Archive (.zip)<kbd aria-hidden="true">↵</kbd><span>7.6 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg">Disk image (.dmg)<kbd aria-hidden="true">↵</kbd><span>7.9 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/macos-arm64">Archive (.zip)<kbd aria-hidden="true">↵</kbd><span>7.7 MB</span></a></li>
       </ul>
       <h3>Linux x64, Wayland or X11</h3>
       <ul class="files">
-        <li><a href="https://anoma.ly/release/switchblade/desktop/dev/linux-x64-appimage">AppImage<kbd aria-hidden="true">↵</kbd><span>9.4 MB</span></a></li>
-        <li><a href="https://anoma.ly/release/switchblade/desktop/dev/linux-x64-deb">Debian package (.deb)<kbd aria-hidden="true">↵</kbd><span>6.3 MB</span></a></li>
-        <li><a href="https://anoma.ly/release/switchblade/desktop/dev/linux-x64-rpm">RPM package (.rpm)<kbd aria-hidden="true">↵</kbd><span>8.4 MB</span></a></li>
-        <li><a href="https://anoma.ly/release/switchblade/desktop/dev/linux-x64">Standalone executable<kbd aria-hidden="true">↵</kbd><span>18.1 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage">AppImage<kbd aria-hidden="true">↵</kbd><span>9.5 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb">Debian package (.deb)<kbd aria-hidden="true">↵</kbd><span>6.4 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm">RPM package (.rpm)<kbd aria-hidden="true">↵</kbd><span>8.4 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64">Standalone executable<kbd aria-hidden="true">↵</kbd><span>18.2 MB</span></a></li>
       </ul>
-      <p class="fine">These are development builds. The Mac app is signed and notarized, and updates itself in the background. On Linux, keep the standalone executable in a writable folder on your <code>PATH</code> and it can update itself too.</p>
+      <p class="fine">Version 0.1.0. The Mac app is signed and notarized, and updates itself in the background. On Linux, keep the standalone executable in a writable folder on your <code>PATH</code> and it can update itself too.</p>
     </section>
   </main>
 </div>
 
 <footer class="foot">
   <div class="col">
-    <p><span>MIT license</span><a href="https://github.com/anomalyco/switchblade">GitHub</a><a href="https://github.com/anomalyco/blood">Blood</a></p>
+    <p><span>MIT license</span><a href="https://github.com/anomalyco/switchblade">GitHub</a><a href="https://blood-lang.org">Blood</a></p>
     <a class="sig" href="https://anoma.ly" aria-label="Made by Anomaly"><span>Made by</span><img src="./assets/anomaly.svg" width="84" height="33" alt=""></a>
   </div>
 </footer>
