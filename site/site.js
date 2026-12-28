@@ -22,7 +22,7 @@
   for (const key of keys) key.addEventListener('click', () => step(+key.dataset.step));
   addEventListener('keydown', e => {
     const key = keys[{ ArrowLeft: 0, ArrowRight: 1 }[e.key]];
-    if (!key || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.target.closest('input, pre, video')) return;
+    if (!key || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.target.closest('input, pre, .desk')) return;
     e.preventDefault();
     key.classList.add('down');
     if (!e.repeat) step(+key.dataset.step);

@@ -1,0 +1,152 @@
+#!/usr/bin/env bun
+// Drives the committed launcher through the page's own binding, without a browser.
+// Run `bun site-web/check.mjs` after `build.sh`.
+import { readFileSync } from 'node:fs'
+import { session, KEY, MOD } from '../site/assets/app/session.js'
+globalThis.Path2D ??= class {}
+const { known } = await import('../site/assets/app/icons.js')
+
+const wasm = new WebAssembly.Module(readFileSync(new URL('../site/assets/app/switchblade.wasm', import.meta.url)))
+const decoder = new TextDecoder()
+let now = 1000, failed = 0
+const ok = (pass, what, detail = '') => { if (!pass) failed++; console.log(`${pass ? 'ok  ' : 'FAIL'} ${what}${pass ? '' : ` ${detail}`}`) }
+
+async function open(reduced = false) {
+  const heard = [], unknown = new Set()
+  let frame
+  const app = await session(wasm, {
+    clock: () => now,
+    wall: () => Date.UTC(2026, 11, 28, 18, 5),
+    zone: () => -5 * 3600,
+    measure: (text, size) => text.length * size * .52,
+    emit: (kind, text) => heard.push([kind, text]),
+    present(f) {
+      const name = (view, p) => {
+        const at = view.getUint32(p + 32, true), size = view.getUint32(p + 36, true)
+        if (at + size > f.chars.length) throw RangeError('Text runs past the frame’s buffer')
+        return decoder.decode(f.chars.subarray(at, at + size))
+      }
+      const box = (view, p) => [0, 4, 8, 12].map(i => view.getFloat32(p + i, true))
+      const runs = [], icons = []
+      for (let p = 0; p < f.runs.byteLength; p += 64) runs.push([name(f.runs, p), ...box(f.runs, p)])
+      for (let p = 0; p < f.icons.byteLength; p += 48) {
+        const icon = name(f.icons, p), kind = f.icons.getUint8(p + 42) & 63
+        icons.push(icon)
+        if ((kind === 0 || kind > 5) && !known(icon)) unknown.add(icon)
+      }
+      frame = { runs, icons, quads: f.quads.length / 80, strokes: f.strokes.length / 64, active: f.active, text: runs.map(r => r[0]).join('\n') }
+    },
+  })
+  app.settle(reduced)
+  const run = (turns = 30) => { for (let i = 0; i < turns; i++) { now += 16.7; app.tick(); app.step() } return frame }
+  return {
+    app, heard, unknown, run,
+    key(code, mods) { app.key(code, mods); return run() },
+    type(text) { app.type(text); return run() },
+    mode(mode) { app.control({ op: 'mode', mode }); return run() },
+    click(text) {
+      const row = run(1).runs.find(r => r[0].includes(text))
+      if (!row) throw Error(`Nothing on screen says ${text}`)
+      const at = [row[1] + 6, row[2] + row[4] / 2]
+      app.move(...at); app.step(); app.down(...at); app.up(...at)
+      return run()
+    },
+    said: kind => heard.filter(h => h[0] === kind).map(h => h[1]),
+    clear() { heard.length = 0 },
+  }
+}
+
+const page = await open()
+const wants = WebAssembly.Module.imports(wasm).map(i => i.name).sort()
+ok(wants.every(name => page.app.imports.includes(name)), 'every import is bound', wants.filter(name => !page.app.imports.includes(name)))
+ok(WebAssembly.Module.imports(wasm).every(i => i.module === 'env' && i.kind === 'function'), 'imports are functions in env')
+
+const expected = { root: 'Notes', clipboard: '9 items', storage: 'Projects', weather: 'San Francisco', schedule: 'Tomorrow' }
+for (const [mode, text] of Object.entries(expected)) {
+  const frame = page.mode(mode)
+  ok(frame.quads > 2 && frame.runs.length > 8 && frame.text.includes(text), `${mode} draws`, JSON.stringify(frame.text.slice(0, 200)))
+}
+
+page.mode('root')
+page.clear()
+page.app.control({ op: 'mode', mode: 'storage' })
+const first = new Set()
+let scanning = 0, done = 0
+for (let i = 0; i < 150; i++) {
+  const { text, runs } = page.run(1)
+  if (!text.includes('Scan complete')) { scanning++; first.add(runs.filter(r => r[1] < 200 && r[2] > 80 && r[2] < 130).map(r => r[0]).join()) }
+  if (text.includes('Scan complete')) done++
+}
+ok(scanning * 16.7 > 1200 && scanning * 16.7 < 1900, `the scan is staged over ${(scanning * 16.7 / 1000).toFixed(1)} s`)
+ok(first.size > 1, 'folders change rank during the scan', [...first])
+ok(done > 20 && page.run(60).text.includes('Scan complete'), 'the scan finishes once')
+const states = page.said('state').map(s => s.split('\t')[2]).join('')
+ok(/^0?1+0+$/.test(states), 'the scan is reported once', states)
+ok(page.run(60).active === false, 'Storage comes to rest')
+page.key(KEY.Enter)
+ok(page.said('state').at(-1).split('\t')[3] === '1', 'Return opens a folder')
+page.key(KEY.ArrowRight); page.app.key(KEY.Escape); page.run(3); page.app.key(KEY.Enter)
+ok(page.run(60).quads > 2, 'reversing a zoom halfway holds together')
+
+for (const [query, answer] of [['20% off 150', '120'], ['72 F to C', '22.2222'], ['3pm pst in est', '6:00 PM'], ['oklch(55% 0.186 23)', '#C7313A']]) {
+  page.mode('root')
+  const frame = page.type(query)
+  ok(frame.runs.some(r => r[0].includes(answer)), `${query} is ${answer}`, frame.text)
+}
+page.mode('root')
+ok(page.type('trm').icons.some(i => i.endsWith('Terminal.app')), 'search is forgiving')
+
+page.mode('root'); page.clear()
+page.key(KEY.ArrowDown); page.key(KEY.Enter)
+ok(page.said('open').join() === 'Terminal', '↓ chooses the next row', JSON.stringify(page.heard))
+page.app.control({ op: 'show' }); page.run(); page.mode('root'); page.clear()
+page.key(KEY.Enter)
+ok(page.said('open').join() === 'Notes' && page.said('hidden').length === 1, 'Return on Notes opens it', JSON.stringify(page.heard))
+page.app.control({ op: 'show' }); page.run()
+page.clear(); page.type('terminal'); page.key(KEY.Enter)
+ok(page.said('open').join() === 'Terminal', 'Return on Terminal opens it', JSON.stringify(page.heard))
+page.app.control({ op: 'show' }); page.run()
+for (const name of ['System Settings', 'Activity Monitor', 'Calendar', 'Calculator', 'Clock', 'Preview']) {
+  page.mode('root'); page.clear(); page.type(name)
+  // Schedule outranks the Calendar app it stands in for.
+  if (name === 'Calendar') page.key(KEY.ArrowDown)
+  page.key(KEY.Enter)
+  ok(page.said('open').join() === name, `Return on ${name} opens it`, JSON.stringify(page.heard))
+  page.app.control({ op: 'show' }); page.run()
+}
+
+page.mode('root'); page.clear()
+page.key(107, MOD.cmd)
+ok(page.said('state').at(-1).split('\t')[1] === '1', '⌘K opens Actions')
+const menu = page.type('hide')
+page.key(KEY.Enter)
+ok(page.said('toast').some(t => t.startsWith('Hid ')), 'Actions filters and runs Hide', JSON.stringify(page.heard) + menu.text)
+
+page.mode('clipboard'); page.clear(); page.key(KEY.Enter)
+ok(page.said('copy').length === 1 && page.said('copy')[0].length > 0, 'Return on a clip copies it', JSON.stringify(page.heard))
+page.app.control({ op: 'show' }); page.run()
+ok(page.mode('schedule').text.includes('1:20 PM'), 'Schedule uses the visitor’s time zone', page.run(1).text)
+page.clear(); page.key(KEY.ArrowDown); page.key(KEY.Enter)
+ok(page.said('join').length === 1, 'Return on a meeting joins it', JSON.stringify(page.heard))
+
+// A long wander, for traps, reads past a buffer and symbols nobody has drawn.
+let seed = 7
+const pick = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n
+for (const mode of ['root', 'clipboard', 'storage', 'weather', 'schedule', 'emoji', 'windows', 'monitor', 'audio', 'timers', 'translate', 'settings']) {
+  page.mode(mode)
+  for (let i = 0; i < 120; i++) {
+    const [x, y] = [pick(750), pick(460)]
+    ;[() => page.app.key([KEY.ArrowDown, KEY.ArrowUp, KEY.ArrowLeft, KEY.ArrowRight, KEY.Enter, KEY.Escape, KEY.Tab, KEY.Backspace][pick(8)]),
+      () => { page.app.move(x, y); page.app.step(); page.app.down(x, y); page.app.up(x, y) },
+      () => page.app.move(x, y), () => page.app.scroll(0, pick(80) - 40), () => page.app.type('aeios 12'[pick(8)]), () => page.app.key(107, MOD.cmd)][pick(6)]()
+    page.run(2)
+    page.app.control({ op: 'show' })
+  }
+}
+ok(true, `wandered through ${page.app.frames} frames`)
+ok(!page.unknown.size, 'every symbol has a drawing', [...page.unknown])
+
+const calm = await open(true)
+calm.app.control({ op: 'mode', mode: 'storage' })
+ok(calm.run(3).text.includes('Scan complete'), 'reduced motion skips the staged scan')
+process.exit(failed ? 1 : 0)

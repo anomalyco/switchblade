@@ -3,6 +3,12 @@
 const BASE = "/switchblade";
 const PRODUCTION_HOST = "anoma.ly";
 
+// Types the asset server doesn't know. A launcher served as anything else won't stream or compress.
+const TYPES: Record<string, string> = {
+  wasm: "application/wasm",
+  wgsl: "text/plain; charset=utf-8",
+};
+
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
@@ -35,6 +41,8 @@ async function respond(request: Request, env: Env): Promise<Response> {
   const headers = new Headers(response.headers);
   const location = headers.get("Location");
   if (location && location.startsWith("/")) headers.set("Location", BASE + location);
+  const type = TYPES[path.slice(path.lastIndexOf(".") + 1)];
+  if (type && response.ok) headers.set("Content-Type", type);
   if (path === "/" || /\.(html|txt|md|xml|webmanifest)$/.test(path)) {
     headers.set("Cache-Control", "public, max-age=0, must-revalidate");
   } else {
