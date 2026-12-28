@@ -201,13 +201,9 @@ pub fn OverrideStore.new() -> OverrideStore {
     o
 }
 
-/// Demo terminals use Alt+T on Windows, where Caps Lock is not a Hyper key.
+/// Option+T, or Alt+T away from macOS. One modifier reads at a glance in a row badge.
 priv fn demo_terminal_shortcut(mut o: OverrideStore, key: str) {
-    if std.os.windows() {
-        OverrideStore.set_hotkey(mut o, key, 17, MOD_ALT, format_hotkey_label(MOD_ALT, 't'))
-    } else {
-        OverrideStore.set_hotkey(mut o, key, 40, MOD_HYPER | MOD_SHIFT, "✦⇧K")
-    }
+    OverrideStore.set_hotkey(mut o, key, 17, MOD_ALT, format_hotkey_label(MOD_ALT, 't'))
 }
 
 /// Demo and headless overrides: Clipboard bound to ⌘⇧V, so proofs show a shortcut badge, Safari and
