@@ -4,10 +4,22 @@
 #include <assert.h>
 
 static _Atomic bool granted;
+static _Atomic bool on_console = true;
+static _Atomic bool session_dict_present = true;
+static _Atomic unsigned hk_console_calls;
+static _Atomic bool hk_last_console;
 static unsigned wakes;
 static unsigned installs;
 static _Atomic unsigned passive_installs;
 static unsigned preflights, requests;
+
+static CFDictionaryRef fake_session_dict(void) {
+    if (!atomic_load(&session_dict_present)) return NULL;
+    const void *keys[] = { kCGSessionOnConsoleKey };
+    const void *vals[] = { atomic_load(&on_console) ? kCFBooleanTrue : kCFBooleanFalse };
+    return CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 1,
+                              &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+}
 
 // Never register a real global monitor during the hidden-panel test.
 @interface NSEvent (TestClickMonitor)
@@ -60,6 +72,7 @@ static CFMachPortRef fake_tap(CGEventTapOptions options, CGEventMask mask, CGEve
 #define CGEventPost(loc, event) abort()
 #define IsSecureEventInputEnabled() false
 #define CGEventSourceKeyState(src, key) false
+#define CGSessionCopyCurrentDictionary() fake_session_dict()
 #include "ax_access_mac.m"
 #include "summon_keys_mac.m"
 #include "snippets_mac.m"
@@ -86,6 +99,10 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
     return 1;
 }
 void switchblade_hyperkey_on_tap(bool live) { (void)live; }
+void switchblade_hyperkey_on_console(bool active) {
+    atomic_store(&hk_last_console, active);
+    atomic_fetch_add(&hk_console_calls, 1);
+}
 bool switchblade_hyperkey_consuming(void) { return false; }
 void switchblade_hyperkey_toggle_caps_lock(void) { abort(); }
 void switchblade_hyperkey_shutdown(void) {}
@@ -151,15 +168,113 @@ static void check_listeners(SwitchbladeDesktop *desktop) {
     wakes = 0;
 }
 
+static void check_console_switching(SwitchbladeDesktop *desktop) {
+    const uint8_t rules[] = ";hi\thello\n";
+    NSNotificationCenter *wsnc = NSWorkspace.sharedWorkspace.notificationCenter;
+
+    // Missing session dictionary or kCGSessionOnConsoleKey == false stays off-console at launch.
+    atomic_store(&session_dict_present, false);
+    assert(!ax_query_on_console());
+    atomic_store(&session_dict_present, true);
+
+    ax_access_unwatch(desktop);
+    atomic_store(&on_console, false);
+    atomic_store(&desktop->visible, false);
+    ax_access_watch(desktop);
+    assert(!switchblade_session_on_console());
+    refresh(true);
+    // Rules stay registered while paused so returning to the console reinstalls without a re-sync.
+    assert(switchblade_mac_snippets_sync(1, rules, sizeof(rules) - 1) == 1);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    assert(!sk_needed() && !atomic_load(&g_sk_running) && !g_snip_tap && !g_snip_installing);
+
+    // Becoming active on-console installs both taps and notifies Hyperkey.
+    unsigned hk_before = atomic_load(&hk_console_calls);
+    unsigned installs_before = installs;
+    unsigned passive_before = atomic_load(&passive_installs);
+    atomic_store(&on_console, true);
+    [wsnc postNotificationName:NSWorkspaceSessionDidBecomeActiveNotification object:nil];
+    for (int i = 0; i < 100 && (!g_snip_tap || !atomic_load(&g_sk_live)); i++)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    assert(switchblade_session_on_console() && g_snip_tap && atomic_load(&g_sk_live));
+    assert(installs == installs_before + 1 && atomic_load(&passive_installs) == passive_before + 1);
+    assert(atomic_load(&hk_console_calls) == hk_before + 1 && atomic_load(&hk_last_console));
+
+    // Seed a held key and a held Hyperkey; resigning must drop both without posting (CGEventPost aborts).
+    CGEventRef held = CGEventCreateKeyboardEvent(NULL, 0, true);
+    assert(held);
+    pthread_mutex_lock(&g_sk_mu);
+    sk_arm(&g_sk, 49, SK_MOD_CMD);
+    uint32_t fx = SK_FX_NONE;
+    (void)sk_on_input(&g_sk, &(SkInput){ .kind = SK_IN_KEY_DOWN, .keycode = 49, .mods = SK_MOD_CMD, .t_ns = 1 }, false, false, 0, &fx);
+    SkVerdict v = sk_on_input(&g_sk, &(SkInput){ .kind = SK_IN_KEY_DOWN, .keycode = 0, .mods = 0, .t_ns = 2 }, false, false, 0, &fx);
+    assert(g_sk.capturing && sk_queued_payload(v, fx));
+    sk_set_last_payload(&g_sk, (uintptr_t)held);
+    g_sk.hyper_held = true;
+    pthread_mutex_unlock(&g_sk_mu);
+
+    atomic_store(&on_console, false);
+    [wsnc postNotificationName:NSWorkspaceSessionDidResignActiveNotification object:nil];
+    for (int i = 0; i < 100 && (switchblade_session_on_console() || atomic_load(&g_sk_running)); i++)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    assert(!switchblade_session_on_console() && !sk_needed());
+    assert(!atomic_load(&g_sk_running) && !atomic_load(&g_sk_live));
+    assert(!g_snip_tap && !g_snip_installing);
+    assert(!atomic_load(&hk_last_console));
+    uintptr_t leftover = 0;
+    pthread_mutex_lock(&g_sk_mu);
+    assert(!g_sk.capturing && !g_sk.hyper_held && !sk_take(&g_sk, &leftover));
+    pthread_mutex_unlock(&g_sk_mu);
+
+    // A queued repost batch while off-console must release instead of posting.
+    CGEventRef queued = CGEventCreateKeyboardEvent(NULL, 0, true);
+    assert(queued);
+    SkBatch batch = { .events = { (uintptr_t)queued }, .count = 1 };
+    sk_finish_batch(batch, true);
+    dispatch_sync(g_sk_output, ^{});
+
+    // Even during the brief teardown window while g_sk_live is still true, the callback passes keys straight through.
+    CGEventRef hotkey = CGEventCreateKeyboardEvent(NULL, 49, true);
+    assert(hotkey);
+    CGEventSetFlags(hotkey, kCGEventFlagMaskCommand);
+    atomic_store(&g_sk_live, true);
+    atomic_store(&g_sk_safe_until, UINT64_MAX);
+    assert(sk_tap_cb(NULL, kCGEventKeyDown, hotkey, NULL) == hotkey);
+    atomic_store(&g_sk_live, false);
+    CFRelease(hotkey);
+    pthread_mutex_lock(&g_sk_mu);
+    assert(!g_sk.capturing);
+    pthread_mutex_unlock(&g_sk_mu);
+
+    // Returning to the console reinstalls both taps cleanly.
+    atomic_store(&on_console, true);
+    [wsnc postNotificationName:NSWorkspaceSessionDidBecomeActiveNotification object:nil];
+    for (int i = 0; i < 100 && (!g_snip_tap || !atomic_load(&g_sk_live)); i++)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    assert(switchblade_session_on_console() && g_snip_tap && atomic_load(&g_sk_live));
+    assert(atomic_load(&hk_last_console));
+
+    refresh(false);
+    switchblade_mac_snippets_sync(1, NULL, 0);
+    for (int i = 0; i < 100 && atomic_load(&g_sk_running); i++)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    assert(!g_snip_tap && !atomic_load(&g_sk_running));
+    atomic_store(&desktop->visible, true);
+    installs = 0;
+    wakes = 0;
+}
+
 int main(void) {
     @autoreleasepool {
         SwitchbladeDesktop desktop = { .host = 1 };
         atomic_store(&desktop.visible, true);
         atomic_store(&g_desktop, &desktop);
         atomic_store(&g_sk_hot_key, 49);
+        ax_access_watch(&desktop);
         refresh(false);
         check_posting(false, 0);
         check_listeners(&desktop);
+        check_console_switching(&desktop);
         refresh(true);
         refresh(true);
         assert(wakes == 1 && !atomic_load(&g_sk_running));
@@ -180,6 +295,7 @@ int main(void) {
         assert(mask_seen & CGEventMaskBit(kCGEventFlagsChanged));
         assert(mask_seen & CGEventMaskBit(kCGEventLeftMouseDown));
         assert(!(mask_seen & CGEventMaskBit(kCGEventMouseMoved)));
-        puts("Accessibility: posting guard, grant, revoke, listener reinstall and tap teardown passed");
+        ax_access_unwatch(&desktop);
+        puts("Accessibility: posting guard, grant, revoke, console switching, listener reinstall and tap teardown passed");
     }
 }

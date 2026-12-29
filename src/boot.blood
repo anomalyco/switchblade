@@ -193,6 +193,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             glass_slots, system_dark,
             knobs_open,
             active_hotkey_is_cmd,
+            active_hotkey_registered: offscreen || hk_note != "Hotkey unavailable",
             spotlight_owns_cmd_space,
             app_icon_paths: host_app_icon_paths(),
         },

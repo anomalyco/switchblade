@@ -91,6 +91,8 @@ typedef struct SwitchbladeDesktop {
     id                 ax_active_obs;
     id                 ws_app_obs;
     id                 ws_wake_obs;
+    id                 ws_session_resign_obs;
+    id                 ws_session_active_obs;
     id                 appearance_obs;
 } SwitchbladeDesktop;
 

@@ -38,6 +38,8 @@ pub struct PanelSessionState {
     /// Whether the last presented frame showed the ⌘1..⌘9 badges, so the delay repaints exactly once.
     pub cmd_badges_shown: bool = false
     pub active_hotkey_is_cmd: bool = true
+    /// False when registering the summon hotkey (and any fallback) failed, so no chord is active.
+    pub active_hotkey_registered: bool = true
     pub spotlight_owns_cmd_space: bool = false
     /// Accessibility trust and packed Camera/Calendar TCC bits as Settings last read them.
     pub ax_trusted: bool = false

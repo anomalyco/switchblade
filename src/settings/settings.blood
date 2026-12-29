@@ -231,10 +231,13 @@ priv fn perm_state_from_bits(bits: u64, shift: u64) -> PermState {
 pub enum ActiveSummonKey {
     CmdSpace,
     OptSpace,
+    None,
 }
 
 priv fn settings_summon_hotkey_label(active: ActiveSummonKey, spotlight_owns_cmd_space: bool) -> str {
-    if active is ActiveSummonKey.CmdSpace {
+    if active is ActiveSummonKey.None {
+        "None (unavailable)"
+    } else if active is ActiveSummonKey.CmdSpace {
         "⌘ Space"
     } else if spotlight_owns_cmd_space {
         "⌥ Space · Click for ⌘Space"
@@ -245,7 +248,9 @@ priv fn settings_summon_hotkey_label(active: ActiveSummonKey, spotlight_owns_cmd
 
 priv fn app_sync_hotkey_cmds(mut st: LauncherState) {
     if !st.platform.is_macos() { return () }
-    let (title, sub) = if st.panel.active_hotkey_is_cmd {
+    let (title, sub) = if !st.panel.active_hotkey_registered {
+        ("Switch Summon Hotkey", "No summon hotkey active · select to retry")
+    } else if st.panel.active_hotkey_is_cmd {
         ("Switch Summon Hotkey", "Currently ⌘Space · switch to ⌥Space")
     } else if st.panel.spotlight_owns_cmd_space {
         ("Use ⌘Space (Disable Spotlight)", "Disable macOS Spotlight ⌘Space and switch from ⌥Space")
@@ -394,10 +399,12 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         glass: glass_preset_name(st.panel.glass.preset),
         glass_backdrop: if st.platform.is_windows() { glass_backdrop_name(st.panel.glass.backdrop) } else { "" },
         knobs_open: st.panel.knobs_open,
-        summon_hotkey: if st.platform.is_windows() {
-            windows_summon_label(st.panel.active_hotkey_is_cmd)
-        } else if st.platform.is_linux() {
+        summon_hotkey: if st.platform.is_linux() {
             ""
+        } else if !st.panel.active_hotkey_registered {
+            settings_summon_hotkey_label(ActiveSummonKey.None, false)
+        } else if st.platform.is_windows() {
+            windows_summon_label(st.panel.active_hotkey_is_cmd)
         } else {
             let active_key = if st.panel.active_hotkey_is_cmd { ActiveSummonKey.CmdSpace } else { ActiveSummonKey.OptSpace }
             settings_summon_hotkey_label(active_key, st.panel.spotlight_owns_cmd_space)

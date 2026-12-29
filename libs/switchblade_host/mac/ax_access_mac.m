@@ -3,9 +3,30 @@
 #include "desktop_internal.h"
 
 static _Atomic bool ax_trusted;
+static _Atomic bool ax_on_console;
 static _Atomic uint64_t ax_next_probe;
 static _Atomic uint64_t ax_generation;
 static _Atomic bool ax_queued;
+
+static bool ax_query_on_console(void) {
+    CFDictionaryRef dict = CGSessionCopyCurrentDictionary();
+    if (!dict) return false;
+    CFTypeRef val = CFDictionaryGetValue(dict, kCGSessionOnConsoleKey);
+    bool on = val && CFGetTypeID(val) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)val);
+    CFRelease(dict);
+    return on;
+}
+
+static void ax_set_on_console(bool on_console) {
+    if (atomic_exchange_explicit(&ax_on_console, on_console, memory_order_acq_rel) == on_console) return;
+    switchblade_summon_keys_on_console(on_console);
+    switchblade_snippets_on_console(on_console);
+    switchblade_hyperkey_on_console(on_console);
+}
+
+bool switchblade_session_on_console(void) {
+    return atomic_load_explicit(&ax_on_console, memory_order_acquire);
+}
 
 static dispatch_queue_t ax_access_queue(void) {
     static dispatch_queue_t queue;
@@ -73,6 +94,21 @@ void ax_access_watch(SwitchbladeDesktop *d) {
                 });
             }
         }];
+    // Observe fast user switching before sampling the initial state so a transition
+    // during startup cannot slip between the query and observer registration.
+    uint64_t watch_gen = atomic_load(&ax_generation);
+    NSNotificationCenter *wsnc = NSWorkspace.sharedWorkspace.notificationCenter;
+    d->ws_session_resign_obs = [wsnc addObserverForName:NSWorkspaceSessionDidResignActiveNotification
+                                                 object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        (void)note;
+        if (watch_gen == atomic_load(&ax_generation)) ax_set_on_console(false);
+    }];
+    d->ws_session_active_obs = [wsnc addObserverForName:NSWorkspaceSessionDidBecomeActiveNotification
+                                                 object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        (void)note;
+        if (watch_gen == atomic_load(&ax_generation)) ax_set_on_console(true);
+    }];
+    ax_set_on_console(ax_query_on_console());
     ax_probe_access(true);
 }
 
@@ -80,9 +116,14 @@ void ax_access_unwatch(SwitchbladeDesktop *d) {
     atomic_fetch_add(&ax_generation, 1);
     [NSNotificationCenter.defaultCenter removeObserver:d->ax_active_obs];
     [NSDistributedNotificationCenter.defaultCenter removeObserver:d->ax_change_obs];
+    NSNotificationCenter *wsnc = NSWorkspace.sharedWorkspace.notificationCenter;
+    if (d->ws_session_resign_obs) [wsnc removeObserver:d->ws_session_resign_obs];
+    if (d->ws_session_active_obs) [wsnc removeObserver:d->ws_session_active_obs];
     d->ax_active_obs = d->ax_change_obs = nil;
+    d->ws_session_resign_obs = d->ws_session_active_obs = nil;
     atomic_store(&ax_queued, false);
     atomic_store(&ax_trusted, false);
+    atomic_store(&ax_on_console, false);
     atomic_store(&ax_next_probe, 0);
 }
 
