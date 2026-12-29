@@ -15,6 +15,11 @@ extern "C" {
 #define UI_EXT_PREMULTIPLIED 1u
 #define UI_EXT_LINEAR        2u
 
+// HostEvent.mods bit set on held-key auto-repeat (matches libs/ui/win/compat/ui_host_abi.h).
+#ifndef UI_MOD_REPEAT
+#define UI_MOD_REPEAT        16u
+#endif
+
 // TextRun.align backdrop polarity bits (bits 4..5; 0 = auto).
 #ifndef UI_RUN_ON_LIGHT
 #define UI_RUN_ON_LIGHT      0x10u
