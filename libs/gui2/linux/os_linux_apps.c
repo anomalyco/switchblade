@@ -232,9 +232,15 @@ uint64_t switchblade_mac_open_url(const uint8_t *url, uint64_t url_len) {
     char u[1024]; os_lin_cstr_from_slice(u, sizeof(u), url, url_len);
     if (!u[0]) return 0u;
     if (os_lin_debug_on()) fprintf(stderr, "[switchblade] open_url: %s\n", u);
-    if (!os_lin_has_cmd("xdg-open")) return 0u;
-    char *argv[] = { (char *)"xdg-open", u, NULL };
-    return gui2_linux_spawn_detached(argv) ? 1u : 0u;
+    if (os_lin_has_cmd("xdg-open")) {
+        char *argv[] = { (char *)"xdg-open", u, NULL };
+        return gui2_linux_spawn_detached(argv) ? 1u : 0u;
+    }
+    if (os_lin_has_cmd("gio")) {
+        char *argv[] = { (char *)"gio", (char *)"open", u, NULL };
+        return gui2_linux_spawn_detached(argv) ? 1u : 0u;
+    }
+    return 0u;
 }
 
 uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
@@ -354,6 +360,21 @@ static size_t linux_apps_append(
     return off;
 }
 
+// True when ';'-separated OnlyShowIn/NotShowIn matches any ':'-separated XDG_CURRENT_DESKTOP entry.
+static bool desktop_list_matches(const char *list, const char *cur) {
+    if (!list || !list[0] || !cur || !cur[0]) return false;
+    for (const char *p = list; *p; ) {
+        size_t pl = strcspn(p, ";");
+        for (const char *c = cur; pl > 0 && *c; ) {
+            size_t cl = strcspn(c, ":");
+            if (cl == pl && memcmp(p, c, pl) == 0) return true;
+            c += cl + (c[cl] == ':' ? 1u : 0u);
+        }
+        p += pl + (p[pl] == ';' ? 1u : 0u);
+    }
+    return false;
+}
+
 // Scans XDG_DATA_HOME, XDG_DATA_DIRS, flatpak, and snap .desktop directories into the 11-column TSV:
 //   full\tcanon\tparent\tdesktop_id\tname\tgeneric\tkeywords\tprio\thas_icon\trunning\tmtime
 uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
@@ -363,11 +384,10 @@ uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
     char tmp[1024];
     const char *home = getenv("HOME");
     const char *xdg_home = getenv("XDG_DATA_HOME");
-    if (xdg_home && xdg_home[0]) {
+    if (xdg_home && xdg_home[0] == '/') {
         snprintf(tmp, sizeof(tmp), "%s/applications", xdg_home);
         linux_apps_add_dir(dirs, &nd, 24, tmp, 3);
-    }
-    if (home && home[0]) {
+    } else if (home && home[0]) {
         snprintf(tmp, sizeof(tmp), "%s/.local/share/applications", home);
         linux_apps_add_dir(dirs, &nd, 24, tmp, 3);
     }
@@ -386,7 +406,10 @@ uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
         if (!col) break;
         xp = col + 1;
     }
-    if (home && home[0]) {
+    if (xdg_home && xdg_home[0] == '/') {
+        snprintf(tmp, sizeof(tmp), "%s/flatpak/exports/share/applications", xdg_home);
+        linux_apps_add_dir(dirs, &nd, 24, tmp, 2);
+    } else if (home && home[0]) {
         snprintf(tmp, sizeof(tmp), "%s/.local/share/flatpak/exports/share/applications", home);
         linux_apps_add_dir(dirs, &nd, 24, tmp, 2);
     }
@@ -395,6 +418,10 @@ uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
     linux_apps_add_dir(dirs, &nd, 24, "/usr/share/applications", 1);
     linux_apps_add_dir(dirs, &nd, 24, "/var/lib/snapd/desktop/applications", 1);
 
+    const char *cur_desktop = getenv("XDG_CURRENT_DESKTOP");
+    // Track seen desktop-file-ids in precedence order so a user Hidden=true/NoDisplay=true masks system entries.
+    uint64_t seen_ids[2048];
+    uint32_t seen_n = 0;
     size_t off = 0;
     uint32_t found = 0;
     for (int di = 0; di < nd; di++) {
@@ -404,6 +431,13 @@ uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
         while ((de = readdir(d)) != NULL) {
             size_t nl = strlen(de->d_name);
             if (nl <= 8u || de->d_name[0] == '.' || strcmp(de->d_name + nl - 8u, ".desktop") != 0) continue;
+            uint64_t id_hash = os_lin_fnv1a_bytes((const uint8_t *)de->d_name, nl);
+            bool dup = false;
+            for (uint32_t si = 0; si < seen_n; si++) {
+                if (seen_ids[si] == id_hash) { dup = true; break; }
+            }
+            if (dup) continue;
+            if (seen_n < 2048u) seen_ids[seen_n++] = id_hash;
             char full[1024];
             int fl = snprintf(full, sizeof(full), "%s/%s", dirs[di].dir, de->d_name);
             if (fl <= 0 || (size_t)fl >= sizeof(full)) continue;
@@ -411,6 +445,7 @@ uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
             if (!f) continue;
             char line[1024];
             char name[256] = { 0 }, generic[256] = { 0 }, keywords[1024] = { 0 }, icon[256] = { 0 }, try_exec[256] = { 0 };
+            char only_in[256] = { 0 }, not_in[256] = { 0 };
             bool nodisp = false, has_exec = false, bad_type = false, in_entry = false;
             while (fgets(line, sizeof(line), f)) {
                 size_t ll = strlen(line);
@@ -423,11 +458,17 @@ uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
                 else if (strncmp(line, "Icon=", 5) == 0 && !icon[0]) snprintf(icon, sizeof(icon), "%s", line + 5);
                 else if (strncmp(line, "Exec=", 5) == 0 && line[5]) has_exec = true;
                 else if (strncmp(line, "TryExec=", 8) == 0 && !try_exec[0]) snprintf(try_exec, sizeof(try_exec), "%s", line + 8);
+                else if (strncmp(line, "OnlyShowIn=", 11) == 0 && !only_in[0]) snprintf(only_in, sizeof(only_in), "%s", line + 11);
+                else if (strncmp(line, "NotShowIn=", 10) == 0 && !not_in[0]) snprintf(not_in, sizeof(not_in), "%s", line + 10);
                 else if (strncmp(line, "Type=", 5) == 0 && strcmp(line + 5, "Application") != 0) bad_type = true;
                 else if (strcmp(line, "NoDisplay=true") == 0 || strcmp(line, "Hidden=true") == 0) nodisp = true;
             }
             fclose(f);
             if (nodisp || bad_type || !name[0] || !has_exec) continue;
+            if (cur_desktop && cur_desktop[0]) {
+                if (only_in[0] && !desktop_list_matches(only_in, cur_desktop)) continue;
+                if (not_in[0] && desktop_list_matches(not_in, cur_desktop)) continue;
+            }
             if (try_exec[0] && !(try_exec[0] == '/' ? access(try_exec, X_OK) == 0 : os_lin_has_cmd(try_exec))) continue;
 
             char desktop_id[256];

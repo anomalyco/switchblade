@@ -10,8 +10,10 @@
 #define COBJMACROS 1
 #include <windows.h>
 #include <dwmapi.h>
+#include <shobjidl.h>
 #include <wincodec.h>
 #include <objbase.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -19,6 +21,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+
+#ifndef FILE_ATTRIBUTE_RECALL_ON_OPEN
+#define FILE_ATTRIBUTE_RECALL_ON_OPEN 0x00040000u
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+#define FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x00400000u
+#endif
 
 #include "switchblade_abi.h"
 #include "preview_core.h"
@@ -73,6 +82,8 @@ typedef struct {
     bool visible;
     int scroll;
     int max_scroll;
+    int wheel_accum;
+    bool light_theme;
     HFONT font_title;
     HFONT font_body;
     HFONT font_mono;
@@ -253,12 +264,21 @@ static void preview_size_label(uint64_t bytes, wchar_t *out, size_t cap) {
 static void preview_time_label(FILETIME ft, wchar_t *out, size_t cap) {
     if (cap == 0u) return;
     out[0] = 0;
-    FILETIME local;
-    SYSTEMTIME st;
-    if (!FileTimeToLocalFileTime(&ft, &local) || !FileTimeToSystemTime(&local, &st)) return;
+    SYSTEMTIME utc, st;
+    if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTime(NULL, &utc, &st)) return;
     swprintf(out, cap, L"%04u-%02u-%02u %02u:%02u",
              (unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay,
              (unsigned)st.wHour, (unsigned)st.wMinute);
+}
+
+static bool preview_is_light_theme(void) {
+    DWORD val = 0u;
+    DWORD cb = sizeof(val);
+    LSTATUS st = RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &val, &cb);
+    return st == ERROR_SUCCESS && val != 0u;
 }
 
 static wchar_t *preview_build_subtitle(SbPreviewKind kind, bool is_dir, const PreviewFacts *f) {
@@ -337,7 +357,7 @@ static bool preview_read_text(const wchar_t *path, wchar_t **out, bool *truncate
     *truncated = false;
     *binary = false;
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_NO_RECALL, NULL);
     if (h == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER size;
     if (!GetFileSizeEx(h, &size)) {
@@ -387,13 +407,27 @@ static bool preview_read_text(const wchar_t *path, wchar_t **out, bool *truncate
         free(buf);
         return *out != NULL;
     }
-    if (preview_looks_binary(buf, off, got)) {
+    if ((size_t)got <= off) {
+        free(buf);
+        *out = preview_wcsdup(L"");
+        return *out != NULL;
+    }
+    size_t ulen = (size_t)got - off;
+    if (*truncated) {
+        ulen = sbp_utf8_trim_incomplete_tail(buf + off, ulen);
+        if (ulen == 0u) {
+            free(buf);
+            *out = preview_wcsdup(L"");
+            return *out != NULL;
+        }
+    }
+    if (preview_looks_binary(buf, off, off + ulen)) {
         *binary = true;
         free(buf);
         return true;
     }
     int need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)buf + off,
-                                   (int)(got - off), NULL, 0);
+                                   (int)ulen, NULL, 0);
     if (need <= 0) {
         *binary = true;
         free(buf);
@@ -405,7 +439,7 @@ static bool preview_read_text(const wchar_t *path, wchar_t **out, bool *truncate
         return false;
     }
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)buf + off,
-                            (int)(got - off), w, need) != need) {
+                            (int)ulen, w, need) != need) {
         free(w);
         free(buf);
         *binary = true;
@@ -498,10 +532,10 @@ fail:
     return NULL;
 }
 
-static void preview_composite_over_card(uint8_t *px, uint32_t w, uint32_t h) {
-    const unsigned bg_b = 0x30u;
-    const unsigned bg_g = 0x2Cu;
-    const unsigned bg_r = 0x2Au;
+static void preview_composite_over_card(uint8_t *px, uint32_t w, uint32_t h, bool light) {
+    const unsigned bg_b = light ? 0xFFu : 0x2Eu;
+    const unsigned bg_g = light ? 0xFFu : 0x2Au;
+    const unsigned bg_r = light ? 0xFFu : 0x28u;
     size_t n = (size_t)w * (size_t)h;
     for (size_t i = 0u; i < n; i++) {
         unsigned a = px[i * 4u + 3u];
@@ -514,71 +548,284 @@ static void preview_composite_over_card(uint8_t *px, uint32_t w, uint32_t h) {
     }
 }
 
-static bool preview_decode_image(const wchar_t *path, uint32_t *out_w, uint32_t *out_h, uint8_t **out_px) {
+static void preview_unpremultiply_bgra(uint8_t *px, size_t n) {
+    for (size_t i = 0u; i < n; i++) {
+        uint8_t *p = px + i * 4u;
+        uint32_t a = p[3];
+        if (a == 0u) {
+            p[0] = p[1] = p[2] = 0u;
+        } else if (a < 255u) {
+            uint32_t b = ((uint32_t)p[0] * 255u + a / 2u) / a;
+            uint32_t g = ((uint32_t)p[1] * 255u + a / 2u) / a;
+            uint32_t r = ((uint32_t)p[2] * 255u + a / 2u) / a;
+            p[0] = (uint8_t)(b > 255u ? 255u : b);
+            p[1] = (uint8_t)(g > 255u ? 255u : g);
+            p[2] = (uint8_t)(r > 255u ? 255u : r);
+        }
+    }
+}
+
+static uint16_t preview_read_orientation(IWICBitmapFrameDecode *frame) {
+    IWICMetadataQueryReader *reader = NULL;
+    uint16_t orient = 1u;
+    if (SUCCEEDED(IWICBitmapFrameDecode_GetMetadataQueryReader(frame, &reader)) && reader) {
+        PROPVARIANT var;
+        PropVariantInit(&var);
+        if (SUCCEEDED(IWICMetadataQueryReader_GetMetadataByName(reader, L"/app1/ifd/{ushort=274}", &var)) && var.vt == VT_UI2) {
+            orient = var.uiVal;
+        }
+        PropVariantClear(&var);
+        if (orient == 1u) {
+            PropVariantInit(&var);
+            if (SUCCEEDED(IWICMetadataQueryReader_GetMetadataByName(reader, L"/ifd/{ushort=274}", &var)) && var.vt == VT_UI2) {
+                orient = var.uiVal;
+            }
+            PropVariantClear(&var);
+        }
+        IWICMetadataQueryReader_Release(reader);
+    }
+    return (orient >= 1u && orient <= 8u) ? orient : 1u;
+}
+
+static uint8_t *preview_apply_orientation(const uint8_t *src, uint32_t sw, uint32_t sh,
+                                          uint16_t orient, uint32_t *ow, uint32_t *oh) {
+    if (orient == 1u) { *ow = sw; *oh = sh; return NULL; }
+    bool swap = orient >= 5u;
+    uint32_t dw = swap ? sh : sw;
+    uint32_t dh = swap ? sw : sh;
+    uint8_t *dst = (uint8_t *)malloc((size_t)dw * (size_t)dh * 4u);
+    if (!dst) return NULL;
+    for (uint32_t y = 0u; y < dh; y++) {
+        for (uint32_t x = 0u; x < dw; x++) {
+            uint32_t sx, sy;
+            switch (orient) {
+                case 2u: sx = sw - 1u - x; sy = y; break;
+                case 3u: sx = sw - 1u - x; sy = sh - 1u - y; break;
+                case 4u: sx = x; sy = sh - 1u - y; break;
+                case 5u: sx = y; sy = x; break;
+                case 6u: sx = y; sy = sh - 1u - x; break;
+                case 7u: sx = sw - 1u - y; sy = sh - 1u - x; break;
+                default: sx = sw - 1u - y; sy = x; break;
+            }
+            memcpy(dst + ((size_t)y * dw + x) * 4u, src + ((size_t)sy * sw + sx) * 4u, 4u);
+        }
+    }
+    *ow = dw;
+    *oh = dh;
+    return dst;
+}
+
+static UINT preview_wic_pick_frame(IWICBitmapDecoder *dec, uint32_t target_dim) {
+    GUID container;
+    memset(&container, 0, sizeof(container));
+    if (FAILED(IWICBitmapDecoder_GetContainerFormat(dec, &container)) ||
+        !IsEqualGUID(&container, &GUID_ContainerFormatIco)) {
+        return 0u;
+    }
+    UINT count = 0u;
+    if (FAILED(IWICBitmapDecoder_GetFrameCount(dec, &count)) || count <= 1u) return 0u;
+    if (count > 64u) count = 64u;
+    UINT best_ge = UINT_MAX, best_ge_dim = UINT_MAX;
+    UINT best_lt = 0u, best_lt_dim = 0u;
+    uint32_t want = target_dim ? target_dim : 256u;
+    for (UINT i = 0u; i < count; i++) {
+        IWICBitmapFrameDecode *fr = NULL;
+        if (FAILED(IWICBitmapDecoder_GetFrame(dec, i, &fr)) || !fr) continue;
+        UINT fw = 0u, fh = 0u;
+        if (SUCCEEDED(IWICBitmapFrameDecode_GetSize(fr, &fw, &fh)) && fw > 0u && fh > 0u) {
+            UINT dim = fw > fh ? fw : fh;
+            if (dim >= want) {
+                if (dim < best_ge_dim) { best_ge_dim = dim; best_ge = i; }
+            } else if (dim >= best_lt_dim) {
+                best_lt_dim = dim;
+                best_lt = i;
+            }
+        }
+        IWICBitmapFrameDecode_Release(fr);
+    }
+    return best_ge != UINT_MAX ? best_ge : best_lt;
+}
+
+static bool preview_decode_image(const wchar_t *path, uint32_t max_w, uint32_t max_h,
+                                 uint32_t *out_w, uint32_t *out_h, uint8_t **out_px) {
+    *out_w = 0u;
+    *out_h = 0u;
+    *out_px = NULL;
+    HANDLE fh = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_NO_RECALL, NULL);
+    if (fh == INVALID_HANDLE_VALUE) return false;
+    PreviewCom com;
+    if (!preview_com_enter(&com)) { CloseHandle(fh); return false; }
+    IWICImagingFactory *fac = preview_wic_factory();
+    IWICBitmapDecoder *dec = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICFormatConverter *conv = NULL;
+    IWICFormatConverter *conv2 = NULL;
+    IWICBitmapScaler *scaler = NULL;
+    uint8_t *px = NULL;
+    bool ok = false;
+    uint32_t cap_w = max_w >= 64u ? (max_w > 4096u ? 4096u : max_w) : 1520u;
+    uint32_t cap_h = max_h >= 64u ? (max_h > 4096u ? 4096u : max_h) : 1120u;
+    if (!fac) goto done;
+    if (FAILED(IWICImagingFactory_CreateDecoderFromFileHandle(fac, (ULONG_PTR)fh, NULL,
+                                                              WICDecodeMetadataCacheOnDemand, &dec)) || !dec) goto done;
+    UINT fix = preview_wic_pick_frame(dec, cap_w > cap_h ? cap_w : cap_h);
+    if (FAILED(IWICBitmapDecoder_GetFrame(dec, fix, &frame)) || !frame) goto done;
+    UINT w = 0u, h = 0u;
+    if (FAILED(IWICBitmapFrameDecode_GetSize(frame, &w, &h)) ||
+        w == 0u || h == 0u || w > SBP_MAX_IMAGE_DIM || h > SBP_MAX_IMAGE_DIM ||
+        (uint64_t)w * (uint64_t)h > SBP_MAX_IMAGE_PIXELS) goto done;
+    uint16_t orient = preview_read_orientation(frame);
+    if (orient >= 5u) { uint32_t t = cap_w; cap_w = cap_h; cap_h = t; }
+    if (FAILED(IWICImagingFactory_CreateFormatConverter(fac, &conv)) || !conv) goto done;
+    if (FAILED(IWICFormatConverter_Initialize(conv, (IWICBitmapSource *)frame,
+                                              &GUID_WICPixelFormat32bppPBGRA,
+                                              WICBitmapDitherTypeNone, NULL, 0.0,
+                                              WICBitmapPaletteTypeCustom))) goto done;
+    IWICBitmapSource *src = (IWICBitmapSource *)conv;
+    uint32_t dw = (uint32_t)w, dh = (uint32_t)h;
+    if (dw > cap_w || dh > cap_h) {
+        double sc = fmin((double)cap_w / (double)dw, (double)cap_h / (double)dh);
+        dw = (uint32_t)fmax(1.0, round((double)dw * sc));
+        dh = (uint32_t)fmax(1.0, round((double)dh * sc));
+        if (FAILED(IWICImagingFactory_CreateBitmapScaler(fac, &scaler)) || !scaler) goto done;
+        if (FAILED(IWICBitmapScaler_Initialize(scaler, src, dw, dh, WICBitmapInterpolationModeFant))) goto done;
+        src = (IWICBitmapSource *)scaler;
+    }
+    WICPixelFormatGUID fmt;
+    memset(&fmt, 0, sizeof(fmt));
+    if (FAILED(IWICBitmapSource_GetPixelFormat(src, &fmt))) goto done;
+    bool is_pbgra = IsEqualGUID(&fmt, &GUID_WICPixelFormat32bppPBGRA);
+    if (!is_pbgra && !IsEqualGUID(&fmt, &GUID_WICPixelFormat32bppBGRA)) {
+        if (FAILED(IWICImagingFactory_CreateFormatConverter(fac, &conv2)) || !conv2) goto done;
+        if (FAILED(IWICFormatConverter_Initialize(conv2, src, &GUID_WICPixelFormat32bppBGRA,
+                                                  WICBitmapDitherTypeNone, NULL, 0.0,
+                                                  WICBitmapPaletteTypeCustom))) goto done;
+        src = (IWICBitmapSource *)conv2;
+    }
+    size_t stride = (size_t)dw * 4u;
+    size_t bytes = stride * (size_t)dh;
+    px = (uint8_t *)malloc(bytes);
+    if (!px || FAILED(IWICBitmapSource_CopyPixels(src, NULL, (UINT)stride, (UINT)bytes, px))) goto done;
+    if (is_pbgra) preview_unpremultiply_bgra(px, (size_t)dw * (size_t)dh);
+    if (orient != 1u) {
+        uint32_t tw = 0u, th = 0u;
+        uint8_t *rot = preview_apply_orientation(px, dw, dh, orient, &tw, &th);
+        if (rot) { free(px); px = rot; dw = tw; dh = th; }
+    }
+    *out_w = dw;
+    *out_h = dh;
+    *out_px = px;
+    px = NULL;
+    ok = true;
+done:
+    free(px);
+    if (conv2) IWICFormatConverter_Release(conv2);
+    if (scaler) IWICBitmapScaler_Release(scaler);
+    if (conv) IWICFormatConverter_Release(conv);
+    if (frame) IWICBitmapFrameDecode_Release(frame);
+    if (dec) IWICBitmapDecoder_Release(dec);
+    if (fac) IWICImagingFactory_Release(fac);
+    CloseHandle(fh);
+    preview_com_leave(com);
+    return ok;
+}
+
+static bool preview_shell_thumbnail(const wchar_t *path, uint32_t max_w, uint32_t max_h,
+                                    bool cloud_only, uint32_t *out_w, uint32_t *out_h,
+                                    uint8_t **out_px) {
     *out_w = 0u;
     *out_h = 0u;
     *out_px = NULL;
     PreviewCom com;
     if (!preview_com_enter(&com)) return false;
-    IWICImagingFactory *fac = preview_wic_factory();
-    IWICBitmapDecoder *dec = NULL;
-    IWICBitmapFrameDecode *frame = NULL;
-    IWICFormatConverter *conv = NULL;
-    uint8_t *px = NULL;
+    IShellItemImageFactory *fac = NULL;
+    HBITMAP hbm = NULL;
     bool ok = false;
-    if (fac) {
-        HRESULT hr = fac->lpVtbl->CreateDecoderFromFilename(fac, path, NULL, GENERIC_READ,
-                                                            WICDecodeMetadataCacheOnDemand, &dec);
-        if (SUCCEEDED(hr) && dec) hr = dec->lpVtbl->GetFrame(dec, 0u, &frame);
-        UINT w = 0u, h = 0u;
-        if (SUCCEEDED(hr) && frame && SUCCEEDED(frame->lpVtbl->GetSize(frame, &w, &h))
-            && w > 0u && h > 0u && w <= SBP_MAX_IMAGE_DIM && h <= SBP_MAX_IMAGE_DIM
-            && (uint64_t)w * (uint64_t)h <= SBP_MAX_IMAGE_PIXELS) {
-            hr = fac->lpVtbl->CreateFormatConverter(fac, &conv);
-            if (SUCCEEDED(hr) && conv
-                && SUCCEEDED(conv->lpVtbl->Initialize(conv, (IWICBitmapSource *)frame,
-                                                      &GUID_WICPixelFormat32bppBGRA,
-                                                      WICBitmapDitherTypeNone, NULL, 0.0,
-                                                      WICBitmapPaletteTypeCustom))) {
-                size_t stride = (size_t)w * 4u;
-                size_t bytes = stride * (size_t)h;
-                px = (uint8_t *)malloc(bytes);
-                if (px && SUCCEEDED(conv->lpVtbl->CopyPixels(conv, NULL, (UINT)stride, (UINT)bytes, px))) {
-                    *out_w = (uint32_t)w;
-                    *out_h = (uint32_t)h;
-                    *out_px = px;
-                    px = NULL;
-                    ok = true;
+    if (SUCCEEDED(SHCreateItemFromParsingName(path, NULL, &IID_IShellItemImageFactory, (void **)&fac)) && fac) {
+        SIZE sz;
+        sz.cx = (LONG)(max_w >= 128u ? (max_w > 1024u ? 1024u : max_w) : 760u);
+        sz.cy = (LONG)(max_h >= 128u ? (max_h > 1024u ? 1024u : max_h) : 560u);
+        SIIGBF flags = SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT;
+        if (cloud_only) flags |= SIIGBF_INCACHEONLY;
+        if (SUCCEEDED(IShellItemImageFactory_GetImage(fac, sz, flags, &hbm)) && hbm) {
+            BITMAP bm;
+            memset(&bm, 0, sizeof(bm));
+            if (GetObjectW(hbm, (int)sizeof(bm), &bm) > 0 && bm.bmWidth > 0 && bm.bmHeight > 0 &&
+                bm.bmWidth <= 4096 && bm.bmHeight <= 4096) {
+                uint32_t w = (uint32_t)bm.bmWidth, h = (uint32_t)bm.bmHeight;
+                HDC dc = CreateCompatibleDC(NULL);
+                uint8_t *px = (uint8_t *)calloc((size_t)w * (size_t)h, 4u);
+                if (dc && px) {
+                    BITMAPINFO bi;
+                    memset(&bi, 0, sizeof(bi));
+                    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    bi.bmiHeader.biWidth = (LONG)w;
+                    bi.bmiHeader.biHeight = -(LONG)h;
+                    bi.bmiHeader.biPlanes = 1u;
+                    bi.bmiHeader.biBitCount = 32u;
+                    bi.bmiHeader.biCompression = BI_RGB;
+                    if (GetDIBits(dc, hbm, 0u, h, px, &bi, DIB_RGB_COLORS) != 0) {
+                        bool any_alpha = false;
+                        size_t n = (size_t)w * (size_t)h;
+                        for (size_t i = 0u; i < n; i++) {
+                            if (px[i * 4u + 3u] != 0u) { any_alpha = true; break; }
+                        }
+                        if (!any_alpha) {
+                            for (size_t i = 0u; i < n; i++) px[i * 4u + 3u] = 255u;
+                        } else {
+                            preview_unpremultiply_bgra(px, n);
+                        }
+                        *out_w = w;
+                        *out_h = h;
+                        *out_px = px;
+                        px = NULL;
+                        ok = true;
+                    }
                 }
+                free(px);
+                if (dc) DeleteDC(dc);
             }
+            DeleteObject(hbm);
         }
+        IShellItemImageFactory_Release(fac);
     }
-    free(px);
-    if (conv) conv->lpVtbl->Release(conv);
-    if (frame) frame->lpVtbl->Release(frame);
-    if (dec) dec->lpVtbl->Release(dec);
-    if (fac) fac->lpVtbl->Release(fac);
     preview_com_leave(com);
     return ok;
 }
 
-static bool preview_load_content(PreviewContent *c, const wchar_t *path) {
+static bool preview_load_content(PreviewContent *c, const wchar_t *path,
+                                 uint32_t max_w, uint32_t max_h, bool light) {
     preview_content_clear(c);
     if (!sbp_path_safe(path)) return false;
     DWORD attrs = GetFileAttributesW(path);
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DEVICE) != 0u) return false;
-    // Never hydrate an online-only file just to show a transient preview.
-    if (attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS |
-                 FILE_ATTRIBUTE_RECALL_ON_OPEN)) return false;
+    bool cloud_only = (attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS |
+                                FILE_ATTRIBUTE_RECALL_ON_OPEN)) != 0u;
     bool is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+    SbPreviewKind kind = is_dir ? SBP_KIND_OTHER : sbp_kind_for(path);
+    // Never hydrate an online-only file just to show a transient preview; only allow a cached
+    // shell thumbnail for visual formats.
+    if (cloud_only && (is_dir || (kind != SBP_KIND_IMAGE && kind != SBP_KIND_PDF &&
+                                  kind != SBP_KIND_DOCUMENT && kind != SBP_KIND_MEDIA))) {
+        return false;
+    }
     c->path = preview_wcsdup(path);
     c->title = preview_wcsdup(sbp_basename(path));
     if (!c->path || !c->title) goto fail;
     PreviewFacts facts;
     preview_facts(path, &facts);
-    SbPreviewKind kind = is_dir ? SBP_KIND_OTHER : sbp_kind_for(path);
     c->subtitle = preview_build_subtitle(kind, is_dir, &facts);
     if (!c->subtitle) goto fail;
+    if (cloud_only) {
+        if (preview_shell_thumbnail(path, max_w, max_h, true, &c->img_w, &c->img_h, &c->img_bgra)) {
+            preview_composite_over_card(c->img_bgra, c->img_w, c->img_h, light);
+            c->kind = SBP_CONTENT_IMAGE;
+            return true;
+        }
+        goto fail;
+    }
     if (is_dir) {
         c->kind = SBP_CONTENT_FOLDER;
         if (!preview_list_folder(path, &c->body, &c->body_truncated)) {
@@ -589,8 +836,8 @@ static bool preview_load_content(PreviewContent *c, const wchar_t *path) {
         return true;
     }
     if (kind == SBP_KIND_IMAGE) {
-        if (preview_decode_image(path, &c->img_w, &c->img_h, &c->img_bgra)) {
-            preview_composite_over_card(c->img_bgra, c->img_w, c->img_h);
+        if (preview_decode_image(path, max_w, max_h, &c->img_w, &c->img_h, &c->img_bgra)) {
+            preview_composite_over_card(c->img_bgra, c->img_w, c->img_h, light);
             c->kind = SBP_CONTENT_IMAGE;
             return true;
         }
@@ -598,6 +845,13 @@ static bool preview_load_content(PreviewContent *c, const wchar_t *path) {
         c->body = preview_meta_text(kind, L"The image could not be decoded safely.", &facts);
         if (!c->body) goto fail;
         return true;
+    }
+    if (kind == SBP_KIND_PDF || kind == SBP_KIND_DOCUMENT || kind == SBP_KIND_MEDIA) {
+        if (preview_shell_thumbnail(path, max_w, max_h, false, &c->img_w, &c->img_h, &c->img_bgra)) {
+            preview_composite_over_card(c->img_bgra, c->img_w, c->img_h, light);
+            c->kind = SBP_CONTENT_IMAGE;
+            return true;
+        }
     }
     if (kind == SBP_KIND_TEXT || kind == SBP_KIND_OTHER) {
         wchar_t *text = NULL;
@@ -664,7 +918,24 @@ static void preview_fonts_init(Preview *p, int dpi) {
     preview_fonts_free(p);
     p->font_title = preview_make_font(20, dpi, FW_SEMIBOLD, L"Segoe UI");
     p->font_body = preview_make_font(13, dpi, FW_NORMAL, L"Segoe UI");
-    p->font_mono = preview_make_font(12, dpi, FW_NORMAL, L"Consolas");
+    p->font_mono = CreateFontW(-MulDiv(11, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Cascadia Mono");
+    if (p->font_mono) {
+        HDC tdc = CreateCompatibleDC(NULL);
+        if (tdc) {
+            HGDIOBJ old = SelectObject(tdc, p->font_mono);
+            wchar_t face[64] = { 0 };
+            GetTextFaceW(tdc, 64, face);
+            SelectObject(tdc, old);
+            DeleteDC(tdc);
+            if (_wcsicmp(face, L"Cascadia Mono") != 0) {
+                DeleteObject(p->font_mono);
+                p->font_mono = NULL;
+            }
+        }
+    }
+    if (!p->font_mono) p->font_mono = preview_make_font(12, dpi, FW_NORMAL, L"Consolas");
     p->font_small = preview_make_font(11, dpi, FW_NORMAL, L"Segoe UI");
     p->font_dpi = dpi;
 }
@@ -712,6 +983,7 @@ static void preview_draw_image(Preview *p, HDC dc, RECT body) {
     double sx = (double)bw / (double)p->content.img_w;
     double sy = (double)bh / (double)p->content.img_h;
     double s = sx < sy ? sx : sy;
+    if (s > 1.0) s = 1.0;
     int dw = (int)((double)p->content.img_w * s);
     int dh = (int)((double)p->content.img_h * s);
     if (dw < 1) dw = 1;
@@ -733,34 +1005,46 @@ static void preview_draw_image(Preview *p, HDC dc, RECT body) {
 }
 
 static void preview_render(Preview *p, HDC dc, uint32_t *bits, int w, int h, int dpi) {
-    preview_fill(bits, w, h, 0xFF202124u);
+    bool light = p->light_theme;
+    uint32_t bg_px = light ? 0xFFF3F3F3u : 0xFF202124u;
+    COLORREF hdr_col = light ? RGB(0xE9, 0xE9, 0xEC) : RGB(0x2A, 0x2C, 0x30);
+    COLORREF card_col = light ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x28, 0x2A, 0x2E);
+    COLORREF border_col = light ? RGB(0xD4, 0xD6, 0xDC) : RGB(0x3A, 0x3D, 0x42);
+    COLORREF title_col = light ? RGB(0x18, 0x1A, 0x1F) : RGB(0xF2, 0xF2, 0xF2);
+    COLORREF sub_col = light ? RGB(0x5A, 0x60, 0x6B) : RGB(0xA0, 0xA4, 0xAA);
+    COLORREF body_col = light ? RGB(0x20, 0x23, 0x2A) : RGB(0xE8, 0xEA, 0xED);
+    COLORREF foot_col = light ? RGB(0x66, 0x6C, 0x77) : RGB(0x8A, 0x8F, 0x96);
+
+    GdiFlush();
+    preview_fill(bits, w, h, bg_px);
     int pad = MulDiv(24, dpi, 96);
     int header_h = MulDiv(78, dpi, 96);
     int footer_h = MulDiv(36, dpi, 96);
-    HBRUSH header_brush = CreateSolidBrush(RGB(0x2A, 0x2C, 0x30));
+    HBRUSH header_brush = CreateSolidBrush(hdr_col);
     RECT hr = {0, 0, w, header_h};
     FillRect(dc, &hr, header_brush);
     DeleteObject(header_brush);
     RECT card = {pad, header_h + pad / 2, w - pad, h - footer_h - pad / 2};
     if (card.right <= card.left || card.bottom <= card.top) {
+        GdiFlush();
         for (size_t i = 0u; i < (size_t)w * (size_t)h; i++) bits[i] |= 0xFF000000u;
         return;
     }
-    HBRUSH card_brush = CreateSolidBrush(RGB(0x28, 0x2A, 0x2E));
+    HBRUSH card_brush = CreateSolidBrush(card_col);
     FillRect(dc, &card, card_brush);
     DeleteObject(card_brush);
-    HBRUSH border_brush = CreateSolidBrush(RGB(0x3A, 0x3D, 0x42));
+    HBRUSH border_brush = CreateSolidBrush(border_col);
     FrameRect(dc, &card, border_brush);
     DeleteObject(border_brush);
 
     HGDIOBJ old_font = SelectObject(dc, preview_pick_font(p->font_title));
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(0xF2, 0xF2, 0xF2));
+    SetTextColor(dc, title_col);
     RECT tr = {pad, header_h / 2 - MulDiv(26, dpi, 96), w - pad, header_h / 2};
     DrawTextW(dc, p->content.title ? p->content.title : L"Preview", -1, &tr,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(dc, preview_pick_font(p->font_small));
-    SetTextColor(dc, RGB(0xA0, 0xA4, 0xAA));
+    SetTextColor(dc, sub_col);
     RECT sr = {pad, header_h / 2, w - pad, header_h - 4};
     DrawTextW(dc, p->content.subtitle ? p->content.subtitle : L"", -1, &sr,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -769,13 +1053,14 @@ static void preview_render(Preview *p, HDC dc, uint32_t *bits, int w, int h, int
     if (p->content.kind == SBP_CONTENT_IMAGE) {
         preview_draw_image(p, dc, inner);
     } else {
-        SelectObject(dc, preview_pick_font(p->content.kind == SBP_CONTENT_FOLDER ? p->font_mono : p->font_body));
-        SetTextColor(dc, RGB(0xE8, 0xEA, 0xED));
+        bool mono = p->content.kind == SBP_CONTENT_TEXT || p->content.kind == SBP_CONTENT_FOLDER;
+        SelectObject(dc, preview_pick_font(mono ? p->font_mono : p->font_body));
+        SetTextColor(dc, body_col);
         preview_draw_text(p, dc, inner);
     }
 
     SelectObject(dc, preview_pick_font(p->font_small));
-    SetTextColor(dc, RGB(0x8A, 0x8F, 0x96));
+    SetTextColor(dc, foot_col);
     RECT fl = {pad, h - footer_h, w / 2, h - 4};
     DrawTextW(dc, p->content.body_truncated ? L"Preview limited to a safe excerpt" : L"", -1, &fl,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -783,6 +1068,7 @@ static void preview_render(Preview *p, HDC dc, uint32_t *bits, int w, int h, int
     DrawTextW(dc, L"Space or Esc closes  \u00b7  Ctrl+Y toggles", -1, &fr,
               DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(dc, old_font);
+    GdiFlush();
     for (size_t i = 0u; i < (size_t)w * (size_t)h; i++) bits[i] |= 0xFF000000u;
 }
 
@@ -887,11 +1173,16 @@ static LRESULT CALLBACK preview_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
             int step = MulDiv(60, preview_window_dpi(hwnd), 96);
-            g_preview.scroll -= (delta / WHEEL_DELTA) * step;
-            if (g_preview.scroll < 0) g_preview.scroll = 0;
-            if (g_preview.scroll > g_preview.max_scroll) g_preview.scroll = g_preview.max_scroll;
-            g_preview.cache_valid = false;
-            InvalidateRect(hwnd, NULL, FALSE);
+            g_preview.wheel_accum += delta * step;
+            int dy = g_preview.wheel_accum / WHEEL_DELTA;
+            g_preview.wheel_accum -= dy * WHEEL_DELTA;
+            if (dy != 0) {
+                g_preview.scroll -= dy;
+                if (g_preview.scroll < 0) g_preview.scroll = 0;
+                if (g_preview.scroll > g_preview.max_scroll) g_preview.scroll = g_preview.max_scroll;
+                g_preview.cache_valid = false;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
             return 0;
         }
         case WM_SETCURSOR:
@@ -960,7 +1251,7 @@ static bool preview_window_create(void) {
                                 SBP_CLASS, L"Switchblade Preview", WS_POPUP,
                                 b.x, b.y, b.w, b.h, owner, NULL, GetModuleHandleW(NULL), NULL);
     if (!hwnd) return false;
-    BOOL dark = TRUE;
+    BOOL dark = g_preview.light_theme ? FALSE : TRUE;
     (void)DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     int corner = SBP_DWMWCP_ROUND;
     (void)DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
@@ -974,6 +1265,7 @@ static void preview_close_internal(bool destroy) {
     preview_content_clear(&g_preview.content);
     g_preview.scroll = 0;
     g_preview.max_scroll = 0;
+    g_preview.wheel_accum = 0;
     g_preview.cache_valid = false;
     if (!destroy) return;
     HWND hwnd = g_preview.hwnd;
@@ -993,13 +1285,23 @@ static void preview_close_internal(bool destroy) {
 }
 
 static bool preview_load_into(Preview *p, const wchar_t *path) {
+    int dpi = preview_window_dpi(p->hwnd ? p->hwnd : p->panel);
+    uint32_t max_w = (uint32_t)MulDiv(SBP_WINDOW_W_DIP, dpi, 96);
+    uint32_t max_h = (uint32_t)MulDiv(SBP_WINDOW_H_DIP, dpi, 96);
+    bool light = preview_is_light_theme();
     PreviewContent next;
     memset(&next, 0, sizeof(next));
-    if (!preview_load_content(&next, path)) return false;
+    if (!preview_load_content(&next, path, max_w, max_h, light)) return false;
     preview_content_move(&p->content, &next);
+    p->light_theme = light;
     p->scroll = 0;
     p->max_scroll = 0;
+    p->wheel_accum = 0;
     p->cache_valid = false;
+    if (p->hwnd) {
+        BOOL dark = light ? FALSE : TRUE;
+        (void)DwmSetWindowAttribute(p->hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    }
     return true;
 }
 
@@ -1134,7 +1436,8 @@ uint64_t switchblade_win_preview_render_offscreen(const uint8_t *path, uint64_t 
     if (h > 4096) h = 4096;
     PreviewContent content;
     memset(&content, 0, sizeof(content));
-    if (!preview_load_content(&content, wp)) {
+    bool light = preview_is_light_theme();
+    if (!preview_load_content(&content, wp, (uint32_t)w, (uint32_t)h, light)) {
         free(wp);
         free(out);
         return 0u;
@@ -1167,6 +1470,7 @@ uint64_t switchblade_win_preview_render_offscreen(const uint8_t *path, uint64_t 
     Preview local;
     memset(&local, 0, sizeof(local));
     local.content = content;
+    local.light_theme = light;
     preview_fonts_init(&local, 96);
     preview_render(&local, dc, (uint32_t *)bits, w, h, 96);
     bool ok = preview_encode_png(out, w, h, bits);

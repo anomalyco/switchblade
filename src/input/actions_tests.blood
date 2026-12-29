@@ -184,7 +184,7 @@ test "the actions menu takes ⌘↑/⌘↓ to its first and last action and ⌥�
 test "⌘↑/⌘↓ and ⌥↑/⌥↓ stay inside a short or filtered actions menu and an empty one ignores them" {
     let m = ActionsMenuState {}
     ActionsMenuState.open_with(mut m, build_entry_actions(EntryKind.Code))
-    ActionsMenuState.set_query(mut m, "o")
+    ActionsMenuState.set_query(mut m, "i")
     let short_n = m.filtered.len()
     assert short_n > 2 && short_n <= ACT_POP_MAX_VISIBLE
     ActionsMenuState.nav(mut m, NavStep.Bottom)

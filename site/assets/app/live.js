@@ -2,7 +2,7 @@
 // This feeds it input, keeps the tabs in step with it and opens the windows it asks for.
 import { session, KEY, MOD, maxInput } from './session.js?v=2'
 import { painter, measure, width, height } from './paint.js'
-import { desk } from './windows.js?v=2'
+import { desk } from './windows.js?v=3'
 
 const app = document.querySelector('#app'), shots = app.querySelector('.shots')
 const tabs = [...app.querySelectorAll('input[name=view]')]
@@ -15,7 +15,7 @@ function stylesheet() {
   return new Promise((resolve, reject) => {
     const link = document.createElement('link')
     link.rel = 'stylesheet'
-    link.href = here('app.css?v=2')
+    link.href = here('app.css?v=3')
     link.onload = resolve
     link.onerror = () => reject(Error('Couldn’t load app.css'))
     document.head.append(link)

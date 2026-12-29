@@ -138,7 +138,7 @@ priv fn app_tr_on_enter(mut st: LauncherState, host: HostHandle, now_ns: u64) ne
     if st.live.translator.prefs_unreadable && st.live.translator.opencode_only {
         app_set_toast(mut st, "Translate prefs unreadable · OpenCode only", now_ns)
     } else if st.live.translator.awaiting_submit {
-        let msg = if st.live.translator.opencode_only { "Press Return to translate · OpenCode only" } else { "Press Return to translate · ⌘K for OpenCode only" }
+        let msg = if st.live.translator.opencode_only { "Press Return to translate · OpenCode only" } else { "Press Return to translate · ${st.platform.mod_symbol()}K for OpenCode only" }
         app_set_toast(mut st, msg, now_ns)
     } else {
         app_clear_toast(mut st)
@@ -208,7 +208,7 @@ priv fn app_tr_google(mut st: LauncherState, host: HostHandle) needs { AppServic
         st.live.translator.error = if st.live.translator.prefs_unreadable {
             "OpenCode couldn’t translate this. Translate prefs are unreadable, so Google Translate fallback is off. Press Return to retry."
         } else {
-            "OpenCode couldn’t translate this. Press Return to retry, or press ⌘K to allow Google Translate fallback."
+            "OpenCode couldn’t translate this. Press Return to retry, or press ${st.platform.mod_symbol()}K to allow Google Translate fallback."
         }
         st.dirty = true
         return ()

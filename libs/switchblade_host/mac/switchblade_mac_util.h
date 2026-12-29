@@ -3,6 +3,7 @@
 #pragma once
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <CoreServices/CoreServices.h>
 #import <ImageIO/ImageIO.h>
 #import <Security/Security.h>
 #include <limits.h>
@@ -14,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static inline double g2_clamp01(double v) {
     return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
@@ -287,6 +289,63 @@ static inline bool g2_bundle_is_running(NSString *bundle) {
         if (!app.terminated) return true;
     }
     return false;
+}
+
+// Automation (Apple Events) preflight decision, kept pure so callers and unit tests share one
+// policy without consulting TCC.
+typedef enum {
+    G2AeSkip = 0,   // Denied, not running, invalid target, or undetermined when prompting is disallowed.
+    G2AeRun  = 1,   // Already granted (noErr): safe to send Apple Events silently.
+    G2AeAsk  = 2,   // Undetermined (errAEEventWouldRequireUserConsent) and caller may prompt.
+} G2AeDecision;
+
+static inline G2AeDecision g2_ae_decide(OSStatus status, bool may_prompt) {
+    if (status == noErr) return G2AeRun;
+    if (status == errAEEventWouldRequireUserConsent && may_prompt) return G2AeAsk;
+    return G2AeSkip;
+}
+
+// Preflights macOS Automation (Apple Events) permission for a running app by bundle identifier.
+// Returns procNotFound without touching TCC when the target is not running. Never passes
+// ask_user=true on the main thread (Apple requires consent prompts to run off the main thread).
+static inline OSStatus g2_ae_permission(NSString *bundle_id, bool ask_user) {
+    if (!g2_bundle_is_running(bundle_id)) return procNotFound;
+    if (ask_user && [NSThread isMainThread]) ask_user = false;
+    NSAppleEventDescriptor *target = [NSAppleEventDescriptor descriptorWithBundleIdentifier:bundle_id];
+    if (!target || !target.aeDesc) return paramErr;
+    return AEDeterminePermissionToAutomateTarget(
+        target.aeDesc, typeWildCard, typeWildCard, (Boolean)(ask_user ? 1 : 0));
+}
+
+// Topmost visible on-screen browser window in front-to-back z-order (excluding this process).
+// Uses CGWindowListCopyWindowInfo metadata only (no Screen Recording prompt).
+static inline const G2BrowserSpec *g2_topmost_browser_spec(pid_t *out_pid) {
+    if (out_pid) *out_pid = 0;
+    CFArrayRef wins = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID);
+    if (!wins) return NULL;
+    const G2BrowserSpec *found = NULL;
+    pid_t self_pid = getpid();
+    CFIndex cnt = CFArrayGetCount(wins);
+    for (CFIndex i = 0; i < cnt; i++) {
+        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(wins, i);
+        NSNumber *layer = info[(NSString *)kCGWindowLayer];
+        if (layer && layer.intValue != 0) continue;
+        NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
+        if (!pidNum) continue;
+        pid_t wpid = (pid_t)pidNum.intValue;
+        if (wpid <= 0 || wpid == self_pid) continue;
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:wpid];
+        const G2BrowserSpec *sp = g2_browser_spec_for_bundle(app.bundleIdentifier);
+        if (sp) {
+            found = sp;
+            if (out_pid) *out_pid = wpid;
+            break;
+        }
+    }
+    CFRelease(wins);
+    return found;
 }
 
 static inline bool g2_pasteboard_has_concealed_marker(NSPasteboard *pb) {

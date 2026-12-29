@@ -52,7 +52,8 @@ uint64_t switchblade_mac_system_is_dark(void) {
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
         L"AppsUseLightTheme",
         RRF_RT_REG_DWORD, NULL, &val, &sz);
-    if (st != ERROR_SUCCESS) return 1u;
+    // Match shell_win.c / Windows default: AppsUseLightTheme defaults to 1 (light) when absent.
+    if (st != ERROR_SUCCESS) return 0u;
     return val == 0u ? 1u : 0u;
 }
 

@@ -121,7 +121,7 @@ priv fn render_contacts_view(
 ) needs { TextMeasure } {
     let cnt = cs.filtered.len()
     let win = platform.is_windows()
-    let mod = platform.mod_symbol()
+    let mod = if platform.is_macos() { "⌘" } else { "Ctrl" }
     let probe = if win { "Search contact names, companies, email or phone" } else { "Search contacts…" }
     view_emit_mode_header(mut vs, query, query_w_pt, probe, 0.0, SearchInputOptions { sel_all: options.query_sel_all, hide_caret: actions.open }, full_clip)
     let button = contacts_access_label(cs.status, platform)

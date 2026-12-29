@@ -1,10 +1,14 @@
 /// Offline --demo fixtures for Dictionary, Thesaurus & Etymology (zero network, hand-verified Oxford data).
 namespace switchblade
 
+priv fn dict_demo_source() -> str {
+    if std.os.windows() { "Wiktionary · Datamuse" } else { "Oxford American" }
+}
+
 priv fn dict_demo_ephemeral() -> DictEntry {
     DictEntry {
         status: DictStatus.Ready,
-        source: "Oxford American",
+        source: dict_demo_source(),
         headword: "ephemeral",
         syllables: "e·phem·er·al",
         pronunciation: "əˈfem(ə)rəl",
@@ -89,7 +93,7 @@ priv fn dict_demo_ephemeral() -> DictEntry {
 priv fn dict_demo_serendipity() -> DictEntry {
     DictEntry {
         status: DictStatus.Ready,
-        source: "Oxford American",
+        source: dict_demo_source(),
         headword: "serendipity",
         syllables: "ser·en·dip·i·ty",
         pronunciation: "ˌserənˈdipədē",
@@ -140,7 +144,7 @@ priv fn dict_demo_serendipity() -> DictEntry {
 priv fn dict_demo_perspicacious() -> DictEntry {
     DictEntry {
         status: DictStatus.Ready,
-        source: "Oxford American",
+        source: dict_demo_source(),
         headword: "perspicacious",
         syllables: "per·spi·ca·cious",
         pronunciation: "ˌpərspəˈkāSHəs",
@@ -192,7 +196,7 @@ priv fn dict_demo_perspicacious() -> DictEntry {
 priv fn dict_demo_pansy() -> DictEntry {
     DictEntry {
         status: DictStatus.Ready,
-        source: "Oxford American",
+        source: dict_demo_source(),
         headword: "pansy",
         syllables: "pan·sy",
         pronunciation: "ˈpanzē",

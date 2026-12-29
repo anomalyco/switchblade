@@ -7,11 +7,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <wchar.h>
 #include "switchblade_abi.h"
 
 extern uint64_t blood_ui_post_event(uint64_t, uint64_t, uint64_t, int64_t, int64_t);
 extern bool switchblade_win_source(HWND, char *, size_t, DWORD *);
+extern void switchblade_win_suppress_focus_restore(void);
 
 // Enumerate browser chrome without walking into page contents or opening a debug port.
 
@@ -214,23 +216,38 @@ static DWORD WINAPI tab_worker(void *arg) {
                 if (closing) {
                     if (t->close) IUIAutomationInvokePattern_Invoke(t->close);
                 } else if (SUCCEEDED(IUIAutomationSelectionItemPattern_Select(t->item))) {
-                    if (IsIconic(t->window)) ShowWindowAsync(t->window, SW_RESTORE);
-                    SetForegroundWindow(t->window);
+                    if (!IsHungAppWindow(t->window)) {
+                        (void)AllowSetForegroundWindow(t->pid);
+                        if (IsIconic(t->window)) ShowWindowAsync(t->window, SW_RESTORE);
+                        SetForegroundWindow(t->window);
+                    }
                 }
                 break;
             }
         }
         if (!host) continue;
-        TabList fresh = { .wire = "TABS_V1\n", .bytes = 8, .budget = 2500,
-            .deadline = GetTickCount64() + 5000, .client = client, .walker = walker };
-        if (walker) EnumWindows(tab_enum, (LPARAM)&fresh);
-        Tab old[256];
+        TabList *fresh = calloc(1, sizeof(*fresh));
+        Tab *old = calloc(256, sizeof(*old));
+        if (!fresh || !old) {
+            free(fresh);
+            free(old);
+            continue;
+        }
+        memcpy(fresh->wire, "TABS_V1\n", 8);
+        fresh->bytes = 8;
+        fresh->budget = 2500;
+        fresh->deadline = GetTickCount64() + 5000;
+        fresh->client = client;
+        fresh->walker = walker;
+        if (walker) EnumWindows(tab_enum, (LPARAM)fresh);
         AcquireSRWLockExclusive(&tab_lock);
         unsigned count = tab_snapshot.count;
-        memcpy(old, tab_snapshot.tabs, sizeof(old));
-        tab_snapshot = fresh;
+        if (count > 0) memcpy(old, tab_snapshot.tabs, count * sizeof(*old));
+        tab_snapshot = *fresh;
         ReleaseSRWLockExclusive(&tab_lock);
+        free(fresh);
         for (unsigned i = 0; i < count; i++) tab_drop(&old[i]);
+        free(old);
         blood_ui_post_event(host, SWITCHBLADE_EV_MENU, 0, SWITCHBLADE_MENU_TABS_READY, 0);
     }
 }
@@ -266,6 +283,8 @@ static uint64_t tab_action(uint64_t host, const uint8_t *bundle, uint64_t len, u
     if (!host || !bundle || !len || len >= 128 || !win || !token) return 0;
     AcquireSRWLockExclusive(&tab_lock);
     bool ok = false;
+    HWND target_win = NULL;
+    DWORD target_pid = 0;
     for (unsigned i = 0; i < tab_snapshot.count; i++) {
         const Tab *t = &tab_snapshot.tabs[i];
         if (token == t->token && win == (uintptr_t)t->window && len == strlen(t->exe) && !memcmp(bundle, t->exe, len)) {
@@ -273,11 +292,23 @@ static uint64_t tab_action(uint64_t host, const uint8_t *bundle, uint64_t len, u
             if (close) tab_refresh_host = host;
             tab_closing = close;
             tab_select = token;
+            target_win = t->window;
+            target_pid = t->pid;
             ok = SetEvent(tab_event) != FALSE;
             break;
         }
     }
     ReleaseSRWLockExclusive(&tab_lock);
+    if (ok && !close) {
+        // Suppress panel focus restore and hand foreground to the browser while Switchblade still
+        // owns it, before app_hide runs on_set_visible(0).
+        switchblade_win_suppress_focus_restore();
+        if (target_pid) (void)AllowSetForegroundWindow(target_pid);
+        if (target_win && IsWindow(target_win) && !IsHungAppWindow(target_win)) {
+            if (IsIconic(target_win)) ShowWindowAsync(target_win, SW_RESTORE);
+            (void)SetForegroundWindow(target_win);
+        }
+    }
     return ok;
 }
 
@@ -308,28 +339,32 @@ static void page_release(ActivePage *page) {
 
 static DWORD WINAPI page_worker(void *arg) {
     ActivePage *page = arg;
-    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) {
-        TabList list = { .budget = 400, .deadline = GetTickCount64() + 420, .page_only = true };
+    TabList *list = calloc(1, sizeof(*list));
+    if (list && SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) {
+        list->budget = 400;
+        list->deadline = GetTickCount64() + 420;
+        list->page_only = true;
         if (SUCCEEDED(CoCreateInstance(&CLSID_CUIAutomation8, NULL, CLSCTX_INPROC_SERVER,
-            &IID_IUIAutomation, (void **)&list.client))) {
-            IUIAutomation_get_ControlViewWalker(list.client, &list.walker);
-            if (list.walker) {
-                tab_enum(page->window, (LPARAM)&list);
-                IUIAutomationTreeWalker_Release(list.walker);
+            &IID_IUIAutomation, (void **)&list->client))) {
+            IUIAutomation_get_ControlViewWalker(list->client, &list->walker);
+            if (list->walker) {
+                tab_enum(page->window, (LPARAM)list);
+                IUIAutomationTreeWalker_Release(list->walker);
             }
-            IUIAutomation_Release(list.client);
+            IUIAutomation_Release(list->client);
         }
         CoUninitialize();
-        if (list.url[0] && list.browser) {
+        if (list->url[0] && list->browser) {
             char title[2048] = {0};
             wchar_t label[512];
             if (GetWindowTextW(page->window, label, ARRAYSIZE(label)) > 0) {
                 WideCharToMultiByte(CP_UTF8, 0, label, -1, title, sizeof(title), NULL, NULL);
                 for (char *p = title; *p; p++) if ((unsigned char)*p < 32) *p = ' ';
             }
-            snprintf(page->wire, sizeof(page->wire), "%s\t%s\t%s", list.url, title, list.browser);
+            snprintf(page->wire, sizeof(page->wire), "%s\t%s\t%s", list->url, title, list->browser);
         }
     }
+    free(list);
     page_release(page);
     return 0;
 }

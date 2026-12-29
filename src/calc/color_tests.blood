@@ -207,3 +207,33 @@ test "common CSS named colours parse with exact lowercase matching and work in c
     assert color_rejects("re")
     assert color_rejects("safari")
 }
+
+test "oklch lightness endpoints map to pure black and white regardless of chroma or hue" {
+    let blk = color_answer("oklch(0% 0.2 250)")
+    assert blk.title == "#000000" && blk.copy_text == "#000000"
+    let wht = color_answer("oklch(100% 0.2 250)")
+    assert wht.title == "#FFFFFF" && wht.copy_text == "#FFFFFF"
+    assert color_rgb_is("oklch(0 0 250)", 0, 0, 0, 255)
+    assert color_rgb_is("oklch(1 0 250)", 255, 255, 255, 255)
+    assert color_rgb_is("oklch(100% 0.2 250 / 0.5)", 255, 255, 255, 128)
+    let c_ok = color_answer("oklch(100% 0.2 250) on #767676")
+    let c_wh = color_answer("white on #767676")
+    assert c_ok.copy_text == "4.54:1 (AA)" && c_ok.title == c_wh.title
+}
+
+test "displayed rgba alpha round-trips every alpha byte and preserves contrast grade" {
+    let c = color_answer("#0000006A")
+    assert c.a == 106
+    assert c.rgb_str == "rgba(0, 0, 0, 0.416)"
+    assert color_answer(c.rgb_str).hex == "#0000006A"
+    assert color_answer("#0000006A on white").copy_text == "2.99:1 (Fail)"
+    assert color_answer("${c.rgb_str} on white").copy_text == "2.99:1 (Fail)"
+    assert color_answer("rgba(0, 0, 0, 0.42)").a == 107
+    let i: u64 = 0
+    while i <= 255 {
+        let a = i.to_u8()
+        let txt = color_rgb_text(0, 0, 0, a)
+        assert color_answer(txt).a == a
+        i = i + 1
+    }
+}

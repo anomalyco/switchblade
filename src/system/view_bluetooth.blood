@@ -90,12 +90,12 @@ priv fn bluetooth_empty_headline(bt: BluetoothState, query: str) -> str {
 priv fn bluetooth_empty_message(bt: BluetoothState, query: str, platform: Platform) -> str {
     match bt.status {
         BluetoothStatus.Unsupported => if platform.is_windows() { "No Bluetooth radio detected on this PC" } else { "Bluetooth device controls are not supported on Linux yet" },
-        BluetoothStatus.PowerOff => if platform.is_windows() { "Turn on Bluetooth in Settings or Quick Settings" } else { "Turn on Bluetooth in Control Center or System Settings" },
+        BluetoothStatus.PowerOff => if platform.is_windows() { "Turn on Bluetooth in Windows Settings or Quick Settings" } else { "Turn on Bluetooth in Control Center or System Settings" },
         BluetoothStatus.Loading | BluetoothStatus.Idle => "Reading paired Bluetooth devices",
         _ => if query.len() > 0 {
             "Try another device name or clear your filter"
         } else if platform.is_windows() {
-            "Pair a Bluetooth device in Settings"
+            "Pair a Bluetooth device in Windows Settings"
         } else {
             "Pair a Bluetooth device in System Settings"
         },

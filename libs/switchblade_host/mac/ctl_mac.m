@@ -23,41 +23,28 @@
 
 // ---- Active Browser Tab Capture -------------------------------------------
 
-static const G2BrowserSpec *find_active_browser(pid_t prev_pid, pid_t *out_pid) {
+static const G2BrowserSpec *find_active_browser(pid_t prev_pid, pid_t *out_pid, bool *out_frontmost) {
     if (out_pid) *out_pid = 0;
-    if (prev_pid > 0 && prev_pid != getpid()) {
-        NSRunningApplication *prev = [NSRunningApplication runningApplicationWithProcessIdentifier:prev_pid];
+    if (out_frontmost) *out_frontmost = false;
+    pid_t self_pid = getpid();
+    pid_t focus_pid = (prev_pid > 0 && prev_pid != self_pid) ? prev_pid : 0;
+    if (focus_pid == 0) {
+        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (front && front.processIdentifier > 0 && front.processIdentifier != self_pid) {
+            focus_pid = front.processIdentifier;
+        }
+    }
+    if (focus_pid > 0) {
+        NSRunningApplication *prev = [NSRunningApplication runningApplicationWithProcessIdentifier:focus_pid];
         const G2BrowserSpec *sp = g2_browser_spec_for_bundle(prev.bundleIdentifier);
         if (sp) {
-            if (out_pid) *out_pid = prev_pid;
+            if (out_pid) *out_pid = focus_pid;
+            if (out_frontmost) *out_frontmost = true;
             return sp;
         }
     }
-    // Fall back to the topmost visible on-screen browser window in front-to-back z-order.
-    CFArrayRef wins = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-        kCGNullWindowID);
-    if (!wins) return NULL;
-    const G2BrowserSpec *found = NULL;
-    CFIndex cnt = CFArrayGetCount(wins);
-    for (CFIndex i = 0; i < cnt; i++) {
-        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(wins, i);
-        NSNumber *layer = info[(NSString *)kCGWindowLayer];
-        if (layer && layer.intValue != 0) continue;
-        NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
-        if (!pidNum) continue;
-        pid_t wpid = (pid_t)pidNum.intValue;
-        if (wpid <= 0 || wpid == getpid()) continue;
-        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:wpid];
-        const G2BrowserSpec *sp = g2_browser_spec_for_bundle(app.bundleIdentifier);
-        if (sp) {
-            found = sp;
-            if (out_pid) *out_pid = wpid;
-            break;
-        }
-    }
-    CFRelease(wins);
-    return found;
+    // Fall back to the topmost visible on-screen browser window (not frontmost: never prompt it).
+    return g2_topmost_browser_spec(out_pid);
 }
 
 typedef struct {
@@ -179,10 +166,12 @@ uint64_t gui2_ctl_read_active_browser_tab(pid_t prev_pid, uint8_t *buf, uint64_t
     if (!buf || cap == 0) return 0;
     @autoreleasepool {
         pid_t bpid = 0;
-        const G2BrowserSpec *sp = find_active_browser(prev_pid, &bpid);
+        bool is_frontmost = false;
+        const G2BrowserSpec *sp = find_active_browser(prev_pid, &bpid, &is_frontmost);
         if (!sp) return 0;
         NSString *appName = [NSString stringWithUTF8String:sp->app_name];
-        if (!appName) return 0;
+        NSString *bundleId = [NSString stringWithUTF8String:sp->bundle_id];
+        if (!appName || !bundleId) return 0;
         bool webkit = sp->webkit_syntax;
         if (atomic_exchange(&g_ctl_tab_busy, true)) return 0;
 
@@ -197,18 +186,24 @@ uint64_t gui2_ctl_read_active_browser_tab(pid_t prev_pid, uint8_t *buf, uint64_t
 
                 // 1. Instant AXWebArea URL read (uses existing Accessibility grant, zero Automation prompt).
                 if (!ctl_read_tab_via_ax(bpid, &url, &title, &omnibox)) {
-                    // 2. AppleScript fallback using (character id 9) so browser `tab` class never collides.
+                    // 2. AppleScript fallback: only prompt for the frontmost browser when AX found no
+                    // omnibox URL; background fallback browsers are queried only if already granted.
+                    bool may_prompt = is_frontmost && omnibox.length == 0;
+                    G2AeDecision dec = g2_ae_decide(g2_ae_permission(bundleId, false), may_prompt);
+                    if (dec == G2AeAsk && g2_ae_permission(bundleId, true) == noErr) {
+                        dec = G2AeRun;
+                    }
                     uint64_t elapsed_ms = t0 ? (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / NSEC_PER_MSEC : 0uLL;
                     int script_ms = (elapsed_ms < 600uLL) ? (int)(600uLL - elapsed_ms) : 0;
                     if (script_ms > 500) script_ms = 500;
-                    if (script_ms >= 50) {
+                    if (dec == G2AeRun && script_ms >= 50) {
                         NSString *script = webkit
                             ? [NSString stringWithFormat:
-                                @"tell application \"%@\" to if (count of windows) > 0 then return (URL of current tab of front window) & (character id 9) & (name of current tab of front window)",
-                                appName]
+                                @"tell application id \"%@\" to if (count of windows) > 0 then return (URL of current tab of front window) & (character id 9) & (name of current tab of front window)",
+                                bundleId]
                             : [NSString stringWithFormat:
-                                @"tell application \"%@\" to if (count of windows) > 0 then return (URL of active tab of front window) & (character id 9) & (title of active tab of front window)",
-                                appName];
+                                @"tell application id \"%@\" to if (count of windows) > 0 then return (URL of active tab of front window) & (character id 9) & (title of active tab of front window)",
+                                bundleId];
                         NSString *out = run_osascript_bounded(script, script_ms);
                         for (NSString *line in [(out ?: @"") componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
                             NSString *lowLine = line.lowercaseString;

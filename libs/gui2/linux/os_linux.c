@@ -528,9 +528,8 @@ bool os_lin_mkdir_p_0700(const char *dir) {
     }
     if (errno != EEXIST) return false;
     struct stat st;
-    if (stat(tmp, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
-    (void)chmod(tmp, 0700);
-    return true;
+    // Do not chmod an already-existing directory (e.g. /tmp when --socket /tmp/sb.sock is passed).
+    return stat(tmp, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 bool os_lin_mkdir_parent_0700(const char *file_path) {

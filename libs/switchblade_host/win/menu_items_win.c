@@ -51,6 +51,7 @@
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 // libs/switchblade_host/win/windows_win.c remembers the window the panel was summoned over.
 extern int switchblade_win_menu_target(uint64_t *out_pid, uint64_t *out_hwnd);
+extern DWORD switchblade_win_effective_pid(HWND hwnd);
 
 #define MI_MAX_BYTES         (256u * 1024u)
 #define MI_MAX_ITEMS         1024u
@@ -1068,9 +1069,16 @@ static int mi_msaa_invoke(MiAccItem *leaf) {
 static IUIAutomation *mi_uia_create(IUIAutomationTreeWalker **out_walker) {
     if (out_walker) *out_walker = NULL;
     IUIAutomation *uia = NULL;
-    if (FAILED(CoCreateInstance(&MI_CLSID_CUIAUTOMATION, NULL, CLSCTX_INPROC_SERVER, &MI_IID_IUIAUTOMATION,
-                                (void **)&uia))
-        || !uia) {
+    IUIAutomation2 *uia2 = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_CUIAutomation8, NULL, CLSCTX_INPROC_SERVER,
+                                   &IID_IUIAutomation2, (void **)&uia2)) && uia2) {
+        (void)IUIAutomation2_put_ConnectionTimeout(uia2, 500u);
+        (void)IUIAutomation2_put_TransactionTimeout(uia2, 500u);
+        (void)IUIAutomation2_QueryInterface(uia2, &MI_IID_IUIAUTOMATION, (void **)&uia);
+        IUIAutomation2_Release(uia2);
+    }
+    if (!uia && (FAILED(CoCreateInstance(&MI_CLSID_CUIAUTOMATION, NULL, CLSCTX_INPROC_SERVER,
+                                         &MI_IID_IUIAUTOMATION, (void **)&uia)) || !uia)) {
         return NULL;
     }
     if (out_walker) {
@@ -1279,8 +1287,8 @@ static int mi_capture_target(MiTargetState *out) {
     if (pid == GetCurrentProcessId()) return 0;
     HWND hwnd = (HWND)(uintptr_t)hwnd64;
     if (!IsWindow(hwnd) || GetAncestor(hwnd, GA_ROOT) != hwnd) return 0;
-    DWORD win_pid = 0u;
-    (void)GetWindowThreadProcessId(hwnd, &win_pid);
+    // switchblade_win_menu_target unwraps UWP ApplicationFrameWindow to its CoreWindow PID.
+    DWORD win_pid = switchblade_win_effective_pid(hwnd);
     if (win_pid != pid || !IsWindowVisible(hwnd)) return 0;
 
     memset(out, 0, sizeof(*out));
@@ -1476,8 +1484,7 @@ static int mi_target_still_matches(const MiPressSpec *spec) {
     if (!spec) return 0;
     if (spec->pid == GetCurrentProcessId()) return 0;
     if (!IsWindow(spec->hwnd) || GetAncestor(spec->hwnd, GA_ROOT) != spec->hwnd) return 0;
-    DWORD pid = 0u;
-    (void)GetWindowThreadProcessId(spec->hwnd, &pid);
+    DWORD pid = switchblade_win_effective_pid(spec->hwnd);
     if (pid != spec->pid) return 0;
     wchar_t cls[MI_CLASS_CAP];
     cls[0] = 0;

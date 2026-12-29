@@ -70,7 +70,7 @@ pub fn ViewMode.parse(raw: str) -> Option<ViewMode> {
         "processes" | "proc" | "procs" | "kill" => .Some(ViewMode.Processes), "weather" => .Some(ViewMode.Weather),
         "dictionary" | "dict" | "define" | "thesaurus" | "etymology" | "etym" => .Some(ViewMode.Dictionary),
         "timers" | "timer" | "countdown" => .Some(ViewMode.Timers), "tabs" | "tab" => .Some(ViewMode.Tabs),
-        "windows" | "window" | "win" | "switcher" => .Some(ViewMode.Windows),"menu_items" | "menu-items" | "menuitems" => .Some(ViewMode.MenuItems),
+        "windows" | "window" | "win" | "switcher" => .Some(ViewMode.Windows),"menu_items" | "menu-items" | "menuitems" | "menus" | "menu" => .Some(ViewMode.MenuItems),
         "calc-history" | "calc_history" | "calchistory" => .Some(ViewMode.CalcHistory),
         "schedule" | "calendar" | "cal" => .Some(ViewMode.Schedule), "contacts" | "contact" | "people" | "addressbook" => .Some(ViewMode.Contacts), "monitor" | "system-monitor" | "system_monitor" | "sysmon" => .Some(ViewMode.SystemMonitor), "translate" | "translator" | "translation" => .Some(ViewMode.Translate), "chat" | "opencode" | "ask" => .Some(ViewMode.Chat),
         "storage" | "disk" => .Some(ViewMode.Storage),
@@ -601,7 +601,7 @@ priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppService
             let links = merge_quicklinks_tsv(load_quicklinks_tsv_raw(home))
             let snips = load_snippet_store(home)
             let rates = rates_decode_cache_tsv(load_rates_cache_tsv(home)).table
-            let ctx = RootQueryContext { now_s: now_epoch_s(), tz_offset_s: 0, limit: ctl_search_limit(req), dt_memo: memo }
+            let ctx = RootQueryContext { now_s: now_epoch_s(), tz_offset_s: host_tz_offset_s(), limit: ctl_search_limit(req), dt_memo: memo }
             let rows = build_root_rows_borrowed(
                 CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [],
                 links, snips.items, [], [], [], [], [], rates, UsageStore.new(), OverrideStore.new(), q, SearchScope.Root, ctx,
@@ -611,7 +611,8 @@ priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppService
         ControlOp.Inspect | ControlOp.Screenshot | ControlOp.LogsTail | ControlOp.Quit
             | ControlOp.Show | ControlOp.Hide | ControlOp.Pin | ControlOp.Reload | ControlOp.ReloadShaders | ControlOp.DevSet
             | ControlOp.Mode | ControlOp.Toast | ControlOp.Run | ControlOp.Unknown => {
-            ctl_err_json("Switchblade is not running — launch Switchblade.app or --headless-daemon to run '$op_str'")
+            let app = if std.os.macos() { "Switchblade.app" } else { "Switchblade" }
+            ctl_err_json("Switchblade is not running — launch $app or --headless-daemon to run '$op_str'")
         }
     }
 }

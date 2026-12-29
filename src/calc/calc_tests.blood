@@ -347,3 +347,34 @@ test "magnitude, radix tail, what-percent, and percent-change keyword dispatch e
     assert calc_is_none("percentfrom 80 to 100")
     assert calc_is_none("% change from")
 }
+
+test "parentheses preserve percentage semantics for grouping and phrases" {
+    assert calc_matches("150 - 20%", "120", "150 - 20%")
+    assert calc_matches("150 - (20%)", "120", "150 - (20%)")
+    assert calc_matches("150 - 0.2", "149.8", "150 - 0.2")
+    assert calc_matches("150 - (0.2)", "149.8", "150 - (0.2)")
+    assert calc_matches("50% + 25%", "0.75", "50% + 25%")
+    assert calc_matches("(50%) + 25%", "0.75", "(50%) + 25%")
+    assert calc_matches("150 - (10% + 10%)", "120", "150 - (10% + 10%)")
+    assert calc_matches("150 - (10 + 10%)", "139", "150 - (10 + 10%)")
+    assert calc_matches("(20%) off 150", "120", "(20%) off 150")
+    assert calc_matches("(20%) of 150", "30", "(20%) of 150")
+    assert calc_matches("10 + (15% of 80)", "22", "10 + (15% of 80)")
+    assert calc_matches("increase 80 by (25%)", "100", "increase 80 by (25%)")
+}
+
+test "base conversions preserve exact 64-bit integer literals above 2^53" {
+    assert calc_matches("0x1FFFFFFFFFFFFF to octal", "0o377777777777777777", "0x1FFFFFFFFFFFFF to octal")
+    assert calc_matches("0x20000000000000 to octal", "0o400000000000000000", "0x20000000000000 to octal")
+    assert calc_matches("0x20000000000001 to octal", "0o400000000000000001", "0x20000000000001 to octal")
+    assert calc_matches("0x20000000000001 in hex", "0x20000000000001", "0x20000000000001 in hex")
+    assert calc_matches("0x20000000000001 in dec", "9007199254740993", "0x20000000000001 in dec")
+    assert calc_matches("-0x20000000000001 to octal", "-0o400000000000000001", "-0x20000000000001 to octal")
+    assert calc_matches("9007199254740993 in hex", "0x20000000000001", "9007199254740993 in hex")
+    assert calc_matches("0xFFFFFFFFFFFFFFFF in dec", "18446744073709551615", "0xFFFFFFFFFFFFFFFF in dec")
+    assert calc_matches("0xFFFFFFFFFFFFFFFF to octal", "0o1777777777777777777777", "0xFFFFFFFFFFFFFFFF to octal")
+    assert calc_matches("-0 in hex", "0x0", "-0 in hex")
+    assert calc_is_none("0x10000000000000000 in hex")
+    assert calc_is_none("18446744073709551616 in hex")
+    assert calc_is_none("(0x20000000000000 + 1) to octal")
+}

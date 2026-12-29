@@ -157,6 +157,9 @@ void sb_icon_draw_sf_symbol(cairo_t *cr, const char *name, uint32_t px_w, uint32
         cairo_line_to(cr, 6.5, 14.0); cairo_line_to(cr, 10.0, 11.0); cairo_close_path(cr);
         cairo_fill(cr);
         cairo_move_to(cr, 12.0, 14.0); cairo_line_to(cr, 12.0, 20.5); cairo_stroke(cr);
+        if (sym_has(name, "slash")) {
+            cairo_move_to(cr, 4.5, 4.5); cairo_line_to(cr, 19.5, 19.5); cairo_stroke(cr);
+        }
     } else if (sym_has(name, "magnifyingglass")) {
         cairo_arc(cr, 10.5, 10.5, 6.2, 0, 2.0 * pi); cairo_stroke(cr);
         cairo_move_to(cr, 15.2, 15.2); cairo_line_to(cr, 20.0, 20.0); cairo_stroke(cr);
@@ -188,6 +191,15 @@ void sb_icon_draw_sf_symbol(cairo_t *cr, const char *name, uint32_t px_w, uint32
         cairo_move_to(cr, 12.0, 13.6); cairo_line_to(cr, 12.0, 9.5); cairo_stroke(cr);
         cairo_move_to(cr, 9.6, 4.2); cairo_line_to(cr, 14.4, 4.2); cairo_stroke(cr);
         cairo_move_to(cr, 12.0, 4.2); cairo_line_to(cr, 12.0, 6.2); cairo_stroke(cr);
+    } else if (sym_has(name, "arrow.clockwise") || sym_has(name, "arrow.counterclockwise") || sym_has(name, "arrow.triangle.2.circlepath")) {
+        bool ccw = sym_has(name, "counterclockwise");
+        if (ccw) {
+            cairo_arc(cr, 12.0, 12.0, 7.2, -0.65 * pi, 1.05 * pi); cairo_stroke(cr);
+            cairo_move_to(cr, 5.2, 6.2); cairo_line_to(cr, 5.2, 10.6); cairo_line_to(cr, 9.6, 10.6); cairo_stroke(cr);
+        } else {
+            cairo_arc(cr, 12.0, 12.0, 7.2, -0.05 * pi, 1.65 * pi); cairo_stroke(cr);
+            cairo_move_to(cr, 14.4, 10.6); cairo_line_to(cr, 18.8, 10.6); cairo_line_to(cr, 18.8, 6.2); cairo_stroke(cr);
+        }
     } else if (sym_has(name, "clock")) {
         cairo_arc(cr, 12.0, 12.0, 8.8, 0, 2.0 * pi); cairo_stroke(cr);
         cairo_move_to(cr, 12.0, 7.0); cairo_line_to(cr, 12.0, 12.0); cairo_line_to(cr, 15.8, 14.2);
@@ -223,6 +235,9 @@ void sb_icon_draw_sf_symbol(cairo_t *cr, const char *name, uint32_t px_w, uint32
         cairo_curve_to(cr, 17.8, 17.8, 6.2, 17.8, 3.0, 12.0);
         cairo_stroke(cr);
         cairo_arc(cr, 12.0, 12.0, 2.8, 0, 2.0 * pi); cairo_fill(cr);
+        if (sym_has(name, "slash")) {
+            cairo_move_to(cr, 4.5, 4.5); cairo_line_to(cr, 19.5, 19.5); cairo_stroke(cr);
+        }
     } else if (sym_has(name, "doc.on.doc")) {
         sb_icon_cairo_rrect(cr, 8.0, 6.0, 11.5, 14.5, 2.0); cairo_stroke(cr);
         cairo_move_to(cr, 6.0, 17.0); cairo_line_to(cr, 4.8, 17.0);
@@ -236,21 +251,65 @@ void sb_icon_draw_sf_symbol(cairo_t *cr, const char *name, uint32_t px_w, uint32
         sb_icon_cairo_rrect(cr, 7.4, 4.0, 12.6, 12.6, 2.2); cairo_stroke(cr);
         sb_icon_cairo_rrect(cr, 4.0, 7.4, 12.6, 12.6, 2.2); cairo_stroke(cr);
     } else if (sym_has(name, "textformat") || sym_has(name, "character") || sym_has(name, "pencil")) {
-        cairo_move_to(cr, 5.5, 18.0); cairo_line_to(cr, 10.5, 6.0); cairo_line_to(cr, 15.5, 18.0);
-        cairo_move_to(cr, 7.2, 14.2); cairo_line_to(cr, 13.8, 14.2);
-        cairo_move_to(cr, 17.5, 12.0); cairo_line_to(cr, 20.5, 18.0);
+        // Crisp "Aa" glyph pair
+        cairo_move_to(cr, 3.8, 18.0); cairo_line_to(cr, 8.6, 6.2); cairo_line_to(cr, 13.4, 18.0);
+        cairo_move_to(cr, 5.4, 14.2); cairo_line_to(cr, 11.8, 14.2);
         cairo_stroke(cr);
+        cairo_arc(cr, 17.6, 15.2, 2.7, 0, 2.0 * pi); cairo_stroke(cr);
+        cairo_move_to(cr, 20.3, 12.2); cairo_line_to(cr, 20.3, 18.0); cairo_stroke(cr);
     } else if (sym_has(name, "doc")) {
         sb_icon_cairo_rrect(cr, 5.5, 3.5, 13.0, 17.0, 2.2); cairo_stroke(cr);
         cairo_move_to(cr, 8.5, 9.0); cairo_line_to(cr, 15.5, 9.0);
         cairo_move_to(cr, 8.5, 12.8); cairo_line_to(cr, 15.5, 12.8);
         cairo_move_to(cr, 8.5, 16.5); cairo_line_to(cr, 13.0, 16.5);
         cairo_stroke(cr);
-    } else if (sym_has(name, "cloud") || sym_has(name, "sun") || sym_has(name, "moon")) {
-        cairo_arc(cr, 9.5, 14.0, 4.2, 0.5 * pi, 1.5 * pi);
-        cairo_arc(cr, 13.0, 11.5, 4.8, 1.0 * pi, 2.0 * pi);
-        cairo_arc(cr, 16.5, 14.5, 3.6, -0.5 * pi, 0.5 * pi);
+    } else if (sym_has(name, "cloud")) {
+        if (sym_has(name, "sun")) {
+            cairo_arc(cr, 16.2, 8.2, 3.2, -0.95 * pi, 0.35 * pi); cairo_stroke(cr);
+            cairo_move_to(cr, 16.2, 2.8); cairo_line_to(cr, 16.2, 3.9);
+            cairo_move_to(cr, 20.2, 4.4); cairo_line_to(cr, 19.4, 5.2);
+            cairo_move_to(cr, 21.6, 8.2); cairo_line_to(cr, 20.5, 8.2);
+            cairo_stroke(cr);
+        }
+        bool precip = sym_has(name, "rain") || sym_has(name, "drizzle") || sym_has(name, "sleet") ||
+                      sym_has(name, "snow") || sym_has(name, "bolt") || sym_has(name, "fog");
+        double cy = precip ? -2.0 : 0.0;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, 8.8, 14.2 + cy, 3.8, 0.5 * pi, 1.5 * pi);
+        cairo_arc(cr, 12.2, 11.6 + cy, 4.4, 1.0 * pi, 2.0 * pi);
+        cairo_arc(cr, 15.8, 14.6 + cy, 3.4, -0.5 * pi, 0.5 * pi);
         cairo_close_path(cr); cairo_stroke(cr);
+        if (sym_has(name, "bolt")) {
+            cairo_move_to(cr, 12.6, 16.2); cairo_line_to(cr, 10.2, 19.0);
+            cairo_line_to(cr, 12.8, 19.0); cairo_line_to(cr, 11.2, 21.8); cairo_stroke(cr);
+        } else if (sym_has(name, "rain") || sym_has(name, "drizzle") || sym_has(name, "sleet")) {
+            for (int i = 0; i < 3; i++) {
+                double rx = 8.4 + i * 3.8;
+                cairo_move_to(cr, rx, 17.6); cairo_line_to(cr, rx - 1.0, 20.4);
+            }
+            cairo_stroke(cr);
+        } else if (sym_has(name, "snow")) {
+            for (int i = 0; i < 3; i++) {
+                cairo_arc(cr, 8.4 + i * 3.8, 19.0, 1.05, 0, 2.0 * pi); cairo_fill(cr);
+            }
+        } else if (sym_has(name, "fog")) {
+            cairo_move_to(cr, 6.0, 18.2); cairo_line_to(cr, 18.0, 18.2);
+            cairo_move_to(cr, 7.8, 20.8); cairo_line_to(cr, 16.2, 20.8); cairo_stroke(cr);
+        }
+    } else if (sym_has(name, "sun")) {
+        cairo_arc(cr, 12.0, 12.0, 4.4, 0, 2.0 * pi);
+        if (sym_has(name, "fill")) cairo_fill(cr); else cairo_stroke(cr);
+        for (int i = 0; i < 8; i++) {
+            double a = i * pi * 0.25;
+            cairo_move_to(cr, 12.0 + cos(a) * 6.8, 12.0 + sin(a) * 6.8);
+            cairo_line_to(cr, 12.0 + cos(a) * 9.2, 12.0 + sin(a) * 9.2);
+        }
+        cairo_stroke(cr);
+    } else if (sym_has(name, "moon")) {
+        cairo_arc(cr, 12.2, 12.0, 7.2, 0.22 * pi, 1.62 * pi);
+        cairo_arc_negative(cr, 15.4, 9.8, 5.8, 1.42 * pi, 0.38 * pi);
+        cairo_close_path(cr);
+        if (sym_has(name, "fill")) cairo_fill(cr); else cairo_stroke(cr);
     } else if (sym_has(name, "cpu")) {
         sb_icon_cairo_rrect(cr, 6.5, 6.5, 11.0, 11.0, 2.0); cairo_stroke(cr);
         sb_icon_cairo_rrect(cr, 9.5, 9.5, 5.0, 5.0, 0.8); cairo_fill(cr);
@@ -384,6 +443,103 @@ void sb_icon_draw_sf_symbol(cairo_t *cr, const char *name, uint32_t px_w, uint32
         cairo_move_to(cr, 8.2, 3.8); cairo_line_to(cr, 8.2, 20.2);
         cairo_move_to(cr, 10.6, 8.4); cairo_line_to(cr, 16.0, 8.4);
         cairo_move_to(cr, 10.6, 12.0); cairo_line_to(cr, 14.8, 12.0);
+        cairo_stroke(cr);
+    } else if (sym_has(name, "arrow.down.circle") || sym_has(name, "square.and.arrow.down")) {
+        cairo_arc(cr, 12.0, 12.0, 8.6, 0, 2.0 * pi); cairo_stroke(cr);
+        cairo_move_to(cr, 12.0, 7.6); cairo_line_to(cr, 12.0, 16.0);
+        cairo_move_to(cr, 8.6, 12.8); cairo_line_to(cr, 12.0, 16.2); cairo_line_to(cr, 15.4, 12.8);
+        cairo_stroke(cr);
+    } else if (sym_has(name, "arrow.up.and.down")) {
+        cairo_move_to(cr, 12.0, 4.5); cairo_line_to(cr, 12.0, 19.5);
+        cairo_move_to(cr, 8.5, 8.0); cairo_line_to(cr, 12.0, 4.5); cairo_line_to(cr, 15.5, 8.0);
+        cairo_move_to(cr, 8.5, 16.0); cairo_line_to(cr, 12.0, 19.5); cairo_line_to(cr, 15.5, 16.0);
+        cairo_stroke(cr);
+    } else if (sym_has(name, "arrow.left.arrow.right")) {
+        cairo_move_to(cr, 5.0, 8.5); cairo_line_to(cr, 19.0, 8.5);
+        cairo_move_to(cr, 15.2, 5.0); cairo_line_to(cr, 19.0, 8.5); cairo_line_to(cr, 15.2, 12.0);
+        cairo_move_to(cr, 19.0, 15.5); cairo_line_to(cr, 5.0, 15.5);
+        cairo_move_to(cr, 8.8, 12.0); cairo_line_to(cr, 5.0, 15.5); cairo_line_to(cr, 8.8, 19.0);
+        cairo_stroke(cr);
+    } else if (sym_has(name, "arrow.turn.down.right")) {
+        cairo_move_to(cr, 6.0, 5.5); cairo_line_to(cr, 6.0, 14.5); cairo_line_to(cr, 18.5, 14.5);
+        cairo_move_to(cr, 14.2, 10.2); cairo_line_to(cr, 18.5, 14.5); cairo_line_to(cr, 14.2, 18.8);
+        cairo_stroke(cr);
+    } else if (sym_eq(name, "return") || sym_has(name, "return.")) {
+        cairo_move_to(cr, 18.5, 6.0); cairo_line_to(cr, 18.5, 14.0); cairo_line_to(cr, 5.5, 14.0);
+        cairo_move_to(cr, 9.8, 9.7); cairo_line_to(cr, 5.5, 14.0); cairo_line_to(cr, 9.8, 18.3);
+        cairo_stroke(cr);
+    } else if (sym_has(name, "bolt")) {
+        cairo_move_to(cr, 13.5, 3.0); cairo_line_to(cr, 6.0, 13.2); cairo_line_to(cr, 11.6, 13.2);
+        cairo_line_to(cr, 10.4, 21.0); cairo_line_to(cr, 18.0, 10.8); cairo_line_to(cr, 12.4, 10.8);
+        cairo_close_path(cr);
+        if (sym_has(name, "fill")) cairo_fill(cr); else cairo_stroke(cr);
+        if (sym_has(name, "slash")) {
+            cairo_move_to(cr, 4.5, 4.5); cairo_line_to(cr, 19.5, 19.5); cairo_stroke(cr);
+        }
+    } else if (sym_has(name, "location")) {
+        cairo_move_to(cr, 20.0, 4.0); cairo_line_to(cr, 13.2, 20.2);
+        cairo_line_to(cr, 10.6, 13.4); cairo_line_to(cr, 3.8, 10.8); cairo_close_path(cr);
+        if (sym_has(name, "fill")) cairo_fill(cr); else cairo_stroke(cr);
+    } else if (sym_has(name, "paintpalette") || sym_has(name, "paintbrush")) {
+        cairo_arc(cr, 12.0, 12.0, 8.2, 0.25 * pi, 1.95 * pi);
+        cairo_curve_to(cr, 20.0, 14.5, 16.0, 14.2, 15.2, 16.2);
+        cairo_curve_to(cr, 14.6, 17.8, 16.2, 19.2, 13.5, 19.8);
+        cairo_close_path(cr); cairo_stroke(cr);
+        cairo_arc(cr, 8.2, 11.2, 1.25, 0, 2.0 * pi); cairo_fill(cr);
+        cairo_arc(cr, 10.6, 7.6, 1.25, 0, 2.0 * pi); cairo_fill(cr);
+        cairo_arc(cr, 15.0, 8.0, 1.25, 0, 2.0 * pi); cairo_fill(cr);
+        cairo_arc(cr, 8.8, 15.2, 1.25, 0, 2.0 * pi); cairo_fill(cr);
+    } else if (sym_has(name, "rectangle.split")) {
+        sb_icon_cairo_rrect(cr, 3.5, 5.5, 7.2, 13.0, 1.8); cairo_stroke(cr);
+        sb_icon_cairo_rrect(cr, 13.3, 5.5, 7.2, 13.0, 1.8); cairo_stroke(cr);
+    } else if (sym_has(name, "rectangle.expand")) {
+        sb_icon_cairo_rrect(cr, 4.0, 7.5, 16.0, 9.0, 2.0); cairo_stroke(cr);
+        cairo_move_to(cr, 9.2, 4.8); cairo_line_to(cr, 12.0, 2.6); cairo_line_to(cr, 14.8, 4.8);
+        cairo_move_to(cr, 9.2, 19.2); cairo_line_to(cr, 12.0, 21.4); cairo_line_to(cr, 14.8, 19.2);
+        cairo_stroke(cr);
+    } else if (sym_has(name, "tray")) {
+        cairo_move_to(cr, 4.0, 13.5); cairo_line_to(cr, 6.2, 5.5); cairo_line_to(cr, 17.8, 5.5);
+        cairo_line_to(cr, 20.0, 13.5); cairo_line_to(cr, 20.0, 18.8); cairo_line_to(cr, 4.0, 18.8);
+        cairo_close_path(cr);
+        cairo_move_to(cr, 4.0, 13.5); cairo_line_to(cr, 8.8, 13.5); cairo_line_to(cr, 10.0, 15.8);
+        cairo_line_to(cr, 14.0, 15.8); cairo_line_to(cr, 15.2, 13.5); cairo_line_to(cr, 20.0, 13.5);
+        cairo_move_to(cr, 8.5, 9.0); cairo_line_to(cr, 15.5, 9.0);
+        cairo_stroke(cr);
+    } else if (sym_has(name, "hand.raised")) {
+        cairo_arc(cr, 12.0, 12.0, 8.2, 0, 2.0 * pi); cairo_stroke(cr);
+        cairo_move_to(cr, 6.2, 6.2); cairo_line_to(cr, 17.8, 17.8); cairo_stroke(cr);
+    } else if (sym_has(name, "internaldrive") || sym_has(name, "externaldrive")) {
+        sb_icon_cairo_rrect(cr, 3.5, 7.0, 17.0, 10.0, 2.2); cairo_stroke(cr);
+        cairo_move_to(cr, 3.5, 13.0); cairo_line_to(cr, 20.5, 13.0); cairo_stroke(cr);
+        cairo_arc(cr, 17.0, 15.0, 1.0, 0, 2.0 * pi); cairo_fill(cr);
+    } else if (sym_has(name, "server.rack")) {
+        sb_icon_cairo_rrect(cr, 4.0, 4.5, 16.0, 6.0, 1.5); cairo_stroke(cr);
+        sb_icon_cairo_rrect(cr, 4.0, 13.5, 16.0, 6.0, 1.5); cairo_stroke(cr);
+        cairo_arc(cr, 7.5, 7.5, 1.0, 0, 2.0 * pi); cairo_fill(cr);
+        cairo_arc(cr, 7.5, 16.5, 1.0, 0, 2.0 * pi); cairo_fill(cr);
+    } else if (sym_eq(name, "key") || sym_has(name, "key.")) {
+        cairo_arc(cr, 8.5, 14.5, 4.0, 0, 2.0 * pi); cairo_stroke(cr);
+        cairo_move_to(cr, 11.4, 11.6); cairo_line_to(cr, 19.0, 4.0);
+        cairo_move_to(cr, 16.2, 6.8); cairo_line_to(cr, 18.8, 9.4);
+        cairo_move_to(cr, 14.0, 9.0); cairo_line_to(cr, 16.0, 11.0);
+        cairo_stroke(cr);
+    } else if (sym_has(name, "signature")) {
+        cairo_move_to(cr, 4.0, 17.0);
+        cairo_curve_to(cr, 6.5, 10.0, 9.5, 5.5, 10.8, 7.5);
+        cairo_curve_to(cr, 12.0, 9.5, 8.0, 16.5, 10.5, 16.5);
+        cairo_curve_to(cr, 12.5, 16.5, 13.8, 12.0, 15.2, 14.0);
+        cairo_curve_to(cr, 16.2, 15.5, 17.5, 15.5, 20.0, 15.0);
+        cairo_stroke(cr);
+    } else if (sym_has(name, "ladybug") || sym_has(name, "ant")) {
+        cairo_arc(cr, 12.0, 13.5, 5.2, 0, 2.0 * pi); cairo_stroke(cr);
+        cairo_arc(cr, 12.0, 7.2, 2.4, pi, 2.0 * pi); cairo_fill(cr);
+        cairo_move_to(cr, 12.0, 8.3); cairo_line_to(cr, 12.0, 18.7);
+        cairo_move_to(cr, 4.2, 10.5); cairo_line_to(cr, 7.2, 11.8);
+        cairo_move_to(cr, 19.8, 10.5); cairo_line_to(cr, 16.8, 11.8);
+        cairo_move_to(cr, 3.8, 14.0); cairo_line_to(cr, 6.8, 14.0);
+        cairo_move_to(cr, 20.2, 14.0); cairo_line_to(cr, 17.2, 14.0);
+        cairo_move_to(cr, 4.5, 17.5); cairo_line_to(cr, 7.4, 16.0);
+        cairo_move_to(cr, 19.5, 17.5); cairo_line_to(cr, 16.6, 16.0);
         cairo_stroke(cr);
     } else {
         // Clean rounded diamond fallback for any unmapped symbol

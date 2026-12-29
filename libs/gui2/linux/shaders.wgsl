@@ -804,10 +804,52 @@ fn fs_frosted(in: FrostedVOut) -> @location(0) vec4<f32> {
     let half_sz = frost_u.rect.zw * 0.5;
     let p = in.pt - center;
     let aa = 0.75 / max(frost_u.scale, 1.0);
-    let d = sdf_rrect(p, half_sz, frost_u.radius, frost_u.squircle != 0u);
-    let cov = g2_rrect_cov(d, p, half_sz, frost_u.radius, aa) * clamp(frost_u.alpha, 0.0, 1.0);
+    let grad_mode = (frost_u.squircle >> 1u) & 3u;
+    let d = sdf_rrect(p, half_sz, frost_u.radius, (frost_u.squircle & 1u) != 0u);
+    let base_cov = g2_rrect_cov(d, p, half_sz, frost_u.radius, aa);
+    let vp = max(frost_u.viewport, vec2<f32>(1.0));
+    let uv = clamp(in.pt / vp, vec2<f32>(0.0), vec2<f32>(1.0));
+    if (grad_mode != 0u) {
+        // Progressive directional scroll-edge blur + fade (1 = down/footer, 2 = up/header),
+        // matching Metal's fs_frosted grad_mode so list edges never show a hard-clipped rectangle.
+        let t_raw = clamp((in.pt.y - frost_u.rect.y) / max(frost_u.rect.w, 1.0), 0.0, 1.0);
+        let t = select(t_raw, 1.0 - t_raw, grad_mode == 2u);
+        let chrome = frost_u.rect.w > 28.0;
+        let side = vec2<f32>(in.pt.x - frost_u.rect.x, frost_u.rect.x + frost_u.rect.z - in.pt.x);
+        var mask = base_cov * smoothstep(0.0, 8.0, min(side.x, side.y))
+                            * smoothstep(1.0, 6.0, (1.0 - t) * frost_u.rect.w);
+        if (chrome) {
+            let vp_c = frost_u.viewport * 0.5;
+            let panel_d = sdf_rrect(in.pt - vp_c, max(vp_c - vec2<f32>(2.0), vec2<f32>(1.0)), 20.0, true);
+            mask = mask * clamp(0.5 - panel_d / (2.0 * aa), 0.0, 1.0);
+        }
+        let ramp = select(t * t, smoothstep(0.0, 0.74, t), chrome);
+        let fa = clamp(frost_u.alpha, 0.0, 1.0);
+        var veil = 0.0;
+        if (chrome) {
+            let transmission = pow(1.0 - smoothstep(0.0, 0.76, t), 2.85);
+            veil = (1.0 - transmission) * fa;
+            if (grad_mode == 2u) {
+                veil = mix(veil, 1.0, smoothstep(0.20, 0.39, t));
+            }
+        }
+        let gk = mask * max(ramp * fa, veil);
+        if (gk <= 0.0005) { discard; }
+        var b = textureSampleLevel(frost_src, frost_samp, uv, 0.0);
+        if (chrome) {
+            // Sample the clear outer edge of the band (away from left-column app icons) as the glass veil.
+            let outer_y = select(frost_u.rect.y + frost_u.rect.w - 1.5, frost_u.rect.y + 1.5, grad_mode == 2u);
+            let g0 = textureSampleLevel(frost_src, frost_samp, clamp(vec2<f32>(frost_u.rect.x + frost_u.rect.z * 0.5, outer_y) / vp, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+            let g1 = textureSampleLevel(frost_src, frost_samp, clamp(vec2<f32>(frost_u.rect.x + frost_u.rect.z - min(6.0, half_sz.x), outer_y) / vp, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+            let g2 = textureSampleLevel(frost_src, frost_samp, clamp(vec2<f32>(frost_u.rect.x + min(6.0, half_sz.x), outer_y) / vp, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+            // Component-wise median rejects a bright icon bleeding into one edge sample.
+            let glass = max(min(g0, g1), min(max(g0, g1), g2));
+            b = mix(b, glass, veil);
+        }
+        return vec4<f32>(b.rgb * gk, gk);
+    }
+    let cov = base_cov * clamp(frost_u.alpha, 0.0, 1.0);
     if (cov <= 0.002) { discard; }
-    let uv = clamp(in.pt / max(frost_u.viewport, vec2<f32>(1.0)), vec2<f32>(0.0), vec2<f32>(1.0));
-    let b = textureSample(frost_src, frost_samp, uv);
+    let b = textureSampleLevel(frost_src, frost_samp, uv, 0.0);
     return vec4<f32>(b.rgb * cov, cov);
 }

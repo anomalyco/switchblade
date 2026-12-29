@@ -67,6 +67,7 @@ test "kinds, alphabetical order, the conflict count and the note under the list"
     assert hotkeys_tab_note([rows[0].clone()], "", "⌘K") == "1 hotkey shares its keys with another, so only one of them works"
     let summon_clash: Vec<HotkeyListRow> = [HotkeyListRow { key: "cmd:emoji", title: "Emoji", label: "⌥Space", conflict: SUMMON_HOTKEY_TITLE }]
     assert hotkeys_tab_note(summon_clash, "Emoji", "⌘K") == "1 hotkey uses the Summon Hotkey's keys, so only one of them works"
+    assert hotkeys_tab_note(rows, "Emoji", "Ctrl+K") == "3 hotkeys share their keys with another, so only one of each works"
     assert hotkeys_tab_note([rows[1].clone()], "", "⌘K") == ""
     assert hotkeys_tab_note([], "", "⌘K") == "Press ⌘K on an app or command and choose Configure Hotkey to add one"
 }
@@ -129,7 +130,7 @@ test "conflicting chords show on both rows, on the Summon Hotkey row, in the not
             assert hk_find(snap, "hotkey:remove:1") is .Some(UiElement { role: UiRole.Button, shortcut: "⌘⌫", .. })
             let text = bytes_into_str(vs.text)
             assert std.text.contains(text, "Same keys as Emoji") && std.text.contains(text, "Same keys as Summon Switchblade")
-            assert std.text.contains(text, "3 hotkeys share their keys with another") && std.text.contains(text, "Change Hotkey") && std.text.contains(text, "Delete Hotkey")
+            assert std.text.contains(text, "4 hotkeys share their keys with another") && std.text.contains(text, "Change Hotkey") && std.text.contains(text, "Delete Hotkey")
         }
     }
 }

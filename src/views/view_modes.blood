@@ -34,7 +34,9 @@ priv fn cam_device_label(cam: CameraState, toast: str) -> str {
 /// The Camera view's bottom-left camera switcher pill, sized in three steps to a label of
 /// `label_len` bytes; draw and hit-test share it.
 priv fn cam_device_pill_rect(label_len: u64) -> ui.Rect {
-    let w: f32 = if label_len > 26 { 290.0 } else if label_len > 14 { 236.0 } else { 154.0 }
+    let w: f32 = if std.os.windows() {
+        snap_half_pt(std.num.clamp(42.0 + label_len.to_f32() * 6.9, 96.0, 290.0))
+    } else if label_len > 26 { 290.0 } else if label_len > 14 { 236.0 } else { 154.0 }
     ui.Rect { x: 14.0, y: PANEL_H - 44.0, w, h: 30.0 }
 }
 
@@ -188,14 +190,15 @@ priv fn render_emoji_view(
             EmptyState { symbol: "plus.square.on.square", headline: "Add these emoji to your combo", message: "Press ↵ to append them to the draft above" }
         } else {
             let rem = EmojiDraftState.remaining(draft)
+            let save_key = if vs.linux_keys { "Ctrl+↵" } else { "⌘↵" }
             let msg = if rem == 0 {
-                "Press ⌘↵ to save it, or remove an emoji first"
+                "Press $save_key to save it, or remove an emoji first"
             } else if draft.items.len() == 0 {
                 "Paste up to ${EMOJI_COMBO_MAX_GLYPHS} emoji to add them"
             } else if rem == 1 {
-                "Only 1 slot left — trim the search or press ⌘↵ to save"
+                "Only 1 slot left — trim the search or press $save_key to save"
             } else {
-                "Only $rem slots left — trim the search or press ⌘↵ to save"
+                "Only $rem slots left — trim the search or press $save_key to save"
             }
             EmptyState { symbol: if rem == 0 { "checkmark.circle" } else { "plus.square.on.square" }, headline: "Combo holds up to ${EMOJI_COMBO_MAX_GLYPHS} emoji", message: msg }
         }
@@ -385,25 +388,38 @@ priv fn render_camera_view(
     let dev_r = cam_device_pill_rect(left_txt.len())
     vm_emit_cam_pill(mut vs, dev_r, 15.0, full_clip)
     view_emit_icon(mut vs, dev_r.offset(11.0, 8.0).with_w(14.0).with_h(14.0), full_clip, if toast.len() > 0 { "checkmark.circle.fill" } else { "video.fill" }, ICON_SF_SYMBOL | RUN_OV, 1, 12.0, IconTint.Role { ink: if toast.len() > 0 { Ink.AccentSoft } else { Ink.Title }, state: State.Selected })
-    view_ink_text(mut vs, dev_r.offset(31.0, 5.0).with_w(dev_r.w - 57.0).with_h(20.0), full_clip, left_txt, TYPE_UI, 1, RUN_OV, Ink.Title, State.Selected)
+    let dev_txt_pad: f32 = if platform.is_windows() { 42.0 } else { 57.0 }
+    view_ink_text(mut vs, dev_r.offset(31.0, 5.0).with_w(dev_r.w - dev_txt_pad).with_h(20.0), full_clip, left_txt, TYPE_UI, 1, RUN_OV, Ink.Title, State.Selected)
     if !actions.open {
         let snap_r = cam_snap_rect()
         let act_r = cam_actions_rect(is_live)
         let right_x = snap_r.x
         let pill_y = snap_r.y
+        let win = platform.is_windows()
         if is_live {
             vm_emit_cam_pill(mut vs, snap_r.with_w(snap_r.w + act_r.w), 15.0, full_clip)
-            view_ink_text(mut vs, snap_r.offset(12.0, 5.0).with_w(46.0).with_h(20.0), full_clip, "Snap", TYPE_UI, 1, 2 | RUN_OV, Ink.Title, State.Selected)
-            vm_emit_cam_keycap(mut vs, right_x + 64.0, pill_y + 5.5, 20.0, if has_scan { "␣" } else { "↵" }, full_clip)
+            if win {
+                let snap_lbl = if has_scan { "Space" } else { "Enter" }
+                let snap_kw: f32 = if has_scan { 38.0 } else { 36.0 }
+                let snap_kx = right_x + snap_r.w - 10.0 - snap_kw
+                view_ink_text(mut vs, ui.Rect { x: right_x + 8.0, y: pill_y + 5.0, w: snap_kx - 6.0 - (right_x + 8.0), h: 20.0 }, full_clip, "Snap", TYPE_UI, 1, 2 | RUN_OV, Ink.Title, State.Selected)
+                vm_emit_cam_keycap(mut vs, snap_kx, pill_y + 5.5, snap_kw, snap_lbl, full_clip)
+            } else {
+                view_ink_text(mut vs, snap_r.offset(12.0, 5.0).with_w(46.0).with_h(20.0), full_clip, "Snap", TYPE_UI, 1, 2 | RUN_OV, Ink.Title, State.Selected)
+                vm_emit_cam_keycap(mut vs, right_x + 64.0, pill_y + 5.5, 20.0, if has_scan { "␣" } else { "↵" }, full_clip)
+            }
             view_layer_box(mut vs, act_r.offset(0.0, 8.0).with_w(1.0).with_h(14.0), full_clip, LAYER_OV, 0.0, 0.0, vs.th.border(Border.Strong, State.Rest), ui.Color.clear())
         } else {
             vm_emit_cam_pill(mut vs, act_r, 15.0, full_clip)
         }
-        view_ink_text(mut vs, snap_r.offset(101.0, 5.0).with_w(50.0).with_h(20.0), full_clip, "Actions", TYPE_UI, 1, 2 | RUN_OV, Ink.Title, State.Selected)
-        let mod_lbl = if platform.is_windows() { "Ctrl" } else { "⌘" }
-        let mod_w: f32 = if platform.is_windows() { 30.0 } else { 20.0 }
-        vm_emit_cam_keycap(mut vs, right_x + 158.0, pill_y + 5.5, mod_w, mod_lbl, full_clip)
-        vm_emit_cam_keycap(mut vs, right_x + 158.0 + mod_w + 3.0, pill_y + 5.5, 20.0, "K", full_clip)
+        let ctrl_mod = !platform.is_macos()
+        let mod_lbl = if ctrl_mod { "Ctrl" } else { "⌘" }
+        let mod_w: f32 = if ctrl_mod { 30.0 } else { 20.0 }
+        let act_tx: f32 = if ctrl_mod { 98.0 } else { 101.0 }
+        let act_kx: f32 = if ctrl_mod { 154.0 } else { 158.0 }
+        view_ink_text(mut vs, snap_r.offset(act_tx, 5.0).with_w(50.0).with_h(20.0), full_clip, "Actions", TYPE_UI, 1, 2 | RUN_OV, Ink.Title, State.Selected)
+        vm_emit_cam_keycap(mut vs, right_x + act_kx, pill_y + 5.5, mod_w, mod_lbl, full_clip)
+        vm_emit_cam_keycap(mut vs, right_x + act_kx + mod_w + 3.0, pill_y + 5.5, 20.0, "K", full_clip)
     }
     if cam.status is CameraStatus.Live && cam.shutter_flash > 0.001 {
         let fl: f32 = if cam.shutter_flash > 1.0 { 1.0 } else { cam.shutter_flash }

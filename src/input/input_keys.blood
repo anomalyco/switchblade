@@ -2,6 +2,9 @@
 /// menu, the ⌘C/⌘⇧C copy chords, Camera keys, Tab, per-mode navigation, and typed characters.
 namespace switchblade
 
+/// Matches `UI_MOD_REPEAT` in `libs/ui/win/compat/ui_host_abi.h` (held-key auto-repeat).
+priv const MOD_REPEAT: u32 = 16
+
 priv fn app_handle_camera_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, cmd: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if key == KEY_ESCAPE {
         app_back_to_root(mut st, mut vs, host)
@@ -138,7 +141,8 @@ priv fn root_selected_running_app(st: LauncherState) -> Option<u64> {
 
 @budget(max_heap_allocs: 0)
 priv fn global_mode_chord(key: u32, mods: KeyMods, cur: ViewMode) -> Option<ViewMode> {
-    if mods.cmd && key == ',' { return .Some(ViewMode.Settings) }
+    if mods.alt || mods.ctrl { return .None }
+    if mods.only_cmd() && key == ',' { return .Some(ViewMode.Settings) }
     if !(mods.cmd && mods.shift) { return .None }
     match key {
         'v' => .Some(ViewMode.Clipboard)
@@ -182,8 +186,9 @@ priv fn root_selected_kind(st: LauncherState) -> Option<DisplayRowKind> {
 }
 
 priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, m: KeyMods, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
-    if !m.cmd { return false }
-    if key == 'q' {
+    if !m.cmd || m.alt || m.ctrl { return false }
+    if !m.shift && key == 'q' {
+        if st.mode is ViewMode.Windows && !st.overlay.actions.open { return false }
         st.should_quit = true
     } else if global_mode_chord(key, m, st.mode) is .Some(target) {
         app_toggle_mode(mut st, mut vs, host, target)
@@ -202,7 +207,7 @@ priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, h
         st.scope = if (st.scope is SearchScope.Files) && !was_ss { SearchScope.Root } else { SearchScope.Files }
         app_clear_staged_root_args(mut st)
         app_refresh_results(mut st, mut vs, host)
-    } else if key == 'k' {
+    } else if !m.shift && key == 'k' {
         if st.overlay.actions.open {
             ActionsMenuState.close(mut st.overlay.actions)
             st.dirty = true
@@ -217,7 +222,7 @@ priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, h
 }
 
 priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, m: KeyMods, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    if !m.cmd { return false }
+    if !m.cmd || m.alt || m.ctrl { return false }
     if st.mode is ViewMode.Timers && key == KEY_BACKSPACE && m.shift {
         if !m.alt && !m.ctrl && timers_done_count(st.live.timers) > 0 {
             app_exec_timer_action(mut st, host, RowActionKind.TimerClearDone, 0, now_ns)
@@ -233,7 +238,7 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.OcOpenInRune, now_ns)
     } else if !m.shift && key == 'n' && st.mode is ViewMode.Chat {
         app_chat_new_thread(mut st, host, now_ns)
-    } else if st.mode is ViewMode.Root && (key == ']' || key == '[' || ((key == KEY_RIGHT || key == KEY_LEFT) && st.query.len() == 0)) {
+    } else if m.only_cmd() && st.mode is ViewMode.Root && (key == ']' || key == '[' || ((key == KEY_RIGHT || key == KEY_LEFT) && st.query.len() == 0)) {
         st.panel.glass = GlassSlots.step(st.panel.glass_slots, st.panel.glass, key == ']' || key == KEY_RIGHT)
         host_sync_glass(host, st.panel.glass, st.panel.glass_slots)
         st.dirty = true
@@ -256,11 +261,11 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
             let target = (key - '1').to_u64()
             if target < root_visible_count(st) { app_activate_root_row(mut st, mut vs, host, target, false, now_ns) }
         }
-    } else if key == 'a' && st.query.len() > 0 {
+    } else if m.only_cmd() && key == 'a' && st.query.len() > 0 {
         st.input.query_sel_all = true
         app_sync_query_metrics(mut st, host)
         st.dirty = true
-    } else if key == 'v' && !st.demo && !(st.mode is ViewMode.SystemMonitor | ViewMode.Speedtest) {
+    } else if m.only_cmd() && key == 'v' && !st.demo && !(st.mode is ViewMode.SystemMonitor | ViewMode.Speedtest) {
         st.live.strip_sel = .None
         let pasted = host_read_paste_line(host)
         if pasted.len() > 0 {
@@ -296,8 +301,8 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.RestartApp, now_ns)
     } else if m.only_cmd() && key == 'r' && st.mode is ViewMode.Root && st.selected < root_visible_count(st) && st.rows[st.selected].is_crypto_quote() {
         app_exec_root_action(mut st, mut vs, host, st.selected, RowActionKind.RefreshQuote, now_ns)
-    } else if key == 'r' && screenshots_is_active(st) { app_refresh_screenshots(mut st, mut vs, host, now_ns)
-    } else if key == 'r' && st.mode is ViewMode.Root {
+    } else if m.only_cmd() && key == 'r' && screenshots_is_active(st) { app_refresh_screenshots(mut st, mut vs, host, now_ns)
+    } else if m.only_cmd() && key == 'r' && st.mode is ViewMode.Root {
         app_reindex(mut st, mut vs, host, now_ns)
     } else {
         return false
@@ -340,14 +345,16 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
     }
 }
 
-priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, m: KeyMods, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    if m.cmd && !m.shift && !m.ctrl && root_selected_running_app(st) is .Some(row_i) {
+priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, m: KeyMods, is_repeat: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let win = st.platform.is_windows()
+    let win_fresh = !win || !is_repeat
+    if (!win || (st.query.len() == 0 && !is_repeat)) && m.cmd && !m.shift && !m.ctrl && root_selected_running_app(st) is .Some(row_i) {
         let act = if m.alt { RowActionKind.ForceQuitApp } else { RowActionKind.QuitApp }
         app_exec_root_action(mut st, mut vs, host, row_i, act, now_ns)
-    } else if m.ctrl && !m.cmd && !m.alt && !m.shift && root_can_hide_chord(st) {
+    } else if !win && m.ctrl && !m.cmd && !m.alt && !m.shift && root_can_hide_chord(st) {
         let row_i = st.selected
         app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.HideItem, now_ns)
-    } else if m.cmd && st.query.len() == 0 && (st.mode is ViewMode.Clipboard || st.mode is ViewMode.Snippets || st.mode is ViewMode.Quicklinks || st.mode is ViewMode.Processes || st.mode is ViewMode.CalcHistory) {
+    } else if win_fresh && m.cmd && !m.alt && !m.ctrl && st.query.len() == 0 && (st.mode is ViewMode.Clipboard || st.mode is ViewMode.Snippets || st.mode is ViewMode.Quicklinks || st.mode is ViewMode.Processes || st.mode is ViewMode.CalcHistory) {
         match st.mode {
             ViewMode.Clipboard => app_exec_clip_action(mut st, host, RowActionKind.DeleteClip, now_ns)
             ViewMode.Snippets => app_exec_snippet_action(mut st, host, RowActionKind.DeleteSnippet, now_ns)
@@ -370,9 +377,9 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
     } else if st.query.len() > 0 {
         let edit = if ti_has_sel(st.query, st.input.query_cursor, st.input.query_anchor) {
             ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, "")
-        } else if m.cmd {
+        } else if m.cmd && !win {
             ti_delete_range(st.query, 0, st.input.query_cursor)
-        } else if m.alt || m.ctrl {
+        } else if (m.cmd && win) || m.alt || (m.ctrl && !win) {
             ti_delete_range(st.query, ti_prev_word(st.query, st.input.query_cursor), st.input.query_cursor)
         } else {
             ti_delete_range(st.query, ti_prev_char(st.query, st.input.query_cursor), st.input.query_cursor)
@@ -383,6 +390,8 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
 
 priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let m = KeyMods.from_bits(mods)
+    // On Windows MOD_CTRL is the physical Windows key; never fire macOS/Emacs ctrl bindings for it.
+    if st.platform.is_windows() && m.ctrl && !m.cmd { return () }
     if st.mode is ViewMode.Onboarding && !st.overlay.actions.open && app_onboarding_key(mut st, mut vs, host, key, mods, now_ns) {
         return ()
     }
@@ -439,8 +448,8 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ()
     } else if key == KEY_ESCAPE {
         app_handle_escape(mut st, mut vs, host, now_ns)
-    } else if key == KEY_BACKSPACE && !(m.cmd && st.mode is ViewMode.Timers && st.query.len() == 0) {
-        app_handle_backspace(mut st, mut vs, host, m, now_ns)
+    } else if key == KEY_BACKSPACE && !(m.cmd && st.mode is ViewMode.Timers && st.query.len() == 0 && !(st.platform.is_windows() && (mods & MOD_REPEAT) != 0)) {
+        app_handle_backspace(mut st, mut vs, host, m, (mods & MOD_REPEAT) != 0, now_ns)
     } else {
         app_handle_mode_nav(mut st, mut vs, host, key, m, now_ns)
     }

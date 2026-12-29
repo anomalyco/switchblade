@@ -44,7 +44,9 @@ priv fn app_sync_meeting_notices(mut st: LauncherState, host: HostHandle, now_s:
     if tsv != st.live.schedule.last_notices_tsv {
         st.live.schedule.last_notices_tsv = tsv.clone()
         if st.is_live() {
-            if notices.len() > 0 && !st.live.asked_notify {
+            // Never pop a Notification prompt from a hidden background refresh or before the user
+            // explicitly opts into meeting reminders; the host defers the plan until granted.
+            if notices.len() > 0 && !st.live.asked_notify && st.visible && st.overrides.meeting_notifications_set {
                 st.live.asked_notify = true
                 host_notify_ask(host)
             }
@@ -392,6 +394,10 @@ priv fn app_toggle_meeting_notifications(mut st: LauncherState, host: HostHandle
         st.live.schedule.scheduled_notice_keys = []
     }
     app_commit_override_toggle(mut st, host, next, "Meeting reminders on", "Meeting reminders off", now_ns)
+    if next && st.is_live() && !st.live.asked_notify {
+        st.live.asked_notify = true
+        host_notify_ask(host)
+    }
     if next && st.live.schedule.status is ScheduleStatus.Ready {
         app_sync_meeting_notices(mut st, host, now_epoch_s())
     }

@@ -36,9 +36,12 @@ priv fn load_or_init_rollout_bucket(home: str, now_ns: u64) -> u64 needs { Store
     bucket
 }
 
-priv fn app_init_updater(home: str, overrides: OverrideStore, run_mode: UpdateRunMode, now_s: i64, now_ns: u64) -> UpdateState needs { Store, Updater, std.sys.Fs } {
+priv fn app_init_updater(home: str, overrides: OverrideStore, run_mode: UpdateRunMode, now_s: i64, now_ns: u64) -> UpdateState needs { Store, Updater, std.sys.Fs, std.sys.Env } {
     if !(run_mode is UpdateRunMode.Live) { return UpdateState.new_off() }
     let env = host_update_env()
+    if env.running_team == SWITCHBLADE_WINDOWS_TEAM {
+        env.local_app_data = std.os.env("LOCALAPPDATA") ?? ""
+    }
     let bucket = load_or_init_rollout_bucket(home, now_ns)
     let legacy_raw = if home.len() > 0 && (store_custom_root(home) is .None) {
         std.sys.Fs.read_text("$home/.config/knife/settings.toml") ?? ""

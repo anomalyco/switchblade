@@ -98,7 +98,7 @@ priv fn builtin_quicklinks() -> Vec<Quicklink> {
         quicklink_make(0, QuicklinkInput { keyword: "g", name: "Google", url: "https://www.google.com/search?q={query}", symbol: "magnifyingglass" }),
         quicklink_make(1, QuicklinkInput { keyword: "gh", name: "GitHub", url: "https://github.com/search?q={query}", symbol: "chevron.left.forwardslash.chevron.right" }),
         quicklink_make(2, QuicklinkInput { keyword: "yt", name: "YouTube", url: "https://www.youtube.com/results?search_query={query}", symbol: "play.rectangle" }),
-        quicklink_make(3, QuicklinkInput { keyword: "map", name: "Maps", url: "https://maps.apple.com/?q={query}", symbol: "map" }),
+        quicklink_make(3, QuicklinkInput { keyword: "map", name: "Maps", url: if std.os.windows() || std.os.linux() { "https://www.google.com/maps/search/{query}" } else { "https://maps.apple.com/?q={query}" }, symbol: "map" }),
         quicklink_make(4, QuicklinkInput { keyword: "wiki", name: "Wikipedia", url: "https://en.wikipedia.org/w/index.php?search={query}", symbol: "book" }),
         quicklink_make(5, QuicklinkInput { keyword: "mdn", name: "MDN", url: "https://developer.mozilla.org/en-US/search?q={query}", symbol: "doc.text.magnifyingglass" }),
         quicklink_make(6, QuicklinkInput { keyword: "npm", name: "npm", url: "https://www.npmjs.com/search?q={query}", symbol: "shippingbox" }),

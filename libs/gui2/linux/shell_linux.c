@@ -233,7 +233,11 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
             return register_shell(s);
         }
         if (!s->png_path[0]) {
-            fprintf(stderr, "switchblade: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) server found; pass --headless-render <out.png> for offscreen capture\n");
+            if (getenv("WAYLAND_DISPLAY") || getenv("DISPLAY")) {
+                fprintf(stderr, "switchblade: failed to open a Wayland/X11 window or initialize the GPU renderer (check Vulkan/OpenGL drivers)\n");
+            } else {
+                fprintf(stderr, "switchblade: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) server found; pass --headless-render <out.png> for offscreen capture\n");
+            }
             if (s->daemon_fd >= 0) {
                 close(s->daemon_fd);
                 if (s->sock_path[0]) unlink(s->sock_path);
@@ -278,7 +282,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
         // buffer was presented onto the new surface yet. Push an immediate redraw + wake so Wayland maps
         // xdg_toplevel and X11 paints frame 0 in 0 ms.
         uint64_t now = s->shown_at_ns;
-        push_ev(s, (HostEvent){ .kind = GUI2_EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = 0, .t_ns = now });
+        push_ev(s, (HostEvent){ .kind = GUI2_EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = now });
         push_ev(s, (HostEvent){ .kind = GUI2_EV_TICK, .a = GUI2_TICK_ANIMATION, .t_ns = now });
         sb_sh_wake(s);
     } else if (!want && s->visible) {
@@ -288,21 +292,43 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     return 1;
 }
 
+static int utf8_cp_at_index(const char *str, int want_ix, uint32_t *out_cp) {
+    const uint8_t *p = (const uint8_t *)str;
+    int n = 0;
+    while (*p) {
+        uint8_t c = p[0];
+        uint32_t cp = c;
+        size_t step = 1;
+        if ((c & 0xE0u) == 0xC0u && (p[1] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(c & 0x1Fu) << 6) | (p[1] & 0x3Fu); step = 2;
+        } else if ((c & 0xF0u) == 0xE0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(c & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu); step = 3;
+        } else if ((c & 0xF8u) == 0xF0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(c & 0x07u) << 18) | ((uint32_t)(p[1] & 0x3Fu) << 12) | ((uint32_t)(p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu); step = 4;
+        }
+        if (n == want_ix && out_cp) *out_cp = cp;
+        p += step;
+        n++;
+    }
+    return n;
+}
+
 static uint64_t headless_next_panel_event(LinuxShell *s, HostEvent *ev_buf, uint64_t ev_cap) {
     if (ev_cap < 1) return 0;
     HostEvent ev = { 0 };
     ev.t_ns = 1000000000uLL + (uint64_t)s->script_step * 8333333uLL;
     int step = s->script_step++;
-    int qlen = (int)strlen(s->headless_query);
+    uint32_t qcp = 0, aqcp = 0;
+    int qlen = utf8_cp_at_index(s->headless_query, step, &qcp);
     int downs = s->headless_downs > 0 ? s->headless_downs : 0;
     int pin_n = s->headless_pin ? 1 : 0;
     int pre = qlen + downs + pin_n;
     int act_n = s->headless_actions ? 1 : 0;
-    int aqlen = (int)strlen(s->headless_actions_query);
+    int aqlen = utf8_cp_at_index(s->headless_actions_query, step - pre - act_n, &aqcp);
     int ticks = s->has_headless_ticks ? s->headless_ticks : 16;
 
     if (step < qlen) {
-        ev.kind = GUI2_EV_TEXT; ev.b = (int32_t)(unsigned char)s->headless_query[step];
+        ev.kind = GUI2_EV_TEXT; ev.b = (int32_t)qcp;
     } else if (step < qlen + downs) {
         ev.kind = GUI2_EV_KEY; ev.a = 0xF701;
     } else if (pin_n && step == qlen + downs) {
@@ -310,7 +336,7 @@ static uint64_t headless_next_panel_event(LinuxShell *s, HostEvent *ev_buf, uint
     } else if (act_n && step == pre) {
         ev.kind = GUI2_EV_KEY; ev.a = 107; ev.mods = 1u;
     } else if (step < pre + act_n + aqlen) {
-        ev.kind = GUI2_EV_TEXT; ev.b = (int32_t)(unsigned char)s->headless_actions_query[step - pre - act_n];
+        ev.kind = GUI2_EV_TEXT; ev.b = (int32_t)aqcp;
     } else if (step < pre + act_n + aqlen + ticks) {
         ev.kind = GUI2_EV_TICK;
     } else {

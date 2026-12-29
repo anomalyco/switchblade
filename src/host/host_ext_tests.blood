@@ -1,0 +1,50 @@
+/// Unit tests for declarative extension URL scheme validation (`ext_url_allowed`).
+namespace switchblade
+
+test "ext_url_allowed permits web and app deep links while blocking dangerous schemes and drive paths" {
+    for ok in [
+        "https://github.com/anomalyco/switchblade",
+        "http://localhost:3000/docs",
+        "mailto:hello@example.com",
+        "cleanshot://capture-area",
+        "hex://settings/meetings",
+        "raycast://extensions/example/run",
+        "x-apple.systempreferences:com.apple.preference.security",
+    ] {
+        assert ext_url_allowed(ok)
+    }
+
+    for bad in [
+        "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+        "SHELL:startup",
+        "ms-msdt:/id PCWDiagnostic",
+        "ms-msdt:-id",
+        "ms-officecmd:{\"id\":1}",
+        "ms-appinstaller:?source=https://example.com/a.msix",
+        "ms-settings:privacy-webcam",
+        "ms-its:C:\\Windows\\Help\\mui.chm",
+        "microsoft-edge:https://example.com",
+        "search-ms:query=report&crumb=location:\\\\host\\share",
+        "search:query=report",
+        "mhtml:https://example.com/a.mht",
+        "mk:@MSITStore:a.chm",
+        "its:a.chm",
+        "hcp://services/subsite",
+        "res://ieframe.dll/dnserrordiagoff.htm",
+        "view-source:https://example.com",
+        "filesystem:https://example.com/temporary/a",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "vbscript:msgbox(1)",
+        "data:text/html,hi",
+        "blob:https://example.com/123",
+        "cifs://fileserver/share",
+        "webdav://fileserver/share",
+        "powershell:calc",
+        "mshta:https://example.com/a.hta",
+        "C:\\Windows\\System32\\calc.exe",
+        "c:/Windows/win.ini",
+    ] {
+        assert !ext_url_allowed(bad)
+    }
+}

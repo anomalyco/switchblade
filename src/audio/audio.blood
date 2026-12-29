@@ -129,7 +129,8 @@ priv fn audio_number_duplicates(mut devs: Vec<AudioDevice>) {
 /// Replace volume, mute and devices with the host's TSV; rows with no id or name are skipped.
 pub fn AudioState.parse_tsv(mut a: AudioState, raw: str) {
     let devs: Vec<AudioDevice> = []
-    for line in std.text.split(raw, "\n") {
+    for raw_line in std.text.split(raw, "\n") {
+        let line = strip_cr(raw_line)
         if line.len() == 0 { continue }
         let cols: Vec<str> = std.text.split(line, "\t")
         if cols.len() >= 4 && cols[0] == "VOL" {

@@ -1,18 +1,23 @@
 name: Release
 
-# Builds, signs, notarizes and publishes Switchblade for macOS and Linux from
-# one exact commit of dev to Anomaly's release service
+# Builds, signs, notarizes and publishes Switchblade for macOS, Linux and
+# Windows from one exact commit of dev to Anomaly's release service
 # (https://anoma.ly/release/switchblade), split the way Knife, Hex and OpenCode
 # split their releases:
 #
-# - build-macos, build-linux and verify-macos run repository code. They have no
+# - build-macos, build-linux, build-windows, setup-engine, package-windows,
+#   verify-macos and verify-windows run repository code. They have no
 #   environment, no secrets and no id-token.
-# - sign-macos, publish and github run in the release environment (dev only).
-#   They check out only .github/release/ (and the entitlements and changelog,
-#   as data) and run only those scripts and SHA-pinned actions, on artifacts
-#   they treat as data. Apple credentials come from AWS Secrets Manager
-#   (role/github/switchblade-release, anomalyco/secrets) through GitHub OIDC and
-#   live only in the one step that reads them (.github/release/with-secrets.sh).
+# - sign-macos, sign-windows, sign-windows-engine, sign-windows-installers,
+#   publish and github run in the release environment (dev only; github uses
+#   only the built-in token). They check out only .github/release/ (plus the
+#   entitlements and changelog as data where needed; Windows signing jobs check
+#   out /.github/release/ alone) and run only those scripts and SHA-pinned
+#   actions, on artifacts they treat as data. Apple credentials come from AWS
+#   Secrets Manager (role/github/switchblade-release, anomalyco/secrets) through
+#   GitHub OIDC and live only in the one step that reads them
+#   (.github/release/with-secrets.sh). Windows signing uses Azure Artifact
+#   Signing through GitHub OIDC (no stored secrets, cache-dependencies: false).
 # - every artifact carries a SHA256SUMS whose digest the job that made it
 #   reports; every job that downloads it checks that digest.
 #
@@ -205,6 +210,93 @@ jobs:
           name: build-linux-x64
           path: ${{ runner.temp }}/linux
 
+  # The Windows x64 GUI executable (switchblade.exe), console companion shim
+  # (switchblade.com), bundled icons, Microsoft-signed vcruntime140.dll and
+  # LICENSE, unsigned; sign-windows signs only the two first-party executables.
+  build-windows:
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      SWITCHBLADE_VERSION: ${{ needs.plan.outputs.version }}
+      SWITCHBLADE_BUILD_CHANNEL: ${{ needs.plan.outputs.release-channel }}
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - &git-lf
+        name: Configure Git LF line endings
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git config --global core.eol lf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Locate LLVM and configure Blood cache
+        run: |
+          set -euo pipefail
+          llvm_bin=""
+          for dir in "/c/Program Files/LLVM/bin" "$(dirname "$(command -v clang.exe 2>/dev/null || echo /nonexistent)")"; do
+            if [ -x "$dir/clang.exe" ] && [ -x "$dir/lld-link.exe" ]; then
+              llvm_bin="$dir"
+              break
+            fi
+          done
+          if [ -z "$llvm_bin" ]; then
+            echo "::error::Could not find LLVM clang.exe and lld-link.exe on this runner."
+            exit 1
+          fi
+          tmp_u="$(cygpath -u "$RUNNER_TEMP")"
+          mkdir -p "$tmp_u/blood-cache" "$tmp_u/blood-store" "$tmp_u/sb-home"
+          printf '%s\n' "$(cygpath -w "$llvm_bin")" >> "$GITHUB_PATH"
+          {
+            printf 'BLOOD_CC=%s\n' "$(cygpath -w "$llvm_bin/clang.exe")"
+            printf 'BLOOD_CACHE_DIR=%s\n' "$(cygpath -w "$tmp_u/blood-cache")"
+            printf 'BLOOD_DB=%s\n' "$(cygpath -w "$tmp_u/blood-store")"
+            printf 'SWITCHBLADE_HOME=%s\n' "$(cygpath -w "$tmp_u/sb-home")"
+            printf 'SWITCHBLADE_HEADLESS=1\n'
+            printf 'SOURCE_DATE_EPOCH=1700000000\n'
+          } >> "$GITHUB_ENV"
+          "$llvm_bin/clang.exe" --version
+          "$llvm_bin/lld-link.exe" --version
+      - name: Install the pinned Blood Windows toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/install-toolchain.sh windows-x86_64
+      - name: Build switchblade.exe and switchblade.com
+        env:
+          SWITCHBLADE_RUN_TESTS: "0"
+        run: |
+          set -euo pipefail
+          out="$(cygpath -u "$RUNNER_TEMP")/windows"
+          mkdir -p "$out"
+          bash scripts/build-windows.sh --release -o "$RUNNER_TEMP/windows/switchblade.exe"
+          cp -f LICENSE "$out/LICENSE"
+          cp -f libs/bwasm/LICENSE "$out/LICENSE.bwasm"
+          for notice in NOTICE NOTICE.txt THIRD_PARTY_NOTICES THIRD_PARTY_NOTICES.txt THIRD-PARTY-NOTICES.txt; do
+            if [ -f "$notice" ]; then
+              cp -f "$notice" "$out/$notice"
+            fi
+          done
+          "$out/switchblade.com" --version
+          "$out/switchblade.com" --help > /dev/null
+          "$out/switchblade.com" --demo --motion-trace
+          {
+            echo '### Benchmarks (Windows x64)'
+            echo '```text'
+            "$out/switchblade.com" --bench --bench-summon
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: build-windows-x64
+          path: ${{ runner.temp }}/windows
+
   # ---- Sign: release environment; only .github/release/ is checked out -------
 
   sign-macos:
@@ -283,6 +375,487 @@ jobs:
           name: sign-macos
           path: ${{ runner.temp }}/out
 
+  # Authenticode-signs switchblade.exe and switchblade.com with Azure Artifact
+  # Signing through OIDC. Enforces a strict PE allowlist and keeps Microsoft's
+  # signature on vcruntime140.dll untouched. Fails closed on every channel.
+  sign-windows:
+    needs: [plan, build-windows]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env: &windows-sign-env
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+      AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+      AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *git-lf
+      - &checkout-release-only
+        name: Check out the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - &azure-credentials
+        name: Require the Azure values
+        run: |
+          missing=
+          for name in AZURE_CLIENT_ID AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID \
+            AZURE_TRUSTED_SIGNING_ACCOUNT_NAME AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE \
+            AZURE_TRUSTED_SIGNING_ENDPOINT; do
+            [ -n "$(printenv "$name")" ] || missing="$missing $name"
+          done
+          [ -z "$missing" ] || { echo "::error::The release environment lacks:$missing."; exit 1; }
+      - name: Download
+        uses: ./.github/release/download
+        with:
+          pattern: build-windows-x64
+          digests: build-windows-x64=${{ needs.build-windows.outputs.digest }}
+      - name: Enforce PE allowlist and stage executables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = Join-Path $env:RUNNER_TEMP 'in\build-windows-x64'
+          $work = Join-Path $env:RUNNER_TEMP 'work'
+          if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work }
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+          $firstParty = @('switchblade.exe', 'switchblade.com')
+          $allowedCrt = @('vcruntime140.dll')
+          $peExts = @('.exe', '.com', '.dll', '.sys', '.ocx', '.scr', '.cpl', '.drv', '.efi', '.msi', '.msix', '.cab', '.cat')
+
+          foreach ($item in (Get-ChildItem -LiteralPath $src -Recurse -Force)) {
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+              throw "Disallowed reparse point or symlink in Windows build: $($item.FullName)"
+            }
+            if ($item.PSIsContainer) { continue }
+            $rel = [System.IO.Path]::GetRelativePath($src, $item.FullName).Replace('\', '/')
+            if ($rel -ceq 'SHA256SUMS') { continue }
+            $isMz = $false
+            if ($item.Length -ge 2) {
+              $fs = [System.IO.File]::OpenRead($item.FullName)
+              try {
+                $b0 = $fs.ReadByte()
+                $b1 = $fs.ReadByte()
+                $isMz = ($b0 -eq 0x4D -and $b1 -eq 0x5A)
+              } finally {
+                $fs.Dispose()
+              }
+            }
+            if ($isMz -or ($item.Extension.ToLowerInvariant() -in $peExts)) {
+              if (($rel -cnotin $firstParty) -and ($rel -cnotin $allowedCrt)) {
+                throw "Disallowed PE or executable file in Windows build: $rel"
+              }
+            }
+          }
+
+          foreach ($name in $allowedCrt) {
+            $crtPath = Join-Path $src $name
+            if (Test-Path -LiteralPath $crtPath -PathType Leaf) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $crtPath
+              if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation\b') {
+                throw "Bundled $name lacks a valid Microsoft Authenticode signature: $($sig.Status) ($($sig.SignerCertificate.Subject))"
+              }
+              Write-Output "ok - bundled $name kept as-is, signed by $($sig.SignerCertificate.Subject)"
+            }
+          }
+
+          foreach ($name in $firstParty) {
+            $path = Join-Path $src $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing required first-party executable: $name"
+            }
+            Copy-Item -LiteralPath $path -Destination (Join-Path $work $name)
+          }
+          $staged = (Get-ChildItem -LiteralPath $work -Force | Sort-Object Name).Name -join ','
+          if ($staged -cne 'switchblade.com,switchblade.exe') {
+            throw "Unexpected signing folder contents: $staged"
+          }
+      - &azure-login
+        name: Sign in to Azure
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+      - &azure-sign
+        name: Sign
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ env.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ env.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ env.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+          files-folder: ${{ runner.temp }}\work
+          files-folder-filter: exe,com
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Switchblade
+          description-url: https://anoma.ly/switchblade/
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+          # Fetch the signing tools fresh: the Actions cache is shared with
+          # build jobs that run repository code, so a restored entry could be
+          # a poisoned module run here, in the release environment.
+          cache-dependencies: false
+      - &azure-logout
+        name: Sign out of Azure
+        if: always()
+        run: |
+          az logout 2>/dev/null || true
+          az account clear 2>/dev/null || true
+      - name: Check the signatures
+        shell: pwsh
+        run: .github/release/verify-authenticode.ps1 -Folders "$env:RUNNER_TEMP/work"
+      - name: Assemble the signed bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = Join-Path $env:RUNNER_TEMP 'in\build-windows-x64'
+          $work = Join-Path $env:RUNNER_TEMP 'work'
+          $out = Join-Path $env:RUNNER_TEMP 'out'
+          if (Test-Path -LiteralPath $out) { Remove-Item -Recurse -Force -LiteralPath $out }
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          foreach ($item in (Get-ChildItem -LiteralPath $src -Force)) {
+            if ($item.Name -cin @('SHA256SUMS', 'switchblade.exe', 'switchblade.com')) { continue }
+            Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $out $item.Name) -Recurse
+          }
+          foreach ($name in @('switchblade.exe', 'switchblade.com')) {
+            Copy-Item -LiteralPath (Join-Path $work $name) -Destination (Join-Path $out $name)
+          }
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: sign-windows
+          path: ${{ runner.temp }}/out
+
+  # Extracts Inno Setup's unsigned uninst-*.e32 engine (SignedUninstaller=yes)
+  # so sign-windows-engine can sign it before package-windows embeds it; Smart
+  # App Control blocks an unsigned uninstaller engine. Repository code: no
+  # environment, secrets or id-token.
+  setup-engine:
+    needs: [plan, sign-windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      SWITCHBLADE_VERSION: ${{ needs.plan.outputs.version }}
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *git-lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/release/download
+        with:
+          pattern: sign-windows
+          digests: sign-windows=${{ needs.sign-windows.outputs.digest }}
+      - &install-inno
+        name: Install Inno Setup 6.7.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco upgrade innosetup --version=6.7.1 --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco failed to install Inno Setup 6.7.1 (exit $LASTEXITCODE)." }
+      - name: Extract the unsigned setup engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inDir = Join-Path $env:RUNNER_TEMP 'in\sign-windows'
+          $src = Join-Path $env:RUNNER_TEMP 'src'
+          $out = Join-Path $env:RUNNER_TEMP 'engine'
+          New-Item -ItemType Directory -Force -Path $src, $out | Out-Null
+          foreach ($item in (Get-ChildItem -LiteralPath $inDir -Force)) {
+            if ($item.Name -ceq 'SHA256SUMS') { continue }
+            Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $src $item.Name) -Recurse
+          }
+          pwsh -NoProfile -File scripts/build-windows-installer.ps1 `
+            -SourceDir $src `
+            -OutDir $out `
+            -Version $env:SWITCHBLADE_VERSION `
+            -ExtractSignedEngine
+          if ($LASTEXITCODE -ne 0) { throw "build-windows-installer.ps1 -ExtractSignedEngine failed (exit $LASTEXITCODE)." }
+          Get-ChildItem -LiteralPath $out -Force | Where-Object { $_.Name -notlike 'uninst-*.e32' } | Remove-Item -Recurse -Force
+          $engines = @(Get-ChildItem -LiteralPath $out -File -Filter 'uninst-*.e32')
+          if ($engines.Count -eq 0) { throw 'No uninst-*.e32 setup engine was extracted.' }
+          $engines | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Output
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: windows-setup-engine
+          path: ${{ runner.temp }}/engine
+
+  # Authenticode-signs only the extracted uninst-*.e32 setup engine.
+  sign-windows-engine:
+    needs: [plan, setup-engine]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env: *windows-sign-env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *git-lf
+      - *checkout-release-only
+      - *azure-credentials
+      - name: Download
+        uses: ./.github/release/download
+        with:
+          pattern: windows-setup-engine
+          digests: windows-setup-engine=${{ needs.setup-engine.outputs.digest }}
+      - name: Stage the setup engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = Join-Path $env:RUNNER_TEMP 'in\windows-setup-engine'
+          $work = Join-Path $env:RUNNER_TEMP 'work'
+          if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work }
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $count = 0
+          foreach ($item in (Get-ChildItem -LiteralPath $src -Force)) {
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+              throw "Disallowed reparse point in windows-setup-engine: $($item.Name)"
+            }
+            if ($item.PSIsContainer) {
+              throw "Unexpected directory in windows-setup-engine: $($item.Name)"
+            }
+            if ($item.Name -ceq 'SHA256SUMS') { continue }
+            if ($item.Name -cnotmatch '^uninst-[0-9A-Za-z._-]+\.e32$') {
+              throw "Unexpected file in windows-setup-engine: $($item.Name)"
+            }
+            Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $work $item.Name)
+            $count++
+          }
+          if ($count -eq 0) { throw 'No uninst-*.e32 setup engine in windows-setup-engine.' }
+      - *azure-login
+      # Same action and settings as *azure-sign, with files-folder-filter: e32.
+      - name: Sign the setup engine
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ env.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ env.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ env.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+          files-folder: ${{ runner.temp }}\work
+          files-folder-filter: e32
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Switchblade
+          description-url: https://anoma.ly/switchblade/
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+          # Fetch the signing tools fresh: the Actions cache is shared with
+          # build jobs that run repository code, so a restored entry could be
+          # a poisoned module run here, in the release environment.
+          cache-dependencies: false
+      - *azure-logout
+      - name: Check the signatures
+        shell: pwsh
+        run: .github/release/verify-authenticode.ps1 -Folders "$env:RUNNER_TEMP/work" -Extensions .e32
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: sign-windows-engine
+          path: ${{ runner.temp }}/work
+
+  # Builds the Inno Setup installer (embedding the signed .e32 engine), the
+  # portable zip and the raw updater executable around the signed binaries.
+  # Repository code: no environment, secrets or id-token.
+  package-windows:
+    needs: [plan, sign-windows, sign-windows-engine]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      SWITCHBLADE_VERSION: ${{ needs.plan.outputs.version }}
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *git-lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/release/download
+        with:
+          pattern: "{sign-windows,sign-windows-engine}"
+          digests: >-
+            sign-windows=${{ needs.sign-windows.outputs.digest }}
+            sign-windows-engine=${{ needs.sign-windows-engine.outputs.digest }}
+      - *install-inno
+      - name: Build installer, portable zip and updater executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:SWITCHBLADE_VERSION
+          $base = "Switchblade-$ver-windows-x64"
+          $inBundle = Join-Path $env:RUNNER_TEMP 'in\sign-windows'
+          $engineDir = Join-Path $env:RUNNER_TEMP 'in\sign-windows-engine'
+          $stageRoot = Join-Path $env:RUNNER_TEMP 'stage'
+          $bundle = Join-Path $stageRoot $base
+          $instOut = Join-Path $env:RUNNER_TEMP 'installer-out'
+          $out = Join-Path $env:RUNNER_TEMP 'packages'
+          New-Item -ItemType Directory -Force -Path $bundle, $instOut, $out | Out-Null
+
+          $engines = @(Get-ChildItem -LiteralPath $engineDir -File -Filter 'uninst-*.e32')
+          if ($engines.Count -eq 0) { throw "No signed uninst-*.e32 in $engineDir." }
+
+          foreach ($item in (Get-ChildItem -LiteralPath $inBundle -Force)) {
+            if ($item.Name -ceq 'SHA256SUMS') { continue }
+            Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $bundle $item.Name) -Recurse
+          }
+
+          pwsh -NoProfile -File scripts/build-windows-installer.ps1 `
+            -SourceDir $bundle `
+            -OutDir $instOut `
+            -Version $ver `
+            -SignedEngineDir $engineDir
+          if ($LASTEXITCODE -ne 0) { throw "build-windows-installer.ps1 failed (exit $LASTEXITCODE)." }
+
+          $setupName = "$base-setup.exe"
+          $setupSrc = Join-Path $instOut $setupName
+          if (-not (Test-Path -LiteralPath $setupSrc -PathType Leaf)) {
+            throw "Expected installer $setupSrc was not created."
+          }
+          Copy-Item -LiteralPath $setupSrc -Destination (Join-Path $out $setupName)
+
+          # bsdtar writes forward-slash, POSIX-safe zip entries.
+          $zipPath = Join-Path $out "$base.zip"
+          & "$env:SystemRoot\System32\tar.exe" -a -cf $zipPath -C $stageRoot $base
+          if ($LASTEXITCODE -ne 0) { throw "tar.exe failed to create $zipPath (exit $LASTEXITCODE)." }
+
+          Copy-Item -LiteralPath (Join-Path $bundle 'switchblade.exe') -Destination (Join-Path $out "$base.exe")
+          Get-ChildItem -LiteralPath $out | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Output
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: build-windows-packages
+          path: ${{ runner.temp }}/packages
+
+  # Authenticode-signs only the Inno Setup installer (leaving the already-signed
+  # raw updater .exe and portable .zip untouched), verifies both .exe files,
+  # and writes .sha256 sidecars for all three release targets.
+  sign-windows-installers:
+    needs: [plan, sign-windows, package-windows]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env: *windows-sign-env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *git-lf
+      - *checkout-release-only
+      - *azure-credentials
+      - name: Download
+        uses: ./.github/release/download
+        with:
+          pattern: "{sign-windows,build-windows-packages}"
+          digests: >-
+            sign-windows=${{ needs.sign-windows.outputs.digest }}
+            build-windows-packages=${{ needs.package-windows.outputs.digest }}
+      - name: Stage only the installer for signing
+        shell: pwsh
+        env:
+          SWITCHBLADE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = "Switchblade-$($env:SWITCHBLADE_VERSION)-windows-x64"
+          $setup = "$base-setup.exe"
+          $expected = @('SHA256SUMS', "$base.exe", $setup, "$base.zip") | Sort-Object
+          $src = Join-Path $env:RUNNER_TEMP 'in\build-windows-packages'
+          $signedExe = Join-Path $env:RUNNER_TEMP 'in\sign-windows\switchblade.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'work'
+          if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work }
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+          $items = @(Get-ChildItem -LiteralPath $src -Force)
+          foreach ($item in $items) {
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.PSIsContainer) {
+              throw "Unexpected entry in build-windows-packages: $($item.Name)"
+            }
+          }
+          $actual = ($items.Name | Sort-Object) -join ','
+          if ($actual -cne ($expected -join ',')) {
+            throw "Unexpected files in build-windows-packages: $actual (expected $($expected -join ','))."
+          }
+          $signedHash = (Get-FileHash -LiteralPath $signedExe -Algorithm SHA256).Hash
+          $pkgExeHash = (Get-FileHash -LiteralPath (Join-Path $src "$base.exe") -Algorithm SHA256).Hash
+          if ($pkgExeHash -cne $signedHash) {
+            throw "$base.exe from package-windows does not match sign-windows/switchblade.exe."
+          }
+          Copy-Item -LiteralPath (Join-Path $src $setup) -Destination (Join-Path $work $setup)
+      - *azure-login
+      - *azure-sign
+      - *azure-logout
+      - name: Verify signatures and write checksums
+        shell: pwsh
+        env:
+          SWITCHBLADE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = "Switchblade-$($env:SWITCHBLADE_VERSION)-windows-x64"
+          $exe = "$base.exe"
+          $setup = "$base-setup.exe"
+          $zip = "$base.zip"
+          $src = Join-Path $env:RUNNER_TEMP 'in\build-windows-packages'
+          $signedExe = Join-Path $env:RUNNER_TEMP 'in\sign-windows\switchblade.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'work'
+          $out = Join-Path $env:RUNNER_TEMP 'out'
+          if (Test-Path -LiteralPath $out) { Remove-Item -Recurse -Force -LiteralPath $out }
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+          Copy-Item -LiteralPath (Join-Path $work $setup) -Destination (Join-Path $out $setup)
+          # Copy the raw updater .exe straight from sign-windows rather than package-windows.
+          Copy-Item -LiteralPath $signedExe -Destination (Join-Path $out $exe)
+          Copy-Item -LiteralPath (Join-Path $src $zip) -Destination (Join-Path $out $zip)
+
+          .github/release/verify-authenticode.ps1 -Folders $out -Extensions .exe
+
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          foreach ($name in @($exe, $setup, $zip)) {
+            $path = Join-Path $out $name
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText("$path.sha256", "$hash  $name`n", $utf8NoBom)
+          }
+          Get-ChildItem -LiteralPath $out | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Output
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: sign-windows-installers
+          path: ${{ runner.temp }}/out
+
   # ---- Verify: repository code on the signed files; no secrets ----------------
 
   # What Gatekeeper and the in-app updater check, and a launch.
@@ -338,12 +911,157 @@ jobs:
           kill "$pid"
           codesign -dv "$app" 2>&1 | grep -E '^(Identifier|TeamIdentifier|Authority=Developer)' >> "$GITHUB_STEP_SUMMARY"
 
+  # Checks checksums, Authenticode signatures and RFC 3161 timestamps, PE x64
+  # subsystems, the signed Inno Setup installer and a headless smoke run.
+  verify-windows:
+    needs: [plan, sign-windows-installers]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      SWITCHBLADE_VERSION: ${{ needs.plan.outputs.version }}
+      SWITCHBLADE_BUILD_CHANNEL: ${{ needs.plan.outputs.release-channel }}
+    steps:
+      - *git-lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/release/download
+        with:
+          pattern: sign-windows-installers
+          digests: sign-windows-installers=${{ needs.sign-windows-installers.outputs.digest }}
+      - name: Check checksums, signatures, portable zip and PE headers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = "Switchblade-$($env:SWITCHBLADE_VERSION)-windows-x64"
+          $dir = Join-Path $env:RUNNER_TEMP 'in\sign-windows-installers'
+          $exe = "$base.exe"
+          $setup = "$base-setup.exe"
+          $zip = "$base.zip"
+
+          foreach ($name in @($exe, $setup, $zip)) {
+            $path = Join-Path $dir $name
+            $sidecar = "$path.sha256"
+            $line = [System.IO.File]::ReadAllText($sidecar)
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($line -cne "$hash  $name`n") {
+              throw "Checksum sidecar mismatch for $name."
+            }
+            Write-Output "ok - $name ($hash)"
+          }
+
+          .github/release/verify-authenticode.ps1 -Folders $dir -Extensions .exe
+
+          $check = Join-Path $env:RUNNER_TEMP 'verify-win\zip'
+          if (Test-Path -LiteralPath $check) { Remove-Item -Recurse -Force -LiteralPath $check }
+          New-Item -ItemType Directory -Force -Path $check | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf (Join-Path $dir $zip) -C $check
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract $zip (exit $LASTEXITCODE)." }
+
+          $top = @(Get-ChildItem -LiteralPath $check -Force)
+          if ($top.Count -ne 1 -or -not $top[0].PSIsContainer -or $top[0].Name -cne $base) {
+            throw "Expected single top-level directory $base in $zip, got: $($top.Name -join ', ')"
+          }
+          if (($top[0].Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Top-level directory in portable zip must not be a reparse point.'
+          }
+          $pkg = $top[0].FullName
+
+          foreach ($req in @('switchblade.exe', 'switchblade.com', 'LICENSE', 'LICENSE.bwasm')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $pkg $req) -PathType Leaf)) {
+              throw "Portable zip is missing $req."
+            }
+          }
+          $icons = @(Get-ChildItem -LiteralPath (Join-Path $pkg 'icons') -File -Filter '*.png')
+          if ($icons.Count -eq 0) { throw 'Portable zip is missing icons/*.png.' }
+
+          .github/release/verify-authenticode.ps1 -Folders $pkg
+
+          $rawHash = (Get-FileHash -LiteralPath (Join-Path $dir $exe) -Algorithm SHA256).Hash
+          $zipExeHash = (Get-FileHash -LiteralPath (Join-Path $pkg 'switchblade.exe') -Algorithm SHA256).Hash
+          if ($rawHash -cne $zipExeHash) {
+            throw "$exe does not match switchblade.exe inside $zip."
+          }
+
+          $crt = Join-Path $pkg 'vcruntime140.dll'
+          if (Test-Path -LiteralPath $crt -PathType Leaf) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $crt
+            if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation\b') {
+              throw "vcruntime140.dll lacks a valid Microsoft Authenticode signature: $($sig.Status) ($($sig.SignerCertificate.Subject))"
+            }
+            Write-Output "ok - vcruntime140.dll signed by $($sig.SignerCertificate.Subject)"
+          }
+
+          function Assert-PeX64Subsystem([string]$Path, [uint16]$ExpectedSubsystem, [string]$Label) {
+            $fs = [System.IO.File]::OpenRead($Path)
+            $br = [System.IO.BinaryReader]::new($fs)
+            try {
+              if ($br.ReadUInt16() -ne 0x5A4D) { throw "$Path is missing the MZ header." }
+              $fs.Position = 0x3C
+              $peOffset = $br.ReadInt32()
+              $fs.Position = $peOffset
+              if ($br.ReadUInt32() -ne 0x00004550) { throw "$Path is missing the PE signature." }
+              $machine = $br.ReadUInt16()
+              if ($machine -ne 0x8664) { throw "$Path is not x64 (machine 0x$($machine.ToString('X4')))." }
+              $fs.Position = $peOffset + 24
+              $magic = $br.ReadUInt16()
+              if ($magic -ne 0x020B) { throw "$Path is not PE32+ (magic 0x$($magic.ToString('X4')))." }
+              $fs.Position = $peOffset + 24 + 68
+              $subsystem = $br.ReadUInt16()
+              if ($subsystem -ne $ExpectedSubsystem) {
+                throw "$Path subsystem is $subsystem, expected $ExpectedSubsystem ($Label)."
+              }
+              Write-Output "ok - $([System.IO.Path]::GetFileName($Path)) is PE32+ x64 ($Label)"
+            } finally {
+              $br.Dispose()
+              $fs.Dispose()
+            }
+          }
+
+          Assert-PeX64Subsystem (Join-Path $pkg 'switchblade.exe') 2 'WINDOWS_GUI'
+          Assert-PeX64Subsystem (Join-Path $pkg 'switchblade.com') 3 'WINDOWS_CUI'
+
+          $setupSig = Get-AuthenticodeSignature -LiteralPath (Join-Path $dir $setup)
+          @(
+            '### Windows x64 signatures'
+            "- Signer: ``$($setupSig.SignerCertificate.Subject)``"
+            "- Timestamp: ``$($setupSig.TimeStamperCertificate.Subject)``"
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - name: Test the signed installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP "in\sign-windows-installers\Switchblade-$($env:SWITCHBLADE_VERSION)-windows-x64-setup.exe"
+          pwsh -NoProfile -File scripts/test-windows-installer.ps1 `
+            -InstallerPath $setup `
+            -ExpectedVersion $env:SWITCHBLADE_VERSION `
+            -ExpectedChannel $env:SWITCHBLADE_BUILD_CHANNEL `
+            -RequireSigned
+          if ($LASTEXITCODE -ne 0) { throw "test-windows-installer.ps1 failed (exit $LASTEXITCODE)." }
+      - name: Smoke test the signed portable build
+        run: |
+          set -euo pipefail
+          tmp_u="$(cygpath -u "$RUNNER_TEMP")"
+          pkg="$tmp_u/verify-win/zip/Switchblade-$SWITCHBLADE_VERSION-windows-x64"
+          mkdir -p "$tmp_u/sb-home"
+          SWITCHBLADE_HOME="$(cygpath -w "$tmp_u/sb-home")"
+          export SWITCHBLADE_HOME
+          export SWITCHBLADE_HEADLESS=1
+          expected="switchblade $SWITCHBLADE_VERSION ($SWITCHBLADE_BUILD_CHANNEL)"
+          actual="$("$pkg/switchblade.com" --version | tr -d '\r')"
+          [ "$actual" = "$expected" ] || { echo "::error::Version mismatch: got '$actual', expected '$expected'."; exit 1; }
+          "$pkg/switchblade.com" --help > /dev/null
+          "$pkg/switchblade.com" --demo --motion-trace
+          "$pkg/switchblade.com" --demo --headless-render "$(cygpath -w "$tmp_u/verify-win/root.png")"
+          test -s "$tmp_u/verify-win/root.png"
+
   # ---- Publish: release environment; only .github/release/ is checked out ----
 
   # The only job that publishes to the release service; its OIDC token is the
   # credential.
   publish:
-    needs: [plan, sign-macos, verify-macos, build-linux]
+    needs: [plan, sign-macos, verify-macos, build-linux, sign-windows-installers, verify-windows]
     if: needs.plan.outputs.channel != 'check'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -359,10 +1077,11 @@ jobs:
       - *checkout-release
       - uses: ./.github/release/download
         with:
-          pattern: "{sign-macos,build-linux-x64}"
+          pattern: "{sign-macos,build-linux-x64,sign-windows-installers}"
           digests: >-
             sign-macos=${{ needs.sign-macos.outputs.digest }}
             build-linux-x64=${{ needs.build-linux.outputs.digest }}
+            sign-windows-installers=${{ needs.sign-windows-installers.outputs.digest }}
       - name: Publish
         env:
           NOTES_URL: ${{ needs.plan.outputs.notes-url }}
@@ -375,6 +1094,9 @@ jobs:
             "$RUNNER_TEMP"/in/build-linux-x64/switchblade-*-linux-x64.AppImage \
             "$RUNNER_TEMP"/in/build-linux-x64/switchblade-*-linux-x64.deb \
             "$RUNNER_TEMP"/in/build-linux-x64/switchblade-*-linux-x64.rpm \
+            "$RUNNER_TEMP"/in/sign-windows-installers/Switchblade-*-windows-x64.exe \
+            "$RUNNER_TEMP"/in/sign-windows-installers/Switchblade-*-windows-x64-setup.exe \
+            "$RUNNER_TEMP"/in/sign-windows-installers/Switchblade-*-windows-x64.zip \
             "$dir/"
           bash .github/release/release-service.sh publish "$dir" "$NOTES_URL"
           { echo '### Manifest'; echo '```json'; cat "$dir/manifest.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -384,11 +1106,14 @@ jobs:
   # run leaves no tag. A check run pushes and deletes a throwaway tag.
   github:
     name: Tag and GitHub release
-    needs: [plan, sign-macos, verify-macos, build-linux, publish]
+    needs: [plan, sign-macos, verify-macos, build-linux, sign-windows-installers, verify-windows, publish]
     if: >-
       ${{ !cancelled() && (
         (needs.plan.outputs.channel == 'stable' && needs.publish.result == 'success')
-        || (needs.plan.outputs.channel == 'check' && needs.verify-macos.result == 'success') ) }}
+        || (needs.plan.outputs.channel == 'check'
+            && needs.verify-macos.result == 'success'
+            && needs.verify-windows.result == 'success'
+            && needs.build-linux.result == 'success') ) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -414,10 +1139,11 @@ jobs:
         if: needs.plan.outputs.channel == 'stable'
         uses: ./.github/release/download
         with:
-          pattern: "{sign-macos,build-linux-x64}"
+          pattern: "{sign-macos,build-linux-x64,sign-windows-installers}"
           digests: >-
             sign-macos=${{ needs.sign-macos.outputs.digest }}
             build-linux-x64=${{ needs.build-linux.outputs.digest }}
+            sign-windows-installers=${{ needs.sign-windows-installers.outputs.digest }}
       - name: GitHub release
         if: needs.plan.outputs.channel == 'stable'
         env:
@@ -428,5 +1154,7 @@ jobs:
           cp "$RUNNER_TEMP"/in/sign-macos/* "$dir/"
           rm -f "$dir/SHA256SUMS"
           cp "$RUNNER_TEMP"/in/build-linux-x64/* "$dir/"
+          rm -f "$dir/SHA256SUMS"
+          cp "$RUNNER_TEMP"/in/sign-windows-installers/* "$dir/"
           rm -f "$dir/SHA256SUMS"
           bash .github/release/publish-github-release.sh "$dir"

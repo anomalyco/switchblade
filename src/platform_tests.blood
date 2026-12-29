@@ -560,6 +560,17 @@ test "Windows offers native session, app and window commands while omitting unsu
     assert !has_setting_row(rows, SettingRow.Accessibility)
     assert SettingRow.CmdTabSwitcher.title_for(p) == "Replace Alt+Tab Switcher"
     assert SettingRow.MenuBarIcon.title_for(p) == "Show Tray Icon"
+    assert SettingRow.LoginItem.title_for(p) == "Start with Windows"
+    assert SettingRow.ClipEnterAction.title_for(p) == "Enter Key"
+    assert SettingRow.LoginItem.title_for(Platform.MacOS) == "Launch at Login"
+    assert SettingRow.ClipEnterAction.title_for(Platform.MacOS) == "Return Key"
+    assert extensions_folder_label(p) == "%USERPROFILE%\\.config\\switchblade\\extensions"
+    assert extensions_folder_label(Platform.MacOS) == "~/.config/switchblade/extensions"
+    assert oc_path_basename("C:\\Users\\Ada\\repo\\") == "repo"
+    assert oc_path_basename("C:\\Users\\Ada\\repo") == "repo"
+    assert oc_path_basename("/home/ada/repo/") == "repo"
+    assert oc_path_basename("\\\\") == ""
+    assert ViewMode.parse("menus") is .Some(ViewMode.MenuItems)
 }
 
 test "Windows onboarding uses the active summon shortcut and skips macOS permissions" {
@@ -571,11 +582,16 @@ test "Windows onboarding uses the active summon shortcut and skips macOS permiss
         vs.linux_keys = true
         let _ = render_onboarding_view(mut vs, st, FrameOptions { mode: ViewMode.Onboarding, headless: true }, ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
         let text = bytes_into_str(vs.text)
-        assert text.contains("Alt+Space")
+        assert text.contains("Alt+Space") && text.contains("Ctrl+Space")
         assert !text.contains("compositor") && !has_macos_leak(text)
+        let deploy_els: Vec<UiElement> = []
+        ui_onboarding_elements(st, mut deploy_els)
+        let has_opt = for e in deploy_els { if e.ref_id == "onboarding:hotkey:opt" && e.label == "Alt+Space" && e.selected { break true } } else { false }
+        let has_cmd = for e in deploy_els { if e.ref_id == "onboarding:hotkey:cmd" && e.label == "Ctrl+Space" && !e.selected { break true } } else { false }
+        assert has_opt && has_cmd
         st.onboarding.ix = 1
         assert !(st.onb_step() is OnbStep.Permissions)
-        // Windows gets the App Icon finish chips on the last page, without macOS's hotkey choice.
+        // Windows gets the App Icon finish chips on the last page.
         st.onboarding.ix = 2
         let els: Vec<UiElement> = []
         ui_onboarding_elements(st, mut els)
@@ -608,4 +624,34 @@ test "Windows OpenDictionary enters the view instead of the unavailable toast" {
             assert !std.text.contains(st.overlay.toast, "Unavailable")
         }
     }
+}
+
+test "keycap labels strip trailing plus, translate Windows keys, and order Windows modifiers" {
+    assert view_key_label(true, "Ctrl+") == "Ctrl"
+    assert view_key_label(true, "+") == "+"
+    assert view_key_label(true, "⎋") == "Esc"
+    assert view_key_label(false, "⎋") == "⎋"
+    assert view_key_label(false, "⌘") == "⌘"
+    assert footer_actions_hint_for(Platform.Windows).keys[0] == "Ctrl"
+    assert footer_actions_hint_for(Platform.MacOS).keys[0] == "⌘"
+    if std.os.windows() {
+        assert view_key_label(true, "⇥") == "Tab"
+        assert view_key_label(true, "↵") == "Enter"
+        assert view_key_label(true, "⌫") == "Backspace"
+        let ordered = view_order_keycaps(true, ["⌥", "⌘", "⌫"])
+        assert ordered.len() == 3 && ordered[0] == "⌘" && ordered[1] == "⌥" && ordered[2] == "⌫"
+        let all_mods = view_order_keycaps(true, ["⇧", "⌥", "⌘", "⌃", "K"])
+        assert all_mods[0] == "⌃" && all_mods[1] == "⌘" && all_mods[2] == "⌥" && all_mods[3] == "⇧" && all_mods[4] == "K"
+    }
+    let mac_order = view_order_keycaps(false, ["⌥", "⌘", "⌫"])
+    assert mac_order[0] == "⌥" && mac_order[1] == "⌘" && mac_order[2] == "⌫"
+}
+
+test "Linux omits macOS System Settings panes and maps Shift keycap" {
+    assert settings_panes_for(Platform.Linux).len() == 0
+    assert settings_panes_for(Platform.MacOS).len() > 0
+    assert view_key_label(true, "⌘") == "Ctrl"
+    assert view_key_label(true, "⌥") == "Alt"
+    assert view_key_label(true, "⇧") == "Shift"
+    assert view_key_label(false, "⇧") == "⇧"
 }

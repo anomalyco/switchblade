@@ -214,7 +214,9 @@ priv fn app_onboarding_finish(mut st: LauncherState, mut vs: LauncherViewState, 
     save_override_store(st.home, st.overrides)
     app_enter_mode(mut st, mut vs, host, ViewMode.Root)
     if completed {
-        let msg = if !st.platform.is_macos() { "All set" } else if st.panel.active_hotkey_is_cmd { "All set — ⌘ Space opens Switchblade" } else { "All set — ⌥ Space opens Switchblade" }
+        let msg = if st.platform.is_linux() { "All set" } else if st.platform.is_windows() {
+            if st.panel.active_hotkey_is_cmd { "All set — Ctrl+Space opens Switchblade" } else { "All set — Alt+Space opens Switchblade" }
+        } else if st.panel.active_hotkey_is_cmd { "All set — ⌘ Space opens Switchblade" } else { "All set — ⌥ Space opens Switchblade" }
         app_set_toast(mut st, msg, now_ns)
     }
 }
@@ -231,7 +233,7 @@ priv fn app_onboarding_next(mut st: LauncherState, mut vs: LauncherViewState, ho
 /// Choose `⌘ Space` (`cmd`) or `⌥ Space` to summon Switchblade, handing ⌘ Space over from Spotlight
 /// when needed.
 priv fn app_onboarding_pick_hotkey(mut st: LauncherState, host: HostHandle, cmd: bool, now_ns: u64) needs { AppServices } {
-    if !st.platform.is_macos() { return () }
+    if st.platform.is_linux() { return () }
     if cmd != st.panel.active_hotkey_is_cmd { app_toggle_summon_hotkey(mut st, host, now_ns) }
     host_haptic(host, HapticKind.Alignment)
     st.dirty = true
@@ -342,7 +344,7 @@ priv fn app_onboarding_click(mut st: LauncherState, mut vs: LauncherViewState, h
         }
     } else {
         match st.onb_step() {
-            OnbStep.Deploy => if hit_test_onb_hotkey(px, py, linux) is .Some(hi) {
+            OnbStep.Deploy => if hit_test_onb_hotkey(px, py, st.platform.is_linux()) is .Some(hi) {
                 app_onboarding_pick_hotkey(mut st, host, hi == 0, now_ns)
             }
             OnbStep.TryIt => if hit_test_onb_chip(px, py) is .Some(ci) {

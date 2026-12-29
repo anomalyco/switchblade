@@ -295,6 +295,35 @@ test "a failed meeting-reminder sync surfaces a toast and a local log line" {
     }
 }
 
+test "meeting reminders do not prompt for notifications while hidden or before explicit opt-in" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let now_s = now_epoch_s()
+
+            let implicit = test_launcher(ViewMode.Root, false)
+            implicit.platform = Platform.MacOS
+            implicit.visible = true
+            implicit.live.schedule.status = ScheduleStatus.Ready
+            implicit.live.schedule.events = [app_cal_test_meeting(now_s + 40, "Standup")]
+            app_sync_meeting_notices(mut implicit, host, now_s)
+            assert !implicit.live.asked_notify
+            assert implicit.live.schedule.scheduled_notice_keys.len() == 1
+
+            let hidden = test_launcher(ViewMode.Root, false)
+            hidden.platform = Platform.MacOS
+            hidden.visible = false
+            hidden.overrides.meeting_notifications_set = true
+            hidden.overrides.meeting_notifications = true
+            hidden.live.schedule.status = ScheduleStatus.Ready
+            hidden.live.schedule.events = [app_cal_test_meeting(now_s + 40, "Standup")]
+            app_sync_meeting_notices(mut hidden, host, now_s)
+            assert !hidden.live.asked_notify
+            assert hidden.live.schedule.scheduled_notice_keys.len() == 1
+        }
+    }
+}
+
 priv fn event_snapshot(mut vs: LauncherViewState, st: LauncherState) -> UiSnapshot {
     LauncherViewState.settle_motion(mut vs)
     provide { TextMeasure.Proportional } {

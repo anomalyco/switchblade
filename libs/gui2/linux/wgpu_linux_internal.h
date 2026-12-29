@@ -72,6 +72,7 @@ struct Gui2LinuxGpu {
     WGPUTextureFormat    target_tex_fmt;
     uint32_t             width_pt, height_pt;
     uint32_t             px_w, px_h;
+    uint32_t             buffer_scale;
     float                scale;
     uint32_t             frame_ix;
     bool                 headless;

@@ -59,7 +59,7 @@ static size_t append_pactl_devs(bool is_input, const char *def_name, uint8_t *bu
     char *raw = (char *)malloc(65536u);
     if (!raw) return off;
     char *argv[4] = { (char *)"pactl", (char *)"list", (char *)(is_input ? "sources" : "sinks"), NULL };
-    Gui2LinuxChildOpts opts = { .timeout_ms = 200, .merge_stderr = false, .drain_to_eof = false };
+    Gui2LinuxChildOpts opts = { .timeout_ms = 200, .merge_stderr = false, .drain_to_eof = false, .force_c_locale = true };
     int code = 127;
     size_t n = gui2_linux_run_child(argv, &opts, raw, 65536u, &code);
     if (n == 0 || code == 124) {

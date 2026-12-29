@@ -22,7 +22,7 @@ priv fn build_clipboard_actions(entry: ClipEntry) -> Vec<RowAction> {
     ]
     let g_ctx = out.len()
     if entry.kind is ClipKind.Image {
-        out.push(act_make(RowActionKind.QuickLook, "Quick Look Image", "eye", "⌘Y"))
+        out.push(act_make(RowActionKind.QuickLook, if std.os.windows() { "Preview Image" } else { "Quick Look Image" }, "eye", "⌘Y"))
         if entry.ocr_text.len() > 0 {
             out.push(act_make(RowActionKind.CopyOcrText, "Copy Image Text", "text.viewfinder", "⌘⇧C"))
         }

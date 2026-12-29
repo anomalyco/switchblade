@@ -352,7 +352,8 @@ static void *ext_argv_thread(void *arg) {
     if (!ext_linux_resolve_bin(j->argv[0], exe, sizeof(exe))) {
         char msg[600];
         int n = snprintf(msg, sizeof(msg), "Command not found: %s", j->argv[0]);
-        linux_push_script_rec(j->host, j->mode, 127, j->tag, msg, n > 0 ? (size_t)n : 0);
+        size_t mlen = n <= 0 ? 0u : ((size_t)n < sizeof(msg) ? (size_t)n : sizeof(msg) - 1u);
+        linux_push_script_rec(j->host, j->mode, 127, j->tag, msg, mlen);
         ext_argv_job_free(j);
         return NULL;
     }

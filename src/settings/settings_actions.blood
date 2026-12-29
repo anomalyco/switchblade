@@ -114,11 +114,11 @@ priv fn app_toggle_login_item(mut st: LauncherState, host: HostHandle, now_ns: u
     match host_system_login_item_set(want) {
         LoginItemStatus.On => {
             st.panel.login_item_enabled = true
-            app_set_toast(mut st, "Launch at login enabled", now_ns)
+            app_set_toast(mut st, if st.platform.is_windows() { "Start with Windows enabled" } else { "Launch at login enabled" }, now_ns)
         }
         LoginItemStatus.Off => {
             st.panel.login_item_enabled = false
-            app_set_toast(mut st, "Launch at login disabled", now_ns)
+            app_set_toast(mut st, if st.platform.is_windows() { "Start with Windows disabled" } else { "Launch at login disabled" }, now_ns)
         }
         LoginItemStatus.RequiresApproval => {
             st.panel.login_item_enabled = false
@@ -134,8 +134,12 @@ priv fn app_toggle_login_item(mut st: LauncherState, host: HostHandle, now_ns: u
     st.dirty = true
 }
 
-priv fn feedback_issue_url(version: str, channel: str, macos: bool) -> str {
-    let plat = if macos { "macOS" } else { "Linux" }
+priv fn feedback_issue_url(version: str, channel: str, platform: Platform) -> str {
+    let plat = match platform {
+        Platform.MacOS => "macOS"
+        Platform.Windows => "Windows"
+        Platform.Linux => "Linux"
+    }
     "https://github.com/anomalyco/switchblade/issues/new?labels=feedback&body=Switchblade%20${version}%20(${channel},%20${plat})%0A%0A"
 }
 
@@ -144,7 +148,7 @@ priv fn app_send_feedback(mut st: LauncherState, host: HostHandle, now_ns: u64) 
         app_set_toast(mut st, "Feedback link disabled in demo", now_ns)
         return ()
     }
-    let url = feedback_issue_url(SWITCHBLADE_VERSION, SWITCHBLADE_BUILD_CHANNEL, st.platform.is_macos())
+    let url = feedback_issue_url(SWITCHBLADE_VERSION, SWITCHBLADE_BUILD_CHANNEL, st.platform)
     if open_url_opened(url) {
         app_hide(mut st, host)
     } else {

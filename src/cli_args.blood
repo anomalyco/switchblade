@@ -100,16 +100,16 @@ pub const CLI_USAGE: str = "usage: switchblade [flag...]
   --onboarding-step N          open the walkthrough on page N (1-4)
   --knobs                      open the glass tuning panel
   --dev                        isolated local dev mode (disables auto-updater; pairs with SWITCHBLADE_HOME)
-  --pin-dev                    keep panel open on window blur (toggle live with ⌘⇧P or ctl pin)
+  --pin-dev                    keep panel open on window blur (toggle live with Cmd/Ctrl+Shift+P or ctl pin)
   --resident                   keep windowed process and control socket alive when hidden (until quit)
   --dev-session PATH           persist & restore UI/window state across dev restarts
-  --shader-dir DIR             watch & live-reload libs/ui Metal shaders off-thread (0 ms hitch)
-  --synthetic-catalog          use strictly synthetic system apps (never scan /Applications)
-  --socket PATH                bind or target this Unix control socket (or SWITCHBLADE_CONTROL_SOCK)
+  --shader-dir DIR             watch & live-reload libs/ui shaders off-thread (macOS Metal, 0 ms hitch)
+  --synthetic-catalog          use strictly synthetic system apps (never scan installed apps)
+  --socket PATH                bind or target this control socket (or SWITCHBLADE_CONTROL_SOCK)
   --allow-private              allow live clipboard inspection/screenshots over the control socket
 
 agent control & headless daemon (zero windows, zero CUA):
-  --headless-daemon            persistent offscreen Metal/Vulkan daemon controlled over --socket
+  --headless-daemon            persistent offscreen Metal/D3D12/Vulkan daemon controlled over --socket
   switchblade ctl <op> ...     status, inspect, screenshot, mode, search, run, toast, logs, quit
   switchblade ai-model         get, set or reset the default AI command model (ai-model --help)
   switchblade ext <op> ...     new, install, remove, validate, list, icons, logs (ext --help)
@@ -155,7 +155,7 @@ proofs (synthetic data only):
                                hotkeys-change (the Hotkeys tab on a hotkey row, with none, with
                                clashing chords, its Cmd-K actions, or its hotkey recorder)
   --headless-strip             select the first Root widget
-  --headless-cmd-held          render with ⌘ held (reveals Root ⌘1–⌘9 hints)
+  --headless-cmd-held          render with Cmd/Ctrl held (reveals Root 1–9 hints)
   --widgets SLUG,...           show exactly these Root widgets (e.g. weather,price:BTC)
   --fallbacks KEY,...          use these fallback commands in order: ai (Ask AI) or a quicklink
                                keyword such as g, gh, wiki; none turns them all off

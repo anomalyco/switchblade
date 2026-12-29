@@ -124,14 +124,15 @@ pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, cu
     let root = if custom_root.len() > 0 { custom_root.clone() } else { home.clone() }
     let cache = ParentDirCache {}
     let saw_upsert = false
-    for line in std.text.split(raw, "\n") {
+    for raw_line in std.text.split(raw, "\n") {
+        let line = strip_cr(raw_line)
         if line.len() == 0 { continue }
         let cols: Vec<str> = std.text.split(line, "\t")
         if cols[0] == "F" {
             needs_full = true
         } else if cols.len() >= 2 && cols[1].len() > 0 {
             if cols[0] == "U" {
-                let ok = if !saw_upsert && (std.text.find_byte_from(raw, line.len() + 1, |b: u8| -> bool { b == 'U' }) is .None) {
+                let ok = if !saw_upsert && (std.text.find_byte_from(raw, raw_line.len() + 1, |b: u8| -> bool { b == 'U' }) is .None) {
                     SearchIndex.upsert_path(mut idx, cols[1], home, root, max_depth)
                 } else {
                     idx_upsert_cached(mut idx, cols[1], home, root, max_depth, mut cache)

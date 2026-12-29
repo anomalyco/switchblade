@@ -83,6 +83,15 @@ priv fn build_snippet_row_actions() -> Vec<RowAction> {
     ]
 }
 
+priv fn act_reveal_label() -> str {
+    if std.os.windows() { "Show in File Explorer" } else { "Reveal in Finder" }
+}
+
+priv fn act_preview_item() -> RowAction {
+    let title = if std.os.windows() { "Preview" } else { "Quick Look" }
+    act_make_kw(RowActionKind.QuickLook, ActionSpec { title, symbol: "eye", shortcut: "⌘Y", keywords: "preview quick look" })
+}
+
 /// A Root script row's own actions: Run (or Enter Argument), stdin transforms, editor, Finder and path.
 priv fn build_script_row_actions(spec: ScriptRowSpec) -> Vec<RowAction> {
     let primary = if spec.takes_arg {
@@ -96,7 +105,7 @@ priv fn build_script_row_actions(spec: ScriptRowSpec) -> Vec<RowAction> {
     }
     out.push(act_make_kw(RowActionKind.RunScriptClipboardCopy, ActionSpec { title: "Run on Clipboard & Copy", symbol: "doc.on.doc", shortcut: "", keywords: "clipboard stdin copy pipe" }))
     out.push(act_with_divider(act_make_kw(RowActionKind.OpenInEditor, ActionSpec { title: "Open in Editor", symbol: "square.and.pencil", shortcut: "⌘E", keywords: "edit code source file" })))
-    out.push(act_make(RowActionKind.RevealInFinder, "Reveal in Finder", "folder", "⌘↵"))
+    out.push(act_make(RowActionKind.RevealInFinder, act_reveal_label(), "folder", "⌘↵"))
     out.push(act_make(RowActionKind.CopyPath, "Copy Path", "doc.on.doc", "⌘⇧C"))
     out
 }
@@ -190,8 +199,8 @@ priv fn build_app_actions(is_running: bool) -> Vec<RowAction> {
         out.push(act_app_lifecycle_item(AppLifecycleVerb.Quit, false))
         out.push(act_app_lifecycle_item(AppLifecycleVerb.ForceQuit, false))
     }
-    out.push(act_with_divider(act_make(RowActionKind.QuickLook, "Quick Look", "eye", "⌘Y")))
-    out.push(act_make(RowActionKind.RevealInFinder, "Reveal in Finder", "folder", "⌘↵"))
+    out.push(act_with_divider(act_preview_item()))
+    out.push(act_make(RowActionKind.RevealInFinder, act_reveal_label(), "folder", "⌘↵"))
     out.push(act_make(RowActionKind.CopyPath, "Copy Path", "doc.on.doc", "⌘⇧C"))
     out.push(act_make(RowActionKind.CopyName, "Copy Name", "textformat", ""))
     out
@@ -203,7 +212,7 @@ priv fn build_app_lifecycle_row_actions(verb: AppLifecycleVerb) -> Vec<RowAction
         return [
             act_app_lifecycle_item(AppLifecycleVerb.Uninstall, true),
             act_with_divider(act_make(RowActionKind.Open, "Open", "arrow.up.forward.app", "")),
-            act_make(RowActionKind.RevealInFinder, "Reveal in Finder", "folder", "⌘↵"),
+            act_make(RowActionKind.RevealInFinder, act_reveal_label(), "folder", "⌘↵"),
             act_make(RowActionKind.CopyPath, "Copy Path", "doc.on.doc", "⌘⇧C"),
         ]
     }
@@ -215,8 +224,8 @@ priv fn build_app_lifecycle_row_actions(verb: AppLifecycleVerb) -> Vec<RowAction
         [act_app_lifecycle_item(verb, true), act_app_lifecycle_item(peer, false), act_app_lifecycle_item(AppLifecycleVerb.Quit, false), act_app_lifecycle_item(AppLifecycleVerb.ForceQuit, false)]
     }
     out.push(act_with_divider(act_make(RowActionKind.Open, "Open", "arrow.up.forward.app", "")))
-    out.push(act_make(RowActionKind.QuickLook, "Quick Look", "eye", "⌘Y"))
-    out.push(act_make(RowActionKind.RevealInFinder, "Reveal in Finder", "folder", "⌘↵"))
+    out.push(act_preview_item())
+    out.push(act_make(RowActionKind.RevealInFinder, act_reveal_label(), "folder", "⌘↵"))
     out.push(act_make(RowActionKind.CopyPath, "Copy Path", "doc.on.doc", "⌘⇧C"))
     out.push(act_make(RowActionKind.CopyName, "Copy Name", "textformat", ""))
     out
@@ -233,8 +242,8 @@ priv fn build_entry_actions(kind: EntryKind) -> Vec<RowAction> {
         out.push(act_make(RowActionKind.Open, "Open", "arrow.up.right.square", "↵"))
         out.push(act_make_kw(RowActionKind.OpenWith, ActionSpec { title: "Open In…", symbol: "arrow.up.forward.app", shortcut: "⌘O", keywords: "open with app application editor choose" }))
     }
-    out.push(act_with_divider(act_make(RowActionKind.QuickLook, "Quick Look", "eye", "⌘Y")))
-    out.push(act_make(RowActionKind.RevealInFinder, "Reveal in Finder", if is_dir { "magnifyingglass" } else { "folder" }, "⌘↵"))
+    out.push(act_with_divider(act_preview_item()))
+    out.push(act_make(RowActionKind.RevealInFinder, act_reveal_label(), if is_dir { "magnifyingglass" } else { "folder" }, "⌘↵"))
     if is_dir { out.push(act_make(RowActionKind.OpenInTerminal, "Open in Terminal", "terminal", "⌘T")) }
     out.push(act_with_divider(act_make(RowActionKind.CopyFile, "Copy File", "doc.on.doc", "⌘C")))
     out.push(act_make(RowActionKind.CopyPath, "Copy Path", "doc.on.doc", "⌘⇧C"))

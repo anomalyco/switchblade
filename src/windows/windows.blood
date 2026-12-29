@@ -191,24 +191,42 @@ priv fn windows_frontmost_pid(items: Vec<OpenWindow>) -> u64 {
     if items.len() > 0 { items[0].pid } else { 0 }
 }
 
-/// Optimistically remove a closed window from `items` so the row disappears immediately.
-pub fn WindowsState.remove_window(mut w: WindowsState, wid: u64, pid: u64) {
+/// Drop matching windows from `items`, remap `filtered` indices in place, and clamp `selected`.
+priv fn windows_drop_matching(mut w: WindowsState, wid: u64, pid: u64, all_for_pid: bool) {
     let next: Vec<OpenWindow> = []
+    let remap: Vec<Option<u64>> = Vec.with_capacity(w.items.len())
     for it in w.items {
-        if it.wid == wid && it.pid == pid { continue }
-        next.push(it.clone())
+        let drop = if all_for_pid { it.pid == pid } else { it.wid == wid && it.pid == pid }
+        if drop {
+            remap.push(.None)
+        } else {
+            remap.push(.Some(next.len()))
+            next.push(it.clone())
+        }
+    }
+    let next_filtered: Vec<u64> = []
+    for old_ix in w.filtered {
+        if old_ix < remap.len() && remap[old_ix] is .Some(new_ix) {
+            next_filtered.push(new_ix)
+        }
     }
     w.items = next
+    w.filtered = next_filtered
+    if w.filtered.len() == 0 {
+        w.selected = 0
+    } else if w.selected >= w.filtered.len() {
+        w.selected = w.filtered.len() - 1
+    }
+}
+
+/// Optimistically remove a closed window from `items` so the row disappears immediately.
+pub fn WindowsState.remove_window(mut w: WindowsState, wid: u64, pid: u64) {
+    windows_drop_matching(mut w, wid, pid, false)
 }
 
 /// Optimistically remove every window belonging to a quit application.
 pub fn WindowsState.remove_app(mut w: WindowsState, pid: u64) {
-    let next: Vec<OpenWindow> = []
-    for it in w.items {
-        if it.pid == pid { continue }
-        next.push(it.clone())
-    }
-    w.items = next
+    windows_drop_matching(mut w, 0, pid, true)
 }
 
 /// Optimistically flip the minimized badge of a window.

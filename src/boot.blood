@@ -2,6 +2,7 @@
 namespace switchblade
 
 priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: CliOptions, pref: SummonHotkey, spotlight_active: bool) -> (bool, str) needs { Input } {
+    if platform.is_linux() { return (false, "Compositor (bind switchblade --show)") }
     let windows = platform.is_windows()
     let preferred = startup_summon_pref(platform, pref)
     let want_cmd = startup_wants_cmd_space(opts.cli_hotkey, preferred, spotlight_active)
@@ -13,13 +14,17 @@ priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: Cl
         } else {
             (false, "Hotkey unavailable")
         }
-    } else {
+    } else if host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_ALT) {
         let note = if windows { "Alt+Space" } else if spotlight_active && !(pref is SummonHotkey.OptSpace) && !(opts.cli_hotkey is SummonHotkey.OptSpace) {
             "Opt+Space (Spotlight holds Cmd+Space)"
         } else {
             "Opt+Space"
         }
-        if host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_ALT) { (false, note) } else { (false, "Hotkey unavailable") }
+        (false, note)
+    } else if windows && (pref is SummonHotkey.Auto) && (opts.cli_hotkey is SummonHotkey.Auto) && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) {
+        (true, "Ctrl+Space (Alt+Space taken)")
+    } else {
+        (false, "Hotkey unavailable")
     }
 }
 
@@ -29,7 +34,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let offscreen = options.demo || options.headless
     let user_home = get_home_dir()
     let home = get_store_home_dir()
-    let is_dev_bin = args.len() > 0 && args[0].ends_with("switchblade-dev")
+    let is_dev_bin = args.len() > 0 && (args[0].ends_with("switchblade-dev") || args[0].ends_with("switchblade-dev.exe"))
     let shader_dir = if options.shader_dir.len() > 0 { options.shader_dir.clone() } else { std.os.env("SWITCHBLADE_SHADER_SRC_DIR") ?? "" }
     let dev_mode = options.dev || options.pin_dev || is_dev_bin || (store_custom_root(home) is .Some) || shader_dir.len() > 0
     let boot_logs = LogRing.new()
@@ -231,6 +236,9 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     st.dict.tab = options.initial_dict_tab
     let start_mode = if first_run { ViewMode.Onboarding } else { options.initial_mode }
     app_enter_mode(mut st, mut vs, host, start_mode)
+    if !offscreen && platform.is_windows() && hk_note == "Ctrl+Space (Alt+Space taken)" {
+        app_set_toast(mut st, "Alt+Space is taken — using Ctrl+Space", std.sys.Clock.now())
+    }
     if st.headless && weather_scene_enabled(st) && options.proof_weather.len() > 0 {
         let proof_code: Option<u16> = match options.proof_weather {
             "clear" => .Some(0u16)
@@ -290,6 +298,12 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         } else if options.headless_daemon {
             app_log(mut st.logs, "switchblade: failed to bind control socket $sock")
             st.should_quit = true
+        } else if st.platform.is_windows() && st.is_live() && sock.len() > 0 {
+            let op = if options.start_hidden { "status" } else { "show" }
+            if host_ctl_call(sock, ctl_op_req_json(op)) is .Some {
+                app_log(mut st.logs, "switchblade: activated existing instance at $sock")
+                st.should_quit = true
+            }
         }
     }
     if offscreen {

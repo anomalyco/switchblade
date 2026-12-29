@@ -686,3 +686,48 @@ test "Action.confirm prompts for explicit confirm and destructive actions, cance
         assert st.live.plugin.last_trap is .Some
     }
 }
+
+test "no_view plugin stays alive for pending yields and timers and closes once idle" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, true)
+        let vs = LauncherViewState.new()
+        let encoded_view = plugin.encode_view(.List(plugin.ListView { placeholder: "", sections: [] }))
+        let view_body: Vec<u8> = [0x41, 0x00, 0x41]
+        pt_push_sleb_i32(mut view_body, encoded_view.len().to_i32())
+        view_body.push(0x10)
+        view_body.push(0x00)
+        view_body.push(0x41)
+        view_body.push(0x00)
+        let ok_wasm = pt_build_wasm([0x42, 0x01], view_body, encoded_view)
+
+        // Idle no_view plugin closes immediately on spawn.
+        let nv_meta = PluginLaunchMeta { slug: "nv", title: "NV", version: "0.1.0", command: "run", no_view: true }
+        app_plugin_spawn_bytes(mut st, mut vs, host, nv_meta, ok_wasm.view_of(), 1_000_000)
+        assert st.live.plugin.inst is .None
+
+        // Pending yield keeps a no_view plugin alive until app_plugin_tick drains it.
+        let view_meta = PluginLaunchMeta { slug: "nv", title: "NV", version: "0.1.0", command: "run" }
+        app_plugin_spawn_bytes(mut st, mut vs, host, view_meta, ok_wasm.view_of(), 1_000_000)
+        assert st.live.plugin.inst is .Some
+        assert !app_plugin_no_view_idle(st)
+        st.live.plugin.no_view = true
+        st.live.plugin.yield_pending = true
+        assert !app_plugin_no_view_idle(st)
+        let iid = st.live.plugin.instance_id
+        app_plugin_on_http(mut st, host, iid, 1, HttpEvent { kind: HttpEventKind.Done, status: 200 }, 2_000_000)
+        assert st.live.plugin.inst is .Some
+        app_plugin_tick(mut st, host, 3_000_000)
+        assert st.live.plugin.inst is .None
+
+        // Pending timer keeps a no_view plugin alive until its deadline passes and no work remains.
+        app_plugin_spawn_bytes(mut st, mut vs, host, view_meta, ok_wasm.view_of(), 1_000_000)
+        st.live.plugin.no_view = true
+        st.live.plugin.next_timer_ms = .Some(500)
+        assert !app_plugin_no_view_idle(st)
+        app_plugin_tick(mut st, host, 100_000_000)
+        assert st.live.plugin.inst is .Some
+        app_plugin_tick(mut st, host, 500_000_000)
+        assert st.live.plugin.inst is .None
+    }
+}

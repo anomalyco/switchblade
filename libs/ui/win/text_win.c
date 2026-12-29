@@ -82,6 +82,7 @@ typedef struct FaceSlot {
     bool                   opsz_tried[UI_OPSZ_COUNT];
     bool                   has_opsz;    // True on default Segoe UI Variable sans slots
     bool                   axis_weight; // True when face uses a variable wght axis override
+    bool                   tabular;     // True to enable OpenType tnum + lnum features
     bool                   set;
 } FaceSlot;
 
@@ -142,6 +143,7 @@ struct UiText {
     IDWriteFontCollection *sys_col;
     IDWriteTextAnalyzer   *analyzer;
     IDWriteFontFallback   *fallback;
+    WCHAR                  locale[LOCALE_NAME_MAX_LENGTH];
     float                  scale;
     FaceSlot               slots[UI_FACE_SLOTS];
     uint32_t               slot_rev[UI_FACE_SLOTS];
@@ -450,13 +452,31 @@ static void clear_face_cache(UiText *t) {
     t->next_face_id = 1u;
 }
 
-static uint16_t intern_face(UiText *t, IDWriteFontFace *face, DWRITE_FONT_METRICS *out_metrics) {
+static uint16_t intern_face_ex(
+    UiText *t, IDWriteFontFace *face, DWRITE_FONT_METRICS *out_metrics, IDWriteFontFace **out_canon
+) {
+    if (out_canon) *out_canon = NULL;
     if (!face) return 0u;
     for (uint32_t i = 0u; i < t->face_cache_n; i++) {
         if (t->face_cache[i].face == face) {
             if (out_metrics) *out_metrics = t->face_cache[i].metrics;
+            if (out_canon) *out_canon = t->face_cache[i].face;
             return t->face_cache[i].id;
         }
+    }
+    // Deduplicate distinct COM wrappers for the same underlying face (e.g. fallback runs).
+    IDWriteFontFace5 *f5 = NULL;
+    if (t->face_cache_n > 0u &&
+        SUCCEEDED(face->lpVtbl->QueryInterface(face, &UI_IID_IDWriteFontFace5, (void **)&f5)) && f5) {
+        for (uint32_t i = 0u; i < t->face_cache_n; i++) {
+            if (t->face_cache[i].face && f5->lpVtbl->Equals(f5, t->face_cache[i].face)) {
+                DW_RELEASE(f5);
+                if (out_metrics) *out_metrics = t->face_cache[i].metrics;
+                if (out_canon) *out_canon = t->face_cache[i].face;
+                return t->face_cache[i].id;
+            }
+        }
+        DW_RELEASE(f5);
     }
     if (t->face_cache_n >= FACE_ID_CAP) {
         t->atlas_full = true;
@@ -470,7 +490,12 @@ static uint16_t intern_face(UiText *t, IDWriteFontFace *face, DWRITE_FONT_METRIC
     if (id == 0u) id = t->next_face_id++;
     t->face_cache[t->face_cache_n++] = (FaceCacheEntry){ .face = face, .metrics = fm, .id = id };
     if (out_metrics) *out_metrics = fm;
+    if (out_canon) *out_canon = face;
     return id;
+}
+
+static uint16_t intern_face(UiText *t, IDWriteFontFace *face, DWRITE_FONT_METRICS *out_metrics) {
+    return intern_face_ex(t, face, out_metrics, NULL);
 }
 
 static void forget_glyphs(UiText *t) {
@@ -664,7 +689,7 @@ static IDWriteFontFace *slot_face_for_bucket(FaceSlot *slot, uint32_t bucket) {
 
 static bool resolve_family_in_collection(
     UiText *t, IDWriteFontCollection *col, const WCHAR *family, DWRITE_FONT_WEIGHT weight,
-    bool intern_it, FaceSlot *out
+    DWRITE_FONT_STYLE style, bool intern_it, FaceSlot *out
 ) {
     if (!col || !family || family[0] == 0) return false;
     UINT32 index = 0u;
@@ -675,7 +700,7 @@ static bool resolve_family_in_collection(
     hr = col->lpVtbl->GetFontFamily(col, index, &ff);
     if (FAILED(hr) || !ff) return false;
     IDWriteFont *font = NULL;
-    hr = ff->lpVtbl->GetFirstMatchingFont(ff, weight, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font);
+    hr = ff->lpVtbl->GetFirstMatchingFont(ff, weight, DWRITE_FONT_STRETCH_NORMAL, style, &font);
     DW_RELEASE(ff);
     if (FAILED(hr) || !font) return false;
     DWRITE_FONT_WEIGHT got_weight = font->lpVtbl->GetWeight(font);
@@ -923,20 +948,35 @@ static bool resolve_font_file(UiText *t, const WCHAR *wpath, DWRITE_FONT_WEIGHT 
     return true;
 }
 
-static bool init_default_slot(UiText *t, uint32_t slot, const WCHAR *primary, const WCHAR *alt, DWRITE_FONT_WEIGHT weight) {
-    if (resolve_family_in_collection(t, t->sys_col, primary, weight, true, &t->slots[slot])) return true;
-    if (alt && resolve_family_in_collection(t, t->sys_col, alt, weight, true, &t->slots[slot])) return true;
+static bool init_default_slot_styled(
+    UiText *t, uint32_t slot, const WCHAR *primary, const WCHAR *alt,
+    DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style
+) {
+    if (resolve_family_in_collection(t, t->sys_col, primary, weight, style, true, &t->slots[slot])) return true;
+    if (alt && resolve_family_in_collection(t, t->sys_col, alt, weight, style, true, &t->slots[slot])) return true;
     return false;
+}
+
+static bool init_default_slot(UiText *t, uint32_t slot, const WCHAR *primary, const WCHAR *alt, DWRITE_FONT_WEIGHT weight) {
+    return init_default_slot_styled(t, slot, primary, alt, weight, DWRITE_FONT_STYLE_NORMAL);
 }
 
 // Prefer Windows 11's Segoe UI Variable Text (supports continuous wght=300..700 with
 // identical vertical metrics to Segoe UI), falling back to Segoe UI then Arial on Windows 10.
 static bool init_default_sans_slot(UiText *t, uint32_t slot, DWRITE_FONT_WEIGHT weight) {
-    if (resolve_family_in_collection(t, t->sys_col, L"Segoe UI Variable Text", weight, true, &t->slots[slot])) {
+    if (resolve_family_in_collection(t, t->sys_col, L"Segoe UI Variable Text", weight, DWRITE_FONT_STYLE_NORMAL, true, &t->slots[slot])) {
         t->slots[slot].has_opsz = true;
         return true;
     }
     return init_default_slot(t, slot, L"Segoe UI", L"Arial", weight);
+}
+
+// Segoe UI ships true italic outlines (segoeuii.ttf / seguisbi.ttf), whereas SegUIVar.ttf is
+// upright-only; fall back to Segoe UI Variable Text (oblique simulation) and then Arial Italic.
+static bool init_default_italic_slot(UiText *t, uint32_t slot, DWRITE_FONT_WEIGHT weight) {
+    if (resolve_family_in_collection(t, t->sys_col, L"Segoe UI", weight, DWRITE_FONT_STYLE_ITALIC, true, &t->slots[slot])) return true;
+    if (resolve_family_in_collection(t, t->sys_col, L"Segoe UI Variable Text", weight, DWRITE_FONT_STYLE_ITALIC, true, &t->slots[slot])) return true;
+    return resolve_family_in_collection(t, t->sys_col, L"Arial", weight, DWRITE_FONT_STYLE_ITALIC, true, &t->slots[slot]);
 }
 
 UiText *ui_text_create(float scale) {
@@ -956,6 +996,9 @@ UiText *ui_text_create(float scale) {
     }
     t->scale = (isfinite(scale) && scale >= 0.5f) ? scale : 1.0f;
     t->next_face_id = 1u;
+    if (GetUserDefaultLocaleName(t->locale, LOCALE_NAME_MAX_LENGTH) <= 0) {
+        t->locale[0] = 0;
+    }
 
     HRESULT hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &UI_IID_IDWriteFactory3, (IUnknown **)&t->factory);
     if (FAILED(hr) || !t->factory) {
@@ -989,7 +1032,20 @@ UiText *ui_text_create(float scale) {
     }
     init_default_slot(t, UI_FACE_MONO, L"Cascadia Mono", L"Consolas", DWRITE_FONT_WEIGHT_REGULAR);
     init_default_sans_slot(t, UI_FACE_LIGHT, DWRITE_FONT_WEIGHT_LIGHT);
-    init_default_slot(t, UI_FACE_TABULAR_MONO, L"Cascadia Mono", L"Consolas", DWRITE_FONT_WEIGHT_REGULAR);
+    if (init_default_sans_slot(t, UI_FACE_TABULAR_MONO, DWRITE_FONT_WEIGHT_REGULAR)) {
+        t->slots[UI_FACE_TABULAR_MONO].tabular = true;
+    }
+    init_default_italic_slot(t, UI_FACE_ITALIC, DWRITE_FONT_WEIGHT_REGULAR);
+    init_default_italic_slot(t, UI_FACE_ITALIC_MEDIUM, DWRITE_FONT_WEIGHT_MEDIUM);
+    init_default_slot_styled(t, UI_FACE_SERIF, L"Sitka Text", L"Georgia", DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL);
+    init_default_slot_styled(t, UI_FACE_SERIF_BOLD, L"Sitka Text", L"Georgia", DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL);
+    init_default_slot_styled(t, UI_FACE_SERIF_ITALIC, L"Sitka Text", L"Georgia", DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_ITALIC);
+    if (init_default_sans_slot(t, UI_FACE_TABULAR_MEDIUM, DWRITE_FONT_WEIGHT_MEDIUM)) {
+        t->slots[UI_FACE_TABULAR_MEDIUM].tabular = true;
+    }
+    if (init_default_sans_slot(t, UI_FACE_TABULAR_LIGHT, DWRITE_FONT_WEIGHT_LIGHT)) {
+        t->slots[UI_FACE_TABULAR_LIGHT].tabular = true;
+    }
     init_default_slot(t, UI_FACE_ICON, L"Segoe Fluent Icons", L"Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_REGULAR);
 
     if (!t->slots[0].set) {
@@ -1127,7 +1183,7 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
     if (spec_is_file_path(spec, spec_len)) {
         ok = resolve_font_file(t, wspec, dw_w, &found);
     } else {
-        ok = resolve_family_in_collection(t, t->sys_col, wspec, dw_w, true, &found);
+        ok = resolve_family_in_collection(t, t->sys_col, wspec, dw_w, DWRITE_FONT_STYLE_NORMAL, true, &found);
         if (!ok) {
             ok = resolve_postscript_in_collection(t, t->sys_col, wspec, &found);
         }
@@ -1435,7 +1491,13 @@ static uint32_t shape_utf16(
     if (!primary_face) primary_face = slot->face;
     bool keep_primary = slot->axis_weight || (primary_face != slot->face);
 
-    CTextSource src = { .iface = { &g_src_vtbl }, .text = wstr, .len = wlen, .locale = L"" };
+    CTextSource src = { .iface = { &g_src_vtbl }, .text = wstr, .len = wlen, .locale = t->locale };
+    static DWRITE_FONT_FEATURE s_tab_feats[2] = {
+        { DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1u },
+        { DWRITE_FONT_FEATURE_TAG_LINING_FIGURES,  1u },
+    };
+    static const DWRITE_TYPOGRAPHIC_FEATURES s_tab_typo = { s_tab_feats, 2u };
+    const DWRITE_TYPOGRAPHIC_FEATURES *tab_typo_ptr = &s_tab_typo;
     IDWriteFontCollection *base_col = slot->collection ? slot->collection : t->sys_col;
     const WCHAR *base_family = slot->family[0] ? slot->family : NULL;
     bool base_is_symbol = family_is_symbol_or_icon(base_family);
@@ -1464,11 +1526,11 @@ static uint32_t shape_utf16(
             );
             if (SUCCEEDED(hr) && mapped_len > 0u) {
                 if (mapped_font) {
-                    if (keep_primary
-                        && mapped_font->lpVtbl->GetStyle(mapped_font) == slot->style
+                    if (mapped_font->lpVtbl->GetStyle(mapped_font) == slot->style
+                        && (keep_primary || mapped_font->lpVtbl->GetWeight(mapped_font) == slot->weight)
                         && font_matches_family(mapped_font, base_family)) {
-                        // MapCharacters returns discrete named-instance IDWriteFont entries
-                        // (e.g. 500 -> 600, opsz 10.5); keep the variable-axis face for base-family runs.
+                        // Reuse the slot's primary face for base-family runs to preserve variable-axis
+                        // overrides (e.g. wght 500, opsz) and avoid redundant CreateFontFace calls.
                         run_face = primary_face;
                         mapped_scale = 1.0f;
                     } else if (SUCCEEDED(mapped_font->lpVtbl->CreateFontFace(mapped_font, &run_face)) && run_face) {
@@ -1493,8 +1555,12 @@ static uint32_t shape_utf16(
             if (mapped_len == 0u) mapped_len = wlen - pos;
         }
 
-        uint16_t run_face_id = intern_faces ? intern_face(t, run_face, NULL) : 0u;
-        if (intern_faces && run_face_id == 0u) all_interned = false;
+        IDWriteFontFace *stored_face = NULL;
+        uint16_t run_face_id = intern_faces ? intern_face_ex(t, run_face, NULL, &stored_face) : 0u;
+        if (intern_faces && run_face_id == 0u) {
+            all_interned = false;
+            stored_face = NULL;
+        }
         float run_em = base_em_px * (isfinite(mapped_scale) && mapped_scale > 0.1f ? mapped_scale : 1.0f);
         uint32_t run_em_q4 = quantize_em_q4(run_em);
         float run_em_quant = (float)run_em_q4 * 0.25f;
@@ -1556,10 +1622,14 @@ static uint32_t shape_utf16(
                             oom = true;
                             break;
                         }
+                        const DWRITE_TYPOGRAPHIC_FEATURES **feats = slot->tabular ? &tab_typo_ptr : NULL;
+                        UINT32 feat_len = rlen;
+                        const UINT32 *feat_lens = slot->tabular ? &feat_len : NULL;
+                        UINT32 feat_ranges = slot->tabular ? 1u : 0u;
                         actual = 0u;
                         hrg = t->analyzer->lpVtbl->GetGlyphs(
                             t->analyzer, wstr + rstart, rlen, run_face, FALSE, FALSE,
-                            &sink.runs[si].sa, L"", NULL, NULL, NULL, 0u,
+                            &sink.runs[si].sa, t->locale, NULL, feats, feat_lens, feat_ranges,
                             max_g, t->sh_cmap, t->sh_tprops, t->sh_gids, t->sh_gprops, &actual
                         );
                         if (hrg == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) && max_g < SHAPE_CALL_GLYPH_MAX) {
@@ -1572,10 +1642,14 @@ static uint32_t shape_utf16(
                     if (FAILED(hrg)) { complete = false; continue; }
                     if (actual == 0u) continue;
 
+                    const DWRITE_TYPOGRAPHIC_FEATURES **p_feats = slot->tabular ? &tab_typo_ptr : NULL;
+                    UINT32 p_feat_len = rlen;
+                    const UINT32 *p_feat_lens = slot->tabular ? &p_feat_len : NULL;
+                    UINT32 p_feat_ranges = slot->tabular ? 1u : 0u;
                     HRESULT hrp = t->analyzer->lpVtbl->GetGlyphPlacements(
                         t->analyzer, wstr + rstart, t->sh_cmap, t->sh_tprops, rlen,
                         t->sh_gids, t->sh_gprops, actual, run_face, run_em_quant,
-                        FALSE, FALSE, &sink.runs[si].sa, L"", NULL, NULL, 0u,
+                        FALSE, FALSE, &sink.runs[si].sa, t->locale, p_feats, p_feat_lens, p_feat_ranges,
                         t->sh_advs, t->sh_offs
                     );
                     if (FAILED(hrp)) { complete = false; continue; }
@@ -1611,7 +1685,7 @@ static uint32_t shape_utf16(
                             | (wstr[cl] == L' ' ? UI_CLUSTER_SPACE : 0u)
                             | ((run_is_symbol || cp_is_pua_icon(wstr, cl, wlen)) ? UI_CLUSTER_ICON : 0u);
                         t->shaped[out_n++] = (ShapedGlyph){
-                            .face = run_face,
+                            .face = stored_face,
                             .face_id = run_face_id,
                             .gid = t->sh_gids[gi],
                             .em_q4 = run_em_q4,
@@ -1882,9 +1956,10 @@ static void emit_wrapped(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *
     while (p0 <= utf8_len) {
         uint32_t p1 = p0;
         while (p1 < utf8_len && utf8[p1] != '\n') p1++;
+        uint32_t line_end = (p1 > p0 && utf8[p1 - 1u] == '\r') ? (p1 - 1u) : p1;
         float pw = 0.0f;
         const ShapedGlyph *glyphs = NULL;
-        uint32_t n = p1 > p0 ? shape_cached(t, fslot, utf8 + p0, p1 - p0, em_px, &glyphs, &pw) : 0u;
+        uint32_t n = line_end > p0 ? shape_cached(t, fslot, utf8 + p0, line_end - p0, em_px, &glyphs, &pw) : 0u;
         uint32_t start = 0u;
         do {
             if (base + desc > bottom + 0.5f) return;
@@ -2018,7 +2093,10 @@ static uint32_t text_shape_impl(
             clip_y = clip_indexed ? ref_clip.rect[1] : tr->clip[1];
             clip_h = clip_indexed ? ref_clip.rect[3] : tr->clip[3];
         }
-        if (has_ref) {
+        if (has_ref && ref_clip.radii[3] == -1.0f) {
+            // Intersect the ink, keeping the page-slide feather mask in its original coordinates.
+            clips[slot] = (ClipRect){ .rect = { cx, clip_y, cw, clip_h }, .radii = ref_clip.radii };
+        } else if (has_ref) {
             clips[slot] = ui_clip_intersect_aabb(ref_clip, cx, clip_y, cw, clip_h);
         } else {
             clips[slot] = (ClipRect){
@@ -2168,10 +2246,18 @@ float ui_text_measure(
         WCHAR wfam[FAMILY_CAP];
         uint32_t wflen = 0u;
         if (utf8_to_utf16_buf(family, family_len, wfam, FAMILY_CAP, &wflen) && wflen > 0u) {
-            DWRITE_FONT_WEIGHT fw = (weight == UI_FACE_LIGHT)
+            DWRITE_FONT_WEIGHT fw = (weight == UI_FACE_LIGHT || weight == UI_FACE_TABULAR_LIGHT)
                 ? DWRITE_FONT_WEIGHT_LIGHT
-                : map_weight(weight <= 3u ? weight : 0u);
-            if (resolve_family_in_collection(t, t->sys_col, wfam, fw, false, &temp_slot)) {
+                : (weight == UI_FACE_ITALIC_MEDIUM || weight == UI_FACE_TABULAR_MEDIUM)
+                    ? DWRITE_FONT_WEIGHT_MEDIUM
+                    : (weight == UI_FACE_SERIF_BOLD)
+                        ? DWRITE_FONT_WEIGHT_SEMI_BOLD
+                        : map_weight(weight <= 3u ? weight : 0u);
+            DWRITE_FONT_STYLE fst = (weight == UI_FACE_ITALIC || weight == UI_FACE_ITALIC_MEDIUM || weight == UI_FACE_SERIF_ITALIC)
+                ? DWRITE_FONT_STYLE_ITALIC
+                : DWRITE_FONT_STYLE_NORMAL;
+            if (resolve_family_in_collection(t, t->sys_col, wfam, fw, fst, false, &temp_slot)) {
+                temp_slot.tabular = (weight == UI_FACE_TABULAR_MONO || weight == UI_FACE_TABULAR_MEDIUM || weight == UI_FACE_TABULAR_LIGHT);
                 use_slot = &temp_slot;
                 release_temp = true;
             }

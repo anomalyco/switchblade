@@ -1,19 +1,22 @@
 #!/bin/bash
-# Publishes Switchblade's macOS and Linux release artifacts to Anomaly's release
-# service (https://github.com/anomalyco/release, docs/publishing.md), using curl
-# and the workflow's GitHub OIDC token. Runs only in the Release workflow's
-# publish job, which has `id-token: write` and the `release` environment that
-# registry/switchblade.json requires, from dev.
+# Publishes Switchblade's macOS, Linux and Windows release artifacts to
+# Anomaly's release service (https://github.com/anomalyco/release,
+# docs/publishing.md), using curl and the workflow's GitHub OIDC token. Runs
+# only in the Release workflow's publish job, which has `id-token: write` and
+# the `release` environment that registry/switchblade.json requires, from dev.
 #
 #   release-service.sh publish <dir> <notes-url>
 #
 # <dir> holds:
-#   Switchblade-$SWITCHBLADE_VERSION-macos-arm64.zip      (macos-arm64, updater)
-#   Switchblade-$SWITCHBLADE_VERSION-macos-arm64.dmg      (macos-arm64-dmg)
-#   switchblade-$SWITCHBLADE_VERSION-linux-x64            (linux-x64, updater)
-#   switchblade-$SWITCHBLADE_VERSION-linux-x64.AppImage   (linux-x64-appimage)
-#   switchblade-$SWITCHBLADE_VERSION-linux-x64.deb        (linux-x64-deb)
-#   switchblade-$SWITCHBLADE_VERSION-linux-x64.rpm        (linux-x64-rpm)
+#   Switchblade-$SWITCHBLADE_VERSION-macos-arm64.zip       (macos-arm64, updater)
+#   Switchblade-$SWITCHBLADE_VERSION-macos-arm64.dmg       (macos-arm64-dmg)
+#   switchblade-$SWITCHBLADE_VERSION-linux-x64             (linux-x64, updater)
+#   switchblade-$SWITCHBLADE_VERSION-linux-x64.AppImage    (linux-x64-appimage)
+#   switchblade-$SWITCHBLADE_VERSION-linux-x64.deb         (linux-x64-deb)
+#   switchblade-$SWITCHBLADE_VERSION-linux-x64.rpm         (linux-x64-rpm)
+#   Switchblade-$SWITCHBLADE_VERSION-windows-x64.exe       (windows-x64, updater)
+#   Switchblade-$SWITCHBLADE_VERSION-windows-x64-setup.exe (windows-x64-setup)
+#   Switchblade-$SWITCHBLADE_VERSION-windows-x64.zip       (windows-x64-zip)
 # RELEASE is the service
 # origin, SWITCHBLADE_RELEASE_CHANNEL the channel (default stable). Publishing
 # the channel's current version again succeeds only when the service already has
@@ -108,6 +111,7 @@ upload() {
       "$RELEASE/$app/files/$name" > /dev/null
   else
     upload_id=$(api -X POST "$RELEASE/$app/files/$name?uploads" | jq -er .upload)
+    rm -rf "$temporary/parts"
     mkdir "$temporary/parts"
     split -b "$part_size" "$file" "$temporary/parts/part."
     part=1
@@ -132,6 +136,9 @@ publish() {
     [linux-x64-appimage]="switchblade-$SWITCHBLADE_VERSION-linux-x64.AppImage"
     [linux-x64-deb]="switchblade-$SWITCHBLADE_VERSION-linux-x64.deb"
     [linux-x64-rpm]="switchblade-$SWITCHBLADE_VERSION-linux-x64.rpm"
+    [windows-x64]="Switchblade-$SWITCHBLADE_VERSION-windows-x64.exe"
+    [windows-x64-setup]="Switchblade-$SWITCHBLADE_VERSION-windows-x64-setup.exe"
+    [windows-x64-zip]="Switchblade-$SWITCHBLADE_VERSION-windows-x64.zip"
   )
   local -A hashes=()
   local targets='{}'

@@ -74,6 +74,23 @@ typedef struct DWRITE_FONT_AXIS_RANGE {
 } DWRITE_FONT_AXIS_RANGE;
 _Static_assert(sizeof(DWRITE_FONT_AXIS_RANGE) == 12, "DWRITE_FONT_AXIS_RANGE size");
 
+// Matches Windows SDK <dwrite.h> DWRITE_FONT_FEATURE_TAG (little-endian OpenType tag).
+typedef UINT32 DWRITE_FONT_FEATURE_TAG;
+#define DWRITE_FONT_FEATURE_TAG_LINING_FIGURES  0x6D756E6Cu // DWRITE_MAKE_OPENTYPE_TAG('l','n','u','m')
+#define DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES 0x6D756E74u // DWRITE_MAKE_OPENTYPE_TAG('t','n','u','m')
+
+typedef struct DWRITE_FONT_FEATURE {
+    DWRITE_FONT_FEATURE_TAG nameTag;
+    UINT32                  parameter;
+} DWRITE_FONT_FEATURE;
+_Static_assert(sizeof(DWRITE_FONT_FEATURE) == 8, "DWRITE_FONT_FEATURE size");
+
+typedef struct DWRITE_TYPOGRAPHIC_FEATURES {
+    DWRITE_FONT_FEATURE *features;
+    UINT32               featureCount;
+} DWRITE_TYPOGRAPHIC_FEATURES;
+_Static_assert(sizeof(DWRITE_TYPOGRAPHIC_FEATURES) == 16, "DWRITE_TYPOGRAPHIC_FEATURES size");
+
 // Matches Windows SDK <dwrite.h> DWRITE_INFORMATIONAL_STRING_ID.
 #define DWRITE_INFORMATIONAL_STRING_POSTSCRIPT_NAME 17u
 
@@ -419,7 +436,7 @@ typedef struct IDWriteTextAnalyzerVtbl {
     HRESULT (STDMETHODCALLTYPE *GetGlyphs)(
         IDWriteTextAnalyzer *This, const WCHAR *text, UINT32 text_len, IDWriteFontFace *face,
         BOOL is_sideways, BOOL is_rtl, const DWRITE_SCRIPT_ANALYSIS *sa, const WCHAR *locale,
-        void *num_sub, const void **features, const UINT32 *feat_lens, UINT32 feat_ranges,
+        void *num_sub, const DWRITE_TYPOGRAPHIC_FEATURES **features, const UINT32 *feat_lens, UINT32 feat_ranges,
         UINT32 max_glyphs, UINT16 *cluster_map, DWRITE_SHAPING_TEXT_PROPERTIES *text_props,
         UINT16 *glyph_indices, DWRITE_SHAPING_GLYPH_PROPERTIES *glyph_props, UINT32 *actual_glyphs
     );                                                                                                 // 7
@@ -428,7 +445,7 @@ typedef struct IDWriteTextAnalyzerVtbl {
         DWRITE_SHAPING_TEXT_PROPERTIES *text_props, UINT32 text_len, const UINT16 *glyph_indices,
         const DWRITE_SHAPING_GLYPH_PROPERTIES *glyph_props, UINT32 glyph_count, IDWriteFontFace *face,
         FLOAT font_em_size, BOOL is_sideways, BOOL is_rtl, const DWRITE_SCRIPT_ANALYSIS *sa,
-        const WCHAR *locale, const void **features, const UINT32 *feat_lens, UINT32 feat_ranges,
+        const WCHAR *locale, const DWRITE_TYPOGRAPHIC_FEATURES **features, const UINT32 *feat_lens, UINT32 feat_ranges,
         FLOAT *glyph_advances, DWRITE_GLYPH_OFFSET *glyph_offsets
     );                                                                                                 // 8
 } IDWriteTextAnalyzerVtbl;

@@ -153,10 +153,11 @@ priv fn app_run_custom_hotkey(mut st: LauncherState, mut vs: LauncherViewState, 
     }
 }
 
-/// How a bound item reads: a command's title, or an app's bundle name without `.app`.
+/// How a bound item reads: a command's title, or an app's name without `.app`, `.exe`, or `.lnk`.
 priv fn hotkey_item_title(cmds: Vec<SystemCmd>, key: str) -> str {
     if key.starts_with("app:") {
-        let end = if key.ends_with(".app") { key.len() - 4 } else { key.len() }
+        let low = std.text.lower(key)
+        let end = if key.ends_with(".app") || low.ends_with(".exe") || low.ends_with(".lnk") { key.len() - 4 } else { key.len() }
         let start: u64 = end
         while start > 4 && key.byte(start - 1) != '/' && key.byte(start - 1) != '\\' { start = start - 1 }
         if start == end { "Application" } else { key[start..end].clone() }
@@ -491,7 +492,7 @@ priv fn app_handle_card_key(mut st: LauncherState, mut vs: LauncherViewState, ho
     match st.overlay.card {
         PanelCard.None => app_recorder_key(mut st, mut vs, host, key, mac_keycode, mods, now_ns)
         PanelCard.AxPrimer { .. } => {
-            if (mods & MOD_CMD) != 0 && key == 'q' {
+            if KeyMods.from_bits(mods).only_cmd() && key == 'q' {
                 st.should_quit = true
             } else if key == KEY_ESCAPE {
                 app_close_card(mut st)

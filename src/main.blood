@@ -142,12 +142,33 @@ priv fn app_running_announcement(mut st: LauncherState) -> str {
     ""
 }
 
+/// Keep the Windows IMM32 context active and anchored at the search caret in text-accepting modes.
+priv fn app_win_ime_cursor(st: LauncherState, host: HostHandle) needs { Panel } {
+    let no_text = !st.overlay.actions.open && (st.mode is ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall)
+    if !st.visible || st.overlay.actions.recording() || !(st.overlay.card is PanelCard.None) || no_text {
+        host_tr_ime_cursor(host, ui.ImeCursor.inactive())
+        return ()
+    }
+    let base_x: f32 = if st.mode is ViewMode.Root { SPINE_X } else { MODE_SEARCH_X }
+    let input_w: f32 = PANEL_W - base_x - SPINE_X
+    let sc_x = ti_scroll_x(st.input.query_w, st.input.query_caret_x, input_w)
+    let cx = base_x + std.num.clamp(st.input.query_caret_x - sc_x, 0.0, input_w)
+    let rect = ui.Rect { x: cx, y: 16.0, w: 1.5, h: 24.0 }
+    let (lo, hi) = ti_sel_range(st.query, st.input.query_cursor, st.input.query_anchor)
+    let start = tr_utf16_len(st.query[0..lo])
+    let end = start + tr_utf16_len(st.query[lo..hi])
+    host_tr_ime_cursor(host, ui.ImeCursor.at(rect, start, end))
+}
+
 priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, t_ns: u64) needs { AppServices, std.sys.Clock } {
     let r0 = std.sys.Clock.now()
     if st.mode is ViewMode.Root && vs.ptr_in && !st.overlay.actions.open {
         vs.hover_widget = app_hit_root_widget(st, vs.ptr_x, vs.ptr_y)
     }
-    if st.mode is ViewMode.Translate && !st.headless { app_tr_ime_cursor(mut st, host) }
+    if !st.headless {
+        if st.mode is ViewMode.Translate { app_tr_ime_cursor(mut st, host) }
+        else if st.platform.is_windows() { app_win_ime_cursor(st, host) }
+    }
     host_weather_sync(host, mut st, t_ns)
     app_encode_frame(mut st, mut vs, t_ns)
     let want_h = vs.panel_h.round().to_u64()
@@ -233,6 +254,7 @@ priv fn app_begin_event_batch(mut st: LauncherState) {
 }
 
 priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, latest_t: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let was_visible = st.visible
     let was_translate = st.mode is ViewMode.Translate
     let was_actions = st.overlay.actions.open
     let was_card_none = st.overlay.card is PanelCard.None
@@ -380,7 +402,13 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         HostEventKind.Preedit | HostEventKind.Commit => {
             let commit = kind is HostEventKind.Commit
             let text = host_tr_ime_text(host, commit, ev.mods)
-            if app_tr_editing(st) { app_tr_ime(mut st, mut vs, host, commit, text) }
+            if app_tr_editing(st) {
+                app_tr_ime(mut st, mut vs, host, commit, text)
+            } else if commit && st.visible && text.len() > 0 && st.overlay.card is PanelCard.None && !st.overlay.actions.recording() {
+                for ch: u32 in text.chars() {
+                    app_handle_text(mut st, mut vs, host, ch.to_i32(), latest_t)
+                }
+            }
         }
         HostEventKind.Text => if st.visible {
             if st.overlay.card is PanelCard.None && !st.overlay.actions.recording() {
@@ -392,7 +420,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         }
         HostEventKind.Key => if st.visible {
             if st.overlay.card is PanelCard.None && !st.overlay.actions.recording() {
-                if ev.a == ' ' && (ev.mods & (MOD_CMD | MOD_CTRL)) == 0 {
+                if ev.a == ' ' && (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) == 0 {
                     app_handle_text(mut st, mut vs, host, ev.a, latest_t)
                 } else if st.platform.is_windows() || !hotkey_is_alt_dead_key_event(ev.a, ev.mods) {
                     app_handle_key(mut st, mut vs, host, ev.a.to_u32(), ev.mods, latest_t)
@@ -401,11 +429,22 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                 app_handle_card_key(mut st, mut vs, host, ev.a.to_u32(), ev.b.to_u32(), ev.mods, latest_t)
             }
         }
-        HostEventKind.Menu => app_handle_menu(mut st, mut vs, host, ev, latest_t)
-        HostEventKind.Quit => st.should_quit = true
+        HostEventKind.Menu => {
+            app_handle_menu(mut st, mut vs, host, ev, latest_t)
+            if st.platform.is_windows() && ev.a == MENU_APPEARANCE_CHANGED { app_refresh_reduced_motion(mut st) }
+        }
+        HostEventKind.Quit => {
+            // On Windows, WM_CLOSE / Alt+F4 sends mods == 0; hide the live panel instead of killing
+            // the background launcher. Tray Quit, WM_ENDSESSION, and WM_QUIT set UI_QUIT_APP.
+            if st.platform.is_windows() && st.is_live() && !st.headless && ev.mods == 0 {
+                app_hide(mut st, host)
+            } else {
+                st.should_quit = true
+            }
+        }
         HostEventKind.Resize => {
             let ev_h = if ev.b > 0 { (ev.b.to_f32() / 16.0).round().to_u64() } else { 0 }
-            if st.visible && (vs.host_panel_h == 0 || ev_h != vs.host_panel_h) { st.dirty = true }
+            if st.visible && (st.platform.is_windows() || vs.host_panel_h == 0 || ev_h != vs.host_panel_h) { st.dirty = true }
         }
         HostEventKind.Focus => {
             app_refresh_reduced_motion(mut st)
@@ -449,6 +488,9 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     }
     // Some system commands switch directly to Root without going through app_enter_mode.
     if was_translate && !(st.mode is ViewMode.Translate) { app_tr_leave(mut st, host) }
+    if was_visible && !st.visible && st.platform.is_windows() && !st.headless {
+        host_tr_ime_cursor(host, ui.ImeCursor.inactive())
+    }
     app_resume_hotkeys_after_recorder(mut st, host)
 }
 
@@ -565,9 +607,13 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
 
 priv fn app_boot_and_run(host: HostHandle, args: Vec<str>, options: CliOptions) -> u8 needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
     let (st, vs) = app_boot(host, args, options, false)
-    let code: u8 = if st.should_quit { 1 } else { 0 }
+    if st.should_quit {
+        let code: u8 = if options.headless_daemon { 1 } else { 0 }
+        app_shutdown(host, mut st, vs, true)
+        return code
+    }
     app_run(host, mut st, mut vs)
-    code
+    0
 }
 
 priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env, std.sys.Stdio } {
@@ -605,6 +651,15 @@ priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switc
         run_benchmarks_cli(opts, user_home)
     } else {
         let platform = Platform.detect()
+        if platform.is_windows() && !opts.demo && !opts.headless {
+            let sock = ctl_resolve_daemon_socket(sub_home, opts.socket_path, SessionFlags { demo: false, headless: false }, std.sys.Process.pid())
+            if sock.len() > 0 {
+                let op = if opts.start_hidden { "status" } else { "show" }
+                if host_ctl_call(sock, ctl_op_req_json(op)) is .Some {
+                    return 0
+                }
+            }
+        }
         match host_open_panel(PANEL_W.to_u64(), PANEL_H.to_u64(), (PANEL_RADIUS * 16.0).to_u64(), panel_launch(opts, platform)) {
             .None => 1
             .Some(host) => if opts.headless && platform.is_macos() {

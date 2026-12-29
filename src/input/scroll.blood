@@ -64,9 +64,16 @@ pub enum NavStep {
 /// move a page, and plain arrows, ⌃P/⌃N or ⌃K/⌃J move one. None for any other key.
 @budget(max_heap_allocs: 0)
 pub fn NavStep.for_key(key: u32, mods: KeyMods) -> Option<NavStep> {
+    NavStep.for_key_on(key, mods, Platform.MacOS)
+}
+
+/// Platform-aware `NavStep.for_key`: disables `⌃P`/`⌃N`/`⌃K`/`⌃J` on Windows, where `MOD_CTRL` is
+/// the physical Windows key.
+@budget(max_heap_allocs: 0)
+pub fn NavStep.for_key_on(key: u32, mods: KeyMods, platform: Platform) -> Option<NavStep> {
     let up = key == KEY_UP
     let down = key == KEY_DOWN
-    let ctrl_only = mods.ctrl && !mods.cmd && !mods.alt
+    let ctrl_only = !platform.is_windows() && mods.ctrl && !mods.cmd && !mods.alt
     if key == KEY_HOME || (mods.cmd && up) { .Some(NavStep.Top) }
     else if key == KEY_END || (mods.cmd && down) { .Some(NavStep.Bottom) }
     else if key == KEY_PAGEUP || (mods.alt && up) { .Some(NavStep.PageUp) }

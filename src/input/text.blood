@@ -176,6 +176,8 @@ priv fn fmt_decimal_trimmed(v: f64, frac_digits: u8) -> str {
 /// `v` in scientific notation (`1.5e-7`): a mantissa in [1, 10) with at most `frac_digits` trimmed
 /// decimals; a mantissa that rounds up to 10 carries into the exponent.
 priv fn fmt_sci(v: f64, frac_digits: u8) -> str {
+    if std.f64.is_nan(v) { return "NaN" }
+    if !std.f64.is_finite(v) { return if v < 0.0 { "-inf" } else { "inf" } }
     let m: f64 = v.abs()
     let exp: i64 = 0
     while m >= 10.0 { m = m * 0.1; exp = exp + 1 }
