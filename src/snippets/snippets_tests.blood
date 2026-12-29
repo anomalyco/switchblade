@@ -558,3 +558,14 @@ test "macOS global snippet expansion routes through the pending/take/apply ABI w
         assert app.contains("snippet_uses_clipboard(payload)")
     }
 }
+
+test "snippet date patterns expand narrow and short month and weekday widths" {
+    let ctx = SnippetExpandContext { now_s: 0, tz_offset_s: 0 }
+    assert snippet_expand("{date format=\"MMM EEE\"}", ctx) == "Jan Thu"
+    assert snippet_expand("{date format=\"MMMM EEEE\"}", ctx) == "January Thursday"
+    let tpl = "{date format=\"MMMMM EEEEE EEEEEE\"}"
+    assert snippet_editor_placeholder_issue(tpl) == ""
+    assert snippet_expand(tpl, ctx) == "J T Th"
+    assert snippet_expand("{date format=\"MMMMM EEEEE EEEEEE\"}", snip_at(2026, 9, 20, 12, 0)) == "S S Su"
+    assert snippet_expand("{date format=\"MMMMM EEEEE EEEEEE\"}", snip_at(2026, 12, 22, 12, 0)) == "D T Tu"
+}

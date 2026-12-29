@@ -64,18 +64,31 @@ static void test_file_paths(uint8_t *buf, size_t cap) {
     assert_prefixed(alfPath.fileSystemRepresentation, 'A', bin, sizeof(bin), buf, cap);
     assert_prefixed(zipPath.fileSystemRepresentation, 'A', bin, sizeof(bin), buf, cap);
 
-    // Universal text exports emit "T\n" up to LAUNCHER_IMPORT_MAX_TEXT_BYTES (1 MiB).
+    // CSV/TSV emit "C\n"/"V\n" so headerless files keep their extension hint; other text exports emit "T\n".
     const char *textPayload = "keyword,text\n;hi,Hello\n";
     size_t tlen = strlen(textPayload);
     NSArray<NSString *> *textNames = @[
-        @"base.yml", @"matches.YAML", @"snippets.csv",
-        @"snippets.tsv", @"replacements.plist", @"group.textexpander"
+        @"base.yml", @"matches.YAML", @"replacements.plist", @"group.textexpander"
     ];
     for (NSString *name in textNames) {
         NSString *tp = [base stringByAppendingPathComponent:name];
         assert([[NSData dataWithBytes:textPayload length:tlen] writeToFile:tp atomically:YES]);
         assert_prefixed(tp.fileSystemRepresentation, 'T', textPayload, tlen, buf, cap);
         unlink(tp.fileSystemRepresentation);
+    }
+    const char *csvPayload = ";hi,Hello\n";
+    const char *tsvPayload = ";hi\tHello\n";
+    for (NSString *name in @[@"snippets.csv", @"HELLO.CSV"]) {
+        NSString *cp = [base stringByAppendingPathComponent:name];
+        assert([[NSData dataWithBytes:csvPayload length:strlen(csvPayload)] writeToFile:cp atomically:YES]);
+        assert_prefixed(cp.fileSystemRepresentation, 'C', csvPayload, strlen(csvPayload), buf, cap);
+        unlink(cp.fileSystemRepresentation);
+    }
+    for (NSString *name in @[@"snippets.tsv", @"HELLO.TSV"]) {
+        NSString *vp = [base stringByAppendingPathComponent:name];
+        assert([[NSData dataWithBytes:tsvPayload length:strlen(tsvPayload)] writeToFile:vp atomically:YES]);
+        assert_prefixed(vp.fileSystemRepresentation, 'V', tsvPayload, strlen(tsvPayload), buf, cap);
+        unlink(vp.fileSystemRepresentation);
     }
     NSString *emptyYml = [base stringByAppendingPathComponent:@"empty.yml"];
     assert([[NSData data] writeToFile:emptyYml atomically:YES]);
@@ -98,7 +111,7 @@ static void test_file_paths(uint8_t *buf, size_t cap) {
             writeToFile:exactCsv atomically:YES]);
     assert([[NSData dataWithBytesNoCopy:bigData length:(size_t)LAUNCHER_IMPORT_MAX_TEXT_BYTES + 1u freeWhenDone:NO]
             writeToFile:overCsv atomically:YES]);
-    assert_prefixed(exactCsv.fileSystemRepresentation, 'T', bigData, LAUNCHER_IMPORT_MAX_TEXT_BYTES, bigBuf, bigCap);
+    assert_prefixed(exactCsv.fileSystemRepresentation, 'C', bigData, LAUNCHER_IMPORT_MAX_TEXT_BYTES, bigBuf, bigCap);
     assert(launcher_import_read_path(overCsv.fileSystemRepresentation, bigBuf, bigCap) == -1);
     unlink(exactCsv.fileSystemRepresentation);
     unlink(overCsv.fileSystemRepresentation);

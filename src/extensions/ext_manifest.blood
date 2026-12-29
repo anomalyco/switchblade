@@ -140,7 +140,12 @@ priv fn toml_parse_string(mut c: TomlCursor, mut diags: Vec<ExtDiagnostic>) -> O
         let b = c.src.byte(c.pos)
         if triple {
             if b == q && c.pos + 2 < c.src.len() && c.src.byte(c.pos + 1) == q && c.src.byte(c.pos + 2) == q {
-                c.pos = c.pos + 3
+                let extra: u64 = 0
+                while extra < 2 && c.pos + 3 + extra < c.src.len() && c.src.byte(c.pos + 3 + extra) == q {
+                    buf.push_byte(q)
+                    extra = extra + 1
+                }
+                c.pos = c.pos + 3 + extra
                 return .Some(bytes_into_str(buf))
             }
             if b == '\n' { c.line = c.line + 1 }
@@ -336,6 +341,7 @@ priv fn ext_mode_parse(raw: str) -> Option<ScriptMode> {
 
 priv fn ext_apply_root_kv(mut m: ExtManifest, mut seen: ExtV2Seen, key: str, val: TomlVal, line: u32, strict: bool, mut diags: Vec<ExtDiagnostic>) {
     if key == "schema" {
+        seen.has_schema = true
         match val {
             TomlVal.Int { v } => {
                 m.schema = if v > std.u32.MAX.to_u64() { std.u32.MAX } else { v.to_u32() }
@@ -700,6 +706,7 @@ priv fn parse_ext_manifest(raw_src: str, strict: bool) -> ExtParseResult {
                     seen_v2.budget_line = line
                     section = TomlSection.Budget
                 } else if single == "extension" {
+                    seen_v2.has_legacy_ext = true
                     section = TomlSection.Root
                 } else if single == "provider" {
                     section = TomlSection.Provider

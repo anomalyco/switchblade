@@ -1,6 +1,6 @@
 // Synchronous macOS NSOpenPanel and bounded in-memory raw reader for Raycast JSON, Alfred
 // .alfredsnippets archives, and text exports (YAML, CSV/TSV, plist, TextExpander). Reads only the
-// file chosen by the user and prefixes raw bytes with "J\n", "A\n", or "T\n" for Blood to validate
+// file chosen by the user and prefixes raw bytes with "J\n", "A\n", "C\n", "V\n", or "T\n" for Blood to validate
 // and parse; no extraction, Apple Events, subprocesses,
 // or access to private app directories.
 #if !__has_feature(objc_arc)
@@ -94,8 +94,13 @@ int64_t launcher_import_read_path(const char *path, uint8_t *buf, uint64_t cap) 
         } else if ([ext isEqualToString:@"alfredsnippets"] || [ext isEqualToString:@"zip"]) {
             tag = (uint8_t)'A';
             max_bytes = (size_t)LAUNCHER_IMPORT_MAX_INPUT_BYTES;
+        } else if ([ext isEqualToString:@"csv"]) {
+            tag = (uint8_t)'C';
+            max_bytes = (size_t)LAUNCHER_IMPORT_MAX_TEXT_BYTES;
+        } else if ([ext isEqualToString:@"tsv"]) {
+            tag = (uint8_t)'V';
+            max_bytes = (size_t)LAUNCHER_IMPORT_MAX_TEXT_BYTES;
         } else if ([ext isEqualToString:@"yml"] || [ext isEqualToString:@"yaml"] ||
-                   [ext isEqualToString:@"csv"] || [ext isEqualToString:@"tsv"] ||
                    [ext isEqualToString:@"plist"] || [ext isEqualToString:@"textexpander"]) {
             tag = (uint8_t)'T';
             max_bytes = (size_t)LAUNCHER_IMPORT_MAX_TEXT_BYTES;
