@@ -151,7 +151,14 @@ test "Screen OCR records parse to copied text, empty or cancelled" {
     if screen_ocr_parse("OK\tHello\nWorld") is ScreenOcrResult.Copied { text } {
         assert text == "Hello\nWorld"
     }
-    assert screen_ocr_parse("ERROR") is ScreenOcrResult.Failed
+    assert screen_ocr_parse("ERROR") is ScreenOcrResult.Failed { .. }
+    if screen_ocr_parse("ERROR\n") is ScreenOcrResult.Failed { reason } {
+        assert reason == ""
+    }
+    assert screen_ocr_parse("ERROR\tInstall tesseract to use Screen OCR") is ScreenOcrResult.Failed { .. }
+    if screen_ocr_parse("ERROR\tInstall tesseract to use Screen OCR\n") is ScreenOcrResult.Failed { reason } {
+        assert reason == "Install tesseract to use Screen OCR"
+    }
     assert screen_ocr_parse("EMPTY\n") is ScreenOcrResult.Empty
     assert screen_ocr_parse("CANCEL\n") is ScreenOcrResult.Cancelled
     assert screen_ocr_parse("") is ScreenOcrResult.Cancelled
