@@ -50,7 +50,7 @@ export async function boot({ adapter, pressed, lost }) {
   heard.setAttribute('aria-atomic', 'true')
 
   let composing = false, dead = false, scheduled = false, seen = true, active = false, skipped = 0, scanning = false, awake = 0, timer = 0
-  let view = 'root', menu = false, query = '', hover = null, spent = 0, turns = 0, quiet = still.matches
+  let view = 'root', menu = false, query = '', chosen = '', hover = null, spent = 0, turns = 0, quiet = still.matches, byKey = false
   const pen = await painter(root, adapter, () => fail(Error('The graphics device was lost')))
   const launched = []
 
@@ -117,6 +117,7 @@ export async function boot({ adapter, pressed, lost }) {
     // Announce the result alongside the query, including changes made by the example buttons.
     const name = menu ? 'Actions' : index < 0 ? 'Switchblade' : tab.parentElement.textContent.trim()
     const details = label.join(' ').replace(/\s+/g, ' ').trim()
+    chosen = details.replace(/, \d+ of \d+$/, '')
     const status = scanning ? 'Scanning Home' : [completed && 'Scan complete', name, query, details].filter(Boolean).join('. ')
     if (heard.textContent !== status) heard.textContent = status
     if (!composing) reset()
@@ -147,37 +148,59 @@ export async function boot({ adapter, pressed, lost }) {
       ink: { get: () => !document.documentElement.hasAttribute('data-dry'), set: on => document.documentElement.toggleAttribute('data-dry', !on) },
     },
     stats: () => ({ bytes: wasm.bytes, ms: spent / Math.max(1, turns), busy: spent, frames: wasm.frames }),
+    copy: text => copy(text, false),
+    mac,
   })
   // The browser can refuse a clipboard write. Only confirm it when the promise resolves,
   // and never put the payload in a toast or carry it over to the next action.
-  let writing = 0, unavailable = false
+  let writing = 0, afterHide = ''
   async function copy(text, secret) {
     const current = ++writing
-    let message
+    let message, ok = false
     try {
       await navigator.clipboard.writeText(text)
+      ok = true
       message = secret ? 'Copied password' : 'Copied to clipboard'
     } catch { message = 'Clipboard access denied' }
-    if (dead || current !== writing) return
+    if (dead || current !== writing) return ok
     wasm.control({ op: 'toast', message })
     act()
+    return ok
   }
 
   function react(kind, text) {
-    if (kind === 'open') unavailable = !windows.open(text)
-    else if (kind === 'join') windows.open('Call', text)
+    if (kind === 'open') {
+      const outcome = windows.open(text)
+      afterHide = typeof outcome === 'string' ? outcome : outcome ? '' : 'That one needs the real app'
+    } else if (kind === 'paste') {
+      const tab = text.indexOf('\t')
+      windows.paste(tab < 0 ? text : text.slice(tab + 1))
+    } else if (kind === 'join') windows.open('Call', text)
     else if (kind === 'quit') windows.close(text)
     else if (kind === 'copy' || kind === 'secret') copy(text, kind === 'secret')
     else if (kind === 'toast') {
       heard.textContent = text
       const hid = text.match(/^Hid (.+)$/), again = text.match(/^Restarting (.+)…$/)
+      const join = text.match(/^Join .+? · (.+)$/), snap = text.match(/^Window: (.+)$/)
       if (hid) windows.hide(hid[1])
-      if (again) windows.restart(again[1])
+      else if (again) windows.restart(again[1])
+      else if (join) windows.open('Call', join[1])
+      else if (snap) windows.arrange(snap[1])
+      else if (text === 'Color picker disabled in demo') { windows.open('Color Picker'); wasm.control({ op: 'toast', message: '' }) }
+      else if (text === 'Quick Look disabled in demo') {
+        windows.open(windows.hasFile(chosen) ? `file:${chosen}` : 'Preview')
+        wasm.control({ op: 'toast', message: '' })
+      } else if (text === 'Ran Latest Transcript') windows.open('Transcript')
+      else if (text === 'Opened Team Board in Firefox') windows.open('ql:board\thttps://board.example.com/sprint')
+      else if (text === 'Feedback link disabled in demo') {
+        windows.open('ql:gh\thttps://github.com/anomalyco/switchblade/issues')
+        wasm.control({ op: 'toast', message: '' })
+      }
     } else if (kind === 'hidden') {
       // The desktop panel gets out of the way here. On the page it resets and stays.
       wasm.control({ op: 'show' })
-      if (unavailable) wasm.control({ op: 'toast', message: 'That one needs the real app' })
-      unavailable = false
+      if (afterHide) wasm.control({ op: 'toast', message: afterHide })
+      afterHide = ''
     }
   }
 
@@ -219,7 +242,7 @@ export async function boot({ adapter, pressed, lost }) {
   field.addEventListener('keydown', e => {
     if (composing || e.isComposing || e.keyCode === 229) return
     const cmd = mac ? e.metaKey : e.ctrlKey, mods = (cmd && MOD.cmd) | (e.shiftKey && MOD.shift) | (e.altKey && MOD.alt)
-    if (e.code === 'KeyT' && e.altKey && !cmd) { e.preventDefault(); windows.open('Terminal'); return }
+    if ((e.code === 'KeyT' || (mac && e.key === '†')) && e.altKey && !cmd && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); windows.open('Terminal'); return }
     if (e.key === 'Tab') return
     if (e.key === 'Escape' && view === 'root' && !query) return field.blur()
     const code = KEY[e.key]
@@ -270,7 +293,11 @@ export async function boot({ adapter, pressed, lost }) {
     say(e.data)
     reset()
   })
-  field.addEventListener('focus', reset)
+  // Only show the keyboard focus halo when arriving via Tab; text inputs always match :focus-visible on click.
+  document.addEventListener('keydown', e => { if (e.key === 'Tab') byKey = true }, true)
+  document.addEventListener('pointerdown', () => { byKey = false; root.classList.remove('key-focus') }, true)
+  field.addEventListener('focus', () => { root.classList.toggle('key-focus', byKey); byKey = false; reset() })
+  field.addEventListener('blur', () => root.classList.remove('key-focus'))
 
   // Try one of the answers further down the page.
   async function demo(text) {

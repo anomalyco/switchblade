@@ -34,7 +34,12 @@ async function open(reduced = false) {
         icons.push(icon)
         if ((kind === 0 || kind > 5) && !known(icon)) unknown.add(icon)
       }
-      frame = { runs, icons, quads: f.quads.length / 80, strokes: f.strokes.length / 64, active: f.active, text: runs.map(r => r[0]).join('\n') }
+      const qv = new DataView(f.quads.buffer, f.quads.byteOffset, f.quads.byteLength), carets = []
+      for (let p = 0; p < f.quads.byteLength; p += 80) {
+        const x = qv.getFloat32(p, true), y = qv.getFloat32(p + 4, true), w = qv.getFloat32(p + 8, true), h = qv.getFloat32(p + 12, true)
+        if (y < 40 && w > 0.5 && w <= 3 && h >= 14 && h <= 32) carets.push(x)
+      }
+      frame = { runs, icons, carets, quads: f.quads.length / 80, strokes: f.strokes.length / 64, active: f.active, text: runs.map(r => r[0]).join('\n') }
     },
   })
   app.settle(reduced)
@@ -228,6 +233,28 @@ for (const mode of ['root', 'clipboard', 'storage', 'weather', 'schedule', 'emoj
 }
 ok(true, `wandered through ${page.app.frames} frames`)
 ok(!page.unknown.size, 'every symbol has a drawing', [...page.unknown])
+
+// Dictionary suggestion clicks move the caret to the end of the new word, and back restores it.
+const dict = await open(true)
+dict.mode('root'); dict.type('define notes')
+const miss = dict.key(KEY.Enter)
+const beforeCaret = miss.carets[0]
+const drilled = dict.click('ephemeral')
+const afterCaret = drilled.carets[0]
+ok(afterCaret > beforeCaret + 30, 'clicking a dictionary suggestion moves the caret to the end', `${beforeCaret} -> ${afterCaret}`)
+const back = dict.key(91, MOD.cmd)
+ok(Math.abs(back.carets[0] - beforeCaret) < 1, 'going back in dictionary moves the caret back', `${afterCaret} -> ${back.carets[0]} (expected ${beforeCaret})`)
+dict.mode('root'); dict.type('define switchblade')
+ok(dict.key(KEY.Enter).text.includes('Lowercase b') || dict.run(2).text.includes('typing inside one right now'), 'demo dictionary defines switchblade')
+
+// Quicklinks carry their resolved URL, and snippets emit a paste payload for Notes.
+const extra = await open(true)
+extra.mode('root'); extra.clear(); extra.type('g notes'); extra.key(KEY.Enter)
+ok(extra.said('open').join() === 'ql:g\thttps://www.google.com/search?q=notes', 'quicklink emits its resolved URL', JSON.stringify(extra.said('open')))
+extra.app.control({ op: 'show' }); extra.run()
+extra.mode('root'); extra.clear(); extra.type('Meeting Notes'); extra.key(KEY.Enter)
+ok(extra.said('paste').length === 1 && extra.said('paste')[0].startsWith('Meeting Notes\t'), 'snippet emits a paste payload', JSON.stringify(extra.heard))
+ok(extra.said('toast').at(-1) === 'Pasted into Notes', 'snippet toast stays Pasted into Notes', JSON.stringify(extra.said('toast')))
 
 const calm = await open(true)
 calm.app.control({ op: 'mode', mode: 'storage' })

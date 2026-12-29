@@ -36,6 +36,7 @@ const EMIT_QUIT: u32 = 6
 /// Tab separated: mode, actions open, scanning, Storage depth, query, selected result.
 const EMIT_STATE: u32 = 7
 const EMIT_SECRET: u32 = 8
+const EMIT_PASTE: u32 = 9
 
 const NS_PER_MS: f64 = 1000000.0
 
@@ -380,11 +381,15 @@ priv fn report(mut s: Session, was: Before, events: [ui.HostEvent]) needs { Brow
         s.st.should_quit = false
         switchblade.app_set_toast(mut s.st, "Nice try", (Browser.now() * NS_PER_MS).to_u64())
     }
-    // Desktop pastes are simulated. Offer an actual browser copy only for supported payloads.
-    if s.st.overlay.toast.starts_with("Pasted ") {
+    // Desktop pastes are simulated. Offer an actual browser copy for clips and emoji, and
+    // drop expanded snippets straight into the page's Notes window.
+    if s.st.overlay.toast.starts_with("Pasted ") && s.st.overlay.toast != "Pasted into Notes" {
         let text = paste_text(s.st, s.st.overlay.toast)
         if text.len() > 0 {
             Browser.emit(EMIT_COPY, text)
+        } else if snippet_paste(s.st, s.st.overlay.toast) is .Some(payload) {
+            Browser.emit(EMIT_PASTE, payload)
+            switchblade.app_set_toast(mut s.st, "Pasted into Notes", (Browser.now() * NS_PER_MS).to_u64())
         } else {
             switchblade.app_set_toast(mut s.st, "Paste needs the desktop app", (Browser.now() * NS_PER_MS).to_u64())
         }
@@ -427,11 +432,27 @@ priv fn report(mut s: Session, was: Before, events: [ui.HostEvent]) needs { Brow
     }
 }
 
+priv fn snippet_paste(st: switchblade.LauncherState, toast: str) -> Option<str> {
+    if toast.len() <= 7 { return .None }
+    let label = toast[7..toast.len()]
+    for snip in st.catalog.snippets.items {
+        if snip.name == label { return .Some("${snip.name}\t${snip.content}") }
+    }
+    .None
+}
+
 priv fn launched(mut st: switchblade.LauncherState, key: str) needs { Browser } {
     for i: u64 in 0..st.catalog.cat.apps.len() {
         if st.catalog.cat.apps[i].uri_key == key {
             st.catalog.cat.apps[i].is_running = true
             Browser.emit(EMIT_OPEN, st.catalog.cat.apps[i].title)
+            return ()
+        }
+    }
+    if key.starts_with("ql:") && st.mode is .Root && st.selected < st.rows.len() {
+        let row = st.rows[st.selected]
+        if row.url.len() > 0 && (row.quicklink_key == key || row.uri_key == key) {
+            Browser.emit(EMIT_OPEN, "$key\t${row.url}")
             return ()
         }
     }

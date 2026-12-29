@@ -172,17 +172,19 @@ priv fn app_enter_dictionary(mut st: LauncherState, mut vs: LauncherViewState, h
     }
 }
 
-priv fn app_dict_drill(mut st: LauncherState, host: HostHandle, next_word: str) needs { Lookup } {
+priv fn app_dict_drill(mut st: LauncherState, host: HostHandle, next_word: str) needs { Lookup, Panel } {
     if st.dict.entry.headword.len() > 0 {
         DictState.push_history(mut st.dict, st.dict.entry.headword)
     }
     app_set_query_plain(mut st, next_word)
+    app_sync_query_metrics(mut st, host)
     app_dict_lookup(mut st, host, next_word, search: true)
 }
 
-priv fn app_dict_go_back(mut st: LauncherState, host: HostHandle) -> bool needs { Lookup } {
+priv fn app_dict_go_back(mut st: LauncherState, host: HostHandle) -> bool needs { Lookup, Panel } {
     if DictState.pop_history(mut st.dict) is .Some(prev) {
         app_set_query_plain(mut st, prev)
+        app_sync_query_metrics(mut st, host)
         app_dict_lookup(mut st, host, prev, search: true)
         true
     } else {

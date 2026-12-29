@@ -17,7 +17,7 @@ export const KEY = {
   Delete: 63272, Home: 63273, End: 63275, PageUp: 63276, PageDown: 63277,
 }
 export const MOD = { cmd: 1, shift: 2, alt: 4, ctrl: 8 }
-const EMITS = ['', 'open', 'copy', 'toast', 'hidden', 'join', 'quit', 'state', 'secret']
+const EMITS = ['', 'open', 'copy', 'toast', 'hidden', 'join', 'quit', 'state', 'secret', 'paste']
 
 export async function session(source, {
   measure, present, emit, clock = () => performance.now(), wall = () => Date.now(), zone = () => new Date().getTimezoneOffset() * -60,

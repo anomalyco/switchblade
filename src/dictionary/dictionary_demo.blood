@@ -220,11 +220,108 @@ priv fn dict_demo_pansy() -> DictEntry {
     }
 }
 
+priv fn dict_demo_switchblade() -> DictEntry {
+    DictEntry {
+        status: DictStatus.Ready,
+        source: "Demo",
+        headword: "switchblade",
+        syllables: "switch·blade",
+        pronunciation: "ˈswiCHˌblād",
+        pos_groups: [
+            DictPosGroup {
+                pos: "noun",
+                inflection: "switchblades",
+                senses: [
+                    DictSense {
+                        num: "1",
+                        definition: "a pocketknife with a blade that springs open at the press of a button",
+                        example1: "folded flat until the instant you ask for it",
+                    },
+                    DictSense {
+                        num: "2",
+                        definition: "a small, sharp launcher for macOS and Linux, written in Blood",
+                        example1: "you are typing inside one right now",
+                    },
+                ],
+            },
+        ],
+        etym_era: "early 20th century",
+        etym_text: "early 20th century: from switch (a quick release) + blade. Lowercase b.",
+        roots: [
+            DictRoot { lang: "English", form: "switch", gloss: "release, turn" },
+            DictRoot { lang: "Old English", form: "blæd", gloss: "leaf, edge" },
+        ],
+    }
+}
+
+priv fn dict_demo_blood() -> DictEntry {
+    DictEntry {
+        status: DictStatus.Ready,
+        source: "Demo",
+        headword: "blood",
+        syllables: "blood",
+        pronunciation: "bləd",
+        pos_groups: [
+            DictPosGroup {
+                pos: "noun",
+                senses: [
+                    DictSense {
+                        num: "1",
+                        definition: "the red liquid that circulates in the arteries and veins, carrying oxygen and warmth",
+                    },
+                    DictSense {
+                        num: "2",
+                        definition: "a store-backed systems language with explicit effects, compiled straight to native code and WebAssembly",
+                        example1: "try running Confetti if you want to see more of it",
+                    },
+                ],
+            },
+        ],
+        etym_era: "Old English",
+        etym_text: "Old English blōd, of Germanic origin; related to Dutch bloed and German Blut.",
+        roots: [
+            DictRoot { lang: "Old English", form: "blōd", gloss: "blood, lineage" },
+        ],
+    }
+}
+
+priv fn dict_demo_anomaly() -> DictEntry {
+    DictEntry {
+        status: DictStatus.Ready,
+        source: "Demo",
+        headword: "anomaly",
+        syllables: "a·nom·a·ly",
+        pronunciation: "əˈnäməlē",
+        pos_groups: [
+            DictPosGroup {
+                pos: "noun",
+                inflection: "anomalies",
+                senses: [
+                    DictSense {
+                        num: "1",
+                        definition: "something that deviates from what is standard, normal, or expected",
+                        example1: "a desktop launcher that weighs less than a single browser tab",
+                    },
+                ],
+            },
+        ],
+        etym_era: "late 16th century",
+        etym_text: "late 16th century: via Latin from Greek anōmalia, from anōmalos ‘uneven’ (from an- ‘not’ + homalos ‘even’).",
+        roots: [
+            DictRoot { lang: "Greek", form: "an-", gloss: "not" },
+            DictRoot { lang: "Greek", form: "homalos", gloss: "even, ordinary" },
+        ],
+    }
+}
+
 priv fn dict_demo_lookup(word: str) -> DictEntry {
     let w = std.text.lower(std.text.trim(word))
     if w == "serendipity" || w == "serendipitous" { dict_demo_serendipity() }
     else if w == "perspicacious" || w == "perspicacity" { dict_demo_perspicacious() }
     else if w == "pansy" || w == "pansies" { dict_demo_pansy() }
+    else if w == "switchblade" { dict_demo_switchblade() }
+    else if w == "blood" { dict_demo_blood() }
+    else if w == "anomaly" || w == "anomalies" { dict_demo_anomaly() }
     else if w == "ephemeral" || w == "" { dict_demo_ephemeral() }
     else {
         DictEntry {

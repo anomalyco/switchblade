@@ -1,4 +1,5 @@
-// Small windows for the apps the launcher opens. They float over the page and belong to it.
+// Small windows for the apps, files, links and secrets the launcher opens.
+// They float over the page and belong to it.
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props)
   node.append(...children)
@@ -7,34 +8,143 @@ const el = (tag, props = {}, ...children) => {
 const svg = markup => new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" ${markup}</svg>`, 'image/svg+xml').documentElement
 const every = (ms, run) => { run(); const id = setInterval(run, ms); return () => clearInterval(id) }
 const pad = n => String(n).padStart(2, '0')
+const bladePath = 'M-12.5 -1.78 L-11.82 -2.46 H-3.78 L-3.11 -3.07 H-.52 L.1 -2.46 V1.78 L-.58 2.46 H-11.82 L-12.5 1.78ZM1.42 -1.99 H3.58 Q4.10 -.38 5.6 -.38 Q7.1 -.38 7.62 -1.99 H8 C10.35 -1.99 12.35 -1.05 14.1 0 C12.35 1.05 10.35 1.99 7.8 1.99 H1.42 Z'
+
+const demoDocs = {
+  'main.blood': {
+    title: 'main.blood',
+    text: `namespace switchblade\n\npub fn main() -> u8 {\n    provide { std.sys.Host } {\n        let opts = parse_cli(std.os.args())\n        // Stay quiet until someone presses a key.\n        run_launcher(opts)\n    }\n}`,
+  },
+  'matcher.blood': {
+    title: 'matcher.blood',
+    text: `/// Bitmask prefilter before scoring a single row.\n@budget(max_heap_allocs: 0)\npub fn matches_mask(hay: u64, needle: u64) -> bool {\n    (hay & needle) == needle\n}\n\n// Fast enough that the keycap is still coming back up.`,
+  },
+  'shell_mac.m': {
+    title: 'shell_mac.m',
+    text: `// Thin Cocoa + Metal shell. Blood owns the state.\nstatic void present_panel(NSPanel *panel) {\n    panel.hidesOnDeactivate = NO;\n    panel.level = NSFloatingWindowLevel;\n    [panel makeKeyAndOrderFront:nil];\n}`,
+  },
+  'README.md': {
+    title: 'README.md',
+    prose: true,
+    text: `Switchblade\n\nA small, sharp launcher for macOS and Linux, written in Blood.\n\n• Opens apps, files, settings and commands\n• Clipboard history, Storage map, Weather, Schedule\n• Plugins compiled to WebAssembly\n\nYou’re reading this inside the launcher running on this page.`,
+  },
+  'roadmap.md': {
+    title: 'roadmap.md',
+    prose: true,
+    text: `Roadmap\n\n[x] Write a launcher in Blood\n[x] Keep the binary under 10 MB\n[x] Put the real app on the landing page\n[x] Hide a few things for people who poke around\n[ ] Light mode (still in the Trash)\n[ ] Windows installer\n\nPsst: try running Confetti, Open Trash, or Start Screen Saver.`,
+  },
+  'run': {
+    title: 'run',
+    text: `#!/usr/bin/env sh\nset -eu\n# Nothing in here runs on your machine.\nprintf 'sharp.\\n'`,
+  },
+}
+
+const initialTrash = () => [
+  ['electron-helper.app', '412 MB'],
+  ['old-launcher.app', '286 MB'],
+  ['final-final-v2.sketch', '18 MB'],
+  ['light-mode.css', '4 KB'],
+  ['dock-bounce.plist', '1 KB'],
+]
+
+function expandSnippet(template) {
+  const now = new Date()
+  const plusWeek = new Date(now.getTime() + 7 * 86400000)
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  const day = now.toLocaleDateString(undefined, { weekday: 'long' })
+  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`
+  const time12 = now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  const nextDate = plusWeek.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
+  const filled = template
+    .replaceAll('{date format="EEE, MMM d" offset=+1w}', nextDate)
+    .replaceAll('{time format="h:mm a"}', time12)
+    .replaceAll('{date}', date)
+    .replaceAll('{day}', day)
+    .replaceAll('{time}', time)
+    .replaceAll('{clipboard}', 'https://anoma.ly/switchblade/')
+    .replaceAll('{selection}', '')
+  const caret = filled.indexOf('{cursor}')
+  return caret < 0 ? { text: filled, caret: filled.length } : { text: filled.replace('{cursor}', ''), caret }
+}
 
 function notes() {
   const text = el('textarea', { className: 'notes', spellcheck: false, value: 'Things to sharpen: pencils, chives, this sentence.\nThings to leave alone: the dock.' })
   text.setAttribute('aria-label', 'Note')
-  return { body: text, focus: text }
+  const insert = template => {
+    const { text: expanded, caret } = expandSnippet(template)
+    const prefix = text.value.trim() ? text.value.replace(/\s+$/, '') + '\n\n' : ''
+    text.value = prefix + expanded
+    const at = prefix.length + caret
+    text.setSelectionRange(at, at)
+    text.scrollTop = text.scrollHeight
+  }
+  return { body: text, focus: text, insert }
 }
 
-function terminal({ close }) {
+function terminal({ close, launch, flood }) {
   const out = el('pre'), input = el('input', { type: 'text', autocomplete: 'off', spellcheck: false })
   input.setAttribute('aria-label', 'Command')
   input.setAttribute('autocapitalize', 'off')
   const form = el('form', {}, el('span', { textContent: '~ %' }), input), body = el('div', { className: 'term' }, out, form)
   const files = ['Desktop', 'Documents', 'Downloads', 'Library', 'Movies', 'Music', 'Pictures', 'Projects', 'Archive.zip']
+  const fortunes = [
+    'The fastest feature is the one you left out.',
+    'Lowercase b. Always.',
+    'Zero allocations is a love language.',
+    'Check the Trash before asking for light mode.',
+    'Try `define switchblade` in the launcher.',
+  ]
   const started = new Date(), past = []
-  let at = 0
+  let at = 0, stuck = false, luck = 0
   const run = line => {
-    const [name, ...rest] = line.trim().split(/\s+/), said = rest.join(' ')
+    const trimmed = line.trim()
+    if (stuck) {
+      if (/^:(q|q!|wq|x)$/.test(trimmed)) { stuck = false; return 'You escaped.' }
+      return `E492: Still in vim. Type :q to leave.`
+    }
+    const [name, ...rest] = trimmed.split(/\s+/), said = rest.join(' ')
     switch (name) {
       case '': return ''
-      case 'help': return 'cat  clear  date  echo  exit  help  ls  pwd  switchblade  whoami'
-      case 'ls': return files.join('  ')
+      case 'help': return 'cat  clear  confetti  date  echo  exit  fortune  help  ls  neofetch  open  pwd  switchblade  whoami'
+      case 'ls': return /^-[a-z]*a/.test(said) ? ['.  ..  .secret  .zshrc', ...files].join('  ') : files.join('  ')
       case 'pwd': return '/Users/you'
       case 'whoami': return 'you, presumably'
+      case 'uname': return 'Switchblade 0.1.0 wasm32 WebGPU'
       case 'date': return new Date().toString().replace(/ \(.+\)$/, '')
-      case 'echo': return said.replace(/^(["'])(.*)\1$/, '$2')
+      case 'echo': return said.replace(/^(['"])(.*)\1$/, '$2')
       case 'clear': out.replaceChildren(); return null
       case 'exit': close(); return null
-      case 'cat': return said ? `cat: ${said}: it’s a demo, not a disk` : 'Meow.'
+      case 'cat': {
+        if (!said) return 'Meow.'
+        if (said === '.secret') return 'Try: confetti, Open Trash, Lock Screen, Start Screen Saver, or `define blood`.'
+        if (said === '.zshrc') return 'alias fast="switchblade"\nexport LIGHT_MODE=0'
+        const base = said.split('/').pop()
+        if (Object.hasOwn(demoDocs, base)) return demoDocs[base].text
+        return `cat: ${said}: it’s a demo, not a disk`
+      }
+      case 'open': {
+        if (!said) return 'usage: open <app>  (Notes, Calculator, Clock, Calendar, Preview, Trash)'
+        const target = said.toLowerCase() === 'trash' ? 'cmd:open_trash'
+          : ['Notes', 'Calculator', 'Clock', 'Calendar', 'Preview', 'Activity Monitor', 'System Settings', 'Color Picker']
+            .find(a => a.toLowerCase() === said.toLowerCase())
+        if (target && launch(target)) return ''
+        return `The application ${said} can’t be found here.`
+      }
+      case 'confetti':
+      case 'blood': flood(); return 'Watch the top edge.'
+      case 'fortune': return fortunes[luck++ % fortunes.length]
+      case 'neofetch': return [
+        '      /\\      you@switchblade',
+        '     / /      ---------------',
+        '    / /       App: Switchblade 0.1.0',
+        '   /_/        Lang: Blood 0.0.26',
+        '  [=]         Host: WebAssembly + WebGPU',
+        '              Theme: Dark (non-negotiable)',
+      ].join('\n')
+      case 'vim':
+      case 'vi':
+      case 'nvim': stuck = true; return '~\n~\n-- NORMAL --  (type :q to quit)'
+      case 'nano': return 'Bold choice. Try Notes instead.'
       case 'sudo': return 'You already have all the power this page can give.'
       case 'rm': return 'rm: nothing here is yours to delete'
       case 'cd': return said ? `cd: ${said}: you’re fine where you are` : ''
@@ -49,7 +159,7 @@ function terminal({ close }) {
     const line = input.value
     if (line.trim()) past.push(line)
     at = past.length
-    out.append(el('span', { textContent: '~ % ' }), `${line}\n`)
+    out.append(el('span', { textContent: stuck ? '' : '~ % ' }), `${line}\n`)
     const said = run(line)
     if (said) print(said)
     input.value = ''
@@ -239,21 +349,153 @@ function call({ close, about }) {
   return { title: about, body: el('div', { className: 'call' }, el('div', { className: 'faces' }, other, you), line, time, el('div', { className: 'bar2' }, mute, leave)), start, focus: mute }
 }
 
-const apps = { Notes: notes, Terminal: terminal, Calculator: calculator, Clock: clock, 'Activity Monitor': monitor, Calendar: calendar, 'System Settings': preferences, Preview: preview, Call: call }
+const sites = {
+  g: ['Google', 'https://www.google.com/search?q='],
+  gh: ['GitHub', 'https://github.com/search?q='],
+  yt: ['YouTube', 'https://www.youtube.com/results?search_query='],
+  map: ['Maps', 'https://maps.apple.com/?q='],
+  wiki: ['Wikipedia', 'https://en.wikipedia.org/w/index.php?search='],
+  mdn: ['MDN', 'https://developer.mozilla.org/en-US/search?q='],
+  npm: ['npm', 'https://www.npmjs.com/search?q='],
+  rs: ['docs.rs', 'https://docs.rs/releases/search?query='],
+  so: ['Stack Overflow', 'https://stackoverflow.com/search?q='],
+  x: ['X', 'https://x.com/search?q='],
+  docs: ['Blood Docs', 'https://docs.example.com/search?q='],
+  board: ['Team Board', 'https://board.example.com/sprint'],
+}
 
-/** The windows floating over the page. Nothing is added to it until something opens. */
-export function desk({ from, focus, quiet, touch, settings, stats }) {
+function browser({ about }) {
+  const [key, rawUrl] = about.split('\t')
+  const slug = key.replace(/^ql:/, '')
+  const [name, fallback] = sites[slug] ?? ['Browser', 'https://anoma.ly/switchblade/']
+  let parsed = null
+  try { parsed = new URL(rawUrl || fallback) } catch {}
+  const safe = parsed && parsed.protocol === 'https:' && !parsed.hostname.endsWith('.example.com')
+  const q = parsed ? (parsed.searchParams.get('q') || parsed.searchParams.get('search_query') || parsed.searchParams.get('search') || parsed.searchParams.get('query') || '') : ''
+  const shown = parsed ? parsed.host.replace(/^www\./, '') + parsed.pathname + (q ? `?q=${q}` : '') : name
+  const addr = el('div', { className: 'addr' }, el('span', { textContent: shown }))
+  if (safe) {
+    const link = el('a', { href: parsed.href, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open ↗' })
+    addr.append(link)
+  }
+  const hit = (meta, title, copy) => el('div', { className: 'hit' }, el('small', { textContent: meta }), el('strong', { textContent: title }), el('p', { textContent: copy }))
+  let content
+  if (slug === 'board') {
+    const cols = [
+      ['To do', ['Windows installer', 'Sharpen more pencils']],
+      ['Doing', ['More plugin examples', 'Hide one more secret']],
+      ['Done', ['Ship 0.1.0', 'Interactive page']],
+    ]
+    const board = el('div', { className: 'board' })
+    const render = () => {
+      board.replaceChildren(...cols.map(([label, cards], ci) => el('div', { className: 'col' },
+        el('h4', { textContent: label }),
+        ...cards.map((card, i) => {
+          const b = el('button', { type: 'button', textContent: card, title: 'Move to next column' })
+          b.addEventListener('click', () => { cards.splice(i, 1); cols[(ci + 1) % 3][1].push(card); render() })
+          return b
+        }))))
+    }
+    render()
+    content = board
+  } else if (slug === 'docs') {
+    content = el('div', { className: 'hits' },
+      hit('blood · guide', q ? `Results for “${q}”` : 'Blood Language Guide', 'Explicit effects, zero-RC buffers, and a store-backed compiler that emits native binaries and WebAssembly.'),
+      hit('std.sys', 'Layers and services', 'Compose services with `layer` and supply them with `provide { ... }`. The demo swaps the OS for this page.'))
+  } else if (slug === 'gh') {
+    content = el('div', { className: 'hits' },
+      hit('anomalyco/switchblade · Blood', q ? `Matches for “${q}”` : 'Switchblade', 'A small, sharp launcher for macOS and Linux. MIT licensed.'),
+      hit('anomalyco/blood · Blood', 'The Blood compiler', 'The language behind the launcher currently running in your browser tab.'))
+  } else if (slug === 'wiki') {
+    content = el('div', { className: 'hits' },
+      hit('From Wikipedia, the free encyclopedia', q || 'Switchblade', q ? `In the real app this jumps straight to Wikipedia for “${q}”. Use Open ↗ to read the actual article.` : 'A knife with a sliding or pivoting blade contained in the handle, opened by a spring-loaded button.'))
+  } else {
+    const label = q || 'switchblade'
+    content = el('div', { className: 'hits' },
+      hit(`anoma.ly/switchblade · ${name}`, q ? `${label} — ${name}` : `Search ${name}`, q ? `Quicklink ready for “${label}”. On the desktop it opens in your default browser; here you can click Open ↗.` : 'Type a keyword like “g” or “gh” followed by a query to jump straight here.'),
+      hit('0.0004 s · zero trackers', 'Did you mean: stay on this page?', 'No request left your browser to draw this window.'))
+  }
+  return { title: name, key: about, body: el('div', { className: 'web' }, addr, content) }
+}
+
+function viewer({ about }) {
+  const doc = demoDocs[about]
+  return { title: doc.title, key: about, body: el('pre', { className: `doc${doc.prose ? ' prose' : ''}`, textContent: doc.text }) }
+}
+
+function trash({ bin }) {
+  const list = el('ul'), empty = el('button', { type: 'button', textContent: 'Empty Trash', className: 'leave' })
+  const render = () => {
+    empty.disabled = bin.items.length === 0
+    if (!bin.items.length) list.replaceChildren(el('li', { className: 'empty', textContent: 'Trash is empty.' }))
+    else list.replaceChildren(...bin.items.map(([name, size]) => el('li', {}, el('span', { textContent: name }), el('small', { textContent: size }))))
+  }
+  empty.addEventListener('click', () => { bin.empty(); render() })
+  bin.onChange = render
+  render()
+  return { title: 'Trash', body: el('div', { className: 'bin' }, list, el('div', { className: 'bar2' }, empty)) }
+}
+
+function picker({ copy }) {
+  const colors = [
+    ['Blood', '#C7313A'], ['Ember', '#FC9382'], ['Ink', '#F1F2F4'],
+    ['Sky', '#7BB3FF'], ['Mint', '#5BE08A'], ['Panel', '#0F0F0F'],
+  ]
+  const note = el('small', { textContent: 'Click a swatch to copy its hex.' })
+  const grid = el('div', { className: 'grid' }, ...colors.map(([name, hex]) => {
+    const chip = el('i')
+    chip.style.background = hex
+    const b = el('button', { type: 'button', title: name }, chip, el('span', { textContent: hex }))
+    b.setAttribute('aria-label', `${name} ${hex}`)
+    b.addEventListener('click', async () => { const ok = await copy?.(hex); note.textContent = ok ? `Copied ${hex}` : 'Clipboard access denied' })
+    return b
+  }))
+  return { title: 'Color Picker', body: el('div', { className: 'swatches' }, grid, note) }
+}
+
+function transcript() {
+  return {
+    title: 'Latest Transcript',
+    body: el('div', { className: 'lines' },
+      el('p', {}, el('b', { textContent: 'Ada' }), 'Wait, is the launcher on the website actually the real app?'),
+      el('p', { className: 'you' }, el('b', { textContent: 'You' }), 'Yeah, compiled to WebAssembly with the desktop shaders.'),
+      el('p', {}, el('b', { textContent: 'Ada' }), 'And if someone clicks Latest Transcript?'),
+      el('p', { className: 'you' }, el('b', { textContent: 'You' }), 'Don’t worry about it.')),
+  }
+}
+
+const apps = {
+  Notes: notes, Terminal: terminal, Calculator: calculator, Clock: clock,
+  'Activity Monitor': monitor, Calendar: calendar, 'System Settings': preferences,
+  Preview: preview, Call: call, Browser: browser, File: viewer, Trash: trash,
+  'Color Picker': picker, Transcript: transcript,
+}
+
+/** The windows and page-level effects triggered by the launcher. */
+export function desk({ from, focus, quiet, touch, settings, stats, copy, mac }) {
   const open = new Map()
-  let layer = null, top = 0, count = 0
+  let layer = null, top = 0, count = 0, lastFront = null, veil = null
+  const bin = {
+    items: initialTrash(),
+    onChange: null,
+    empty() {
+      if (!this.items.length) return 'Trash is already empty'
+      this.items = []
+      this.onChange?.()
+      return 'Trash emptied · 716 MB freed'
+    },
+  }
   const spring = 'linear(0,.112 4.4%,.387 9.6%,.79 16.6%,.963 20.8%,1.049 24.6%,1.077 28.6%,1.069 32.8%,1.011 46%,.996 54%,1)'
 
-  const place = (w, x, y) => {
+  const place = (w, x, y, smooth = false) => {
     const { offsetWidth: width, offsetHeight: height } = w.node, wide = document.documentElement.clientWidth, tall = innerHeight
     w.x = Math.min(Math.max(8, x), Math.max(8, wide - width - 8))
     w.y = Math.min(Math.max(8, y), Math.max(8, tall - Math.min(height, tall - 16) - 8))
-    w.node.style.translate = `${w.x}px ${w.y}px`
+    w.node.classList.toggle('snapping', smooth && !quiet())
+    w.node.style.translate = `${Math.round(w.x)}px ${Math.round(w.y)}px`
   }
   const raise = w => {
+    lastFront = w
     if (w.node.classList.contains('front')) return
     for (const other of open.values()) other.node.classList.toggle('front', other === w)
     w.node.style.zIndex = ++top
@@ -261,7 +503,6 @@ export function desk({ from, focus, quiet, touch, settings, stats }) {
   const run = w => { if (!w.stop && w.start && !document.hidden) w.stop = w.start() }
   const rest = w => { w.stop?.(); w.stop = null }
   const shown = w => !w.node.hidden && !w.leaving
-  // A phone's keyboard would cover the window that just opened, so there the window takes focus itself.
   const enter = w => (touch() ? w.node : w.focus ?? w.node).focus({ preventScroll: true })
 
   function vanish(w, keep) {
@@ -302,6 +543,7 @@ export function desk({ from, focus, quiet, touch, settings, stats }) {
   function drag(w, handle) {
     handle.addEventListener('pointerdown', e => {
       if (e.button || e.target.closest('button')) return
+      w.node.classList.remove('snapping')
       const grab = [e.clientX - w.x, e.clientY - w.y]
       handle.setPointerCapture(e.pointerId)
       const move = m => place(w, m.clientX - grab[0], m.clientY - grab[1])
@@ -310,6 +552,122 @@ export function desk({ from, focus, quiet, touch, settings, stats }) {
       handle.addEventListener('pointerup', drop)
       handle.addEventListener('pointercancel', drop)
     })
+  }
+
+  // Confetti in Switchblade floods the screen with crimson from the top, then drains away.
+  function flood() {
+    document.querySelector('.flood')?.remove()
+    const canvas = el('canvas', { className: 'flood' }), c = canvas.getContext('2d')
+    const k = Math.min(devicePixelRatio || 1, 2), w = innerWidth, h = innerHeight
+    canvas.width = w * k; canvas.height = h * k; c.scale(k, k)
+    document.body.append(canvas)
+    const cols = Math.max(18, Math.round(w / 46))
+    const drips = Array.from({ length: cols + 1 }, (_, i) => ({
+      x: i * w / cols,
+      speed: .72 + ((i * 37) % 11) / 16,
+      delay: ((i * 19) % 7) * .045,
+      r: 14 + ((i * 23) % 14),
+    }))
+    const draw = (lead, tail) => {
+      c.clearRect(0, 0, w, h)
+      const grad = c.createLinearGradient(0, 0, 0, h)
+      grad.addColorStop(0, '#5E0812')
+      grad.addColorStop(.55, '#A91524')
+      grad.addColorStop(1, '#D92638')
+      c.fillStyle = grad
+      c.beginPath()
+      c.moveTo(0, tail)
+      for (let i = 0; i < drips.length; i++) {
+        const d = drips[i], y = Math.max(tail, lead(d))
+        if (i === 0) c.lineTo(d.x, y)
+        else {
+          const prev = drips[i - 1], py = Math.max(tail, lead(prev)), mx = (prev.x + d.x) / 2
+          c.bezierCurveTo(mx, py, mx, y, d.x, y)
+        }
+      }
+      c.lineTo(w, tail)
+      c.closePath()
+      c.fill()
+      // Subtle glossy highlight along the falling rim.
+      c.strokeStyle = 'rgba(255,175,180,.35)'
+      c.lineWidth = 2
+      c.stroke()
+    }
+    if (quiet()) {
+      draw(d => 18 + d.r * 2.2, 0)
+      setTimeout(() => canvas.remove(), 1400)
+      return
+    }
+    const start = performance.now(), dur = 2600
+    const frame = now => {
+      const t = (now - start) / dur
+      if (t >= 1) return canvas.remove()
+      const ease = x => x < 0 ? 0 : x > 1 ? 1 : 1 - (1 - x) ** 3
+      const tail = t < .42 ? 0 : ((t - .42) / .58) ** 2 * (h + 120)
+      draw(d => ease((t - d.delay) / .52 * d.speed) * (h + 120), tail)
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  }
+
+  function showVeil(kind) {
+    veil?.remove()
+    const box = el('div', { className: `veil ${kind}`, tabIndex: -1 })
+    box.setAttribute('role', 'dialog')
+    box.setAttribute('aria-modal', 'true')
+    let stop = null
+    const dismiss = () => { stop?.(); box.remove(); if (veil === box) veil = null; focus() }
+    if (kind === 'saver') {
+      box.setAttribute('aria-label', 'Screen saver')
+      const mark = svg(`viewBox="0 0 24 24" fill="currentColor" class="dvd" aria-hidden="true"><path fill-rule="evenodd" transform="translate(12.16 11.84) rotate(-45)" d="${bladePath}"/>`)
+      const hint = el('p', { className: 'hint', textContent: 'Click or press any key to wake' })
+      box.append(mark, hint)
+      let x = innerWidth / 2 - 36, y = innerHeight / 2 - 36, vx = 1.9, vy = 1.45, raf = 0, hits = 0
+      const tones = ['#E03542', '#FC9382', '#F1F2F4', '#C7313A']
+      const step = () => {
+        if (!quiet()) {
+          x += vx; y += vy
+          let bx = false, by = false
+          if (x <= 8 || x >= innerWidth - 80) { vx = -vx; x = Math.max(8, Math.min(innerWidth - 80, x)); bx = true }
+          if (y <= 8 || y >= innerHeight - 80) { vy = -vy; y = Math.max(8, Math.min(innerHeight - 80, y)); by = true }
+          if (bx || by) mark.style.color = tones[++hits % tones.length]
+          if (bx && by) hint.textContent = 'Corner hit. Click or press any key to wake.'
+        }
+        mark.style.transform = `translate(${x}px,${y}px)`
+        if (!quiet()) raf = requestAnimationFrame(step)
+      }
+      step()
+      stop = () => cancelAnimationFrame(raf)
+      box.addEventListener('pointerdown', dismiss)
+      box.addEventListener('keydown', e => { e.preventDefault(); dismiss() })
+    } else if (kind === 'lock') {
+      box.setAttribute('aria-label', 'Lock screen')
+      const clockEl = el('time'), dateEl = el('div', { className: 'date' })
+      const input = el('input', { type: 'password', placeholder: 'Enter anything', autocomplete: 'off' })
+      input.setAttribute('aria-label', 'Password')
+      const form = el('form', {}, input)
+      form.addEventListener('submit', e => { e.preventDefault(); dismiss() })
+      box.addEventListener('keydown', e => { if (e.key === 'Escape') dismiss() })
+      box.append(el('div', { className: 'lockbox' }, clockEl, dateEl, el('div', { className: 'who', textContent: 'You' }), form, el('small', { textContent: 'Press Return to unlock' })))
+      stop = every(1000, () => {
+        const now = new Date()
+        clockEl.textContent = now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '')
+        dateEl.textContent = now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+      })
+      requestAnimationFrame(() => input.focus({ preventScroll: true }))
+    } else {
+      box.setAttribute('aria-label', 'Sleeping')
+      box.append(el('p', { textContent: 'Sleeping. Click or press any key to wake.' }))
+      let armed = false
+      const timer = setTimeout(() => { armed = true }, 350)
+      stop = () => clearTimeout(timer)
+      box.addEventListener('pointerdown', dismiss)
+      box.addEventListener('pointermove', () => { if (armed) dismiss() })
+      box.addEventListener('keydown', e => { e.preventDefault(); dismiss() })
+    }
+    veil = box
+    document.body.append(box)
+    if (kind !== 'lock') box.focus({ preventScroll: true })
   }
 
   function make(name, about) {
@@ -321,7 +679,7 @@ export function desk({ from, focus, quiet, touch, settings, stats }) {
     }
     const w = { name, x: 0, y: 0, stop: null, leaving: false }
     const close = () => vanish(w, false)
-    Object.assign(w, apps[name]({ close, about, settings, stats }))
+    Object.assign(w, apps[name]({ close, about, settings, stats, bin, copy, flood, launch: openTarget }))
     const light = (kind, label, mark, action) => {
       const b = el('button', { type: 'button', className: kind }, svg(`viewBox="0 0 12 12" aria-hidden="true"><path d="${mark}"/>`))
       b.setAttribute('aria-label', label)
@@ -340,19 +698,75 @@ export function desk({ from, focus, quiet, touch, settings, stats }) {
     drag(w, header)
     layer.append(w.node)
     open.set(name, w)
-    // Each window lands a step down and to the right of the last, starting over the launcher.
     const box = from.getBoundingClientRect(), step = count++ % 6 * 30
     place(w, box.left + Math.max(0, box.width * .42) + step, Math.max(box.top, 0) + 64 + step)
     return w
   }
 
+  function openApp(name, about) {
+    if (!Object.hasOwn(apps, name)) return false
+    const w = open.get(name)
+    if (w && ((name === 'Call' && w.title !== about) || ((name === 'Browser' || name === 'File') && w.key !== about))) {
+      rest(w); w.node.remove(); open.delete(name)
+    }
+    const now = open.get(name)
+    if (now && shown(now)) { raise(now); enter(now) } else appear(now ?? make(name, about))
+    return true
+  }
+
+  function openTarget(target, about) {
+    if (Object.hasOwn(apps, target)) return openApp(target, about)
+    if (target.startsWith('ql:')) return openApp('Browser', target)
+    if (target.startsWith('file:')) {
+      const base = target.split('/').pop()
+      return Object.hasOwn(demoDocs, base) ? openApp('File', base) : false
+    }
+    switch (target) {
+      case 'cmd:confetti': flood(); return true
+      case 'cmd:screen_saver': showVeil('saver'); return true
+      case 'cmd:lock_screen':
+      case 'cmd:log_out': showVeil('lock'); return true
+      case 'cmd:sleep':
+      case 'cmd:sleep_displays': showVeil('sleep'); return true
+      case 'cmd:open_trash': return openApp('Trash')
+      case 'cmd:empty_trash': return bin.empty()
+      case 'cmd:dark_mode': return 'Light mode is out for sharpening'
+      case 'cmd:restart': return `Restarting a web page is just ${mac ? '⌘R' : 'Ctrl+R'}`
+      case 'cmd:shut_down': return 'Close the tab whenever you’re ready'
+      case 'cmd:show_desktop': {
+        const visible = [...open.values()].filter(shown)
+        if (visible.length) { visible.forEach(w => vanish(w, true)); return true }
+        const hidden = [...open.values()].filter(w => w.node.hidden)
+        if (hidden.length) { hidden.forEach(appear); return true }
+        return 'No open windows to hide'
+      }
+      default: return false
+    }
+  }
+
   return {
-    open(name, about) {
-      if (!Object.hasOwn(apps, name)) return false
-      const w = open.get(name)
-      if (w && name === 'Call' && w.title !== about) { rest(w); w.node.remove(); open.delete(name) }
-      const now = open.get(name)
-      if (now && shown(now)) { raise(now); enter(now) } else appear(now ?? make(name, about))
+    open: openTarget,
+    hasFile: name => Object.hasOwn(demoDocs, name),
+    paste(template) {
+      openApp('Notes')
+      open.get('Notes')?.insert?.(template)
+    },
+    arrange(label) {
+      const visible = [...open.values()].filter(shown)
+      const w = (lastFront && shown(lastFront) && lastFront) || visible.sort((a, b) => b.node.style.zIndex - a.node.style.zIndex)[0]
+      if (!w) return false
+      const wide = document.documentElement.clientWidth, tall = innerHeight
+      const ww = w.node.offsetWidth, wh = w.node.offsetHeight, padX = 24, padY = 24
+      if (label === 'Left Half' || label === 'First Third' || label === 'Move Left') place(w, padX, (tall - wh) / 2, true)
+      else if (label === 'Right Half' || label === 'Last Third' || label === 'Move Right') place(w, wide - ww - padX, (tall - wh) / 2, true)
+      else if (label === 'Top Half' || label === 'Move Up') place(w, (wide - ww) / 2, padY, true)
+      else if (label === 'Bottom Half' || label === 'Move Down') place(w, (wide - ww) / 2, tall - wh - padY, true)
+      else if (label === 'Top Left Quarter') place(w, padX, padY, true)
+      else if (label === 'Top Right Quarter') place(w, wide - ww - padX, padY, true)
+      else if (label === 'Bottom Left Quarter') place(w, padX, tall - wh - padY, true)
+      else if (label === 'Bottom Right Quarter') place(w, wide - ww - padX, tall - wh - padY, true)
+      else if (label === 'Center' || label === 'Center Third' || label === 'Maximize' || label === 'Almost Maximize' || label === 'Restore') place(w, (wide - ww) / 2, (tall - wh) / 2, true)
+      else return false
       return true
     },
     hide(name) { const w = open.get(name); if (w && shown(w)) vanish(w, true) },

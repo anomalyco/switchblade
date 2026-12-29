@@ -599,3 +599,31 @@ test "Thesaurus keyboard selection scrolls the selected pill into view and empty
         assert st.dict.history.len() == 0
     }
 }
+
+test "dictionary drill and back resync query caret metrics" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        app_enter_dictionary(mut st, mut vs, host, "notes", DictTab.Definitions)
+        // Panel.None measures 0.0, so non-zero stale metrics prove whether drill/back re-measured.
+        st.input.query_w = 48.0
+        st.input.query_caret_x = 48.0
+        st.input.query_sel_x0 = 10.0
+        st.input.query_sel_x1 = 48.0
+        app_dict_drill(mut st, host, "ephemeral")
+        assert st.query == "ephemeral" && st.input.query_cursor == 9 && st.input.query_anchor == 9
+        assert st.input.query_w == 0.0 && st.input.query_caret_x == 0.0
+        assert st.input.query_sel_x0 == 0.0 && st.input.query_sel_x1 == 0.0
+
+        st.input.query_w = 88.0
+        st.input.query_caret_x = 88.0
+        assert app_dict_go_back(mut st, host)
+        assert st.query == "notes" && st.input.query_cursor == 5 && st.input.query_anchor == 5
+        assert st.input.query_w == 0.0 && st.input.query_caret_x == 0.0
+
+        assert dict_demo_lookup("switchblade").status is DictStatus.Ready
+        assert dict_demo_lookup("blood").status is DictStatus.Ready
+        assert dict_demo_lookup("anomaly").status is DictStatus.Ready
+    }
+}
