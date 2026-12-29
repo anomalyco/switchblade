@@ -210,6 +210,7 @@ priv fn app_refresh_results(mut st: LauncherState, mut vs: LauncherViewState, ho
     st.scroll_y = 0.0
     vs.hover_row = .None
     vs.row_flip = RootRowFlip {}
+    vs.pin_drag = PinDrag {}
 }
 
 priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, next_mode: ViewMode) needs { AppServices, std.sys.Clock } {
@@ -435,6 +436,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                     }
                 }
                 if row.kind is DisplayRowKind.Stock || row.is_crypto_quote() { push_follow_price(mut out, st.query) }
+                push_pin_moves(mut out, st)
                 od_target = app_open_dialog_augment(st, host, row, mut out)
                 out.push(act_make(RowActionKind.OpenWidgets, "Customize Root Widgets", "square.grid.2x2", ""))
                 out

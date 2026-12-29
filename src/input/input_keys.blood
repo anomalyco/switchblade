@@ -239,6 +239,8 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
     } else if !m.shift && key == 'j' && root_selected_kind(st) is .Some(DisplayRowKind.OpenCodeSession) {
         let row_i = st.selected
         app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.OcOpenInOpenCode, now_ns)
+    } else if m.shift && (key == KEY_UP || key == KEY_DOWN) && root_pin_selected(st) {
+        app_step_pin(mut st, mut vs, host, st.selected, key == KEY_UP, now_ns)
     } else if m.only_cmd() && key == 'm' && st.mode is ViewMode.Chat && st.chat.result_title.len() == 0 {
         app_chat_picker_open(mut st)
     } else if !m.shift && key == 'n' && st.mode is ViewMode.Chat {
@@ -397,6 +399,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
     let m = KeyMods.from_bits(mods)
     // On Windows MOD_CTRL is the physical Windows key; never fire macOS/Emacs ctrl bindings for it.
     if st.platform.is_windows() && m.ctrl && !m.cmd { return () }
+    if app_pin_drag_key(mut st, mut vs, key, now_ns) { return () }
     if st.mode is ViewMode.Onboarding && !st.overlay.actions.open && app_onboarding_key(mut st, mut vs, host, key, mods, now_ns) {
         return ()
     }
@@ -463,6 +466,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
 priv fn app_handle_text(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ch: i32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if st.mode is ViewMode.Storage && st.storage.cleanup.reviewing { return }
     if ch >= ' ' {
+        let _ = app_pin_drag_key(mut st, mut vs, ch.to_u32(), now_ns)
         if app_alias_editor_text(mut st, ch) { return () }
         if ch == ' ' && st.panel.win_quicklook_open {
             let _ = app_quicklook_close(mut st, host)

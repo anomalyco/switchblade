@@ -333,7 +333,7 @@ priv fn view_emit_flip_rows(
             view_emit_selection_surface(mut vs, glass, ui.Rect { x: ROW_PILL_X, y: sel_y, w: pill_w, h: lv.row_height(selected) }, RADIUS_PILL, list_clip)
         }
     }
-    for i: u64 in 0..rows.len() {
+    for i: u64 in 0..lv.count {
         let ry = lv.row_y(scroll_y, i) + RootRowFlip.row_offset(vs.row_flip, i, flip_f)
         if i != hero && root_row_shows(ry, lv.row_height(i), list_clip) {
             view_emit_root_row(mut vs, st, rows[i], i, ry, lv.row_height(i), !strip_focused && i == selected, grouped, actions_open, cmd_held, hide_row_types, glass, LAYER_BASE, list_clip)
@@ -341,12 +341,18 @@ priv fn view_emit_flip_rows(
     }
     if hero < rows.len() {
         let hy = lv.row_y(scroll_y, hero) + RootRowFlip.row_offset(vs.row_flip, hero, flip_f)
-        if root_row_shows(hy, lv.row_height(hero), list_clip) {
+        // A dropped card may still hang past the list's edge, where the drag drew it whole.
+        let hero_clip = if vs.row_flip.held { ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: vs.panel_h } } else { list_clip }
+        if root_row_shows(hy, lv.row_height(hero), hero_clip) {
             let hero_sel = !strip_focused && hero == selected
             let pill = ui.Rect { x: ROW_PILL_X, y: hy, w: pill_w, h: lv.row_height(hero) }
-            view_emit_flip_lift(mut vs, pill, flip_f, list_clip)
-            if hero_sel { view_emit_selection_surface_on(mut vs, glass, pill, RADIUS_PILL, list_clip, 4) }
-            view_emit_root_row(mut vs, st, rows[hero], hero, hy, lv.row_height(hero), hero_sel, grouped, actions_open, cmd_held, hide_row_types, glass, LAYER_OV, list_clip)
+            if vs.row_flip.held {
+                view_emit_held_card(mut vs, glass, pill, hero_clip, flip_f, hero_sel)
+            } else {
+                view_emit_flip_lift(mut vs, pill, flip_f, list_clip)
+                if hero_sel { view_emit_selection_surface_on(mut vs, glass, pill, RADIUS_PILL, list_clip, 4) }
+            }
+            view_emit_root_row(mut vs, st, rows[hero], hero, hy, lv.row_height(hero), hero_sel, grouped, actions_open, cmd_held, hide_row_types, glass, LAYER_OV, hero_clip)
         }
     }
 }
@@ -442,7 +448,9 @@ priv fn view_emit_root_body(
             let (flip_f, flip_moving) = RootRowFlip.eval(mut vs.row_flip, t_ns)
             moving = flip_moving
             let show_cmd_held = opts.cmd_held && !opts.knobs_open
-            if flip_moving && !compact {
+            if vs.pin_drag.dragging() {
+                moving = view_emit_pin_drag(mut vs, st, rows, lv, glass, opts.hide_row_types, scroll_y, list_clip, full_clip, t_ns)
+            } else if flip_moving && (!compact || vs.row_flip.held) {
                 view_emit_flip_sections(mut vs, lv, scroll_y, flip_f, list_clip)
                 view_emit_flip_rows(mut vs, st, rows, lv, glass, selected, strip_focused, scroll_y, flip_f, actions.open, show_cmd_held, opts.hide_row_types, list_clip)
             } else {
@@ -514,7 +522,7 @@ priv fn render_launcher(
     if !(options.mode is ViewMode.Timers) && (vs.timer_roll.id != 0 || (vs.timer_roll.wheel is .Some)) { vs.timer_roll = TimerRoll {} }
     if !(options.mode is ViewMode.Audio) { view_reset_audio_volume(mut vs) }
     if !(options.mode is ViewMode.Storage) && vs.storage.time != 0.0 { vs.storage = StorageMotion {} }
-    let sy = snap_half_pt(st.scroll_y)
+    let sy = snap_half_pt(view_step_pin_drag(mut vs, st, t_ns))
     vs.fade = mode_a
     let body_moving = if template_form_open(st) {
         render_template_form_view(mut vs, st, now_s, full_clip)

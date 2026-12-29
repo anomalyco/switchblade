@@ -38,8 +38,11 @@ priv fn app_watch_stop(mut st: LauncherState, host: HostHandle) needs { Apps } {
 /// Rebuild Root rows after a live watch mutation without resetting query text or cursor.
 priv fn app_refresh_root_after_watch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, prev_sel: u64, keep_uri: str) needs { AppServices, std.sys.Clock } {
     if !(st.mode is ViewMode.Root) { return () }
-    if vs.row_flip.active { vs.row_flip = RootRowFlip {} }
+    // A held favorite springs home when its list survives the update, and is let go when it doesn't.
+    app_pin_drag_cancel(mut st, mut vs, std.sys.Clock.now())
+    let keys = if vs.row_flip.held { root_flip_keys(st.rows) } else { [] }
     app_rebuild_rows(mut st, host)
+    if vs.row_flip.active && (keys.len() == 0 || keys != root_flip_keys(st.rows)) { vs.row_flip = RootRowFlip {} }
     let (next_sel, close_acts) = watch_restore_root_selection(st.rows, prev_sel, keep_uri, st.overlay.actions.open)
     st.selected = next_sel
     if close_acts { ActionsMenuState.close(mut st.overlay.actions) }

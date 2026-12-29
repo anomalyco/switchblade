@@ -276,6 +276,22 @@ pub fn OverrideStore.toggle_pin(mut o: OverrideStore, key: str) -> bool {
     }
 }
 
+/// Put `key` right after the pin `prev`, or first when `prev` is "", pinning it if it wasn't. Pins that
+/// Root doesn't show keep their places. True when the order changed.
+pub fn OverrideStore.place_pin(mut o: OverrideStore, key: str, prev: str) -> bool {
+    if key.len() == 0 || key == prev || (prev.len() > 0 && !OverrideStore.is_pinned(o, prev)) { return false }
+    let next: Vec<str> = if prev.len() == 0 { [key.clone()] } else { [] }
+    for p in o.pins {
+        if p != key { next.push(p.clone()) }
+        if p == prev { next.push(key.clone()) }
+    }
+    if next == o.pins { return false }
+    o.pin_keys = Map.new()
+    for i: u64 in 0..next.len() { o.pin_keys.insert(next[i].clone(), i) }
+    o.pins = next
+    true
+}
+
 @budget(max_heap_allocs: 0)
 /// Root leaves `key` out: the user hid it, or it belongs to a Labs feature that is switched off.
 pub fn OverrideStore.is_hidden(o: OverrideStore, key: str) -> bool {

@@ -333,6 +333,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 app_run_system_action(mut st, mut vs, host, cmd.action, now_ns)
             }
         }
+        RowActionKind.MoveFavoriteUp | RowActionKind.MoveFavoriteDown => app_step_pin(mut st, mut vs, host, row_idx, action is RowActionKind.MoveFavoriteUp, now_ns)
         RowActionKind.ResetItemRanking | RowActionKind.ResetQueryRanking | RowActionKind.ToggleFavorite | RowActionKind.HideItem => {
             let ruri = st.rows[row_idx].uri_key.clone()
             let rtitle = st.rows[row_idx].title.clone()

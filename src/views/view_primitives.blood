@@ -45,6 +45,8 @@ pub struct LauncherViewState {
     pub sb_alpha: f32
     /// The Root pin glide (`row_flip.blood`), inactive at rest.
     pub row_flip: RootRowFlip = RootRowFlip {}
+    /// A pressed or dragged Root favorite (`pin_drag.blood`), idle at rest.
+    pub pin_drag: PinDrag = PinDrag {}
     pub widget_motion: WidgetMotion = WidgetMotion {}
     pub timer_roll: TimerRoll = TimerRoll {}
     pub weather_rolls: WeatherRolls = WeatherRolls {}
@@ -216,6 +218,7 @@ pub fn LauncherViewState.scratch() -> LauncherViewState {
 /// Clear live pointer coordinates and hover targets on leave, hide, mode switch, or modal change.
 pub fn LauncherViewState.clear_pointer(mut vs: LauncherViewState) {
     vs.audio_scrub = .None
+    if !(vs.pin_drag.phase is PinDragPhase.Idle) { vs.pin_drag = PinDrag {} }
     vs.ptr_x = -1.0
     vs.ptr_y = -1.0
     vs.ptr_in = false
@@ -263,6 +266,7 @@ pub fn LauncherViewState.settle_motion(mut vs: LauncherViewState) {
     vs.audio_scrub = .None
     vs.pop_p = 0.0
     vs.row_flip = RootRowFlip {}
+    vs.pin_drag = PinDrag {}
     vs.widget_motion = WidgetMotion {}
     vs.panel_h_init = false
     vs.panel_h_seg = segment_rest(vs.panel_h)

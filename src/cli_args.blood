@@ -176,7 +176,7 @@ proofs (synthetic data only):
 diagnostics (print and exit):
   --explain QUERY              how QUERY ranks
   --motion-trace [NAME|all]    motion audits: popover_open, popover_close, mode_switch, scroll_down,
-                               pin_reorder, storage_scan
+                               pin_reorder, pin_drag, storage_scan
   --bench, --bench-summon      benchmarks
   --bench-json                 deterministic benchmark metrics as JSON
   --bench-screens              per-screen interaction benchmark across all 29 views (--bench-screens-json)

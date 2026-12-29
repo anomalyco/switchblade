@@ -632,6 +632,18 @@ priv fn row_can_run_as_admin(row: DisplayRow, platform: Platform) -> bool {
     platform.is_windows() && row.kind is DisplayRowKind.App && row.app_lifecycle is .None && is_win_runas_target(row.copy_text)
 }
 
+/// Whether ⌘P can pin `row`: an app, file or command Root can find again, not an answer or a live result.
+@budget(max_heap_allocs: 0)
+priv fn row_can_pin(row: DisplayRow) -> bool {
+    if row.uri_key.len() == 0 { return false }
+    match row.kind {
+        DisplayRowKind.App => row.app_lifecycle is .None
+        DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY
+        DisplayRowKind.Entry | DisplayRowKind.Quicklink | DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Pane => true
+        DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
+    }
+}
+
 priv fn build_actions_for_row(
     row: DisplayRow,
     idx: SearchIndex,
@@ -679,13 +691,7 @@ priv fn build_actions_for_row(
         DisplayRowKind.CalendarCreate => build_calendar_create_root_actions()
         DisplayRowKind.Contact => build_contact_actions_flags(platform, contact_capability(ContactPresence { email: row.contact_has_email, phone: row.contact_has_phone }), true)
     }
-    let actionable = match row.kind {
-        DisplayRowKind.App => row.app_lifecycle is .None
-        DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY
-        DisplayRowKind.Entry | DisplayRowKind.Quicklink | DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Pane => true
-        DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
-    }
-    if actionable && row.uri_key.len() > 0 {
+    if row_can_pin(row) {
         let is_pin = OverrideStore.is_pinned(overrides, row.uri_key)
         let has_u = UsageStore.has_item(usage, row.uri_key)
         let has_qa = query_lower.len() >= 2 && UsageStore.has_query_affinity(usage, row.uri_key, query_lower, now_s)
