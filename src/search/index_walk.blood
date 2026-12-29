@@ -12,15 +12,21 @@ priv fn idx_trim_root(root: str, home: str) -> str {
 }
 
 priv fn idx_rel_of(abs_path: str, root: str) -> Option<str> {
-    if root == "/" {
-        if abs_path.len() <= 1 || abs_path.byte(0) != '/' { return Option<str>.None }
+    idx_rel_of_for(abs_path, root, std.os.windows())
+}
+
+priv fn idx_rel_of_for(abs_path: str, root: str, win: bool) -> Option<str> {
+    if root == "/" || (win && root == "\\") {
+        if abs_path.len() <= 1 { return Option<str>.None }
+        let sep_ok = if win { is_path_sep(abs_path.byte(0)) } else { abs_path.byte(0) == '/' }
+        if !sep_ok { return Option<str>.None }
         return Option<str>.Some(abs_path[1..abs_path.len()].clone())
     }
     if is_win_drive_root(root) {
         if abs_path.len() <= 3 || !path_starts_with_win(abs_path, root) { return Option<str>.None }
         return Option<str>.Some(abs_path[3..abs_path.len()].clone())
     }
-    let win_like = std.os.windows() || is_win_drive_prefix(root) || is_win_unc_path(root)
+    let win_like = idx_is_win_like(root, win)
     let matched = if win_like { path_starts_with_win(abs_path, root) } else { abs_path.starts_with(root) }
     if abs_path.len() > root.len() + 1 && matched && is_path_sep(abs_path.byte(root.len())) {
         Option<str>.Some(abs_path[(root.len() + 1)..abs_path.len()].clone())
@@ -121,57 +127,77 @@ pub fn SearchIndex.upsert_path(mut idx: SearchIndex, abs_path: str, home: str, r
     idx_upsert_cached(mut idx, abs_path, home, root, max_depth, mut cache)
 }
 
-priv fn idx_is_win_like(path: str) -> bool {
-    std.os.windows() || is_win_drive_prefix(path) || is_win_unc_path(path)
+priv fn idx_is_win_like(path: str, win: bool) -> bool {
+    win || is_win_drive_prefix(path) || is_win_unc_path(path)
 }
 
-priv fn idx_normalize_root_one(raw: str) -> str {
-    let trimmed = trim_trailing_slash(raw)
-    if trimmed.len() == 0 { return "" }
-    let norm = if idx_is_win_like(trimmed) {
-        std.path.normalize_in(std.path.PathFlavor.Windows, trimmed)
-    } else {
-        std.path.normalize(trimmed)
+/// Canonical comparison key for deduplicating and checking parent/child coverage of `--root` paths.
+priv fn idx_root_key(trimmed: str, win_like: bool) -> str {
+    let flavor = if win_like { std.path.PathFlavor.Windows } else { std.path.PathFlavor.Posix }
+    trim_trailing_slash(std.path.normalize_in(flavor, trimmed))
+}
+
+/// Kept form of a trimmed `--root`: folds `.`, `..`, and repeated separators while preserving the
+/// caller's separator style so `idx.paths` keys still match caller-supplied prefixes on Windows.
+priv fn idx_normalize_root_kept(trimmed: str, key: str, win_like: bool) -> str {
+    if !win_like { return key.clone() }
+    if !trimmed.contains("\\") {
+        if is_win_drive_prefix(trimmed) { return key.replace("\\", "/") }
+        return trim_trailing_slash(std.path.normalize_in(std.path.PathFlavor.Posix, trimmed))
     }
-    trim_trailing_slash(norm)
+    if path_eq_win_trimmed(trimmed, key) { trimmed.clone() } else { key.clone() }
 }
 
-priv fn idx_roots_equal(a: str, b: str) -> bool {
-    if idx_is_win_like(a) || idx_is_win_like(b) { path_eq_win_trimmed(a, b) } else { a == b }
+priv fn idx_roots_equal(a: str, b: str, win: bool) -> bool {
+    if idx_is_win_like(a, win) || idx_is_win_like(b, win) { path_eq_win_trimmed(a, b) } else { a == b }
 }
 
 /// True when walking `parent` already descends into `child`, so keeping `child` separately would
 /// walk the same subtree twice. A child behind a hidden or excluded segment such as `Pictures` is
 /// not covered, so an explicit `--root` for it stays active.
-priv fn idx_root_covers(parent: str, child: str) -> bool {
-    let rel = idx_rel_of(child, parent) ?? return false
+priv fn idx_root_covers(parent: str, child: str, win: bool) -> bool {
+    let rel = idx_rel_of_for(child, parent, win) ?? return false
     let rel_norm = if rel.contains("\\") { rel.replace("\\", "/") } else { rel.clone() }
     let comps: Vec<str> = [part.clone() for part in std.text.split(rel_norm, "/")]
     if comps.len() == 0 { return false }
+    if win {
+        for c in comps { if is_excluded_dir_win(c) { return false } }
+    }
     let depth = comps.len().to_u32()
     depth < INDEX_MAX_DEPTH && idx_path_allowed(comps, true, depth, INDEX_MAX_DEPTH)
 }
 
 /// Normalizes explicit `--root` folders, drops empty/duplicate entries, and removes child roots
-/// already reached by another listed parent root while preserving first-seen order.
+/// already reached by another listed parent root while preserving first-seen order and separators.
 priv fn idx_normalize_roots(raw_roots: Vec<str>) -> Vec<str> {
+    idx_normalize_roots_for(raw_roots, std.os.windows())
+}
+
+priv fn idx_normalize_roots_for(raw_roots: Vec<str>, win: bool) -> Vec<str> {
     if raw_roots.len() == 0 { return [] }
-    let dedup: Vec<str> = []
+    let keys: Vec<str> = []
+    let kept: Vec<str> = []
     for raw in raw_roots {
-        let norm = idx_normalize_root_one(raw)
-        if norm.len() == 0 { continue }
-        let seen = for existing in dedup { if idx_roots_equal(existing, norm) { break true } } else { false }
-        if !seen { dedup.push(norm) }
+        let trimmed = trim_trailing_slash(raw)
+        if trimmed.len() == 0 { continue }
+        let win_like = idx_is_win_like(trimmed, win)
+        let key = idx_root_key(trimmed, win_like)
+        if key.len() == 0 { continue }
+        let seen = for existing in keys { if idx_roots_equal(existing, key, win) { break true } } else { false }
+        if !seen {
+            kept.push(idx_normalize_root_kept(trimmed, key, win_like))
+            keys.push(key)
+        }
     }
-    if dedup.len() <= 1 { return dedup }
+    if kept.len() <= 1 { return kept }
     let out: Vec<str> = []
-    for i: u64 in 0..dedup.len() {
-        let covered = for j: u64 in 0..dedup.len() {
-            if i != j && idx_root_covers(dedup[j], dedup[i]) { break true }
+    for i: u64 in 0..kept.len() {
+        let covered = for j: u64 in 0..kept.len() {
+            if i != j && idx_root_covers(keys[j], keys[i], win) { break true }
         } else {
             false
         }
-        if !covered { out.push(dedup[i].clone()) }
+        if !covered { out.push(kept[i].clone()) }
     }
     out
 }
