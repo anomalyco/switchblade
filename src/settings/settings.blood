@@ -201,7 +201,7 @@ priv fn settings_state_rows(st: LauncherState) -> Vec<SettingRow> {
 /// The Settings list viewport for `st` (setting rows, then any extension or custom hotkey rows);
 /// drawing, hit-testing, hover and keyboard stepping share it.
 priv fn settings_state_viewport(st: LauncherState) -> ListViewport {
-    settings_list_viewport(settings_state_rows(st).len() + settings_ext_rows(st).len() + settings_hotkey_rows(st).len())
+    settings_rows_viewport(settings_state_rows(st).len() + settings_ext_rows(st).len(), settings_all_hotkey_rows(st))
 }
 
 /// How many Root widgets are switched on, for the Widgets row.
@@ -439,7 +439,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         labs_inline_ghost: st.overrides.labs_inline_ghost,
         labs_gif_mode: st.overrides.labs_gif_mode,
         ext_rows: settings_ext_rows(st),
-        hotkey_rows: settings_hotkey_rows(st),
+        hotkey_rows: settings_all_hotkey_rows(st),
         summon_conflict: settings_summon_conflict(st),
     }
 }

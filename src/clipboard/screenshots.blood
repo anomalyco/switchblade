@@ -190,6 +190,7 @@ pub fn ScreenshotsState.apply_response(mut s: ScreenshotsState, move parsed: Scr
         ScreenshotParseResult.Unavailable { seq } => {
             if seq != s.req_seq { return false }
             s.in_flight = false
+            s.remote = []
             if !s.loaded_recent { s.unavailable = true }
             true
         }
