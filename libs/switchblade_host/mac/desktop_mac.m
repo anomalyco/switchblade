@@ -94,7 +94,7 @@ static void desktop_schedule_focus_check(SwitchbladeDesktop *d) {
     });
 }
 
-static void position_panel_on_active_screen(SwitchbladeDesktop *d) {
+void desktop_position_panel_on_active_screen(SwitchbladeDesktop *d) {
     NSWindow *win = desktop_window(d);
     if (!win) return;
     NSPoint mouse = [NSEvent mouseLocation];
@@ -172,7 +172,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
         win.canHide = NO;
         win.animationBehavior = NSWindowAnimationBehaviorNone;
         win.movableByWindowBackground = NO;
-        position_panel_on_active_screen(d);
+        desktop_position_panel_on_active_screen(d);
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         d->screen_obs = [nc addObserverForName:NSApplicationDidChangeScreenParametersNotification
@@ -181,7 +181,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
                                     usingBlock:^(NSNotification * _Nonnull note) {
             (void)note;
             if (desktop_current() != d || d->headless || !atomic_load(&d->visible)) return;
-            position_panel_on_active_screen(d);
+            desktop_position_panel_on_active_screen(d);
             if (d->knobs_want_open && d->knobs_ctrl) {
                 gui2_knobs_set_visible(d->knobs_ctrl, true, launcher_card_screen_rect(d));
             }
@@ -270,7 +270,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             if (win) {
                 win.level = NSStatusWindowLevel;
                 if (!was_vis || !win.isVisible) {
-                    position_panel_on_active_screen(d);
+                    desktop_position_panel_on_active_screen(d);
                     desktop_begin_summon_lift(d, win);
                 } else {
                     desktop_cancel_summon_motion(win, true);

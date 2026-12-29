@@ -291,6 +291,7 @@ test "live onboarding defers file indexing and the home watcher until the walkth
 priv struct OnbPanelSpyState {
     levels: Vec<ui.WindowLevel> = []
     drags: u64 = 0
+    resets: u64 = 0
     ime_active: Vec<bool> = []
     last_ime_y: f32 = 0.0
     ime_preedit: str = ""
@@ -304,6 +305,7 @@ priv struct OnbPanelSpyState {
 pub shareable service OnbPanelSpyControl {
     fn record_level(level: ui.WindowLevel)
     fn record_drag()
+    fn record_reset()
     fn record_ime(active: bool, y: f32)
     fn set_ime_preedit(text: str)
     fn push_ime_commit(text: str)
@@ -312,6 +314,7 @@ pub shareable service OnbPanelSpyControl {
     fn set_key_focus(focused: bool)
     fn levels() -> Vec<ui.WindowLevel>
     fn drags() -> u64
+    fn resets() -> u64
     fn ime_active() -> Vec<bool>
     fn last_ime_y() -> f32
     fn visible_calls() -> Vec<bool>
@@ -323,6 +326,7 @@ pub layer OnbPanelSpyStore(): OnbPanelSpyControl {
     let state: std.sync.Shared<std.sync.Mutex<OnbPanelSpyState>> = std.sync.Shared.new_mutex<OnbPanelSpyState>(OnbPanelSpyState {})
     fn record_level(level: ui.WindowLevel) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.levels.push(level) }) }
     fn record_drag() { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.drags = s.drags + 1 }) }
+    fn record_reset() { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.resets = s.resets + 1 }) }
     fn record_ime(active: bool, y: f32) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.ime_active.push(active); s.last_ime_y = y }) }
     fn set_ime_preedit(text: str) { let t = text.clone(); std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.ime_preedit = t.clone() }) }
     fn push_ime_commit(text: str) { let t = text.clone(); std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.ime_commits.push(t.clone()) }) }
@@ -345,6 +349,7 @@ pub layer OnbPanelSpyStore(): OnbPanelSpyControl {
     fn set_key_focus(focused: bool) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.key_focus = focused }) }
     fn levels() -> Vec<ui.WindowLevel> { let out: Vec<ui.WindowLevel> = []; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => out = s.levels.clone() }); out }
     fn drags() -> u64 { let n: u64 = 0; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => n = s.drags }); n }
+    fn resets() -> u64 { let n: u64 = 0; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => n = s.resets }); n }
     fn ime_active() -> Vec<bool> { let out: Vec<bool> = []; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => out = s.ime_active.clone() }); out }
     fn last_ime_y() -> f32 { let y: f32 = 0.0; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => y = s.last_ime_y }); y }
     fn visible_calls() -> Vec<bool> { let out: Vec<bool> = []; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => out = s.visible_calls.clone() }); out }
@@ -361,6 +366,7 @@ pub layer OnbPanelSpy: Panel needs { OnbPanelSpyControl } {
     fn has_key_focus(host: HostHandle) -> bool { let _ = host; OnbPanelSpyControl.key_focus() }
     fn reassert_key(host: HostHandle) -> bool { let _ = host; true }
     fn start_drag(host: HostHandle) -> bool { let _ = host; OnbPanelSpyControl.record_drag(); true }
+    fn reset_position(host: HostHandle) -> bool { let _ = host; OnbPanelSpyControl.record_reset(); true }
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64) {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = flags
     }

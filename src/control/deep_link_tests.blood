@@ -196,6 +196,7 @@ test "deep_link security policy is fail-closed across every built-in command and
     assert deep_link_action_policy(SystemAction.ToggleDarkMode) == DeepLinkPolicy.RunBackground
     assert deep_link_action_policy(SystemAction.ShowDesktop) == DeepLinkPolicy.RunBackground
     assert deep_link_action_policy(SystemAction.Confetti) == DeepLinkPolicy.RunBackground
+    assert deep_link_action_policy(SystemAction.ResetWindowPosition) == DeepLinkPolicy.RunBackground
 
     // Sensitive / disruptive / destructive commands are staged, never run silently.
     let staged: Vec<SystemAction> = [

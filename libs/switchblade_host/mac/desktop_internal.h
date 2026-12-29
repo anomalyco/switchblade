@@ -182,6 +182,7 @@ DESKTOP_INTERNAL void ax_access_on_key(void);
 DESKTOP_INTERNAL void ax_request_access(void);
 
 // desktop_mac.m
+DESKTOP_INTERNAL void     desktop_position_panel_on_active_screen(SwitchbladeDesktop *d);
 DESKTOP_INTERNAL void     desktop_yield_window_for_system_ui(void);
 DESKTOP_INTERNAL void     desktop_reassert_key(SwitchbladeDesktop *d, bool restore_status_level);
 DESKTOP_INTERNAL void     on_async_data_ready(void *ctx, int32_t menu_a);

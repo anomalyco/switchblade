@@ -139,6 +139,8 @@ pub extern service DesktopHost {
     fn reassert_panel_key(host: u64) -> u64 = "switchblade_mac_reassert_panel_key"
     /// Starts a native window drag from the current mouse-down event when clicking a drag band.
     fn start_drag(host: u64) -> u64 = "switchblade_mac_start_drag"
+    /// Clears any dragged panel offset and re-centers the panel at its default position on the active display.
+    fn reset_panel_position(host: u64) -> u64 = "switchblade_mac_reset_panel_position"
     /// Enqueues the next headless CLI script event via `blood_mac_post_event`; 0 in live mode.
     fn headless_step(host: u64) -> u64 = "switchblade_mac_headless_step"
     /// Main-thread pre-present sync: binds latest camera frame to external slot 1 and uploads ready thumbs.

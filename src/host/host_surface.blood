@@ -388,6 +388,11 @@ priv fn host_start_drag(host: HostHandle) -> bool needs { Panel } {
     Panel.start_drag(host)
 }
 
+/// Clear any dragged panel offset and re-center the panel at its default position on the active display.
+priv fn host_reset_panel_position(host: HostHandle) -> bool needs { Panel } {
+    Panel.reset_position(host)
+}
+
 /// Polite screen-reader update for a change in the selected row.
 priv fn host_announce(host: HostHandle, text: str) needs { Notify } {
     Notify.announce(host, text)
