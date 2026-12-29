@@ -22,7 +22,7 @@ priv fn app_mode_list_info(st: LauncherState) -> Option<ModeListInfo> {
         ViewMode.Processes => mode_list(root_list_viewport(st.live.proc_indices.len()), st.live.proc_indices.len())
         ViewMode.Clipboard => if st.overlay.paste_deck.open { .None } else { mode_list(clip_list_viewport(st.input.clip_indices.len()), st.input.clip_indices.len()) }
         ViewMode.Schedule => mode_list(sched_viewport(st.live.schedule), st.live.schedule.rows.len())
-        ViewMode.Emoji => if st.overlay.combo_ed.open { .None } else { mode_list(emoji_list_viewport_ex(st.catalog.emoji_hits.len(), emoji_draft_active(st)), st.catalog.emoji_hits.len()) }
+        ViewMode.Emoji => if st.overlay.combo_ed.open { .None } else { mode_list(emoji_viewport_for(st), st.catalog.emoji_hits.len()) }
         ViewMode.Audio => mode_list(audio_viewport(st.live.audio, st.query), st.live.audio.filtered.len())
         ViewMode.Bluetooth => mode_list(bluetooth_viewport(st.live.bt, st.query), st.live.bt.filtered.len())
         ViewMode.Snippets => mode_list(snip_list_viewport(st.catalog.snippet_indices.len()), st.catalog.snippet_indices.len())

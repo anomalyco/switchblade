@@ -128,6 +128,7 @@ priv fn actions_cmd_letter(key: u32) -> str {
         'l' => "⌘L"
         'm' => "⌘M"
         'o' => "⌘O"
+        'p' => "⌘P"
         'h' => "⌘H"
         'w' => "⌘W"
         _ => ""

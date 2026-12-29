@@ -82,6 +82,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         ConfigRead.Missing => ("", 0)
     }
     let emoji_combos = if offscreen { EmojiComboStore.starter() } else { load_emoji_combo_store(home) }
+    let emoji_favorites = if offscreen { EmojiFavoriteStore {} } else { load_emoji_favorite_store(home) }
     let usage_raw = if offscreen || home.len() == 0 { "" } else { std.sys.Fs.read_text(host_data_path(home, "usage.tsv")) ?? "" }
     let personal_ai = offscreen && options.proof_settings_page == "personal-ai"
     let overrides = if offscreen {
@@ -238,6 +239,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             panes: settings_panes_for(platform),
             emojis: emoji_catalog_with_combos(emoji_combos),
             emoji_combos,
+            emoji_favorites,
             quicklinks: if offscreen { demo_quicklinks() } else { merge_quicklinks_tsv(load_quicklinks_tsv_raw(home)) },
             snippets: if offscreen { SnippetStore.demo() } else { load_snippet_store(home) },
             scripts: if offscreen { ScriptCatalog.demo() } else { ScriptCatalog.load_from_dir(home) },

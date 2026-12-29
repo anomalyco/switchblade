@@ -131,6 +131,10 @@ pub struct CatalogRuntimeState {
     pub emoji_sem_inited: bool = false
     /// Saved emoji combos; `emojis` carries them as `EmojiCategory.Combos` tiles after the built-ins.
     pub emoji_combos: EmojiComboStore = EmojiComboStore {}
+    /// Pinned individual emojis shown in the leading `Favorites` section on an empty Emoji query.
+    pub emoji_favorites: EmojiFavoriteStore = EmojiFavoriteStore {}
+    /// Number of leading entries in `emoji_hits` belonging to the `Favorites` section (0 while filtering).
+    pub emoji_fav_count: u64 = 0
     pub quicklinks: Vec<Quicklink> = []
     pub quicklink_indices: Vec<u64> = []
     /// Text templates, their filtered rows in the Snippets view, and the clipboard text its preview expands.
