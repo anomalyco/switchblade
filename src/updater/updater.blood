@@ -130,6 +130,7 @@ pub struct UpdateEnv {
     pub replaceable_err: str = ""
     pub override_service: str = ""
     pub display_sleep_prevented: bool = false
+    pub local_app_data: str = ""
 }
 
 priv fn parse_update_env(raw: str) -> UpdateEnv {
@@ -243,14 +244,42 @@ priv fn update_is_release_channel(ch: str) -> bool {
 }
 
 priv fn update_target_for_env(env: UpdateEnv) -> str {
-    if env.running_team == SWITCHBLADE_LINUX_TEAM { SWITCHBLADE_LINUX_TARGET } else { SWITCHBLADE_RELEASE_TARGET }
+    if env.running_team == SWITCHBLADE_LINUX_TEAM {
+        SWITCHBLADE_LINUX_TARGET
+    } else if env.running_team == SWITCHBLADE_WINDOWS_TEAM {
+        SWITCHBLADE_WINDOWS_TARGET
+    } else {
+        SWITCHBLADE_RELEASE_TARGET
+    }
+}
+
+priv fn update_trim_win_sep(raw: str) -> str {
+    let end: u64 = raw.len()
+    while end > 3 && (raw.byte(end - 1) == '\\' || raw.byte(end - 1) == '/') {
+        end = end - 1
+    }
+    raw[0..end].clone()
 }
 
 priv fn update_work_root_for_env(env: UpdateEnv, home: str) -> str {
+    let is_windows = env.running_team == SWITCHBLADE_WINDOWS_TEAM
     if home.len() == 0 {
         ""
     } else if store_custom_root(home) is .Some(root) {
-        "$root/cache/updates"
+        if is_windows {
+            let base = update_trim_win_sep(root)
+            "$base\\cache\\updates"
+        } else {
+            "$root/cache/updates"
+        }
+    } else if is_windows {
+        if env.local_app_data.len() > 0 {
+            let base = update_trim_win_sep(env.local_app_data)
+            "$base\\switchblade\\updates"
+        } else {
+            let base = update_trim_win_sep(home)
+            "$base\\AppData\\Local\\switchblade\\updates"
+        }
     } else if env.running_team == SWITCHBLADE_LINUX_TEAM {
         "$home/.cache/switchblade/updates"
     } else {
@@ -279,7 +308,8 @@ priv fn update_init_state_with_build(
     let has_override = env.override_service.len() > 0
     let svc = if has_override { env.override_service.clone() } else { SWITCHBLADE_RELEASE_SERVICE }
     let is_linux = env.running_team == SWITCHBLADE_LINUX_TEAM
-    let eligible = if is_linux {
+    let is_windows = env.running_team == SWITCHBLADE_WINDOWS_TEAM
+    let eligible = if is_linux || is_windows {
         env.bundle_path.len() > 0 && env.replaceable_ok && (update_is_release_channel(build_ch) || has_override)
     } else {
         let signed_release = env.running_team == SWITCHBLADE_RELEASE_TEAM && env.bundle_path.len() > 0
@@ -545,6 +575,8 @@ priv fn update_is_verification_failure(msg: str) -> bool {
         || std.text.contains(low, "checksum")
         || std.text.contains(low, "digest")
         || std.text.contains(low, "verification")
+        || std.text.contains(low, "authenticode")
+        || std.text.contains(low, "unexpected publisher")
         || std.text.contains(low, "gatekeeper")
         || std.text.contains(low, "notariz")
         || std.text.contains(low, "unexpected bundle id")

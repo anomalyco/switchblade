@@ -315,13 +315,13 @@ test "Windows Bluetooth copy uses Windows settings routes and keeps macOS copy u
     provide { TextMeasure.Fixed } {
         render_bluetooth_view(mut off, GlassConfig {}, BluetoothState { status: BluetoothStatus.PowerOff }, Platform.Windows, "", 0.0, 0, 0.0, opts, ActionsMenuState {}, "", full)
     }
-    assert bytes_into_str(off.text).contains("Turn on Bluetooth in Settings or Quick Settings")
+    assert bytes_into_str(off.text).contains("Turn on Bluetooth in Windows Settings or Quick Settings")
 
     let empty = LauncherViewState.new()
     provide { TextMeasure.Fixed } {
         render_bluetooth_view(mut empty, GlassConfig {}, BluetoothState { status: BluetoothStatus.Ready }, Platform.Windows, "", 0.0, 0, 0.0, opts, ActionsMenuState {}, "", full)
     }
-    assert bytes_into_str(empty.text).contains("Pair a Bluetooth device in Settings")
+    assert bytes_into_str(empty.text).contains("Pair a Bluetooth device in Windows Settings")
 
     let ready = LauncherViewState.new()
     provide { TextMeasure.Fixed } {

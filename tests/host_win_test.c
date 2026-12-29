@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #include "switchblade_abi.h"
 
@@ -52,6 +53,11 @@ extern bool sb_http_win_test_ipv6_public(const uint8_t ip[16]);
 extern bool sb_http_win_test_parse_spec(const char *spec, char *method_out, char *url_out, uint64_t *flags_out);
 extern bool sb_http_win_test_resolve_redirect(const char *base, const char *loc, char *out, size_t cap);
 extern bool sb_http_win_test_wic_to_png(const uint8_t *d, size_t n, uint64_t mw, uint64_t mh, uint8_t **ob, size_t *ol);
+extern bool sb_http_win_test_url_allowed(const char *url, bool pub_only);
+extern bool sb_http_win_test_redirect_drop_body(const char *spec, const char *hdr_name, bool *dropped_out, char *method_out);
+extern bool sb_http_win_test_push_wait(uint64_t host, uint64_t req_id, uint8_t kind,
+                                       const uint8_t *body, size_t body_len, uint64_t wait_ms);
+extern size_t sb_http_win_test_q_max_frames(void);
 extern void blood_win_on_appearance_change(uint64_t host);
 extern void switchblade_win_http_shutdown(uint64_t host);
 extern int setenv(const char *name, const char *value, int overwrite);
@@ -263,6 +269,11 @@ extern bool sb_scripts_win_test_startup_approved_disabled(const uint8_t *data, s
 extern bool sb_scripts_win_test_run_cmd_matches_exe(const wchar_t *cmd, const wchar_t *exe);
 extern bool sb_scripts_win_test_ctl_integrity_allowed(DWORD peer_rid, DWORD self_rid);
 extern bool sb_scripts_win_test_self_integrity_rid(DWORD *out_rid);
+extern bool sb_scripts_win_test_reg_sz_terminate(wchar_t *buf, size_t cap_chars, DWORD byte_size);
+extern uint32_t sb_scripts_win_test_color_sample_bgra(const uint8_t *bits, int w, int h, int x, int y);
+extern RECT sb_scripts_win_test_color_loupe_rect(int cx, int cy, int vw, int vh);
+extern void sb_scripts_win_test_color_format_hex(uint32_t rgb, wchar_t out[8]);
+extern void sb_scripts_win_test_set_color_busy(LONG busy);
 
 uint64_t switchblade_win_toggle_mic_mute(void) { return 0u; }
 PSECURITY_DESCRIPTOR switchblade_win_owner_sd(bool dir) { (void)dir; return NULL; }
@@ -643,12 +654,151 @@ static void test_ctl_integrity_and_sun_path(void) {
     assert(WSAGetLastError() == WSAENAMETOOLONG);
 }
 
+typedef struct {
+    uint64_t host;
+    bool ok;
+} PushWaitArg;
+
+static DWORD WINAPI push_wait_worker(LPVOID param) {
+    PushWaitArg *a = (PushWaitArg *)param;
+    const uint8_t payload[] = "tail";
+    a->ok = sb_http_win_test_push_wait(a->host, 999u, 'C', payload, 4u, 2000u);
+    return 0u;
+}
+
+static void test_http_userinfo_redirect_and_backpressure(void) {
+    // Reject both username and password-only userinfo for PUBLIC_ONLY requests.
+    assert(sb_http_win_test_url_allowed("https://example.com/path?a=1", true));
+    assert(sb_http_win_test_url_allowed("http://example.com/", true));
+    assert(!sb_http_win_test_url_allowed("http://user@example.com/", true));
+    assert(!sb_http_win_test_url_allowed("http://:pass@example.com/", true));
+    assert(!sb_http_win_test_url_allowed("https://user:pass@example.com/", true));
+    assert(!sb_http_win_test_url_allowed("http://:secret@1.1.1.1/", true));
+    assert(sb_http_win_test_url_allowed("http://:pass@example.com/", false));
+
+    // 301/302/303 body drop switches method to GET and strips Content-Length / Content-Type only.
+    const char *spec =
+        "POST\thttps://example.com/submit\t0\t1000\t1024\n"
+        "Content-Type: application/json\n"
+        "content-length: 4\n"
+        "Accept: */*\n"
+        "X-Custom: keep\n";
+    bool dropped = false;
+    char method[16] = {0};
+    assert(sb_http_win_test_redirect_drop_body(spec, "Content-Type", &dropped, method) && dropped);
+    assert(strcmp(method, "GET") == 0);
+    dropped = false;
+    assert(sb_http_win_test_redirect_drop_body(spec, "Content-Length", &dropped, NULL) && dropped);
+    dropped = true;
+    assert(sb_http_win_test_redirect_drop_body(spec, "Accept", &dropped, NULL) && !dropped);
+    dropped = true;
+    assert(sb_http_win_test_redirect_drop_body(spec, "X-Custom", &dropped, NULL) && !dropped);
+
+    // Bounded SSE queue backpressure: blocks when full, times out cleanly, wakes on drain.
+    const uint64_t host = 501u;
+    size_t cap = sb_http_win_test_q_max_frames();
+    const uint8_t one = 'x';
+    for (size_t i = 0u; i < cap; i++) {
+        assert(sb_http_win_test_push_wait(host, 1u, 'C', &one, 1u, 0u));
+    }
+    assert(!sb_http_win_test_push_wait(host, 1u, 'C', &one, 1u, 0u));
+    uint64_t t0 = GetTickCount64();
+    assert(!sb_http_win_test_push_wait(host, 1u, 'C', &one, 1u, 40u));
+    assert(GetTickCount64() - t0 >= 25u);
+
+    PushWaitArg arg = { host, false };
+    HANDLE th = CreateThread(NULL, 0u, push_wait_worker, &arg, 0u, NULL);
+    assert(th != NULL);
+    Sleep(30u);
+    uint8_t frame[64] = {0};
+    assert(switchblade_mac_http_drain(host, frame, sizeof(frame)) == 21u);
+    assert(WaitForSingleObject(th, 2000u) == WAIT_OBJECT_0);
+    CloseHandle(th);
+    assert(arg.ok);
+
+    // Error slack still accepts an 'E' frame when the normal queue is full.
+    const uint8_t err[] = "timeout";
+    assert(sb_http_win_test_push_wait(host, 1u, 'E', err, 7u, 0u));
+    switchblade_win_http_shutdown(host);
+    assert(switchblade_mac_http_drain(host, frame, sizeof(frame)) == 0u);
+}
+
+static void test_reg_sz_and_color_picker_helpers(void) {
+    // NUL-terminated and unterminated REG_SZ values preserve their final character.
+    wchar_t buf[16];
+    wmemset(buf, L'Z', 16u);
+    memcpy(buf, L"C:\\a.scr", 9u * sizeof(wchar_t));
+    assert(sb_scripts_win_test_reg_sz_terminate(buf, 16u, (DWORD)(9u * sizeof(wchar_t))));
+    assert(wcscmp(buf, L"C:\\a.scr") == 0);
+
+    wmemset(buf, L'Z', 16u);
+    memcpy(buf, L"C:\\a.scr", 8u * sizeof(wchar_t)); // unterminated
+    assert(sb_scripts_win_test_reg_sz_terminate(buf, 16u, (DWORD)(8u * sizeof(wchar_t))));
+    assert(wcscmp(buf, L"C:\\a.scr") == 0);
+
+    wmemset(buf, L'Z', 16u);
+    memcpy(buf, L"C:\\a.scr\0\0", 10u * sizeof(wchar_t));
+    assert(sb_scripts_win_test_reg_sz_terminate(buf, 16u, (DWORD)(10u * sizeof(wchar_t))));
+    assert(wcscmp(buf, L"C:\\a.scr") == 0);
+
+    buf[0] = L'\0';
+    assert(!sb_scripts_win_test_reg_sz_terminate(buf, 16u, (DWORD)sizeof(wchar_t)));
+    assert(!sb_scripts_win_test_reg_sz_terminate(buf, 16u, 0u));
+
+    wchar_t exact[4] = { L'a', L'b', L'c', L'\0' };
+    assert(sb_scripts_win_test_reg_sz_terminate(exact, 4u, (DWORD)(4u * sizeof(wchar_t))));
+    assert(wcscmp(exact, L"abc") == 0);
+
+    wchar_t full[4] = { L'a', L'b', L'c', L'd' }; // no room for NUL
+    assert(!sb_scripts_win_test_reg_sz_terminate(full, 4u, (DWORD)(4u * sizeof(wchar_t))));
+    assert(full[0] == L'\0');
+
+    // Top-down 32-bit BGRA sampling + clamping.
+    const uint8_t bgra[16] = {
+        0x33, 0x22, 0x11, 0xFF,  0x66, 0x55, 0x44, 0xFF,
+        0x99, 0x88, 0x77, 0xFF,  0xCC, 0xBB, 0xAA, 0xFF,
+    };
+    assert(sb_scripts_win_test_color_sample_bgra(bgra, 2, 2, 0, 0) == 0x112233u);
+    assert(sb_scripts_win_test_color_sample_bgra(bgra, 2, 2, 1, 0) == 0x445566u);
+    assert(sb_scripts_win_test_color_sample_bgra(bgra, 2, 2, 0, 1) == 0x778899u);
+    assert(sb_scripts_win_test_color_sample_bgra(bgra, 2, 2, 1, 1) == 0xAABBCCu);
+    assert(sb_scripts_win_test_color_sample_bgra(bgra, 2, 2, -5, -3) == 0x112233u);
+    assert(sb_scripts_win_test_color_sample_bgra(bgra, 2, 2, 99, 99) == 0xAABBCCu);
+
+    // Loupe rect flips cleanly away from screen edges and clamps on tiny screens.
+    RECT r = sb_scripts_win_test_color_loupe_rect(100, 100, 1920, 1080);
+    assert(r.left > 100 && r.top > 100 && r.right <= 1920 && r.bottom <= 1080);
+    RECT rr = sb_scripts_win_test_color_loupe_rect(1900, 100, 1920, 1080);
+    assert(rr.right < 1900 && rr.left >= 0 && rr.top > 100);
+    RECT rb = sb_scripts_win_test_color_loupe_rect(100, 1060, 1920, 1080);
+    assert(rb.left > 100 && rb.bottom < 1060 && rb.top >= 0);
+    RECT rc = sb_scripts_win_test_color_loupe_rect(1910, 1070, 1920, 1080);
+    assert(rc.right < 1910 && rc.bottom < 1070 && rc.left >= 0 && rc.top >= 0);
+    RECT rt = sb_scripts_win_test_color_loupe_rect(10, 10, 80, 80);
+    assert(rt.left == 0 && rt.top == 0);
+
+    wchar_t hex[8] = {0};
+    sb_scripts_win_test_color_format_hex(0x000000u, hex);
+    assert(wcscmp(hex, L"#000000") == 0);
+    sb_scripts_win_test_color_format_hex(0x0A1B2Cu, hex);
+    assert(wcscmp(hex, L"#0A1B2C") == 0);
+    sb_scripts_win_test_color_format_hex(0xFFFFFFu, hex);
+    assert(wcscmp(hex, L"#FFFFFF") == 0);
+
+    // Concurrency guard rejects re-entry without opening a picker window.
+    assert(switchblade_mac_pick_color(0u) == 0u);
+    sb_scripts_win_test_set_color_busy(1);
+    assert(switchblade_mac_pick_color(1u) == 0u);
+    sb_scripts_win_test_set_color_busy(0);
+}
+
 int main(void) {
     WSADATA wsa;
     assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
     test_public_ip_guard();
     test_http_spec_and_redirects();
     test_http_ssrf_and_drain_grow();
+    test_http_userinfo_redirect_and_backpressure();
     test_wic_image_to_png();
     test_host_and_stubs();
     test_url_scheme_guard();
@@ -658,6 +808,7 @@ int main(void) {
     test_handle_dedup_and_capture();
     test_startup_approved_and_run_cmd();
     test_ctl_integrity_and_sun_path();
+    test_reg_sz_and_color_picker_helpers();
     printf("host_win_test: all checks passed\n");
     return 0;
 }

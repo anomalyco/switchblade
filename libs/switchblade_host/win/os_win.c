@@ -1,4 +1,4 @@
-// libs: advapi32.lib winhttp.lib shell32.lib user32.lib
+// libs: advapi32.lib winhttp.lib wintrust.lib crypt32.lib shell32.lib user32.lib
 //
 // Windows x64 native implementations for the "misc OS" DesktopHost slice, mirroring
 // libs/gui2/linux/{os_linux.c,os_linux_updater.c,notify_linux.c,dict_linux.c}:
@@ -20,6 +20,9 @@
 #endif
 
 #include <windows.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
 #include <winhttp.h>
 #include <wincred.h>
 #include <sddl.h>
@@ -40,6 +43,10 @@
 // The shared Windows UI wake, exactly like every other win slice (libs/ui shell_win.c owns the
 // strong definition). Declared weak so this file still links stand-alone; events queue regardless.
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) __attribute__((weak));
+extern uint64_t switchblade_mac_ctl_stop(uint64_t host) __attribute__((weak));
+extern uint64_t switchblade_mac_set_menu_bar_visible(uint64_t host, uint64_t visible) __attribute__((weak));
+extern void switchblade_win_keys_shutdown(void) __attribute__((weak));
+extern void switchblade_win_tray_shutdown(void) __attribute__((weak));
 
 #define SB_EV_MENU 9u
 #define SB_MENU_UPDATE_READY 306
@@ -99,6 +106,31 @@ static uint64_t sb_utf8_from_wide(const wchar_t *w, char *out, size_t cap) {
     if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)n + 1, NULL, NULL) <= 0) return 0u;
     out[n] = '\0';
     return (uint64_t)n;
+}
+
+// Heap-allocated GetEnvironmentVariableW wrapper so SetEnvironmentVariableW updates are
+// visible (unlike CRT getenv) and callers never place 32768-wchar buffers on the stack.
+static wchar_t *sb_get_env_wide_alloc(const wchar_t *name) {
+    DWORD need = GetEnvironmentVariableW(name, NULL, 0);
+    if (need == 0) return NULL;
+    wchar_t *buf = (wchar_t *)malloc((size_t)need * sizeof(wchar_t));
+    if (!buf) return NULL;
+    DWORD got = GetEnvironmentVariableW(name, buf, need);
+    if (got == 0 || got >= need) {
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+static bool sb_get_env_utf8(const wchar_t *name, char *out, size_t cap) {
+    if (!out || cap == 0u) return false;
+    out[0] = '\0';
+    wchar_t *w = sb_get_env_wide_alloc(name);
+    if (!w) return false;
+    uint64_t n = sb_utf8_from_wide(w, out, cap);
+    free(w);
+    return n > 0u;
 }
 
 static void sb_normalize_slashes(wchar_t *p) {
@@ -181,18 +213,68 @@ static bool sb_mkdirs(wchar_t *path) {
     sa.lpSecurityDescriptor = sd;
     sa.bInheritHandle = FALSE;
 
+    // Skip extended-length (\\?\), UNC (\\server\share), and drive-root (C:\) prefixes so we
+    // never call CreateDirectoryW on "C:", "\\?\C:", "\\server", or "\\server\share".
     wchar_t *start = path;
-    if (path[0] && path[1] == L':') start = path + 2;
+    if (wcsncmp(start, L"\\\\?\\UNC\\", 8) == 0) {
+        start += 8;
+        while (*start && *start != L'\\') start++;
+        if (*start == L'\\') start++;
+        while (*start && *start != L'\\') start++;
+        if (*start == L'\\') start++;
+    } else if (wcsncmp(start, L"\\\\?\\", 4) == 0) {
+        start += 4;
+        if (start[0] && start[1] == L':') {
+            start += 2;
+            if (*start == L'\\') start++;
+        }
+    } else if (start[0] == L'\\' && start[1] == L'\\') {
+        start += 2;
+        while (*start && *start != L'\\') start++;
+        if (*start == L'\\') start++;
+        while (*start && *start != L'\\') start++;
+        if (*start == L'\\') start++;
+    } else if (start[0] && start[1] == L':') {
+        start += 2;
+        if (*start == L'\\') start++;
+    } else if (start[0] == L'\\') {
+        start++;
+    }
     bool ok = true;
     for (wchar_t *p = start; ok && *p; p++) {
         if (*p != L'\\') continue;
+        if (p == start || p[-1] == L'\\') continue;
         *p = 0;
         if (path[0] && !sb_mkdir_one(path, &sa)) ok = false;
         *p = L'\\';
     }
-    if (ok && path[0]) ok = sb_mkdir_one(path, &sa);
+    if (ok) {
+        if (*start) {
+            ok = sb_mkdir_one(path, &sa);
+        } else {
+            DWORD attr = GetFileAttributesW(path);
+            ok = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        }
+    }
     LocalFree(sd);
     return ok;
+}
+
+// Retry transient sharing/lock errors while Windows Defender or Search Indexer briefly scans
+// a freshly closed file. Preserves the final GetLastError() on failure.
+static bool sb_move_file_retry(const wchar_t *src, const wchar_t *dst, DWORD flags) {
+    static const DWORD kDelaysMs[] = { 10u, 20u, 40u, 80u, 120u, 160u };
+    const size_t n = sizeof(kDelaysMs) / sizeof(kDelaysMs[0]);
+    for (size_t attempt = 0;; attempt++) {
+        if (MoveFileExW(src, dst, flags)) return true;
+        DWORD err = GetLastError();
+        if (attempt >= n ||
+            (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION)) {
+            SetLastError(err);
+            return false;
+        }
+        Sleep(kDelaysMs[attempt]);
+    }
 }
 
 static HANDLE sb_create_private_file(const wchar_t *path) {
@@ -254,7 +336,7 @@ static bool sb_write_private_wide(const wchar_t *path, const uint8_t *data, uint
         DeleteFileW(tmp);
         return false;
     }
-    if (!MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (!sb_move_file_retry(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tmp);
         return false;
     }
@@ -561,6 +643,91 @@ static bool sb_is_pe64_file(const wchar_t *path) {
     return machine == 0x8664u && magic == 0x20bu;
 }
 
+// Exact leaf CN and O issued by Anomaly's Azure Artifact Signing Public Trust profile.
+#define SB_AUTHENTICODE_PUBLISHER L"Anomaly Innovations, Inc https://anoma.ly/"
+
+// Verify an embedded Authenticode signature, RFC 3161/countersignature timestamp, and exact
+// Anomaly publisher identity on `path`. Never bypassed for SWITCHBLADE_UPDATE_SERVICE.
+static bool sb_verify_authenticode(const wchar_t *path, char *err, size_t err_cap) {
+    if (err && err_cap) err[0] = '\0';
+    if (!path || !path[0]) {
+        if (err) snprintf(err, err_cap, "Authenticode signature verification failed: empty path");
+        return false;
+    }
+
+    WINTRUST_FILE_INFO file_info;
+    ZeroMemory(&file_info, sizeof(file_info));
+    file_info.cbStruct = (DWORD)sizeof(file_info);
+    file_info.pcwszFilePath = path;
+
+    GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+
+    WINTRUST_DATA wtd;
+    ZeroMemory(&wtd, sizeof(wtd));
+    wtd.cbStruct = (DWORD)sizeof(wtd);
+    wtd.dwUIChoice = WTD_UI_NONE;
+    wtd.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+    wtd.dwUnionChoice = WTD_CHOICE_FILE;
+    wtd.pFile = &file_info;
+    wtd.dwStateAction = WTD_STATEACTION_VERIFY;
+    // Do NOT set WTD_LIFETIME_SIGNING_FLAG: Azure Artifact Signing issues ~3-day leaf
+    // certificates that remain valid past expiry via their RFC 3161 timestamp.
+    wtd.dwProvFlags = WTD_SAFER_FLAG | WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | WTD_DISABLE_MD2_MD4;
+
+    bool ok = false;
+    LONG status = WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &policy, &wtd);
+    if (status != ERROR_SUCCESS) {
+        if (err) {
+            snprintf(err, err_cap, "Authenticode signature verification failed (0x%08lx)",
+                     (unsigned long)(DWORD)status);
+        }
+        goto done;
+    }
+
+    CRYPT_PROVIDER_DATA *prov = WTHelperProvDataFromStateData(wtd.hWVTStateData);
+    CRYPT_PROVIDER_SGNR *sgnr = prov ? WTHelperGetProvSignerFromChain(prov, 0, FALSE, 0) : NULL;
+    CRYPT_PROVIDER_CERT *cert = sgnr ? WTHelperGetProvCertFromChain(sgnr, 0) : NULL;
+    if (!cert || !cert->pCert) {
+        if (err) snprintf(err, err_cap, "Authenticode signature has no signer certificate");
+        goto done;
+    }
+
+    if (sgnr->csCounterSigners == 0 || !WTHelperGetProvSignerFromChain(prov, 0, TRUE, 0)) {
+        if (err) snprintf(err, err_cap, "Authenticode signature is missing a timestamp");
+        goto done;
+    }
+
+    wchar_t org[256] = {0};
+    wchar_t cn[256] = {0};
+    DWORD org_len = CertGetNameStringW(cert->pCert, CERT_NAME_ATTR_TYPE, 0,
+                                       (void *)szOID_ORGANIZATION_NAME, org,
+                                       (DWORD)(sizeof(org) / sizeof(org[0])));
+    DWORD cn_len = CertGetNameStringW(cert->pCert, CERT_NAME_ATTR_TYPE, 0,
+                                      (void *)szOID_COMMON_NAME, cn,
+                                      (DWORD)(sizeof(cn) / sizeof(cn[0])));
+    if (org_len <= 1u || cn_len <= 1u ||
+        wcscmp(org, SB_AUTHENTICODE_PUBLISHER) != 0 ||
+        wcscmp(cn, SB_AUTHENTICODE_PUBLISHER) != 0) {
+        char got_utf8[256] = {0};
+        const wchar_t *shown = (org_len > 1u) ? org : ((cn_len > 1u) ? cn : L"(missing)");
+        (void)sb_utf8_from_wide(shown, got_utf8, sizeof(got_utf8));
+        if (err) {
+            snprintf(err, err_cap, "Authenticode signature has unexpected publisher (%s)",
+                     got_utf8[0] ? got_utf8 : "unknown");
+        }
+        goto done;
+    }
+
+    ok = true;
+
+done:
+    if (wtd.hWVTStateData) {
+        wtd.dwStateAction = WTD_STATEACTION_CLOSE;
+        (void)WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &policy, &wtd);
+    }
+    return ok;
+}
+
 // ============================================================================
 // WinHTTP GET with redirect validation, size cap, incremental SHA-256
 // ============================================================================
@@ -601,8 +768,8 @@ static bool sb_url_allowed(const char *url, bool *out_allow_http) {
         if (c < 0x20u || c == 0x7fu || c == ' ') return false;
     }
     if (strncmp(url, "https://", 8) == 0 && url[8] && url[8] != '/') return true;
-    const char *ov = getenv("SWITCHBLADE_UPDATE_SERVICE");
-    if (!ov || !ov[0]) return false;
+    char ov[SB_UPD_URL_MAX];
+    if (!sb_get_env_utf8(L"SWITCHBLADE_UPDATE_SERVICE", ov, sizeof(ov))) return false;
     if (strncmp(ov, "http://127.0.0.1", 16) != 0 && strncmp(ov, "http://localhost", 16) != 0) return false;
     if (strncmp(url, "http://127.0.0.1:", 17) == 0 || strncmp(url, "http://127.0.0.1/", 17) == 0 ||
         strncmp(url, "http://localhost:", 17) == 0 || strncmp(url, "http://localhost/", 17) == 0) {
@@ -936,22 +1103,6 @@ static bool sb_rm_rf(const wchar_t *path, int depth) {
     return ok;
 }
 
-static bool sb_write_hex_marker(const wchar_t *path, const char hex[65]) {
-    return sb_write_private_wide(path, (const uint8_t *)hex, 64u);
-}
-
-static bool sb_read_hex_marker(const wchar_t *path, char out_hex[65]) {
-    uint8_t raw[65];
-    DWORD got = 0;
-    if (!sb_read_file_head(path, raw, 64u, &got) || got != 64u) return false;
-    for (int i = 0; i < 64; i++) {
-        int hv = sb_hex_val((char)raw[i]);
-        if (hv < 0) return false;
-        out_hex[i] = (char)((hv < 10) ? ('0' + hv) : ('a' + (hv - 10)));
-    }
-    out_hex[64] = 0;
-    return true;
-}
 
 static bool sb_exe_replaceable(const wchar_t *exe, char *err, size_t err_cap) {
     if (err && err_cap) err[0] = '\0';
@@ -1073,7 +1224,7 @@ static bool sb_copy_verified(const wchar_t *src, const wchar_t *dst_tmp, const c
     }
     if (strcmp(sha, expected) != 0) {
         DeleteFileW(dst_tmp);
-        if (err) snprintf(err, err_cap, "failed to stage verified executable in destination directory");
+        if (err) snprintf(err, err_cap, "staged executable failed SHA-256 verification during copy");
         return false;
     }
     if (out_sha) memcpy(out_sha, sha, 65);
@@ -1092,6 +1243,16 @@ static uint64_t sb_idle_secs(void) {
     return (uint64_t)(delta / 1000u);
 }
 
+// Treat full-screen apps, D3D full-screen, and presentation mode as display-sleep-prevented
+// so unattended update restarts do not interrupt presentations, video, or games.
+static bool sb_display_sleep_prevented(void) {
+    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+    if (FAILED(SHQueryUserNotificationState(&state))) return false;
+    return state == QUNS_BUSY ||
+           state == QUNS_RUNNING_D3D_FULL_SCREEN ||
+           state == QUNS_PRESENTATION_MODE;
+}
+
 // Drops a stale "<exe>.old" left by a previous in-place update now that the old image is unmapped.
 static void sb_cleanup_old_exe(void) {
     wchar_t exe[SB_UPD_PATH_MAX];
@@ -1099,7 +1260,12 @@ static void sb_cleanup_old_exe(void) {
     size_t n = wcslen(exe);
     if (n + 5u > sizeof(exe) / sizeof(exe[0])) return;
     wcscat(exe, L".old");
-    (void)DeleteFileW(exe);
+    if (!DeleteFileW(exe)) {
+        DWORD err = GetLastError();
+        if (err == ERROR_ACCESS_DENIED || err == ERROR_FILE_NOT_FOUND || err == ERROR_SHARING_VIOLATION) {
+            return;
+        }
+    }
 }
 
 uint64_t switchblade_mac_update_env(uint8_t *buf, uint64_t cap) {
@@ -1113,20 +1279,23 @@ uint64_t switchblade_mac_update_env(uint8_t *buf, uint64_t cap) {
         exe[0] = '\0';
     }
 
-    char rep_err[512];
+    char rep_err[512] = {0};
     bool rep_ok = exe[0] != '\0' && sb_exe_replaceable(exe_w, rep_err, sizeof(rep_err));
 
-    const char *dis = getenv("SWITCHBLADE_DISABLE_UPDATES");
-    int disabled = (dis && dis[0] && strcmp(dis, "0") != 0 && _stricmp(dis, "false") != 0) ? 1 : 0;
+    char dis[32];
+    int disabled = (sb_get_env_utf8(L"SWITCHBLADE_DISABLE_UPDATES", dis, sizeof(dis)) &&
+                    strcmp(dis, "0") != 0 && _stricmp(dis, "false") != 0) ? 1 : 0;
 
     uint64_t idle_s = sb_idle_secs();
-    const char *idle_env = getenv("SWITCHBLADE_UPDATE_IDLE_SECS");
-    if (idle_env && idle_env[0] >= '0' && idle_env[0] <= '9') {
+    char idle_env[32];
+    if (sb_get_env_utf8(L"SWITCHBLADE_UPDATE_IDLE_SECS", idle_env, sizeof(idle_env)) &&
+        idle_env[0] >= '0' && idle_env[0] <= '9') {
         idle_s = strtoull(idle_env, NULL, 10);
     }
 
-    const char *svc = getenv("SWITCHBLADE_UPDATE_SERVICE");
-    if (!svc) svc = "";
+    char svc[SB_UPD_URL_MAX];
+    (void)sb_get_env_utf8(L"SWITCHBLADE_UPDATE_SERVICE", svc, sizeof(svc));
+    int display_busy = sb_display_sleep_prevented() ? 1 : 0;
 
     const size_t rec_cap = 131072u;
     char *rec = (char *)malloc(rec_cap);
@@ -1148,6 +1317,12 @@ uint64_t switchblade_mac_update_env(uint8_t *buf, uint64_t cap) {
     rec[off++] = '\t';
     rec[off] = 0;
     off = sb_tsv_escape_write(rec, rec_cap, off, svc);
+    int dw = snprintf(rec + off, rec_cap - off, "\t%d", display_busy);
+    if (dw <= 0 || off + (size_t)dw >= rec_cap) {
+        free(rec);
+        return 0u;
+    }
+    off += (size_t)dw;
     uint64_t out = 0;
     if (off < (size_t)cap && off < rec_cap) {
         memcpy(buf, rec, off);
@@ -1171,6 +1346,7 @@ typedef struct {
 
 static unsigned __stdcall sb_upd_fetch_thread(void *arg) {
     SbUpdFetchJob *j = (SbUpdFetchJob *)arg;
+    sb_cleanup_old_exe();
     char *body = (char *)malloc(SB_UPD_MANIFEST_MAX + 1u);
     char err[512];
     char etag[512];
@@ -1392,12 +1568,9 @@ static unsigned __stdcall sb_upd_stage_thread(void *arg) {
 
     wchar_t dl[SB_UPD_PATH_MAX];
     wchar_t bin[SB_UPD_PATH_MAX];
-    wchar_t marker[SB_UPD_PATH_MAX];
     int dw = swprintf(dl, SB_UPD_PATH_MAX, L"%s\\download.part", stage);
     int bw = swprintf(bin, SB_UPD_PATH_MAX, L"%s\\switchblade.exe", stage);
-    int mw = swprintf(marker, SB_UPD_PATH_MAX, L"%s\\.sha256", stage);
-    if (dw < 0 || dw >= (int)SB_UPD_PATH_MAX || bw < 0 || bw >= (int)SB_UPD_PATH_MAX ||
-        mw < 0 || mw >= (int)SB_UPD_PATH_MAX) {
+    if (dw < 0 || dw >= (int)SB_UPD_PATH_MAX || bw < 0 || bw >= (int)SB_UPD_PATH_MAX) {
         (void)sb_rm_rf(stage, 0);
         const char *f[] = { "STAGE_ERR", "update cache path is too long" };
         sb_upd_notify_fields(j->host, f, 2);
@@ -1449,7 +1622,6 @@ static unsigned __stdcall sb_upd_stage_thread(void *arg) {
         }
     }
 
-    char bin_sha[65] = {0};
     if (!fail) {
         uint8_t magic[4] = {0};
         DWORD got = 0;
@@ -1458,10 +1630,8 @@ static unsigned __stdcall sb_upd_stage_thread(void *arg) {
         } else if (got == 4u && magic[0] == 'M' && magic[1] == 'Z') {
             if (!sb_is_pe64_file(dl)) {
                 fail = "downloaded Windows binary has unsupported architecture";
-            } else if (!MoveFileExW(dl, bin, MOVEFILE_REPLACE_EXISTING)) {
+            } else if (!sb_move_file_retry(dl, bin, MOVEFILE_REPLACE_EXISTING)) {
                 fail = "could not finalize staged executable";
-            } else {
-                memcpy(bin_sha, dl_sha, 65);
             }
         } else if (got >= 2u && magic[0] == 0x1fu && magic[1] == 0x8bu) {
             wchar_t unpack[SB_UPD_PATH_MAX];
@@ -1490,10 +1660,8 @@ static unsigned __stdcall sb_upd_stage_thread(void *arg) {
                 if (!sb_scan_tree(unpack, 0, &total, found, SB_UPD_PATH_MAX, &count) ||
                     count != 1 || !found[0]) {
                     fail = "update archive must contain a single safe PE64 binary";
-                } else if (!MoveFileExW(found, bin, MOVEFILE_REPLACE_EXISTING)) {
+                } else if (!sb_move_file_retry(found, bin, MOVEFILE_REPLACE_EXISTING)) {
                     fail = "could not stage unpacked executable";
-                } else if (!sb_sha256_file_wide(bin, bin_sha, NULL)) {
-                    fail = "could not hash unpacked executable";
                 }
             }
             (void)sb_rm_rf(unpack, 0);
@@ -1501,8 +1669,8 @@ static unsigned __stdcall sb_upd_stage_thread(void *arg) {
             fail = "downloaded update is neither a PE binary nor a .tar.gz archive";
         }
     }
-    if (!fail && !sb_write_hex_marker(marker, bin_sha)) {
-        fail = "could not record staged binary digest";
+    if (!fail && !sb_verify_authenticode(bin, fail_buf, sizeof(fail_buf))) {
+        fail = fail_buf[0] ? fail_buf : "Authenticode signature verification failed";
     }
 
     if (fail) {
@@ -1589,8 +1757,15 @@ static bool sb_relaunch(const wchar_t *dest, char *err, size_t err_cap) {
     ZeroMemory(&si, sizeof(si));
     ZeroMemory(&pi, sizeof(pi));
     si.cb = (DWORD)sizeof(si);
-    if (!CreateProcessW(dest, cmd, NULL, NULL, FALSE,
-                        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, NULL, NULL, &si, &pi)) {
+    DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    BOOL ok = CreateProcessW(dest, cmd, NULL, NULL, FALSE,
+                             flags | CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi);
+    if (!ok && GetLastError() == ERROR_ACCESS_DENIED) {
+        // Parent job objects without JOB_OBJECT_LIMIT_BREAKAWAY_OK deny breakaway; retry without it.
+        ZeroMemory(&pi, sizeof(pi));
+        ok = CreateProcessW(dest, cmd, NULL, NULL, FALSE, flags, NULL, NULL, &si, &pi);
+    }
+    if (!ok) {
         if (err) snprintf(err, err_cap, "CreateProcess failed (%lu)", (unsigned long)GetLastError());
         return false;
     }
@@ -1603,18 +1778,19 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
     SbUpdInstallJob *j = (SbUpdInstallJob *)arg;
     char expected[65];
     memcpy(expected, j->sha, 65);
+    // Always verify strictly against the caller-supplied SHA-256; never trust a digest file on disk.
     wchar_t *wdir = NULL;
     if (j->staged_dir[0]) {
         wdir = sb_wide_from_utf8((const uint8_t *)j->staged_dir, (uint64_t)strlen(j->staged_dir));
-        if (wdir) {
-            sb_normalize_slashes(wdir);
-            wchar_t marker[SB_UPD_PATH_MAX];
-            int mw = swprintf(marker, SB_UPD_PATH_MAX, L"%s\\.sha256", wdir);
-            if (mw > 0 && mw < (int)SB_UPD_PATH_MAX) {
-                char marker_sha[65];
-                if (sb_read_hex_marker(marker, marker_sha)) memcpy(expected, marker_sha, 65);
-            }
-        }
+        if (wdir) sb_normalize_slashes(wdir);
+    }
+    if (strlen(expected) != 64u) {
+        if (wdir) (void)sb_rm_rf(wdir, 0);
+        free(wdir);
+        const char *f[] = { "INSTALL_ERR", j->sha, "missing expected SHA-256 digest" };
+        sb_upd_notify_fields(j->host, f, 3);
+        free(j);
+        return 0;
     }
     wchar_t *wbin = sb_wide_from_utf8((const uint8_t *)j->staged_bin, (uint64_t)strlen(j->staged_bin));
     wchar_t *wdest = sb_wide_from_utf8((const uint8_t *)j->dest_exe, (uint64_t)strlen(j->dest_exe));
@@ -1634,6 +1810,18 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
     if (!sb_is_pe64_file(wbin) || !sb_sha256_file_wide(wbin, actual, NULL) || strcmp(actual, expected) != 0) {
         if (wdir) (void)sb_rm_rf(wdir, 0);
         const char *f[] = { "INSTALL_ERR", j->sha, "staged executable failed SHA-256 or PE verification" };
+        sb_upd_notify_fields(j->host, f, 3);
+        free(wbin);
+        free(wdest);
+        free(wdir);
+        free(j);
+        return 0;
+    }
+
+    char sig_err[256] = {0};
+    if (!sb_verify_authenticode(wbin, sig_err, sizeof(sig_err))) {
+        if (wdir) (void)sb_rm_rf(wdir, 0);
+        const char *f[] = { "INSTALL_ERR", j->sha, sig_err[0] ? sig_err : "Authenticode signature verification failed" };
         sb_upd_notify_fields(j->host, f, 3);
         free(wbin);
         free(wdest);
@@ -1705,6 +1893,19 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
     }
     (void)copy_sha;
 
+    // Re-verify the owner-only copy in the destination directory before swapping to close TOCTOU.
+    if (!sb_verify_authenticode(tmp, sig_err, sizeof(sig_err))) {
+        (void)DeleteFileW(tmp);
+        if (wdir) (void)sb_rm_rf(wdir, 0);
+        const char *f[] = { "INSTALL_ERR", j->sha, sig_err[0] ? sig_err : "Authenticode signature verification failed" };
+        sb_upd_notify_fields(j->host, f, 3);
+        free(wbin);
+        free(wdest);
+        free(wdir);
+        free(j);
+        return 0;
+    }
+
     wchar_t old[SB_UPD_PATH_MAX];
     int ow = swprintf(old, SB_UPD_PATH_MAX, L"%s.old", wdest);
     if (ow < 0 || ow >= (int)SB_UPD_PATH_MAX) {
@@ -1719,10 +1920,11 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
     }
     (void)DeleteFileW(old);
     DWORD dest_attr = GetFileAttributesW(wdest);
-    if (dest_attr != INVALID_FILE_ATTRIBUTES && !MoveFileExW(wdest, old, MOVEFILE_REPLACE_EXISTING)) {
+    if (dest_attr != INVALID_FILE_ATTRIBUTES && !sb_move_file_retry(wdest, old, MOVEFILE_REPLACE_EXISTING)) {
+        DWORD err = GetLastError();
         (void)DeleteFileW(tmp);
         char msg[128];
-        snprintf(msg, sizeof(msg), "could not move running executable aside (%lu)", (unsigned long)GetLastError());
+        snprintf(msg, sizeof(msg), "could not move running executable aside (%lu)", (unsigned long)err);
         const char *f[] = { "INSTALL_ERR", j->sha, msg };
         sb_upd_notify_fields(j->host, f, 3);
         free(wbin);
@@ -1731,11 +1933,12 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
         free(j);
         return 0;
     }
-    if (!MoveFileExW(tmp, wdest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        if (dest_attr != INVALID_FILE_ATTRIBUTES) (void)MoveFileExW(old, wdest, MOVEFILE_REPLACE_EXISTING);
+    if (!sb_move_file_retry(tmp, wdest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DWORD err = GetLastError();
+        if (dest_attr != INVALID_FILE_ATTRIBUTES) (void)sb_move_file_retry(old, wdest, MOVEFILE_REPLACE_EXISTING);
         (void)DeleteFileW(tmp);
         char msg[128];
-        snprintf(msg, sizeof(msg), "could not swap new executable into place (%lu)", (unsigned long)GetLastError());
+        snprintf(msg, sizeof(msg), "could not swap new executable into place (%lu)", (unsigned long)err);
         const char *f[] = { "INSTALL_ERR", j->sha, msg };
         sb_upd_notify_fields(j->host, f, 3);
         free(wbin);
@@ -1746,16 +1949,26 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
     }
     if (wdir) (void)sb_rm_rf(wdir, 0);
 
+    // Tear down the control socket, low-level keyboard hook, and tray icon before spawning the
+    // replacement so it can bind cleanly and no ghost icon lingers.
+    if (switchblade_mac_ctl_stop) (void)switchblade_mac_ctl_stop(j->host);
+    if (switchblade_win_keys_shutdown) switchblade_win_keys_shutdown();
+    if (switchblade_win_tray_shutdown) switchblade_win_tray_shutdown();
+
     char rel_err[256];
     if (!sb_relaunch(wdest, rel_err, sizeof(rel_err))) {
+        if (j->host != 0u && switchblade_mac_set_menu_bar_visible) {
+            (void)switchblade_mac_set_menu_bar_visible(j->host, 1u);
+        }
         char msg[384];
         snprintf(msg, sizeof(msg), "Switchblade %s is installed; quit and reopen (%s)",
                  j->ver, rel_err[0] ? rel_err : "relaunch failed");
         const char *f[] = { "INSTALL_ERR", j->sha, msg };
         sb_upd_notify_fields(j->host, f, 3);
     } else {
-        // Exactly like the Linux install thread: the freshly swapped binary takes over and this
-        // process exits without touching the (now renamed) mapped image.
+        // Terminate immediately (not exit(), which would run atexit handlers on this worker
+        // thread while the UI thread is active) so the OS releases UI-thread RegisterHotKey
+        // bindings before the new process registers its own.
         ExitProcess(0);
     }
     free(wbin);
@@ -1807,16 +2020,22 @@ uint64_t switchblade_mac_update_install(uint64_t h, const uint8_t *sa, uint64_t 
 // update_remove_dir
 // ============================================================================
 static bool sb_expected_update_parent(wchar_t *out, size_t cap) {
-    wchar_t home[32768];
-    DWORD n = GetEnvironmentVariableW(L"SWITCHBLADE_HOME", home, (DWORD)(sizeof(home) / sizeof(home[0])));
-    if (n > 0 && n < sizeof(home) / sizeof(home[0])) {
+    wchar_t *home = sb_get_env_wide_alloc(L"SWITCHBLADE_HOME");
+    if (home) {
+        sb_normalize_slashes(home);
+        size_t len = wcslen(home);
+        while (len > 3u && home[len - 1u] == L'\\') home[--len] = 0;
         int w = swprintf(out, cap, L"%s\\cache\\updates", home);
+        free(home);
         return w > 0 && (size_t)w < cap;
     }
-    wchar_t local[32768];
-    DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", local, (DWORD)(sizeof(local) / sizeof(local[0])));
-    if (ln == 0 || ln >= sizeof(local) / sizeof(local[0])) return false;
+    wchar_t *local = sb_get_env_wide_alloc(L"LOCALAPPDATA");
+    if (!local) return false;
+    sb_normalize_slashes(local);
+    size_t len = wcslen(local);
+    while (len > 3u && local[len - 1u] == L'\\') local[--len] = 0;
     int w = swprintf(out, cap, L"%s\\switchblade\\updates", local);
+    free(local);
     return w > 0 && (size_t)w < cap;
 }
 
@@ -1881,6 +2100,7 @@ static bool sb_notify_url_allowed(const wchar_t *url) {
     if (!url || url[0] == L'\0') return false;
     static const wchar_t *schemes[] = {
         L"https://", L"http://", L"zoommtg://", L"zoomus://", L"msteams://",
+        L"webex://", L"slack://", L"discord://",
         L"facetime://", L"facetime-audio://"
     };
     for (size_t i = 0; i < sizeof(schemes) / sizeof(schemes[0]); i++) {
@@ -1912,8 +2132,8 @@ uint64_t switchblade_mac_notify_ask(uint64_t host) {
 static uint64_t sb_notify_post(const char *title, const char *body, const char *url, bool sound) {
     if (!title || title[0] == '\0') return 0u;
     wchar_t *wt = sb_wide_from_utf8((const uint8_t *)title, (uint64_t)strlen(title));
-    wchar_t *wb = sb_wide_from_utf8((const uint8_t *)(body ? body : ""), (uint64_t)strlen(body ? body : ""));
     if (!wt) return 0u;
+    wchar_t *wb = sb_wide_from_utf8((const uint8_t *)(body ? body : ""), (uint64_t)strlen(body ? body : ""));
     wchar_t *wu = url && *url ? sb_wide_from_utf8((const uint8_t *)url, strlen(url)) : NULL;
     uint64_t shown = switchblade_win_tray_balloon(wt, wb, sb_notify_url_allowed(wu) ? wu : NULL, sound);
     free(wu);
@@ -1932,18 +2152,34 @@ uint64_t switchblade_mac_notify(uint64_t host, const uint8_t *title, uint64_t ti
     return sb_notify_post(title_buf, body_buf, "", false);
 }
 
+// Wall-clock UTC in milliseconds (FILETIME 100 ns ticks since 1601-01-01 / 10000).
+// Unlike GetTickCount64(), this advances across sleep and hibernate.
+static uint64_t sb_utc_now_ms(void) {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER u;
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (uint64_t)(u.QuadPart / 10000uLL);
+}
+
+#define SB_MEETING_WAIT_CAP_MS 30000u
+
 static unsigned __stdcall sb_meeting_thread(void *arg) {
     (void)arg;
+    HANDLE timer = CreateWaitableTimerW(NULL, FALSE, NULL);
     for (;;) {
         uint64_t host;
         uint64_t now;
-        uint64_t wait_ms;
+        uint64_t next_fire_ms = 0u;
+        DWORD wait_ms = INFINITE;
         SbMeeting due;
         bool fire = false;
+        bool has_next = false;
 
         AcquireSRWLockExclusive(&g_meeting_lock);
         host = g_meeting_host;
-        now = GetTickCount64();
+        now = sb_utc_now_ms();
         size_t best = (size_t)-1;
         if (g_meeting_count > 0u) {
             best = 0u;
@@ -1951,21 +2187,35 @@ static unsigned __stdcall sb_meeting_thread(void *arg) {
                 if (g_meetings[i].fire_ms < g_meetings[best].fire_ms) best = i;
             }
         }
-        if (best == (size_t)-1) {
-            wait_ms = INFINITE;
-        } else if (g_meetings[best].fire_ms <= now) {
-            due = g_meetings[best];
-            g_meeting_count--;
-            if (best != g_meeting_count) g_meetings[best] = g_meetings[g_meeting_count];
-            fire = true;
-            wait_ms = 0u;
-        } else {
-            wait_ms = g_meetings[best].fire_ms - now;
+        if (best != (size_t)-1) {
+            if (g_meetings[best].fire_ms <= now) {
+                due = g_meetings[best];
+                g_meeting_count--;
+                if (best != g_meeting_count) g_meetings[best] = g_meetings[g_meeting_count];
+                fire = true;
+            } else {
+                has_next = true;
+                next_fire_ms = g_meetings[best].fire_ms;
+                uint64_t rem = next_fire_ms - now;
+                wait_ms = rem > SB_MEETING_WAIT_CAP_MS ? SB_MEETING_WAIT_CAP_MS : (DWORD)rem;
+            }
         }
         ReleaseSRWLockExclusive(&g_meeting_lock);
 
         if (!fire) {
-            (void)WaitForSingleObject(g_meeting_wake, (DWORD)wait_ms);
+            if (has_next && timer) {
+                // Positive due time is an absolute UTC FILETIME; cap the wait too so clock jumps
+                // and sleep/hibernate wakeups re-evaluate promptly without waking the PC.
+                LARGE_INTEGER due_ft;
+                due_ft.QuadPart = (LONGLONG)(next_fire_ms * 10000uLL);
+                if (SetWaitableTimer(timer, &due_ft, 0, NULL, NULL, FALSE)) {
+                    HANDLE handles[2] = { g_meeting_wake, timer };
+                    (void)WaitForMultipleObjects(2, handles, FALSE, wait_ms);
+                    (void)CancelWaitableTimer(timer);
+                    continue;
+                }
+            }
+            (void)WaitForSingleObject(g_meeting_wake, wait_ms);
             continue;
         }
         if (host != 0u) (void)sb_notify_post(due.title, due.body, due.url, true);
@@ -1998,7 +2248,7 @@ static bool sb_meeting_parse_tsv(const uint8_t *tsv, uint64_t tsv_len, SbMeeting
     if (!raw) return false;
     memcpy(raw, tsv, (size_t)tsv_len);
     raw[tsv_len] = '\0';
-    uint64_t now = GetTickCount64();
+    uint64_t now = sb_utc_now_ms();
     char *p = raw;
     while (*p != '\0' && *count < cap) {
         char *line = p;

@@ -52,6 +52,7 @@ extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods,
 #define SB_HTTP_Q_ERR_SLACK       64u
 #define SB_HTTP_Q_ERR_SLACK_BYTES (SB_HTTP_Q_ERR_SLACK * 256u)
 #define SB_HTTP_Q_MAX_BYTES       (64u * 1024u * 1024u)
+#define SB_HTTP_STREAM_WAIT_MS    5000uLL
 #define SB_HTTP_IMG_MAX_IN        (16u * 1024u * 1024u)
 #define SB_HTTP_IMG_MAX_OUT       (32u * 1024u * 1024u)
 #define SB_HTTP_IMG_MAX_DIM       4096u
@@ -115,6 +116,7 @@ typedef struct SbImgJob {
 } SbImgJob;
 
 static SRWLOCK            g_mu = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_q_cv = CONDITION_VARIABLE_INIT;
 static SbHttpSlot         g_slots[SB_HTTP_MAX_INFLIGHT];
 static SbHttpFrame       *g_q_head = NULL;
 static SbHttpFrame       *g_q_tail = NULL;
@@ -150,11 +152,12 @@ static void http_put_u64(uint8_t *p, uint64_t v) {
     for (int i = 0; i < 8; i++) p[i] = (uint8_t)((v >> (i * 8)) & 0xFFu);
 }
 
-static bool http_push_raw(
+static bool http_push_raw_wait(
     uint64_t host, uint64_t req_id, int slot_idx,
     uint8_t kind, uint8_t rflags, uint16_t status,
     const uint8_t *meta, size_t meta_len,
-    const uint8_t *body, size_t body_len
+    const uint8_t *body, size_t body_len,
+    uint64_t wait_ms
 ) {
     if (meta_len > UINT32_MAX || body_len > UINT32_MAX) return false;
     size_t total = 20u + meta_len + body_len;
@@ -177,17 +180,30 @@ static bool http_push_raw(
     bool is_err = (kind == 'E');
     size_t max_f = is_err ? (SB_HTTP_Q_MAX_FRAMES + SB_HTTP_Q_ERR_SLACK) : SB_HTTP_Q_MAX_FRAMES;
     size_t max_b = is_err ? (SB_HTTP_Q_MAX_BYTES + SB_HTTP_Q_ERR_SLACK_BYTES) : SB_HTTP_Q_MAX_BYTES;
+    uint64_t deadline = wait_ms > 0u ? GetTickCount64() + wait_ms : 0u;
     bool wake = false;
     AcquireSRWLockExclusive(&g_mu);
-    if (slot_idx >= 0 && atomic_load(&g_slots[slot_idx].cancelled)) {
-        ReleaseSRWLockExclusive(&g_mu);
-        free(f);
-        return false;
-    }
-    if (g_q_count >= max_f || g_q_bytes + total > max_b) {
-        ReleaseSRWLockExclusive(&g_mu);
-        free(f);
-        return false;
+    for (;;) {
+        if (slot_idx >= 0 && atomic_load(&g_slots[slot_idx].cancelled)) {
+            ReleaseSRWLockExclusive(&g_mu);
+            free(f);
+            return false;
+        }
+        if (g_q_count < max_f && g_q_bytes + total <= max_b) break;
+        if (wait_ms == 0u) {
+            ReleaseSRWLockExclusive(&g_mu);
+            free(f);
+            return false;
+        }
+        uint64_t now = GetTickCount64();
+        if (now >= deadline) {
+            ReleaseSRWLockExclusive(&g_mu);
+            free(f);
+            return false;
+        }
+        uint64_t rem = deadline - now;
+        DWORD slice = rem > 250u ? 250u : (DWORD)rem;
+        (void)SleepConditionVariableSRW(&g_q_cv, &g_mu, slice, 0u);
     }
     if (g_q_tail) g_q_tail->next = f; else g_q_head = f;
     g_q_tail = f;
@@ -202,6 +218,65 @@ static bool http_push_raw(
     if (wake && host != 0u) {
         (void)blood_ui_post_event(host, SWITCHBLADE_EV_MENU, 0u, SWITCHBLADE_MENU_HTTP_READY, 0);
     }
+    return true;
+}
+
+static bool http_push_raw(
+    uint64_t host, uint64_t req_id, int slot_idx,
+    uint8_t kind, uint8_t rflags, uint16_t status,
+    const uint8_t *meta, size_t meta_len,
+    const uint8_t *body, size_t body_len
+) {
+    return http_push_raw_wait(host, req_id, slot_idx, kind, rflags, status,
+                              meta, meta_len, body, body_len, 0u);
+}
+
+static bool http_is_body_hdr(const char *name) {
+    return _stricmp(name, "content-length") == 0 ||
+           _stricmp(name, "content-type") == 0;
+}
+
+static void http_drop_body_for_redirect(SbHttpJob *j) {
+    strcpy_s(j->method, sizeof(j->method), "GET");
+    if (j->body) {
+        SecureZeroMemory(j->body, j->body_len);
+        free(j->body);
+        j->body = NULL;
+        j->body_len = 0u;
+    }
+    for (size_t i = 0u; i < j->header_count; i++) {
+        if (http_is_body_hdr(j->headers[i].name)) j->headers[i].dropped = true;
+    }
+}
+
+static bool http_crack_url_checked(
+    const char *url, bool pub_only,
+    wchar_t whost[256], INTERNET_PORT *port_out, bool *https_out,
+    wchar_t *wpath, wchar_t *wextra
+) {
+    wchar_t *wurl = http_to_wide(url, strlen(url));
+    if (!wurl) return false;
+    URL_COMPONENTSW uc;
+    memset(&uc, 0, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    wchar_t wuser[64] = {0};
+    wchar_t wpass[64] = {0};
+    uc.lpszHostName = whost; uc.dwHostNameLength = 255u;
+    uc.lpszUserName = wuser; uc.dwUserNameLength = 63u;
+    uc.lpszPassword = wpass; uc.dwPasswordLength = 63u;
+    uc.lpszUrlPath = wpath; uc.dwUrlPathLength = SB_HTTP_MAX_URL;
+    uc.lpszExtraInfo = wextra; uc.dwExtraInfoLength = SB_HTTP_MAX_URL;
+    bool cracked = WinHttpCrackUrl(wurl, 0u, 0u, &uc) != FALSE;
+    SecureZeroMemory(wuser, sizeof(wuser));
+    SecureZeroMemory(wpass, sizeof(wpass));
+    free(wurl);
+    bool is_https = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    if (!cracked || (!is_https && uc.nScheme != INTERNET_SCHEME_HTTP) || uc.dwHostNameLength == 0u ||
+        (pub_only && (uc.dwUserNameLength > 0u || uc.dwPasswordLength > 0u))) {
+        return false;
+    }
+    if (port_out) *port_out = uc.nPort;
+    if (https_out) *https_out = is_https;
     return true;
 }
 
@@ -249,25 +324,13 @@ static DWORD WINAPI http_worker(LPVOID param) {
 
     for (uint32_t hop = 0u; hop <= SB_HTTP_MAX_REDIRS; hop++) {
         if (atomic_load(&g_slots[j->slot_idx].cancelled)) goto done;
-        wchar_t *wurl = http_to_wide(j->url, strlen(j->url));
-        if (!wurl) { http_push_err(j, "bad_url"); goto done; }
-        URL_COMPONENTSW uc;
-        memset(&uc, 0, sizeof(uc));
-        uc.dwStructSize = sizeof(uc);
         wchar_t whost[256] = {0};
-        wchar_t wuser[64] = {0};
         wchar_t *wpath = (wchar_t *)calloc(SB_HTTP_MAX_URL + 2u, sizeof(wchar_t));
         wchar_t *wextra = (wchar_t *)calloc(SB_HTTP_MAX_URL + 2u, sizeof(wchar_t));
-        if (!wpath || !wextra) { free(wurl); free(wpath); free(wextra); http_push_err(j, "oom"); goto done; }
-        uc.lpszHostName = whost; uc.dwHostNameLength = 255u;
-        uc.lpszUserName = wuser; uc.dwUserNameLength = 63u;
-        uc.lpszUrlPath = wpath; uc.dwUrlPathLength = SB_HTTP_MAX_URL;
-        uc.lpszExtraInfo = wextra; uc.dwExtraInfoLength = SB_HTTP_MAX_URL;
-        bool cracked = WinHttpCrackUrl(wurl, 0u, 0u, &uc) != FALSE;
-        free(wurl);
-        bool is_https = (uc.nScheme == INTERNET_SCHEME_HTTPS);
-        if (!cracked || (!is_https && uc.nScheme != INTERNET_SCHEME_HTTP) || uc.dwHostNameLength == 0u ||
-            (pub_only && uc.dwUserNameLength > 0u)) {
+        if (!wpath || !wextra) { free(wpath); free(wextra); http_push_err(j, "oom"); goto done; }
+        INTERNET_PORT port = 0;
+        bool is_https = false;
+        if (!http_crack_url_checked(j->url, pub_only, whost, &port, &is_https, wpath, wextra)) {
             free(wpath); free(wextra);
             http_push_err(j, pub_only ? "ssrf_blocked" : "bad_url");
             goto done;
@@ -276,14 +339,14 @@ static DWORD WINAPI http_worker(LPVOID param) {
             if (pub_only && prev_https && !is_https) {
                 free(wpath); free(wextra); http_push_err(j, "ssrf_blocked"); goto done;
             }
-            if (prev_https != is_https || prev_port != uc.nPort || _wcsicmp(prev_host, whost) != 0) {
+            if (prev_https != is_https || prev_port != port || _wcsicmp(prev_host, whost) != 0) {
                 for (size_t i = 0u; i < j->header_count; i++) {
                     if (http_is_sensitive_hdr(j->headers[i].name)) j->headers[i].dropped = true;
                 }
             }
         }
         wcscpy_s(prev_host, 256u, whost);
-        prev_port = uc.nPort;
+        prev_port = port;
         prev_https = is_https;
 
         if (pub_only && !http_host_resolves_public(whost)) {
@@ -296,7 +359,7 @@ static DWORD WINAPI http_worker(LPVOID param) {
         else { memcpy(wobj, wpath, plen * sizeof(wchar_t)); memcpy(wobj + plen, wextra, (elen + 1u) * sizeof(wchar_t)); }
         free(wpath); free(wextra);
 
-        HINTERNET hconn = WinHttpConnect(hsess, whost, uc.nPort, 0u);
+        HINTERNET hconn = WinHttpConnect(hsess, whost, port, 0u);
         wchar_t *wmeth = http_to_wide(j->method, strlen(j->method));
         HINTERNET hreq = (hconn && wmeth)
             ? WinHttpOpenRequest(hconn, wmeth, wobj, NULL, WINHTTP_NO_REFERER,
@@ -397,25 +460,26 @@ static DWORD WINAPI http_worker(LPVOID param) {
             }
             snprintf(j->url, sizeof(j->url), "%s", next_url);
             if ((status == 301u || status == 302u || status == 303u) && strcmp(j->method, "HEAD") != 0) {
-                strcpy_s(j->method, sizeof(j->method), "GET");
-                if (j->body) { SecureZeroMemory(j->body, j->body_len); free(j->body); j->body = NULL; j->body_len = 0u; }
+                http_drop_body_for_redirect(j);
             }
             continue;
         }
 
         size_t mlen = http_format_meta(meta, sizeof(meta), has_loc ? loc : NULL, ctype, etag, peers);
         if (streaming) {
-            if (!http_push_raw(j->host, j->req_id, (int)j->slot_idx, 'H', rflags, (uint16_t)status,
-                               (const uint8_t *)meta, mlen, NULL, 0u)) {
-                http_slot_close_req(j->slot_idx);
-                WinHttpCloseHandle(hconn);
-                http_push_err(j, "queue_overflow");
+            uint64_t bp_ms = (j->timeout_ms > 0u && j->timeout_ms < SB_HTTP_STREAM_WAIT_MS)
+                ? j->timeout_ms : SB_HTTP_STREAM_WAIT_MS;
+            if (!http_push_raw_wait(j->host, j->req_id, (int)j->slot_idx, 'H', rflags, (uint16_t)status,
+                                    (const uint8_t *)meta, mlen, NULL, 0u, bp_ms)) {
+                http_slot_close_req(j->slot_idx); WinHttpCloseHandle(hconn);
+                if (!atomic_load(&g_slots[j->slot_idx].cancelled)) http_push_err(j, "timeout");
                 goto done;
             }
             uint8_t *chunk = (uint8_t *)malloc(SB_HTTP_MAX_CHUNK);
             if (!chunk) { http_slot_close_req(j->slot_idx); WinHttpCloseHandle(hconn); http_push_err(j, "oom"); goto done; }
             size_t seen = 0u;
             bool ok = true;
+            bool bp_timeout = false;
             while (!atomic_load(&g_slots[j->slot_idx].cancelled)) {
                 DWORD avail = 0u;
                 if (!WinHttpQueryDataAvailable(hreq, &avail)) { ok = false; break; }
@@ -426,13 +490,21 @@ static DWORD WINAPI http_worker(LPVOID param) {
                 if (got == 0u) break;
                 if (seen + got > j->max_bytes) {
                     size_t take = j->max_bytes - seen;
-                    if (take > 0u) (void)http_push_raw(j->host, j->req_id, (int)j->slot_idx, 'C', 0u, (uint16_t)status, NULL, 0u, chunk, take);
+                    if (take > 0u &&
+                        !http_push_raw_wait(j->host, j->req_id, (int)j->slot_idx, 'C', 0u,
+                                            (uint16_t)status, NULL, 0u, chunk, take, bp_ms)) {
+                        ok = false;
+                        bp_timeout = true;
+                        break;
+                    }
                     rflags |= SB_HTTP_RFLAG_TRUNCATED;
                     break;
                 }
                 seen += got;
-                if (!http_push_raw(j->host, j->req_id, (int)j->slot_idx, 'C', 0u, (uint16_t)status, NULL, 0u, chunk, got)) {
-                    rflags |= SB_HTTP_RFLAG_TRUNCATED;
+                if (!http_push_raw_wait(j->host, j->req_id, (int)j->slot_idx, 'C', 0u,
+                                        (uint16_t)status, NULL, 0u, chunk, got, bp_ms)) {
+                    ok = false;
+                    bp_timeout = true;
                     break;
                 }
             }
@@ -441,11 +513,13 @@ static DWORD WINAPI http_worker(LPVOID param) {
             http_slot_close_req(j->slot_idx); WinHttpCloseHandle(hconn);
             if (!atomic_load(&g_slots[j->slot_idx].cancelled)) {
                 if (ok) {
-                    if (!http_push_raw(j->host, j->req_id, (int)j->slot_idx, 'D', rflags, (uint16_t)status, NULL, 0u, NULL, 0u)) {
-                        http_push_err(j, "queue_overflow");
+                    if (!http_push_raw_wait(j->host, j->req_id, (int)j->slot_idx, 'D', rflags,
+                                            (uint16_t)status, NULL, 0u, NULL, 0u, bp_ms) &&
+                        !atomic_load(&g_slots[j->slot_idx].cancelled)) {
+                        http_push_err(j, "timeout");
                     }
                 } else {
-                    http_push_err(j, err == ERROR_WINHTTP_TIMEOUT ? "timeout" : "network_error");
+                    http_push_err(j, (bp_timeout || err == ERROR_WINHTTP_TIMEOUT) ? "timeout" : "network_error");
                 }
             }
             goto done;
@@ -631,6 +705,7 @@ uint64_t switchblade_mac_http_cancel(uint64_t host, uint64_t req_id) {
         } else { prev = cur; pp = &cur->next; }
     }
     ReleaseSRWLockExclusive(&g_mu);
+    if (hits > 0u) WakeAllConditionVariable(&g_q_cv);
     for (uint32_t i = 0u; i < nc; i++) WinHttpCloseHandle(to_close[i]);
     while (dropped) { SbImgJob *nx = dropped->next; free(dropped->data); free(dropped->dest); free(dropped); dropped = nx; }
     return hits > 0u ? 1u : 0u;
@@ -658,6 +733,7 @@ uint64_t switchblade_mac_http_drain(uint64_t host, uint8_t *buf, uint64_t cap) {
     g_q_bytes -= f->total_len;
     if (!g_q_head) { g_wake_pending = false; g_wake_host = 0u; }
     ReleaseSRWLockExclusive(&g_mu);
+    WakeAllConditionVariable(&g_q_cv);
     uint64_t n = (uint64_t)f->total_len;
     memcpy(buf, f->data, f->total_len);
     free(f);
@@ -729,4 +805,41 @@ bool sb_http_win_test_resolve_redirect(const char *base, const char *loc, char *
 bool sb_http_win_test_wic_to_png(const uint8_t *d, size_t n, uint64_t mw, uint64_t mh, uint8_t **ob, size_t *ol) {
     return http_wic_to_png(d, n, mw, mh, ob, ol);
 }
+bool sb_http_win_test_url_allowed(const char *url, bool pub_only) {
+    wchar_t whost[256] = {0};
+    wchar_t *wpath = (wchar_t *)calloc(SB_HTTP_MAX_URL + 2u, sizeof(wchar_t));
+    wchar_t *wextra = (wchar_t *)calloc(SB_HTTP_MAX_URL + 2u, sizeof(wchar_t));
+    if (!wpath || !wextra) { free(wpath); free(wextra); return false; }
+    bool ok = http_crack_url_checked(url, pub_only, whost, NULL, NULL, wpath, wextra);
+    free(wpath);
+    free(wextra);
+    return ok;
+}
+bool sb_http_win_test_redirect_drop_body(const char *spec, const char *hdr_name, bool *dropped_out, char *method_out) {
+    SbHttpJob *j = (SbHttpJob *)calloc(1u, sizeof(SbHttpJob));
+    if (!j) return false;
+    if (!http_parse_spec((const uint8_t *)spec, (uint64_t)strlen(spec), j)) {
+        http_job_free(j);
+        return false;
+    }
+    j->body = (uint8_t *)malloc(4u);
+    if (j->body) { memcpy(j->body, "data", 4u); j->body_len = 4u; }
+    http_drop_body_for_redirect(j);
+    bool found = false;
+    if (method_out) strcpy(method_out, j->method);
+    for (size_t i = 0u; i < j->header_count; i++) {
+        if (_stricmp(j->headers[i].name, hdr_name) == 0) {
+            if (dropped_out) *dropped_out = j->headers[i].dropped;
+            found = true;
+        }
+    }
+    bool body_cleared = (j->body == NULL && j->body_len == 0u);
+    http_job_free(j);
+    return found && body_cleared;
+}
+bool sb_http_win_test_push_wait(uint64_t host, uint64_t req_id, uint8_t kind,
+                                const uint8_t *body, size_t body_len, uint64_t wait_ms) {
+    return http_push_raw_wait(host, req_id, -1, kind, 0u, 200u, NULL, 0u, body, body_len, wait_ms);
+}
+size_t sb_http_win_test_q_max_frames(void) { return SB_HTTP_Q_MAX_FRAMES; }
 #endif

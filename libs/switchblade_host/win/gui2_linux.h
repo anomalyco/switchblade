@@ -14,7 +14,7 @@ typedef struct Gui2LinuxIcon Gui2LinuxIcon;
 typedef struct Gui2LinuxGpu Gui2LinuxGpu;
 
 #define GUI2_LINUX_GLYPH_ATLAS_DIM 2048u
-#define GUI2_LINUX_ICON_ATLAS_DIM  1024u
+#define GUI2_LINUX_ICON_ATLAS_DIM  2048u
 #define GUI2_RUN_OV                128u
 
 #define GUI2_ICON_SF_SYMBOL   0u

@@ -51,6 +51,12 @@ echo "=== preview_win_test ==="
   -lole32 -lwindowscodecs -luuid -lgdi32 -luser32 -ldwmapi -lshell32 -ladvapi32
 "$WORK/preview_win_test.exe"
 
+echo "=== icons_win_test ==="
+"$CC" "${CFLAGS[@]}" -DICONS_WIN_TEST_HOOKS tests/icons_win_test.c libs/switchblade_host/win/icons_win.c \
+  -o "$WORK/icons_win_test.exe" \
+  -lshell32 -lole32 -loleaut32 -luuid -lwindowscodecs -luser32 -lgdi32 -ld2d1 -ldwrite -ladvapi32 -lshlwapi
+"$WORK/icons_win_test.exe"
+
 echo "=== dict_win_tests (offline fixtures) ==="
 "$CC" "${CFLAGS[@]}" libs/switchblade_host/win/dict_win_tests.c \
   -o "$WORK/dict_win_tests.exe" -lwinhttp
@@ -73,4 +79,4 @@ echo "=== clip_win_test (mocked clipboard, zero real clipboard/input) ==="
   -luser32 -lole32 -lwindowscodecs -ldwmapi -ladvapi32 -luuid
 "$WORK/clip_win_test.exe"
 
-echo "test-win-host.sh: all 8 suites passed"
+echo "test-win-host.sh: all 9 suites passed"
