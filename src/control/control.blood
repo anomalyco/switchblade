@@ -94,7 +94,8 @@ pub enum ControlOp {
     Status, Inspect, Screenshot, LogsTail, Quit, Show, Hide, Pin, ReloadShaders, Reload, DevSet,
     Mode, Toast, ActiveTab, Search, Run, OpenUrl, Commands,
     QuicklinksList, QuicklinksAdd, QuicklinksRemove, QuicklinksSaveTab,
-    SnippetsList, SnippetsAdd, SnippetsRemove, Import, OpenCodeUrl, OpenCodePassword, AiModel, Unknown,
+    SnippetsList, SnippetsAdd, SnippetsRemove, Import, OpenCodeUrl, OpenCodePassword, AiModel,
+    ConfigList, ConfigGet, ConfigSet, ConfigReset, Unknown,
 }
 
 /// Map a control request's `op` string onto the verb it names; anything else is `Unknown`.
@@ -112,6 +113,8 @@ priv fn control_parse_op(op: str) -> ControlOp {
         "quicklinks.save_tab" => ControlOp.QuicklinksSaveTab, "snippets.list" => ControlOp.SnippetsList,
         "snippets.add" => ControlOp.SnippetsAdd, "snippets.remove" => ControlOp.SnippetsRemove,
         "import" => ControlOp.Import,
+        "config.list" => ControlOp.ConfigList, "config.get" => ControlOp.ConfigGet,
+        "config.set" => ControlOp.ConfigSet, "config.reset" => ControlOp.ConfigReset,
         "ai_model" | "ai-model" => ControlOp.AiModel,
         "opencode_url" | "opencode-url" | "opencode.url" => ControlOp.OpenCodeUrl,
         "opencode_password" | "opencode-password" | "opencode.password" => ControlOp.OpenCodePassword,
@@ -546,6 +549,9 @@ priv fn ctl_dispatch_live(
             m.reply
         }
         ControlOp.Import => ctl_import_live(mut st, host, req, now_ns),
+        ControlOp.ConfigList | ControlOp.ConfigGet | ControlOp.ConfigSet | ControlOp.ConfigReset => {
+            ctl_config_dispatch_live(mut st, host, parsed_op, req, now_ns)
+        }
         ControlOp.AiModel => {
             let previous = st.overrides.ai_model.clone()
             let reply = ctl_apply_ai_model(mut st.overrides, req, st.home)
@@ -699,6 +705,9 @@ priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppService
             ctl_offline_mutate_snippets(home, parsed_op, req)
         }
         ControlOp.Import => ctl_import_offline(home, req),
+        ControlOp.ConfigList | ControlOp.ConfigGet | ControlOp.ConfigSet | ControlOp.ConfigReset => {
+            ctl_config_dispatch_offline(home, parsed_op, req)
+        }
         ControlOp.AiModel => {
             let ov = match host_read_config(home, "overrides.tsv") {
                 ConfigRead.Text { text } => OverrideStore.decode_tsv(text)
