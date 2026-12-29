@@ -361,6 +361,22 @@ test "--resident parses cleanly without implying headless or pin-dev and is docu
     assert std.text.contains(CLI_USAGE, "--resident")
 }
 
+test "--show and --toggle parse cleanly on cold start and clear --hidden" {
+    let sh = parse_cli(["switchblade", "--show"])
+    assert !sh.start_hidden && !sh.headless && sh.problem is .None
+
+    let tg = parse_cli(["switchblade", "--toggle"])
+    assert !tg.start_hidden && !tg.headless && tg.problem is .None
+
+    let shown = parse_cli(["switchblade", "--hidden", "--show"])
+    assert !shown.start_hidden && shown.problem is .None
+
+    let hidden = parse_cli(["switchblade", "--show", "--hidden"])
+    assert hidden.start_hidden && hidden.problem is .None
+
+    assert CLI_USAGE.contains("--show") && CLI_USAGE.contains("--toggle")
+}
+
 test "--root accepts repeated folders, ignores empty values, and rejects a missing value" {
     let none = parse_cli(["switchblade", "--background"])
     assert none.custom_roots.len() == 0 && none.problem is .None

@@ -207,9 +207,9 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     if (strcmp(iface, wl_compositor_interface.name) == 0) s->wl_comp = wl_registry_bind(reg, name, &wl_compositor_interface, ver < 4 ? ver : 4);
     else if (strcmp(iface, xdg_wm_base_interface.name) == 0) { s->xdg_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2 ? ver : 2); xdg_wm_base_add_listener(s->xdg_base, &xdg_base_l, s); }
 #ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
-    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 8 ? ver : 8); wl_seat_add_listener(s->wl_seat, &seat_l, s); }
+    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 8 ? ver : 8); wl_seat_add_listener(s->wl_seat, &seat_l, s); sb_sh_wl_ime_maybe_create(s); }
 #else
-    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5); wl_seat_add_listener(s->wl_seat, &seat_l, s); }
+    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5); wl_seat_add_listener(s->wl_seat, &seat_l, s); sb_sh_wl_ime_maybe_create(s); }
 #endif
     else if (strcmp(iface, wl_output_interface.name) == 0 && !s->wl_out) { s->wl_out = wl_registry_bind(reg, name, &wl_output_interface, ver < 3 ? ver : 3); wl_output_add_listener(s->wl_out, &out_l, s); }
     else sb_sh_wl_bind_ext_global(s, reg, name, iface, ver);
@@ -306,6 +306,7 @@ static void wayland_cleanup(LinuxShell *s) {
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
     if (s->wl_kbd) { wl_keyboard_destroy(s->wl_kbd); s->wl_kbd = NULL; }
     if (s->wl_ptr) { wl_pointer_destroy(s->wl_ptr); s->wl_ptr = NULL; }
+    sb_sh_wl_ime_destroy(s);
     if (s->wl_seat) { wl_seat_destroy(s->wl_seat); s->wl_seat = NULL; }
     if (s->wl_out) { wl_output_destroy(s->wl_out); s->wl_out = NULL; }
     sb_sh_wl_destroy_ext_globals(s);
@@ -720,7 +721,9 @@ void sb_sh_display_apply_size(LinuxShell *s, bool recenter, bool defer_commit) {
 
 void sb_sh_display_apply_scale(LinuxShell *s) {
     sb_sh_display_apply_size(s, true, false);
+    sb_sh_wl_ime_sync_cursor(s);
 }
+void sb_sh_display_ime_cursor(LinuxShell *s) { sb_sh_wl_ime_sync_cursor(s); }
 
 void sb_sh_display_flush_present(LinuxShell *s) {
     if (s->kind == GUI2_LINUX_SURFACE_WAYLAND && s->wl_dpy) wl_display_flush(s->wl_dpy);

@@ -2,7 +2,7 @@
 // have no Linux implementation return unsupported and leave outputs untouched.
 #include "gui2_linux.h"
 
-uint64_t blood_ui_capabilities(void) { return UI_CAP_ICONS | UI_CAP_GLASS | UI_CAP_UI_SCALE; }
+uint64_t blood_ui_capabilities(void) { return UI_CAP_ICONS | UI_CAP_GLASS | UI_CAP_UI_SCALE | UI_CAP_IME; }
 uint64_t blood_ui_set_window_level(uint64_t host, uint64_t level) { (void)host; (void)level; return 0; }
 void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) { gui2_linux_shell_set_logical_size(host, w_pt, h_pt); }
 uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
@@ -31,11 +31,14 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
     return 0;
 }
 uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint64_t count) {
-    (void)host; (void)cursor; (void)count;
-    return 0;
+    return gui2_linux_shell_set_ime_cursor(host, cursor, count);
 }
-uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) { (void)host; (void)out; (void)out_cap; return 0; }
-uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) { (void)host; (void)out; (void)out_cap; return 0; }
+uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+    return gui2_linux_shell_ime_preedit(host, out, out_cap);
+}
+uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+    return gui2_linux_shell_ime_commit(host, out, out_cap);
+}
 
 // The Linux renderer submits its own copies; there are no borrowed GPU resources in flight.
 uint64_t blood_ui_gpu_fence(uint64_t host, uint64_t token) { (void)host; (void)token; return 0; }

@@ -90,6 +90,7 @@ priv fn parse_mode_arg(v: str) -> ViewMode {
 /// `--headless-*`, `--png-main`, `--sheet`, `--perf` and `--resident` flags from argv as well.
 pub const CLI_USAGE: str = "usage: switchblade [flag...] [switchblade://...]
 
+  --show, --toggle             show or toggle the running panel, or start visible
   --hidden, --background       start hidden; the hotkey summons the panel
   --hotkey opt+space|cmd+space prefer this summon hotkey (Windows: alt+space or ctrl+space, default alt+space)
   --root DIR                   index files under DIR (repeat for multiple folders)
@@ -224,6 +225,7 @@ pub fn parse_cli(args: Vec<str>) -> CliOptions {
         else if a == "--version" || a == "-V" { opts.show_version = true }
         else if cli_takes_value(a) && !has_next { opts.problem = Option<CliProblem>.Some(CliProblem.MissingValue { flag: a.clone() }) }
         else if a == "--hidden" || a == "--background" { opts.start_hidden = true }
+        else if a == "--show" || a == "--toggle" { opts.start_hidden = false }
         else if a == "--resident" { opts.resident = true }
         else if a == "--bench" { opts.bench = true }
         else if a == "--bench-summon" { opts.bench_summon = true }

@@ -50,28 +50,14 @@ void gui2_linux_shell_prepare_relaunch(uint64_t host) {
     }
 }
 
-static void push_ev_locked(LinuxShell *s, HostEvent ev) {
-    if (s->head != s->tail && (ev.kind == GUI2_EV_RESIZE || ev.kind == GUI2_EV_MOVE)) {
-        HostEvent *prev = &s->inbox[(s->tail + INBOX_CAP - 1u) % INBOX_CAP];
-        if (prev->kind == ev.kind && prev->mods == ev.mods) {
-            *prev = ev;
-            return;
-        }
-    }
-    uint32_t next = (s->tail + 1u) % INBOX_CAP;
-    if (next != s->head) {
-        s->inbox[s->tail] = ev;
-        s->tail = next;
-    }
-}
-
 static void push_ev(LinuxShell *s, HostEvent ev) {
     if (ev.kind == GUI2_EV_KEY || ev.kind == GUI2_EV_TEXT || ev.kind == GUI2_EV_DOWN ||
-        ev.kind == GUI2_EV_UP || ev.kind == GUI2_EV_SCROLL || ev.kind == GUI2_EV_HOTKEY) {
+        ev.kind == GUI2_EV_UP || ev.kind == GUI2_EV_SCROLL || ev.kind == GUI2_EV_HOTKEY ||
+        ev.kind == UI_EV_PREEDIT || ev.kind == UI_EV_COMMIT) {
         atomic_store(&g_last_activity_ns, sb_sh_mono_ns());
     }
     pthread_mutex_lock(&s->inbox_mu);
-    push_ev_locked(s, ev);
+    (void)sb_sh_inbox_push_locked(s, ev);
     pthread_mutex_unlock(&s->inbox_mu);
 }
 
@@ -521,6 +507,38 @@ void gui2_linux_shell_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_
     BORROW_SHELL(s, host);
     if (!s || w_pt == 0u || h_pt == 0u) return;
     shell_apply_logical_size(s, w_pt, h_pt, false);
+}
+
+uint64_t gui2_linux_shell_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint64_t count) {
+    BORROW_SHELL(s, host);
+    if (!s || !cursor || count == 0uLL) return 0uLL;
+    pthread_mutex_lock(&s->inbox_mu);
+    sb_ime_set_cursor(&s->ime, cursor[0]);
+    pthread_mutex_unlock(&s->inbox_mu);
+    if (!s->headless) sb_sh_display_ime_cursor(s);
+    return 1uLL;
+}
+
+uint64_t gui2_linux_shell_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+    BORROW_SHELL(s, host);
+    if (!s || !out || out_cap == 0uLL) return 0uLL;
+    size_t cap = out_cap > (uint64_t)UI_IME_BUF_CAP ? (size_t)UI_IME_BUF_CAP : (size_t)out_cap;
+    pthread_mutex_lock(&s->inbox_mu);
+    size_t n = sb_ime_read_preedit(&s->ime, out, cap);
+    pthread_mutex_unlock(&s->inbox_mu);
+    if (n > 0u) atomic_store(&g_last_activity_ns, sb_sh_mono_ns());
+    return (uint64_t)n;
+}
+
+uint64_t gui2_linux_shell_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+    BORROW_SHELL(s, host);
+    if (!s || !out || out_cap == 0uLL) return 0uLL;
+    size_t cap = out_cap > (uint64_t)UI_IME_BUF_CAP ? (size_t)UI_IME_BUF_CAP : (size_t)out_cap;
+    pthread_mutex_lock(&s->inbox_mu);
+    size_t n = sb_ime_pop_commit(&s->ime, out, cap);
+    pthread_mutex_unlock(&s->inbox_mu);
+    if (n > 0u) atomic_store(&g_last_activity_ns, sb_sh_mono_ns());
+    return (uint64_t)n;
 }
 
 uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
