@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# publish-github-release.sh <dist>: mirrors a stable release's macOS and Linux
+# publish-github-release.sh <dist>: mirrors a stable release's macOS, Linux and Windows
 # artifacts to its GitHub release, byte for byte, with notes from
 # changelog/<version>.md, and makes it GitHub's Latest. Release runs it last,
 # for stable only, after tag-release.sh tagged v<version> at the release commit.
@@ -32,7 +32,13 @@ for name in \
   "switchblade-$version-linux-x64" \
   "switchblade-$version-linux-x64.AppImage" \
   "switchblade-$version-linux-x64.deb" \
-  "switchblade-$version-linux-x64.rpm"
+  "switchblade-$version-linux-x64.rpm" \
+  "Switchblade-$version-windows-x64.exe" \
+  "Switchblade-$version-windows-x64.exe.sha256" \
+  "Switchblade-$version-windows-x64-setup.exe" \
+  "Switchblade-$version-windows-x64-setup.exe.sha256" \
+  "Switchblade-$version-windows-x64.zip" \
+  "Switchblade-$version-windows-x64.zip.sha256"
 do
   [ -f "$dist/$name" ] || die "Missing $dist/$name."
   if ! jq -e --arg name "$name" '.assets | any(.name == $name)' "$temporary/release.json" > /dev/null; then
