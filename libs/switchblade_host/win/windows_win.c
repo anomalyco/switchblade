@@ -28,6 +28,9 @@
 
 // libs/ui/win/shell_win.c (the Windows WindowHost): queues a HostEvent for the Blood event loop.
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+// libs/switchblade_host/win/panel_win.c: prevents the next panel hide from restoring the old window.
+extern void switchblade_win_suppress_focus_restore(void);
+HWND switchblade_win_previous_window(void);
 
 #define WINS_MAX_BYTES       (128u * 1024u)
 #define WINS_MAX_ROWS        256u
@@ -153,7 +156,7 @@ typedef struct {
     size_t    n;
     size_t    cap;
     DWORD     self_pid;
-    DWORD     fg_pid;
+    HWND      fg_hwnd;
 } WinEnumCtx;
 
 static BOOL CALLBACK win_core_child_cb(HWND hwnd, LPARAM lp) {
@@ -192,6 +195,10 @@ static DWORD win_effective_pid(HWND hwnd) {
     return pid;
 }
 
+DWORD switchblade_win_effective_pid(HWND hwnd) {
+    return win_effective_pid(hwnd);
+}
+
 static int win_skip_class(const wchar_t *cls) {
     static const wchar_t *const skip[] = {
         L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
@@ -204,19 +211,54 @@ static int win_skip_class(const wchar_t *cls) {
     return 0;
 }
 
+static int win_is_pure_toolwindow(HWND hwnd) {
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    return (ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_APPWINDOW) == 0;
+}
+
+// Classic Windows Alt+Tab owner walk: start at GA_ROOTOWNER and follow GetLastActivePopup to the
+// first visible non-toolwindow popup. Keeps a visible root owner if its last popup is hidden or a
+// floating tool palette, and keeps a visible window owned by a hidden owner (Delphi/WinForms).
+static int win_is_alt_tab_root(HWND hwnd) {
+    HWND walk = GetAncestor(hwnd, GA_ROOTOWNER);
+    if (!walk) walk = hwnd;
+    HWND last_visible = (IsWindowVisible(walk) && !win_is_pure_toolwindow(walk)) ? walk : NULL;
+    for (int depth = 0; depth < 32; depth++) {
+        HWND next = GetLastActivePopup(walk);
+        if (!next || next == walk) break;
+        walk = next;
+        if (IsWindowVisible(walk) && !win_is_pure_toolwindow(walk)) {
+            last_visible = walk;
+            break;
+        }
+    }
+    return last_visible == hwnd;
+}
+
 static int win_is_candidate(HWND hwnd, DWORD self_pid, DWORD *out_pid) {
     if (!IsWindowVisible(hwnd)) return 0;
     if (hwnd == GetDesktopWindow() || hwnd == GetShellWindow()) return 0;
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if ((ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_APPWINDOW) == 0) return 0;
-    if (GetWindow(hwnd, GW_OWNER) != NULL && (ex & WS_EX_APPWINDOW) == 0) return 0;
+    if ((ex & WS_EX_APPWINDOW) == 0 && !win_is_alt_tab_root(hwnd)) return 0;
     DWORD cloaked = 0u;
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0u) return 0;
     wchar_t cls[64];
     cls[0] = 0;
     GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0])));
     if (win_skip_class(cls)) return 0;
-    DWORD pid = win_effective_pid(hwnd);
+    DWORD pid = 0u;
+    if (_wcsicmp(cls, L"ApplicationFrameWindow") == 0) {
+        // Drop empty ApplicationFrameWindow ghosts without falling back to ApplicationFrameHost.exe.
+        DWORD frame_pid = 0u;
+        GetWindowThreadProcessId(hwnd, &frame_pid);
+        HWND core = win_core_child(hwnd);
+        if (!core) return 0;
+        GetWindowThreadProcessId(core, &pid);
+        if (pid == 0u || pid == frame_pid) return 0;
+    } else {
+        GetWindowThreadProcessId(hwnd, &pid);
+    }
     if (pid == 0u || pid == self_pid) return 0;
     if (!IsIconic(hwnd)) {
         RECT r;
@@ -250,12 +292,14 @@ static BOOL CALLBACK win_enum_cb(HWND hwnd, LPARAM lp) {
     memset(e, 0, sizeof(*e));
     e->hwnd = hwnd;
     e->pid = pid;
+    // Cross-process GetWindowTextW reads the cached caption without sending WM_GETTEXT, so a hung
+    // app cannot stall enumeration (self_pid windows are already excluded by win_is_candidate).
     (void)GetWindowTextW(hwnd, e->title, (int)(sizeof(e->title) / sizeof(e->title[0])));
     win_trim(e->title);
+    if (!e->title[0]) return TRUE;
     win_lookup_app(pid, e);
-    if (!e->app[0] && !e->title[0]) return TRUE;
     e->flags = IsIconic(hwnd) ? WINS_FLAG_MINIMIZED : WINS_FLAG_ON_SCREEN;
-    if (pid == c->fg_pid) e->flags |= WINS_FLAG_FRONTMOST;
+    if (c->fg_hwnd && hwnd == c->fg_hwnd) e->flags |= WINS_FLAG_FRONTMOST;
     c->n++;
     return TRUE;
 }
@@ -267,7 +311,12 @@ static size_t win_enum_rows(WinEntry *rows, size_t cap) {
     c.cap = cap;
     c.self_pid = GetCurrentProcessId();
     HWND fg = GetForegroundWindow();
-    c.fg_pid = fg ? win_effective_pid(fg) : 0u;
+    if (fg) {
+        DWORD fg_pid = 0u;
+        (void)GetWindowThreadProcessId(fg, &fg_pid);
+        if (fg_pid == c.self_pid) fg = switchblade_win_previous_window();
+    }
+    c.fg_hwnd = fg ? GetAncestor(fg, GA_ROOT) : NULL;
     EnumWindows(win_enum_cb, (LPARAM)&c);
     return c.n;
 }
@@ -423,28 +472,32 @@ typedef struct {
     uint64_t op;
 } WinAction;
 
-static HWND win_apply_focus(HWND hwnd) {
-    // Restore a minimized window before handing it the foreground.
-    if (IsIconic(hwnd)) ShowWindowAsync(hwnd, SW_RESTORE);
-    else ShowWindowAsync(hwnd, SW_SHOW);
+static int win_apply_focus(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd) || IsHungAppWindow(hwnd)) return 0;
+    DWORD target_pid = 0u;
+    DWORD target_tid = GetWindowThreadProcessId(hwnd, &target_pid);
+    if (target_pid != 0u) (void)AllowSetForegroundWindow(target_pid);
+    DWORD eff_pid = win_effective_pid(hwnd);
+    if (eff_pid != 0u && eff_pid != target_pid) (void)AllowSetForegroundWindow(eff_pid);
+    // Restore a minimized window before handing it the foreground. Never call SetFocus on the
+    // top-level HWND, which would clobber the target's focused child control.
+    if (IsIconic(hwnd)) (void)ShowWindowAsync(hwnd, SW_RESTORE);
+    if (SetForegroundWindow(hwnd)) return 1;
     HWND fg = GetForegroundWindow();
-    DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, NULL) : 0u;
-    DWORD target_tid = GetWindowThreadProcessId(hwnd, NULL);
+    DWORD fg_tid = (fg && !IsHungAppWindow(fg)) ? GetWindowThreadProcessId(fg, NULL) : 0u;
     DWORD self_tid = GetCurrentThreadId();
-    (void)AllowSetForegroundWindow(ASFW_ANY);
     BOOL attached_fg = FALSE;
     BOOL attached_target = FALSE;
     if (fg_tid != 0u && fg_tid != self_tid) attached_fg = AttachThreadInput(self_tid, fg_tid, TRUE);
-    if (target_tid != 0u && target_tid != self_tid && target_tid != fg_tid) {
+    if (target_tid != 0u && target_tid != self_tid && target_tid != fg_tid && !IsHungAppWindow(hwnd)) {
         attached_target = AttachThreadInput(self_tid, target_tid, TRUE);
     }
-    BringWindowToTop(hwnd);
-    (void)SetActiveWindow(hwnd);
-    (void)SetFocus(hwnd);
-    if (!SetForegroundWindow(hwnd)) SwitchToThisWindow(hwnd, TRUE);
+    (void)BringWindowToTop(hwnd);
+    BOOL ok = SetForegroundWindow(hwnd);
     if (attached_target) (void)AttachThreadInput(self_tid, target_tid, FALSE);
     if (attached_fg) (void)AttachThreadInput(self_tid, fg_tid, FALSE);
-    return hwnd;
+    if (!ok && !IsHungAppWindow(hwnd)) SwitchToThisWindow(hwnd, TRUE);
+    return 1;
 }
 
 typedef struct {
@@ -515,6 +568,14 @@ uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pi
     if (pid == 0u || pid > 0xFFFFFFFFULL) return 0u;
     if (op < SWITCHBLADE_WIN_OP_FOCUS || op > SWITCHBLADE_WIN_OP_QUIT) return 0u;
     if (pid == (uint64_t)GetCurrentProcessId()) return 0u;
+    if (op == SWITCHBLADE_WIN_OP_FOCUS) {
+        // Suppress panel focus restore and transfer foreground now, while Switchblade still owns
+        // it and before app_hide runs ShowWindow(SW_HIDE) + on_set_visible(0).
+        HWND hwnd = win_find_window((DWORD)pid, wid);
+        if (!hwnd || IsHungAppWindow(hwnd)) return 0u;
+        switchblade_win_suppress_focus_restore();
+        return win_apply_focus(hwnd) ? 1u : 0u;
+    }
     WinAction *a = (WinAction *)malloc(sizeof(WinAction));
     if (!a) return 0u;
     a->wid = wid;
@@ -648,7 +709,11 @@ static HWND wm_resolve_target(WmWindowId *out) {
     memset(out, 0, sizeof(*out));
     HWND fg = GetForegroundWindow();
     if (!fg) return NULL;
-    if (fg != wm_panel) return wm_ident_capture(fg, out) ? fg : NULL;
+    DWORD fg_pid = 0u;
+    (void)GetWindowThreadProcessId(fg, &fg_pid);
+    if (fg != wm_panel && fg_pid != GetCurrentProcessId()) {
+        return wm_ident_capture(fg, out) ? fg : NULL;
+    }
     if (!wm_ident_alive(&wm_previous)) return NULL;
     *out = wm_previous;
     return out->hwnd;
@@ -757,8 +822,66 @@ static void wm_put(WmOut *o, const char *fmt, ...) {
     o->buf[o->len] = 0;
 }
 
+#define WM_INSET_MAX 64
+
+static LONG wm_clamp_inset(LONG v) {
+    if (v < 0) return 0;
+    if (v > WM_INSET_MAX) return WM_INSET_MAX;
+    return v;
+}
+
+static RECT wm_compute_frame_inset(const RECT *wr, const RECT *ext) {
+    RECT inset = { 0, 0, 0, 0 };
+    if (!wr || !ext) return inset;
+    if (ext->right <= ext->left || ext->bottom <= ext->top) return inset;
+    inset.left   = wm_clamp_inset(ext->left - wr->left);
+    inset.top    = wm_clamp_inset(ext->top - wr->top);
+    inset.right  = wm_clamp_inset(wr->right - ext->right);
+    inset.bottom = wm_clamp_inset(wr->bottom - ext->bottom);
+    return inset;
+}
+
+static RECT wm_scale_inset(RECT inset, float src_scale, float dst_scale) {
+    if (!(src_scale > 0.0f) || !(dst_scale > 0.0f)) return inset;
+    double ratio = (double)dst_scale / (double)src_scale;
+    if (ratio > 0.999 && ratio < 1.001) return inset;
+    inset.left   = wm_clamp_inset((LONG)((double)inset.left * ratio + 0.5));
+    inset.top    = wm_clamp_inset((LONG)((double)inset.top * ratio + 0.5));
+    inset.right  = wm_clamp_inset((LONG)((double)inset.right * ratio + 0.5));
+    inset.bottom = wm_clamp_inset((LONG)((double)inset.bottom * ratio + 0.5));
+    return inset;
+}
+
+static RECT wm_expand_by_inset(int32_t x, int32_t y, int32_t w, int32_t h, RECT inset) {
+    RECT out;
+    out.left   = (LONG)x - inset.left;
+    out.top    = (LONG)y - inset.top;
+    out.right  = (LONG)x + (LONG)w + inset.right;
+    out.bottom = (LONG)y + (LONG)h + inset.bottom;
+    return out;
+}
+
+// Standard Win32 windows carry ~7 px (at 100% DPI) invisible DWM resize borders on left, right,
+// and bottom. Query DWMWA_EXTENDED_FRAME_BOUNDS on restored windows so tiling reads and writes
+// the visible frame without gaps.
+static int wm_query_visible_frame(HWND hwnd, RECT *out_ext, RECT *out_inset) {
+    if (out_inset) memset(out_inset, 0, sizeof(*out_inset));
+    if (!hwnd || IsIconic(hwnd) || IsZoomed(hwnd)) return 0;
+    RECT wr, ext;
+    if (!GetWindowRect(hwnd, &wr)) return 0;
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &ext, sizeof(ext))) ||
+        ext.right <= ext.left || ext.bottom <= ext.top) {
+        return 0;
+    }
+    if (out_ext) *out_ext = ext;
+    if (out_inset) *out_inset = wm_compute_frame_inset(&wr, &ext);
+    return 1;
+}
+
 // Minimized windows report their restored outer frame from GetWindowPlacement (workspace
 // coordinates, which differ from the screen when the taskbar is on the top or left edge).
+// Restored windows report their visible DWM extended frame bounds so invisible resize borders do
+// not show up as tiling gaps.
 static int wm_window_frame(HWND hwnd, const WmMonitors *mons, RECT *out) {
     if (!hwnd || !out) return 0;
     if (IsIconic(hwnd)) {
@@ -777,6 +900,13 @@ static int wm_window_frame(HWND hwnd, const WmMonitors *mons, RECT *out) {
             }
         }
         return 1;
+    }
+    if (!IsZoomed(hwnd)) {
+        RECT ext;
+        if (wm_query_visible_frame(hwnd, &ext, NULL)) {
+            *out = ext;
+            return 1;
+        }
     }
     return GetWindowRect(hwnd, out) != 0;
 }
@@ -904,18 +1034,40 @@ typedef struct {
     uint64_t   op;
 } WmFrameJob;
 
-// Post the change instead of waiting on the target's input queue. The app UI thread runs commands
-// sequentially, and SWP_ASYNCWINDOWPOS/ShowWindowAsync queue on the target thread, so rapid commands
-// land in command order without a worker. A frame posted while a window is still maximized or
-// iconic only updates its restored rect, so posting restore + frame together lands at the requested
-// rect whichever the target processes first.
+// Restore maximized/minimized non-hung windows synchronously first so DWMWA_EXTENDED_FRAME_BOUNDS
+// reflects the restored resize-border inset and SetWindowPos does not race with the restore rect.
+// Then expand the requested visible frame by the (DPI-scaled) invisible border inset and post the
+// move/resize with SWP_ASYNCWINDOWPOS so the UI thread never blocks on the target's WM_SIZE.
 static int wm_frame_apply(const WmFrameJob *job) {
     if (!job || !wm_ident_alive(&job->id)) return 0;
     HWND hwnd = job->id.hwnd;
     if (job->op == 0u) {
-        if (IsIconic(hwnd) || IsZoomed(hwnd)) (void)ShowWindowAsync(hwnd, SW_RESTORE);
-        return SetWindowPos(hwnd, NULL, job->x, job->y, job->w, job->h,
-                            SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) != 0;
+        int hung = IsHungAppWindow(hwnd) ? 1 : 0;
+        if (IsIconic(hwnd) || IsZoomed(hwnd)) {
+            if (hung) {
+                (void)ShowWindowAsync(hwnd, SW_RESTORE);
+            } else {
+                (void)ShowWindow(hwnd, SW_RESTORE);
+                if (!wm_ident_alive(&job->id)) return 0;
+            }
+        }
+        RECT inset = { 0, 0, 0, 0 };
+        if (!hung && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
+            (void)wm_query_visible_frame(hwnd, NULL, &inset);
+            HMONITOR src_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            RECT target_vis = { (LONG)job->x, (LONG)job->y, (LONG)job->x + (LONG)job->w, (LONG)job->y + (LONG)job->h };
+            HMONITOR dst_mon = MonitorFromRect(&target_vis, MONITOR_DEFAULTTONEAREST);
+            if (src_mon && dst_mon && src_mon != dst_mon) {
+                inset = wm_scale_inset(inset, wm_monitor_scale(src_mon), wm_monitor_scale(dst_mon));
+            }
+        }
+        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        UINT flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        if ((style & WS_THICKFRAME) == 0) flags |= SWP_NOSIZE;
+        RECT outer = wm_expand_by_inset(job->x, job->y, job->w, job->h, inset);
+        return SetWindowPos(hwnd, NULL, (int)outer.left, (int)outer.top,
+                            (int)(outer.right - outer.left), (int)(outer.bottom - outer.top),
+                            flags) != 0;
     }
     int zoomed = IsZoomed(hwnd) ? 1 : 0;
     int enter = job->op == 3u ? !zoomed : (job->op == 2u ? 1 : 0);
