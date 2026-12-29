@@ -25,6 +25,11 @@ test "clipboard text transforms strip tracking URLs, pretty-print JSON, join lin
     let bare = clip_strip_tracking_url("https://example.com/post?utm_medium=email")
     assert bare is .Some("https://example.com/post")
     assert clip_strip_tracking_url("https://example.com/post?id=42") is .None
+    let frag_q = clip_strip_tracking_url("https://example.org/page?utm_source=x#faq?si=7")
+    assert frag_q is .Some("https://example.org/page#faq?si=7")
+    assert clip_strip_tracking_url("https://example.org/page#faq?si=7") is .None
+    assert clip_strip_tracking_url("https://example.org/page?si=7#faq") is .Some("https://example.org/page#faq")
+    assert clip_strip_tracking_url("https://example.org/page?id=1#faq?utm_source=x") is .None
     let pj = clip_pretty_json("{\"a\":1,\"b\":[2,3]}")
     assert pj is .Some(s) && s.contains("\n  \"a\": 1,\n")
     assert clip_pretty_json("not json") is .None

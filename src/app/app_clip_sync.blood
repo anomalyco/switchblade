@@ -32,7 +32,7 @@ priv fn link_preview_fetch_allowed(st: LauncherState) -> bool {
 }
 
 /// Lazy, debounced (250 ms) rich link preview trigger strictly for the selected Clipboard link row.
-priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, now_ns: u64, now_s: i64) needs { AppServices } {
+priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, now_ns: u64, now_s: i64) needs { AppServices, std.sys.Clock } {
     if !link_preview_fetch_allowed(st) { return () }
     let idx = clip_selected_item_idx(st) ?? return ()
     if !(st.clipboard.items[idx].kind is ClipKind.Link) {

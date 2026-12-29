@@ -58,7 +58,7 @@ priv fn build_emoji_mode_actions(st: LauncherState) -> Vec<RowAction> {
         let kw = if pinned { "unpin unfavorite remove favorite star emoji" } else { "pin favorite star bookmark emoji" }
         out.push(RowAction { keywords: kw, ..act_make(RowActionKind.ToggleFavorite, label, sym, "⌘P") })
     }
-    if has_sel {
+    if has_sel && EmojiDraftState.can_append_run(st.overlay.combo_draft, st.catalog.emojis[st.catalog.emoji_hits[st.selected].emoji_idx].glyph) {
         out.push(RowAction { keywords: "combo add append build sequence emoji", ..act_make(RowActionKind.AddToEmojiCombo, "Add to Combo", "plus.circle", "⌥↵") })
     }
     out.push(RowAction { keywords: "combo make build new create sequence emoji", ..act_make(RowActionKind.MakeEmojiCombo, "Make a Combo…", "plus.square", "") })

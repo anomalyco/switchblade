@@ -576,3 +576,22 @@ test "signed :-1: and :-1 shortcodes find Thumbs Down without breaking :1: or :t
     let td_hyph = search_emojis(cat, ":thumbs-down:", usage, 0, 12)
     assert td_hyph.len() >= 1 && cat[td_hyph[0].emoji_idx].glyph == "👎"
 }
+
+test "double-hyphen :--: and :-- shortcodes find Em Dash without breaking hyphenated words" {
+    let cat = builtin_emojis()
+    let usage = UsageStore.new()
+    assert is_emoji_shortcode_query(":--:")
+    assert is_emoji_shortcode_query(":--")
+
+    for q in [":--:", ":--", "--", ":emdash:", ":em-dash:"] {
+        let hits = search_emojis(cat, q, usage, 0, 12)
+        assert hits.len() >= 1
+        assert cat[hits[0].emoji_idx].glyph == "—"
+    }
+
+    let td = search_emojis(cat, ":thumbs-down:", usage, 0, 12)
+    assert td.len() >= 1 && cat[td[0].emoji_idx].glyph == "👎"
+    let td_dbl = search_emojis(cat, ":thumbs--down:", usage, 0, 12)
+    assert td_dbl.len() >= 1 && cat[td_dbl[0].emoji_idx].glyph == "👎"
+    assert search_emojis(cat, ":-:", usage, 0, 12).len() == 0
+}

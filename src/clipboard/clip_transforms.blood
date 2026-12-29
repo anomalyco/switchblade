@@ -71,8 +71,9 @@ priv fn clip_strip_tracking_url(raw: str) -> Option<str> {
     let trimmed = std.text.trim(raw)
     let low = std.text.lower(trimmed)
     if !low.starts_with("http://") && !low.starts_with("https://") { return .None }
+    let hash_pos = find_sub_from(trimmed, "#", 0) ?? trimmed.len()
     let qpos = find_sub_from(trimmed, "?", 0) ?? return .None
-    let hash_pos = find_sub_from(trimmed, "#", qpos) ?? trimmed.len()
+    if qpos >= hash_pos { return .None }
     let base = trimmed[0..qpos].clone()
     let query = trimmed[qpos + 1..hash_pos].clone()
     let frag = if hash_pos < trimmed.len() { trimmed[hash_pos..trimmed.len()].clone() } else { "" }

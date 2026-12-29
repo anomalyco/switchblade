@@ -22,6 +22,7 @@ pub struct AiModelEditor {
     pub sel: u64 = 0
     pub scroll: f32 = 0.0
     pub browsing: bool = false
+    pub filtered: bool = false
     pub has_catalog: bool = false
     pub default_label: str = ""
     pub items: Vec<OcModelChoice> = []
@@ -92,12 +93,30 @@ priv fn app_refresh_ai_model_catalog(mut st: LauncherState) {
     if st.panel.settings.page is SettingsPage.AiModel { editor } {
         let ed = editor.clone()
         let status = st.live.http.oc.status.clone()
-        let q = if ed.draft == ed.saved && !ed.browsing { "" } else { ed.draft.clone() }
+        let unfiltered = !ed.filtered && ed.draft == ed.saved
+        let q = if unfiltered { "" } else { ed.draft.clone() }
+        let prev_ref: Option<str> = if ed.sel < ed.items.len() {
+            .Some(ed.items[ed.sel].ref_str.clone())
+        } else {
+            .None
+        }
         ed.has_catalog = status.models.len() > 0 || status.default_model.len() > 0
         ed.default_label = if status.default_model_name.len() > 0 { status.default_model_name.clone() } else { status.default_model.clone() }
         if ed.has_catalog {
             ed.items = oc_build_model_choices(status, q)
-            if ed.sel >= ed.items.len() { ed.sel = 0 }
+            if prev_ref is .Some(want) {
+                ed.sel = for i in 0..ed.items.len() {
+                    if ed.items[i].ref_str == want { break i }
+                } else {
+                    if ed.sel < ed.items.len() { ed.sel } else { 0 }
+                }
+            } else if unfiltered && ed.saved.len() > 0 {
+                ed.sel = for i in 0..ed.items.len() {
+                    if ed.items[i].ref_str == ed.saved { break i }
+                } else { 0 }
+            } else if ed.sel >= ed.items.len() {
+                ed.sel = 0
+            }
             ed.scroll = settings_model_viewport(ed.items.len()).clamp(ed.scroll)
         }
         app_set_ai_model_editor(mut st, ed)
@@ -133,6 +152,7 @@ priv fn app_ai_model_insert(mut st: LauncherState, move ed: AiModelEditor, text:
         ed.sel = 0
         ed.scroll = 0.0
         ed.browsing = false
+        ed.filtered = true
         ai_model_refilter(mut ed, st.live.http.oc.status)
     }
     app_set_ai_model_editor(mut st, ed)
