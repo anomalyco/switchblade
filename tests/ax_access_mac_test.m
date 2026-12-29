@@ -6,6 +6,19 @@
 static _Atomic bool granted;
 static unsigned wakes;
 static unsigned installs;
+static _Atomic unsigned passive_installs;
+static unsigned preflights, requests;
+
+// Never register a real global monitor during the hidden-panel test.
+@interface NSEvent (TestClickMonitor)
++ (id)testClicks:(NSEventMask)mask handler:(void (^)(NSEvent *))handler;
+@end
+@implementation NSEvent (TestClickMonitor)
++ (id)testClicks:(NSEventMask)mask handler:(void (^)(NSEvent *))handler {
+    (void)mask; (void)handler;
+    return nil;
+}
+@end
 static CGEventType disable_reason;
 static CGEventMask mask_seen;
 
@@ -19,12 +32,18 @@ static void no_messages(CFMachPortRef port, void *msg, CFIndex size, void *info)
     abort();
 }
 
-static CFMachPortRef fake_tap(CGEventMask mask, CGEventTapCallBack callback) {
+static CFMachPortRef fake_tap(CGEventTapOptions options, CGEventMask mask, CGEventTapCallBack callback) {
+    assert(atomic_load(&granted));
+    if (options == kCGEventTapOptionListenOnly) {
+        assert(!pthread_main_np());
+        atomic_fetch_add(&passive_installs, 1);
+        return CFMachPortCreate(NULL, no_messages, NULL, NULL);
+    }
     assert(!pthread_main_np());
     assert(CFRunLoopGetCurrent() != CFRunLoopGetMain());
     mask_seen = mask;
     installs++;
-    CFRunLoopPerformBlock(CFRunLoopGetCurrent(), kCFRunLoopDefaultMode, ^{
+    if (disable_reason) CFRunLoopPerformBlock(CFRunLoopGetCurrent(), kCFRunLoopDefaultMode, ^{
         // Disabled notifications ignore both opaque arguments.
         callback((CGEventTapProxy)&installs, disable_reason, (CGEventRef)&mask_seen, NULL);
     });
@@ -32,15 +51,24 @@ static CFMachPortRef fake_tap(CGEventMask mask, CGEventTapCallBack callback) {
 }
 
 #define AXIsProcessTrusted() probe()
-#define AXIsProcessTrustedWithOptions(opts) ((void)(opts), abort())
-#define CGRequestPostEventAccess() abort()
-#define CGEventTapCreate(loc, pos, opt, mask, cb, ctx) fake_tap(mask, cb)
+#define AXIsProcessTrustedWithOptions(opts) ((void)(opts), probe())
+#define CGRequestPostEventAccess() (++requests, true)
+#define CGPreflightPostEventAccess() (++preflights, true)
+#define addGlobalMonitorForEventsMatchingMask testClicks
+#define CGEventTapCreate(loc, pos, opt, mask, cb, ctx) fake_tap(opt, mask, cb)
 #define CGEventTapEnable(port, enabled) assert(!(enabled))
 #define CGEventPost(loc, event) abort()
 #define IsSecureEventInputEnabled() false
 #define CGEventSourceKeyState(src, key) false
 #include "ax_access_mac.m"
 #include "summon_keys_mac.m"
+#include "snippets_mac.m"
+
+bool ax_is_password_manager_bundle(NSString *bid) { (void)bid; abort(); }
+void switchblade_desktop_expand_snippet_for_pid(pid_t pid, NSUInteger count, NSString *text, uint64_t back) {
+    (void)pid; (void)count; (void)text; (void)back;
+    abort();
+}
 
 _Atomic(SwitchbladeDesktop *) g_desktop;
 _Atomic uint64_t g_active_host = 1;
@@ -83,6 +111,46 @@ static void run_tap(CGEventType reason) {
     assert(!sk_needed());
 }
 
+static void check_posting(bool expected, unsigned count) {
+    dispatch_group_t done = dispatch_group_create();
+    dispatch_group_async(done, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        ax_prompt();
+        assert(ax_can_post_events() == expected);
+    });
+    assert(!dispatch_group_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)));
+    assert(requests == count && preflights == count);
+}
+
+// Drive the same sync calls Blood sends on each edge. The ports and the global
+// click monitor are fakes; the actual tap threads and handoff run here.
+static void check_listeners(SwitchbladeDesktop *desktop) {
+    const uint8_t rules[] = ";hi\thello\n";
+    assert(!switchblade_mac_snippets_sync(1, rules, sizeof(rules) - 1));
+    assert(!g_snip_tap && !atomic_load(&g_sk_running));
+    atomic_store(&desktop->visible, false);
+    for (unsigned round = 1; round <= 2; round++) {
+        refresh(true);
+        assert(switchblade_mac_snippets_sync(1, rules, sizeof(rules) - 1) == 1);
+        for (int i = 0; i < 100 && (!g_snip_tap || !atomic_load(&g_sk_live)); i++)
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+        assert(g_snip_tap && CFMachPortIsValid(g_snip_tap));
+        assert(atomic_load(&g_sk_live) && installs == round && atomic_load(&passive_installs) == round);
+        check_posting(true, round);
+
+        // A live revocation must win even before the cache learns of it.
+        atomic_store(&granted, false);
+        check_posting(false, round);
+        refresh(false);
+        switchblade_mac_snippets_sync(1, NULL, 0);
+        for (int i = 0; i < 100 && atomic_load(&g_sk_running); i++)
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+        assert(!g_snip_tap && !g_snip_installing && !atomic_load(&g_sk_running));
+    }
+    atomic_store(&desktop->visible, true);
+    installs = 0;
+    wakes = 0;
+}
+
 int main(void) {
     @autoreleasepool {
         SwitchbladeDesktop desktop = { .host = 1 };
@@ -90,6 +158,8 @@ int main(void) {
         atomic_store(&g_desktop, &desktop);
         atomic_store(&g_sk_hot_key, 49);
         refresh(false);
+        check_posting(false, 0);
+        check_listeners(&desktop);
         refresh(true);
         refresh(true);
         assert(wakes == 1 && !atomic_load(&g_sk_running));
@@ -110,6 +180,6 @@ int main(void) {
         assert(mask_seen & CGEventMaskBit(kCGEventFlagsChanged));
         assert(mask_seen & CGEventMaskBit(kCGEventLeftMouseDown));
         assert(!(mask_seen & CGEventMaskBit(kCGEventMouseMoved)));
-        puts("Accessibility: simulated grant, revoke, wake and tap teardown passed");
+        puts("Accessibility: posting guard, grant, revoke, listener reinstall and tap teardown passed");
     }
 }

@@ -40,6 +40,12 @@ static void ax_probe_access(bool force) {
     });
 }
 
+// Quartz can remember a pre-grant denial until relaunch. Check live AX trust
+// first, even when the UI cache still says granted during revocation.
+bool ax_can_post_events(void) {
+    return AXIsProcessTrusted() && CGPreflightPostEventAccess();
+}
+
 uint64_t switchblade_mac_ax_is_trusted(void) {
     if (switchblade_desktop_is_headless()) return 0;
     ax_probe_access(false);
@@ -84,17 +90,20 @@ void ax_access_on_key(void) {
     ax_probe_access(true);
 }
 
+static void ax_prompt(void) {
+    NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES };
+    if (AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts)) {
+        (void)CGRequestPostEventAccess();
+    }
+}
+
 void ax_request_access(void) {
     // A prompt can wait for the user. Keep the status queue free to observe
     // the grant even if the posting request is still pending.
     uint64_t generation = atomic_load(&ax_generation);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         if (generation != atomic_load(&ax_generation)) return;
-        @autoreleasepool {
-            NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES };
-            (void)AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
-            (void)CGRequestPostEventAccess();
-        }
+        @autoreleasepool { ax_prompt(); }
         if (generation == atomic_load(&ax_generation)) ax_probe_access(true);
     });
 }

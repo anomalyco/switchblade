@@ -746,5 +746,10 @@ test "native host capabilities guard AX window yield, UI scale, clipboard file c
         let imp_m: str = std.sys.Fs.read_text("libs/switchblade_host/mac/launcher_import.m")?
         assert imp_m.contains("O_NOFOLLOW") && imp_m.contains("NSModalPanelWindowLevel") && desktop.contains("launcher_import_panel_active()")
         for banned in ["popen(", "system(", "NSTask", "NSAppleScript", "/bin/sh"] { assert !imp_m.contains(banned) }
+        // Even diagnostics must go through the live Accessibility check.
+        for source in [desktop, snip_m] {
+            assert source.contains("ax_can_post_events()")
+            assert !source.contains("CGPreflightPostEventAccess(") && !source.contains("CGRequestPostEventAccess(")
+        }
     }
 }
