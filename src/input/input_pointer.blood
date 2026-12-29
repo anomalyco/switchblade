@@ -199,7 +199,7 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
             }
             _ => ()
         }
-        ViewMode.Dictionary => if label == "Tab" {
+        ViewMode.Dictionary => if label == "Tab" || label == "Section" {
             app_handle_tab(mut st, mut vs, host, false, now_ns)
             return true
         }

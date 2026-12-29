@@ -428,6 +428,7 @@ priv fn calc_scan_word_tok(input: str, i: u64) -> Option<(CalcTok, u64, bool)> {
 
 priv fn tokenize(input: str) -> Option<Vec<CalcTok>> {
     let tokens: Vec<CalcTok> = Vec.with_capacity(16)
+    let arg_list_stack: Vec<bool> = []
     let i: u64 = 0
     let n = input.len()
     let ok = true
@@ -459,7 +460,9 @@ priv fn tokenize(input: str) -> Option<Vec<CalcTok>> {
                 } else if c == '_' {
                     has_sep = true
                     i = i + 1
-                } else if c == ',' && !seen_dot && i > start && calc_is_thousands_comma(input, i) {
+                } else if c == ',' && !seen_dot && i > start
+                    && !(arg_list_stack.len() > 0 && arg_list_stack[arg_list_stack.len() - 1])
+                    && calc_is_thousands_comma(input, i) {
                     has_sep = true
                     i = i + 1
                 } else { break () }
@@ -520,10 +523,14 @@ priv fn tokenize(input: str) -> Option<Vec<CalcTok>> {
                     i = i + 1
                 },
                 '(' => {
+                    let is_variadic = tokens.len() > 0
+                        && (tokens[tokens.len() - 1] is CalcTok.Func { kind: CalcFn.Min | CalcFn.Max })
+                    arg_list_stack.push(is_variadic)
                     tokens.push(CalcTok.Open)
                     i = i + 1
                 },
                 ')' => {
+                    let _ = arg_list_stack.pop() ?? false
                     tokens.push(CalcTok.Close)
                     i = i + 1
                 },

@@ -257,7 +257,12 @@ priv fn mcp_encode_tool_idx(idx: u64, args: std.json.Value) -> Option<str> {
         McpArgShape.Search => mcp_decode_req<CtlSearchArgs>(op, raw)
         McpArgShape.Run => mcp_decode_req<CtlRunArgs>(op, raw)
         McpArgShape.Toast => mcp_decode_req<CtlToastArgs>(op, raw)
-        McpArgShape.QuicklinkAdd => mcp_decode_req<CtlQuicklinkAddArgs>(op, raw)
+        McpArgShape.QuicklinkAdd => {
+            // Validate required fields and types, then forward `raw` so omitted optional
+            // fields stay absent (distinct from explicit "") when updating via `orig_keyword`.
+            let _ = (try std.json.decode<CtlQuicklinkAddArgs>(raw)).ok() ?? return .None
+            .Some(if raw.len() <= 2 { ctl_op_req_json(op) } else { "{\"op\":${jstr(op)},${raw[1..raw.len()]}" })
+        }
         McpArgShape.Keyword => mcp_decode_req<CtlKeywordArgs>(op, raw)
         McpArgShape.SaveTab => mcp_decode_req<CtlSaveTabArgs>(op, raw)
         McpArgShape.SnippetAdd => mcp_decode_req<CtlSnippetAddArgs>(op, raw)

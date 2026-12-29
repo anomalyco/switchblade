@@ -322,13 +322,16 @@ uint32_t os_lin_x11_monitors(xcb_connection_t *c, uint32_t root, OsLinMonitor *o
         uint8_t primary = rep[off + 4];
         uint16_t nout = 0, w = 0, h = 0;
         int16_t x = 0, y = 0;
+        uint32_t w_mm = 0, h_mm = 0;
         memcpy(&nout, rep + off + 6, 2);
         memcpy(&x, rep + off + 8, 2);
         memcpy(&y, rep + off + 10, 2);
         memcpy(&w, rep + off + 12, 2);
         memcpy(&h, rep + off + 14, 2);
+        memcpy(&w_mm, rep + off + 16, 4);
+        memcpy(&h_mm, rep + off + 20, 4);
         if (w > 0 && h > 0) {
-            out[n++] = (OsLinMonitor){ .x = x, .y = y, .w = w, .h = h, .primary = (primary != 0u) };
+            out[n++] = (OsLinMonitor){ .x = x, .y = y, .w = w, .h = h, .w_mm = w_mm, .h_mm = h_mm, .primary = (primary != 0u) };
         }
         off += 24u + (size_t)nout * 4u;
     }

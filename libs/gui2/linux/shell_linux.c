@@ -500,6 +500,34 @@ float blood_ui_ui_scale(uint64_t host) {
     return (s && s->ui_scale > 0.0f) ? s->ui_scale : 1.0f;
 }
 
+static void shell_apply_logical_size(LinuxShell *s, uint32_t w_pt, uint32_t h_pt, bool defer_commit) {
+    if (w_pt < 16u) w_pt = 16u;
+    if (w_pt > 16384u) w_pt = 16384u;
+    if (h_pt < 16u) h_pt = 16u;
+    if (h_pt > 16384u) h_pt = 16384u;
+    if (w_pt == s->w_pt && h_pt == s->h_pt) return;
+    s->w_pt = w_pt;
+    s->h_pt = h_pt;
+    if (!s->headless) sb_sh_display_apply_size(s, false, defer_commit);
+    if (s->gpu && (s->headless || s->visible)) {
+        gui2_linux_gpu_resize(s->gpu, s->w_pt, s->h_pt, s->scale);
+    }
+}
+
+void gui2_linux_shell_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
+    BORROW_SHELL(s, host);
+    if (!s || w_pt == 0u || h_pt == 0u) return;
+    shell_apply_logical_size(s, w_pt, h_pt, false);
+}
+
+uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
+    BORROW_SHELL(s, host);
+    if (!s) return 0uLL;
+    uint32_t next_h = sb_sh_clamp_panel_height(h_pt);
+    shell_apply_logical_size(s, s->w_pt, next_h, sync_tx);
+    return 1uLL;
+}
+
 uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) { (void)host; (void)msl_src; (void)msl_len; return 0; }
 uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) { (void)host; (void)msg_out; (void)msg_cap; return 0; }
 

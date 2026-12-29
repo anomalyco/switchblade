@@ -139,13 +139,14 @@ priv fn app_template_form_submit(mut st: LauncherState, mut vs: LauncherViewStat
             UsageStore.record_launch(mut st.catalog.usage, usage_key, st.query, now_epoch_s())
             save_usage_store(st.home, st.catalog.usage)
             let ctx = app_snippet_live_ctx(mut st, host)
+            let clip_truncated = snippet_uses_clipboard(content) && st.catalog.snippet_clip_truncated
             let exp = snippet_expand_with_args(content, ctx, fields, values)
             if exp.text.len() == 0 {
                 app_set_toast(mut st, "$name is empty", now_ns)
             } else if copy_only {
-                app_copy_to_clipboard(mut st, host, exp.text, "Copied $name", now_ns)
+                app_copy_to_clipboard(mut st, host, exp.text, snippet_clip_toast("Copied $name", clip_truncated), now_ns)
             } else {
-                app_paste_back_snippet(mut st, host, exp, name, now_ns)
+                app_paste_back_snippet(mut st, host, exp, name, clip_truncated, now_ns)
             }
         }
         TemplateTarget.Quicklink { ql, query, copy_only } => {

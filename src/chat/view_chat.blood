@@ -537,11 +537,12 @@ priv fn chat_setup_action_label(conn: OcConnState) -> str {
 }
 
 priv fn chat_emit_empty_state(mut vs: LauncherViewState, chat: ChatState, vp_clip: ui.Rect) needs { TextMeasure } {
+    let enter = if std.os.windows() { "Enter" } else { "↵" }
     if ChatState.is_adopted(chat) {
         let msg = if chat.adopted_dir.len() > 0 {
-            "${chat.adopted_dir} · Type a message and press ↵ to steer"
+            "${chat.adopted_dir} · Type a message and press $enter to steer"
         } else {
-            "Type a message and press ↵ to steer"
+            "Type a message and press $enter to steer"
         }
         view_emit_empty_state(mut vs, EmptyState { symbol: "terminal.fill", headline: chat_clamp_80(chat.adopted_title), message: msg, hint_label: "Open in OpenCode", hint_keys: "⌘J" }, vp_clip)
         return ()
@@ -578,7 +579,7 @@ priv fn chat_emit_empty_state(mut vs: LauncherViewState, chat: ChatState, vp_cli
         OcConnState.Unknown | OcConnState.Connected => view_emit_empty_state(mut vs, EmptyState {
             symbol: CHAT_SYMBOL,
             headline: "Ask OpenCode",
-            message: "Type a question above and press ↵",
+            message: "Type a question above and press $enter",
         }, vp_clip)
     }
 }

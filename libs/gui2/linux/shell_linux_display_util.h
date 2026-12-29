@@ -1,0 +1,281 @@
+// Pure sizing, Wayland scroll-frame, and X11 HiDPI/placement helpers for shell_linux_display.c.
+// Kept header-only (static inline) so unit tests can exercise them without a live display server.
+#pragma once
+
+#include "os_linux_internal.h"
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <xcb/xcb.h>
+
+#define SB_PANEL_MIN_H_PT   56u
+#define SB_PANEL_MAX_H_PT   460u
+#define SB_WL_WHEEL_STEP_PT 48.0
+#define SB_WL_AXIS_UNIT_PT  10.0
+
+// Mirrors wl_pointer_axis / wl_pointer_axis_source numeric values so callers without
+// <wayland-client.h> (such as unit tests) can drive SbWlScrollFrame directly.
+enum {
+    SB_WL_AXIS_VERTICAL   = 0,
+    SB_WL_AXIS_HORIZONTAL = 1,
+};
+
+enum {
+    SB_WL_AXIS_SRC_WHEEL      = 0,
+    SB_WL_AXIS_SRC_FINGER     = 1,
+    SB_WL_AXIS_SRC_CONTINUOUS = 2,
+    SB_WL_AXIS_SRC_WHEEL_TILT = 3,
+};
+
+typedef struct {
+    double   axis[2];
+    int32_t  disc[2];
+    int32_t  v120[2];
+    bool     has_axis[2];
+    bool     has_disc[2];
+    bool     has_v120[2];
+    uint32_t source;
+    bool     has_source;
+} SbWlScrollFrame;
+
+static inline uint32_t sb_sh_clamp_panel_height(uint64_t h_pt) {
+    if (h_pt < (uint64_t)SB_PANEL_MIN_H_PT) return SB_PANEL_MIN_H_PT;
+    if (h_pt > (uint64_t)SB_PANEL_MAX_H_PT) return SB_PANEL_MAX_H_PT;
+    return (uint32_t)h_pt;
+}
+
+// Computes Wayland xdg_toplevel logical size (lw, lh) and backing buffer pixel size (pw, ph)
+// using the exact same rounding as sb_wgpu_configure_targets so pw % bs == 0 and ph % bs == 0.
+static inline void sb_sh_wayland_surface_dims(
+    uint32_t w_pt, uint32_t h_pt, float ui_scale, float scale, uint32_t buffer_scale,
+    int32_t *out_lw, int32_t *out_lh, uint32_t *out_pw, uint32_t *out_ph
+) {
+    uint32_t bs = buffer_scale > 1u ? buffer_scale : 1u;
+    float ui_sc = ui_scale > 0.0f ? ui_scale : 1.0f;
+    float log_scale = (scale > 0.0f) ? (scale / (float)bs) : ui_sc;
+    int32_t lw = (int32_t)fmaxf(1.0f, roundf((float)w_pt * log_scale));
+    int32_t lh = (int32_t)fmaxf(1.0f, roundf((float)h_pt * log_scale));
+    if (out_lw) *out_lw = lw;
+    if (out_lh) *out_lh = lh;
+    if (out_pw) *out_pw = (uint32_t)lw * bs;
+    if (out_ph) *out_ph = (uint32_t)lh * bs;
+}
+
+static inline void sb_sh_wl_scroll_reset(SbWlScrollFrame *f) {
+    memset(f, 0, sizeof(*f));
+}
+
+static inline void sb_sh_wl_scroll_source(SbWlScrollFrame *f, uint32_t src) {
+    f->source = src;
+    f->has_source = true;
+}
+
+static inline void sb_sh_wl_scroll_axis(SbWlScrollFrame *f, uint32_t ax, double val) {
+    if (ax > 1u) return;
+    f->axis[ax] += val;
+    f->has_axis[ax] = true;
+}
+
+static inline void sb_sh_wl_scroll_discrete(SbWlScrollFrame *f, uint32_t ax, int32_t steps) {
+    if (ax > 1u || steps == 0) return;
+    f->disc[ax] += steps;
+    f->has_disc[ax] = true;
+}
+
+static inline void sb_sh_wl_scroll_value120(SbWlScrollFrame *f, uint32_t ax, int32_t v120) {
+    if (ax > 1u || v120 == 0) return;
+    f->v120[ax] += v120;
+    f->has_v120[ax] = true;
+}
+
+static inline double sb_sh_wl_scroll_axis_pt(const SbWlScrollFrame *f, uint32_t ax) {
+    // Wayland positive is down/right; GUI2_EV_SCROLL matches macOS/X11 (negative is down/right).
+    if (f->has_v120[ax]) return -(double)f->v120[ax] * (SB_WL_WHEEL_STEP_PT / 120.0);
+    if (f->has_disc[ax]) return -(double)f->disc[ax] * SB_WL_WHEEL_STEP_PT;
+    if (!f->has_axis[ax]) return 0.0;
+    bool is_wheel = f->has_source &&
+                    (f->source == SB_WL_AXIS_SRC_WHEEL || f->source == SB_WL_AXIS_SRC_WHEEL_TILT);
+    double gain = is_wheel ? (SB_WL_WHEEL_STEP_PT / SB_WL_AXIS_UNIT_PT) : 1.0;
+    return -f->axis[ax] * gain;
+}
+
+// Consumes one wl_pointer.frame of accumulated scroll state into 1/16 pt (dx, dy) deltas.
+static inline bool sb_sh_wl_scroll_take(SbWlScrollFrame *f, int32_t *out_dx16, int32_t *out_dy16) {
+    double dx_pt = sb_sh_wl_scroll_axis_pt(f, SB_WL_AXIS_HORIZONTAL);
+    double dy_pt = sb_sh_wl_scroll_axis_pt(f, SB_WL_AXIS_VERTICAL);
+    sb_sh_wl_scroll_reset(f);
+    int32_t dx16 = (int32_t)lround(dx_pt * 16.0);
+    int32_t dy16 = (int32_t)lround(dy_pt * 16.0);
+    if (out_dx16) *out_dx16 = dx16;
+    if (out_dy16) *out_dy16 = dy16;
+    return dx16 != 0 || dy16 != 0;
+}
+
+// Parses the last valid "Xft.dpi: <num>" line from an X11 RESOURCE_MANAGER string (not NUL-terminated).
+// Returns 0.0 when absent or out of the sane [48, 600] DPI range.
+static inline double sb_sh_x11_parse_xft_dpi(const char *res, size_t len) {
+    if (!res || len == 0u) return 0.0;
+    double found = 0.0;
+    size_t pos = 0u;
+    while (pos < len) {
+        size_t end = pos;
+        while (end < len && res[end] != '\n') end++;
+        size_t p = pos;
+        pos = (end < len) ? end + 1u : len;
+        while (end > p && (res[end - 1u] == '\r' || res[end - 1u] == ' ' || res[end - 1u] == '\t')) end--;
+        while (p < end && (res[p] == ' ' || res[p] == '\t')) p++;
+        if (p >= end || res[p] == '!' || res[p] == '#') continue;
+        if (end - p <= 7u || memcmp(res + p, "Xft.dpi", 7u) != 0) continue;
+        p += 7u;
+        while (p < end && (res[p] == ' ' || res[p] == '\t')) p++;
+        if (p >= end || res[p] != ':') continue;
+        p++;
+        while (p < end && (res[p] == ' ' || res[p] == '\t')) p++;
+        size_t vlen = end - p;
+        if (vlen == 0u || vlen >= 32u) continue;
+        char buf[32];
+        memcpy(buf, res + p, vlen);
+        buf[vlen] = '\0';
+        const char *vend = buf;
+        double v = os_lin_parse_f64_simple(buf, &vend);
+        if (vend == buf || *vend != '\0') continue;
+        if (isfinite(v) && v >= 48.0 && v <= 600.0) found = v;
+    }
+    return found;
+}
+
+// Computes physical monitor DPI from RandR dimensions, rejecting zero, out-of-range,
+// anisotropic, and bogus EDID aspect-ratio placeholders (such as 160x90 mm or 1600x900 mm).
+static inline double sb_sh_x11_monitor_dpi(int32_t w_px, int32_t h_px, uint32_t w_mm, uint32_t h_mm) {
+    if (w_px < 640 || h_px < 480) return 0.0;
+    if (w_mm < 100u || w_mm > 3000u || h_mm < 60u || h_mm > 2000u) return 0.0;
+    if ((w_mm == 160u && h_mm == 90u) || (w_mm == 1600u && h_mm == 900u)) return 0.0;
+    double dpi_x = (double)w_px * 25.4 / (double)w_mm;
+    double dpi_y = (double)h_px * 25.4 / (double)h_mm;
+    double hi = fmax(dpi_x, dpi_y);
+    if (fabs(dpi_x - dpi_y) > 0.25 * hi) return 0.0;
+    double dpi = 0.5 * (dpi_x + dpi_y);
+    return (isfinite(dpi) && dpi >= 48.0 && dpi <= 480.0) ? dpi : 0.0;
+}
+
+static inline float sb_sh_clamp_base_scale(float sc) {
+    if (!isfinite(sc) || sc < 1.0f) return 1.0f;
+    if (sc > 4.0f) return 4.0f;
+    return sc;
+}
+
+// Picks the X11 base scale: SWITCHBLADE_SCALE > Xft.dpi (0.25x steps) > RandR physical DPI (integer) > 1.0.
+static inline bool sb_sh_parse_env_scale(const char *env_scale, float *out) {
+    if (!env_scale) return false;
+    const char *p = env_scale;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!((*p >= '0' && *p <= '9') || ((*p == '+' || *p == '-') && p[1] >= '0' && p[1] <= '9'))) return false;
+    const char *end = p;
+    double v = os_lin_parse_f64_simple(p, &end);
+    while (*end == ' ' || *end == '\t') end++;
+    if (end == p || *end != '\0' || !isfinite(v)) return false;
+    if (out) *out = sb_sh_clamp_base_scale((float)v);
+    return true;
+}
+
+static inline float sb_sh_x11_pick_scale(
+    const char *env_scale, const char *res_mgr, size_t res_len,
+    const OsLinMonitor *mons, uint32_t nmon
+) {
+    float env_v = 1.0f;
+    if (sb_sh_parse_env_scale(env_scale, &env_v)) return env_v;
+    double xft_dpi = sb_sh_x11_parse_xft_dpi(res_mgr, res_len);
+    if (xft_dpi > 0.0) {
+        return sb_sh_clamp_base_scale(roundf((float)(xft_dpi / 96.0) * 4.0f) / 4.0f);
+    }
+    if (mons && nmon > 0u) {
+        double fallback_dpi = 0.0;
+        for (uint32_t i = 0u; i < nmon; i++) {
+            double d = sb_sh_x11_monitor_dpi(mons[i].w, mons[i].h, mons[i].w_mm, mons[i].h_mm);
+            if (d <= 0.0) continue;
+            if (mons[i].primary) return sb_sh_clamp_base_scale(roundf((float)(d / 96.0)));
+            if (fallback_dpi <= 0.0) fallback_dpi = d;
+        }
+        if (fallback_dpi > 0.0) return sb_sh_clamp_base_scale(roundf((float)(fallback_dpi / 96.0)));
+    }
+    return 1.0f;
+}
+
+static inline float sb_sh_x11_detect_scale(xcb_connection_t *c, xcb_window_t root, const char *env_scale) {
+    float env_v = 1.0f;
+    if (sb_sh_parse_env_scale(env_scale, &env_v)) return env_v;
+    if (!c || root == XCB_NONE) return 1.0f;
+    xcb_get_property_reply_t *rr = xcb_get_property_reply(
+        c, xcb_get_property(c, 0, root, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 0, 16384u), NULL);
+    const char *res = NULL;
+    size_t res_len = 0u;
+    if (rr && rr->format == 8) {
+        res = (const char *)xcb_get_property_value(rr);
+        int n = xcb_get_property_value_length(rr);
+        if (n > 0) res_len = (size_t)n;
+    }
+    if (sb_sh_x11_parse_xft_dpi(res, res_len) > 0.0) {
+        float sc = sb_sh_x11_pick_scale(NULL, res, res_len, NULL, 0u);
+        free(rr);
+        return sc;
+    }
+    free(rr);
+    OsLinMonitor mons[16];
+    uint32_t nmon = os_lin_x11_monitors(c, root, mons, 16u);
+    return sb_sh_x11_pick_scale(NULL, NULL, 0u, mons, nmon);
+}
+
+static inline void sb_sh_xcb_set_normal_hints(
+    xcb_connection_t *c, xcb_window_t win,
+    int16_t x, int16_t y, uint32_t pw, uint32_t ph, bool with_pos
+) {
+    // ICCCM WM_NORMAL_HINTS (18 uint32s): PPosition (4) | PMinSize (16) | PMaxSize (32).
+    uint32_t h[18] = { 0 };
+    h[0] = (1u << 4) | (1u << 5) | (with_pos ? (1u << 2) : 0u);
+    if (with_pos) { h[1] = (uint32_t)(int32_t)x; h[2] = (uint32_t)(int32_t)y; }
+    h[5] = pw; h[6] = ph;
+    h[7] = pw; h[8] = ph;
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, h);
+}
+
+static inline void sb_sh_xcb_compute_panel_pos(
+    xcb_connection_t *c, xcb_window_t root, xcb_window_t self_win, xcb_atom_t net_active,
+    uint16_t pw, uint16_t ph, int32_t root_w, int32_t root_h, int16_t *out_x, int16_t *out_y
+) {
+    OsLinMonitor mons[16];
+    uint32_t nmon = os_lin_x11_monitors(c, root, mons, 16u);
+    if (nmon == 0u && (root_w <= 0 || root_h <= 0)) {
+        xcb_get_geometry_reply_t *gr = xcb_get_geometry_reply(c, xcb_get_geometry(c, root), NULL);
+        if (gr) { root_w = gr->width; root_h = gr->height; free(gr); }
+    }
+    bool has_ptr = false, has_act = false;
+    int32_t ptr_x = 0, ptr_y = 0, act_x = 0, act_y = 0;
+    if (nmon > 1u) {
+        xcb_query_pointer_reply_t *pr = xcb_query_pointer_reply(c, xcb_query_pointer(c, root), NULL);
+        if (pr && pr->same_screen) { has_ptr = true; ptr_x = pr->root_x; ptr_y = pr->root_y; }
+        free(pr);
+        if (net_active != XCB_ATOM_NONE) {
+            xcb_get_property_reply_t *ar = xcb_get_property_reply(
+                c, xcb_get_property(c, 0, root, net_active, XCB_ATOM_WINDOW, 0, 1), NULL);
+            xcb_window_t aw = (ar && ar->format == 32 && xcb_get_property_value_length(ar) >= 4)
+                              ? *(const xcb_window_t *)xcb_get_property_value(ar) : XCB_NONE;
+            free(ar);
+            if (aw != XCB_NONE && aw != self_win) {
+                xcb_get_geometry_reply_t *ag = xcb_get_geometry_reply(c, xcb_get_geometry(c, aw), NULL);
+                xcb_translate_coordinates_reply_t *tr = ag ? xcb_translate_coordinates_reply(
+                    c, xcb_translate_coordinates(c, aw, root, 0, 0), NULL) : NULL;
+                if (ag && tr && tr->same_screen) {
+                    has_act = true;
+                    act_x = (int32_t)tr->dst_x + (int32_t)ag->width / 2;
+                    act_y = (int32_t)tr->dst_y + (int32_t)ag->height / 2;
+                }
+                free(tr);
+                free(ag);
+            }
+        }
+    }
+    os_lin_x11_pick_panel_pos(mons, nmon, root_w, root_h, has_ptr, ptr_x, ptr_y, has_act, act_x, act_y, pw, ph, out_x, out_y);
+}

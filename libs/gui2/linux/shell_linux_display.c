@@ -77,7 +77,10 @@ static void wl_ptr_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_su
     double inv_ui = (sh->ui_scale > 0.0f) ? (1.0 / (double)sh->ui_scale) : 1.0;
     sb_sh_push_ev(sh, (HostEvent){ .kind = GUI2_EV_MOVE, .a = (int32_t)lround(sh->ptr_x * inv_ui * 16.0), .b = (int32_t)lround(sh->ptr_y * inv_ui * 16.0), .t_ns = sb_sh_mono_ns() });
 }
-static void wl_ptr_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *sf) { (void)d;(void)p;(void)s;(void)sf; }
+static void wl_ptr_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *sf) {
+    (void)p;(void)s;(void)sf;
+    sb_sh_wl_scroll_reset(&((LinuxShell *)d)->wl_scroll);
+}
 static void wl_ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
     (void)p;(void)t; LinuxShell *sh = (LinuxShell *)d; sh->ptr_x = wl_fixed_to_double(x); sh->ptr_y = wl_fixed_to_double(y);
     double inv_ui = (sh->ui_scale > 0.0f) ? (1.0 / (double)sh->ui_scale) : 1.0;
@@ -90,17 +93,30 @@ static void wl_ptr_btn(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, ui
     if (btn == 272u) sb_sh_push_ev(sh, (HostEvent){ .kind = (st == WL_POINTER_BUTTON_STATE_PRESSED ? GUI2_EV_DOWN : GUI2_EV_UP),
                                                     .mods = mods, .a = (int32_t)lround(sh->ptr_x * inv_ui * 16.0), .b = (int32_t)lround(sh->ptr_y * inv_ui * 16.0), .t_ns = sb_sh_mono_ns() });
 }
-static void wl_ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t ax, wl_fixed_t v) {
-    (void)p;(void)t; LinuxShell *sh = (LinuxShell *)d;
-    if (ax == WL_POINTER_AXIS_VERTICAL_SCROLL) sb_sh_push_ev(sh, (HostEvent){ .kind = GUI2_EV_SCROLL, .b = (int32_t)(-wl_fixed_to_double(v) * 16.0), .t_ns = sb_sh_mono_ns() });
+static void wl_ptr_flush_scroll(LinuxShell *sh) {
+    int32_t dx16 = 0, dy16 = 0;
+    if (!sb_sh_wl_scroll_take(&sh->wl_scroll, &dx16, &dy16)) return;
+    uint32_t mods = sb_sh_normalize_mods(sb_sh_xkb_mods(sh->xkb_st));
+    sb_sh_push_ev(sh, (HostEvent){ .kind = GUI2_EV_SCROLL, .mods = mods, .a = dx16, .b = dy16, .t_ns = sb_sh_mono_ns() });
 }
-static void wl_ptr_frame(void *d, struct wl_pointer *p) { (void)d;(void)p; }
-static void wl_ptr_src(void *d, struct wl_pointer *p, uint32_t s) { (void)d;(void)p;(void)s; }
+static void wl_ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t ax, wl_fixed_t v) {
+    (void)t; LinuxShell *sh = (LinuxShell *)d;
+    sb_sh_wl_scroll_axis(&sh->wl_scroll, ax, wl_fixed_to_double(v));
+    if (p && wl_pointer_get_version(p) < WL_POINTER_FRAME_SINCE_VERSION) wl_ptr_flush_scroll(sh);
+}
+static void wl_ptr_frame(void *d, struct wl_pointer *p) { (void)p; wl_ptr_flush_scroll((LinuxShell *)d); }
+static void wl_ptr_src(void *d, struct wl_pointer *p, uint32_t s) { (void)p; sb_sh_wl_scroll_source(&((LinuxShell *)d)->wl_scroll, s); }
 static void wl_ptr_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) { (void)d;(void)p;(void)t;(void)a; }
-static void wl_ptr_disc(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d;(void)p;(void)a;(void)v; }
+static void wl_ptr_disc(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)p; sb_sh_wl_scroll_discrete(&((LinuxShell *)d)->wl_scroll, a, v); }
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+static void wl_ptr_val120(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)p; sb_sh_wl_scroll_value120(&((LinuxShell *)d)->wl_scroll, a, v); }
+#endif
 static const struct wl_pointer_listener ptr_l = {
     .enter = wl_ptr_enter, .leave = wl_ptr_leave, .motion = wl_ptr_motion, .button = wl_ptr_btn,
     .axis = wl_ptr_axis, .frame = wl_ptr_frame, .axis_source = wl_ptr_src, .axis_stop = wl_ptr_stop, .axis_discrete = wl_ptr_disc,
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+    .axis_value120 = wl_ptr_val120,
+#endif
 };
 
 static void wl_out_geom(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp, const char *mk, const char *md, int32_t tr) { (void)d;(void)o;(void)x;(void)y;(void)pw;(void)ph;(void)sp;(void)mk;(void)md;(void)tr; }
@@ -173,7 +189,11 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     LinuxShell *s = (LinuxShell *)d;
     if (strcmp(iface, wl_compositor_interface.name) == 0) s->wl_comp = wl_registry_bind(reg, name, &wl_compositor_interface, ver < 4 ? ver : 4);
     else if (strcmp(iface, xdg_wm_base_interface.name) == 0) { s->xdg_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2 ? ver : 2); xdg_wm_base_add_listener(s->xdg_base, &xdg_base_l, s); }
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 8 ? ver : 8); wl_seat_add_listener(s->wl_seat, &seat_l, s); }
+#else
     else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5); wl_seat_add_listener(s->wl_seat, &seat_l, s); }
+#endif
     else if (strcmp(iface, wl_output_interface.name) == 0 && !s->wl_out) { s->wl_out = wl_registry_bind(reg, name, &wl_output_interface, ver < 3 ? ver : 3); wl_output_add_listener(s->wl_out, &out_l, s); }
 }
 static void reg_rem(void *d, struct wl_registry *r, uint32_t n) { (void)d;(void)r;(void)n; }
@@ -181,6 +201,7 @@ static const struct wl_registry_listener reg_l = { .global = reg_global, .global
 
 static void wayland_destroy_window(LinuxShell *s) {
     s->rep_active = false;
+    sb_sh_wl_scroll_reset(&s->wl_scroll);
     if (s->gpu) gui2_linux_gpu_rebind_surface(s->gpu, NULL, s->w_pt, s->h_pt, s->scale);
     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
     if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
@@ -230,15 +251,15 @@ static bool wayland_create_window(LinuxShell *s) {
     if (!s->wl_dpy || !s->wl_comp || !s->xdg_base) return false;
     int sc_i = (int)roundf(s->base_scale > 0.0f ? s->base_scale : s->scale);
     if (sc_i < 1) sc_i = 1;
-    float ui_sc = s->ui_scale > 0.0f ? s->ui_scale : 1.0f;
-    int32_t phys_w = (int32_t)lroundf((float)s->w_pt * ui_sc);
-    int32_t phys_h = (int32_t)lroundf((float)s->h_pt * ui_sc);
-    if (phys_w < 16) phys_w = 16;
-    if (phys_h < 16) phys_h = 16;
     s->configured = false;
     s->wl_surf = wl_compositor_create_surface(s->wl_comp);
     if (!s->wl_surf) return false;
-    if (sc_i > 1 && wl_surface_get_version(s->wl_surf) >= 3) wl_surface_set_buffer_scale(s->wl_surf, sc_i);
+    uint32_t bs = (sc_i > 1 && wl_surface_get_version(s->wl_surf) >= 3) ? (uint32_t)sc_i : 1u;
+    if (bs > 1u) wl_surface_set_buffer_scale(s->wl_surf, (int32_t)bs);
+    int32_t phys_w = 0, phys_h = 0;
+    sb_sh_wayland_surface_dims(s->w_pt, s->h_pt, s->ui_scale, s->scale, bs, &phys_w, &phys_h, NULL, NULL);
+    if (phys_w < 16) phys_w = 16;
+    if (phys_h < 16) phys_h = 16;
     s->xdg_surf = xdg_wm_base_get_xdg_surface(s->xdg_base, s->wl_surf);
     if (!s->xdg_surf) { wayland_destroy_window(s); return false; }
     xdg_surface_add_listener(s->xdg_surf, &xdg_surf_l, s);
@@ -279,6 +300,7 @@ static void xcb_cleanup(LinuxShell *s) {
     s->xcb_win = 0;
     s->xcb_xkb_event_base = 0u;
     s->xcb_xkb_group = 0u;
+    s->xcb_kde_blur = XCB_ATOM_NONE;
     s->xcb_xkb_rules_atom = XCB_ATOM_NONE;
     s->xcb_xkb_rules_len = UINT16_MAX;
     sb_sh_xkb_cleanup(s);
@@ -353,62 +375,29 @@ static xcb_visualid_t find_xcb_argb32_visual(xcb_screen_t *scr) {
     return 0;
 }
 
-static void xcb_set_normal_hints(xcb_connection_t *c, xcb_window_t win,
-                                 int16_t x, int16_t y, uint32_t pw, uint32_t ph, bool with_pos) {
-    // ICCCM WM_NORMAL_HINTS (18 uint32s): PPosition (4) | PMinSize (16) | PMaxSize (32).
-    uint32_t h[18] = { 0 };
-    h[0] = (1u << 4) | (1u << 5) | (with_pos ? (1u << 2) : 0u);
-    if (with_pos) { h[1] = (uint32_t)(int32_t)x; h[2] = (uint32_t)(int32_t)y; }
-    h[5] = pw; h[6] = ph;
-    h[7] = pw; h[8] = ph;
-    xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, h);
-}
-
-static void xcb_compute_panel_pos(LinuxShell *s, uint16_t pw, uint16_t ph,
-                                  int32_t root_w, int32_t root_h, int16_t *out_x, int16_t *out_y) {
-    OsLinMonitor mons[16];
-    uint32_t nmon = os_lin_x11_monitors(s->xcb_conn, s->xcb_root, mons, 16u);
-    if (nmon == 0u && (root_w <= 0 || root_h <= 0)) {
-        xcb_get_geometry_reply_t *gr = xcb_get_geometry_reply(s->xcb_conn, xcb_get_geometry(s->xcb_conn, s->xcb_root), NULL);
-        if (gr) { root_w = gr->width; root_h = gr->height; free(gr); }
-    }
-    bool has_ptr = false, has_act = false;
-    int32_t ptr_x = 0, ptr_y = 0, act_x = 0, act_y = 0;
-    if (nmon > 1u) {
-        xcb_query_pointer_reply_t *pr = xcb_query_pointer_reply(s->xcb_conn, xcb_query_pointer(s->xcb_conn, s->xcb_root), NULL);
-        if (pr && pr->same_screen) { has_ptr = true; ptr_x = pr->root_x; ptr_y = pr->root_y; }
-        free(pr);
-        if (s->xcb_net_active != XCB_ATOM_NONE) {
-            xcb_get_property_reply_t *ar = xcb_get_property_reply(
-                s->xcb_conn, xcb_get_property(s->xcb_conn, 0, s->xcb_root, s->xcb_net_active, XCB_ATOM_WINDOW, 0, 1), NULL);
-            xcb_window_t aw = (ar && ar->format == 32 && xcb_get_property_value_length(ar) >= 4)
-                              ? *(const xcb_window_t *)xcb_get_property_value(ar) : XCB_NONE;
-            free(ar);
-            if (aw != XCB_NONE && aw != s->xcb_win) {
-                xcb_get_geometry_reply_t *ag = xcb_get_geometry_reply(s->xcb_conn, xcb_get_geometry(s->xcb_conn, aw), NULL);
-                xcb_translate_coordinates_reply_t *tr = ag ? xcb_translate_coordinates_reply(
-                    s->xcb_conn, xcb_translate_coordinates(s->xcb_conn, aw, s->xcb_root, 0, 0), NULL) : NULL;
-                if (ag && tr && tr->same_screen) {
-                    has_act = true;
-                    act_x = (int32_t)tr->dst_x + (int32_t)ag->width / 2;
-                    act_y = (int32_t)tr->dst_y + (int32_t)ag->height / 2;
-                }
-                free(tr);
-                free(ag);
-            }
-        }
-    }
-    os_lin_x11_pick_panel_pos(mons, nmon, root_w, root_h, has_ptr, ptr_x, ptr_y, has_act, act_x, act_y, pw, ph, out_x, out_y);
-}
-
 static void xcb_recenter_window(LinuxShell *s) {
     uint16_t pw = (uint16_t)lroundf((float)s->w_pt * s->scale);
     uint16_t ph = (uint16_t)lroundf((float)s->h_pt * s->scale);
     int16_t cx = 0, cy = 0;
-    xcb_compute_panel_pos(s, pw, ph, 0, 0, &cx, &cy);
-    if (pw >= 16u && ph >= 16u) xcb_set_normal_hints(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true);
+    sb_sh_xcb_compute_panel_pos(s->xcb_conn, s->xcb_root, s->xcb_win, s->xcb_net_active, pw, ph, 0, 0, &cx, &cy);
+    if (pw >= 16u && ph >= 16u) sb_sh_xcb_set_normal_hints(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true);
     uint32_t pos[2] = { (uint32_t)(int32_t)cx, (uint32_t)(int32_t)cy };
     xcb_configure_window(s->xcb_conn, s->xcb_win, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, pos);
+}
+
+static bool xcb_refresh_scale(LinuxShell *s) {
+    float next_base = sb_sh_x11_detect_scale(s->xcb_conn, s->xcb_root, getenv("SWITCHBLADE_SCALE"));
+    if (fabsf(next_base - s->base_scale) < 0.01f) return false;
+    s->base_scale = next_base;
+    s->scale = s->base_scale * (s->ui_scale > 0.0f ? s->ui_scale : 1.0f);
+    sb_sh_display_apply_size(s, true, false);
+    if (s->gpu && (s->headless || s->visible)) gui2_linux_gpu_resize(s->gpu, s->w_pt, s->h_pt, s->scale);
+    if (s->visible) {
+        uint64_t now = sb_sh_mono_ns();
+        sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = now });
+        sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_TICK, .a = GUI2_TICK_ANIMATION, .t_ns = now });
+    }
+    return true;
 }
 
 bool sb_sh_try_xcb(LinuxShell *s) {
@@ -418,18 +407,14 @@ bool sb_sh_try_xcb(LinuxShell *s) {
         if (s->xcb_conn) { xcb_disconnect(s->xcb_conn); s->xcb_conn = NULL; }
         return false;
     }
-    const char *env_sc = getenv("SWITCHBLADE_SCALE");
-    int sc_i = env_sc ? (int)gui2_parse_i64(env_sc, NULL) : 1;
-    if (sc_i < 1) sc_i = 1;
-    if (sc_i > 4) sc_i = 4;
-    s->base_scale = (float)sc_i;
-    s->scale = s->base_scale * (s->ui_scale > 0.0f ? s->ui_scale : 1.0f);
 
     const xcb_setup_t *setup = xcb_get_setup(s->xcb_conn);
     xcb_screen_iterator_t it = xcb_setup_roots_iterator(setup);
     for (int i = 0; i < scr_num; i++) xcb_screen_next(&it);
     xcb_screen_t *scr = it.data;
     s->xcb_root = scr->root;
+    s->base_scale = sb_sh_x11_detect_scale(s->xcb_conn, s->xcb_root, getenv("SWITCHBLADE_SCALE"));
+    s->scale = s->base_scale * (s->ui_scale > 0.0f ? s->ui_scale : 1.0f);
 
     // Initialize XKB, Compose, and the X11 XKB extension (group bits + live layout reload)
     // without adding any shared-library dependency beyond libxcb and libxkbcommon.
@@ -443,7 +428,8 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     uint16_t pw = (uint16_t)roundf((float)s->w_pt * s->scale);
     uint16_t ph = (uint16_t)roundf((float)s->h_pt * s->scale);
     int16_t cx = 0, cy = 0;
-    xcb_compute_panel_pos(s, pw, ph, scr->width_in_pixels, scr->height_in_pixels, &cx, &cy);
+    sb_sh_xcb_compute_panel_pos(s->xcb_conn, s->xcb_root, s->xcb_win, s->xcb_net_active,
+                                pw, ph, scr->width_in_pixels, scr->height_in_pixels, &cx, &cy);
 
     // Prefer 32-bit ARGB TrueColor visual for true transparent rounded squircle corners on X11 compositors
     xcb_visualid_t argb_vis = find_xcb_argb32_visual(scr);
@@ -520,11 +506,13 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     };
     xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, ws, XCB_ATOM_ATOM, 32, 2, states);
 
-    xcb_atom_t kde_blur = xcb_intern(s->xcb_conn, "_KDE_NET_WM_BLUR_BEHIND_REGION");
+    s->xcb_kde_blur = xcb_intern(s->xcb_conn, "_KDE_NET_WM_BLUR_BEHIND_REGION");
     uint32_t blur_rect[4] = { 0, 0, pw, ph };
-    xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, kde_blur, XCB_ATOM_CARDINAL, 32, 4, blur_rect);
+    if (s->xcb_kde_blur != XCB_ATOM_NONE) {
+        xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, s->xcb_kde_blur, XCB_ATOM_CARDINAL, 32, 4, blur_rect);
+    }
 
-    xcb_set_normal_hints(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true);
+    sb_sh_xcb_set_normal_hints(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true);
     s->xcb_wm_protocols = xcb_intern(s->xcb_conn, "WM_PROTOCOLS");
     s->xcb_wm_delete = xcb_intern(s->xcb_conn, "WM_DELETE_WINDOW");
     xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, s->xcb_wm_protocols, XCB_ATOM_ATOM, 32, 1, &s->xcb_wm_delete);
@@ -583,7 +571,7 @@ static void pump_xcb_events(LinuxShell *s) {
         } else if (s->xcb_xkb_event_base != 0u && rt == s->xcb_xkb_event_base) {
             sb_sh_xcb_xkb_handle_event(s, ev);
         } else if (s->xcb_randr_event_base != 0u && rt == s->xcb_randr_event_base) {
-            if (s->visible) { xcb_recenter_window(s); xcb_flush(s->xcb_conn); }
+            if (!xcb_refresh_scale(s) && s->visible) { xcb_recenter_window(s); xcb_flush(s->xcb_conn); }
         } else if (rt == XCB_MAPPING_NOTIFY) {
             xcb_mapping_notify_event_t *mn = (xcb_mapping_notify_event_t *)ev;
             if (mn->request == XCB_MAPPING_KEYBOARD || mn->request == XCB_MAPPING_MODIFIER) {
@@ -591,9 +579,12 @@ static void pump_xcb_events(LinuxShell *s) {
             }
         } else if (rt == XCB_PROPERTY_NOTIFY) {
             xcb_property_notify_event_t *pn = (xcb_property_notify_event_t *)ev;
-            if (pn->window == s->xcb_root && s->xcb_xkb_rules_atom != XCB_ATOM_NONE &&
-                pn->atom == s->xcb_xkb_rules_atom) {
-                sb_sh_xcb_xkb_reload(s, false);
+            if (pn->window == s->xcb_root) {
+                if (s->xcb_xkb_rules_atom != XCB_ATOM_NONE && pn->atom == s->xcb_xkb_rules_atom) {
+                    sb_sh_xcb_xkb_reload(s, false);
+                } else if (pn->atom == XCB_ATOM_RESOURCE_MANAGER) {
+                    (void)xcb_refresh_scale(s);
+                }
             }
         } else if (rt == XCB_KEY_PRESS) {
             xcb_key_press_event_t *kp = (xcb_key_press_event_t *)ev;
@@ -665,28 +656,43 @@ void sb_sh_display_hide(LinuxShell *s) {
     }
 }
 
-void sb_sh_display_apply_scale(LinuxShell *s) {
+void sb_sh_display_apply_size(LinuxShell *s, bool recenter, bool defer_commit) {
     if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn && s->xcb_win) {
         uint32_t vals[2] = {
             (uint32_t)lroundf((float)s->w_pt * s->scale),
             (uint32_t)lroundf((float)s->h_pt * s->scale),
         };
         if (vals[0] >= 16u && vals[1] >= 16u) {
-            xcb_set_normal_hints(s->xcb_conn, s->xcb_win, 0, 0, vals[0], vals[1], false);
+            sb_sh_xcb_set_normal_hints(s->xcb_conn, s->xcb_win, 0, 0, vals[0], vals[1], false);
             xcb_configure_window(s->xcb_conn, s->xcb_win, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, vals);
-            if (s->visible) xcb_recenter_window(s);
+            if (s->xcb_kde_blur != XCB_ATOM_NONE) {
+                uint32_t blur_rect[4] = { 0, 0, vals[0], vals[1] };
+                xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win,
+                                    s->xcb_kde_blur, XCB_ATOM_CARDINAL, 32, 4, blur_rect);
+            }
+            if (recenter && s->visible) xcb_recenter_window(s);
             xcb_flush(s->xcb_conn);
         }
     } else if (s->kind == GUI2_LINUX_SURFACE_WAYLAND && s->xdg_top && s->wl_surf) {
-        int32_t pw = (int32_t)lroundf((float)s->w_pt * s->ui_scale);
-        int32_t ph = (int32_t)lroundf((float)s->h_pt * s->ui_scale);
-        if (pw >= 16 && ph >= 16) {
-            xdg_toplevel_set_min_size(s->xdg_top, pw, ph);
-            xdg_toplevel_set_max_size(s->xdg_top, pw, ph);
-            wl_surface_commit(s->wl_surf);
-            if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+        int sc_i = (int)roundf(s->base_scale > 0.0f ? s->base_scale : 1.0f);
+        uint32_t bs = (sc_i > 1 && wl_surface_get_version(s->wl_surf) >= 3) ? (uint32_t)sc_i : 1u;
+        int32_t lw = 0, lh = 0;
+        sb_sh_wayland_surface_dims(s->w_pt, s->h_pt, s->ui_scale, s->scale, bs, &lw, &lh, NULL, NULL);
+        if (lw >= 16 && lh >= 16) {
+            xdg_toplevel_set_min_size(s->xdg_top, lw, lh);
+            xdg_toplevel_set_max_size(s->xdg_top, lw, lh);
+            // When defer_commit is true (sync_tx), the immediately following swapchain present
+            // commits the new min/max size atomically with the resized buffer.
+            if (!defer_commit) {
+                wl_surface_commit(s->wl_surf);
+                if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+            }
         }
     }
+}
+
+void sb_sh_display_apply_scale(LinuxShell *s) {
+    sb_sh_display_apply_size(s, true, false);
 }
 
 void sb_sh_display_flush_present(LinuxShell *s) {

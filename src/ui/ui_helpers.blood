@@ -262,6 +262,8 @@ priv const ICON_THUMB: u8 = 9
 /// A card thumbnail with the Switchblade mark while its bundled image is loading or unavailable.
 priv const ICON_APP_THUMB: u8 = 10
 priv const ICON_CONTACT: u8 = 11
+/// A GIF card thumbnail with a centered play glyph while its image is loading or unavailable.
+priv const ICON_GIF_THUMB: u8 = 12
 priv const ICON_OVERLAY: u8 = 128
 
 /// Push one `ui.ImageInst` with explicit normalized `(u0, v0, u1, v1)` UVs and opacity `alpha`.
@@ -326,7 +328,7 @@ priv fn uh_push_lit(mut text: std.bytes.Bytes, s: str) -> (u32, u32) {
 }
 
 /// Pre-present pass: syncs live camera & ready thumbs, and lowers Switchblade virtual `IconRun` kinds
-/// (`ICON_FOLDER`, `ICON_EXT`, `ICON_CAMERA_FEED`, `ICON_IMAGE_FILE`, `ICON_FAVICON`, `ICON_THUMB`, `ICON_APP_THUMB`, `ICON_CONTACT`)
+/// (`ICON_FOLDER`, `ICON_EXT`, `ICON_CAMERA_FEED`, `ICON_IMAGE_FILE`, `ICON_FAVICON`, `ICON_THUMB`, `ICON_APP_THUMB`, `ICON_CONTACT`, `ICON_GIF_THUMB`)
 /// into `libs/ui` native `IconRun`s and `ImageInst`s while keeping `render_launcher` 100% pure.
 priv fn materialize_host_media(
     host: u64,
@@ -362,14 +364,14 @@ priv fn materialize_host_media(
             let cw = ((dims >> 32) & 0xffff_ffff).to_u32()
             let ch = (dims & 0xffff_ffff).to_u32()
             encode_camera_feed(mut fb, rect, clip, cw, ch, ic.weight != 0, ic.rgba[0].to_f32() / 255.0)
-        } else if base == ICON_FAVICON || base == ICON_THUMB || base == ICON_APP_THUMB || base == ICON_IMAGE_FILE || base == ICON_CONTACT {
+        } else if base == ICON_FAVICON || base == ICON_THUMB || base == ICON_APP_THUMB || base == ICON_GIF_THUMB || base == ICON_IMAGE_FILE || base == ICON_CONTACT {
             let tv = text.view_of()
             let b0 = ic.byte_off.to_u64()
             let b1 = b0 + ic.byte_len.to_u64()
             let is_stage = base == ICON_IMAGE_FILE && (rect.w > 48.0 || rect.h > 48.0)
             let tkind = if base == ICON_FAVICON { switchblade_host.THUMB_FAVICON }
                 else if base == ICON_CONTACT { switchblade_host.THUMB_CONTACT }
-                else if base == ICON_THUMB || base == ICON_APP_THUMB { switchblade_host.THUMB_CARD }
+                else if base == ICON_THUMB || base == ICON_APP_THUMB || base == ICON_GIF_THUMB { switchblade_host.THUMB_CARD }
                 else if is_stage { switchblade_host.THUMB_PREVIEW }
                 else { switchblade_host.THUMB_MINI }
             let resolved: u64 = if host != 0 && ic.byte_len > 0 && b1 <= tv.len() {
@@ -382,7 +384,8 @@ priv fn materialize_host_media(
                     let fh = std.num.max((ph.to_f32() * sc).floor(), 1.0)
                     ui.Rect { x: (rect.x + (rect.w - fw) * 0.5).floor(), y: (rect.y + (rect.h - fh) * 0.5).floor(), w: fw, h: fh }
                 } else { rect }
-                encode_image_uv(mut fb, draw_r, clip, img_id, 0.0, 0.0, 1.0, 1.0, ov_flag, alpha_f)
+                let img_a: f32 = if base == ICON_GIF_THUMB { 1.0 } else { alpha_f }
+                encode_image_uv(mut fb, draw_r, clip, img_id, 0.0, 0.0, 1.0, 1.0, ov_flag, img_a)
             } else if base == ICON_CONTACT {
                 let (off, len) = uh_push_lit(mut text, "person.crop.circle")
                 let glyph = rect.inset(if rect.w > 20.0 { 4.0 } else { 2.5 })
@@ -391,6 +394,11 @@ priv fn materialize_host_media(
             } else if base == ICON_APP_THUMB {
                 let (off, len) = uh_push_lit(mut text, "switchblade.mark")
                 icons[w_ix] = ui.icon_run(rect, clip, off, len, rect.w, ui.ICON_SYMBOL | ov, 1, ic.rgba[0], ic.rgba[1], ic.rgba[2], a8)
+                w_ix = w_ix + 1
+            } else if base == ICON_GIF_THUMB {
+                let (off, len) = uh_push_lit(mut text, "play.rectangle.on.rectangle")
+                let glyph = ui.Rect { x: rect.x + rect.w * 0.5 - 14.0, y: rect.y + rect.h * 0.5 - 14.0, w: 28.0, h: 28.0 }
+                icons[w_ix] = ui.icon_run(glyph, clip, off, len, 22.0, ui.ICON_SYMBOL | ov, 0, ic.rgba[0], ic.rgba[1], ic.rgba[2], a8)
                 w_ix = w_ix + 1
             } else if base == ICON_FAVICON {
                 let (goff, glen) = uh_push_lit(mut text, "globe")

@@ -461,6 +461,49 @@ static void sanitize_tsv_inplace(char *s) {
     }
 }
 
+typedef struct {
+    const OsLinProcName *procs;
+    size_t               nprocs;
+    uint64_t            *seen_ids;
+    uint32_t             seen_n;
+    uint8_t             *buf;
+    size_t               cap;
+    size_t               off;
+} RunningAppsCtx;
+
+static bool running_app_visit(const char *full, const char *file_id, size_t file_id_len,
+                              const struct stat *st, void *ud) {
+    (void)st;
+    RunningAppsCtx *c = (RunningAppsCtx *)ud;
+    uint64_t id_hash = os_lin_fnv1a_bytes((const uint8_t *)file_id, file_id_len);
+    for (uint32_t si = 0; si < c->seen_n; si++) {
+        if (c->seen_ids[si] == id_hash) return true;
+    }
+    if (c->seen_n < 2048u) c->seen_ids[c->seen_n++] = id_hash;
+
+    OsLinAppTarget tgt;
+    if (!read_desktop_target(full, &tgt, true)) return true;
+    if (!os_lin_any_proc_matches_target(c->procs, c->nprocs, &tgt)) return true;
+
+    char desktop_id[256];
+    size_t dl = file_id_len - 8u;
+    if (dl >= sizeof(desktop_id)) dl = sizeof(desktop_id) - 1u;
+    memcpy(desktop_id, file_id, dl);
+    desktop_id[dl] = 0;
+    sanitize_tsv_inplace(desktop_id);
+
+    char canon[4096];
+    if (!realpath(full, canon)) snprintf(canon, sizeof(canon), "%s", full);
+    sanitize_tsv_inplace(canon);
+
+    int w = snprintf((char *)c->buf + c->off, c->cap - c->off, "%s\t%s\n", canon, desktop_id);
+    if (w > 0 && (size_t)w < c->cap - c->off) {
+        c->off += (size_t)w;
+        return true;
+    }
+    return false;
+}
+
 uint64_t os_lin_running_apps_from(const char *proc_root, const Gui2LinuxAppDir *dirs, int ndirs,
                                   uid_t uid, pid_t self_pid, uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0 || !dirs || ndirs <= 0) return 0;
@@ -470,54 +513,15 @@ uint64_t os_lin_running_apps_from(const char *proc_root, const Gui2LinuxAppDir *
     if (nprocs == 0) { free(procs); return 0; }
 
     uint64_t seen_ids[2048];
-    uint32_t seen_n = 0;
-    size_t off = 0;
+    RunningAppsCtx ctx = {
+        .procs = procs, .nprocs = nprocs, .seen_ids = seen_ids,
+        .buf = buf, .cap = (size_t)cap,
+    };
     for (int di = 0; di < ndirs; di++) {
-        DIR *d = opendir(dirs[di].dir);
-        if (!d) continue;
-        struct dirent *de;
-        while ((de = readdir(d)) != NULL) {
-            size_t nl = strlen(de->d_name);
-            if (nl <= 8u || de->d_name[0] == '.' || strcmp(de->d_name + nl - 8u, ".desktop") != 0) continue;
-            uint64_t id_hash = os_lin_fnv1a_bytes((const uint8_t *)de->d_name, nl);
-            bool dup = false;
-            for (uint32_t si = 0; si < seen_n; si++) {
-                if (seen_ids[si] == id_hash) { dup = true; break; }
-            }
-            if (dup) continue;
-            if (seen_n < 2048u) seen_ids[seen_n++] = id_hash;
-
-            char full[1024];
-            int fl = snprintf(full, sizeof(full), "%s/%s", dirs[di].dir, de->d_name);
-            if (fl <= 0 || (size_t)fl >= sizeof(full)) continue;
-            OsLinAppTarget tgt;
-            if (!read_desktop_target(full, &tgt, true)) continue;
-            if (!os_lin_any_proc_matches_target(procs, nprocs, &tgt)) continue;
-
-            char desktop_id[256];
-            size_t dl = nl - 8u;
-            if (dl >= sizeof(desktop_id)) dl = sizeof(desktop_id) - 1u;
-            memcpy(desktop_id, de->d_name, dl);
-            desktop_id[dl] = 0;
-            sanitize_tsv_inplace(desktop_id);
-
-            char canon[4096];
-            if (!realpath(full, canon)) snprintf(canon, sizeof(canon), "%s", full);
-            sanitize_tsv_inplace(canon);
-
-            int w = snprintf((char *)buf + off, (size_t)cap - off, "%s\t%s\n", canon, desktop_id);
-            if (w > 0 && (size_t)w < (size_t)cap - off) {
-                off += (size_t)w;
-            } else {
-                closedir(d);
-                free(procs);
-                return (uint64_t)off;
-            }
-        }
-        closedir(d);
+        if (!os_lin_walk_desktop_dir(dirs[di].dir, running_app_visit, &ctx)) break;
     }
     free(procs);
-    return (uint64_t)off;
+    return (uint64_t)ctx.off;
 }
 
 uint64_t switchblade_mac_running_apps(uint8_t *buf, uint64_t cap) {

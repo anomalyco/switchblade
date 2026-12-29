@@ -79,7 +79,17 @@ typedef struct {
     uint16_t port;
 } OsLinListenSock;
 
+#define OS_LIN_APP_SCAN_MAX_DEPTH 8
+#define OS_LIN_APP_SCAN_MAX_DIRS  256
+typedef bool (*OsLinDesktopVisitFn)(const char *full_path, const char *file_id, size_t file_id_len,
+                                    const struct stat *st, void *ctx);
+
+size_t   os_lin_unescape_desktop_string(const char *src, char *dst, size_t dst_sz);
+size_t   os_lin_parse_desktop_exec_argv_ex(const char *exec_line, const char *name, const char *icon,
+                                           const char *desktop_path, char *pool, size_t pool_sz,
+                                           char **argv, size_t max_args);
 size_t   os_lin_parse_desktop_exec_argv(const char *exec_line, char *pool, size_t pool_sz, char **argv, size_t max_args);
+bool     os_lin_walk_desktop_dir(const char *root_dir, OsLinDesktopVisitFn fn, void *ctx);
 void     os_lin_parse_exec_target(const char *exec_line, const char *wm_class, OsLinAppTarget *out);
 void     os_lin_exec_line_basename(const char *exec_line, char *out, size_t out_sz);
 bool     os_lin_is_generic_bin(const char *name);
@@ -96,8 +106,9 @@ uint16_t os_lin_find_pid_listen_port(const char *proc_root, uint64_t pid, const 
 // Shared X11 RandR 1.5 monitor query and panel placement (os_linux_wm.c, uses <xcb/xcbext.h> only).
 struct xcb_connection_t;
 typedef struct {
-    int32_t x, y, w, h;
-    bool    primary;
+    int32_t  x, y, w, h;
+    uint32_t w_mm, h_mm;
+    bool     primary;
 } OsLinMonitor;
 
 uint32_t os_lin_x11_monitors(struct xcb_connection_t *c, uint32_t root, OsLinMonitor *out, uint32_t max);

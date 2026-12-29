@@ -138,6 +138,13 @@ test "format_calc_number handles integers, decimals, trimming, and negative zero
     assert format_calc_number(-2.5) == "-2.5"
     assert format_calc_number(1000000000000000.0) == "1000000000000000"
     assert format_calc_number(-1000000000000000.0) == "-1000000000000000"
+    // Large sums and products hide IEEE 754 rounding noise past 14 significant digits.
+    assert calc_matches("728836.18 - 434.87", "728401.31", "728836.18 - 434.87")
+    assert calc_matches("1234567.89 + 0.01", "1234567.9", "1234567.89 + 0.01")
+    assert calc_matches("$8,245,045.98 + $1", "8245046.98", "$8,245,045.98 + $1")
+    assert calc_matches("19999.99 * 65", "1299999.35", "19999.99 * 65")
+    assert calc_matches("72883.18 - 434.87", "72448.31", "72883.18 - 434.87")
+    assert calc_matches("123456789012.34 + 0.01", "123456789012.35", "123456789012.34 + 0.01")
 }
 
 test "raw_value and struct equality match exact IEEE f64 result" {
@@ -259,6 +266,14 @@ test "math functions, constants, factorials, squared/cubed, and prefix words" {
     assert calc_matches("round(3.5)", "4", "round(3.5)")
     assert calc_matches("min(10, 3, 7)", "3", "min(10, 3, 7)")
     assert calc_matches("max(2, 9)", "9", "max(2, 9)")
+    assert calc_matches("max(100,200,50)", "200", "max(100,200,50)")
+    assert calc_matches("max(5,100,3)", "100", "max(5,100,3)")
+    assert calc_matches("max(100,200)", "200", "max(100,200)")
+    assert calc_matches("max(100, 200, 50)", "200", "max(100, 200, 50)")
+    assert calc_matches("min(100,200,50)", "50", "min(100,200,50)")
+    assert calc_matches("max(100,min(200,300))", "200", "max(100,min(200,300))")
+    assert calc_matches("max((1,000), 500)", "1000", "max((1,000), 500)")
+    assert calc_matches("sqrt(1,000,000)", "1000", "sqrt(1,000,000)")
     assert calc_matches("pi", "3.1415926536", "pi")
     assert calc_matches("π", "3.1415926536", "π")
     assert calc_matches("2π", "6.2831853072", "2π")

@@ -29,6 +29,7 @@ static int32_t         g_color_val;
 
 // Minimal stubs for shell/http symbols referenced by os_linux*.c.
 bool gui2_linux_shell_is_headless(uint64_t host) { (void)host; return g_headless; }
+uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) { (void)host; (void)h_pt; (void)sync_tx; return 1uLL; }
 void gui2_linux_shell_post_menu(uint64_t host, int32_t menu_id, int32_t val) {
     (void)host;
     if (menu_id == GUI2_MENU_SCREEN_OCR_READY) {

@@ -1640,14 +1640,21 @@ static bool sbw_decode_thumb(uint64_t kind, const uint8_t *spec, uint32_t spec_l
     uint32_t limit = (kind == SWITCHBLADE_THUMB_PREVIEW) ? 1536u
                    : (kind == SWITCHBLADE_THUMB_CARD) ? (mx * 2u < 256u ? 256u : (mx * 2u > 1024u ? 1024u : mx * 2u))
                    : 128u;
-    if (sbw_wide_is_image(w)) {
+    bool is_img = sbw_wide_is_image(w);
+    if (is_img) {
+        // Match thumb_mac.m: missing image/GIF paths yield no thumbnail so callers draw their
+        // placeholder instead of an upscaled SHGFI_USEFILEATTRIBUTES shell association icon.
+        if (GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) {
+            free(w);
+            return false;
+        }
         src = sbw_wic_decode_wide(w, limit, &sw, &sh);
     }
     if (!src) {
         uint32_t want = (kind == SWITCHBLADE_THUMB_PREVIEW) ? 1024u : (mx > 512u ? 512u : mx);
         if (want < 128u) want = 128u;
         if (!sbw_missing_app_bundle(w)) (void)sbw_shell_image_wide(w, false, want, want, &src, &sw, &sh);
-        if (!src) (void)sbw_icon_fallback_rgba(spec, spec_len, w, want, want, &src, &sw, &sh);
+        if (!src && !is_img) (void)sbw_icon_fallback_rgba(spec, spec_len, w, want, want, &src, &sw, &sh);
     }
     free(w);
     if (!src || sw == 0u || sh == 0u) { free(src); return false; }
@@ -1693,6 +1700,14 @@ static bool sbw_decode_thumb(uint64_t kind, const uint8_t *spec, uint32_t spec_l
     *out_h = ph;
     return true;
 }
+
+#ifdef ICONS_WIN_TEST_HOOKS
+bool sbw_test_decode_thumb(uint64_t kind, const uint8_t *spec, uint32_t spec_len,
+                           uint16_t req_pw, uint16_t req_ph,
+                           uint8_t **out_rgba, uint16_t *out_w, uint16_t *out_h) {
+    return sbw_decode_thumb(kind, spec, spec_len, req_pw, req_ph, 0u, 1.0f, out_rgba, out_w, out_h);
+}
+#endif
 
 static bool sbw_decode_job(const SbwJob *job, uint8_t **out_rgba, uint16_t *out_w, uint16_t *out_h) {
     return sbw_decode_thumb(job->kind, job->spec, job->spec_len, job->pw, job->ph, job->rad, job->scale,
@@ -2110,9 +2125,13 @@ static bool sbw_render_icon_kind(uint8_t kind, uint8_t weight, const uint8_t *st
         uint32_t limit = mx * 2u;
         if (limit < 256u) limit = 256u;
         if (limit > 2048u) limit = 2048u;
-        if (sbw_wide_is_image(w)) src = sbw_wic_decode_wide(w, limit, &sw, &sh);
+        bool is_img = sbw_wide_is_image(w);
+        if (is_img) {
+            if (GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) { free(w); return false; }
+            src = sbw_wic_decode_wide(w, limit, &sw, &sh);
+        }
         if (!src) (void)sbw_shell_image_wide(w, false, pw, ph, &src, &sw, &sh);
-        if (!src) (void)sbw_icon_fallback_rgba(str, slen, w, pw, ph, &src, &sw, &sh);
+        if (!src && !is_img) (void)sbw_icon_fallback_rgba(str, slen, w, pw, ph, &src, &sw, &sh);
         free(w);
         if (!src) return false;
         double radius = (kind == GUI2_ICON_THUMB && size_milli > 0u)

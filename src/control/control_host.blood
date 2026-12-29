@@ -240,13 +240,17 @@ priv fn cli_is_subcommand_word(w: str) -> bool {
     }
 }
 
+/// Strip `--socket PATH` before `<command>` (including right after `ctl`, or after `mcp` which
+/// takes no positional arguments) so literal `--socket` tokens inside subcommand arguments such
+/// as `search` queries and `snippets add` bodies stay intact.
 priv fn cli_strip_socket_flag(args: Vec<str>) -> (str, Vec<str>, bool) {
     let sock = ""
     let rest: Vec<str> = []
     let missing = false
+    let accept_flag = true
     let i: u64 = 0
     while i < args.len() {
-        if args[i] == "--socket" {
+        if accept_flag && args[i] == "--socket" {
             if i + 1 < args.len() {
                 sock = args[i + 1].clone()
                 i = i + 2
@@ -255,7 +259,13 @@ priv fn cli_strip_socket_flag(args: Vec<str>) -> (str, Vec<str>, bool) {
                 i = i + 1
             }
         } else {
-            rest.push(args[i].clone())
+            let tok = args[i]
+            let keep_open = (rest.len() == 0 && (tok == "ctl" || tok == "mcp"))
+                || (rest.len() == 1 && rest[0] == "ctl" && tok == "mcp")
+            if accept_flag && !keep_open {
+                accept_flag = false
+            }
+            rest.push(tok.clone())
             i = i + 1
         }
     }

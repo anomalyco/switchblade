@@ -4,7 +4,7 @@
 
 uint64_t blood_ui_capabilities(void) { return UI_CAP_ICONS | UI_CAP_GLASS | UI_CAP_UI_SCALE; }
 uint64_t blood_ui_set_window_level(uint64_t host, uint64_t level) { (void)host; (void)level; return 0; }
-void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) { (void)host; (void)w_pt; (void)h_pt; }
+void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) { gui2_linux_shell_set_logical_size(host, w_pt, h_pt); }
 uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
     (void)host; (void)out; (void)out_cap;
     return 0;

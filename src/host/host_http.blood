@@ -272,10 +272,32 @@ priv fn http_url_encode(s: str) -> str {
     bytes_into_str(out)
 }
 
-/// Open an OpenCode session cross-platform via its `opencode://session/<sid>` deep link.
-priv fn oc_open_session(sid: str) needs { Shell } {
-    if !oc_sid_is_valid(sid) { return () }
-    open_url("opencode://session/$sid")
+/// Open an OpenCode session via its `opencode://session/<sid>` deep link, or on Linux CLI-only
+/// installs via `opencode --session <sid>` in a terminal. Returns false when nothing could launch.
+priv fn oc_open_session(sid: str) -> bool needs { Shell } {
+    if !oc_sid_is_valid(sid) { return false }
+    if host_is_linux() { return oc_open_session_linux(sid) }
+    open_url_opened("opencode://session/$sid")
+}
+
+priv fn app_oc_report_open_failed(mut st: LauncherState, host: HostHandle, sid: str, now_ns: u64) needs { Clipboard } {
+    let cmd = "opencode --session $sid"
+    host_write_clipboard(host, cmd)
+    app_set_toast(mut st, "No opencode:// handler found; copied '$cmd'", now_ns)
+}
+
+/// Drain queued `LaunchOpenCode` requests now, copying the CLI command and showing a toast on failure.
+priv fn app_oc_flush_launches(mut st: LauncherState, host: HostHandle, now_ns: u64) -> bool needs { Shell, Clipboard } {
+    if st.live.http.oc_pending_launches.len() == 0 { return true }
+    let launches = std.mem.take(mut st.live.http.oc_pending_launches)
+    let all_ok = true
+    for sid in launches {
+        if !oc_open_session(sid) {
+            app_oc_report_open_failed(mut st, host, sid, now_ns)
+            all_ok = false
+        }
+    }
+    all_ok
 }
 
 /// Start a locally installed OpenCode app or detached `opencode serve --service` (never via a shell).
@@ -365,17 +387,40 @@ priv fn app_oc_run_effects(mut http: HttpRouter, host: HostHandle, move effs: Ve
 }
 
 priv fn app_oc_flush(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    if st.live.http.oc.pending_records.len() > 0 {
-        let evs = oc_net_drain(mut st.live.http.oc)
-        if evs.len() > 0 {
-            app_apply_opencode_ready(mut st, host, evs, now_ns)
-        }
-    }
+    let failed_launches: Vec<str> = []
     if st.live.http.oc_pending_launches.len() > 0 {
         let launches = std.mem.take(mut st.live.http.oc_pending_launches)
         for sid in launches {
-            oc_open_session(sid)
+            if !oc_open_session(sid) {
+                failed_launches.push(sid.clone())
+            }
         }
+    }
+    if st.live.http.oc.pending_records.len() > 0 {
+        let evs = oc_net_drain(mut st.live.http.oc)
+        if evs.len() > 0 {
+            if failed_launches.len() == 0 {
+                app_apply_opencode_ready(mut st, host, evs, now_ns)
+            } else {
+                // Keep Chat visible when launching OpenCode failed so the user sees the fallback toast,
+                // while still recording the server-side graduation in the session switcher.
+                let kept: Vec<OcEvent> = []
+                for ev in move evs {
+                    if ev is OcEvent.Graduated { sid, title, dir_base } && occ_has_str(failed_launches, sid) {
+                        let upd_ms = chat_next_graduated_ms(st.live.oc_sessions)
+                        let _ = oc_sessions_upsert_graduated(mut st.live.oc_sessions, sid, title, dir_base, upd_ms)
+                    } else {
+                        kept.push(ev)
+                    }
+                }
+                if kept.len() > 0 {
+                    app_apply_opencode_ready(mut st, host, kept, now_ns)
+                }
+            }
+        }
+    }
+    for sid in failed_launches {
+        app_oc_report_open_failed(mut st, host, sid, now_ns)
     }
     if st.live.http.oc_pending_start {
         st.live.http.oc_pending_start = false

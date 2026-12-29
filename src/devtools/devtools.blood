@@ -193,9 +193,9 @@ priv fn fmt_delta_short(secs: i64) -> str {
 
 priv fn eval_jwt(trimmed: str, now_s: i64) -> Option<DevToolAnswer> {
     let jwt = jwt_decode_parts(trimmed) ?? return .None
-    let exp_s = match json_u64_coerce(jwt.payload, "exp") {
+    let exp_s = match json_numeric_date_i64(jwt.payload, "exp") {
         .Some(e) => {
-            let diff = e.to_i64() - now_s
+            let diff = e - now_s
             if diff >= 0 { "Expires in ${fmt_delta_short(diff)}" } else { "Expired ${fmt_delta_short(diff)} ago" }
         }
         .None => "No exp claim"

@@ -1,0 +1,104 @@
+/// Regression tests for MCP/ctl quicklink partial updates and CLI `--socket` flag positioning.
+namespace switchblade
+
+test "MCP and raw ctl quicklinks.add preserve omitted fields when updating via orig_keyword" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ql_partial")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let iso_home = resolve_store_home("/Users/demo", tmp)
+
+            let create = ctl_req_json("quicklinks.add", CtlQuicklinkAddArgs {
+                keyword: "desk",
+                url: "https://example.invalid/a?q={query}",
+                name: "Help Desk",
+                symbol: "star",
+                app: "Firefox",
+            })
+            assert ctl_response_is_ok(ctl_dispatch_offline(iso_home, create))
+
+            // Updating only the URL via MCP keeps name, symbol, and app.
+            let mcp_upd = mcp_handle_line(
+                iso_home,
+                "",
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_quicklinks_add\",\"arguments\":{\"keyword\":\"desk\",\"orig_keyword\":\"desk\",\"url\":\"https://example.invalid/b?q={query}\"}}}",
+            ) ?? ""
+            assert mcp_upd.contains("\"isError\":false")
+            let after_mcp = ctl_find_quicklink(merge_quicklinks_tsv(load_quicklinks_tsv_raw(iso_home)), "desk")
+            assert after_mcp is .Some
+            if after_mcp is .Some(q) {
+                assert q.url == "https://example.invalid/b?q={query}"
+                assert q.name == "Help Desk"
+                assert q.symbol == "star"
+                assert q.app == "Firefox"
+            }
+
+            // Raw ctl JSON renaming via orig_keyword with null/omitted optionals also preserves them.
+            let raw_ren = ctl_dispatch_offline(
+                iso_home,
+                "{\"op\":\"quicklinks.add\",\"keyword\":\"help\",\"orig_keyword\":\"desk\",\"url\":\"https://example.invalid/c?q={query}\",\"symbol\":null}",
+            )
+            assert ctl_response_is_ok(raw_ren)
+            let after_ren = ctl_find_quicklink(merge_quicklinks_tsv(load_quicklinks_tsv_raw(iso_home)), "help")
+            assert after_ren is .Some
+            if after_ren is .Some(q) {
+                assert q.url == "https://example.invalid/c?q={query}"
+                assert q.name == "Help Desk"
+                assert q.symbol == "star"
+                assert q.app == "Firefox"
+            }
+
+            // Explicitly supplied values (including empty app to clear it) still apply.
+            let mcp_set = mcp_handle_line(
+                iso_home,
+                "",
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_quicklinks_add\",\"arguments\":{\"keyword\":\"help\",\"orig_keyword\":\"help\",\"url\":\"https://example.invalid/d\",\"name\":\"Support\",\"symbol\":\"bolt\",\"app\":\"\"}}}",
+            ) ?? ""
+            assert mcp_set.contains("\"isError\":false")
+            let after_set = ctl_find_quicklink(merge_quicklinks_tsv(load_quicklinks_tsv_raw(iso_home)), "help")
+            assert after_set is .Some
+            if after_set is .Some(q) {
+                assert q.url == "https://example.invalid/d"
+                assert q.name == "Support"
+                assert q.symbol == "bolt"
+                assert q.app == ""
+            }
+        }
+    }
+}
+
+test "cli_strip_socket_flag keeps literal --socket inside subcommand arguments" {
+    let (s1, r1, m1) = cli_strip_socket_flag(["ctl", "--socket", "/tmp/a.sock", "snippets", "add", ";kk", "Note", "switchblade", "ctl", "--socket", "/tmp/x.sock", "mode", "timers"])
+    assert s1 == "/tmp/a.sock" && !m1
+    assert r1 == ["ctl", "snippets", "add", ";kk", "Note", "switchblade", "ctl", "--socket", "/tmp/x.sock", "mode", "timers"]
+
+    let (s2, r2, m2) = cli_strip_socket_flag(["ctl", "search", "curl", "--socket", "/tmp/dev.sock"])
+    assert s2 == "" && !m2
+    assert r2 == ["ctl", "search", "curl", "--socket", "/tmp/dev.sock"]
+
+    let (s3, r3, m3) = cli_strip_socket_flag(["ctl", "search", "--socket"])
+    assert s3 == "" && !m3
+    assert r3 == ["ctl", "search", "--socket"]
+
+    let (s4, r4, m4) = cli_strip_socket_flag(["--socket", "/tmp/a.sock", "ctl", "status"])
+    assert s4 == "/tmp/a.sock" && !m4 && r4 == ["ctl", "status"]
+
+    let (s5, r5, m5) = cli_strip_socket_flag(["mcp", "--socket", "/tmp/m.sock"])
+    assert s5 == "/tmp/m.sock" && !m5 && r5 == ["mcp"]
+
+    let (s6, r6, m6) = cli_strip_socket_flag(["ctl", "--socket"])
+    assert s6 == "" && m6 && r6 == ["ctl"]
+
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ctl_sock_lit")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let iso_home = resolve_store_home("/Users/demo", tmp)
+            assert save_snippets_tsv_raw(iso_home, "SWITCHBLADE_SNIPPETS_V1\n", .None)
+            assert cli_try_run_subcommand(["ctl", "snippets", "add", ";kk", "Note", "run", "switchblade", "--socket", "/tmp/nonexistent-sb.sock", "status"], iso_home) is .Some(0)
+            let listed = ctl_dispatch_offline(iso_home, "{\"op\":\"snippets.list\"}")
+            assert listed.contains("run switchblade --socket /tmp/nonexistent-sb.sock status")
+            assert cli_try_run_subcommand(["ctl", "search", "curl", "--socket", "/tmp/nonexistent-sb.sock"], iso_home) is .Some(0)
+        }
+    }
+}

@@ -291,7 +291,8 @@ test "an empty Thesaurus drops Look Up and Copy from the footer" {
     let empty = DictState { tab: DictTab.Thesaurus, entry: dict_demo_lookup("pansy") }
     assert dict_flat_pills(empty.entry).len() == 0
     let labels = [h.label.clone() for h in dict_footer_hints(empty)]
-    assert labels.len() == 2 && labels[0] == "Tab" && labels[1] == "Actions"
+    let tab_lbl = if std.os.windows() { "Section" } else { "Tab" }
+    assert labels.len() == 2 && labels[0] == tab_lbl && labels[1] == "Actions"
     let full = DictState { tab: DictTab.Thesaurus, entry: dict_demo_lookup("ephemeral") }
     let full_labels = [h.label.clone() for h in dict_footer_hints(full)]
     assert full_labels.len() == 4 && full_labels[0] == "Look Up" && full_labels[1] == "Copy"
@@ -522,7 +523,7 @@ test "Root preview Idle row prompts Enter instead of claiming a miss" {
 }
 
 test "Root query context never schedules a network lookup for an uncached define" {
-    provide { AppTest } {
+    provide { AppTest, std.sys.Clock.Fixed } {
         let st = test_launcher(ViewMode.Root, false)
         let ctx = app_build_root_query_ctx(st, "define zzqxvbnmqwer", SearchScope.Root, 10, 1000, DevToolMemo {})
         assert !ctx.dict_loading
@@ -536,9 +537,10 @@ test "Root query context never schedules a network lookup for an uncached define
 test "Dictionary footer hides Copy Origin and Copy Def when the entry has no text for them" {
     let bare = DictEntry { status: DictStatus.Ready, headword: "bare" }
     let etym_empty = [h.label.clone() for h in dict_footer_hints(DictState { tab: DictTab.Etymology, entry: bare.clone() })]
-    assert etym_empty.len() == 2 && etym_empty[0] == "Tab" && etym_empty[1] == "Actions"
+    let tab_lbl = if std.os.windows() { "Section" } else { "Tab" }
+    assert etym_empty.len() == 2 && etym_empty[0] == tab_lbl && etym_empty[1] == "Actions"
     let def_empty = [h.label.clone() for h in dict_footer_hints(DictState { tab: DictTab.Definitions, entry: bare })]
-    assert def_empty.len() == 2 && def_empty[0] == "Tab" && def_empty[1] == "Actions"
+    assert def_empty.len() == 2 && def_empty[0] == tab_lbl && def_empty[1] == "Actions"
 
     let full = DictEntry {
         status: DictStatus.Ready,
@@ -625,5 +627,56 @@ test "dictionary drill and back resync query caret metrics" {
         assert dict_demo_lookup("switchblade").status is DictStatus.Ready
         assert dict_demo_lookup("blood").status is DictStatus.Ready
         assert dict_demo_lookup("anomaly").status is DictStatus.Ready
+    }
+}
+
+priv layer LookupStaleTest: Lookup {
+    fn dict_lookup(query: str) -> str { let _ = query; "" }
+    fn dict_request(host: HostHandle, query: str) -> bool { let _ = host; query == "na" }
+    fn dict_read(host: HostHandle) -> str {
+        let _ = host
+        "DICT_V1\tOK\tWiktionary · Datamuse\nHEAD\tna\t\t\t\nPOS\tadverb\t\nDEF\t1\t0\t\tNot.\t\t\n"
+    }
+    fn emoji_semantic_init(host: HostHandle, tsv: str) -> bool { let _ = host; let _ = tsv; false }
+    fn emoji_semantic_query(host: HostHandle, query: str) -> str { let _ = host; let _ = query; "" }
+    fn ocr_image(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
+    fn ocr_worker(path: str, join_newline: bool) -> u8 { let _ = path; let _ = join_newline; 1 }
+    fn ocr_drain(host: HostHandle) -> Vec<str> { let _ = host; [] }
+    fn screen_ocr(host: HostHandle) -> bool { let _ = host; false }
+    fn screen_ocr_read(host: HostHandle) -> str { let _ = host; "" }
+    fn screenshots_search(host: HostHandle, seq: u64, query: str) -> bool { let _ = host; let _ = seq; let _ = query; false }
+    fn screenshots_read(host: HostHandle) -> str { let _ = host; "" }
+}
+
+test "refused Root and Dictionary lookups become Miss and ignore stale replies" {
+    provide { std.sys.Host, AppTest } {
+        provide { LookupStaleTest } {
+            let host = HostHandle { raw: 1 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.Linux
+            app_set_query_plain(mut st, "define na")
+            app_dict_prepare_root(mut st, host)
+            assert st.dict.root_loading && st.dict.root_entry.status is DictStatus.Loading
+
+            // Host refuses the next word: must switch to Miss immediately and drop the stale "na" reply.
+            app_set_query_plain(mut st, "define na/bad")
+            app_dict_prepare_root(mut st, host)
+            assert !st.dict.root_loading
+            assert st.dict.root_entry.status is DictStatus.Miss
+            assert st.dict.root_entry.headword == "na/bad"
+            app_dict_on_ready(mut st, mut vs, host)
+            assert st.dict.root_entry.status is DictStatus.Miss
+            assert st.dict.root_entry.headword == "na/bad"
+
+            // Same guard in Dictionary mode on Linux.
+            let dst = test_launcher(ViewMode.Dictionary, false)
+            dst.platform = Platform.Linux
+            app_dict_lookup(mut dst, host, "na/bad", search: true)
+            assert dst.dict.entry.status is DictStatus.Miss
+            app_dict_on_ready(mut dst, mut vs, host)
+            assert dst.dict.entry.status is DictStatus.Miss
+            assert dst.dict.entry.headword == "na/bad"
+        }
     }
 }

@@ -40,6 +40,9 @@ void switchblade_win_icon_free(void *p);
 void switchblade_win_icons_shutdown(void);
 bool sbw_test_url_icon_wide(const wchar_t *path, uint32_t want,
                             uint8_t **out, uint32_t *ow, uint32_t *oh, bool *out_unsafe);
+bool sbw_test_decode_thumb(uint64_t kind, const uint8_t *spec, uint32_t spec_len,
+                           uint16_t req_pw, uint16_t req_ph,
+                           uint8_t **out_rgba, uint16_t *out_w, uint16_t *out_h);
 
 typedef struct UiWinIconAtlas UiWinIconAtlas;
 typedef struct UiWinIconTile {
@@ -312,6 +315,25 @@ int main(void) {
         }
         DeleteFileW(url_path);
         printf("  .url IconFile= safety ok\n");
+    }
+
+    // Missing image/GIF thumbnails must return false instead of falling back to a shell file-type icon.
+    {
+        const char *missing_gif = "C:\\nonexistent-switchblade-test\\demo-missing.gif";
+        uint8_t *rgba = NULL;
+        uint16_t tw = 0u, th = 0u;
+        assert(!sbw_test_decode_thumb(3u /* THUMB_CARD */, (const uint8_t *)missing_gif,
+                                      (uint32_t)strlen(missing_gif), 160u, 100u, &rgba, &tw, &th));
+        assert(rgba == NULL);
+        assert(!sbw_test_decode_thumb(4u /* THUMB_PREVIEW */, (const uint8_t *)missing_gif,
+                                      (uint32_t)strlen(missing_gif), 320u, 240u, &rgba, &tw, &th));
+        assert(rgba == NULL);
+        const char *vamp = "assets/icons/vamp.png";
+        assert(sbw_test_decode_thumb(3u /* THUMB_CARD */, (const uint8_t *)vamp,
+                                     (uint32_t)strlen(vamp), 64u, 64u, &rgba, &tw, &th));
+        assert(rgba != NULL && tw == 64u && th == 64u);
+        switchblade_win_icon_free(rgba);
+        printf("  missing image thumb returns false ok\n");
     }
 
     switchblade_win_icons_shutdown();
