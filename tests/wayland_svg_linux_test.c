@@ -292,7 +292,86 @@ static void test_svg_rsvg_and_fallback(void) {
            sb_icon_rsvg_enabled(getenv("SWITCHBLADE_LIBRSVG")) ? "yes" : "no");
 }
 
+static void test_focus_blur_debounce(void) {
+    const uint64_t ms = 1000000uLL;
+    const uint64_t shown = 1000uLL * ms;
+    SbFocusBlur fb;
+    sb_sh_focus_reset(&fb);
+
+    // 1. Show (e.g. configure without ACTIVATED): stray leave before enter never blurs.
+    sb_sh_focus_on_leave(&fb, shown + 800uLL * ms, true, true, shown);
+    assert(!fb.blur_pending);
+    assert(!sb_sh_focus_take_blur(&fb, shown + 2000uLL * ms, true, true));
+
+    // 2. First wl-paste during post-summon refresh (inside 250 ms grace window) is ignored.
+    sb_sh_focus_on_enter(&fb);
+    assert(fb.has_focus);
+    sb_sh_focus_on_leave(&fb, shown + 100uLL * ms, true, true, shown);
+    assert(!fb.has_focus && !fb.blur_pending);
+    assert(!sb_sh_focus_take_blur(&fb, shown + 500uLL * ms, true, true));
+    // Clock edge case: now_ns <= shown_at_ns does not underflow.
+    sb_sh_focus_on_enter(&fb);
+    sb_sh_focus_on_leave(&fb, shown, true, true, shown);
+    assert(!fb.blur_pending);
+    sb_sh_focus_on_enter(&fb);
+    sb_sh_focus_on_leave(&fb, shown - 10uLL * ms, true, true, shown);
+    assert(!fb.blur_pending);
+    // Exact grace boundary (250 ms) is still inside grace.
+    sb_sh_focus_on_enter(&fb);
+    sb_sh_focus_on_leave(&fb, shown + SB_BLUR_SHOW_GRACE_NS, true, true, shown);
+    assert(!fb.blur_pending);
+
+    // 3. Same-batch leave->enter at ~800 ms (750 ms visible clipboard poll spawning wl-paste
+    //    on GNOME/Mutter, including triple inspect/read/TOCTOU-inspect calls) cancels blur.
+    sb_sh_focus_on_enter(&fb);
+    for (int i = 0; i < 3; i++) {
+        sb_sh_focus_on_leave(&fb, shown + 800uLL * ms, true, true, shown);
+        assert(fb.blur_pending);
+        sb_sh_focus_on_enter(&fb);
+        assert(!fb.blur_pending && fb.has_focus);
+    }
+    assert(!sb_sh_focus_take_blur(&fb, shown + 800uLL * ms, true, true));
+    assert(!sb_sh_focus_take_blur(&fb, shown + 1200uLL * ms, true, true));
+
+    // 4. Next-frame enter within debounce window cancels blur and clamp_wait_ms bounds poll.
+    sb_sh_focus_on_leave(&fb, shown + 800uLL * ms, true, true, shown);
+    assert(sb_sh_focus_clamp_wait_ms(&fb, shown + 800uLL * ms, 750) == 150);
+    assert(sb_sh_focus_clamp_wait_ms(&fb, shown + 800uLL * ms, 8) == 8);
+    assert(!sb_sh_focus_take_blur(&fb, shown + 830uLL * ms, true, true));
+    sb_sh_focus_on_enter(&fb);
+    assert(sb_sh_focus_clamp_wait_ms(&fb, shown + 830uLL * ms, 750) == 750);
+    assert(!sb_sh_focus_take_blur(&fb, shown + 1000uLL * ms, true, true));
+
+    // 5. Main-thread stall past deadline: enter drained before take_blur still cancels blur.
+    sb_sh_focus_on_leave(&fb, shown + 800uLL * ms, true, true, shown);
+    sb_sh_focus_on_enter(&fb);
+    assert(!sb_sh_focus_take_blur(&fb, shown + 1050uLL * ms, true, true));
+
+    // 6. Real focus loss fires once at the debounce deadline.
+    sb_sh_focus_on_leave(&fb, shown + 800uLL * ms, true, true, shown);
+    assert(!sb_sh_focus_take_blur(&fb, shown + 949uLL * ms, true, true));
+    assert(sb_sh_focus_clamp_wait_ms(&fb, shown + 949uLL * ms, 750) == 1);
+    assert(sb_sh_focus_clamp_wait_ms(&fb, shown + 960uLL * ms, 750) == 1);
+    assert(sb_sh_focus_take_blur(&fb, shown + 950uLL * ms, true, true));
+    assert(!sb_sh_focus_take_blur(&fb, shown + 951uLL * ms, true, true));
+
+    // 7. Pending blur clears on hide, non-daemon mode, and reset (re-show).
+    sb_sh_focus_on_enter(&fb);
+    sb_sh_focus_on_leave(&fb, shown + 800uLL * ms, false, true, shown);
+    assert(!fb.blur_pending);
+    sb_sh_focus_on_enter(&fb);
+    sb_sh_focus_on_leave(&fb, shown + 800uLL * ms, true, true, shown);
+    assert(!sb_sh_focus_take_blur(&fb, shown + 1000uLL * ms, true, false));
+    assert(!fb.blur_pending);
+    sb_sh_focus_on_enter(&fb);
+    sb_sh_focus_on_leave(&fb, shown + 800uLL * ms, true, true, shown);
+    sb_sh_focus_reset(&fb);
+    assert(!fb.has_focus && !fb.blur_pending);
+    assert(!sb_sh_focus_take_blur(&fb, shown + 1000uLL * ms, true, true));
+}
+
 int main(void) {
+    test_focus_blur_debounce();
     test_layer_shell_gating();
     test_fractional_scale_pick();
     test_fractional_surface_dims();

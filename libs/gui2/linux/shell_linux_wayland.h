@@ -5,6 +5,7 @@
 #include "shell_linux_internal.h"
 #include "shell_linux_wayland_proto.h"
 #include <math.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -228,4 +229,33 @@ static inline void sb_sh_wl_destroy_ext_globals(LinuxShell *s) {
     if (s->wl_layer_shell) { sb_zwlr_layer_shell_v1_destroy(s->wl_layer_shell); s->wl_layer_shell = NULL; }
     if (s->wl_shm) { wl_shm_destroy(s->wl_shm); s->wl_shm = NULL; }
     s->wl_layer_shell_ver = 0u;
+}
+
+// Non-blocking drain of already-readable Wayland events so a queued wl_keyboard.enter
+// cancels a due pending blur even if the main thread stalled past SB_BLUR_DEBOUNCE_NS.
+static inline void sb_sh_wl_drain_nonblock(LinuxShell *s) {
+    if (!s->wl_dpy) return;
+    int spins = 0;
+    while (wl_display_prepare_read(s->wl_dpy) != 0) {
+        if (wl_display_dispatch_pending(s->wl_dpy) < 0 || ++spins >= 32) return;
+    }
+    struct pollfd pfd = { .fd = wl_display_get_fd(s->wl_dpy), .events = POLLIN };
+    int pr = poll(&pfd, 1, 0);
+    if (pr > 0 && (pfd.revents & POLLIN)) {
+        if (wl_display_read_events(s->wl_dpy) >= 0) {
+            (void)wl_display_dispatch_pending(s->wl_dpy);
+        }
+    } else {
+        wl_display_cancel_read(s->wl_dpy);
+    }
+}
+
+static inline void sb_sh_flush_pending_blur(LinuxShell *s, bool drain_wl) {
+    if (!s->focus.blur_pending) return;
+    uint64_t now = sb_sh_mono_ns();
+    if (now < s->focus.blur_due_ns) return;
+    if (drain_wl && s->kind == GUI2_LINUX_SURFACE_WAYLAND) sb_sh_wl_drain_nonblock(s);
+    if (sb_sh_focus_take_blur(&s->focus, now, s->daemon_mode, s->visible)) {
+        sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_BLUR, .t_ns = now });
+    }
 }

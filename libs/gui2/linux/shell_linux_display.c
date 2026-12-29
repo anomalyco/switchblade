@@ -30,19 +30,18 @@ static void wl_kbd_keymap(void *data, struct wl_keyboard *k, uint32_t fmt, int32
 static void wl_kbd_enter(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_surface *sf, struct wl_array *ks) {
     (void)k;(void)ser;(void)ks;
     LinuxShell *s = (LinuxShell *)d;
-    if (sf && sf != s->wl_surf) return;
+    if (!sf || sf != s->wl_surf) return;
+    sb_sh_focus_on_enter(&s->focus);
     sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_FOCUS, .t_ns = sb_sh_mono_ns() });
 }
 static void wl_kbd_leave(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_surface *sf) {
     (void)k;(void)ser;
     LinuxShell *s = (LinuxShell *)d;
-    if (sf && sf != s->wl_surf) return;
+    // libwayland delivers sf == NULL for an in-flight leave of an already-destroyed surface.
+    if (!sf || sf != s->wl_surf) return;
     s->rep_active = false;
     sb_sh_xkb_compose_reset(s);
-    // Focus-loss auto-hide in daemon mode (guarded by 250ms grace after show so initial compositor handshake stays stable)
-    if (s->daemon_mode && s->visible && (sb_sh_mono_ns() - s->shown_at_ns) > 250000000uLL) {
-        sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_BLUR, .t_ns = sb_sh_mono_ns() });
-    }
+    sb_sh_focus_on_leave(&s->focus, sb_sh_mono_ns(), s->daemon_mode, s->visible, s->shown_at_ns);
 }
 static void wl_kbd_key(void *data, struct wl_keyboard *k, uint32_t ser, uint32_t t, uint32_t key, uint32_t state) {
     (void)k;(void)ser;(void)t;
@@ -220,6 +219,7 @@ static const struct wl_registry_listener reg_l = { .global = reg_global, .global
 
 static void wayland_destroy_window(LinuxShell *s) {
     s->rep_active = false;
+    sb_sh_focus_reset(&s->focus);
     sb_sh_wl_scroll_reset(&s->wl_scroll);
     if (s->gpu) gui2_linux_gpu_rebind_surface(s->gpu, NULL, s->w_pt, s->h_pt, s->scale);
     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
@@ -299,6 +299,7 @@ static bool wayland_create_window(LinuxShell *s, bool want_backdrop) {
 
 static void wayland_cleanup(LinuxShell *s) {
     s->rep_active = false;
+    sb_sh_focus_reset(&s->focus);
     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
     if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
     sb_sh_wl_destroy_surface_exts(s);
@@ -316,6 +317,7 @@ static void wayland_cleanup(LinuxShell *s) {
 }
 
 static void xcb_cleanup(LinuxShell *s) {
+    sb_sh_focus_reset(&s->focus);
     if (s->xcb_cmap && s->xcb_conn) { xcb_free_colormap(s->xcb_conn, s->xcb_cmap); s->xcb_cmap = 0; }
     if (s->xcb_conn) { xcb_disconnect(s->xcb_conn); s->xcb_conn = NULL; }
     s->xcb_win = 0;
@@ -575,14 +577,18 @@ static void pump_xcb_events(LinuxShell *s) {
                 xcb_flush(s->xcb_conn);
             }
         } else if (rt == XCB_FOCUS_IN) {
+            xcb_focus_in_event_t *fi = (xcb_focus_in_event_t *)ev;
+            if (fi->detail != XCB_NOTIFY_DETAIL_INFERIOR && fi->detail != XCB_NOTIFY_DETAIL_POINTER) {
+                sb_sh_focus_on_enter(&s->focus);
+            }
             sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_FOCUS, .t_ns = sb_sh_mono_ns() });
         } else if (rt == XCB_FOCUS_OUT) {
             xcb_focus_out_event_t *fo = (xcb_focus_out_event_t *)ev;
             bool real_blur = (fo->mode == XCB_NOTIFY_MODE_NORMAL || fo->mode == XCB_NOTIFY_MODE_WHILE_GRABBED) &&
                              fo->detail != XCB_NOTIFY_DETAIL_INFERIOR && fo->detail != XCB_NOTIFY_DETAIL_POINTER;
-            if (real_blur) sb_sh_xkb_compose_reset(s);
-            if (real_blur && s->daemon_mode && s->visible && (sb_sh_mono_ns() - s->shown_at_ns) > 250000000uLL) {
-                sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_BLUR, .t_ns = sb_sh_mono_ns() });
+            if (real_blur) {
+                sb_sh_xkb_compose_reset(s);
+                sb_sh_focus_on_leave(&s->focus, sb_sh_mono_ns(), s->daemon_mode, s->visible, s->shown_at_ns);
             }
         } else if (s->xcb_xkb_event_base != 0u && rt == s->xcb_xkb_event_base) {
             sb_sh_xcb_xkb_handle_event(s, ev);
@@ -631,6 +637,7 @@ static void pump_xcb_events(LinuxShell *s) {
 }
 
 bool sb_sh_display_show(LinuxShell *s) {
+    sb_sh_focus_reset(&s->focus);
     if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) {
         if (!wayland_create_window(s, true)) return false;
         uint32_t bs = sb_sh_wl_buffer_scale(s);
@@ -662,6 +669,7 @@ bool sb_sh_display_show(LinuxShell *s) {
 }
 
 void sb_sh_display_hide(LinuxShell *s) {
+    sb_sh_focus_reset(&s->focus);
     sb_sh_xkb_compose_reset(s);
     if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) {
         wayland_destroy_window(s);
@@ -734,6 +742,7 @@ void sb_sh_display_pump(LinuxShell *s) {
     } else if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn) {
         pump_xcb_events(s);
     }
+    sb_sh_flush_pending_blur(s, true);
 }
 
 int sb_sh_display_fd(LinuxShell *s) {
@@ -779,4 +788,5 @@ void sb_sh_display_finish_poll(LinuxShell *s, bool wl_prepared, int poll_r, shor
             pump_xcb_events(s);
         }
     }
+    sb_sh_flush_pending_blur(s, false);
 }

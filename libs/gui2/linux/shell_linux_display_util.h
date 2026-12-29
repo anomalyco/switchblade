@@ -11,10 +11,72 @@
 #include <string.h>
 #include <xcb/xcb.h>
 
-#define SB_PANEL_MIN_H_PT   56u
-#define SB_PANEL_MAX_H_PT   460u
-#define SB_WL_WHEEL_STEP_PT 48.0
-#define SB_WL_AXIS_UNIT_PT  10.0
+#define SB_PANEL_MIN_H_PT     56u
+#define SB_PANEL_MAX_H_PT     460u
+#define SB_WL_WHEEL_STEP_PT   48.0
+#define SB_WL_AXIS_UNIT_PT    10.0
+#define SB_BLUR_SHOW_GRACE_NS 250000000uLL
+#define SB_BLUR_DEBOUNCE_NS   150000000uLL
+
+// Tracks keyboard focus and debounces transient focus-loss blur events (for example,
+// wl-paste's temporary focus-stealing popup surface on compositors without data-control,
+// or same-batch leave->enter / FocusOut->FocusIn handshakes on Wayland and XWayland).
+// Explicit dismissals (close, backdrop click, daemon "hide") bypass this immediately.
+typedef struct {
+    bool     has_focus;
+    bool     blur_pending;
+    uint64_t blur_due_ns;
+} SbFocusBlur;
+
+static inline void sb_sh_focus_reset(SbFocusBlur *fb) {
+    fb->has_focus = false;
+    fb->blur_pending = false;
+    fb->blur_due_ns = 0uLL;
+}
+
+static inline void sb_sh_focus_on_enter(SbFocusBlur *fb) {
+    fb->has_focus = true;
+    fb->blur_pending = false;
+    fb->blur_due_ns = 0uLL;
+}
+
+static inline void sb_sh_focus_on_leave(
+    SbFocusBlur *fb, uint64_t now_ns, bool daemon_mode, bool visible, uint64_t shown_at_ns
+) {
+    bool had_focus = fb->has_focus;
+    fb->has_focus = false;
+    if (!had_focus || !daemon_mode || !visible) return;
+    if (now_ns <= shown_at_ns || (now_ns - shown_at_ns) <= SB_BLUR_SHOW_GRACE_NS) return;
+    if (!fb->blur_pending) {
+        fb->blur_pending = true;
+        fb->blur_due_ns = now_ns + SB_BLUR_DEBOUNCE_NS;
+    }
+}
+
+// Returns true once when a pending blur reaches its deadline. Callers must drain readable
+// display events first so a queued enter/FocusIn cancels a transient blur.
+static inline bool sb_sh_focus_take_blur(
+    SbFocusBlur *fb, uint64_t now_ns, bool daemon_mode, bool visible
+) {
+    if (!fb->blur_pending) return false;
+    if (!daemon_mode || !visible || fb->has_focus) {
+        fb->blur_pending = false;
+        fb->blur_due_ns = 0uLL;
+        return false;
+    }
+    if (now_ns < fb->blur_due_ns) return false;
+    fb->blur_pending = false;
+    fb->blur_due_ns = 0uLL;
+    return true;
+}
+
+static inline int sb_sh_focus_clamp_wait_ms(const SbFocusBlur *fb, uint64_t now_ns, int timeout_ms) {
+    if (!fb->blur_pending) return timeout_ms;
+    if (now_ns >= fb->blur_due_ns) return 1;
+    uint64_t rem_ms = (fb->blur_due_ns - now_ns + 999999uLL) / 1000000uLL;
+    if (rem_ms < 1uLL) rem_ms = 1uLL;
+    return (timeout_ms > 0 && rem_ms < (uint64_t)timeout_ms) ? (int)rem_ms : timeout_ms;
+}
 
 // Mirrors wl_pointer_axis / wl_pointer_axis_source numeric values so callers without
 // <wayland-client.h> (such as unit tests) can drive SbWlScrollFrame directly.

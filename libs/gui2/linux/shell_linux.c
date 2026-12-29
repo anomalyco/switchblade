@@ -309,6 +309,9 @@ uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint6
             if (rem < 1) rem = 1;
             if (rem < timeout_ms) timeout_ms = (int)rem;
         }
+        if (s->visible && s->focus.blur_pending) {
+            timeout_ms = sb_sh_focus_clamp_wait_ms(&s->focus, sb_sh_mono_ns(), timeout_ms);
+        }
         if (timeout_ms < 1) timeout_ms = 1;
 
         struct pollfd pfds[3];

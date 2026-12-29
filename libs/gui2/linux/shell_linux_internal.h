@@ -63,6 +63,7 @@ typedef struct LinuxShell {
     bool                 configured;
     bool                 animating;
     uint64_t             shown_at_ns;
+    SbFocusBlur          focus;
 
     // Single-instance Unix daemon socket + thread-safe wake pipe
     int              daemon_fd;
