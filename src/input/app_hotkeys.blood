@@ -345,9 +345,13 @@ priv fn app_recorder_summon_note(mut st: LauncherState) {
 
 priv fn app_recorder_mods(mut st: LauncherState, mods: u32) {
     let held = app_hotkey_label(st, hotkey_held_label(mods))
-    if st.overlay.actions.rec.pending is .Some {
-        // Intermediate releases keep the offer. A fresh modifier starts over.
-        if (mods & st.overlay.actions.rec.release_mask) == mods {
+    if st.overlay.actions.rec.pending is .Some(owner) {
+        if owner.key.len() == 0 {
+            // Keep a soft-reserved warning across releasing and re-pressing its own modifiers
+            // so pressing the same chord again confirms it; any other modifier starts over.
+            if (mods & owner.mods) == mods { return () }
+        } else if (mods & st.overlay.actions.rec.release_mask) == mods {
+            // Intermediate releases keep the offer. A fresh modifier starts over.
             st.overlay.actions.rec.release_mask = mods
             return ()
         }
@@ -368,6 +372,14 @@ priv fn app_recorder_offer(mut st: LauncherState, owner: UserHotkey) {
     st.overlay.actions.rec.release_mask = owner.mods
     st.overlay.actions.rec.before = st.overrides.hotkeys.clone()
     st.overlay.actions.rec.pending = .Some(owner.clone())
+}
+
+priv fn app_recorder_warn(mut st: LauncherState, kc: u32, mods: u32, label: str) {
+    let shown = app_hotkey_label(st, label)
+    let display = shortcut_text(st.platform, shown)
+    app_set_recorder_note(mut st, "$display is used by many apps — press again or ↵")
+    st.overlay.actions.rec.release_mask = mods
+    st.overlay.actions.rec.pending = .Some(UserHotkey { key: "", mac_keycode: kc, mods, label: shown })
 }
 
 priv fn app_recorder_reserved(st: LauncherState, kc: u32, mods: u32) -> bool {
@@ -540,7 +552,7 @@ priv fn app_recorder_key(mut st: LauncherState, mut vs: LauncherViewState, host:
         app_recorder_back(mut st, host)
     } else if key == KEY_RETURN && bare {
         if st.overlay.actions.rec.pending is .Some(owner) {
-            app_recorder_bind(mut st, mut vs, host, owner.mac_keycode, owner.mods, owner.label.clone(), true, now_ns)
+            app_recorder_bind(mut st, mut vs, host, owner.mac_keycode, owner.mods, owner.label.clone(), owner.key.len() > 0, now_ns)
         } else {
             app_recorder_close(mut st, host)
         }
@@ -559,6 +571,25 @@ priv fn app_recorder_key(mut st: LauncherState, mut vs: LauncherViewState, host:
                 let note = if st.platform.is_windows() { "${shortcut_text(st.platform, label)} is reserved — try adding Shift or Alt" } else { "$label is reserved — try adding ⇧ or ⌥" }
                 app_set_recorder_note(mut st, note)
             }
+            HotkeyChord.Warn { mac_keycode: kc, mods: m, label } => {
+                if st.overlay.actions.rec.is_summon() {
+                    let next = summon_hotkey_from_chord_key(kc, m, summon_label_key_ascii(label))
+                    if st.panel.active_hotkey_registered && next == st.panel.active_summon_hotkey && st.overrides.summon_hotkey == next {
+                        app_set_recorder_note(mut st, "Already your summon shortcut")
+                        return ()
+                    }
+                } else if app_recorder_reserved(st, kc, m) {
+                    app_recorder_summon_note(mut st)
+                    return ()
+                }
+                let shown = app_hotkey_label(st, label)
+                if st.overlay.actions.rec.pending is .Some(owner) && owner.key.len() == 0
+                    && owner.mac_keycode == kc && owner.mods == m && owner.label == shown {
+                    app_recorder_bind(mut st, mut vs, host, kc, m, label, false, now_ns)
+                } else {
+                    app_recorder_warn(mut st, kc, m, label)
+                }
+            }
             HotkeyChord.Bind { mac_keycode: kc, mods: m, label } => app_recorder_bind(mut st, mut vs, host, kc, m, label, false, now_ns)
         }
     }
@@ -570,7 +601,7 @@ priv fn app_recorder_click(mut st: LauncherState, mut vs: LauncherViewState, hos
         app_recorder_back(mut st, host)
     } else if !hit_test_actions_box(px, py, st.overlay.actions) {
         app_recorder_close(mut st, host)
-    } else if hint == "Replace" && st.overlay.actions.rec.pending is .Some {
+    } else if hint == st.overlay.actions.rec.confirm_label() && st.overlay.actions.rec.pending is .Some {
         app_recorder_key(mut st, mut vs, host, KEY_RETURN, 0, 0, now_ns)
     } else if hint == st.overlay.actions.rec.remove_label() && st.overlay.actions.rec.can_remove() {
         app_recorder_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 0, now_ns)

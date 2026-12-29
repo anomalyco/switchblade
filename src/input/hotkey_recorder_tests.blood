@@ -445,3 +445,80 @@ test "failed registration restores both owners in their exact slots and leaves o
         }
     }
 }
+
+test "soft-reserved Cmd chords warn first, confirm on repeat press, Return, or Bind click, and cancel on Esc or change (#612)" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = rec_launcher()
+            st.platform = Platform.MacOS
+            st.panel.active_summon_hotkey = SummonHotkey.OptSpace
+            app_open_hotkey_recorder(mut st, host, "cmd:windows", "Switch Window")
+
+            // First press of ⌘P warns inline without binding and offers Bind ↵.
+            rec_key(mut st, mut vs, host, 'p', 35, MOD_CMD, 10)
+            assert st.overlay.actions.recording() && st.overlay.actions.rec.pending_warn()
+            assert st.overlay.actions.rec.chord() == "⌘P"
+            assert st.overlay.actions.rec.note == "⌘P is used by many apps — press again or ↵"
+            assert OverrideStore.get_hotkey(st.overrides, "cmd:windows") is .None
+            let snap = rec_snapshot(mut vs, st)
+            assert snap.audit_warnings.len() == 0
+            assert rec_find(snap, "hotkey:bind") is .Some(btn) && btn.shortcut == "↵"
+            assert rec_find(snap, "hotkey:replace") is .None && rec_find(snap, "hotkey:delete") is .None
+
+            // Pressing a different soft-reserved chord replaces the pending warning.
+            rec_key(mut st, mut vs, host, 'f', 3, MOD_CMD, 20)
+            assert st.overlay.actions.rec.pending_warn() && st.overlay.actions.rec.chord() == "⌘F"
+            assert st.overlay.actions.rec.note == "⌘F is used by many apps — press again or ↵"
+
+            // Pressing a different modifier clears the pending warning.
+            rec_mods(mut st, mut vs, host, MOD_ALT, 25)
+            assert st.overlay.actions.rec.pending is .None && st.overlay.actions.rec.note == "" && st.overlay.actions.rec.held == "⌥"
+
+            // Esc cancels without binding.
+            rec_key(mut st, mut vs, host, 'p', 35, MOD_CMD, 30)
+            assert st.overlay.actions.rec.pending_warn()
+            rec_key(mut st, mut vs, host, KEY_ESCAPE.to_i32(), 53, 0, 35)
+            assert !st.overlay.actions.recording() && OverrideStore.get_hotkey(st.overrides, "cmd:windows") is .None
+
+            // Releasing and re-pressing ⌘ keeps the warning so pressing ⌘P again confirms and binds.
+            app_open_hotkey_recorder(mut st, host, "cmd:windows", "Switch Window")
+            rec_key(mut st, mut vs, host, 'p', 35, MOD_CMD, 40)
+            rec_mods(mut st, mut vs, host, 0, 41)
+            rec_mods(mut st, mut vs, host, MOD_CMD, 42)
+            assert st.overlay.actions.rec.pending_warn()
+            rec_key(mut st, mut vs, host, 'p', 35, MOD_CMD, 43)
+            assert !st.overlay.actions.open && !st.overlay.actions.rec.suspended
+            assert OverrideStore.find_hotkey_key(st.overrides, 35, MOD_CMD) is .Some(k) && k == "cmd:windows"
+
+            // Return confirms a soft-reserved chord; if another item owns it, it asks to Replace instead of stealing.
+            app_open_hotkey_recorder(mut st, host, "cmd:clipboard", "Clipboard")
+            rec_key(mut st, mut vs, host, 'p', 35, MOD_CMD, 50)
+            assert st.overlay.actions.rec.pending_warn()
+            rec_key(mut st, mut vs, host, KEY_RETURN.to_i32(), 36, 0, 51)
+            assert st.overlay.actions.recording() && !st.overlay.actions.rec.pending_warn()
+            assert st.overlay.actions.rec.note == "Used by Switch Window"
+            rec_key(mut st, mut vs, host, 'r', 15, MOD_CMD, 52)
+            assert st.overlay.actions.rec.pending_warn()
+            let _ = rec_snapshot(mut vs, st)
+            let bind_r = rec_hint_rect(vs, "Bind")
+            app_handle_mouse_down(mut st, mut vs, host, bind_r.x + bind_r.w * 0.5, bind_r.y + bind_r.h * 0.5, 0, 53)
+            assert !st.overlay.actions.open
+            assert OverrideStore.find_hotkey_key(st.overrides, 15, MOD_CMD) is .Some(kr) && kr == "cmd:clipboard"
+
+            // Hard-blocked ⌘Q clears a pending warning and never binds even on repeat press.
+            app_open_hotkey_recorder(mut st, host, "cmd:emoji", "Emoji")
+            rec_key(mut st, mut vs, host, 's', 1, MOD_CMD, 60)
+            rec_key(mut st, mut vs, host, 'q', 12, MOD_CMD, 61)
+            assert st.overlay.actions.rec.pending is .None && st.overlay.actions.rec.note == "⌘Q is reserved — try adding ⇧ or ⌥"
+            rec_key(mut st, mut vs, host, 'q', 12, MOD_CMD, 62)
+            assert st.overlay.actions.recording() && OverrideStore.get_hotkey(st.overrides, "cmd:emoji") is .None
+
+            // Windows formats the soft-reserved warning with Ctrl+.
+            st.platform = Platform.Windows
+            rec_key(mut st, mut vs, host, 'p', 35, MOD_CMD, 70)
+            assert st.overlay.actions.rec.note == "Ctrl+P is used by many apps — press again or ↵"
+        }
+    }
+}

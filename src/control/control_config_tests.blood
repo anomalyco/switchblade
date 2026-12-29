@@ -412,7 +412,11 @@ test "ctl config summon_hotkey accepts presets and custom chords, rejects invali
     assert ov.summon_hotkey == SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }
     assert cfg_summon_slug(ov.summon_hotkey) == "cmd+shift+space"
     assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "f13" }, Platform.MacOS) is .Ok
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "cmd+p" }, Platform.MacOS) is .Ok
+    assert ov.summon_hotkey == SummonHotkey.Custom { mac_keycode: 35, mods: MOD_CMD } && cfg_summon_slug(ov.summon_hotkey) == "cmd+p"
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "ctrl+p" }, Platform.Windows) is .Ok
     assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "cmd+q" }, Platform.MacOS) is .Err
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "cmd+w" }, Platform.MacOS) is .Err
     assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "space" }, Platform.MacOS) is .Err
     assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "ctrl+space\n" }, Platform.MacOS) is .Err
     assert config_set_on_overrides(mut ov, ix, std.json.Value.Bool { value: true }, Platform.MacOS) is .Err

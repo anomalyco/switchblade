@@ -98,7 +98,7 @@ priv fn summon_chord_valid(mac_keycode: u32, mods_raw: u32, key_ascii: u32) -> b
     let has_primary = (mods & (MOD_CMD | MOD_ALT | MOD_CTRL)) != 0
     if !has_primary && !hotkey_keycode_allows_bare(mac_keycode) { return false }
     let eff = if key_ascii != 0 { Option<u32>.Some(key_ascii) } else { mac_keycode_to_ascii(mac_keycode) }
-    if mods == MOD_CMD && eff is .Some(a) && hotkey_reserved_cmd_key(a) {
+    if mods == MOD_CMD && eff is .Some(a) && hotkey_cmd_key_reserve(a) is CmdKeyReserve.Hard {
         return false
     }
     true
@@ -371,6 +371,7 @@ priv fn parse_summon_hotkey(raw: str, platform: Platform) -> Option<SummonHotkey
     let (key_ascii, kc) = summon_parse_key_token(parts[parts.len() - 1]) ?? return .None
     match hotkey_chord(mods, key_ascii, kc) {
         HotkeyChord.Bind { mac_keycode, mods: m, .. } => .Some(summon_hotkey_from_chord(mac_keycode, m))
+        HotkeyChord.Warn { mac_keycode, mods: m, .. } => .Some(summon_hotkey_from_chord(mac_keycode, m))
         _ => .None
     }
 }
