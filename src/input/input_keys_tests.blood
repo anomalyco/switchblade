@@ -426,7 +426,7 @@ test "wave 2 UX fixes: Root Ctrl+Backspace hides, mode switch closes Windows Qui
             cs.visible = true
             ChatState.adopt(mut cs.chat, "ses_demo_1", "Demo task", "switchblade")
             app_chat_submit(mut cs, host, "hello", 400)
-            assert ChatState.apply_wire_event(mut cs.chat, "E\t0\t", 410)
+            assert ChatState.apply_event(mut cs.chat, OcEvent.Idle, 410)
             assert !ChatState.is_live(cs.chat) && cs.chat.turns.len() == 1
             let dr = chat_chip_dismiss_rect(cs.chat)
             app_handle_mouse_down(mut cs, mut vs, host, dr.x + dr.w * 0.5, dr.y + dr.h * 0.5, 0, 500)

@@ -70,6 +70,9 @@ priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool,
                 els.push(UiElement { ref_id: "settings:ignored:remove:$ii", role: UiRole.Button, label: items[start + ii].clone(), rect: settings_ignored_remove_rect(ii) })
             }
         }
+        SettingsPage.OpenCodeUrl { editor } => {
+            els.push(UiElement { ref_id: "settings:opencode-url:input", role: UiRole.SearchBox, label: "Server URL", subtitle: editor.note.clone(), value: editor.draft.clone(), rect: settings_page_input_rect() })
+        }
         SettingsPage.AiModel { editor } => {
             els.push(UiElement { ref_id: "settings:ai-model:input", role: UiRole.SearchBox, label: SettingRow.AiCommandsModel.title(), subtitle: editor.note.clone(), value: editor.draft.clone(), rect: settings_page_input_rect() })
         }

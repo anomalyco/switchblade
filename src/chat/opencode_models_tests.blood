@@ -1,0 +1,446 @@
+/// Tests for OpenCode server status, local install detection, the model/variant catalog,
+/// model choices and badges, the probe/set-model transitions, and Chat setup states.
+/// Fictional model names only.
+namespace switchblade
+
+priv fn ocmt_bytes(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    b
+}
+
+priv fn ocmt_resp(op_id: u64, status: u16, body: str, meta: str) -> HttpEvent {
+    HttpEvent { kind: HttpEventKind.Response, status, req_id: op_id, meta: meta.clone(), body: ocmt_bytes(body) }
+}
+
+priv fn ocmt_err(op_id: u64, meta: str) -> HttpEvent {
+    HttpEvent { kind: HttpEventKind.Error, status: 0, req_id: op_id, meta: meta.clone(), body: std.bytes.Bytes.new() }
+}
+
+priv fn ocmt_find_send_path(effs: Vec<OcEffect>, path_suffix: str) -> Option<(u64, HttpSpec, str)> {
+    for i in 0..effs.len() {
+        match effs[i] {
+            OcEffect.Send { op_id, spec, body } => {
+                if spec.url.ends_with(path_suffix) {
+                    return .Some((op_id, spec.clone(), host_bytes_to_str(body.view_of(), body.len(), false)))
+                }
+            }
+            _ => ()
+        }
+    }
+    .None
+}
+
+priv fn ocmt_emits(effs: Vec<OcEffect>) -> Vec<OcEvent> {
+    let out: Vec<OcEvent> = []
+    for i in 0..effs.len() {
+        if effs[i] is OcEffect.Emit { event } { out.push(event.clone()) }
+    }
+    out
+}
+
+priv fn ocmt_has_status_emit(effs: Vec<OcEffect>, conn: OcConnState) -> bool {
+    for ev in ocmt_emits(effs) {
+        match ev {
+            OcEvent.ServerStatus { status } => {
+                if status.conn == conn { return true }
+            }
+            _ => ()
+        }
+    }
+    false
+}
+
+test "oc_parse_server_info accepts version with pid or urls and rejects malformed responses" {
+    assert oc_parse_server_info("{\"version\":\"1.2.3\",\"pid\":42}") == .Some("1.2.3")
+    assert oc_parse_server_info("{\"version\":\"2.0\",\"urls\":[\"http://127.0.0.1:49374\"]}") == .Some("2.0")
+    assert oc_parse_server_info("") is .None
+    assert oc_parse_server_info("not json") is .None
+    assert oc_parse_server_info("[]") is .None
+    assert oc_parse_server_info("{\"version\":\"1.0\"}") is .None
+    assert oc_parse_server_info("{\"pid\":1}") is .None
+    assert oc_parse_server_info("{\"version\":\"\",\"pid\":1}") is .None
+}
+
+test "oc_parse_models keeps enabled chat models, parses variants and zero-cost free flag" {
+    let alpha = "{\"providerID\":\"acme\",\"id\":\"alpha-1\",\"name\":\"Alpha One\",\"type\":\"chat\",\"enabled\":true,\"variants\":[{\"id\":\"high\"},{\"id\":\"low\"}],\"cost\":[{\"input\":0,\"output\":0}]}"
+    let beta = "{\"providerID\":\"acme\",\"id\":\"beta-2\",\"name\":\"Beta Two\",\"type\":\"chat\",\"cost\":[{\"input\":1,\"output\":2}]}"
+    let disabled = "{\"providerID\":\"acme\",\"id\":\"off-3\",\"name\":\"Disabled\",\"type\":\"chat\",\"enabled\":false}"
+    let embedding = "{\"providerID\":\"acme\",\"id\":\"embed-4\",\"name\":\"Embed\",\"type\":\"embedding\"}"
+    let deprecated = "{\"providerID\":\"acme\",\"id\":\"old-5\",\"name\":\"Old\",\"type\":\"chat\",\"status\":\"deprecated\"}"
+    let nameless = "{\"providerID\":\"example\",\"id\":\"gamma\",\"type\":\"chat\",\"cost\":[]}"
+    let no_provider = "{\"id\":\"orphan\",\"name\":\"Orphan\",\"type\":\"chat\"}"
+    let raw = "{\"location\":\"/home/demo\",\"data\":[$alpha,$beta,$disabled,$embedding,$deprecated,$nameless,$no_provider]}"
+    let no_models: Vec<OcModelInfo> = []
+    let parsed = oc_parse_models(raw) ?? {
+        assert false
+        no_models.clone()
+    }
+    assert parsed.len() == 3
+    assert parsed[0].provider_id == "acme" && parsed[0].id == "alpha-1" && parsed[0].name == "Alpha One"
+    assert parsed[0].variants.len() == 2 && parsed[0].variants[0] == "high" && parsed[0].variants[1] == "low"
+    assert parsed[0].free
+    assert parsed[1].provider_id == "acme" && parsed[1].id == "beta-2" && parsed[1].name == "Beta Two"
+    assert parsed[1].variants.len() == 0 && !parsed[1].free
+    assert parsed[2].name == "gamma" && !parsed[2].free
+    let bare = oc_parse_models("[$beta,$alpha]") ?? {
+        assert false
+        no_models.clone()
+    }
+    assert bare.len() == 2 && bare[0].name == "Alpha One" && bare[1].name == "Beta Two"
+    let empty = oc_parse_models("[]") ?? {
+        assert false
+        no_models.clone()
+    }
+    assert empty.len() == 0
+    assert oc_parse_models("") is .None
+    assert oc_parse_models("{\"data\":\"nope\"}") is .None
+}
+
+test "oc_parse_default_model parses a present model and accepts null" {
+    let present = "{\"location\":\"/home/demo\",\"data\":{\"providerID\":\"acme\",\"id\":\"alpha-1\",\"name\":\"Alpha One\",\"type\":\"chat\",\"enabled\":true,\"variants\":[{\"id\":\"high\"}],\"cost\":[{\"input\":0,\"output\":0}]}}"
+    let def = oc_parse_default_model(present) ?? {
+        assert false
+        OcModelInfo {}
+    }
+    assert def.provider_id == "acme" && def.id == "alpha-1" && def.name == "Alpha One"
+    assert def.variants.len() == 1 && def.variants[0] == "high"
+    assert def.free
+    assert oc_parse_default_model("{\"location\":\"/home/demo\",\"data\":null}") is .None
+    assert oc_parse_default_model("") is .None
+    assert oc_parse_default_model("{\"data\":{}}") is .None
+    assert oc_parse_default_model("{\"data\":{\"providerID\":\"acme\",\"id\":\"off\",\"enabled\":false}}") is .None
+}
+
+test "oc_build_model_choices leads with server default, flattens variants and filters" {
+    let status = OcServerStatus {
+        conn: OcConnState.Connected,
+        default_model: "acme/alpha-1",
+        default_model_name: "Alpha One",
+        default_model_free: true,
+        models_loaded: true,
+        models: [
+            OcModelInfo { provider_id: "acme", id: "alpha-1", name: "Alpha One", variants: ["high", "low"], free: true },
+            OcModelInfo { provider_id: "acme", id: "beta-2", name: "Beta Two", free: false },
+        ],
+    }
+    let all = oc_build_model_choices(status, "")
+    assert all.len() == 5
+    assert all[0].title == "Server default" && all[0].ref_str == "" && all[0].is_default && all[0].free
+    assert all[0].subtitle == "Alpha One"
+    assert all[1].ref_str == "acme/alpha-1" && all[1].title == "Alpha One" && all[1].is_default && all[1].free
+    assert all[2].ref_str == "acme/alpha-1#high" && all[2].title == "Alpha One · high" && all[2].variant == "high" && !all[2].is_default
+    assert all[3].ref_str == "acme/alpha-1#low" && all[3].variant == "low"
+    assert all[4].ref_str == "acme/beta-2" && all[4].title == "Beta Two" && !all[4].free && !all[4].is_default
+
+    let by_name = oc_build_model_choices(status, "BETA")
+    assert by_name.len() == 1 && by_name[0].ref_str == "acme/beta-2"
+    let by_variant = oc_build_model_choices(status, "high")
+    assert by_variant.len() == 1 && by_variant[0].ref_str == "acme/alpha-1#high"
+    let by_provider = oc_build_model_choices(status, "acme")
+    assert by_provider.len() == 4
+    let free_only = oc_build_model_choices(status, "free")
+    assert free_only.len() == 4
+    let server_only = oc_build_model_choices(status, " server default ")
+    assert server_only.len() == 1 && server_only[0].ref_str == ""
+    assert oc_build_model_choices(OcServerStatus {}, "").len() == 0
+
+    assert oc_model_badge(status, "") == ("Alpha One", true)
+    assert oc_model_badge(status, "acme/alpha-1#high") == ("Alpha One · high", true)
+    assert oc_model_badge(status, "acme/beta-2") == ("Beta Two", false)
+    assert oc_model_badge(status, "acme/unknown-9#fast") == ("unknown-9 · fast", false)
+    assert oc_model_badge(status, "other/plugin-model") == ("plugin-model", false)
+    assert oc_model_badge(OcServerStatus {}, "") == ("", false)
+    let default_only = OcServerStatus { default_model: "acme/alpha-1", default_model_name: "Alpha Fallback", default_model_free: true }
+    assert oc_model_badge(default_only, "") == ("Alpha Fallback", true)
+    assert oc_model_badge(default_only, "acme/alpha-1#high") == ("Alpha Fallback · high", true)
+}
+
+test "oc_net_probe fetches models and default after /api/info and reports Connected or NoModels" {
+    provide { std.sys.MemFs } {
+        let env = OcEnv { home: "/home/demo" }
+        let s = OcNetState {}
+        let e0 = oc_net_probe(mut s, env, 1_000_000_000, true)
+        let (op, spec, _) = ocmt_find_send_path(e0, "/api/info") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        assert spec.method == "GET" && spec.url == "http://127.0.0.1:49374/api/info"
+        let e1 = oc_net_on_http(mut s, op, ocmt_resp(op, 200, "{\"version\":\"2.4.0\",\"pid\":42}", ""), env, 1_000_000_001)
+        assert s.status.version == "2.4.0" && s.status.conn == OcConnState.Connected
+        assert ocmt_has_status_emit(e1, OcConnState.Connected)
+        let (def_op, def_spec, _) = ocmt_find_send_path(e1, "/api/model/default") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        let (mod_op, mod_spec, _) = ocmt_find_send_path(e1, "/api/model") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        assert def_spec.method == "GET" && def_spec.url == "http://127.0.0.1:49374/api/model/default"
+        assert mod_spec.method == "GET" && mod_spec.url == "http://127.0.0.1:49374/api/model"
+
+        let default_json = "{\"location\":\"/home/demo\",\"data\":{\"providerID\":\"acme\",\"id\":\"alpha-1\",\"name\":\"Alpha One\",\"type\":\"chat\",\"enabled\":true,\"cost\":[{\"input\":0,\"output\":0}]}}"
+        let e2 = oc_net_on_http(mut s, def_op, ocmt_resp(def_op, 200, default_json, ""), env, 1_000_000_002)
+        assert s.status.default_model == "acme/alpha-1" && s.status.default_model_name == "Alpha One" && s.status.default_model_free
+        assert ocmt_has_status_emit(e2, OcConnState.Connected)
+
+        let models_json = "{\"location\":\"/home/demo\",\"data\":[{\"providerID\":\"acme\",\"id\":\"alpha-1\",\"name\":\"Alpha One\",\"type\":\"chat\",\"enabled\":true,\"variants\":[{\"id\":\"high\"}],\"cost\":[{\"input\":0,\"output\":0}]},{\"providerID\":\"acme\",\"id\":\"beta-2\",\"name\":\"Beta Two\",\"type\":\"chat\",\"enabled\":true,\"cost\":[{\"input\":1,\"output\":2}]}]}"
+        let e3 = oc_net_on_http(mut s, mod_op, ocmt_resp(mod_op, 200, models_json, ""), env, 1_000_000_003)
+        assert s.status.models_loaded && s.status.models.len() == 2 && s.status.conn == OcConnState.Connected
+        assert ocmt_has_status_emit(e3, OcConnState.Connected)
+
+        // Zero models switches to NoModels; a null default clears the saved default.
+        let s2 = OcNetState {}
+        let f0 = oc_net_probe(mut s2, env, 2_000_000_000, true)
+        let (i_op, _, _) = ocmt_find_send_path(f0, "/api/info") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        let f1 = oc_net_on_http(mut s2, i_op, ocmt_resp(i_op, 200, "{\"version\":\"2.4.0\",\"urls\":[\"http://127.0.0.1:49374\"]}", ""), env, 2_000_000_001)
+        let (d2_op, _, _) = ocmt_find_send_path(f1, "/api/model/default") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        let (m2_op, _, _) = ocmt_find_send_path(f1, "/api/model") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        let _f2 = oc_net_on_http(mut s2, d2_op, ocmt_resp(d2_op, 200, "{\"location\":\"/home/demo\",\"data\":null}", ""), env, 2_000_000_002)
+        assert s2.status.default_model == "" && s2.status.default_model_name == ""
+        let f3 = oc_net_on_http(mut s2, m2_op, ocmt_resp(m2_op, 200, "{\"location\":\"/home/demo\",\"data\":[]}", ""), env, 2_000_000_003)
+        assert s2.status.models_loaded && s2.status.models.len() == 0 && s2.status.conn == OcConnState.NoModels
+        assert ocmt_has_status_emit(f3, OcConnState.NoModels)
+    }
+}
+
+test "oc_net_probe reports AuthRequired after 401 and OfflineMissing without an install" {
+    provide { std.sys.MemFs } {
+        let env = OcEnv { home: "/home/demo", path_env: "/empty-bin" }
+        let s = OcNetState {}
+        let e0 = oc_net_probe(mut s, env, 1_000_000_000, true)
+        let (op1, _, _) = ocmt_find_send_path(e0, "/api/info") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        let e1 = oc_net_on_http(mut s, op1, ocmt_resp(op1, 401, "", ""), env, 1_000_000_001)
+        // 401 reloads auth once and retries the probe.
+        let (op2, _, _) = ocmt_find_send_path(e1, "/api/info") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        assert s.status.conn == OcConnState.Unknown
+        let e2 = oc_net_on_http(mut s, op2, ocmt_resp(op2, 401, "", ""), env, 1_000_000_002)
+        assert s.status.conn == OcConnState.AuthRequired
+        assert ocmt_has_status_emit(e2, OcConnState.AuthRequired)
+        assert ocmt_find_send_path(e2, "/api/model/default") is .None
+        assert ocmt_find_send_path(e2, "/api/model") is .None
+
+        // Connection error falls back to the legacy port once, then reports OfflineMissing.
+        let s2 = OcNetState {}
+        let g0 = oc_net_probe(mut s2, env, 2_000_000_000, true)
+        let (g_op1, _, _) = ocmt_find_send_path(g0, "/api/info") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        let g1 = oc_net_on_http(mut s2, g_op1, ocmt_err(g_op1, "refused"), env, 2_000_000_001)
+        let (g_op2, g_spec2, _) = ocmt_find_send_path(g1, "/api/info") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        assert g_spec2.url == "http://127.0.0.1:4096/api/info"
+        let g2 = oc_net_on_http(mut s2, g_op2, ocmt_err(g_op2, "refused"), env, 2_000_000_002)
+        assert s2.status.conn == OcConnState.OfflineMissing
+        assert s2.status.install is OcInstallKind.None
+        assert ocmt_has_status_emit(g2, OcConnState.OfflineMissing)
+    }
+}
+
+test "oc_net_probe reports OfflineInstalled when a local binary exists" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/demo/.local/bin")?
+        std.sys.Fs.write("/home/demo/.local/bin/opencode", std.bytes.of_str("#!/bin/sh\n"))?
+        let env = OcEnv { home: "/home/demo", path_env: "/empty-bin" }
+        let s = OcNetState {}
+        let e0 = oc_net_probe(mut s, env, 1_000_000_000, true)
+        let (op1, _, _) = ocmt_find_send_path(e0, "/api/info") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        let e1 = oc_net_on_http(mut s, op1, ocmt_err(op1, "refused"), env, 1_000_000_001)
+        let (op2, _, _) = ocmt_find_send_path(e1, "/api/info") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        let e2 = oc_net_on_http(mut s, op2, ocmt_err(op2, "refused"), env, 1_000_000_002)
+        assert s.status.conn == OcConnState.OfflineInstalled
+        let inst_ok = match s.status.install {
+            OcInstallKind.Binary { path } => path == "/home/demo/.local/bin/opencode"
+            _ => false
+        }
+        assert inst_ok
+        assert ocmt_has_status_emit(e2, OcConnState.OfflineInstalled)
+    }
+}
+
+test "oc_net_set_session_model posts the model ref and emits ModelSelected on 204" {
+    provide { std.sys.MemFs } {
+        let env = OcEnv { home: "/home/demo" }
+        let s = OcNetState {}
+        assert oc_net_set_session_model(mut s, "bad", "acme/alpha-1", env).len() == 0
+        assert oc_net_set_session_model(mut s, "ses_alpha_1", "badref", env).len() == 0
+        let effs = oc_net_set_session_model(mut s, "ses_alpha_1", "acme/alpha-1#high", env)
+        let (op, spec, body) = ocmt_find_send_path(effs, "/api/session/ses_alpha_1/model") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        assert spec.method == "POST"
+        assert spec.url == "http://127.0.0.1:49374/api/session/ses_alpha_1/model"
+        assert body == "{\"model\":{\"providerID\":\"acme\",\"id\":\"alpha-1\",\"variant\":\"high\"}}"
+        let resp = oc_net_on_http(mut s, op, ocmt_resp(op, 204, "", ""), env, 1_000_000_000)
+        let emitted = ocmt_emits(resp)
+        assert emitted.len() == 1
+        let sel_ok = match emitted[0] {
+            OcEvent.ModelSelected { sid, model } => sid == "ses_alpha_1" && model == "acme/alpha-1#high"
+            _ => false
+        }
+        assert sel_ok
+        let effs2 = oc_net_set_session_model(mut s, "ses_alpha_1", "acme/beta-2", env)
+        let (_, _, body2) = ocmt_find_send_path(effs2, "/api/session/ses_alpha_1/model") ?? {
+            assert false
+            (0, HttpSpec { url: "" }, "")
+        }
+        assert body2 == "{\"model\":{\"providerID\":\"acme\",\"id\":\"beta-2\"}}"
+    }
+}
+
+test "retry_last_turn preserves the attached context block" {
+    let st = ChatState.new(1)
+    st.ctx = ContextAttachment.from_clipboard_text("selected words")
+    let sent: str = ChatState.begin_turn(mut st, "explain", 100)
+    assert sent == "<context source=\"clipboard\">\nselected words\n</context>\n\nexplain"
+    assert ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "partial" }, 200)
+    let retry = ChatState.retry_last_turn(mut st, 300) ?? {
+        assert false
+        ""
+    }
+    assert retry == sent
+    assert std.text.contains(retry, "<context source=\"clipboard\">")
+    assert st.turns[0].raw_md == "" && st.turns[0].parts.len() == 0
+    assert st.phase == ChatPhase.WaitingFirstToken && ChatState.is_live(st)
+    let empty = ChatState.new(2)
+    assert ChatState.retry_last_turn(mut empty, 400) is .None
+}
+
+test "app_chat_graduate guards an uncreated chat and GraduateFailed keeps the chat intact" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Chat, true)
+            st.visible = true
+            let gen0 = st.chat.gen
+            app_chat_graduate(mut st, host)
+            assert st.chat.gen == gen0
+            assert st.mode is ViewMode.Chat
+            assert st.chat.turns.len() == 0 && !st.chat.session_created
+            assert st.overlay.toast == "Send a message first to open in OpenCode"
+
+            let st2 = test_launcher(ViewMode.Chat, true)
+            st2.chat = ChatState.demo()
+            st2.visible = true
+            let gen2 = st2.chat.gen
+            let sid2 = ChatState.session_id(st2.chat)
+            app_apply_opencode_ready(mut st2, host, [OcEvent.GraduateFailed { sid: sid2, msg: "Could not move session" }], 5_000_000_000)
+            assert st2.mode is ViewMode.Chat
+            assert st2.chat.gen == gen2
+            assert st2.chat.turns.len() == 1 && st2.chat.phase == ChatPhase.Complete
+            assert st2.chat.error_msg == ""
+            assert std.text.contains(st2.overlay.toast, "Could not move session")
+            let no_change = ChatState.apply_event(mut st2.chat, OcEvent.GraduateFailed { sid: "ses_switchblade_quick_1", msg: "nope" }, 6_000_000_000)
+            assert !no_change && st2.chat.turns.len() == 1 && st2.chat.gen == gen2
+        }
+    }
+}
+
+test "chat_wrap_error_lines wraps long and multi-line errors without losing text and error_h grows content_h" {
+    let max_w: f32 = CHAT_CONTENT_W - 54.0
+    let words: str = std.text.repeat("something ", 12)
+    let clean = std.text.trim(words)
+    let wrapped = chat_wrap_error_lines(clean, max_w)
+    assert wrapped.len() > 1
+    assert std.text.join(wrapped, " ") == clean
+    for line in wrapped {
+        assert line.len() > 0 && line.len() <= CHAT_MAX_SPAN_BYTES
+        assert chat_approx_width(line, 1) <= max_w
+    }
+    let token = std.text.repeat("x", 95)
+    let tw = chat_wrap_error_lines(token, max_w)
+    assert tw.len() == 2 && tw[0].len() == 80 && tw[1].len() == 15
+    assert std.text.join(tw, "") == token
+
+    let multi = chat_wrap_error_lines("First failure line\n\nSecond line with detail", max_w)
+    assert multi.len() == 2
+    let joined = std.text.join(multi, " ")
+    assert std.text.contains(joined, "First failure line")
+    assert std.text.contains(joined, "Second line with detail")
+    assert chat_wrap_error_lines("   ", max_w).len() == 0
+
+    let st = ChatState.new(1)
+    let _sent: str = ChatState.begin_turn(mut st, "hi", 1)
+    st.total_h = 500.0
+    st.phase = ChatPhase.Failed
+    st.error_msg = ""
+    assert ChatState.error_h(st) == 0.0
+    st.error_msg = "short"
+    let h_short = ChatState.error_h(st)
+    let content_short = ChatState.content_h(st, 300.0)
+    st.error_msg = clean
+    let h_long = ChatState.error_h(st)
+    assert h_long > h_short && h_long > 0.0
+    assert ChatState.content_h(st, 300.0) > content_short
+    let expected_h: f32 = 12.0 + 6.0 + wrapped.len().to_f32() * CHAT_ERR_LINE_H + 24.0
+    assert (ChatState.error_h(st) - expected_h).abs() < 0.001
+}
+
+test "apply_batch with Reasoning moves to Streaming without relayout" {
+    let st = ChatState.new(1)
+    let _sent: str = ChatState.begin_turn(mut st, "hi", 1)
+    st.turns[0].raw_md = "**unrendered**"
+    st.lines = []
+    st.total_h = 123.0
+    let changed = ChatState.apply_batch(mut st, [OcEvent.Reasoning], 1_000_000_000)
+    assert changed
+    assert st.phase == ChatPhase.Streaming
+    assert st.lines.len() == 0 && st.total_h == 123.0
+    assert st.motion.resp_born_ns == 0 && st.ttft_ms == 999
+    let _ = ChatState.apply_batch(mut st, [OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "hi there" }], 1_100_000_000)
+    assert st.lines.len() > 0
+}
+
+priv fn ocmt_render_empty_state(conn: OcConnState) -> str {
+    let chat = ChatState.new(1)
+    chat.server.conn = conn
+    let vs = LauncherViewState.new()
+    provide { TextMeasure.Fixed } {
+        let _moving = render_chat_view(mut vs, chat, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
+    }
+    bytes_into_str(vs.text)
+}
+
+test "render_chat_view draws every empty-Chat setup state" {
+    let connected = ocmt_render_empty_state(OcConnState.Connected)
+    assert std.text.contains(connected, "Ask OpenCode")
+    assert std.text.contains(connected, "Type a question above")
+    let no_models = ocmt_render_empty_state(OcConnState.NoModels)
+    assert std.text.contains(no_models, "No models available")
+    assert std.text.contains(no_models, "Open OpenCode")
+    let auth = ocmt_render_empty_state(OcConnState.AuthRequired)
+    assert std.text.contains(auth, "Password required")
+    assert std.text.contains(auth, "Enter Password")
+    let offline_installed = ocmt_render_empty_state(OcConnState.OfflineInstalled)
+    assert std.text.contains(offline_installed, "OpenCode isn’t running")
+    assert std.text.contains(offline_installed, "Start OpenCode")
+    let offline_missing = ocmt_render_empty_state(OcConnState.OfflineMissing)
+    assert std.text.contains(offline_missing, "Get OpenCode")
+    assert std.text.contains(offline_missing, "Free models included")
+}

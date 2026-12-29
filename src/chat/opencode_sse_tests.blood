@@ -1,13 +1,9 @@
 /// SSE parser/decoder, turn-isolation, streaming, and redirect/backoff tests for OpenCode.
-/// Shared `oct_*` test helpers live in `src/opencode_tests.blood`.
+/// Shared `oct_*` test helpers live in `src/chat/opencode_tests.blood`.
 namespace switchblade
 
 priv fn oct_chunk(op_id: u64, text: str) -> HttpEvent {
     HttpEvent { kind: HttpEventKind.Chunk, status: 200, req_id: op_id, body: oct_bytes(text) }
-}
-
-priv fn oct_err(op_id: u64, code: str) -> HttpEvent {
-    HttpEvent { kind: HttpEventKind.Error, status: 0, req_id: op_id, meta: code.clone() }
 }
 
 priv fn oct_header(spec: HttpSpec, name: str) -> str {
@@ -40,13 +36,14 @@ priv fn oct_sse_line(sid: str, ev_type: str, text: str) -> str {
     "data: {\"type\":${jstr(ev_type)},\"data\":{\"sessionID\":${jstr(sid)},\"text\":${jstr(text)}}}\n\n"
 }
 
-test "opencode SSE parser, 256 KiB cap, all 15 event types, UTF-8 clip, and F cap" {
-    assert std.text.split(OC_SSE_PATH, "types=").len() == 16
+test "opencode SSE parser, 4 MiB cap, all 17 event types, UTF-8 preservation, and unclipped payloads" {
+    assert std.text.split(OC_SSE_PATH, "types=").len() == 18
     for ev in [
         "session.text.delta", "session.text.ended", "session.reasoning.delta", "session.step.first-token",
         "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
-        "session.idle", "session.status", "session.tool.input.started", "session.tool.called",
-        "session.tool.success", "session.tool.failed", "permission.asked", "permission.replied",
+        "session.idle", "session.status", "session.retry.scheduled", "session.model.selected",
+        "session.tool.input.started", "session.tool.called", "session.tool.success",
+        "session.tool.failed", "permission.asked", "permission.replied",
     ] {
         assert OC_SSE_PATH.contains("types=$ev")
     }
@@ -55,10 +52,18 @@ test "opencode SSE parser, 256 KiB cap, all 15 event types, UTF-8 clip, and F ca
     assert oct_feed(mut p, ": keepalive\nevent: msg\ndata:\ndata: \ndata: {\"a\":").len() == 0
     let got = oct_feed(mut p, "1}\r\ndata:{\"b\":2}\n")
     assert got.len() == 2 && got[0] == "{\"a\":1}" && got[1] == "{\"b\":2}"
-    // Runaway line > 262_144 bytes is dropped cleanly through its newline.
-    assert oct_feed(mut p, "data: ${std.text.repeat("x", 262_200)}").len() == 0
-    let recov = oct_feed(mut p, "tail-of-dropped\ndata: {\"ok\":true}\n")
-    assert recov.len() == 1 && recov[0] == "{\"ok\":true}"
+    // A large (> 256 KiB) payload split across chunks is reassembled intact.
+    let big_payload = std.text.repeat("x", 300_000)
+    let bp_head = big_payload[0..150_000]
+    let bp_tail = big_payload[150_000..big_payload.len()].clone()
+    assert oct_feed(mut p, "data: $bp_head").len() == 0
+    let big_got = oct_feed(mut p, "$bp_tail\n")
+    assert big_got.len() == 1 && big_got[0].len() == 300_000 && big_got[0] == big_payload
+    // A runaway line past OC_SSE_LINE_MAX bytes is dropped cleanly through its newline.
+    let huge_y = std.text.repeat("y", OC_SSE_LINE_MAX)
+    assert oct_feed(mut p, "data: $huge_y").len() == 0
+    let recov2 = oct_feed(mut p, "tail-of-dropped\ndata: {\"ok\":true}\n")
+    assert recov2.len() == 1 && recov2[0] == "{\"ok\":true}"
     // Multi-byte UTF-8 (4-byte 🚀 and 3-byte 東) split across consecutive SSE chunks stays intact.
     let want_u = "{\"text\":\"hi 🚀 東\"}"
     let raw_u = std.bytes.of_str("data: $want_u\r\n")
@@ -79,48 +84,138 @@ test "opencode SSE parser, 256 KiB cap, all 15 event types, UTF-8 clip, and F ca
     oc_sse_begin_turn(mut dec, sid, false)
     assert oc_decode_sse_json(mut dec, "{\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"ses_other\",\"delta\":\"nope\"}}").len() == 0
     let l_busy = oc_decode_sse_json(mut dec, "{\"type\":\"session.status\",\"data\":{\"sessionID\":\"ses_other\",\"status\":{\"type\":\"retry\"}}}")
-    assert l_busy.len() == 1 && l_busy[0] == "L\tses_other\tbusy"
+    let lb = oct_live(l_busy)
+    assert l_busy.len() == 1 && lb.len() == 1
+    assert lb[0].id == "ses_other" && lb[0].status == OcStatus.Busy
     let l_idle = oc_decode_sse_json(mut dec, "{\"type\":\"session.idle\",\"data\":{\"sessionID\":\"ses_other\"}}")
-    assert l_idle.len() == 1 && l_idle[0] == "L\tses_other\tidle"
+    let li = oct_live(l_idle)
+    assert l_idle.len() == 1 && li.len() == 1
+    assert li[0].id == "ses_other" && li[0].status == OcStatus.Idle
     // Ephemeral quick session non-active status is suppressed.
     assert oc_decode_sse_json(mut dec, "{\"type\":\"session.idle\",\"data\":{\"sessionID\":\"ses_switchblade_quick_other\"}}").len() == 0
 
     let d1 = oc_decode_sse_json(mut dec, "{\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"$sid\",\"delta\":\"hi\",\"ordinal\":3,\"assistantMessageID\":\"m1\"}}")
-    assert d1.len() == 1 && d1[0] == "D\t3\thi" && dec.ordinal == 3
-    // UTF-8-floored clipping on D (4-byte emoji '😀' at 2048 cap).
-    let emojis = std.text.repeat("😀", 600)
-    let dclip = oc_decode_sse_json(mut dec, "{\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"$sid\",\"delta\":\"$emojis\",\"ordinal\":42}}")
-    assert dclip.len() == 1 && dclip[0].len() == 2045 && (dclip[0].len() - 5) % 4 == 0
+    let td1 = oct_text_deltas(d1)
+    assert d1.len() == 1 && td1.len() == 1
+    let (td1_mid, td1_ord, td1_txt) = td1[0]
+    assert td1_mid == "m1" && td1_ord == 3 && td1_txt == "hi"
+    // Large deltas (> 4 KiB) are passed through intact, never clipped.
+    let big_delta = std.text.repeat("😀", 1500)
+    let dbig = oc_decode_sse_json(mut dec, "{\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"$sid\",\"delta\":\"$big_delta\",\"ordinal\":42,\"assistantMessageID\":\"m1\"}}")
+    let tdb = oct_text_deltas(dbig)
+    assert dbig.len() == 1 && tdb.len() == 1
+    let (_, tdb_ord, tdb_txt) = tdb[0]
+    assert tdb_ord == 42 && tdb_txt.len() == 6000 && tdb_txt == big_delta
+    // Large `session.text.ended` payloads (> 70 KiB) are never dropped.
+    let big_text = std.text.repeat("a", 80_000)
+    let fbig = oc_decode_sse_json(mut dec, "{\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"$sid\",\"text\":\"$big_text\",\"assistantMessageID\":\"m1\"}}")
+    let tebig = oct_text_ended(fbig)
+    assert fbig.len() == 1 && tebig.len() == 1
+    let (_, teb_ord, teb_txt) = tebig[0]
+    assert teb_ord == 0 && teb_txt.len() == 80_000 && teb_txt == big_text
 
-    // F omitted when utf8 len + 8 > 65536, emitted when == 65536.
-    let f_fit = std.text.repeat("a", 65_528)
-    let f_big = std.text.repeat("a", 65_529)
-    assert oc_decode_sse_json(mut dec, "{\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"$sid\",\"text\":\"$f_fit\"}}").len() == 1
-    assert oc_decode_sse_json(mut dec, "{\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"$sid\",\"text\":\"$f_big\"}}").len() == 0
+    let r1 = oc_decode_sse_json(mut dec, "{\"type\":\"session.reasoning.delta\",\"data\":{\"sessionID\":\"$sid\"}}")
+    assert r1.len() == 1 && r1[0] is OcEvent.Reasoning
+    let r2 = oc_decode_sse_json(mut dec, "{\"type\":\"session.step.first-token\",\"data\":{\"sessionID\":\"$sid\"}}")
+    assert r2.len() == 1 && r2[0] is OcEvent.Reasoning
 
-    assert oc_decode_sse_json(mut dec, "{\"type\":\"session.reasoning.delta\",\"data\":{\"sessionID\":\"$sid\"}}")[0] == "R\t0\t"
-    assert oc_decode_sse_json(mut dec, "{\"type\":\"session.step.first-token\",\"data\":{\"sessionID\":\"$sid\"}}")[0] == "R\t0\t"
-    assert oc_decode_sse_json(mut dec, "{\"type\":\"session.tool.input.started\",\"data\":{\"sessionID\":\"$sid\",\"id\":\"c1\",\"name\":\"bash\"}}")[0] == "T\t0\tbash"
+    let t0 = oc_decode_sse_json(mut dec, "{\"type\":\"session.tool.input.started\",\"data\":{\"sessionID\":\"$sid\",\"id\":\"c1\",\"name\":\"bash\"}}")
+    let ts0 = oct_tools(t0)
+    assert t0.len() == 1 && ts0.len() == 1
+    let (ts0_state, ts0_id, ts0_name) = ts0[0]
+    assert ts0_state == ToolState.Running && ts0_id == "c1" && ts0_name == "bash"
     assert oc_decode_sse_json(mut dec, "{\"type\":\"session.tool.called\",\"data\":{\"sessionID\":\"$sid\",\"id\":\"c1\"}}").len() == 0
-    assert oc_decode_sse_json(mut dec, "{\"type\":\"session.tool.success\",\"data\":{\"sessionID\":\"$sid\",\"id\":\"c1\"}}")[0] == "T\t1\tbash"
-    assert oc_decode_sse_json(mut dec, "{\"type\":\"session.tool.failed\",\"data\":{\"sessionID\":\"$sid\",\"id\":\"c2\",\"tool\":\"read\"}}")[0] == "T\t2\tread"
+    let t1 = oc_decode_sse_json(mut dec, "{\"type\":\"session.tool.success\",\"data\":{\"sessionID\":\"$sid\",\"id\":\"c1\"}}")
+    let ts1 = oct_tools(t1)
+    assert t1.len() == 1 && ts1.len() == 1
+    let (ts1_state, ts1_id, ts1_name) = ts1[0]
+    assert ts1_state == ToolState.Done && ts1_id == "c1" && ts1_name == "bash"
+    let t2 = oc_decode_sse_json(mut dec, "{\"type\":\"session.tool.failed\",\"data\":{\"sessionID\":\"$sid\",\"id\":\"c2\",\"tool\":\"read\"}}")
+    let ts2 = oct_tools(t2)
+    assert t2.len() == 1 && ts2.len() == 1
+    let (ts2_state, ts2_id, ts2_name) = ts2[0]
+    assert ts2_state == ToolState.Failed && ts2_id == "c2" && ts2_name == "read"
 
     let pa = oc_decode_sse_json(mut dec, "{\"type\":\"permission.asked\",\"data\":{\"sessionID\":\"$sid\",\"id\":\"per_9\",\"action\":\"bash\"}}")
-    assert pa.len() == 2 && pa[0] == "L\t$sid\tpermission\tper_9\tbash" && pa[1] == "T\t3\tNeeds approval · bash"
+    let pal = oct_live(pa)
+    let pat = oct_tools(pa)
+    assert pa.len() == 2 && pal.len() == 1 && pat.len() == 1
+    assert pal[0].id == sid && pal[0].status == OcStatus.Permission && pal[0].perm_id == "per_9" && pal[0].perm_action == "bash"
+    let (pat_state, pat_id, pat_name) = pat[0]
+    assert pat_state == ToolState.NeedsApproval && pat_id == "" && pat_name == "Needs approval · bash"
     let pr = oc_decode_sse_json(mut dec, "{\"type\":\"permission.replied\",\"data\":{\"sessionID\":\"$sid\",\"reply\":\"reject\"}}")
-    assert pr.len() == 2 && pr[0] == "L\t$sid\tbusy" && pr[1] == "T\t2\tNeeds approval"
+    let prl = oct_live(pr)
+    let prt = oct_tools(pr)
+    assert pr.len() == 2 && prl.len() == 1 && prt.len() == 1
+    assert prl[0].id == sid && prl[0].status == OcStatus.Busy
+    let (prt_state, prt_id, prt_name) = prt[0]
+    assert prt_state == ToolState.Failed && prt_id == "" && prt_name == "Needs approval"
 
-    // Regular session interrupted emits E\t0\t; failed emits X\t<code>\t<msg>.
+    let ms = oc_decode_sse_json(mut dec, "{\"type\":\"session.model.selected\",\"data\":{\"sessionID\":\"$sid\",\"model\":{\"providerID\":\"acme\",\"id\":\"alpha-1\",\"variant\":\"high\"}}}")
+    let msl = oct_models(ms)
+    assert ms.len() == 1 && msl.len() == 1
+    let (ms_sid, ms_model) = msl[0]
+    assert ms_sid == sid && ms_model == "acme/alpha-1#high"
+    assert oc_decode_sse_json(mut dec, "{\"type\":\"session.model.selected\",\"data\":{\"sessionID\":\"ses_other\",\"model\":{\"providerID\":\"acme\",\"id\":\"alpha-1\"}}}").len() == 0
+
+    let rs = oc_decode_sse_json(mut dec, "{\"type\":\"session.status\",\"data\":{\"sessionID\":\"$sid\",\"status\":{\"type\":\"retry\",\"attempt\":2,\"message\":\"rate limited\"}}}")
+    let rsl = oct_live(rs)
+    let rsr = oct_retries(rs)
+    assert rs.len() == 2 && rsl.len() == 1 && rsr.len() == 1
+    assert rsl[0].id == sid && rsl[0].status == OcStatus.Busy
+    let (rs_att, rs_msg) = rsr[0]
+    assert rs_att == 2 && rs_msg == "rate limited"
+    let rsch = oc_decode_sse_json(mut dec, "{\"type\":\"session.retry.scheduled\",\"data\":{\"sessionID\":\"$sid\",\"attempt\":3,\"error\":{\"message\":\"upstream timeout\"}}}")
+    let rschl = oct_retries(rsch)
+    assert rsch.len() == 1 && rschl.len() == 1
+    let (rsch_att, rsch_msg) = rschl[0]
+    assert rsch_att == 3 && rsch_msg == "upstream timeout"
+
+    // Regular session interrupted emits Idle; failed emits Error with status + message.
     let ir = oc_decode_sse_json(mut dec, "{\"type\":\"session.execution.interrupted\",\"data\":{\"sessionID\":\"$sid\"}}")
-    assert ir.len() == 1 && ir[0] == "E\t0\t" && !dec.streaming
+    assert ir.len() == 1 && ir[0] is OcEvent.Idle && !dec.streaming
     oc_sse_begin_turn(mut dec, sid, false)
     // Stale message ID m1 dropped on delta/ended.
     assert oc_decode_sse_json(mut dec, "{\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"$sid\",\"delta\":\"old\",\"assistantMessageID\":\"m1\"}}").len() == 0
     let st_idle = oc_decode_sse_json(mut dec, "{\"type\":\"session.status\",\"data\":{\"sessionID\":\"$sid\",\"status\":{\"type\":\"idle\"}}}")
-    assert st_idle.len() == 2 && st_idle[1] == "E\t0\t"
+    let stl = oct_live(st_idle)
+    assert st_idle.len() == 2 && stl.len() == 1
+    assert stl[0].id == sid && stl[0].status == OcStatus.Idle && st_idle[1] is OcEvent.Idle
     oc_sse_begin_turn(mut dec, sid, false)
     let fl = oc_decode_sse_json(mut dec, "{\"type\":\"session.execution.failed\",\"data\":{\"sessionID\":\"$sid\",\"error\":{\"status\":503,\"message\":\"boom\"}}}")
-    assert fl.len() == 1 && fl[0] == "X\t503\tboom" && !dec.streaming
+    let fle = oct_errors(fl)
+    assert fl.len() == 1 && fle.len() == 1
+    let (fl_code, fl_msg) = fle[0]
+    assert fl_code == 503 && fl_msg == "boom" && !dec.streaming
+}
+
+test "opencode ask prompt_pending holds until POST /prompt dispatch" {
+    provide { std.sys.Host } {
+        let env = OcEnv {}
+        // Ask AI on a fresh quick session while SSE is still cold.
+        let s = OcNetState {}
+        let w = oc_net_warm(mut s, true, env, 1_000)
+        let (sse_id, _, _) = oct_send(w, "/api/event")
+        let a = oc_net_ask(mut s, OcPrompt { sid: "ses_switchblade_quick_ai_pp0", dir: "/tmp", prompt: "hi", model: "" }, env)
+        assert s.sse_dec.prompt_pending && (oct_find_send(a, "/api/session") is .None)
+        let h = oc_net_on_http(mut s, sse_id, oct_hdr(sse_id, 200, ""), env, 2_000)
+        let (cop, _, _) = oct_send(h, "/api/session")
+        assert s.sse_dec.prompt_pending
+        let c = oc_net_on_http(mut s, cop, oct_resp(cop, 200, "{}", ""), env, 3_000)
+        let (_, _, pbody) = oct_send(c, "/prompt")
+        assert !s.sse_dec.prompt_pending && pbody.contains("\"delivery\":\"steer\"")
+
+        // Commands also hold prompt_pending while the session is created.
+        let s2 = OcNetState {}
+        s2.sse_connected = true
+        s2.sse_op_id = 1
+        let ce = oc_net_prompt(mut s2, OcPrompt { sid: "ses_switchblade_quick_ai_pp1", dir: "/tmp", prompt: "fix", model: "" }, env)
+        assert s2.sse_dec.prompt_pending
+        let (cc, _, _) = oct_send(ce, "/api/session")
+        let cp = oc_net_on_http(mut s2, cc, oct_resp(cc, 200, "{}", ""), env, 10)
+        let (_, _, prb) = oct_send(cp, "/prompt")
+        assert !s2.sse_dec.prompt_pending && prb.contains("\"delivery\":\"steer\"")
+    }
 }
 
 test "opencode ai_wire_mac turn isolation, prompt_pending, and single-use interrupt parity" {
@@ -128,22 +223,20 @@ test "opencode ai_wire_mac turn isolation, prompt_pending, and single-use interr
         let s = OcNetState {}
         let env = OcEnv {}
         let w = oc_net_warm(mut s, true, env, 1_000_000)
-        let (sse_id, _, _) = oct_find_send(w, "/api/event") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (sse_id, _, _) = oct_send(w, "/api/event")
         let _ = oc_net_on_http(mut s, sse_id, oct_hdr(sse_id, 200, ""), env, 2_000_000)
+        let _ = oc_net_drain(mut s)
 
         let a = "ses_switchblade_quick_ai1_1"
         let b = "ses_switchblade_quick_ai1_2"
         s.created_sids.push(a.clone())
         s.created_sids.push(b.clone())
-        let _ = oc_net_ask(mut s, a, "/tmp", "first", env)
+        let _ = oc_net_ask(mut s, OcPrompt { sid: a.clone(), dir: "/tmp", prompt: "first", model: "" }, env)
         let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(a, "session.text.ended", "obsolete")), env, 3_000_000)
         let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(a, "session.execution.succeeded", "")), env, 4_000_000)
         assert !s.sse_dec.streaming
 
-        let _ = oc_net_ask(mut s, b, "/tmp", "second", env)
+        let _ = oc_net_ask(mut s, OcPrompt { sid: b.clone(), dir: "/tmp", prompt: "second", model: "" }, env)
         s.sse_dec.prompt_pending = true
         let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(b, "session.idle", "")), env, 5_000_000)
         s.sse_dec.prompt_pending = false
@@ -154,14 +247,22 @@ test "opencode ai_wire_mac turn isolation, prompt_pending, and single-use interr
         let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(b, "session.text.ended", "finished")), env, 8_000_000)
         let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(b, "session.execution.succeeded", "")), env, 9_000_000)
         let dr1 = oc_net_drain(mut s)
-        assert dr1.len() == 2 && dr1[0] == "F\t0\tfinished" && dr1[1] == "E\t0\t"
+        let dr1_ended = oct_text_ended(dr1)
+        assert dr1.len() == 2 && dr1_ended.len() == 1
+        let (dr1_msg, dr1_ord, dr1_text) = dr1_ended[0]
+        assert dr1_msg == "" && dr1_ord == 0 && dr1_text == "finished" && dr1[1] is OcEvent.Idle
 
-        let _ = oc_net_ask(mut s, a, "/tmp", "third", env)
+        let _ = oc_net_ask(mut s, OcPrompt { sid: a.clone(), dir: "/tmp", prompt: "third", model: "" }, env)
         let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(a, "session.text.ended", "partial")), env, 10_000_000)
         let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(a, "session.execution.interrupted", "")), env, 11_000_000)
         let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(a, "session.idle", "")), env, 12_000_000)
         let dr2 = oc_net_drain(mut s)
-        assert dr2.len() == 2 && dr2[0] == "F\t0\tpartial" && dr2[1].starts_with("X\t")
+        let dr2_ended = oct_text_ended(dr2)
+        let dr2_errs = oct_errors(dr2)
+        assert dr2.len() == 2 && dr2_ended.len() == 1 && dr2_errs.len() == 1
+        let (_, _, dr2_text) = dr2_ended[0]
+        let (dr2_code, dr2_msg) = dr2_errs[0]
+        assert dr2_text == "partial" && dr2_code == 0 && dr2_msg == "OpenCode request interrupted"
     }
 }
 
@@ -173,133 +274,106 @@ test "opencode client list gather, 3xx redirects, 401 retry, 404 recreate, and S
         let env = OcEnv { switchblade_home: "$tmp/sb", home: "$tmp/home" }
         let s = OcNetState {}
 
-        // Session list: 400 fallback -> /api/session/active -> permission probe -> sorted S\t- batch.
+        // Session list: 400 fallback -> /api/session/active -> permission probe -> sorted SessionSnapshot.
         let l0 = oc_net_list_sessions(mut s, env)
         assert oct_all_sends_no_redirect(l0)
         assert oc_net_list_sessions(mut s, env).len() == 0
-        let (lid, _, _) = oct_find_send(l0, "archived=false") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (lid, _, _) = oct_send(l0, "archived=false")
         let l1 = oc_net_on_http(mut s, lid, oct_resp(lid, 400, "", ""), env, 1)
-        let (lfb, _, _) = oct_find_send(l1, "/api/session?limit=24") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (lfb, _, _) = oct_send(l1, "/api/session?limit=24")
         let list_json = "{\"data\":[{\"id\":\"ses_idle\",\"title\":\"Idle\",\"time\":{\"updated\":300},\"directory\":\"/a/repo\"},{\"id\":\"ses_busy\",\"title\":\"\",\"time\":{\"updated\":100},\"location\":{\"directory\":\"/a/b\"}},{\"id\":\"ses_arch\",\"time\":{\"archived\":1,\"updated\":999}},{\"id\":\"ses_sub\",\"parentID\":\"ses_idle\"},{\"id\":\"ses_switchblade_quick_eph\",\"title\":\"Switchblade Chat\"},{\"id\":\"ses_switchblade_quick_grad\",\"title\":\"Kept\",\"time\":{\"updated\":200}}]}"
         let l2 = oc_net_on_http(mut s, lfb, oct_resp(lfb, 200, list_json, ""), env, 2)
-        let (aid, _, _) = oct_find_send(l2, "/api/session/active") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (aid, _, _) = oct_send(l2, "/api/session/active")
         let l3 = oc_net_on_http(mut s, aid, oct_resp(aid, 200, "{\"data\":{\"ses_busy\":true}}", ""), env, 3)
-        let (pid_op, _, _) = oct_find_send(l3, "/api/session/ses_busy/permission") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (pid_op, _, _) = oct_send(l3, "/api/session/ses_busy/permission")
         let l4 = oc_net_on_http(mut s, pid_op, oct_resp(pid_op, 200, "[{\"id\":\"per_7\",\"action\":\"bash\"}]", ""), env, 4)
-        let emits = oct_emits(l4)
-        assert emits.len() == 1 && emits[0].starts_with("S\t-\t\nS\tses_busy\tb\tb\t100\t2\tper_7\tbash\nS\tses_idle\tIdle\trepo\t300\t0\nS\tses_switchblade_quick_grad\tKept\t\t200\t0\n")
+        let l4_emits = oct_emits(l4)
+        assert l4_emits.len() == 1
+        let snap = oct_snapshot(l4_emits)
+        assert snap is .Some
+        if snap is .Some((rows, reset)) {
+            assert reset && rows.len() == 3
+            assert rows[0] == OpenCodeSession { id: "ses_busy", title: "b", dir_name: "b", updated_ms: 100, status: OcStatus.Permission, perm_id: "per_7", perm_action: "bash" }
+            assert rows[1] == OpenCodeSession { id: "ses_idle", title: "Idle", dir_name: "repo", updated_ms: 300, status: OcStatus.Idle }
+            assert rows[2] == OpenCodeSession { id: "ses_switchblade_quick_grad", title: "Kept", dir_name: "", updated_ms: 200, status: OcStatus.Idle }
+        }
 
         // Same-origin 3xx redirect up to 3 hops, blocked on 4th hop & cross-origin.
         let r0 = oc_net_interrupt(mut s, "ses_idle", env)
-        let (rop0, _, _) = oct_find_send(r0, "/interrupt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (rop0, _, _) = oct_send(r0, "/interrupt")
         let rop = rop0
         for hop in 0..3 {
             let rn = oc_net_on_http(mut s, rop, oct_resp(rop, 307, "", "location=/api/h$hop\n"), env, 10 + hop)
-            let (nid, nspec, _) = oct_find_send(rn, "/api/h$hop") ?? {
-                assert false
-                (0, HttpSpec { url: "" }, "")
-            }
+            let (nid, nspec, _) = oct_send(rn, "/api/h$hop")
             assert (nspec.flags & HTTP_NO_REDIRECT) != 0
             rop = nid
         }
         assert oc_net_on_http(mut s, rop, oct_resp(rop, 307, "", "location=/api/h3\n"), env, 20).len() == 0
         let rbad = oc_net_interrupt(mut s, "ses_idle", env)
-        let (rbop, _, _) = oct_find_send(rbad, "/interrupt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (rbop, _, _) = oct_send(rbad, "/interrupt")
         assert oc_net_on_http(mut s, rbop, oct_resp(rbop, 302, "", "location=https://evil.com/x\n"), env, 21).len() == 0
 
         // Single 401 retry reloads password file; second 401 fails.
         s.sse_connected = true
         s.sse_op_id = 999
-        let a0 = oc_net_ask(mut s, "ses_idle", "/tmp", "hi", env)
-        let (p0, ps0, _) = oct_find_send(a0, "/prompt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let a0 = oc_net_ask(mut s, OcPrompt { sid: "ses_idle", dir: "/tmp", prompt: "hi", model: "" }, env)
+        let (p0, ps0, _) = oct_send(a0, "/prompt")
         assert oct_header(ps0, "Authorization") == ""
         provide { switchblade_host.DesktopHost, Store.Live } {
             assert oc_set_password_at(env.switchblade_home, env.home, "fresh-pw")
         }
         let a1 = oc_net_on_http(mut s, p0, oct_resp(p0, 401, "", ""), env, 30)
-        let (p1, ps1, _) = oct_find_send(a1, "/prompt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (p1, ps1, _) = oct_send(a1, "/prompt")
         assert oct_header(ps1, "Authorization") == "Basic ${base64_encode_str("opencode:fresh-pw")}"
         let a2 = oc_net_on_http(mut s, p1, oct_resp(p1, 401, "", ""), env, 31)
-        assert oct_find_send(a2, "") is .None && oct_emits(a2)[0] == "X\t401\tOpenCode auth failed"
+        assert oct_find_send(a2, "") is .None
+        let a2_errs = oct_errors(oct_emits(a2))
+        assert a2_errs.len() == 1
+        let (a2_code, a2_msg) = a2_errs[0]
+        assert a2_code == 401 && a2_msg == "OpenCode requires a password. Enter it in Settings › OpenCode."
 
         // 404 quick-session recreate-and-retry once.
         let qsid = "ses_switchblade_1"
         s.created_sids.push(qsid.clone())
-        let q0 = oc_net_ask(mut s, qsid, "/tmp", "yo", env)
-        let (qp0, _, qb0) = oct_find_send(q0, "/prompt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
-        assert qb0.contains("\"delivery\":\"queue\"")
+        let q0 = oc_net_ask(mut s, OcPrompt { sid: qsid.clone(), dir: "/tmp", prompt: "yo", model: "" }, env)
+        let (qp0, _, qb0) = oct_send(q0, "/prompt")
+        assert qb0.contains("\"delivery\":\"steer\"")
         let q1 = oc_net_on_http(mut s, qp0, oct_resp(qp0, 404, "", ""), env, 40)
-        let (qc0, _, _) = oct_find_send(q1, "/api/session") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (qc0, _, _) = oct_send(q1, "/api/session")
         let q2 = oc_net_on_http(mut s, qc0, oct_resp(qc0, 200, "{}", ""), env, 41)
-        let (qp1, _, _) = oct_find_send(q2, "/prompt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (qp1, _, _) = oct_send(q2, "/prompt")
         let q3 = oc_net_on_http(mut s, qp1, oct_resp(qp1, 404, "", ""), env, 42)
-        assert oct_find_send(q3, "") is .None && oct_emits(q3)[0] == "X\t404\tHTTP 404"
+        assert oct_find_send(q3, "") is .None
+        let q3_errs = oct_errors(oct_emits(q3))
+        assert q3_errs.len() == 1
+        let (q3_code, q3_msg) = q3_errs[0]
+        assert q3_code == 404 && q3_msg == "HTTP 404"
 
         // SSE exponential backoff 500 -> 1000 -> 2000 -> 4000 -> 8000 -> 16000 -> 30000 -> 30000.
         let _ = oc_net_shutdown(mut s)
+        let env_pin = OcEnv { opencode_url: "http://127.0.0.1:49374", ..env.clone() }
         let now: u64 = 10_000_000_000
-        let sw = oc_net_warm(mut s, true, env, now)
-        let (sid_op0, sspec, _) = oct_find_send(sw, "/api/event") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let sw = oc_net_warm(mut s, true, env_pin, now)
+        let (sid_op0, sspec, _) = oct_send(sw, "/api/event")
         let sid_op = sid_op0
         assert (sspec.flags & (HTTP_NO_REDIRECT | HTTP_STREAM)) == (HTTP_NO_REDIRECT | HTTP_STREAM) && sspec.max_bytes == 0
         let backs: [u64; 8] = [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000]
         for want_ms in backs {
-            let _ = oc_net_on_http(mut s, sid_op, oct_err(sid_op, "network_error"), env, now)
+            let err_effs = oc_net_on_http(mut s, sid_op, oct_err(sid_op, "network_error"), env_pin, now)
+            assert oct_find_send(err_effs, "/api/event") is .None
             assert oc_net_next_wait_ms(s, now) == want_ms
             now = now + want_ms * 1_000_000
-            let tk = oc_net_tick(mut s, env, now)
-            let (nid, _, _) = oct_find_send(tk, "/api/event") ?? {
-                assert false
-                (0, HttpSpec { url: "" }, "")
-            }
+            let tk = oc_net_tick(mut s, env_pin, now)
+            let (nid, _, _) = oct_send(tk, "/api/event")
             sid_op = nid
         }
         // Unfollowed cross-origin SSE 302 cancels and does NOT mark sse_connected.
-        let _ = oc_net_on_http(mut s, sid_op, oct_hdr(sid_op, 302, "location=https://evil.com/e\n"), env, now)
+        let _ = oc_net_on_http(mut s, sid_op, oct_hdr(sid_op, 302, "location=https://evil.com/e\n"), env_pin, now)
         assert !s.sse_connected && s.sse_op_id == 0
         now = now + 30_000 * 1_000_000
-        let tk2 = oc_net_tick(mut s, env, now)
-        let (sid2, _, _) = oct_find_send(tk2, "/api/event") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
-        let _ = oc_net_on_http(mut s, sid2, oct_hdr(sid2, 200, ""), env, now)
+        let tk2 = oc_net_tick(mut s, env_pin, now)
+        let (sid2, _, _) = oct_send(tk2, "/api/event")
+        let _ = oc_net_on_http(mut s, sid2, oct_hdr(sid2, 200, ""), env_pin, now)
         assert s.sse_connected && s.sse_backoff_ms == 0 && oc_net_next_wait_ms(s, now) == OC_NO_WAIT_MS
     }
 }
@@ -311,25 +385,17 @@ test "opencode redirect auth capture, endpoint reset, split SSE chunk, ring cap,
         let _ = oc_net_warm(mut s, true, env, 1_000)
         let (ok_r, reffs) = oc_net_set_url(mut s, "https://old:pw@remote.example:4096", env, 2_000)
         assert ok_r
-        let (sse_op, sse_spec, _) = oct_find_send(reffs, "/api/event") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (sse_op, sse_spec, _) = oct_send(reffs, "/api/event")
         assert sse_spec.max_bytes == 0
         let _ = oc_net_on_http(mut s, sse_op, oct_hdr(sse_op, 200, ""), env, 3_000)
+        let _ = oc_net_drain(mut s)
         assert s.list_pending.active
-        let (list_op, _, _) = oct_find_send(reffs, "/api/session?") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (list_op, _, _) = oct_send(reffs, "/api/session?")
         let i0 = oc_net_interrupt(mut s, "ses_r1", env)
-        let (rest_op, _, _) = oct_find_send(i0, "/interrupt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (rest_op, _, _) = oct_send(i0, "/interrupt")
 
         // Split multi-byte UTF-8 across HttpEventKind.Chunk directly through oc_net_on_http.
-        let _ = oc_net_ask(mut s, "ses_u", "/tmp", "go", env)
+        let _ = oc_net_ask(mut s, OcPrompt { sid: "ses_u", dir: "/tmp", prompt: "go", model: "" }, env)
         let line_b = std.bytes.of_str(oct_sse_line("ses_u", "session.text.ended", "go 🚀 東"))
         let lv = line_b.view_of()
         let c1 = std.bytes.Bytes.new()
@@ -342,7 +408,10 @@ test "opencode redirect auth capture, endpoint reset, split SSE chunk, ring cap,
         let _ = oc_net_on_http(mut s, sse_op, HttpEvent { kind: HttpEventKind.Chunk, status: 200, req_id: sse_op, body: c2 }, env, 4_001)
         let _ = oc_net_on_http(mut s, sse_op, HttpEvent { kind: HttpEventKind.Chunk, status: 200, req_id: sse_op, body: c3 }, env, 4_002)
         let udr = oc_net_drain(mut s)
-        assert udr.len() == 1 && udr[0] == "F\t0\tgo 🚀 東" && !udr[0].contains("\u{fffd}")
+        let udr_ended = oct_text_ended(udr)
+        assert udr.len() == 1 && udr_ended.len() == 1
+        let (_, _, udr_text) = udr_ended[0]
+        assert udr_text == "go 🚀 東" && !udr_text.contains("\u{fffd}")
 
         // (a) Switching remote URL -> loopback cancels SSE and non-SSE REST requests and clears list_pending.
         let (ok_l, leffs) = oc_net_set_url(mut s, "", env, 5_000)
@@ -357,91 +426,82 @@ test "opencode redirect auth capture, endpoint reset, split SSE chunk, ring cap,
         // (b) Even if a 307 redirect is processed after auth cache flips to loopback, it reuses captured auth_header.
         let old_auth = "Basic ${base64_encode_str("old:pw")}"
         let r0 = oc_net_interrupt(mut s, "ses_r2", env)
-        let (rop, rspec, _) = oct_find_send(r0, "/interrupt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (rop, rspec, _) = oct_send(r0, "/interrupt")
         assert oct_header(rspec, "Authorization") == old_auth
         s.auth.custom_url = ""
         s.auth.custom_url_auth = ""
         s.auth.custom_trust_local = true
         s.auth.service_auth = "Basic ${base64_encode_str("opencode:svc-secret")}"
         let r1 = oc_net_on_http(mut s, rop, oct_resp(rop, 307, "", "location=/api/redir\n"), env, 7_000)
-        let (_, rspec2, _) = oct_find_send(r1, "https://remote.example:4096/api/redir") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (_, rspec2, _) = oct_send(r1, "https://remote.example:4096/api/redir")
         assert oct_header(rspec2, "Authorization") == old_auth
 
         // (c) Ring cap raised to 2048 so bursts > 128 do not drop before flush.
         assert OC_RING_CAP == 2048
         let _ = oc_net_shutdown(mut s)
         let w2 = oc_net_warm(mut s, true, env, 8_000)
-        let (s2, _, _) = oct_find_send(w2, "/api/event") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (s2, _, _) = oct_send(w2, "/api/event")
         let _ = oc_net_on_http(mut s, s2, oct_hdr(s2, 200, ""), env, 8_001)
-        let _ = oc_net_ask(mut s, "ses_b", "/tmp", "hi", env)
+        let _ = oc_net_drain(mut s)
+        let _ = oc_net_ask(mut s, OcPrompt { sid: "ses_b", dir: "/tmp", prompt: "hi", model: "" }, env)
         let burst = std.bytes.Bytes.new()
         for _ in 0..200 { burst.push_str("data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"ses_b\",\"delta\":\"x\"}}\n\n") }
         let _ = oc_net_on_http(mut s, s2, HttpEvent { kind: HttpEventKind.Chunk, status: 200, req_id: s2, body: burst }, env, 8_002)
-        assert oc_net_drain(mut s).len() == 200
+        let burst_evs = oc_net_drain(mut s)
+        assert burst_evs.len() == 200 && oct_text_deltas(burst_evs).len() == 200
 
         // (d) Stale CreateSession/Prompt do not follow 307 redirects or 401 retries.
-        let p_old = oc_net_ask(mut s, "ses_s", "/tmp", "t1", env)
-        let (po1, _, _) = oct_find_send(p_old, "/prompt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
-        let p_old2 = oc_net_ask(mut s, "ses_s", "/tmp", "t2", env)
-        let (po2, _, _) = oct_find_send(p_old2, "/prompt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
-        let _ = oc_net_ask(mut s, "ses_s", "/tmp", "t3", env)
+        let p_old = oc_net_ask(mut s, OcPrompt { sid: "ses_s", dir: "/tmp", prompt: "t1", model: "" }, env)
+        let (po1, _, _) = oct_send(p_old, "/prompt")
+        let p_old2 = oc_net_ask(mut s, OcPrompt { sid: "ses_s", dir: "/tmp", prompt: "t2", model: "" }, env)
+        let (po2, _, _) = oct_send(p_old2, "/prompt")
+        let _ = oc_net_ask(mut s, OcPrompt { sid: "ses_s", dir: "/tmp", prompt: "t3", model: "" }, env)
         assert oc_net_on_http(mut s, po1, oct_resp(po1, 307, "", "location=/api/x\n"), env, 9_000).len() == 0
         assert oc_net_on_http(mut s, po2, oct_resp(po2, 401, "", ""), env, 9_001).len() == 0
 
         // (e) occ_arm_wait ignores stale last_now_ns and wakes promptly (1 ms) to stamp fresh tick time.
         let _ = oc_net_shutdown(mut s)
         s.last_now_ns = 1_000_000_000
-        let _ = oc_net_ask(mut s, "ses_w", "/tmp", "hi", env)
+        let _ = oc_net_ask(mut s, OcPrompt { sid: "ses_w", dir: "/tmp", prompt: "hi", model: "" }, env)
         assert (s.waiting_ask is .Some) && s.sse_wait_deadline_ns == 0
         assert oc_net_next_wait_ms(s, 900_000_000_000) == 1
         let tk1 = oc_net_tick(mut s, env, 900_000_000_000)
         assert oct_find_send(tk1, "/prompt") is .None && s.sse_wait_deadline_ns == 902_500_000_000
         let tk2 = oc_net_tick(mut s, env, 902_500_000_000)
-        assert oct_find_send(tk2, "/prompt") is .Some
+        assert oct_find_send(tk2, "/prompt") is .None
+        let tk2_errs = oct_errors(oct_emits(tk2))
+        assert tk2_errs.len() == 1
+        let (tk2_code, tk2_msg) = tk2_errs[0]
+        assert tk2_code == 0 && tk2_msg == "OpenCode event stream unavailable"
 
-        // (f) oc_net_drop_failed_send ends active turn and emits X\t0\tOpenCode request failed.
+        // (f) oc_net_drop_failed_send ends active turn and emits Error; failed graduate rolls back.
         let _ = oc_net_shutdown(mut s)
         s.sse_connected = true
         s.sse_op_id = 777
-        let dc = oc_net_ask(mut s, "ses_switchblade_dc", "/tmp", "hi", env)
-        let (dc_op, _, _) = oct_find_send(dc, "/api/session") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let dc = oc_net_ask(mut s, OcPrompt { sid: "ses_switchblade_dc", dir: "/tmp", prompt: "hi", model: "" }, env)
+        let (dc_op, _, _) = oct_send(dc, "/api/session")
         oc_net_drop_failed_send(mut s, dc_op)
         let dr_c = oc_net_drain(mut s)
-        assert !s.sse_dec.streaming && dr_c.len() == 1 && dr_c[0] == "X\t0\tOpenCode request failed"
-        let dp = oc_net_ask(mut s, "ses_dp", "/tmp", "hi", env)
-        let (dp_op, _, _) = oct_find_send(dp, "/prompt") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let drc_errs = oct_errors(dr_c)
+        assert !s.sse_dec.streaming && dr_c.len() == 1 && drc_errs.len() == 1
+        let (drc_code, drc_msg) = drc_errs[0]
+        assert drc_code == 0 && drc_msg == "OpenCode request failed"
+        let dp = oc_net_ask(mut s, OcPrompt { sid: "ses_dp", dir: "/tmp", prompt: "hi", model: "" }, env)
+        let (dp_op, _, _) = oct_send(dp, "/prompt")
         oc_net_drop_failed_send(mut s, dp_op)
         let dr_p = oc_net_drain(mut s)
-        assert !s.sse_dec.streaming && dr_p.len() == 1 && dr_p[0] == "X\t0\tOpenCode request failed"
+        let drp_errs = oct_errors(dr_p)
+        assert !s.sse_dec.streaming && dr_p.len() == 1 && drp_errs.len() == 1
+        let (drp_code, drp_msg) = drp_errs[0]
+        assert drp_code == 0 && drp_msg == "OpenCode request failed"
         s.sse_dec.active_sid = "ses_switchblade_dg"
         let dg = oc_net_graduate(mut s, "ses_switchblade_dg", "Title", "/tmp/w", env)
-        let (dg_op, _, _) = oct_find_send(dg, "/api/session/ses_switchblade_dg") ?? {
-            assert false
-            (0, HttpSpec { url: "" }, "")
-        }
+        let (dg_op, _, _) = oct_send(dg, "/api/session/ses_switchblade_dg")
         oc_net_drop_failed_send(mut s, dg_op)
         let dr_g = oc_net_drain(mut s)
-        assert !s.sse_dec.streaming && dr_g.len() == 1 && dr_g[0] == "X\t0\tOpenCode request failed"
+        let drg_fail = oct_grad_failed(dr_g)
+        assert !s.sse_dec.streaming && dr_g.len() == 1 && drg_fail.len() == 1
+        let (drg_sid, drg_msg) = drg_fail[0]
+        assert drg_sid == "ses_switchblade_dg" && drg_msg == "OpenCode request failed" && s.graduated_sids.len() == 0
     }
 }

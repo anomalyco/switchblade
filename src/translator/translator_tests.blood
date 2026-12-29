@@ -188,7 +188,7 @@ test "an OpenCode translation owns the wire, answers from its transcript and fal
             let _ = ChatState.begin_turn(mut st.live.translator.ai_chat, "Translate", 10)
             st.live.translator.ai_live = true
             assert app_ai_owns_wire(st)
-            app_ai_apply_wire(mut st, host, ["R\t0\t", "D\t0\t\"Hola\"", "E\t0\t"], 20)
+            app_ai_apply_wire(mut st, host, [OcEvent.Reasoning, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "Hola" }, OcEvent.Idle], 20)
             assert !app_ai_owns_wire(st) && st.live.translator.status == TrStatus.Ready && st.live.translator.result == "Hola"
             assert !TranslatorState.is_stale(st.live.translator, "Hello")
 
@@ -196,7 +196,7 @@ test "an OpenCode translation owns the wire, answers from its transcript and fal
             st.live.translator.ai_chat = ChatState.new(1)
             let _ = ChatState.begin_turn(mut st.live.translator.ai_chat, "Translate", 30)
             st.live.translator.ai_live = true
-            app_ai_apply_wire(mut st, host, ["X\t503\t"], 40)
+            app_ai_apply_wire(mut st, host, [OcEvent.Error { code: 503, msg: "" }], 40)
             assert !app_tr_owns_wire(st) && st.live.translator.engine == TrEngine.Google
             assert st.live.translator.status == TrStatus.Failed && st.live.translator.error.len() > 0
 
@@ -462,7 +462,7 @@ test "Translate drops late AI and Google answers and leaves a failed automatic r
             app_set_query_plain(mut st, "Second")
             app_tr_sync(mut st, host, 500_000_000)
             assert !app_ai_owns_wire(st) && st.live.translator.result == ""
-            app_ai_apply_wire(mut st, host, ["D\t0\t\"old\"", "E\t0\t"], 600_000_000)
+            app_ai_apply_wire(mut st, host, [OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "old" }, OcEvent.Idle], 600_000_000)
             assert st.live.translator.status == TrStatus.Idle && st.live.translator.due_ns == 850_000_000
             app_tr_tick(mut st, host, 850_000_000)
             st.live.translator.status = TrStatus.Translating
@@ -470,7 +470,7 @@ test "Translate drops late AI and Google answers and leaves a failed automatic r
             st.live.translator.ai_live = true
             st.live.translator.ai_chat = ChatState.new(2)
             let _ = ChatState.begin_turn(mut st.live.translator.ai_chat, "Translate", 850_000_000)
-            app_ai_apply_wire(mut st, host, ["X\t503\t"], 900_000_000)
+            app_ai_apply_wire(mut st, host, [OcEvent.Error { code: 503, msg: "" }], 900_000_000)
             assert st.live.translator.status == TrStatus.Failed && !app_ai_owns_wire(st)
             assert st.live.translator.error == "Translation unavailable. Press Return to retry."
             assert !TranslatorState.apply_google(mut st.live.translator, "1\t[[[\"late\"]]]")
@@ -526,7 +526,7 @@ test "OpenCode-only translation persists, blocks fallback on a failed request an
         st.live.translator.ai_chat = ChatState.new(1)
         let _ = ChatState.begin_turn(mut st.live.translator.ai_chat, "Translate", 30)
         st.live.translator.ai_live = true
-        app_ai_apply_wire(mut st, host, ["X\t503\t"], 40)
+        app_ai_apply_wire(mut st, host, [OcEvent.Error { code: 503, msg: "" }], 40)
         assert st.live.translator.status == TrStatus.Failed
         assert st.live.translator.engine == TrEngine.OpenCode && st.query == "Hello"
         assert !app_tr_owns_wire(st)
@@ -693,7 +693,7 @@ test "staged Translate clears on submit or edit and reports clear OpenCode-only 
         st.live.translator.ai_chat = ChatState.new(1)
         let _ = ChatState.begin_turn(mut st.live.translator.ai_chat, "Translate", 500)
         st.live.translator.ai_live = true
-        app_ai_apply_wire(mut st, host, ["X\t503\t"], 510)
+        app_ai_apply_wire(mut st, host, [OcEvent.Error { code: 503, msg: "" }], 510)
         assert st.live.translator.status == TrStatus.Failed && st.live.translator.engine == TrEngine.OpenCode
         assert std.text.contains(st.live.translator.error, "⌘K")
 
@@ -702,7 +702,7 @@ test "staged Translate clears on submit or edit and reports clear OpenCode-only 
         st.live.translator.ai_chat = ChatState.new(1)
         let _ = ChatState.begin_turn(mut st.live.translator.ai_chat, "Translate", 520)
         st.live.translator.ai_live = true
-        app_ai_apply_wire(mut st, host, ["X\t503\t"], 530)
+        app_ai_apply_wire(mut st, host, [OcEvent.Error { code: 503, msg: "" }], 530)
         assert st.live.translator.status == TrStatus.Failed && st.live.translator.engine == TrEngine.OpenCode
         assert std.text.contains(st.live.translator.error, "unreadable")
     }

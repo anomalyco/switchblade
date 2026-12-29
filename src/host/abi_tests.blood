@@ -701,7 +701,8 @@ test "native host capabilities guard AX window yield, UI scale, clipboard file c
         assert oc_validate_custom_url("http://127.0.0.1:4096/ bad") is .None
         assert oc_validate_custom_url("http://127.0.0.1:4096/api/debug") is .None
         assert oc_validate_custom_url("http://127.0.0.1:4096?x=1") is .None
-        assert oc_validate_custom_url("https://opencode:secret@box.example.ts.net:4096/") is .Some
+        assert oc_validate_custom_url("https://opencode:secret@box.example.com:4096/") is .Some
+        assert open_url_allowed("opencode://session/ses_abc123") && !open_url_allowed("opencode://session/../bad") && !open_url_allowed("opencode://other/x")
         assert oc_validate_custom_url("") is .Some
 
         let desktop: str = abi_read_host_mac("desktop", true)?

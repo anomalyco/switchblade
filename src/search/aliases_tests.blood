@@ -92,7 +92,7 @@ test "a draft saves, clears, stays unchanged or is refused when another item ans
 test "the editor suggests initials for several words and the first letters of one" {
     assert alias_example("Visual Studio Code") == "vsc"
     assert alias_example("Ghostty") == "gh"
-    assert alias_example("OpenCode (Rune)") == "or"
+    assert alias_example("OpenCode (Desktop)") == "od"
     assert alias_example("…") == "go"
 }
 

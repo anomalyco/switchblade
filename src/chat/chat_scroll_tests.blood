@@ -12,12 +12,20 @@ priv fn chat_render_moving(chat: ChatState, clock: ChatClock) -> bool {
     }
 }
 
+priv fn cst_start_glide(mut st: ChatState, from_y: f32, now_ns: u64) {
+    let target = st.scroll_y
+    st.scroll_y = from_y
+    st.motion.glide_t0_ns = 0
+    st.motion.glide_v0 = 0.0
+    ChatState.retarget_glide(mut st, target, now_ns, true)
+}
+
 test "the send glide moves monotonically to its target with no overshoot and yields to a manual scroll at once" {
     let st = ChatState.demo()
     st.anchor_y = 600.0
     st.scroll_y = 300.0
     let vp = chat_viewport_h(st)
-    ChatState.start_glide(mut st, 0.0, T0)
+    cst_start_glide(mut st, 0.0, T0)
     assert st.motion.glide_t0_ns == T0 && ChatState.shown_scroll_y(st, T0) == 0.0
     let prev: f32 = -1.0
     for k: u64 in 0..70 {
@@ -38,11 +46,11 @@ test "the send glide moves monotonically to its target with no overshoot and yie
     ChatState.scroll_by(mut st, 40.0, vp)
     assert !st.auto_scroll && ChatState.shown_scroll_y(st, mid_t + 2) == st.scroll_y
 
-    ChatState.start_glide(mut st, st.scroll_y + 100.0, mid_t)
+    cst_start_glide(mut st, st.scroll_y + 100.0, mid_t)
     assert st.motion.glide_t0_ns == mid_t
     ChatState.scroll_by(mut st, 10.0, vp)
     assert st.motion.glide_t0_ns == 0
-    ChatState.start_glide(mut st, st.scroll_y + 0.2, mid_t)
+    cst_start_glide(mut st, st.scroll_y + 0.2, mid_t)
     assert st.motion.glide_t0_ns == 0
 }
 
@@ -54,21 +62,92 @@ test "chat_moving is true while waiting, streaming and fading in, and false once
     assert st.motion.user_born_ns == T0
     assert chat_moving(st, ChatClock { t_ns: T0 + 10_000_000, motion: true })
     assert chat_moving(st, late)
-    let _r: bool = ChatState.apply_wire_event(mut st, "R\t0\t", T0 + 200_000_000)
-    assert st.phase == ChatPhase.Streaming && st.motion.resp_born_ns == T0 + 200_000_000
-    let _t0: bool = ChatState.apply_wire_event(mut st, "T\t0\tc1\tbash", T0 + 250_000_000)
+    let _r: bool = ChatState.apply_event(mut st, OcEvent.Reasoning, T0 + 200_000_000)
+    assert st.phase == ChatPhase.Streaming && st.motion.resp_born_ns == 0
+    let _t0: bool = ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.Running, call_id: "c1", name: "bash" }, T0 + 250_000_000)
     assert st.motion.tools_bump_ns == T0 + 250_000_000
-    let _t1: bool = ChatState.apply_wire_event(mut st, "T\t1\tc1\tbash", T0 + 300_000_000)
+    let _t1: bool = ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.Done, call_id: "c1", name: "bash" }, T0 + 300_000_000)
     assert st.motion.tools_bump_ns == T0 + 250_000_000
     assert chat_render_moving(st, ChatClock { t_ns: T0 + 320_000_000, motion: true })
-    let _f: bool = ChatState.apply_wire_event(mut st, "F\t0\tDone.", T0 + 400_000_000)
-    let _e: bool = ChatState.apply_wire_event(mut st, "E\t0\t", T0 + 500_000_000)
+    let _f: bool = ChatState.apply_event(mut st, OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: "Done." }, T0 + 400_000_000)
+    assert st.motion.resp_born_ns == T0 + 400_000_000
+    let _e: bool = ChatState.apply_event(mut st, OcEvent.Idle, T0 + 500_000_000)
     assert !ChatState.is_live(st) && st.motion.done_ns == T0 + 500_000_000
     assert chat_moving(st, ChatClock { t_ns: T0 + 550_000_000, motion: true })
     let rest = ChatClock { t_ns: T0 + 500_000_000 + CHAT_DONE_NS + 1, motion: true }
     assert !chat_moving(st, rest)
     assert !chat_render_moving(st, rest)
     assert !chat_render_moving(st, late)
+}
+
+test "follow_at and jump_to_latest_at retarget the spring continuously and snap for reduced motion" {
+    let st = ChatState.new(1)
+    let vh: f32 = 300.0
+    st.total_h = 500.0
+    st.scroll_y = 200.0
+    cst_start_glide(mut st, 0.0, T0)
+    let mid_t = T0 + 60_000_000
+    let mid = ChatState.shown_scroll_y(st, mid_t)
+    assert mid > 0.0 && mid < 200.0
+    st.total_h = 700.0
+    assert st.auto_scroll
+    ChatState.follow_at(mut st, vh, mid_t, true)
+    assert st.scroll_y == 400.0 && st.motion.glide_t0_ns == mid_t
+    assert st.motion.glide_v0 != 0.0
+    assert (ChatState.shown_scroll_y(st, mid_t) - mid).abs() < 0.001
+    assert ChatState.shown_scroll_y(st, mid_t + 8_000_000) > mid
+    assert ChatState.shown_scroll_y(st, mid_t + CHAT_GLIDE_SETTLE_NS) == 400.0
+
+    let jump_t = mid_t + 20_000_000
+    st.total_h = 900.0
+    let before_jump = ChatState.shown_scroll_y(st, jump_t)
+    ChatState.jump_to_latest_at(mut st, vh, jump_t, true)
+    assert st.auto_scroll && st.scroll_y == 600.0 && st.motion.glide_t0_ns == jump_t
+    assert (ChatState.shown_scroll_y(st, jump_t) - before_jump).abs() < 0.001
+    assert ChatState.shown_scroll_y(st, jump_t + CHAT_GLIDE_SETTLE_NS) == 600.0
+
+    // animate: false snaps immediately for reduced motion.
+    let rm = ChatState.new(1)
+    rm.total_h = 500.0
+    rm.scroll_y = 200.0
+    cst_start_glide(mut rm, 0.0, T0)
+    assert ChatState.shown_scroll_y(rm, mid_t) < 200.0
+    rm.total_h = 700.0
+    ChatState.follow_at(mut rm, vh, mid_t, false)
+    assert rm.scroll_y == 400.0 && rm.motion.glide_t0_ns == 0 && rm.motion.glide_v0 == 0.0
+    assert ChatState.shown_scroll_y(rm, mid_t) == 400.0
+    rm.total_h = 900.0
+    ChatState.jump_to_latest_at(mut rm, vh, mid_t, false)
+    assert rm.auto_scroll && rm.scroll_y == 600.0 && rm.motion.glide_t0_ns == 0
+    assert ChatState.shown_scroll_y(rm, mid_t + 1) == 600.0
+
+    // follow_at leaves the reader alone once auto-scroll is disengaged.
+    let held = ChatState.new(1)
+    held.total_h = 1000.0
+    ChatState.jump_to_latest(mut held, vh)
+    ChatState.scroll_by(mut held, 100.0, vh)
+    assert !held.auto_scroll
+    let held_y = held.scroll_y
+    held.total_h = 1400.0
+    ChatState.follow_at(mut held, vh, T0, true)
+    assert held.scroll_y == held_y && held.motion.glide_t0_ns == 0
+}
+
+test "fence copy hit-testing follows the shown scroll position during a glide" {
+    let st = ChatState.demo()
+    let vp_top = chat_viewport_top(st)
+    let fence = st.fences[0]
+    st.scroll_y = std.num.max(fence.top_y - 60.0, 0.0)
+    cst_start_glide(mut st, 0.0, T0)
+    let mid_t = T0 + 60_000_000
+    let shown = ChatState.shown_scroll_y(st, mid_t)
+    assert shown > 0.0 && shown < st.scroll_y
+    let copy_y: f32 = vp_top + CHAT_VP_PAD_TOP + fence.top_y - shown + 8.0
+    assert hit_test_chat_fence_copy(685.0, copy_y, st, mid_t) is .Some(0)
+    let rest_y: f32 = vp_top + CHAT_VP_PAD_TOP + fence.top_y - st.scroll_y + 8.0
+    assert hit_test_chat_fence_copy(685.0, rest_y, st, mid_t) is .None
+    assert hit_test_chat_fence_copy(685.0, rest_y, st, T0 + CHAT_GLIDE_SETTLE_NS) is .Some(0)
+    assert hit_test_chat_fence_copy(100.0, copy_y, st, mid_t) is .None
 }
 
 test "headless and Reduce Motion snap every Chat animation on frame 0" {

@@ -1,7 +1,7 @@
 /// The OpenCode server URL Settings › OpenCode keeps in overrides: validation, the default, and its label.
 namespace switchblade
 
-priv const OPENCODE_DEFAULT_URL: str = "http://127.0.0.1:4096"
+priv const OPENCODE_DEFAULT_URL: str = "http://127.0.0.1:49374"
 
 /// True when `raw` embeds RFC 3986 `user:pass@` userinfo before the authority delimiter.
 priv fn opencode_url_has_userinfo(raw: str) -> bool {
@@ -50,18 +50,34 @@ priv fn opencode_effective_url(ov_url: str) -> str {
     if ov_url.len() > 0 { ov_url.clone() } else { OPENCODE_DEFAULT_URL }
 }
 
-/// Compact display label for `SettingRow.OpenCodeUrl` (`<= 32` chars, or `"127.0.0.1:4096 (default)"`).
-priv fn opencode_url_display_label(ov_url: str) -> str {
-    if ov_url.len() == 0 || ov_url == OPENCODE_DEFAULT_URL {
-        "127.0.0.1:4096 (default)"
-    } else if ov_url.len() <= 32 {
-        ov_url.clone()
+priv fn opencode_url_compact(s: str) -> str {
+    if s.len() <= 32 {
+        s.clone()
     } else {
-        let head_end = utf8_floor(ov_url, 19)
-        let tail_start: u64 = ov_url.len() - 12
-        while tail_start < ov_url.len() && (ov_url.byte(tail_start) & 192) == 128 {
+        let head_end = utf8_floor(s, 19)
+        let tail_start: u64 = s.len() - 12
+        while tail_start < s.len() && (s.byte(tail_start) & 192) == 128 {
             tail_start = tail_start + 1
         }
-        "${ov_url[0..head_end]}…${ov_url[tail_start..ov_url.len()]}"
+        "${s[0..head_end]}…${s[tail_start..s.len()]}"
     }
 }
+
+priv fn opencode_url_strip_http(url: str) -> str {
+    if url.starts_with("http://") { url[7..url.len()].clone() }
+    else if url.starts_with("https://") { url[8..url.len()].clone() }
+    else { url.clone() }
+}
+
+/// Compact display label for `SettingRow.OpenCodeUrl`, showing the live discovered endpoint when
+/// no custom URL override is saved.
+priv fn opencode_url_display_label_for(ov_url: str, discovered: str) -> str {
+    if ov_url.len() > 0 {
+        opencode_url_compact(ov_url)
+    } else if discovered.len() > 0 {
+        "${opencode_url_strip_http(discovered)} (auto)"
+    } else {
+        "127.0.0.1:49374 (auto)"
+    }
+}
+

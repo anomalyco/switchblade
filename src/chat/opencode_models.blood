@@ -1,0 +1,346 @@
+/// OpenCode V2 server status, local installation detection, and live model/variant catalog.
+/// Never hardcodes any real model or provider name and never spawns a process during detection.
+namespace switchblade
+
+priv const OPENCODE_DOWNLOAD_URL: str = "https://opencode.ai"
+priv const OC_MODEL_PICKER_ROWS: u64 = 7
+
+/// Live OpenCode connection and setup state, distinguishing all 5 user-facing outcomes.
+@derive(Eq, Copy)
+pub enum OcConnState {
+    Unknown,
+    Connected,
+    NoModels,
+    AuthRequired,
+    OfflineInstalled,
+    OfflineMissing,
+}
+
+/// Detected local OpenCode installation (checked purely via filesystem existence, never spawned).
+@derive(Eq)
+pub enum OcInstallKind {
+    None,
+    App { path: str },
+    Binary { path: str },
+}
+
+/// One enabled chat model returned by `GET /api/model` or `GET /api/model/default`.
+@derive(Eq)
+pub struct OcModelInfo {
+    pub provider_id: str = ""
+    pub id: str = ""
+    pub name: str = ""
+    pub variants: Vec<str> = []
+    pub free: bool = false
+}
+
+/// One selectable row in the searchable model/variant picker (`ref_str == ""` means server default).
+@derive(Eq)
+pub struct OcModelChoice {
+    pub ref_str: str = ""
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub variant: str = ""
+    pub free: bool = false
+    pub is_default: bool = false
+}
+
+/// Inline searchable model picker state inside Chat (`⌘M` or clicking the header model pill).
+pub struct OcModelPicker {
+    pub open: bool = false
+    pub query: str = ""
+    pub sel: u64 = 0
+    pub items: Vec<OcModelChoice> = []
+}
+
+/// Snapshot of the OpenCode server's reachability, discovered endpoint, install, and model catalog.
+@derive(Eq)
+pub struct OcServerStatus {
+    pub conn: OcConnState = OcConnState.Unknown
+    pub endpoint: str = ""
+    pub discovered: bool = false
+    pub version: str = ""
+    pub install: OcInstallKind = OcInstallKind.None
+    pub models_loaded: bool = false
+    pub default_model: str = ""
+    pub default_model_name: str = ""
+    pub default_model_free: bool = false
+    pub models: Vec<OcModelInfo> = []
+}
+
+/// Format `providerID/id` or `providerID/id#variant`.
+pub fn OcModelInfo.ref_str(m: OcModelInfo, variant: str) -> str {
+    if variant.len() > 0 { "${m.provider_id}/${m.id}#$variant" } else { "${m.provider_id}/${m.id}" }
+}
+
+/// Short status label for Settings › OpenCode.
+@budget(max_heap_allocs: 0)
+priv fn oc_conn_label(conn: OcConnState) -> str {
+    match conn {
+        OcConnState.Unknown => ""
+        OcConnState.Connected => "Connected"
+        OcConnState.NoModels => "No models"
+        OcConnState.AuthRequired => "Password required"
+        OcConnState.OfflineInstalled => "Offline"
+        OcConnState.OfflineMissing => "Not installed"
+    }
+}
+
+/// Signal dot color for a connection state pill.
+@budget(max_heap_allocs: 0)
+priv fn oc_conn_signal(conn: OcConnState) -> Signal {
+    match conn {
+        OcConnState.Connected => Signal.Ok
+        OcConnState.NoModels | OcConnState.AuthRequired => Signal.Warn
+        OcConnState.OfflineInstalled | OcConnState.OfflineMissing => Signal.Danger
+        OcConnState.Unknown => Signal.Halo
+    }
+}
+
+/// Friendly, actionable error message matching the current `OcConnState`.
+priv fn oc_conn_error_msg(conn: OcConnState, fallback: str) -> str {
+    match conn {
+        OcConnState.NoModels => "No models available in OpenCode. Open OpenCode to add a provider."
+        OcConnState.AuthRequired => "OpenCode requires a password. Enter it in Settings › OpenCode."
+        OcConnState.OfflineInstalled => "OpenCode isn't running. Open Chat to start it, then try again."
+        OcConnState.OfflineMissing => "OpenCode isn't installed. Get it at opencode.ai (free models included) or set a remote server in Settings."
+        OcConnState.Connected | OcConnState.Unknown => fallback.clone()
+    }
+}
+
+/// True when `conn` represents an empty-Chat setup state with a primary Return action.
+@budget(max_heap_allocs: 0)
+priv fn oc_conn_needs_setup(conn: OcConnState) -> bool {
+    match conn {
+        OcConnState.NoModels | OcConnState.AuthRequired | OcConnState.OfflineInstalled | OcConnState.OfflineMissing => true
+        OcConnState.Unknown | OcConnState.Connected => false
+    }
+}
+
+priv fn ocm_exists(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 { return false }
+    std.sys.Fs.exists(path) ?? false
+}
+
+/// Detect a local `OpenCode.app` or `opencode` binary using filesystem checks only (never spawns).
+priv fn oc_detect_install(env: OcEnv) -> OcInstallKind needs { std.sys.Fs } {
+    if std.os.macos() {
+        if ocm_exists("/Applications/OpenCode.app") { return OcInstallKind.App { path: "/Applications/OpenCode.app" } }
+        if env.home.len() > 0 {
+            let user_app = oca_join_path(env.home, "Applications/OpenCode.app")
+            if ocm_exists(user_app) { return OcInstallKind.App { path: user_app } }
+        }
+    }
+    let bin_name = if std.os.windows() { "opencode.exe" } else { "opencode" }
+    let sep = if std.os.windows() { ";" } else { ":" }
+    if env.path_env.len() > 0 {
+        for raw_dir in std.text.split(env.path_env, sep) {
+            let dir = std.text.trim(raw_dir)
+            if dir.len() == 0 { continue }
+            let cand = oca_join_path(dir, bin_name)
+            if ocm_exists(cand) { return OcInstallKind.Binary { path: cand } }
+        }
+    }
+    if env.home.len() > 0 {
+        for rel in [".opencode/bin", ".local/bin"] {
+            let cand = oca_join_path(oca_join_path(env.home, rel), bin_name)
+            if ocm_exists(cand) { return OcInstallKind.Binary { path: cand } }
+        }
+    }
+    if !std.os.windows() {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+            let cand = oca_join_path(dir, bin_name)
+            if ocm_exists(cand) { return OcInstallKind.Binary { path: cand } }
+        }
+    }
+    OcInstallKind.None
+}
+
+/// Parse `GET /api/info` (`{ version, pid, urls, paths, ... }`), returning `version` on a valid response.
+priv fn oc_parse_server_info(raw: str) -> Option<str> {
+    if raw.len() == 0 { return .None }
+    let obj = json_parse(raw) ?? return .None
+    if !(obj is std.json.Value.Object { .. }) { return .None }
+    let ver = json_str(obj, "version")
+    if ver.len() == 0 { return .None }
+    if !json_has(obj, "pid") && !json_has(obj, "urls") { return .None }
+    .Some(ver)
+}
+
+priv fn ocm_num_is_zero(v: std.json.Value, key: str) -> bool {
+    match json_num_text(v, key) {
+        .Some(txt) => match (try std.num.parse_f64(txt)).ok() {
+            .Some(n) => n == 0.0
+            .None => false
+        }
+        .None => false
+    }
+}
+
+priv fn ocm_cost_is_free(obj: std.json.Value) -> bool {
+    match json_get(obj, "cost") {
+        .Some(std.json.Value.List { items }) => {
+            if items.len() == 0 { return false }
+            for i: u64 in 0..items.len() {
+                let c = items[i]
+                if !(c is std.json.Value.Object { .. }) { return false }
+                if !ocm_num_is_zero(c, "input") || !ocm_num_is_zero(c, "output") { return false }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+/// Parse one OpenCode V2 `Model.Info` object (keeps enabled, non-deprecated chat models).
+priv fn oc_parse_model_info(v: std.json.Value) -> Option<OcModelInfo> {
+    if !(v is std.json.Value.Object { .. }) { return .None }
+    if !json_bool(v, "enabled", true) { return .None }
+    let mtype = json_str(v, "type")
+    if mtype.len() > 0 && mtype != "chat" { return .None }
+    if json_str(v, "status") == "deprecated" { return .None }
+    let provider_id = std.text.trim(json_str(v, "providerID"))
+    let id = std.text.trim(json_str(v, "id"))
+    if provider_id.len() == 0 || id.len() == 0 { return .None }
+    let raw_name = std.text.trim(json_str(v, "name"))
+    let name = if raw_name.len() > 0 { raw_name } else { id.clone() }
+    let variants: Vec<str> = []
+    if json_get(v, "variants") is .Some(std.json.Value.List { items }) {
+        for i: u64 in 0..items.len() {
+            let vid = std.text.trim(json_str(items[i], "id"))
+            if vid.len() > 0 { variants.push(vid) }
+        }
+    }
+    .Some(OcModelInfo { provider_id, id, name, variants, free: ocm_cost_is_free(v) })
+}
+
+/// Parse `GET /api/model` (`{ location, data: Model.Info[] }` or bare array).
+priv fn oc_parse_models(raw: str) -> Option<Vec<OcModelInfo>> {
+    let items = oc_parse_json_items(raw) ?? return .None
+    let out: Vec<OcModelInfo> = []
+    for i: u64 in 0..items.len() {
+        if oc_parse_model_info(items[i]) is .Some(m) { out.push(m) }
+    }
+    out.sort_by(|a: OcModelInfo, b: OcModelInfo| -> std.Ordering {
+        let an = std.text.ascii_lower_str(a.name)
+        let bn = std.text.ascii_lower_str(b.name)
+        if an != bn { std.Ord.cmp(an, bn) }
+        else if a.provider_id != b.provider_id { std.Ord.cmp(a.provider_id, b.provider_id) }
+        else { std.Ord.cmp(a.id, b.id) }
+    })
+    .Some(out)
+}
+
+/// Parse `GET /api/model/default` (`{ location, data: Model.Info | null }`).
+priv fn oc_parse_default_model(raw: str) -> Option<OcModelInfo> {
+    if raw.len() == 0 { return .None }
+    let root = json_parse(raw) ?? return .None
+    if !(root is std.json.Value.Object { .. }) { return .None }
+    let data = json_get(root, "data") ?? return .None
+    oc_parse_model_info(data)
+}
+
+/// Parse a `Model.Ref` object `{ providerID, id, variant? }` into `providerID/id[#variant]`.
+priv fn oc_parse_model_ref(v: std.json.Value) -> str {
+    if !(v is std.json.Value.Object { .. }) { return "" }
+    let pid = std.text.trim(json_str(v, "providerID"))
+    let id = std.text.trim(json_str(v, "id"))
+    if pid.len() == 0 || id.len() == 0 { return "" }
+    let variant = std.text.trim(json_str(v, "variant"))
+    if variant.len() > 0 { "$pid/$id#$variant" } else { "$pid/$id" }
+}
+
+/// Split `provider/id[#variant]` into `(provider/id, variant)`.
+priv fn oc_split_model_ref(raw: str) -> (str, str) {
+    let s = std.text.trim(raw)
+    if find_byte_at(s, '#', 0) is .Some(h) {
+        (s[0..h].clone(), s[(h + 1)..s.len()].clone())
+    } else {
+        (s, "")
+    }
+}
+
+priv fn ocm_choice_matches(c: OcModelChoice, q_low: str) -> bool {
+    if q_low.len() == 0 { return true }
+    let hay = std.text.ascii_lower_str("${c.title} ${c.subtitle} ${c.ref_str} ${c.variant}${if c.free { " free" } else { "" }}")
+    for tok in std.text.split(q_low, " ") {
+        if tok.len() > 0 && !hay.contains(tok) { return false }
+    }
+    true
+}
+
+/// Build filtered, selectable model + variant rows for the picker (`Server default` leads when matched).
+priv fn oc_build_model_choices(status: OcServerStatus, query: str) -> Vec<OcModelChoice> {
+    let q_low = std.text.ascii_lower_str(std.text.trim(query))
+    let out: Vec<OcModelChoice> = []
+    if status.models.len() == 0 && status.default_model.len() == 0 { return out }
+    let def_sub = if status.default_model_name.len() > 0 {
+        status.default_model_name.clone()
+    } else if status.default_model.len() > 0 {
+        status.default_model.clone()
+    } else {
+        "Use OpenCode's default"
+    }
+    let def_row = OcModelChoice {
+        ref_str: "",
+        title: "Server default",
+        subtitle: def_sub,
+        free: status.default_model_free,
+        is_default: true,
+    }
+    if ocm_choice_matches(def_row, q_low) { out.push(def_row) }
+    for m in status.models {
+        let base_ref = OcModelInfo.ref_str(m, "")
+        let is_def = status.default_model.len() > 0 && base_ref == status.default_model
+        let base = OcModelChoice {
+            ref_str: base_ref.clone(),
+            title: m.name.clone(),
+            subtitle: m.provider_id.clone(),
+            free: m.free,
+            is_default: is_def,
+        }
+        if ocm_choice_matches(base, q_low) { out.push(base) }
+        for v in m.variants {
+            let vc = OcModelChoice {
+                ref_str: OcModelInfo.ref_str(m, v),
+                title: "${m.name} · $v",
+                subtitle: m.provider_id.clone(),
+                variant: v.clone(),
+                free: m.free,
+                is_default: false,
+            }
+            if ocm_choice_matches(vc, q_low) { out.push(vc) }
+        }
+    }
+    out
+}
+
+/// Resolve the visible Chat model badge `(label, is_free)` from `active_ref` (session override or
+/// saved default) and the server's loaded catalog. Returns `("", false)` when nothing is known yet.
+priv fn oc_model_badge(status: OcServerStatus, active_ref: str) -> (str, bool) {
+    let eff = if active_ref.len() > 0 { active_ref.clone() } else { status.default_model.clone() }
+    if eff.len() == 0 { return ("", false) }
+    let (base, variant) = oc_split_model_ref(eff)
+    for m in status.models {
+        if OcModelInfo.ref_str(m, "") == base {
+            let lbl = if variant.len() > 0 { "${m.name} · $variant" } else { m.name.clone() }
+            return (lbl, m.free)
+        }
+    }
+    if status.default_model.len() > 0 && base == status.default_model && status.default_model_name.len() > 0 {
+        let lbl = if variant.len() > 0 { "${status.default_model_name} · $variant" } else { status.default_model_name.clone() }
+        return (lbl, status.default_model_free)
+    }
+    let short_base = if find_byte_at(base, '/', 0) is .Some(sl) { base[(sl + 1)..base.len()].clone() } else { base }
+    let lbl = if variant.len() > 0 { "$short_base · $variant" } else { short_base }
+    (lbl, false)
+}
+
+/// Visible window `(start, shown)` for a scrollable picker list capped at `max_rows`.
+@budget(max_heap_allocs: 0)
+priv fn oc_picker_window(total: u64, sel: u64, max_rows: u64) -> (u64, u64) {
+    if total <= max_rows { return (0, total) }
+    let half = max_rows / 2
+    let start = if sel <= half { 0 } else if sel + (max_rows - half) >= total { total - max_rows } else { sel - half }
+    (start, max_rows)
+}

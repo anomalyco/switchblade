@@ -123,10 +123,10 @@ test "AI command model falls back from the command to the setting to OpenCode's 
     assert ai_resolve_model("", "example/beta-2") == "example/beta-2"
     assert ai_resolve_model("not-a-model", " example/beta-2 ") == "example/beta-2"
     assert ai_resolve_model("", "") == ""
-    assert ai_model_valid("opencode/big-pickle#high") && ai_model_valid("a/b")
+    assert ai_model_valid("acme/alpha-1#high") && ai_model_valid("a/b")
     assert !ai_model_valid("beta-2") && !ai_model_valid("/model") && !ai_model_valid("provider/") && !ai_model_valid("a/b#") && !ai_model_valid("a b/c")
-    assert ai_model_display_label("") == "Pack defaults"
-    assert ai_model_display_label("example/beta-2") == "example/beta-2"
+    assert ai_model_display_label_for("", OcServerStatus {}) == "Server default"
+    assert ai_model_display_label_for("example/beta-2", OcServerStatus {}) == "example/beta-2"
     let ov = OverrideStore.new()
     ov.ai_model = "example/beta-2"
     let round = OverrideStore.decode_tsv(OverrideStore.encode_tsv(ov))
@@ -206,7 +206,13 @@ test "a background paste run answers from its own transcript and cleans the repl
     let chat = ChatState.new(1)
     chat.run_sid = ai_run_sid(1, 1)
     let _ = ChatState.begin_turn(mut chat, "Fix Grammar", 10)
-    assert ChatState.apply_wire_batch(mut chat, ["R\t0\t", "D\t0\t\"The quick", "D\t1\t brown fox.\"", "E\t0\t"], 20)
+    let events: Vec<OcEvent> = [
+        OcEvent.Reasoning,
+        OcEvent.TextDelta { msg_id: "msg_fix", ordinal: 0, text: "\"The quick" },
+        OcEvent.TextDelta { msg_id: "msg_fix", ordinal: 0, text: " brown fox.\"" },
+        OcEvent.Idle,
+    ]
+    assert ChatState.apply_batch(mut chat, events, 20)
     assert chat.phase == ChatPhase.Complete
     assert ai_clean_answer(ChatState.last_assistant_text(chat)) == "The quick brown fox."
     assert ai_clean_answer("```\nfixed text\n```") == "fixed text"
@@ -462,18 +468,18 @@ test "bundled AI upgrades preserve grammar hotkeys, retire longer and honor shad
     }
 }
 
-test "live AI results omit working indicator and reserved space but keep errors and Stop" {
+test "live AI results show working indicator while live and hide it once complete but keep errors and Stop" {
     let chat = ChatState.new(1)
     chat.result_title = "Explain"
     let _ = ChatState.begin_turn(mut chat, "Explain", 10)
-    assert ChatState.is_live(chat) && ChatState.status_h(chat) == 0.0
+    assert ChatState.is_live(chat) && ChatState.status_h(chat) > 0.0
     let vs = LauncherViewState.new()
     provide { TextMeasure.Fixed } {
         let _ = render_chat_view(mut vs, chat, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, vt_full())
     }
-    assert vt_find_run(vs, "Working…") is .None
+    assert vt_find_run(vs, "Working…") is .Some
     assert vs.footer_hits.any(|h: FooterHit| -> bool { h.label == "Stop" })
-    assert ChatState.apply_wire_event(mut chat, "X\t500\tServer unavailable", 20)
+    assert ChatState.apply_event(mut chat, OcEvent.Error { code: 500, msg: "Server unavailable" }, 20)
     let failed = LauncherViewState.new()
     provide { TextMeasure.Fixed } {
         let _ = render_chat_view(mut failed, chat, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, vt_full())
@@ -485,16 +491,17 @@ test "AI result footer and paste guard follow ChatPhase" {
     let chat = ChatState.new(1)
     chat.result_title = "Explain"
     let _ = ChatState.begin_turn(mut chat, "Explain", 10)
-    assert ChatState.apply_wire_event(mut chat, "D\t0\tpartial", 15)
+    assert ChatState.apply_event(mut chat, OcEvent.TextDelta { msg_id: "msg_partial", ordinal: 0, text: "partial" }, 15)
     let streaming = LauncherViewState.new()
     provide { TextMeasure.Fixed } {
         let _ = render_chat_view(mut streaming, chat, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, vt_full())
     }
+    assert vt_find_run(streaming, "Working…") is .Some
     assert streaming.footer_hits.any(|h: FooterHit| -> bool { h.label == "Stop" })
     assert streaming.footer_hits.any(|h: FooterHit| -> bool { h.label == "Continue in Chat" })
     assert !streaming.footer_hits.any(|h: FooterHit| -> bool { h.label == "Paste" || h.label == "Copy" || h.label == "Retry" })
 
-    assert ChatState.apply_wire_event(mut chat, "X\t500\tServer unavailable", 20)
+    assert ChatState.apply_event(mut chat, OcEvent.Error { code: 500, msg: "Server unavailable" }, 20)
     let failed = LauncherViewState.new()
     provide { TextMeasure.Fixed } {
         let _ = render_chat_view(mut failed, chat, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, vt_full())
@@ -505,7 +512,7 @@ test "AI result footer and paste guard follow ChatPhase" {
     let empty_done = ChatState.new(2)
     empty_done.result_title = "Explain"
     let _ = ChatState.begin_turn(mut empty_done, "Explain", 10)
-    assert ChatState.apply_wire_event(mut empty_done, "E\t0\t", 20)
+    assert ChatState.apply_event(mut empty_done, OcEvent.Idle, 20)
     let empty_vs = LauncherViewState.new()
     provide { TextMeasure.Fixed } {
         let _ = render_chat_view(mut empty_vs, empty_done, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, vt_full())
@@ -513,12 +520,13 @@ test "AI result footer and paste guard follow ChatPhase" {
     assert !empty_vs.footer_hits.any(|h: FooterHit| -> bool { h.label == "Paste" || h.label == "Copy" || h.label == "Retry" })
 
     assert ChatState.retry_last_turn(mut chat, 30) is .Some
-    assert ChatState.apply_wire_event(mut chat, "D\t0\tComplete answer.", 35)
-    assert ChatState.apply_wire_event(mut chat, "E\t0\t", 40)
+    assert ChatState.apply_event(mut chat, OcEvent.TextDelta { msg_id: "msg_done", ordinal: 0, text: "Complete answer." }, 35)
+    assert ChatState.apply_event(mut chat, OcEvent.Idle, 40)
     let done = LauncherViewState.new()
     provide { TextMeasure.Fixed } {
         let _ = render_chat_view(mut done, chat, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, vt_full())
     }
+    assert vt_find_run(done, "Working…") is .None
     assert done.footer_hits.any(|h: FooterHit| -> bool { h.label == "Paste" && h.key == "↵" })
     assert done.footer_hits.any(|h: FooterHit| -> bool { h.label == "Copy" })
     assert !done.footer_hits.any(|h: FooterHit| -> bool { h.label == "Retry" })
@@ -530,17 +538,17 @@ test "AI result footer and paste guard follow ChatPhase" {
             st.live.ai.stash = .Some(ChatState.new(9))
             st.chat.result_title = "Explain"
             let _ = ChatState.begin_turn(mut st.chat, "Explain", 10)
-            assert ChatState.apply_wire_event(mut st.chat, "D\t0\tpartial", 15)
+            assert ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "msg_app_partial", ordinal: 0, text: "partial" }, 15)
             app_ai_paste_result(mut st, host, 20)
             assert app_ai_result_open(st) && st.overlay.toast == "Wait for answer to finish"
 
-            assert ChatState.apply_wire_event(mut st.chat, "X\t500\tServer unavailable", 25)
+            assert ChatState.apply_event(mut st.chat, OcEvent.Error { code: 500, msg: "Server unavailable" }, 25)
             app_ai_paste_result(mut st, host, 30)
             assert app_ai_result_open(st) && st.overlay.toast == "No answer to paste"
 
             assert ChatState.retry_last_turn(mut st.chat, 40) is .Some
-            assert ChatState.apply_wire_event(mut st.chat, "D\t0\tDone.", 45)
-            assert ChatState.apply_wire_event(mut st.chat, "E\t0\t", 50)
+            assert ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "msg_app_done", ordinal: 0, text: "Done." }, 45)
+            assert ChatState.apply_event(mut st.chat, OcEvent.Idle, 50)
             app_ai_paste_result(mut st, host, 60)
             assert !app_ai_result_open(st) && st.overlay.toast == "Pasted answer"
         }
@@ -554,11 +562,11 @@ test "a paste command stays quiet during streaming and surfaces a failure instea
             let host = HostHandle { raw: 0 }
             st.live.ai.paste_live = true
             let _ = ChatState.begin_turn(mut st.live.ai.paste_chat, "Make Shorter", 10)
-            app_ai_apply_wire(mut st, host, ["R\t0\t", "D\t0\tpartial"], 20)
+            app_ai_apply_wire(mut st, host, [OcEvent.Reasoning, OcEvent.TextDelta { msg_id: "msg_paste", ordinal: 0, text: "partial" }], 20)
             assert st.live.ai.paste_live && st.overlay.toast == "" && st.mode is ViewMode.Root
-            app_ai_apply_wire(mut st, host, ["X\t500\tServer unavailable", "E\t0\t"], 30)
+            app_ai_apply_wire(mut st, host, [OcEvent.Error { code: 500, msg: "Server unavailable" }, OcEvent.Idle], 30)
             assert !st.live.ai.paste_live && st.overlay.toast == "Server unavailable"
-            app_ai_apply_wire(mut st, host, ["F\t0\tobsolete", "E\t0\t"], 40)
+            app_ai_apply_wire(mut st, host, [OcEvent.TextEnded { msg_id: "msg_obsolete", ordinal: 0, text: "obsolete" }, OcEvent.Idle], 40)
             assert st.live.ai.paste_chat.turns.len() == 0 && st.overlay.toast == "Server unavailable"
         }
     }

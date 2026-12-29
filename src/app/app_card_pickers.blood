@@ -8,7 +8,7 @@ priv const OPEN_WITH_QUERY_MAX: u64 = 64
 priv fn open_with_demo_apps() -> Vec<OpenWithApp> {
     [
         OpenWithApp { name: "TextEdit", app_path: "/System/Applications/TextEdit.app", is_default: true },
-        OpenWithApp { name: "OpenCode (Rune)", app_path: "/Applications/OpenCode.app", is_default: false },
+        OpenWithApp { name: "OpenCode", app_path: "/Applications/OpenCode.app", is_default: false },
         OpenWithApp { name: "Visual Studio Code", app_path: "/Applications/Visual Studio Code.app", is_default: false },
         OpenWithApp { name: "Xcode", app_path: "/Applications/Xcode.app", is_default: false },
     ]

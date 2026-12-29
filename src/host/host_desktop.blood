@@ -294,7 +294,9 @@ priv fn open_in_terminal(path: str) needs { Shell } {
 
 /// True when `url` uses a safe web or desktop meeting scheme Switchblade may open directly.
 priv fn open_url_allowed(url: str) -> bool {
-    let low = std.text.lower(std.text.trim(url).clone())
+    let trimmed = std.text.trim(url)
+    let low = std.text.lower(trimmed)
+    if low.starts_with("opencode://session/") { return oc_sid_is_valid(trimmed[19..trimmed.len()]) }
     if std.os.windows() && low.starts_with("ms-settings:") { return windows_settings_url_allowed(low) }
     for scheme in ["https://", "http://", "dict://", "zoommtg://", "zoomus://", "msteams://", "facetime://", "facetime-audio://", "x-apple.systempreferences:", "mailto:", "sms:", "imessage:", "addressbook:"] {
         if low.starts_with(scheme) { return true }

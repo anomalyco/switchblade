@@ -3,35 +3,31 @@
 namespace switchblade
 
 priv const OC_SSE_BACKOFF_MIN_MS: u64 = 500
-
 priv const OC_SSE_BACKOFF_MAX_MS: u64 = 30_000
-
 priv const OC_SSE_WAIT_LIVE_MS: u64 = 2500
-
 priv const OC_SSE_TIMEOUT_MS: u64 = 3_600_000
-
 priv const OC_NO_WAIT_MS: u64 = 60_000
-
 priv const OC_NS_PER_MS: u64 = 1_000_000
-
 priv const OC_MAX_REDIRECTS: u64 = 3
-
 priv const OC_RING_CAP: u64 = 2048
-
-priv const OC_HTTP_MAX_BYTES: u64 = 1_048_576
-
+priv const OC_HTTP_MAX_BYTES: u64 = 8_388_608
 priv const OC_SSE_MAX_BYTES: u64 = 0
-
 priv const OC_LIST_PERM_PROBES_MAX: u64 = 4
 
+/// AI Commands and Translator deny every tool so responses are pure text with no side effects.
 priv const OC_DENY_ALL_PERMS_JSON: str = "[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"deny\"}]"
+
+/// Ask AI is read-only by default (OpenCode V2 evaluates rules last-match-wins, session layer last).
+/// Denying `*` also disables `execute` (Code Mode), `edit`, `shell`, and `subagent`, so the allowed
+/// read/search tools stay exposed directly while `.env` files remain blocked.
+priv const OC_READ_ONLY_PERMS_JSON: str = "[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"read\",\"resource\":\"*\",\"effect\":\"allow\"},{\"action\":\"read\",\"resource\":\"*.env\",\"effect\":\"deny\"},{\"action\":\"read\",\"resource\":\"*.env.*\",\"effect\":\"deny\"},{\"action\":\"read\",\"resource\":\"*.env.example\",\"effect\":\"allow\"},{\"action\":\"glob\",\"resource\":\"*\",\"effect\":\"allow\"},{\"action\":\"grep\",\"resource\":\"*\",\"effect\":\"allow\"},{\"action\":\"websearch\",\"resource\":\"*\",\"effect\":\"allow\"},{\"action\":\"webfetch\",\"resource\":\"*\",\"effect\":\"allow\"}]"
 
 /// Outbound side effect returned by `oc_net_*` transitions for the host seam to execute.
 pub enum OcEffect {
     Send { op_id: u64, spec: HttpSpec, body: std.bytes.Bytes },
     Cancel { op_id: u64 },
-    Emit { record: str },
-    LaunchRune { sid: str },
+    Emit { event: OcEvent },
+    LaunchOpenCode { sid: str },
 }
 
 /// Multi-step session-list gather state (`/api/session` -> `/api/session/active` -> up to 4 probes).
@@ -57,6 +53,10 @@ pub struct OcAskSpec {
 
 pub enum OcOpKind {
     Sse,
+    ProbeInfo,
+    FetchModels,
+    FetchDefaultModel,
+    SetSessionModel { sid: str, model: str },
     ListSessions { gen: u64, fallback: bool },
     ListActive { gen: u64 },
     ListPerm { gen: u64, row_idx: u64 },
@@ -66,8 +66,8 @@ pub enum OcOpKind {
     Delete { sid: str },
     Unrestrict,
     GradInterrupt { sid: str, title: str, dir: str },
-    GradPatch { sid: str, dir: str },
-    GradMove { sid: str },
+    GradPatch { sid: str, title: str, dir: str },
+    GradMove { sid: str, title: str, dir_base: str },
     PermLookup { sid: str, decision: str },
     PermReply { sid: str },
 }
@@ -97,6 +97,7 @@ pub struct OcInflight {
 /// Complete mutable state of the pure-Blood OpenCode client.
 pub struct OcNetState {
     pub auth: OcAuthCache = OcAuthCache {}
+    pub status: OcServerStatus = OcServerStatus {}
     pub sse_parser: OcSseParser = OcSseParser {}
     pub sse_dec: OcSseDecoder = OcSseDecoder {}
     pub sse_op_id: u64 = 0
@@ -106,6 +107,9 @@ pub struct OcNetState {
     pub sse_backoff_ms: u64 = 0
     pub sse_retry_at_ns: u64 = 0
     pub sse_wait_deadline_ns: u64 = 0
+    pub probe_inflight: bool = false
+    pub models_inflight: bool = false
+    pub default_model_inflight: bool = false
     pub last_now_ns: u64 = 0
     pub next_op_id: u64 = 1
     pub next_list_gen: u64 = 1
@@ -113,22 +117,29 @@ pub struct OcNetState {
     pub created_sids: Vec<str> = []
     pub graduated_sids: Vec<str> = []
     pub list_pending: OcListGather = OcListGather {}
-    pub pending_records: Vec<str> = []
+    pub pending_records: Vec<OcEvent> = []
     pub pending_turns: Vec<u64> = []
     pub waiting_ask: Option<OcAskSpec> = .None
     pub deferred: Vec<OcDeferredOp> = []
 }
 
-/// Read the 5 OpenCode/Switchblade environment variables via `std.os.env`.
+/// Read OpenCode and Switchblade environment variables via `std.os.env`.
 priv fn oc_read_env() -> OcEnv needs { std.sys.Env } {
     let raw_home = std.os.env("HOME") ?? ""
     let home = if raw_home.len() == 0 && std.os.windows() { std.os.env("USERPROFILE") ?? "" } else { raw_home }
+    let url1 = std.os.env("OPENCODE_URL") ?? ""
+    let opencode_url = if url1.len() > 0 { url1 } else { std.os.env("OPENCODE_SERVER_URL") ?? "" }
     OcEnv {
         switchblade_home: std.os.env("SWITCHBLADE_HOME") ?? "",
         home,
-        opencode_url: std.os.env("OPENCODE_URL") ?? "",
+        xdg_state_home: std.os.env("XDG_STATE_HOME") ?? "",
+        opencode_config_dir: std.os.env("OPENCODE_CONFIG_DIR") ?? "",
+        xdg_config_home: std.os.env("XDG_CONFIG_HOME") ?? "",
+        opencode_url,
+        opencode_password: std.os.env("OPENCODE_PASSWORD") ?? "",
         server_password: std.os.env("OPENCODE_SERVER_PASSWORD") ?? "",
         server_username: std.os.env("OPENCODE_SERVER_USERNAME") ?? "",
+        path_env: std.os.env("PATH") ?? "",
     }
 }
 
@@ -160,6 +171,12 @@ priv fn occ_sync_graduated(mut s: OcNetState, sid: str) {
     if s.graduated_sids.len() >= OC_GRADUATED_SLOTS { let _ = (try s.graduated_sids.remove(0)).ok() }
     s.graduated_sids.push(sid.clone())
     oc_sse_mark_graduated(mut s.sse_dec, sid)
+}
+
+priv fn occ_rollback_graduated(mut s: OcNetState, sid: str) {
+    occ_drop_str(mut s.graduated_sids, sid)
+    oc_sse_unmark_graduated(mut s.sse_dec, sid)
+    if sid.len() > 0 && !occ_has_str(s.created_sids, sid) { s.created_sids.push(sid.clone()) }
 }
 
 priv fn occ_clear_waiting(mut s: OcNetState, sid: str) {
@@ -200,10 +217,17 @@ priv fn occ_queue_deferred(mut s: OcNetState, op: OcDeferredOp) {
     s.deferred.push(op.clone())
 }
 
+priv fn occ_grad_patch_body(title: str) -> str {
+    "{\"title\":${jstr(title)},\"permissions\":[]}"
+}
+
 priv fn occ_send_graduate(mut s: OcNetState, sid: str, title: str, dir: str, was_s: bool, env: OcEnv, mut out: Vec<OcEffect>) {
     occ_drop_str(mut s.created_sids, sid)
-    if was_s { let _ = occ_send(mut s, env, false, "POST", "/api/session/$sid/interrupt?resume=false", "{}", 2500, 0, "application/json", OcOpKind.GradInterrupt { sid: sid.clone(), title: title.clone(), dir: dir.clone() }, mut out) }
-    else { let _ = occ_send(mut s, env, false, "PATCH", "/api/session/$sid", "{\"title\":${jstr(title)}}", 2500, 0, "application/json", OcOpKind.GradPatch { sid: sid.clone(), dir: dir.clone() }, mut out) }
+    if was_s {
+        let _ = occ_send(mut s, env, false, "POST", "/api/session/$sid/interrupt?resume=false", "{}", 2500, 0, "application/json", OcOpKind.GradInterrupt { sid: sid.clone(), title: title.clone(), dir: dir.clone() }, mut out)
+    } else {
+        let _ = occ_send(mut s, env, false, "PATCH", "/api/session/$sid", occ_grad_patch_body(title), 2500, 0, "application/json", OcOpKind.GradPatch { sid: sid.clone(), title: title.clone(), dir: dir.clone() }, mut out)
+    }
 }
 
 priv fn occ_flush_deferred(mut s: OcNetState, target: str, env: OcEnv, mut out: Vec<OcEffect>) {
@@ -218,14 +242,14 @@ priv fn occ_flush_deferred(mut s: OcNetState, target: str, env: OcEnv, mut out: 
     for i in 0..run.len() {
         match run[i] {
             OcDeferredOp.Delete { sid } => if !occ_has_str(s.graduated_sids, sid) { let _ = occ_send(mut s, env, false, "DELETE", "/api/session/$sid", "", 2500, 0, "application/json", OcOpKind.Delete { sid: sid.clone() }, mut out) }
-            OcDeferredOp.Unrestrict { sid } => { let _ = occ_send(mut s, env, false, "PATCH", "/api/session/$sid", "{\"permissions\":[]}", 2500, 0, "application/json", OcOpKind.Unrestrict, mut out) }
+            OcDeferredOp.Unrestrict { sid } => { let _ = occ_send(mut s, env, false, "PATCH", "/api/session/$sid", "{\"permissions\":$OC_READ_ONLY_PERMS_JSON}", 2500, 0, "application/json", OcOpKind.Unrestrict, mut out) }
             OcDeferredOp.Graduate { sid, title, dir } => occ_send_graduate(mut s, sid, title, dir, true, env, mut out)
         }
     }
 }
 
 priv fn occ_prune_stale(mut s: OcNetState) {
-    let keep_r: Vec<str> = []
+    let keep_r: Vec<OcEvent> = []
     let keep_t: Vec<u64> = []
     for i in 0..s.pending_records.len() {
         let t = s.pending_turns[i]
@@ -238,9 +262,9 @@ priv fn occ_prune_stale(mut s: OcNetState) {
     s.pending_turns = keep_t
 }
 
-/// Drain queued wire records for the current turn (and shared turn-0 session events).
-priv fn oc_net_drain(mut s: OcNetState) -> Vec<str> {
-    let out: Vec<str> = []
+/// Drain queued typed events for the current turn (and shared turn-0 events).
+priv fn oc_net_drain(mut s: OcNetState) -> Vec<OcEvent> {
+    let out: Vec<OcEvent> = []
     for i in 0..s.pending_records.len() {
         let t = s.pending_turns[i]
         if t == 0 || t == s.sse_dec.active_turn { out.push(s.pending_records[i].clone()) }
@@ -250,19 +274,68 @@ priv fn oc_net_drain(mut s: OcNetState) -> Vec<str> {
     out
 }
 
-priv fn occ_emit(mut s: OcNetState, mut out: Vec<OcEffect>, turn: u64, record: str) {
-    if record.len() == 0 || (turn != 0 && turn != s.sse_dec.active_turn) { return () }
+priv fn occ_emit(mut s: OcNetState, mut out: Vec<OcEffect>, turn: u64, event: OcEvent) {
+    if turn != 0 && turn != s.sse_dec.active_turn { return () }
     if s.pending_records.len() >= OC_RING_CAP {
         let _ = (try s.pending_records.remove(0)).ok()
         let _ = (try s.pending_turns.remove(0)).ok()
     }
-    s.pending_records.push(record.clone())
+    s.pending_records.push(event.clone())
     s.pending_turns.push(turn)
-    out.push(OcEffect.Emit { record: record.clone() })
+    out.push(OcEffect.Emit { event: event.clone() })
 }
 
 priv fn occ_err(mut s: OcNetState, mut out: Vec<OcEffect>, turn: u64, code: u64, msg: str) {
-    occ_emit(mut s, mut out, turn, oc_format_record("X", "$code", oc_tsv_sanitize(msg, 511)))
+    let text = if msg.len() > 0 { msg.clone() } else { "Request failed ($code)" }
+    occ_emit(mut s, mut out, turn, OcEvent.Error { code, msg: text })
+}
+
+priv fn occ_emit_status(mut s: OcNetState, env: OcEnv, mut out: Vec<OcEffect>) {
+    let ep = oc_resolve_endpoint_cached(s.auth, env)
+    s.status.endpoint = ep.base_url
+    s.status.discovered = s.auth.custom_url.len() == 0 && !oca_has_env_url(env)
+    let snap = s.status.clone()
+    occ_emit(mut s, mut out, 0, OcEvent.ServerStatus { status: snap })
+}
+
+priv fn occ_set_conn(mut s: OcNetState, env: OcEnv, conn: OcConnState, mut out: Vec<OcEffect>) {
+    let ep = oc_resolve_endpoint_cached(s.auth, env)
+    let disc = s.auth.custom_url.len() == 0 && !oca_has_env_url(env)
+    if s.status.conn != conn || s.status.endpoint != ep.base_url || s.status.discovered != disc {
+        s.status.conn = conn
+        s.status.endpoint = ep.base_url
+        s.status.discovered = disc
+        let snap = s.status.clone()
+        occ_emit(mut s, mut out, 0, OcEvent.ServerStatus { status: snap })
+    }
+}
+
+priv fn occ_mark_offline(mut s: OcNetState, env: OcEnv, mut out: Vec<OcEffect>) needs { std.sys.Fs } {
+    let inst = oc_detect_install(env)
+    let conn = if inst is OcInstallKind.None { OcConnState.OfflineMissing } else { OcConnState.OfflineInstalled }
+    let inst_changed = s.status.install != inst
+    s.status.install = inst
+    if inst_changed {
+        s.status.conn = conn
+        occ_emit_status(mut s, env, mut out)
+    } else {
+        occ_set_conn(mut s, env, conn, mut out)
+    }
+}
+
+/// Reload `service.json` after a connection error; if unchanged and on the unregistered default
+/// port (`49374`), switch to the legacy `4096` fallback port once. Returns true when the caller
+/// should immediately retry against the new endpoint.
+priv fn occ_try_recover_endpoint(mut s: OcNetState, env: OcEnv) -> bool needs { std.sys.Fs } {
+    let prev = oc_resolve_endpoint_cached(s.auth, env)
+    oc_load_auth(mut s.auth, env, true)
+    let cur = oc_resolve_endpoint_cached(s.auth, env)
+    if cur.base_url != prev.base_url || cur.auth_header != prev.auth_header { return true }
+    if oc_can_fallback_legacy(s.auth, env) && !s.auth.use_legacy_port {
+        s.auth.use_legacy_port = true
+        return true
+    }
+    false
 }
 
 priv fn occ_spec(method: str, url: str, flags: u64, timeout_ms: u64, accept: str, auth: str, has_body: bool) -> HttpSpec {
@@ -329,6 +402,29 @@ priv fn occ_sse_open(mut s: OcNetState, env: OcEnv, reload: bool, mut out: Vec<O
     s.sse_connected = false
 }
 
+priv fn occ_start_probe(mut s: OcNetState, env: OcEnv, mut out: Vec<OcEffect>) {
+    if s.probe_inflight { return () }
+    s.probe_inflight = true
+    if occ_send(mut s, env, false, "GET", "/api/info", "", 2000, 0, "application/json", OcOpKind.ProbeInfo, mut out) == 0 {
+        s.probe_inflight = false
+    }
+}
+
+priv fn occ_start_models(mut s: OcNetState, env: OcEnv, mut out: Vec<OcEffect>) {
+    if !s.default_model_inflight {
+        s.default_model_inflight = true
+        if occ_send(mut s, env, false, "GET", "/api/model/default", "", 4000, 0, "application/json", OcOpKind.FetchDefaultModel, mut out) == 0 {
+            s.default_model_inflight = false
+        }
+    }
+    if !s.models_inflight {
+        s.models_inflight = true
+        if occ_send(mut s, env, false, "GET", "/api/model", "", 6000, 0, "application/json", OcOpKind.FetchModels, mut out) == 0 {
+            s.models_inflight = false
+        }
+    }
+}
+
 priv fn occ_arm_wait(mut s: OcNetState, now_ns: u64) {
     s.sse_wait_deadline_ns = if now_ns > 0 { now_ns + OC_SSE_WAIT_LIVE_MS * OC_NS_PER_MS } else { 0 }
 }
@@ -344,7 +440,9 @@ priv fn occ_err_msg(ev: HttpEvent, disp: str, fallback: str) -> str {
             if msg.len() > 0 { return msg }
         }
     }
-    if ev.status == 401 { "OpenCode auth failed" } else if ev.status >= 400 { "HTTP ${ev.status}" } else { fallback.clone() }
+    if ev.status == 401 { "OpenCode requires a password. Enter it in Settings › OpenCode." }
+    else if ev.status >= 400 { "HTTP ${ev.status}" }
+    else { fallback.clone() }
 }
 
 priv fn occ_end_if_active(mut s: OcNetState, sid: str, turn: u64) -> bool {
@@ -400,8 +498,8 @@ priv fn occ_send_create(mut s: OcNetState, ask: OcAskSpec, is_retry_404: bool, e
 }
 
 priv fn occ_send_prompt(mut s: OcNetState, ask: OcAskSpec, env: OcEnv, mut out: Vec<OcEffect>) {
-    let delivery = if ask.is_quick { "queue" } else { "steer" }
-    let body = "{\"text\":${jstr(ask.prompt)},\"delivery\":\"$delivery\",\"resume\":true}"
+    s.sse_dec.prompt_pending = false
+    let body = "{\"text\":${jstr(ask.prompt)},\"delivery\":\"steer\",\"resume\":true}"
     let _ = occ_send(mut s, env, false, "POST", "/api/session/${ask.sid}/prompt", body, 15_000, 0, "application/json", OcOpKind.Prompt { ask: ask.clone() }, mut out)
 }
 
@@ -413,7 +511,6 @@ priv fn occ_proceed_ask(mut s: OcNetState, ask: OcAskSpec, env: OcEnv, mut out: 
     if ask.needs_create {
         occ_send_create(mut s, ask, false, env, mut out)
     } else {
-        if ask.is_command { s.sse_dec.prompt_pending = false }
         occ_send_prompt(mut s, ask, env, mut out)
     }
 }
@@ -428,7 +525,8 @@ priv fn occ_start_list(mut s: OcNetState, env: OcEnv, mut out: Vec<OcEffect>) {
 
 priv fn occ_finish_list(mut s: OcNetState, mut out: Vec<OcEffect>) {
     let rows = s.list_pending.rows.clone()
-    occ_emit(mut s, mut out, 0, oc_format_session_batch(mut rows))
+    let sessions = oc_list_rows_to_sessions(mut rows)
+    occ_emit(mut s, mut out, 0, OcEvent.SessionSnapshot { rows: sessions, reset: true })
     s.list_pending = OcListGather {}
 }
 
@@ -446,8 +544,12 @@ priv fn occ_handle_sse(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env: 
                     oc_load_auth(mut s.auth, env, true)
                     occ_sse_open(mut s, env, true, mut out)
                 } else {
+                    occ_set_conn(mut s, env, OcConnState.AuthRequired, mut out)
+                    let was_s = s.sse_dec.streaming
                     s.sse_dec.streaming = false
-                    occ_err(mut s, mut out, s.sse_dec.active_turn, 401, "OpenCode auth failed")
+                    s.sse_dec.prompt_pending = false
+                    occ_clear_waiting(mut s, "")
+                    if was_s { occ_err(mut s, mut out, s.sse_dec.active_turn, 401, oc_conn_error_msg(OcConnState.AuthRequired, "OpenCode auth failed")) }
                 }
                 return ()
             }
@@ -458,6 +560,8 @@ priv fn occ_handle_sse(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env: 
                 oc_sse_parser_reset(mut s.sse_parser)
                 let was_s = s.sse_dec.streaming
                 s.sse_dec.streaming = false
+                s.sse_dec.prompt_pending = false
+                occ_clear_waiting(mut s, "")
                 if was_s { occ_err(mut s, mut out, s.sse_dec.active_turn, ev.status.to_u64(), "SSE error (HTTP ${ev.status})") }
                 if s.sse_wanted || was_s { s.sse_retry_at_ns = now_ns + occ_next_backoff_ms(mut s) * OC_NS_PER_MS }
                 return ()
@@ -469,6 +573,8 @@ priv fn occ_handle_sse(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env: 
             s.sse_wait_deadline_ns = 0
             oc_sse_parser_reset(mut s.sse_parser)
             s.inflight.push(infl.clone())
+            let next_conn = if s.status.models_loaded && s.status.models.len() == 0 { OcConnState.NoModels } else { OcConnState.Connected }
+            occ_set_conn(mut s, env, next_conn, mut out)
             if std.mem.take(mut s.waiting_ask) is .Some(wa) { occ_proceed_ask(mut s, wa, env, mut out) }
         }
         HttpEventKind.Chunk => {
@@ -477,21 +583,37 @@ priv fn occ_handle_sse(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env: 
             for i in 0..payloads.len() {
                 let recs = oc_decode_sse_json(mut s.sse_dec, payloads[i])
                 for j in 0..recs.len() {
-                    let r = recs[j]
-                    occ_emit(mut s, mut out, if r.starts_with("L\t") { 0 } else { s.sse_dec.active_turn }, r)
+                    let r = recs[j].clone()
+                    let turn = if oc_event_is_shared(r) { 0 } else { s.sse_dec.active_turn }
+                    occ_emit(mut s, mut out, turn, r)
                 }
             }
             s.inflight.push(infl.clone())
             if was_s && !s.sse_dec.streaming && !s.sse_wanted { occ_sse_drop(mut s, mut out) }
         }
         HttpEventKind.Done | HttpEventKind.Error => {
+            let was_connected = s.sse_connected
             s.sse_op_id = 0
             s.sse_connected = false
             oc_sse_parser_reset(mut s.sse_parser)
             if (ev.kind is HttpEventKind.Error) && ev.meta == "cancelled" { return () }
+            if !was_connected && (ev.kind is HttpEventKind.Error) && ev.meta != "timeout" {
+                if occ_try_recover_endpoint(mut s, env) {
+                    if s.sse_wanted || s.sse_dec.streaming { occ_sse_open(mut s, env, false, mut out) }
+                    return ()
+                }
+                occ_mark_offline(mut s, env, mut out)
+            }
             if s.sse_dec.streaming {
                 s.sse_dec.streaming = false
-                occ_err(mut s, mut out, s.sse_dec.active_turn, 0, "OpenCode server (${infl.disp}) disconnected")
+                s.sse_dec.prompt_pending = false
+                occ_clear_waiting(mut s, "")
+                let msg = if was_connected {
+                    "OpenCode connection interrupted. Press ↵ to retry."
+                } else {
+                    oc_conn_error_msg(s.status.conn, "OpenCode server (${infl.disp}) is offline")
+                }
+                occ_err(mut s, mut out, s.sse_dec.active_turn, 0, msg)
             }
             if s.sse_wanted { s.sse_retry_at_ns = now_ns + occ_next_backoff_ms(mut s) * OC_NS_PER_MS }
         }

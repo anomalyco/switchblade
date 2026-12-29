@@ -18,12 +18,12 @@ priv fn rk_fixture_files() -> SearchIndex {
         rk_file("main.blood", "/Users/alex/code/switchblade/src", "/Users/alex", 3),
         rk_file("shell_mac.m", "/Users/alex/code/switchblade/libs/ui/mac", "/Users/alex", 4),
         rk_file("run_helper.txt", "/Users/alex/code/tmp", "/Users/alex", 3),
-        rk_file("rune_notes.md", "/Users/alex/Documents", "/Users/alex", 2),
+        rk_file("open_notes.md", "/Users/alex/Documents", "/Users/alex", 2),
         rk_file("safari_bookmarks.json", "/Users/alex/Documents", "/Users/alex", 2),
     ])
 }
 
-test "cold ranking hits #1 on run, rune, ocr, saf, safr, opnecode, set, and pref with zero stray file leakage" {
+test "cold ranking hits #1 on open, opencode, oc, saf, safr, opnecode, set, and pref with zero stray file leakage" {
     let cat = CatalogIndex.demo()
     let idx = rk_fixture_files()
     let cmds = builtin_commands()
@@ -33,16 +33,16 @@ test "cold ranking hits #1 on run, rune, ocr, saf, safr, opnecode, set, and pref
     let ov = OverrideStore.new()
     let ctx = RootQueryContext { now_s: 1795608000, tz_offset_s: 0, limit: 12 }
 
-    let r_run = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "run", SearchScope.Root, ctx)
-    assert r_run.len() >= 1 && r_run[0].title == "OpenCode (Rune)"
-    assert r_run[0].hl_mask64 != 0
+    let r_open = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "open", SearchScope.Root, ctx)
+    assert r_open.len() >= 1 && r_open[0].title == "OpenCode"
+    assert r_open[0].hl_mask64 != 0
 
-    let r_rune = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "rune", SearchScope.Root, ctx)
-    assert r_rune.len() >= 1 && r_rune[0].title == "OpenCode (Rune)"
+    let r_opencode = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "opencode", SearchScope.Root, ctx)
+    assert r_opencode.len() >= 1 && r_opencode[0].title == "OpenCode"
 
-    let r_ocr = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "ocr", SearchScope.Root, ctx)
-    assert r_ocr.len() >= 1 && r_ocr[0].title == "OpenCode (Rune)"
-    assert r_ocr[0].hl_mask64 != 0
+    let r_oc = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "oc", SearchScope.Root, ctx)
+    assert r_oc.len() >= 1 && r_oc[0].title == "OpenCode"
+    assert r_oc[0].hl_mask64 != 0
 
     let r_saf = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "saf", SearchScope.Root, ctx)
     assert r_saf.len() >= 1 && r_saf[0].title == "Safari"
@@ -51,7 +51,7 @@ test "cold ranking hits #1 on run, rune, ocr, saf, safr, opnecode, set, and pref
     assert r_safr.len() >= 1 && r_safr[0].title == "Safari"
 
     let r_typo = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "opnecode", SearchScope.Root, ctx)
-    assert r_typo.len() >= 1 && r_typo[0].title == "OpenCode (Rune)"
+    assert r_typo.len() >= 1 && r_typo[0].title == "OpenCode"
     assert r_typo[0].receipt.class is MatchClass.TypoSwap
 
     let r_osa = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "safary", SearchScope.Root, ctx)

@@ -236,6 +236,8 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                     app_ai_paste_result(mut st, host, now_ns)
                 } else if st.chat.phase == ChatPhase.Failed && st.chat.turns.len() > 0 {
                     app_chat_retry(mut st, host, now_ns)
+                } else if app_chat_setup_action(mut st, mut vs, host, now_ns) {
+                    ()
                 }
             } else if NavStep.for_key(key, mods) is .Some(step) {
                 ChatState.yield_glide(mut st.chat, now_ns)

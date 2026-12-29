@@ -28,22 +28,22 @@ test "override store toggles pins, sets aliases, hides items, and round-trips TS
     let o = OverrideStore.new()
     assert OverrideStore.toggle_pin(mut o, "app:/Applications/Safari.app")
     assert OverrideStore.is_pinned(o, "app:/Applications/Safari.app")
-    OverrideStore.set_alias(mut o, "  OC ", "app:/Users/alex/Applications/OpenCode (Rune).app")
-    assert OverrideStore.alias_match_tier(o, "app:/Users/alex/Applications/OpenCode (Rune).app", "oc") == 2
-    assert OverrideStore.alias_match_tier(o, "app:/Users/alex/Applications/OpenCode (Rune).app", "o") == 1
-    assert OverrideStore.hide(mut o, "app:/Users/alex/Applications/OpenCode Rune.app")
-    assert OverrideStore.is_hidden(o, "app:/Users/alex/Applications/OpenCode Rune.app")
+    OverrideStore.set_alias(mut o, "  OC ", "app:/Users/alex/Applications/OpenCode (Desktop).app")
+    assert OverrideStore.alias_match_tier(o, "app:/Users/alex/Applications/OpenCode (Desktop).app", "oc") == 2
+    assert OverrideStore.alias_match_tier(o, "app:/Users/alex/Applications/OpenCode (Desktop).app", "o") == 1
+    assert OverrideStore.hide(mut o, "app:/Users/alex/Applications/OpenCode Desktop.app")
+    assert OverrideStore.is_hidden(o, "app:/Users/alex/Applications/OpenCode Desktop.app")
 
     let raw = OverrideStore.encode_tsv(o)
     let back = OverrideStore.decode_tsv(raw)
     assert OverrideStore.encode_tsv(back) == raw
     assert OverrideStore.is_pinned(back, "app:/Applications/Safari.app")
-    assert OverrideStore.alias_match_tier(back, "app:/Users/alex/Applications/OpenCode (Rune).app", "oc") == 2
-    assert OverrideStore.is_hidden(back, "app:/Users/alex/Applications/OpenCode Rune.app")
+    assert OverrideStore.alias_match_tier(back, "app:/Users/alex/Applications/OpenCode (Desktop).app", "oc") == 2
+    assert OverrideStore.is_hidden(back, "app:/Users/alex/Applications/OpenCode Desktop.app")
 
     assert !OverrideStore.toggle_pin(mut back, "app:/Applications/Safari.app")
     assert OverrideStore.unhide_all(mut back) == 1
-    assert !OverrideStore.is_hidden(back, "app:/Users/alex/Applications/OpenCode Rune.app")
+    assert !OverrideStore.is_hidden(back, "app:/Users/alex/Applications/OpenCode Desktop.app")
 }
 
 test "override store hotkeys set, dedupe by item and chord, clear, and round-trip TSV" {
@@ -158,7 +158,7 @@ test "a bound item reads as its command title or its app's bundle name" {
     let cmds = builtin_commands()
     assert hotkey_item_title(cmds, "cmd:clipboard") == "Clipboard"
     assert hotkey_item_title(cmds, "app:/Applications/Safari.app") == "Safari"
-    assert hotkey_item_title(cmds, "app:/Users/alex/Applications/OpenCode (Rune).app") == "OpenCode (Rune)"
+    assert hotkey_item_title(cmds, "app:/Users/alex/Applications/OpenCode (Desktop).app") == "OpenCode (Desktop)"
     assert hotkey_item_title(cmds, "cmd:gone") == "cmd:gone"
 }
 
@@ -398,9 +398,9 @@ test "ui_scale, opencode_url, snippets_auto_expand, and opencode-url ctl round-t
     assert normalize_opencode_url("https://") is .None
     assert normalize_opencode_url("http://:4096") is .None
     assert normalize_opencode_url("https://bad host.local:4096") is .None
-    assert opencode_url_display_label("") == "127.0.0.1:4096 (default)"
-    assert opencode_url_display_label("https://devbox.example.com:4096") == "https://devbox.example.com:4096"
-    let short_lbl = opencode_url_display_label("https://workstation-alpha.tailnet.example.com:4096")
+    assert opencode_url_display_label_for("", "") == "127.0.0.1:49374 (auto)"
+    assert opencode_url_display_label_for("https://devbox.example.com:4096", "") == "https://devbox.example.com:4096"
+    let short_lbl = opencode_url_display_label_for("https://workstation-alpha.tailnet.example.com:4096", "")
     assert short_lbl.len() <= 34 && std.text.contains(short_lbl, ":4096")
 
     let o = OverrideStore.new()

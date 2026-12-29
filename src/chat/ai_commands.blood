@@ -127,10 +127,19 @@ priv fn ai_command_model(_reg: ExtRegistry, cmd: ExtCmd, setting: str) -> str {
     }
 }
 
-/// Settings shows the override shared by commands with different defaults.
-priv fn ai_model_display_label(model: str) -> str {
-    if ai_model_valid(model) { std.text.trim(model) } else { "Pack defaults" }
+/// Settings shows the saved override, or the resolved OpenCode server default.
+priv fn ai_model_display_label_for(model: str, status: OcServerStatus) -> str {
+    if ai_model_valid(model) {
+        std.text.trim(model)
+    } else if status.default_model_name.len() > 0 {
+        "Server default · ${status.default_model_name}"
+    } else if status.default_model.len() > 0 {
+        "Server default · ${status.default_model}"
+    } else {
+        "Server default"
+    }
 }
+
 
 /// Values for a prompt's placeholders.
 pub struct AiPromptContext {

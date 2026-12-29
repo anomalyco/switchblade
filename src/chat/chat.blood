@@ -5,9 +5,6 @@ namespace switchblade
 
 priv const CHAT_MAX_OUTPUT_BYTES: u64 = 262144
 priv const CHAT_IDLE_RESET_NS: u64 = 300000000000
-/// After an interrupted turn, the next turn ignores late events of the old one for 1.5 s, or until
-/// its own first delta (ordinal 0) arrives: the wire carries no turn id, only the session's.
-priv const CHAT_STALE_WINDOW_NS: u64 = 1500000000
 /// Room above a newly sent prompt when it scrolls to the top: it clears the 22 pt top fade.
 priv const CHAT_ANCHOR_LEAD: f32 = SCROLL_FADE_TOP - CHAT_VP_PAD_TOP
 priv const CHAT_STATUS_H: f32 = 28.0
@@ -215,25 +212,22 @@ priv fn chat_format_tool_summary(names: Vec<str>) -> str {
     std.text.join(parts, ", ")
 }
 
-/// Typed OpenCode chat wire frame parsed once from `K\taux\tbody`.
+/// One streamed assistant text-part slot keyed by `(assistantMessageID, ordinal)`.
+/// In OpenCode V2, `ordinal` identifies the text-part block (0, 1, …), not a per-chunk sequence number.
 @derive(Eq)
-pub enum ChatWireEvent {
-    SessionLifecycle { sid: str, created: bool },
-    SessionSnapshot { raw: str },
-    LiveStatus { live: OcLiveStatus },
-    Delta { ord: u32, text: str },
-    Full { text: str },
-    FirstToken,
-    Tool { state: ToolState, call_id: str, name: str },
-    Idle,
-    Error { msg: str },
+pub struct ChatTextPart {
+    pub msg_id: str = ""
+    pub ordinal: u32 = 0
+    pub text: str = ""
 }
 
 pub struct ChatTurn {
     pub user_prompt: str
+    /// Full prompt dispatched to OpenCode (including any attached `<context>` block), kept for retry.
+    pub sent_prompt: str = ""
     pub context_label: str = ""
     pub raw_md: str = ""
-    pub next_expected_ordinal: u32 = 0
+    pub parts: Vec<ChatTextPart> = []
 }
 
 /// One single-line text run; text.len <= CHAT_MAX_SPAN_BYTES always, so the Metal line cache hits.
@@ -304,13 +298,23 @@ pub struct ChatState {
     pub copied_fence_idx: Option<u32> = Option<u32>.None
     pub pending_perm_id: str = ""
     pub pending_perm_action: str = ""
-    /// Set by `ChatState.interrupt` or `ChatState.finalize_for_steer`; the next `begin_turn` opens the stale-event window.
-    pub drain_stale: bool = false
-    /// Until this instant, only an ordinal-0 delta or a failure reaches the newest turn.
-    pub stale_until_ns: u64 = 0
-    /// Set when steering an adopted session mid-stream without interrupting the server: trailing
-    /// non-zero deltas and `session.text.ended` repairs from turn 1 are dropped until turn 2 begins.
+    /// Active and retired `assistantMessageID` values so late events from an interrupted or steered
+    /// turn never bleed into the next turn.
+    pub active_msg_id: str = ""
+    pub stale_msg_ids: Vec<str> = []
+    /// Set after interrupting or steering mid-stream until a fresh (non-stale) assistant message
+    /// begins, so a trailing `Idle` or untagged `TextEnded` from the prior turn is ignored.
     pub await_fresh_turn: bool = false
+    /// Transient retry note from `session.status` (`retry`) or `session.retry.scheduled`.
+    pub retry_note: str = ""
+    /// Session-selected model (`provider/id[#variant]`), or `""` to use `configured_model` / server default.
+    pub model: str = ""
+    /// Mirror of `OverrideStore.ai_model` for rendering the Chat model badge without full launcher state.
+    pub configured_model: str = ""
+    /// Latest OpenCode server status and live model catalog snapshot.
+    pub server: OcServerStatus = OcServerStatus {}
+    /// Inline searchable model/variant picker state (`⌘M`).
+    pub picker: OcModelPicker = OcModelPicker {}
     /// Transcript y the newest sent prompt scrolls to (viewport top); `max_scroll` never ends above it.
     pub anchor_y: f32 = 0.0
     /// When the glide, entry fades, tool settle and completion cross-fade began (`chat_scroll.blood`).
@@ -326,8 +330,15 @@ pub fn ChatState.is_adopted(st: ChatState) -> bool {
     st.adopted_sid.len() > 0
 }
 
+/// Effective model ref chosen for this thread (session override, else saved default, else `""`).
+pub fn ChatState.active_model(st: ChatState) -> str {
+    if st.model.len() > 0 { st.model.clone() } else { st.configured_model.clone() }
+}
+
 /// Attach Chat to an existing OpenCode session (`sid`, `title`, `dir_name`) for Quick-Steer.
 pub fn ChatState.adopt(mut st: ChatState, sid: str, title: str, dir_name: str) {
+    let server = st.server.clone()
+    let configured_model = st.configured_model.clone()
     st = ChatState {
         gen: st.gen,
         session_created: true,
@@ -336,6 +347,8 @@ pub fn ChatState.adopt(mut st: ChatState, sid: str, title: str, dir_name: str) {
         adopted_dir: dir_name.clone(),
         ctx: ContextAttachment.empty(),
         last_activity_ns: st.last_activity_ns,
+        configured_model,
+        server,
     }
 }
 
@@ -374,24 +387,49 @@ pub fn ChatState.resolve_permission(mut st: ChatState, approve: bool, now_ns: u6
     st.last_activity_ns = now_ns
 }
 
-/// Finalize a live adopted turn locally before steer (no `/interrupt` RPC) and arm the turn boundary.
+priv fn chat_retire_active_msgs(mut st: ChatState) {
+    if st.active_msg_id.len() > 0 {
+        let prev = st.active_msg_id.clone()
+        oc_push_stale_msg(mut st.stale_msg_ids, prev)
+        st.active_msg_id = ""
+    }
+    if st.turns.len() > 0 {
+        let li = st.turns.len() - 1
+        for i in 0..st.turns[li].parts.len() {
+            let mid = st.turns[li].parts[i].msg_id.clone()
+            if mid.len() > 0 { oc_push_stale_msg(mut st.stale_msg_ids, mid) }
+        }
+    }
+}
+
+priv fn chat_msg_is_stale(st: ChatState, msg_id: str) -> bool {
+    if msg_id.len() == 0 { return false }
+    for i in 0..st.stale_msg_ids.len() {
+        if st.stale_msg_ids[i] == msg_id { return true }
+    }
+    false
+}
+
+/// Finalize a live adopted turn locally before steer (no `/interrupt` RPC) and retire its message IDs.
 pub fn ChatState.finalize_for_steer(mut st: ChatState, now_ns: u64) {
     if chat_is_live(st) {
+        chat_retire_active_msgs(mut st)
         st.phase = ChatPhase.Complete
-        st.drain_stale = true
         st.await_fresh_turn = true
+        st.retry_note = ""
         st.last_activity_ns = now_ns
     }
 }
 
-/// Finalize the live turn after `/interrupt`: keeps existing text and arms the stale-event window.
+/// Finalize the live turn after `/interrupt`: keeps existing text and retires its message IDs.
 pub fn ChatState.interrupt(mut st: ChatState, now_ns: u64) {
     st.pending_perm_id = ""
     st.pending_perm_action = ""
-    st.await_fresh_turn = false
+    st.retry_note = ""
     if chat_is_live(st) {
+        chat_retire_active_msgs(mut st)
         st.phase = ChatPhase.Complete
-        st.drain_stale = true
+        st.await_fresh_turn = true
         st.last_activity_ns = now_ns
         for i in 0..st.tools.len() {
             if st.tools[i].state == ToolState.Running || st.tools[i].state == ToolState.NeedsApproval {
@@ -401,11 +439,10 @@ pub fn ChatState.interrupt(mut st: ChatState, now_ns: u64) {
     }
 }
 
-priv fn chat_arm_turn_wait(mut st: ChatState, now_ns: u64, stale_until_ns: u64) {
-    st.stale_until_ns = stale_until_ns
-    st.drain_stale = false
+priv fn chat_arm_turn_wait(mut st: ChatState, now_ns: u64) {
     st.pending_perm_id = ""
     st.pending_perm_action = ""
+    st.retry_note = ""
     st.phase = ChatPhase.WaitingFirstToken
     st.ask_started_ns = now_ns
     st.last_activity_ns = now_ns
@@ -422,15 +459,14 @@ priv fn chat_arm_turn_wait(mut st: ChatState, now_ns: u64, stale_until_ns: u64) 
 /// context so follow-up turns don't resend it.
 pub fn ChatState.begin_turn(mut st: ChatState, user_prompt: str, now_ns: u64) -> str {
     let was_live = chat_is_live(st)
-    let arm_stale = st.drain_stale || was_live
-    if was_live && st.adopted_sid.len() > 0 { st.await_fresh_turn = true }
-    if !arm_stale { st.await_fresh_turn = false }
+    chat_retire_active_msgs(mut st)
+    if was_live { st.await_fresh_turn = true }
     let sent: str = ContextAttachment.build_prompt(st.ctx, user_prompt)
     let label: str = if st.ctx.attached { ContextAttachment.chip_label(st.ctx) } else { "" }
-    st.turns.push(ChatTurn { user_prompt: user_prompt.clone(), context_label: label })
+    st.turns.push(ChatTurn { user_prompt: user_prompt.clone(), sent_prompt: sent.clone(), context_label: label })
     st.ctx.attached = false
     if st.adopted_sid.len() > 0 { st.adopted_status = OcStatus.Busy }
-    chat_arm_turn_wait(mut st, now_ns, if arm_stale { now_ns + CHAT_STALE_WINDOW_NS } else { 0 })
+    chat_arm_turn_wait(mut st, now_ns)
     st.motion.user_born_ns = now_ns
     st.anchor_y = chat_turn_anchor_y(st.cards)
     sent
@@ -442,16 +478,22 @@ priv fn chat_turn_anchor_y(cards: Vec<ChatUserCard>) -> f32 {
     if n < 2 { 0.0 } else { std.num.max(cards[n - 1].top_y - CHAT_ANCHOR_LEAD, 0.0) }
 }
 
-/// Reset the newest turn for retry and return its user prompt, or `.None` when no turn exists.
+/// Reset the newest turn for retry and return its full dispatched prompt (preserving any attached
+/// `<context>` block), or `.None` when no turn exists.
 pub fn ChatState.retry_last_turn(mut st: ChatState, now_ns: u64) -> Option<str> {
     let n: u64 = st.turns.len()
     if n == 0 { return .None }
+    chat_retire_active_msgs(mut st)
     let li: u64 = n - 1
-    let prompt: str = st.turns[li].user_prompt.clone()
+    let prompt: str = if st.turns[li].sent_prompt.len() > 0 {
+        st.turns[li].sent_prompt.clone()
+    } else {
+        st.turns[li].user_prompt.clone()
+    }
     st.turns[li].raw_md = ""
-    st.turns[li].next_expected_ordinal = 0
+    st.turns[li].parts = []
     st.await_fresh_turn = false
-    chat_arm_turn_wait(mut st, now_ns, now_ns + CHAT_STALE_WINDOW_NS)
+    chat_arm_turn_wait(mut st, now_ns)
     .Some(prompt)
 }
 
@@ -479,59 +521,14 @@ pub fn ChatState.fence_code(st: ChatState, idx: u32) -> str {
     if i < st.fences.len() { st.fences[i].code.clone() } else { "" }
 }
 
-priv fn chat_wire_split(raw: str) -> (str, str, str) {
-    let t1 = find_sub_from(raw, "\t", 0) ?? return (raw.clone(), "", "")
-    let t2 = find_sub_from(raw, "\t", t1 + 1) ?? return (raw[0..t1].clone(), raw[(t1 + 1)..raw.len()].clone(), "")
-    (raw[0..t1].clone(), raw[(t1 + 1)..t2].clone(), raw[(t2 + 1)..raw.len()].clone())
-}
-
-/// Parse one OpenCode wire frame into a typed `ChatWireEvent`, or `.None` on unknown/malformed frames.
-priv fn chat_parse_wire_event(raw: str) -> Option<ChatWireEvent> {
-    let (kind, aux, body) = chat_wire_split(raw)
-    match kind {
-        "S" => if (aux == "0" || aux == "1") && !std.text.contains(body, "\t") {
-            .Some(ChatWireEvent.SessionLifecycle { sid: body, created: aux == "1" })
-        } else {
-            .Some(ChatWireEvent.SessionSnapshot { raw: raw.clone() })
-        }
-        "L" => {
-            let live = oc_parse_live_status_tsv(raw) ?? return .None
-            .Some(ChatWireEvent.LiveStatus { live })
-        }
-        "D" => {
-            let n = std.num.parse_u64(aux) ?? return .None
-            .Some(ChatWireEvent.Delta { ord: n.to_u32(), text: body })
-        }
-        "F" => .Some(ChatWireEvent.Full { text: body })
-        "R" => .Some(ChatWireEvent.FirstToken)
-        "T" => {
-            let state = match aux {
-                "1" => ToolState.Done
-                "2" => ToolState.Failed
-                "3" => ToolState.NeedsApproval
-                _ => ToolState.Running
-            }
-            let tab: u64 = body.len()
-            for i: u64 in 0..body.len() { if body.byte(i) == '\t' { tab = i } }
-            let call_id = if tab < body.len() { body[0..tab].clone() } else { "" }
-            let name = if tab < body.len() { body[(tab + 1)..body.len()].clone() } else { body }
-            .Some(ChatWireEvent.Tool { state, call_id, name })
-        }
-        "E" => .Some(ChatWireEvent.Idle)
-        "X" => {
-            let msg = if body.len() > 0 { body } else { "Request failed ($aux)" }
-            .Some(ChatWireEvent.Error { msg })
-        }
-        _ => .None
-    }
-}
-
-priv fn chat_mark_first_token(mut st: ChatState, now_ns: u64) {
+priv fn chat_mark_first_token(mut st: ChatState, now_ns: u64, is_text: bool) {
     if st.phase == ChatPhase.WaitingFirstToken {
         st.phase = ChatPhase.Streaming
-        st.motion.resp_born_ns = now_ns
         let dt: u64 = if now_ns > st.ask_started_ns { now_ns - st.ask_started_ns } else { 0 }
         st.ttft_ms = (dt / 1000000).to_u32()
+    }
+    if is_text && st.motion.resp_born_ns == 0 {
+        st.motion.resp_born_ns = now_ns
     }
 }
 
@@ -545,40 +542,76 @@ priv fn chat_cap_output(mut st: ChatState) {
     st.error_msg = "Output capped at 256 KiB"
 }
 
-priv fn chat_apply_delta(mut st: ChatState, ord: u32, delta: str, now_ns: u64) -> bool {
-    if st.turns.len() == 0 { return false }
-    let li: u64 = st.turns.len() - 1
-    let expected: u32 = st.turns[li].next_expected_ordinal
-    let prev_len: u64 = st.turns[li].raw_md.len()
-    if !chat_is_live(st) || ord < expected || prev_len >= CHAT_MAX_OUTPUT_BYTES {
-        false
+priv fn chat_find_part(parts: Vec<ChatTextPart>, msg_id: str, ordinal: u32) -> Option<u64> {
+    for i in 0..parts.len() {
+        if parts[i].ordinal == ordinal && parts[i].msg_id == msg_id { return .Some(i) }
+    }
+    .None
+}
+
+/// Join non-empty text-part slots with a blank line so `text -> tool -> text` turns stay distinct.
+priv fn chat_rebuild_turn_md(parts: Vec<ChatTextPart>) -> (str, bool) {
+    let chunks: Vec<str> = []
+    for p in parts {
+        if p.text.len() > 0 { chunks.push(p.text.clone()) }
+    }
+    let joined = std.text.join(chunks, "\n\n")
+    if joined.len() <= CHAT_MAX_OUTPUT_BYTES {
+        (joined, false)
     } else {
-        if ord > expected { st.gap_detected = true }
-        st.turns[li].next_expected_ordinal = ord + 1
-        chat_mark_first_token(mut st, now_ns)
-        let room: u64 = CHAT_MAX_OUTPUT_BYTES - prev_len
-        if delta.len() <= room {
-            st.turns[li].raw_md.push(delta)
-        } else {
-            let cut: str = delta[0..utf8_floor(delta, room)].clone()
-            st.turns[li].raw_md.push(cut)
-            chat_cap_output(mut st)
-        }
-        st.last_activity_ns = now_ns
-        true
+        (joined[0..utf8_floor(joined, CHAT_MAX_OUTPUT_BYTES)].clone(), true)
     }
 }
 
-priv fn chat_apply_full(mut st: ChatState, full: str, now_ns: u64) -> bool {
+priv fn chat_apply_delta(mut st: ChatState, msg_id: str, ordinal: u32, delta: str, now_ns: u64) -> bool {
+    if !chat_is_live(st) || st.turns.len() == 0 || delta.len() == 0 { return false }
+    let li: u64 = st.turns.len() - 1
+    let prev_len: u64 = st.turns[li].raw_md.len()
+    if prev_len >= CHAT_MAX_OUTPUT_BYTES { return false }
+    chat_mark_first_token(mut st, now_ns, true)
+    st.retry_note = ""
+    let hit = chat_find_part(st.turns[li].parts, msg_id, ordinal)
+    let is_tail = if hit is .Some(pi) { pi + 1 == st.turns[li].parts.len() && st.turns[li].parts[pi].text.len() > 0 } else { false }
+    if is_tail && hit is .Some(pi) {
+        let room: u64 = CHAT_MAX_OUTPUT_BYTES - prev_len
+        if delta.len() <= room {
+            st.turns[li].parts[pi].text.push(delta)
+            st.turns[li].raw_md.push(delta)
+        } else {
+            let cut: str = delta[0..utf8_floor(delta, room)].clone()
+            st.turns[li].parts[pi].text.push(cut)
+            st.turns[li].raw_md.push(cut)
+            chat_cap_output(mut st)
+        }
+    } else {
+        if hit is .Some(pi) {
+            st.turns[li].parts[pi].text.push(delta)
+        } else {
+            st.turns[li].parts.push(ChatTextPart { msg_id: msg_id.clone(), ordinal, text: delta.clone() })
+        }
+        let (md, capped) = chat_rebuild_turn_md(st.turns[li].parts)
+        st.turns[li].raw_md = md
+        if capped { chat_cap_output(mut st) }
+    }
+    st.last_activity_ns = now_ns
+    true
+}
+
+/// Replace only the `(msg_id, ordinal)` text-part slot on `session.text.ended`, preserving earlier
+/// blocks in a multi-part `text -> tool -> text` turn.
+priv fn chat_apply_ended(mut st: ChatState, msg_id: str, ordinal: u32, full: str, now_ns: u64) -> bool {
     if !chat_is_live(st) || st.turns.len() == 0 { return false }
     let li: u64 = st.turns.len() - 1
-    chat_mark_first_token(mut st, now_ns)
-    if full.len() <= CHAT_MAX_OUTPUT_BYTES {
-        st.turns[li].raw_md = full.clone()
+    chat_mark_first_token(mut st, now_ns, true)
+    st.retry_note = ""
+    if chat_find_part(st.turns[li].parts, msg_id, ordinal) is .Some(pi) {
+        st.turns[li].parts[pi].text = full.clone()
     } else {
-        st.turns[li].raw_md = full[0..utf8_floor(full, CHAT_MAX_OUTPUT_BYTES)].clone()
-        chat_cap_output(mut st)
+        st.turns[li].parts.push(ChatTextPart { msg_id: msg_id.clone(), ordinal, text: full.clone() })
     }
+    let (md, capped) = chat_rebuild_turn_md(st.turns[li].parts)
+    st.turns[li].raw_md = md
+    if capped { chat_cap_output(mut st) }
     st.gap_detected = false
     st.last_activity_ns = now_ns
     true
@@ -619,124 +652,136 @@ priv fn chat_sync_perm_fields(mut st: ChatState, status: OcStatus, perm_id: str,
     changed
 }
 
-priv fn chat_sync_adopted_snapshot(mut st: ChatState, raw: str) -> bool {
+priv fn chat_sync_adopted_snapshot(mut st: ChatState, rows: Vec<OpenCodeSession>) -> bool {
     if st.adopted_sid.len() == 0 { return false }
     let changed = false
-    for raw_line in std.text.split(raw, "\n") {
-        if oc_parse_session_tsv(raw_line) is .Some(parsed) {
-            if parsed.id == st.adopted_sid {
-                if (!chat_is_live(st) || parsed.status is OcStatus.Permission) && st.adopted_status != parsed.status {
-                    st.adopted_status = parsed.status
-                    changed = true
-                }
-                if chat_sync_perm_fields(mut st, parsed.status, parsed.perm_id, parsed.perm_action) { changed = true }
+    for parsed in rows {
+        if parsed.id == st.adopted_sid {
+            if (!chat_is_live(st) || parsed.status is OcStatus.Permission) && st.adopted_status != parsed.status {
+                st.adopted_status = parsed.status
+                changed = true
             }
+            if chat_sync_perm_fields(mut st, parsed.status, parsed.perm_id, parsed.perm_action) { changed = true }
         }
     }
     changed
 }
 
-/// Apply one drained wire event; true when state changed and the transcript needs relayout.
-pub fn ChatState.apply_wire_event(mut st: ChatState, raw: str, now_ns: u64) -> bool {
-    let ev = chat_parse_wire_event(raw) ?? return false
+/// Apply one typed `OcEvent`, returning `(state_changed, needs_relayout)`.
+/// Only text-part changes request a full `chat_relayout`, so reasoning tokens never relayout.
+priv fn chat_apply_event_ex(mut st: ChatState, ev: OcEvent, now_ns: u64) -> (bool, bool) {
     match ev {
-        ChatWireEvent.SessionLifecycle { sid, created } => {
-            if sid == ChatState.session_id(st) { st.session_created = created; true } else { false }
+        OcEvent.SessionLifecycle { sid, created } => {
+            if sid == ChatState.session_id(st) { st.session_created = created; (true, false) } else { (false, false) }
         }
-        ChatWireEvent.SessionSnapshot { raw: snap } => chat_sync_adopted_snapshot(mut st, snap)
-        ChatWireEvent.LiveStatus { live } => {
-            if live.id != ChatState.session_id(st) { return false }
+        OcEvent.SessionSnapshot { rows, .. } => (chat_sync_adopted_snapshot(mut st, rows), false)
+        OcEvent.LiveStatus { live } => {
+            if live.id != ChatState.session_id(st) { return (false, false) }
             let changed = false
             if st.adopted_sid.len() > 0 && st.adopted_status != live.status {
                 st.adopted_status = live.status
                 changed = true
             }
             if chat_sync_perm_fields(mut st, live.status, live.perm_id, live.perm_action) { changed = true }
-            changed
+            (changed, false)
         }
-        ChatWireEvent.Error { msg } => {
-            if st.turns.len() == 0 { return false }
-            st.stale_until_ns = 0
-            st.await_fresh_turn = false
-            st.phase = ChatPhase.Failed
-            st.error_msg = msg
-            st.last_activity_ns = now_ns
-            true
-        }
-        ChatWireEvent.Delta { ord, text } => {
-            if st.turns.len() == 0 || (ord != 0 && (now_ns < st.stale_until_ns || st.await_fresh_turn)) {
-                return false
+        OcEvent.ServerStatus { status } => {
+            if st.server == status { return (false, false) }
+            st.server = status.clone()
+            if st.picker.open {
+                st.picker.items = oc_build_model_choices(st.server, st.picker.query)
+                if st.picker.sel >= st.picker.items.len() { st.picker.sel = 0 }
             }
-            st.stale_until_ns = 0
-            st.await_fresh_turn = false
-            chat_apply_delta(mut st, ord, text, now_ns)
+            (true, false)
         }
-        ChatWireEvent.Full { text } => {
-            if st.turns.len() == 0 || now_ns < st.stale_until_ns || st.await_fresh_turn { return false }
-            chat_apply_full(mut st, text, now_ns)
+        OcEvent.ModelSelected { sid, model } => {
+            if sid == ChatState.session_id(st) && st.model != model {
+                st.model = model.clone()
+                (true, false)
+            } else {
+                (false, false)
+            }
         }
-        ChatWireEvent.FirstToken => {
-            if st.turns.len() == 0 || now_ns < st.stale_until_ns { return false }
-            chat_mark_first_token(mut st, now_ns)
+        OcEvent.Retry { attempt, message } => {
+            if !chat_is_live(st) || st.turns.len() == 0 { return (false, false) }
+            let note = if message.len() > 0 { "Retrying (attempt $attempt) · $message" } else { "Retrying (attempt $attempt)…" }
+            st.retry_note = note
             st.last_activity_ns = now_ns
-            true
+            (true, false)
         }
-        ChatWireEvent.Tool { state, name, .. } => {
-            if st.turns.len() == 0 || (!(state is ToolState.NeedsApproval) && now_ns < st.stale_until_ns) {
-                return false
+        OcEvent.Error { code, msg } => {
+            if st.turns.len() == 0 { return (false, false) }
+            st.await_fresh_turn = false
+            st.retry_note = ""
+            st.phase = ChatPhase.Failed
+            st.error_msg = if msg.len() > 0 { msg.clone() } else { "Request failed ($code)" }
+            st.last_activity_ns = now_ns
+            (true, false)
+        }
+        OcEvent.TextDelta { msg_id, ordinal, text } => {
+            if st.turns.len() == 0 || chat_msg_is_stale(st, msg_id) { return (false, false) }
+            if st.await_fresh_turn && msg_id.len() == 0 && ordinal != 0 { return (false, false) }
+            if msg_id.len() > 0 { st.active_msg_id = msg_id.clone() }
+            st.await_fresh_turn = false
+            let ok = chat_apply_delta(mut st, msg_id, ordinal, text, now_ns)
+            (ok, ok)
+        }
+        OcEvent.TextEnded { msg_id, ordinal, text } => {
+            if st.turns.len() == 0 || chat_msg_is_stale(st, msg_id) { return (false, false) }
+            if st.await_fresh_turn && msg_id.len() == 0 { return (false, false) }
+            if msg_id.len() > 0 { st.active_msg_id = msg_id.clone() }
+            st.await_fresh_turn = false
+            let ok = chat_apply_ended(mut st, msg_id, ordinal, text, now_ns)
+            (ok, ok)
+        }
+        OcEvent.Reasoning => {
+            if st.turns.len() == 0 || !chat_is_live(st) || st.await_fresh_turn { return (false, false) }
+            let was_wait = st.phase == ChatPhase.WaitingFirstToken
+            chat_mark_first_token(mut st, now_ns, false)
+            st.last_activity_ns = now_ns
+            (was_wait, false)
+        }
+        OcEvent.Tool { state, name, .. } => {
+            if st.turns.len() == 0 || (!(state is ToolState.NeedsApproval) && st.await_fresh_turn) {
+                return (false, false)
             }
             st.last_activity_ns = now_ns
             let tools_before = st.tools.len()
             let changed = chat_apply_tool(mut st, state, name)
             if st.tools.len() > tools_before { st.motion.tools_bump_ns = now_ns }
-            changed
+            (changed, false)
         }
-        ChatWireEvent.Idle => {
-            if st.turns.len() == 0 || now_ns < st.stale_until_ns { return false }
-            st.await_fresh_turn = false
+        OcEvent.Idle => {
+            if st.turns.len() == 0 || st.await_fresh_turn { return (false, false) }
             st.pending_perm_id = ""
             st.pending_perm_action = ""
+            st.retry_note = ""
             if chat_is_live(st) { st.motion.done_ns = now_ns }
             if !(st.phase is ChatPhase.Failed) { st.phase = ChatPhase.Complete }
             if st.adopted_sid.len() > 0 { st.adopted_status = OcStatus.Idle }
             st.last_activity_ns = now_ns
-            true
+            (true, false)
         }
+        OcEvent.Graduated { .. } | OcEvent.GraduateFailed { .. } => (false, false)
     }
 }
 
-/// Apply every event drained this frame, then relayout once if any changed.
-pub fn ChatState.apply_wire_batch(mut st: ChatState, events: Vec<str>, now_ns: u64) -> bool {
-    let changed: bool = false
-    for ev in events {
-        if ChatState.apply_wire_event(mut st, ev, now_ns) { changed = true }
-    }
-    if changed { chat_relayout(mut st) }
+/// Apply one typed `OcEvent`; true when state changed.
+pub fn ChatState.apply_event(mut st: ChatState, ev: OcEvent, now_ns: u64) -> bool {
+    let (changed, _) = chat_apply_event_ex(mut st, ev, now_ns)
     changed
 }
 
-/// A fixed --demo conversation: a Brave selection, a rich answer with inline code and an
-/// Objective-C fence. Synthetic content only.
-pub fn ChatState.demo() -> ChatState {
-    let st = ChatState.new(1)
-    st.session_created = true
-    st.ctx = ContextAttachment {
-        status: AxStatus.Ready,
-        app_name: "Brave",
-        bundle_id: "com.brave.Browser",
-        window_title: "Crash on window close - Developer Forums",
-        doc_path: "",
-        selected_text: "Thread 1: EXC_BAD_ACCESS (code=1, address=0x10) in -[AppDelegate tick:] right after the main window closes and the repeating timer fires.",
-        attached: true,
-        from_clipboard: false,
+/// Apply every typed event drained this frame, relayouting once only if transcript text changed.
+pub fn ChatState.apply_batch(mut st: ChatState, events: Vec<OcEvent>, now_ns: u64) -> bool {
+    let changed: bool = false
+    let relayout: bool = false
+    for ev in events {
+        let (c, r) = chat_apply_event_ex(mut st, ev, now_ns)
+        if c { changed = true }
+        if r { relayout = true }
     }
-    let _sent: str = ChatState.begin_turn(mut st, "Why does this crash when the window closes?", 1000000000)
-    let md: str = "The crash is a **use-after-free**: `NSWindow` tears down its controller on close, but the repeating `NSTimer` still targets it and calls `-tick:`.\n\n## Fix\n\n- Invalidate the timer in `windowWillClose:` before the window goes away.\n- Capture `self` weakly in block-based timers so the run loop never retains it.\n\n```objc\n- (void)windowWillClose:(NSNotification *)note {\n    [self.timer invalidate];\n    self.timer = nil;\n}\n```\n\nRe-run with **Zombies** enabled in Instruments to confirm no messages reach deallocated instances."
-    let _r: bool = ChatState.apply_wire_event(mut st, "R\t0\t", 1412000000)
-    for ev in ["T\t0\tc1\tbash", "T\t1\tc1\tbash", "T\t0\tc2\twebsearch", "T\t1\tc2\twebsearch", "T\t0\tc3\twebsearch", "T\t1\tc3\twebsearch"] { let _t: bool = ChatState.apply_wire_event(mut st, ev, 1500000000) }
-    let _f: bool = ChatState.apply_wire_event(mut st, "F\t0\t$md", 2600000000)
-    let _e: bool = ChatState.apply_wire_event(mut st, "E\t0\t", 2610000000)
-    st.ctx.attached = true
-    chat_relayout(mut st)
-    st
+    if relayout { chat_relayout(mut st) }
+    changed
 }
+

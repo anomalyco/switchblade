@@ -1,17 +1,19 @@
 /// Chat transcript scrolling and motion: scroll bounds, wheel and keyboard steps, the critically damped
-/// glide that carries a newly sent prompt to the viewport top, and the time-based fades (prompt and answer
-/// entry, tool-count settle, completion cross-fade) the view reads. Every motion value is a pure function
-/// of `ChatState` and the frame clock, so rendering never mutates state, headless and reduced-motion runs
-/// snap on frame 0, and Chat at rest asks for no frames at all.
+/// `ui.motion` spring glide (with exact `(x, v)` retargeting) that carries new prompts, `follow`, and
+/// `jump_to_latest`, and the time-based fades (prompt and answer entry, tool-count settle, completion
+/// cross-fade) the view reads. Every motion value is a pure function of `ChatState` and the frame clock,
+/// so rendering never mutates state, headless and reduced-motion runs snap on frame 0, and Chat at rest
+/// asks for no frames at all.
 namespace switchblade
 
-/// Timestamps (`std.sys.Clock.now`) the Chat view animates from; 0 means "nothing to animate".
+/// Timestamps (`std.sys.Clock.now`) and spring initial conditions the Chat view animates from.
 @derive(Copy)
 pub struct ChatMotion {
-    /// Display scroll when the current glide began, and when it began (0: no glide, show `scroll_y`).
+    /// Display scroll and velocity when the current glide began, and when it began (0: no glide).
     pub glide_from_y: f32 = 0.0
+    pub glide_v0: f32 = 0.0
     pub glide_t0_ns: u64 = 0
-    /// When the newest prompt was sent, and when its answer's first text arrived.
+    /// When the newest prompt was sent, and when its answer's first text delta arrived.
     pub user_born_ns: u64 = 0
     pub resp_born_ns: u64 = 0
     /// When the newest turn finished (live indicator cross-fades to the checkmark).
@@ -20,15 +22,15 @@ pub struct ChatMotion {
     pub tools_bump_ns: u64 = 0
 }
 
-/// The glide's spring: SwiftUI-style `duration: 0.22, bounce: 0`, so ω = 2π / 0.22 s.
-priv const CHAT_GLIDE_OMEGA: f64 = 28.559933
-/// After this long the glide's residual is under 0.001%, so the view shows `scroll_y` exactly.
+/// After this long the glide's residual is negligible, so the view shows `scroll_y` exactly.
 priv const CHAT_GLIDE_SETTLE_NS: u64 = 500_000_000
 priv const CHAT_ENTRY_NS: u64 = 140_000_000
 priv const CHAT_DONE_NS: u64 = 180_000_000
 priv const CHAT_BUMP_NS: u64 = 160_000_000
 /// One breath of the live indicator's three dots.
 priv const CHAT_BREATH_NS: u64 = 1_100_000_000
+priv const CHAT_ERR_LINE_H: f32 = 19.0
+priv const CHAT_ERR_MAX_LINES: u64 = 6
 
 /// The frame clock a Chat render reads: its time and whether motion is on (off headless and with
 /// Reduce Motion, where every animation shows its end state).
@@ -38,42 +40,54 @@ pub struct ChatClock {
     pub motion: bool = false
 }
 
-/// Fraction of the glide's distance still to travel `dt_ns` after it began: `(1 + ωt)·e^(−ωt)`, falling
-/// monotonically from 1 to 0 with zero initial velocity and no overshoot.
 @budget(max_heap_allocs: 0)
-priv fn chat_glide_k(dt_ns: u64) -> f32 {
-    if dt_ns >= CHAT_GLIDE_SETTLE_NS { return 0.0 }
-    let wt = CHAT_GLIDE_OMEGA * dt_ns.to_f64() / 1000000000.0
-    ((1.0 + wt) * std.f64.exp(-wt)).to_f32()
+priv fn chat_glide_spring() -> ui.motion.Spring {
+    ui.motion.Spring { duration: 0.22, bounce: 0.0 }
 }
 
-/// The scroll offset the view draws at `t_ns`: `scroll_y` at rest, else the glide's point between where
-/// it began and `scroll_y` (which streaming may still move).
+/// Current `(x, v)` pose of the scroll glide at `t_ns`, using `ui.motion.sample`.
+@budget(max_heap_allocs: 0)
+pub fn ChatState.glide_pose(st: ChatState, t_ns: u64) -> ui.motion.Pose {
+    let m = st.motion
+    if m.glide_t0_ns == 0 { return ui.motion.Pose { x: st.scroll_y, v: 0.0 } }
+    let dt_ns: u64 = if t_ns > m.glide_t0_ns { t_ns - m.glide_t0_ns } else { 0 }
+    if dt_ns >= CHAT_GLIDE_SETTLE_NS { return ui.motion.Pose { x: st.scroll_y, v: 0.0 } }
+    let dt_s: f32 = (dt_ns.to_f64() / 1_000_000_000.0).to_f32()
+    ui.motion.sample(chat_glide_spring(), m.glide_from_y, m.glide_v0, st.scroll_y, dt_s)
+}
+
+/// The scroll offset the view draws at `t_ns`: `scroll_y` at rest, else the spring glide's position.
 @budget(max_heap_allocs: 0)
 pub fn ChatState.shown_scroll_y(st: ChatState, t_ns: u64) -> f32 {
-    let m = st.motion
-    if m.glide_t0_ns == 0 { return st.scroll_y }
-    let dt: u64 = if t_ns > m.glide_t0_ns { t_ns - m.glide_t0_ns } else { 0 }
-    st.scroll_y + (m.glide_from_y - st.scroll_y) * chat_glide_k(dt)
+    ChatState.glide_pose(st, t_ns).x
 }
 
-/// True while the glide still has more than a quarter point to travel at `t_ns`.
+/// True while the glide still has more than a quarter point (or noticeable velocity) left at `t_ns`.
 @budget(max_heap_allocs: 0)
 pub fn ChatState.gliding(st: ChatState, t_ns: u64) -> bool {
-    let m = st.motion
-    if m.glide_t0_ns == 0 { return false }
-    let dt: u64 = if t_ns > m.glide_t0_ns { t_ns - m.glide_t0_ns } else { 0 }
-    (m.glide_from_y - st.scroll_y).abs() * chat_glide_k(dt) > 0.25
+    if st.motion.glide_t0_ns == 0 { return false }
+    let p = ChatState.glide_pose(st, t_ns)
+    (p.x - st.scroll_y).abs() > 0.25 || p.v.abs() > 2.5
 }
 
-/// Glide from `from_y` (what the view showed) to `scroll_y`, starting at `now_ns`; a jump under half a
-/// point just lands.
-pub fn ChatState.start_glide(mut st: ChatState, from_y: f32, now_ns: u64) {
-    if (from_y - st.scroll_y).abs() > 0.5 {
-        st.motion.glide_from_y = from_y
+/// Retarget the scroll spring to `target_y` at `now_ns`, preserving the live `(x, v)` pose when
+/// `animate` is true and snapping immediately when reduced motion / headless (`!animate`).
+pub fn ChatState.retarget_glide(mut st: ChatState, target_y: f32, now_ns: u64, animate: bool) {
+    if !animate || now_ns == 0 {
+        st.scroll_y = target_y
+        st.motion.glide_t0_ns = 0
+        st.motion.glide_v0 = 0.0
+        return ()
+    }
+    let p = ChatState.glide_pose(st, now_ns)
+    st.scroll_y = target_y
+    if (p.x - target_y).abs() > 0.5 || p.v.abs() > 2.5 {
+        st.motion.glide_from_y = p.x
+        st.motion.glide_v0 = p.v
         st.motion.glide_t0_ns = now_ns
     } else {
         st.motion.glide_t0_ns = 0
+        st.motion.glide_v0 = 0.0
     }
 }
 
@@ -82,6 +96,7 @@ pub fn ChatState.yield_glide(mut st: ChatState, now_ns: u64) {
     if st.motion.glide_t0_ns != 0 {
         st.scroll_y = ChatState.shown_scroll_y(st, now_ns)
         st.motion.glide_t0_ns = 0
+        st.motion.glide_v0 = 0.0
     }
 }
 
@@ -117,12 +132,12 @@ priv fn chat_breath(clock: ChatClock, i: u64) -> f32 {
     (0.5 + 0.5 * std.f64.sin(ang)).to_f32()
 }
 
-/// Whether Chat needs another frame at `clock`: a live turn breathing, a glide travelling, or an entry,
-/// tool-count or completion fade under way. False at rest, and always false with motion off.
+/// Whether Chat needs another frame at `clock`: a live turn breathing (including AI command results),
+/// a glide travelling, or an entry, tool-count or completion fade under way.
 @budget(max_heap_allocs: 0)
 priv fn chat_moving(st: ChatState, clock: ChatClock) -> bool {
     if !clock.motion { return false }
-    if (st.result_title.len() == 0 && ChatState.is_live(st)) || ChatState.gliding(st, clock.t_ns) { return true }
+    if ChatState.is_live(st) || ChatState.gliding(st, clock.t_ns) { return true }
     let m = st.motion
     chat_anim_p(m.user_born_ns, CHAT_ENTRY_NS, clock) < 1.0
         || chat_anim_p(m.resp_born_ns, CHAT_ENTRY_NS, clock) < 1.0
@@ -130,14 +145,60 @@ priv fn chat_moving(st: ChatState, clock: ChatClock) -> bool {
         || chat_anim_p(m.tools_bump_ns, CHAT_BUMP_NS, clock) < 1.0
 }
 
-/// Height of the status line under the newest answer (`Working…` or the tool summary), else 0.
-pub fn ChatState.status_h(st: ChatState) -> f32 {
-    if st.result_title.len() == 0 && st.turns.len() > 0 && (ChatState.is_live(st) || st.tools.len() > 0) { CHAT_STATUS_H } else { 0.0 }
+/// Wrap an error message into `<= CHAT_MAX_SPAN_BYTES` single-line chunks that fit `max_w`,
+/// capped at `CHAT_ERR_MAX_LINES` lines so multi-line errors never clip at 80 bytes or overlap.
+priv fn chat_wrap_error_lines(msg: str, max_w: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let clean = std.text.trim(msg)
+    if clean.len() == 0 { return out }
+    for raw_para in std.text.split(clean, "\n") {
+        if out.len() >= CHAT_ERR_MAX_LINES { break () }
+        let para = std.text.trim(strip_cr(raw_para))
+        if para.len() == 0 { continue }
+        let cur = ""
+        for word in std.text.split(para, " ") {
+            if word.len() == 0 { continue }
+            if out.len() >= CHAT_ERR_MAX_LINES { break () }
+            let rem = word.clone()
+            while rem.len() > 0 && out.len() < CHAT_ERR_MAX_LINES {
+                let cand = if cur.len() == 0 { rem.clone() } else { "$cur $rem" }
+                if cand.len() <= CHAT_MAX_SPAN_BYTES && chat_approx_width(cand, 1) <= max_w {
+                    cur = cand
+                    rem = ""
+                } else if cur.len() > 0 {
+                    out.push(cur)
+                    cur = ""
+                } else {
+                    let take = utf8_floor(rem, CHAT_MAX_SPAN_BYTES)
+                    let cut = if take == 0 { rem.len() } else { take }
+                    out.push(rem[0..cut].clone())
+                    rem = rem[cut..rem.len()].clone()
+                }
+            }
+        }
+        if cur.len() > 0 && out.len() < CHAT_ERR_MAX_LINES { out.push(cur) }
+    }
+    if out.len() == 0 { out.push(chat_clamp_80(clean)) }
+    out
 }
 
-/// Scrollable height: transcript plus status line, or more so the newest prompt can reach the top.
+/// Height reserved below the transcript for a visible error notice (0 when not failed).
+pub fn ChatState.error_h(st: ChatState) -> f32 {
+    if st.phase != ChatPhase.Failed || st.error_msg.len() == 0 || st.turns.len() == 0 { return 0.0 }
+    let n = std.num.max(chat_wrap_error_lines(st.error_msg, CHAT_CONTENT_W - 54.0).len(), 1)
+    12.0 + 6.0 + n.to_f32() * CHAT_ERR_LINE_H + 24.0
+}
+
+/// Height of the status line under the newest answer (`Working…` while live, or the tool summary
+/// on normal threads), else 0.
+pub fn ChatState.status_h(st: ChatState) -> f32 {
+    if st.turns.len() == 0 { return 0.0 }
+    if ChatState.is_live(st) || (st.result_title.len() == 0 && st.tools.len() > 0) { CHAT_STATUS_H } else { 0.0 }
+}
+
+/// Scrollable height: transcript plus status line and error block, or more so the newest prompt can reach the top.
 pub fn ChatState.content_h(st: ChatState, viewport_h: f32) -> f32 {
-    std.num.max(st.total_h + ChatState.status_h(st), st.anchor_y + viewport_h)
+    std.num.max(st.total_h + ChatState.status_h(st) + ChatState.error_h(st), st.anchor_y + viewport_h)
 }
 
 pub fn ChatState.max_scroll(st: ChatState, viewport_h: f32) -> f32 {
@@ -147,6 +208,7 @@ pub fn ChatState.max_scroll(st: ChatState, viewport_h: f32) -> f32 {
 /// Positive dy scrolls toward older text and disengages auto-scroll; reaching the bottom re-arms it.
 pub fn ChatState.scroll_by(mut st: ChatState, dy: f32, viewport_h: f32) {
     st.motion.glide_t0_ns = 0
+    st.motion.glide_v0 = 0.0
     let max: f32 = ChatState.max_scroll(st, viewport_h)
     let next: f32 = st.scroll_y - dy
     st.scroll_y = std.num.clamp(next, 0.0, max)
@@ -157,10 +219,15 @@ pub fn ChatState.scroll_by(mut st: ChatState, dy: f32, viewport_h: f32) {
     }
 }
 
-pub fn ChatState.jump_to_latest(mut st: ChatState, viewport_h: f32) {
-    st.motion.glide_t0_ns = 0
-    st.scroll_y = ChatState.max_scroll(st, viewport_h)
+/// Jump to the newest line with optional spring smoothing (respecting `reduced_motion` via `animate`).
+pub fn ChatState.jump_to_latest_at(mut st: ChatState, viewport_h: f32, now_ns: u64, animate: bool) {
+    let target = ChatState.max_scroll(st, viewport_h)
     st.auto_scroll = true
+    ChatState.retarget_glide(mut st, target, now_ns, animate)
+}
+
+pub fn ChatState.jump_to_latest(mut st: ChatState, viewport_h: f32) {
+    ChatState.jump_to_latest_at(mut st, viewport_h, 0, false)
 }
 
 /// Take one keyboard navigation step through the transcript: two lines per arrow, 85% of the viewport
@@ -173,6 +240,7 @@ pub fn ChatState.nav(mut st: ChatState, step: NavStep, viewport_h: f32) {
         NavStep.PageDown => ChatState.scroll_by(mut st, -(viewport_h * 0.85), viewport_h)
         NavStep.Top => {
             st.motion.glide_t0_ns = 0
+            st.motion.glide_v0 = 0.0
             st.scroll_y = 0.0
             if ChatState.max_scroll(st, viewport_h) > 0.0 { st.auto_scroll = false }
         }
@@ -180,9 +248,17 @@ pub fn ChatState.nav(mut st: ChatState, step: NavStep, viewport_h: f32) {
     }
 }
 
-/// Pin to the newest line after a relayout while auto-scroll is engaged.
+/// Follow the newest line while auto-scroll is engaged, retargeting the spring `(x, v)` when `animate`.
+pub fn ChatState.follow_at(mut st: ChatState, viewport_h: f32, now_ns: u64, animate: bool) {
+    if st.auto_scroll {
+        let target = ChatState.max_scroll(st, viewport_h)
+        ChatState.retarget_glide(mut st, target, now_ns, animate)
+    }
+}
+
+/// Pin immediately to the newest line after a relayout while auto-scroll is engaged.
 pub fn ChatState.follow(mut st: ChatState, viewport_h: f32) {
-    if st.auto_scroll { st.scroll_y = ChatState.max_scroll(st, viewport_h) }
+    ChatState.follow_at(mut st, viewport_h, 0, false)
 }
 
 /// Index of the first line whose bottom edge is below scroll_y (binary search on sorted y).

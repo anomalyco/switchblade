@@ -2,7 +2,7 @@
 namespace switchblade
 
 test "compute_word_starts marks delimiters and alphabetic camelCase but rejects base62 hashes" {
-    let ws_oc = compute_word_starts("OpenCode (Rune)")
+    let ws_oc = compute_word_starts("OpenCode (Desktop)")
     assert ((ws_oc >> 0) & 1) == 1
     assert ((ws_oc >> 4) & 1) == 1
     assert ((ws_oc >> 10) & 1) == 1
@@ -17,14 +17,14 @@ test "compute_word_starts marks delimiters and alphabetic camelCase but rejects 
 test "length-scaled exactness lets 3-byte run lose to App prior while 10-byte main.blood wins" {
     let ws_run = compute_word_starts("run")
     let m_run = match_contiguous("run", "run", ws_run, "run")
-    let ws_oc = compute_word_starts("OpenCode (Rune)")
-    let m_oc = match_contiguous("OpenCode (Rune)", "opencode (rune)", ws_oc, "run")
+    let ws_oc = compute_word_starts("OpenCode (Desktop)")
+    let m_oc = match_contiguous("OpenCode (Desktop)", "opencode (desktop)", ws_oc, "desk")
     let ws_mb = compute_word_starts("main.blood")
     let m_mb = match_contiguous("main.blood", "main.blood", ws_mb, "main.blood")
 
     assert m_run.class is MatchClass.Exact
     assert m_oc.class is MatchClass.WordPrefix
-    assert m_oc.hl_mask64 == (7 << 10)
+    assert m_oc.hl_mask64 == (15 << 10)
     assert 1200 + 450 + m_oc.lexical_cb > -75 + m_run.lexical_cb
     assert m_mb.lexical_cb > m_run.lexical_cb + 2000
 }
@@ -46,13 +46,13 @@ test "TightFuzzy rejects unanchored About This Mac on smac and wide-gapped opnec
     assert m_saf.class is MatchClass.TightFuzzy
     assert m_saf.lexical_cb > 0
 
-    let branch = "OpenCode (Rune) · fix-percent-decode-utf8-panic"
+    let branch = "OpenCode (Desktop) · fix-percent-decode-utf8-panic"
     let m_br = match_sw_full(branch, std.text.lower(branch), compute_word_starts(branch), "opnecode", false)
     assert m_br.lexical_cb == 0
 }
 
 test "TypoSwap matches opnecode at len >= 5 and OSA-1 handles single edits at len >= 4" {
-    let m_swap = match_typo_swap("opencode (rune)", "opnecode")
+    let m_swap = match_typo_swap("opencode (desktop)", "opnecode")
     assert m_swap.class is MatchClass.TypoSwap
     assert m_swap.lexical_cb > 1800
     assert match_typo_swap("safari", "safr").lexical_cb == 0

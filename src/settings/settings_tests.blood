@@ -111,7 +111,7 @@ test "settings list Appearance, General, Hotkeys, Clipboard, Extensions, OpenCod
     assert settings_enter_label(SettingRow.UiScale) == "Next"
     assert settings_enter_label(SettingRow.LabsFocusedSearch) == "Next"
     assert settings_enter_label(SettingRow.LabsExpandMotion) == "Next"
-    assert settings_enter_label(SettingRow.OpenCodeUrl) == "Set"
+    assert settings_enter_label(SettingRow.OpenCodeUrl) == "Edit"
     assert settings_enter_label(SettingRow.OpenCodeCliHint) == "Copy"
     assert settings_enter_label(SettingRow.SnippetsAutoExpand) == "Toggle"
     assert settings_enter_label(SettingRow.LabsHideRowTypes) == "Toggle"
@@ -370,20 +370,47 @@ test "settings drill-in to App Icon 3D Studio, Escape back, and <-/-> stepping w
 
             app_set_query_plain(mut st, "server url")
             st.selected = 0
-            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 685)
-            assert st.overrides.opencode_url == "" && std.text.contains(st.overlay.toast, "switchblade ctl opencode-url")
             ClipboardHistory.set_recording(mut st.clipboard, true)
             let _ = ClipboardHistory.record(mut st.clipboard, "https://remote.example.com:4096/", 1000)
-            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 690)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 685)
+            assert st.panel.settings.page is SettingsPage.OpenCodeUrl { .. }
+            let opened_draft = match st.panel.settings.page {
+                SettingsPage.OpenCodeUrl { editor } => editor.draft.clone()
+                _ => "not-open"
+            }
+            assert opened_draft == "" && st.overrides.opencode_url == ""
+            let remote_chars: Vec<i32> = ['h', 't', 't', 'p', 's', ':', '/', '/', 'r', 'e', 'm', 'o', 't', 'e', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm', ':', '4', '0', '9', '6', '/']
+            for ch in remote_chars { app_handle_text(mut st, mut vs, host, ch, 690) }
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 691)
             assert st.overrides.opencode_url == "https://remote.example.com:4096"
             assert st.overlay.toast == "OpenCode URL set to https://remote.example.com:4096"
-            let _ = ClipboardHistory.record(mut st.clipboard, "https://alice:topsecret@evil.example.com:4096/", 1001)
+            assert st.panel.settings.page is SettingsPage.None
+
+            app_set_query_plain(mut st, "server url")
+            st.selected = 0
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 692)
+            let reopened_draft = match st.panel.settings.page {
+                SettingsPage.OpenCodeUrl { editor } => editor.draft.clone()
+                _ => "not-open"
+            }
+            assert reopened_draft == "https://remote.example.com:4096"
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 693)
+            assert st.overrides.opencode_url == "https://remote.example.com:4096" && st.panel.settings.page is SettingsPage.None
+
+            app_set_query_plain(mut st, "server url")
+            st.selected = 0
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 694)
+            let evil_chars: Vec<i32> = ['h', 't', 't', 'p', 's', ':', '/', '/', 'a', 'l', 'i', 'c', 'e', ':', 't', 'o', 'p', 's', 'e', 'c', 'r', 'e', 't', '@', 'e', 'v', 'i', 'l', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm', ':', '4', '0', '9', '6', '/']
+            for ch in evil_chars { app_handle_text(mut st, mut vs, host, ch, 695) }
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 696)
             assert st.overrides.opencode_url == "https://remote.example.com:4096"
-            assert !std.text.contains(st.overlay.toast, "topsecret") && std.text.contains(st.overlay.toast, "Server Password")
-            let _ = ClipboardHistory.record(mut st.clipboard, "plain text", 1002)
-            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 695)
-            assert st.overrides.opencode_url == "" && st.overlay.toast == "OpenCode URL reset to 127.0.0.1:4096"
+            let url_note = match st.panel.settings.page {
+                SettingsPage.OpenCodeUrl { editor } => editor.note.clone()
+                _ => ""
+            }
+            assert std.text.contains(url_note, "Server Password") && !std.text.contains(url_note, "topsecret")
+            app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 697)
+            assert st.overrides.opencode_url == "" && st.overlay.toast == "OpenCode URL reset to auto-discovery" && st.panel.settings.page is SettingsPage.None
 
             app_set_query_plain(mut st, "link previews")
             st.selected = 0

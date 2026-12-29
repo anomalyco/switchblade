@@ -1,5 +1,5 @@
-/// Live OpenCode (:4096) session switcher & Quick-Steer domain: TSV wire parsing (`S\t...` batch +
-/// `L\t...` live status), priority sorting (`Permission > Busy > Idle`, then `updated_ms`), synthetic
+/// Live OpenCode session switcher & Quick-Steer domain: typed `OcEvent` application (snapshot batch +
+/// live status), priority sorting (`Permission > Busy > Idle`, then `updated_ms`), synthetic
 /// `--demo` fixtures, Root `oc` / `session` / `steer` triggers + fuzzy matching, and Root widgets.
 namespace switchblade
 
@@ -66,43 +66,9 @@ priv fn oc_perm_id_is_valid(id: str) -> bool {
 }
 
 /// True when `(sid, raw_title)` is an un-graduated ephemeral Switchblade Quick-Ask slot.
-/// Once graduated to Rune, the session carries a real title (`!= "Switchblade Chat"`) and stays visible.
+/// Once graduated to OpenCode, the session carries a real title (`!= "Switchblade Chat"`) and stays visible.
 priv fn oc_is_ephemeral_quick_session(sid: str, raw_title: str) -> bool {
     std.text.starts_with(sid, "ses_switchblade_quick_") && (raw_title.len() == 0 || raw_title == "Switchblade Chat")
-}
-
-/// Parse a wire status code or word (`0`/`idle`, `1`/`busy`/`working`, `2`/`permission`).
-priv fn oc_status_from_wire(raw: str) -> Option<OcStatus> {
-    match std.text.lower(std.text.trim(raw)) {
-        "0" | "idle" => .Some(OcStatus.Idle)
-        "1" | "busy" | "working" | "running" | "retry" => .Some(OcStatus.Busy)
-        "2" | "permission" => .Some(OcStatus.Permission)
-        _ => .None
-    }
-}
-
-/// Parse `S\t<sid>\t<title>\t<dir_basename>\t<updated_ms>\t<status>[\t<perm_id>[\t<perm_action>]]`.
-priv fn oc_parse_session_tsv(line: str) -> Option<OpenCodeSession> {
-    let clean = strip_cr(line)
-    let cols: Vec<str> = std.text.split(clean, "\t")
-    if cols.len() < 6 || cols[0] != "S" { return .None }
-    let sid = std.text.trim(cols[1])
-    let raw_title = std.text.trim(cols[2])
-    if sid.len() == 0 || oc_is_ephemeral_quick_session(sid, raw_title) { return .None }
-    let dir_name = std.text.trim(cols[3])
-    let title = if raw_title.len() > 0 {
-        raw_title
-    } else if dir_name.len() > 0 {
-        dir_name.clone()
-    } else {
-        "Untitled session"
-    }
-    let updated_ms = std.num.parse_i64(std.text.trim(cols[4])) ?? 0
-    let raw_pid = if cols.len() >= 7 { std.text.trim(cols[6]) } else { "" }
-    let perm_id = if oc_perm_id_is_valid(raw_pid) { raw_pid.clone() } else { "" }
-    let perm_action = if cols.len() >= 8 && perm_id.len() > 0 { std.text.trim(cols[7]) } else { "" }
-    let status = if perm_id.len() > 0 { OcStatus.Permission } else { oc_status_from_wire(cols[5]) ?? OcStatus.Idle }
-    .Some(OpenCodeSession { id: sid, title, dir_name, updated_ms, status, perm_id, perm_action })
 }
 
 @derive(Eq)
@@ -111,20 +77,6 @@ pub struct OcLiveStatus {
     pub status: OcStatus = OcStatus.Idle
     pub perm_id: str = ""
     pub perm_action: str = ""
-}
-
-/// Parse `L\t<sid>\t<state>[\t<perm_id>[\t<action>]]` (`busy` / `idle` / `permission`) from SSE events.
-priv fn oc_parse_live_status_tsv(line: str) -> Option<OcLiveStatus> {
-    let clean = strip_cr(line)
-    let cols: Vec<str> = std.text.split(clean, "\t")
-    if cols.len() < 3 || cols[0] != "L" { return .None }
-    let sid = std.text.trim(cols[1])
-    if sid.len() == 0 { return .None }
-    let status = oc_status_from_wire(cols[2]) ?? return .None
-    let raw_pid = if status is OcStatus.Permission && cols.len() >= 4 { std.text.trim(cols[3]) } else { "" }
-    let perm_id = if oc_perm_id_is_valid(raw_pid) { raw_pid.clone() } else { "" }
-    let perm_action = if status is OcStatus.Permission && cols.len() >= 5 { std.text.trim(cols[4]) } else { "" }
-    .Some(OcLiveStatus { id: sid, status, perm_id, perm_action })
 }
 
 priv fn oc_cmp_session(a: OpenCodeSession, b: OpenCodeSession) -> Ordering {
@@ -215,42 +167,55 @@ priv fn oc_upsert_session(mut sessions: Vec<OpenCodeSession>, item: OpenCodeSess
     true
 }
 
-/// Apply one wire payload (single record or multi-line `S\t-\t\nS\t...` snapshot batch).
-priv fn oc_sessions_apply_wire(mut sessions: Vec<OpenCodeSession>, raw: str) -> bool {
-    if raw.len() == 0 { return false }
+/// Apply one typed `OcEvent` (snapshot, live status, or session deletion) onto `sessions`.
+priv fn oc_sessions_apply_event(mut sessions: Vec<OpenCodeSession>, ev: OcEvent) -> bool {
     let changed = false
-    let prev_perms: Vec<OpenCodeSession> = []
-    let prev_grad: Vec<OpenCodeSession> = []
-    let saw_reset = false
-    for raw_line in std.text.split(raw, "\n") {
-        let line = strip_cr(raw_line)
-        if line.len() == 0 { continue }
-        if std.text.starts_with(line, "S\t-\t") {
-            prev_perms.clear()
-            prev_grad.clear()
-            for i in 0..sessions.len() {
-                if sessions[i].status is OcStatus.Permission {
-                    prev_perms.push(sessions[i].clone())
+    match ev {
+        OcEvent.SessionSnapshot { rows, reset } => {
+            let prev_perms: Vec<OpenCodeSession> = []
+            let prev_grad: Vec<OpenCodeSession> = []
+            if reset {
+                for i in 0..sessions.len() {
+                    if sessions[i].status is OcStatus.Permission {
+                        prev_perms.push(sessions[i].clone())
+                    }
+                    if std.text.starts_with(sessions[i].id, "ses_switchblade_quick_")
+                        && !oc_is_ephemeral_quick_session(sessions[i].id, sessions[i].title) {
+                        prev_grad.push(sessions[i].clone())
+                    }
                 }
-                if std.text.starts_with(sessions[i].id, "ses_switchblade_quick_")
-                    && !oc_is_ephemeral_quick_session(sessions[i].id, sessions[i].title) {
-                    prev_grad.push(sessions[i].clone())
-                }
+                sessions.clear()
+                changed = true
             }
-            sessions.clear()
-            saw_reset = true
-            changed = true
-        } else if oc_parse_session_tsv(line) is .Some(parsed) {
-            let next = parsed.clone()
-            if !(next.status is OcStatus.Idle) && next.perm_id.len() == 0 {
-                if oc_find_saved(prev_perms, next.id) is .Some(prev) {
+            for parsed in rows {
+                if parsed.id.len() == 0 || oc_is_ephemeral_quick_session(parsed.id, parsed.title) { continue }
+                let next = parsed.clone()
+                if next.perm_id.len() > 0 && !oc_perm_id_is_valid(next.perm_id) {
+                    next.perm_id = ""
+                    next.perm_action = ""
+                } else if next.perm_id.len() > 0 {
                     next.status = OcStatus.Permission
-                    next.perm_id = prev.perm_id.clone()
-                    next.perm_action = prev.perm_action.clone()
+                }
+                if !(next.status is OcStatus.Idle) && next.perm_id.len() == 0 {
+                    if oc_find_saved(prev_perms, next.id) is .Some(prev) {
+                        next.status = OcStatus.Permission
+                        next.perm_id = prev.perm_id.clone()
+                        next.perm_action = prev.perm_action.clone()
+                    }
+                }
+                if oc_upsert_session(mut sessions, next) { changed = true }
+            }
+            if reset {
+                for g in prev_grad {
+                    if oc_find_saved(sessions, g.id) is .None {
+                        sessions.push(g.clone())
+                        changed = true
+                    }
                 }
             }
-            if oc_upsert_session(mut sessions, next) { changed = true }
-        } else if oc_parse_live_status_tsv(line) is .Some(live) {
+        }
+        OcEvent.LiveStatus { live } => {
+            let valid_pid = if oc_perm_id_is_valid(live.perm_id) { live.perm_id.clone() } else { "" }
             for i in 0..sessions.len() {
                 if sessions[i].id == live.id {
                     if sessions[i].status != live.status {
@@ -258,8 +223,8 @@ priv fn oc_sessions_apply_wire(mut sessions: Vec<OpenCodeSession>, raw: str) -> 
                         changed = true
                     }
                     if live.status is OcStatus.Permission {
-                        if live.perm_id.len() > 0 && sessions[i].perm_id != live.perm_id {
-                            sessions[i].perm_id = live.perm_id.clone()
+                        if valid_pid.len() > 0 && sessions[i].perm_id != valid_pid {
+                            sessions[i].perm_id = valid_pid.clone()
                             changed = true
                         }
                         if live.perm_action.len() > 0 && sessions[i].perm_action != live.perm_action {
@@ -274,32 +239,25 @@ priv fn oc_sessions_apply_wire(mut sessions: Vec<OpenCodeSession>, raw: str) -> 
                     break ()
                 }
             }
-        } else if std.text.starts_with(line, "S\t0\t") {
-            let dead_id = std.text.trim(line[4..line.len()])
-            if dead_id.len() > 0 {
+        }
+        OcEvent.SessionLifecycle { sid, created } => {
+            if !created && sid.len() > 0 {
                 let before = sessions.len()
-                sessions.retain(|s: OpenCodeSession| -> bool { s.id != dead_id })
+                sessions.retain(|s: OpenCodeSession| -> bool { s.id != sid })
                 if sessions.len() < before { changed = true }
             }
         }
-    }
-    if saw_reset {
-        for g in prev_grad {
-            if oc_find_saved(sessions, g.id) is .None {
-                sessions.push(g.clone())
-                changed = true
-            }
-        }
+        _ => ()
     }
     if changed { oc_sessions_sort(mut sessions) }
     changed
 }
 
-/// Apply a batch of drained OpenCode wire events onto `sessions`.
-priv fn oc_sessions_apply_wire_batch(mut sessions: Vec<OpenCodeSession>, events: Vec<str>) -> bool {
+/// Apply a batch of drained typed OpenCode events onto `sessions`.
+priv fn oc_sessions_apply_batch(mut sessions: Vec<OpenCodeSession>, events: Vec<OcEvent>) -> bool {
     let changed = false
     for ev in events {
-        if oc_sessions_apply_wire(mut sessions, ev) { changed = true }
+        if oc_sessions_apply_event(mut sessions, ev) { changed = true }
     }
     changed
 }

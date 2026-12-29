@@ -212,7 +212,7 @@ test "Mode A Selection Action Palette surfaces live previews on selection, conte
 
     assert st_root_rows("safari", sel)[0].title == "Safari"
     assert st_root_rows("set", sel)[0].title == "System Settings"
-    assert st_root_rows("run", sel)[0].title == "OpenCode (Rune)"
+    assert st_root_rows("open", sel)[0].title == "OpenCode"
     assert st_root_rows("clip", sel)[0].title == "Clipboard"
 }
 

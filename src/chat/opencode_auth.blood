@@ -3,7 +3,8 @@
 /// headers, tokens, or passwords.
 namespace switchblade
 
-priv const OC_DEFAULT_PORT: u64 = 4096
+priv const OC_DEFAULT_PORT: u64 = 49374
+priv const OC_LEGACY_PORT: u64 = 4096
 priv const OC_PW_FILE_MAX_BYTES: u64 = 512
 priv const OC_URL_MAX_BYTES: u64 = 511
 priv const OC_AUTH_HDR_MAX_BYTES: u64 = 511
@@ -13,9 +14,14 @@ priv const OC_AUTH_HDR_MAX_BYTES: u64 = 511
 pub struct OcEnv {
     pub switchblade_home: str = ""
     pub home: str = ""
+    pub xdg_state_home: str = ""
+    pub opencode_config_dir: str = ""
+    pub xdg_config_home: str = ""
     pub opencode_url: str = ""
+    pub opencode_password: str = ""
     pub server_password: str = ""
     pub server_username: str = ""
+    pub path_env: str = ""
 }
 
 /// Resolved OpenCode server base URL, optional Basic Authorization header, and loopback trust flag.
@@ -35,7 +41,10 @@ pub struct OcAuthCache {
     pub user_pw_auth: str = ""
     pub env_auth: str = ""
     pub service_auth: str = ""
-    pub service_port: u64 = 4096
+    pub service_base: str = ""
+    pub service_port: u64 = 49374
+    pub service_found: bool = false
+    pub use_legacy_port: bool = false
     pub loaded_pw_path: str = ""
     pub loaded: bool = false
 }
@@ -332,8 +341,8 @@ priv fn oca_encode_user_pass(user: str, pass: str) -> str {
     if hdr.len() > OC_AUTH_HDR_MAX_BYTES { "" } else { hdr }
 }
 
-/// Encode `"secret"` (default user `"opencode"`) or `"user:secret"` (split on first `':'`) into an
-/// HTTP Basic Authorization header, or `""` when empty, too long, missing a secret, or malformed.
+/// Encode a raw OpenCode password into an HTTP Basic Authorization header with username
+/// `"opencode"` (preserving any `':'` inside the password), or `""` when empty, too long, or malformed.
 priv fn oc_encode_basic_auth(spec: str) -> str {
     let clean = oca_strip_trailing_crlf(spec)
     if clean.len() == 0 || clean.len() > OC_PASSWORD_MAX { return "" }
@@ -341,12 +350,7 @@ priv fn oc_encode_basic_auth(spec: str) -> str {
         let b = clean.byte(i)
         if b == 0 || b == '\r' || b == '\n' { return "" }
     }
-    let (user, secret): (str, str) = if find_byte_at(clean, ':', 0) is .Some(col) {
-        (if col > 0 { clean[0..col].clone() } else { "opencode" }, clean[(col + 1)..clean.len()].clone())
-    } else {
-        ("opencode", clean)
-    }
-    if secret.len() == 0 { "" } else { oca_encode_user_pass(user, secret) }
+    oca_encode_user_pass("opencode", clean)
 }
 
 /// Validate a custom OpenCode base URL, returning `(base_without_trailing_slash, basic_auth,
@@ -484,37 +488,118 @@ priv fn oc_set_password_at(
     host_write_private_path(path, clean)
 }
 
-/// Load OpenCode credentials into `cache` when unloaded, forced, or when the password-file path changes.
+/// Normalize a `service.json` loopback host to `127.0.0.1` or `[::1]`, rejecting non-loopback hosts.
+priv fn oca_normalize_service_host(raw: str) -> Option<str> {
+    match std.text.ascii_lower_str(std.text.trim(raw)) {
+        "" | "0.0.0.0" | "localhost" | "127.0.0.1" => .Some("127.0.0.1")
+        "::" | "[::]" | "::1" | "[::1]" => .Some("[::1]")
+        _ => .None
+    }
+}
+
+/// Parse an OpenCode V2 `service.json` (registration or config) into `(base_url, port, password)`.
+/// Prefers `url` (`http://host:port`), falling back to `hostname` + `port`.
+priv fn oc_parse_service_json(raw: str) -> Option<(str, u64, str)> {
+    if raw.len() == 0 { return .None }
+    let obj = json_parse(raw) ?? return .None
+    if !(obj is std.json.Value.Object { .. }) { return .None }
+    let raw_url = std.text.trim(json_str(obj, "url"))
+    let (raw_host, port): (str, u64) = if raw_url.len() > 0 {
+        let low = std.text.ascii_lower_str(raw_url)
+        if !low.starts_with("http://") { return .None }
+        let after = raw_url[7..raw_url.len()]
+        let end: u64 = after.len()
+        for i in 0..after.len() {
+            let b = after.byte(i)
+            if b == '/' || b == '?' || b == '#' { end = i; break () }
+        }
+        let auth = after[0..end]
+        let last_col: Option<u64> = .None
+        for i in 0..auth.len() {
+            if auth.byte(i) == ':' { last_col = .Some(i) }
+        }
+        let col = last_col ?? return .None
+        if col + 1 >= auth.len() { return .None }
+        let pv = parse_u64(auth[(col + 1)..auth.len()]) ?? return .None
+        (auth[0..col].clone(), pv)
+    } else {
+        let hn = json_str(obj, "hostname")
+        let pv = json_u64(obj, "port", 0)
+        (if hn.len() > 0 { hn } else { "127.0.0.1" }, pv)
+    }
+    if port < 1 || port > 65535 { return .None }
+    let host = oca_normalize_service_host(raw_host) ?? return .None
+    let p1 = json_str(obj, "password")
+    let pw = if p1.len() > 0 { p1 } else { json_str(obj, "serverPassword") }
+    .Some(("http://$host:$port", port, pw))
+}
+
+/// Candidate `service.json` paths in OpenCode V2's lookup order:
+/// 1. `$XDG_STATE_HOME/opencode/service.json` (or `~/.local/state/opencode/service.json`)
+/// 2. `$OPENCODE_CONFIG_DIR/service.json` (if set)
+/// 3. `$XDG_CONFIG_HOME/opencode/service.json` (or `~/.config/opencode/service.json`)
+priv fn oc_service_json_paths(env: OcEnv) -> Vec<str> {
+    let out: Vec<str> = []
+    let state_dir = std.text.trim(env.xdg_state_home)
+    if state_dir.len() > 0 {
+        out.push(oca_join_path(state_dir, "opencode/service.json"))
+    } else if env.home.len() > 0 {
+        out.push(oca_join_path(env.home, ".local/state/opencode/service.json"))
+    }
+    let oc_cfg = std.text.trim(env.opencode_config_dir)
+    if oc_cfg.len() > 0 {
+        out.push(oca_join_path(oc_cfg, "service.json"))
+    }
+    let cfg_dir = std.text.trim(env.xdg_config_home)
+    if cfg_dir.len() > 0 {
+        out.push(oca_join_path(cfg_dir, "opencode/service.json"))
+    } else if env.home.len() > 0 {
+        out.push(oca_join_path(env.home, ".config/opencode/service.json"))
+    }
+    out
+}
+
+/// Load OpenCode credentials and `service.json` into `cache` when unloaded, forced, or when the
+/// password-file path changes.
 priv fn oc_load_auth(mut cache: OcAuthCache, env: OcEnv, force_reload: bool) needs { std.sys.Fs } {
     let pw_path = oc_password_file_path(env.switchblade_home, env.home)
     if cache.loaded && !force_reload && cache.loaded_pw_path == pw_path { return () }
     cache.user_pw_auth = ""
     cache.env_auth = ""
     cache.service_auth = ""
+    cache.service_base = ""
     cache.service_port = OC_DEFAULT_PORT
+    cache.service_found = false
     cache.loaded_pw_path = pw_path.clone()
     cache.loaded = true
     cache.user_pw_auth = oca_read_password_file_hdr(pw_path)
-    if env.server_password.len() > 0 {
+    if env.opencode_password.len() > 0 {
+        cache.env_auth = oca_encode_user_pass("opencode", env.opencode_password)
+    } else if env.server_password.len() > 0 {
         cache.env_auth = oca_encode_user_pass(env.server_username, env.server_password)
     }
-    if env.home.len() == 0 { return () }
-    let pw = ""
-    let svc_raw = std.sys.Fs.read_text(oca_join_path(env.home, ".config/opencode/service.json")) ?? ""
-    if svc_raw.len() > 0 {
-        if json_parse(svc_raw) is .Some(obj) && (obj is std.json.Value.Object { .. }) {
-            let p1 = json_str(obj, "password")
-            let p2 = if p1.len() > 0 { p1 } else { json_str(obj, "serverPassword") }
-            if p2.len() > 0 { pw = p2 }
-            let pv = json_u64(obj, "port", 0)
-            if pv >= 1 && pv <= 65535 { cache.service_port = pv }
+    for path in oc_service_json_paths(env) {
+        let svc_raw = std.sys.Fs.read_text(path) ?? ""
+        if oc_parse_service_json(svc_raw) is .Some((base, port, pw)) {
+            cache.service_base = base
+            cache.service_port = port
+            cache.service_found = true
+            cache.use_legacy_port = false
+            if pw.len() > 0 { cache.service_auth = oca_encode_user_pass("opencode", pw) }
+            break ()
         }
     }
-    if pw.len() == 0 {
-        let fb = std.text.trim(std.sys.Fs.read_text(oca_join_path(env.home, ".local/share/opencode-studio-migration/password")) ?? "")
-        if fb.len() > 0 { pw = fb }
-    }
-    if pw.len() > 0 { cache.service_auth = oca_encode_user_pass("opencode", pw) }
+}
+
+priv fn oca_has_env_url(env: OcEnv) -> bool {
+    let env_t = oca_trim_ascii_ctrl(env.opencode_url)
+    env_t.len() > 0 && (oc_validate_custom_url(env_t) is .Some)
+}
+
+/// True when neither a custom URL, env URL, nor `service.json` pinned the endpoint, allowing a
+/// graceful fallback probe from `49374` to legacy `4096`.
+priv fn oc_can_fallback_legacy(cache: OcAuthCache, env: OcEnv) -> bool {
+    !cache.service_found && cache.custom_url.len() == 0 && !oca_has_env_url(env)
 }
 
 priv fn oca_pick_auth(url_auth: str, trust_local: bool, cache: OcAuthCache) -> str {
@@ -545,16 +630,23 @@ priv fn oc_resolve_endpoint_cached(cache: OcAuthCache, env: OcEnv) -> OcEndpoint
             }
         }
     }
+    let base_url = if cache.service_found && cache.service_base.len() > 0 {
+        cache.service_base.clone()
+    } else if cache.use_legacy_port {
+        "http://127.0.0.1:$OC_LEGACY_PORT"
+    } else {
+        "http://127.0.0.1:${cache.service_port}"
+    }
     OcEndpoint {
-        base_url: "http://127.0.0.1:${cache.service_port}",
+        base_url,
         auth_header: oca_pick_auth("", true, cache),
         trust_local: true,
     }
 }
 
 /// Resolve the active OpenCode endpoint and Authorization header, loading cached credentials first.
-/// Endpoint precedence: `custom_url` > `OPENCODE_URL` > `http://127.0.0.1:<service_port>`.
-/// Auth precedence: URL userinfo > password file > env (if loopback) > service/migration (if loopback).
+/// Endpoint precedence: `custom_url` > `OPENCODE_URL`/`OPENCODE_SERVER_URL` > `service.json` > `127.0.0.1:49374` (fallback `4096`).
+/// Auth precedence: URL userinfo > password file > env (if loopback) > `service.json` (if loopback).
 priv fn oc_resolve_endpoint(mut cache: OcAuthCache, env: OcEnv, force_reload: bool) -> OcEndpoint needs { std.sys.Fs } {
     oc_load_auth(mut cache, env, force_reload)
     oc_resolve_endpoint_cached(cache, env)
@@ -562,10 +654,9 @@ priv fn oc_resolve_endpoint(mut cache: OcAuthCache, env: OcEnv, force_reload: bo
 
 /// Display label for error messages (`":<port>"` for default loopback, else `host[:port]`).
 priv fn oc_endpoint_display(cache: OcAuthCache, env: OcEnv, ep: OcEndpoint) -> str {
-    let env_t = oca_trim_ascii_ctrl(env.opencode_url)
-    let has_env = env_t.len() > 0 && (oc_validate_custom_url(env_t) is .Some)
-    if cache.custom_url.len() == 0 && !has_env {
-        ":${cache.service_port}"
+    if cache.custom_url.len() == 0 && !oca_has_env_url(env) {
+        let port = if !cache.service_found && cache.use_legacy_port { OC_LEGACY_PORT } else { cache.service_port }
+        ":$port"
     } else if oca_parse_url(ep.base_url) is .Some(p) {
         oc_tsv_sanitize(if p.has_port { "${p.host}:${p.port}" } else { p.host }, 191)
     } else {

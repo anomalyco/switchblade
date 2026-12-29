@@ -272,8 +272,9 @@ test "ctl opencode-password persists 0700/0600 secrets, supports plain and user:
             let q1 = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"opencode-password\"}", 6000)
             assert q1 == "{\"ok\":true,\"data\":{\"configured\":true}}"
 
-            let bad_empty_secret = ctl_dispatch_offline(iso_home, "{\"op\":\"opencode_password\",\"password\":\"victor:\"}")
-            assert !ctl_response_is_ok(bad_empty_secret) && !std.text.contains(bad_empty_secret, "victor:")
+            let colon_pw = ctl_dispatch_offline(iso_home, "{\"op\":\"opencode_password\",\"password\":\"victor:\"}")
+            assert ctl_response_is_ok(colon_pw) && !std.text.contains(colon_pw, "victor:")
+            assert (std.sys.Fs.read_text(pw_file) ?? "") == "victor:"
             let bad_nl = ctl_dispatch_offline(iso_home, "{\"op\":\"opencode_password\",\"password\":\"bad\\nline\"}")
             assert !ctl_response_is_ok(bad_nl) && !std.text.contains(bad_nl, "bad")
 

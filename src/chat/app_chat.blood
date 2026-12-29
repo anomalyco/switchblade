@@ -4,7 +4,7 @@ namespace switchblade
 
 priv const OC_SESSIONS_COOLDOWN_NS: u64 = 3_000_000_000
 
-/// Throttled (>= 3 s cooldown) background OpenCode session list refresh on `:4096`.
+/// Throttled (>= 3 s cooldown) background OpenCode session list refresh.
 priv fn app_oc_refresh_sessions(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
     if st.live.oc_sessions_fetched_ns == 0 || now_ns >= st.live.oc_sessions_fetched_ns + OC_SESSIONS_COOLDOWN_NS {
         if app_oc_list_sessions(mut st, host) {
@@ -227,13 +227,22 @@ priv fn app_chat_title_from(turns: Vec<ChatTurn>) -> str {
     }
 }
 
+priv fn app_chat_reset_state(st: LauncherState, gen: u64) -> ChatState {
+    let next = ChatState.new(gen)
+    next.server = st.chat.server.clone()
+    next.configured_model = st.overrides.ai_model.clone()
+    next
+}
+
 priv fn app_chat_dispatch_ask(mut st: LauncherState, host: HostHandle, sid: str, prompt: str) needs { Http } {
     app_ai_cancel_paste(mut st, host)
     if st.is_live() {
         let dir: str = ContextAttachment.workspace_dir(st.chat.ctx, st_user_home(st))
-        if !app_oc_ask(mut st, host, sid, dir, prompt) {
+        st.chat.configured_model = st.overrides.ai_model.clone()
+        let model = if ChatState.is_adopted(st.chat) { "" } else { ChatState.active_model(st.chat) }
+        if !app_oc_ask(mut st, host, OcPrompt { sid: sid.clone(), dir, prompt: prompt.clone(), model }) {
             st.chat.phase = ChatPhase.Failed
-            st.chat.error_msg = "OpenCode server isn't reachable"
+            st.chat.error_msg = oc_conn_error_msg(st.live.http.oc.status.conn, "OpenCode server isn't reachable")
         }
     }
 }
@@ -250,15 +259,13 @@ priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, no
         app_clear_toast(mut st)
         st.chat.copied_fence_idx = Option<u32>.None
         let adopted = ChatState.is_adopted(st.chat)
-        let from_y = ChatState.shown_scroll_y(st.chat, now_ns)
         if adopted {
             ChatState.finalize_for_steer(mut st.chat, now_ns)
         } else {
             app_chat_stop(mut st, host, now_ns)
         }
         let sent: str = ChatState.begin_turn(mut st.chat, trimmed, now_ns)
-        ChatState.follow(mut st.chat, chat_viewport_h(st.chat))
-        if !st.headless && !st.panel.reduced_motion { ChatState.start_glide(mut st.chat, from_y, now_ns) }
+        ChatState.follow_at(mut st.chat, chat_viewport_h(st.chat), now_ns, !st.headless && !st.panel.reduced_motion)
         let sid: str = ChatState.session_id(st.chat)
         if adopted {
             let _ = oc_sessions_set_status(mut st.live.oc_sessions, sid, OcStatus.Busy)
@@ -284,7 +291,7 @@ priv fn app_chat_stop(mut st: LauncherState, host: HostHandle, now_ns: u64) need
 
 priv fn app_chat_retry(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
     if ChatState.retry_last_turn(mut st.chat, now_ns) is .Some(prompt) {
-        ChatState.follow(mut st.chat, chat_viewport_h(st.chat))
+        ChatState.follow_at(mut st.chat, chat_viewport_h(st.chat), now_ns, !st.headless && !st.panel.reduced_motion)
         let sid = ChatState.session_id(st.chat)
         if AiRunState.retry_prompt(st.live.ai, sid, st.chat.turns.len()) is .Some(full) {
             app_ai_retry(mut st, host, sid, full)
@@ -333,42 +340,100 @@ priv fn app_chat_copy_or_attach(mut st: LauncherState, host: HostHandle, now_ns:
     }
 }
 
+priv fn app_chat_finish_graduate(mut st: LauncherState, host: HostHandle, sid: str, title: str, dir_base: str) needs { AppServices, std.sys.Clock } {
+    let upd_ms = chat_next_graduated_ms(st.live.oc_sessions)
+    let _ = oc_sessions_upsert_graduated(mut st.live.oc_sessions, sid, title, dir_base, upd_ms)
+    if ChatState.session_id(st.chat) == sid {
+        let next_gen: u64 = st.chat.gen + 1
+        save_chat_gen(st.home, next_gen)
+        st.chat = app_chat_reset_state(st, next_gen)
+        app_set_query_plain(mut st, "")
+        st.input.query_w = 0.0
+        st.input.query_caret_x = 0.0
+        st.input.query_sel_x0 = 0.0
+        st.input.query_sel_x1 = 0.0
+        app_hide(mut st, host)
+    }
+}
+
 priv fn app_chat_graduate(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
+    let now_ns = std.sys.Clock.now()
     if app_ai_result_open(st) { app_ai_continue_in_chat(mut st, host, 0) }
     let sid: str = ChatState.session_id(st.chat)
     if ChatState.is_adopted(st.chat) {
-        if st.is_live() {
-            let _ = app_oc_graduate(mut st, host, sid, "", "")
+        if st.is_live() && !app_oc_graduate(mut st, host, sid, "", "") {
+            app_set_toast(mut st, "Couldn't open session in OpenCode", now_ns)
+            return ()
         }
-        st.chat = ChatState.new(st.chat.gen)
-    } else {
-        let derived: str = app_chat_title_from(st.chat.turns)
-        let dir: str = ContextAttachment.workspace_dir(st.chat.ctx, st_user_home(st))
-        let dir_base: str = chat_dir_basename(dir)
-        let title: str = if derived != "Switchblade Chat" {
-            derived
-        } else if dir_base.len() > 0 {
-            dir_base.clone()
-        } else {
-            "OpenCode Chat"
-        }
-        if st.chat.turns.len() > 0 || st.chat.session_created {
-            let upd_ms = chat_next_graduated_ms(st.live.oc_sessions)
-            let _ = oc_sessions_upsert_graduated(mut st.live.oc_sessions, sid, title, dir_base, upd_ms)
-        }
-        if st.is_live() {
-            let _ = app_oc_graduate(mut st, host, sid, title, dir)
-        }
-        let next_gen: u64 = st.chat.gen + 1
-        save_chat_gen(st.home, next_gen)
-        st.chat = ChatState.new(next_gen)
+        st.chat = app_chat_reset_state(st, st.chat.gen)
+        app_set_query_plain(mut st, "")
+        st.input.query_w = 0.0
+        st.input.query_caret_x = 0.0
+        st.input.query_sel_x0 = 0.0
+        st.input.query_sel_x1 = 0.0
+        app_hide(mut st, host)
+        return ()
     }
-    app_set_query_plain(mut st, "")
-    st.input.query_w = 0.0
-    st.input.query_caret_x = 0.0
-    st.input.query_sel_x0 = 0.0
-    st.input.query_sel_x1 = 0.0
-    app_hide(mut st, host)
+    if st.chat.turns.len() == 0 && !st.chat.session_created {
+        app_set_toast(mut st, "Send a message first to open in OpenCode", now_ns)
+        return ()
+    }
+    if st.is_live() && !st.chat.session_created {
+        app_set_toast(mut st, "No OpenCode session to open yet", now_ns)
+        return ()
+    }
+    let derived: str = app_chat_title_from(st.chat.turns)
+    let dir: str = ContextAttachment.workspace_dir(st.chat.ctx, st_user_home(st))
+    let dir_base: str = chat_dir_basename(dir)
+    let title: str = if derived != "Switchblade Chat" {
+        derived
+    } else if dir_base.len() > 0 {
+        dir_base.clone()
+    } else {
+        "OpenCode Chat"
+    }
+    if st.is_live() {
+        // Wait for PATCH/move to succeed (OcEvent.Graduated) before clearing or hiding Chat.
+        if !app_oc_graduate(mut st, host, sid, title, dir) {
+            app_set_toast(mut st, "Couldn't open session in OpenCode", now_ns)
+        }
+        return ()
+    }
+    app_chat_finish_graduate(mut st, host, sid, title, dir_base)
+}
+
+/// Primary Return action on an empty Chat when OpenCode needs setup or isn't running.
+priv fn app_chat_setup_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
+    if st.chat.turns.len() > 0 || ChatState.is_adopted(st.chat) { return false }
+    match st.chat.server.conn {
+        OcConnState.OfflineInstalled => {
+            st.live.http.oc_pending_start = true
+            app_set_toast(mut st, "Starting OpenCode…", now_ns)
+            st.dirty = true
+            true
+        }
+        OcConnState.OfflineMissing => {
+            open_url(OPENCODE_DOWNLOAD_URL)
+            app_hide(mut st, host)
+            true
+        }
+        OcConnState.AuthRequired => {
+            app_return_to_settings(mut st, mut vs, host, SettingRow.OpenCodePassword)
+            app_open_oc_password_page(mut st)
+            true
+        }
+        OcConnState.NoModels => {
+            if st.chat.server.install is OcInstallKind.App { .. } {
+                st.live.http.oc_pending_start = true
+                app_set_toast(mut st, "Opening OpenCode…", now_ns)
+            } else {
+                open_url(OPENCODE_DOWNLOAD_URL)
+                app_hide(mut st, host)
+            }
+            true
+        }
+        OcConnState.Unknown | OcConnState.Connected => false
+    }
 }
 
 /// Reply (`once` on approve, `reject` on deny) to a pending OpenCode tool permission request.
@@ -401,22 +466,24 @@ priv fn app_reply_oc_permission(
     st.dirty = true
 }
 
-priv fn app_chat_new_thread(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
+priv fn app_chat_new_thread(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, Store } {
     app_ai_dismiss_result(mut st, host, AiRunEnd.Dismissed)
     let adopted = ChatState.is_adopted(st.chat)
-    let was_live: bool = !adopted && ChatState.is_live(st.chat)
+    let gen: u64 = st.chat.gen
     if !adopted {
         app_chat_stop(mut st, host, now_ns)
         if st.chat.turns.len() > 0 || st.chat.session_created {
             let old_sid = ChatState.session_id(st.chat)
             app_oc_delete(mut st, host, old_sid)
+            if st.chat.run_sid.len() == 0 {
+                gen = gen + 1
+                save_chat_gen(st.home, gen)
+            }
         }
     }
-    let gen: u64 = st.chat.gen
     let ctx = st.chat.ctx.clone()
-    st.chat = ChatState.new(gen)
+    st.chat = app_chat_reset_state(st, gen)
     st.chat.ctx = ctx
-    st.chat.drain_stale = was_live
     app_set_query_plain(mut st, "")
     st.input.query_w = 0.0
     st.input.query_caret_x = 0.0
@@ -425,7 +492,7 @@ priv fn app_chat_new_thread(mut st: LauncherState, host: HostHandle, now_ns: u64
     app_set_toast(mut st, "New thread", now_ns)
 }
 
-priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
+priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, Store } {
     let visibly_open: bool = st.visible && (st.mode is ViewMode.Chat)
     if st.chat.session_created && !ChatState.is_live(st.chat) && !visibly_open && st.chat.last_activity_ns > 0
         && now_ns > st.chat.last_activity_ns + CHAT_IDLE_RESET_NS {
@@ -433,13 +500,17 @@ priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_n
             app_ai_dismiss_result(mut st, host, AiRunEnd.Dismissed)
             return ()
         }
+        let gen: u64 = st.chat.gen
         if !ChatState.is_adopted(st.chat) {
             let old_sid = ChatState.session_id(st.chat)
             app_oc_delete(mut st, host, old_sid)
+            if st.chat.run_sid.len() == 0 {
+                gen = gen + 1
+                save_chat_gen(st.home, gen)
+            }
         }
-        let gen: u64 = st.chat.gen
         let ctx = st.chat.ctx.clone()
-        st.chat = ChatState.new(gen)
+        st.chat = app_chat_reset_state(st, gen)
         st.chat.ctx = ctx
         if st.mode is ViewMode.Chat { st.dirty = true }
     }
@@ -449,7 +520,8 @@ priv fn app_exec_chat_action(mut st: LauncherState, host: HostHandle, act_kind: 
     match act_kind {
         RowActionKind.ChatPasteAnswer => app_chat_paste_back(mut st, host, now_ns)
         RowActionKind.ChatCopyAnswer => app_chat_copy_or_attach(mut st, host, now_ns)
-        RowActionKind.ChatOpenInRune | RowActionKind.OcOpenInRune => app_chat_graduate(mut st, host)
+        RowActionKind.ChatOpenInOpenCode | RowActionKind.OcOpenInOpenCode => app_chat_graduate(mut st, host)
+        RowActionKind.ChatSwitchModel => app_chat_picker_open(mut st)
         RowActionKind.ChatNewThread => app_chat_new_thread(mut st, host, now_ns)
         RowActionKind.AiContinueInChat => app_ai_continue_in_chat(mut st, host, now_ns)
         RowActionKind.OcApprovePermission | RowActionKind.OcDenyPermission => {
@@ -472,4 +544,39 @@ priv fn app_exec_chat_action(mut st: LauncherState, host: HostHandle, act_kind: 
         }
         _ => ()
     }
+}
+
+/// A fixed --demo conversation: a Brave selection, a rich answer with inline code and an
+/// Objective-C fence. Synthetic content only.
+pub fn ChatState.demo() -> ChatState {
+    let st = ChatState.new(1)
+    st.session_created = true
+    st.ctx = ContextAttachment {
+        status: AxStatus.Ready,
+        app_name: "Brave",
+        bundle_id: "com.brave.Browser",
+        window_title: "Crash on window close - Developer Forums",
+        doc_path: "",
+        selected_text: "Thread 1: EXC_BAD_ACCESS (code=1, address=0x10) in -[AppDelegate tick:] right after the main window closes and the repeating timer fires.",
+        attached: true,
+        from_clipboard: false,
+    }
+    let _sent: str = ChatState.begin_turn(mut st, "Why does this crash when the window closes?", 1000000000)
+    let md: str = "The crash is a **use-after-free**: `NSWindow` tears down its controller on close, but the repeating `NSTimer` still targets it and calls `-tick:`.\n\n## Fix\n\n- Invalidate the timer in `windowWillClose:` before the window goes away.\n- Capture `self` weakly in block-based timers so the run loop never retains it.\n\n```objc\n- (void)windowWillClose:(NSNotification *)note {\n    [self.timer invalidate];\n    self.timer = nil;\n}\n```\n\nRe-run with **Zombies** enabled in Instruments to confirm no messages reach deallocated instances."
+    st.server.conn = OcConnState.Connected
+    let _r: bool = ChatState.apply_event(mut st, OcEvent.Reasoning, 1412000000)
+    let demo_tools: Vec<OcEvent> = [
+        OcEvent.Tool { state: ToolState.Running, call_id: "c1", name: "bash" },
+        OcEvent.Tool { state: ToolState.Done, call_id: "c1", name: "bash" },
+        OcEvent.Tool { state: ToolState.Running, call_id: "c2", name: "websearch" },
+        OcEvent.Tool { state: ToolState.Done, call_id: "c2", name: "websearch" },
+        OcEvent.Tool { state: ToolState.Running, call_id: "c3", name: "websearch" },
+        OcEvent.Tool { state: ToolState.Done, call_id: "c3", name: "websearch" },
+    ]
+    for ev in demo_tools { let _t: bool = ChatState.apply_event(mut st, ev, 1500000000) }
+    let _f: bool = ChatState.apply_event(mut st, OcEvent.TextEnded { msg_id: "msg_demo", ordinal: 0, text: md }, 2600000000)
+    let _e: bool = ChatState.apply_event(mut st, OcEvent.Idle, 2610000000)
+    st.ctx.attached = true
+    chat_relayout(mut st)
+    st
 }

@@ -326,10 +326,11 @@ pub struct SettingsSnapshot {
     pub link_previews: bool = true
     pub clip_in_search: bool = true
     pub opencode_url: str = ""
-    pub opencode_url_label: str = "127.0.0.1:4096 (default)"
+    pub opencode_url_label: str = "127.0.0.1:49374 (auto)"
+    pub opencode_conn: OcConnState = OcConnState.Unknown
     /// Whether a server password is stored; the secret itself never reaches the snapshot.
     pub opencode_password_set: bool = false
-    pub ai_model_label: str = "Pack defaults"
+    pub ai_model_label: str = "Server default"
     pub screen_share_private: bool
     pub auto_updates: bool = true
     pub update_pill: str = ""
@@ -415,9 +416,10 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         link_previews: st.overrides.link_previews,
         clip_in_search: st.overrides.clip_in_search,
         opencode_url: st.overrides.opencode_url.clone(),
-        opencode_url_label: opencode_url_display_label(st.overrides.opencode_url),
+        opencode_url_label: opencode_url_display_label_for(st.overrides.opencode_url, st.live.http.oc.status.endpoint),
+        opencode_conn: st.live.http.oc.status.conn,
         opencode_password_set: st.panel.oc_password_set,
-        ai_model_label: ai_model_display_label(st.overrides.ai_model),
+        ai_model_label: ai_model_display_label_for(st.overrides.ai_model, st.live.http.oc.status),
         screen_share_private: st.overrides.screen_share_private,
         auto_updates: st.rt.updater.automatic,
         update_pill: st.rt.updater.status.pill_label(st.rt.updater.version),
@@ -586,32 +588,7 @@ priv fn app_commit_opencode_url(mut st: LauncherState, host: HostHandle, move ne
     st.dirty = true
 }
 
-priv fn app_activate_opencode_url(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs } {
-    let raw_clip = if st.is_live() {
-        host_read_paste_line(host)
-    } else if st.clipboard.items.len() > 0 {
-        st.clipboard.items[0].text.clone()
-    } else {
-        ""
-    }
-    let trimmed = std.text.trim(raw_clip)
-    if trimmed.len() > 0 && opencode_url_has_userinfo(trimmed) {
-        app_set_toast(mut st, "Use Server Password instead of user:pass@ in URL", now_ns)
-        return ()
-    }
-    if trimmed.len() > 0 && normalize_opencode_url(trimmed) is .Some(norm) && norm.len() > 0 {
-        let stored = if norm == OPENCODE_DEFAULT_URL { "" } else { norm.clone() }
-        if st.overrides.opencode_url.len() > 0 && stored == st.overrides.opencode_url {
-            app_commit_opencode_url(mut st, host, "", "OpenCode URL reset to 127.0.0.1:4096", now_ns)
-        } else {
-            app_commit_opencode_url(mut st, host, stored, "OpenCode URL set to $norm", now_ns)
-        }
-    } else if st.overrides.opencode_url.len() > 0 {
-        app_commit_opencode_url(mut st, host, "", "OpenCode URL reset to 127.0.0.1:4096", now_ns)
-    } else {
-        app_set_toast(mut st, "Copy a URL and press ↵, or run: switchblade ctl opencode-url <url>", now_ns)
-    }
-}
+
 
 priv fn app_activate_opencode_cli_hint(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Clipboard } {
     let url = opencode_effective_url(st.overrides.opencode_url)
@@ -704,7 +681,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.LinkPreviews => app_toggle_link_previews(mut st, host, now_ns)
         SettingRow.ClipInSearch => app_toggle_clip_in_search(mut st, host, now_ns)
         SettingRow.ExtensionsFolder => app_open_extensions_folder(mut st, host, now_ns)
-        SettingRow.OpenCodeUrl => app_activate_opencode_url(mut st, host, now_ns)
+        SettingRow.OpenCodeUrl => app_open_oc_url_page(mut st)
         SettingRow.OpenCodePassword => app_open_oc_password_page(mut st)
         SettingRow.OpenCodeCliHint => app_activate_opencode_cli_hint(mut st, host, now_ns)
         SettingRow.AiCommandsModel => app_open_ai_model_page(mut st)

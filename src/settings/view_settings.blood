@@ -201,7 +201,17 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.LinkPreviews => view_emit_widget_switch(mut vs, cy, s.link_previews, clip)
         SettingRow.ClipInSearch => view_emit_widget_switch(mut vs, cy, s.clip_in_search, clip)
         SettingRow.ExtensionsFolder => view_emit_settings_drill(mut vs, cy, EXTENSIONS_FOLDER_LABEL, is_sel, clip)
-        SettingRow.OpenCodeUrl => view_emit_settings_value(mut vs, cy, s.opencode_url_label, is_sel, clip)
+        SettingRow.OpenCodeUrl => {
+            let st_lbl = oc_conn_label(s.opencode_conn)
+            let url_lbl = view_fit_text(s.opencode_url_label, if st_lbl.len() > 0 { 220.0 } else { 300.0 }, TYPE_LABEL, 0)
+            view_emit_settings_drill(mut vs, cy, url_lbl, is_sel, clip)
+            if st_lbl.len() > 0 {
+                let pw = header_pill_lead_w(st_lbl)
+                let url_w = view_text_w(url_lbl, TYPE_LABEL, 0) + 26.0
+                let pr = ui.Rect { x: right - url_w - pw, y: cy - HEADER_PILL_H * 0.5, w: pw, h: HEADER_PILL_H }
+                view_emit_header_pill(mut vs, pr, HeaderPill { label: st_lbl, lead: PillLead.Dot { signal: oc_conn_signal(s.opencode_conn) }, ink: Ink.Quiet }, clip)
+            }
+        }
         SettingRow.OpenCodePassword => view_emit_settings_drill(mut vs, cy, oc_password_state_label(s.opencode_password_set), is_sel, clip)
         SettingRow.OpenCodeCliHint => view_emit_settings_value(mut vs, cy, "switchblade ctl opencode-url <url>", is_sel, clip)
         SettingRow.AiCommandsModel => view_emit_settings_drill(mut vs, cy, view_fit_text(s.ai_model_label, 280.0, TYPE_LABEL, 0), is_sel, clip)
@@ -235,7 +245,7 @@ priv fn settings_enter_label(row: SettingRow) -> str {
     match row {
         SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.WindowGaps => "Next"
         SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns => "Edit"
-        SettingRow.OpenCodeUrl => "Set"
+        SettingRow.OpenCodeUrl => "Edit"
         SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.AiCommandsModel => "Edit"

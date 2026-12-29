@@ -361,7 +361,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         }
         RowActionKind.SetAlias => app_open_alias_editor_for_row(mut st, row_idx)
         RowActionKind.OpenWidgets => app_enter_mode(mut st, mut vs, host, ViewMode.Widgets)
-        RowActionKind.OcQuickSteer | RowActionKind.OcOpenInRune | RowActionKind.OcApprovePermission | RowActionKind.OcDenyPermission | RowActionKind.OcInterruptSession | RowActionKind.OcCopySessionId => {
+        RowActionKind.OcQuickSteer | RowActionKind.OcOpenInOpenCode | RowActionKind.OcApprovePermission | RowActionKind.OcDenyPermission | RowActionKind.OcInterruptSession | RowActionKind.OcCopySessionId => {
             if rkind is DisplayRowKind.OpenCodeSession {
                 let sid = st.rows[row_idx].copy_text.clone()
                 if action is RowActionKind.OcQuickSteer {
@@ -374,7 +374,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                         root_copy_haptic(mut st, host, sid, "Copied $sid", now_ns)
                     } else {
                         let rtitle = st.rows[row_idx].title.clone()
-                        if action is RowActionKind.OcOpenInRune {
+                        if action is RowActionKind.OcOpenInOpenCode {
                             let ruri = st.rows[row_idx].uri_key.clone()
                             app_record_and_hide(mut st, host, ruri, true)
                             if live_io { let _ = app_oc_graduate(mut st, host, sid, rtitle, "") }

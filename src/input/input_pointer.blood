@@ -23,7 +23,7 @@ priv fn primary_action_for_row(row: DisplayRow, cmd_mod: bool) -> RowActionKind 
         } else {
             if cmd_mod { RowActionKind.PasteClip } else { RowActionKind.CopyResult }
         }
-        DisplayRowKind.OpenCodeSession => if cmd_mod { RowActionKind.OcOpenInRune } else { RowActionKind.OcQuickSteer }
+        DisplayRowKind.OpenCodeSession => if cmd_mod { RowActionKind.OcOpenInOpenCode } else { RowActionKind.OcQuickSteer }
         DisplayRowKind.CalendarCreate => RowActionKind.Open
     }
 }
@@ -96,7 +96,8 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
         }
         ViewMode.Chat => match label {
             "Paste" => (KEY_RETURN, MOD_CMD)
-            "Open in Rune" => ('j', MOD_CMD)
+            "Open in OpenCode" => ('j', MOD_CMD)
+            "Open Settings" => (',', MOD_CMD)
             "Stop" => (KEY_ESCAPE, 0)
             "Copy" => ('c', MOD_CMD | MOD_SHIFT)
             "Continue in Chat" => (KEY_TAB, 0)
@@ -409,7 +410,11 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                 }
             }
             ViewMode.Chat => {
-                if hit_test_chat_chip_dismiss(px, py, st.chat) {
+                if app_chat_picker_click(mut st, host, px, py, now_ns) {
+                    ()
+                } else if hit_test_chat_model_pill(px, py, st.chat) {
+                    app_chat_picker_open(mut st)
+                } else if hit_test_chat_chip_dismiss(px, py, st.chat) {
                     if ChatState.is_adopted(st.chat) {
                         if !ChatState.is_live(st.chat) {
                             let had_turns = st.chat.turns.len() > 0
@@ -420,9 +425,9 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                         app_dismiss_chat_ctx(mut st)
                     }
                 } else if hit_test_chat_latest(px, py, st.chat) {
-                    ChatState.jump_to_latest(mut st.chat, chat_viewport_h(st.chat))
+                    ChatState.jump_to_latest_at(mut st.chat, chat_viewport_h(st.chat), now_ns, !st.headless && !st.panel.reduced_motion)
                     st.dirty = true
-                } else if hit_test_chat_fence_copy(px, py, st.chat) is .Some(fidx) {
+                } else if hit_test_chat_fence_copy(px, py, st.chat, now_ns) is .Some(fidx) {
                     let code: str = ChatState.fence_code(st.chat, fidx)
                     if code.len() > 0 {
                         host_write_clipboard(host, code)

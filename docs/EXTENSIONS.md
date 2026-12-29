@@ -156,7 +156,7 @@ under the original name. App and provider integrations keep their own groups.
   every tool (`{ action: "*", resource: "*", effect: "deny" }`), so answers are plain text with no
   side effects. The prompt endpoint itself takes neither a model nor tool settings; both ride on
   session create. The session is deleted when the run ends, unless the user presses Continue in Chat,
-  which lifts the deny rule so follow-up turns (and Open in Rune) get the agent's normal tools.
+  which switches to Ask AI's read-only rules; Open in OpenCode lifts session rules so the agent gets its normal tools.
   Retrying a failed result resends the expanded prompt with its model, not the command title.
 - The built-in `ai` pack (Fix Grammar, Make Shorter, Explain) loads without an installed app.
   AI commands that read the selection also lead Root's

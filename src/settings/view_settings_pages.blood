@@ -196,35 +196,77 @@ priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note
     view_emit_footer(mut vs, FooterLeft { symbol: c.symbol.clone(), label: c.title.clone() }, toast, hints, clip)
 }
 
-/// Explain the two distinct fallbacks even when a custom default is configured.
-priv fn render_settings_ai_model_page(mut vs: LauncherViewState, ed: AiModelEditor, toast: str, clip: ui.Rect) needs { TextMeasure } {
-    let title = SettingRow.AiCommandsModel.title()
+/// The OpenCode server URL editor: edits a local draft without ever reading the clipboard on open or Return.
+priv fn render_settings_oc_url_page(mut vs: LauncherViewState, ed: OcUrlEditor, toast: str, clip: ui.Rect) needs { TextMeasure } {
     let configured = ed.saved.len() > 0
-    view_emit_settings_page_header(mut vs, title, if configured { "Custom default" } else { "Using pack defaults" }, clip)
-    view_emit_settings_edit(mut vs, settings_page_input_rect(), ed.draft, "provider/model#variant", ed.cursor, ed.anchor, clip)
-    view_emit_settings_note(mut vs, ed.note, "The variant is optional. For example: provider/model#variant", clip)
+    let status = if ed.status_label.len() > 0 { ed.status_label.clone() } else if configured { "Custom URL" } else { "Auto-discovery" }
+    view_emit_settings_page_header(mut vs, "Server URL", status, clip)
+    view_emit_settings_edit(mut vs, settings_page_input_rect(), ed.draft, "http://127.0.0.1:49374 (leave empty for auto)", ed.cursor, ed.anchor, clip)
+    let tip = if ed.discovered.len() > 0 {
+        "Active endpoint: ${ed.discovered}. Leave empty to auto-discover."
+    } else {
+        "Leave empty to auto-discover via service.json (49374, fallback 4096)."
+    }
+    view_emit_settings_note(mut vs, ed.note, tip, clip)
     let line = ui.Rect { x: SETTINGS_PAGE_X, y: 164.0, w: SETTINGS_PAGE_W, h: 20.0 }
-    view_text(mut vs, line, clip, "How Switchblade chooses a model", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
-    view_text(mut vs, line.offset(0.0, 26.0), clip, "A command’s own model takes priority. Otherwise it uses this default.", size: TYPE_LABEL)
-    view_text(mut vs, line.offset(0.0, 58.0), clip, "Without a default", size: TYPE_UI, weight: 1, ink: Ink.Quiet)
-    view_text(mut vs, line.offset(0.0, 82.0), clip, "Built-in and file-based packs use the OpenCode server’s default model.", size: TYPE_LABEL)
-    view_text(mut vs, line.offset(0.0, 148.0), clip, "CLI: switchblade ai-model --help", size: TYPE_UI, ink: Ink.Faint)
+    view_text(mut vs, line, clip, "Remote servers", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
+    view_text(mut vs, line.offset(0.0, 26.0), clip, "Enter an http:// or https:// base URL. Put credentials in Server Password.", size: TYPE_LABEL)
+    view_text(mut vs, line.offset(0.0, 64.0), clip, "CLI: switchblade ctl opencode-url <url>", size: TYPE_UI, ink: Ink.Faint)
     let hints: Vec<FooterHint> = []
     if configured { hints.push(FooterHint { label: "Reset", keys: ["⌘", "R"] }) }
     hints.push(FooterHint { label: "Cancel", keys: ["⎋"] })
     hints.push(FooterHint { label: "Save", keys: ["↵"], primary: true })
-    view_emit_footer(mut vs, FooterLeft { symbol: "text.cursor", label: title }, toast, hints, clip)
+    view_emit_footer(mut vs, FooterLeft { symbol: "server.rack", label: "Server URL" }, toast, hints, clip)
+}
+
+/// Searchable live model/variant picker when connected, or manual `provider/model#variant` editor offline.
+priv fn render_settings_ai_model_page(mut vs: LauncherViewState, ed: AiModelEditor, toast: str, clip: ui.Rect) needs { TextMeasure } {
+    let title = SettingRow.AiCommandsModel.title()
+    let configured = ed.saved.len() > 0
+    let hdr_status = if configured { "Custom default" }
+        else if ed.default_label.len() > 0 { "Server default · ${ed.default_label}" }
+        else { "Server default" }
+    view_emit_settings_page_header(mut vs, title, hdr_status, clip)
+    let ph = if ed.has_catalog { "Filter models or type provider/model#variant" } else { "provider/model#variant" }
+    view_emit_settings_edit(mut vs, settings_page_input_rect(), ed.draft, ph, ed.cursor, ed.anchor, clip)
+    let tip = if ed.has_catalog { "Used for Ask AI and AI commands. ↑↓ to choose, ↵ to save." } else { "The variant is optional. For example: provider/model#variant" }
+    view_emit_settings_note(mut vs, ed.note, tip, clip)
+    if ed.has_catalog {
+        let (start, shown) = oc_picker_window(ed.items.len(), ed.sel, OC_MODEL_PICKER_ROWS)
+        if shown == 0 {
+            let line = ui.Rect { x: SETTINGS_PAGE_X, y: SETTINGS_MODEL_ROW_TOP + 12.0, w: SETTINGS_PAGE_W, h: 20.0 }
+            view_text(mut vs, line, clip, "No matching models. Press ↵ to save a custom provider/model.", size: TYPE_LABEL, ink: Ink.Faint)
+        } else {
+            for vi in 0..shown {
+                let idx = start + vi
+                let c = ed.items[idx]
+                view_emit_model_choice_row(mut vs, settings_model_row_rect(vi), c, idx == ed.sel, c.ref_str == ed.saved, clip, 0)
+            }
+        }
+    } else {
+        let line = ui.Rect { x: SETTINGS_PAGE_X, y: 164.0, w: SETTINGS_PAGE_W, h: 20.0 }
+        view_text(mut vs, line, clip, "How Switchblade chooses a model", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
+        view_text(mut vs, line.offset(0.0, 26.0), clip, "A command’s own model takes priority. Otherwise it uses this default.", size: TYPE_LABEL)
+        view_text(mut vs, line.offset(0.0, 58.0), clip, "Without a default", size: TYPE_UI, weight: 1, ink: Ink.Quiet)
+        view_text(mut vs, line.offset(0.0, 82.0), clip, "Ask AI and AI commands use the OpenCode server’s default model.", size: TYPE_LABEL)
+        view_text(mut vs, line.offset(0.0, 148.0), clip, "CLI: switchblade ai-model --help", size: TYPE_UI, ink: Ink.Faint)
+    }
+    let hints: Vec<FooterHint> = []
+    if configured { hints.push(FooterHint { label: "Reset", keys: ["⌘", "R"] }) }
+    hints.push(FooterHint { label: "Cancel", keys: ["⎋"] })
+    hints.push(FooterHint { label: "Save", keys: ["↵"], primary: true })
+    view_emit_footer(mut vs, FooterLeft { symbol: "cpu", label: title }, toast, hints, clip)
 }
 
 /// The OpenCode server password editor: a masked well (bullets only, never the secret), a quiet
 /// `Clear` while a password is stored, and the calm storage note.
 priv fn render_settings_password_page(mut vs: LauncherViewState, draft: str, has_existing: bool, note: str, toast: str, clip: ui.Rect) needs { TextMeasure } {
     view_emit_settings_page_header(mut vs, "Server Password", if has_existing { "A password is stored for OpenCode" } else { "No password is stored" }, clip)
-    view_emit_settings_field(mut vs, settings_pw_input_rect(has_existing), oc_password_mask(draft.len()), "Password or user:password", clip)
+    view_emit_settings_field(mut vs, settings_pw_input_rect(has_existing), oc_password_mask(draft.len()), "Server password", clip)
     if has_existing {
         view_emit_header_pill(mut vs, settings_pw_clear_rect(), HeaderPill { label: "Clear", shortcut: "⌘⌫" }, clip)
     }
-    view_emit_settings_note(mut vs, note, "Enter password or user:password. Stored locally (0600).", clip)
+    view_emit_settings_note(mut vs, note, "Sent as HTTP Basic auth (user: opencode). Stored locally (0600).", clip)
     let hints: Vec<FooterHint> = []
     if has_existing { hints.push(FooterHint { label: "Clear", keys: ["⌘", "⌫"] }) }
     hints.push(FooterHint { label: "Cancel", keys: ["⎋"] })
@@ -266,6 +308,7 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
             },
             toast, full_clip,
         )
+        SettingsPage.OpenCodeUrl { editor } => render_settings_oc_url_page(mut vs, editor, toast, full_clip)
         SettingsPage.AiModel { editor } => render_settings_ai_model_page(mut vs, editor, toast, full_clip)
         SettingsPage.OpenCodePassword { draft, has_existing, note } => render_settings_password_page(mut vs, draft, has_existing, note, toast, full_clip)
         SettingsPage.Hyperkey { config: cfg, sel, note, platform, status } => render_settings_hyperkey_page(mut vs, glass, cfg, sel, note, toast, full_clip, platform, status)

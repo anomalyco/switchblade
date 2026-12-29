@@ -269,7 +269,7 @@ priv fn cat_app_hits(cat: CatalogIndex, key: str, how: CatAppMatch) -> Vec<str> 
 pub fn CatalogIndex.demo() -> CatalogIndex {
     let home = "/Users/demo"
     let raw_apps: Vec<AppRecord> = [
-        cat_make_app(CatAppInput { path: "/Users/demo/Applications/OpenCode (Rune).app", canon_path: "/Users/demo/Applications/OpenCode (Rune).app", parent_dir: "/Users/demo/Applications", bundle_id: "anomaly.opencode-rune", title: "OpenCode (Rune)", alts_pipe: "", kws_space: "editor ai code" }, 1, true, true, 1795600000, home),
+        cat_make_app(CatAppInput { path: "/Applications/OpenCode.app", canon_path: "/Applications/OpenCode.app", parent_dir: "/Applications", bundle_id: "ai.opencode.desktop", title: "OpenCode", alts_pipe: "", kws_space: "editor ai code" }, 1, true, true, 1795600000, home),
         cat_make_app(CatAppInput { path: "/Applications/Safari.app", canon_path: "/System/Cryptexes/App/System/Applications/Safari.app", parent_dir: "/Applications", bundle_id: "com.apple.Safari", title: "Safari", alts_pipe: "", kws_space: "browser web" }, 3, true, true, 1795500000, home),
         cat_make_app(CatAppInput { path: "/System/Applications/System Settings.app", canon_path: "/System/Applications/System Settings.app", parent_dir: "/System/Applications", bundle_id: "com.apple.systempreferences", title: "System Settings", alts_pipe: "System Preferences|Preferences|Settings", kws_space: "preferences" }, 2, true, false, 1795400000, home),
         cat_make_app(CatAppInput { path: "/Applications/Ghostty.app", canon_path: "/Applications/Ghostty.app", parent_dir: "/Applications", bundle_id: "com.mitchellh.ghostty", title: "Ghostty", alts_pipe: "", kws_space: "terminal shell" }, 3, true, true, 1795550000, home),

@@ -263,9 +263,9 @@ priv fn app_tr_cancel(mut st: LauncherState, host: HostHandle) needs { Http } {
 }
 
 /// OpenCode wire events for the translation run: its answer once complete, else the Google fallback.
-priv fn app_tr_apply_wire(mut st: LauncherState, host: HostHandle, evs: Vec<str>, now_ns: u64) needs { AppServices } {
+priv fn app_tr_apply_wire(mut st: LauncherState, host: HostHandle, evs: Vec<OcEvent>, now_ns: u64) needs { AppServices } {
     if !app_tr_owns_wire(st) || st.live.translator.status != TrStatus.Translating { return () }
-    let _ = ChatState.apply_wire_batch(mut st.live.translator.ai_chat, evs, now_ns)
+    let _ = ChatState.apply_batch(mut st.live.translator.ai_chat, evs, now_ns)
     let phase = st.live.translator.ai_chat.phase
     if phase == ChatPhase.Complete {
         let txt = ai_clean_answer(ChatState.last_assistant_text(st.live.translator.ai_chat))

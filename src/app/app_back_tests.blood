@@ -619,7 +619,7 @@ test "ContextReady and OpenCodeReady re-track open Root Cmd+K and close when tar
             assert ost.rows.len() >= 2 && ost.rows[1].uri_key == "oc:ses_b"
             ost.selected = 1
             app_open_actions(mut ost, host)
-            app_apply_opencode_ready(mut ost, host, ["S\tses_c\tUrgent\trepo\t3000\tpermission\tper_1\tbash"], 200)
+            app_apply_opencode_ready(mut ost, host, [OcEvent.SessionSnapshot { rows: [OpenCodeSession { id: "ses_c", title: "Urgent", dir_name: "repo", updated_ms: 3000, status: OcStatus.Permission, perm_id: "per_1", perm_action: "bash" }], reset: false }], 200)
             assert ost.overlay.actions.open && ost.selected == 2 && ost.rows[2].uri_key == "oc:ses_b"
             app_handle_key(mut ost, mut vs, host, 'c', MOD_CMD, 210)
             assert !ost.overlay.actions.open && ost.overlay.toast == "Copied ses_b"
@@ -627,7 +627,7 @@ test "ContextReady and OpenCodeReady re-track open Root Cmd+K and close when tar
             // Updating an unrelated session keeps ses_b's menu open.
             ost.selected = 2
             app_open_actions(mut ost, host)
-            app_apply_opencode_ready(mut ost, host, ["L\tses_a\tidle"], 220)
+            app_apply_opencode_ready(mut ost, host, [OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_a", status: OcStatus.Idle } }], 220)
             assert ost.overlay.actions.open && ost.rows[ost.selected].uri_key == "oc:ses_b"
             ActionsMenuState.close(mut ost.overlay.actions)
 
@@ -635,14 +635,14 @@ test "ContextReady and OpenCodeReady re-track open Root Cmd+K and close when tar
             ost.selected = 0
             assert ost.rows[0].uri_key == "oc:ses_c"
             app_open_actions(mut ost, host)
-            app_apply_opencode_ready(mut ost, host, ["L\tses_c\tpermission\tper_2\tedit"], 230)
+            app_apply_opencode_ready(mut ost, host, [OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_c", status: OcStatus.Permission, perm_id: "per_2", perm_action: "edit" } }], 230)
             assert !ost.overlay.actions.open
             app_open_actions(mut ost, host)
-            app_apply_opencode_ready(mut ost, host, ["L\tses_c\tbusy"], 240)
+            app_apply_opencode_ready(mut ost, host, [OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_c", status: OcStatus.Busy } }], 240)
             assert !ost.overlay.actions.open
             app_open_actions(mut ost, host)
             ost.live.ai.paste_live = true
-            app_apply_opencode_ready(mut ost, host, ["L\tses_c\tidle"], 250)
+            app_apply_opencode_ready(mut ost, host, [OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_c", status: OcStatus.Idle } }], 250)
             assert !ost.overlay.actions.open
             ost.live.ai.paste_live = false
 
@@ -654,7 +654,7 @@ test "ContextReady and OpenCodeReady re-track open Root Cmd+K and close when tar
             assert ost.rows[b_i].uri_key == "oc:ses_b"
             ost.selected = b_i
             app_open_actions(mut ost, host)
-            app_apply_opencode_ready(mut ost, host, ["S\t0\tses_b"], 260)
+            app_apply_opencode_ready(mut ost, host, [OcEvent.SessionLifecycle { sid: "ses_b", created: false }], 260)
             assert !ost.overlay.actions.open
         }
     }

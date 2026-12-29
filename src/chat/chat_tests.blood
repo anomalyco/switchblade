@@ -158,7 +158,7 @@ test "chat relayout wraps paragraphs, bold, inline code and one fenced block" {
     let st = chat_t_live("How do I stop the timer?")
     let long_para: str = std.text.repeat("Invalidate the timer before the window closes so nothing fires late. ", 6)
     let md: str = "$long_para\n\nUse **weak** refs and call `[timer invalidate]` first.\n\n## Steps\n\n- one `a`\n2. two\n\n```objc\n[self.timer invalidate];\n\tself.timer = nil;\n```\nDone."
-    assert ChatState.apply_wire_event(mut st, "F\t0\t$md", 2000000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: md }, 2000000000)
     chat_relayout(mut st)
     assert chat_t_spans_ok(st)
     assert chat_t_lines_sorted(st)
@@ -214,7 +214,7 @@ test "chat relayout wraps paragraphs, bold, inline code and one fenced block" {
 test "chat relayout keeps an unclosed streaming fence copyable and hard-wraps long words" {
     let st = chat_t_live(std.text.repeat("x", 300))
     let long_code: str = std.text.repeat("0123456789", 20)
-    assert ChatState.apply_wire_event(mut st, "D\t0\t```sh\n$long_code", 1500000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "```sh\n$long_code" }, 1500000000)
     chat_relayout(mut st)
     assert chat_t_spans_ok(st)
     assert st.fences.len() == 1
@@ -230,68 +230,67 @@ test "chat relayout keeps an unclosed streaming fence copyable and hard-wraps lo
     assert code_lines == 3
 }
 
-test "chat wire events stream deltas, detect gaps, repair, track tools and finish" {
+test "chat events stream deltas, append same ordinal, split blocks, repair, track tools and finish" {
     let st = chat_t_live("hi")
     assert st.phase == ChatPhase.WaitingFirstToken
-    assert ChatState.apply_wire_event(mut st, "D\t0\tHel", 1250000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "Hel" }, 1250000000)
     assert st.phase == ChatPhase.Streaming
     assert st.ttft_ms == 250
-    assert ChatState.apply_wire_event(mut st, "D\t1\tlo\twith tab", 1300000000)
-    assert ChatState.last_assistant_text(st) == "Hello\twith tab"
-    assert !st.gap_detected
-    assert !ChatState.apply_wire_event(mut st, "D\t1\tlo", 1310000000)
-    assert ChatState.last_assistant_text(st) == "Hello\twith tab"
-    assert ChatState.apply_wire_event(mut st, "D\t3\t!", 1320000000)
-    assert st.gap_detected
-    assert ChatState.apply_wire_event(mut st, "F\t0\tHello, world!", 1330000000)
-    assert !st.gap_detected
-    assert ChatState.last_assistant_text(st) == "Hello, world!"
-    assert ChatState.apply_wire_event(mut st, "T\t0\tcall_1\tread", 1340000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "lo\twith tab" }, 1300000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "!" }, 1310000000)
+    assert ChatState.last_assistant_text(st) == "Hello\twith tab!"
+    // A second text block (ordinal 1) after a tool call appends as its own paragraph.
+    assert ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.Running, call_id: "call_1", name: "read" }, 1320000000)
     assert st.tools.len() == 1 && st.tools[0].name == "read" && st.tools[0].state == ToolState.Running
-    assert ChatState.apply_wire_event(mut st, "T\t1\tcall_1\tread", 1350000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m1", ordinal: 1, text: "Next " }, 1330000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m1", ordinal: 1, text: "block" }, 1340000000)
+    assert ChatState.last_assistant_text(st) == "Hello\twith tab!\n\nNext block"
+    // TextEnded replaces only its (msg_id, ordinal) slot and preserves slot 0.
+    assert ChatState.apply_event(mut st, OcEvent.TextEnded { msg_id: "m1", ordinal: 1, text: "Next block." }, 1350000000)
+    assert ChatState.last_assistant_text(st) == "Hello\twith tab!\n\nNext block."
+    assert ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.Done, call_id: "call_1", name: "read" }, 1360000000)
     assert st.tools.len() == 1 && st.tools[0].state == ToolState.Done
-    assert ChatState.apply_wire_event(mut st, "T\t2\tgrep", 1360000000)
+    assert ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.Failed, call_id: "call_2", name: "grep" }, 1370000000)
     assert st.tools.len() == 2 && st.tools[1].state == ToolState.Failed
-    assert ChatState.apply_wire_event(mut st, "E\t0\t", 1400000000)
+    assert ChatState.apply_event(mut st, OcEvent.Idle, 1400000000)
     assert st.phase == ChatPhase.Complete
     assert st.last_activity_ns == 1400000000
-    assert !ChatState.apply_wire_event(mut st, "D\t9\tlate", 1500000000)
-    assert !ChatState.apply_wire_event(mut st, "Q\t0\t?", 1500000000)
+    assert !ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m1", ordinal: 2, text: "late" }, 1500000000)
 
-    assert ChatState.apply_wire_event(mut st, "S\t1\tses_switchblade_quick_3", 1)
+    assert ChatState.apply_event(mut st, OcEvent.SessionLifecycle { sid: "ses_switchblade_quick_3", created: true }, 1)
     assert st.session_created
-    assert !ChatState.apply_wire_event(mut st, "S\t0\tses_other", 1)
+    assert !ChatState.apply_event(mut st, OcEvent.SessionLifecycle { sid: "ses_other", created: false }, 1)
     assert st.session_created
 
     let fresh = ChatState.new(1)
-    assert !ChatState.apply_wire_event(mut fresh, "D\t0\tx", 1)
+    assert !ChatState.apply_event(mut fresh, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "x" }, 1)
 }
 
-test "chat wire events surface errors, first-token receipts and the 256 KiB cap" {
+test "chat events surface errors, first-token receipts and the 256 KiB cap" {
     let st = chat_t_live("hi")
-    assert ChatState.apply_wire_event(mut st, "R\t0\t", 1600000000)
+    assert ChatState.apply_event(mut st, OcEvent.Reasoning, 1600000000)
     assert st.phase == ChatPhase.Streaming && st.ttft_ms == 600
-    assert ChatState.apply_wire_event(mut st, "X\t502\tOpenCode server is offline", 1700000000)
+    assert ChatState.apply_event(mut st, OcEvent.Error { code: 502, msg: "OpenCode server is offline" }, 1700000000)
     assert st.phase == ChatPhase.Failed
     assert st.error_msg == "OpenCode server is offline"
-    assert ChatState.apply_wire_event(mut st, "E\t0\t", 1800000000)
+    assert ChatState.apply_event(mut st, OcEvent.Idle, 1800000000)
     assert st.phase == ChatPhase.Failed
     let st2 = chat_t_live("again")
-    assert ChatState.apply_wire_event(mut st2, "X\t401\t", 1)
+    assert ChatState.apply_event(mut st2, OcEvent.Error { code: 401, msg: "" }, 1)
     assert st2.error_msg == "Request failed (401)"
 
     let big = chat_t_live("flood")
     let chunk: str = std.text.repeat("abcdefgh", 16384)
-    assert ChatState.apply_wire_event(mut big, "D\t0\t$chunk", 1100000000)
-    assert ChatState.apply_wire_event(mut big, "D\t1\t$chunk", 1200000000)
+    assert ChatState.apply_event(mut big, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: chunk.clone() }, 1100000000)
+    assert ChatState.apply_event(mut big, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: chunk }, 1200000000)
     assert ChatState.last_assistant_text(big).len() == 262144
     assert big.phase == ChatPhase.Streaming
-    assert ChatState.apply_wire_event(mut big, "D\t2\tmore", 1300000000) == false
+    assert ChatState.apply_event(mut big, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "more" }, 1300000000) == false
     let cap = chat_t_live("cap")
     let half: str = std.text.repeat("ab", 131000)
-    assert ChatState.apply_wire_event(mut cap, "D\t0\t$half", 1)
+    assert ChatState.apply_event(mut cap, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: half }, 1)
     let flames: str = std.text.repeat("🔥", 1024)
-    assert ChatState.apply_wire_event(mut cap, "D\t1\t$flames", 1)
+    assert ChatState.apply_event(mut cap, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: flames }, 1)
     assert cap.phase == ChatPhase.Failed
     assert cap.error_msg == "Output capped at 256 KiB"
     let capped: str = ChatState.last_assistant_text(cap)
@@ -335,11 +334,10 @@ test "chat demo is a complete, cache-safe Brave selection conversation" {
     assert chat_t_lines_sorted(st)
     assert ChatState.session_id(st) == "ses_switchblade_quick_1"
     assert st.cards.len() == 1
-    for line in st.lines {
-        for sp in line.spans {
-            assert !std.text.contains(sp.text, "Selection ·")
-        }
-    }
+    // The attached context label renders as a quiet line inside the user card ahead of the prompt.
+    assert std.text.contains(st.lines[0].spans[0].text, "Selection · Brave · ")
+    assert st.lines[0].spans[0].ink == Ink.Quiet && st.lines[0].spans[0].weight == 0
+    assert st.lines[1].spans[0].text == "Why does this crash when the window closes?"
 }
 
 test "chat view hit-testing covers chip dismiss, code-fence copy, and latest pill" {
@@ -350,9 +348,10 @@ test "chat view hit-testing covers chip dismiss, code-fence copy, and latest pil
     assert !hit_test_chat_latest(375.0, 392.0, st)
 
     let fence = st.fences[0]
+    st.scroll_y = std.num.max(fence.top_y - 200.0, 0.0)
     let copy_y: f32 = chat_viewport_top(st) + 10.0 + fence.top_y - st.scroll_y + 8.0
-    assert hit_test_chat_fence_copy(685.0, copy_y, st) is .Some(0)
-    assert hit_test_chat_fence_copy(100.0, copy_y, st) is .None
+    assert hit_test_chat_fence_copy(685.0, copy_y, st, 0) is .Some(0)
+    assert hit_test_chat_fence_copy(100.0, copy_y, st, 0) is .None
 
     st.total_h = 800.0
     ChatState.scroll_by(mut st, 40.0, chat_viewport_h(st))
@@ -409,7 +408,7 @@ priv fn chat_t_fence_lines(st: ChatState) -> Vec<ChatLine> {
 test "chat syntax highlights Objective-C, Blood, Python, SQL and C comments into <= 80 B spans" {
     let st = chat_t_live("Highlight examples")
     let md: str = "```objc\n- (void)windowWillClose:(NSNotification *)note {\n    [self.timer invalidate];\n    self.timer = nil;\n}\n@property NSString *s = @\"hi \\\"ok\\\"\"; /* tag */ // end\n```\n\n```blood\n@derive(Eq)\nfn foo(x: u64) -> Option<str> { 0x10 + 3.14f32 }\n```\n\n```python\nx = 42  # count\nmsg = \"str\"\n```\n\n```sql\nselect 1 -- tail\n```"
-    assert ChatState.apply_wire_event(mut st, "F\t0\t$md", 2000000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: md }, 2000000000)
     chat_relayout(mut st)
     assert chat_t_spans_ok(st)
     assert chat_t_lines_sorted(st)
@@ -491,8 +490,8 @@ test "the Ask hint appears only for questions, multi-word queries, or a query wi
 
 test "a turn sent mid-stream drops the interrupted turn's late deltas, full text and idle event" {
     let st = chat_t_live("first")
-    assert ChatState.apply_wire_event(mut st, "D\t0\tOld ", 1100000000)
-    assert ChatState.apply_wire_event(mut st, "T\t0\tcall_1\tread", 1110000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "Old " }, 1100000000)
+    assert ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.Running, call_id: "call_1", name: "read" }, 1110000000)
     assert ChatState.is_live(st)
     ChatState.interrupt(mut st, 1200000000)
     assert st.phase == ChatPhase.Complete
@@ -501,36 +500,40 @@ test "a turn sent mid-stream drops the interrupted turn's late deltas, full text
     let _sent: str = ChatState.begin_turn(mut st, "second", 1300000000)
     assert st.turns.len() == 2
     assert st.phase == ChatPhase.WaitingFirstToken
-    assert !ChatState.apply_wire_event(mut st, "D\t7\tstale", 1400000000)
-    assert !ChatState.apply_wire_event(mut st, "F\t0\tOld answer", 1410000000)
-    assert !ChatState.apply_wire_event(mut st, "E\t0\t", 1420000000)
+    assert !ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "stale" }, 1400000000)
+    assert !ChatState.apply_event(mut st, OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: "Old answer" }, 1410000000)
+    assert !ChatState.apply_event(mut st, OcEvent.Idle, 1420000000)
     assert st.phase == ChatPhase.WaitingFirstToken
     assert ChatState.last_assistant_text(st) == ""
-    assert ChatState.apply_wire_event(mut st, "D\t0\tNew", 1500000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m2", ordinal: 0, text: "New" }, 1500000000)
     assert st.phase == ChatPhase.Streaming
-    assert ChatState.apply_wire_event(mut st, "D\t1\t!", 1510000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextDelta { msg_id: "m2", ordinal: 0, text: "!" }, 1510000000)
     assert ChatState.last_assistant_text(st) == "New!"
     assert st.turns[0].raw_md == "Old "
-    assert ChatState.apply_wire_event(mut st, "E\t0\t", 1600000000)
+    assert ChatState.apply_event(mut st, OcEvent.Idle, 1600000000)
     assert st.phase == ChatPhase.Complete
 }
 
-test "the stale window closes on its own and never blocks failures" {
+test "retired message ids drop arbitrarily late while a fresh id and errors pass immediately" {
     let st = chat_t_live("first")
     ChatState.interrupt(mut st, 1200000000)
     let _sent: str = ChatState.begin_turn(mut st, "second", 1300000000)
-    assert ChatState.apply_wire_event(mut st, "X\t500\tPrompt failed", 1310000000)
+    assert ChatState.apply_event(mut st, OcEvent.Error { code: 500, msg: "Prompt failed" }, 1310000000)
     assert st.phase == ChatPhase.Failed
     let st2 = chat_t_live("first")
+    assert ChatState.apply_event(mut st2, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "Old" }, 1_100_000_000)
     ChatState.interrupt(mut st2, 1200000000)
     let _sent2: str = ChatState.begin_turn(mut st2, "second", 1300000000)
-    assert ChatState.apply_wire_event(mut st2, "D\t3\tlate but fresh", 1300000000 + CHAT_STALE_WINDOW_NS)
-    assert ChatState.last_assistant_text(st2) == "late but fresh"
+    assert !ChatState.apply_event(mut st2, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "late" }, 1_000_000_000_000)
+    assert !ChatState.apply_event(mut st2, OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: "late full" }, 1_000_000_000_001)
+    assert ChatState.last_assistant_text(st2) == ""
+    assert ChatState.apply_event(mut st2, OcEvent.TextDelta { msg_id: "m2", ordinal: 0, text: "fresh" }, 1_300_000_000)
+    assert ChatState.last_assistant_text(st2) == "fresh"
     let calm = chat_t_live("only")
-    assert calm.stale_until_ns == 0
+    assert calm.stale_msg_ids.len() == 0 && !calm.await_fresh_turn
 }
 
-test "adopted session mid-stream steer finalizes turn 1 locally without letting turn-1 deltas or full-text repairs overwrite turn 2" {
+test "adopted session mid-stream steer finalizes turn 1 locally without letting turn-1 events overwrite turn 2" {
     provide { AppTest } {
         let host = HostHandle { raw: 0 }
         let st = LauncherState {
@@ -539,8 +542,8 @@ test "adopted session mid-stream steer finalizes turn 1 locally without letting 
         ChatState.adopt(mut st.chat, "ses_adopted_live", "Refactor shader pass", "switchblade")
         app_chat_submit(mut st, host, "Start pass 1", 1_000_000_000)
         assert st.chat.turns.len() == 1
-        assert ChatState.apply_wire_event(mut st.chat, "D\t0\tTurn one ", 1_100_000_000)
-        assert ChatState.apply_wire_event(mut st.chat, "D\t1\tpartial", 1_150_000_000)
+        assert ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "Turn one " }, 1_100_000_000)
+        assert ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: "partial" }, 1_150_000_000)
         assert st.chat.turns[0].raw_md == "Turn one partial"
         assert ChatState.is_live(st.chat)
 
@@ -549,27 +552,26 @@ test "adopted session mid-stream steer finalizes turn 1 locally without letting 
         assert st.chat.turns[0].raw_md == "Turn one partial"
         assert st.chat.turns[1].raw_md == ""
         assert st.chat.phase == ChatPhase.WaitingFirstToken
-        assert st.chat.stale_until_ns == 1_200_000_000 + CHAT_STALE_WINDOW_NS
+        assert st.chat.stale_msg_ids.any(|id: str| -> bool { id == "m1" })
         assert st.chat.await_fresh_turn
 
-        // Trailing turn-1 deltas, full-text repair, and idle inside the stale window are dropped.
-        assert !ChatState.apply_wire_event(mut st.chat, "D\t2\t trailing", 1_300_000_000)
-        assert !ChatState.apply_wire_event(mut st.chat, "F\t0\tTurn one full text", 1_350_000_000)
-        assert !ChatState.apply_wire_event(mut st.chat, "E\t0\t", 1_400_000_000)
-        // Even past CHAT_STALE_WINDOW_NS, un-interrupted turn-1 non-zero deltas and F repairs never land on turn 2.
-        let late_ns = 1_200_000_000 + CHAT_STALE_WINDOW_NS + 500_000_000
-        assert !ChatState.apply_wire_event(mut st.chat, "D\t9\t still turn 1", late_ns)
-        assert !ChatState.apply_wire_event(mut st.chat, "F\t0\tTurn one full text late", late_ns + 10_000_000)
+        // Trailing turn-1 deltas, full-text repair, and idle are dropped even arbitrarily late.
+        assert !ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: " trailing" }, 1_300_000_000)
+        assert !ChatState.apply_event(mut st.chat, OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: "Turn one full text" }, 1_350_000_000)
+        assert !ChatState.apply_event(mut st.chat, OcEvent.Idle, 1_400_000_000)
+        let late_ns = 100_000_000_000
+        assert !ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "m1", ordinal: 1, text: " still turn 1" }, late_ns)
+        assert !ChatState.apply_event(mut st.chat, OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: "Turn one full text late" }, late_ns + 10_000_000)
         assert st.chat.turns[0].raw_md == "Turn one partial"
         assert st.chat.turns[1].raw_md == ""
         assert st.chat.phase == ChatPhase.WaitingFirstToken
 
-        // Turn 2's ordinal-0 delta unlocks turn 2 cleanly.
-        assert ChatState.apply_wire_event(mut st.chat, "D\t0\tSteered ", late_ns + 50_000_000)
+        // A fresh msg_id unlocks turn 2 immediately with no stale window to wait out.
+        assert ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "m2", ordinal: 0, text: "Steered " }, late_ns + 50_000_000)
         assert !st.chat.await_fresh_turn
-        assert ChatState.apply_wire_event(mut st.chat, "D\t1\tanswer", late_ns + 60_000_000)
-        assert ChatState.apply_wire_event(mut st.chat, "F\t0\tSteered answer!", late_ns + 70_000_000)
-        assert ChatState.apply_wire_event(mut st.chat, "E\t0\t", late_ns + 80_000_000)
+        assert ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "m2", ordinal: 0, text: "answer" }, late_ns + 60_000_000)
+        assert ChatState.apply_event(mut st.chat, OcEvent.TextEnded { msg_id: "m2", ordinal: 0, text: "Steered answer!" }, late_ns + 70_000_000)
+        assert ChatState.apply_event(mut st.chat, OcEvent.Idle, late_ns + 80_000_000)
         assert st.chat.turns[0].raw_md == "Turn one partial"
         assert st.chat.turns[1].raw_md == "Steered answer!"
         assert st.chat.phase == ChatPhase.Complete
@@ -578,8 +580,8 @@ test "adopted session mid-stream steer finalizes turn 1 locally without letting 
 
 test "permission.asked T\\t3 renders Needs approval pill instead of Failed and resolves on approve or deny" {
     let st = chat_t_live("Run cargo check")
-    assert ChatState.apply_wire_event(mut st, "L\tses_switchblade_quick_3\tpermission\tper_req_42\tbash", 1_100_000_000)
-    assert ChatState.apply_wire_event(mut st, "T\t3\tNeeds approval · bash", 1_105_000_000)
+    assert ChatState.apply_event(mut st, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_switchblade_quick_3", status: OcStatus.Permission, perm_id: "per_req_42", perm_action: "bash" } }, 1_100_000_000)
+    assert ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.NeedsApproval, call_id: "", name: "Needs approval · bash" }, 1_105_000_000)
     assert ChatState.needs_permission(st)
     assert st.pending_perm_id == "per_req_42"
     assert st.pending_perm_action == "bash"
@@ -601,12 +603,12 @@ test "permission.asked T\\t3 renders Needs approval pill instead of Failed and r
     assert !ChatState.needs_permission(st)
     assert st.pending_perm_id == ""
     assert st.tools[0].state == ToolState.Done
-    assert !ChatState.apply_wire_event(mut st, "T\t1\tNeeds approval", 1_210_000_000)
+    assert !ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.Done, call_id: "", name: "Needs approval" }, 1_210_000_000)
     assert st.tools.len() == 1
 
-    assert ChatState.apply_wire_event(mut st, "T\t3\tNeeds approval · edit", 1_300_000_000)
+    assert ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.NeedsApproval, call_id: "", name: "Needs approval · edit" }, 1_300_000_000)
     assert st.tools.len() == 2 && st.tools[1].state == ToolState.NeedsApproval
-    assert ChatState.apply_wire_event(mut st, "T\t2\tNeeds approval", 1_310_000_000)
+    assert ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.Failed, call_id: "", name: "Needs approval" }, 1_310_000_000)
     assert st.tools[1].state == ToolState.Failed
 }
 
@@ -624,26 +626,10 @@ test "chat_percent_decode validates UTF-8 and preserves directory paths on malfo
     assert ContextAttachment.workspace_dir(unescaped_pct, "/Users/demo") == "/Users/demo/100% Pure"
 }
 
-test "chat_parse_wire_event decodes typed wire frames and rejects malformed records" {
-    assert chat_parse_wire_event("S\t1\tses_quick") == Option<ChatWireEvent>.Some(ChatWireEvent.SessionLifecycle { sid: "ses_quick", created: true })
-    assert chat_parse_wire_event("S\t0\tses_quick") == Option<ChatWireEvent>.Some(ChatWireEvent.SessionLifecycle { sid: "ses_quick", created: false })
-    assert chat_parse_wire_event("L\tses_1\tpermission\tper_ok_1\tbash") == Option<ChatWireEvent>.Some(ChatWireEvent.LiveStatus {
-            live: OcLiveStatus { id: "ses_1", status: OcStatus.Permission, perm_id: "per_ok_1", perm_action: "bash" },
-        })
-    assert chat_parse_wire_event("D\t4\thello") == Option<ChatWireEvent>.Some(ChatWireEvent.Delta { ord: 4, text: "hello" })
-    assert chat_parse_wire_event("D\tbad\thello") is .None
-    assert chat_parse_wire_event("F\t0\tfull md") == Option<ChatWireEvent>.Some(ChatWireEvent.Full { text: "full md" })
-    assert chat_parse_wire_event("R\t0\t") == Option<ChatWireEvent>.Some(ChatWireEvent.FirstToken)
-    assert chat_parse_wire_event("T\t3\tcall_9\tbash") == Option<ChatWireEvent>.Some(ChatWireEvent.Tool { state: ToolState.NeedsApproval, call_id: "call_9", name: "bash" })
-    assert chat_parse_wire_event("E\t0\t") == Option<ChatWireEvent>.Some(ChatWireEvent.Idle)
-    assert chat_parse_wire_event("X\t503\t") == Option<ChatWireEvent>.Some(ChatWireEvent.Error { msg: "Request failed (503)" })
-    assert chat_parse_wire_event("Q\t0\t?") is .None
-}
-
 test "chat code fences highlight shared Blood and Rust keywords and preserve Python floor division" {
     let st = chat_t_live("Blood and Rust fence keywords")
     let md: str = "```blood\nuse std.mem\nfn step<T>(x: T) where T: Eq {\n    defer cleanup()\n    loop (i: u64 = 0) { unsafe { continue(i + 1) } }\n}\ntype Alias = u64\n```\n\n```python\nq = a // 2  # floor div\n```"
-    assert ChatState.apply_wire_event(mut st, "F\t0\t$md", 2000000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: md }, 2000000000)
     chat_relayout(mut st)
     assert chat_t_spans_ok(st)
     let fl: Vec<ChatLine> = chat_t_fence_lines(st)
@@ -662,7 +648,7 @@ test "chat code fences highlight shared Blood and Rust keywords and preserve Pyt
 test "single-star emphasis draws in true italic while math stars and bold pairs stay literal" {
     let st = chat_t_live("Italics?")
     let md: str = "This is *really* fine, **bold** too, and 2 * 3 * 4 stays."
-    assert ChatState.apply_wire_event(mut st, "F\t0\t$md", 2000000000)
+    assert ChatState.apply_event(mut st, OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: md }, 2000000000)
     chat_relayout(mut st)
     assert chat_t_spans_ok(st)
     let italics: u64 = 0
@@ -694,7 +680,7 @@ test "tool summary collapses calls into counted human labels in first-seen order
 test "the chat view shows one calm status line and keeps every glyph on the spine" {
     let st = ChatState.demo()
     let _s: str = ChatState.begin_turn(mut st, "And under ARC?", 5_000_000_000)
-    assert ChatState.apply_wire_event(mut st, "T\t0\tk1\tbash", 5_100_000_000)
+    assert ChatState.apply_event(mut st, OcEvent.Tool { state: ToolState.Running, call_id: "k1", name: "bash" }, 5_100_000_000)
     ChatState.follow(mut st, chat_viewport_h(st))
     let vs = LauncherViewState.new()
     provide { TextMeasure.Fixed } {
@@ -723,7 +709,7 @@ test "a sent follow-up scrolls its prompt to the viewport top without yanking a 
     assert !st.auto_scroll
     let held: f32 = st.scroll_y
     let long: str = std.text.repeat("word ", 400)
-    assert ChatState.apply_wire_batch(mut st, ["D\t0\t$long"], 5_100_000_000)
+    assert ChatState.apply_batch(mut st, [OcEvent.TextDelta { msg_id: "m2", ordinal: 0, text: long }], 5_100_000_000)
     ChatState.follow(mut st, vh)
     assert st.scroll_y == held
     ChatState.jump_to_latest(mut st, vh)

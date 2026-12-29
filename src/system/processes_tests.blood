@@ -265,7 +265,7 @@ test "titles append two spaces and the port only when listening" {
 test "proc_app_bundle_path resolves outermost .app bundle for main apps and helpers only" {
     assert proc_app_bundle_path("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser") == "/Applications/Brave Browser.app"
     assert proc_app_bundle_path("/Applications/Brave Browser.app/Contents/Frameworks/Brave Framework.framework/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)") == "/Applications/Brave Browser.app"
-    assert proc_app_bundle_path("/Users/demo/Applications/OpenCode (Rune).app/Contents/MacOS/opencode-desktop") == "/Users/demo/Applications/OpenCode (Rune).app"
+    assert proc_app_bundle_path("/Users/demo/Applications/OpenCode (Desktop).app/Contents/MacOS/opencode-desktop") == "/Users/demo/Applications/OpenCode (Desktop).app"
     assert proc_app_bundle_path("/usr/local/bin/node /Applications/Brave Browser.app/Contents/MacOS/Brave Browser") == ""
     assert proc_app_bundle_path("/usr/bin/python3 -m http.server 8080") == ""
     assert proc_is_main_app("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")

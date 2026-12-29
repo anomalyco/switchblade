@@ -15,55 +15,74 @@ priv fn oct_launcher() -> LauncherState {
     }
 }
 
-test "oc_parse_session_tsv and oc_parse_live_status_tsv parse valid wire lines and filter quick-ask slots" {
-    if oc_parse_session_tsv("S\tses_abc\tRefactor Metal shader pass\tswitchblade\t1764590355000\t1") is .Some(s) {
-        assert s.id == "ses_abc"
-        assert s.title == "Refactor Metal shader pass"
-        assert s.dir_name == "switchblade"
-        assert s.updated_ms == 1_764_590_355_000
-        assert s.status == OcStatus.Busy
-    } else {
-        assert false
-    }
+test "oc_list_rows_to_sessions maps list rows and OcEvent.SessionSnapshot filters quick-ask slots" {
+    let rows: Vec<OcListRow> = [
+        OcListRow { sid: "ses_abc", title: "Refactor Metal shader pass", dir_base: "switchblade", updated_ms: 1_764_590_355_000, status: 1 },
+        OcListRow { sid: "ses_perm", title: "demo-app", dir_base: "switchblade", updated_ms: 1_764_590_390_000, status: 2, perm_id: "per_req_1", perm_action: "bash" },
+    ]
+    let listed = oc_list_rows_to_sessions(mut rows)
+    assert listed.len() == 2
+    assert listed[0].id == "ses_perm" && listed[0].title == "demo-app"
+    assert listed[0].status == OcStatus.Permission && listed[0].perm_id == "per_req_1" && listed[0].perm_action == "bash"
+    assert listed[1].id == "ses_abc"
+    assert listed[1].title == "Refactor Metal shader pass"
+    assert listed[1].dir_name == "switchblade"
+    assert listed[1].updated_ms == 1_764_590_355_000
+    assert listed[1].status == OcStatus.Busy
 
-    if oc_parse_session_tsv("S\tses_perm\t\trune-app\t1764590390000\tpermission\r") is .Some(sp) {
-        assert sp.title == "rune-app"
-        assert sp.status == OcStatus.Permission
-    } else {
-        assert false
-    }
+    let snap_rows: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_switchblade_quick_1", title: "Switchblade Chat", dir_name: "switchblade", updated_ms: 1000, status: OcStatus.Idle },
+        OpenCodeSession { id: "ses_switchblade_quick_2", title: "", dir_name: "switchblade", updated_ms: 1000, status: OcStatus.Idle },
+        OpenCodeSession { id: "ses_keep", title: "Refactor Metal shader pass", dir_name: "switchblade", updated_ms: 1000, status: OcStatus.Idle },
+    ]
+    let sessions: Vec<OpenCodeSession> = []
+    assert oc_sessions_apply_event(mut sessions, OcEvent.SessionSnapshot { rows: snap_rows, reset: true })
+    assert sessions.len() == 1 && sessions[0].id == "ses_keep"
+    assert oc_is_ephemeral_quick_session("ses_switchblade_quick_1", "Switchblade Chat")
+    assert oc_is_ephemeral_quick_session("ses_switchblade_quick_2", "")
+    assert !oc_is_ephemeral_quick_session("ses_switchblade_quick_1", "Trace 120 Hz Metal frame pacing")
 
-    assert oc_parse_session_tsv("S\tses_switchblade_quick_1\tSwitchblade Chat\tswitchblade\t1000\t0") is .None
-    assert oc_parse_session_tsv("S\t1\tses_switchblade_quick_1") is .None
-    assert oc_parse_session_tsv("D\t0\thello") is .None
-
-    assert oc_parse_live_status_tsv("L\tses_abc\tpermission") == Option<OcLiveStatus>.Some(OcLiveStatus { id: "ses_abc", status: OcStatus.Permission })
-    assert oc_parse_live_status_tsv("L\tses_abc\tbusy") == Option<OcLiveStatus>.Some(OcLiveStatus { id: "ses_abc", status: OcStatus.Busy })
-    assert oc_parse_live_status_tsv("L\tses_abc\tidle") == Option<OcLiveStatus>.Some(OcLiveStatus { id: "ses_abc", status: OcStatus.Idle })
-    assert oc_parse_live_status_tsv("L\t\tbusy") is .None
-    assert oc_parse_live_status_tsv("L\tses_abc\tunknown") is .None
+    assert oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_keep", status: OcStatus.Permission, perm_id: "per_live_1", perm_action: "edit" } })
+    assert sessions[0].status == OcStatus.Permission && sessions[0].perm_id == "per_live_1" && sessions[0].perm_action == "edit"
+    assert oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_keep", status: OcStatus.Busy } })
+    assert sessions[0].status == OcStatus.Busy && sessions[0].perm_id == "" && sessions[0].perm_action == ""
+    assert oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_keep", status: OcStatus.Idle } })
+    assert sessions[0].status == OcStatus.Idle
+    assert !oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "", status: OcStatus.Busy } })
+    assert !oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_missing", status: OcStatus.Busy } })
 }
 
-test "oc_sessions_apply_wire sorts permission > busy > updated_ms and updates live SSE statuses" {
+test "oc_sessions_apply_event sorts permission > busy > updated_ms and updates live SSE statuses" {
     let sessions: Vec<OpenCodeSession> = []
-    let batch = "S\t-\t\nS\tses_idle_new\tBench Root search p50\tswitchblade\t9000\t0\nS\tses_busy\tFix SwiftUI onboarding focus\tswitchblade\t5000\t1\nS\tses_idle_old\tOld task\tdotfiles\t2000\t0\n"
-    assert oc_sessions_apply_wire(mut sessions, batch)
+    let batch: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_idle_new", title: "Bench Root search p50", dir_name: "switchblade", updated_ms: 9000, status: OcStatus.Idle },
+        OpenCodeSession { id: "ses_busy", title: "Fix SwiftUI onboarding focus", dir_name: "switchblade", updated_ms: 5000, status: OcStatus.Busy },
+        OpenCodeSession { id: "ses_idle_old", title: "Old task", dir_name: "dotfiles", updated_ms: 2000, status: OcStatus.Idle },
+    ]
+    assert oc_sessions_apply_event(mut sessions, OcEvent.SessionSnapshot { rows: batch, reset: true })
     assert sessions.len() == 3
     assert sessions[0].id == "ses_busy" && sessions[0].status == OcStatus.Busy
     assert sessions[1].id == "ses_idle_new" && sessions[1].status == OcStatus.Idle
     assert sessions[2].id == "ses_idle_old"
 
-    assert oc_sessions_apply_wire(mut sessions, "L\tses_idle_old\tpermission")
+    assert oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_idle_old", status: OcStatus.Permission } })
     assert sessions[0].id == "ses_idle_old" && sessions[0].status == OcStatus.Permission
     assert sessions[1].id == "ses_busy"
 
-    let refresh = "S\t-\t\nS\tses_busy\tFix SwiftUI onboarding focus\tswitchblade\t6000\t1\nS\tses_idle_old\tOld task\tdotfiles\t6500\t1\n"
-    assert oc_sessions_apply_wire(mut sessions, refresh)
+    let refresh: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_busy", title: "Fix SwiftUI onboarding focus", dir_name: "switchblade", updated_ms: 6000, status: OcStatus.Busy },
+        OpenCodeSession { id: "ses_idle_old", title: "Old task", dir_name: "dotfiles", updated_ms: 6500, status: OcStatus.Busy },
+    ]
+    assert oc_sessions_apply_event(mut sessions, OcEvent.SessionSnapshot { rows: refresh, reset: true })
     assert sessions.len() == 2
     assert sessions[0].id == "ses_idle_old" && sessions[0].status == OcStatus.Permission
 
-    assert oc_sessions_apply_wire(mut sessions, "L\tses_idle_old\tidle")
+    assert oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_idle_old", status: OcStatus.Idle } })
     assert sessions[0].id == "ses_busy" && sessions[1].id == "ses_idle_old"
+
+    assert oc_sessions_apply_event(mut sessions, OcEvent.SessionLifecycle { sid: "ses_busy", created: false })
+    assert sessions.len() == 1 && sessions[0].id == "ses_idle_old"
+    assert !oc_sessions_apply_event(mut sessions, OcEvent.SessionLifecycle { sid: "ses_busy", created: true })
 }
 
 test "Root triggers (oc, session, sessions, opencode, steer) and fuzzy title/repo search rank OpenCode sessions" {
@@ -172,7 +191,7 @@ test "Quick-Steer adoption, row actions, keyboard chords, and layout snapshots p
             assert st.rows[0].kind is DisplayRowKind.OpenCodeSession
 
             assert primary_action_for_row(st.rows[0], false) == RowActionKind.OcQuickSteer
-            assert primary_action_for_row(st.rows[0], true) == RowActionKind.OcOpenInRune
+            assert primary_action_for_row(st.rows[0], true) == RowActionKind.OcOpenInOpenCode
             assert primary_action_for_row(st.rows[2], false) == RowActionKind.OcQuickSteer
             assert app_copy_shortcut_action(st, false) == Option<RowActionKind>.Some(RowActionKind.OcCopySessionId)
 
@@ -213,8 +232,8 @@ test "Quick-Steer adoption, row actions, keyboard chords, and layout snapshots p
             assert st.chat.turns.len() == 1
             assert st.chat.phase == ChatPhase.WaitingFirstToken
             assert st.chat.adopted_status == OcStatus.Busy
-            assert ChatState.apply_wire_event(mut st.chat, "D\t0\tUpdated blur pass.", 3_100_000_000)
-            assert ChatState.apply_wire_event(mut st.chat, "E\t0\t", 3_200_000_000)
+            assert ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "", ordinal: 0, text: "Updated blur pass." }, 3_100_000_000)
+            assert ChatState.apply_event(mut st.chat, OcEvent.Idle, 3_200_000_000)
             assert st.chat.phase == ChatPhase.Complete
             assert st.chat.adopted_status == OcStatus.Idle
 
@@ -227,15 +246,24 @@ test "Quick-Steer adoption, row actions, keyboard chords, and layout snapshots p
 }
 
 test "graduated Quick Chat stays visible in session switcher while untitled ephemeral slots remain hidden" {
-    assert oc_parse_session_tsv("S\tses_switchblade_quick_1\tSwitchblade Chat\tswitchblade\t1000\t0") is .None
-    assert oc_parse_session_tsv("S\tses_switchblade_quick_2\t\tswitchblade\t1000\t0") is .None
-    if oc_parse_session_tsv("S\tses_switchblade_quick_1\tTrace 120 Hz Metal frame pacing\tswitchblade\t9500\t1") is .Some(grad) {
-        assert grad.id == "ses_switchblade_quick_1"
-        assert grad.title == "Trace 120 Hz Metal frame pacing"
-        assert grad.status == OcStatus.Busy
-    } else {
-        assert false
-    }
+    let hidden_rows: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_switchblade_quick_1", title: "Switchblade Chat", dir_name: "switchblade", updated_ms: 1000, status: OcStatus.Idle },
+        OpenCodeSession { id: "ses_switchblade_quick_2", title: "", dir_name: "switchblade", updated_ms: 1000, status: OcStatus.Idle },
+    ]
+    let hidden_sessions: Vec<OpenCodeSession> = []
+    assert oc_sessions_apply_event(mut hidden_sessions, OcEvent.SessionSnapshot { rows: hidden_rows, reset: true })
+    assert hidden_sessions.len() == 0
+    assert oc_is_ephemeral_quick_session("ses_switchblade_quick_1", "Switchblade Chat")
+    assert oc_is_ephemeral_quick_session("ses_switchblade_quick_2", "")
+    let grad_rows: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_switchblade_quick_1", title: "Trace 120 Hz Metal frame pacing", dir_name: "switchblade", updated_ms: 9500, status: OcStatus.Busy },
+    ]
+    let grad_sessions: Vec<OpenCodeSession> = []
+    assert oc_sessions_apply_event(mut grad_sessions, OcEvent.SessionSnapshot { rows: grad_rows, reset: true })
+    assert grad_sessions.len() == 1
+    assert grad_sessions[0].id == "ses_switchblade_quick_1"
+    assert grad_sessions[0].title == "Trace 120 Hz Metal frame pacing"
+    assert grad_sessions[0].status == OcStatus.Busy
 
     provide { std.sys.Host } {
         provide { AppTest } {
@@ -248,7 +276,7 @@ test "graduated Quick Chat stays visible in session switcher while untitled ephe
             app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
             assert ChatState.session_id(st.chat) == "ses_switchblade_quick_3"
             app_chat_submit(mut st, host, "Trace 120 Hz Metal frame pacing", 1_000_000_000)
-            assert ChatState.apply_wire_event(mut st.chat, "D\t0\tPacing looks clean.", 1_100_000_000)
+            assert ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "", ordinal: 0, text: "Pacing looks clean." }, 1_100_000_000)
 
             app_chat_graduate(mut st, host)
             assert st.chat.gen == 4
@@ -259,9 +287,16 @@ test "graduated Quick Chat stays visible in session switcher while untitled ephe
 
             // In-flight pre-PATCH snapshot without the retitled session preserves the graduated chat;
             // once the server returns the retitled row, it refreshes normally.
-            assert oc_sessions_apply_wire(mut st.live.oc_sessions, "S\t-\t\nS\tses_other\tExisting work\tswitchblade\t4100\t0\n")
+            let other_only: Vec<OpenCodeSession> = [
+                OpenCodeSession { id: "ses_other", title: "Existing work", dir_name: "switchblade", updated_ms: 4100, status: OcStatus.Idle },
+            ]
+            assert oc_sessions_apply_event(mut st.live.oc_sessions, OcEvent.SessionSnapshot { rows: other_only, reset: true })
             assert st.live.oc_sessions.any(|s: OpenCodeSession| -> bool { s.id == "ses_switchblade_quick_3" })
-            assert oc_sessions_apply_wire(mut st.live.oc_sessions, "S\t-\t\nS\tses_switchblade_quick_3\tTrace 120 Hz Metal frame pacing\tswitchblade\t9900\t1\nS\tses_other\tExisting work\tswitchblade\t4100\t0\n")
+            let with_grad: Vec<OpenCodeSession> = [
+                OpenCodeSession { id: "ses_switchblade_quick_3", title: "Trace 120 Hz Metal frame pacing", dir_name: "switchblade", updated_ms: 9900, status: OcStatus.Busy },
+                OpenCodeSession { id: "ses_other", title: "Existing work", dir_name: "switchblade", updated_ms: 4100, status: OcStatus.Idle },
+            ]
+            assert oc_sessions_apply_event(mut st.live.oc_sessions, OcEvent.SessionSnapshot { rows: with_grad, reset: true })
             assert st.live.oc_sessions[0].id == "ses_switchblade_quick_3" && st.live.oc_sessions[0].status == OcStatus.Busy
 
             st.visible = true
@@ -290,25 +325,33 @@ test "permission requestID validation, wire capture, and Cmd+K Approve / Deny ac
     assert !oc_perm_id_is_valid("per_query?x=1")
 
     let sessions: Vec<OpenCodeSession> = []
-    assert oc_sessions_apply_wire(mut sessions, "S\t-\t\nS\tses_a\tAudit shaders\tswitchblade\t8000\t1\tper_req_1\tbash\nS\tses_b\tWrite tests\tswitchblade\t7000\t1\n")
+    let perm_rows: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_a", title: "Audit shaders", dir_name: "switchblade", updated_ms: 8000, status: OcStatus.Busy, perm_id: "per_req_1", perm_action: "bash" },
+        OpenCodeSession { id: "ses_b", title: "Write tests", dir_name: "switchblade", updated_ms: 7000, status: OcStatus.Busy },
+    ]
+    assert oc_sessions_apply_event(mut sessions, OcEvent.SessionSnapshot { rows: perm_rows, reset: true })
     assert sessions[0].id == "ses_a" && sessions[0].status == OcStatus.Permission
     assert oc_sessions_perm_id_for(sessions, "ses_a") == "per_req_1"
     assert sessions[0].perm_action == "bash"
 
-    assert oc_sessions_apply_wire(mut sessions, "L\tses_b\tpermission\tper_req_2\tedit")
+    assert oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_b", status: OcStatus.Permission, perm_id: "per_req_2", perm_action: "edit" } })
     assert oc_sessions_perm_id_for(sessions, "ses_b") == "per_req_2"
     // Malformed requestID on wire is scrubbed without clobbering a valid one, and updates status safely from busy.
-    assert !oc_sessions_apply_wire(mut sessions, "L\tses_b\tpermission\t../bad\tedit")
+    assert !oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_b", status: OcStatus.Permission, perm_id: "../bad", perm_action: "edit" } })
     assert oc_sessions_perm_id_for(sessions, "ses_b") == "per_req_2"
-    assert oc_sessions_apply_wire(mut sessions, "L\tses_b\tbusy")
-    assert oc_sessions_apply_wire(mut sessions, "L\tses_b\tpermission\t../bad\tedit")
+    assert oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_b", status: OcStatus.Busy } })
+    assert oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_b", status: OcStatus.Permission, perm_id: "../bad", perm_action: "edit" } })
     assert oc_sessions_status_for(sessions, "ses_b") == Option<OcStatus>.Some(OcStatus.Permission)
     assert oc_sessions_perm_id_for(sessions, "ses_b") == ""
 
     // Snapshot reporting busy without perm columns preserves known pending perm_id until replied/idle.
-    assert oc_sessions_apply_wire(mut sessions, "S\t-\t\nS\tses_a\tAudit shaders\tswitchblade\t8500\t1\nS\tses_b\tWrite tests\tswitchblade\t7500\t1\n")
+    let busy_rows: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_a", title: "Audit shaders", dir_name: "switchblade", updated_ms: 8500, status: OcStatus.Busy },
+        OpenCodeSession { id: "ses_b", title: "Write tests", dir_name: "switchblade", updated_ms: 7500, status: OcStatus.Busy },
+    ]
+    assert oc_sessions_apply_event(mut sessions, OcEvent.SessionSnapshot { rows: busy_rows, reset: true })
     assert oc_sessions_perm_id_for(sessions, "ses_a") == "per_req_1"
-    assert oc_sessions_apply_wire(mut sessions, "L\tses_a\tbusy")
+    assert oc_sessions_apply_event(mut sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_a", status: OcStatus.Busy } })
     assert oc_sessions_perm_id_for(sessions, "ses_a") == ""
 
     let acts_perm = oc_session_row_actions(OcStatus.Permission)
@@ -335,7 +378,7 @@ test "permission requestID validation, wire capture, and Cmd+K Approve / Deny ac
             assert oc_sessions_perm_id_for(st.live.oc_sessions, "ses_demo_shader_pass") == ""
             assert st.overlay.toast == "Approved · Refactor Metal shader pass"
 
-            assert oc_sessions_apply_wire(mut st.live.oc_sessions, "L\tses_demo_shader_pass\tpermission\tper_next_9\tbash")
+            assert oc_sessions_apply_event(mut st.live.oc_sessions, OcEvent.LiveStatus { live: OcLiveStatus { id: "ses_demo_shader_pass", status: OcStatus.Permission, perm_id: "per_next_9", perm_action: "bash" } })
             app_rebuild_rows(mut st, host)
             app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.OcQuickSteer, 2_000_000_000)
             assert st.mode is ViewMode.Chat
@@ -377,9 +420,9 @@ test "adopting a session clears context, hides chip dismiss while live, and empt
         app_chat_copy_or_attach(mut st, host, 250)
         assert st.overlay.toast == "No answer to copy"
 
-        assert ChatState.apply_wire_event(mut st.chat, "D\t0\tWorking on it", 300)
+        assert ChatState.apply_event(mut st.chat, OcEvent.TextDelta { msg_id: "", ordinal: 0, text: "Working on it" }, 300)
         assert chat_chip_dismiss_rect(st.chat).w == 0.0
-        assert ChatState.apply_wire_event(mut st.chat, "E\t0\t", 350)
+        assert ChatState.apply_event(mut st.chat, OcEvent.Idle, 350)
         assert chat_chip_dismiss_rect(st.chat).w > 0.0
 
         app_chat_copy_or_attach(mut st, host, 400)
@@ -392,7 +435,7 @@ test "adopting a session clears context, hides chip dismiss while live, and empt
         assert plain.overlay.toast == "No answer to copy"
         app_set_query_plain(mut plain, "")
         let _ = ChatState.begin_turn(mut plain.chat, "draft", 600)
-        assert ChatState.apply_wire_event(mut plain.chat, "X\t500\tBoom", 650)
+        assert ChatState.apply_event(mut plain.chat, OcEvent.Error { code: 500, msg: "Boom" }, 650)
         app_clear_toast(mut plain)
         app_chat_copy_or_attach(mut plain, host, 700)
         assert plain.overlay.toast == "No answer to copy"

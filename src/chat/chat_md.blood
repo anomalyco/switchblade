@@ -514,6 +514,11 @@ priv fn cx_layout_turn(mut cx: ChatLayoutCx, turn: ChatTurn, idx: u32) {
     cx.y = cx.y + CHAT_CARD_PAD_Y
     cx.right = CHAT_CONTENT_W - CHAT_CARD_PAD_X
     cx_flags(mut cx, true, false, false)
+    if turn.context_label.len() > 0 {
+        cx_begin_block(mut cx, CHAT_CARD_PAD_X)
+        cx_put_text(mut cx, turn.context_label, chat_style_quiet())
+        cx_end_block(mut cx)
+    }
     for ul in std.text.split(turn.user_prompt, "\n") {
         cx_begin_block(mut cx, CHAT_CARD_PAD_X)
         cx_put_text(mut cx, std.text.trim(ul), chat_style_strong())
