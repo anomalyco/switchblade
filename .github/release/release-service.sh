@@ -32,6 +32,7 @@ app=switchblade
 artifact=desktop
 # The package managers that mirror Switchblade, each as the service lists it.
 distributions='[
+  {"kind": "aur", "package": "switchblade-bin", "command": "yay -Syu switchblade-bin"},
   {"kind": "brew", "cask": "anomalyco/tap/switchblade", "command": "brew upgrade --cask anomalyco/tap/switchblade"}
 ]'
 # One request stays under Cloudflare's 100 MB limit; bigger files go in parts.

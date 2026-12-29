@@ -6,16 +6,17 @@ name: Release
 # split their releases:
 #
 # - build-macos, build-linux, build-windows, setup-engine, package-windows,
-#   verify-macos, verify-windows and homebrew-stage run repository code. They
-#   have no environment, no secrets and no id-token.
+#   verify-macos, verify-windows, aur-stage and homebrew-stage run repository
+#   code. They have no environment, no secrets and no id-token.
 # - sign-macos, sign-windows, sign-windows-engine, sign-windows-installers,
-#   publish, homebrew, record-brew and github run in the release environment
-#   (dev only; github uses only the built-in token). They check out only
-#   .github/release/ (plus the entitlements and changelog as data where needed;
-#   Windows signing, homebrew and record-brew check out /.github/release/ alone)
-#   and run only those scripts and SHA-pinned actions, on artifacts they treat
-#   as data. Apple credentials and the Homebrew tap deploy key come from AWS
-#   Secrets Manager (role/github/switchblade-release, anomalyco/secrets) through
+#   publish, aur, record-aur, homebrew, record-brew and github run in the
+#   release environment (dev only; github uses only the built-in token). They
+#   check out only .github/release/ (plus the entitlements and changelog as
+#   data where needed; Windows signing, aur, record-aur, homebrew and
+#   record-brew check out /.github/release/ alone) and run only those scripts
+#   and SHA-pinned actions, on artifacts they treat as data. Apple credentials,
+#   the AUR SSH key and the Homebrew tap deploy key come from AWS Secrets
+#   Manager (role/github/switchblade-release, anomalyco/secrets) through
 #   GitHub OIDC and live only in the one step that reads them
 #   (.github/release/with-secrets.sh). Windows signing uses Azure Artifact
 #   Signing through GitHub OIDC (no stored secrets, cache-dependencies: false).
@@ -33,10 +34,11 @@ name: Release
 #   and pushes and deletes a throwaway v0.0.0-test-<run> tag.
 # - stable: a dispatch publishes the latest v* tag bumped by `bump` (VERSION's
 #   version for the first release) on the stable channel, then tags v<version>,
-#   creates the GitHub release, and updates anomalyco/homebrew-tap. Tags trigger
-#   nothing.
+#   creates the GitHub release, and updates the AUR and anomalyco/homebrew-tap.
+#   Tags trigger nothing.
 #
-# The release service authorizes publish and record-brew by their OIDC token:
+# The release service authorizes publish, record-aur and record-brew by their
+# OIDC token:
 # anomalyco/switchblade, this file, refs/heads/dev, environment release
 # (anomalyco/release registry/switchblade.json).
 on:
@@ -1062,7 +1064,8 @@ jobs:
   # ---- Publish: release environment; only .github/release/ is checked out ----
 
   # Publishes the release to the release service; its OIDC token is the
-  # credential (record-brew later records the Homebrew version the same way).
+  # credential (record-aur and record-brew later record package-manager
+  # versions the same way).
   publish:
     needs: [plan, sign-macos, verify-macos, build-linux, sign-windows-installers, verify-windows]
     if: needs.plan.outputs.channel != 'check'
@@ -1161,6 +1164,113 @@ jobs:
           cp "$RUNNER_TEMP"/in/sign-windows-installers/* "$dir/"
           rm -f "$dir/SHA256SUMS"
           bash .github/release/publish-github-release.sh "$dir"
+
+  # Builds and installs switchblade-bin from the published linux-x64 file,
+  # without secrets.
+  aur-stage:
+    name: AUR package
+    needs: [plan, build-linux, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.plan.outputs.channel == 'stable' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: archlinux:base-devel
+    env:
+      RELEASE: ${{ needs.plan.outputs.service }}
+      SWITCHBLADE_VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_CHANNEL: ${{ needs.plan.outputs.release-channel }}
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - name: Install tools
+        run: |
+          pacman -Syu --noconfirm --needed git jq
+          useradd --create-home builder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/release/download
+        with:
+          pattern: build-linux-x64
+          digests: build-linux-x64=${{ needs.build-linux.outputs.digest }}
+      - name: Stage and test switchblade-bin
+        run: |
+          curl -fsS --retry 3 "$RELEASE/switchblade/desktop/$RELEASE_CHANNEL.json" -o "$RUNNER_TEMP/manifest.json"
+          version=$(jq -er .release.version "$RUNNER_TEMP/manifest.json")
+          test "$version" = "$SWITCHBLADE_VERSION"
+          target=$(jq -ec '.release.targets["linux-x64"]' "$RUNNER_TEMP/manifest.json") || {
+            echo "::error::Switchblade $version has no linux-x64 build."
+            exit 1
+          }
+          url="${RELEASE%/release}$(printf '%s' "$target" | jq -r .url)"
+          sha256=$(printf '%s' "$target" | jq -r .sha256)
+          x64="$RUNNER_TEMP/in/build-linux-x64/switchblade-$SWITCHBLADE_VERSION-linux-x64"
+          test "$(sha256sum < "$x64" | awk '{ print $1 }')" = "$sha256"
+          # makepkg refuses root, so builder stages and builds in its own home from
+          # copies; the runner's files in the workspace and RUNNER_TEMP keep their owner.
+          src=/home/builder/src
+          stage=/home/builder/aur
+          mkdir -p "$src/libs/bwasm" "$src/assets/icons"
+          cp -R scripts packaging LICENSE "$x64" "$src/"
+          cp libs/bwasm/LICENSE "$src/libs/bwasm/LICENSE"
+          cp assets/AppIcon-1024.png "$src/assets/AppIcon-1024.png"
+          cp assets/icons/vamp.png "$src/assets/icons/vamp.png"
+          chown -R builder: "$src"
+          runuser -u builder -- "$src/scripts/release-aur.sh" stage "$SWITCHBLADE_VERSION" \
+            "$src/${x64##*/}" "$url" "$stage"
+          runuser -u builder -- "$src/scripts/release-aur.sh" test "$stage"
+          pacman -U --noconfirm "$stage"/switchblade-bin-*.pkg.tar.zst
+          test "$(/usr/bin/switchblade --version)" = "switchblade $SWITCHBLADE_VERSION ($RELEASE_CHANNEL)"
+          # The PKGBUILD's source is the published file.
+          curl -fsS --retry 3 "$url" -o "$RUNNER_TEMP/published-x64"
+          cmp -s "$RUNNER_TEMP/published-x64" "$x64"
+          mkdir -p "$RUNNER_TEMP/aur-out"
+          (cd "$stage" && cp PKGBUILD .SRCINFO switchblade.desktop LICENSE LICENSE.bwasm \
+            switchblade-512.png switchblade-1024.png "$RUNNER_TEMP/aur-out/")
+          { echo '### AUR PKGBUILD'; echo '```'; cat "$stage/PKGBUILD"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: build-aur
+          path: ${{ runner.temp }}/aur-out
+
+  aur:
+    name: AUR
+    needs: [plan, aur-stage]
+    if: ${{ !cancelled() && needs.aur-stage.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *checkout-release-only
+      - uses: ./.github/release/download
+        with:
+          pattern: build-aur
+          digests: build-aur=${{ needs.aur-stage.outputs.digest }}
+      - *aws-credentials
+      - name: Push to the AUR
+        env: *aws-env
+        run: |
+          bash .github/release/with-secrets.sh AUR_SSH_PRIVATE_KEY=shared/AUR_SSH_KEY \
+            -- bash .github/release/push-aur.sh "$RUNNER_TEMP/in/build-aur"
+
+  # Tells AUR installs about the version only once the AUR serves it.
+  record-aur:
+    needs: [plan, aur]
+    if: ${{ !cancelled() && needs.aur.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env: *publish-env
+    steps:
+      - *checkout-release-only
+      - run: bash .github/release/release-service.sh distribution aur "$SWITCHBLADE_VERSION"
 
   # Renders the cask from the published DMG and checks it with brew, without
   # secrets.
