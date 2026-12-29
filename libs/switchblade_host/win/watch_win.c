@@ -642,6 +642,51 @@ static bool ww_root_add_known(WinWatch *w, const KNOWNFOLDERID *id, int kind, bo
     return ok;
 }
 
+// Format a child root located under `profile` as "<trimmed profile_u8>/<rel with '/'>" so
+// ww_join emits paths matching SearchIndex's own walk format (idx_rel_of / remove_path).
+static bool ww_format_profile_child_u8(
+    const wchar_t *profile, const char *profile_u8, const wchar_t *child, char *out, size_t cap
+) {
+    if (!profile || !profile_u8 || !profile_u8[0] || !child || !out || cap < 2u) return false;
+    size_t pl = wcslen(profile);
+    while (pl > 0u && (profile[pl - 1u] == L'\\' || profile[pl - 1u] == L'/')) pl--;
+    if (pl == 0u) return false;
+    size_t cl = wcslen(child);
+    if (cl <= pl) return false;
+    for (size_t i = 0; i < pl; i++) {
+        wchar_t ca = profile[i] == L'/' ? L'\\' : (wchar_t)towlower(profile[i]);
+        wchar_t cb = child[i] == L'/' ? L'\\' : (wchar_t)towlower(child[i]);
+        if (ca != cb) return false;
+    }
+    if (child[pl] != L'\\' && child[pl] != L'/') return false;
+    const wchar_t *rel = child + pl;
+    while (*rel == L'\\' || *rel == L'/') rel++;
+    size_t rwl = wcslen(rel);
+    while (rwl > 0u && (rel[rwl - 1u] == L'\\' || rel[rwl - 1u] == L'/')) rwl--;
+    if (rwl == 0u) return false;
+
+    char rel_u8[WW_PATH_CAP];
+    size_t rl = ww_wide_to_utf8(rel, (int)rwl, rel_u8, sizeof(rel_u8));
+    if (rl == 0u) return false;
+    for (size_t i = 0; i < rl; i++) {
+        if (rel_u8[i] == '\\') rel_u8[i] = '/';
+    }
+    char base[WW_PATH_CAP];
+    if (!ww_copy_trim_path(base, sizeof(base), (const uint8_t *)profile_u8, (uint64_t)strlen(profile_u8))) {
+        return false;
+    }
+    return ww_join(out, cap, base, rel_u8);
+}
+
+static bool ww_root_add_profile_child(
+    WinWatch *w, const wchar_t *profile, const char *profile_u8, const wchar_t *wpath, bool recursive
+) {
+    char child_u8[WW_PATH_CAP];
+    const char *u8 = ww_format_profile_child_u8(profile, profile_u8, wpath, child_u8, sizeof(child_u8))
+        ? child_u8 : NULL;
+    return ww_root_add(w, wpath, u8, WW_KIND_FILES, recursive);
+}
+
 static void ww_add_userprofile_roots(WinWatch *w, const wchar_t *profile, const char *profile_u8) {
     // Watch resolved Known Folders (handles OneDrive Known Folder Move and redirected drives)
     // plus %USERPROFILE% non-recursively and its non-excluded top-level subdirectories, so
@@ -652,7 +697,11 @@ static void ww_add_userprofile_roots(WinWatch *w, const wchar_t *profile, const 
     };
     int added = 0;
     for (size_t i = 0; i < sizeof(kfs) / sizeof(kfs[0]); i++) {
-        if (ww_root_add_known(w, kfs[i], WW_KIND_FILES, true)) added++;
+        PWSTR p = NULL;
+        if (SUCCEEDED(SHGetKnownFolderPath(kfs[i], KF_FLAG_DONT_VERIFY, NULL, &p)) && p) {
+            if (p[0] && ww_root_add_profile_child(w, profile, profile_u8, p, true)) added++;
+            CoTaskMemFree(p);
+        }
     }
     (void)ww_root_add(w, profile, profile_u8, WW_KIND_FILES, false);
 
@@ -683,7 +732,7 @@ static void ww_add_userprofile_roots(WinWatch *w, const wchar_t *profile, const 
                 memcpy(sub, profile, pl * sizeof(wchar_t));
                 sub[pl] = L'\\';
                 memcpy(sub + pl + 1u, fd.cFileName, (cl + 1u) * sizeof(wchar_t));
-                if (ww_root_add(w, sub, NULL, WW_KIND_FILES, true)) added++;
+                if (ww_root_add_profile_child(w, profile, profile_u8, sub, true)) added++;
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
@@ -1319,6 +1368,10 @@ bool ww_test_excluded_dir(const char *s) { return s ? ww_excluded_dir(s, strlen(
 bool ww_test_rel_allowed(const char *rel, bool is_dir) { return rel ? ww_rel_allowed(rel, is_dir) : false; }
 bool ww_test_is_link_reparse_tag(DWORD tag) { return ww_is_link_reparse_tag(tag); }
 bool ww_test_paths_equal_ci(const wchar_t *a, const wchar_t *b) { return ww_paths_equal_ci(a, b); }
+bool ww_test_format_profile_child_u8(const wchar_t *profile, const char *profile_u8,
+                                     const wchar_t *child, char *out, size_t cap) {
+    return ww_format_profile_child_u8(profile, profile_u8, child, out, cap);
+}
 void ww_test_mark_overflow(int kind, bool *apps_dirty, bool *files_dirty, bool *files_full) {
     WinWatch w;
     memset(&w, 0, sizeof(w));

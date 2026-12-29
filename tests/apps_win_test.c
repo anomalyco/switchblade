@@ -62,6 +62,8 @@ extern bool   ww_test_excluded_dir(const char *s);
 extern bool   ww_test_rel_allowed(const char *rel, bool is_dir);
 extern bool   ww_test_is_link_reparse_tag(DWORD tag);
 extern bool   ww_test_paths_equal_ci(const wchar_t *a, const wchar_t *b);
+extern bool   ww_test_format_profile_child_u8(const wchar_t *profile, const char *profile_u8,
+                                              const wchar_t *child, char *out, size_t cap);
 extern void   ww_test_mark_overflow(int kind, bool *apps_dirty, bool *files_dirty, bool *files_full);
 
 static void touch_file(const wchar_t *path) {
@@ -258,6 +260,8 @@ static void test_lifecycle_denylist_and_runas(void) {
     assert(!sb_apps_win_test_is_runas_allowed(L"notepad.exe"));
     assert(!sb_apps_win_test_is_runas_allowed(L"C:\\Windows\\System32"));
     assert(!sb_apps_win_test_is_runas_allowed(L"C:\\Windows\\win.ini"));
+    assert(!sb_apps_win_test_is_runas_allowed(L"C:\\Windows\\win.ini:evil.exe"));
+    assert(!sb_apps_win_test_is_runas_allowed(L"C:\\Windows\\System32\\notepad.exe:stream.exe"));
     assert(!sb_apps_win_test_is_runas_allowed(L"C:\\Windows\\System32\\definitely_missing_sb.exe"));
 
     // reveal_file rejects shell:AppsFolder\... cleanly without opening Explorer.
@@ -434,6 +438,31 @@ static void test_watch_win(const wchar_t *tmp) {
     assert(ww_test_paths_equal_ci(L"C:\\Users\\Demo\\", L"c:/users/demo"));
     assert(ww_test_paths_equal_ci(L"C:\\", L"c:/"));
     assert(!ww_test_paths_equal_ci(L"C:\\Users\\Demo", L"C:\\Users\\Other"));
+
+    // %USERPROFILE% child roots keep <trimmed profile_u8>/<rel with '/'> for SearchIndex deltas.
+    char child_u8[512] = {0};
+    assert(ww_test_format_profile_child_u8(L"C:\\Users\\Demo", "C:\\Users\\Demo",
+                                           L"C:\\Users\\Demo\\Documents", child_u8, sizeof(child_u8)));
+    assert(strcmp(child_u8, "C:\\Users\\Demo/Documents") == 0);
+    assert(ww_test_format_profile_child_u8(L"C:\\Users\\Demo\\", "C:\\Users\\Demo\\",
+                                           L"c:\\users\\demo\\OneDrive\\Documents\\", child_u8, sizeof(child_u8)));
+    assert(strcmp(child_u8, "C:\\Users\\Demo/OneDrive/Documents") == 0);
+    assert(!ww_test_format_profile_child_u8(L"C:\\Users\\Demo", "C:\\Users\\Demo",
+                                            L"D:\\Downloads", child_u8, sizeof(child_u8)));
+    assert(!ww_test_format_profile_child_u8(L"C:\\Users\\Demo", "C:\\Users\\Demo",
+                                            L"C:\\Users\\Demo2\\Documents", child_u8, sizeof(child_u8)));
+
+    // Real NTFS alternate data stream (when supported on temp volume) must also be rejected by runas.
+    wchar_t ads_host[MAX_PATH], ads_path[MAX_PATH];
+    swprintf(ads_host, MAX_PATH, L"%ls\\ads_host.txt", tmp);
+    swprintf(ads_path, MAX_PATH, L"%ls\\ads_host.txt:evil.exe", tmp);
+    touch_file(ads_host);
+    HANDLE ah = CreateFileW(ads_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (ah != INVALID_HANDLE_VALUE) {
+        CloseHandle(ah);
+        assert(!sb_apps_win_test_is_runas_allowed(ads_path));
+    }
+    DeleteFileW(ads_host);
 
     // Overflow scoping.
     bool ad = false, fd = false, ff = false;

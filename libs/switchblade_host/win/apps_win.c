@@ -2052,7 +2052,14 @@ uint64_t switchblade_mac_kill_process(uint64_t host, uint64_t pid, uint64_t forc
     // Only signal a process this user may open; never a recycled PID owned by someone else.
     HANDLE probe = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target);
     if (!probe) return 0u;
+    wchar_t img[SB_WPATH] = {0};
+    DWORD sz = (DWORD)SB_WPATH;
+    bool got = QueryFullProcessImageNameW(probe, 0, img, &sz) != FALSE;
     CloseHandle(probe);
+    if (!got) return 0u;
+    if (sb_is_protected_process_name(img)) {
+        return (force == 0u && sb_is_explorer_name(img) && sb_close_app_ex(target, true) > 0) ? 1u : 0u;
+    }
     if (force != 0u) return sb_terminate_pid(target) ? 1u : 0u;
     int closed = sb_close_app(target);
     if (closed > 0) return 1u;
@@ -2158,6 +2165,7 @@ static bool sb_activate_aumid(const wchar_t *aumid, bool sync) {
 
 static bool sb_is_runas_target_allowed(const wchar_t *path) {
     if (!path || !sb_is_drive_abs_w(path)) return false;
+    if (wcschr(path + 2, L':') != NULL) return false;
     if (!sb_ends_i(path, L".exe") && !sb_ends_i(path, L".lnk") &&
         !sb_ends_i(path, L".msc") && !sb_ends_i(path, L".cpl")) return false;
     return sb_path_exists_w(path) && !sb_path_isdir_w(path);
@@ -2184,6 +2192,13 @@ static bool sb_launch_spec(const wchar_t *spec) {
 }
 
 #ifdef SB_APPS_OWNS_LAUNCHERS
+// Defined by panel_win.c; weak so standalone host_win_test and apps_win_test link without it.
+extern void switchblade_win_suppress_focus_restore(void) __attribute__((weak));
+
+static void sb_suppress_focus_restore(void) {
+    if (switchblade_win_suppress_focus_restore) switchblade_win_suppress_focus_restore();
+}
+
 // Trusted catalog/action entry point (untrusted URLs go through switchblade_mac_open_url, which
 // rejects switchblade-runas: via sb_scheme_denied). In src/host/host_desktop.blood,
 // app_url_path_allowed also blocks switchblade-runas: unless a caller explicitly opts in for a
@@ -2204,6 +2219,7 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
         sb_normalize_slashes(w);
         ok = sb_launch_spec(w) ? 1u : 0u;
     }
+    if (ok) sb_suppress_focus_restore();
     free(w);
     return ok;
 }
@@ -2278,6 +2294,7 @@ uint64_t switchblade_mac_open_url(const uint8_t *url, uint64_t url_len) {
     if (!w) return 0u;
     uint64_t ok = 0u;
     if (!sb_scheme_denied(w)) ok = sb_shell_exec(w, NULL, L"open", false) ? 1u : 0u;
+    if (ok) sb_suppress_focus_restore();
     free(w);
     return ok;
 }
@@ -2650,6 +2667,7 @@ uint64_t switchblade_mac_open_file_with(const uint8_t *file_path, uint64_t file_
     else if (_wcsicmp(a, L"switchblade:terminal") == 0) result = switchblade_win_open_terminal(f);
     else if (sb_http_url_w(f)) result = switchblade_win_open_url_with_app(f, a);
     else result = sb_open_document(f, a);
+    if (result) sb_suppress_focus_restore();
     free(f);
     free(a);
     return result;
@@ -2875,7 +2893,28 @@ typedef struct {
 typedef struct {
     DWORD pid;
     FILETIME created;
+    bool is_explorer;
 } SbQuitEntry;
+
+typedef struct {
+    DWORD pid;
+    bool found;
+} SbCabCheck;
+
+static BOOL CALLBACK sb_has_cabinet_cb(HWND hwnd, LPARAM lp) {
+    SbCabCheck *c = (SbCabCheck *)lp;
+    if (!sb_window_owned_by(hwnd, c->pid)) return TRUE;
+    if (!sb_is_cabinet_window(hwnd)) return TRUE;
+    if (!IsWindowVisible(hwnd) && !sb_hidden_has(hwnd)) return TRUE;
+    c->found = true;
+    return FALSE;
+}
+
+static bool sb_has_cabinet_window(DWORD pid) {
+    SbCabCheck c = { pid, false };
+    EnumWindows(sb_has_cabinet_cb, (LPARAM)&c);
+    return c.found;
+}
 
 int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, uint64_t op) {
     if (!sb_valid_utf8_arg(path_or_bid, len, 2048u)) return 0;
@@ -2886,6 +2925,10 @@ int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, 
     if (op == SB_APP_OP_QUIT_STATUS) {
         if (!quit_count || quit_len != len || memcmp(quit_spec, path_or_bid, quit_len) != 0) return 0;
         for (size_t i = 0; i < quit_count; i++) {
+            if (quitting[i].is_explorer) {
+                if (sb_has_cabinet_window(quitting[i].pid)) return 1;
+                continue;
+            }
             FILETIME created;
             int state = sb_quit_instance(quitting[i].pid, &created);
             if (state < 0) return 0;
@@ -3024,27 +3067,31 @@ int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, 
     }
     free(procs);
 
+    bool any_explorer = false;
+    for (size_t i = 0; i < nmatched; i++) if (matched[i].is_explorer) any_explorer = true;
     if (tracked) {
         quit_count = 0;
         if (!nmatched) { free(matched); return 3; }
-        bool any_explorer = false;
-        for (size_t i = 0; i < nmatched; i++) if (matched[i].is_explorer) any_explorer = true;
-        if (!any_explorer) {
-            if (len > sizeof(quit_spec)) { free(matched); return 0; }
-            if (nmatched > quit_cap) {
-                SbQuitEntry *nq = (SbQuitEntry *)realloc(quitting, nmatched * sizeof(SbQuitEntry));
-                if (!nq) { free(matched); return 0; }
-                quitting = nq;
-                quit_cap = nmatched;
-            }
-            for (size_t i = 0; i < nmatched; i++) {
-                quitting[i].pid = matched[i].pid;
-                if (sb_quit_instance(matched[i].pid, &quitting[i].created) != 1) { free(matched); return 0; }
-            }
-            quit_count = nmatched;
-            quit_len = (size_t)len;
-            memcpy(quit_spec, path_or_bid, quit_len);
+        if (len > sizeof(quit_spec)) { free(matched); return 0; }
+        if (nmatched > quit_cap) {
+            SbQuitEntry *nq = (SbQuitEntry *)realloc(quitting, nmatched * sizeof(SbQuitEntry));
+            if (!nq) { free(matched); return 0; }
+            quitting = nq;
+            quit_cap = nmatched;
         }
+        for (size_t i = 0; i < nmatched; i++) {
+            quitting[i].pid = matched[i].pid;
+            quitting[i].is_explorer = matched[i].is_explorer;
+            if (matched[i].is_explorer) {
+                memset(&quitting[i].created, 0, sizeof(quitting[i].created));
+            } else if (sb_quit_instance(matched[i].pid, &quitting[i].created) != 1) {
+                free(matched);
+                return 0;
+            }
+        }
+        quit_count = nmatched;
+        quit_len = (size_t)len;
+        memcpy(quit_spec, path_or_bid, quit_len);
         op = eff_op;
     }
 
@@ -3055,6 +3102,10 @@ int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, 
             if (sb_close_app_ex(matched[i].pid, matched[i].is_explorer) > 0) acted = 1;
         }
         free(matched);
+        if (tracked && any_explorer && acted == 0) {
+            quit_count = 0;
+            return 3;
+        }
         return acted;
     }
 
@@ -3749,7 +3800,7 @@ static uint64_t sb_uninstall_do_one(const wchar_t *item, wchar_t *first_err, siz
         return kb * 1024ull;
     }
     if (_wcsnicmp(item, L"ms-settings:", 12) == 0) {
-        if (!sb_shell_exec(item, NULL, L"open", false)) { *failed = true; return 0u; }
+        if (!sb_shell_exec_ex(item, NULL, L"open", NULL, false, true)) { *failed = true; return 0u; }
         return 0u;
     }
     if (wcslen(item) >= SB_WPATH) { *failed = true; return 0u; }
