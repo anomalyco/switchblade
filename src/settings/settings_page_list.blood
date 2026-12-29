@@ -57,8 +57,8 @@ priv fn settings_page_hit_row(page: SettingsPage, px: f32, py: f32) -> Option<u6
 /// `page` with its list scrolled to `y`.
 priv fn settings_page_scrolled(move page: SettingsPage, y: f32) -> SettingsPage {
     match move page {
-        SettingsPage.IgnoredApps { draft, note, items, scroll: _ } => SettingsPage.IgnoredApps { draft, note, items, scroll: y }
-        SettingsPage.IgnoredPatterns { draft, note, items, scroll: _ } => SettingsPage.IgnoredPatterns { draft, note, items, scroll: y }
+        SettingsPage.IgnoredApps { draft, note, items, scroll: _, undo } => SettingsPage.IgnoredApps { draft, note, items, scroll: y, undo }
+        SettingsPage.IgnoredPatterns { draft, note, items, scroll: _, undo } => SettingsPage.IgnoredPatterns { draft, note, items, scroll: y, undo }
         SettingsPage.AiModel { editor } => {
             let ed = editor
             ed.scroll = y

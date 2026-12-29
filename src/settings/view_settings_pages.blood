@@ -162,7 +162,7 @@ priv struct IgnoredPageCopy {
 }
 
 /// The shared ignore-list editor: the draft well on top, then the entries with a remove mark each.
-priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note: str, items: Vec<str>, scroll: f32, c: IgnoredPageCopy, toast: str, clip: ui.Rect) needs { TextMeasure } {
+priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note: str, items: Vec<str>, scroll: f32, can_undo: bool, c: IgnoredPageCopy, toast: str, clip: ui.Rect) needs { TextMeasure } {
     let total = items.len()
     let lv = ignored_list_viewport(total)
     let (start, shown) = slot_list_window(lv, scroll)
@@ -190,6 +190,7 @@ priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note
     }
     view_emit_slot_scrollbar(mut vs, lv, scroll, clip)
     let hints: Vec<FooterHint> = []
+    if can_undo { hints.push(FooterHint { label: "Undo", keys: ["⌘", "Z"] }) }
     if draft.len() == 0 && total > 0 { hints.push(FooterHint { label: "Remove Last", keys: ["⌫"] }) }
     hints.push(FooterHint { label: "Done", keys: ["⎋"] })
     hints.push(FooterHint { label: "Add", keys: ["↵"], primary: true })
@@ -285,8 +286,8 @@ priv fn render_settings_password_page(mut vs: LauncherViewState, draft: str, has
 priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage, toast: str, full_clip: ui.Rect, glass: GlassConfig) needs { TextMeasure } {
     match page {
         SettingsPage.None => ()
-        SettingsPage.IgnoredApps { draft, note, items, scroll } => render_settings_ignored_page(
-            mut vs, draft, note, items, scroll,
+        SettingsPage.IgnoredApps { draft, note, items, scroll, undo } => render_settings_ignored_page(
+            mut vs, draft, note, items, scroll, undo.len() > 0,
             IgnoredPageCopy {
                 title: "Ignored Apps",
                 symbol: "hand.raised.slash",
@@ -300,8 +301,8 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
             },
             toast, full_clip,
         )
-        SettingsPage.IgnoredPatterns { draft, note, items, scroll } => render_settings_ignored_page(
-            mut vs, draft, note, items, scroll,
+        SettingsPage.IgnoredPatterns { draft, note, items, scroll, undo } => render_settings_ignored_page(
+            mut vs, draft, note, items, scroll, undo.len() > 0,
             IgnoredPageCopy {
                 title: "Ignored Patterns",
                 symbol: "text.badge.xmark",

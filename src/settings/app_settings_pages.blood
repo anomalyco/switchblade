@@ -8,6 +8,8 @@ namespace switchblade
 priv const OC_PASSWORD_MAX: u64 = 256
 /// Longest ignore-list draft, in bytes.
 priv const SETTINGS_IGNORED_DRAFT_MAX: u64 = 128
+/// Maximum removed ignore-list entries retained for undo while a page stays open.
+priv const SETTINGS_IGNORED_UNDO_MAX: u64 = 64
 
 /// Open glass tuning: Windows selects Settings › Appearance › Backdrop, macOS toggles the native Knobs HUD.
 priv fn app_open_glass_settings(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle) needs { AppServices, std.sys.Clock } {
@@ -113,15 +115,28 @@ priv fn app_ignored_page_show_newest(mut st: LauncherState) {
     app_settings_page_scroll_to(mut st, lv.max_scroll())
 }
 
-/// Redraw the open ignore-list editor with `draft`, `note` and the list as the overrides now hold it.
-priv fn app_ignored_page_set(mut st: LauncherState, draft: str, note: str) {
+/// The open ignore-list editor's undo stack, or empty when another page (or none) shows.
+priv fn settings_ignored_undo(st: LauncherState) -> Vec<str> {
+    match st.panel.settings.page {
+        SettingsPage.IgnoredApps { undo, .. } | SettingsPage.IgnoredPatterns { undo, .. } => undo.clone()
+        _ => []
+    }
+}
+
+priv fn app_ignored_page_put(mut st: LauncherState, draft: str, note: str, move undo: Vec<str>) {
     let scroll: f32 = if settings_page_list(st.panel.settings.page) is .Some((_, y)) { y } else { 0.0 }
     if st.panel.settings.page is SettingsPage.IgnoredApps { .. } {
-        st.panel.settings.page = SettingsPage.IgnoredApps { draft: draft.clone(), note: note.clone(), items: st.overrides.clip_ignore.clone(), scroll }
+        st.panel.settings.page = SettingsPage.IgnoredApps { draft: draft.clone(), note: note.clone(), items: st.overrides.clip_ignore.clone(), scroll, undo }
     } else if st.panel.settings.page is SettingsPage.IgnoredPatterns { .. } {
-        st.panel.settings.page = SettingsPage.IgnoredPatterns { draft: draft.clone(), note: note.clone(), items: st.overrides.ignored_patterns.clone(), scroll }
+        st.panel.settings.page = SettingsPage.IgnoredPatterns { draft: draft.clone(), note: note.clone(), items: st.overrides.ignored_patterns.clone(), scroll, undo }
     }
     st.dirty = true
+}
+
+/// Redraw the open ignore-list editor with `draft`, `note` and the list as the overrides now hold it.
+priv fn app_ignored_page_set(mut st: LauncherState, draft: str, note: str) {
+    let undo = settings_ignored_undo(st)
+    app_ignored_page_put(mut st, draft, note, move undo)
 }
 
 /// Persist overrides after an ignore-list edit; demo and headless runs keep them in memory.
@@ -144,34 +159,68 @@ priv fn app_ignored_page_commit(mut st: LauncherState) needs { Store } {
     }
 }
 
-/// Remove entry `idx` of the open ignore list, keeping the draft.
-priv fn app_ignored_page_remove(mut st: LauncherState, idx: u64) needs { Store } {
+/// Remove entry `idx` of the open ignore list, keeping the draft and saving it for undo.
+priv fn app_ignored_page_remove(mut st: LauncherState, idx: u64, now_ns: u64) needs { Store } {
     let d = settings_ignored_draft(st) ?? return ()
-    if st.panel.settings.page is SettingsPage.IgnoredApps { .. } {
+    let removed: Option<str> = if st.panel.settings.page is SettingsPage.IgnoredApps { .. } {
         if idx < st.overrides.clip_ignore.len() {
             let raw = st.overrides.clip_ignore[idx].clone()
-            let _ = OverrideStore.unignore_clip_source(mut st.overrides, raw)
-        }
+            if OverrideStore.unignore_clip_source(mut st.overrides, raw) { .Some(raw) } else { .None }
+        } else { .None }
     } else if idx < st.overrides.ignored_patterns.len() {
         let raw = st.overrides.ignored_patterns[idx].clone()
-        let _ = OverrideStore.unignore_clip_pattern(mut st.overrides, raw)
-    }
+        if OverrideStore.unignore_clip_pattern(mut st.overrides, raw) { .Some(raw) } else { .None }
+    } else { .None }
+    let entry = removed ?? return ()
+    let undo = settings_ignored_undo(st)
+    if undo.len() >= SETTINGS_IGNORED_UNDO_MAX { let _ = (try undo.remove(0)).ok() }
+    undo.push(entry.clone())
     app_save_ignored(st)
-    app_ignored_page_set(mut st, d, "")
+    app_ignored_page_put(mut st, d, "", move undo)
+    app_set_toast(mut st, "Removed $entry · ${st.platform.mod_symbol()}Z to undo", now_ns)
 }
 
-/// Backspace in an ignore-list editor: trim the draft, or drop the last entry when it is empty.
-priv fn app_ignored_page_backspace(mut st: LauncherState) needs { Store } {
+/// Restore the most recently removed entry on the open ignore list (⌘Z / Ctrl+Z).
+priv fn app_ignored_page_undo(mut st: LauncherState, now_ns: u64) needs { Store } {
+    let d = settings_ignored_draft(st) ?? return ()
+    let undo = settings_ignored_undo(st)
+    if undo.len() == 0 { return () }
+    let apps = st.panel.settings.page is SettingsPage.IgnoredApps { .. }
+    while undo.len() > 0 {
+        let entry = undo.pop() ?? break
+        let already = if apps { st.overrides.clip_ignore_set.contains(entry) } else { st.overrides.ignored_patterns.contains(entry) }
+        if already { continue }
+        let added = if apps {
+            OverrideStore.ignore_clip_source(mut st.overrides, entry)
+        } else {
+            OverrideStore.ignore_clip_pattern(mut st.overrides, entry)
+        }
+        if added {
+            app_save_ignored(st)
+            app_ignored_page_put(mut st, d, "", move undo)
+            app_ignored_page_show_newest(mut st)
+            app_set_toast(mut st, "Restored $entry", now_ns)
+            return ()
+        }
+        undo.push(entry)
+        app_ignored_page_put(mut st, d, "Ignore list is full (64 max)", move undo)
+        return ()
+    }
+    app_ignored_page_put(mut st, d, "", move undo)
+}
+
+/// Backspace in an ignore-list editor: trim the draft, or drop the last entry on a fresh press when empty.
+priv fn app_ignored_page_backspace(mut st: LauncherState, is_repeat: bool, now_ns: u64) needs { Store } {
     let d = settings_ignored_draft(st) ?? return ()
     if d.len() > 0 {
         app_ignored_page_set(mut st, d[0..utf8_floor(d, d.len() - 1)].clone(), "")
-    } else {
+    } else if !is_repeat {
         let total: u64 = match st.panel.settings.page {
             SettingsPage.IgnoredApps { items, .. } | SettingsPage.IgnoredPatterns { items, .. } => items.len()
             _ => 0
         }
         if total > 0 {
-            app_ignored_page_remove(mut st, total - 1)
+            app_ignored_page_remove(mut st, total - 1, now_ns)
             app_ignored_page_show_newest(mut st)
         }
     }
@@ -244,13 +293,16 @@ priv fn app_settings_page_key(mut st: LauncherState, host: HostHandle, key: u32,
     match st.panel.settings.page {
         SettingsPage.None => ()
         SettingsPage.IgnoredApps { .. } | SettingsPage.IgnoredPatterns { .. } => {
+            let m = KeyMods.from_bits(mods)
             if key == KEY_ESCAPE {
                 app_close_settings_page(mut st)
             } else if key == KEY_RETURN {
                 app_ignored_page_commit(mut st)
             } else if key == KEY_BACKSPACE {
-                app_ignored_page_backspace(mut st)
-            } else if (mods & MOD_CMD) != 0 && key == 'v' {
+                app_ignored_page_backspace(mut st, (mods & MOD_REPEAT) != 0, now_ns)
+            } else if m.only_cmd() && key == 'z' {
+                app_ignored_page_undo(mut st, now_ns)
+            } else if m.cmd && key == 'v' {
                 let pasted = std.text.trim(host_read_paste_line(host))
                 if pasted.len() > 0 && settings_ignored_draft(st) is .Some(d) {
                     app_ignored_page_set(mut st, draft_append_capped(d, pasted, SETTINGS_IGNORED_DRAFT_MAX), "")
@@ -300,7 +352,7 @@ priv fn app_settings_page_click(mut st: LauncherState, host: HostHandle, px: f32
         SettingsPage.IgnoredApps { items, scroll, .. } | SettingsPage.IgnoredPatterns { items, scroll, .. } => {
             let total = items.len()
             let (start, _) = slot_list_window(ignored_list_viewport(total), scroll)
-            if hit_test_settings_ignored_remove(px, py, total) is .Some(vi) { app_ignored_page_remove(mut st, start + vi) }
+            if hit_test_settings_ignored_remove(px, py, total) is .Some(vi) { app_ignored_page_remove(mut st, start + vi, now_ns) }
         }
         SettingsPage.OpenCodeUrl { editor } => app_oc_url_click(mut st, editor.clone(), px, py)
         SettingsPage.AiModel { editor } => app_ai_model_click(mut st, editor.clone(), px, py, now_ns)

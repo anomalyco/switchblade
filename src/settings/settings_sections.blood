@@ -96,10 +96,10 @@ pub enum SettingsPage {
     None,
     /// The ignored-apps editor: the bundle ID or name being typed, why the last add was refused, and a
     /// snapshot of the ignore list so the renderer needs no launcher state.
-    IgnoredApps { draft: str, note: str, items: Vec<str>, scroll: f32 = 0.0 },
+    IgnoredApps { draft: str, note: str, items: Vec<str>, scroll: f32 = 0.0, undo: Vec<str> = [] },
     /// The ignored-patterns editor: the wildcard or substring being typed, the refusal note, and a
     /// snapshot of `OverrideStore.ignored_patterns`.
-    IgnoredPatterns { draft: str, note: str, items: Vec<str>, scroll: f32 = 0.0 },
+    IgnoredPatterns { draft: str, note: str, items: Vec<str>, scroll: f32 = 0.0, undo: Vec<str> = [] },
     /// The OpenCode server password editor: the masked draft being typed, whether a password is already
     /// stored, and why the last save was refused. The draft is drawn and reported only as bullets.
     /// The OpenCode server URL editor (never reads the clipboard on open or Return).
