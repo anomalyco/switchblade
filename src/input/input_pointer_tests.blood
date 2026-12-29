@@ -170,13 +170,14 @@ test "search-field click respects UTF-8 boundaries, horizontal scroll, scope pil
                 // "café ☕": c(0..10) a(10..20) f(20..30) é(30..46, bytes 3..5) ' '(46..56, 5..6) ☕(56..72, 6..9).
                 app_set_query_plain(mut st, "café ☕")
                 app_sync_query_metrics(mut st, host)
+                // Space unrelated single clicks past the 500 ms multi-click window.
                 app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 37.0, 28.0, 0, 100)
                 assert st.input.query_cursor == 3
-                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 39.0, 28.0, 0, 110)
+                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 39.0, 28.0, 0, 1_000_000_100)
                 assert st.input.query_cursor == 5
-                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 63.0, 28.0, 0, 120)
+                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 63.0, 28.0, 0, 2_000_000_100)
                 assert st.input.query_cursor == 6
-                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 65.0, 28.0, 0, 130)
+                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 65.0, 28.0, 0, 3_000_000_100)
                 assert st.input.query_cursor == 9
 
                 // Long scrolled query (100 ASCII chars = 1000 pt > input_w).

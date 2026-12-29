@@ -283,3 +283,226 @@ test "text drag works in Settings sub-view fields and cancels cleanly on blur, h
         }
     }
 }
+
+priv fn td_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, x: f32, y: f32, mods: u32, t_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    app_dispatch_event(mut st, mut vs, host, td_ptr(4, x, y, mods), t_ns)
+    app_dispatch_event(mut st, mut vs, host, td_ptr(5, x, y, mods), t_ns + 10_000_000)
+}
+
+test "ti_word_bounds handles words, whitespace, punctuation, UTF-8, and end-of-text" {
+    assert ti_word_bounds("", 0) == (0, 0)
+    assert ti_word_bounds("purple elephant", 0) == (0, 6)
+    assert ti_word_bounds("purple elephant", 5) == (0, 6)
+    assert ti_word_bounds("purple elephant", 6) == (6, 7)
+    assert ti_word_bounds("purple elephant", 7) == (7, 15)
+    assert ti_word_bounds("purple elephant", 10) == (7, 15)
+    assert ti_word_bounds("purple elephant", 15) == (7, 15)
+    assert ti_word_bounds("purple elephant", 99) == (7, 15)
+    assert ti_word_bounds("a   b", 1) == (1, 4)
+    assert ti_word_bounds("a   b", 2) == (1, 4)
+    assert ti_word_bounds("foo_1--bar", 3) == (0, 5)
+    assert ti_word_bounds("foo_1--bar", 5) == (5, 7)
+    assert ti_word_bounds("foo_1--bar", 6) == (5, 7)
+    assert ti_word_bounds("foo_1--bar", 7) == (7, 10)
+    // "café ☕": "café" is bytes 0..5 ('é' is 3..5), ' ' is 5..6, "☕" is 6..9.
+    assert ti_word_bounds("café ☕", 3) == (0, 5)
+    assert ti_word_bounds("café ☕", 4) == (0, 5)
+    assert ti_word_bounds("café ☕", 5) == (5, 6)
+    assert ti_word_bounds("café ☕", 6) == (6, 9)
+    assert ti_word_bounds("café ☕", 9) == (6, 9)
+}
+
+test "double-click selects a word, triple-click selects all, and 4th click collapses (#410)" {
+    provide { std.sys.Host, AppTest } {
+        provide { CaretPanelStore() } {
+            provide { CaretPanelSpy } {
+                let host = HostHandle { raw: 0 }
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, true)
+                st.visible = true
+                st.platform = Platform.MacOS
+                st.overrides.labs_focused_search = false
+
+                // Exact #410 repro: "purple elephant" (10 pt/char in CaretPanelSpy).
+                app_set_query_plain(mut st, "purple elephant")
+                app_sync_query_metrics(mut st, host)
+                td_render_root(mut vs, st, 1_000_000_000)
+                let ex = SPINE_X + 101.0 // inside "elephant" (70..150 pt)
+                let t0: u64 = 1_000_000_000
+
+                // Click 1 places caret.
+                td_click(mut st, mut vs, host, ex, 28.0, 0, t0)
+                assert st.input.query_anchor == 10 && st.input.query_cursor == 10 && !st.input.query_sel_all
+
+                // Click 2 selects "elephant" (7..15).
+                td_click(mut st, mut vs, host, ex, 28.0, 0, t0 + 150_000_000)
+                assert st.input.query_anchor == 7 && st.input.query_cursor == 15 && !st.input.query_sel_all
+                assert ti_selected_text(st.query, st.input.query_cursor, st.input.query_anchor) == "elephant"
+                assert st.input.query_sel_x0 == 70.0 && st.input.query_sel_x1 == 150.0
+                td_render_root(mut vs, st, t0 + 160_000_000)
+                assert build_ui_snapshot(st, vs).audit_warnings.len() == 0
+
+                // Click 3 selects "purple elephant" (0..15) and sets query_sel_all; jitter keeps all selected.
+                app_dispatch_event(mut st, mut vs, host, td_ptr(4, ex, 28.0, 0), t0 + 300_000_000)
+                assert st.input.query_anchor == 0 && st.input.query_cursor == 15 && st.input.query_sel_all
+                app_dispatch_event(mut st, mut vs, host, td_ptr(3, ex + 2.0, 28.0, 0), t0 + 305_000_000)
+                assert st.input.query_anchor == 0 && st.input.query_cursor == 15 && st.input.query_sel_all
+                app_dispatch_event(mut st, mut vs, host, td_ptr(3, SPINE_X + 20.0, 28.0, 0), t0 + 308_000_000)
+                assert st.input.query_anchor == 0 && st.input.query_cursor == 15 && st.input.query_sel_all
+                app_dispatch_event(mut st, mut vs, host, td_ptr(5, ex, 28.0, 0), t0 + 310_000_000)
+                td_render_root(mut vs, st, t0 + 320_000_000)
+                assert build_ui_snapshot(st, vs).audit_warnings.len() == 0
+
+                // Fresh 1 -> 2 -> 3 -> 4 cycle: 4th click collapses back to a single caret.
+                let t1: u64 = 3_000_000_000
+                td_click(mut st, mut vs, host, ex, 28.0, 0, t1)
+                td_click(mut st, mut vs, host, ex, 28.0, 0, t1 + 100_000_000)
+                td_click(mut st, mut vs, host, ex, 28.0, 0, t1 + 200_000_000)
+                assert st.input.query_anchor == 0 && st.input.query_cursor == 15 && st.input.query_sel_all
+                td_click(mut st, mut vs, host, ex, 28.0, 0, t1 + 300_000_000)
+                assert st.input.query_anchor == 10 && st.input.query_cursor == 10 && !st.input.query_sel_all
+
+                // Double-click "elephant" + type 'x' -> "purple x".
+                let t2: u64 = 5_000_000_000
+                td_click(mut st, mut vs, host, ex, 28.0, 0, t2)
+                td_click(mut st, mut vs, host, ex, 28.0, 0, t2 + 120_000_000)
+                app_dispatch_event(mut st, mut vs, host, td_text('x'), t2 + 150_000_000)
+                assert st.query == "purple x" && st.input.query_cursor == 8 && st.input.query_anchor == 8
+
+                // Double-click with 1-2 pt jitter (even across a glyph midpoint) keeps "elephant" selected,
+                // and dragging further extends selection by word in both directions.
+                app_set_query_plain(mut st, "purple elephant")
+                app_sync_query_metrics(mut st, host)
+                let t3: u64 = 7_000_000_000
+                let edge_x = SPINE_X + 66.0 // just right of space midpoint 65 -> pos 7 ("elephant")
+                td_click(mut st, mut vs, host, edge_x, 28.0, 0, t3)
+                app_dispatch_event(mut st, mut vs, host, td_ptr(4, edge_x, 28.0, 0), t3 + 100_000_000)
+                assert st.input.query_anchor == 7 && st.input.query_cursor == 15
+                st.dirty = false
+                app_dispatch_event(mut st, mut vs, host, td_ptr(3, edge_x - 2.0, 29.0, 0), t3 + 110_000_000)
+                assert !st.dirty && st.input.query_anchor == 7 && st.input.query_cursor == 15
+                // Drag left into "purple" -> selects whole "purple elephant" with backward anchor 15.
+                app_dispatch_event(mut st, mut vs, host, td_ptr(3, SPINE_X + 21.0, 28.0, 0), t3 + 120_000_000)
+                assert st.input.query_anchor == 15 && st.input.query_cursor == 0 && st.input.query_sel_all
+                // Drag back inside "elephant" -> snaps back to "elephant".
+                app_dispatch_event(mut st, mut vs, host, td_ptr(3, SPINE_X + 101.0, 28.0, 0), t3 + 130_000_000)
+                assert st.input.query_anchor == 7 && st.input.query_cursor == 15 && !st.input.query_sel_all
+                app_dispatch_event(mut st, mut vs, host, td_ptr(5, SPINE_X + 101.0, 28.0, 0), t3 + 140_000_000)
+
+                // Double-click "purple" and drag right into "elephant".
+                let t4: u64 = 9_000_000_000
+                td_click(mut st, mut vs, host, SPINE_X + 21.0, 28.0, 0, t4)
+                app_dispatch_event(mut st, mut vs, host, td_ptr(4, SPINE_X + 21.0, 28.0, 0), t4 + 100_000_000)
+                assert st.input.query_anchor == 0 && st.input.query_cursor == 6
+                app_dispatch_event(mut st, mut vs, host, td_ptr(3, SPINE_X + 91.0, 28.0, 0), t4 + 110_000_000)
+                assert st.input.query_anchor == 0 && st.input.query_cursor == 15 && st.input.query_sel_all
+                app_dispatch_event(mut st, mut vs, host, td_ptr(5, SPINE_X + 91.0, 28.0, 0), t4 + 120_000_000)
+
+                // Double-click past the end of text selects the trailing word "elephant".
+                let t5: u64 = 11_000_000_000
+                td_click(mut st, mut vs, host, SPINE_X + 250.0, 28.0, 0, t5)
+                td_click(mut st, mut vs, host, SPINE_X + 250.0, 28.0, 0, t5 + 100_000_000)
+                assert st.input.query_anchor == 7 && st.input.query_cursor == 15
+
+                // Double-click on whitespace, punctuation, and UTF-8 word.
+                app_set_query_plain(mut st, "a  --café")
+                app_sync_query_metrics(mut st, host)
+                let t6: u64 = 13_000_000_000
+                td_click(mut st, mut vs, host, SPINE_X + 12.0, 28.0, 0, t6)
+                td_click(mut st, mut vs, host, SPINE_X + 12.0, 28.0, 0, t6 + 100_000_000)
+                assert ti_selected_text(st.query, st.input.query_cursor, st.input.query_anchor) == "  "
+                td_click(mut st, mut vs, host, SPINE_X + 32.0, 28.0, 0, t6 + 1_000_000_000)
+                td_click(mut st, mut vs, host, SPINE_X + 32.0, 28.0, 0, t6 + 1_100_000_000)
+                assert ti_selected_text(st.query, st.input.query_cursor, st.input.query_anchor) == "--"
+                td_click(mut st, mut vs, host, SPINE_X + 82.0, 28.0, 0, t6 + 2_000_000_000)
+                td_click(mut st, mut vs, host, SPINE_X + 82.0, 28.0, 0, t6 + 2_100_000_000)
+                assert ti_selected_text(st.query, st.input.query_cursor, st.input.query_anchor) == "café"
+                assert CaretPanelControl.drags() == 0
+            }
+        }
+    }
+}
+
+test "multi-click resets on >500 ms gap, >4 pt slop, Shift, outside click, and works in Settings fields" {
+    provide { std.sys.Host, AppTest } {
+        provide { CaretPanelStore() } {
+            provide { CaretPanelSpy } {
+                let host = HostHandle { raw: 0 }
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, true)
+                st.visible = true
+                st.overrides.labs_focused_search = false
+                app_set_query_plain(mut st, "purple elephant")
+                app_sync_query_metrics(mut st, host)
+                td_render_root(mut vs, st, 1_000_000_000)
+                let ex = SPINE_X + 101.0
+
+                // >500 ms gap resets to single click.
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 1_000_000_000)
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 1_500_000_001)
+                assert st.input.query_anchor == 10 && st.input.query_cursor == 10
+
+                // >4 pt horizontal or vertical distance resets to single click.
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 3_000_000_000)
+                td_click(mut st, mut vs, host, ex + 5.0, 28.0, 0, 3_100_000_000)
+                assert st.input.query_anchor == 11 && st.input.query_cursor == 11
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 4_000_000_000)
+                td_click(mut st, mut vs, host, ex, 33.0, 0, 4_100_000_000)
+                assert st.input.query_anchor == 10 && st.input.query_cursor == 10
+
+                // Duplicate or zero timestamps do not synthesize a double-click.
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 5_000_000_000)
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 5_000_000_000)
+                assert st.input.query_anchor == 10 && st.input.query_cursor == 10
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 0)
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 0)
+                assert st.input.query_anchor == 10 && st.input.query_cursor == 10
+
+                // Shift+click extends selection and clears the multi-click sequence.
+                td_click(mut st, mut vs, host, SPINE_X + 21.0, 28.0, 0, 6_000_000_000)
+                td_click(mut st, mut vs, host, ex, 28.0, MOD_SHIFT, 6_100_000_000)
+                assert st.input.query_anchor == 2 && st.input.query_cursor == 10 && vs.text_click is .None
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 6_200_000_000)
+                assert st.input.query_anchor == 10 && st.input.query_cursor == 10
+
+                // Clicking outside the text field clears the multi-click sequence.
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 7_000_000_000)
+                assert vs.text_click is .Some
+                td_click(mut st, mut vs, host, 10.0, PANEL_H - 10.0, 0, 7_050_000_000)
+                assert vs.text_click is .None
+                td_click(mut st, mut vs, host, ex, 28.0, 0, 7_100_000_000)
+                assert st.input.query_anchor == 10 && st.input.query_cursor == 10
+
+                // Settings sub-view fields: IgnoredApps (0), IgnoredPatterns (1), Applications (2), Currency (3).
+                for kind: u64 in 0..4 {
+                    let svs = LauncherViewState.new()
+                    let sst = apps_state(OverrideStore.new())
+                    sst.visible = true
+                    sc_open(mut sst, kind)
+                    sc_type(mut sst, mut svs, host, "alpha beta", 100)
+                    assert tabs_snapshot(mut svs, sst).audit_warnings.len() == 0
+                    let (lx, my) = sc_field_origin(sst, svs)
+                    let size_pt = if kind < 2 { TYPE_LABEL } else { TYPE_SEARCH }
+                    let beta_x = lx + view_text_w("alpha be", size_pt, 0)
+                    let ts: u64 = 1_000_000_000
+                    td_click(mut sst, mut svs, host, beta_x, my, 0, ts)
+                    assert sc_edit(sst) == ("alpha beta", 8, 8)
+                    td_click(mut sst, mut svs, host, beta_x, my, 0, ts + 100_000_000)
+                    assert sc_edit(sst) == ("alpha beta", 10, 6)
+                    provide { TextMeasure.Proportional } {
+                        td_render_root(mut svs, sst, ts + 120_000_000)
+                        assert build_ui_snapshot(sst, svs).audit_warnings.len() == 0
+                    }
+                    td_click(mut sst, mut svs, host, beta_x, my, 0, ts + 200_000_000)
+                    assert sc_edit(sst) == ("alpha beta", 10, 0)
+                    provide { TextMeasure.Proportional } {
+                        td_render_root(mut svs, sst, ts + 220_000_000)
+                        assert build_ui_snapshot(sst, svs).audit_warnings.len() == 0
+                    }
+                    td_click(mut sst, mut svs, host, beta_x, my, 0, ts + 300_000_000)
+                    assert sc_edit(sst) == ("alpha beta", 8, 8)
+                }
+            }
+        }
+    }
+}

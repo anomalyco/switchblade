@@ -406,6 +406,7 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
 }
 
 priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    vs.text_click = .None
     let m = KeyMods.from_bits(mods)
     // On Windows MOD_CTRL is the physical Windows key; never fire macOS/Emacs ctrl bindings for it.
     if st.platform.is_windows() && m.ctrl && !m.cmd { return () }
@@ -474,6 +475,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
 }
 
 priv fn app_handle_text(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ch: i32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    vs.text_click = .None
     if st.mode is ViewMode.Storage && st.storage.cleanup.reviewing { return }
     if ch >= ' ' {
         let _ = app_pin_drag_key(mut st, mut vs, ch.to_u32(), now_ns)

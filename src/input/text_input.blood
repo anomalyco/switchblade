@@ -316,14 +316,15 @@ priv fn app_query_caret_at(st: LauncherState, host: HostHandle, r: ui.Rect, px: 
 
 /// Place (or with Shift, extend) the search-field caret when clicking a non-empty `st.query` bar,
 /// and begin a pointer drag selection anchored at the resulting selection anchor.
-priv fn app_try_query_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, mods: u32) -> bool needs { Panel, TextMeasure } {
+priv fn app_try_query_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, mods: u32, now_ns: u64) -> bool needs { Panel, TextMeasure } {
     if st.query.len() == 0 { return false }
     let .Some(r) = query_search_rect(st, vs) else { return false }
     let hit = ui.Rect.new(r.x - 6.0, r.y - 2.0, r.w + 6.0, r.h + 4.0)
     if !hit_test_rect(hit, 0.0, px, py) { return false }
-    let target = app_query_caret_at(st, host, r, px)
-    let _ = app_commit_query_move(mut st, host, target, (mods & MOD_SHIFT) != 0)
-    app_text_drag_start(st, mut vs, TextDragTarget.Query, st.input.query_anchor)
+    let pos = app_query_caret_at(st, host, r, px)
+    let (nc, na) = app_text_click(st, mut vs, TextDragTarget.Query, st.query, st.input.query_cursor, st.input.query_anchor, pos, px, py, mods, now_ns)
+    st.input.query_anchor = na
+    let _ = app_commit_query_move(mut st, host, nc, true)
     true
 }
 

@@ -687,6 +687,7 @@ priv fn render_launcher(
         view_emit_actions_popover(mut vs, st.overlay.actions, full_clip)
     }
     if vs.text_drag is .Some && !app_text_drag_valid(st, vs) { vs.text_drag = .None }
+    if vs.text_click is .Some(c) && !app_text_target_matches(st, c.target, c.mode, c.settings_tab) { vs.text_click = .None }
     let sb_fading = !options.headless && !vs.hover_scrollbar && (vs.sb_drag is .None) && scrollbar_animating(st.input.scroll_last_ns, t_ns)
     vs.any_active = vs.any_active || body_moving || pop_moving || sb_fading || panel_moving || mode_moving
 }

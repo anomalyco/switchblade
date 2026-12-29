@@ -137,9 +137,10 @@ test "all four Settings text fields support #383 repro, word/line editing, copy/
                     assert tabs_snapshot(mut vs, st).audit_warnings.len() == 0
                     let (cx, cy) = sc_field_origin(st, vs)
                     // 'é' spans bytes 3..5 -> 21..35 pt (midpoint 28 pt).
+                    // Space unrelated single clicks past the 500 ms multi-click window.
                     app_handle_mouse_down(mut st, mut vs, host, cx + 26.0, cy, 0, 520)
                     assert sc_edit(st) == ("café", 3, 3)
-                    app_handle_mouse_down(mut st, mut vs, host, cx + 30.0, cy, 0, 530)
+                    app_handle_mouse_down(mut st, mut vs, host, cx + 30.0, cy, 0, 1_000_000_520)
                     assert sc_edit(st) == ("café", 5, 5)
                     app_handle_mouse_down(mut st, mut vs, host, cx + 8.0, cy, MOD_SHIFT, 540)
                     assert sc_edit(st) == ("café", 1, 5)

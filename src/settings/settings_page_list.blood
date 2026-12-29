@@ -166,17 +166,17 @@ priv fn app_settings_page_search_key(mut st: LauncherState, host: HostHandle, ke
 
 /// Place (or with Shift, extend) the caret in a searchable Settings sub-view's header field.
 /// Empty fields return false so clicking the blank header still drags the panel.
-priv fn app_try_settings_page_search_click(mut st: LauncherState, mut vs: LauncherViewState, px: f32, py: f32, mods: u32) -> bool needs { TextMeasure } {
+priv fn app_try_settings_page_search_click(mut st: LauncherState, mut vs: LauncherViewState, px: f32, py: f32, mods: u32, now_ns: u64) -> bool needs { TextMeasure } {
     if !settings_has_page(st) { return false }
     let (query, caret, anchor) = settings_page_query_edit(st.panel.settings.page) ?? return false
     if query.len() == 0 { return false }
     let .Some(r) = vs.mode_search else { return false }
     let hit = ui.Rect.new(r.x - 6.0, r.y - 2.0, r.w + 6.0, r.h + 4.0)
     if !hit_test_rect(hit, 0.0, px, py) { return false }
-    let target = ti_field_caret_at(query, caret, r.x, r.w, px, TYPE_SEARCH)
-    let (nc, na) = ti_move(query, caret, anchor, target, (mods & MOD_SHIFT) != 0)
+    let pos = ti_field_caret_at(query, caret, r.x, r.w, px, TYPE_SEARCH)
+    let field = TextDragTarget.SettingsSearch { kind: settings_page_kind(st.panel.settings.page) }
+    let (nc, na) = app_text_click(st, mut vs, field, query, caret, anchor, pos, px, py, mods, now_ns)
     app_settings_page_set_caret(mut st, nc, na)
-    app_text_drag_start(st, mut vs, TextDragTarget.SettingsSearch { kind: settings_page_kind(st.panel.settings.page) }, na)
     true
 }
 
