@@ -225,3 +225,36 @@ test "CSPRNG password and UUIDv4 generators have zero modulo bias, same-now_s un
         }
     }
 }
+
+test "url decode and url encode yield to explicit inline transforms while plain url still encodes" {
+    assert eval_devtools_memo("url decode a%20b", 1700000000, DevToolMemo {}) is .None
+    assert eval_devtools_memo("url encode a b", 1700000000, DevToolMemo {}) is .None
+    assert eval_devtools_memo("URL  DECODE  a%20b", 1700000000, DevToolMemo {}) is .None
+    assert eval_devtools_memo("url a b", 1700000000, DevToolMemo {}) is .Some(DevToolAnswer { copy_text: "a%20b", .. })
+    assert eval_devtools_memo("url decode", 1700000000, DevToolMemo {}) is .Some(DevToolAnswer { copy_text: "decode", .. })
+
+    let ctx1 = RootQueryContext { now_s: 1700000000, limit: 1 }
+    let dec = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], [], [], [], [], [], UsageStore.new(), OverrideStore.new(), "url decode a%20b", SearchScope.Root, ctx1)
+    assert dec.len() == 1 && dec[0].copy_text == "a b"
+
+    let enc = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], [], [], [], [], [], UsageStore.new(), OverrideStore.new(), "url encode a b", SearchScope.Root, RootQueryContext { now_s: 1700000000, limit: 1 })
+    assert enc.len() == 1 && enc[0].copy_text == "a%20b"
+
+    let plain = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], [], [], [], [], [], UsageStore.new(), OverrideStore.new(), "url a b", SearchScope.Root, RootQueryContext { now_s: 1700000000, limit: 1 })
+    assert plain.len() == 1 && plain[0].copy_text == "a%20b"
+}
+
+test "JSON search preview preserves spaces inside quoted strings and collapses outer whitespace" {
+    let a = eval_devtools_memo("{\"a b\":1,\"a  b\":2}", 1700000000, DevToolMemo {})
+    let b = eval_devtools_memo("{\"a  b\":1,\"a b\":2}", 1700000000, DevToolMemo {})
+    assert a is .Some(DevToolAnswer { title: "{\"a b\":1,\"a  b\":2}", .. })
+    assert b is .Some(DevToolAnswer { title: "{\"a  b\":1,\"a b\":2}", .. })
+
+    let spaced = eval_devtools_memo("{\n  \"a  b\" :  1,\n  \"c\\\"  d\": \"x   y\",\n  \"e\\\\\":   2\n}", 1700000000, DevToolMemo {})
+    assert spaced is .Some(DevToolAnswer { title: "{ \"a  b\" : 1, \"c\\\"  d\": \"x   y\", \"e\\\\\": 2 }", .. })
+
+    let long_val = std.text.repeat("é", 80)
+    let long_prev = json_make_preview("{\"k\":\"$long_val\"}")
+    assert long_prev.len() <= CLIP_PREVIEW_MAX_BYTES && long_prev.ends_with("…")
+    assert std.bytes.is_valid_utf8(long_prev)
+}

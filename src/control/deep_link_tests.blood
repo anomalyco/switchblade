@@ -293,6 +293,18 @@ test "view deep links pre-fill query locally without auto-submitting or scheduli
         assert st.live.stocks.active_symbol == ""
         assert st.live.plugin_root.inline_due_ns == 0
 
+        // Root search for uuid/uuid4/guid seeds the local CSPRNG memo so the UUID row appears immediately.
+        for q in ["uuid", "uuid4", "guid"] {
+            let r_u = app_handle_deep_link_url(mut st, mut vs, host, "switchblade://search?q=$q", 1200)
+            assert r_u == .Ok(DeepLinkOutcome.Opened)
+            assert st.mode is ViewMode.Root && st.query == q
+            assert st.rows.len() >= 1 && st.rows[0].copy_text.len() == 36
+            assert st.rows[0].subtitle.contains("UUID v4")
+        }
+        let r_calc = app_handle_deep_link_url(mut st, mut vs, host, "switchblade://search?q=2+2", 1300)
+        assert r_calc == .Ok(DeepLinkOutcome.Opened)
+        assert st.rows.len() >= 1 && st.rows[0].copy_text == "4"
+
         // Translate pre-fills source and stays awaiting_submit with no debounce timer.
         let r_tr = app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/translate?q=bonjour%20monde", 2000)
         assert r_tr == .Ok(DeepLinkOutcome.Opened)

@@ -411,7 +411,7 @@ priv fn clip_should_skip_source(o: OverrideStore, bundle: str, name: str) -> boo
 
 /// Sync the clipboard policy from the overrides, prune and evict to it, drop evicted files, save
 /// when anything went, and sweep orphaned preview art.
-priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i64) needs { Store, std.sys.Fs } {
+priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i64) needs { Store, std.sys.Fs, std.sys.Clock } {
     let _ = host
     st.clipboard.retention = st.overrides.clip_retention
     st.clipboard.max_items = st.overrides.clip_max_items
@@ -425,7 +425,7 @@ priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i6
         app_unlink_evicted_clip_files(mut st)
         app_save_clipboard(st)
     }
-    if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_at(mut st, Option<ClipId>.None, now_s) }
+    if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_local(mut st, Option<ClipId>.None, now_s) }
     app_clip_cache_sweep(st)
     st.dirty = true
 }

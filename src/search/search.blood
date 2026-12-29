@@ -206,23 +206,50 @@ priv fn search_files_two_phase(
 
     let stage2_dp: u64 = 0
     let need_stage2 = if in_files_scope { hits.len() < 8 } else { catalog_strong_hits + hits.len() < 3 }
-    if need_stage2 && terms[0].len() >= 2 {
-        let t0 = terms[0]
-        let c0 = t0.byte(0)
-        let cm0 = t_cm[0]
+    let has_fuzzy_term = for k: u64 in 0..nt { if terms[k].len() >= 2 { break true } } else { false }
+    if need_stage2 && has_fuzzy_term {
         let cap_m: u64 = 250
         let cands: Vec<(u64, u64)> = Vec.with_capacity(cap_m)
-        for i: u64 in 0..n {
-            let nm = idx.name_masks[i]
-            if (nm & APP_MASK_BIT) != 0 { continue }
-            if (nm & cm0) != cm0 { continue }
-            if idx.first_bytes[i] != c0 {
-                let ws_hi = idx.word_starts[i] & ~1
-                if ws_hi == 0 || !f2p_word_start_has_byte_hi(idx.entries[i].name_lower, ws_hi, c0) { continue }
+        if nt == 1 {
+            let c0 = terms[0].byte(0)
+            let cm0 = t_cm[0]
+            for i: u64 in 0..n {
+                let nm = idx.name_masks[i]
+                if (nm & APP_MASK_BIT) != 0 { continue }
+                if (nm & cm0) != cm0 { continue }
+                if idx.first_bytes[i] != c0 {
+                    let ws_hi = idx.word_starts[i] & ~1
+                    if ws_hi == 0 || !f2p_word_start_has_byte_hi(idx.entries[i].name_lower, ws_hi, c0) { continue }
+                }
+                let k_val = (idx.entries[i].depth.to_u64() << 16) | std.num.min(idx.entries[i].name.len(), 65535)
+                if cands.len() == cap_m && k_val >= cands[cap_m - 1].1 { continue }
+                cands.insert_top_k(move (i, k_val), cap_m, |a: (u64, u64), b: (u64, u64)| -> bool { a.1 < b.1 })
             }
-            let k_val = (idx.entries[i].depth.to_u64() << 16) | std.num.min(idx.entries[i].name.len(), 65535)
-            if cands.len() == cap_m && k_val >= cands[cap_m - 1].1 { continue }
-            cands.insert_top_k(move (i, k_val), cap_m, |a: (u64, u64), b: (u64, u64)| -> bool { a.1 < b.1 })
+        } else {
+            for i: u64 in 0..n {
+                let nm = idx.name_masks[i]
+                if (nm & APP_MASK_BIT) != 0 { continue }
+                if (idx.path_masks[i] & all_cm) != all_cm { continue }
+                let pb = idx.path_bigrams[i]
+                let fb = idx.first_bytes[i]
+                let ws_hi = idx.word_starts[i] & ~1
+                let name_ok = false
+                let all_ok = for k: u64 in 0..nt {
+                    let cm = t_cm[k]
+                    let in_name = (nm & cm) == cm
+                    if in_name && !name_ok && terms[k].len() >= 2 {
+                        let ck = terms[k].byte(0)
+                        if fb == ck || (ws_hi != 0 && f2p_word_start_has_byte_hi(idx.entries[i].name_lower, ws_hi, ck)) {
+                            name_ok = true
+                        }
+                    }
+                    if !in_name && (pb & t_bm[k]) != t_bm[k] { break false }
+                } else { true }
+                if !all_ok || !name_ok { continue }
+                let k_val = (idx.entries[i].depth.to_u64() << 16) | std.num.min(idx.entries[i].name.len(), 65535)
+                if cands.len() == cap_m && k_val >= cands[cap_m - 1].1 { continue }
+                cands.insert_top_k(move (i, k_val), cap_m, |a: (u64, u64), b: (u64, u64)| -> bool { a.1 < b.1 })
+            }
         }
         for cand in cands {
             let i = cand.0

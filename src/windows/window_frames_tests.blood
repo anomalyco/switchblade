@@ -305,3 +305,45 @@ test "win_clamp_into keeps windows inside negative-origin display edges" {
     let md = plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveDown, g, 0.0, 1)
     assert md.y == 440.0 && md.bottom() == 540.0
 }
+
+test "Restore still works after 64 other windows have fully restored and evicts oldest when full" {
+    let layout = WindowLayoutState {}
+    let vis = ui.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let start = ui.Rect.new(100.0, 100.0, 800.0, 600.0)
+    let restored: u64 = 0
+    for wid: u64 in 1..66 {
+        let before = single_display_geom(vis, vis, start, 42, wid)
+        let t = wid * 2_000_000_000
+        let snapped = plan_set_rect(mut layout, WinCommand.LeftHalf, before, 0.0, t)
+        assert snapped.w == 720.0
+        let after = single_display_geom(vis, vis, snapped, 42, wid)
+        let plan = win_plan_command(mut layout, WinCommand.Restore, after, 0.0, t + 1_000_000_000)
+        if plan is WinPlan.SetFrame { rect, .. } {
+            assert win_rects_close(rect, start, 0.0)
+            restored = restored + 1
+        }
+        assert win_plan_command(mut layout, WinCommand.Restore, before, 0.0, t + 1_500_000_000) is WinPlan.NoRestoreHistory
+    }
+    assert restored == 65
+    assert layout.history.len() == 0
+
+    // With 64 still-snapped windows, a 65th distinct window evicts the least-recently-used slot.
+    let full = WindowLayoutState {}
+    for wid: u64 in 1..65 {
+        let before = single_display_geom(vis, vis, start, 42, wid)
+        let _ = plan_set_rect(mut full, WinCommand.LeftHalf, before, 0.0, wid * 1_000_000_000)
+    }
+    assert full.history.len() == WIN_RESTORE_WIN_CAP
+    // Touch window 1 so window 2 becomes least recently used.
+    let w1_mid = single_display_geom(vis, vis, ui.Rect.new(0.0, 0.0, 720.0, 900.0), 42, 1)
+    let _ = plan_set_rect(mut full, WinCommand.RightHalf, w1_mid, 0.0, 65_000_000_000)
+    let w65_before = single_display_geom(vis, vis, start, 42, 65)
+    let w65_snap = plan_set_rect(mut full, WinCommand.LeftHalf, w65_before, 0.0, 66_000_000_000)
+    assert full.history.len() == WIN_RESTORE_WIN_CAP
+    let w65_after = single_display_geom(vis, vis, w65_snap, 42, 65)
+    assert win_plan_command(mut full, WinCommand.Restore, w65_after, 0.0, 67_000_000_000) is WinPlan.SetFrame { .. }
+    let w2_after = single_display_geom(vis, vis, ui.Rect.new(0.0, 0.0, 720.0, 900.0), 42, 2)
+    assert win_plan_command(mut full, WinCommand.Restore, w2_after, 0.0, 68_000_000_000) is WinPlan.NoRestoreHistory
+    let w1_after = single_display_geom(vis, vis, ui.Rect.new(720.0, 0.0, 720.0, 900.0), 42, 1)
+    assert win_plan_command(mut full, WinCommand.Restore, w1_after, 0.0, 69_000_000_000) is WinPlan.SetFrame { .. }
+}
