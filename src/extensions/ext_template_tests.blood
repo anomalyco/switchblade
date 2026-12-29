@@ -28,6 +28,7 @@ priv layer ExtClipSpy: Clipboard needs { ExtClipCount } {
     fn sync(host: HostHandle) { let _ = host }
     fn read_paste_line(host: HostHandle) -> str { let _ = host; "" }
     fn read_context(host: HostHandle) -> str { let _ = host; ExtClipCount.record_read() }
+    fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; (ExtClipCount.record_read(), false) }
     fn read_script(host: HostHandle) -> str { let _ = host; "" }
     fn read_rich(host: HostHandle, fmt: ClipRichFormat) -> str { let _ = host; let _ = fmt; "" }
     fn poll_text(host: HostHandle, mut buf: [u8]) -> Option<str> { let _ = host; let _ = buf.len(); .None }
