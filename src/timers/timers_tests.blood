@@ -690,3 +690,53 @@ test "timers: finished timer omits Add 1 Minute and never shows a false +1 minut
         assert st.live.timers.items[2].total_s == 360
     }
 }
+
+test "timers: fractional components sum before rounding to whole seconds" {
+    let combo = timer_parse_query("timer 1.125m 2.5s")
+    assert timers_test_secs(combo) == 70 && timers_test_secs(timer_parse_query("timer 70s")) == 70
+    if combo is .Some(spec) {
+        let row = timer_build_root_row(spec)
+        assert row.title == "1m 10s" && row.copy_text == "timer 1m 10s"
+    }
+    assert timers_test_secs(timer_parse_query("timer 0.5s 0.5s")) == 1
+    assert timers_test_secs(timer_parse_query("timer 0.25s 0.25s 0.25s 0.25s")) == 1
+    assert timers_test_secs(timer_parse_query("timer 0.25s 0.25s")) == 1
+    assert timers_test_secs(timer_parse_query("timer 1:00 0.5s 0.5s")) == 61
+    assert timers_test_secs(timer_parse_query("timer 0.00001s 0.99999s")) == 1
+    assert timer_parse_query("timer 0.2s 0.2s") is .None
+}
+
+test "timers: opening Timers and starting a countdown reveal the selected row" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        let now = now_epoch_s()
+        st.live.timers = TimersState.demo(now)
+        let init_sel = st.live.timers.selected
+
+        app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+        assert st.live.timers.items.len() == 4 && st.live.timers.selected == init_sel
+        assert st.scroll_y == 0.0
+        assert al_snapshot(mut vs, st).audit_warnings.len() == 0
+
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        for label in ["Orange", "Green", "Gold"] {
+            app_start_timer_spec(mut st, host, TimerSpec { secs: 600, label: label.clone() }, now, 100)
+        }
+        assert st.live.timers.items.len() == 7 && st.live.timers.selected == 6
+
+        app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+        assert st.live.timers.selected == 6 && st.selected == 6
+        assert st.scroll_y > 0.0 && st.scroll_y <= timers_max_scroll(7)
+        let r6 = timer_row_rect(6, st.scroll_y)
+        assert r6.y >= TIMERS_LIST_TOP && r6.bottom() <= TIMERS_LIST_BOT
+        assert al_snapshot(mut vs, st).audit_warnings.len() == 0
+
+        app_start_timer_spec(mut st, host, TimerSpec { secs: 600, label: "Plum" }, now, 200)
+        assert st.live.timers.selected == 7 && st.selected == 7
+        let r7 = timer_row_rect(7, st.scroll_y)
+        assert r7.y >= TIMERS_LIST_TOP && r7.bottom() <= TIMERS_LIST_BOT
+        assert al_snapshot(mut vs, st).audit_warnings.len() == 0
+    }
+}

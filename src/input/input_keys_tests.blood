@@ -434,3 +434,35 @@ test "wave 2 UX fixes: Root Ctrl+Backspace hides, mode switch closes Windows Qui
         }
     }
 }
+
+test "Actions search Option+Backspace deletes past hyphens and periods like Root" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            for q in ["open-in", "open.in", "open in"] {
+                let st = ik_test_state(ViewMode.Root)
+                st.visible = true
+                st.catalog.cat = CatalogIndex.demo()
+                app_commit_query_edit(mut st, mut vs, host, (q.clone(), q.len(), q.len()))
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_ALT, 100)
+                let root_after_one = st.query.clone()
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_ALT, 200)
+                assert st.query == ""
+
+                app_commit_query_edit(mut st, mut vs, host, ("safari", 6, 6))
+                app_open_actions(mut st, host)
+                assert st.overlay.actions.open
+                app_set_actions_query(mut st, host, q)
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_ALT, 300)
+                assert st.overlay.actions.query == root_after_one
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_ALT, 400)
+                assert st.overlay.actions.query == ""
+
+                app_set_actions_query(mut st, host, q)
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 500)
+                assert st.overlay.actions.query == q[0..(q.len() - 1)]
+            }
+        }
+    }
+}

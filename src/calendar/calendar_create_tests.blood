@@ -367,3 +367,34 @@ test "matching weekday prefix keeps the explicit calendar date" {
     assert cal_parse_input("Review Wed, Jan 1, 2030 10am", cal_test_now(), 0, mut bad_spans) is .None
     assert bad_spans.invalid_date
 }
+
+test "hyphenated time range consumes a trailing separate am/pm word" {
+    let now = cal_test_now()
+    let want = calendar_draft_row(cal_draft("Review tomorrow 3:00-5:00pm"), now, 0, false)
+    for q in ["Review tomorrow 3:00-5:00 pm", "Review tomorrow 3:00-5:00pm", "Review tomorrow 3:00 - 5:00 pm"] {
+        let d = cal_draft(q)
+        assert d.title == "Review" && d.hour == 15 && d.minute == 0 && d.duration_min == 120
+        let row = calendar_draft_row(d, now, 0, false)
+        assert row.title == want.title && row.subtitle == want.subtitle && row.copy_text == want.copy_text
+    }
+    if parse_calendar_root_query("cal Review tomorrow 3:00-5:00 pm", now, 0) is .Some(rd) {
+        assert rd.title == "Review" && rd.hour == 15 && rd.minute == 0 && rd.duration_min == 120
+    } else {
+        assert false
+    }
+    let raw = "Review tomorrow 3:00-5:00 pm"
+    let spans = CalSpans {}
+    assert cal_parse_input(raw, now, 0, mut spans) is .Some
+    assert raw[spans.time.start..spans.time.end] == "3:00-5:00 pm"
+
+    let morning = cal_draft("Review tomorrow 3:00-5:00")
+    assert morning.title == "Review" && morning.hour == 3 && morning.minute == 0 && morning.duration_min == 120
+
+    let bare = cal_draft("Review tomorrow 3-5 pm")
+    assert bare.title == "Review" && bare.hour == 15 && bare.minute == 0 && bare.duration_min == 120
+
+    let brunch = cal_draft("Brunch tomorrow 11-1 pm")
+    assert brunch.title == "Brunch" && brunch.hour == 11 && brunch.minute == 0 && brunch.duration_min == 120
+
+    assert cal_rejects("Party tomorrow 11:00-1:00 am")
+}

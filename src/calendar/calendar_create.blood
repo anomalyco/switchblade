@@ -205,6 +205,13 @@ pub enum CalTime {
 
 /// The time expression at word `idx`: a clock, a one-word range, or "<clock> to <clock>".
 priv fn cal_time_at(lows: Vec<str>, idx: u64) -> CalTime {
+    if idx + 1 < lows.len() && (lows[idx + 1] == "am" || lows[idx + 1] == "pm") {
+        let glued = "${lows[idx]}${lows[idx + 1]}"
+        if cal_range_word(glued) is .Some((start, end)) {
+            if end <= start { return CalTime.Bad }
+            return CalTime.Hit { start, dur: end - start, n: 2 }
+        }
+    }
     if cal_range_word(lows[idx]) is .Some((start, end)) {
         if end <= start { return CalTime.Bad }
         return CalTime.Hit { start, dur: end - start, n: 1 }

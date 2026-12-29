@@ -192,7 +192,10 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
         }
     } else if key == KEY_BACKSPACE && st.overlay.actions.query.len() > 0 {
         let nq = if st.overlay.actions.query_sel_all || (mods.cmd && !win) { "" }
-            else if (mods.cmd && win) || mods.alt || (mods.ctrl && !win) { pop_last_word(st.overlay.actions.query) }
+            else if (mods.cmd && win) || mods.alt || (mods.ctrl && !win) {
+                let end = ti_prev_word(st.overlay.actions.query, st.overlay.actions.query.len())
+                st.overlay.actions.query[0..end].clone()
+            }
             else { pop_last_utf8_char(st.overlay.actions.query) }
         app_set_actions_query(mut st, host, nq)
     } else if NavStep.for_key_on(key, mods, st.platform) is .Some(step) {
