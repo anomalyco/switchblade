@@ -322,6 +322,10 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                     app_run_custom_hotkey(mut st, mut vs, host, slot, latest_t)
                 }
                 app_clear_root_back(mut st)
+            } else if st.visible && st.mode is ViewMode.Onboarding && !host_panel_has_key_focus(host) {
+                st.onboarding.raise_pending = false
+                app_show_panel(mut st, host)
+                st.dirty = true
             } else if st.visible {
                 app_hide(mut st, host)
             } else {
@@ -478,6 +482,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                 // macOS restores NSStatusWindowLevel on NSWindowDidBecomeKeyNotification.
                 app_sync_window_level(st, host)
                 app_onboarding_tick(mut st, host, latest_t)
+                st.dirty = true
             }
             app_contacts_on_focus(mut st, host)
             app_menu_items_on_focus(mut st, host, now_epoch_s())

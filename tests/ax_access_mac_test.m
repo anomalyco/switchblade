@@ -87,6 +87,7 @@ void switchblade_desktop_expand_snippet_for_pid(pid_t pid, NSUInteger count, NSS
 
 _Atomic(SwitchbladeDesktop *) g_desktop;
 _Atomic uint64_t g_active_host = 1;
+_Atomic bool g_ax_perm_prompt_active = false;
 
 bool switchblade_desktop_is_headless(void) { return false; }
 uint64_t switchblade_desktop_live_host(uint64_t host) { return host; }
@@ -390,7 +391,31 @@ int main(void) {
         assert(mask_seen & CGEventMaskBit(kCGEventFlagsChanged));
         assert(mask_seen & CGEventMaskBit(kCGEventLeftMouseDown));
         assert(!(mask_seen & CGEventMaskBit(kCGEventMouseMoved)));
+        // Grant via the immediate-delivery observer bypasses cooldown, clears the prompt guard,
+        // and ends the bounded App Nap wait activity.
+        refresh(false);
+        assert([desktop.ax_change_obs isKindOfClass:[SwitchbladeAxObserver class]]);
+        atomic_store(&g_ax_perm_prompt_active, true);
+        ax_begin_wait_activity();
+        assert(ax_wait_activity != nil);
+        // Still-untrusted probe keeps the prompt guard active.
+        refresh(false);
+        assert(atomic_load(&g_ax_perm_prompt_active) && ax_wait_activity != nil);
+        // Force probe triggered by the distributed-notification observer ignores a far-future cooldown.
+        unsigned wakes_before = wakes;
+        atomic_store(&ax_next_probe, UINT64_MAX);
+        atomic_store(&granted, true);
+        [(SwitchbladeAxObserver *)desktop.ax_change_obs onAccessibilityChanged:nil];
+        dispatch_sync(ax_access_queue(), ^{});
+        drain_main();
+        assert(switchblade_mac_ax_is_trusted() == 1);
+        assert(wakes == wakes_before + 1);
+        assert(!atomic_load(&g_ax_perm_prompt_active) && ax_wait_activity == nil);
+        // Unwatch also releases any still-active wait activity.
+        ax_begin_wait_activity();
+        assert(ax_wait_activity != nil);
         ax_access_unwatch(&desktop);
+        assert(ax_wait_activity == nil);
         puts("Accessibility: posting guard, grant, revoke, console switching, listener reinstall and tap teardown passed");
     }
 }
