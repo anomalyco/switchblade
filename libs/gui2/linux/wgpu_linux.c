@@ -367,7 +367,16 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     g->light_bg = light_bg;
     g->target_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
 
+    // Allow Vulkan drivers reporting conformance major version 0 (e.g. development Mesa /
+    // Asahi builds) so wgpu does not hide the hardware GPU; WGPU_* env vars still override.
+    WGPUInstanceExtras iextras = { 0 };
+    iextras.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
+    iextras.backends = WGPUInstanceBackend_All;
+    iextras.flags = WGPUInstanceFlag_Default |
+                    WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter |
+                    WGPUInstanceFlag_WithEnv;
     WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+    idesc.nextInChain = &iextras.chain;
     g->instance = wgpuCreateInstance(&idesc);
     if (!g->instance) { free(g); return NULL; }
 
