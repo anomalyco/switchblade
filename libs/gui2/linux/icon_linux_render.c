@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "gui2_linux.h"
 #include "icon_linux_internal.h"
+#include "icon_linux_rsvg.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -672,6 +673,7 @@ bool sb_icon_try_draw_svg_or_png(cairo_t *cr, const char *path, uint32_t px_w, u
         if (stat(use_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > ICON_MAX_FILE_BYTES) {
             return false;
         }
+        if (sb_icon_try_draw_svg_rsvg(cr, use_path, px_w, px_h)) return true;
         uint8_t *rgba = (uint8_t *)malloc((size_t)px_w * (size_t)px_h * 4u);
         if (!rgba) return false;
         bool ok = gui2_linux_rasterize_svg_rgba(use_path, px_w, px_h, rgba);

@@ -64,6 +64,30 @@ static inline void sb_sh_wayland_surface_dims(
     if (out_ph) *out_ph = (uint32_t)lh * bs;
 }
 
+// Computes Wayland surface-local logical size (lw, lh) and backing buffer pixel size (pw, ph).
+// With wp_viewporter active (buffer_scale == 1), logical size follows ui_scale only and backing
+// pixels follow roundf(pt * scale), matching sb_wgpu_configure_targets with buffer_scale == 1.
+static inline void sb_sh_wayland_surface_dims_ex(
+    uint32_t w_pt, uint32_t h_pt, float ui_scale, float scale,
+    uint32_t buffer_scale, bool use_viewport,
+    int32_t *out_lw, int32_t *out_lh, uint32_t *out_pw, uint32_t *out_ph
+) {
+    if (!use_viewport) {
+        sb_sh_wayland_surface_dims(w_pt, h_pt, ui_scale, scale, buffer_scale, out_lw, out_lh, out_pw, out_ph);
+        return;
+    }
+    float ui_sc = ui_scale > 0.0f ? ui_scale : 1.0f;
+    float eff_sc = scale > 0.0f ? scale : ui_sc;
+    int32_t lw = (int32_t)fmaxf(1.0f, roundf((float)w_pt * ui_sc));
+    int32_t lh = (int32_t)fmaxf(1.0f, roundf((float)h_pt * ui_sc));
+    uint32_t pw = (uint32_t)fmaxf(1.0f, roundf((float)w_pt * eff_sc));
+    uint32_t ph = (uint32_t)fmaxf(1.0f, roundf((float)h_pt * eff_sc));
+    if (out_lw) *out_lw = lw;
+    if (out_lh) *out_lh = lh;
+    if (out_pw) *out_pw = pw;
+    if (out_ph) *out_ph = ph;
+}
+
 static inline void sb_sh_wl_scroll_reset(SbWlScrollFrame *f) {
     memset(f, 0, sizeof(*f));
 }
@@ -179,6 +203,44 @@ static inline bool sb_sh_parse_env_scale(const char *env_scale, float *out) {
     if (end == p || *end != '\0' || !isfinite(v)) return false;
     if (out) *out = sb_sh_clamp_base_scale((float)v);
     return true;
+}
+
+// Decides whether to use zwlr_layer_shell_v1 instead of xdg_toplevel.
+// Resident (daemon_mode) sessions default to layer-shell when advertised; one-shot and --demo
+// windows stay ordinary xdg_toplevel windows unless SWITCHBLADE_WAYLAND_LAYER_SHELL=1.
+// SWITCHBLADE_WAYLAND_LAYER_SHELL=0 (or false/no) opts out everywhere.
+static inline bool sb_sh_wayland_use_layer_shell(bool has_layer_shell, bool daemon_mode, const char *env_opt) {
+    if (!has_layer_shell) return false;
+    if (env_opt && env_opt[0]) {
+        if (strcmp(env_opt, "0") == 0 || strcmp(env_opt, "false") == 0 || strcmp(env_opt, "no") == 0) return false;
+        if (strcmp(env_opt, "1") == 0 || strcmp(env_opt, "true") == 0 || strcmp(env_opt, "yes") == 0) return true;
+    }
+    return daemon_mode;
+}
+
+// Picks the Wayland base scale and wl_surface buffer_scale:
+//   SWITCHBLADE_SCALE > wp_fractional_scale_v1 (scale_120 / 120.0, when wp_viewporter is bound)
+//   > integer wl_output.scale > 1.0.
+// Whenever wp_viewporter is active, buffer_scale is always 1 so fractional updates never need
+// to change wl_surface buffer_scale or rebind the swapchain.
+static inline float sb_sh_wayland_pick_scale(
+    const char *env_scale, bool has_viewporter, uint32_t frac_scale_120,
+    int32_t out_scale, uint32_t surf_ver, uint32_t *out_buffer_scale
+) {
+    float env_v = 1.0f;
+    bool has_env = sb_sh_parse_env_scale(env_scale, &env_v);
+    if (has_viewporter) {
+        if (out_buffer_scale) *out_buffer_scale = 1u;
+        if (has_env) return env_v;
+        if (frac_scale_120 > 0u) return sb_sh_clamp_base_scale((float)frac_scale_120 / 120.0f);
+        int sc_i = out_scale < 1 ? 1 : (out_scale > 4 ? 4 : out_scale);
+        return (float)sc_i;
+    }
+    int sc_i = has_env ? (int)roundf(env_v) : out_scale;
+    if (sc_i < 1) sc_i = 1;
+    if (sc_i > 4) sc_i = 4;
+    if (out_buffer_scale) *out_buffer_scale = (sc_i > 1 && surf_ver >= 3u) ? (uint32_t)sc_i : 1u;
+    return (float)sc_i;
 }
 
 static inline float sb_sh_x11_pick_scale(
