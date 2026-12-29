@@ -147,6 +147,7 @@ static void *script_thread(void *arg) {
         .timeout_ms = 15000,
         .merge_stderr = true,
         .drain_to_eof = true,
+        .scrub_env = true,
     };
     char raw[32768];
     int exit_code = 127;
@@ -190,11 +191,14 @@ uint64_t switchblade_mac_run_script(
             struct stat hst;
             if (home && home[0] && stat(home, &hst) == 0 && S_ISDIR(hst.st_mode)) wd = home;
         }
-        char arg_buf[4096] = { 0 };
-        if (arg && arg_len > 0) os_lin_cstr_from_slice(arg_buf, sizeof(arg_buf), arg, arg_len);
-        char *argv[3] = { path, arg_buf[0] ? arg_buf : NULL, NULL };
-        size_t argc = arg_buf[0] ? 2u : 1u;
-        return os_lin_spawn_detached_exec(path, argv, wd, false, argc) ? 1u : 0u;
+        char *arg_str = script_dup_slice(arg, arg_len, SCRIPT_ENV_MAX);
+        char *sel_str = script_dup_slice(sel, sel_len, SCRIPT_ENV_MAX);
+        char *argv[3] = { path, (arg_str && arg_str[0]) ? arg_str : NULL, NULL };
+        size_t argc = (arg_str && arg_str[0]) ? 2u : 1u;
+        bool ok = os_lin_spawn_detached_exec_env(path, argv, wd, false, argc, true, arg_str, sel_str);
+        free(arg_str);
+        free(sel_str);
+        return ok ? 1u : 0u;
     }
     ScriptJob *j = (ScriptJob *)calloc(1, sizeof(ScriptJob));
     if (!j) return 0;
@@ -371,11 +375,12 @@ static void *ext_argv_thread(void *arg) {
         .stdin_len = j->stdin_len,
         .chdir_script = (j->cwd && j->cwd[0]) ? exe : NULL,
         .cwd = j->cwd,
-        .env_arg = NULL,
+        .env_arg = "",
         .env_sel = j->sel ? j->sel : "",
         .timeout_ms = strncmp(j->tag, "gif:", 4) == 0 ? 600000 : 15000,
         .merge_stderr = true,
         .drain_to_eof = true,
+        .scrub_env = true,
     };
     char raw[32768];
     int exit_code = 127;
