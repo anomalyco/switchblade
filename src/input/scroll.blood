@@ -278,10 +278,13 @@ pub fn ListViewport.first_full_row(v: ListViewport, y: f32) -> u64 {
 }
 
 /// Rows that fit fully inside the crisp part of the viewport (a keyboard page).
+/// A list that does not overflow draws no bottom fade, so every row in `v.h` is crisp.
 @budget(max_heap_allocs: 0)
 pub fn ListViewport.page_rows(v: ListViewport) -> u64 {
-    let n = ((v.h - SCROLL_CRISP_PAD) / v.row_h).floor()
-    if n < 1.0 { 1 } else { n.to_u64() }
+    let crisp_h = if v.overflows() { v.h - SCROLL_CRISP_PAD } else { v.h + v.tail_gap }
+    let n = (crisp_h / v.row_h).floor()
+    let rows: u64 = if n < 1.0 { 1 } else { n.to_u64() }
+    if !v.overflows() && v.count > rows { v.count } else { rows }
 }
 
 /// The row under screen y `py` at scroll `y`, if it is inside the viewport and the list. A section

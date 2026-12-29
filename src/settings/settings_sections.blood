@@ -117,8 +117,9 @@ pub enum SettingsPage {
     /// Settings › Fallback Commands: every quicklink plus Ask AI (the chosen ones first, in order), the
     /// selected row, and the list's scroll.
     Fallbacks { items: Vec<FallbackItem>, sel: u64, scroll: f32 },
-    /// Settings › Default Currency: the search text, the selected match, the list's scroll, and the saved code.
-    Currency { query: str, sel: u64, scroll: f32, saved: str, caret: u64 = 0, anchor: u64 = 0 },
+    /// Settings › Default Currency: the search text, the selected match, the list's scroll, the saved code,
+    /// and a snapshot of sorted, deduplicated extra ISO fiat codes from the live FX feed.
+    Currency { query: str, sel: u64, scroll: f32, saved: str, extra: Vec<str> = [], caret: u64 = 0, anchor: u64 = 0 },
 }
 
 /// Where Settings is: the active tab, the open sub-view, and the row a drill-in (Widgets, App Icon)

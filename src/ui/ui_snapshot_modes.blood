@@ -108,7 +108,7 @@ priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool,
             }
         }
         SettingsPage.Applications { items, sel, scroll, .. } => ui_emit_apps_page(items, sel, scroll, hover, mut els)
-        SettingsPage.Currency { query, sel, scroll, saved, .. } => ui_emit_currency_page(query, sel, scroll, saved, hover, mut els)
+        SettingsPage.Currency { query, sel, scroll, saved, extra, .. } => ui_emit_currency_page(query, sel, scroll, saved, extra, hover, mut els)
         SettingsPage.Hyperkey { config: cfg, sel, note, platform, status } => {
             for i: u64 in 0..HYPERKEY_ROW_COUNT {
                 let row = HyperkeyRow.from_ix(i)
