@@ -1293,29 +1293,7 @@ done:
     return 0u;
 }
 
-static void snip_atexit(void) {
-    snip_stop();
-}
-
-static BOOL CALLBACK snip_init_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
-    (void)once;
-    (void)param;
-    (void)ctx;
-    g_focus_handler.lpVtbl = &SNIP_FOCUS_VTBL;
-    g_focus_handler.refs = 1;
-    g_text_handler.lpVtbl = &SNIP_TEXT_VTBL;
-    g_text_handler.refs = 1;
-    g_prop_handler.lpVtbl = &SNIP_PROP_VTBL;
-    g_prop_handler.refs = 1;
-    (void)atexit(snip_atexit);
-    return TRUE;
-}
-
-static void snip_ensure_init(void) {
-    (void)InitOnceExecuteOnce(&g_init_once, snip_init_once_cb, NULL, NULL);
-}
-
-static void snip_stop(void) {
+static void snip_stop_wait(DWORD timeout_ms) {
     AcquireSRWLockExclusive(&g_lock);
     g_host = 0u;
     g_stopping = true;
@@ -1334,17 +1312,51 @@ static void snip_stop(void) {
     free(old_tpl);
     free(old_apply);
 
+    bool exited = true;
     if (th) {
-        (void)WaitForSingleObject(th, INFINITE);
+        if (GetThreadId(th) == GetCurrentThreadId()) {
+            exited = false;
+        } else {
+            exited = (WaitForSingleObject(th, timeout_ms) == WAIT_OBJECT_0);
+        }
         CloseHandle(th);
     }
 
-    AcquireSRWLockExclusive(&g_lock);
-    if (!g_worker) {
-        g_stopping = false;
-        g_worker_exited = false;
+    // Leave g_stopping set if the worker is still alive (self-call or bounded wait timeout).
+    if (exited) {
+        AcquireSRWLockExclusive(&g_lock);
+        if (!g_worker) {
+            g_stopping = false;
+            g_worker_exited = false;
+        }
+        ReleaseSRWLockExclusive(&g_lock);
     }
-    ReleaseSRWLockExclusive(&g_lock);
+}
+
+static void snip_stop(void) {
+    snip_stop_wait(INFINITE);
+}
+
+static void snip_atexit(void) {
+    snip_stop_wait(750u);
+}
+
+static BOOL CALLBACK snip_init_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    g_focus_handler.lpVtbl = &SNIP_FOCUS_VTBL;
+    g_focus_handler.refs = 1;
+    g_text_handler.lpVtbl = &SNIP_TEXT_VTBL;
+    g_text_handler.refs = 1;
+    g_prop_handler.lpVtbl = &SNIP_PROP_VTBL;
+    g_prop_handler.refs = 1;
+    (void)atexit(snip_atexit);
+    return TRUE;
+}
+
+static void snip_ensure_init(void) {
+    (void)InitOnceExecuteOnce(&g_init_once, snip_init_once_cb, NULL, NULL);
 }
 
 // The Blood side asks for the matched template after a wake event; the keyword length header
@@ -1439,7 +1451,7 @@ uint64_t switchblade_mac_snippets_apply(uint64_t host, const uint8_t *text, uint
     char *old_tpl = NULL;
 
     AcquireSRWLockExclusive(&g_lock);
-    bool have = (g_pending.active && !g_stopping && g_worker != NULL && !g_worker_exited);
+    bool have = (g_pending.active && g_pending.taken && !g_stopping && g_worker != NULL && !g_worker_exited);
     if (have) {
         seq = g_pending.seq;
         at_ms = g_pending.at_ms;
@@ -1447,7 +1459,7 @@ uint64_t switchblade_mac_snippets_apply(uint64_t host, const uint8_t *text, uint
         target = g_pending.target;
         multiline = g_pending.multiline;
     }
-    old_tpl = snip_pending_ui_take_clear_locked();
+    if (g_pending.taken) old_tpl = snip_pending_ui_take_clear_locked();
     ReleaseSRWLockExclusive(&g_lock);
     free(old_tpl);
 
