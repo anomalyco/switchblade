@@ -478,9 +478,13 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
     s->ui_scale = next_ui;
     float base = s->base_scale > 0.0f ? s->base_scale : 2.0f;
     s->scale = base * s->ui_scale;
-    sb_sh_display_apply_scale(s);
+    if (!s->headless) sb_sh_display_apply_scale(s);
     if (s->gpu && (s->headless || s->visible)) {
         gui2_linux_gpu_resize(s->gpu, s->w_pt, s->h_pt, s->scale);
+    }
+    if (!s->headless && s->visible) {
+        push_ev(s, (HostEvent){ .kind = GUI2_EV_TICK, .a = GUI2_TICK_ANIMATION, .t_ns = sb_sh_mono_ns() });
+        sb_sh_wake(s);
     }
     return 1u;
 }

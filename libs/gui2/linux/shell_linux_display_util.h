@@ -150,6 +150,23 @@ static inline void sb_sh_wayland_surface_dims_ex(
     if (out_ph) *out_ph = ph;
 }
 
+// Request ordering for updating a fixed-size xdg_toplevel (min == max) so pending
+// state never transiently violates min <= max on either axis before wl_surface.commit.
+typedef enum {
+    SB_WL_BOUNDS_MIN_FIRST = 0, // initial, unchanged, or shrinking: lower min before max
+    SB_WL_BOUNDS_MAX_FIRST = 1, // growing (no axis shrinking): raise max before min
+    SB_WL_BOUNDS_RELAX_MIN = 2, // mixed grow/shrink: clear min(0, 0), set max, then set min
+} SbWlBoundsOrder;
+
+static inline SbWlBoundsOrder sb_sh_xdg_bounds_order(
+    int32_t prev_w, int32_t prev_h, int32_t next_w, int32_t next_h
+) {
+    if (prev_w <= 0 || prev_h <= 0) return SB_WL_BOUNDS_MIN_FIRST;
+    bool grow = (next_w > prev_w) || (next_h > prev_h);
+    bool shrink = (next_w < prev_w) || (next_h < prev_h);
+    if (grow && shrink) return SB_WL_BOUNDS_RELAX_MIN;
+    return grow ? SB_WL_BOUNDS_MAX_FIRST : SB_WL_BOUNDS_MIN_FIRST;
+}
 static inline void sb_sh_wl_scroll_reset(SbWlScrollFrame *f) {
     memset(f, 0, sizeof(*f));
 }

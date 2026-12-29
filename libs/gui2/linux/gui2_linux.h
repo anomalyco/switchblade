@@ -197,6 +197,7 @@ uint64_t gui2_linux_shell_ime_commit(uint64_t host, uint8_t *out, uint64_t out_c
 uint64_t gui2_linux_shell_idle_secs(void);
 void     gui2_linux_shell_prepare_relaunch(uint64_t host);
 bool gui2_linux_gpu_rebind_surface(Gui2LinuxGpu *g, const Gui2LinuxSurfaceDesc *sd, uint32_t w_pt, uint32_t h_pt, float scale);
+void gui2_linux_gpu_release_hidden(Gui2LinuxGpu *g);
 
 // Per-path icon eviction, so a changed .desktop entry (or a full catalog reload) re-rasterizes only
 // the icons that actually moved. Both run on the render thread (the main thread that drains wakes).

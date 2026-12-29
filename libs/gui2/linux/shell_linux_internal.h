@@ -120,6 +120,7 @@ typedef struct LinuxShell {
     double                ptr_x, ptr_y;
     SbWlScrollFrame       wl_scroll;
     int32_t               wl_out_scale;
+    int32_t               wl_bounds_w, wl_bounds_h;
 
     // Wayland key repeat state
     int32_t               rep_rate_hz;

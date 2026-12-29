@@ -112,6 +112,115 @@ static void test_fractional_surface_dims(void) {
     assert(lw == lw2 && lh == lh2 && pw == pw2 && ph == ph2);
 }
 
+typedef struct {
+    int32_t min_w, min_h, max_w, max_h;
+} FakeXdgBounds;
+
+static void check_xdg_bounds_invariant(const FakeXdgBounds *b) {
+    assert(b->min_w >= 0 && b->min_h >= 0 && b->max_w >= 0 && b->max_h >= 0);
+    assert(b->max_w == 0 || b->min_w <= b->max_w);
+    assert(b->max_h == 0 || b->min_h <= b->max_h);
+}
+
+static SbWlBoundsOrder apply_fake_xdg_bounds(FakeXdgBounds *b, int32_t *prev_w, int32_t *prev_h, int32_t lw, int32_t lh) {
+    SbWlBoundsOrder ord = sb_sh_xdg_bounds_order(*prev_w, *prev_h, lw, lh);
+    if (ord == SB_WL_BOUNDS_MAX_FIRST) {
+        b->max_w = lw; b->max_h = lh; check_xdg_bounds_invariant(b);
+        b->min_w = lw; b->min_h = lh; check_xdg_bounds_invariant(b);
+    } else {
+        b->min_w = (ord == SB_WL_BOUNDS_RELAX_MIN) ? 0 : lw;
+        b->min_h = (ord == SB_WL_BOUNDS_RELAX_MIN) ? 0 : lh;
+        check_xdg_bounds_invariant(b);
+        b->max_w = lw; b->max_h = lh; check_xdg_bounds_invariant(b);
+        if (ord == SB_WL_BOUNDS_RELAX_MIN) {
+            b->min_w = lw; b->min_h = lh; check_xdg_bounds_invariant(b);
+        }
+    }
+    assert(b->min_w == lw && b->max_w == lw && b->min_h == lh && b->max_h == lh);
+    *prev_w = lw;
+    *prev_h = lh;
+    return ord;
+}
+
+static void test_ui_scale_cycle_and_bounds(void) {
+    // Cycle 90% -> 100% -> 115% -> 130% -> 90% (and back up/down) at 1.0, 1.25, 1.5, and 2.0.
+    const uint64_t cycle_milli[] = { 900u, 1000u, 1150u, 1300u, 900u, 1300u, 1150u, 1000u, 900u };
+    const struct { uint32_t frac120; int32_t out_scale; float want_vp_base; } outputs[] = {
+        { 120u, 1, 1.0f  },
+        { 150u, 2, 1.25f }, // Hyprland 1.25x advertises wl_output.scale = 2 and preferred_scale = 150
+        { 180u, 2, 1.5f  },
+        { 240u, 2, 2.0f  },
+    };
+    const uint32_t heights[] = { 460u, 56u };
+
+    for (size_t oi = 0; oi < sizeof(outputs) / sizeof(outputs[0]); oi++) {
+        for (int vp = 0; vp <= 1; vp++) {
+            bool use_vp = (vp == 1);
+            uint32_t bs = 0u;
+            float base = sb_sh_wayland_pick_scale(NULL, use_vp, outputs[oi].frac120, outputs[oi].out_scale, 4u, &bs);
+            if (use_vp) {
+                assert(bs == 1u && fabsf(base - outputs[oi].want_vp_base) < 1e-5f);
+            } else {
+                assert(bs == (uint32_t)outputs[oi].out_scale && fabsf(base - (float)outputs[oi].out_scale) < 1e-5f);
+            }
+
+            for (size_t hi = 0; hi < sizeof(heights) / sizeof(heights[0]); hi++) {
+                const uint32_t w_pt = 750u, h_pt = heights[hi];
+                FakeXdgBounds bounds = { 0, 0, 0, 0 };
+                int32_t prev_w = 0, prev_h = 0;
+                int32_t init_lw = 0, init_lh = 0;
+                uint32_t init_pw = 0, init_ph = 0;
+                int32_t last_lw = 0, last_lh = 0;
+
+                for (size_t ci = 0; ci < sizeof(cycle_milli) / sizeof(cycle_milli[0]); ci++) {
+                    float ui = (float)cycle_milli[ci] / 1000.0f;
+                    float sc = base * ui;
+                    int32_t lw = 0, lh = 0;
+                    uint32_t pw = 0, ph = 0;
+                    sb_sh_wayland_surface_dims_ex(w_pt, h_pt, ui, sc, bs, use_vp, &lw, &lh, &pw, &ph);
+
+                    assert(lw >= 16 && lh >= 16);
+                    assert(pw > 0u && ph > 0u);
+                    assert(pw % bs == 0u && ph % bs == 0u);
+
+                    // Matches sb_wgpu_target_dims in wgpu_linux.c.
+                    float log_sc = sc / (float)bs;
+                    uint32_t want_pw = (uint32_t)fmaxf(1.0f, roundf((float)w_pt * log_sc)) * bs;
+                    uint32_t want_ph = (uint32_t)fmaxf(1.0f, roundf((float)h_pt * log_sc)) * bs;
+                    assert(pw == want_pw && ph == want_ph);
+
+                    SbWlBoundsOrder ord = apply_fake_xdg_bounds(&bounds, &prev_w, &prev_h, lw, lh);
+                    if (ci == 0) {
+                        assert(ord == SB_WL_BOUNDS_MIN_FIRST);
+                        init_lw = lw; init_lh = lh; init_pw = pw; init_ph = ph;
+                    } else if (cycle_milli[ci] > cycle_milli[ci - 1]) {
+                        assert(lw > last_lw && lh > last_lh);
+                        assert(ord == SB_WL_BOUNDS_MAX_FIRST);
+                    } else if (cycle_milli[ci] < cycle_milli[ci - 1]) {
+                        assert(lw < last_lw && lh < last_lh);
+                        assert(ord == SB_WL_BOUNDS_MIN_FIRST);
+                    }
+                    if (cycle_milli[ci] == 900u) {
+                        assert(lw == init_lw && lh == init_lh && pw == init_pw && ph == init_ph);
+                    }
+                    last_lw = lw;
+                    last_lh = lh;
+                }
+            }
+        }
+    }
+
+    // Mixed grow/shrink transitions (e.g. wider + shorter, narrower + taller) and unchanged bounds.
+    FakeXdgBounds b = { 0, 0, 0, 0 };
+    int32_t pw = 0, ph = 0;
+    assert(apply_fake_xdg_bounds(&b, &pw, &ph, 750, 460) == SB_WL_BOUNDS_MIN_FIRST);
+    assert(apply_fake_xdg_bounds(&b, &pw, &ph, 750, 460) == SB_WL_BOUNDS_MIN_FIRST);
+    assert(apply_fake_xdg_bounds(&b, &pw, &ph, 975, 73) == SB_WL_BOUNDS_RELAX_MIN);
+    assert(apply_fake_xdg_bounds(&b, &pw, &ph, 675, 414) == SB_WL_BOUNDS_RELAX_MIN);
+    // Compact-panel height-only shrink and grow.
+    assert(apply_fake_xdg_bounds(&b, &pw, &ph, 675, 50) == SB_WL_BOUNDS_MIN_FIRST);
+    assert(apply_fake_xdg_bounds(&b, &pw, &ph, 675, 414) == SB_WL_BOUNDS_MAX_FIRST);
+}
 static void check_msg(const struct wl_message *m, const char *name, const char *sig) {
     assert(strcmp(m->name, name) == 0);
     assert(strcmp(m->signature, sig) == 0);
@@ -375,6 +484,7 @@ int main(void) {
     test_layer_shell_gating();
     test_fractional_scale_pick();
     test_fractional_surface_dims();
+    test_ui_scale_cycle_and_bounds();
     test_protocol_descriptors();
     test_svg_rsvg_and_fallback();
     printf("wayland_svg_linux_test: ok\n");

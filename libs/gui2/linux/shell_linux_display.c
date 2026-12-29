@@ -176,20 +176,22 @@ static void xdg_surf_cfg(void *d, struct xdg_surface *xs, uint32_t ser) {
 }
 static const struct xdg_surface_listener xdg_surf_l = { .configure = xdg_surf_cfg };
 static void xdg_top_cfg(void *d, struct xdg_toplevel *xt, int32_t w, int32_t h, struct wl_array *st) {
-    (void)xt;(void)st; LinuxShell *s = (LinuxShell *)d;
-    if (w > 0 && h > 0) {
-        float ui_sc = s->ui_scale > 0.0f ? s->ui_scale : 1.0f;
-        uint32_t lw = (uint32_t)lroundf((float)w / ui_sc);
-        uint32_t lh = (uint32_t)lroundf((float)h / ui_sc);
-        if (abs(w - (int32_t)lroundf((float)s->w_pt * ui_sc)) <= 1) lw = s->w_pt;
-        if (abs(h - (int32_t)lroundf((float)s->h_pt * ui_sc)) <= 1) lh = s->h_pt;
-        if (lw != s->w_pt || lh != s->h_pt) {
-            s->w_pt = lw; s->h_pt = lh;
-            if (s->wl_viewport) sb_wp_viewport_set_destination(s->wl_viewport, w, h);
-            if (s->gpu) gui2_linux_gpu_resize(s->gpu, s->w_pt, s->h_pt, s->scale);
-            sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = sb_sh_mono_ns() });
-        }
+    // The launcher owns its fixed logical size (min == max, matching sb_sh_wl_layer_cfg);
+    // ignore stale or intermediate configure echoes so they never clobber w_pt/h_pt.
+    (void)d; (void)xt; (void)w; (void)h; (void)st;
+}
+static void xdg_set_fixed_bounds(LinuxShell *s, int32_t lw, int32_t lh) {
+    SbWlBoundsOrder ord = sb_sh_xdg_bounds_order(s->wl_bounds_w, s->wl_bounds_h, lw, lh);
+    if (ord == SB_WL_BOUNDS_MAX_FIRST) {
+        xdg_toplevel_set_max_size(s->xdg_top, lw, lh);
+        xdg_toplevel_set_min_size(s->xdg_top, lw, lh);
+    } else {
+        xdg_toplevel_set_min_size(s->xdg_top, ord == SB_WL_BOUNDS_RELAX_MIN ? 0 : lw,
+                                  ord == SB_WL_BOUNDS_RELAX_MIN ? 0 : lh);
+        xdg_toplevel_set_max_size(s->xdg_top, lw, lh);
+        if (ord == SB_WL_BOUNDS_RELAX_MIN) xdg_toplevel_set_min_size(s->xdg_top, lw, lh);
     }
+    s->wl_bounds_w = lw; s->wl_bounds_h = lh;
 }
 static void xdg_top_close(void *d, struct xdg_toplevel *xt) {
     (void)xt; LinuxShell *s = (LinuxShell *)d;
@@ -223,6 +225,7 @@ static void wayland_destroy_window(LinuxShell *s) {
     sb_sh_wl_scroll_reset(&s->wl_scroll);
     if (s->gpu) gui2_linux_gpu_rebind_surface(s->gpu, NULL, s->w_pt, s->h_pt, s->scale);
     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
+    s->wl_bounds_w = 0; s->wl_bounds_h = 0;
     if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
     sb_sh_wl_destroy_surface_exts(s);
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
@@ -286,8 +289,7 @@ static bool wayland_create_window(LinuxShell *s, bool want_backdrop) {
         xdg_toplevel_add_listener(s->xdg_top, &xdg_top_l, s);
         xdg_toplevel_set_title(s->xdg_top, "Switchblade");
         xdg_toplevel_set_app_id(s->xdg_top, "switchblade");
-        xdg_toplevel_set_min_size(s->xdg_top, lw, lh);
-        xdg_toplevel_set_max_size(s->xdg_top, lw, lh);
+        xdg_set_fixed_bounds(s, lw, lh);
     }
     wl_surface_commit(s->wl_surf);
     if (!wayland_wait_configured(s, 1000)) {
@@ -301,6 +303,7 @@ static void wayland_cleanup(LinuxShell *s) {
     s->rep_active = false;
     sb_sh_focus_reset(&s->focus);
     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
+    s->wl_bounds_w = 0; s->wl_bounds_h = 0;
     if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
     sb_sh_wl_destroy_surface_exts(s);
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
@@ -677,6 +680,7 @@ void sb_sh_display_hide(LinuxShell *s) {
     } else if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn) {
         xcb_unmap_window(s->xcb_conn, s->xcb_win);
         xcb_flush(s->xcb_conn);
+        if (s->gpu) gui2_linux_gpu_release_hidden(s->gpu);
     }
 }
 
@@ -706,8 +710,7 @@ void sb_sh_display_apply_size(LinuxShell *s, bool recenter, bool defer_commit) {
             if (s->wl_layer_surf) {
                 sb_zwlr_layer_surface_v1_set_size(s->wl_layer_surf, (uint32_t)lw, (uint32_t)lh);
             } else {
-                xdg_toplevel_set_min_size(s->xdg_top, lw, lh);
-                xdg_toplevel_set_max_size(s->xdg_top, lw, lh);
+                xdg_set_fixed_bounds(s, lw, lh);
             }
             // When defer_commit is true (sync_tx), the immediately following swapchain present
             // commits the new min/max size atomically with the resized buffer.
@@ -720,7 +723,8 @@ void sb_sh_display_apply_size(LinuxShell *s, bool recenter, bool defer_commit) {
 }
 
 void sb_sh_display_apply_scale(LinuxShell *s) {
-    sb_sh_display_apply_size(s, true, false);
+    // Defer the Wayland commit while visible so size/viewport bounds land with the resized buffer.
+    sb_sh_display_apply_size(s, true, s->visible);
     sb_sh_wl_ime_sync_cursor(s);
 }
 void sb_sh_display_ime_cursor(LinuxShell *s) { sb_sh_wl_ime_sync_cursor(s); }
