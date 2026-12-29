@@ -8,6 +8,7 @@
 
 #include "gui2_linux.h"
 #include "os_linux_internal.h"
+#include "shell_linux_display_util.h"
 #include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -89,6 +90,7 @@ typedef struct LinuxShell {
     struct xkb_state         *xkb_st;
     struct xkb_compose_state *xkb_compose_st;
     double                ptr_x, ptr_y;
+    SbWlScrollFrame       wl_scroll;
     int32_t               wl_out_scale;
 
     // Wayland key repeat state
@@ -106,6 +108,7 @@ typedef struct LinuxShell {
     xcb_atom_t        xcb_wm_protocols;
     xcb_atom_t        xcb_wm_delete;
     xcb_atom_t        xcb_net_active;
+    xcb_atom_t        xcb_kde_blur;
     xcb_atom_t        xcb_xkb_rules_atom;
     uint8_t           xcb_xkb_event_base;
     uint8_t           xcb_randr_event_base;
@@ -154,6 +157,7 @@ bool sb_sh_try_xcb(LinuxShell *s);
 void sb_sh_display_cleanup(LinuxShell *s);
 bool sb_sh_display_show(LinuxShell *s);
 void sb_sh_display_hide(LinuxShell *s);
+void sb_sh_display_apply_size(LinuxShell *s, bool recenter, bool defer_commit);
 void sb_sh_display_apply_scale(LinuxShell *s);
 void sb_sh_display_flush_present(LinuxShell *s);
 void sb_sh_display_pump(LinuxShell *s);

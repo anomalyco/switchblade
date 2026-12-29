@@ -5,15 +5,17 @@
 //     libs/gui2/linux/os_linux_apps.c libs/gui2/linux/os_linux_procs.c \
 //     libs/gui2/linux/os_linux_sysmon.c libs/gui2/linux/os_linux_wm.c \
 //     libs/gui2/linux/watch_linux_scan.c \
-//     $(pkg-config --cflags --libs xcb) -lpthread \
+//     $(pkg-config --cflags --libs xcb) -lpthread -lm \
 //     -o .build/sys_linux_test && .build/sys_linux_test
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
+#include "shell_linux_display_util.h"
 #include "watch_linux_internal.h"
 #include "shaders_wgsl.h"
 #include <arpa/inet.h>
 #include <assert.h>
 #include <netinet/in.h>
+#include <sys/inotify.h>
 #include <sys/socket.h>
 
 // Minimal link stubs for unrelated host modules.
@@ -541,6 +543,394 @@ static void test_app_dirs_and_watcher_parity(void) {
     if (save_xd) { setenv("XDG_DATA_DIRS", save_xd, 1); free(save_xd); } else unsetenv("XDG_DATA_DIRS");
 }
 
+static void test_panel_height_and_wayland_dims(void) {
+    assert(sb_sh_clamp_panel_height(0u) == 56u);
+    assert(sb_sh_clamp_panel_height(55u) == 56u);
+    assert(sb_sh_clamp_panel_height(56u) == 56u);
+    assert(sb_sh_clamp_panel_height(240u) == 240u);
+    assert(sb_sh_clamp_panel_height(460u) == 460u);
+    assert(sb_sh_clamp_panel_height(9999u) == 460u);
+
+    const float ui_scales[] = { 0.75f, 1.0f, 1.15f, 1.25f, 1.33f, 1.5f, 1.6f };
+    const uint32_t heights[] = { 56u, 57u, 123u, 460u };
+    for (uint32_t bs = 1u; bs <= 4u; bs++) {
+        for (size_t ui = 0; ui < sizeof(ui_scales) / sizeof(ui_scales[0]); ui++) {
+            float sc = (float)bs * ui_scales[ui];
+            for (size_t hi = 0; hi < sizeof(heights) / sizeof(heights[0]); hi++) {
+                int32_t lw = 0, lh = 0;
+                uint32_t pw = 0, ph = 0;
+                sb_sh_wayland_surface_dims(750u, heights[hi], ui_scales[ui], sc, bs, &lw, &lh, &pw, &ph);
+                assert(lw >= 16 && lh >= 16);
+                assert(pw % bs == 0u && ph % bs == 0u);
+                assert(pw == (uint32_t)lw * bs && ph == (uint32_t)lh * bs);
+                // Matches sb_wgpu_configure_targets identically.
+                float log_sc = sc / (float)bs;
+                assert(pw == (uint32_t)fmaxf(1.0f, roundf(750.0f * log_sc)) * bs);
+                assert(ph == (uint32_t)fmaxf(1.0f, roundf((float)heights[hi] * log_sc)) * bs);
+            }
+        }
+    }
+}
+
+static void test_wayland_scroll_frame(void) {
+    SbWlScrollFrame f;
+    sb_sh_wl_scroll_reset(&f);
+    int32_t dx = 0, dy = 0;
+    assert(!sb_sh_wl_scroll_take(&f, &dx, &dy));
+
+    // v8 axis_value120 wins over accompanying axis event (no double-scroll).
+    sb_sh_wl_scroll_source(&f, SB_WL_AXIS_SRC_WHEEL);
+    sb_sh_wl_scroll_value120(&f, SB_WL_AXIS_VERTICAL, 120);
+    sb_sh_wl_scroll_axis(&f, SB_WL_AXIS_VERTICAL, 10.0);
+    assert(sb_sh_wl_scroll_take(&f, &dx, &dy));
+    assert(dx == 0 && dy == -48 * 16);
+    assert(!sb_sh_wl_scroll_take(&f, &dx, &dy));
+
+    // High-res wheel (quarter notch up) + horizontal wheel notch right.
+    sb_sh_wl_scroll_source(&f, SB_WL_AXIS_SRC_WHEEL);
+    sb_sh_wl_scroll_value120(&f, SB_WL_AXIS_VERTICAL, -30);
+    sb_sh_wl_scroll_value120(&f, SB_WL_AXIS_HORIZONTAL, 120);
+    assert(sb_sh_wl_scroll_take(&f, &dx, &dy));
+    assert(dx == -48 * 16 && dy == 12 * 16);
+
+    // v5-v7 axis_discrete wins over raw axis.
+    sb_sh_wl_scroll_source(&f, SB_WL_AXIS_SRC_WHEEL);
+    sb_sh_wl_scroll_discrete(&f, SB_WL_AXIS_VERTICAL, -1);
+    sb_sh_wl_scroll_axis(&f, SB_WL_AXIS_VERTICAL, -15.0);
+    sb_sh_wl_scroll_discrete(&f, SB_WL_AXIS_HORIZONTAL, 2);
+    assert(sb_sh_wl_scroll_take(&f, &dx, &dy));
+    assert(dx == -96 * 16 && dy == 48 * 16);
+
+    // Wheel source without discrete/value120 scales 10 units -> 48 pt.
+    sb_sh_wl_scroll_source(&f, SB_WL_AXIS_SRC_WHEEL);
+    sb_sh_wl_scroll_axis(&f, SB_WL_AXIS_VERTICAL, 10.0);
+    assert(sb_sh_wl_scroll_take(&f, &dx, &dy));
+    assert(dx == 0 && dy == -48 * 16);
+
+    sb_sh_wl_scroll_source(&f, SB_WL_AXIS_SRC_WHEEL_TILT);
+    sb_sh_wl_scroll_axis(&f, SB_WL_AXIS_HORIZONTAL, -5.0);
+    assert(sb_sh_wl_scroll_take(&f, &dx, &dy));
+    assert(dx == 24 * 16 && dy == 0);
+
+    // Smooth touchpad (FINGER) and CONTINUOUS stay 1:1 and coalesce diagonal deltas into one event.
+    sb_sh_wl_scroll_source(&f, SB_WL_AXIS_SRC_FINGER);
+    sb_sh_wl_scroll_axis(&f, SB_WL_AXIS_VERTICAL, 3.5);
+    sb_sh_wl_scroll_axis(&f, SB_WL_AXIS_HORIZONTAL, -12.0);
+    assert(sb_sh_wl_scroll_take(&f, &dx, &dy));
+    assert(dx == 192 && dy == -56);
+
+    sb_sh_wl_scroll_source(&f, SB_WL_AXIS_SRC_CONTINUOUS);
+    sb_sh_wl_scroll_axis(&f, SB_WL_AXIS_VERTICAL, 2.0);
+    assert(sb_sh_wl_scroll_take(&f, &dx, &dy));
+    assert(dx == 0 && dy == -32);
+}
+
+static void test_x11_hidpi_scale(void) {
+    // Non-NUL-terminated RESOURCE_MANAGER slice (trailing "Xft.dpi: 384" lies past len).
+    const char raw[] =
+        "! Xft.dpi: 300\n"
+        "# Xft.dpi: 300\n"
+        "Xft.dpi2: 300\n"
+        "foo.Xft.dpi: 300\n"
+        "Xft.dpi:\t144\r\n"
+        "  Xft.dpi : 192  \n"
+        "Xft.dpi: 9999\n"
+        "Xft.dpi: bogus\n"
+        "Xft.dpi: 384\n";
+    size_t cut = (size_t)(strstr(raw, "Xft.dpi: 384") - raw);
+    assert(fabs(sb_sh_x11_parse_xft_dpi(raw, cut) - 192.0) < 0.001);
+    assert(sb_sh_x11_parse_xft_dpi("Xft.dpi: 10\n", 12u) == 0.0);
+    assert(sb_sh_x11_parse_xft_dpi(NULL, 0u) == 0.0);
+
+    // Physical monitor DPI sanity checks.
+    assert(sb_sh_x11_monitor_dpi(3840, 2160, 0, 0) == 0.0);
+    assert(sb_sh_x11_monitor_dpi(3840, 2160, 160, 90) == 0.0);
+    assert(sb_sh_x11_monitor_dpi(3840, 2160, 1600, 900) == 0.0);
+    assert(sb_sh_x11_monitor_dpi(1920, 1080, 500, 100) == 0.0);
+    assert(fabs(sb_sh_x11_monitor_dpi(3840, 2160, 597, 336) - 163.3) < 0.5);
+    assert(fabs(sb_sh_x11_monitor_dpi(2560, 1440, 597, 336) - 108.9) < 0.5);
+
+    OsLinMonitor mons[3] = {
+        { .x = 0, .y = 0, .w = 2560, .h = 1440, .w_mm = 597, .h_mm = 336, .primary = false },
+        { .x = 2560, .y = 0, .w = 3840, .h = 2160, .w_mm = 160, .h_mm = 90, .primary = true },
+        { .x = 6400, .y = 0, .w = 3840, .h = 2160, .w_mm = 597, .h_mm = 336, .primary = false },
+    };
+    // SWITCHBLADE_SCALE always wins when numeric; blank/invalid falls through.
+    assert(sb_sh_x11_pick_scale("1.5", raw, cut, mons, 3u) == 1.5f);
+    assert(sb_sh_x11_pick_scale("9", raw, cut, mons, 3u) == 4.0f);
+    assert(sb_sh_x11_pick_scale("0", raw, cut, mons, 3u) == 1.0f);
+    assert(sb_sh_x11_pick_scale("   ", raw, cut, mons, 3u) == 2.0f);
+    assert(sb_sh_x11_pick_scale("auto", raw, cut, mons, 3u) == 2.0f);
+
+    // Xft.dpi quarter-step scaling and clamping.
+    assert(sb_sh_x11_pick_scale(NULL, "Xft.dpi: 96\n", 12u, NULL, 0u) == 1.0f);
+    assert(sb_sh_x11_pick_scale(NULL, "Xft.dpi: 120\n", 13u, NULL, 0u) == 1.25f);
+    assert(sb_sh_x11_pick_scale(NULL, "Xft.dpi: 144\n", 13u, NULL, 0u) == 1.5f);
+    assert(sb_sh_x11_pick_scale(NULL, "Xft.dpi: 500\n", 13u, NULL, 0u) == 4.0f);
+
+    // RandR fallback skips bogus 160x90 primary and uses first sane monitor (109 DPI -> 1x).
+    assert(sb_sh_x11_pick_scale(NULL, NULL, 0u, mons, 3u) == 1.0f);
+    // When the 27" 4K monitor is primary, pick 2x.
+    mons[2].primary = true;
+    assert(sb_sh_x11_pick_scale(NULL, NULL, 0u, mons, 3u) == 2.0f);
+    assert(sb_sh_x11_pick_scale(NULL, NULL, 0u, NULL, 0u) == 1.0f);
+}
+
+static void test_desktop_exec_unescaping_and_fields(void) {
+    char pool[1024];
+    char *argv[32];
+
+    // #140 minimal repro: Exec=show-args "cost \\$5" "a\\\\b"
+    size_t n = os_lin_parse_desktop_exec_argv("show-args \"cost \\\\$5\" \"a\\\\\\\\b\"", pool, sizeof(pool), argv, 32u);
+    assert(n == 3u);
+    assert(strcmp(argv[0], "show-args") == 0);
+    assert(strcmp(argv[1], "cost $5") == 0);
+    assert(strcmp(argv[2], "a\\b") == 0);
+
+    // GNU Emacs emacsclient.desktop Exec= line (string-level \\ before Exec-level \" and \$).
+    const char *emacs_exec =
+        "sh -c \"if [ -n \\\\\"\\\\$*\\\\\" ]; then exec emacsclient --alternate-editor= "
+        "--display=\\\\\"\\\\$DISPLAY\\\\\" \\\\\"\\\\$@\\\\\"; else exec emacsclient "
+        "--alternate-editor= --create-frame; fi\" placeholder %F";
+    n = os_lin_parse_desktop_exec_argv(emacs_exec, pool, sizeof(pool), argv, 32u);
+    assert(n == 4u);
+    assert(strcmp(argv[0], "sh") == 0);
+    assert(strcmp(argv[1], "-c") == 0);
+    assert(strcmp(argv[2],
+                  "if [ -n \"$*\" ]; then exec emacsclient --alternate-editor= "
+                  "--display=\"$DISPLAY\" \"$@\"; else exec emacsclient "
+                  "--alternate-editor= --create-frame; fi") == 0);
+    assert(strcmp(argv[3], "placeholder") == 0);
+
+    // General string escapes (\s, \n, \t) and escaped backtick, plus explicit empty arg.
+    n = os_lin_parse_desktop_exec_argv("\"/opt/My\\sApp/run\" \"l1\\nl2\\t\\\\`x\\\\`\" \"\"", pool, sizeof(pool), argv, 32u);
+    assert(n == 3u);
+    assert(strcmp(argv[0], "/opt/My App/run") == 0);
+    assert(strcmp(argv[1], "l1\nl2\t`x`") == 0);
+    assert(strcmp(argv[2], "") == 0);
+
+    // Field codes: %%, %i, %c, %k, dropped %f/%F/%u/%U, and unknown %s preserved.
+    n = os_lin_parse_desktop_exec_argv_ex(
+        "app %i --title=%c %k 100%% %u %F \"printf '%s'\"",
+        "My App", "my-icon", "/usr/share/applications/app.desktop",
+        pool, sizeof(pool), argv, 32u);
+    assert(n == 7u);
+    assert(strcmp(argv[0], "app") == 0);
+    assert(strcmp(argv[1], "--icon") == 0);
+    assert(strcmp(argv[2], "my-icon") == 0);
+    assert(strcmp(argv[3], "--title=My App") == 0);
+    assert(strcmp(argv[4], "/usr/share/applications/app.desktop") == 0);
+    assert(strcmp(argv[5], "100%") == 0);
+    assert(strcmp(argv[6], "printf '%s'") == 0);
+
+    // %i without an Icon key is dropped.
+    n = os_lin_parse_desktop_exec_argv_ex("app %i %f", "My App", "", NULL, pool, sizeof(pool), argv, 32u);
+    assert(n == 1u && strcmp(argv[0], "app") == 0);
+}
+
+static LinuxWatch *make_test_watch(const char *root) {
+    LinuxWatch *w = (LinuxWatch *)calloc(1, sizeof(LinuxWatch));
+    assert(w != NULL);
+    pthread_mutex_init(&w->mu, NULL);
+    w->ino_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    assert(w->ino_fd >= 0);
+    w->ent_cap = WL_ENT_CAP;
+    w->ents = (WatchEnt *)calloc((size_t)w->ent_cap, sizeof(WatchEnt));
+    w->wd_map = (int *)malloc((size_t)WL_WD_MAP_CAP * sizeof(int));
+    w->pending = (uint8_t *)malloc(WL_PENDING_CAP);
+    assert(w->ents && w->wd_map && w->pending);
+    for (int i = 0; i < WL_WD_MAP_CAP; i++) w->wd_map[i] = -1;
+    for (int i = 0; i < w->ent_cap; i++) { w->ents[i].wd = -1; w->ents[i].app_index = -1; }
+    for (int i = 0; i < WL_APP_DIRS; i++) { w->app_wd[i] = -1; w->app_anchor_wd[i] = -1; }
+    if (root) snprintf(w->root, sizeof(w->root), "%s", root);
+    return w;
+}
+
+static void free_test_watch(LinuxWatch *w) {
+    close(w->ino_fd);
+    free(w->ents);
+    free(w->wd_map);
+    free(w->pending);
+    pthread_mutex_destroy(&w->mu);
+    free(w);
+}
+
+static bool pending_has(const LinuxWatch *w, const char *path) {
+    size_t plen = strlen(path);
+    size_t off = 0u;
+    while (off < w->pending_len) {
+        const uint8_t *nl = (const uint8_t *)memchr(w->pending + off, '\n', w->pending_len - off);
+        if (!nl) break;
+        size_t l = (size_t)(nl - (w->pending + off));
+        if (l == plen && memcmp(w->pending + off, path, plen) == 0) return true;
+        off += l + 1u;
+    }
+    return false;
+}
+
+static void test_watch_nested_and_renamed_dirs(void) {
+    char base[] = "/tmp/sb-watch-test-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char root[512], outside[512], p[1024], p2[1024];
+    snprintf(root, sizeof(root), "%s/home", base);
+    snprintf(outside, sizeof(outside), "%s/outside", base);
+    assert(mkdir(root, 0700) == 0 && mkdir(outside, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/oldproj", root); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/oldproj/keep.txt", root); write_file(p, "k");
+    snprintf(p, sizeof(p), "%s/oldproj/sub", root); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/oldproj/sub/deep.txt", root); write_file(p, "d");
+
+    LinuxWatch *w = make_test_watch(root);
+    sb_watch_walk_root(w);
+
+    // #141a: mkdir -p tree + file created before events are drained (also skip excluded dir).
+    snprintf(p, sizeof(p), "%s/docs", root); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/docs/2026", root); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/docs/2026/notes", root); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/docs/2026/notes/initial.txt", root); write_file(p, "i");
+    snprintf(p, sizeof(p), "%s/docs/node_modules", root); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/docs/node_modules/skip.js", root); write_file(p, "s");
+    sb_watch_read_events(w);
+    snprintf(p, sizeof(p), "%s/docs/2026/notes/initial.txt", root); assert(pending_has(w, p));
+    snprintf(p, sizeof(p), "%s/docs/node_modules/skip.js", root); assert(!pending_has(w, p));
+
+    // Later create and delete inside the newly arrived nested folder are both observed.
+    w->pending_len = 0;
+    snprintf(p, sizeof(p), "%s/docs/2026/notes/invoicelater.txt", root);
+    write_file(p, "x");
+    sb_watch_read_events(w);
+    assert(pending_has(w, p));
+    w->pending_len = 0;
+    assert(unlink(p) == 0);
+    sb_watch_read_events(w);
+    assert(pending_has(w, p));
+
+    // #141b: rename folder with nested subdir; old path is queued for removal, new tree stays watched.
+    w->pending_len = 0;
+    snprintf(p, sizeof(p), "%s/oldproj", root);
+    snprintf(p2, sizeof(p2), "%s/newproj", root);
+    assert(rename(p, p2) == 0);
+    sb_watch_read_events(w);
+    assert(pending_has(w, p));
+    assert(pending_has(w, p2));
+    snprintf(p, sizeof(p), "%s/newproj/keep.txt", root); assert(pending_has(w, p));
+    snprintf(p, sizeof(p), "%s/newproj/sub/deep.txt", root); assert(pending_has(w, p));
+
+    w->pending_len = 0;
+    snprintf(p, sizeof(p), "%s/newproj/afterrename.txt", root); write_file(p, "a");
+    snprintf(p2, sizeof(p2), "%s/newproj/sub/afterdeep.txt", root); write_file(p2, "b");
+    sb_watch_read_events(w);
+    assert(pending_has(w, p));
+    assert(pending_has(w, p2));
+
+    // Moving a folder outside the watched root drops its subtree watches cleanly.
+    w->pending_len = 0;
+    snprintf(p, sizeof(p), "%s/newproj", root);
+    snprintf(p2, sizeof(p2), "%s/moved", outside);
+    assert(rename(p, p2) == 0);
+    sb_watch_read_events(w);
+    assert(pending_has(w, p));
+    w->pending_len = 0;
+    snprintf(p, sizeof(p), "%s/moved/ignored.txt", outside); write_file(p, "z");
+    sb_watch_read_events(w);
+    assert(w->pending_len == 0u);
+
+    free_test_watch(w);
+    rm_rf(base);
+}
+
+static void test_desktop_subfolder_scan_and_watch(void) {
+    char base[] = "/tmp/sb-apps-sub-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char xh[512], xd[512], ext[512], p[1024], p2[1024];
+    snprintf(xh, sizeof(xh), "%s/xh", base);
+    snprintf(xd, sizeof(xd), "%s/xd", base);
+    snprintf(ext, sizeof(ext), "%s/ext", base);
+    assert(mkdir(xh, 0700) == 0 && mkdir(xd, 0700) == 0 && mkdir(ext, 0700) == 0);
+
+    snprintf(p, sizeof(p), "%s/applications", xh); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/applications/wine", xh); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/applications/wine/Programs", xh); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/applications/wine/Programs/subdir.desktop", xh);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Subdirapp\nExec=/bin/true\n");
+
+    // Symlink loop back to applications/ root must be skipped without hanging.
+    snprintf(p, sizeof(p), "%s/applications/wine/loop", xh);
+    snprintf(p2, sizeof(p2), "%s/applications", xh);
+    assert(symlink(p2, p) == 0);
+
+    // Valid symlinked subdirectory is followed.
+    snprintf(p, sizeof(p), "%s/linked.desktop", ext);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=LinkedSubApp\nExec=/bin/true\n");
+    snprintf(p, sizeof(p), "%s/applications/extlink", xh);
+    assert(symlink(ext, p) == 0);
+
+    // User-level foo-bar.desktop (Hidden=true) masks system foo/bar.desktop (same desktop-file ID).
+    snprintf(p, sizeof(p), "%s/applications/foo-bar.desktop", xh);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=MaskedApp\nExec=/bin/true\nHidden=true\n");
+    snprintf(p, sizeof(p), "%s/applications", xd); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/applications/foo", xd); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/applications/foo/bar.desktop", xd);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=MaskedApp\nExec=/bin/true\n");
+
+    // Depth > OS_LIN_APP_SCAN_MAX_DEPTH (8) is ignored.
+    snprintf(p, sizeof(p), "%s/applications", xh);
+    for (int d = 1; d <= OS_LIN_APP_SCAN_MAX_DEPTH + 1; d++) {
+        size_t l = strlen(p);
+        snprintf(p + l, sizeof(p) - l, "/d%d", d);
+        assert(mkdir(p, 0700) == 0);
+    }
+    snprintf(p2, sizeof(p2), "%s/toodeep.desktop", p);
+    write_file(p2, "[Desktop Entry]\nType=Application\nName=TooDeepApp\nExec=/bin/true\n");
+
+    const char *old_xh = getenv("XDG_DATA_HOME");
+    const char *old_xd = getenv("XDG_DATA_DIRS");
+    char *save_xh = old_xh ? strdup(old_xh) : NULL;
+    char *save_xd = old_xd ? strdup(old_xd) : NULL;
+    setenv("XDG_DATA_HOME", xh, 1);
+    setenv("XDG_DATA_DIRS", xd, 1);
+
+    uint8_t *buf = (uint8_t *)calloc(1, 262144u);
+    assert(buf != NULL);
+    uint64_t n = gui2_linux_scan_apps_buf(buf, 262144u);
+    assert(n > 0u && n < 262144u);
+    const char *tsv = (const char *)buf;
+    assert(strstr(tsv, "\twine-Programs-subdir\tSubdirapp\t") != NULL);
+    assert(strstr(tsv, "\textlink-linked\tLinkedSubApp\t") != NULL);
+    assert(strstr(tsv, "MaskedApp") == NULL);
+    assert(strstr(tsv, "TooDeepApp") == NULL);
+    free(buf);
+
+    // Watcher tracks existing and newly created .desktop subdirectories.
+    LinuxWatch *w = make_test_watch(NULL);
+    snprintf(w->app_dir[0], WL_PATH_CAP, "%s/applications", xh);
+    w->app_dir_count = 1;
+    sb_watch_app_attach(w, 0);
+    assert(w->app_wd[0] >= 0 && w->live_app_sub_watches >= 2);
+
+    snprintf(p, sizeof(p), "%s/applications/wine/Programs/added.desktop", xh);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Added\nExec=/bin/true\n");
+    sb_watch_read_events(w);
+    assert(w->apps_dirty && w->evict_count >= 1);
+
+    w->apps_dirty = false;
+    snprintf(p, sizeof(p), "%s/applications/kde", xh); assert(mkdir(p, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/applications/kde/utils", xh); assert(mkdir(p, 0700) == 0);
+    sb_watch_read_events(w);
+    assert(w->apps_dirty);
+
+    w->apps_dirty = false;
+    snprintf(p, sizeof(p), "%s/applications/kde/utils/later.desktop", xh);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Later\nExec=/bin/true\n");
+    sb_watch_read_events(w);
+    assert(w->apps_dirty);
+
+    free_test_watch(w);
+    if (save_xh) { setenv("XDG_DATA_HOME", save_xh, 1); free(save_xh); } else unsetenv("XDG_DATA_HOME");
+    if (save_xd) { setenv("XDG_DATA_DIRS", save_xd, 1); free(save_xd); } else unsetenv("XDG_DATA_DIRS");
+    rm_rf(base);
+}
+
 int main(void) {
     test_shader_bevel_present();
     test_x11_panel_placement();
@@ -549,6 +939,12 @@ int main(void) {
     test_running_apps_detection();
     test_proc_net_tcp_and_live_port();
     test_app_dirs_and_watcher_parity();
+    test_panel_height_and_wayland_dims();
+    test_wayland_scroll_frame();
+    test_x11_hidpi_scale();
+    test_desktop_exec_unescaping_and_fields();
+    test_watch_nested_and_renamed_dirs();
+    test_desktop_subfolder_scan_and_watch();
     printf("sys_linux_test: ok\n");
     return 0;
 }

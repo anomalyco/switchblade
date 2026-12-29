@@ -189,6 +189,8 @@ bool gui2_linux_rasterize_svg_rgba(const char *path, uint32_t px_w, uint32_t px_
 void     gui2_linux_shell_post_menu(uint64_t host, int32_t a, int32_t b);
 bool     gui2_linux_shell_is_headless(uint64_t host);
 uint64_t gui2_linux_shell_field_offsets(uint64_t host, const uint8_t *text, uint64_t len, float size, uint64_t face, const uint64_t *bytes, uint64_t count, float *out, uint64_t cap);
+uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx);
+void     gui2_linux_shell_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt);
 uint64_t gui2_linux_shell_idle_secs(void);
 void     gui2_linux_shell_prepare_relaunch(uint64_t host);
 bool gui2_linux_gpu_rebind_surface(Gui2LinuxGpu *g, const Gui2LinuxSurfaceDesc *sd, uint32_t w_pt, uint32_t h_pt, float scale);

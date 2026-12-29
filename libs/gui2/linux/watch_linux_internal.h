@@ -12,12 +12,15 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
-#define WL_PATH_CAP          1024
-#define WL_DEBOUNCE_MS       300
-#define WL_MAX_FILE_WATCHES  2048
-#define WL_WATCH_DEPTH       6      /* deepest directory watched; its children are depth 7 */
-#define WL_ENT_CAP           (WL_MAX_FILE_WATCHES + 64)
+#define WL_PATH_CAP             1024
+#define WL_DEBOUNCE_MS          300
+#define WL_MAX_FILE_WATCHES     2048
+#define WL_MAX_APP_SUB_WATCHES  128
+#define WL_WATCH_DEPTH          6      /* deepest directory watched; its children are depth 7 */
+#define WL_APP_WATCH_DEPTH      8      /* matches OS_LIN_APP_SCAN_MAX_DEPTH */
+#define WL_ENT_CAP              (WL_MAX_FILE_WATCHES + WL_MAX_APP_SUB_WATCHES + 64)
 #define WL_WD_MAP_CAP        65536
 #define WL_APPS_TSV_CAP      (256u * 1024u)
 #define WL_FILES_TSV_CAP     (128u * 1024u)
@@ -34,6 +37,7 @@ enum {
     WATCH_APP_DIR      = 0,
     WATCH_APP_ANCESTOR = 1,
     WATCH_FILE_DIR     = 2,
+    WATCH_APP_SUBDIR   = 3,
 };
 
 typedef struct {
@@ -43,6 +47,8 @@ typedef struct {
     uint32_t app_anc_for; // bitmask of app dirs waiting on this ancestor to appear
     uint32_t mask;        // union of every role's inotify mask (one wd per inode)
     int      depth;
+    dev_t    dev;
+    ino_t    ino;
     char     path[WL_PATH_CAP];
 } WatchEnt;
 
@@ -67,6 +73,7 @@ typedef struct {
     int       ent_cap;
     int      *wd_map;
     int       live_file_watches;
+    int       live_app_sub_watches;
 
     pthread_mutex_t mu;
     uint8_t  *apps_buf;      /* accumulated catalog TSV, drained on the main thread */
