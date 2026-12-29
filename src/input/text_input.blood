@@ -351,3 +351,161 @@ priv fn app_try_query_edit_key(
 
     false
 }
+
+/// Stable base node ID for launcher-owned editable text-field nodes pushed to `Panel.a11y_update`.
+/// Kept non-zero because native accessibility adapters skip node ID 0.
+priv const TEXT_FIELD_A11Y_BASE: u64 = 0x5342_0001
+
+/// One visible, unobstructed editable text field and its accessibility label (never its value).
+@derive(Eq)
+pub struct TextFieldSpec {
+    pub rect: ui.Rect
+    pub label: str
+}
+
+priv fn push_text_field(mut out: Vec<TextFieldSpec>, rect: ui.Rect, label: str) {
+    if rect.w > 0.0 && rect.h > 0.0 {
+        out.push(TextFieldSpec { rect, label: label.clone() })
+    }
+}
+
+priv fn push_opt_text_field(mut out: Vec<TextFieldSpec>, rect: Option<ui.Rect>, label: str) {
+    if rect is .Some(r) { push_text_field(mut out, r, label) }
+}
+
+/// Active, unobstructed text-field rects in panel points for the most recently encoded frame.
+/// Ordered from topmost overlay down to match `app_handle_mouse_down`, so modal cards, popovers,
+/// the Actions menu, and the hotkey recorder suppress any text field underneath them.
+priv fn app_text_fields(st: LauncherState, vs: LauncherViewState) -> Vec<TextFieldSpec> needs { TextMeasure } {
+    let out: Vec<TextFieldSpec> = []
+    if !st.visible { return out }
+    match st.overlay.card {
+        PanelCard.AxPrimer { .. } => return out
+        PanelCard.OpenWith { shown } => {
+            push_text_field(mut out, open_with_input_rect(shown), "Filter apps")
+            return out
+        }
+        PanelCard.None => ()
+    }
+    if alias_editor_open(st) {
+        let pop = actions_popover_rect(st.overlay.actions)
+        push_text_field(mut out, alias_input_rect(PopLayout.of(pop)), "Alias")
+        return out
+    }
+    if st.overlay.actions.recording() { return out }
+    if st.overlay.actions.open {
+        push_text_field(mut out, actions_search_rect(st.overlay.actions), "Filter actions")
+        return out
+    }
+    if template_form_open(st) {
+        let form = st.overlay.tpl_form
+        let n = std.num.min(form.fields.len(), form.inputs.len())
+        for i: u64 in 0..n { push_text_field(mut out, tpl_field_rect(i), "Field") }
+        return out
+    }
+    if emoji_combo_editor_open(st) {
+        push_text_field(mut out, emoji_combo_input_rect(st.overlay.combo_ed.current.len() > 0), "Combo name")
+        return out
+    }
+    if snip_editor_open(st) {
+        push_text_field(mut out, snip_ed_field_rect(SnippetField.Name), "Name")
+        push_text_field(mut out, snip_ed_field_rect(SnippetField.Keyword), "Keyword")
+        push_text_field(mut out, snip_ed_field_rect(SnippetField.Content), "Text")
+        push_text_field(mut out, snip_ed_field_rect(SnippetField.Symbol), "Symbol")
+        return out
+    }
+    if win_layout_editor_open(st) {
+        push_text_field(mut out, win_layout_input_rect(), "Layout name")
+        return out
+    }
+    match st.mode {
+        ViewMode.Onboarding => {
+            if st.onb_step() is OnbStep.TryIt { push_text_field(mut out, onb_field_rect(), "Try It") }
+        }
+        ViewMode.Root => {
+            if root_has_staged_create_event(st) {
+                push_text_field(mut out, calendar_input_rect(vs), "Event description")
+            } else {
+                push_opt_text_field(mut out, query_search_rect(st, vs), "Search")
+            }
+        }
+        ViewMode.Settings => match st.panel.settings.page {
+            SettingsPage.None => push_opt_text_field(mut out, vs.mode_search, "Filter settings")
+            SettingsPage.IgnoredApps { .. } => push_text_field(mut out, settings_page_input_rect(), "App identifier")
+            SettingsPage.IgnoredPatterns { .. } => push_text_field(mut out, settings_page_input_rect(), "Pattern")
+            SettingsPage.OpenCodeUrl { .. } => push_text_field(mut out, settings_page_input_rect(), "Server URL")
+            SettingsPage.AiModel { .. } => push_text_field(mut out, settings_page_input_rect(), SettingRow.AiCommandsModel.title())
+            SettingsPage.OpenCodePassword { has_existing, .. } => push_text_field(mut out, settings_pw_input_rect(has_existing), "Password")
+            SettingsPage.Applications { .. } => push_opt_text_field(mut out, vs.mode_search, "Search applications")
+            SettingsPage.Currency { .. } => push_opt_text_field(mut out, vs.mode_search, "Search currencies")
+            SettingsPage.Aliases { .. } | SettingsPage.Fallbacks { .. } | SettingsPage.Hyperkey { .. } => ()
+        }
+        ViewMode.Quicklinks => {
+            if ql_picker_open(st) {
+                push_opt_text_field(mut out, vs.mode_search, "Search applications")
+            } else if st.overlay.ql_editor.editing {
+                push_text_field(mut out, ql_editor_field_rect(QuicklinkField.Keyword), "Keyword")
+                push_text_field(mut out, ql_editor_field_rect(QuicklinkField.Name), "Name")
+                push_text_field(mut out, ql_editor_field_rect(QuicklinkField.Url), "Link")
+            } else {
+                push_opt_text_field(mut out, vs.mode_search, "Search")
+            }
+        }
+        ViewMode.Translate => push_text_field(mut out, tr_text_rect(false), "Source")
+        ViewMode.Chat => {
+            if !st.chat.picker.open { push_opt_text_field(mut out, vs.mode_search, "Search") }
+        }
+        ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall => ()
+        _ => push_opt_text_field(mut out, vs.mode_search, "Search")
+    }
+    out
+}
+
+priv fn text_fields_eq(a: Vec<TextFieldSpec>, b: Vec<TextFieldSpec>) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Push incremental editable text-field nodes to the host so macOS registers I-beam cursor rects
+/// for the active frame's fields. Values are intentionally omitted so passwords and private text
+/// are never copied here and keystrokes do not churn accessibility notifications.
+priv fn app_sync_text_fields(st: LauncherState, mut vs: LauncherViewState, host: HostHandle) needs { Panel, TextMeasure } {
+    let next = app_text_fields(st, vs)
+    if text_fields_eq(vs.host_text_fields, next) { return () }
+    let nodes: Vec<ui.slab.A11yNode> = []
+    let bytes = std.bytes.Bytes.new()
+    for i: u64 in 0..next.len() {
+        if i < vs.host_text_fields.len() && vs.host_text_fields[i] == next[i] { continue }
+        let f = next[i]
+        let at = bytes.len()
+        bytes.push_str(f.label)
+        nodes.push(ui.slab.A11yNode {
+            id: TEXT_FIELD_A11Y_BASE + i,
+            parent: 0,
+            x: f.rect.x,
+            y: f.rect.y,
+            w: f.rect.w,
+            h: f.rect.h,
+            label_at: at.to_u32(),
+            label_len: f.label.len().to_u32(),
+            value_at: 0,
+            value_len: 0,
+            pos_in_set: 0,
+            set_size: 0,
+            role: ui.slab.Role.TextField.raw(),
+            flags: 0,
+            reserved: 0,
+            pad: 0,
+        })
+    }
+    let removed: Vec<u64> = []
+    for i: u64 in next.len()..vs.host_text_fields.len() {
+        removed.push(TEXT_FIELD_A11Y_BASE + i)
+    }
+    if Panel.a11y_update(host, nodes.view_of(), removed.view_of(), bytes.view_of()) {
+        vs.host_text_fields = next
+    }
+}

@@ -92,6 +92,8 @@ pub struct LauncherViewState {
     pub panel_h_init: bool = false
     /// Last integer panel height pushed to `DesktopHost.set_panel_height`.
     pub host_panel_h: u64 = 0
+    /// Text-field rects last pushed to the host accessibility tree for I-beam cursor rects.
+    pub host_text_fields: Vec<TextFieldSpec> = []
     /// Active critically damped spring segment driving `panel_h`.
     pub panel_h_seg: ui.motion.Segment = ui.motion.Segment { target: PANEL_H, x0: PANEL_H, v0: 0.0, form: ui.motion.Form.Rest }
     /// Start time (seconds) of `panel_h_seg`.

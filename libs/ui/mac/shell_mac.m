@@ -1574,6 +1574,7 @@ static void focus_nonactivating_panel(MacShell *s) {
         if (s->window.isKeyWindow && s->metal_view.inputContext) {
             [s->metal_view.inputContext activate];
         }
+        [s->window invalidateCursorRectsForView:s->metal_view];
     }
 }
 
@@ -1731,6 +1732,8 @@ static void remove_focus_watch(MacShell *s) {
 - (void)windowDidBecomeKey:(NSNotification *)n {
     (void)n;
     NSTextInputContext *ic = nil;
+    NSWindow *win = nil;
+    NSView *mv = nil;
     {
         BORROW_SHELL(s, self.shellHandle);
         if (s) {
@@ -1738,11 +1741,14 @@ static void remove_focus_watch(MacShell *s) {
                 s->window && s->window.firstResponder == s->metal_view) {
                 ic = s->metal_view.inputContext;
             }
+            win = s->window;
+            mv = s->metal_view;
             inbox_push(s, (HostEvent){ .kind = UI_EV_FOCUS, .t_ns = shell_now_ns(s) });
             post_wakeup_event();
         }
     }
     if (ic) [ic activate];
+    if (win && mv) [win invalidateCursorRectsForView:mv];
 }
 - (void)windowWillClose:(NSNotification *)n {
     (void)n;
@@ -3332,6 +3338,7 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
             // Reuse the live resize path for logical bounds, hit testing and
             // Metal scale. The physical frame and minimum stay in screen points.
             [s->metal_view setFrameSize:s->metal_view.frame.size];
+            [s->window invalidateCursorRectsForView:s->metal_view];
             return 1u;
         }
         if (s->min_w_pt > 0.0f || s->min_h_pt > 0.0f) {
@@ -3378,7 +3385,10 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
         s->resizing_programmatic = false;
         float bs = (float)s->window.backingScaleFactor;
         if (bs >= 1.0f) s->scale = bs;
-        if (s->metal_view) layout_backdrop(s, s->metal_view.bounds.size);
+        if (s->metal_view) {
+            layout_backdrop(s, s->metal_view.bounds.size);
+            [s->window invalidateCursorRectsForView:s->metal_view];
+        }
         sync_metal_scale(s);
         apply_glass(s);
     }

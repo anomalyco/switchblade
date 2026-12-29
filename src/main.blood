@@ -176,6 +176,9 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
         host_set_panel_height(host, want_h, true)
         vs.host_panel_h = want_h
     }
+    if !st.headless && st.platform.is_macos() {
+        app_sync_text_fields(st, mut vs, host)
+    }
     let r_us = (std.sys.Clock.now() - r0) / 1000
     let pflags = pack_present_flags(vs.any_active && st.visible, r_us)
     host_present_icons(host, mut vs.buffers, mut vs.icons, mut vs.text, pflags)
