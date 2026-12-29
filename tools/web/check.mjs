@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 // Drives the committed launcher through the page's own binding, without a browser.
-// Run `bun site-web/check.mjs` after `build.sh`.
+// Run `bun tools/web/check.mjs` after `build.sh`.
 import { readFileSync } from 'node:fs'
-import { session, KEY, MOD } from '../site/assets/app/session.js'
+import { session, KEY, MOD } from '../../site/assets/app/session.js'
 globalThis.Path2D ??= class {}
-const { known } = await import('../site/assets/app/icons.js')
+const { known } = await import('../../site/assets/app/icons.js')
 
-const wasm = new WebAssembly.Module(readFileSync(new URL('../site/assets/app/switchblade.wasm', import.meta.url)))
+const wasm = new WebAssembly.Module(readFileSync(new URL('../../site/assets/app/switchblade.wasm', import.meta.url)))
 const decoder = new TextDecoder()
 let now = 1000, failed = 0
 const ok = (pass, what, detail = '') => { if (!pass) failed++; console.log(`${pass ? 'ok  ' : 'FAIL'} ${what}${pass ? '' : ` ${detail}`}`) }

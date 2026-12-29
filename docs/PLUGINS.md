@@ -32,7 +32,7 @@ memory and engine limits without executing it, prints a permission summary (flag
 host as `plaintext/LAN`), and prompts for confirmation in an interactive terminal. Pass `--yes`
 (or `-y`) to approve non-interactively.
 
-Building a plugin requires `wasm-ld` (from LLVM/LLD) alongside the pinned Blood 0.0.26 toolchain
+Building a plugin requires `wasm-ld` (from LLVM/LLD) alongside the pinned Blood toolchain
 (`scripts/toolchain.sh`). Pass `-o <output.wasm>` to change the output path or `--dev` for a debug
 build. End users
 only need `switchblade.toml` and `plugin.wasm`.
@@ -154,7 +154,7 @@ refresh_s = 300             # seconds between refreshes, minimum 60 (default 300
   focused field in view). Actions with `confirm` text or `destructive = true` display an inline
   confirmation prompt (`↵` to confirm, `⎋` to cancel) before firing.
 
-## Current MVP limits
+## Current limits
 
 - Custom `Decl` UI views, host-brokered OAuth, file/folder handles, alarms/schedules, and `ClipWrite`
   auto-clear TTL are planned follow-ups.

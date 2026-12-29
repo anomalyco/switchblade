@@ -32,7 +32,7 @@ store `.blood/store`, build scripts and release entry remain separate.
 the regular executable. Views and feature modules remain ordinary Blood.
 
 The host is staged outside the `.app` directory before signing so compiler publication
-locks cannot enter `Contents/MacOS` (#51). Signing requires a persistent Developer
+locks cannot enter `Contents/MacOS`. Signing requires a persistent Developer
 ID or development identity, unless `--unsigned` (or `SWITCHBLADE_UNSIGNED=1` for
 `scripts/hot-build.sh`) is set.
 

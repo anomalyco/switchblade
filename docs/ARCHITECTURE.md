@@ -1,6 +1,6 @@
 # Switchblade architecture
 
-Switchblade is a launcher written in Blood 0.0.26 (pinned in `scripts/toolchain.sh`), drawn by its
+Switchblade is a launcher written in Blood (pinned in `scripts/toolchain.sh`), drawn by its
 own GPU renderer (`libs/ui`) over desktop OS services (`libs/switchblade_host`). Domain logic and
 view encoding are pure Blood; every platform call goes through 20 swappable Blood services composed
 into `pub layer AppServices` in `src/host/app_services.blood` (`AppLive` for live runs, `AppDemo`
@@ -34,7 +34,7 @@ edits do not invalidate main batches.
 | Control and updates | `src/control/`, `src/updater/` | Control socket commands, `ai-model` CLI/control handler, stdio MCP JSON-RPC, release protocol, and updater |
 | Effect boundary | `src/host/` | `app_services.blood` (`AppServices`, `AppLive`, `AppDemo`) composing 19 desktop services (`Http`, `Clipboard`, `Windows`, `Apps`, `Store`, `Notify`, `TextMeasure`, `Shell`, `Input`, `Calendar`, `Contacts`, `Tabs`, `Devices`, `System`, `Lookup`, `Extensions`, `Updater`, `Panel`, `ControlSocket`) plus `plugin.host.Entropy`, alongside `*_service.blood` and `host_*.blood` wrappers |
 | Tests and simulation | `src/**/*_tests.blood`, `src/simulation/` | Unit tests per area; `main_tests.blood` pins CLI parsing; `abi_tests.blood` pins the C/Metal ABI and event/menu codes; `abi_native_tests.blood` compiles and runs the macOS security harness; `src/simulation/` holds `AppTest` and end-to-end simulation suites |
-| Repo tools | `tools/*.blood` | Standalone zero-FFI Blood scripts (`gen_icons`, `bench_check`, `feedback`, `dev_watch`, `snap_sheet`, `hot_dev`, `hot_proof`, `hot_runner`), invoked with `blood run` |
+| Repo tools | `tools/*.blood` | Standalone zero-FFI Blood scripts (`gen_icons`, `bench_check`, `feedback`, `dev_watch`, `snap_sheet`, `hot_dev`, `hot_proof`, `hot_runner`), invoked with `blood run`. `tools/web/` compiles the launcher to WebAssembly for the website |
 
 `LauncherState` (`src/main.blood`) keeps its core spine fields (platform, index, mode, query,
 selection, rows, scroll) and groups the rest into six domain sub-states defined in
@@ -204,30 +204,11 @@ then re-run `gpu_abi_tests.blood` and `abi_tests.blood`.
 
 ## 4. Checking a change
 
-Blood synchronizes workspace sources on check, build, and test. `scripts/store.sh` uses the pinned
-compiler, sealed `std-store`, and `.blood/store` cache shared with the build (the optional
-hot-reload host uses `.blood/hot-store`).
+[AGENTS.md](../AGENTS.md) lists the commands and the checks to run before a pull request. Beyond those:
 
-```sh
-./scripts/store.sh check
-./scripts/store.sh callers switchblade.actions_morph_rect
-./scripts/test.sh src/storage/storage_drill_tests.blood
-./scripts/store.sh lint
-./scripts/store.sh dead
-```
-
-- `./scripts/style-lint.sh` — `<= 800` lines per source and host file (including `tools/*.blood`),
-  named key/ASCII/SWAR tokens, `std.sys.Clock.now()`, no inline `.Live` provides, `layer` syntax for
-  service groups, no raw `DesktopHost`/`WindowHost` in feature `needs`, no Python in repo tooling,
-  and no stale Blood snapshot references.
-- `./scripts/test.sh` — runs `src/**/*_tests.blood`, `libs/ui{,_*}/*_tests.blood`, and
-  `libs/plugin{,-*}/*_tests.blood`; `build.sh` and `build-linux.sh` set `SWITCHBLADE_RUN_TESTS=1`
-  when `CI=true` (the Linux build runs the suite right after `libgui2linux.a`).
-- `./scripts/store.sh lint` — lints `src`, `libs/switchblade_host`, `libs/plugin`, and
-  `libs/plugin-host` by default; `./scripts/store.sh dead` checks `src/` and
-  `libs/switchblade_host/` for dead definitions from `switchblade.main`.
-- `./scripts/build.sh` — runs `color-lint audit src --allow 0` (when installed), `style-lint`, the
-  Blood + ARC ObjC/Metal `-Werror` build, and persistent dev/Developer ID signing.
-- `./scripts/check-ui-sync.sh` — guards against a resurrected `libs/ui/linux` and reports drift
-  from upstream `pkg/ui`.
-- `./.build/switchblade --demo --motion-trace` — runs all six synthetic 120 Hz motion scenarios.
+- Blood synchronizes workspace sources on check, build and test. `scripts/store.sh` shares the
+  `.blood/store` cache with the build, while the hot-reload host uses `.blood/hot-store`.
+- `build.sh` and `build-linux.sh` run the full test suite when `CI=true`, or when
+  `SWITCHBLADE_RUN_TESTS=1`. The Linux build runs it right after `libgui2linux.a`.
+- `./scripts/check-ui-sync.sh` guards against a resurrected `libs/ui/linux` and reports drift from
+  upstream `pkg/ui`.

@@ -90,7 +90,6 @@ settings to follow you, but read the diff before you commit, and know which rows
 
 Notes:
 
-- Older profiles may include `SA` (alias visibility). Switchblade ignores it and drops it on the next save. Alias bindings (`A`) are preserved.
 - `H` rows encode a hardware keycode and the chord's glyph label, so they are not interchangeable
   between macOS and Linux. On Linux, bind chords in your compositor instead.
 - `XE` and `FB` rows name extension commands and quicklinks by key; a machine without that pack or

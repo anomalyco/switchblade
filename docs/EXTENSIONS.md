@@ -15,7 +15,7 @@ a short AppleScript, or send an [AI prompt](#ai-commands). For sandboxed WebAsse
 | `<App>.app/Contents/Resources/switchblade.toml` (macOS) | shipped with an installed app |
 | `<app>.desktop.switchblade.toml` (Linux) | next to an installed app's `.desktop` file |
 
-A legacy Knife `manifest.toml` still loads from `~/.config/switchblade/extensions/<slug>/` when no
+A `manifest.toml` also loads from `~/.config/switchblade/extensions/<slug>/` when no
 `switchblade.toml` loads from that folder, and `providers.d` accepts any `*.toml` file name. An app
 manifest must use the exact file name above.
 
@@ -143,7 +143,7 @@ under the original name. App and provider integrations keep their own groups.
   and password managers are excluded.
 - On macOS the palette and hotkeys use the same live Accessibility read for both built-in and
   custom prompts. Running a selection command from the palette gives the editor keyboard focus
-  back before reading. [Check a failed capture on Mac](manual-test-focus.md#ai-selection).
+  back before reading. See [When a selection can't be read](#when-a-selection-cant-be-read) if that fails.
   Slack and Chromium browsers may take a couple of seconds to expose their
   editor on the first run. Switchblade reads only the selection (including rich text, exact
   selected ranges and verified web text markers). It never presses Copy or uses clipboard
@@ -162,7 +162,22 @@ under the original name. App and provider integrations keep their own groups.
   AI commands that read the selection also lead Root's
   results while text is selected.
 
-Search for **Set Default AI Command Model** in the palette to open the same editor. Type or paste
+### When a selection can't be read
+
+If an AI command misses your selection on a Mac, run this in Terminal afterwards. It prints the last
+selection failure from the past 15 minutes, without app names, window names or text:
+
+```sh
+/usr/bin/log show --last 15m --style compact --predicate 'subsystem == "com.anomaly.switchblade" AND category == "ai-selection"' | sed -n 's/^.*\(ai-selection launch=[a-z]* stage=[a-z-]* result=[0-9]*\)$/\1/p' | tail -1
+```
+
+`stage` is the step that failed, and `launch=paste` means it was the check made just before pasting
+the answer. Results: 0 unavailable, 4 secure field, 5 no permission, 6 timeout, 7 no focus,
+8 unsupported, 9 changed, 10 incomplete, 11 too large. An ordinary empty selection prints nothing.
+
+### Default model
+
+Search for **Set Default AI Command Model**, or open **Settings › OpenCode**. Type or paste
 a `provider/model` with an optional `#variant`, then press Return to save. Esc cancels. Use Reset
 to remove the saved default. A blank field won't clear it.
 
