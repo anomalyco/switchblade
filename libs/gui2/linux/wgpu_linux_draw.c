@@ -166,8 +166,10 @@ uint64_t gui2_linux_gpu_render(
     // Size the GPU icon atlas to the active power-of-two sub-rect (512x256 up to 2048x2048) and
     // rescale emitted UVs (exact binary16 exponent shift) so unused rows stay unallocated.
     uint32_t total_i = ov_i_start + ov_i_count;
+    uint32_t cpu_iw = 0u, cpu_ih = 0u;
+    if (g->icon) sb_icon_atlas_size(g->icon, &cpu_iw, &cpu_ih);
     uint32_t need_iw = g->icon_tex_w, need_ih = g->icon_tex_h;
-    if (total_i > 0u) {
+    if (total_i > 0u && cpu_iw > 0u && cpu_ih > 0u) {
         uint32_t max_x = 0u, max_y = 0u;
         for (uint32_t i = 0; i < total_i; i++) {
             float u1 = ((float)g->icon_scratch[i].uv_pos[0] + (float)g->icon_scratch[i].uv_size[0]) * (float)GUI2_LINUX_ICON_ATLAS_DIM;
@@ -177,8 +179,8 @@ uint64_t gui2_linux_gpu_render(
             if (rx > max_x) max_x = rx;
             if (ry > max_y) max_y = ry;
         }
-        uint32_t w = sb_atlas_next_pow2(max_x, SB_ICON_ATLAS_INIT_W, GUI2_LINUX_ICON_ATLAS_DIM);
-        uint32_t h = sb_atlas_next_pow2(max_y, SB_ICON_ATLAS_INIT_H, GUI2_LINUX_ICON_ATLAS_DIM);
+        uint32_t w = sb_atlas_next_pow2(max_x, SB_ICON_ATLAS_INIT_W, cpu_iw);
+        uint32_t h = sb_atlas_next_pow2(max_y, SB_ICON_ATLAS_INIT_H, cpu_ih);
         if (w > need_iw) need_iw = w;
         if (h > need_ih) need_ih = h;
     }
@@ -190,9 +192,11 @@ uint64_t gui2_linux_gpu_render(
         upload_atlas_rect(g->queue, g->glyph_tex, gui2_linux_text_atlas_pixels(g->text), g_dim, g_dim, g_dim, 1u);
     }
     if (icon_dirty) g->icon_upload_pending = true;
-    if (g->icon && g->icon_tex_w > 1u && (g->icon_upload_pending || icon_new)) {
+    if (g->icon && cpu_iw > 0u && cpu_ih > 0u && g->icon_tex_w > 1u && (g->icon_upload_pending || icon_new)) {
+        uint32_t up_w = g->icon_tex_w < cpu_iw ? g->icon_tex_w : cpu_iw;
+        uint32_t up_h = g->icon_tex_h < cpu_ih ? g->icon_tex_h : cpu_ih;
         upload_atlas_rect(g->queue, g->icon_tex, gui2_linux_icon_atlas_pixels(g->icon),
-                          GUI2_LINUX_ICON_ATLAS_DIM, g->icon_tex_w, g->icon_tex_h, 4u);
+                          cpu_iw, up_w, up_h, 4u);
         g->icon_upload_pending = false;
     }
     if (total_i > 0u && (g->icon_tex_w < GUI2_LINUX_ICON_ATLAS_DIM || g->icon_tex_h < GUI2_LINUX_ICON_ATLAS_DIM)) {

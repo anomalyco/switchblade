@@ -6,13 +6,15 @@
 //     -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac \
 //     tests/perf_audio_linux_test.c libs/gui2/linux/os_linux.c libs/gui2/linux/os_linux_clip.c \
 //     libs/gui2/linux/os_linux_scripts_tools.c libs/gui2/linux/text_linux.c \
-//     libs/gui2/linux/text_linux_fallback.c \
+//     libs/gui2/linux/text_linux_fallback.c libs/gui2/linux/icon_linux.c \
 //     $(pkg-config --cflags --libs freetype2 harfbuzz fontconfig cairo xcb wayland-client) \
 //     -lpthread -lm -o .build/perf_audio_linux_test && .build/perf_audio_linux_test
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
 #include "os_linux_motion.h"
 #include "text_linux_atlas.h"
+#include "icon_linux_internal.h"
+#include <fontconfig/fontconfig.h>
 #include <math.h>
 
 #define CHECK(cond) do { \
@@ -35,13 +37,30 @@ bool os_lin_active_app(char *id, size_t id_sz, char *name, size_t name_sz) {
     return false;
 }
 
+// Minimal deterministic stubs for icon_linux_render.c symbols used by icon_linux.c.
+void sb_icon_cairo_rrect(cairo_t *cr, double x, double y, double w, double h, double r) {
+    (void)r; cairo_rectangle(cr, x, y, w, h);
+}
+void sb_icon_draw_sf_symbol(cairo_t *cr, const char *name, uint32_t px_w, uint32_t px_h, uint8_t weight) {
+    (void)weight;
+    double v = (name && name[1]) ? ((double)((unsigned char)name[1] & 0x0Fu) / 16.0) : 0.5;
+    cairo_set_source_rgba(cr, 0.2 + 0.5 * v, 0.4, 0.8, 1.0);
+    cairo_rectangle(cr, 0, 0, (double)px_w, (double)px_h);
+    cairo_fill(cr);
+}
+void sb_icon_draw_app_tile(cairo_t *cr, const char *p, uint32_t w, uint32_t h) { (void)cr; (void)p; (void)w; (void)h; }
+bool sb_icon_try_draw_svg_or_png(cairo_t *cr, const char *p, uint32_t w, uint32_t h) { (void)cr; (void)p; (void)w; (void)h; return false; }
+bool sb_icon_draw_thumb_png_cover(cairo_t *cr, const char *p, uint32_t w, uint32_t h, double r) { (void)cr; (void)p; (void)w; (void)h; (void)r; return false; }
+
 static uint64_t g_test_gen = 0;
 static bool     g_test_exact = false;
+static bool     g_test_wl_no_dc = false;
 uint64_t sb_test_clip_sel_gen(bool is_wl, bool is_x11, bool *out_exact) {
     (void)is_wl; (void)is_x11;
     if (out_exact) *out_exact = g_test_exact;
     return g_test_gen;
 }
+bool sb_test_clip_wl_no_data_control(void) { return g_test_wl_no_dc; }
 
 static void sleep_ms(int ms) {
     struct timespec ts = { .tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000L };
@@ -188,6 +207,137 @@ static void test_glyph_atlas_grow(void) {
     printf("PASS test_glyph_atlas_grow (0 -> 512 -> %u)\n", new_dim);
 }
 
+// ---- 1b. Lazy & growable BGRA8 CPU icon atlas ----
+static void test_icon_atlas_grow(void) {
+    uint8_t *px = NULL;
+    uint32_t w = 0, h = 0, ox = 0, oy = 0, osh = 0;
+    bool grew = false, full = false;
+
+    // First small icon allocates 512x256 (512 KiB instead of 16 MiB).
+    CHECK(sb_bgra_atlas_reserve(&px, &w, &h, 2048u, 1u, 1u, 0u, 64u, 64u, &ox, &oy, &osh, &grew, &full));
+    CHECK(grew && !full && w == 512u && h == 256u && ox == 1u && oy == 1u);
+    const uint8_t sentinel_a[4] = { 0x11u, 0x22u, 0x33u, 0xFFu };
+    const uint8_t sentinel_b[4] = { 0xAAu, 0xBBu, 0xCCu, 0xDDu };
+    memcpy(px + ((size_t)5u * w + 7u) * 4u, sentinel_a, 4u);
+    memcpy(px + ((size_t)64u * w + 64u) * 4u, sentinel_b, 4u);
+
+    // Fits inside 512x256 without growing.
+    CHECK(sb_bgra_atlas_reserve(&px, &w, &h, 2048u, 67u, 1u, 64u, 100u, 100u, &ox, &oy, &osh, &grew, &full));
+    CHECK(!grew && !full && w == 512u && h == 256u && ox == 67u && oy == 1u);
+
+    // Overflow height: 512x256 -> 512x512, preserving exact (x, y) BGRA pixels.
+    CHECK(sb_bgra_atlas_reserve(&px, &w, &h, 2048u, 450u, 100u, 100u, 128u, 128u, &ox, &oy, &osh, &grew, &full));
+    CHECK(grew && !full && w == 512u && h == 512u && ox == 1u && oy == 202u);
+    CHECK(memcmp(px + ((size_t)5u * w + 7u) * 4u, sentinel_a, 4u) == 0);
+    CHECK(memcmp(px + ((size_t)64u * w + 64u) * 4u, sentinel_b, 4u) == 0);
+
+    // Wide 512x512 thumbnail forces width + height growth to 1024x1024 in one step.
+    CHECK(sb_bgra_atlas_reserve(&px, &w, &h, 2048u, 131u, 202u, 128u, 512u, 512u, &ox, &oy, &osh, &grew, &full));
+    CHECK(grew && !full && w == 1024u && h == 1024u);
+    CHECK(memcmp(px + ((size_t)5u * w + 7u) * 4u, sentinel_a, 4u) == 0);
+    CHECK(memcmp(px + ((size_t)64u * w + 64u) * 4u, sentinel_b, 4u) == 0);
+
+    // Grow to 2048x2048 and verify full/oversized handling.
+    CHECK(sb_bgra_atlas_reserve(&px, &w, &h, 2048u, 1u, 900u, 100u, 100u, 200u, &ox, &oy, &osh, &grew, &full));
+    CHECK(grew && !full && w == 2048u && h == 2048u);
+    CHECK(memcmp(px + ((size_t)5u * w + 7u) * 4u, sentinel_a, 4u) == 0);
+    CHECK(!sb_bgra_atlas_reserve(&px, &w, &h, 2048u, 1u, 1900u, 100u, 100u, 200u, &ox, &oy, &osh, &grew, &full));
+    CHECK(!grew && full && w == 2048u && h == 2048u);
+    CHECK(!sb_bgra_atlas_reserve(&px, &w, &h, 2048u, 1u, 1u, 0u, 2048u, 16u, &ox, &oy, &osh, &grew, &full));
+    CHECK(!full);
+    free(px);
+
+    // Gui2LinuxIcon starts at 0x0 (NULL), grows 512x256 -> >=1024x512, and keeps pixel rects valid.
+    Gui2LinuxIcon *ic = gui2_linux_icon_create();
+    CHECK(ic != NULL);
+    uint32_t iw = 99u, ih = 99u;
+    sb_icon_atlas_size(ic, &iw, &ih);
+    CHECK(iw == 0u && ih == 0u && gui2_linux_icon_atlas_pixels(ic) == NULL);
+    gui2_linux_icon_invalidate_all(ic); // safe before first allocation
+    sb_icon_atlas_size(ic, &iw, &ih);
+    CHECK(iw == 0u && ih == 0u && gui2_linux_icon_atlas_pixels(ic) == NULL);
+
+    const char *names = "a0a1a2a3a4a5a6a7";
+    IconRun ir[8];
+    memset(ir, 0, sizeof(ir));
+    for (uint32_t i = 0; i < 8u; i++) {
+        ir[i].kind = GUI2_ICON_SF_SYMBOL;
+        ir[i].rect = (blood_f32x4){ 0, 0, i == 0 ? 32.0f : 200.0f, i == 0 ? 32.0f : 200.0f };
+        ir[i].byte_off = i * 2u;
+        ir[i].byte_len = 2u;
+        ir[i].rgba[0] = ir[i].rgba[1] = ir[i].rgba[2] = ir[i].rgba[3] = 255u;
+    }
+    GlyphInst out[16];
+    ClipRect clips[32];
+    uint32_t cn = 0u;
+    bool dirty = false;
+    CHECK(gui2_linux_icon_shape_runs(ic, ir, 1u, (const uint8_t *)names, 16u, false, 1.0f,
+                                     out, 0u, 16u, clips, &cn, 32u, 0u, &dirty) == 1u);
+    sb_icon_atlas_size(ic, &iw, &ih);
+    CHECK(dirty && iw == 512u && ih == 256u && gui2_linux_icon_atlas_pixels(ic) != NULL);
+    uint32_t u0 = (uint32_t)lroundf((float)out[0].uv_pos[0] * (float)GUI2_LINUX_ICON_ATLAS_DIM);
+    uint32_t v0 = (uint32_t)lroundf((float)out[0].uv_pos[1] * (float)GUI2_LINUX_ICON_ATLAS_DIM);
+    uint8_t saved[32u * 32u * 4u];
+    const uint8_t *ap = gui2_linux_icon_atlas_pixels(ic);
+    for (uint32_t r = 0; r < 32u; r++) {
+        memcpy(saved + r * 128u, ap + ((size_t)(v0 + r) * iw + u0) * 4u, 128u);
+    }
+
+    cn = 0u; dirty = false;
+    CHECK(gui2_linux_icon_shape_runs(ic, ir, 8u, (const uint8_t *)names, 16u, false, 1.0f,
+                                     out, 0u, 16u, clips, &cn, 32u, 0u, &dirty) == 8u);
+    sb_icon_atlas_size(ic, &iw, &ih);
+    CHECK(dirty && iw >= 1024u && ih >= 512u);
+    CHECK((uint32_t)lroundf((float)out[0].uv_pos[0] * (float)GUI2_LINUX_ICON_ATLAS_DIM) == u0);
+    CHECK((uint32_t)lroundf((float)out[0].uv_pos[1] * (float)GUI2_LINUX_ICON_ATLAS_DIM) == v0);
+    ap = gui2_linux_icon_atlas_pixels(ic);
+    for (uint32_t r = 0; r < 32u; r++) {
+        CHECK(memcmp(saved + r * 128u, ap + ((size_t)(v0 + r) * iw + u0) * 4u, 128u) == 0);
+    }
+    gui2_linux_icon_invalidate_all(ic);
+    CHECK(gui2_linux_icon_atlas_pixels(ic)[((size_t)v0 * iw + u0) * 4u + 3u] == 0u);
+    gui2_linux_icon_destroy(ic);
+    printf("PASS test_icon_atlas_grow (0x0 -> 512x256 -> %ux%u)\n", iw, ih);
+}
+
+// ---- 1c. Fontconfig FC_INDEX for .ttc fallback faces (#153) ----
+int    sb_text_fc_read_face_index(const FcPattern *pat);
+int8_t sb_text_dyn_fb_intern(char (*paths)[512], int *indices, uint32_t *io_count, uint32_t cap,
+                             const char *path, int face_index);
+bool   sb_text_fc_find_for_cp(uint32_t cp, char *out, size_t out_sz, int *out_face_index);
+
+static void test_fc_face_index(void) {
+    CHECK(sb_text_fc_read_face_index(NULL) == 0);
+    FcPattern *p = FcPatternCreate();
+    CHECK(p != NULL);
+    CHECK(sb_text_fc_read_face_index(p) == 0);
+    FcPatternAddInteger(p, FC_INDEX, 3);
+    CHECK(sb_text_fc_read_face_index(p) == 3);
+    FcPatternDel(p, FC_INDEX);
+    FcPatternAddInteger(p, FC_INDEX, -4);
+    CHECK(sb_text_fc_read_face_index(p) == 0);
+    FcPatternDestroy(p);
+
+    char paths[3][512] = { { 0 } };
+    int indices[3] = { 0 };
+    uint32_t count = 0u;
+    const char *ttc = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+    CHECK(sb_text_dyn_fb_intern(paths, indices, &count, 3u, ttc, 0) == 0);
+    CHECK(sb_text_dyn_fb_intern(paths, indices, &count, 3u, ttc, 2) == 1);
+    CHECK(sb_text_dyn_fb_intern(paths, indices, &count, 3u, ttc, 0) == 0);
+    CHECK(sb_text_dyn_fb_intern(paths, indices, &count, 3u, ttc, -7) == 0);
+    CHECK(sb_text_dyn_fb_intern(paths, indices, &count, 3u, ttc, 2) == 1);
+    CHECK(sb_text_dyn_fb_intern(paths, indices, &count, 3u, ttc, 4) == 2);
+    CHECK(sb_text_dyn_fb_intern(paths, indices, &count, 3u, ttc, 5) == -1);
+    CHECK(count == 3u && indices[0] == 0 && indices[1] == 2 && indices[2] == 4);
+
+    char found[512] = { 0 };
+    int fidx = -1;
+    CHECK(sb_text_fc_find_for_cp('A', found, sizeof(found), &fidx));
+    CHECK(found[0] != '\0' && fidx >= 0);
+    printf("PASS test_fc_face_index\n");
+}
+
 // ---- 2. Event-driven clipboard polling ----
 static void test_clip_gen_gate(const char *root) {
     char bin[256], imgs[256], png[256], logp[256], script[1024];
@@ -310,6 +460,25 @@ static void test_clip_gen_gate(const char *root) {
     sleep_ms(135);
     CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
     CHECK(count_lines(logp) == 0);
+
+    // Live Wayland compositor without data-control (e.g. GNOME/Mutter): skip periodic polls
+    // so wl-paste never maps a focus-stealing popup, keep explicit reads working, and honor
+    // SWITCHBLADE_WL_PASTE_POLL=1.
+    g_test_gen = 0; g_test_exact = false; g_test_wl_no_dc = true;
+    unsetenv("SWITCHBLADE_WL_PASTE_POLL");
+    setenv("SB_TYPES", "text/plain;charset=utf-8\\n", 1);
+    setenv("SB_TEXT", "mutter-clip", 1);
+    unlink(logp);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
+    CHECK(switchblade_mac_clipboard_poll_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
+    CHECK(count_lines(logp) == 0);
+    CHECK(switchblade_mac_read_clipboard(1, buf, sizeof(buf)) == 11u && memcmp(buf, "mutter-clip", 11) == 0);
+    setenv("SWITCHBLADE_WL_PASTE_POLL", "1", 1);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 11u && memcmp(buf, "mutter-clip", 11) == 0);
+    unsetenv("SWITCHBLADE_WL_PASTE_POLL");
+    g_test_wl_no_dc = false;
 
     printf("PASS test_clip_gen_gate (5 idle ticks: no-watcher=%d spawns, watcher=%d spawns)\n",
            spawns_no_watch, spawns_with_watch);
@@ -510,6 +679,8 @@ int main(void) {
     char root[] = "/tmp/sb-perf-audio-XXXXXX";
     CHECK(mkdtemp(root) != NULL);
     test_glyph_atlas_grow();
+    test_icon_atlas_grow();
+    test_fc_face_index();
     test_clip_gen_gate(root);
     test_audio_read(root);
     test_reduced_motion(root);

@@ -124,6 +124,7 @@ typedef struct {
     uint32_t            zwlr_name;
     uint32_t            seat_name;
     bool                finished;
+    bool                no_data_control; // live compositor advertised neither ext nor zwlr data-control
     uint64_t            gen;
     uint64_t            retry_after_ns;
     char                display_name[128];
@@ -216,6 +217,7 @@ static void os_lin_wl_watch_close(OsLinWlClipWatch *w, uint64_t backoff_ns) {
     if (w->dpy) { wl_display_disconnect(w->dpy); w->dpy = NULL; }
     w->ext_name = w->zwlr_name = w->seat_name = 0;
     w->finished = false;
+    w->no_data_control = false;
     w->gen = 0;
     w->retry_after_ns = backoff_ns ? (os_lin_mono_ns() + backoff_ns) : 0;
 }
@@ -232,6 +234,7 @@ static uint64_t os_lin_clip_wl_gen(void) {
     if (!w->dpy) {
         if (strcmp(w->display_name, env) == 0 && w->retry_after_ns > os_lin_mono_ns()) return 0;
         snprintf(w->display_name, sizeof(w->display_name), "%s", env);
+        w->no_data_control = false;
         w->dpy = wl_display_connect(NULL);
         if (!w->dpy) { w->retry_after_ns = os_lin_mono_ns() + 5000000000uLL; return 0; }
         w->reg = wl_display_get_registry(w->dpy);
@@ -240,7 +243,12 @@ static uint64_t os_lin_clip_wl_gen(void) {
             os_lin_wl_watch_close(w, 5000000000uLL);
             return 0;
         }
-        if (!w->seat_name || (!w->ext_name && !w->zwlr_name)) {
+        if (!w->ext_name && !w->zwlr_name) {
+            os_lin_wl_watch_close(w, 30000000000uLL);
+            w->no_data_control = true;
+            return 0;
+        }
+        if (!w->seat_name) {
             os_lin_wl_watch_close(w, 30000000000uLL);
             return 0;
         }
@@ -414,7 +422,28 @@ static uint64_t os_lin_clip_x11_gen(bool *out_exact) {
 
 #ifdef SB_CLIP_WATCH_TEST_HOOK
 uint64_t sb_test_clip_sel_gen(bool is_wl, bool is_x11, bool *out_exact);
+bool     sb_test_clip_wl_no_data_control(void);
 #endif
+
+static inline bool os_lin_clip_wl_lacks_data_control(void) {
+#ifdef SB_CLIP_WATCH_TEST_HOOK
+    return sb_test_clip_wl_no_data_control();
+#else
+    const char *env = getenv("WAYLAND_DISPLAY");
+    if (!env || !env[0]) return false;
+    if (env[0] != '/') {
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        if (!rt || !rt[0]) return false;
+    }
+    return g_wl_clip_watch.no_data_control &&
+           strcmp(g_wl_clip_watch.display_name, env) == 0;
+#endif
+}
+
+static inline bool os_lin_clip_wl_paste_poll_forced(void) {
+    const char *v = getenv("SWITCHBLADE_WL_PASTE_POLL");
+    return v && strcmp(v, "1") == 0;
+}
 
 static uint64_t os_lin_clip_selection_gen(bool is_wl, bool is_x11, bool *out_exact) {
     if (out_exact) *out_exact = false;
@@ -449,7 +478,10 @@ static inline bool os_lin_clip_gate_begin(OsLinClipGenGate *g, bool is_wl, bool 
     uint64_t gen = os_lin_clip_selection_gen(is_wl, is_x11, &exact);
     if (gen == 0) {
         g->last_gen = g->text_done_gen = g->img_done_gen = 0;
-        return false;
+        // On a live Wayland compositor without ext/zwlr data-control (e.g. GNOME/Mutter),
+        // wl-paste maps a transient surface that steals keyboard focus; skip periodic polls
+        // unless SWITCHBLADE_WL_PASTE_POLL=1. Explicit reads bypass this gate.
+        return is_wl && os_lin_clip_wl_lacks_data_control() && !os_lin_clip_wl_paste_poll_forced();
     }
     if (g->last_gen == 0) {
         g->last_gen = gen;

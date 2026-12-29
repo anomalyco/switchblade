@@ -1,12 +1,12 @@
 /// Fallback commands: the rows Root ends a search with when nothing answers it inline, chosen and
-/// ordered in Settings › General › Fallback Commands from every quicklink plus Ask AI. A quicklink's
+/// ordered in Settings › Search › Fallback Commands from every quicklink plus Ask AI. A quicklink's
 /// key is its `ql:<keyword>` key, Ask AI's the Ask AI command's slug. overrides.tsv keeps one `FB` row
 /// per chosen key in order (a lone `FB` row for none); a file without any keeps Google, then GitHub.
 namespace switchblade
 
 priv const FALLBACK_ASK_AI_TITLE: str = "Ask AI"
 priv const FALLBACK_ASK_AI_SYMBOL: str = "bubble.left.and.text.bubble.right"
-/// Settings › General › Fallback Commands' symbol, on its row and its page's footer.
+/// Settings › Search › Fallback Commands' symbol, on its row and its page's footer.
 priv const FALLBACK_SETTINGS_SYMBOL: str = "arrow.turn.down.right"
 
 /// One Settings › Fallback Commands row: a quicklink or Ask AI, and whether Root shows it.

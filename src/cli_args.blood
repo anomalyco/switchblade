@@ -90,6 +90,7 @@ priv fn parse_mode_arg(v: str) -> ViewMode {
 /// `--headless-*`, `--png-main`, `--sheet`, `--perf` and `--resident` flags from argv as well.
 pub const CLI_USAGE: str = "usage: switchblade [flag...] [switchblade://...]
 
+  --show, --toggle             show or toggle the running panel, or start visible
   --hidden, --background       start hidden; the hotkey summons the panel
   --hotkey opt+space|cmd+space prefer this summon hotkey (Windows: alt+space or ctrl+space, default alt+space)
   --root DIR                   index files under DIR (repeat for multiple folders)
@@ -144,12 +145,12 @@ proofs (synthetic data only):
                                speedtest-start, speedtest-running, speedtest-partial, speedtest-ookla or speedtest-failed;
                                over GIF, gif-empty, gif-long, gif-converting or gif-failed;
                                over Root with a crypto query, quote-mixed (BTC), quote-loading or quote-unavailable
-  --settings-tab SECTION       open Settings on a tab: appearance, general, hotkeys, clipboard,
+  --settings-tab SECTION       open Settings on a tab: general, search, appearance, hotkeys, clipboard,
                                extensions, opencode, permissions, updates, labs
   --settings-page NAME         open a Settings sub-view: ignored-apps, ignored-apps-empty,
                                ignored-patterns, opencode-password, ai-model, ai-model-set, hyperkey,
                                hyperkey-shift, hyperkey-ax, hyperkey-input, hyperkey-waiting, aliases, aliases-empty,
-                               aliases-edit, fallbacks, hotkey (the Cmd-K hotkey recorder over
+                               aliases-edit, fallbacks, currency, hotkey (the Cmd-K hotkey recorder over
                                Settings), personal-ai (sample prompt and bindings), extensions-off or extensions-pack-off (Extensions
                                scrolled to a switched-off command or pack), or hotkeys,
                                hotkeys-empty, hotkeys-conflict, hotkeys-actions,
@@ -176,7 +177,7 @@ proofs (synthetic data only):
 diagnostics (print and exit):
   --explain QUERY              how QUERY ranks
   --motion-trace [NAME|all]    motion audits: popover_open, popover_close, mode_switch, scroll_down,
-                               pin_reorder, storage_scan
+                               pin_reorder, pin_drag, storage_scan
   --bench, --bench-summon      benchmarks
   --bench-json                 deterministic benchmark metrics as JSON
   --bench-screens              per-screen interaction benchmark across all 29 views (--bench-screens-json)
@@ -224,6 +225,7 @@ pub fn parse_cli(args: Vec<str>) -> CliOptions {
         else if a == "--version" || a == "-V" { opts.show_version = true }
         else if cli_takes_value(a) && !has_next { opts.problem = Option<CliProblem>.Some(CliProblem.MissingValue { flag: a.clone() }) }
         else if a == "--hidden" || a == "--background" { opts.start_hidden = true }
+        else if a == "--show" || a == "--toggle" { opts.start_hidden = false }
         else if a == "--resident" { opts.resident = true }
         else if a == "--bench" { opts.bench = true }
         else if a == "--bench-summon" { opts.bench_summon = true }

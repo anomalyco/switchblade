@@ -16,7 +16,8 @@
 #define GLYPH_CAP  8192u
 
 // Per-codepoint Fontconfig fallback + built-in Cairo A8 keycap symbols (text_linux_fallback.c).
-bool  sb_text_fc_find_for_cp(uint32_t cp, char *out, size_t out_sz);
+bool   sb_text_fc_find_for_cp(uint32_t cp, char *out, size_t out_sz, int *out_face_index);
+int8_t sb_text_dyn_fb_intern(char (*paths)[512], int *indices, uint32_t *io_count, uint32_t cap, const char *path, int face_index);
 bool  sb_text_has_builtin_symbol(uint32_t cp);
 float sb_text_builtin_symbol_advance(uint32_t cp, float em_px);
 bool  sb_text_raster_builtin_symbol(uint32_t cp, uint32_t w, uint32_t h, uint8_t *dst);
@@ -84,6 +85,7 @@ struct Gui2LinuxText {
     char         serif_ital[512];
     char         fallback_reg[512];
     char         dyn_fb_paths[DYN_FB_MAX][512];
+    int          dyn_fb_indices[DYN_FB_MAX];
     uint32_t     dyn_fb_count;
     CpFallbackEntry cp_cache[DYN_FB_CACHE];
     FontSlot     fonts[FONT_SLOTS];
@@ -236,7 +238,7 @@ static inline bool face_is_italic(uint8_t face) {
     return face == FACE_ITALIC || face == FACE_ITALIC_MEDIUM || face == FACE_SERIF_ITALIC;
 }
 
-static FontSlot *get_font_slot(Gui2LinuxText *t, uint16_t size_milli, uint8_t weight, float scale, uint8_t wkey_override, const char *path_override) {
+static FontSlot *get_font_slot(Gui2LinuxText *t, uint16_t size_milli, uint8_t weight, float scale, uint8_t wkey_override, const char *path_override, int face_index) {
     bool fallback = (path_override != NULL);
     float pt = (float)size_milli / 16.0f;
     if (pt < 6.0f) pt = 6.0f;
@@ -277,7 +279,7 @@ static FontSlot *get_font_slot(Gui2LinuxText *t, uint16_t size_milli, uint8_t we
     else if (weight == FACE_SERIF_ITALIC) path = t->serif_ital;
 
     FT_Face face = NULL;
-    if (FT_New_Face(t->ft, path, 0, &face) != 0) return NULL;
+    if (FT_New_Face(t->ft, path, (FT_Long)(face_index >= 0 ? face_index : 0), &face) != 0) return NULL;
     FT_Set_Char_Size(face, 0, (FT_F26Dot6)roundf(((float)px_q4 / 4.0f) * 64.0f), 72, 72);
 
     t->fonts[slot].key = key;
@@ -311,10 +313,8 @@ static FontSlot *get_font_slot(Gui2LinuxText *t, uint16_t size_milli, uint8_t we
 }
 
 static FontSlot *get_font(Gui2LinuxText *t, uint16_t size_milli, uint8_t weight, float scale, bool fallback) {
-    return get_font_slot(t, size_milli, weight, scale, 255u, fallback ? t->fallback_reg : NULL);
+    return get_font_slot(t, size_milli, weight, scale, 255u, fallback ? t->fallback_reg : NULL, 0);
 }
-
-static FontSlot *get_font_slot(Gui2LinuxText *t, uint16_t size_milli, uint8_t weight, float scale, uint8_t wkey_override, const char *path_override);
 
 static FontSlot *resolve_dyn_fallback(Gui2LinuxText *t, uint32_t cp, uint16_t size_milli, float scale, FT_UInt *out_gid) {
     if (!t || cp < 0x20u || cp > 0x10FFFFu) return NULL;
@@ -324,20 +324,14 @@ static FontSlot *resolve_dyn_fallback(Gui2LinuxText *t, uint32_t cp, uint16_t si
         pix = t->cp_cache[h].path_ix;
     } else {
         char path[512] = { 0 };
-        pix = -1;
-        if (sb_text_fc_find_for_cp(cp, path, sizeof(path))) {
-            for (uint32_t i = 0; i < t->dyn_fb_count; i++) {
-                if (strcmp(t->dyn_fb_paths[i], path) == 0) { pix = (int8_t)i; break; }
-            }
-            if (pix < 0 && t->dyn_fb_count < DYN_FB_MAX) {
-                pix = (int8_t)t->dyn_fb_count++;
-                snprintf(t->dyn_fb_paths[pix], sizeof(t->dyn_fb_paths[pix]), "%s", path);
-            }
-        }
+        int face_ix = 0;
+        pix = sb_text_fc_find_for_cp(cp, path, sizeof(path), &face_ix)
+            ? sb_text_dyn_fb_intern(t->dyn_fb_paths, t->dyn_fb_indices, &t->dyn_fb_count, DYN_FB_MAX, path, face_ix)
+            : -1;
         t->cp_cache[h] = (CpFallbackEntry){ .cp = cp, .path_ix = pix, .used = true };
     }
     if (pix < 0) return NULL;
-    FontSlot *ds = get_font_slot(t, size_milli, 0, scale, (uint8_t)(DYN_FB_WKEY + (uint8_t)pix), t->dyn_fb_paths[pix]);
+    FontSlot *ds = get_font_slot(t, size_milli, 0, scale, (uint8_t)(DYN_FB_WKEY + (uint8_t)pix), t->dyn_fb_paths[pix], t->dyn_fb_indices[pix]);
     if (!ds) return NULL;
     FT_UInt g = FT_Get_Char_Index(ds->ft_face, cp);
     if (!g) return NULL;

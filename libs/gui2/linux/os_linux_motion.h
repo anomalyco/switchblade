@@ -104,6 +104,34 @@ static inline bool os_lin_motion_read_gtk_ini(const char *rel, bool *out_reduced
     return found;
 }
 
+// Read `key` from the desktop portal's org.freedesktop.appearance settings (via busctl or gdbus).
+static inline size_t os_lin_portal_appearance_read(const char *key, const Gui2LinuxChildOpts *opts, char *buf, size_t cap, int *code) {
+    if (gui2_linux_has_cmd("busctl")) {
+        char *argv[] = {
+            (char *)"busctl", (char *)"--user", (char *)"call",
+            (char *)"org.freedesktop.portal.Desktop",
+            (char *)"/org/freedesktop/portal/desktop",
+            (char *)"org.freedesktop.portal.Settings",
+            (char *)"Read", (char *)"ss",
+            (char *)"org.freedesktop.appearance", (char *)key,
+            NULL
+        };
+        return gui2_linux_run_child(argv, opts, buf, cap, code);
+    }
+    if (gui2_linux_has_cmd("gdbus")) {
+        char *argv[] = {
+            (char *)"gdbus", (char *)"call", (char *)"--session",
+            (char *)"--dest", (char *)"org.freedesktop.portal.Desktop",
+            (char *)"--object-path", (char *)"/org/freedesktop/portal/desktop",
+            (char *)"--method", (char *)"org.freedesktop.portal.Settings.Read",
+            (char *)"org.freedesktop.appearance", (char *)key,
+            NULL
+        };
+        return gui2_linux_run_child(argv, opts, buf, cap, code);
+    }
+    return 0;
+}
+
 static inline bool os_lin_motion_probe(bool *out_timed_out) {
     if (out_timed_out) *out_timed_out = false;
     Gui2LinuxChildOpts opts = {
@@ -116,29 +144,7 @@ static inline bool os_lin_motion_probe(bool *out_timed_out) {
     int code = 127;
 
     if (os_lin_motion_has_session_bus()) {
-        size_t n = 0;
-        if (gui2_linux_has_cmd("busctl")) {
-            char *argv[] = {
-                (char *)"busctl", (char *)"--user", (char *)"call",
-                (char *)"org.freedesktop.portal.Desktop",
-                (char *)"/org/freedesktop/portal/desktop",
-                (char *)"org.freedesktop.portal.Settings",
-                (char *)"Read", (char *)"ss",
-                (char *)"org.freedesktop.appearance", (char *)"reduced-motion",
-                NULL
-            };
-            n = gui2_linux_run_child(argv, &opts, buf, sizeof(buf), &code);
-        } else if (gui2_linux_has_cmd("gdbus")) {
-            char *argv[] = {
-                (char *)"gdbus", (char *)"call", (char *)"--session",
-                (char *)"--dest", (char *)"org.freedesktop.portal.Desktop",
-                (char *)"--object-path", (char *)"/org/freedesktop/portal/desktop",
-                (char *)"--method", (char *)"org.freedesktop.portal.Settings.Read",
-                (char *)"org.freedesktop.appearance", (char *)"reduced-motion",
-                NULL
-            };
-            n = gui2_linux_run_child(argv, &opts, buf, sizeof(buf), &code);
-        }
+        size_t n = os_lin_portal_appearance_read("reduced-motion", &opts, buf, sizeof(buf), &code);
         if (code == 124) {
             if (out_timed_out) *out_timed_out = true;
             return false;

@@ -210,6 +210,7 @@ priv fn app_refresh_results(mut st: LauncherState, mut vs: LauncherViewState, ho
     st.scroll_y = 0.0
     vs.hover_row = .None
     vs.row_flip = RootRowFlip {}
+    vs.pin_drag = PinDrag {}
 }
 
 priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, next_mode: ViewMode) needs { AppServices, std.sys.Clock } {
@@ -242,7 +243,9 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
     st.live.proc_from_monitor = st.mode is ViewMode.SystemMonitor && next_mode is ViewMode.Processes
     if st.mode is ViewMode.Weather || next_mode is ViewMode.Weather { weather_suggest_reset(mut st, host) }
     if st.panel.win_quicklook_open { let _ = app_quicklook_close(mut st, host) }
+    let was_onboarding = st.mode is ViewMode.Onboarding
     st.mode = next_mode
+    if was_onboarding || (next_mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
     st.panel.labs_root_expanded = false
     st.panel.reset_to_root_on_show = false
     if st.screenshots.active { app_leave_screenshots(mut st, host) }
@@ -435,6 +438,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                     }
                 }
                 if row.kind is DisplayRowKind.Stock || row.is_crypto_quote() { push_follow_price(mut out, st.query) }
+                push_pin_moves(mut out, st)
                 od_target = app_open_dialog_augment(st, host, row, mut out)
                 out.push(act_make(RowActionKind.OpenWidgets, "Customize Root Widgets", "square.grid.2x2", ""))
                 out

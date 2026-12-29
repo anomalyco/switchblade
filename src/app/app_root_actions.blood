@@ -333,6 +333,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 app_run_system_action(mut st, mut vs, host, cmd.action, now_ns)
             }
         }
+        RowActionKind.MoveFavoriteUp | RowActionKind.MoveFavoriteDown => app_step_pin(mut st, mut vs, host, row_idx, action is RowActionKind.MoveFavoriteUp, now_ns)
         RowActionKind.ResetItemRanking | RowActionKind.ResetQueryRanking | RowActionKind.ToggleFavorite | RowActionKind.HideItem => {
             let ruri = st.rows[row_idx].uri_key.clone()
             let rtitle = st.rows[row_idx].title.clone()
@@ -592,7 +593,7 @@ priv fn app_build_root_query_ctx(
         dt_memo: memo,
         crypto_in_flight: st.live.rates.crypto_in_flight,
         context_sel: app_script_selection(st),
-        direct_path: if platform.is_windows() { win_resolve_direct_path_for_ctx(q_trim, st_user_home(st), st.redacts_private(), st.rt.win_env) } else { Option<DirectPathHit>.None },
+        direct_path: if platform.is_windows() && st.overrides.files_in_search { win_resolve_direct_path_for_ctx(q_trim, st_user_home(st), st.redacts_private(), st.rt.win_env) } else { Option<DirectPathHit>.None },
     }
 }
 

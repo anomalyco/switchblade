@@ -67,7 +67,7 @@ priv fn rates_fiat_tsv(rates: std.json.Value, day: str) -> Option<str> {
     out.push_str("FIAT\t")
     out.push_str(day)
     let n: u64 = 0
-    for i in 1..14 {
+    for i in 1..RATES_FIAT_CODES.len() {
         let code = rates_fiat_code(i)
         let val = json_get(rates, code) ?? continue
         let d = rates_json_positive_f64(val) ?? continue

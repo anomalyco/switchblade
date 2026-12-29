@@ -4,6 +4,9 @@
 
 #include "shell_linux_internal.h"
 #include "shell_linux_wayland_proto.h"
+#define SB_SH_IME_WAYLAND_PROTO
+#define SB_SH_IME_WAYLAND_SHELL
+#include "shell_linux_ime.h"
 #include <math.h>
 #include <poll.h>
 #include <stdlib.h>
@@ -36,6 +39,9 @@ static inline void sb_sh_wl_bind_ext_global(
         uint32_t bind_ver = ver < 4u ? ver : 4u;
         s->wl_layer_shell = wl_registry_bind(reg, name, &sb_zwlr_layer_shell_v1_interface, bind_ver);
         s->wl_layer_shell_ver = bind_ver;
+    } else if (strcmp(iface, sb_zwp_text_input_manager_v3_interface.name) == 0 && !s->wl_ti_mgr) {
+        s->wl_ti_mgr = wl_registry_bind(reg, name, &sb_zwp_text_input_manager_v3_interface, 1u);
+        sb_sh_wl_ime_maybe_create(s);
     }
 }
 
@@ -216,6 +222,7 @@ static inline void sb_sh_wl_setup_surface_scale(LinuxShell *s, int32_t *out_lw, 
 }
 
 static inline void sb_sh_wl_destroy_surface_exts(LinuxShell *s) {
+    sb_sh_wl_ime_on_hide(s);
     if (s->wl_ptr_surf && s->wl_ptr_surf == s->wl_surf) s->wl_ptr_surf = NULL;
     if (s->wl_layer_surf) { sb_zwlr_layer_surface_v1_destroy(s->wl_layer_surf); s->wl_layer_surf = NULL; }
     if (s->wl_frac_scale) { sb_wp_fractional_scale_v1_destroy(s->wl_frac_scale); s->wl_frac_scale = NULL; }

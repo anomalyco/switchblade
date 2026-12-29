@@ -706,6 +706,7 @@ int main(int argc, char **argv) {
     test_clip_mime_and_recopy(root);
     test_color_picker(root);
     test_spawn_env_terminal_and_url(root);
+    test_wayland_no_data_control_guard(root);
     (void)sb_upd_rm_rf_nofollow(root, 0);
     printf("ALL PASS\n");
     return 0;

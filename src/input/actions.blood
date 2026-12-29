@@ -64,6 +64,7 @@ pub enum RowActionKind {
     ResetItemRanking,
     ResetQueryRanking,
     ToggleFavorite,
+    MoveFavoriteUp, MoveFavoriteDown,
     HideItem,
     WeatherToggleUnits,
     WeatherUseCurrentLocation,

@@ -20,10 +20,9 @@ priv const SETTINGS_IGNORED_EMPTY_Y: f32 = 196.0
 priv const SETTINGS_PW_CLEAR_W: f32 = 72.0
 
 /// The tab strip under the header: the active section lifted on lit glass, the rest bare labels that
-/// light under the pointer. While a filter is active the rows come from every section, so no tab is
-/// lit, and the strip stops short of the match count on the right spine so no tab draws under it.
-priv fn view_emit_settings_tabs(mut vs: LauncherViewState, s: SettingsSnapshot, full_clip: ui.Rect) needs { TextMeasure } {
-    let strip = settings_tab_strip_rect(s.filtering)
+/// light under the pointer. While a filter is active the rows come from every section, so no tab is lit.
+priv fn view_emit_settings_tabs(mut vs: LauncherViewState, s: SettingsSnapshot) needs { TextMeasure } {
+    let strip = settings_tab_strip_rect()
     layout_settings_tabs(mut vs.settings_tabs, s.tabs, s.tab, strip)
     for i: u64 in 0..vs.settings_tabs.len() {
         let tab = vs.settings_tabs[i]
@@ -35,11 +34,6 @@ priv fn view_emit_settings_tabs(mut vs: LauncherViewState, s: SettingsSnapshot, 
             ink: if selected { Ink.Title } else { Ink.Quiet },
             hit: Option<ui.Rect>.Some(tab.hit),
         }, strip)
-    }
-    if s.filtering {
-        let n = s.rows.len() + s.ext_rows.len() + s.hotkey_rows.len()
-        let lbl = if n == 1 { "1 match" } else { "$n matches" }
-        view_text(mut vs, settings_match_count_rect(), full_clip, lbl, size: TYPE_MICRO, align: 2, ink: Ink.Faint)
     }
 }
 
@@ -319,5 +313,6 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
         SettingsPage.Hyperkey { config: cfg, sel, note, platform, status } => render_settings_hyperkey_page(mut vs, glass, cfg, sel, note, toast, full_clip, platform, status)
         SettingsPage.Aliases { items, sel, scroll } => render_settings_aliases_page(mut vs, glass, items, sel, scroll, toast, full_clip)
         SettingsPage.Fallbacks { items, sel, scroll } => render_settings_fallbacks_page(mut vs, glass, items, sel, scroll, toast, full_clip)
+        SettingsPage.Currency { query, sel, scroll, saved } => render_settings_currency_page(mut vs, glass, query, sel, scroll, saved, toast, full_clip)
     }
 }

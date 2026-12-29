@@ -55,6 +55,7 @@ static char g_src_name[256] = { 0 };
 extern void *ui_win_hwnd_for_host(uint64_t host);
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 extern HWND switchblade_win_previous_window(void);
+extern int switchblade_win_has_previous_window(void);
 extern uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_len,
                                                    const uint8_t *data, uint64_t data_len);
 
@@ -1942,7 +1943,14 @@ static uint64_t clip_start_paste_back(uint64_t cursor_back) {
         // Called on the UI thread; switchblade_win_previous_window() validates the identity
         // captured when the panel was shown, with no arbitrary timeout while the user browses.
         HWND prev = switchblade_win_previous_window();
-        if (clip_window_is_foreign(prev)) target = prev;
+        if (clip_window_is_foreign(prev)) {
+            target = prev;
+        } else if (switchblade_win_has_previous_window()) {
+            // The recorded summon target closed (or was recycled) while the panel was open;
+            // do not fall back to pasting into whichever window receives focus next.
+            OutputDebugStringA("switchblade: paste-back skipped (recorded target window closed)\n");
+            return 0u;
+        }
     }
     if (target && clip_target_blocked_by_uipi(target)) {
         OutputDebugStringA("switchblade: paste-back skipped (target has higher integrity level)\n");

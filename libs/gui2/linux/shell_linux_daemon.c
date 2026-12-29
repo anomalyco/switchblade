@@ -262,6 +262,8 @@ void sb_sh_parse_argv(LinuxShell *s, int argc, const char *const *argv, const ch
             s->light_mode = true;
         } else if (strcmp(arg, "--hidden") == 0 || strcmp(arg, "--background") == 0) {
             s->start_hidden = true;
+        } else if (strcmp(arg, "--show") == 0 || strcmp(arg, "--toggle") == 0) {
+            s->start_hidden = false;
         } else if (strcmp(arg, "--resident") == 0) {
             resident = true;
         } else if (strcmp(arg, "--quit") == 0) {

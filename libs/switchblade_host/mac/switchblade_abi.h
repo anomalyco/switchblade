@@ -224,6 +224,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_HYPERKEY_SHIFT        2u
 #define SWITCHBLADE_HYPERKEY_QUICK_ESCAPE 4u
 #define SWITCHBLADE_HYPERKEY_QUICK_CAPS   8u
+#define SWITCHBLADE_HYPERKEY_QUICK_SUMMON 12u
 // What switchblade_mac_hyperkey_set reports; 0 is off.
 #define SWITCHBLADE_HYPERKEY_ACTIVE       1u
 #define SWITCHBLADE_HYPERKEY_NEEDS_AX     2u

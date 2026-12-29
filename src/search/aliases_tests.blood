@@ -232,7 +232,7 @@ test "Settings › General › Aliases lists every alias with its item; ↵ edit
             let st = al_launcher()
             app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
             st.overrides = OverrideStore.new().with_demo_aliases()
-            app_settings_set_tab(mut st, mut vs, host, SettingsSection.General)
+            app_settings_set_tab(mut st, mut vs, host, SettingsSection.Search)
             let rows = settings_state_rows(st)
             let at: u64 = for i: u64 in 0..rows.len() { if rows[i] == SettingRow.Aliases { break i } } else { 99 }
             assert at < rows.len() && settings_enter_label(SettingRow.Aliases) == "Edit"
@@ -289,9 +289,9 @@ test "Settings › General › Aliases lists every alias with its item; ↵ edit
     }
 }
 
-test "Linux shows General with Aliases right after Window Gaps, and the empty Aliases page names Ctrl+K" {
-    let rows = settings_active_rows(SettingsSection.General, "", Platform.Linux)
-    assert rows.len() == 4 && rows[1] == SettingRow.WindowGaps && rows[2] == SettingRow.Aliases
+test "Linux shows Search with Aliases right before Fallback Commands, and the empty Aliases page names Ctrl+K" {
+    let rows = settings_active_rows(SettingsSection.Search, "", Platform.Linux)
+    assert rows.len() == 6 && rows[4] == SettingRow.Aliases && rows[5] == SettingRow.FallbackCommands
     provide { TextMeasure.Proportional } {
         let vs = LauncherViewState.new()
         vs.linux_keys = true
@@ -608,7 +608,7 @@ test "Settings Aliases and Hotkeys manage both bindings and keep each list in ra
             let key = "cmd:clipboard"
             OverrideStore.set_alias(mut st.overrides, "cb", key)
             st.panel.settings.tab = SettingsSection.Hotkeys
-            st.selected = 1
+            st.selected = 3
             app_open_actions(mut st, host)
             assert filter_actions(st.overlay.actions.all_items, "delete").len() == 2
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 100)

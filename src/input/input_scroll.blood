@@ -22,7 +22,9 @@ priv fn app_handle_scroll(mut st: LauncherState, mut vs: LauncherViewState, dy: 
             st.overlay.actions.selected = std.num.clamp(st.overlay.actions.selected, first, first + POP_MAX_ROWS - 1)
         }
     } else if st.visible && !st.overlay.actions.open && st.overlay.card is PanelCard.None {
-        if st.mode is ViewMode.Translate {
+        if app_currency_page_scroll(mut st, dy) {
+            ()
+        } else if st.mode is ViewMode.Translate {
             app_tr_scroll(mut st, vs.ptr_in && vs.ptr_x >= TR_MID, dy)
         } else if st.mode is ViewMode.Dictionary {
             st.scroll_y = std.num.max(st.scroll_y - dy, 0.0)
@@ -48,6 +50,8 @@ priv fn app_handle_scroll(mut st: LauncherState, mut vs: LauncherViewState, dy: 
             if vs.ptr_in {
                 app_set_hover(mut st, mut vs, app_hit_mode_row(st, vs.ptr_x, vs.ptr_y))
             }
+        } else if app_pin_drag_scroll(mut st, mut vs, dy, now_ns) {
+            st.input.scroll_last_ns = now_ns
         } else if app_list_viewport(st) is .Some(lv) {
             st.scroll_y = lv.clamp(st.scroll_y - dy)
             if st.mode is ViewMode.Root && (st.live.strip_sel is .Some) && root_widget_y(st.scroll_y) + ROOT_BANNER_H <= LIST_TOP {

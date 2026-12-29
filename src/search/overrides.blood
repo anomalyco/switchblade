@@ -142,6 +142,10 @@ pub struct OverrideStore {
     /// Include retained clips in Root search, independently of recording and the Latest Clip widget.
     pub clip_in_search: bool = true
     pub clip_in_search_set: bool = false
+    /// Include files and folders in Root search (`FS` row). Search Files always shows them.
+    pub files_in_search: bool = true
+    /// The fiat code money converts to when a query names no target (`DC` row once changed from USD).
+    pub default_currency: str = DEFAULT_CURRENCY
     /// Whether selecting a link in Clipboard fetches remote preview metadata (`LP` row; defaults to true).
     pub link_previews: bool = true
     pub link_previews_set: bool = false
@@ -176,7 +180,7 @@ pub struct OverrideStore {
     pub contacts_opened: bool = false
     pub contacts_opened_set: bool = false
     pub ext_off: Vec<str> = []
-    /// Settings › General › Fallback Commands, in order (`FB` rows once changed from Google, GitHub).
+    /// Settings › Search › Fallback Commands, in order (`FB` rows once changed from Google, GitHub).
     pub fallbacks: Vec<str> = []
     pub fallbacks_set: bool = false
 }
@@ -274,6 +278,22 @@ pub fn OverrideStore.toggle_pin(mut o: OverrideStore, key: str) -> bool {
         o.pins.push(key.clone())
         true
     }
+}
+
+/// Put `key` right after the pin `prev`, or first when `prev` is "", pinning it if it wasn't. Pins that
+/// Root doesn't show keep their places. True when the order changed.
+pub fn OverrideStore.place_pin(mut o: OverrideStore, key: str, prev: str) -> bool {
+    if key.len() == 0 || key == prev || (prev.len() > 0 && !OverrideStore.is_pinned(o, prev)) { return false }
+    let next: Vec<str> = if prev.len() == 0 { [key.clone()] } else { [] }
+    for p in o.pins {
+        if p != key { next.push(p.clone()) }
+        if p == prev { next.push(key.clone()) }
+    }
+    if next == o.pins { return false }
+    o.pin_keys = Map.new()
+    for i: u64 in 0..next.len() { o.pin_keys.insert(next[i].clone(), i) }
+    o.pins = next
+    true
 }
 
 @budget(max_heap_allocs: 0)

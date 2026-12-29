@@ -9,6 +9,7 @@
 #include "gui2_linux.h"
 #include "os_linux_internal.h"
 #include "shell_linux_display_util.h"
+#include "shell_linux_ime.h"
 #include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -35,6 +36,8 @@ struct sb_wp_fractional_scale_manager_v1;
 struct sb_wp_fractional_scale_v1;
 struct sb_zwlr_layer_shell_v1;
 struct sb_zwlr_layer_surface_v1;
+struct sb_zwp_text_input_manager_v3;
+struct sb_zwp_text_input_v3;
 struct xkb_context;
 struct xkb_keymap;
 struct xkb_state;
@@ -102,6 +105,8 @@ typedef struct LinuxShell {
     struct sb_wp_fractional_scale_v1         *wl_frac_scale;
     struct sb_zwlr_layer_shell_v1            *wl_layer_shell;
     struct sb_zwlr_layer_surface_v1          *wl_layer_surf;
+    struct sb_zwp_text_input_manager_v3      *wl_ti_mgr;
+    struct sb_zwp_text_input_v3              *wl_ti;
     struct wl_surface                        *wl_backdrop_surf;
     struct sb_zwlr_layer_surface_v1          *wl_backdrop_layer;
     struct sb_wp_viewport                    *wl_backdrop_viewport;
@@ -115,6 +120,7 @@ typedef struct LinuxShell {
     double                ptr_x, ptr_y;
     SbWlScrollFrame       wl_scroll;
     int32_t               wl_out_scale;
+    int32_t               wl_bounds_w, wl_bounds_h;
 
     // Wayland key repeat state
     int32_t               rep_rate_hz;
@@ -142,9 +148,28 @@ typedef struct LinuxShell {
     SwitchbladeGlassKnobs knobs;
     bool       has_knobs;
 
+    SbImeState ime;
+
     HostEvent inbox[INBOX_CAP];
     uint32_t  head, tail;
 } LinuxShell;
+
+// Caller must hold s->inbox_mu. Returns false when the ring is full so callers
+// pairing an event with a side FIFO (e.g. UI_EV_COMMIT) can roll back cleanly.
+static inline bool sb_sh_inbox_push_locked(LinuxShell *s, HostEvent ev) {
+    if (s->head != s->tail && (ev.kind == GUI2_EV_RESIZE || ev.kind == GUI2_EV_MOVE)) {
+        HostEvent *prev = &s->inbox[(s->tail + INBOX_CAP - 1u) % INBOX_CAP];
+        if (prev->kind == ev.kind && prev->mods == ev.mods) {
+            *prev = ev;
+            return true;
+        }
+    }
+    uint32_t next = (s->tail + 1u) % INBOX_CAP;
+    if (next == s->head) return false;
+    s->inbox[s->tail] = ev;
+    s->tail = next;
+    return true;
+}
 
 static inline uint64_t sb_sh_mono_ns(void) {
     struct timespec ts;
@@ -182,6 +207,7 @@ bool sb_sh_display_show(LinuxShell *s);
 void sb_sh_display_hide(LinuxShell *s);
 void sb_sh_display_apply_size(LinuxShell *s, bool recenter, bool defer_commit);
 void sb_sh_display_apply_scale(LinuxShell *s);
+void sb_sh_display_ime_cursor(LinuxShell *s);
 void sb_sh_display_flush_present(LinuxShell *s);
 void sb_sh_display_pump(LinuxShell *s);
 int  sb_sh_display_fd(LinuxShell *s);

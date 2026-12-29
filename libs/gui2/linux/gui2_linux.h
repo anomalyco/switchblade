@@ -191,9 +191,13 @@ bool     gui2_linux_shell_is_headless(uint64_t host);
 uint64_t gui2_linux_shell_field_offsets(uint64_t host, const uint8_t *text, uint64_t len, float size, uint64_t face, const uint64_t *bytes, uint64_t count, float *out, uint64_t cap);
 uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx);
 void     gui2_linux_shell_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt);
+uint64_t gui2_linux_shell_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint64_t count);
+uint64_t gui2_linux_shell_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap);
+uint64_t gui2_linux_shell_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap);
 uint64_t gui2_linux_shell_idle_secs(void);
 void     gui2_linux_shell_prepare_relaunch(uint64_t host);
 bool gui2_linux_gpu_rebind_surface(Gui2LinuxGpu *g, const Gui2LinuxSurfaceDesc *sd, uint32_t w_pt, uint32_t h_pt, float scale);
+void gui2_linux_gpu_release_hidden(Gui2LinuxGpu *g);
 
 // Per-path icon eviction, so a changed .desktop entry (or a full catalog reload) re-rasterizes only
 // the icons that actually moved. Both run on the render thread (the main thread that drains wakes).
@@ -253,6 +257,7 @@ typedef struct {
     bool           scrub_env;
 } Gui2LinuxChildOpts;
 
+void   gui2_linux_theme_refresh(uint64_t host);
 bool   gui2_linux_has_cmd(const char *cmd);
 int    gui2_linux_fork_detached(void);
 bool   gui2_linux_spawn_detached(char *const argv[]);

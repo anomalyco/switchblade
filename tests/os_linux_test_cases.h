@@ -349,3 +349,111 @@ static void test_spawn_env_terminal_and_url(const char *root) {
 
     printf("PASS test_spawn_env_terminal_and_url\n");
 }
+
+// Minimal Wayland server that answers wl_display.sync and advertises no data-control globals
+// (matching GNOME/Mutter) to test the real libwayland-client focus-steal guard in os_linux_clip_watch.h.
+static void *nodc_wl_server_main(void *arg) {
+    int lfd = *(int *)arg;
+    struct pollfd pfd = { .fd = lfd, .events = POLLIN };
+    if (poll(&pfd, 1, 2000) <= 0) return NULL;
+    int cfd = accept(lfd, NULL, NULL);
+    if (cfd < 0) return NULL;
+    uint8_t buf[256];
+    size_t have = 0;
+    for (;;) {
+        struct pollfd cp = { .fd = cfd, .events = POLLIN };
+        if (poll(&cp, 1, 1000) <= 0) break;
+        ssize_t n = recv(cfd, buf + have, sizeof(buf) - have, 0);
+        if (n <= 0) break;
+        have += (size_t)n;
+        size_t off = 0;
+        while (have - off >= 8u) {
+            uint32_t obj = 0, sz_op = 0;
+            memcpy(&obj, buf + off, 4);
+            memcpy(&sz_op, buf + off + 4, 4);
+            uint32_t sz = sz_op >> 16, op = sz_op & 0xFFFFu;
+            if (sz < 8u || sz > sizeof(buf) || have - off < sz) break;
+            if (obj == 1u && op == 0u && sz >= 12u) { // wl_display.sync(new_id callback)
+                uint32_t cb = 0;
+                memcpy(&cb, buf + off + 8, 4);
+                uint32_t rep[6] = {
+                    cb, (12u << 16) | 0u, 0u, // wl_callback.done
+                    1u, (12u << 16) | 1u, cb, // wl_display.delete_id
+                };
+                (void)send(cfd, rep, sizeof(rep), MSG_NOSIGNAL);
+            }
+            off += sz;
+        }
+        if (off > 0 && off < have) memmove(buf, buf + off, have - off);
+        have -= off;
+    }
+    close(cfd);
+    return NULL;
+}
+
+static void test_wayland_no_data_control_guard(const char *root) {
+    char rt[256], bin[256], imgs[256], logp[256], sockp[256], script[512];
+    snprintf(rt, sizeof(rt), "%s/wlrt", root);
+    snprintf(bin, sizeof(bin), "%s/wlbin", root);
+    snprintf(imgs, sizeof(imgs), "%s/wlimgs", root);
+    snprintf(logp, sizeof(logp), "%s/wlp.log", root);
+    snprintf(sockp, sizeof(sockp), "%s/wayland-nodc", rt);
+    CHECK(mkdir(rt, 0700) == 0 && mkdir(bin, 0700) == 0 && mkdir(imgs, 0700) == 0);
+
+    snprintf(script, sizeof(script),
+             "#!/bin/sh\n"
+             "printf '%%s\\n' \"$*\" >> '%s'\n"
+             "if [ \"$1\" = \"--list-types\" ]; then printf 'text/plain;charset=utf-8\\n'; exit 0; fi\n"
+             "printf '%%s' \"$SB_NODC_TEXT\"\n", logp);
+    write_script(bin, "wl-paste", script);
+
+    int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(lfd >= 0);
+    struct sockaddr_un sun = { 0 };
+    sun.sun_family = AF_UNIX;
+    CHECK(strlen(sockp) < sizeof(sun.sun_path));
+    memcpy(sun.sun_path, sockp, strlen(sockp) + 1);
+    CHECK(bind(lfd, (struct sockaddr *)&sun, sizeof(sun)) == 0 && listen(lfd, 2) == 0);
+
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, nodc_wl_server_main, &lfd) == 0);
+
+    setenv("PATH", bin, 1);
+    setenv("XDG_RUNTIME_DIR", rt, 1);
+    setenv("WAYLAND_DISPLAY", "wayland-nodc", 1);
+    unsetenv("DISPLAY");
+    unsetenv("SWITCHBLADE_WL_PASTE_POLL");
+    setenv("SB_NODC_TEXT", "nodc-hello", 1);
+
+    uint8_t buf[128], out[256];
+    unlink(logp);
+    sleep_ms(135);
+    // Initial probe + second tick inside the 30s backoff must both skip spawning wl-paste.
+    CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
+    CHECK(switchblade_mac_clipboard_poll_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
+    CHECK(access(logp, F_OK) != 0);
+
+    // Explicit user-triggered read still works.
+    CHECK(switchblade_mac_read_clipboard(1, buf, sizeof(buf)) == 10u && memcmp(buf, "nodc-hello", 10) == 0);
+
+    // Explicit opt-in re-enables periodic polling.
+    setenv("SWITCHBLADE_WL_PASTE_POLL", "1", 1);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 10u && memcmp(buf, "nodc-hello", 10) == 0);
+    unsetenv("SWITCHBLADE_WL_PASTE_POLL");
+
+    // Nonexistent Wayland socket (no live compositor) still falls back to wl-paste polling.
+    setenv("WAYLAND_DISPLAY", "wayland-missing-sock", 1);
+    setenv("SB_NODC_TEXT", "fallback-ok", 1);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 11u && memcmp(buf, "fallback-ok", 11) == 0);
+
+    pthread_join(th, NULL);
+    close(lfd);
+    unlink(sockp);
+    unsetenv("WAYLAND_DISPLAY");
+    unsetenv("XDG_RUNTIME_DIR");
+    printf("PASS test_wayland_no_data_control_guard\n");
+}
