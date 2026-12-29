@@ -750,3 +750,39 @@ test "Windows Known Folders and direct path expansion handle env vars, tilde, On
     }
 }
 
+test "OneDrive Known Folders drained in priority pass are not re-walked or duplicated via rest" {
+    provide { std.sys.Host } {
+        let root = idxt_fixture_root("win-onedrive-dedupe")
+        provide { std.os.Libc } { idxt_reset(root) }
+        idxt_write_files([
+            "$root/OneDrive/Desktop/note.txt",
+            "$root/OneDrive/Documents/spec.md",
+            "$root/OneDrive/other.txt",
+        ])
+        let win_root = root.replace("/", "\\")
+        let vars: Map<str, str> = Map.new()
+        vars.insert("USERPROFILE", win_root.clone())
+        vars.insert("ONEDRIVE", "$win_root\\OneDrive")
+        vars.insert("SWITCHBLADE_KNOWN_DESKTOP", "$win_root\\OneDrive\\Desktop")
+        let env = WinEnv { vars }
+        let idx = index_files_soa_with_env(root, "", 7, 40000, env)
+        let notes: u64 = 0
+        let specs: u64 = 0
+        let others: u64 = 0
+        for e in idx.entries {
+            if e.name == "note.txt" { notes = notes + 1 }
+            else if e.name == "spec.md" { specs = specs + 1 }
+            else if e.name == "other.txt" { others = others + 1 }
+        }
+        assert notes == 1 && specs == 1 && others == 1
+
+        // Also verify idx_drain_walk honors skip_dirs across mixed separators on every OS.
+        let skipped_idx = idx_new_index(16)
+        let q: Vec<WalkNode> = [WalkNode { dir: "$root/OneDrive", depth: 1 }]
+        idx_drain_walk(mut skipped_idx, mut q, root, 7, 40000, ["$win_root\\OneDrive\\Desktop"])
+        let saw_note = for e in skipped_idx.entries { if e.name == "note.txt" { break true } } else { false }
+        let saw_other = for e in skipped_idx.entries { if e.name == "other.txt" { break true } } else { false }
+        assert !saw_note && saw_other
+    }
+}
+

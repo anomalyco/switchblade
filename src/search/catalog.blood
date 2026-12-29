@@ -311,8 +311,11 @@ pub fn CatalogIndex.demo() -> CatalogIndex {
     cat_finalize_dedupe(raw_apps, home)
 }
 
-/// Reuse pinned app identities and frequencies but render Windows system entries from
-/// their own AppsFolder ids. Never enumerate installed applications in a demo.
+priv const WIN_DEMO_EDGE_KEY: str = "app:C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+priv const WIN_DEMO_TERMINAL_KEY: str = "app:shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"
+
+/// Platform-native demo catalog: adds Finder on macOS and maps macOS-only entries to Windows
+/// AppsFolder IDs and system executables (paired with `OverrideStore.demo_for`). Never enumerates installed apps.
 pub fn CatalogIndex.demo_for(platform: Platform) -> CatalogIndex {
     let cat = CatalogIndex.demo()
     if platform.is_macos() {
@@ -322,7 +325,7 @@ pub fn CatalogIndex.demo_for(platform: Platform) -> CatalogIndex {
     for i: u64 in 0..cat.apps.len() {
         let app = cat.apps[i]
         let (name, id, aliases): (str, str, str) = match app.bundle_id {
-            "com.apple.Safari" => ("Microsoft Edge", "Microsoft.MicrosoftEdge.Stable_8wekyb3d8bbwe!App", "Edge|Browser")
+            "com.apple.Safari" => ("Microsoft Edge", "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "Edge|Browser")
             "com.mitchellh.ghostty" => ("Windows PowerShell", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "PowerShell|Shell")
             "com.apple.systempreferences" => ("Settings", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", "System Settings|Preferences")
             "com.apple.Terminal" => ("Windows Terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Terminal|Console")

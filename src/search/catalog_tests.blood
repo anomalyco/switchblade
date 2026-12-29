@@ -134,9 +134,18 @@ test "catalog handles Windows system app roots, extensions, bundle tails, and ca
     assert cat.apps[0].is_running
 
     let demo = CatalogIndex.demo_for(Platform.Windows)
-    assert CatalogIndex.resolve_app(demo, "Microsoft Edge").contains("MicrosoftEdge")
+    assert CatalogIndex.resolve_app(demo, "Microsoft Edge").ends_with("msedge.exe")
     assert CatalogIndex.resolve_app(demo, "Safari") == ""
     assert CatalogIndex.resolve_app(demo, "Ghostty") == ""
     assert HostReadOp.ScanApps.default_cap() == 1_048_576
     assert HostReadOp.WatchDrainApps.default_cap() == 1_048_576
+
+    let ov = OverrideStore.with_demo_aliases_for(OverrideStore.demo_for(Platform.Windows), Platform.Windows)
+    assert ov.pins.len() == 2
+    for pin in ov.pins {
+        let exists = for a in demo.apps { if a.uri_key == pin { break true } } else { false }
+        assert exists
+    }
+    assert OverrideStore.get_alias(ov, WIN_DEMO_TERMINAL_KEY) == "wt"
+    assert OverrideStore.get_hotkey(ov, WIN_DEMO_TERMINAL_KEY) is .Some
 }

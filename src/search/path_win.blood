@@ -244,8 +244,12 @@ priv fn win_resolve_known_folder(home: str, env_key: str, leaf: str, allow_onedr
 }
 
 /// Resolve the user's Downloads directory on Windows using `SWITCHBLADE_KNOWN_DOWNLOADS` when set.
-priv fn win_downloads_dir_live(home: str) -> str needs { std.sys.Fs } {
-    win_resolve_known_folder(home, "SWITCHBLADE_KNOWN_DOWNLOADS", "Downloads", false, WinEnv.from_home(home))
+priv fn win_downloads_dir(home: str, env: WinEnv) -> str needs { std.sys.Fs } {
+    if env.vars.len() > 0 {
+        win_resolve_known_folder(home, "SWITCHBLADE_KNOWN_DOWNLOADS", "Downloads", false, env)
+    } else {
+        win_resolve_known_folder(home, "SWITCHBLADE_KNOWN_DOWNLOADS", "Downloads", false, WinEnv.from_home(home))
+    }
 }
 
 /// Priority Known Folders (`Desktop`, `Downloads`, `Documents`) to drain before the rest of `home`
@@ -386,14 +390,20 @@ priv fn win_resolve_direct_path(raw: str, home: str, allow_stat: bool, allow_env
 /// Fast, non-blocking context-builder entrypoint for Root: expands `~` and `%VAR%` unless private
 /// data is redacted (demo mode), without performing synchronous disk or UNC `stat` on keystrokes.
 /// `open_path_ok` validates existence when the user activates the row.
-priv fn win_resolve_direct_path_for_ctx(raw: str, home: str, redact_private: bool) -> Option<DirectPathHit> {
+priv fn win_resolve_direct_path_for_ctx(raw: str, home: str, redact_private: bool, env: WinEnv) -> Option<DirectPathHit> {
     let s = std.text.trim(raw)
     if s.len() == 0 { return .None }
     let b0 = s.byte(0)
     let looks_like = b0 == '~' || b0 == '%' || is_win_unc_path(s) || (s.len() >= 3 && is_win_drive_prefix(s) && is_path_sep(s.byte(2)))
     if !looks_like { return .None }
-    let env = if redact_private { WinEnv {} } else { WinEnv.from_home(home) }
-    let path = win_expand_direct_path(s, home, !redact_private, env) ?? return .None
+    let expanded = if redact_private {
+        win_expand_direct_path(s, home, false, env)
+    } else if env.vars.len() > 0 {
+        win_expand_direct_path(s, home, true, env)
+    } else {
+        win_expand_direct_path(s, home, true, WinEnv.from_home(home))
+    }
+    let path = expanded ?? return .None
     let kind = if is_win_unc_path(path) { DirectPathKind.Unc } else { DirectPathKind.Unchecked }
     .Some(DirectPathHit { path, kind })
 }

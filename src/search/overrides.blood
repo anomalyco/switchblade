@@ -218,6 +218,19 @@ pub fn OverrideStore.demo() -> OverrideStore {
     o
 }
 
+/// Platform-aware demo overrides paired with `CatalogIndex.demo_for`; keeps `OverrideStore.demo()`
+/// unchanged for macOS and existing unit tests.
+pub fn OverrideStore.demo_for(platform: Platform) -> OverrideStore {
+    if !platform.is_windows() { return OverrideStore.demo() }
+    let o = OverrideStore.new()
+    o.hyperkey = HyperkeyConfig { enabled: true, quick: HyperkeyQuick.Escape }
+    OverrideStore.set_hotkey(mut o, "cmd:clipboard", 9, MOD_CMD | MOD_SHIFT, "⌘⇧V")
+    demo_terminal_shortcut(mut o, WIN_DEMO_TERMINAL_KEY)
+    let _ = OverrideStore.toggle_pin(mut o, WIN_DEMO_EDGE_KEY)
+    let _ = OverrideStore.toggle_pin(mut o, WIN_DEMO_TERMINAL_KEY)
+    o
+}
+
 pub fn OverrideStore.synthetic_demo() -> OverrideStore {
     let o = OverrideStore.new()
     OverrideStore.set_hotkey(mut o, "cmd:clipboard", 9, MOD_CMD | MOD_SHIFT, "⌘⇧V")

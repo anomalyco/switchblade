@@ -211,12 +211,18 @@ priv fn idx_new_index(init_cap: u64) -> SearchIndex {
 }
 
 /// Drains a breadth-first walk queue, indexing each directory and enqueueing its children.
-priv fn idx_drain_walk(mut idx: SearchIndex, mut queue: Vec<WalkNode>, home: str, max_depth: u32, max_entries: u64) needs { std.sys.Fs } {
+/// Any directory matching `skip_dirs` (case- and separator-insensitively) is skipped so Known
+/// Folders already drained in the priority pass (such as `OneDrive\Desktop`) are never re-walked.
+priv fn idx_drain_walk(mut idx: SearchIndex, mut queue: Vec<WalkNode>, home: str, max_depth: u32, max_entries: u64, skip_dirs: Vec<str>) needs { std.sys.Fs } {
     let q_head: u64 = 0
     while q_head < queue.len() && idx.entries.len() < max_entries {
         let cur_dir = queue[q_head].dir.clone()
         let cur_depth = queue[q_head].depth
         q_head = q_head + 1
+        if skip_dirs.len() > 0 {
+            let skipped = for sd in skip_dirs { if path_eq_win_trimmed(cur_dir, sd) { break true } } else { false }
+            if skipped { continue }
+        }
         idx_scan_dir_files_only(cur_dir, cur_depth, home, max_depth, max_entries, false, mut idx, mut queue)
     }
 }
@@ -249,23 +255,25 @@ priv fn index_files_soa_with_env(home: str, custom_root: str, max_depth: u32, ma
     let queue: Vec<WalkNode> = Vec.with_capacity(512)
     if custom_root.len() > 0 {
         queue.push(WalkNode { dir: trim_trailing_slash(custom_root), depth: 0 })
-        idx_drain_walk(mut idx, mut queue, home, max_depth, max_entries)
+        idx_drain_walk(mut idx, mut queue, home, max_depth, max_entries, [])
     } else if home.len() > 0 {
         let base_home = trim_trailing_slash(home)
         idx_scan_dir_files_only(base_home, 0, base_home, max_depth, max_entries, true, mut idx, mut queue)
         let prio: Vec<WalkNode> = [node.clone() for node in queue if idx_priority_dir(node.dir)]
         let rest: Vec<WalkNode> = [node.clone() for node in queue if !idx_priority_dir(node.dir)]
+        let prio_known: Vec<str> = []
         if std.os.windows() && max_depth > 1 {
             for kd in win_known_priority_dirs(base_home, win_env) {
                 let in_prio = for n in prio { if path_eq_win_trimmed(n.dir, kd) { break true } } else { false }
                 if !in_prio {
                     prio.push(WalkNode { dir: kd.clone(), depth: 1 })
+                    prio_known.push(kd.clone())
                     rest.retain(|n: WalkNode| -> bool { !path_eq_win_trimmed(n.dir, kd) })
                 }
             }
         }
-        idx_drain_walk(mut idx, mut prio, base_home, max_depth, max_entries)
-        idx_drain_walk(mut idx, mut rest, base_home, max_depth, max_entries)
+        idx_drain_walk(mut idx, mut prio, base_home, max_depth, max_entries, [])
+        idx_drain_walk(mut idx, mut rest, base_home, max_depth, max_entries, prio_known)
     }
     idx
 }

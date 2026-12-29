@@ -7,6 +7,7 @@ pub struct HostRuntimeState {
     pub pending_paste: PendingPaste = PendingPaste {}
     pub user_home: str = ""
     pub custom_root: str = ""
+    pub win_env: WinEnv = WinEnv {}
     pub tz_offset_s: i64 = 0
     pub headless_daemon: bool = false
     pub allow_private: bool = false

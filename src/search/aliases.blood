@@ -144,6 +144,18 @@ pub fn OverrideStore.with_demo_aliases(move o: OverrideStore) -> OverrideStore {
     o
 }
 
+/// Platform-aware demo aliases paired with `CatalogIndex.demo_for`; keeps `with_demo_aliases()`
+/// unchanged for macOS and existing unit tests.
+pub fn OverrideStore.with_demo_aliases_for(move o: OverrideStore, platform: Platform) -> OverrideStore {
+    if !platform.is_windows() { return OverrideStore.with_demo_aliases(move o) }
+    OverrideStore.set_alias(mut o, "wt", WIN_DEMO_TERMINAL_KEY)
+    OverrideStore.set_alias(mut o, "cb", "cmd:clipboard")
+    OverrideStore.set_alias(mut o, "bye", "snip:;sig")
+    OverrideStore.set_alias(mut o, "myip", "script:local-ip.js")
+    OverrideStore.set_alias(mut o, "repo", "ql:gh")
+    o
+}
+
 /// How an alias is stored and matched: trimmed and lowercased.
 priv fn alias_normalize(raw: str) -> str {
     std.text.lower(std.text.trim(raw))
