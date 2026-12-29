@@ -147,6 +147,23 @@ priv fn cfg_set_ignored_patterns(mut ov: OverrideStore, val: std.json.Value) -> 
     .Ok(())
 }
 
+priv fn cfg_set_file_include_folders(mut ov: OverrideStore, val: std.json.Value, platform: Platform) -> Result<(), str> {
+    let raw = cfg_parse_list_items("search.file_include_folders", val)?
+    let next: Vec<str> = []
+    for item in raw {
+        let s = normalize_include_folder_on(item, platform) ?? return .Err("invalid value for search.file_include_folders: each entry must be an absolute or ~/ folder path (1..$FILE_INCLUDE_FOLDER_MAX_BYTES bytes, no control characters, not a disk root)")
+        let seen = for cur in next { if include_folders_equal(cur, s, platform) { break true } } else { false }
+        if !seen {
+            if next.len() >= FILE_INCLUDE_FOLDERS_MAX {
+                return .Err("invalid value for search.file_include_folders: at most $FILE_INCLUDE_FOLDERS_MAX entries are allowed")
+            }
+            next.push(s)
+        }
+    }
+    ov.file_include_folders = next
+    .Ok(())
+}
+
 priv fn cfg_set_file_ignore_patterns(mut ov: OverrideStore, val: std.json.Value) -> Result<(), str> {
     let raw = cfg_parse_list_items("search.file_ignore_patterns", val)?
     let next: Vec<str> = []
@@ -289,6 +306,7 @@ priv fn config_set_on_overrides(mut ov: OverrideStore, idx: u64, val: std.json.V
         ConfigKey.AppIcon => ov.app_icon = cfg_parse_enum_str(key, id, val, platform, false)?
         ConfigKey.AppIconThread => ov.app_icon_blood = cfg_parse_bool(key, val)?
         ConfigKey.SearchFiles => ov.files_in_search = cfg_parse_bool(key, val)?
+        ConfigKey.SearchFileIncludeFolders => cfg_set_file_include_folders(mut ov, val, platform)?
         ConfigKey.SearchFileIgnorePatterns => cfg_set_file_ignore_patterns(mut ov, val)?
         ConfigKey.SearchClipboard => { ov.clip_in_search = cfg_parse_bool(key, val)?; ov.clip_in_search_set = true }
         ConfigKey.SearchHideRowTypes => { ov.labs_hide_row_types = cfg_parse_bool(key, val)?; ov.labs_hide_row_types_set = true }
@@ -413,6 +431,7 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         ConfigKey.AppIcon => ov.app_icon = DEFAULT_APP_ICON
         ConfigKey.AppIconThread => ov.app_icon_blood = false
         ConfigKey.SearchFiles => ov.files_in_search = true
+        ConfigKey.SearchFileIncludeFolders => ov.file_include_folders = []
         ConfigKey.SearchFileIgnorePatterns => ov.file_ignore_patterns = []
         ConfigKey.SearchClipboard => { ov.clip_in_search = true; ov.clip_in_search_set = false }
         ConfigKey.SearchHideRowTypes => { ov.labs_hide_row_types = true; ov.labs_hide_row_types_set = false }
