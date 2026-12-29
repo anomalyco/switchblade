@@ -176,26 +176,41 @@ priv fn sched_trim_token(tok: str) -> str {
     if e > s { tok[s..e].clone() } else { "" }
 }
 
+/// True when `low` starts with `scheme` and carries a non-empty target after it.
+priv fn sched_has_scheme_target(low: str, scheme: str) -> bool {
+    std.text.starts_with(low, scheme) && low.len() > scheme.len()
+}
+
+/// True when `low` contains `marker` followed by a room/path byte (not `/`, `?`, or `#`), so bare
+/// provider homepages or clipped prefixes like `https://meet.google.com/` never count as a room.
+priv fn sched_has_room_after(low: str, marker: str) -> bool {
+    let pos = std.text.find_sub_in(low, 0, low.len(), marker) ?? return false
+    let after = pos + marker.len()
+    if after >= low.len() { return false }
+    let b = low.byte(after)
+    b != '/' && b != '?' && b != '#'
+}
+
 priv fn sched_classify_url(raw: str) -> (VideoProvider, str) {
     let tok = sched_trim_token(raw)
     if tok.len() < 8 { return (VideoProvider.None, "") }
     let low = std.text.lower(tok)
-    if std.text.starts_with(low, "zoommtg://") || std.text.starts_with(low, "zoomus://") {
+    if sched_has_scheme_target(low, "zoommtg://") || sched_has_scheme_target(low, "zoomus://") {
         (VideoProvider.Zoom, tok)
-    } else if std.text.starts_with(low, "msteams://") {
+    } else if sched_has_scheme_target(low, "msteams://") {
         (VideoProvider.Teams, tok)
-    } else if std.text.starts_with(low, "facetime://") || std.text.starts_with(low, "facetime-audio://") {
+    } else if sched_has_scheme_target(low, "facetime://") || sched_has_scheme_target(low, "facetime-audio://") {
         (VideoProvider.FaceTime, tok)
     } else {
         let has_scheme = std.text.starts_with(low, "https://") || std.text.starts_with(low, "http://")
         let url = if has_scheme { tok } else { "https://$tok" }
-        if std.text.contains(low, "meet.google.com/") || std.text.contains(low, "g.co/meet/") {
+        if sched_has_room_after(low, "meet.google.com/") || sched_has_room_after(low, "g.co/meet/") {
             (VideoProvider.GoogleMeet, url)
-        } else if std.text.contains(low, "zoom.us/j/") || std.text.contains(low, "zoom.us/w/") || std.text.contains(low, "zoom.us/my/") {
+        } else if sched_has_room_after(low, "zoom.us/j/") || sched_has_room_after(low, "zoom.us/w/") || sched_has_room_after(low, "zoom.us/my/") {
             (VideoProvider.Zoom, url)
-        } else if std.text.contains(low, "teams.microsoft.com/") || std.text.contains(low, "teams.live.com/") {
+        } else if sched_has_room_after(low, "teams.microsoft.com/") || sched_has_room_after(low, "teams.live.com/") {
             (VideoProvider.Teams, url)
-        } else if std.text.contains(low, "facetime.apple.com/") {
+        } else if sched_has_room_after(low, "facetime.apple.com/") {
             (VideoProvider.FaceTime, url)
         } else {
             (VideoProvider.None, "")

@@ -14,6 +14,41 @@ test "extract_video_link detects Google Meet, Zoom, Teams, and FaceTime across u
     assert p5 is VideoProvider.None
 }
 
+test "extract_video_link rejects bare provider homepages and prefers promoted full room URLs" {
+    let bare = [
+        "https://meet.google.com/", "https://meet.google.com/?authuser=0",
+        "https://meet.google.com/#top", "https://meet.google.com//",
+        "https://g.co/meet/", "https://zoom.us/j/", "https://zoom.us/w/",
+        "https://zoom.us/my/", "https://teams.microsoft.com/",
+        "https://teams.live.com/", "https://facetime.apple.com/",
+        "zoommtg://", "zoomus://", "msteams://", "facetime://", "facetime-audio://",
+    ]
+    for u in bare {
+        let (p, got) = extract_video_link(u, "", "")
+        assert p is VideoProvider.None && got == ""
+    }
+    let (p_ft, u_ft) = extract_video_link("https://facetime.apple.com/join#v=1", "", "")
+    assert p_ft is VideoProvider.FaceTime && u_ft == "https://facetime.apple.com/join#v=1"
+    let (p_fb, u_fb) = extract_video_link("", "https://meet.google.com/", "Room: https://meet.google.com/aaa-bbbb-ccc")
+    assert p_fb is VideoProvider.GoogleMeet && u_fb == "https://meet.google.com/aaa-bbbb-ccc"
+
+    let now: i64 = 1795626000
+    let t0 = now + 120
+    let t1 = t0 + 1800
+    let sc = ScheduleState.new()
+    let raw = "STATUS\tok\nEV\t$t0\t$t1\t0\t96\t165\t250\tWork\tDesign\tAgenda https://meet.google.com/\thttps://meet.google.com/aaa-bbbb-ccc\t\nEV\t$t0\t$t1\t0\t96\t165\t250\tWork\tEngineering\tAgenda https://meet.google.com/\thttps://meet.google.com/xyz-abcd-efg\t\n"
+    ScheduleState.parse_tsv(mut sc, raw, now)
+    assert sc.events.len() == 2
+    assert sc.events[0].video_url == "https://meet.google.com/aaa-bbbb-ccc"
+    assert sc.events[1].video_url == "https://meet.google.com/xyz-abcd-efg"
+    assert ScheduleState.join_ambiguous(sc, sc.events[0], now)
+
+    let same = ScheduleState.new()
+    let same_raw = "STATUS\tok\nEV\t$t0\t$t1\t0\t96\t165\t250\tWork\tDesign\t\thttps://meet.google.com/aaa-bbbb-ccc\t\nEV\t$t0\t$t1\t0\t96\t165\t250\tWork\tEngineering\t\thttps://meet.google.com/aaa-bbbb-ccc\t\n"
+    ScheduleState.parse_tsv(mut same, same_raw, now)
+    assert !ScheduleState.join_ambiguous(same, same.events[0], now)
+}
+
 test "schedule TSV parses permission status, events, relative badges, and day filtering" {
     let sc = ScheduleState.new()
     let now = 1795626000
