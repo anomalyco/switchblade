@@ -26,6 +26,7 @@ pub service Clipboard {
     fn start_paste_secret(host: HostHandle, text: str) -> u64
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64
     fn start_paste_image(host: HostHandle, path: str) -> u64
+    fn start_paste_file(host: HostHandle, path: str) -> u64
 }
 
 /// Read cap for `Clipboard.Live.read_context_checked`: `CLIP_MAX_BYTES` plus 4 bytes so a trailing
@@ -173,6 +174,12 @@ pub layer Clipboard.Live: Clipboard needs { switchblade_host.DesktopHost } {
         let b = std.bytes.of_str(path)
         switchblade_host.DesktopHost.ax_paste_back_image(host.raw, b.view_of())
     }
+
+    fn start_paste_file(host: HostHandle, path: str) -> u64 {
+        if host.raw == 0 || path.len() == 0 { return 0 }
+        let b = std.bytes.of_str(path)
+        switchblade_host.DesktopHost.ax_paste_back_file(host.raw, b.view_of())
+    }
 }
 
 /// Demo `Clipboard` layer that accepts writes without touching the system pasteboard and returns empty reads/polls.
@@ -196,4 +203,5 @@ pub layer Clipboard.Demo: Clipboard {
     fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; let _ = text; 0 }
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64 { let _ = host; let _ = text; let _ = rtf; let _ = html; 0 }
     fn start_paste_image(host: HostHandle, path: str) -> u64 { let _ = host; let _ = path; 0 }
+    fn start_paste_file(host: HostHandle, path: str) -> u64 { let _ = host; let _ = path; 0 }
 }

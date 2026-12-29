@@ -213,20 +213,40 @@ uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *pat
     return ok;
 }
 
+static NSURL *desktop_existing_file_url(const uint8_t *path, uint64_t path_len) {
+    NSString *pstr = g2_ns_from_utf8(path, path_len);
+    if (!pstr || pstr.length == 0) return nil;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:pstr]) return nil;
+    return [NSURL fileURLWithPath:pstr];
+}
+
+static bool desktop_write_file_pb(NSPasteboard *pb, NSURL *url) {
+    [pb clearContents];
+    return [pb writeObjects:@[url]] ? true : false;
+}
+
 uint64_t switchblade_mac_write_clipboard_file(uint64_t host, const uint8_t *path, uint64_t path_len) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || !path || path_len == 0 || d->headless) return 0uLL;
     @autoreleasepool {
-        NSString *pstr = g2_ns_from_utf8(path, path_len);
-        if (!pstr || pstr.length == 0) return 0uLL;
-        if (![[NSFileManager defaultManager] fileExistsAtPath:pstr]) return 0uLL;
-        NSURL *url = [NSURL fileURLWithPath:pstr];
+        NSURL *url = desktop_existing_file_url(path, path_len);
         if (!url) return 0uLL;
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        [pb clearContents];
-        BOOL ok = [pb writeObjects:@[url]];
+        bool ok = desktop_write_file_pb(pb, url);
         if (ok) d->pb_last_change_count = pb.changeCount;
         return ok ? 1uLL : 0uLL;
+    }
+}
+
+uint64_t switchblade_mac_ax_paste_back_file(uint64_t host, const uint8_t *path, uint64_t path_len) {
+    SwitchbladeDesktop *d = desktop_for(host);
+    if (!d || !path || path_len == 0 || d->headless) return 0uLL;
+    @autoreleasepool {
+        NSURL *url = desktop_existing_file_url(path, path_len);
+        if (!url) return 0uLL;
+        return desktop_run_paste_back_tx(host, d, true, 0uLL, ^bool(NSPasteboard *pb) {
+            return desktop_write_file_pb(pb, url);
+        });
     }
 }
 

@@ -125,6 +125,34 @@ priv fn app_paste_back_image(mut st: LauncherState, host: HostHandle, path: str,
     }
 }
 
+/// Paste the file or folder at `path` into the previous frontmost app and hide; falls back to copying or the AX primer.
+priv fn app_paste_back_file(mut st: LauncherState, host: HostHandle, path: str, label: str, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
+    if !st.is_live() {
+        host_haptic(host, HapticKind.Alignment)
+        app_set_toast(mut st, "Pasted $label", now_ns)
+        true
+    } else if !host_ax_is_trusted() {
+        if host_write_clipboard_file(host, path) {
+            host_haptic(host, HapticKind.Alignment)
+            st.overlay.card = PanelCard.AxPrimer { copied: "the file", emoji: false, window_mgmt: false }
+            st.dirty = true
+            true
+        } else {
+            false
+        }
+    } else if host_ax_paste_back_file(host, path) {
+        host_haptic(host, HapticKind.Alignment)
+        app_hide(mut st, host)
+        true
+    } else if host_write_clipboard_file(host, path) {
+        host_haptic(host, HapticKind.Alignment)
+        app_set_toast(mut st, "Copied $label", now_ns)
+        true
+    } else {
+        false
+    }
+}
+
 /// Persist clipboard history in live runs; demo and headless runs stay in memory.
 priv fn app_save_clipboard(st: LauncherState) -> bool needs { Store } {
     !st.is_live() || save_clipboard_tsv_raw(st.home, ClipboardHistory.encode_tsv(st.clipboard))
