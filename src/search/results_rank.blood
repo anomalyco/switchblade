@@ -99,7 +99,8 @@ priv fn res_rank_candidate(
         UsageStore.affinity_cb_and_latch(usage, uri_key, q_low, ctx.now_s)
     }
     let tier = std.num.max(cand.alias_tier, cand.kw_tier)
-    let stratum: u64 = if tier >= 2 { 6 } else if tier == 1 { 5 } else if latched { 4 } else { 3 }
+    let unlearned_loose = (cand.mr.class is MatchClass.LooseFuzzy) && aff == 0
+    let stratum: u64 = if tier >= 2 { 6 } else if tier == 1 { 5 } else if latched { 4 } else if unlearned_loose { 2 } else { 3 }
     let lex = if cand.mr.lexical_cb > 0 { cand.mr.lexical_cb } else { 2000 }
     let post = cand.prior_cb + cand.health_cb + frec + lex + aff - cand.len_pen
     let rk = pack_rank_key(stratum, post, lex, cand.health_cb, cand.tie)
@@ -177,6 +178,7 @@ priv fn res_score_app(a: AppRecord, terms: Vec<str>, explicit_file: bool) -> Mat
     let tot: i64 = 0
     let hl: u64 = 0
     let best_cls = MatchClass.None
+    let has_loose = false
     let single_term = terms.len() == 1
     let ok: bool = terms.len() > 0
     for t in terms {
@@ -200,12 +202,21 @@ priv fn res_score_app(a: AppRecord, terms: Vec<str>, explicit_file: bool) -> Mat
             }
         }
         res_score_keywords(a.kws_lower, a.kws_ws, t, 62, mut best_cb, mut best_hl, mut t_cls)
+        let need_loose = best_cb == 0 || (single_term && best_cb < LOOSE_FUZZY_MIN_PER_BYTE * t.len().to_i64())
+        if need_loose && !explicit_file {
+            let lm = match_loose_fuzzy_app(a.title_lower, a.ws_mask, t)
+            if lm.lexical_cb > best_cb {
+                best_cb = lm.lexical_cb; best_hl = lm.hl_mask64; t_cls = lm.class
+            }
+        }
         if best_cb <= 0 { ok = false; break () }
         tot = tot + best_cb
         hl = hl | best_hl
+        if t_cls is MatchClass.LooseFuzzy { has_loose = true }
         best_cls = t_cls
     }
-    if ok { MatchReceipt { class: best_cls, lexical_cb: tot, hl_mask64: hl } } else { MatchReceipt {} }
+    let out_cls = if has_loose { MatchClass.LooseFuzzy } else { best_cls }
+    if ok { MatchReceipt { class: out_cls, lexical_cb: tot, hl_mask64: hl } } else { MatchReceipt {} }
 }
 
 priv struct FileRecentGroup {
