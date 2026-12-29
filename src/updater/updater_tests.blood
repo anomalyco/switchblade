@@ -5,6 +5,7 @@ namespace switchblade
 
 priv const UPD_TEST_SHA1: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 priv const UPD_TEST_LIN_SHA: str = "2222222222222222222222222222222222222222222222222222222222222222"
+priv const UPD_TEST_WIN_SHA: str = "3333333333333333333333333333333333333333333333333333333333333333"
 priv const UPD_ED_SEED_HEX: str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
 priv const UPD_ED_PUB_HEX: str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
 
@@ -355,4 +356,80 @@ test "updater retries same SHA after transient INSTALL_ERR and permanently refus
     let blocked = update_apply_wire_event(mut st, "NOT_MODIFIED", 1701)
     assert st.status == UpdateStatus.Failed { message: "signed by team EVILTEAM01, not 5NZ4Q7NXJ4" }
     assert blocked.action == UpdateAction.None
+}
+
+test "Windows UpdateEnv parsing, work root, eligibility gating, and windows-x64 stage->install" {
+    let env_ok = parse_update_env("windows\tC:\\\\Users\\\\alex\\\\AppData\\\\Local\\\\Programs\\\\Switchblade\\\\switchblade.exe\t0\t320\t1\t\t\t0")
+    assert env_ok.running_team == "windows"
+    assert env_ok.bundle_path == "C:\\Users\\alex\\AppData\\Local\\Programs\\Switchblade\\switchblade.exe"
+    assert !env_ok.disabled_by_policy && env_ok.idle_secs == 320 && env_ok.replaceable_ok && !env_ok.display_sleep_prevented
+    assert update_target_for_env(env_ok) == "windows-x64"
+
+    let env_busy = parse_update_env("windows\tC:\\\\sb\\\\switchblade.exe\t0\t320\t1\t\t\t1")
+    assert env_busy.display_sleep_prevented
+
+    // Work root resolves SWITCHBLADE_HOME, explicit LOCALAPPDATA, or USERPROFILE fallback.
+    assert update_work_root_for_env(env_ok, "") == ""
+    assert update_work_root_for_env(env_ok, "SWITCHBLADE_HOME=C:\\sb-iso") == "C:\\sb-iso\\cache\\updates"
+    assert update_work_root_for_env(env_ok, "SWITCHBLADE_HOME=C:\\sb-iso\\") == "C:\\sb-iso\\cache\\updates"
+    assert update_work_root_for_env(env_ok, "C:\\Users\\alex") == "C:\\Users\\alex\\AppData\\Local\\switchblade\\updates"
+    env_ok.local_app_data = "D:\\LocalData\\"
+    assert update_work_root_for_env(env_ok, "C:\\Users\\alex") == "D:\\LocalData\\switchblade\\updates"
+    assert update_work_root_for_env(env_ok, "SWITCHBLADE_HOME=C:\\sb-iso") == "C:\\sb-iso\\cache\\updates"
+
+    // Eligibility: local builds stay off unless SWITCHBLADE_UPDATE_SERVICE is set; dev/stable are on when replaceable.
+    let local_off = update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "local", "local", 12, 1000, .Live)
+    assert !local_off.enabled && local_off.status == UpdateStatus.Off && local_off.target == "windows-x64"
+
+    let env_ov = parse_update_env("windows\tC:\\\\sb\\\\switchblade.exe\t0\t320\t1\t\thttp://127.0.0.1:8787/release\t0")
+    let local_ov = update_init_state_with_build(env_ov, "C:\\Users\\alex", true, "local", "local", 12, 1000, .Live)
+    assert local_ov.enabled && local_ov.channel == "dev" && local_ov.target == "windows-x64"
+
+    let stable_on = update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "stable", "stable", 12, 1000, .Live)
+    assert stable_on.enabled && stable_on.channel == "stable" && stable_on.target == "windows-x64"
+
+    let env_ro = parse_update_env("windows\tC:\\\\Program Files\\\\Switchblade\\\\switchblade.exe\t0\t320\t0\tnot writable\t\t0")
+    assert !update_init_state_with_build(env_ro, "C:\\Users\\alex", true, "stable", "stable", 12, 1000, .Live).enabled
+
+    let env_off = parse_update_env("windows\tC:\\\\sb\\\\switchblade.exe\t1\t320\t1\t\t\t0")
+    assert !update_init_state_with_build(env_off, "C:\\Users\\alex", true, "dev", "dev", 12, 1000, .Live).enabled
+    assert !update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "dev", "dev", 12, 1000, .Demo).enabled
+    assert !update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "dev", "dev", 12, 1000, .Headless).enabled
+
+    // Full check -> stage -> ready -> install flow for windows-x64.
+    let st = update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "dev", "dev", 10, 1000, .Live)
+    st.version = "0.1.0-dev.8"
+    assert st.enabled && st.target == "windows-x64" && st.work_root == "D:\\LocalData\\switchblade\\updates"
+    let a1 = update_begin_check(mut st, true, 1000)
+    assert a1 == UpdateAction.Fetch {
+        url: "https://anoma.ly/release/switchblade/desktop/dev.json",
+        ua: "switchblade/dev/0.1.0-dev.8",
+        etag: "",
+    }
+    let manifest = "{\"schema\":1,\"app\":\"switchblade\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":27,\"published_at\":\"2026-12-29T00:00:00Z\",\"release\":{\"version\":\"0.1.0-dev.9\",\"rollout_percent\":100,\"targets\":{\"windows-x64\":{\"url\":\"/release/switchblade/files/$UPD_TEST_WIN_SHA/switchblade-0.1.0-dev.9-windows-x64.exe\",\"size\":12000000,\"sha256\":\"$UPD_TEST_WIN_SHA\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
+    let r1 = update_apply_wire_event(mut st, "MANIFEST\t\"w1\"\t$manifest", 1005)
+    assert st.status == UpdateStatus.Downloading { version: "0.1.0-dev.9" }
+    assert r1.action == UpdateAction.Stage {
+        url: "https://anoma.ly/release/switchblade/files/$UPD_TEST_WIN_SHA/switchblade-0.1.0-dev.9-windows-x64.exe",
+        ua: "switchblade/dev/0.1.0-dev.8",
+        sha256: UPD_TEST_WIN_SHA,
+        size: 12000000,
+        version: "0.1.0-dev.9",
+        work_root: "D:\\LocalData\\switchblade\\updates",
+    }
+    let r2 = update_apply_wire_event(mut st, "STAGED\t0.1.0-dev.9\t$UPD_TEST_WIN_SHA\tD:\\\\LocalData\\\\switchblade\\\\updates\\\\stage-0.1.0-dev.9-1-1\tD:\\\\LocalData\\\\switchblade\\\\updates\\\\stage-0.1.0-dev.9-1-1\\\\switchblade.exe", 1015)
+    assert st.status == UpdateStatus.Ready { version: "0.1.0-dev.9" }
+    assert r2.toast == "Switchblade 0.1.0-dev.9 is ready to install"
+    let a2 = update_begin_install(mut st, 1020)
+    assert a2 == UpdateAction.Install {
+        staged_app: "D:\\LocalData\\switchblade\\updates\\stage-0.1.0-dev.9-1-1\\switchblade.exe",
+        staged_dir: "D:\\LocalData\\switchblade\\updates\\stage-0.1.0-dev.9-1-1",
+        dest_app: "C:\\Users\\alex\\AppData\\Local\\Programs\\Switchblade\\switchblade.exe",
+        version: "0.1.0-dev.9",
+        sha256: UPD_TEST_WIN_SHA,
+    }
+
+    assert update_is_verification_failure("Authenticode signature verification failed (0x800b0100)")
+    assert update_is_verification_failure("Authenticode signature has unexpected publisher")
+    assert update_is_verification_failure("staged executable failed SHA-256 or PE verification")
 }
