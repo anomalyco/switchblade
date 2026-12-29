@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, WindowGaps, ScreenShare, ImportLauncher, FilesInSearch, FileIgnorePatterns, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIgnorePatterns, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
 
-priv const SETTING_ROW_COUNT: u64 = 52
+priv const SETTING_ROW_COUNT: u64 = 54
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -40,6 +40,8 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .Hyperkey => SettingMeta { row: SettingRow.Hyperkey, support: PlatformSupport.MacAndWindows, slug: "hyperkey", title: "Hyperkey", symbol: "capslock", section: SettingsSection.Hotkeys, keywords: "hyper key caps lock capslock control option command modifier remap chord escape hotkeys", linux_keywords: "", cycles: false }
         .HotkeyToggleVisibility => SettingMeta { row: SettingRow.HotkeyToggleVisibility, support: PlatformSupport.MacOnly, slug: "hotkey_toggle_visibility", title: "Toggle App Visibility", symbol: "eye.slash", section: SettingsSection.Hotkeys, keywords: "toggle visibility hide app hotkey shortcut frontmost again press show peek raycast hotkeys", linux_keywords: "", cycles: false }
         .WindowGaps => SettingMeta { row: SettingRow.WindowGaps, support: PlatformSupport.All, slug: "window_gaps", title: "Window Gaps", symbol: "rectangle.split.2x1", section: SettingsSection.General, keywords: "window gaps tile tiling snap margin padding spacing border general", linux_keywords: "", cycles: true }
+        .AlmostMaximizeSize => SettingMeta { row: SettingRow.AlmostMaximizeSize, support: PlatformSupport.All, slug: "almost_maximize_size", title: "Almost Maximize Size", symbol: "rectangle.inset.filled", section: SettingsSection.General, keywords: "window almost maximize size percent percentage 60 70 80 90 resize tile snap general", linux_keywords: "", cycles: true }
+        .WindowCycling => SettingMeta { row: SettingRow.WindowCycling, support: PlatformSupport.All, slug: "window_cycling", title: "Half-Window Cycling", symbol: "arrow.left.arrow.right", section: SettingsSection.General, keywords: "window cycling cycle half halves displays monitors sizes repeat tile tiling snap general", linux_keywords: "", cycles: true }
         .Applications => SettingMeta { row: SettingRow.Applications, support: PlatformSupport.All, slug: "applications", title: "Applications", symbol: "macwindow", section: SettingsSection.Search, keywords: "applications apps app hide hidden unhide show visible alias search root", linux_keywords: "", cycles: false }
         .Aliases => SettingMeta { row: SettingRow.Aliases, support: PlatformSupport.All, slug: "aliases", title: "Aliases", symbol: "tag", section: SettingsSection.Search, keywords: "aliases alias nickname abbreviation short name keyword search root", linux_keywords: "", cycles: false }
         .FallbackCommands => SettingMeta { row: SettingRow.FallbackCommands, support: PlatformSupport.All, slug: "fallback_commands", title: "Fallback Commands", symbol: "arrow.turn.down.right", section: SettingsSection.Search, keywords: "fallback fallbacks no results nothing matches search web google github ask ai quicklinks order", linux_keywords: "", cycles: false }
@@ -81,18 +83,19 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
 pub fn SettingRow.from_ix(i: u64) -> SettingRow {
     match i {
         0 => .LoginItem, 1 => .MenuBarIcon, 2 => .DockIcon, 3 => .MeetingNotifications
-        4 => .SnippetsAutoExpand, 5 => .DefaultCurrency, 6 => .WindowGaps, 7 => .ScreenShare
-        8 => .ImportLauncher, 9 => .FilesInSearch, 10 => .FileIgnorePatterns, 11 => .ClipInSearch
-        12 => .LabsHideRowTypes, 13 => .LabsInlineGhost, 14 => .Applications, 15 => .Aliases
-        16 => .FallbackCommands, 17 => .Appearance, 18 => .Glass, 19 => .Accent
-        20 => .UiScale, 21 => .LabsFocusedSearch, 22 => .Widgets, 23 => .AppIcon
-        24 => .SummonHotkey, 25 => .CmdTabSwitcher, 26 => .Hyperkey, 27 => .HotkeyToggleVisibility
-        28 => .ClipboardHistory, 29 => .ClipEnterAction, 30 => .LinkPreviews, 31 => .ClipRetention
-        32 => .ClipMaxItems, 33 => .ClipMaxBytes, 34 => .ClipIgnoredApps, 35 => .ClipIgnoredPatterns
-        36 => .ClipIgnoreSecrets, 37 => .ExtensionsFolder, 38 => .AiCommandsModel, 39 => .OpenCodeUrl
-        40 => .OpenCodePassword, 41 => .OpenCodeCliHint, 42 => .Accessibility, 43 => .Camera
-        44 => .Calendar, 45 => .Contacts, 46 => .AutoUpdates, 47 => .CheckUpdates
-        48 => .SendFeedback, 49 => .LabsExpandMotion, 50 => .GlassKnobs, _ => .LabsGifMode
+        4 => .SnippetsAutoExpand, 5 => .DefaultCurrency, 6 => .WindowGaps, 7 => .AlmostMaximizeSize
+        8 => .WindowCycling, 9 => .ScreenShare, 10 => .ImportLauncher, 11 => .FilesInSearch
+        12 => .FileIgnorePatterns, 13 => .ClipInSearch, 14 => .LabsHideRowTypes, 15 => .LabsInlineGhost
+        16 => .Applications, 17 => .Aliases, 18 => .FallbackCommands, 19 => .Appearance
+        20 => .Glass, 21 => .Accent, 22 => .UiScale, 23 => .LabsFocusedSearch
+        24 => .Widgets, 25 => .AppIcon, 26 => .SummonHotkey, 27 => .CmdTabSwitcher
+        28 => .Hyperkey, 29 => .HotkeyToggleVisibility, 30 => .ClipboardHistory, 31 => .ClipEnterAction
+        32 => .LinkPreviews, 33 => .ClipRetention, 34 => .ClipMaxItems, 35 => .ClipMaxBytes
+        36 => .ClipIgnoredApps, 37 => .ClipIgnoredPatterns, 38 => .ClipIgnoreSecrets, 39 => .ExtensionsFolder
+        40 => .AiCommandsModel, 41 => .OpenCodeUrl, 42 => .OpenCodePassword, 43 => .OpenCodeCliHint
+        44 => .Accessibility, 45 => .Camera, 46 => .Calendar, 47 => .Contacts
+        48 => .AutoUpdates, 49 => .CheckUpdates, 50 => .SendFeedback, 51 => .LabsExpandMotion
+        52 => .GlassKnobs, _ => .LabsGifMode
     }
 }
 
@@ -315,6 +318,8 @@ pub struct SettingsSnapshot {
     pub hyperkey: str = "Off"
     pub hotkey_toggle_visibility: bool = false
     pub window_gaps: str = "0 pt"
+    pub almost_maximize_size: str = "90%"
+    pub window_cycling: str = "Cycle ½, ⅔, ⅓"
     pub hidden_apps_n: u64 = 0
     pub aliases_n: u64 = 0
     pub fallbacks_label: str = "Google, GitHub"
@@ -406,6 +411,8 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         hyperkey: hyperkey_settings_summary(st),
         hotkey_toggle_visibility: st.overrides.hotkey_toggle_visibility,
         window_gaps: if st.platform.is_windows() { "${st.overrides.window_gaps_pt} px" } else { win_gaps_label(st.overrides.window_gaps_pt) },
+        almost_maximize_size: win_almost_max_label(st.overrides.almost_maximize_pct),
+        window_cycling: st.overrides.window_cycling.label(),
         hidden_apps_n: settings_hidden_apps(st),
         aliases_n: st.overrides.aliases.len(),
         fallbacks_label: fallback_summary(app_fallback_items(st)),
@@ -595,14 +602,6 @@ priv fn app_toggle_hotkey_visibility(mut st: LauncherState, host: HostHandle, no
     app_commit_override_toggle(mut st, host, st.overrides.hotkey_toggle_visibility, "App hotkey toggle visibility on", "App hotkey toggle visibility off", now_ns)
 }
 
-priv fn app_step_window_gaps(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
-    st.overrides.window_gaps_pt = win_gaps_step(st.overrides.window_gaps_pt, forward)
-    save_override_store(st.home, st.overrides)
-    host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, "Window gaps: ${win_gaps_label(st.overrides.window_gaps_pt)}", now_ns)
-    st.dirty = true
-}
-
 priv fn app_commit_opencode_url(mut st: LauncherState, host: HostHandle, move next_url: str, msg: str, now_ns: u64) needs { AppServices, std.sys.Fs } {
     st.overrides.opencode_url = next_url
     if st.is_live() {
@@ -680,6 +679,10 @@ priv fn app_settings_step(mut st: LauncherState, host: HostHandle, forward: bool
         app_step_labs_expand_motion(mut st, host)
     } else if row == SettingRow.WindowGaps {
         app_step_window_gaps(mut st, host, forward, now_ns)
+    } else if row == SettingRow.AlmostMaximizeSize {
+        app_step_almost_maximize_size(mut st, host, forward, now_ns)
+    } else if row == SettingRow.WindowCycling {
+        app_step_window_cycling(mut st, host, forward, now_ns)
     }
 }
 
@@ -688,7 +691,7 @@ priv fn app_settings_step(mut st: LauncherState, host: HostHandle, forward: bool
 priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if app_settings_hotkey_activate(mut st, host) || app_settings_ext_activate(mut st, host, now_ns) { return () }
     match settings_selected_row(st) ?? return () {
-        SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.LabsExpandMotion | SettingRow.WindowGaps => app_settings_step(mut st, host, true, now_ns)
+        SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.LabsExpandMotion | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling => app_settings_step(mut st, host, true, now_ns)
         SettingRow.AppIcon => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.AppIcon, SettingRow.AppIcon)
         SettingRow.Widgets => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.Widgets, SettingRow.Widgets)
         SettingRow.GlassKnobs => if st.platform.is_windows() { app_settings_step_backdrop(mut st, host, true, now_ns) } else { st.panel.knobs_open = host_toggle_knobs(host, 2); st.dirty = true }

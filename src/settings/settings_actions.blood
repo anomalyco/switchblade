@@ -108,6 +108,30 @@ priv fn feedback_issue_url(version: str, channel: str, platform: Platform) -> st
     "https://github.com/anomalyco/switchblade/issues/new?labels=feedback&body=Switchblade%20${version}%20(${channel},%20${plat})%0A%0A"
 }
 
+priv fn app_step_window_gaps(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
+    st.overrides.window_gaps_pt = win_gaps_step(st.overrides.window_gaps_pt, forward)
+    save_override_store(st.home, st.overrides)
+    host_haptic(host, HapticKind.Alignment)
+    app_set_toast(mut st, "Window gaps: ${win_gaps_label(st.overrides.window_gaps_pt)}", now_ns)
+    st.dirty = true
+}
+
+priv fn app_step_almost_maximize_size(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
+    st.overrides.almost_maximize_pct = win_almost_max_step(st.overrides.almost_maximize_pct, forward)
+    save_override_store(st.home, st.overrides)
+    host_haptic(host, HapticKind.Alignment)
+    app_set_toast(mut st, "Almost Maximize: ${win_almost_max_label(st.overrides.almost_maximize_pct)}", now_ns)
+    st.dirty = true
+}
+
+priv fn app_step_window_cycling(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
+    st.overrides.window_cycling = st.overrides.window_cycling.step(forward)
+    save_override_store(st.home, st.overrides)
+    host_haptic(host, HapticKind.Alignment)
+    app_set_toast(mut st, "Half-window cycling: ${st.overrides.window_cycling.label()}", now_ns)
+    st.dirty = true
+}
+
 priv fn app_send_feedback(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !st.is_live() {
         app_set_toast(mut st, "Feedback link disabled in demo", now_ns)
