@@ -1,6 +1,6 @@
 // The launcher on this page is the desktop app, compiled to WebAssembly and running on demo data.
 // This feeds it input, keeps the tabs in step with it and opens the windows it asks for.
-import { session, KEY, MOD } from './session.js'
+import { session, KEY, MOD, maxInput } from './session.js'
 import { painter, measure, width, height } from './paint.js'
 import { desk } from './windows.js'
 
@@ -23,7 +23,7 @@ function stylesheet() {
 }
 
 /** Starts the launcher over the stills. `pressed` means the visitor asked for it. */
-export async function boot({ pressed, lost }) {
+export async function boot({ adapter, pressed, lost }) {
   const root = document.createElement('div')
   root.className = 'live'
   const [source] = await Promise.all([
@@ -41,13 +41,17 @@ export async function boot({ pressed, lost }) {
   field.setAttribute('autocapitalize', 'off')
   field.setAttribute('autocorrect', 'off')
   field.setAttribute('aria-label', 'Switchblade demo. Type to search, use the arrow keys to move and Return to choose.')
+  field.setAttribute('aria-describedby', 'launcher-feedback')
+  field.enterKeyHint = 'go'
   const heard = document.createElement('p')
+  heard.id = 'launcher-feedback'
   heard.className = 'vh'
   heard.setAttribute('role', 'status')
+  heard.setAttribute('aria-atomic', 'true')
 
-  let dead = false, scheduled = false, seen = true, active = false, skipped = 0, scanning = false, awake = 0, timer = 0
+  let composing = false, dead = false, scheduled = false, seen = true, active = false, skipped = 0, scanning = false, awake = 0, timer = 0
   let view = 'root', menu = false, query = '', hover = null, spent = 0, turns = 0, quiet = still.matches
-  const pen = await painter(root, () => fail(Error('The graphics device was lost')))
+  const pen = await painter(root, adapter, () => fail(Error('The graphics device was lost')))
   const launched = []
 
   const wasm = await session(source, {
@@ -102,13 +106,20 @@ export async function boot({ pressed, lost }) {
   // and `typing` counts anything that should interrupt a demo mid-word.
   let following = false, typing = 0
   function follow(text) {
-    const [mode, actions, scan, , typed] = text.split('\t')
+    const [mode, actions, scan, , typed, ...label] = text.split('\t')
     query = typed
     menu = actions === '1'
-    if (mode === 'storage' && scanning !== (scan === '1')) heard.textContent = scanning ? 'Scan complete' : 'Scanning Home'
+    const completed = mode === 'storage' && scanning && scan !== '1'
     scanning = scan === '1'
     view = mode === 'root' && menu ? 'actions' : mode
-    const tab = tabs[Math.max(0, views.indexOf(view))]
+    const index = views.indexOf(view)
+    const tab = tabs[Math.max(0, index)]
+    // Announce the result alongside the query, including changes made by the example buttons.
+    const name = menu ? 'Actions' : index < 0 ? 'Switchblade' : tab.parentElement.textContent.trim()
+    const details = label.join(' ').replace(/\s+/g, ' ').trim()
+    const status = scanning ? 'Scanning Home' : [completed && 'Scan complete', name, query, details].filter(Boolean).join('. ')
+    if (heard.textContent !== status) heard.textContent = status
+    if (!composing) reset()
     if (tab.checked) return
     following = true
     tab.checked = true
@@ -137,27 +148,36 @@ export async function boot({ pressed, lost }) {
     },
     stats: () => ({ bytes: wasm.bytes, ms: spent / Math.max(1, turns), busy: spent, frames: wasm.frames }),
   })
-  let copied = ''
+  // The browser can refuse a clipboard write. Only confirm it when the promise resolves,
+  // and never put the payload in a toast or carry it over to the next action.
+  let writing = 0, unavailable = false
+  async function copy(text, secret) {
+    const current = ++writing
+    let message
+    try {
+      await navigator.clipboard.writeText(text)
+      message = secret ? 'Copied password' : 'Copied to clipboard'
+    } catch { message = 'Clipboard access denied' }
+    if (dead || current !== writing) return
+    wasm.control({ op: 'toast', message })
+    act()
+  }
+
   function react(kind, text) {
-    if (kind === 'open') {
-      // Files and links have nowhere to open.
-      if (!windows.open(text)) copied = 'That one needs the real app'
-    } else if (kind === 'join') windows.open('Call', text)
+    if (kind === 'open') unavailable = !windows.open(text)
+    else if (kind === 'join') windows.open('Call', text)
     else if (kind === 'quit') windows.close(text)
-    else if (kind === 'copy') {
-      copied = `Copied ${text.length > 28 ? 'to your clipboard' : text}`
-      navigator.clipboard?.writeText(text).catch(() => {})
-    } else if (kind === 'toast') {
+    else if (kind === 'copy' || kind === 'secret') copy(text, kind === 'secret')
+    else if (kind === 'toast') {
       heard.textContent = text
       const hid = text.match(/^Hid (.+)$/), again = text.match(/^Restarting (.+)…$/)
       if (hid) windows.hide(hid[1])
       if (again) windows.restart(again[1])
-      copied = ''
     } else if (kind === 'hidden') {
       // The desktop panel gets out of the way here. On the page it resets and stays.
       wasm.control({ op: 'show' })
-      if (copied) wasm.control({ op: 'toast', message: copied })
-      copied = ''
+      if (unavailable) wasm.control({ op: 'toast', message: 'That one needs the real app' })
+      unavailable = false
     }
   }
 
@@ -181,7 +201,7 @@ export async function boot({ pressed, lost }) {
     act()
   }
   root.addEventListener('pointerdown', e => { if (e.pointerType !== 'touch' && e.button === 0) press(e, true) })
-  root.addEventListener('click', e => { if (e.pointerType === 'touch') press(e, false) })
+  root.addEventListener('click', e => { if (e.pointerType === 'touch' || (!e.pointerType && touch.matches)) press(e, false) })
   root.addEventListener('wheel', e => {
     // The page keeps its scroll until the launcher has been chosen, and gets it back at the end of a list.
     if (document.activeElement !== field || e.ctrlKey) return
@@ -197,15 +217,13 @@ export async function boot({ pressed, lost }) {
   // Reload, close and their like stay with the browser, unless the open menu names them.
   const commands = 'kacydou,', menuCommands = 'rhm'
   field.addEventListener('keydown', e => {
-    if (e.isComposing) return
+    if (composing || e.isComposing || e.keyCode === 229) return
     const cmd = mac ? e.metaKey : e.ctrlKey, mods = (cmd && MOD.cmd) | (e.shiftKey && MOD.shift) | (e.altKey && MOD.alt)
     if (e.code === 'KeyT' && e.altKey && !cmd) { e.preventDefault(); windows.open('Terminal'); return }
     if (e.key === 'Tab') return
     if (e.key === 'Escape' && view === 'root' && !query) return field.blur()
     const code = KEY[e.key]
     if (code) {
-      // Backspace edits through beforeinput, where phones report it too.
-      if (code === KEY.Backspace && !cmd && !e.altKey) return
       e.preventDefault()
       wasm.key(code, mods)
       return act()
@@ -217,17 +235,41 @@ export async function boot({ pressed, lost }) {
       act()
     }
   })
-  const say = text => { if (text) { wasm.type(text.replace(/[\r\n\t]+/g, ' ')); act() } }
-  field.addEventListener('beforeinput', e => {
-    if (e.isComposing) return
+  function say(text) {
+    if (!text || dead) return
+    if (text.length > maxInput) wasm.control({ op: 'toast', message: `Try ${maxInput} characters or fewer at a time` })
+    else wasm.type(text.replace(/[\r\n\t]+/g, ' '))
+    act()
+  }
+  // Mirror the committed search. A space keeps soft-keyboard Backspace available in
+  // other views. Let the browser draw marked text until the IME commits it.
+  function reset() {
+    field.value = query || ' '
+    field.setSelectionRange(field.value.length, field.value.length)
+  }
+  field.addEventListener('paste', e => {
+    if (composing || !e.clipboardData) return
     e.preventDefault()
-    if (e.inputType === 'insertText') say(e.data)
+    typing++
+    say(e.clipboardData.getData('text/plain'))
+  })
+  field.addEventListener('beforeinput', e => {
+    if (composing || e.isComposing) return
+    e.preventDefault()
+    typing++
+    if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') say(e.data)
     else if (e.inputType.startsWith('insertFromPaste')) say(e.dataTransfer?.getData('text/plain') ?? e.data)
     else if (e.inputType === 'insertLineBreak') { wasm.key(KEY.Enter); act() }
     else if (e.inputType.startsWith('delete')) { wasm.key(KEY.Backspace); act() }
   })
-  const reset = () => { field.value = ' '; field.setSelectionRange(1, 1) }
-  field.addEventListener('compositionend', e => { say(e.data); reset() })
+  field.addEventListener('input', e => { if (!composing && !e.isComposing) reset() })
+  field.addEventListener('compositionstart', () => { composing = true; typing++; field.classList.add('composing') })
+  field.addEventListener('compositionend', e => {
+    composing = false
+    field.classList.remove('composing')
+    say(e.data)
+    reset()
+  })
   field.addEventListener('focus', reset)
 
   // Try one of the answers further down the page.

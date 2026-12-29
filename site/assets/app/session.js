@@ -10,13 +10,14 @@ const unused = [
 
 const KIND = { tick: 1, move: 3, down: 4, up: 5, scroll: 6, key: 7, text: 8, menu: 9, mods: 14 }
 const CONTROL = 307
+export const maxInput = 256
 // The launcher reads arrows as macOS reports them.
 export const KEY = {
   Tab: 9, Enter: 13, Escape: 27, Backspace: 127, ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235,
   Delete: 63272, Home: 63273, End: 63275, PageUp: 63276, PageDown: 63277,
 }
 export const MOD = { cmd: 1, shift: 2, alt: 4, ctrl: 8 }
-const EMITS = ['', 'open', 'copy', 'toast', 'hidden', 'join', 'quit', 'state']
+const EMITS = ['', 'open', 'copy', 'toast', 'hidden', 'join', 'quit', 'state', 'secret']
 
 export async function session(source, {
   measure, present, emit, clock = () => performance.now(), wall = () => Date.now(), zone = () => new Date().getTimezoneOffset() * -60,
@@ -31,6 +32,13 @@ export async function session(source, {
     clock_now: clock,
     clock_wall: wall,
     clock_zone: zone,
+    random_fill(at, n) {
+      try {
+        // getRandomValues accepts at most 64 KiB per call.
+        for (let i = 0; i < n; i += 65536) crypto.getRandomValues(bytes(at + i, Math.min(65536, n - i)))
+        return 1
+      } catch { return 0 }
+    },
     poll_events(at, room) {
       const batch = events.splice(0, room), out = view(at, room * 24), now = BigInt(Math.round(clock() * 1e6))
       batch.forEach(([kind, mods, a, b], i) => {
@@ -44,6 +52,8 @@ export async function session(source, {
     },
     // Record sizes are in libs/ui/gpu_abi.blood.
     present_frame(quads, nq, strokes, ns, clips, nc, runs, nr, icons, ni, _tris, _nt, _images, _nm, text, size, flags) {
+      // Only present the last frame of a batched edit.
+      if (events.length) return
       frames++
       present({
         quads: bytes(quads, nq * 80), strokes: bytes(strokes, ns * 64), clips: view(clips, nc * 32),
@@ -82,7 +92,11 @@ export async function session(source, {
     scroll: (x, y) => send(KIND.scroll, 0, x * 16, y * 16),
     key: (code, mods = 0) => send(KIND.key, mods, code),
     mods: mods => send(KIND.mods, mods),
-    type(text) { for (const c of text) send(KIND.text, 0, 0, c.codePointAt(0)) },
+    type(text) {
+      if (text.length > maxInput) return false
+      for (const c of text) send(KIND.text, 0, 0, c.codePointAt(0))
+      return true
+    },
     /** The same JSON `switchblade ctl` sends. */
     control(request) { requests.push(JSON.stringify(request)); send(KIND.menu, 0, CONTROL) },
   }

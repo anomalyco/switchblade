@@ -129,6 +129,54 @@ ok(page.mode('schedule').text.includes('1:20 PM'), 'Schedule uses the visitor’
 page.clear(); page.key(KEY.ArrowDown); page.key(KEY.Enter)
 ok(page.said('join').length === 1, 'Return on a meeting joins it', JSON.stringify(page.heard))
 
+// The browser must not copy the previous selection when a click changes rows.
+const picked = await open()
+picked.mode('clipboard'); picked.clear()
+picked.click('feat(clipboard)')
+ok(picked.said('copy').join() === 'https://github.com/anomalyco/switchblade/pull/42', 'clicking a different clip copies that clip')
+picked.mode('emoji'); picked.clear(); picked.key(KEY.Enter)
+ok(picked.said('copy').length === 1 && /\p{Extended_Pictographic}/u.test(picked.said('copy')[0]), 'a demo emoji paste copies its glyph')
+
+// Never print a generated password, including on failure.
+const secrets = await open()
+function generated(query, channel) {
+  secrets.mode('root'); secrets.clear()
+  secrets.type(query); secrets.key(KEY.Enter)
+  return secrets.said(channel).at(-1)
+}
+const password = generated('pw', 'secret'), fresh = generated('pw', 'secret')
+ok(password?.length === 20 && fresh?.length === 20 && password !== fresh, 're-entering the password generator uses fresh browser randomness')
+secrets.key(KEY.Enter)
+ok(secrets.said('secret').length === 2 && !secrets.said('copy').length &&
+  !secrets.heard.some(([kind, text]) => kind !== 'secret' && text.includes(fresh)), 'passwords only reach the dedicated clipboard event')
+const uuid = generated('uuid', 'copy')
+ok(uuid?.length === 36 && generated('uuid', 'copy') !== uuid, 're-entering the UUID generator gives a different UUID')
+
+const spoken = await open()
+const last = () => spoken.said('state').at(-1)?.split('\t').slice(5).join(' ')
+spoken.mode('root'); spoken.key(KEY.ArrowDown)
+ok(last()?.includes('Terminal'), 'keyboard selection names the selected app')
+spoken.key(107, MOD.cmd); spoken.type('hide')
+ok(last()?.includes('Hide'), 'filtering Actions names the matching command')
+spoken.mode('root'); spoken.type('20% off 150')
+ok(last()?.includes('120'), 'inline answers are spoken')
+spoken.mode('storage'); spoken.app.settle(true)
+ok(spoken.run(3).text.includes('Scan complete') && last()?.includes('Home'), 'turning on reduced motion finishes an in-progress scan')
+const prior = spoken.said('state').at(-1)
+spoken.key(KEY.ArrowDown)
+ok(!!last() && spoken.said('state').at(-1) !== prior, 'moving in Storage describes the next item')
+spoken.mode('weather')
+ok(last()?.includes('San Francisco'), 'Weather describes the city')
+spoken.mode('schedule')
+ok(last()?.includes('Birthday'), 'Schedule describes the selected event')
+
+const bounded = await open()
+bounded.mode('root')
+ok(!bounded.app.type('x'.repeat(64000)) && !bounded.app.pending, 'large pastes are refused before queuing any input')
+const drawn = bounded.app.frames
+bounded.app.type('a'.repeat(90)); bounded.app.step()
+ok(!bounded.app.pending && bounded.app.frames === drawn + 1, 'a batched edit presents a single frame')
+
 // A long wander, for traps, reads past a buffer and symbols nobody has drawn.
 let seed = 7
 const pick = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n

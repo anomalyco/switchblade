@@ -273,7 +273,7 @@ export function desk({ from, focus, quiet, touch, settings, stats }) {
     w.node.inert = true
     w.node.classList.remove('front')
     const box = from.getBoundingClientRect(), dx = box.left + box.width / 2 - w.x - w.node.offsetWidth / 2, dy = box.top + box.height - w.y - w.node.offsetHeight / 2
-    if (quiet()) done()
+    if (quiet() || w.node.hidden) done()
     else w.node.animate(keep
       ? [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: `translate(${dx}px, ${dy}px) scale(.12)` }]
       : [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.96)' }],
@@ -285,8 +285,10 @@ export function desk({ from, focus, quiet, touch, settings, stats }) {
 
   function appear(w) {
     w.leaving = false
+    const minimized = w.node.hidden
     w.node.hidden = false
     w.node.inert = false
+    if (minimized) place(w, w.x, w.y)
     for (const old of w.node.getAnimations()) old.cancel()
     if (!quiet()) {
       w.node.animate([{ transform: 'scale(.9)' }, { transform: 'none' }], { duration: 480, easing: spring })
@@ -346,7 +348,7 @@ export function desk({ from, focus, quiet, touch, settings, stats }) {
 
   return {
     open(name, about) {
-      if (!apps[name]) return false
+      if (!Object.hasOwn(apps, name)) return false
       const w = open.get(name)
       if (w && name === 'Call' && w.title !== about) { rest(w); w.node.remove(); open.delete(name) }
       const now = open.get(name)

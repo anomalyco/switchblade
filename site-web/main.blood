@@ -11,6 +11,7 @@ shareable extern service Browser {
     fn wall() -> f64 = "clock_wall"
     /// Seconds east of UTC.
     fn zone() -> f64 = "clock_zone"
+    fn random(mut out: [u8]) -> u32 = "random_fill"
     /// Moves queued input into `events` and returns the count.
     fn poll(mut events: [ui.HostEvent]) -> u32 = "poll_events"
     /// One frame. Every buffer is only valid during the call.
@@ -31,8 +32,9 @@ const EMIT_TOAST: u32 = 3
 const EMIT_HIDDEN: u32 = 4
 const EMIT_JOIN: u32 = 5
 const EMIT_QUIT: u32 = 6
-/// Tab separated: mode, actions open, scanning, Storage depth, query.
+/// Tab separated: mode, actions open, scanning, Storage depth, query, selected result.
 const EMIT_STATE: u32 = 7
+const EMIT_SECRET: u32 = 8
 
 const NS_PER_MS: f64 = 1000000.0
 
@@ -41,6 +43,16 @@ layer PageClock: std.sys.Clock needs { Browser } {
     fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: (Browser.wall()).to_i64() * 1000000 } }
     fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { Browser.zone().to_i64() }
     fn sleep(_d: std.time.Duration) {}
+}
+
+/// A demo can still generate a real password. Without Web Crypto, decline the request.
+layer PageRandom: std.sys.Random needs { Browser } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out = Vec.filled<u8>(n, 0)
+        let dst: [u8] = out.items.slice_mut(0, n)
+        if Browser.random(mut dst) == 0 { fail std.os.Errno { code: 5 } }
+        out
+    }
 }
 
 layer PageText: switchblade.TextMeasure needs { Browser } {
@@ -52,10 +64,13 @@ layer PageText: switchblade.TextMeasure needs { Browser } {
 
 /// Copies land on the visitor's clipboard. Reads stay empty: a page has no business polling it.
 layer PageClipboard: switchblade.Clipboard needs { Browser } {
-    fn write_text(_host: switchblade.HostHandle, text: str, _kind: switchblade.ClipboardWriteKind) -> bool { Browser.emit(EMIT_COPY, text); true }
+    fn write_text(_host: switchblade.HostHandle, text: str, kind: switchblade.ClipboardWriteKind) -> bool {
+        Browser.emit(if kind is .ConcealedSecret { EMIT_SECRET } else { EMIT_COPY }, text)
+        true
+    }
     fn write_rich(_host: switchblade.HostHandle, text: str, _rtf: str, _html: str) -> bool { Browser.emit(EMIT_COPY, text); true }
-    fn write_image(_host: switchblade.HostHandle, _path: str) -> bool { true }
-    fn write_file(_host: switchblade.HostHandle, _path: str) -> bool { true }
+    fn write_image(_host: switchblade.HostHandle, _path: str) -> bool { false }
+    fn write_file(_host: switchblade.HostHandle, _path: str) -> bool { false }
     fn sync(_host: switchblade.HostHandle) {}
     fn read_paste_line(_host: switchblade.HostHandle) -> str { "" }
     fn read_context(_host: switchblade.HostHandle) -> str { "" }
@@ -161,14 +176,14 @@ layer NoProcess: std.sys.Process {
     fn exit(_code: u8) {}
 }
 
-layer PageSystem = { std.sys.Fs.Empty, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null, PageClock, NoProcess }
+layer PageSystem = { std.sys.Fs.Empty, std.sys.Env.Empty, PageRandom, std.sys.Stdio.Null, PageClock, NoProcess }
 
 layer PageApp = {
     switchblade.Http.None, PageClipboard, switchblade.Windows.Demo, switchblade.Apps.Demo, switchblade.Store.None,
     switchblade.Notify.None, PageText, switchblade.Shell.Demo, switchblade.Input.Demo, switchblade.Calendar.Demo,
     switchblade.Contacts.Demo, switchblade.Tabs.Demo, switchblade.Devices.Demo, PageMachine,
     switchblade.Lookup.Demo, switchblade.Extensions.Demo, switchblade.Updater.Demo, PagePanel, PageControl,
-    plugin.host.Entropy.Deterministic,
+    switchblade.PluginEntropyLive,
 }
 
 struct Session {
@@ -243,8 +258,6 @@ struct Before {
     mode: str
     path: str
     revision: u64
-    clip: str
-    meeting: str
     joining: bool
     acting: bool
     running: Vec<bool>
@@ -262,14 +275,79 @@ priv fn Before.of(st: switchblade.LauncherState) -> Before {
     for stat in st.catalog.usage.stats { launches.push((stat.key.clone(), stat.rank_ts)) }
     Before {
         visible: st.visible, mode: mode_name(st.mode), path: st.storage.page.path.clone(),
-        revision: st.storage.page.revision, clip: clip_text(st), meeting: meeting_title(st), joining, acting, running, launches,
+        revision: st.storage.page.revision, joining, acting, running, launches,
     }
 }
 
 priv fn clip_text(st: switchblade.LauncherState) -> str {
     if !(st.mode is switchblade.ViewMode.Clipboard) || st.selected >= st.input.clip_indices.len() { return "" }
     let i = st.input.clip_indices[st.selected]
-    if i < st.clipboard.items.len() { st.clipboard.items[i].text.clone() } else { "" }
+    if i >= st.clipboard.items.len() || st.clipboard.items[i].kind is .Image { return "" }
+    st.clipboard.items[i].text.clone()
+}
+
+/// The desktop pastes into the frontmost app. Only copy a payload the page can identify
+/// exactly. After a click, the current selection follows the item even if it moved to the top.
+priv fn paste_text(st: switchblade.LauncherState, toast: str) -> str {
+    if st.mode is .Clipboard && (toast == "Pasted clip" || toast == "Pasted plain text") {
+        return clip_text(st)
+    }
+    if st.mode is .Emoji && st.selected < st.catalog.emoji_hits.len() {
+        let i = st.catalog.emoji_hits[st.selected].emoji_idx
+        return st.catalog.emojis[i].glyph.clone()
+    }
+    if st.mode is .Root && st.selected < st.rows.len() {
+        let row = st.rows[st.selected]
+        if row.kind is .Emoji || row.kind is .Clipboard { return row.copy_text.clone() }
+    }
+    ""
+}
+
+/// Canvas text has no accessibility tree. Describe the selection from the same state
+/// that produced the frame. Generated secrets never enter announcements.
+priv fn selection(st: switchblade.LauncherState) -> str {
+    if st.overlay.actions.open {
+        let menu = st.overlay.actions
+        let .Some(action) = menu.selected_action() else { return "No actions" }
+        return "${action.title}, ${menu.selected + 1} of ${menu.filtered.len()}"
+    }
+    let at = st.selected
+    match st.mode {
+        .Root => {
+            if at >= st.rows.len() { return "No results" }
+            let row = st.rows[at]
+            let name = if row.sensitive { "Generated password" } else { row.title.clone() }
+            "$name, ${at + 1} of ${st.rows.len()}"
+        }
+        .Clipboard => {
+            let text = clip_text(st)
+            if text.len() == 0 { return "No clips" }
+            let end = text.floor_char_boundary(std.num.min(text.len(), 100))
+            "${text[0..end]}, ${at + 1} of ${st.input.clip_indices.len()}"
+        }
+        .Storage => {
+            let page = st.storage.page
+            let .Some(t) = switchblade.storage_selected(page, at) else { return page.title.clone() }
+            let row = page.rows[t.row]
+            if t.child is .Some(i) {
+                "${row.children[i].name} in ${row.item.name}"
+            } else {
+                "${row.item.name} in ${page.title}, ${at + 1} of ${page.visible.len()}"
+            }
+        }
+        .Weather => {
+            let w = st.weather
+            let unit = if w.units is .Metric { "Celsius" } else { "Fahrenheit" }
+            "${w.location_label}, ${w.temp_x10 / 10} degrees $unit"
+        }
+        .Schedule => {
+            let schedule = st.live.schedule
+            if at >= schedule.rows.len() { return "No events" }
+            let event = schedule.events[schedule.rows[at].event_idx]
+            "${event.title}, ${at + 1} of ${schedule.rows.len()}"
+        }
+        _ => ""
+    }
 }
 
 priv fn meeting_title(st: switchblade.LauncherState) -> str {
@@ -291,15 +369,17 @@ priv fn report(mut s: Session, was: Before, events: [ui.HostEvent]) needs { Brow
         s.st.should_quit = false
         switchblade.app_set_toast(mut s.st, "Nice try", (Browser.now() * NS_PER_MS).to_u64())
     }
-    let clip = clip_text(s.st)
     if s.st.overlay.toast != s.toast {
         s.toast = s.st.overlay.toast.clone()
-        // Nothing sits behind the panel to paste into, so the visitor gets a copy instead.
+        // Keep other desktop-only paste commands from reporting a successful copy.
         if s.toast.starts_with("Pasted ") {
-            let label = s.toast[7..s.toast.len()].clone()
-            let text = if was.clip.len() > 0 { was.clip } else { clip }
-            if text.len() > 0 { Browser.emit(EMIT_COPY, text) }
-            s.toast = "Copied $label"
+            let text = paste_text(s.st, s.toast)
+            if text.len() > 0 {
+                Browser.emit(EMIT_COPY, text)
+                s.toast = "Copied to clipboard"
+            } else {
+                s.toast = "Paste needs the desktop app"
+            }
             s.st.overlay.toast = s.toast.clone()
             s.st.dirty = true
         }
@@ -325,7 +405,9 @@ priv fn report(mut s: Session, was: Before, events: [ui.HostEvent]) needs { Brow
     }
     let actions = if s.st.overlay.actions.open { "1" } else { "0" }
     let scanning = if s.scan_ms >= 0.0 { "1" } else { "0" }
-    let told = "${mode_name(s.st.mode)}\t$actions\t$scanning\t${s.st.storage.parents.len()}\t${s.st.query}"
+    let query = if s.st.overlay.actions.open { s.st.overlay.actions.query.clone() } else { s.st.query.clone() }
+    let label = if s.scan_ms >= 0.0 { "" } else { selection(s.st) }
+    let told = "${mode_name(s.st.mode)}\t$actions\t$scanning\t${s.st.storage.parents.len()}\t${query.replace("\t", " ")}\t$label"
     if told != s.told {
         Browser.emit(EMIT_STATE, told)
         s.told = told
@@ -371,11 +453,11 @@ priv fn scan_beat(mut s: Session) needs { Browser } {
     }
     let elapsed = Browser.now() - s.scan_ms
     let beat = (elapsed / SCAN_BEAT_MS).to_u64() + 1
-    if beat == s.scan_beat { return () }
+    if beat == s.scan_beat && !s.st.panel.reduced_motion { return () }
     s.scan_beat = beat
     s.st.storage.request = 1
     let whole = switchblade.storage_demo(s.st.storage.page.path, 1)
-    let done = elapsed >= SCAN_MS
+    let done = elapsed >= SCAN_MS || s.st.panel.reduced_motion
     scan_accept(mut s, if done { whole } else { scan_partial(whole, elapsed / SCAN_MS) })
     s.st.dirty = true
     if done { s.scan_ms = -1.0 }

@@ -6,8 +6,10 @@
 .live canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .live .frost{position:absolute;pointer-events:none;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
 .live .frost.edge{-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);-webkit-mask:linear-gradient(transparent,#000 45%);mask:linear-gradient(transparent,#000 45%)}
+.live .frost.edge.up{-webkit-mask:linear-gradient(#000 50%,transparent);mask:linear-gradient(#000 50%,transparent)}
 .live .field{position:absolute;left:0;top:0;width:88%;height:11%;opacity:0;pointer-events:none;font-size:16px;border:0;background:none;caret-color:transparent}
-.live:has(.field:focus-visible)::after{content:"";position:absolute;inset:0;border-radius:2.94% / 4.79%;box-shadow:0 0 0 1px rgba(255,255,255,.3);pointer-events:none}
+.live .field.composing{opacity:1;inset:1% auto auto 6.8%;width:78%;height:10%;color:var(--ink);caret-color:currentColor;outline:0;background:var(--panel)}
+.live:has(.field:focus-visible)::after{content:"";position:absolute;inset:0;border-radius:2.94% / 4.79%;outline:2px solid var(--ink);outline-offset:3px;pointer-events:none}
 .again{color:#CFCCCE;text-decoration:underline;text-decoration-color:rgba(255,255,255,.22);text-underline-offset:3px;transition:text-decoration-color .15s}
 .again:hover{text-decoration-color:currentColor}
 .ask{letter-spacing:inherit;text-align:left;transition:color .15s}
@@ -16,6 +18,7 @@
 
 /* windows */
 .desk{position:fixed;inset:0;z-index:20;pointer-events:none;overflow:clip}
+.win[hidden]{display:none}
 .win{position:absolute;left:0;top:0;display:flex;flex-direction:column;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);border-radius:14px;overflow:hidden;pointer-events:auto;outline:0;
   color:var(--ink);font:400 13px/1.5 var(--sans);background:rgba(24,24,26,.76);-webkit-backdrop-filter:blur(30px) saturate(1.5);backdrop-filter:blur(30px) saturate(1.5);
   box-shadow:inset 0 0 0 .5px rgba(255,255,255,.16),0 0 0 .5px rgba(0,0,0,.7),0 12px 28px rgba(0,0,0,.3),0 32px 72px rgba(0,0,0,.42)}

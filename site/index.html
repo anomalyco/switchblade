@@ -20,7 +20,7 @@
 <meta property="og:description" content="Open apps, find files, search your clipboard and get quick answers. Native on macOS and Linux, in a 7.9 MB download.">
 <meta property="og:url" content="https://anoma.ly/switchblade/">
 <meta property="og:locale" content="en_US">
-<meta property="og:image" content="https://anoma.ly/switchblade/og.png">
+<meta property="og:image" content="https://anoma.ly/switchblade/og.png?v=2">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -30,7 +30,7 @@
 <meta name="twitter:creator" content="@anomalyco">
 <meta name="twitter:title" content="Switchblade: a small, sharp launcher">
 <meta name="twitter:description" content="Open apps, find files, search your clipboard and get quick answers. Native on macOS and Linux, in a 7.9 MB download.">
-<meta name="twitter:image" content="https://anoma.ly/switchblade/og.png">
+<meta name="twitter:image" content="https://anoma.ly/switchblade/og.png?v=2">
 <meta name="twitter:image:alt" content="The Switchblade app icon and the words “A small, sharp launcher.” above the Switchblade window.">
 <script type="application/ld+json">
 {
@@ -49,7 +49,7 @@
       "softwareVersion": "0.1.0",
       "fileSize": "7.9 MB",
       "image": "https://anoma.ly/switchblade/icon-512.png",
-      "screenshot": "https://anoma.ly/switchblade/og.png",
+      "screenshot": "https://anoma.ly/switchblade/og.png?v=2",
       "isAccessibleForFree": true,
       "license": "https://opensource.org/license/mit",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -142,6 +142,7 @@ h1{font-size:78px;line-height:1.04;letter-spacing:-.038em;word-spacing:.05em;fon
 .shots{position:relative;aspect-ratio:1500/920}
 .shots::before{content:"";position:absolute;inset:0;background:url(./assets/search.webp) 0/100% 100%;filter:drop-shadow(0 0 .75px rgba(255,255,255,.34)) drop-shadow(0 30px 44px rgba(0,0,0,.6))}
 .shots>*{position:absolute;inset:0;width:100%;height:100%;visibility:hidden;opacity:0;transition:opacity 0s .22s,visibility 0s .22s}
+.shots>.try-launcher{inset:auto 16px 14px auto;z-index:2;width:auto;height:auto;opacity:1;visibility:visible;border-radius:7px;background:var(--ink);color:var(--ground);font-weight:500;font-size:14px;padding:7px 12px}
 .shots canvas:focus-visible{outline-offset:3px;border-radius:23px}
 #app:has(#v1:checked) .s1,#app:has(#v2:checked) .s2,#app:has(#v3:checked) .s3,#app:has(#v4:checked) .s4,#app:has(#v5:checked) .s5,#app:has(#v6:checked) .s6{visibility:visible;opacity:1}
 #app:has(#v1:checked) .shots .s1,#app:has(#v2:checked) .shots .s2,#app:has(#v3:checked) .shots .s3,#app:has(#v4:checked) .shots .s4,#app:has(#v5:checked) .shots .s5,#app:has(#v6:checked) .shots .s6{z-index:1;transition:opacity .22s ease-out}

@@ -1,15 +1,26 @@
-// Fetches the live launcher once its stills are up and near the screen. They stay if it can't run.
+// Keep the stills in place until the launcher has drawn its first frame.
 const shots = document.querySelector('#app .shots')
-let started = false
+let started = false, fallback = false, button
 
-function start(pressed) {
+async function start(pressed) {
   if (started) return
   started = true
-  import('./live.js').then(({ boot }) => boot({ pressed, lost: fallBack })).catch(fallBack)
+  try {
+    const adapter = await navigator.gpu.requestAdapter()
+    if (!adapter) throw Error('No WebGPU adapter')
+    const { boot } = await import('./live.js')
+    await boot({ adapter, pressed, lost: fallBack })
+  } catch (error) {
+    fallBack(error)
+  } finally {
+    button?.remove()
+  }
 }
 
 // Storage has its own drawing for browsers without WebGPU.
 function fallBack(reason) {
+  if (fallback) return
+  fallback = true
   console.info(`The launcher is showing stills. ${reason?.message ?? reason}`)
   const script = document.createElement('script')
   script.src = new URL('../../storage.js', import.meta.url)
@@ -17,17 +28,26 @@ function fallBack(reason) {
 }
 
 if (!navigator.gpu || typeof WebAssembly !== 'object') fallBack('This browser has no WebGPU.')
-else {
-  // Asking for less motion, or less data, keeps the stills until the launcher is pressed.
-  shots.addEventListener('pointerdown', () => start(true), { once: true })
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches && !navigator.connection?.saveData) {
-    const idle = window.requestIdleCallback ?? (run => setTimeout(run, 200)), begin = () => idle(() => start(false))
-    const near = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return
-      near.disconnect()
-      if (document.readyState === 'complete') begin()
-      else addEventListener('load', begin, { once: true })
-    }, { rootMargin: '300px' })
-    near.observe(shots)
-  }
+else if (navigator.connection?.saveData) {
+  // Don't count scrolling past the page as a request to fetch the app.
+  button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'try-launcher'
+  button.textContent = 'Try Switchblade'
+  button.addEventListener('click', () => {
+    button.disabled = true
+    button.textContent = 'Opening…'
+    start(true)
+  }, { once: true })
+  shots.append(button)
+} else {
+  shots.addEventListener('click', () => start(true), { once: true })
+  const idle = window.requestIdleCallback ?? (run => setTimeout(run, 200)), begin = () => idle(() => start(false))
+  const near = new IntersectionObserver(([entry]) => {
+    if (!entry.isIntersecting) return
+    near.disconnect()
+    if (document.readyState === 'complete') begin()
+    else addEventListener('load', begin, { once: true })
+  }, { rootMargin: '300px' })
+  near.observe(shots)
 }

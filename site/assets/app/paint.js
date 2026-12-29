@@ -18,7 +18,8 @@ export function measure(text, size, face) {
   if (w === undefined) {
     if (widths.size > 6000) widths.clear()
     metrics.font = font(size, face)
-    widths.set(key, w = metrics.measureText(text).width)
+    w = metrics.measureText(text).width
+    if (text.length <= 256) widths.set(key, w)
   }
   return w
 }
@@ -38,12 +39,13 @@ function fit(text, room, size, face) {
       if (metrics.measureText(text.slice(0, mid) + '…').width <= room) low = mid
       else high = mid - 1
     }
-    cuts.set(key, cut = text.slice(0, low).trimEnd() + '…')
+    cut = text.slice(0, low).trimEnd() + '…'
+    if (text.length <= 256) cuts.set(key, cut)
   }
   return cut
 }
 
-const OVERLAY = 4, FROST = 16, EDGE = 256, CLIP_INDEX = 64, ON_TOP = 128
+const OVERLAY = 4, FROST = 16, DOWN = 256, UP = 512, CLIP_INDEX = 64, ON_TOP = 128
 const QUAD = 80, STROKE = 64, CLIP = 32, RUN = 64, ICON = 48
 
 const half = (data, p) => {
@@ -51,9 +53,7 @@ const half = (data, p) => {
   return ((n & 1023) + (e ? 1024 : 0)) * 2 ** ((e || 1) - 25)
 }
 
-async function gpu(under, over, lost) {
-  const adapter = await navigator.gpu?.requestAdapter()
-  if (!adapter) throw Error('No WebGPU adapter')
+async function gpu(under, over, adapter, lost) {
   const device = await adapter.requestDevice()
   device.lost.then(({ reason }) => { if (reason !== 'destroyed') lost() })
   const code = await Promise.all(['shaders.wgsl', 'panel.wgsl'].map(async name => {
@@ -314,14 +314,14 @@ function labels(c, scale, frame, layer) {
 }
 
 /** Builds the launcher's layers inside `root` and returns its painter. */
-export async function painter(root, lost) {
+export async function painter(root, adapter, lost) {
   const canvas = () => root.appendChild(document.createElement('canvas'))
   const under = canvas(), text = canvas(), frost = [0, 1].map(() => root.appendChild(document.createElement('div'))), over = canvas(), top = canvas()
   for (const el of root.children) el.setAttribute('aria-hidden', 'true')
   frost.forEach(el => { el.className = 'frost' })
   const all = [under, text, over, top], pens = [text, top].map(el => el.getContext('2d'))
   metrics = pens[0]
-  const shapes = await gpu(under, over, lost)
+  const shapes = await gpu(under, over, adapter, lost)
   let scale = 0
   return {
     resize() {
@@ -339,7 +339,7 @@ export async function painter(root, lost) {
       const data = new DataView(frame.quads.buffer, frame.quads.byteOffset, frame.quads.byteLength), wanted = []
       for (let p = 0; p < data.byteLength; p += QUAD) {
         const flags = data.getUint32(p + 36, true)
-        if (flags & FROST) wanted.push([p, flags & EDGE])
+        if (flags & FROST) wanted.push([p, flags & (UP | DOWN)])
       }
       frost.forEach((el, i) => {
         const [p, edge] = wanted[i] ?? []
@@ -347,6 +347,7 @@ export async function painter(root, lost) {
         if (el.hidden) return
         const [x, y, w, h] = [0, 4, 8, 12].map(k => data.getFloat32(p + k, true))
         el.classList.toggle('edge', !!edge)
+        el.classList.toggle('up', edge === UP)
         el.style.cssText = `left:${x / 7.5}%;top:${y / 4.6}%;width:${w / 7.5}%;height:${h / 4.6}%;opacity:${half(data, p + 54)};border-radius:${half(data, p + 40) * root.clientWidth / width}px`
       })
       pens.forEach((c, i) => {
