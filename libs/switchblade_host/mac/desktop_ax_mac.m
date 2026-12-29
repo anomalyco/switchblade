@@ -134,6 +134,7 @@ uint64_t switchblade_mac_ai_capture_selection(uint64_t host) {
 // that timer. Don't change unrelated apps or disable another AX client's request.
 static bool ax_warm_web_app(AXUIElementRef app, NSRunningApplication *target) {
     CFStringRef attr = ax_activation_attribute(target.bundleIdentifier);
+    if (!attr) attr = ax_activation_attribute_for_app(target.bundleIdentifier, ax_is_electron_app_url(target.bundleURL));
     if (!attr) return false;
     static NSMapTable<NSRunningApplication *, NSNumber *> *requested;
     if (!requested) requested = [NSMapTable strongToStrongObjectsMapTable];
