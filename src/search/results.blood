@@ -459,7 +459,7 @@ priv fn build_root_rows_borrowed(
                 // "calendar" names the agenda itself. Rank it as a keyword trigger before
                 // top-k pruning, below exact user aliases; other keyword hits stay descriptive.
                 let trigger = c.action is SystemAction.OpenSchedule && q_low == "calendar"
-                let cand = RankCandidate { mr, prior_cb: 1150, tie: 50000 - i, alias_tier, kw_tier: if trigger { 1 } else { 0 } }
+                let cand = RankCandidate { mr, prior_cb: res_cmd_prior_cb(c.action, q_low), tie: 50000 - i, alias_tier, kw_tier: if trigger { 1 } else { 0 } }
                 if res_rank_candidate(ranked, usage, c.slug, q_low, cand, ctx) is .Some(rc) {
                     res_insert_ranked(mut ranked, row_from_cmd_rc(cmds, CmdId { raw: i.to_u32() }, OverrideStore.is_pinned(overrides, c.slug), rc), limit)
                 }
