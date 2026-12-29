@@ -28,11 +28,11 @@ pub enum SummonHotkey {
     Custom { mac_keycode: u32, mods: u32 },
 }
 
-/// Windows has no Spotlight, so its normal default is Alt+Space; an explicit Ctrl+Space preference
-/// still wins. Every other platform keeps the `Auto` choice.
+/// Windows and Linux have no Spotlight, so their normal default is Alt+Space; an explicit
+/// preference still wins. macOS keeps the `Auto` choice.
 @budget(max_heap_allocs: 0)
 priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHotkey {
-    if platform.is_windows() && pref is SummonHotkey.Auto { SummonHotkey.OptSpace } else { pref }
+    if !platform.is_macos() && pref is SummonHotkey.Auto { SummonHotkey.OptSpace } else { pref }
 }
 
 /// True when startup should register `⌘Space` rather than `⌥Space`: never when `OptSpace` was

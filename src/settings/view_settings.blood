@@ -289,7 +289,7 @@ priv fn render_settings_view(
     }
     if cnt == 0 {
         if !s.filtering && s.tab == SettingsSection.Hotkeys {
-            view_emit_empty_state(mut vs, EmptyState { symbol: "keyboard", headline: "No custom hotkeys", message: "Uses X11 or GlobalShortcuts; otherwise bind switchblade --show.", hint_label: "Add from an item", hint_keys: "⌘K" }, full_clip)
+            view_emit_empty_state(mut vs, EmptyState { symbol: "keyboard", headline: "No custom hotkeys", message: "Uses X11 or GlobalShortcuts; otherwise bind switchblade --toggle.", hint_label: "Add from an item", hint_keys: "⌘K" }, full_clip)
         } else {
             view_emit_empty_state(mut vs, EmptyState { symbol: "gearshape", headline: "No matching settings", message: "Try another word, like Clipboard or Accent" }, full_clip)
         }
@@ -309,7 +309,14 @@ priv fn render_settings_view(
             }
         }
         if !s.filtering && s.tab == SettingsSection.Hotkeys {
-            view_emit_hotkeys_tab_note(mut vs, s.hotkey_rows, s.summon_conflict, lv.row_y(scroll_y, cnt), list_clip)
+            let note_y = lv.row_y(scroll_y, cnt)
+            view_emit_hotkeys_tab_note(mut vs, s.hotkey_rows, s.summon_conflict, note_y, list_clip)
+            if s.platform.is_linux() {
+                let has_first = hotkeys_tab_note(s.hotkey_rows, s.summon_conflict, "Ctrl+K").len() > 0
+                let ly = if has_first { note_y + 22.0 } else { note_y }
+                let r = ui.Rect { x: ROW_TEXT_X, y: ly + (ROW_H - 18.0) * 0.5, w: PANEL_W - SPINE_X - ROW_TEXT_X, h: 18.0 }
+                view_text(mut vs, r, list_clip, summon_hotkey_linux_note(s.summon_registered), size: TYPE_UI, ink: if s.summon_registered { Ink.Faint } else { Ink.Warn })
+            }
         }
         view_emit_list_scrollbar(mut vs, lv, mode_scrollbar_x(ViewMode.Settings), scroll_y, vs.sb_alpha, full_clip)
     }

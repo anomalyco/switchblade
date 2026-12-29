@@ -112,12 +112,73 @@ test "finishing from the last page lands on Root with a calm confirmation, on Li
             let vs = LauncherViewState.new()
             let st = test_launcher(ViewMode.Root, true)
             st.platform = Platform.Linux
+            st.panel.active_summon_hotkey = SummonHotkey.OptSpace
+            st.panel.active_hotkey_registered = true
             app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding)
             app_onboarding_go(mut st, 7)
             assert st.onboarding.ix == 2 && st.onb_step() is OnbStep.Personalize
             app_onboarding_next(mut st, mut vs, host, 1000)
             assert st.mode is ViewMode.Root && st.overrides.onboarding_done
-            assert st.overlay.toast == "All set"
+            assert st.overlay.toast == "All set — Alt+Space opens Switchblade"
+
+            // When no global shortcut could be registered, never claim one is bound.
+            let unbound = test_launcher(ViewMode.Root, true)
+            unbound.platform = Platform.Linux
+            unbound.panel.active_hotkey_registered = false
+            app_enter_mode(mut unbound, mut vs, host, ViewMode.Onboarding)
+            app_onboarding_go(mut unbound, 2)
+            app_onboarding_next(mut unbound, mut vs, host, 2000)
+            assert unbound.mode is ViewMode.Root && unbound.overrides.onboarding_done
+            assert unbound.overlay.toast == "All set — bind switchblade --toggle to open"
+        }
+    }
+}
+
+test "Linux onboarding Deploy step shows summon choices, switches when supported, and stays honest when unbound" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+
+        // Bound (X11 / GlobalShortcuts portal): Alt+Space selected, clicking Ctrl+Space switches.
+        let st = test_launcher(ViewMode.Onboarding, false)
+        st.platform = Platform.Linux
+        st.panel.active_summon_hotkey = SummonHotkey.OptSpace
+        st.panel.active_hotkey_registered = true
+        let vs = LauncherViewState.new()
+        vs.linux_keys = true
+        let _ = render_onboarding_view(mut vs, st, FrameOptions { mode: ViewMode.Onboarding, headless: true }, full)
+        let bound_txt = bytes_into_str(vs.text)
+        assert bound_txt.contains("Default on Linux") && bound_txt.contains("switchblade --toggle")
+        assert !has_macos_leak(bound_txt)
+        let els: Vec<UiElement> = []
+        ui_onboarding_elements(st, mut els)
+        assert els.any(|e: UiElement| -> bool { e.ref_id == "onboarding:hotkey:opt" && e.label == "Alt+Space" && e.selected })
+        assert els.any(|e: UiElement| -> bool { e.ref_id == "onboarding:hotkey:cmd" && e.label == "Ctrl+Space" && !e.selected })
+        let (cx, cy) = onb_test_center(onb_hotkey_rect(0))
+        assert app_onboarding_click(mut st, mut vs, host, cx, cy, 100)
+        assert st.panel.active_summon_hotkey == SummonHotkey.CmdSpace && st.panel.active_hotkey_registered
+
+        // Unbound (compositor without GlobalShortcuts portal): neither choice is selected, and clicking stays unbound.
+        provide { Input.Untrusted } {
+            let ub = test_launcher(ViewMode.Onboarding, false)
+            ub.platform = Platform.Linux
+            ub.panel.active_summon_hotkey = SummonHotkey.OptSpace
+            ub.panel.active_hotkey_registered = false
+            let uvs = LauncherViewState.new()
+            uvs.linux_keys = true
+            let _ = render_onboarding_view(mut uvs, ub, FrameOptions { mode: ViewMode.Onboarding, headless: true }, full)
+            let ub_txt = bytes_into_str(uvs.text)
+            assert ub_txt.contains("No shortcut bound") && ub_txt.contains("switchblade --toggle")
+            assert !has_macos_leak(ub_txt)
+            let uels: Vec<UiElement> = []
+            ui_onboarding_elements(ub, mut uels)
+            assert uels.any(|e: UiElement| -> bool { e.ref_id == "onboarding:hotkey:opt" && !e.selected })
+            assert uels.any(|e: UiElement| -> bool { e.ref_id == "onboarding:hotkey:cmd" && !e.selected })
+            let (ox, oy) = onb_test_center(onb_hotkey_rect(1))
+            assert app_onboarding_click(mut ub, mut uvs, host, ox, oy, 200)
+            assert !ub.panel.active_hotkey_registered
+            assert ub.overrides.summon_hotkey == SummonHotkey.Auto
+            assert ub.overlay.toast.contains("switchblade --toggle")
         }
     }
 }
@@ -145,8 +206,8 @@ test "the walkthrough's controls hit-test on the rects they draw at, clear of th
     let (sx, sy) = onb_test_center(onb_skip_rect())
     assert hit_test_onb_skip(sx, sy)
     let (hx, hy) = onb_test_center(onb_hotkey_rect(1))
-    assert hit_test_onb_hotkey(hx, hy, false) == Option<u64>.Some(1)
-    assert hit_test_onb_hotkey(hx, hy, true) is .None
+    assert hit_test_onb_hotkey(hx, hy) == Option<u64>.Some(1)
+    assert hit_test_onb_hotkey(0.0, 0.0) is .None
     assert onb_hotkey_rect(0).right() <= PANEL_W - INSET_OUTER
     let (ax, ay) = onb_test_center(onb_ax_btn_rect())
     assert hit_test_onb_ax_btn(ax, ay)

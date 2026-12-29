@@ -512,7 +512,7 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             st.platform = Platform.Linux
             st.catalog.cmds = builtin_commands_for(Platform.Linux)
             let rows = settings_visible_rows_for("", Platform.Linux)
-            assert rows.len() == 33 && settings_state_rows(st).len() == 2
+            assert rows.len() == 34 && settings_state_rows(st).len() == 2
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.DefaultCurrency)
 
             for _: u64 in 0..rows.len() {
