@@ -216,15 +216,17 @@ static uint64_t apply_glass_backdrop(HWND hwnd, const SwitchbladeGlassKnobs *kno
 // (ImmersiveColorSet / SPI_SETHIGHCONTRAST). Re-apply g_last_knobs right after so an explicit
 // Mica/Acrylic/Tabbed selection survives even when the app's light/dark theme did not change.
 static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    WNDPROC prev = g_prev_wndproc;
-    if (msg == WM_NCDESTROY && hwnd == g_panel_hwnd) {
-        if (prev && (WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == panel_wndproc) {
-            (void)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)prev);
-        }
-        g_panel_hwnd = NULL;
-        g_prev_wndproc = NULL;
+    WNDPROC prev = (hwnd == g_panel_hwnd) ? g_prev_wndproc : NULL;
+    bool destroying = (msg == WM_NCDESTROY && hwnd == g_panel_hwnd);
+    if (destroying && prev && (WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == panel_wndproc) {
+        (void)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)prev);
     }
     LRESULT res = prev ? CallWindowProcW(prev, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
+    if (destroying) {
+        g_panel_hwnd = NULL;
+        g_prev_wndproc = NULL;
+        return res;
+    }
     if (msg == WM_SETTINGCHANGE &&
         (wp == SPI_SETHIGHCONTRAST || (lp != 0 && wcscmp((const wchar_t *)lp, L"ImmersiveColorSet") == 0))) {
         if (g_active_host != 0u && g_knobs_host == g_active_host && IsWindow(hwnd)) {
@@ -235,18 +237,25 @@ static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 static void panel_detach_wndproc(void) {
-    if (g_panel_hwnd && g_prev_wndproc && IsWindow(g_panel_hwnd) &&
-        (WNDPROC)GetWindowLongPtrW(g_panel_hwnd, GWLP_WNDPROC) == panel_wndproc) {
-        (void)SetWindowLongPtrW(g_panel_hwnd, GWLP_WNDPROC, (LONG_PTR)g_prev_wndproc);
+    if (!g_panel_hwnd) return;
+    if (!IsWindow(g_panel_hwnd)) {
+        g_panel_hwnd = NULL;
+        g_prev_wndproc = NULL;
+        return;
     }
-    g_panel_hwnd = NULL;
-    g_prev_wndproc = NULL;
+    if (g_prev_wndproc && (WNDPROC)GetWindowLongPtrW(g_panel_hwnd, GWLP_WNDPROC) == panel_wndproc) {
+        (void)SetWindowLongPtrW(g_panel_hwnd, GWLP_WNDPROC, (LONG_PTR)g_prev_wndproc);
+        g_panel_hwnd = NULL;
+        g_prev_wndproc = NULL;
+    }
+    // If an outer subclass sits above panel_wndproc, keep g_panel_hwnd/g_prev_wndproc intact so
+    // later WM_DESTROY/WM_NCDESTROY still chain to shell_win.c until WM_NCDESTROY clears them.
 }
 
 static void panel_attach_wndproc(HWND hwnd) {
     if (hwnd == g_panel_hwnd) return;
     panel_detach_wndproc();
-    if (!hwnd || !IsWindow(hwnd)) return;
+    if (g_panel_hwnd || !hwnd || !IsWindow(hwnd)) return;
     WNDPROC prev = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)panel_wndproc);
     if (prev && prev != panel_wndproc) {
         g_panel_hwnd = hwnd;
@@ -255,6 +264,8 @@ static void panel_attach_wndproc(HWND hwnd) {
 }
 
 extern void switchblade_confetti_shutdown(uint64_t host);
+extern void switchblade_win_tray_shutdown(void);
+extern void switchblade_win_keys_shutdown(void);
 
 // Feed Switchblade's requested capture instead of the generic UI shell's test keystrokes.
 typedef struct {
@@ -395,6 +406,8 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     switchblade_win_preview_destroy();
     switchblade_confetti_shutdown(host);
     switchblade_win_http_shutdown(host);
+    switchblade_win_keys_shutdown();
+    switchblade_win_tray_shutdown();
     if (g_active_host == host) {
         panel_detach_wndproc();
         capture_reset();
@@ -483,11 +496,9 @@ uint64_t switchblade_mac_set_glass_knobs(uint64_t host, const SwitchbladeGlassKn
     g_last_knobs = knobs[0];
     g_knobs_host = host;
     uint32_t rgb = g_last_knobs.fill_rgb;
-    if (rgb != 0u) {
-        uint32_t r = (rgb >> 16) & 0xFFu, g = (rgb >> 8) & 0xFFu, b = rgb & 0xFFu;
-        uint32_t luma = (r * 2126u + g * 7152u + b * 722u) / 10000u;
-        (void)blood_ui_set_theme(host, luma >= 140u ? 1u : 0u);
-    }
+    uint32_t r = (rgb >> 16) & 0xFFu, g = (rgb >> 8) & 0xFFu, b = rgb & 0xFFu;
+    uint32_t luma = (r * 2126u + g * 7152u + b * 722u) / 10000u;
+    (void)blood_ui_set_theme(host, luma >= 140u ? 1u : 0u);
     HWND hwnd = (HWND)ui_win_hwnd_for_host(host);
     return apply_glass_backdrop(hwnd, &g_last_knobs);
 }

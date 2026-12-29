@@ -644,6 +644,9 @@ typedef struct {
     wchar_t cls[64];
 } WmWindowId;
 
+// Guards wm_panel and wm_previous, which are written on the panel thread in
+// switchblade_win_capture_target and read from win_enum_thread via switchblade_win_previous_window.
+static SRWLOCK g_wm_target_lock = SRWLOCK_INIT;
 static HWND wm_panel;
 static WmWindowId wm_previous;
 // The window the last metrics read planned for: the frame command that follows reuses this exact
@@ -678,10 +681,19 @@ static int wm_ident_alive(const WmWindowId *id) {
 // Called on the panel thread just before ShowWindow. Invalid targets clear old state.
 void switchblade_win_capture_target(HWND panel) {
     HWND fg = GetForegroundWindow();
-    if (panel && panel == wm_panel && fg == panel) return;
+    if (panel && fg == panel) {
+        AcquireSRWLockShared(&g_wm_target_lock);
+        HWND cur_panel = wm_panel;
+        ReleaseSRWLockShared(&g_wm_target_lock);
+        if (panel == cur_panel) return;
+    }
+    WmWindowId captured;
+    memset(&captured, 0, sizeof(captured));
+    if (panel) (void)wm_ident_capture(fg, &captured);
+    AcquireSRWLockExclusive(&g_wm_target_lock);
     wm_panel = panel;
-    memset(&wm_previous, 0, sizeof(wm_previous));
-    if (panel) (void)wm_ident_capture(fg, &wm_previous);
+    wm_previous = captured;
+    ReleaseSRWLockExclusive(&g_wm_target_lock);
     if (!panel) memset(&wm_last_target, 0, sizeof(wm_last_target));
 }
 
@@ -689,8 +701,12 @@ void switchblade_win_capture_target(HWND panel) {
 // foreground window (the old app while the panel is still hidden), else the identity captured just
 // before the panel was shown. Both paths validate again so a recycled HWND is never handed to UIA.
 int switchblade_win_menu_target(uint64_t *out_pid, uint64_t *out_hwnd) {
+    AcquireSRWLockShared(&g_wm_target_lock);
+    HWND panel = wm_panel;
+    WmWindowId prev = wm_previous;
+    ReleaseSRWLockShared(&g_wm_target_lock);
     HWND fg = GetForegroundWindow();
-    if (fg && fg != wm_panel) {
+    if (fg && fg != panel) {
         WmWindowId id;
         if (wm_ident_capture(fg, &id)) {
             if (out_pid) *out_pid = (uint64_t)id.pid;
@@ -698,9 +714,9 @@ int switchblade_win_menu_target(uint64_t *out_pid, uint64_t *out_hwnd) {
             return 1;
         }
     }
-    if (!wm_ident_alive(&wm_previous)) return 0;
-    if (out_pid) *out_pid = (uint64_t)wm_previous.pid;
-    if (out_hwnd) *out_hwnd = (uint64_t)(uintptr_t)wm_previous.hwnd;
+    if (!wm_ident_alive(&prev)) return 0;
+    if (out_pid) *out_pid = (uint64_t)prev.pid;
+    if (out_hwnd) *out_hwnd = (uint64_t)(uintptr_t)prev.hwnd;
     return 1;
 }
 
@@ -709,13 +725,17 @@ static HWND wm_resolve_target(WmWindowId *out) {
     memset(out, 0, sizeof(*out));
     HWND fg = GetForegroundWindow();
     if (!fg) return NULL;
+    AcquireSRWLockShared(&g_wm_target_lock);
+    HWND panel = wm_panel;
+    WmWindowId prev = wm_previous;
+    ReleaseSRWLockShared(&g_wm_target_lock);
     DWORD fg_pid = 0u;
     (void)GetWindowThreadProcessId(fg, &fg_pid);
-    if (fg != wm_panel && fg_pid != GetCurrentProcessId()) {
+    if (fg != panel && fg_pid != GetCurrentProcessId()) {
         return wm_ident_capture(fg, out) ? fg : NULL;
     }
-    if (!wm_ident_alive(&wm_previous)) return NULL;
-    *out = wm_previous;
+    if (!wm_ident_alive(&prev)) return NULL;
+    *out = prev;
     return out->hwnd;
 }
 
@@ -1034,10 +1054,53 @@ typedef struct {
     uint64_t   op;
 } WmFrameJob;
 
-// Restore maximized/minimized non-hung windows synchronously first so DWMWA_EXTENDED_FRAME_BOUNDS
-// reflects the restored resize-border inset and SetWindowPos does not race with the restore rect.
-// Then expand the requested visible frame by the (DPI-scaled) invisible border inset and post the
-// move/resize with SWP_ASYNCWINDOWPOS so the UI thread never blocks on the target's WM_SIZE.
+static int wm_set_restored_frame(const WmFrameJob *job, int hung) {
+    if (!job || !IsWindow(job->id.hwnd) || !wm_ident_alive(&job->id)) return 0;
+    HWND hwnd = job->id.hwnd;
+    RECT inset = { 0, 0, 0, 0 };
+    if (!hung && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
+        (void)wm_query_visible_frame(hwnd, NULL, &inset);
+        HMONITOR src_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        RECT target_vis = { (LONG)job->x, (LONG)job->y, (LONG)job->x + (LONG)job->w, (LONG)job->y + (LONG)job->h };
+        HMONITOR dst_mon = MonitorFromRect(&target_vis, MONITOR_DEFAULTTONEAREST);
+        if (src_mon && dst_mon && src_mon != dst_mon) {
+            inset = wm_scale_inset(inset, wm_monitor_scale(src_mon), wm_monitor_scale(dst_mon));
+        }
+    }
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    UINT flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    if ((style & WS_THICKFRAME) == 0) flags |= SWP_NOSIZE;
+    RECT outer = wm_expand_by_inset(job->x, job->y, job->w, job->h, inset);
+    return SetWindowPos(hwnd, NULL, (int)outer.left, (int)outer.top,
+                        (int)(outer.right - outer.left), (int)(outer.bottom - outer.top),
+                        flags) != 0;
+}
+
+// Run cross-process ShowWindow(SW_RESTORE) off the UI thread so a target stalled for <5s (before
+// IsHungAppWindow flips) or hanging inside WM_SIZE cannot freeze Switchblade. Once restored,
+// re-query DWMWA_EXTENDED_FRAME_BOUNDS so the restored resize-border inset is applied.
+static DWORD WINAPI wm_restore_and_place_thread(LPVOID param) {
+    WmFrameJob *job = (WmFrameJob *)param;
+    if (!job) return 0u;
+    HWND hwnd = job->id.hwnd;
+    if (IsWindow(hwnd) && wm_ident_alive(&job->id)) {
+        int hung = IsHungAppWindow(hwnd) ? 1 : 0;
+        if (hung) {
+            (void)ShowWindowAsync(hwnd, SW_RESTORE);
+        } else {
+            (void)ShowWindow(hwnd, SW_RESTORE);
+        }
+        if (IsWindow(hwnd) && wm_ident_alive(&job->id)) {
+            (void)wm_set_restored_frame(job, hung || IsHungAppWindow(hwnd));
+        }
+    }
+    free(job);
+    return 0u;
+}
+
+// Expand the requested visible frame by the (DPI-scaled) invisible DWM resize-border inset and
+// post the move/resize with SWP_ASYNCWINDOWPOS so the UI thread never blocks on the target.
+// Maximized/minimized non-hung windows restore, re-query insets, and move on a detached worker.
 static int wm_frame_apply(const WmFrameJob *job) {
     if (!job || !wm_ident_alive(&job->id)) return 0;
     HWND hwnd = job->id.hwnd;
@@ -1046,28 +1109,20 @@ static int wm_frame_apply(const WmFrameJob *job) {
         if (IsIconic(hwnd) || IsZoomed(hwnd)) {
             if (hung) {
                 (void)ShowWindowAsync(hwnd, SW_RESTORE);
-            } else {
-                (void)ShowWindow(hwnd, SW_RESTORE);
-                if (!wm_ident_alive(&job->id)) return 0;
+                return wm_set_restored_frame(job, 1);
             }
-        }
-        RECT inset = { 0, 0, 0, 0 };
-        if (!hung && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
-            (void)wm_query_visible_frame(hwnd, NULL, &inset);
-            HMONITOR src_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            RECT target_vis = { (LONG)job->x, (LONG)job->y, (LONG)job->x + (LONG)job->w, (LONG)job->y + (LONG)job->h };
-            HMONITOR dst_mon = MonitorFromRect(&target_vis, MONITOR_DEFAULTTONEAREST);
-            if (src_mon && dst_mon && src_mon != dst_mon) {
-                inset = wm_scale_inset(inset, wm_monitor_scale(src_mon), wm_monitor_scale(dst_mon));
+            WmFrameJob *copy = (WmFrameJob *)malloc(sizeof(*copy));
+            if (!copy) return 0;
+            *copy = *job;
+            HANDLE th = CreateThread(NULL, 0u, wm_restore_and_place_thread, copy, 0u, NULL);
+            if (!th) {
+                free(copy);
+                return 0;
             }
+            CloseHandle(th);
+            return 1;
         }
-        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        UINT flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-        if ((style & WS_THICKFRAME) == 0) flags |= SWP_NOSIZE;
-        RECT outer = wm_expand_by_inset(job->x, job->y, job->w, job->h, inset);
-        return SetWindowPos(hwnd, NULL, (int)outer.left, (int)outer.top,
-                            (int)(outer.right - outer.left), (int)(outer.bottom - outer.top),
-                            flags) != 0;
+        return wm_set_restored_frame(job, hung);
     }
     int zoomed = IsZoomed(hwnd) ? 1 : 0;
     int enter = job->op == 3u ? !zoomed : (job->op == 2u ? 1 : 0);
