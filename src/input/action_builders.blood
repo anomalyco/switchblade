@@ -266,7 +266,7 @@ priv fn build_entry_actions(kind: EntryKind) -> Vec<RowAction> {
     if is_dir { out.push(act_make(RowActionKind.OpenInTerminal, "Open in Terminal", "terminal", "⌘T")) }
     out.push(act_with_divider(act_make(RowActionKind.CopyFile, "Copy File", "doc.on.doc", "⌘C")))
     out.push(act_make(RowActionKind.CopyPath, "Copy Path", "doc.on.doc", "⌘⇧C"))
-    out.push(act_make(RowActionKind.CopyName, "Copy Name", "textformat", ""))
+    out.push(act_make_kw(RowActionKind.CopyName, ActionSpec { title: "Copy Name", symbol: "textformat", shortcut: "", keywords: "filename basename file name" }))
     out
 }
 

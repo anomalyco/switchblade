@@ -160,6 +160,53 @@ test "custom --root resolves to a fully qualified path before indexing" {
     }
 }
 
+test "path_basename and Copy Name handle POSIX and Windows file, folder, and direct-path rows" {
+    assert path_basename("") == ""
+    assert path_basename("/") == "/"
+    assert path_basename("///") == "/"
+    assert path_basename("C:\\") == "C:\\"
+    assert path_basename("C:/") == "C:/"
+    assert path_basename("/Users/demo/Documents/report.pdf") == "report.pdf"
+    assert path_basename("/Users/demo/Projects/") == "Projects"
+    assert path_basename("C:\\Users\\demo\\Documents\\report.pdf") == "report.pdf"
+    assert path_basename("C:\\Users\\demo\\Projects\\") == "Projects"
+    assert path_basename("C:\\Users\\demo/Documents\\notes.txt") == "notes.txt"
+    assert path_basename("plain.md") == "plain.md"
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        let posix_dir = IndexDir { path: "/Users/demo/Documents", lower: "/users/demo/documents", disp: "~/Documents" }
+        let win_dir = IndexDir { path: "C:\\Users\\demo\\Documents", lower: "c:\\users\\demo\\documents", disp: "Documents" }
+        let app_dir = IndexDir { path: "/Applications", lower: "/applications", disp: "/Applications" }
+        let e_file = new_entry_prelowered("report.pdf", "report.pdf", posix_dir, false, 1)
+        let e_win = new_entry_prelowered("budget.xlsx", "budget.xlsx", win_dir, false, 1)
+        let e_dir = new_entry_prelowered("Projects", "projects", win_dir, true, 1)
+        let e_app = new_entry_prelowered("Safari.app", "safari.app", app_dir, true, 1)
+        st.idx = SearchIndex.from_entries([e_file, e_win, e_dir, e_app])
+        let rc = RankReceipt {}
+        let r_file = row_from_entry_rc(st.idx.entries[0], EntryId { raw: 0 }, "f:0", false, rc)
+        r_file.title = "report"
+        let r_win = row_from_entry_rc(st.idx.entries[1], EntryId { raw: 1 }, "f:1", false, rc)
+        let r_dir = row_from_entry_rc(st.idx.entries[2], EntryId { raw: 2 }, "f:2", false, rc)
+        let r_app = row_from_entry_rc(st.idx.entries[3], EntryId { raw: 3 }, "f:3", false, rc)
+        let r_direct = win_direct_path_row(DirectPathHit { path: "C:\\Windows\\", kind: DirectPathKind.Dir })
+        st.rows = [r_file, r_win, r_dir, r_app, r_direct]
+
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.CopyName, 100)
+        assert st.overlay.toast == "Copied report.pdf"
+        app_exec_root_action(mut st, mut vs, host, 1, RowActionKind.CopyName, 200)
+        assert st.overlay.toast == "Copied budget.xlsx"
+        app_exec_root_action(mut st, mut vs, host, 2, RowActionKind.CopyName, 300)
+        assert st.overlay.toast == "Copied Projects"
+        app_exec_root_action(mut st, mut vs, host, 3, RowActionKind.CopyName, 400)
+        assert st.overlay.toast == "Copied Safari"
+        app_exec_root_action(mut st, mut vs, host, 4, RowActionKind.CopyName, 500)
+        assert st.overlay.toast == "Copied Windows"
+    }
+}
+
 test "a disallowed quicklink URL reports failure without a launch" {
     provide { std.sys.Host, AppTest } {
         assert open_url_with_app("javascript:alert(1)", .None) is OpenUrlWithAppOutcome.Failed

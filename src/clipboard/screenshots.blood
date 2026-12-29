@@ -213,6 +213,24 @@ pub fn ScreenshotsState.apply_response(mut s: ScreenshotsState, move parsed: Scr
     }
 }
 
+/// Reject relative, traversal, NUL-bearing, and already-trashed paths before invoking `/usr/bin/trash`.
+priv fn screenshot_trash_path_ok(path: str) -> bool {
+    path.len() >= 2
+        && path.byte(0) == '/'
+        && !path.contains("\x00")
+        && !path.contains("/../")
+        && !path.ends_with("/..")
+        && !path.contains("/.Trash/")
+}
+
+/// Drop every cached entry matching `path` from both `recent` and `remote`; true when any was removed.
+pub fn ScreenshotsState.remove_path(mut s: ScreenshotsState, path: str) -> bool {
+    let before = s.recent.len() + s.remote.len()
+    s.recent.retain(|it: ScreenshotItem| -> bool { it.path != path })
+    s.remote.retain(|it: ScreenshotItem| -> bool { it.path != path })
+    s.recent.len() + s.remote.len() < before
+}
+
 /// Synthetic fixtures for `--demo` and headless renders; never references real user files or clipboard.
 priv fn screenshots_demo_items(now_s: i64) -> Vec<ScreenshotItem> {
     let base: u64 = if now_s > 864000 { now_s.to_u64() } else { 1_797_400_000 }

@@ -102,6 +102,47 @@ priv fn app_refresh_screenshots(mut st: LauncherState, mut vs: LauncherViewState
     st.dirty = true
 }
 
+priv fn screenshot_is_regular_file(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.lstat(path)).ok() {
+        .Some(meta) => meta.kind is std.sys.FileKind.File
+        .None => false
+    }
+}
+
+/// Move the selected screenshot to the macOS Trash via `/usr/bin/trash -s` (macOS 15.0+), never
+/// permanently unlinking. Keeps Search Screenshots open and clamps selection on success; keeps the
+/// row in place with an error toast on failure.
+priv fn app_trash_screenshot(mut st: LauncherState, host: HostHandle, row_idx: u64, now_ns: u64) needs { Shell, Notify, std.sys.Fs, std.sys.Clock } {
+    if !screenshots_is_active(st) || !st.platform.is_macos() || row_idx >= st.rows.len() { return () }
+    if st.rows[row_idx].entry_id.raw != SCREENSHOT_ENTRY_SENTINEL { return () }
+    let title = st.rows[row_idx].title.clone()
+    let path = root_entry_path(st.idx, st.rows[row_idx])
+    let ok = if !screenshot_trash_path_ok(path) {
+        false
+    } else if st.is_live() {
+        screenshot_is_regular_file(path) && run_process_ok("/usr/bin/trash", ["-s", path.clone()])
+    } else {
+        true
+    }
+    if !ok {
+        host_log(mut st.logs, "switchblade: failed to move screenshot to Trash: $title ($path)")
+        app_set_toast(mut st, "Couldn't move to Trash", now_ns)
+        return ()
+    }
+    let _ = ScreenshotsState.remove_path(mut st.screenshots, path)
+    st.rows = screenshots_build_rows(st.screenshots, st.query, st_user_home(st), now_epoch_s(), MAX_RESULTS, !st.is_live())
+    if st.rows.len() == 0 {
+        st.selected = 0
+        st.scroll_y = 0.0
+    } else {
+        if st.selected >= st.rows.len() { st.selected = st.rows.len() - 1 }
+        st.scroll_y = root_viewport(st).clamp(st.scroll_y)
+    }
+    host_haptic(host, HapticKind.Alignment)
+    app_set_toast(mut st, "Moved to Trash", now_ns)
+    st.dirty = true
+}
+
 /// Rebuild `st.rows` immediately in memory on typing and schedule debounced Spotlight text search.
 priv fn app_rebuild_screenshot_rows(mut st: LauncherState, host: HostHandle, now_s: i64, now_ns: u64) needs { Lookup } {
     let q_trim = std.text.trim(st.query)
