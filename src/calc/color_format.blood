@@ -174,12 +174,16 @@ priv fn color_from_oklch(l: f64, c: f64, h: f64, a: u8) -> ColorRgba {
     ColorRgba { r: color_linear_u8(lr), g: color_linear_u8(lg), b: color_linear_u8(lb), a }
 }
 
-/// HSL (hue in [0, 360), saturation and lightness in 0..=1) to sRGB.
+/// HSL (hue in [0, 360), saturation and lightness in 0..=100) to sRGB.
+/// Scales by 100 * 100 * 60 = 600_000 before dividing once so exact half-byte midpoints
+/// (such as `hsl(60 100% 5%)` -> 25.5) round identically to equivalent percentage RGB.
 priv fn color_from_hsl(h: f64, s: f64, l: f64, a: u8) -> ColorRgba {
-    let c: f64 = (1.0 - (2.0 * l - 1.0).abs()) * s
-    let hp: f64 = h / 60.0
-    let x: f64 = c * (1.0 - ((hp % 2.0) - 1.0).abs())
-    let sector: i64 = hp.to_i64()
+    let min_l: f64 = if l <= 50.0 { l } else { 100.0 - l }
+    let hm: f64 = h % 120.0
+    let t: f64 = if hm <= 60.0 { hm } else { 120.0 - hm }
+    let c: f64 = 2.0 * min_l * s * 60.0
+    let x: f64 = 2.0 * min_l * s * t
+    let sector: i64 = (h / 60.0).to_i64()
     let r1: f64 = 0.0
     let g1: f64 = 0.0
     let b1: f64 = 0.0
@@ -202,11 +206,11 @@ priv fn color_from_hsl(h: f64, s: f64, l: f64, a: u8) -> ColorRgba {
         r1 = c
         b1 = x
     }
-    let m: f64 = l - c / 2.0
+    let m: f64 = l * 6000.0 - c * 0.5
     ColorRgba {
-        r: color_round_u8((r1 + m) * 255.0),
-        g: color_round_u8((g1 + m) * 255.0),
-        b: color_round_u8((b1 + m) * 255.0),
+        r: color_round_u8((r1 + m) * 255.0 / 600_000.0),
+        g: color_round_u8((g1 + m) * 255.0 / 600_000.0),
+        b: color_round_u8((b1 + m) * 255.0 / 600_000.0),
         a,
     }
 }
@@ -388,7 +392,7 @@ priv fn color_contrast(fg: ColorRgba, bg: ColorRgba) -> ColorAnswer {
     }
     let fg_comp: ColorRgba = color_composite_over(fg, bg_solid)
     let ratio: f64 = color_contrast_ratio(fg, bg)
-    let shown: f64 = (ratio * 100.0 + 0.000001).to_i64().to_f64() / 100.0
+    let shown: f64 = (ratio * 100.0).to_i64().to_f64() / 100.0
     let ratio_text: str = fmt_decimal_trimmed(shown, 2)
     let grade: str = if ratio >= 7.0 { "AAA" } else if ratio >= 4.5 { "AA" } else if ratio >= 3.0 { "AA Large" } else { "Fail" }
     let title: str = "${ratio_text}:1  ·  ${grade}"

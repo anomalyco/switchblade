@@ -11,6 +11,8 @@ pub service Clipboard {
     fn sync(host: HostHandle)
     fn read_paste_line(host: HostHandle) -> str
     fn read_context(host: HostHandle) -> str
+    /// Read clipboard context up to `CLIP_MAX_BYTES`, returning `(text, truncated)`.
+    fn read_context_checked(host: HostHandle) -> (str, bool)
     fn read_script(host: HostHandle) -> str
     fn read_rich(host: HostHandle, fmt: ClipRichFormat) -> str
     fn poll_text(host: HostHandle, mut buf: [u8]) -> Option<str>
@@ -19,6 +21,24 @@ pub service Clipboard {
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64
     fn start_paste_image(host: HostHandle, path: str) -> u64
+}
+
+/// Read cap for `Clipboard.Live.read_context_checked`: `CLIP_MAX_BYTES` plus 4 bytes so a trailing
+/// multi-byte UTF-8 scalar past the limit is not floored below it, plus 1 byte for a native NUL.
+priv const CLIP_CONTEXT_READ_CAP: u64 = 262_149
+
+/// Clamp `raw` to at most `max_bytes` on a UTF-8 boundary, reporting whether bytes were dropped.
+priv fn clip_read_bounded(raw: str, max_bytes: u64) -> (str, bool) {
+    if raw.len() > max_bytes {
+        (raw[0..utf8_floor(raw, max_bytes)].clone(), true)
+    } else {
+        (raw.clone(), false)
+    }
+}
+
+priv fn clip_live_read_context(host: HostHandle) -> (str, bool) needs { switchblade_host.DesktopHost } {
+    let raw = host_read_str(HostReadOp.ReadClipboard, host.raw, CLIP_CONTEXT_READ_CAP, false)
+    clip_read_bounded(raw, CLIP_MAX_BYTES)
 }
 
 /// `Clipboard` on the native `DesktopHost` pasteboard and AX paste-back bridge.
@@ -67,7 +87,11 @@ pub layer Clipboard.Live: Clipboard needs { switchblade_host.DesktopHost } {
     }
 
     fn read_context(host: HostHandle) -> str {
-        host_read_str(HostReadOp.ReadClipboard, host.raw, 16384, false)
+        clip_live_read_context(host).0
+    }
+
+    fn read_context_checked(host: HostHandle) -> (str, bool) {
+        clip_live_read_context(host)
     }
 
     fn read_script(host: HostHandle) -> str {
@@ -139,6 +163,7 @@ pub layer Clipboard.Demo: Clipboard {
     fn sync(host: HostHandle) { let _ = host }
     fn read_paste_line(host: HostHandle) -> str { let _ = host; "" }
     fn read_context(host: HostHandle) -> str { let _ = host; "" }
+    fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; ("", false) }
     fn read_script(host: HostHandle) -> str { let _ = host; "" }
     fn read_rich(host: HostHandle, fmt: ClipRichFormat) -> str { let _ = host; let _ = fmt; "" }
     fn poll_text(host: HostHandle, mut buf: [u8]) -> Option<str> { let _ = host; let _ = buf.len(); .None }

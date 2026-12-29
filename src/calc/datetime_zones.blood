@@ -1,4 +1,4 @@
-/// Time zones for date answers: the city and abbreviation table, the US, EU, Egypt, AU and NZ
+/// Time zones for date answers: the city and abbreviation table, the US, EU, Israel, Egypt, AU and NZ
 /// daylight-saving rules, "time in <place>" world clocks and "<time> <zone> in <zone>" conversion.
 namespace switchblade
 
@@ -8,6 +8,7 @@ pub enum DtRule {
     Fixed,
     Us,
     Eu,
+    Israel,
     Egypt,
     Au,
     Nz,
@@ -137,7 +138,7 @@ priv fn dt_zone(word: str) -> Option<DtZone> {
         "romania" | "bucharest" => dt_zone_of("Romania", 7200, DtRule.Eu)
         "bulgaria" | "sofia" => dt_zone_of("Bulgaria", 7200, DtRule.Eu)
         "ukraine" | "kyiv" => dt_zone_of("Ukraine", 7200, DtRule.Eu)
-        "israel" | "tel aviv" | "jerusalem" => dt_zone_of("Israel", 7200, DtRule.Eu)
+        "israel" | "tel aviv" | "jerusalem" => dt_zone_of("Israel", 7200, DtRule.Israel)
         "south africa" | "johannesburg" | "cape town" => dt_zone_of("South Africa", 7200, DtRule.Fixed)
         "egypt" | "cairo" | "africa/cairo" => dt_zone_of("Egypt", 7200, DtRule.Egypt)
         "turkey" | "istanbul" => dt_zone_of("Turkey", 10800, DtRule.Fixed)
@@ -231,6 +232,14 @@ priv fn dt_eu_dst(t: i64) -> bool {
     t >= start && t < end
 }
 
+/// Israel (since 2013): Friday before the last Sunday of March 02:00 standard to last Sunday of October 02:00 daylight.
+priv fn dt_israel_dst(std_s: i64, t: i64) -> bool {
+    let y: i64 = dt_year_at(t + std_s)
+    let start: i64 = (dt_last_sunday(y, 3) - 2) * DT_DAY_S + 7200 - std_s
+    let end: i64 = dt_last_sunday(y, 10) * DT_DAY_S + 7200 - (std_s + 3600)
+    t >= start && t < end
+}
+
 /// Egypt (since April 2023): last Friday of April 00:00 standard to last Thursday of October 24:00 daylight.
 priv fn dt_egypt_dst(std_s: i64, t: i64) -> bool {
     let y: i64 = dt_year_at(t + std_s)
@@ -263,6 +272,7 @@ priv fn dt_offset_at(zone: DtZone, t: i64) -> i64 {
         DtRule.Fixed => false,
         DtRule.Us => dt_us_dst(base, t),
         DtRule.Eu => dt_eu_dst(t),
+        DtRule.Israel => dt_israel_dst(base, t),
         DtRule.Egypt => dt_egypt_dst(base, t),
         DtRule.Au => dt_au_dst(base, t),
         DtRule.Nz => dt_nz_dst(base, t),
@@ -400,7 +410,7 @@ priv fn dt_eval_convert_zone(q: str, now_s: i64, local_offset_s: i64) -> Option<
     let zones = match dt_split_zones(tail_q) {
         .Some(zp) => zp
         .None => {
-            let target = dt_suffix(tail_q, "in ") ?? dt_suffix(tail_q, "to ") ?? dt_suffix(tail_q, "->") ?? return Option<DateTimeAnswer>.None
+            let target = dt_suffix(tail_q, "in ") ?? dt_suffix(tail_q, "to ") ?? dt_suffix(tail_q, "as ") ?? dt_suffix(tail_q, "->") ?? return Option<DateTimeAnswer>.None
             let to = dt_zone(std.text.trim(target)) ?? return Option<DateTimeAnswer>.None
             DtZonePair { from: DtZone { name: "Local", std_offset_s: local_offset_s, rule: DtRule.Fixed }, to }
         }

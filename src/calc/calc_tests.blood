@@ -393,3 +393,38 @@ test "base conversions preserve exact 64-bit integer literals above 2^53" {
     assert calc_is_none("18446744073709551616 in hex")
     assert calc_is_none("(0x20000000000000 + 1) to octal")
 }
+
+test "compact percentage subtraction is not mistaken for a YYYY-MM date" {
+    assert calc_matches("1000-10%", "900", "1000-10%")
+    assert calc_matches("1000-11%", "890", "1000-11%")
+    assert calc_matches("1000-12%", "880", "1000-12%")
+    assert calc_matches("1000-9%", "910", "1000-9%")
+    assert calc_matches("1000-13%", "870", "1000-13%")
+    assert calc_matches("1000-10.5%", "895", "1000-10.5%")
+    assert calc_is_none("2024-11")
+    assert calc_is_none("2024-11-25")
+    assert calc_is_none("2024-11 - 2024-05")
+}
+
+test "ungrouped implicit multiplication with pi and tau evaluates" {
+    assert calc_matches("2pi", "6.2831853072", "2pi")
+    assert calc_matches("(2pi)", "6.2831853072", "(2pi)")
+    assert calc_matches("2tau", "12.5663706144", "2tau")
+    assert calc_matches("(2tau)", "12.5663706144", "(2tau)")
+    assert calc_matches("2PI", "6.2831853072", "2PI")
+    assert calc_matches("0.5tau", "3.1415926536", "0.5tau")
+    assert calc_is_none("2pie")
+    assert calc_is_none("2api")
+    assert calc_is_none("2é")
+}
+
+test "bases near one raised to exponents at or above 2^53 stay accurate" {
+    assert calc_matches("(1-2^-53)^(2^53-1)", "0.3678794412", "(1-2^-53)^(2^53-1)")
+    assert calc_matches("(1-2^-53)^(2^53)", "0.3678794412", "(1-2^-53)^(2^53)")
+    assert calc_matches("(1-2^-53)^(-2^53)", "2.7182818285", "(1-2^-53)^(-2^53)")
+    assert calc_matches("(-(1-2^-53))^(2^53)", "0.3678794412", "(-(1-2^-53))^(2^53)")
+    assert calc_matches("(-1)^(2^53-1)", "-1", "(-1)^(2^53-1)")
+    assert calc_matches("(-1)^(2^53)", "1", "(-1)^(2^53)")
+    assert calc_is_none("2^(2^53)")
+    assert calc_matches("0.5^(2^53)", "0", "0.5^(2^53)")
+}

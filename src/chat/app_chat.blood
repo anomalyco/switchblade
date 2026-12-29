@@ -361,9 +361,14 @@ priv fn app_chat_graduate(mut st: LauncherState, host: HostHandle) needs { AppSe
     if app_ai_result_open(st) { app_ai_continue_in_chat(mut st, host, 0) }
     let sid: str = ChatState.session_id(st.chat)
     if ChatState.is_adopted(st.chat) {
-        if st.is_live() && !app_oc_graduate(mut st, host, sid, "", "") {
-            app_set_toast(mut st, "Couldn't open session in OpenCode", now_ns)
-            return ()
+        if st.is_live() {
+            if !app_oc_graduate(mut st, host, sid, "", "") {
+                app_set_toast(mut st, "Couldn't open session in OpenCode", now_ns)
+                return ()
+            }
+            if !app_oc_flush_launches(mut st, host, now_ns) {
+                return ()
+            }
         }
         st.chat = app_chat_reset_state(st, st.chat.gen)
         app_set_query_plain(mut st, "")

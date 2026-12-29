@@ -383,7 +383,9 @@ priv fn dt_parse_shift(q: str) -> Option<DtShift> {
     let unit_at = skip_spaces(q, num.end)
     let end = unit_at
     while end < q.len() && std.text.is_ascii_lower(q.byte(end)) { end = end + 1 }
-    if end != q.len() || end == unit_at { return .None }
+    let tail = skip_spaces(q, end)
+    let at_end = tail == q.len() || (tail + 1 == q.len() && q.byte(tail) == '?')
+    if !at_end || end == unit_at { return .None }
     let u = dt_unit(q[unit_at..end].clone()) ?? return .None
     if from_today && dt_sub_day(u) { return .None }
     .Some(DtShift { from_today, negative, count: num.value, unit: u })

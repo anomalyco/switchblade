@@ -180,10 +180,11 @@ priv fn color_parse_rgb(inner: str) -> Option<ColorRgba> {
     Option<ColorRgba>.Some(ColorRgba { r, g, b, a })
 }
 
-/// A saturation or lightness of 0..=100, with or without "%", as a fraction.
+/// A saturation or lightness of 0..=100, with or without "%", kept in 0..=100 to avoid
+/// premature rounding before HSL conversion.
 priv fn color_unit_pct(arg: ColorArg) -> Option<f64> {
     if arg.value < 0.0 || arg.value > 100.0 { return .None }
-    Option<f64>.Some(arg.value / 100.0)
+    Option<f64>.Some(arg.value)
 }
 
 priv fn color_parse_hsl(inner: str) -> Option<ColorRgba> {

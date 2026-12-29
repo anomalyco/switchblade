@@ -334,3 +334,36 @@ test "backwards or zero-length time ranges set invalid_time on CalSpans" {
         assert spans.invalid_time && !spans.invalid_date
     }
 }
+
+test "spaced bare-hour time ranges borrow the end meridiem" {
+    for q in ["Review tomorrow 3 to 4pm", "Review tomorrow 3 - 4pm", "Review tomorrow 3 – 4pm", "Review tomorrow 3 until 4pm", "Review tomorrow 3 till 4pm", "Review tomorrow 3 to 4 pm"] {
+        let d = cal_draft(q)
+        assert d.title == "Review" && d.hour == 15 && d.minute == 0 && d.duration_min == 60
+    }
+    let brunch = cal_draft("Brunch tomorrow 11 to 1pm")
+    assert brunch.title == "Brunch" && brunch.hour == 11 && brunch.minute == 0 && brunch.duration_min == 120
+    let standup = cal_draft("Standup tomorrow 9 to 9:30am")
+    assert standup.title == "Standup" && standup.hour == 9 && standup.minute == 0 && standup.duration_min == 30
+    let dinner = cal_draft("dinner for 2 tomorrow 7pm")
+    assert dinner.title == "dinner for 2" && dinner.hour == 19 && dinner.duration_min == 60
+    assert cal_rejects("Party tomorrow 11 to 1am")
+}
+
+test "matching weekday prefix keeps the explicit calendar date" {
+    for q in ["Review January 1 2030 10am", "Review Tue, Jan 1, 2030 10am", "Review Tuesday January 1 2030 10am", "Review on Tue, 1 Jan 2030 10am", "Review Tue 2030-01-01 10am"] {
+        let d = cal_draft(q)
+        assert d.title == "Review" && d.year == 2030 && d.month == 1 && d.day == 1
+        assert d.hour == 10 && d.minute == 0
+    }
+    let raw = "Review Tue, Jan 1, 2030 10am"
+    let spans = CalSpans {}
+    assert cal_parse_input(raw, cal_test_now(), 0, mut spans) is .Some
+    assert raw[spans.date.start..spans.date.end] == "Tue, Jan 1, 2030"
+
+    let rel = cal_draft("Review Tuesday 10am")
+    assert rel.title == "Review" && rel.year == 2027 && rel.month == 3 && rel.day == 16
+
+    let bad_spans = CalSpans {}
+    assert cal_parse_input("Review Wed, Jan 1, 2030 10am", cal_test_now(), 0, mut bad_spans) is .None
+    assert bad_spans.invalid_date
+}

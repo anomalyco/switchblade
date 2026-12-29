@@ -301,3 +301,28 @@ test "cold crypto conversions emit a non-copyable status row and repaint on fail
         }
     }
 }
+
+test "absolute zero round-trips between Kelvin and Fahrenheit without negative zero noise" {
+    let k_to_f = conv_answer("0 k to f")
+    assert k_to_f.title == "-459.67 °F" && k_to_f.copy_text == "-459.67"
+    let f_to_k = conv_answer("-459.67 f to k")
+    assert f_to_k.title == "0 K" && f_to_k.copy_text == "0"
+    let above = conv_answer("-459.669999 f to k")
+    assert above.title == "5.556e-7 K" && above.copy_text == "5.556e-7"
+    assert conv_answer("-459.67 f to c").title == "-273.15 °C"
+    assert conv_answer("-273.15 c to k").title == "0 K"
+    assert conv_answer("32 f to c").title == "0 °C"
+    assert conv_answer("212 f to c").title == "100 °C"
+}
+
+test "leading plus sign is accepted in unit conversions" {
+    let pos = conv_answer("+5 km to m")
+    assert pos.title == "5000 m" && pos.copy_text == "5000"
+    assert conv_answer("5 km to m").copy_text == "5000"
+    assert conv_answer("-5 km to m").title == "-5000 m"
+    let hr = conv_answer("+2.5 hr to min")
+    assert hr.title == "150 min" && hr.copy_text == "150"
+    assert conv_answer("+1kg").title == "2.2046 lb"
+    assert eval_convert("++5 km to m") is .None
+    assert eval_convert("+ 5 km to m") is .None
+}
