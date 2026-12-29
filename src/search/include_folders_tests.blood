@@ -153,9 +153,28 @@ test "expand_include_folder_on, resolve_include_folders, and effective_watch_roo
     assert cli == ["/tmp/only"]
 }
 
+/// Drive-absolute on Windows even when `TMPDIR` is unset (unlike `idxt_fixture_root`, which falls
+/// back to `/tmp` and would be rejected by Windows include-folder validation).
+priv fn inc_test_root(name: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let tmp = std.sys.temp_dir()
+    let base = tmp[0..path_trimmed_len_on(tmp, std.os.windows())].clone()
+    path_join_child(base, "sb-inc-${name}-${std.sys.Process.pid()}")
+}
+
+/// Platform-aware index membership check: on Windows `normalize_include_folder_on` normalizes `/`
+/// to `\` while `path_join_child` joins children with `/`, so `idx.paths` keys may differ in
+/// separator style from mixed-separator fixture paths.
+priv fn inc_idx_has(idx: SearchIndex, want: str, platform: Platform) -> bool {
+    for e in idx.entries {
+        if e.path.len() > 0 && include_folders_equal(e.path, want, platform) { return true }
+    }
+    false
+}
+
 test "index_files_soa_configured walks included folders additively, deduplicates overlaps, and lets exclusions win" {
     provide { std.sys.Host } {
-        let base = idxt_fixture_root("include_folders_walk")
+        let plat = Platform.detect()
+        let base = inc_test_root("walk")
         provide { std.os.Libc } { idxt_reset(base) }
         defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
         let home = "$base/home"
@@ -180,17 +199,17 @@ test "index_files_soa_configured walks included folders additively, deduplicates
         ])
 
         // Default (empty include_folders) keeps Pictures, .config, and external out.
-        let def = index_files_soa_configured(home, [], 7, 40000, WinEnv {}, FileIgnoreFilter { platform: Platform.Linux }, [])
-        assert def.paths.contains("$home/Documents/doc.md")
-        assert def.paths.contains("$home/code/app.blood")
-        assert !def.paths.contains("$home/Pictures/cat.png")
-        assert !def.paths.contains("$home/.config/switchblade/notes.toml")
-        assert !def.paths.contains("$ext/report.pdf")
+        let def = index_files_soa_configured(home, [], 7, 40000, WinEnv {}, FileIgnoreFilter { platform: plat }, [])
+        assert inc_idx_has(def, "$home/Documents/doc.md", plat)
+        assert inc_idx_has(def, "$home/code/app.blood", plat)
+        assert !inc_idx_has(def, "$home/Pictures/cat.png", plat)
+        assert !inc_idx_has(def, "$home/.config/switchblade/notes.toml", plat)
+        assert !inc_idx_has(def, "$ext/report.pdf", plat)
 
         let filter = FileIgnoreFilter {
             hidden_paths: ["$home/Pictures/Private", "$ext/blocked", "$base/excluded_root"],
             patterns: ["*.log"],
-            platform: Platform.Linux,
+            platform: plat,
         }
         let includes: Vec<str> = [
             "~/Pictures",
@@ -206,48 +225,49 @@ test "index_files_soa_configured walks included folders additively, deduplicates
         ]
         let idx = index_files_soa_configured(home, [], 7, 40000, WinEnv {}, filter, includes)
         // Included folders themselves and their allowed descendants are indexed.
-        assert idx.paths.contains("$home/Pictures")
-        assert idx.paths.contains("$home/Pictures/cat.png")
-        assert idx.paths.contains("$home/.config/switchblade")
-        assert idx.paths.contains("$home/.config/switchblade/notes.toml")
-        assert idx.paths.contains(ext)
-        assert idx.paths.contains("$ext/report.pdf")
-        assert idx.paths.contains("$ext/nested/keep.txt")
-        assert idx.paths.contains("$home/Documents/work/plan.md")
-        assert idx.paths.contains("$home/code/app.blood")
-        assert idx.paths.contains("$home/code/sub/lib.blood")
+        assert inc_idx_has(idx, "$home/Pictures", plat)
+        assert inc_idx_has(idx, "$home/Pictures/cat.png", plat)
+        assert inc_idx_has(idx, "$home/.config/switchblade", plat)
+        assert inc_idx_has(idx, "$home/.config/switchblade/notes.toml", plat)
+        assert inc_idx_has(idx, ext, plat)
+        assert inc_idx_has(idx, "$ext/report.pdf", plat)
+        assert inc_idx_has(idx, "$ext/nested/keep.txt", plat)
+        assert inc_idx_has(idx, "$home/Documents/work/plan.md", plat)
+        assert inc_idx_has(idx, "$home/code/app.blood", plat)
+        assert inc_idx_has(idx, "$home/code/sub/lib.blood", plat)
         // Exclusions (X and FG), hidden files, hardcoded skip dirs, and unlisted dirs stay out.
-        assert !idx.paths.contains("$home/Pictures/Private")
-        assert !idx.paths.contains("$home/Pictures/Private/secret.png")
-        assert !idx.paths.contains("$home/Pictures/temp.log")
-        assert !idx.paths.contains("$home/Pictures/.hidden.png")
-        assert !idx.paths.contains("$home/Pictures/node_modules/pkg.js")
-        assert !idx.paths.contains("$ext/nested/skip.log")
-        assert !idx.paths.contains("$ext/blocked")
-        assert !idx.paths.contains("$ext/blocked/nope.txt")
-        assert !idx.paths.contains("$base/excluded_root")
-        assert !idx.paths.contains("$base/excluded_root/item.txt")
-        assert !idx.paths.contains("$base/unlisted/outside.txt")
+        assert !inc_idx_has(idx, "$home/Pictures/Private", plat)
+        assert !inc_idx_has(idx, "$home/Pictures/Private/secret.png", plat)
+        assert !inc_idx_has(idx, "$home/Pictures/temp.log", plat)
+        assert !inc_idx_has(idx, "$home/Pictures/.hidden.png", plat)
+        assert !inc_idx_has(idx, "$home/Pictures/node_modules/pkg.js", plat)
+        assert !inc_idx_has(idx, "$ext/nested/skip.log", plat)
+        assert !inc_idx_has(idx, "$ext/blocked", plat)
+        assert !inc_idx_has(idx, "$ext/blocked/nope.txt", plat)
+        assert !inc_idx_has(idx, "$base/excluded_root", plat)
+        assert !inc_idx_has(idx, "$base/excluded_root/item.txt", plat)
+        assert !inc_idx_has(idx, "$base/unlisted/outside.txt", plat)
         // No duplicate slots in the SoA index despite overlapping roots.
         assert idx.entries.len() == idx.paths.len()
 
         // Excluding home itself still blocks ~/Pictures (exclusions win) while allowing external folders.
-        let home_ex = FileIgnoreFilter { hidden_paths: [home.clone()], patterns: [], platform: Platform.Linux }
+        let home_ex = FileIgnoreFilter { hidden_paths: [home.clone()], patterns: [], platform: plat }
         let idx_ext = index_files_soa_configured(home, [], 7, 40000, WinEnv {}, home_ex, ["~/Pictures", ext.clone()])
-        assert !idx_ext.paths.contains("$home/Documents/doc.md")
-        assert !idx_ext.paths.contains("$home/Pictures/cat.png")
-        assert idx_ext.paths.contains("$ext/report.pdf")
+        assert !inc_idx_has(idx_ext, "$home/Documents/doc.md", plat)
+        assert !inc_idx_has(idx_ext, "$home/Pictures/cat.png", plat)
+        assert inc_idx_has(idx_ext, "$ext/report.pdf", plat)
 
         // CLI --root overrides include_folders.
-        let only = index_files_soa_configured(home, ["$home/Documents"], 7, 40000, WinEnv {}, FileIgnoreFilter { platform: Platform.Linux }, [ext.clone()])
-        assert only.paths.contains("$home/Documents/doc.md")
-        assert !only.paths.contains("$ext/report.pdf")
+        let only = index_files_soa_configured(home, ["$home/Documents"], 7, 40000, WinEnv {}, FileIgnoreFilter { platform: plat }, [ext.clone()])
+        assert inc_idx_has(only, "$home/Documents/doc.md", plat)
+        assert !inc_idx_has(only, "$ext/report.pdf", plat)
     }
 }
 
 test "index_files_soa_configured prioritizes included folders ahead of rest of home and skips symlink roots" {
     provide { std.sys.Host } {
-        let base = idxt_fixture_root("include_folders_prio")
+        let plat = Platform.detect()
+        let base = inc_test_root("prio")
         provide { std.os.Libc } { idxt_reset(base) }
         defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
         let home = "$base/home"
@@ -262,12 +282,12 @@ test "index_files_soa_configured prioritizes included folders ahead of rest of h
         ])
         // Depth-1 scan of home adds Documents (1) and bulk (2); prio adds prio.txt (3);
         // extra adds ext (4) and vip.txt (5) before bulk/* is ever drained.
-        let idx = index_files_soa_configured(home, [], 7, 5, WinEnv {}, FileIgnoreFilter { platform: Platform.Linux }, [ext.clone()])
+        let idx = index_files_soa_configured(home, [], 7, 5, WinEnv {}, FileIgnoreFilter { platform: plat }, [ext.clone()])
         assert idx.entries.len() == 5
-        assert idx.paths.contains("$home/Documents/prio.txt")
-        assert idx.paths.contains(ext)
-        assert idx.paths.contains("$ext/vip.txt")
-        assert !idx.paths.contains("$home/bulk/b1.txt")
+        assert inc_idx_has(idx, "$home/Documents/prio.txt", plat)
+        assert inc_idx_has(idx, ext, plat)
+        assert inc_idx_has(idx, "$ext/vip.txt", plat)
+        assert !inc_idx_has(idx, "$home/bulk/b1.txt", plat)
 
         // A symlinked included root is skipped (never followed).
         if !std.os.windows() {
@@ -277,16 +297,17 @@ test "index_files_soa_configured prioritizes included folders ahead of rest of h
             std.sys.arg(mut ln_cmd, ext)
             std.sys.arg(mut ln_cmd, link)
             let _ = std.sys.Process.run_status(ln_cmd)?
-            let sym_idx = index_files_soa_configured(home, [], 7, 40000, WinEnv {}, FileIgnoreFilter { platform: Platform.Linux }, [link.clone()])
-            assert !sym_idx.paths.contains(link)
-            assert !sym_idx.paths.contains("$link/vip.txt")
+            let sym_idx = index_files_soa_configured(home, [], 7, 40000, WinEnv {}, FileIgnoreFilter { platform: plat }, [link.clone()])
+            assert !inc_idx_has(sym_idx, link, plat)
+            assert !inc_idx_has(sym_idx, "$link/vip.txt", plat)
         }
     }
 }
 
 test "apply_delta_tsv_filtered routes included-folder upserts and skips excluded paths" {
     provide { std.sys.Host } {
-        let base = idxt_fixture_root("include_folders_delta")
+        let plat = Platform.detect()
+        let base = inc_test_root("delta")
         provide { std.os.Libc } { idxt_reset(base) }
         defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
         let home = "$base/home"
@@ -297,11 +318,11 @@ test "apply_delta_tsv_filtered routes included-folder upserts and skips excluded
             "$ext/keep.md",
             "$ext/drop.log",
         ])
-        let roots = effective_watch_roots(home, [], ["~/Pictures", ext.clone()], Platform.Linux)
+        let roots = effective_watch_roots(home, [], ["~/Pictures", ext.clone()], plat)
         let filter = FileIgnoreFilter {
             hidden_paths: ["$home/Pictures/Private"],
             patterns: ["*.log"],
-            platform: Platform.Linux,
+            platform: plat,
         }
         let idx = SearchIndex.from_entries([])
         let (changed, full) = SearchIndex.apply_delta_tsv_filtered(
@@ -313,9 +334,9 @@ test "apply_delta_tsv_filtered routes included-folder upserts and skips excluded
             filter,
         )
         assert changed && !full
-        assert idx.paths.contains("$home/Pictures/ok.png")
-        assert idx.paths.contains("$ext/keep.md")
-        assert !idx.paths.contains("$home/Pictures/Private/no.png")
-        assert !idx.paths.contains("$ext/drop.log")
+        assert inc_idx_has(idx, "$home/Pictures/ok.png", plat)
+        assert inc_idx_has(idx, "$ext/keep.md", plat)
+        assert !inc_idx_has(idx, "$home/Pictures/Private/no.png", plat)
+        assert !inc_idx_has(idx, "$ext/drop.log", plat)
     }
 }
