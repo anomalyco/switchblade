@@ -12,6 +12,7 @@ typedef NS_ENUM(uint8_t, AxResult) {
 // nil is reserved for system-wide AXFocusedUIElement. The adapter must
 // verify the PID of its result before returning it to the resolver.
 typedef AXError (^AxRead)(id node, CFStringRef attribute, id parameter, id *value);
+typedef AXError (^AxIsSettable)(id node, CFStringRef attribute, bool *settable);
 
 @interface SBAXSelection : NSObject
 @property(nonatomic, strong) id window;
@@ -19,10 +20,33 @@ typedef AXError (^AxRead)(id node, CFStringRef attribute, id parameter, id *valu
 @property(nonatomic, strong) id selectionOwner;
 @property(nonatomic, strong) id markers;
 @property(nonatomic) bool field;
+@property(nonatomic) bool rangeMismatch;
 @property(nonatomic, strong) id documentFocus;
 @property(nonatomic) CFRange range;
 @property(nonatomic, copy) NSData *bytes;
 @end
+
+static inline AxIsSettable ax_live_settable(pid_t pid, double deadline, float timeout_s) {
+    return ^AXError(id node, CFStringRef attr, bool *settable) {
+        *settable = false;
+        if (!node || NSProcessInfo.processInfo.systemUptime >= deadline) return kAXErrorCannotComplete;
+        AXUIElementRef el = (__bridge AXUIElementRef)node;
+        pid_t owner = 0;
+        if (CFGetTypeID(el) != AXUIElementGetTypeID() ||
+            AXUIElementGetPid(el, &owner) || owner != pid) return kAXErrorInvalidUIElement;
+        AXUIElementSetMessagingTimeout(el, timeout_s);
+        Boolean ok = false;
+        AXError err = AXUIElementIsAttributeSettable(el, attr, &ok);
+        if (!err) *settable = ok != 0;
+        return err;
+    };
+}
+
+// A selection whose AXSelectedTextRange is not in UTF-16 units (for example,
+// terminal grid-cell offsets) is safe to read, never safe to replace in place.
+static inline bool ax_can_replace_selection(SBAXSelection *selection) {
+    return selection != nil && !selection.rangeMismatch;
+}
 
 // Modern web and Electron message trees regularly nest text well past 10 nodes.
 static const int AX_MAX_ANCESTOR_DEPTH = 64;
@@ -268,7 +292,24 @@ static inline AxResult ax_marker_text(AxRead read, SBAXSelection *sample, id *te
     return AxReady;
 }
 
-static inline AxResult ax_read_node_selection(AxRead read, SBAXSelection *sample, size_t cap) {
+// Confirm an element rejects writes to both AXValue and AXSelectedText.
+// Missing/unsupported attributes count as non-settable; errors fail closed.
+static inline AxResult ax_is_readonly_node(AxIsSettable is_settable, id node, bool *readonly) {
+    *readonly = false;
+    if (!is_settable) return AxReady;
+    CFStringRef attrs[] = {kAXValueAttribute, kAXSelectedTextAttribute};
+    for (size_t i = 0; i < 2; i++) {
+        bool writable = false;
+        AXError err = is_settable(node, attrs[i], &writable);
+        if (err && !ax_missing(err)) return ax_failure(err);
+        if (!err && writable) return AxReady;
+    }
+    *readonly = true;
+    return AxReady;
+}
+
+static inline AxResult ax_read_node_selection(AxRead read, AxIsSettable is_settable,
+                                              SBAXSelection *sample, size_t cap) {
     id editor = sample.editor, range = nil, ranges = nil, selected = nil;
     AXError err = read(editor, kAXSelectedTextRangesAttribute, nil, &ranges);
     if (err && !ax_missing(err)) return ax_failure(err);
@@ -289,7 +330,8 @@ static inline AxResult ax_read_node_selection(AxRead read, SBAXSelection *sample
     if (err && !ax_missing(err) && err != kAXErrorCannotComplete) return ax_failure(err);
     if ([selected isKindOfClass:NSAttributedString.class]) selected = [selected string];
     if (selected && ![selected isKindOfClass:NSString.class]) return AxIncomplete;
-    if (![selected length]) {
+    bool direct = [selected length] > 0;
+    if (!direct) {
         if (pos.length) {
             // Only ask for the exact, non-empty AX selection, never AXValue.
             err = read(editor, kAXStringForRangeParameterizedAttribute, range, &selected);
@@ -314,7 +356,19 @@ static inline AxResult ax_read_node_selection(AxRead read, SBAXSelection *sample
     // CFRange counts UTF-16 units. A collapsed range with real selected text
     // is common on the web, but a partial positive range isn't safe to send.
     if ([selected length] > cap) return AxTooLarge;
-    if (pos.length && (NSUInteger)pos.length != [selected length]) return AxIncomplete;
+    if (pos.length && (NSUInteger)pos.length != [selected length]) {
+        // Terminals such as Ghostty expose a non-settable AXTextArea whose
+        // AXSelectedTextRange uses grid-cell offsets rather than UTF-16 units.
+        // Accept a direct AXSelectedText only when the node is confirmed
+        // read-only, and mark it so paste-back never replaces it in place.
+        if (!direct) return AxIncomplete;
+        bool readonly = false;
+        AxResult rs = ax_is_readonly_node(is_settable, editor, &readonly);
+        if (rs != AxReady) return rs;
+        if (!readonly) return AxIncomplete;
+        sample.field = false;
+        sample.rangeMismatch = true;
+    }
     NSData *data = [selected dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
     if (!data.length) return AxIncomplete;
     if (data.length > cap) return AxTooLarge;
@@ -325,6 +379,7 @@ static inline AxResult ax_read_node_selection(AxRead read, SBAXSelection *sample
 static inline void ax_adopt_readonly_selection(SBAXSelection *dst, SBAXSelection *src, id owner) {
     dst.selectionOwner = owner;
     dst.range = src.range;
+    dst.rangeMismatch = src.rangeMismatch;
     dst.markers = src.markers;
     dst.bytes = src.bytes;
 }
@@ -332,9 +387,10 @@ static inline void ax_adopt_readonly_selection(SBAXSelection *dst, SBAXSelection
 // Read-only views may expose selection on a focused leaf inside AXWebArea or on
 // a container ancestor above a focused leaf. Never walk out of an editable field,
 // and once a read is locked, only query the exact owner it previously matched.
-static inline AxResult ax_read_selection(AxRead read, SBAXSelection *sample, size_t cap,
+static inline AxResult ax_read_selection(AxRead read, AxIsSettable is_settable,
+                                         SBAXSelection *sample, size_t cap,
                                          bool locked, id expected_owner) {
-    AxResult status = ax_read_node_selection(read, sample, cap);
+    AxResult status = ax_read_node_selection(read, is_settable, sample, cap);
     if (sample.field || (locked && !expected_owner)) return status;
     if (status != AxUnsupported && !(status == AxEmpty && !sample.range.length)) return status;
 
@@ -344,7 +400,7 @@ static inline AxResult ax_read_selection(AxRead read, SBAXSelection *sample, siz
         if (locked && !ax_equal(leaf, expected_owner)) return AxChanged;
         SBAXSelection *cand = [SBAXSelection new];
         cand.editor = leaf;
-        AxResult cs = ax_read_node_selection(read, cand, cap);
+        AxResult cs = ax_read_node_selection(read, is_settable, cand, cap);
         if (cs == AxReady) {
             ax_adopt_readonly_selection(sample, cand, leaf);
             return AxReady;
@@ -366,7 +422,7 @@ static inline AxResult ax_read_selection(AxRead read, SBAXSelection *sample, siz
         if (ax_readonly_container(role) && (!locked || ax_equal(parent, expected_owner))) {
             SBAXSelection *cand = [SBAXSelection new];
             cand.editor = parent;
-            AxResult cs = ax_read_node_selection(read, cand, cap);
+            AxResult cs = ax_read_node_selection(read, is_settable, cand, cap);
             if (cs == AxReady) {
                 ax_adopt_readonly_selection(sample, cand, parent);
                 return AxReady;
@@ -385,14 +441,16 @@ static inline bool ax_same_selection(SBAXSelection *a, SBAXSelection *b) {
            ax_equal(a.selectionOwner, b.selectionOwner) &&
            ax_equal(a.documentFocus, b.documentFocus) &&
            a.range.location == b.range.location && a.range.length == b.range.length &&
+           a.rangeMismatch == b.rangeMismatch &&
            ax_equal(a.markers, b.markers) &&
            a.bytes.length && [a.bytes isEqual:b.bytes];
 }
 
 // Every retry starts from application focus. Two complete, independent reads
 // must agree; for palette refresh and paste-back both must match the pin.
-static inline AxResult ax_capture_selection(AxRead read, id app, SBAXSelection *prior,
-        size_t cap, bool (^warm)(void), bool (^pause)(unsigned ms), AxProbe *probe, SBAXSelection **out) {
+static inline AxResult ax_capture_selection(AxRead read, AxIsSettable is_settable, id app,
+        SBAXSelection *prior, size_t cap, bool (^warm)(void), bool (^pause)(unsigned ms),
+        AxProbe *probe, SBAXSelection **out) {
     *out = nil;
     SBAXSelection *anchor = prior ?: [SBAXSelection new], *first = nil;
     probe->anchor = anchor;
@@ -410,7 +468,7 @@ static inline AxResult ax_capture_selection(AxRead read, id app, SBAXSelection *
                                   !ax_equal(anchor.documentFocus, sample.documentFocus))) return AxChanged;
             probe->stage = "selection";
             SBAXSelection *ref = first ?: (pinned ? prior : nil);
-            status = ax_read_selection(read, sample, cap, ref != nil, ref.selectionOwner);
+            status = ax_read_selection(read, is_settable, sample, cap, ref != nil, ref.selectionOwner);
             // Bind even a temporarily empty field. A cold window/group stub
             // without a selection may legitimately resolve to a new editor.
             if (!anchor.editor && (sample.field || sample.documentFocus || status == AxReady || status == AxIncomplete))

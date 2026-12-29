@@ -357,6 +357,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     app_clear_root_back(mut st)
     if st.catalog.quitting.next_ns > 0 || !(st.overlay.feedback.phase is ToastPhase.Plain) { app_clear_toast(mut st) }
     st.live.ai.awaiting = .None
+    st.live.translator.pending_open_seq = 0
     if st.panel.win_quicklook_open { let _ = app_quicklook_close(mut st, host) }
     if !(st.overlay.card is PanelCard.None) { app_close_card(mut st) }
     app_close_settings_page(mut st)

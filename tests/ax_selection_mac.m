@@ -49,8 +49,22 @@ static SBAXSelection *probe_capture(NSMutableDictionary *tree, SBAXSelection *pr
         assert(![*value isEqual:@"forbidden"]); // forbidden content read
         return *value ? kAXErrorSuccess : kAXErrorAttributeUnsupported;
     };
+    AxIsSettable is_settable = ^AXError(id node, CFStringRef attr, bool *settable) {
+        *settable = false;
+        assert(tree[node] && ++reads < 500);
+        NSString *key = [(__bridge NSString *)attr stringByAppendingString:@"Settable"];
+        id explicitVal = tree[node][key];
+        if (explicitVal == NSNull.null) return kAXErrorCannotComplete;
+        if (explicitVal) {
+            *settable = [explicitVal boolValue];
+            return kAXErrorSuccess;
+        }
+        NSString *role = tree[node][@"AXRole"];
+        *settable = [role isKindOfClass:NSString.class] && ax_field(role);
+        return kAXErrorSuccess;
+    };
     SBAXSelection *result = nil;
-    AxResult actual = ax_capture_selection(read, @"app", prior, 128, ^bool{
+    AxResult actual = ax_capture_selection(read, is_settable, @"app", prior, 128, ^bool{
         assert(++warmups == 1 && !prior.bytes);
         return cold;
     }, ^bool(unsigned ms) {
@@ -351,11 +365,118 @@ static void readonly_selection_checks(void) {
     puts("AX activation and read-only message selection: PASS");
 }
 
+static void grid_range_selection_checks(void) {
+    // Ghostty-style terminal surface: AXTextArea whose AXValue and AXSelectedText
+    // are non-settable, returning flattened grid-cell offsets for AXSelectedTextRange
+    // (and an unrelated/mismatched AXStringForRange slice that must not be read).
+    NSString *sel = @"echo hi\nworld";
+    NSData *selBytes = [sel dataUsingEncoding:NSUTF8StringEncoding];
+    id gridRange = range_at(120, 85); // 85 grid cells != 13 UTF-16 units
+    NSMutableDictionary *tree = [@{
+        @"w": @{@"AXRole": @"AXWindow"},
+        @"term": @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                   @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                   @"AXSelectedTextRange": gridRange, @"AXSelectedText": sel,
+                   @"AXStringForRange": @"forbidden"},
+        @"app": @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"term"},
+    } mutableCopy];
+    SBAXSelection *pin = capture(tree, nil, AxReady, false, nil);
+    assert([pin.bytes isEqual:selBytes] && [pin.editor isEqual:@"term"]);
+    assert(!pin.field && pin.rangeMismatch && !ax_can_replace_selection(pin));
+    assert(!ax_can_replace_selection(nil));
+
+    // Also works when grid-cell range is shorter than UTF-16 length (e.g. emoji/ZWJ).
+    NSString *wide = @"ok 👩🏽‍💻";
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": range_at(0, 5), @"AXSelectedText": wide};
+    SBAXSelection *widePin = capture(tree, nil, AxReady, false, nil);
+    assert([widePin.bytes isEqual:[wide dataUsingEncoding:NSUTF8StringEncoding]]);
+    assert(widePin.rangeMismatch && !ax_can_replace_selection(widePin));
+
+    // Changing text between the two fresh reads is still rejected as AxChanged.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": sel};
+    capture(tree, nil, AxChanged, false, ^(unsigned ms) {
+        (void)ms;
+        tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                          @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                          @"AXSelectedTextRange": gridRange, @"AXSelectedText": @"echo hi\nother"};
+    });
+
+    // Multi-range selections stay rejected even on a non-settable terminal view.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRanges": @[gridRange, range_at(240, 4)],
+                      @"AXSelectedText": @"forbidden"};
+    capture(tree, nil, AxIncomplete, false, nil);
+
+    // Parameterized AXStringForRange fallback mismatch stays rejected (not direct AXSelectedText).
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": @"",
+                      @"AXStringForRange": sel};
+    capture(tree, nil, AxIncomplete, false, nil);
+
+    // Editable if either AXValue or AXSelectedText is settable: mismatch stays AxIncomplete.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @YES, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": sel};
+    capture(tree, nil, AxIncomplete, false, nil);
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @NO, @"AXSelectedTextSettable": @YES,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": sel};
+    capture(tree, nil, AxIncomplete, false, nil);
+
+    // Settable query timeout fails closed as AxTimeout instead of assuming read-only.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": NSNull.null, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": sel};
+    capture(tree, nil, AxTimeout, false, nil);
+
+    // Secure text fields remain blocked before reading selection or settability.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXSubrole": @"AXSecureTextField",
+                      @"AXWindow": @"w", @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": @"forbidden"};
+    capture(tree, nil, AxSecure, false, nil);
+
+    // A matching UTF-16 range on an editable field remains replaceable in place.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXSelectedTextRange": range_at(2, (CFIndex)sel.length), @"AXSelectedText": sel};
+    SBAXSelection *exactPin = capture(tree, nil, AxReady, false, nil);
+    assert(exactPin.field && !exactPin.rangeMismatch && ax_can_replace_selection(exactPin));
+
+    // A nil is_settable callback fails closed as AxIncomplete on range mismatch.
+    SBAXSelection *nilOut = nil;
+    AxProbe probe = {0};
+    AxRead roRead = ^AXError(id node, CFStringRef attr, id param, id *value) {
+        (void)param;
+        NSString *k = (__bridge NSString *)attr;
+        if ([node isEqual:@"app"]) {
+            if ([k isEqual:@"AXFocusedWindow"]) { *value = @"w"; return kAXErrorSuccess; }
+            if ([k isEqual:@"AXFocusedUIElement"]) { *value = @"term"; return kAXErrorSuccess; }
+            return kAXErrorAttributeUnsupported;
+        }
+        if ([node isEqual:@"term"]) {
+            if ([k isEqual:@"AXRole"]) { *value = @"AXTextArea"; return kAXErrorSuccess; }
+            if ([k isEqual:@"AXWindow"]) { *value = @"w"; return kAXErrorSuccess; }
+            if ([k isEqual:@"AXSelectedTextRange"]) { *value = gridRange; return kAXErrorSuccess; }
+            if ([k isEqual:@"AXSelectedText"]) { *value = sel; return kAXErrorSuccess; }
+        }
+        return kAXErrorAttributeUnsupported;
+    };
+    assert(ax_capture_selection(roRead, nil, @"app", nil, 128, nil, ^bool(unsigned ms) { (void)ms; return true; }, &probe, &nilOut) == AxIncomplete);
+    assert(!nilOut);
+    puts("AX non-settable grid-cell range selection: PASS");
+}
+
 int main(void) {
     @autoreleasepool {
         focus_recovery();
         activation_checks();
         readonly_selection_checks();
+        grid_range_selection_checks();
         NSString *exact = @"  don't 👩🏽‍💻\nI’m\tready!  ";
         NSAttributedString *rich = [[NSAttributedString alloc] initWithString:exact attributes:@{@"link": @"fixture"}];
         NSData *expected = [exact dataUsingEncoding:NSUTF8StringEncoding];

@@ -141,6 +141,8 @@ priv fn app_run_custom_hotkey(mut st: LauncherState, mut vs: LauncherViewState, 
                             app_run_system_action(mut st, mut vs, host, act, now_ns)
                         } else if st.visible && st.mode == view && !(view is ViewMode.Root) && !(act is SystemAction.SaveCurrentPage) && !(act is SystemAction.CreateSnippet && !snip_editor_open(st)) && !(act is SystemAction.EditAiModel && !(st.panel.settings.page is SettingsPage.AiModel { .. })) && !(act is SystemAction.OpenPasteDeck && !st.overlay.paste_deck.open) {
                             app_hide(mut st, host)
+                        } else if act is SystemAction.OpenTranslator {
+                            app_tr_launch(mut st, mut vs, host, now_ns)
                         } else {
                             if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
                             app_run_system_action(mut st, mut vs, host, act, now_ns)
