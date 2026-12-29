@@ -142,9 +142,15 @@ priv fn app_running_announcement(mut st: LauncherState) -> str {
     ""
 }
 
-/// Keep the Windows IMM32 and Linux Wayland text-input-v3 context active and anchored at the search caret in text-accepting modes.
-priv fn app_win_ime_cursor(st: LauncherState, host: HostHandle) needs { Panel } {
-    let no_text = !st.overlay.actions.open && (st.mode is ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall)
+/// Keep the native IME context (macOS NSTextInputClient, Windows IMM32, Linux Wayland text-input-v3)
+/// active and anchored at the search caret in text-accepting modes.
+priv fn app_ime_cursor(st: LauncherState, host: HostHandle) needs { Panel } {
+    let no_text = !st.overlay.actions.open && (
+        (st.mode is ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall)
+        || (st.mode is ViewMode.Onboarding && !(st.onb_step() is OnbStep.TryIt))
+        || (st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open)
+        || (st.mode is ViewMode.Settings && (st.panel.settings.page is SettingsPage.Hyperkey { .. } | SettingsPage.Aliases { .. } | SettingsPage.Fallbacks { .. }))
+    )
     if !st.visible || st.overlay.actions.recording() || !(st.overlay.card is PanelCard.None) || no_text {
         host_tr_ime_cursor(host, ui.ImeCursor.inactive())
         return ()
@@ -167,7 +173,7 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
     }
     if !st.headless {
         if st.mode is ViewMode.Translate { app_tr_ime_cursor(mut st, host) }
-        else if st.platform.is_windows() || st.platform.is_linux() { app_win_ime_cursor(st, host) }
+        else { app_ime_cursor(st, host) }
     }
     host_weather_sync(host, mut st, t_ns)
     app_encode_frame(mut st, mut vs, t_ns)
@@ -255,7 +261,6 @@ priv fn app_begin_event_batch(mut st: LauncherState) {
 }
 
 priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, latest_t: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let was_visible = st.visible
     let was_translate = st.mode is ViewMode.Translate
     let was_onboarding = st.mode is ViewMode.Onboarding
     let was_actions = st.overlay.actions.open
@@ -263,7 +268,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     let kind = host_event_kind(ev)
     if st.rt.stale_actions_in_batch && (kind is HostEventKind.Key | HostEventKind.Text |
         HostEventKind.Down | HostEventKind.Scroll | HostEventKind.Move) { return () }
-    if kind is HostEventKind.Down | HostEventKind.Blur | HostEventKind.Key | HostEventKind.Text {
+    if !st.rt.stale_actions_in_batch && (kind is HostEventKind.Down | HostEventKind.Blur | HostEventKind.Key | HostEventKind.Text | HostEventKind.Commit) {
         vs.audio_scrub = .None
         let sb_cancelled = app_scrollbar_drag_cancel(mut st, mut vs, latest_t)
         let td_cancelled = app_text_drag_end(mut vs)
@@ -424,8 +429,11 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         }
         HostEventKind.Preedit | HostEventKind.Commit => {
             let commit = kind is HostEventKind.Commit
+            // Always read so the host's commit FIFO stays in sync even when dropping stale input.
             let text = host_tr_ime_text(host, commit, ev.mods)
-            if app_tr_editing(st) {
+            if st.rt.stale_actions_in_batch {
+                ()
+            } else if app_tr_editing(st) {
                 app_tr_ime(mut st, mut vs, host, commit, text)
             } else if commit && st.visible && text.len() > 0 && st.overlay.card is PanelCard.None && !st.overlay.actions.recording() {
                 for ch: u32 in text.chars() {
@@ -529,9 +537,6 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     // Some system commands switch directly to Root without going through app_enter_mode.
     if was_translate && !(st.mode is ViewMode.Translate) { app_tr_leave(mut st, host) }
     if was_onboarding != (st.mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
-    if was_visible && !st.visible && (st.platform.is_windows() || st.platform.is_linux()) && !st.headless {
-        host_tr_ime_cursor(host, ui.ImeCursor.inactive())
-    }
     app_resume_hotkeys_after_recorder(mut st, host)
 }
 
