@@ -83,4 +83,17 @@ echo "=== apps_win_test (apps_win + watch_win, headless) ==="
 "$CC" "${CFLAGS[@]}" -DAPPS_WIN_TEST_HOOKS -DWATCH_WIN_TEST_HOOKS -DSB_APPS_OWNS_LAUNCHERS tests/apps_win_test.c libs/switchblade_host/win/apps_win.c libs/switchblade_host/win/watch_win.c -o "$WORK/apps_win_test.exe" -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -luser32 -ladvapi32 -liphlpapi -ldwmapi -lversion -lws2_32
 "$WORK/apps_win_test.exe"
 
-echo "test-win-host.sh: all 10 suites passed"
+echo "=== dcomp_surface_win_test (IDCompositionSurface + D3D11On12 + fallback, hidden/headless) ==="
+"$CC" -std=c23 -O2 -Wall -Wextra -Werror -fms-runtime-lib=dll -fuse-ld=lld \
+  -D_CRT_SECURE_NO_WARNINGS -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE \
+  -DCOBJMACROS -DUI_WIN_TEST -Ilibs/ui/win -Ilibs/ui/mac \
+  tests/dcomp_surface_win_test.c \
+  libs/ui/win/d3d12_win.c \
+  libs/ui/win/text_win.c \
+  libs/ui/win/shell_win.c \
+  libs/ui/win/uia_win.c \
+  -o "$WORK/dcomp_surface_win_test.exe" \
+  -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 -ldxguid -luser32 -lgdi32
+"$WORK/dcomp_surface_win_test.exe"
+
+echo "test-win-host.sh: all 11 suites passed"

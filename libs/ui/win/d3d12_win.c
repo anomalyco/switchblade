@@ -33,16 +33,31 @@
 
 #include <windows.h>
 #include <d3d12.h>
+#include <d3d11.h>
+#include <d3d11on12.h>
 #include <dxgi1_6.h>
+#include "dcomp_c.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-// Exact IID_IDXGIFactory6 from Windows SDK dxgi1_6.h (older Windows 10 SDKs such as
-// 10.0.19041.0 may not export it from dxguid.lib).
+// Exact IIDs from Windows SDK headers (older Windows 10 SDKs such as 10.0.19041.0 may not export
+// them from dxguid.lib, and d3d11.dll is loaded lazily so d3d11.lib is not linked).
 static const GUID UI_IID_IDXGIFactory6 = {
     0xc1b6694fu, 0xff09u, 0x44a9u, { 0xb0u, 0x3cu, 0x77u, 0x90u, 0x0au, 0x0au, 0x1du, 0x17u }
+};
+static const GUID UI_IID_IDXGIDevice = {
+    0x54ec77fau, 0x1377u, 0x44e6u, { 0x8cu, 0x32u, 0x88u, 0xfdu, 0x5fu, 0x44u, 0xc8u, 0x4cu }
+};
+static const GUID UI_IID_ID3D11On12Device = {
+    0x85611e73u, 0x70a9u, 0x490eu, { 0x96u, 0x14u, 0xa9u, 0xe3u, 0x02u, 0x77u, 0x79u, 0x04u }
+};
+static const GUID UI_IID_ID3D11Texture2D = {
+    0x6f15aaf2u, 0xd208u, 0x4e89u, { 0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu }
+};
+static const GUID UI_IID_ID3D11Resource = {
+    0xdc8e63f3u, 0xd12bu, 0x4952u, { 0xb4u, 0x7bu, 0x5eu, 0x45u, 0x02u, 0x6au, 0x86u, 0x2du }
 };
 
 #define RING_COUNT            3u
@@ -96,11 +111,13 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
 #define SRV_SLOT_SCROLL      (SRV_SLOT_BLUR_B + 1u)
 #define SRV_HEAP_CAP         (SRV_SLOT_SCROLL + 1u)
 _Static_assert(SRV_SLOT_TEX_POOL > 0u, "SRV_SLOT_TEX_POOL must be nonzero");
-#define RTV_HEAP_CAP         8u
-#define RTV_SLOT_HEADLESS    3u
-#define RTV_SLOT_BLUR_A      4u
-#define RTV_SLOT_BLUR_B      5u
-#define RTV_SLOT_SCROLL      6u
+#define RTV_HEAP_CAP           8u
+#define RTV_SLOT_HEADLESS      3u
+#define RTV_SLOT_BLUR_A        4u
+#define RTV_SLOT_BLUR_B        5u
+#define RTV_SLOT_SCROLL        6u
+#define RTV_SLOT_DCOMP_RESOLVE 7u
+_Static_assert(RTV_SLOT_DCOMP_RESOLVE < RTV_HEAP_CAP, "RTV_SLOT_DCOMP_RESOLVE fits RTV_HEAP_CAP");
 
 _Static_assert((MAX_GLYPHS % 32u) == 0u, "MAX_GLYPHS must be a multiple of 32 for glyph_ct_bits");
 
@@ -217,6 +234,7 @@ typedef struct UiWinShared {
     ID3D12PipelineState *scroll_pso;
     ID3D12PipelineState *frost_pso;
     bool                 is_warp;
+    volatile LONG        d3d11on12_dbg_filtered; // 1 once D3D11On12/DComp InfoQueue filter is installed
     uint32_t             ref_count;  // Live UiGpu / worker owners; guarded by g_dev_lock
     uint64_t             generation; // Monotonic generation ID (> 0)
 } UiWinShared;
@@ -923,6 +941,25 @@ struct UiGpu {
     bool                        frame_latency_ready;
     ID3D12Resource             *sc_bufs[SWAPCHAIN_BUFFERS];
 
+    // Optional IDCompositionSurface presentation path (via D3D11On12 sharing shared->queue) for
+    // non-overlay floating panels: avoids creating a flip-model DXGI swap chain so windowed G-SYNC
+    // does not swing display refresh rate on sporadic UI redraws. Falls back to swapchain on error.
+    BloodDCompDesktopDevice    *dcomp_desktop;
+    BloodDCompDevice           *dcomp_dev1;
+    BloodDCompVisual           *dcomp_visual;
+    ID3D11Device               *d3d11_dev;
+    ID3D11DeviceContext        *d3d11_ctx;
+    ID3D11On12Device           *d3d11on12;
+    BloodDCompSurfaceFactory   *dcomp_sf;
+    BloodDCompSurface          *dcomp_surface;
+    ID3D12Resource             *dcomp_resolve_tex;
+    ID3D11Resource             *dcomp_resolve_11;
+    D3D12_RESOURCE_STATES       dcomp_resolve_state;
+    bool                        dcomp_surface_disabled;
+    bool                        dcomp_surface_bound;
+    bool                        dcomp_surface_drawn;
+    bool                        dcomp_commit_pending;
+
     // CPU staging buffers + DirectWrite text engine.
     UiText                     *text;
     QuadInst                   *quads;
@@ -980,6 +1017,17 @@ struct UiGpu {
     uint32_t                    test_bb_h;
     bool                        test_capture_bb;
     bool                        test_bb_valid;
+    bool                        test_bb_from_swapchain;
+    bool                        test_capture_dcomp_surf;
+    uint8_t                    *test_dcomp_surf_px;
+    uint32_t                    test_dcomp_surf_w;
+    uint32_t                    test_dcomp_surf_h;
+    uint64_t                    test_swapchain_creates;
+    uint64_t                    test_dcomp_surface_presents;
+    uint64_t                    test_dcomp_surface_fallbacks;
+    POINT                       test_dcomp_last_offset;
+    uint32_t                    test_dcomp_last_tex_w;
+    uint32_t                    test_dcomp_last_tex_h;
 #endif
 };
 
@@ -1426,11 +1474,340 @@ static bool ensure_offscreen_target(UiGpu *g, uint32_t pw, uint32_t ph, bool the
     return true;
 }
 
+// -----------------------------------------------------------------------------
+// Lazy D3D11On12 + IDCompositionSurface presentation (no flip-model swap chain)
+// -----------------------------------------------------------------------------
+#ifdef UI_WIN_TEST
+enum {
+    UI_GPU_TEST_FAIL_NONE                     = 0u,
+    UI_GPU_TEST_FAIL_DCOMP_SETUP              = 1u,
+    UI_GPU_TEST_FAIL_DCOMP_BEGIN_DRAW         = 2u,
+    UI_GPU_TEST_FAIL_DCOMP_END_DRAW           = 3u,
+    UI_GPU_TEST_FAIL_DCOMP_COMMIT             = 4u,
+    UI_GPU_TEST_FAIL_DCOMP_SET_CONTENT        = 5u,
+    UI_GPU_TEST_FAIL_DCOMP_BEGIN_DRAW_REMOVED = 6u,
+    UI_GPU_TEST_FAIL_DCOMP_CHECK_STATE        = 7u,
+    UI_GPU_TEST_FAIL_DCOMP_RESIZE             = 8u,
+};
+static uint32_t g_test_dcomp_fail = UI_GPU_TEST_FAIL_NONE;
+static bool take_test_dcomp_fail(uint32_t mode) {
+    if (g_test_dcomp_fail == mode) {
+        g_test_dcomp_fail = UI_GPU_TEST_FAIL_NONE;
+        return true;
+    }
+    return false;
+}
+#endif
+
+static SRWLOCK                    g_d3d11_lock = SRWLOCK_INIT;
+static bool                       g_d3d11_tried = false;
+static PFN_D3D11ON12_CREATE_DEVICE g_d3d11on12_fn = NULL;
+
+static PFN_D3D11ON12_CREATE_DEVICE load_d3d11on12(void) {
+    AcquireSRWLockExclusive(&g_d3d11_lock);
+    if (!g_d3d11_tried) {
+        g_d3d11_tried = true;
+        // Keep d3d11.dll mapped for process lifetime so COM vtables remain valid and
+        // concurrent windows never race with FreeLibrary (mirrors load_d3dcompile).
+        HMODULE mod = LoadLibraryExW(L"d3d11.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (mod) {
+            g_d3d11on12_fn = (PFN_D3D11ON12_CREATE_DEVICE)(void *)GetProcAddress(mod, "D3D11On12CreateDevice");
+        }
+    }
+    PFN_D3D11ON12_CREATE_DEVICE fn = g_d3d11on12_fn;
+    ReleaseSRWLockExclusive(&g_d3d11_lock);
+    return fn;
+}
+
+static bool is_device_removed_hr(HRESULT hr) {
+    return hr == DXGI_ERROR_DEVICE_REMOVED ||
+           hr == DXGI_ERROR_DEVICE_RESET ||
+           hr == DXGI_ERROR_DEVICE_HUNG ||
+           hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+}
+
+// Installs a narrow ID3D12InfoQueue deny-list on a shared device only when BLOOD_UI_D3D12_DEBUG=1
+// AND D3D11On12 is actually created (headless and swapchain-only devices stay unfiltered).
+// Suppresses only the 4 benign messages emitted internally by D3D11On12/DirectComposition
+// (including DComp's async/shell-side atlas clears and commits, which cannot be scoped to a
+// single call stack); all barrier, state, copy, format, descriptor, and leak errors stay visible.
+// Numeric IDs 1328 (CREATERESOURCE_STATE_IGNORED) and 1424 (FENCE_ZERO_WAIT) postdate
+// Windows SDK 10.0.19041.0's d3d12sdklayers.h enum.
+static void install_d3d11on12_dbg_filter(UiWinShared *s) {
+    if (!g_debug_layer_on || !s || !s->device) return;
+    if (InterlockedCompareExchange(&s->d3d11on12_dbg_filtered, 1, 0) != 0) return;
+    ID3D12InfoQueue *iq = NULL;
+    if (FAILED(ID3D12Device_QueryInterface(s->device, &IID_ID3D12InfoQueue, (void **)&iq)) || !iq) {
+        return;
+    }
+    D3D12_MESSAGE_ID deny[] = {
+        // D3D11 has no optimized clear value API, so DComp's atlas clears emit 820.
+        D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
+        // CreateWrappedResource probes ReflectSharedProperties on non-shared D3D12 textures.
+        D3D12_MESSAGE_ID_REFLECTSHAREDPROPERTIES_INVALIDOBJECT,
+        // D3D11On12 creates internal upload/staging buffers with GENERIC_READ/COPY_DEST.
+        (D3D12_MESSAGE_ID)1328,
+        // D3D11On12 teardown waits on fence value 0 when no work was submitted.
+        (D3D12_MESSAGE_ID)1424,
+    };
+    D3D12_INFO_QUEUE_FILTER flt;
+    memset(&flt, 0, sizeof(flt));
+    flt.DenyList.NumIDs = (UINT)(sizeof(deny) / sizeof(deny[0]));
+    flt.DenyList.pIDList = deny;
+    (void)ID3D12InfoQueue_AddStorageFilterEntries(iq, &flt);
+    COM_RELEASE(iq);
+}
+
+static bool want_dcomp_surface(const UiGpu *g) {
+    return g && !g->headless &&
+           g->surf.kind == UI_WIN_SURFACE_DCOMP &&
+           g->surf.prefer_dcomp_surface &&
+           !g->dcomp_surface_disabled &&
+           g->dcomp_desktop != NULL;
+}
+
+static bool dcomp_device_is_valid(const UiGpu *g) {
+    if (!g || !g->dcomp_desktop) return false;
+#ifdef UI_WIN_TEST
+    if (take_test_dcomp_fail(UI_GPU_TEST_FAIL_DCOMP_CHECK_STATE)) return false;
+#endif
+    if (!g->dcomp_dev1) return true;
+    BOOL valid = FALSE;
+    HRESULT hr = g->dcomp_dev1->lpVtbl->CheckDeviceState(g->dcomp_dev1, &valid);
+    return SUCCEEDED(hr) && valid != FALSE;
+}
+
+static void release_dcomp_host(UiGpu *g) {
+    if (!g) return;
+    COM_RELEASE(g->dcomp_visual);
+    COM_RELEASE(g->dcomp_dev1);
+    COM_RELEASE(g->dcomp_desktop);
+}
+
+static void attach_dcomp_host(UiGpu *g, void *dcomp_device, void *dcomp_visual) {
+    if (!g) return;
+    BloodDCompDesktopDevice *dd = (BloodDCompDesktopDevice *)dcomp_device;
+    BloodDCompVisual *vis = (BloodDCompVisual *)dcomp_visual;
+    if (dd) {
+        (void)dd->lpVtbl->AddRef(dd);
+        BloodDCompDevice *dev1 = NULL;
+        if (SUCCEEDED(dd->lpVtbl->QueryInterface(dd, &DCOMP_IID_Device, (void **)&dev1)) && dev1) {
+            g->dcomp_dev1 = dev1;
+        }
+        g->dcomp_desktop = dd;
+    }
+    if (vis) {
+        (void)vis->lpVtbl->AddRef(vis);
+        g->dcomp_visual = vis;
+    }
+}
+
+static void drop_dcomp_surface_targets(UiGpu *g, bool skip_flush) {
+    if (!g) return;
+    bool had_11 = (g->dcomp_resolve_11 != NULL) || (g->dcomp_surface != NULL);
+    COM_RELEASE(g->dcomp_resolve_11);
+    COM_RELEASE(g->dcomp_surface);
+    g->dcomp_surface_bound = false;
+    if (had_11 && !skip_flush && g->d3d11_ctx && !device_is_removed(g)) {
+        // Flush so D3D11On12 drops deferred references to the old resolve texture and DComp
+        // atlas allocation immediately instead of accumulating them across resizes.
+        ID3D11DeviceContext_Flush(g->d3d11_ctx);
+    }
+    COM_RELEASE(g->dcomp_resolve_tex);
+    g->dcomp_resolve_state = D3D12_RESOURCE_STATE_COMMON;
+}
+
+static void release_dcomp_11on12(UiGpu *g, bool skip_flush, bool detach_visual) {
+    if (!g) return;
+    bool live = !skip_flush && !device_is_removed(g);
+    if (detach_visual && g->dcomp_visual && (g->dcomp_surface_bound || g->dcomp_surface_drawn) && !g->swapchain) {
+        (void)g->dcomp_visual->lpVtbl->SetContent(g->dcomp_visual, NULL);
+        if (g->dcomp_desktop && live) {
+            (void)g->dcomp_desktop->lpVtbl->Commit(g->dcomp_desktop);
+        }
+    }
+    drop_dcomp_surface_targets(g, !live);
+    COM_RELEASE(g->dcomp_sf);
+    g->dcomp_surface_drawn = false;
+    g->dcomp_commit_pending = false;
+    COM_RELEASE(g->d3d11on12);
+    if (g->d3d11_ctx) {
+        if (live) {
+            ID3D11DeviceContext_ClearState(g->d3d11_ctx);
+            ID3D11DeviceContext_Flush(g->d3d11_ctx);
+        }
+        COM_RELEASE(g->d3d11_ctx);
+    }
+    COM_RELEASE(g->d3d11_dev);
+}
+
+static bool ensure_dcomp_surface_device(UiGpu *g) {
+    if (!g || !g->shared || !g->shared->device || !g->shared->queue || !g->dcomp_desktop) {
+        return false;
+    }
+    if (!dcomp_device_is_valid(g)) return false;
+#ifdef UI_WIN_TEST
+    if (take_test_dcomp_fail(UI_GPU_TEST_FAIL_DCOMP_SETUP)) return false;
+#endif
+    if (!g->d3d11_dev || !g->d3d11_ctx || !g->d3d11on12) {
+        release_dcomp_11on12(g, device_is_removed(g), false);
+        PFN_D3D11ON12_CREATE_DEVICE create_fn = load_d3d11on12();
+        if (!create_fn) return false;
+        install_d3d11on12_dbg_filter(g->shared);
+        IUnknown *queues[1] = { (IUnknown *)g->shared->queue };
+        UINT flags = (UINT)D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        if (g_debug_layer_on) flags |= (UINT)D3D11_CREATE_DEVICE_DEBUG;
+        ID3D11Device *d11 = NULL;
+        ID3D11DeviceContext *ctx11 = NULL;
+        HRESULT hr = create_fn(
+            (IUnknown *)g->shared->device, flags, NULL, 0u, queues, 1u, 0u, &d11, &ctx11, NULL
+        );
+        if ((FAILED(hr) || !d11 || !ctx11) && g_debug_layer_on) {
+            COM_RELEASE(ctx11);
+            COM_RELEASE(d11);
+            hr = create_fn(
+                (IUnknown *)g->shared->device, (UINT)D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                NULL, 0u, queues, 1u, 0u, &d11, &ctx11, NULL
+            );
+        }
+        if (FAILED(hr) || !d11 || !ctx11) {
+            COM_RELEASE(ctx11);
+            COM_RELEASE(d11);
+            if (is_device_removed_hr(hr)) g->device_lost = true;
+            return false;
+        }
+        ID3D11On12Device *on12 = NULL;
+        hr = ID3D11Device_QueryInterface(d11, &UI_IID_ID3D11On12Device, (void **)&on12);
+        g->d3d11_dev = d11;
+        g->d3d11_ctx = ctx11;
+        g->d3d11on12 = on12;
+        if (FAILED(hr) || !on12) {
+            release_dcomp_11on12(g, device_is_removed(g), false);
+            return false;
+        }
+    }
+    if (!g->dcomp_sf) {
+        IDXGIDevice *dxgi_dev = NULL;
+        HRESULT hr = ID3D11Device_QueryInterface(g->d3d11_dev, &UI_IID_IDXGIDevice, (void **)&dxgi_dev);
+        if (FAILED(hr) || !dxgi_dev) {
+            COM_RELEASE(dxgi_dev);
+            return false;
+        }
+        BloodDCompSurfaceFactory *sf = NULL;
+        hr = g->dcomp_desktop->lpVtbl->CreateSurfaceFactory(g->dcomp_desktop, (IUnknown *)dxgi_dev, &sf);
+        COM_RELEASE(dxgi_dev);
+        if (FAILED(hr) || !sf) {
+            COM_RELEASE(sf);
+            if (is_device_removed_hr(hr)) g->device_lost = true;
+            return false;
+        }
+        g->dcomp_sf = sf;
+    }
+    return true;
+}
+
+static bool configure_dcomp_surface_targets(UiGpu *g, uint32_t pw, uint32_t ph) {
+    if (!ensure_dcomp_surface_device(g)) return false;
+#ifdef UI_WIN_TEST
+    if (g->dcomp_surface_drawn && take_test_dcomp_fail(UI_GPU_TEST_FAIL_DCOMP_RESIZE)) {
+        return false;
+    }
+#endif
+    ID3D12Device *dev = g->shared->device;
+    BloodDCompSurface *surf = NULL;
+    HRESULT hr = g->dcomp_sf->lpVtbl->CreateSurface(
+        g->dcomp_sf, pw, ph, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, &surf
+    );
+    if (FAILED(hr) || !surf) {
+        COM_RELEASE(surf);
+        if (is_device_removed_hr(hr)) g->device_lost = true;
+        return false;
+    }
+    // dcomp_pso overwrites every pixel with UI_BLEND_NONE (never cleared via ClearRenderTargetView).
+    ID3D12Resource *res12 = create_tex2d(
+        dev, pw, ph, DXGI_FORMAT_B8G8R8A8_UNORM,
+        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, NULL
+    );
+    if (!res12) {
+        COM_RELEASE(surf);
+        return false;
+    }
+    D3D11_RESOURCE_FLAGS f11 = { 0 };
+    ID3D11Resource *res11 = NULL;
+    hr = ID3D11On12Device_CreateWrappedResource(
+        g->d3d11on12, (IUnknown *)res12, &f11,
+        D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET,
+        &UI_IID_ID3D11Resource, (void **)&res11
+    );
+    if (FAILED(hr) || !res11) {
+        COM_RELEASE(res11);
+        COM_RELEASE(res12);
+        COM_RELEASE(surf);
+        if (is_device_removed_hr(hr)) g->device_lost = true;
+        return false;
+    }
+    if (!ensure_offscreen_target(g, pw, ph, g->theme_light)) {
+        COM_RELEASE(res11);
+        COM_RELEASE(res12);
+        COM_RELEASE(surf);
+        return false;
+    }
+    D3D12_RENDER_TARGET_VIEW_DESC rtvd;
+    memset(&rtvd, 0, sizeof(rtvd));
+    rtvd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    rtvd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    ID3D12Device_CreateRenderTargetView(dev, res12, &rtvd, rtv_cpu(g, RTV_SLOT_DCOMP_RESOLVE));
+
+    // Validate SetContent on initial creation (while the window is still hidden/cloaked).
+    // On subsequent resizes, leave the previously drawn surface bound on dcomp_visual until
+    // present_dcomp_surface finishes EndDraw so resizing never flashes an empty frame.
+    bool bound = false;
+    if (g->dcomp_visual && !g->dcomp_surface_drawn) {
+        hr = g->dcomp_visual->lpVtbl->SetContent(g->dcomp_visual, (IUnknown *)surf);
+        if (SUCCEEDED(hr)) {
+            hr = g->dcomp_desktop->lpVtbl->Commit(g->dcomp_desktop);
+        }
+        if (FAILED(hr)) {
+            (void)g->dcomp_visual->lpVtbl->SetContent(g->dcomp_visual, NULL);
+            COM_RELEASE(res11);
+            COM_RELEASE(res12);
+            COM_RELEASE(surf);
+            if (is_device_removed_hr(hr)) g->device_lost = true;
+            return false;
+        }
+        bound = true;
+    }
+
+    g->dcomp_surface = surf;
+    g->dcomp_resolve_tex = res12;
+    g->dcomp_resolve_11 = res11;
+    g->dcomp_resolve_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    g->dcomp_surface_bound = bound;
+    return true;
+}
+
+// Paces consecutive IDCompositionSurface frames to DWM's commit cadence (matching
+// SWAPCHAIN_MAX_LATENCY = 1) so rapid input/redraw loops cannot queue unbounded surface
+// updates. Returns immediately (~us) when the previous commit has already completed after idle.
+static void wait_dcomp_commit(UiGpu *g) {
+    if (!g || !g->dcomp_commit_pending || !g->dcomp_desktop) return;
+    g->dcomp_commit_pending = false;
+    if (!g->surf.hwnd) return;
+    HWND hwnd = (HWND)g->surf.hwnd;
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return;
+    if (g->dcomp_dev1) {
+        BOOL valid = FALSE;
+        if (FAILED(g->dcomp_dev1->lpVtbl->CheckDeviceState(g->dcomp_dev1, &valid)) || !valid) return;
+    }
+    (void)g->dcomp_desktop->lpVtbl->WaitForCommitCompletion(g->dcomp_desktop);
+}
+
 static void drop_swapchain_bufs(UiGpu *g) {
     for (uint32_t i = 0u; i < SWAPCHAIN_BUFFERS; i++) COM_RELEASE(g->sc_bufs[i]);
 }
 
 static void drop_targets(UiGpu *g) {
+    drop_dcomp_surface_targets(g, device_is_removed(g));
     drop_swapchain_bufs(g);
     drop_frost_targets(g);
     drop_offscreen_target(g);
@@ -1443,6 +1820,11 @@ static void drop_targets(UiGpu *g) {
     g->test_bb_w = 0u;
     g->test_bb_h = 0u;
     g->test_bb_valid = false;
+    g->test_bb_from_swapchain = false;
+    free(g->test_dcomp_surf_px);
+    g->test_dcomp_surf_px = NULL;
+    g->test_dcomp_surf_w = 0u;
+    g->test_dcomp_surf_h = 0u;
 #endif
 }
 
@@ -1485,6 +1867,94 @@ static void wait_frame_latency(UiGpu *g, DWORD timeout_ms) {
     }
 }
 
+static bool configure_swapchain_targets(UiGpu *g, uint32_t pw, uint32_t ph) {
+    bool is_dcomp = (g->surf.kind == UI_WIN_SURFACE_DCOMP);
+    ID3D12Device *dev = g->shared->device;
+    D3D12_RENDER_TARGET_VIEW_DESC rtvd;
+    memset(&rtvd, 0, sizeof(rtvd));
+    // DComp backbuffers receive gamma-premultiplied UNORM bytes from dcomp_pso;
+    // opaque HWND backbuffers are rendered straight through an sRGB RTV.
+    rtvd.Format = is_dcomp ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    rtvd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+
+    // Swapchain path (DirectComposition or HWND).
+    if (!g->swapchain) {
+        DXGI_SWAP_CHAIN_DESC1 scd;
+        memset(&scd, 0, sizeof(scd));
+        scd.Width = pw;
+        scd.Height = ph;
+        scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        scd.SampleDesc.Count = 1u;
+        scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        scd.BufferCount = SWAPCHAIN_BUFFERS;
+        scd.Scaling = DXGI_SCALING_STRETCH;
+        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        scd.AlphaMode = is_dcomp
+            ? DXGI_ALPHA_MODE_PREMULTIPLIED
+            : DXGI_ALPHA_MODE_IGNORE;
+
+        if (!is_dcomp && !(g->surf.kind == UI_WIN_SURFACE_HWND && g->surf.hwnd)) {
+            return false;
+        }
+        scd.Flags = (UINT)DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        bool waitable = true;
+        IDXGISwapChain1 *sc1 = NULL;
+        HRESULT hr = create_swapchain_with_flags(g, &scd, &sc1);
+        if (FAILED(hr) || !sc1) {
+            COM_RELEASE(sc1);
+            scd.Flags = 0u;
+            waitable = false;
+            hr = create_swapchain_with_flags(g, &scd, &sc1);
+        }
+        if (FAILED(hr) || !sc1) {
+            COM_RELEASE(sc1);
+            if (is_device_removed_hr(hr)) g->device_lost = true;
+            return false;
+        }
+        hr = IDXGISwapChain1_QueryInterface(sc1, &IID_IDXGISwapChain3, (void **)&g->swapchain);
+        COM_RELEASE(sc1);
+        if (FAILED(hr) || !g->swapchain) return false;
+        // Record the creation flag even if querying the handle fails: DXGI requires ResizeBuffers
+        // to pass the exact same DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT bit.
+        g->swapchain_waitable = waitable;
+        g->frame_latency_ready = false;
+        if (waitable) {
+            HRESULT lhr = IDXGISwapChain3_SetMaximumFrameLatency(g->swapchain, SWAPCHAIN_MAX_LATENCY);
+            if (SUCCEEDED(lhr)) {
+                HANDLE fh = IDXGISwapChain3_GetFrameLatencyWaitableObject(g->swapchain);
+                if (fh != NULL && fh != INVALID_HANDLE_VALUE) {
+                    g->frame_waitable = fh;
+                }
+            }
+        }
+        g->swapchain_gen++;
+#ifdef UI_WIN_TEST
+        g->test_swapchain_creates++;
+#endif
+    } else {
+        UINT sc_flags = g->swapchain_waitable ? (UINT)DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u;
+        HRESULT hr = IDXGISwapChain3_ResizeBuffers(
+            g->swapchain, SWAPCHAIN_BUFFERS, pw, ph, DXGI_FORMAT_B8G8R8A8_UNORM, sc_flags
+        );
+        if (FAILED(hr)) {
+            if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+                g->device_lost = true;
+            }
+            return false;
+        }
+    }
+
+    for (uint32_t i = 0u; i < SWAPCHAIN_BUFFERS; i++) {
+        HRESULT hr = IDXGISwapChain3_GetBuffer(g->swapchain, i, &IID_ID3D12Resource, (void **)&g->sc_bufs[i]);
+        if (FAILED(hr) || !g->sc_bufs[i]) {
+            drop_swapchain_bufs(g);
+            return false;
+        }
+        ID3D12Device_CreateRenderTargetView(dev, g->sc_bufs[i], &rtvd, rtv_cpu(g, i));
+    }
+    return true;
+}
+
 static bool configure_targets(UiGpu *g) {
     uint32_t pw = (uint32_t)lroundf((float)g->width_pt * g->scale);
     uint32_t ph = (uint32_t)lroundf((float)g->height_pt * g->scale);
@@ -1497,6 +1967,8 @@ static bool configure_targets(UiGpu *g) {
     bool have_target = false;
     if (g->headless) {
         have_target = (g->target_tex != NULL);
+    } else if (g->dcomp_surface != NULL) {
+        have_target = (g->dcomp_resolve_tex != NULL && g->dcomp_resolve_11 != NULL && g->target_tex != NULL);
     } else if (g->swapchain != NULL && (!is_dcomp || g->target_tex != NULL)) {
         have_target = true;
         for (uint32_t i = 0u; i < SWAPCHAIN_BUFFERS; i++) {
@@ -1520,81 +1992,37 @@ static bool configure_targets(UiGpu *g) {
         return true;
     }
 
-    ID3D12Device *dev = g->shared->device;
-    D3D12_RENDER_TARGET_VIEW_DESC rtvd;
-    memset(&rtvd, 0, sizeof(rtvd));
-    // DComp backbuffers receive gamma-premultiplied UNORM bytes from dcomp_pso;
-    // opaque HWND backbuffers are rendered straight through an sRGB RTV.
-    rtvd.Format = is_dcomp ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-    rtvd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-
-    // Swapchain path (DirectComposition or HWND).
-    if (!g->swapchain) {
-        DXGI_SWAP_CHAIN_DESC1 scd;
-        memset(&scd, 0, sizeof(scd));
-        scd.Width = pw;
-        scd.Height = ph;
-        scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        scd.SampleDesc.Count = 1u;
-        scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        scd.BufferCount = SWAPCHAIN_BUFFERS;
-        scd.Scaling = DXGI_SCALING_STRETCH;
-        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        scd.AlphaMode = (g->surf.kind == UI_WIN_SURFACE_DCOMP)
-            ? DXGI_ALPHA_MODE_PREMULTIPLIED
-            : DXGI_ALPHA_MODE_IGNORE;
-
-        if (g->surf.kind != UI_WIN_SURFACE_DCOMP && !(g->surf.kind == UI_WIN_SURFACE_HWND && g->surf.hwnd)) {
+    bool fell_back_from_surface = false;
+    if (want_dcomp_surface(g)) {
+        if (configure_dcomp_surface_targets(g, pw, ph)) {
+            g->px_w = pw;
+            g->px_h = ph;
+            return true;
+        }
+        if (g->device_lost || device_is_removed(g)) {
+            g->device_lost = true;
             return false;
         }
-        scd.Flags = (UINT)DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-        bool waitable = true;
-        IDXGISwapChain1 *sc1 = NULL;
-        HRESULT hr = create_swapchain_with_flags(g, &scd, &sc1);
-        if (FAILED(hr) || !sc1) {
-            COM_RELEASE(sc1);
-            scd.Flags = 0u;
-            waitable = false;
-            hr = create_swapchain_with_flags(g, &scd, &sc1);
-        }
-        if (FAILED(hr) || !sc1) { COM_RELEASE(sc1); return false; }
-        hr = IDXGISwapChain1_QueryInterface(sc1, &IID_IDXGISwapChain3, (void **)&g->swapchain);
-        COM_RELEASE(sc1);
-        if (FAILED(hr) || !g->swapchain) return false;
-        // Record the creation flag even if querying the handle fails: DXGI requires ResizeBuffers
-        // to pass the exact same DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT bit.
-        g->swapchain_waitable = waitable;
-        g->frame_latency_ready = false;
-        if (waitable) {
-            HRESULT lhr = IDXGISwapChain3_SetMaximumFrameLatency(g->swapchain, SWAPCHAIN_MAX_LATENCY);
-            if (SUCCEEDED(lhr)) {
-                HANDLE fh = IDXGISwapChain3_GetFrameLatencyWaitableObject(g->swapchain);
-                if (fh != NULL && fh != INVALID_HANDLE_VALUE) {
-                    g->frame_waitable = fh;
-                }
-            }
-        }
-        g->swapchain_gen++;
-    } else {
-        UINT sc_flags = g->swapchain_waitable ? (UINT)DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u;
-        HRESULT hr = IDXGISwapChain3_ResizeBuffers(
-            g->swapchain, SWAPCHAIN_BUFFERS, pw, ph, DXGI_FORMAT_B8G8R8A8_UNORM, sc_flags
-        );
-        if (FAILED(hr)) {
-            if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-                g->device_lost = true;
-            }
-            return false;
-        }
+        // Surface setup/resize failed on a live device: permanently fall back to the DXGI
+        // composition swap chain for this UiGpu.
+        g->dcomp_surface_disabled = true;
+        fell_back_from_surface = true;
+#ifdef UI_WIN_TEST
+        g->test_dcomp_surface_fallbacks++;
+#endif
+        fprintf(stderr, "ui d3d12: IDCompositionSurface setup failed; falling back to DXGI swap chain\n");
     }
 
-    for (uint32_t i = 0u; i < SWAPCHAIN_BUFFERS; i++) {
-        HRESULT hr = IDXGISwapChain3_GetBuffer(g->swapchain, i, &IID_ID3D12Resource, (void **)&g->sc_bufs[i]);
-        if (FAILED(hr) || !g->sc_bufs[i]) {
-            drop_swapchain_bufs(g);
-            return false;
+    if (!configure_swapchain_targets(g, pw, ph)) {
+        if (fell_back_from_surface) release_dcomp_11on12(g, device_is_removed(g), true);
+        return false;
+    }
+    if (fell_back_from_surface) {
+        if (g->dcomp_visual && g->dcomp_desktop) {
+            (void)g->dcomp_visual->lpVtbl->SetContent(g->dcomp_visual, (IUnknown *)g->swapchain);
+            (void)g->dcomp_desktop->lpVtbl->Commit(g->dcomp_desktop);
         }
-        ID3D12Device_CreateRenderTargetView(dev, g->sc_bufs[i], &rtvd, rtv_cpu(g, i));
+        release_dcomp_11on12(g, device_is_removed(g), false);
     }
     if (is_dcomp && !ensure_offscreen_target(g, pw, ph, g->theme_light)) {
         drop_swapchain_bufs(g);
@@ -1603,6 +2031,316 @@ static bool configure_targets(UiGpu *g) {
     g->px_w = pw;
     g->px_h = ph;
     return true;
+}
+
+#ifdef UI_WIN_TEST
+static void record_test_bb_capture(
+    UiGpu *g, ID3D12Resource *src,
+    D3D12_RESOURCE_STATES from_state, D3D12_RESOURCE_STATES to_state,
+    bool from_swapchain
+) {
+    if (g->test_capture_bb && src) {
+        uint32_t abpr = (uint32_t)align_up((uint64_t)g->px_w * 4uLL, (uint64_t)D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        uint64_t need_bb = (uint64_t)abpr * (uint64_t)g->px_h;
+        if (!g->test_bb_readback || g->test_bb_cap < need_bb) {
+            COM_RELEASE(g->test_bb_readback);
+            g->test_bb_cap = 0uLL;
+            g->test_bb_readback = create_buffer(g->shared->device, D3D12_HEAP_TYPE_READBACK, need_bb, D3D12_RESOURCE_STATE_COPY_DEST);
+            if (g->test_bb_readback) g->test_bb_cap = need_bb;
+        }
+        if (g->test_bb_readback) {
+            barrier_transition(g->cmd, src, from_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION sl = {
+                .pResource = src,
+                .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                .SubresourceIndex = 0u,
+            };
+            D3D12_TEXTURE_COPY_LOCATION dl = {
+                .pResource = g->test_bb_readback,
+                .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                .PlacedFootprint = {
+                    .Offset = 0uLL,
+                    .Footprint = {
+                        .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
+                        .Width = g->px_w,
+                        .Height = g->px_h,
+                        .Depth = 1u,
+                        .RowPitch = abpr,
+                    },
+                },
+            };
+            ID3D12GraphicsCommandList_CopyTextureRegion(g->cmd, &dl, 0u, 0u, 0u, &sl, NULL);
+            barrier_transition(g->cmd, src, D3D12_RESOURCE_STATE_COPY_SOURCE, to_state);
+            g->test_bb_w = g->px_w;
+            g->test_bb_h = g->px_h;
+            g->test_bb_valid = true;
+            g->test_bb_from_swapchain = from_swapchain;
+            return;
+        }
+    }
+    barrier_transition(g->cmd, src, from_state, to_state);
+}
+
+static void capture_test_dcomp_surface(UiGpu *g, ID3D11Texture2D *update_tex, POINT off) {
+    if (!g->test_capture_dcomp_surf || !g->d3d11_dev || !g->d3d11_ctx || g->px_w == 0u || g->px_h == 0u) {
+        return;
+    }
+    free(g->test_dcomp_surf_px);
+    g->test_dcomp_surf_px = NULL;
+    g->test_dcomp_surf_w = 0u;
+    g->test_dcomp_surf_h = 0u;
+    D3D11_TEXTURE2D_DESC sd = {
+        .Width = g->px_w,
+        .Height = g->px_h,
+        .MipLevels = 1u,
+        .ArraySize = 1u,
+        .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
+        .SampleDesc = { 1u, 0u },
+        .Usage = D3D11_USAGE_STAGING,
+        .CPUAccessFlags = D3D11_CPU_ACCESS_READ,
+    };
+    ID3D11Texture2D *stg = NULL;
+    if (FAILED(ID3D11Device_CreateTexture2D(g->d3d11_dev, &sd, NULL, &stg)) || !stg) return;
+    D3D11_BOX box = {
+        (UINT)off.x, (UINT)off.y, 0u,
+        (UINT)off.x + g->px_w, (UINT)off.y + g->px_h, 1u,
+    };
+    ID3D11DeviceContext_CopySubresourceRegion(
+        g->d3d11_ctx, (ID3D11Resource *)stg, 0u, 0u, 0u, 0u, (ID3D11Resource *)update_tex, 0u, &box
+    );
+    ID3D11DeviceContext_Flush(g->d3d11_ctx);
+    D3D11_MAPPED_SUBRESOURCE ms;
+    memset(&ms, 0, sizeof(ms));
+    if (SUCCEEDED(ID3D11DeviceContext_Map(g->d3d11_ctx, (ID3D11Resource *)stg, 0u, D3D11_MAP_READ, 0u, &ms)) && ms.pData) {
+        size_t tight_bpr = (size_t)g->px_w * 4u;
+        uint8_t *buf = malloc(tight_bpr * (size_t)g->px_h);
+        if (buf) {
+            for (uint32_t y = 0u; y < g->px_h; y++) {
+                memcpy(buf + (size_t)y * tight_bpr, (const uint8_t *)ms.pData + (size_t)y * ms.RowPitch, tight_bpr);
+            }
+            g->test_dcomp_surf_px = buf;
+            g->test_dcomp_surf_w = g->px_w;
+            g->test_dcomp_surf_h = g->px_h;
+        }
+        ID3D11DeviceContext_Unmap(g->d3d11_ctx, (ID3D11Resource *)stg, 0u);
+    }
+    COM_RELEASE(stg);
+}
+#endif
+
+typedef enum UiDCompPresentResult {
+    UI_DCOMP_PRESENT_OK = 0,
+    UI_DCOMP_PRESENT_FALLBACK,
+    UI_DCOMP_PRESENT_DEVICE_LOST,
+} UiDCompPresentResult;
+
+static bool dcomp_any_device_removed(const UiGpu *g, HRESULT hr) {
+    if (is_device_removed_hr(hr) || device_is_removed(g)) return true;
+    return g->d3d11_dev && ID3D11Device_GetDeviceRemovedReason(g->d3d11_dev) != S_OK;
+}
+
+// Copies the just-submitted D3D12 dcomp_resolve_tex (in COPY_SOURCE on shared->queue) into
+// IDCompositionSurface via D3D11On12 on the same queue, binds the surface if newly resized,
+// and commits atomically to DWM.
+static UiDCompPresentResult present_dcomp_surface(UiGpu *g) {
+    if (dcomp_any_device_removed(g, S_OK)) return UI_DCOMP_PRESENT_DEVICE_LOST;
+    if (!dcomp_device_is_valid(g)) {
+        return dcomp_any_device_removed(g, S_OK) ? UI_DCOMP_PRESENT_DEVICE_LOST : UI_DCOMP_PRESENT_FALLBACK;
+    }
+
+    ID3D11Texture2D *update_tex = NULL;
+    POINT update_off = { 0, 0 };
+    HRESULT hr;
+#ifdef UI_WIN_TEST
+    if (take_test_dcomp_fail(UI_GPU_TEST_FAIL_DCOMP_BEGIN_DRAW)) {
+        hr = E_FAIL;
+    } else if (take_test_dcomp_fail(UI_GPU_TEST_FAIL_DCOMP_BEGIN_DRAW_REMOVED)) {
+        hr = DXGI_ERROR_DEVICE_REMOVED;
+    } else
+#endif
+    {
+        hr = g->dcomp_surface->lpVtbl->BeginDraw(
+            g->dcomp_surface, NULL, &UI_IID_ID3D11Texture2D, (void **)&update_tex, &update_off
+        );
+    }
+    if (FAILED(hr) || !update_tex) {
+        COM_RELEASE(update_tex);
+        return dcomp_any_device_removed(g, hr) ? UI_DCOMP_PRESENT_DEVICE_LOST : UI_DCOMP_PRESENT_FALLBACK;
+    }
+
+    // BeginDraw returns a shared DComp atlas/padded texture and a non-zero offset (e.g. (1, 1)
+    // or (260, 1) inside 1024x832), so always validate bounds and use CopySubresourceRegion.
+    D3D11_TEXTURE2D_DESC td;
+    memset(&td, 0, sizeof(td));
+    ID3D11Texture2D_GetDesc(update_tex, &td);
+    if (update_off.x < 0 || update_off.y < 0 ||
+        td.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+        (uint64_t)update_off.x + (uint64_t)g->px_w > (uint64_t)td.Width ||
+        (uint64_t)update_off.y + (uint64_t)g->px_h > (uint64_t)td.Height) {
+        COM_RELEASE(update_tex);
+        (void)g->dcomp_surface->lpVtbl->EndDraw(g->dcomp_surface);
+        return UI_DCOMP_PRESENT_FALLBACK;
+    }
+
+#ifdef UI_WIN_TEST
+    g->test_dcomp_last_offset = update_off;
+    g->test_dcomp_last_tex_w = td.Width;
+    g->test_dcomp_last_tex_h = td.Height;
+#endif
+
+    ID3D11Resource *wrapped[1] = { g->dcomp_resolve_11 };
+    ID3D11On12Device_AcquireWrappedResources(g->d3d11on12, wrapped, 1u);
+    D3D11_BOX src_box = { 0u, 0u, 0u, g->px_w, g->px_h, 1u };
+    ID3D11DeviceContext_CopySubresourceRegion(
+        g->d3d11_ctx, (ID3D11Resource *)update_tex, 0u,
+        (UINT)update_off.x, (UINT)update_off.y, 0u,
+        g->dcomp_resolve_11, 0u, &src_box
+    );
+    ID3D11On12Device_ReleaseWrappedResources(g->d3d11on12, wrapped, 1u);
+#ifdef UI_WIN_TEST
+    capture_test_dcomp_surface(g, update_tex, update_off);
+#endif
+    COM_RELEASE(update_tex);
+    // Flush submits the copy and the COPY_SOURCE -> RENDER_TARGET OutState barrier onto
+    // shared->queue in FIFO order after the D3D12 frame and before EndDraw/next frame.
+    ID3D11DeviceContext_Flush(g->d3d11_ctx);
+    g->dcomp_resolve_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+
+    hr = g->dcomp_surface->lpVtbl->EndDraw(g->dcomp_surface);
+#ifdef UI_WIN_TEST
+    if (SUCCEEDED(hr) && take_test_dcomp_fail(UI_GPU_TEST_FAIL_DCOMP_END_DRAW)) {
+        hr = E_FAIL;
+    }
+#endif
+    if (FAILED(hr)) {
+        return dcomp_any_device_removed(g, hr) ? UI_DCOMP_PRESENT_DEVICE_LOST : UI_DCOMP_PRESENT_FALLBACK;
+    }
+
+    if (g->dcomp_visual && !g->dcomp_surface_bound) {
+#ifdef UI_WIN_TEST
+        if (take_test_dcomp_fail(UI_GPU_TEST_FAIL_DCOMP_SET_CONTENT)) {
+            hr = E_FAIL;
+        } else
+#endif
+        {
+            hr = g->dcomp_visual->lpVtbl->SetContent(g->dcomp_visual, (IUnknown *)g->dcomp_surface);
+        }
+        if (FAILED(hr)) {
+            return dcomp_any_device_removed(g, hr) ? UI_DCOMP_PRESENT_DEVICE_LOST : UI_DCOMP_PRESENT_FALLBACK;
+        }
+    }
+
+#ifdef UI_WIN_TEST
+    if (take_test_dcomp_fail(UI_GPU_TEST_FAIL_DCOMP_COMMIT)) {
+        hr = E_FAIL;
+    } else
+#endif
+    {
+        hr = g->dcomp_desktop->lpVtbl->Commit(g->dcomp_desktop);
+    }
+    if (FAILED(hr)) {
+        return dcomp_any_device_removed(g, hr) ? UI_DCOMP_PRESENT_DEVICE_LOST : UI_DCOMP_PRESENT_FALLBACK;
+    }
+
+    if (g->dcomp_visual) g->dcomp_surface_bound = true;
+    g->dcomp_surface_drawn = true;
+    g->dcomp_commit_pending = true;
+#ifdef UI_WIN_TEST
+    g->test_dcomp_surface_presents++;
+#endif
+    return UI_DCOMP_PRESENT_OK;
+}
+
+// Switches a live UiGpu from IDCompositionSurface to a DXGI composition swap chain after a
+// non-device-removed surface update/commit failure, and retries the already-resolved frame
+// directly into the new swap chain backbuffer so no frame is dropped or left blank.
+static bool fallback_dcomp_surface_to_swapchain(UiGpu *g, uint32_t ri, bool *out_drained) {
+    *out_drained = false;
+    g->dcomp_surface_disabled = true;
+    g->dcomp_commit_pending = false;
+#ifdef UI_WIN_TEST
+    g->test_dcomp_surface_fallbacks++;
+#endif
+    fprintf(stderr, "ui d3d12: IDCompositionSurface present failed; falling back to DXGI swap chain\n");
+
+    if (!wait_gpu_idle(g)) return false;
+    *out_drained = true;
+    release_ring_psos(g, ri);
+
+    ID3D12Resource *saved_resolve = g->dcomp_resolve_tex;
+    D3D12_RESOURCE_STATES saved_state = g->dcomp_resolve_state;
+    g->dcomp_resolve_tex = NULL;
+    g->dcomp_resolve_state = D3D12_RESOURCE_STATE_COMMON;
+    drop_dcomp_surface_targets(g, false);
+
+    if (!saved_resolve || !configure_swapchain_targets(g, g->px_w, g->px_h)) {
+        COM_RELEASE(saved_resolve);
+        release_dcomp_11on12(g, device_is_removed(g), true);
+        return false;
+    }
+
+    wait_frame_latency(g, FRAME_LATENCY_WAIT_MS);
+    UINT bb = IDXGISwapChain3_GetCurrentBackBufferIndex(g->swapchain);
+    if (bb >= SWAPCHAIN_BUFFERS || !g->sc_bufs[bb]) {
+        COM_RELEASE(saved_resolve);
+        release_dcomp_11on12(g, device_is_removed(g), false);
+        return false;
+    }
+
+    ID3D12CommandAllocator *alloc = g->allocs[ri];
+    if (FAILED(ID3D12CommandAllocator_Reset(alloc)) ||
+        FAILED(ID3D12GraphicsCommandList_Reset(g->cmd, alloc, NULL))) {
+        COM_RELEASE(saved_resolve);
+        release_dcomp_11on12(g, device_is_removed(g), false);
+        return false;
+    }
+    ID3D12Resource *sc_res = g->sc_bufs[bb];
+    barrier_transition(g->cmd, saved_resolve, saved_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+    ID3D12GraphicsCommandList_CopyResource(g->cmd, sc_res, saved_resolve);
+#ifdef UI_WIN_TEST
+    g->test_bb_valid = false;
+    g->test_bb_from_swapchain = false;
+    record_test_bb_capture(g, sc_res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT, true);
+#else
+    barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+#endif
+    if (FAILED(ID3D12GraphicsCommandList_Close(g->cmd))) {
+        COM_RELEASE(saved_resolve);
+        release_dcomp_11on12(g, device_is_removed(g), false);
+        return false;
+    }
+    ID3D12CommandList *lists[1] = { (ID3D12CommandList *)g->cmd };
+    ID3D12CommandQueue_ExecuteCommandLists(g->shared->queue, 1u, lists);
+    *out_drained = false;
+
+    HRESULT phr = IDXGISwapChain3_Present(g->swapchain, 1u, 0u);
+    if (is_device_removed_hr(phr)) {
+        g->frame_latency_ready = false;
+        g->device_lost = true;
+        COM_RELEASE(saved_resolve);
+        release_dcomp_11on12(g, true, false);
+        return false;
+    }
+    if (SUCCEEDED(phr)) {
+        g->frame_latency_ready = false;
+    }
+
+    // Bind the presented swap chain before dropping dcomp_sf/D3D11On12 so the visual swaps
+    // straight from the old surface to a populated swap chain. If dcomp_desktop itself was
+    // invalidated (e.g. DWM restart), shell_win.c rebuilds the DComp tree and rebinds it.
+    if (g->dcomp_visual && g->dcomp_desktop) {
+        (void)g->dcomp_visual->lpVtbl->SetContent(g->dcomp_visual, (IUnknown *)g->swapchain);
+        (void)g->dcomp_desktop->lpVtbl->Commit(g->dcomp_desktop);
+    }
+
+    bool drained = wait_gpu_idle(g);
+    *out_drained = drained;
+    if (drained || device_is_removed(g)) {
+        COM_RELEASE(saved_resolve);
+    }
+    release_dcomp_11on12(g, !drained || device_is_removed(g), false);
+    return drained && SUCCEEDED(phr);
 }
 
 static uint64_t completed_fence(const UiGpu *g) {
@@ -2049,6 +2787,7 @@ static bool release_gpu_objects(UiGpu *g, bool skip_wait, bool keep_retained) {
     g->retired_res_len = g->retired_res_cap = 0u;
     g->retired_srv_len = 0u;
     g->srv_free_len = 0u;
+    release_dcomp_11on12(g, skip_wait || device_is_removed(g), true);
     drop_targets(g);
     release_swapchain(g);
     for (uint32_t i = 0u; i < MAX_IMAGES; i++) {
@@ -2371,7 +3110,14 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
     if (!g) return NULL;
     InitializeSRWLock(&g->pso_mu);
     InitializeConditionVariable(&g->shader_cv);
-    if (surf) g->surf = *surf;
+    if (surf) {
+        g->surf = *surf;
+        g->surf.dcomp_device = NULL;
+        g->surf.dcomp_visual = NULL;
+        if (surf->kind == UI_WIN_SURFACE_DCOMP && surf->prefer_dcomp_surface) {
+            attach_dcomp_host(g, surf->dcomp_device, surf->dcomp_visual);
+        }
+    }
     if (env_is_one("BLOOD_UI_FORCE_WARP")) g->surf.prefer_warp = true;
     ui_gpu_refresh_cleartype();
     g->headless = (!surf || surf->kind == UI_WIN_SURFACE_HEADLESS);
@@ -2425,6 +3171,7 @@ void ui_gpu_destroy(UiGpu *g) {
     }
 
     if (release_gpu_objects(g, false, false)) {
+        release_dcomp_host(g);
         if (g->shared) {
             shared_release(g->shared, g->surf.prefer_warp);
             g->shared = NULL;
@@ -2451,6 +3198,9 @@ void ui_gpu_destroy(UiGpu *g) {
     free(g->clips);
     free(g->glyphs);
     free(g->tris);
+#ifdef UI_WIN_TEST
+    free(g->test_dcomp_surf_px);
+#endif
     free(g->quads);
     free(g);
 }
@@ -2504,6 +3254,36 @@ void ui_gpu_test_set_cleartype_params(
 }
 bool ui_gpu_test_has_ct_atlas(const UiGpu *g) {
     return g && (g->atlas_ct_tex != NULL || g->atlas_ct_upload != NULL);
+}
+void ui_gpu_test_set_dcomp_fail(uint32_t mode) { g_test_dcomp_fail = mode; }
+void ui_gpu_test_set_capture_dcomp_surface(UiGpu *g, bool enable) {
+    if (g) g->test_capture_dcomp_surf = enable;
+}
+bool ui_gpu_test_backbuffer_from_swapchain(const UiGpu *g) {
+    return g && g->test_bb_valid && g->test_bb_from_swapchain;
+}
+void ui_gpu_test_dcomp_stats(
+    const UiGpu *g,
+    uint64_t *out_sc_creates, uint64_t *out_surf_presents, uint64_t *out_fallbacks,
+    int32_t *out_off_x, int32_t *out_off_y, uint32_t *out_tex_w, uint32_t *out_tex_h
+) {
+    if (!g) return;
+    if (out_sc_creates) *out_sc_creates = g->test_swapchain_creates;
+    if (out_surf_presents) *out_surf_presents = g->test_dcomp_surface_presents;
+    if (out_fallbacks) *out_fallbacks = g->test_dcomp_surface_fallbacks;
+    if (out_off_x) *out_off_x = (int32_t)g->test_dcomp_last_offset.x;
+    if (out_off_y) *out_off_y = (int32_t)g->test_dcomp_last_offset.y;
+    if (out_tex_w) *out_tex_w = g->test_dcomp_last_tex_w;
+    if (out_tex_h) *out_tex_h = g->test_dcomp_last_tex_h;
+}
+uint64_t ui_gpu_test_read_dcomp_surface(const UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+    if (!g || !dst || !g->test_dcomp_surf_px || g->test_dcomp_surf_w == 0u || g->test_dcomp_surf_h == 0u) {
+        return 0uLL;
+    }
+    uint64_t total = (uint64_t)g->test_dcomp_surf_w * (uint64_t)g->test_dcomp_surf_h * 4uLL;
+    if (dst_cap < total) return 0uLL;
+    memcpy(dst, g->test_dcomp_surf_px, (size_t)total);
+    return total;
 }
 #endif
 
@@ -4052,7 +4832,11 @@ uint64_t ui_gpu_render(
     bool theme_light = g->theme_light;
     bool use_offscreen = g->headless || ((flags & UI_PRESENT_OFFSCREEN) != 0u);
     if (!use_offscreen) {
-        wait_frame_latency(g, FRAME_LATENCY_WAIT_MS);
+        if (g->dcomp_surface) {
+            wait_dcomp_commit(g);
+        } else {
+            wait_frame_latency(g, FRAME_LATENCY_WAIT_MS);
+        }
     }
     UiLastFrame *lf = &g->last_frame;
     lf->valid = false;
@@ -4409,9 +5193,17 @@ uint64_t ui_gpu_render(
         (void)ID3D12GraphicsCommandList_Close(g->cmd);
         return 0uLL;
     }
+    bool use_dcomp_surf = !use_offscreen && is_dcomp && (g->dcomp_surface != NULL);
     ID3D12Resource *sc_res = NULL;
     D3D12_CPU_DESCRIPTOR_HANDLE sc_rtv = { 0 };
-    if (!use_offscreen) {
+    if (use_dcomp_surf) {
+        if (!g->dcomp_resolve_tex || !g->dcomp_resolve_11 || !g->d3d11on12 || !g->d3d11_ctx || !g->dcomp_desktop) {
+            (void)ID3D12GraphicsCommandList_Close(g->cmd);
+            return 0uLL;
+        }
+        sc_res = g->dcomp_resolve_tex;
+        sc_rtv = rtv_cpu(g, RTV_SLOT_DCOMP_RESOLVE);
+    } else if (!use_offscreen) {
         if (!g->swapchain) {
             (void)ID3D12GraphicsCommandList_Close(g->cmd);
             return 0uLL;
@@ -4530,12 +5322,14 @@ uint64_t ui_gpu_render(
     encode_scene_pass(g, g->cmd, scene_rtv, lf, &psos);
 
     if (!use_offscreen) {
+        D3D12_RESOURCE_STATES sc_init_state = use_dcomp_surf ? g->dcomp_resolve_state : D3D12_RESOURCE_STATE_PRESENT;
+        D3D12_RESOURCE_STATES sc_end_state = use_dcomp_surf ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_PRESENT;
         if (is_dcomp) {
             // Convert linear-premultiplied sRGB scene target into gamma-premultiplied UNORM
             // so DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED) never sees RGB > A halos.
             barrier_transition(g->cmd, g->target_tex, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             g->target_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-            barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            barrier_transition(g->cmd, sc_res, sc_init_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
             ID3D12GraphicsCommandList_OMSetRenderTargets(g->cmd, 1u, &sc_rtv, FALSE, NULL);
             ID3D12GraphicsCommandList_SetPipelineState(g->cmd, g->shared->dcomp_pso);
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(g->cmd, 4u, srv_gpu(g, SRV_SLOT_TARGET));
@@ -4549,49 +5343,9 @@ uint64_t ui_gpu_render(
             barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
         }
 #ifdef UI_WIN_TEST
-        if (g->test_capture_bb && sc_res) {
-            uint32_t abpr = (uint32_t)align_up((uint64_t)g->px_w * 4uLL, (uint64_t)D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-            uint64_t need_bb = (uint64_t)abpr * (uint64_t)g->px_h;
-            if (!g->test_bb_readback || g->test_bb_cap < need_bb) {
-                COM_RELEASE(g->test_bb_readback);
-                g->test_bb_cap = 0uLL;
-                g->test_bb_readback = create_buffer(g->shared->device, D3D12_HEAP_TYPE_READBACK, need_bb, D3D12_RESOURCE_STATE_COPY_DEST);
-                if (g->test_bb_readback) g->test_bb_cap = need_bb;
-            }
-            if (g->test_bb_readback) {
-                barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                D3D12_TEXTURE_COPY_LOCATION sl = {
-                    .pResource = sc_res,
-                    .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    .SubresourceIndex = 0u,
-                };
-                D3D12_TEXTURE_COPY_LOCATION dl = {
-                    .pResource = g->test_bb_readback,
-                    .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    .PlacedFootprint = {
-                        .Offset = 0uLL,
-                        .Footprint = {
-                            .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
-                            .Width = g->px_w,
-                            .Height = g->px_h,
-                            .Depth = 1u,
-                            .RowPitch = abpr,
-                        },
-                    },
-                };
-                ID3D12GraphicsCommandList_CopyTextureRegion(g->cmd, &dl, 0u, 0u, 0u, &sl, NULL);
-                barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
-                g->test_bb_w = g->px_w;
-                g->test_bb_h = g->px_h;
-                g->test_bb_valid = true;
-            } else {
-                barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-            }
-        } else {
-            barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-        }
+        record_test_bb_capture(g, sc_res, D3D12_RESOURCE_STATE_RENDER_TARGET, sc_end_state, !use_dcomp_surf);
 #else
-        barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+        barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_RENDER_TARGET, sc_end_state);
 #endif
     }
 
@@ -4604,12 +5358,41 @@ uint64_t ui_gpu_render(
     }
     ID3D12CommandList *lists[1] = { (ID3D12CommandList *)g->cmd };
     ID3D12CommandQueue_ExecuteCommandLists(g->shared->queue, 1u, lists);
+    if (use_dcomp_surf) {
+        g->dcomp_resolve_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    }
     // Transfer owned override PSO refs to ring slot ri so they outlive GPU execution.
     for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) {
         g->ring_psos[ri][i] = psos.owned[i] ? psos.pso[i] : NULL;
     }
 
-    if (!use_offscreen && g->swapchain) {
+    if (use_dcomp_surf) {
+        UiDCompPresentResult pr = present_dcomp_surface(g);
+        if (pr == UI_DCOMP_PRESENT_DEVICE_LOST) {
+            g->device_lost = true;
+            g->target_fresh = false;
+            if (!device_is_removed(g) && !wait_gpu_idle(g)) {
+                g->ring_fence[ri] = FENCE_PENDING;
+                if (need_r8 || need_ct) g->atlas_fence = FENCE_PENDING;
+                mark_drawn_tex_fence(g, FENCE_PENDING);
+            }
+            note_recover_failed(g);
+            return 0uLL;
+        }
+        if (pr == UI_DCOMP_PRESENT_FALLBACK) {
+            bool drained = false;
+            if (!fallback_dcomp_surface_to_swapchain(g, ri, &drained)) {
+                g->target_fresh = false;
+                if (!drained && !device_is_removed(g)) {
+                    g->ring_fence[ri] = FENCE_PENDING;
+                    if (need_r8 || need_ct) g->atlas_fence = FENCE_PENDING;
+                    mark_drawn_tex_fence(g, FENCE_PENDING);
+                }
+                if (g->device_lost) note_recover_failed(g);
+                return 0uLL;
+            }
+        }
+    } else if (!use_offscreen && g->swapchain) {
         HRESULT phr = IDXGISwapChain3_Present(g->swapchain, 1u, 0u);
         if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
             g->frame_latency_ready = false;
@@ -5237,6 +6020,34 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
 UiText *ui_gpu_text(UiGpu *g) { return g ? g->text : NULL; }
 void   *ui_gpu_swapchain(UiGpu *g) { return g ? (void *)g->swapchain : NULL; }
 uint64_t ui_gpu_swapchain_gen(const UiGpu *g) { return g ? g->swapchain_gen : 0uLL; }
+bool    ui_gpu_uses_dcomp_surface(const UiGpu *g) { return g && g->dcomp_surface != NULL; }
+
+void ui_gpu_set_dcomp_host(UiGpu *g, void *dcomp_device, void *dcomp_visual) {
+    if (!g) return;
+    if ((void *)g->dcomp_desktop == dcomp_device && (void *)g->dcomp_visual == dcomp_visual) return;
+    bool removed = device_is_removed(g);
+    if (g->dcomp_surface || g->dcomp_sf) {
+        bool drained = true;
+        if (!removed && g->fence && g->fence_next > 0uLL) {
+            drained = wait_gpu_idle(g);
+            removed = device_is_removed(g);
+        }
+        if (g->dcomp_visual && (g->dcomp_surface_bound || g->dcomp_surface_drawn) && !g->swapchain) {
+            (void)g->dcomp_visual->lpVtbl->SetContent(g->dcomp_visual, NULL);
+        }
+        if (drained || removed) {
+            drop_dcomp_surface_targets(g, removed);
+        }
+        COM_RELEASE(g->dcomp_sf);
+    }
+    g->dcomp_surface_bound = false;
+    g->dcomp_surface_drawn = false;
+    g->dcomp_commit_pending = false;
+    release_dcomp_host(g);
+    if (g->surf.kind == UI_WIN_SURFACE_DCOMP && g->surf.prefer_dcomp_surface) {
+        attach_dcomp_host(g, dcomp_device, dcomp_visual);
+    }
+}
 
 void *ui_gpu_frame_latency_handle(const UiGpu *g) {
     if (!g || g->device_lost || !g->swapchain_waitable || !g->frame_waitable || g->frame_latency_ready) {

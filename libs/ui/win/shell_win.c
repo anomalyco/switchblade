@@ -41,6 +41,7 @@
 #include "compat/ui_inbox.h"
 #include "compat/ui_clips.h"
 #include "ui_win.h"
+#include "dcomp_c.h"
 
 // Optional desktop-host hooks (resolved via /alternatename so standalone libs/ui binaries link cleanly).
 uint32_t ui_win_icon_provider_present_default(void) { return 0u; }
@@ -186,108 +187,6 @@ _Static_assert(EV_QUIT == UI_INBOX_EV_QUIT, "EV_QUIT must match UI_INBOX_EV_QUIT
 static inline int win_lparam_x(LPARAM lp) { return (int)(short)(uint16_t)(lp & 0xFFFFu); }
 static inline int win_lparam_y(LPARAM lp) { return (int)(short)(uint16_t)((lp >> 16) & 0xFFFFu); }
 
-// -----------------------------------------------------------------------------
-// Pure C23 DirectComposition COM vtables (exact x86_64-pc-windows-msvc layout)
-// -----------------------------------------------------------------------------
-typedef struct BloodDCompDevice BloodDCompDevice;
-typedef struct BloodDCompTarget BloodDCompTarget;
-typedef struct BloodDCompVisual BloodDCompVisual;
-typedef struct BloodDCompEffectGroup BloodDCompEffectGroup;
-
-typedef struct BloodDCompDeviceVtbl {
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(BloodDCompDevice *, REFIID, void **);
-    ULONG   (STDMETHODCALLTYPE *AddRef)(BloodDCompDevice *);
-    ULONG   (STDMETHODCALLTYPE *Release)(BloodDCompDevice *);
-    HRESULT (STDMETHODCALLTYPE *Commit)(BloodDCompDevice *);
-    HRESULT (STDMETHODCALLTYPE *WaitForCommitCompletion)(BloodDCompDevice *);
-    HRESULT (STDMETHODCALLTYPE *GetFrameStatistics)(BloodDCompDevice *, void *);
-    HRESULT (STDMETHODCALLTYPE *CreateTargetForHwnd)(BloodDCompDevice *, HWND, BOOL, BloodDCompTarget **);
-    HRESULT (STDMETHODCALLTYPE *CreateVisual)(BloodDCompDevice *, BloodDCompVisual **);
-    void   *slot8_create_surface;
-    void   *slot9_create_virtual_surface;
-    void   *slot10_create_surface_from_handle;
-    void   *slot11_create_surface_from_hwnd;
-    void   *slot12_create_translate_transform;
-    void   *slot13_create_scale_transform;
-    void   *slot14_create_rotate_transform;
-    void   *slot15_create_skew_transform;
-    void   *slot16_create_matrix_transform;
-    void   *slot17_create_transform_group;
-    void   *slot18_create_translate_transform_3d;
-    void   *slot19_create_scale_transform_3d;
-    void   *slot20_create_rotate_transform_3d;
-    void   *slot21_create_matrix_transform_3d;
-    void   *slot22_create_transform_3d_group;
-    HRESULT (STDMETHODCALLTYPE *CreateEffectGroup)(BloodDCompDevice *, BloodDCompEffectGroup **);
-} BloodDCompDeviceVtbl;
-
-struct BloodDCompDevice {
-    const BloodDCompDeviceVtbl *lpVtbl;
-};
-
-typedef struct BloodDCompTargetVtbl {
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(BloodDCompTarget *, REFIID, void **);
-    ULONG   (STDMETHODCALLTYPE *AddRef)(BloodDCompTarget *);
-    ULONG   (STDMETHODCALLTYPE *Release)(BloodDCompTarget *);
-    HRESULT (STDMETHODCALLTYPE *SetRoot)(BloodDCompTarget *, BloodDCompVisual *);
-} BloodDCompTargetVtbl;
-
-struct BloodDCompTarget {
-    const BloodDCompTargetVtbl *lpVtbl;
-};
-
-typedef struct BloodDCompVisualVtbl {
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(BloodDCompVisual *, REFIID, void **);
-    ULONG   (STDMETHODCALLTYPE *AddRef)(BloodDCompVisual *);
-    ULONG   (STDMETHODCALLTYPE *Release)(BloodDCompVisual *);
-    void   *slot3_set_offset_x_0;
-    void   *slot4_set_offset_x_1;
-    void   *slot5_set_offset_y_0;
-    void   *slot6_set_offset_y_1;
-    void   *slot7_set_transform_0;
-    void   *slot8_set_transform_1;
-    void   *slot9_set_transform_parent;
-    HRESULT (STDMETHODCALLTYPE *SetEffect)(BloodDCompVisual *, BloodDCompEffectGroup *);
-    void   *slot11_set_interp_mode;
-    void   *slot12_set_border_mode;
-    void   *slot13_set_clip_0;
-    void   *slot14_set_clip_1;
-    HRESULT (STDMETHODCALLTYPE *SetContent)(BloodDCompVisual *, IUnknown *);
-} BloodDCompVisualVtbl;
-
-struct BloodDCompVisual {
-    const BloodDCompVisualVtbl *lpVtbl;
-};
-
-// MSVC C++ ABI lays out overloaded virtual methods in reverse declaration order:
-// dcomp.h declares SetOpacity(float) before SetOpacity(IDCompositionAnimation *),
-// so slot 3 is the animation overload and slot 4 is SetOpacity(float).
-typedef struct BloodDCompEffectGroupVtbl {
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(BloodDCompEffectGroup *, REFIID, void **);
-    ULONG   (STDMETHODCALLTYPE *AddRef)(BloodDCompEffectGroup *);
-    ULONG   (STDMETHODCALLTYPE *Release)(BloodDCompEffectGroup *);
-    void   *slot3_set_opacity_animation;
-    HRESULT (STDMETHODCALLTYPE *SetOpacity)(BloodDCompEffectGroup *, float);
-    void   *slot5_set_transform_3d;
-} BloodDCompEffectGroupVtbl;
-
-struct BloodDCompEffectGroup {
-    const BloodDCompEffectGroupVtbl *lpVtbl;
-};
-
-_Static_assert(offsetof(BloodDCompDeviceVtbl, Commit) == 3u * sizeof(void *), "IDCompositionDevice::Commit slot");
-_Static_assert(offsetof(BloodDCompDeviceVtbl, CreateTargetForHwnd) == 6u * sizeof(void *), "IDCompositionDevice::CreateTargetForHwnd slot");
-_Static_assert(offsetof(BloodDCompDeviceVtbl, CreateVisual) == 7u * sizeof(void *), "IDCompositionDevice::CreateVisual slot");
-_Static_assert(offsetof(BloodDCompDeviceVtbl, CreateEffectGroup) == 23u * sizeof(void *), "IDCompositionDevice::CreateEffectGroup slot");
-_Static_assert(offsetof(BloodDCompTargetVtbl, SetRoot) == 3u * sizeof(void *), "IDCompositionTarget::SetRoot slot");
-_Static_assert(offsetof(BloodDCompVisualVtbl, SetEffect) == 10u * sizeof(void *), "IDCompositionVisual::SetEffect slot");
-_Static_assert(offsetof(BloodDCompVisualVtbl, SetContent) == 15u * sizeof(void *), "IDCompositionVisual::SetContent slot");
-_Static_assert(offsetof(BloodDCompEffectGroupVtbl, SetOpacity) == 4u * sizeof(void *), "IDCompositionEffectGroup::SetOpacity(float) slot");
-
-static const GUID DCOMP_IID_Device =
-    { 0xC37EA93Au, 0xE7AAu, 0x450Du, { 0xB1u, 0x6Fu, 0x97u, 0x46u, 0xCBu, 0x04u, 0x07u, 0xF3u } };
-
-STDAPI DCompositionCreateDevice(IUnknown *dxgiDevice, REFIID iid, void **dcompositionDevice);
 
 // -----------------------------------------------------------------------------
 // Optional dynamic DPI & Shcore helpers (graceful on older Windows builds)
@@ -649,10 +548,11 @@ typedef struct WinShell {
     char              title[UI_WIN_TITLE_CAP];
 
     // DirectComposition & D3D12
-    BloodDCompDevice      *dcomp_dev;
-    BloodDCompTarget      *dcomp_target;
-    BloodDCompVisual      *dcomp_visual;
-    BloodDCompEffectGroup *dcomp_effect;
+    BloodDCompDevice        *dcomp_dev;
+    BloodDCompDesktopDevice *dcomp_desktop;
+    BloodDCompTarget        *dcomp_target;
+    BloodDCompVisual        *dcomp_visual;
+    BloodDCompEffectGroup   *dcomp_effect;
     bool                   dcomp_effect_attached;
     float                  opacity;
     void                  *bound_swapchain;
@@ -1698,19 +1598,131 @@ static void win_set_active_state(WinShell *s, bool active, bool resync_dwm) {
     }
 }
 
+static void release_dcomp(WinShell *s);
+
+#ifdef UI_WIN_TEST
+static bool g_test_invalidate_dcomp_dev = false;
+static uint64_t g_test_dcomp_rebuilds = 0uLL;
+void ui_win_test_invalidate_next_dcomp_dev(void) { g_test_invalidate_dcomp_dev = true; }
+uint64_t ui_win_test_dcomp_rebuild_count(void) { return g_test_dcomp_rebuilds; }
+#endif
+
+static bool create_dcomp_device_pair(
+    bool want_surface, BloodDCompDevice **out_dev, BloodDCompDesktopDevice **out_desktop
+) {
+    *out_dev = NULL;
+    *out_desktop = NULL;
+    if (want_surface) {
+        BloodDCompDesktopDevice *dd = NULL;
+        if (SUCCEEDED(DCompositionCreateDevice2(NULL, &DCOMP_IID_DesktopDevice, (void **)&dd)) && dd) {
+            BloodDCompDevice *dev = NULL;
+            if (SUCCEEDED(dd->lpVtbl->QueryInterface(dd, &DCOMP_IID_Device, (void **)&dev)) && dev) {
+                *out_dev = dev;
+                *out_desktop = dd;
+                return true;
+            }
+            (void)dd->lpVtbl->Release(dd);
+        }
+    }
+    BloodDCompDevice *dev = NULL;
+    if (SUCCEEDED(DCompositionCreateDevice(NULL, &DCOMP_IID_Device, (void **)&dev)) && dev) {
+        *out_dev = dev;
+        return true;
+    }
+    return false;
+}
+
+static bool rebuild_dcomp_tree(WinShell *s, bool want_surface) {
+    if (!s || !s->hwnd) return false;
+    float saved_opacity = s->opacity;
+    if (s->gpu) ui_gpu_set_dcomp_host(s->gpu, NULL, NULL);
+    release_dcomp(s);
+    // Keep uses_dcomp set because s->hwnd retains WS_EX_NOREDIRECTIONBITMAP.
+    s->uses_dcomp = true;
+    s->opacity = saved_opacity;
+
+    BloodDCompDevice *dev = NULL;
+    BloodDCompDesktopDevice *desktop = NULL;
+    if (!create_dcomp_device_pair(want_surface, &dev, &desktop)) return false;
+
+    BloodDCompTarget *target = NULL;
+    BloodDCompVisual *visual = NULL;
+    bool ok = SUCCEEDED(dev->lpVtbl->CreateTargetForHwnd(dev, s->hwnd, TRUE, &target))
+           && target != NULL
+           && SUCCEEDED(dev->lpVtbl->CreateVisual(dev, &visual))
+           && visual != NULL
+           && SUCCEEDED(target->lpVtbl->SetRoot(target, visual));
+    if (!ok) {
+        if (visual) (void)visual->lpVtbl->Release(visual);
+        if (target) (void)target->lpVtbl->Release(target);
+        if (desktop) (void)desktop->lpVtbl->Release(desktop);
+        (void)dev->lpVtbl->Release(dev);
+        return false;
+    }
+    s->dcomp_dev = dev;
+    s->dcomp_desktop = desktop;
+    s->dcomp_target = target;
+    s->dcomp_visual = visual;
+    if (saved_opacity < 1.0f) {
+        BloodDCompEffectGroup *eg = NULL;
+        if (SUCCEEDED(dev->lpVtbl->CreateEffectGroup(dev, &eg)) && eg &&
+            SUCCEEDED(eg->lpVtbl->SetOpacity(eg, saved_opacity)) &&
+            SUCCEEDED(visual->lpVtbl->SetEffect(visual, eg))) {
+            s->dcomp_effect = eg;
+            s->dcomp_effect_attached = true;
+        } else {
+            if (eg) (void)eg->lpVtbl->Release(eg);
+            s->opacity = 1.0f;
+        }
+    }
+    if (s->gpu) ui_gpu_set_dcomp_host(s->gpu, s->dcomp_desktop, s->dcomp_visual);
+#ifdef UI_WIN_TEST
+    g_test_dcomp_rebuilds++;
+#endif
+    return true;
+}
+
+static void ensure_dcomp_device_valid(WinShell *s) {
+    if (!s || !s->uses_dcomp || !s->hwnd || !s->gpu) return;
+    if (s->dcomp_dev) {
+        BOOL valid = FALSE;
+        bool ok = SUCCEEDED(s->dcomp_dev->lpVtbl->CheckDeviceState(s->dcomp_dev, &valid)) && valid != FALSE;
+#ifdef UI_WIN_TEST
+        if (g_test_invalidate_dcomp_dev) {
+            g_test_invalidate_dcomp_dev = false;
+            ok = false;
+        }
+#endif
+        if (ok) return;
+    }
+    (void)rebuild_dcomp_tree(s, s->is_panel && !s->is_overlay);
+}
+
 static bool sync_dcomp_swapchain(WinShell *s) {
-    if (!s || !s->uses_dcomp || !s->dcomp_dev || !s->dcomp_visual || !s->gpu) return false;
+    if (!s || !s->uses_dcomp || !s->gpu) return false;
+    if (ui_gpu_uses_dcomp_surface(s->gpu)) {
+        // d3d12_win.c binds IDCompositionSurface and commits atomically on each draw.
+        s->bound_swapchain = NULL;
+        s->bound_swapchain_gen = 0uLL;
+        return s->dcomp_dev != NULL && s->dcomp_visual != NULL;
+    }
     void *sc = ui_gpu_swapchain(s->gpu);
     uint64_t gen = ui_gpu_swapchain_gen(s->gpu);
     if (!sc || gen == 0uLL) return false;
-    if (sc == s->bound_swapchain && gen == s->bound_swapchain_gen) return true;
-    HRESULT hr = s->dcomp_visual->lpVtbl->SetContent(s->dcomp_visual, (IUnknown *)sc);
-    if (FAILED(hr)) return false;
-    hr = s->dcomp_dev->lpVtbl->Commit(s->dcomp_dev);
-    if (FAILED(hr)) return false;
-    s->bound_swapchain = sc;
-    s->bound_swapchain_gen = gen;
-    return true;
+    if (s->dcomp_dev && s->dcomp_visual && sc == s->bound_swapchain && gen == s->bound_swapchain_gen) {
+        return true;
+    }
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (s->dcomp_dev && s->dcomp_visual &&
+            SUCCEEDED(s->dcomp_visual->lpVtbl->SetContent(s->dcomp_visual, (IUnknown *)sc)) &&
+            SUCCEEDED(s->dcomp_dev->lpVtbl->Commit(s->dcomp_dev))) {
+            s->bound_swapchain = sc;
+            s->bound_swapchain_gen = gen;
+            return true;
+        }
+        if (attempt == 0 && !rebuild_dcomp_tree(s, false)) break;
+    }
+    return false;
 }
 
 static void sync_ime_windows(WinShell *s) {
@@ -3094,8 +3106,11 @@ static void parse_win_cmdline(WinShell *s) {
 
 static void release_dcomp(WinShell *s) {
     if (!s) return;
-    if (s->dcomp_visual && s->dcomp_effect_attached) {
-        (void)s->dcomp_visual->lpVtbl->SetEffect(s->dcomp_visual, NULL);
+    if (s->dcomp_visual) {
+        if (s->dcomp_effect_attached) {
+            (void)s->dcomp_visual->lpVtbl->SetEffect(s->dcomp_visual, NULL);
+        }
+        (void)s->dcomp_visual->lpVtbl->SetContent(s->dcomp_visual, NULL);
     }
     if (s->dcomp_target) {
         (void)s->dcomp_target->lpVtbl->SetRoot(s->dcomp_target, NULL);
@@ -3120,6 +3135,10 @@ static void release_dcomp(WinShell *s) {
     if (s->dcomp_dev) {
         (void)s->dcomp_dev->lpVtbl->Release(s->dcomp_dev);
         s->dcomp_dev = NULL;
+    }
+    if (s->dcomp_desktop) {
+        (void)s->dcomp_desktop->lpVtbl->Release(s->dcomp_desktop);
+        s->dcomp_desktop = NULL;
     }
     s->bound_swapchain = NULL;
     s->bound_swapchain_gen = 0uLL;
@@ -3285,14 +3304,19 @@ static bool init_windowed_surface(WinShell *s) {
         }
     }
 
-    // Try DirectComposition first for tear-free SwapChainForComposition + vibrancy.
+    // Try DirectComposition first for tear-free premultiplied alpha + vibrancy. Non-overlay
+    // floating panels (launcher and Settings) prefer IDCompositionSurface via D3D11On12 so no
+    // flip-model DXGI swap chain is created for windowed G-SYNC to track; overlays and standard
+    // windows keep SwapChainForComposition, and surface failures fall back automatically.
+    bool want_dcomp_surface = s->is_panel && !s->is_overlay;
     BloodDCompDevice *dcomp_dev = NULL;
+    BloodDCompDesktopDevice *dcomp_desktop = NULL;
     bool try_dcomp = false;
 #ifdef UI_WIN_TEST
     if (!g_test_force_no_dcomp)
 #endif
     {
-        try_dcomp = SUCCEEDED(DCompositionCreateDevice(NULL, &DCOMP_IID_Device, (void **)&dcomp_dev)) && dcomp_dev != NULL;
+        try_dcomp = create_dcomp_device_pair(want_dcomp_surface, &dcomp_dev, &dcomp_desktop);
     }
 
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -3394,15 +3418,20 @@ static bool init_windowed_surface(WinShell *s) {
                     .prefer_warp = s->prefer_warp,
                     .is_overlay = s->is_overlay,
                     .theme_light = s->theme_light,
+                    .prefer_dcomp_surface = want_dcomp_surface && (dcomp_desktop != NULL),
+                    .dcomp_device = dcomp_desktop,
+                    .dcomp_visual = visual,
                 };
                 UiGpu *gpu = ui_gpu_create(&surf, s->w_pt, s->h_pt, effective_scale(s));
                 if (gpu) {
                     s->gpu = gpu;
                     s->dcomp_dev = dcomp_dev;
+                    s->dcomp_desktop = dcomp_desktop;
                     s->dcomp_target = target;
                     s->dcomp_visual = visual;
                     s->uses_dcomp = true;
                     dcomp_dev = NULL;
+                    dcomp_desktop = NULL;
                     if (sync_dcomp_swapchain(s)) {
                         (void)apply_dwm_attributes(s, false);
                         return true;
@@ -3435,6 +3464,7 @@ static bool init_windowed_surface(WinShell *s) {
             if (gpu) {
                 s->gpu = gpu;
                 if (dcomp_dev) (void)dcomp_dev->lpVtbl->Release(dcomp_dev);
+                if (dcomp_desktop) (void)dcomp_desktop->lpVtbl->Release(dcomp_desktop);
                 (void)apply_dwm_attributes(s, false);
                 return true;
             }
@@ -3445,6 +3475,7 @@ static bool init_windowed_surface(WinShell *s) {
     }
 
     if (dcomp_dev) (void)dcomp_dev->lpVtbl->Release(dcomp_dev);
+    if (dcomp_desktop) (void)dcomp_desktop->lpVtbl->Release(dcomp_desktop);
     if (!s->hwnd) win_wndclass_release();
     return false;
 }
@@ -3929,6 +3960,21 @@ uint64_t ui_win_debug_error_count(uint64_t host) {
     if (!s || !s->gpu) return 0uLL;
     return ui_gpu_debug_error_count(s->gpu);
 }
+
+#ifdef UI_WIN_TEST
+bool ui_win_test_uses_dcomp_surface(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && s->gpu && ui_gpu_uses_dcomp_surface(s->gpu);
+}
+bool ui_win_test_has_swapchain(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && s->gpu && ui_gpu_swapchain(s->gpu) != NULL;
+}
+float ui_win_test_window_opacity(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s ? s->opacity : -1.0f;
+}
+#endif
 
 void *ui_win_a11y_root_for_host(uint64_t host) {
     BORROW_SHELL(s, host);
@@ -5714,6 +5760,7 @@ static void win_redraw_caption(WinShell *s) {
     if ((s->titlebar_flags & BLOOD_WIN_TITLEBAR_CUSTOM_BUTTONS) == 0u) {
         win_stamp_caption_buttons(s, cf, &extra_q, &extra_r, &extra_t);
     }
+    if (s->uses_dcomp) ensure_dcomp_device_valid(s);
     s->in_present = true;
     ui_gpu_set_icon_run_prefix(s->gpu, cf->ic_prefix);
     (void)ui_gpu_render(
@@ -5867,6 +5914,7 @@ uint64_t blood_ui_present_frame(
     } else if (!offscreen_only && !want_caption) {
         s->cap_frame.valid = false;
     }
+    if (!offscreen_only && s->uses_dcomp) ensure_dcomp_device_valid(s);
     s->in_present = true;
     uint64_t us = ui_gpu_render(
         s->gpu,

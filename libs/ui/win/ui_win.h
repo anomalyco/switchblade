@@ -202,16 +202,19 @@ void           ui_text_shape_stats(const UiText *t, uint64_t *hits, uint64_t *mi
 // -----------------------------------------------------------------------------
 typedef enum UiWinSurfaceKind {
     UI_WIN_SURFACE_HEADLESS = 0, // Offscreen B8G8R8A8_UNORM_SRGB render target + readback
-    UI_WIN_SURFACE_DCOMP    = 1, // SwapChainForComposition (premultiplied alpha, ready for DirectComposition)
+    UI_WIN_SURFACE_DCOMP    = 1, // DirectComposition (IDCompositionSurface or SwapChainForComposition, premultiplied alpha)
     UI_WIN_SURFACE_HWND     = 2  // SwapChainForHwnd (flip-discard)
 } UiWinSurfaceKind;
 
 typedef struct UiWinSurface {
     UiWinSurfaceKind kind;
-    void            *hwnd;        // HWND when kind == UI_WIN_SURFACE_HWND or UI_WIN_SURFACE_DCOMP
-    bool             prefer_warp; // Force WARP software rasterizer (deterministic headless CI)
-    bool             is_overlay;  // Overlay HUD surface (disables ClearType; 0 B companion atlas)
-    bool             theme_light; // Initial opaque clear theme (false = dark, true = light)
+    void            *hwnd;                 // HWND when kind == UI_WIN_SURFACE_HWND or UI_WIN_SURFACE_DCOMP
+    bool             prefer_warp;          // Force WARP software rasterizer (deterministic headless CI)
+    bool             is_overlay;           // Overlay HUD surface (disables ClearType; 0 B companion atlas)
+    bool             theme_light;          // Initial opaque clear theme (false = dark, true = light)
+    bool             prefer_dcomp_surface; // Prefer IDCompositionSurface (D3D11On12) over flip-model swapchain; falls back on failure
+    void            *dcomp_device;         // Optional IDCompositionDesktopDevice* (AddRef'd) when prefer_dcomp_surface is true
+    void            *dcomp_visual;         // Optional IDCompositionVisual* (AddRef'd) for atomic SetContent on surface commit
 } UiWinSurface;
 
 typedef struct UiGpu UiGpu;
@@ -266,9 +269,15 @@ bool     ui_gpu_save_png(UiGpu *g, const char *path);
 void     ui_gpu_set_shader_ready_cb(UiGpu *g, void (*cb)(void *), void *ctx);
 bool     ui_gpu_reload_shaders_async(UiGpu *g, const uint8_t *hlsl_src, uint64_t len);
 uint64_t ui_gpu_shader_reload_status(UiGpu *g, uint8_t *msg_out, uint64_t msg_cap);
-// DirectComposition hook: returns IDXGISwapChain3* (opaque void*) and monotonic generation.
+// DirectComposition hook: returns IDXGISwapChain3* (opaque void*, NULL while presenting via
+// IDCompositionSurface) and monotonic generation.
 void    *ui_gpu_swapchain(UiGpu *g);
 uint64_t ui_gpu_swapchain_gen(const UiGpu *g);
+// Returns true while presenting via IDCompositionSurface (no flip-model DXGI swap chain created).
+bool     ui_gpu_uses_dcomp_surface(const UiGpu *g);
+// Replaces the AddRef'd DirectComposition host pointers (IDCompositionDesktopDevice*,
+// IDCompositionVisual*) when the shell rebuilds an invalidated DComp device (e.g. DWM restart).
+void     ui_gpu_set_dcomp_host(UiGpu *g, void *dcomp_device, void *dcomp_visual);
 // Frame-latency waitable swapchain hook: returns the DXGI waitable HANDLE (opaque void*) while
 // the next onscreen present still needs to consume a semaphore token (else NULL when headless,
 // device-lost, non-waitable, or already acquired), and marks that token acquired after a wait.
