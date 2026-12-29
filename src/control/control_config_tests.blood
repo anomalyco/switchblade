@@ -187,7 +187,14 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.ignore_secrets", "\"false\"")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.files", "false")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("hyperkey.enabled", "true")))
-            assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("hyperkey.quick_press", "\"summon\"")))
+            let want_quick = if Platform.detect().is_windows() {
+                assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("hyperkey.quick_press", "\"summon\"")))
+                assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("hyperkey.quick_press", "\"escape\"")))
+                HyperkeyQuick.Escape
+            } else {
+                assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("hyperkey.quick_press", "\"summon\"")))
+                HyperkeyQuick.Summon
+            }
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("window_gaps", "12")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.max_bytes", "\"2gb\"")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.max_items", "5000")))
@@ -207,7 +214,7 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             assert loaded.default_currency == "PLN"
             assert !loaded.ignore_secrets
             assert !loaded.files_in_search
-            assert loaded.hyperkey.enabled && loaded.hyperkey.quick == HyperkeyQuick.Summon
+            assert loaded.hyperkey.enabled && loaded.hyperkey.quick == want_quick
             assert loaded.window_gaps_pt == 12
             assert loaded.clip_max_bytes == ClipMaxBytes.Gb2
             assert loaded.clip_max_items == ClipMaxItems.FiveThousand
