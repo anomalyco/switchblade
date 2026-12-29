@@ -689,6 +689,32 @@ pub fn ScheduleState.demo(now_s: i64, tz_offset_s: i64) -> ScheduleState {
     sc
 }
 
+/// True when `needle_low` appears in `hay_low` bounded by non-alphanumeric scalars (or string ends),
+/// so `ann` matches `ann's birthday` and `ann’s birthday` without matching `annual` or `joann`.
+priv fn sched_contains_whole_name(hay_low: str, needle_low: str) -> bool {
+    if needle_low.is_empty() || needle_low.len() > hay_low.len() { return false }
+    let cur: u64 = 0
+    while cur < hay_low.len() {
+        let pos = std.text.find_sub_in(hay_low, cur, hay_low.len(), needle_low) ?? return false
+        let after = pos + needle_low.len()
+        if hay_low.is_char_boundary(pos) && hay_low.is_char_boundary(after) {
+            let before_ok = pos == 0 || !std.text.is_alphanumeric(std.text.decode_char(hay_low, std.text.char_start_before(hay_low, pos)).c)
+            let after_ok = after == hay_low.len() || !std.text.is_alphanumeric(std.text.decode_char(hay_low, after).c)
+            if before_ok && after_ok { return true }
+        }
+        cur = pos + 1
+    }
+    false
+}
+
+/// True when an imported all-day event already represents the contact's birthday on that date.
+/// Ordinary all-day events (such as `Annual Review` or `Ann OOO` on `Work`) never hide a birthday.
+priv fn sched_is_birthday_dup(ev: ScheduleEvent, name_low: str) -> bool {
+    let title_low = std.text.lower(ev.title)
+    let is_bday_event = title_low.contains("birthday") || std.text.lower(ev.cal_name).contains("birthday")
+    is_bday_event && sched_contains_whole_name(title_low, name_low)
+}
+
 /// Idempotently merge today's and upcoming contact birthdays into Schedule as synthetic all-day events.
 pub fn ScheduleState.apply_birthdays(mut sc: ScheduleState, contacts: Vec<ContactEntry>, now_s: i64, tz_offset_s: i64) {
     if !(sc.status is ScheduleStatus.Ready) { return () }
@@ -699,7 +725,7 @@ pub fn ScheduleState.apply_birthdays(mut sc: ScheduleState, contacts: Vec<Contac
     for c in contacts {
         if !c.birthday.has_date() { continue }
         let name = contact_display_name(c)
-        let name_low = std.text.lower(name)
+        let name_low = std.text.lower(std.text.trim(name))
         for y: i64 in ty..(ty + 5) {
             let m = c.birthday.month
             let d: u64 = if m == 2 && c.birthday.day == 29 && !dt_is_leap_year(y) { 28 } else { c.birthday.day }
@@ -707,7 +733,7 @@ pub fn ScheduleState.apply_birthdays(mut sc: ScheduleState, contacts: Vec<Contac
             if dz < today_z { continue }
             if dz > today_z + horizon { break () }
             let dup = for ev in sc.events {
-                if !ev.is_birthday && ev.all_day && sched_local_day(ev.start_s, ev.start_tz(tz_offset_s)) == dz && std.text.lower(ev.title).contains(name_low) {
+                if !ev.is_birthday && ev.all_day && sched_local_day(ev.start_s, ev.start_tz(tz_offset_s)) == dz && sched_is_birthday_dup(ev, name_low) {
                     break true
                 }
             } else {
