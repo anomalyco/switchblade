@@ -71,6 +71,11 @@ bool gui2_linux_shell_is_headless(uint64_t host) {
     return !s || s->headless;
 }
 
+bool gui2_linux_shell_is_visible(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && !s->headless && s->visible;
+}
+
 // Per-path (or whole-atlas) icon eviction, called from the watcher drains on the main thread so
 // unchanged app icons never re-rasterize.
 void gui2_linux_shell_evict_icons(uint64_t host, const uint8_t *path, uint32_t len, bool all) {
