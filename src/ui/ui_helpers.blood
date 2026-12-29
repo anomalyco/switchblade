@@ -537,6 +537,7 @@ priv const KEY_F20: u32 = 63255
 priv const TICK_CAMERA_FRAME: i32 = 2
 priv const TICK_ANIMATION: i32 = 3
 priv const TICK_AX_CHANGED: i32 = 4
+priv const TICK_CLIPBOARD: i32 = 5
 
 priv const MENU_GLASS_CHANGED: i32 = 100
 priv const MENU_GLASS_SAVE: i32 = 101
