@@ -184,14 +184,63 @@ case "${1:-}" in
     *) echo "usage: $0 [--check]" >&2; exit 2 ;;
 esac
 
+has_sibling_dxil() {
+    cand_dir=$(dirname "$1")
+    [ -f "$cand_dir/dxil.dll" ] || [ -f "$cand_dir/DXIL.dll" ]
+}
+
 dxc_bin="${DXC:-}"
 if [ -z "$dxc_bin" ]; then
-    if command -v dxc >/dev/null 2>&1; then
-        dxc_bin=$(command -v dxc)
-    elif command -v dxc.exe >/dev/null 2>&1; then
-        dxc_bin=$(command -v dxc.exe)
-    else
-        echo "build-dxil.sh: dxc not found (set DXC=/path/to/dxc or install Windows SDK)" >&2
+    is_win=0
+    case "$(uname -s 2>/dev/null || printf '')" in
+        MINGW*|MSYS*|CYGWIN*) is_win=1 ;;
+    esac
+    if [ "$is_win" -eq 1 ] || [ -d "/c/Program Files (x86)/Windows Kits/10/bin" ]; then
+        sdk_root="/c/Program Files (x86)/Windows Kits/10/bin"
+        if [ -d "$sdk_root" ]; then
+            sdk_vers=$(
+                for d in "$sdk_root"/*; do
+                    if [ -f "$d/x64/dxc.exe" ]; then
+                        basename "$d"
+                    fi
+                done | sort -t. -k1,1nr -k2,2nr -k3,3nr -k4,4nr
+            )
+            old_ifs="$IFS"
+            IFS='
+'
+            for v in $sdk_vers; do
+                cand="$sdk_root/$v/x64/dxc.exe"
+                if [ -f "$cand" ] && has_sibling_dxil "$cand"; then
+                    dxc_bin="$cand"
+                    break
+                fi
+            done
+            IFS="$old_ifs"
+        fi
+    fi
+    if [ -z "$dxc_bin" ]; then
+        if [ "$is_win" -eq 1 ]; then
+            old_ifs="$IFS"
+            IFS=':'
+            for pdir in $PATH; do
+                [ -n "$pdir" ] || continue
+                for name in dxc.exe dxc; do
+                    cand="$pdir/$name"
+                    if [ -f "$cand" ] && has_sibling_dxil "$cand"; then
+                        dxc_bin="$cand"
+                        break 2
+                    fi
+                done
+            done
+            IFS="$old_ifs"
+        elif command -v dxc >/dev/null 2>&1; then
+            dxc_bin=$(command -v dxc)
+        elif command -v dxc.exe >/dev/null 2>&1; then
+            dxc_bin=$(command -v dxc.exe)
+        fi
+    fi
+    if [ -z "$dxc_bin" ]; then
+        echo "build-dxil.sh: dxc with sibling dxil.dll not found (set DXC=/path/to/dxc or install Windows SDK)" >&2
         exit 1
     fi
 fi
@@ -216,7 +265,12 @@ for spec in \
     dcomp_vs:vs_6_0 \
     dcomp_fs:ps_6_0 \
     glyph_ct_vs:vs_6_0 \
-    glyph_ct_fs:ps_6_0
+    glyph_ct_fs:ps_6_0 \
+    fullscreen_vs:vs_6_0 \
+    blur_fs:ps_6_0 \
+    frosted_vs:vs_6_0 \
+    scroll_vertical_fs:ps_6_0 \
+    frosted_fs:ps_6_0
 do
     entry=${spec%%:*}
     profile=${spec##*:}
