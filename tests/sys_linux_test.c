@@ -742,12 +742,13 @@ static LinuxWatch *make_test_watch(const char *root) {
     for (int i = 0; i < WL_WD_MAP_CAP; i++) w->wd_map[i] = -1;
     for (int i = 0; i < w->ent_cap; i++) { w->ents[i].wd = -1; w->ents[i].app_index = -1; }
     for (int i = 0; i < WL_APP_DIRS; i++) { w->app_wd[i] = -1; w->app_anchor_wd[i] = -1; }
-    if (root) snprintf(w->root, sizeof(w->root), "%s", root);
+    if (root) assert(sb_watch_set_roots(w, (const uint8_t *)root, (uint64_t)strlen(root)));
     return w;
 }
 
 static void free_test_watch(LinuxWatch *w) {
     close(w->ino_fd);
+    sb_watch_free_roots(w);
     free(w->ents);
     free(w->wd_map);
     free(w->pending);
@@ -931,6 +932,76 @@ static void test_desktop_subfolder_scan_and_watch(void) {
     rm_rf(base);
 }
 
+static void test_watch_multiple_roots(void) {
+    char base[] = "/tmp/sb_watch_multi_XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char docs[WL_PATH_CAP], pics[WL_PATH_CAP], other[WL_PATH_CAP], missing[WL_PATH_CAP], sub[WL_PATH_CAP];
+    snprintf(docs, sizeof(docs), "%s/Documents", base);
+    snprintf(pics, sizeof(pics), "%s/Pictures", base);
+    snprintf(other, sizeof(other), "%s/Other", base);
+    snprintf(missing, sizeof(missing), "%s/Missing", base);
+    snprintf(sub, sizeof(sub), "%s/Documents/sub", base);
+    assert(mkdir(docs, 0700) == 0);
+    assert(mkdir(pics, 0700) == 0);
+    assert(mkdir(other, 0700) == 0);
+    assert(mkdir(sub, 0700) == 0);
+
+    // NUL-separated roots including an excluded-by-default name (Pictures) and a missing folder.
+    uint8_t packed[WL_PATH_CAP * 3];
+    size_t plen = 0u;
+    const char *list[3] = { docs, missing, pics };
+    for (int i = 0; i < 3; i++) {
+        if (i > 0) packed[plen++] = 0;
+        size_t l = strlen(list[i]);
+        memcpy(packed + plen, list[i], l);
+        plen += l;
+    }
+
+    LinuxWatch *w = make_test_watch(NULL);
+    snprintf(w->home, sizeof(w->home), "%s", base);
+    assert(sb_watch_set_roots(w, packed, (uint64_t)plen));
+    assert(w->root_count == 3);
+    sb_watch_walk_root(w);
+
+    char f_doc[WL_PATH_CAP], f_pic[WL_PATH_CAP], f_other[WL_PATH_CAP];
+    snprintf(f_doc, sizeof(f_doc), "%s/a.txt", docs);
+    snprintf(f_pic, sizeof(f_pic), "%s/b.png", pics);
+    snprintf(f_other, sizeof(f_other), "%s/c.txt", other);
+    write_file(f_doc, "a");
+    write_file(f_pic, "b");
+    write_file(f_other, "c");
+    sb_watch_read_events(w);
+    assert(pending_has(w, f_doc));
+    assert(pending_has(w, f_pic));
+    assert(!pending_has(w, f_other));
+    free_test_watch(w);
+
+    // Top-level roots are reserved before descending into subdirectories when budget is tight.
+    LinuxWatch *tight = make_test_watch(NULL);
+    assert(sb_watch_set_roots(tight, packed, (uint64_t)plen));
+    tight->live_file_watches = WL_MAX_FILE_WATCHES - 2;
+    sb_watch_walk_root(tight);
+    assert(tight->live_file_watches == WL_MAX_FILE_WATCHES);
+    char f_pic2[WL_PATH_CAP], f_sub[WL_PATH_CAP];
+    snprintf(f_pic2, sizeof(f_pic2), "%s/d.png", pics);
+    snprintf(f_sub, sizeof(f_sub), "%s/e.txt", sub);
+    write_file(f_pic2, "d");
+    write_file(f_sub, "e");
+    sb_watch_read_events(tight);
+    assert(pending_has(tight, f_pic2));
+    assert(!pending_has(tight, f_sub));
+    free_test_watch(tight);
+
+    // Empty custom_root falls back to home.
+    LinuxWatch *def = make_test_watch(NULL);
+    snprintf(def->home, sizeof(def->home), "%s", base);
+    assert(sb_watch_set_roots(def, NULL, 0u));
+    assert(def->root_count == 1 && strcmp(def->roots[0], base) == 0);
+    free_test_watch(def);
+
+    rm_rf(base);
+}
+
 int main(void) {
     test_shader_bevel_present();
     test_x11_panel_placement();
@@ -944,6 +1015,7 @@ int main(void) {
     test_x11_hidpi_scale();
     test_desktop_exec_unescaping_and_fields();
     test_watch_nested_and_renamed_dirs();
+    test_watch_multiple_roots();
     test_desktop_subfolder_scan_and_watch();
     printf("sys_linux_test: ok\n");
     return 0;

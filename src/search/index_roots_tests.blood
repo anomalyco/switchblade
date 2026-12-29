@@ -1,0 +1,133 @@
+/// Regression tests for repeated `--root` normalization, indexing, deltas, and watcher encoding.
+namespace switchblade
+
+test "idx_normalize_roots deduplicates, normalizes, and drops covered child roots" {
+    let empty: Vec<str> = []
+    assert idx_normalize_roots(empty).len() == 0
+    assert idx_normalize_roots(["", "   "]).len() == 0
+
+    let dup = idx_normalize_roots(["/tmp/a/docs/", "/tmp/a//docs", "/tmp/a/x/../docs", "/tmp/a/docs/."])
+    assert dup.len() == 1 && dup[0] == "/tmp/a/docs"
+
+    // Parent before child and child before parent both keep only the parent.
+    let pc = idx_normalize_roots(["/tmp/a/docs", "/tmp/a/docs/work"])
+    assert pc.len() == 1 && pc[0] == "/tmp/a/docs"
+    let cp = idx_normalize_roots(["/tmp/a/docs/work", "/tmp/a/docs"])
+    assert cp.len() == 1 && cp[0] == "/tmp/a/docs"
+
+    // Sibling sharing a string prefix is never treated as a child.
+    let sib = idx_normalize_roots(["/tmp/a/doc", "/tmp/a/docs"])
+    assert sib.len() == 2 && sib[0] == "/tmp/a/doc" && sib[1] == "/tmp/a/docs"
+
+    // A child behind an excluded or hidden directory is kept so an explicit --root still indexes it.
+    let excl = idx_normalize_roots(["/tmp/home", "/tmp/home/Pictures", "/tmp/home/.config"])
+    assert excl.len() == 3
+    assert excl[0] == "/tmp/home" && excl[1] == "/tmp/home/Pictures" && excl[2] == "/tmp/home/.config"
+}
+
+test "encode_watch_roots preserves empty and single roots and NUL-joins multiple roots" {
+    let empty: Vec<str> = []
+    assert encode_watch_roots(empty) == ""
+    assert encode_watch_roots(["/tmp/docs"]) == "/tmp/docs"
+
+    let enc = encode_watch_roots(["/tmp/docs", "/tmp/pics"])
+    let bytes = std.bytes.of_str(enc)
+    assert bytes.len() == 19
+    assert bytes[9] == 0
+    assert enc[0..9] == "/tmp/docs"
+    assert enc[10..19] == "/tmp/pics"
+}
+
+test "index_files_soa indexes multiple explicit roots from depth 0 and skips siblings" {
+    provide { std.sys.Host } {
+        let base = idxt_fixture_root("multi_root")
+        provide { std.os.Libc } { idxt_reset(base) }
+        idxt_write_files([
+            "$base/Documents/report.md",
+            "$base/Documents/sub/notes.txt",
+            "$base/Pictures/photo.png",
+            "$base/Other/secret.txt",
+            "$base/top.txt",
+        ])
+
+        let roots: Vec<str> = ["$base/Documents", "$base/Pictures", "$base/Missing"]
+        let idx = index_files_soa(base, roots, 7, 40000)
+        assert idx.paths.contains("$base/Documents/report.md")
+        assert idx.paths.contains("$base/Documents/sub/notes.txt")
+        assert idx.paths.contains("$base/Pictures/photo.png")
+        assert !idx.paths.contains("$base/Other/secret.txt")
+        assert !idx.paths.contains("$base/top.txt")
+
+        let rep_slot = idx.paths.lookup("$base/Documents/report.md") ?? 1000000
+        let pic_slot = idx.paths.lookup("$base/Pictures/photo.png") ?? 1000000
+        assert idx.entries[rep_slot.to_u64()].depth == 1
+        assert idx.entries[pic_slot.to_u64()].depth == 1
+
+        // Only a missing explicit root yields an empty index instead of falling back to home.
+        let missing_only = index_files_soa(base, ["$base/Missing"], 7, 40000)
+        assert missing_only.entries.len() == 0
+
+        // Duplicate and nested roots do not create duplicate entries.
+        let overlap = index_files_soa(base, ["$base/Documents/", "$base/Documents/sub", "$base/Documents"], 7, 40000)
+        assert overlap.entries.len() == 3
+        assert overlap.paths.contains("$base/Documents/report.md")
+        assert overlap.paths.contains("$base/Documents/sub")
+        assert overlap.paths.contains("$base/Documents/sub/notes.txt")
+    }
+}
+
+test "index_files_soa walks all explicit roots breadth-first before descending" {
+    provide { std.sys.Host } {
+        let base = idxt_fixture_root("multi_root_bfs")
+        provide { std.os.Libc } { idxt_reset(base) }
+        idxt_write_files([
+            "$base/first/sub/deep1.txt",
+            "$base/first/sub/deep2.txt",
+            "$base/first/sub/deep3.txt",
+            "$base/second/shallow.txt",
+        ])
+
+        // Cap of 2 admits `first/sub` (depth 1) and `second/shallow.txt` (depth 1) before `first/sub/*`.
+        let idx = index_files_soa(base, ["$base/first", "$base/second"], 7, 2)
+        assert idx.paths.contains("$base/first/sub")
+        assert idx.paths.contains("$base/second/shallow.txt")
+    }
+}
+
+test "apply_delta_tsv routes upserts across multiple roots and rejects siblings" {
+    provide { std.sys.Host } {
+        let base = idxt_fixture_root("multi_root_delta")
+        provide { std.os.Libc } { idxt_reset(base) }
+        idxt_write_files([
+            "$base/Documents/a.txt",
+            "$base/Pictures/b.png",
+            "$base/Other/c.txt",
+        ])
+
+        let idx = SearchIndex.from_entries([])
+        let roots: Vec<str> = ["$base/Documents", "$base/Pictures"]
+        let (c1, f1) = SearchIndex.apply_delta_tsv(
+            mut idx,
+            "U\t$base/Documents/a.txt\nU\t$base/Pictures/b.png\nU\t$base/Other/c.txt\n",
+            base,
+            roots,
+            7,
+        )
+        assert c1 && !f1
+        assert idx.paths.contains("$base/Documents/a.txt")
+        assert idx.paths.contains("$base/Pictures/b.png")
+        assert !idx.paths.contains("$base/Other/c.txt")
+
+        // When both a parent and an excluded child root are given, the longest matching root wins.
+        let idx2 = SearchIndex.from_entries([])
+        let (c2, f2) = SearchIndex.apply_delta_tsv(
+            mut idx2,
+            "U\t$base/Pictures/b.png\n",
+            base,
+            [base.clone(), "$base/Pictures"],
+            7,
+        )
+        assert c2 && !f2
+        assert idx2.paths.contains("$base/Pictures/b.png")
+    }
+}

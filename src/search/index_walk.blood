@@ -121,11 +121,83 @@ pub fn SearchIndex.upsert_path(mut idx: SearchIndex, abs_path: str, home: str, r
     idx_upsert_cached(mut idx, abs_path, home, root, max_depth, mut cache)
 }
 
+priv fn idx_is_win_like(path: str) -> bool {
+    std.os.windows() || is_win_drive_prefix(path) || is_win_unc_path(path)
+}
+
+priv fn idx_normalize_root_one(raw: str) -> str {
+    let trimmed = trim_trailing_slash(raw)
+    if trimmed.len() == 0 { return "" }
+    let norm = if idx_is_win_like(trimmed) {
+        std.path.normalize_in(std.path.PathFlavor.Windows, trimmed)
+    } else {
+        std.path.normalize(trimmed)
+    }
+    trim_trailing_slash(norm)
+}
+
+priv fn idx_roots_equal(a: str, b: str) -> bool {
+    if idx_is_win_like(a) || idx_is_win_like(b) { path_eq_win_trimmed(a, b) } else { a == b }
+}
+
+/// True when walking `parent` already descends into `child`, so keeping `child` separately would
+/// walk the same subtree twice. A child behind a hidden or excluded segment such as `Pictures` is
+/// not covered, so an explicit `--root` for it stays active.
+priv fn idx_root_covers(parent: str, child: str) -> bool {
+    let rel = idx_rel_of(child, parent) ?? return false
+    let rel_norm = if rel.contains("\\") { rel.replace("\\", "/") } else { rel.clone() }
+    let comps: Vec<str> = [part.clone() for part in std.text.split(rel_norm, "/")]
+    if comps.len() == 0 { return false }
+    let depth = comps.len().to_u32()
+    depth < INDEX_MAX_DEPTH && idx_path_allowed(comps, true, depth, INDEX_MAX_DEPTH)
+}
+
+/// Normalizes explicit `--root` folders, drops empty/duplicate entries, and removes child roots
+/// already reached by another listed parent root while preserving first-seen order.
+priv fn idx_normalize_roots(raw_roots: Vec<str>) -> Vec<str> {
+    if raw_roots.len() == 0 { return [] }
+    let dedup: Vec<str> = []
+    for raw in raw_roots {
+        let norm = idx_normalize_root_one(raw)
+        if norm.len() == 0 { continue }
+        let seen = for existing in dedup { if idx_roots_equal(existing, norm) { break true } } else { false }
+        if !seen { dedup.push(norm) }
+    }
+    if dedup.len() <= 1 { return dedup }
+    let out: Vec<str> = []
+    for i: u64 in 0..dedup.len() {
+        let covered = for j: u64 in 0..dedup.len() {
+            if i != j && idx_root_covers(dedup[j], dedup[i]) { break true }
+        } else {
+            false
+        }
+        if !covered { out.push(dedup[i].clone()) }
+    }
+    out
+}
+
+/// Picks the most specific (longest) configured root containing `abs_path`, or `home` when no
+/// explicit roots are configured. Returns `.None` when explicit roots are set and none match.
+priv fn idx_match_root(abs_path: str, roots: Vec<str>, home: str) -> Option<str> {
+    if roots.len() == 0 {
+        return if home.len() > 0 { .Some(home.clone()) } else { .None }
+    }
+    let best: Option<str> = .None
+    let best_len: u64 = 0
+    for r in roots {
+        if r.len() > best_len && (idx_rel_of(abs_path, r) is .Some) {
+            best_len = r.len()
+            best = .Some(r.clone())
+        }
+    }
+    best
+}
+
 /// Applies a C watcher delta: U path upserts, D path tombstones, F asks for a full rescan.
-pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, custom_root: str, max_depth: u32) -> (bool, bool) needs { std.sys.Fs } {
+pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, custom_roots: Vec<str>, max_depth: u32) -> (bool, bool) needs { std.sys.Fs } {
     let changed = false
     let needs_full = false
-    let root = if custom_root.len() > 0 { custom_root.clone() } else { home.clone() }
+    let roots = idx_normalize_roots(custom_roots)
     let cache = ParentDirCache {}
     let saw_upsert = false
     for raw_line in std.text.split(raw, "\n") {
@@ -136,13 +208,15 @@ pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, cu
             needs_full = true
         } else if cols.len() >= 2 && cols[1].len() > 0 {
             if cols[0] == "U" {
-                let ok = if !saw_upsert && (std.text.find_byte_from(raw, raw_line.len() + 1, |b: u8| -> bool { b == 'U' }) is .None) {
-                    SearchIndex.upsert_path(mut idx, cols[1], home, root, max_depth)
-                } else {
-                    idx_upsert_cached(mut idx, cols[1], home, root, max_depth, mut cache)
+                if idx_match_root(cols[1], roots, home) is .Some(root) {
+                    let ok = if !saw_upsert && (std.text.find_byte_from(raw, raw_line.len() + 1, |b: u8| -> bool { b == 'U' }) is .None) {
+                        SearchIndex.upsert_path(mut idx, cols[1], home, root, max_depth)
+                    } else {
+                        idx_upsert_cached(mut idx, cols[1], home, root, max_depth, mut cache)
+                    }
+                    saw_upsert = true
+                    if ok { changed = true }
                 }
-                saw_upsert = true
-                if ok { changed = true }
             } else if cols[0] == "D" {
                 if SearchIndex.remove_path(mut idx, cols[1]) { changed = true }
             }
@@ -243,18 +317,21 @@ priv fn idx_priority_dir(dir: str) -> bool {
 }
 
 /// Files-only SoA indexer (skips .app bundles which live exclusively in CatalogIndex).
-priv fn index_files_soa(home: str, custom_root: str, max_depth: u32, max_entries: u64) -> SearchIndex needs { std.sys.Fs } {
+priv fn index_files_soa(home: str, custom_roots: Vec<str>, max_depth: u32, max_entries: u64) -> SearchIndex needs { std.sys.Fs } {
     let env = if std.os.windows() { WinEnv.from_home(home) } else { WinEnv {} }
-    index_files_soa_with_env(home, custom_root, max_depth, max_entries, env)
+    index_files_soa_with_env(home, custom_roots, max_depth, max_entries, env)
 }
 
 /// Files-only SoA indexer accepting a captured `WinEnv` so callers with `std.sys.Env` honor
 /// redirected `SWITCHBLADE_KNOWN_*` and `OneDrive*` roots on Windows.
-priv fn index_files_soa_with_env(home: str, custom_root: str, max_depth: u32, max_entries: u64, win_env: WinEnv) -> SearchIndex needs { std.sys.Fs } {
+priv fn index_files_soa_with_env(home: str, custom_roots: Vec<str>, max_depth: u32, max_entries: u64, win_env: WinEnv) -> SearchIndex needs { std.sys.Fs } {
     let idx = idx_new_index(std.num.min(max_entries, 4096))
     let queue: Vec<WalkNode> = Vec.with_capacity(512)
-    if custom_root.len() > 0 {
-        queue.push(WalkNode { dir: trim_trailing_slash(custom_root), depth: 0 })
+    let roots = idx_normalize_roots(custom_roots)
+    if roots.len() > 0 {
+        for r in roots {
+            queue.push(WalkNode { dir: r.clone(), depth: 0 })
+        }
         idx_drain_walk(mut idx, mut queue, home, max_depth, max_entries, [])
     } else if home.len() > 0 {
         let base_home = trim_trailing_slash(home)

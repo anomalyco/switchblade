@@ -321,16 +321,61 @@ void sb_watch_app_dirs_init(LinuxWatch *w) {
 // ============================================================================
 // Bounded home walk: non-hidden, non-symlink, non-bundle, non-excluded dirs only
 // ============================================================================
-static void walk_dir(LinuxWatch *w, const char *path, int depth) {
-    if (depth > WL_WATCH_DEPTH || w->live_file_watches >= WL_MAX_FILE_WATCHES) return;
-    int err = 0;
-    bool added = false;
-    if (watch_add(w, path, WATCH_FILE_DIR, -1, depth, file_dir_mask(), &err, &added) < 0) return;
-    (void)added;
-    if (depth >= WL_WATCH_DEPTH) return;
+void sb_watch_free_roots(LinuxWatch *w) {
+    if (!w) return;
+    for (int i = 0; i < w->root_count; i++) free(w->roots[i]);
+    free(w->roots);
+    w->roots = NULL;
+    w->root_count = 0;
+}
 
+static bool watch_push_root(LinuxWatch *w, const uint8_t *src, size_t len, int *cap) {
+    while (len > 1u && src[len - 1u] == (uint8_t)'/') len--;
+    if (len == 0u || len >= WL_PATH_CAP) return true;
+    if (w->root_count == *cap) {
+        int next = *cap > 0 ? (*cap * 2) : 4;
+        char **grown = (char **)realloc(w->roots, (size_t)next * sizeof(char *));
+        if (!grown) return false;
+        w->roots = grown;
+        *cap = next;
+    }
+    char *copy = (char *)malloc(len + 1u);
+    if (!copy) return false;
+    memcpy(copy, src, len);
+    copy[len] = 0;
+    w->roots[w->root_count++] = copy;
+    return true;
+}
+
+bool sb_watch_set_roots(LinuxWatch *w, const uint8_t *custom_root, uint64_t root_len) {
+    sb_watch_free_roots(w);
+    int cap = 0;
+    if (custom_root && root_len > 0u) {
+        uint64_t off = 0u;
+        while (off < root_len) {
+            const uint8_t *nul = (const uint8_t *)memchr(custom_root + off, 0, (size_t)(root_len - off));
+            uint64_t slen = nul ? (uint64_t)(nul - (custom_root + off)) : (root_len - off);
+            if (slen > 0u && !watch_push_root(w, custom_root + off, (size_t)slen, &cap)) {
+                sb_watch_free_roots(w);
+                return false;
+            }
+            off += slen + (nul ? 1u : 0u);
+        }
+        return true;
+    }
+    if (w->home[0]) {
+        return watch_push_root(w, (const uint8_t *)w->home, strlen(w->home), &cap);
+    }
+    return true;
+}
+
+static void walk_dir(LinuxWatch *w, const char *path, int depth);
+
+static void walk_dir_children(LinuxWatch *w, const char *path, int depth) {
+    if (depth >= WL_WATCH_DEPTH || w->live_file_watches >= WL_MAX_FILE_WATCHES) return;
     DIR *d = opendir(path);
     if (!d) return;
+    const char *prefix = (path[0] == '/' && path[1] == 0) ? "" : path;
     struct dirent *de;
     while ((de = readdir(d)) != NULL && w->live_file_watches < WL_MAX_FILE_WATCHES) {
         const char *nm = de->d_name;
@@ -339,7 +384,7 @@ static void walk_dir(LinuxWatch *w, const char *path, int depth) {
         if (is_excluded_dir(nm)) continue;
         if (is_bundle_name(nm)) continue;
         char child[WL_PATH_CAP];
-        int cl = snprintf(child, sizeof(child), "%s/%s", path, nm);
+        int cl = snprintf(child, sizeof(child), "%s/%s", prefix, nm);
         if (cl <= 0 || (size_t)cl >= sizeof(child)) continue;
         struct stat st;
         if (lstat(child, &st) != 0 || !S_ISDIR(st.st_mode)) continue; /* lstat skips symlinks */
@@ -348,9 +393,33 @@ static void walk_dir(LinuxWatch *w, const char *path, int depth) {
     closedir(d);
 }
 
+static void walk_dir(LinuxWatch *w, const char *path, int depth) {
+    if (depth > WL_WATCH_DEPTH || w->live_file_watches >= WL_MAX_FILE_WATCHES) return;
+    int err = 0;
+    bool added = false;
+    if (watch_add(w, path, WATCH_FILE_DIR, -1, depth, file_dir_mask(), &err, &added) < 0) return;
+    (void)added;
+    walk_dir_children(w, path, depth);
+}
+
 void sb_watch_walk_root(LinuxWatch *w) {
-    if (!w->root[0]) return;
-    walk_dir(w, w->root, 0);
+    if (w->root_count <= 0 || !w->roots) return;
+    bool *attached = (bool *)calloc((size_t)w->root_count, sizeof(bool));
+    if (!attached) return;
+    // Attach every explicit root at depth 0 before descending so one large tree
+    // cannot exhaust the watch budget before later roots get a top-level watch.
+    for (int i = 0; i < w->root_count && w->live_file_watches < WL_MAX_FILE_WATCHES; i++) {
+        if (!w->roots[i] || !w->roots[i][0]) continue;
+        int err = 0;
+        bool added = false;
+        if (watch_add(w, w->roots[i], WATCH_FILE_DIR, -1, 0, file_dir_mask(), &err, &added) >= 0) {
+            attached[i] = true;
+        }
+    }
+    for (int i = 0; i < w->root_count && w->live_file_watches < WL_MAX_FILE_WATCHES; i++) {
+        if (attached[i]) walk_dir_children(w, w->roots[i], 0);
+    }
+    free(attached);
 }
 
 // ============================================================================

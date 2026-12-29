@@ -677,7 +677,7 @@ priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switc
     if opts.has_motion_trace {
         provide { AppDemo } { run_motion_trace(opts.motion_trace_target) }
     } else if opts.has_explain {
-        run_explain(user_home, opts.custom_root, opts.explain_query)
+        run_explain(user_home, host_resolve_custom_roots(opts.custom_roots), opts.explain_query)
     } else if opts.bench_screens || opts.bench_json || (opts.bench_summon && !opts.bench) {
         provide { AppDemo } { run_benchmarks_cli(opts, user_home) }
     } else if opts.bench {

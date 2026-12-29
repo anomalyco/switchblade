@@ -22,6 +22,30 @@ priv fn host_resolve_custom_root(raw: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.resolve(raw) ?? raw.clone()
 }
 
+/// Resolve, normalize, and deduplicate repeated `--root` folders for indexing and watching.
+priv fn host_resolve_custom_roots(raw_roots: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let resolved: Vec<str> = []
+    for raw in raw_roots {
+        if raw.len() == 0 { continue }
+        resolved.push(host_resolve_custom_root(raw))
+    }
+    idx_normalize_roots(resolved)
+}
+
+/// Encode zero or more custom roots for the native `watch_start` ABI: empty for default home,
+/// the bare path for a single root, and NUL-separated UTF-8 paths for multiple roots.
+priv fn encode_watch_roots(roots: Vec<str>) -> str {
+    if roots.len() == 0 { return "" }
+    if roots.len() == 1 { return roots[0].clone() }
+    let buf = std.bytes.Bytes.new()
+    for r in roots {
+        if r.len() == 0 { continue }
+        if !buf.is_empty() { buf.push_byte(0) }
+        buf.push_str(r)
+    }
+    bytes_into_str(buf)
+}
+
 /// A well-formed packaged-app spec: `shell:AppsFolder\<PackageFamilyName>!<AppId>` with exactly
 /// one `!`, the package-family `_`, and only the characters Windows app ids use.
 priv fn windows_store_app_spec_ok(spec: str) -> bool {
@@ -55,8 +79,8 @@ priv fn host_scan_apps_catalog(home: str) -> CatalogIndex needs { Apps } {
     host_scan_apps_catalog_for(home, home)
 }
 
-priv fn host_watch_start_for(host: HostHandle, store_home: str, user_home: str, custom_root: str) -> bool needs { Apps } {
-    Apps.watch_start(host, store_home, user_home, custom_root)
+priv fn host_watch_start_for(host: HostHandle, store_home: str, user_home: str, custom_roots: Vec<str>) -> bool needs { Apps } {
+    Apps.watch_start(host, store_home, user_home, encode_watch_roots(custom_roots))
 }
 
 priv fn host_watch_stop(host: HostHandle) needs { Apps } {

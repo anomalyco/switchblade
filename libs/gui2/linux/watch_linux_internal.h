@@ -61,7 +61,8 @@ typedef struct {
 
     uint64_t  host;
     char      home[WL_PATH_CAP];
-    char      root[WL_PATH_CAP];
+    char    **roots;
+    int       root_count;
     char      cache_path[WL_PATH_CAP];
 
     char      app_dir[WL_APP_DIRS][WL_PATH_CAP];
@@ -100,5 +101,7 @@ typedef struct {
 
 void sb_watch_app_dirs_init(LinuxWatch *w);
 void sb_watch_app_attach(LinuxWatch *w, int i);
+bool sb_watch_set_roots(LinuxWatch *w, const uint8_t *custom_root, uint64_t root_len);
+void sb_watch_free_roots(LinuxWatch *w);
 void sb_watch_walk_root(LinuxWatch *w);
 void sb_watch_read_events(LinuxWatch *w);
