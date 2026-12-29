@@ -12,6 +12,7 @@ pub service Apps {
     fn quit_status(target: str, request: Option<AppLifecycleVerb>) -> QuitStatus
     fn lifecycle(path_or_bid: str, verb: AppLifecycleVerb) -> bool
     fn unhide(path_or_bid: str) -> bool
+    fn focus_existing(path: str) -> bool
     fn apps_for_file_raw(path: str) -> str
     fn open_file_with(file_path: str, app_path: str) -> bool
     fn watch_start(host: HostHandle, store_home: str, user_home: str, custom_root: str) -> bool
@@ -76,6 +77,12 @@ pub layer Apps.Live: Apps needs { switchblade_host.DesktopHost } {
         switchblade_host.DesktopHost.app_lifecycle(b.view_of(), switchblade_host.APP_OP_UNHIDE) > 0
     }
 
+    fn focus_existing(path: str) -> bool {
+        if path.len() == 0 { return false }
+        let b = std.bytes.of_str(path)
+        switchblade_host.DesktopHost.app_lifecycle(b.view_of(), switchblade_host.APP_OP_FOCUS) > 0
+    }
+
     fn apps_for_file_raw(path: str) -> str {
         if path.len() == 0 { "" } else { HostReadOp.AppsForFile.read_arg(0, path) }
     }
@@ -115,6 +122,7 @@ pub layer Apps.Demo: Apps {
     fn quit_status(target: str, request: Option<AppLifecycleVerb>) -> QuitStatus { let _ = target; let _ = request; .Exited }
     fn lifecycle(path_or_bid: str, verb: AppLifecycleVerb) -> bool { let _ = path_or_bid; let _ = verb; true }
     fn unhide(path_or_bid: str) -> bool { let _ = path_or_bid; true }
+    fn focus_existing(path: str) -> bool { let _ = path; false }
     fn apps_for_file_raw(path: str) -> str { let _ = path; "" }
     fn open_file_with(file_path: str, app_path: str) -> bool { let _ = file_path; let _ = app_path; true }
     fn watch_start(host: HostHandle, store_home: str, user_home: str, custom_root: str) -> bool { let _ = host; let _ = store_home; let _ = user_home; let _ = custom_root; false }

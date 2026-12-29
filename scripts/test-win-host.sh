@@ -83,4 +83,10 @@ echo "=== apps_win_test (apps_win + watch_win, headless) ==="
 "$CC" "${CFLAGS[@]}" -DAPPS_WIN_TEST_HOOKS -DWATCH_WIN_TEST_HOOKS -DSB_APPS_OWNS_LAUNCHERS tests/apps_win_test.c libs/switchblade_host/win/apps_win.c libs/switchblade_host/win/watch_win.c -o "$WORK/apps_win_test.exe" -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -luser32 -ladvapi32 -liphlpapi -ldwmapi -lversion -lws2_32
 "$WORK/apps_win_test.exe"
 
-echo "test-win-host.sh: all 10 suites passed"
+echo "=== app_focus_win_test (app_focus_win.h + windows_win, headless) ==="
+"$CC" "${CFLAGS[@]}" tests/app_focus_win_test.c libs/switchblade_host/win/windows_win.c \
+  -o "$WORK/app_focus_win_test.exe" \
+  -ldwmapi -luser32 -lversion -lshell32 -lole32
+"$WORK/app_focus_win_test.exe"
+
+echo "test-win-host.sh: all 11 suites passed"

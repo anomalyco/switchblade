@@ -25,6 +25,8 @@ pub const APP_OP_TRACK_FORCE_QUIT: u64 = 7
 pub const APP_OP_QUIT_STATUS: u64 = 8
 /// Hide the target app only when it is frontmost with an on-screen window (macOS; 0 elsewhere).
 pub const APP_OP_HIDE_IF_FRONTMOST: u64 = 9
+/// Focus (and restore if minimized) an existing eligible window of the app; Windows-only (0 elsewhere).
+pub const APP_OP_FOCUS: u64 = 10
 
 /// `DesktopHost.system_command` operation codes, mirroring the `SWITCHBLADE_SYS_OP_*` C defines.
 pub const SYS_OP_KEEP_AWAKE_STATUS: u64 = 1

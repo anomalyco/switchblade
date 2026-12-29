@@ -1,0 +1,273 @@
+/// Regression tests for the Windows-only "Focus Existing App Window" setting (#352):
+/// persistence, Settings UI gating/toggle, `ctl config`, Root launch, app hotkeys, and Ctrl+K "New Window".
+namespace switchblade
+
+priv fn fe_app_row(title: str, path: str, running: bool) -> DisplayRow {
+    DisplayRow {
+        kind: DisplayRowKind.App,
+        title: title.clone(),
+        subtitle: "",
+        kind_label: "Application",
+        copy_text: path.clone(),
+        uri_key: "app:$path",
+        is_running: running,
+    }
+}
+
+priv fn fe_has_action(acts: Vec<RowAction>, kind: RowActionKind) -> bool {
+    for a in acts { if a.kind == kind { return true } }
+    false
+}
+
+priv fn fe_has_setting(rows: Vec<SettingRow>, want: SettingRow) -> bool {
+    for r in rows { if r == want { return true } }
+    false
+}
+
+test "focus_existing_window defaults to false, round-trips through TSV, and is Windows-only" {
+    let o = OverrideStore.new()
+    assert !o.focus_existing_window && !o.focus_existing_window_set
+    assert !app_focus_existing_enabled(Platform.Windows, o)
+    let enc0 = OverrideStore.encode_tsv(o)
+    assert !std.text.contains(enc0, "FW\t")
+
+    o.focus_existing_window = true
+    o.focus_existing_window_set = true
+    assert app_focus_existing_enabled(Platform.Windows, o)
+    assert !app_focus_existing_enabled(Platform.MacOS, o)
+    assert !app_focus_existing_enabled(Platform.Linux, o)
+
+    let enc_on = OverrideStore.encode_tsv(o)
+    assert std.text.contains(enc_on, "FW\t1\n")
+    let dec_on = OverrideStore.decode_tsv(enc_on)
+    assert dec_on.focus_existing_window && dec_on.focus_existing_window_set
+
+    o.focus_existing_window = false
+    let enc_off = OverrideStore.encode_tsv(o)
+    assert std.text.contains(enc_off, "FW\t0\n")
+    let dec_off = OverrideStore.decode_tsv(enc_off)
+    assert !dec_off.focus_existing_window && dec_off.focus_existing_window_set
+}
+
+test "Focus Existing App Window appears only in Windows General settings, toggles, and works in ctl config" {
+    assert SettingRow.FocusExistingWindow.support() == PlatformSupport.WindowsOnly
+    assert SettingRow.FocusExistingWindow.section() == SettingsSection.General
+    assert SettingRow.FocusExistingWindow.slug() == "focus_existing_window"
+    assert !SettingRow.FocusExistingWindow.cycles()
+    assert settings_enter_label(SettingRow.FocusExistingWindow) == "Toggle"
+
+    let win_gen = settings_active_rows(SettingsSection.General, "", Platform.Windows)
+    assert fe_has_setting(win_gen, SettingRow.FocusExistingWindow)
+    assert !fe_has_setting(settings_visible_rows_for("", Platform.MacOS), SettingRow.FocusExistingWindow)
+    assert !fe_has_setting(settings_visible_rows_for("", Platform.Linux), SettingRow.FocusExistingWindow)
+    assert fe_has_setting(settings_visible_rows_for("focus existing", Platform.Windows), SettingRow.FocusExistingWindow)
+    assert fe_has_setting(settings_visible_rows_for("running app", Platform.Windows), SettingRow.FocusExistingWindow)
+    assert !fe_has_setting(settings_visible_rows_for("focus existing", Platform.MacOS), SettingRow.FocusExistingWindow)
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Settings, true)
+        st.platform = Platform.Windows
+        st.panel.settings.tab = SettingsSection.General
+
+        let rows = settings_state_rows(st)
+        let at = for i: u64 in 0..rows.len() {
+            if rows[i] == SettingRow.FocusExistingWindow { break i }
+        } else { rows.len() }
+        assert at < rows.len()
+        st.selected = at
+
+        let (role0, _, checked0) = ui_setting_row_state(settings_snapshot(st), SettingRow.FocusExistingWindow)
+        assert role0 == UiRole.Switch && checked0 == Option<bool>.Some(false)
+
+        app_settings_activate(mut st, mut vs, host, 1000)
+        assert st.overrides.focus_existing_window && st.overrides.focus_existing_window_set
+        assert st.overlay.toast == "Running apps focus existing window"
+        let (_, _, checked1) = ui_setting_row_state(settings_snapshot(st), SettingRow.FocusExistingWindow)
+        assert checked1 == Option<bool>.Some(true)
+
+        app_settings_activate(mut st, mut vs, host, 2000)
+        assert !st.overrides.focus_existing_window && st.overrides.focus_existing_window_set
+        assert st.overlay.toast == "Running apps open again"
+
+        // ctl config get / set / invalid / reset.
+        let got0 = ctl_dispatch_live(mut st, mut vs, host, cfg_test_get_req("focus_existing_window"), 3000)
+        assert ctl_response_is_ok(got0)
+        let d0 = cfg_test_data(got0)
+        assert json_str(d0, "type") == "bool"
+        assert json_str(d0, "platform") == "windows"
+        assert !json_bool(d0, "value", true) && !json_bool(d0, "default", true)
+
+        assert !ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("focus_existing_window", "\"maybe\""), 3100))
+        assert !st.overrides.focus_existing_window
+
+        let set_on = ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("focus_existing_window", "true"), 3200)
+        assert ctl_response_is_ok(set_on) && st.overrides.focus_existing_window && st.overrides.focus_existing_window_set
+        assert json_bool(cfg_test_data(set_on), "changed", false)
+
+        let rst = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("config.reset", CtlConfigResetArgs { key: "focus_existing_window" }), 3300)
+        assert ctl_response_is_ok(rst) && !st.overrides.focus_existing_window && !st.overrides.focus_existing_window_set
+    }
+}
+
+test "Ctrl+K New Window shows only on Windows when focus_existing_window is enabled" {
+    let idx = SearchIndex.from_entries([])
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    let exe_row = fe_app_row("Helium", "C:\\Apps\\Helium\\chrome.exe", true)
+    let stopped_row = fe_app_row("Helium", "C:\\Apps\\Helium\\chrome.exe", false)
+    let pkg_row = fe_app_row("Calculator", "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", true)
+    let self_row = fe_app_row("Switchblade", "C:\\Apps\\Switchblade\\switchblade.exe", true)
+    let quit_row = DisplayRow { app_lifecycle: .Some(AppLifecycleVerb.Quit), ..exe_row.clone() }
+
+    // Default (off): no New Window action; Run as Administrator stays right under Open.
+    let off_acts = build_actions_for_row(exe_row, idx, usage, ov, "", 0, Platform.Windows)
+    assert !fe_has_action(off_acts, RowActionKind.NewWindow)
+    assert off_acts[1].kind is RowActionKind.RunAsAdmin
+
+    // Enabled: New Window sits right after Open (before Run as Administrator) on Windows only.
+    ov.focus_existing_window = true
+    let on_acts = build_actions_for_row(exe_row, idx, usage, ov, "", 0, Platform.Windows)
+    assert on_acts[0].kind is RowActionKind.Open
+    assert on_acts[1].kind is RowActionKind.NewWindow && on_acts[1].title == "New Window"
+    assert on_acts[2].kind is RowActionKind.RunAsAdmin
+
+    assert fe_has_action(build_actions_for_row(stopped_row, idx, usage, ov, "", 0, Platform.Windows), RowActionKind.NewWindow)
+    let pkg_acts = build_actions_for_row(pkg_row, idx, usage, ov, "", 0, Platform.Windows)
+    assert pkg_acts[1].kind is RowActionKind.NewWindow && !fe_has_action(pkg_acts, RowActionKind.RunAsAdmin)
+    assert !fe_has_action(build_actions_for_row(self_row, idx, usage, ov, "", 0, Platform.Windows), RowActionKind.NewWindow)
+    assert !fe_has_action(build_actions_for_row(quit_row, idx, usage, ov, "", 0, Platform.Windows), RowActionKind.NewWindow)
+
+    for plat in [Platform.MacOS, Platform.Linux] {
+        assert !fe_has_action(build_actions_for_row(exe_row, idx, usage, ov, "", 0, plat), RowActionKind.NewWindow)
+    }
+}
+
+test "Root launch, Ctrl+K New Window, and app hotkeys honor focus_existing_window" {
+    provide { std.sys.Host, std.os.Libc, AppsSimStore, AppTest } {
+        provide { Apps.Sim } {
+            let tmp = std.os.temp_dir("/tmp", "sb_focus_existing")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let raw_exe = "$tmp/chrome.exe"
+            std.sys.Fs.write(raw_exe, std.bytes.of_str("stub"))?
+            let exe = std.sys.Fs.resolve(raw_exe) ?? raw_exe
+            let missing = "$tmp/missing.exe"
+            let uri = "app:$exe"
+
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.Windows
+            st.home = ""
+            st.rows = [fe_app_row("Helium", exe, true)]
+            st.selected = 0
+
+            // 1. Setting OFF: launches directly without attempting to focus.
+            st.visible = true
+            AppsSimControl.push_focus_result(true)
+            app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.Open, 1000)
+            assert !st.visible
+            assert AppsSimControl.ops().len() == 0
+            assert AppsSimControl.opened_urls() == [exe.clone()]
+            assert UsageStore.has_item(st.catalog.usage, uri)
+
+            // 2. Setting ON, existing window focused (consumes queued `true`): does NOT launch.
+            st.overrides.focus_existing_window = true
+            st.visible = true
+            app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.Open, 2000)
+            assert !st.visible
+            assert AppsSimControl.ops() == ["focus:$exe"]
+            assert AppsSimControl.opened_urls().len() == 1
+
+            // 3. Setting ON, no existing window / focus returns false: falls back to launch.
+            AppsSimControl.push_focus_result(false)
+            st.visible = true
+            app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.Open, 3000)
+            assert !st.visible
+            assert AppsSimControl.ops().len() == 2
+            assert AppsSimControl.opened_urls().len() == 2
+
+            // 4. Setting ON, focus returns false AND launch fails: stays visible with toast.
+            AppsSimControl.push_focus_result(false)
+            AppsSimControl.set_fail_ops(true)
+            st.visible = true
+            app_clear_toast(mut st)
+            app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.Open, 4000)
+            assert st.visible && st.overlay.toast == "Couldn't launch Helium"
+            assert AppsSimControl.ops().len() == 3
+            assert AppsSimControl.opened_urls().len() == 3
+            AppsSimControl.set_fail_ops(false)
+
+            // 5. Ctrl+K -> "New Window" bypasses focus even when a window would match.
+            AppsSimControl.push_focus_result(true)
+            st.visible = true
+            app_clear_toast(mut st)
+            app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 5000)
+            assert st.overlay.actions.open
+            assert st.overlay.actions.filtered[1].kind is RowActionKind.NewWindow
+            app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 5100)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 5200)
+            assert !st.overlay.actions.open && !st.visible
+            assert AppsSimControl.ops().len() == 3
+            assert AppsSimControl.opened_urls().len() == 4
+
+            // 6. Missing target is rejected before calling focus_existing or open_url.
+            st.rows = [fe_app_row("Gone", missing, false)]
+            st.visible = true
+            app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.Open, 6000)
+            assert st.visible && st.overlay.toast == "Couldn't launch Gone"
+            assert AppsSimControl.ops().len() == 3
+            assert AppsSimControl.opened_urls().len() == 4
+
+            // 7. Non-Windows platform ignores synced focus_existing_window = true.
+            st.rows = [fe_app_row("Helium", exe, true)]
+            st.platform = Platform.MacOS
+            st.visible = true
+            app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.Open, 7000)
+            assert !st.visible
+            assert AppsSimControl.ops().len() == 3
+            assert AppsSimControl.opened_urls().len() == 5
+            st.platform = Platform.Windows
+
+            // 8. App hotkey follows the setting (visible and hidden).
+            OverrideStore.set_hotkey(mut st.overrides, uri, 4, MOD_ALT, "⌥H")
+            // Still has the queued `true` from step 5 -> focuses without launching, hides panel.
+            st.visible = true
+            app_run_custom_hotkey(mut st, mut vs, host, 0, 8000)
+            assert !st.visible
+            assert AppsSimControl.ops().len() == 4
+            assert AppsSimControl.opened_urls().len() == 5
+
+            // Hidden panel, no existing window -> tries focus, then launches.
+            AppsSimControl.push_focus_result(false)
+            app_run_custom_hotkey(mut st, mut vs, host, 0, 8100)
+            assert !st.visible
+            assert AppsSimControl.ops().len() == 5
+            assert AppsSimControl.opened_urls().len() == 6
+
+            // Setting OFF -> hotkey launches directly without calling focus_existing.
+            st.overrides.focus_existing_window = false
+            app_run_custom_hotkey(mut st, mut vs, host, 0, 8200)
+            assert AppsSimControl.ops().len() == 5
+            assert AppsSimControl.opened_urls().len() == 7
+
+            // 9. Demo mode never calls focus_existing or open_url on Root Open or New Window.
+            let demo = test_launcher(ViewMode.Root, true)
+            demo.platform = Platform.Windows
+            demo.overrides.focus_existing_window = true
+            demo.rows = [fe_app_row("Helium", exe, true)]
+            demo.visible = true
+            app_exec_root_action(mut demo, mut vs, host, 0, RowActionKind.Open, 9000)
+            assert !demo.visible
+            demo.visible = true
+            app_exec_root_action(mut demo, mut vs, host, 0, RowActionKind.NewWindow, 9100)
+            assert !demo.visible
+            assert AppsSimControl.ops().len() == 5
+            assert AppsSimControl.opened_urls().len() == 7
+        }
+    }
+
+    provide { Apps.None } { assert !Apps.focus_existing("C:\\Apps\\Helium\\chrome.exe") }
+    provide { Apps.Demo } { assert !Apps.focus_existing("C:\\Apps\\Helium\\chrome.exe") }
+}

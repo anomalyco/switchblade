@@ -172,7 +172,7 @@ test "built-in command titles, Settings tabs and platform-specific row labels le
 }
 
 test "every setting row sits under exactly one tab on each platform and is found by its title from any tab" {
-    for p in [Platform.MacOS, Platform.Linux] {
+    for p in [Platform.MacOS, Platform.Linux, Platform.Windows] {
         let tabs = settings_sections_for(p)
         let reachable: u64 = 0
         for i: u64 in 0..SETTING_ROW_COUNT {
@@ -188,13 +188,13 @@ test "every setting row sits under exactly one tab on each platform and is found
                 assert homes == 1
                 reachable = reachable + 1
                 for sec in tabs {
-                    assert tabs_has_row(settings_active_rows(sec, r.title(), p), r)
+                    assert tabs_has_row(settings_active_rows(sec, r.title_for(p), p), r)
                 }
             } else {
                 assert homes == 0
             }
         }
-        assert reachable == (if p.is_linux() { 35 } else { 52 })
+        assert reachable == (if p.is_linux() { 35 } else if p.is_windows() { 48 } else { 52 })
         assert reachable == settings_visible_rows_for("", p).len()
     }
 }

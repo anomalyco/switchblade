@@ -4,6 +4,7 @@ namespace switchblade
 @derive(Eq, Copy)
 pub enum RowActionKind {
     Open,
+    NewWindow,
     RunAsAdmin,
     OpenWith,
     QuitApp,

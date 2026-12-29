@@ -57,6 +57,7 @@ pub layer Apps.None: Apps {
     fn quit_status(target: str, request: Option<AppLifecycleVerb>) -> QuitStatus { let _ = target; let _ = request; .Failed }
     fn lifecycle(path_or_bid: str, verb: AppLifecycleVerb) -> bool { let _ = path_or_bid; let _ = verb; false }
     fn unhide(path_or_bid: str) -> bool { let _ = path_or_bid; false }
+    fn focus_existing(path: str) -> bool { let _ = path; false }
     fn apps_for_file_raw(path: str) -> str { let _ = path; "" }
     fn open_file_with(file_path: str, app_path: str) -> bool { let _ = file_path; let _ = app_path; false }
     fn watch_start(host: HostHandle, store_home: str, user_home: str, custom_root: str) -> bool { let _ = host; let _ = store_home; let _ = user_home; let _ = custom_root; false }
@@ -271,6 +272,8 @@ priv struct AppsSimState {
     open_with_tsv: str = ""
     quit_queue: Vec<QuitStatus> = []
     quit_idx: u64 = 0
+    focus_queue: Vec<bool> = []
+    focus_idx: u64 = 0
     opened_urls: Vec<str> = []
     ops: Vec<str> = []
     rescan_count: u64 = 0
@@ -290,6 +293,8 @@ pub shareable service AppsSimControl {
     fn get_open_with_tsv() -> str
     fn push_quit_status(status: QuitStatus)
     fn pop_quit_status() -> QuitStatus
+    fn push_focus_result(ok: bool)
+    fn record_focus(path: str) -> bool
     fn record_rescan(discard_cache: bool) -> bool
     fn record_open_url(path: str) -> bool
     fn record_op(entry: str) -> bool
@@ -316,6 +321,18 @@ pub layer AppsSimStore(): AppsSimControl {
         let out: QuitStatus = .Failed
         std.sync.Shared.with_mutex<AppsSimState, ()>(state, { mut st: AppsSimState => if st.quit_idx < st.quit_queue.len() { out = st.quit_queue[st.quit_idx]; st.quit_idx = st.quit_idx + 1 } })
         out
+    }
+    fn push_focus_result(ok: bool) { std.sync.Shared.with_mutex<AppsSimState, ()>(state, { mut st: AppsSimState => st.focus_queue.push(ok) }) }
+    fn record_focus(path: str) -> bool {
+        let ok = false
+        std.sync.Shared.with_mutex<AppsSimState, ()>(state, { mut st: AppsSimState =>
+            st.ops.push("focus:$path")
+            if st.focus_idx < st.focus_queue.len() {
+                ok = st.focus_queue[st.focus_idx]
+                st.focus_idx = st.focus_idx + 1
+            }
+        })
+        ok
     }
     fn record_rescan(discard_cache: bool) -> bool { let ok = false; std.sync.Shared.with_mutex<AppsSimState, ()>(state, { mut st: AppsSimState => if !st.fail_ops { st.rescan_count = st.rescan_count + 1; st.last_discard = discard_cache; ok = true } }); ok }
     fn record_open_url(path: str) -> bool { let ok = false; std.sync.Shared.with_mutex<AppsSimState, ()>(state, { mut st: AppsSimState => st.opened_urls.push(path.clone()); ok = !st.fail_ops }); ok }
@@ -352,6 +369,7 @@ pub layer Apps.Sim: Apps needs { AppsSimControl } {
         AppsSimControl.record_op("$tag:$path_or_bid")
     }
     fn unhide(path_or_bid: str) -> bool { if path_or_bid.len() == 0 { false } else { AppsSimControl.record_op("unhide:$path_or_bid") } }
+    fn focus_existing(path: str) -> bool { if path.len() == 0 { false } else { AppsSimControl.record_focus(path) } }
     fn apps_for_file_raw(path: str) -> str { if path.len() == 0 { "" } else { AppsSimControl.get_open_with_tsv() } }
     fn open_file_with(file_path: str, app_path: str) -> bool { if file_path.len() == 0 || app_path.len() == 0 { false } else { AppsSimControl.record_op("open_with:$file_path:$app_path") } }
     fn watch_start(host: HostHandle, store_home: str, user_home: str, custom_root: str) -> bool { let _ = host; let _ = store_home; let _ = user_home; let _ = custom_root; false }

@@ -71,6 +71,7 @@ settings to follow you, but read the diff before you commit, and know which rows
 | `Z` | UI scale | Yes |
 | `Q`, `QW` | Snippet auto-expand (macOS, Windows) | Yes |
 | `CT` | `⌘Tab` window switcher | Yes |
+| `FW` | Focus an existing window when opening a running app | Yes between Windows PCs (Windows only) |
 | `HK` | Hyperkey: on, which key, Shift, what a quick tap sends | Yes between Macs (macOS only) |
 | `HV` | Toggle app visibility when pressing its global hotkey again | Yes between Macs (macOS only) |
 | `WG` | Window gaps | Yes |

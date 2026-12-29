@@ -202,14 +202,23 @@ priv fn act_app_lifecycle_item(verb: AppLifecycleVerb, primary: bool) -> RowActi
     }
 }
 
-/// Actions for an application row; running apps list Hide and Restart, then Quit and Force Quit last in their section.
-priv fn build_app_actions(is_running: bool) -> Vec<RowAction> {
-    build_app_actions_for(is_running, false)
+@derive(Copy)
+priv struct AppActionOptions {
+    can_new_window: bool = false
+    can_run_as_admin: bool = false
 }
 
-priv fn build_app_actions_for(is_running: bool, can_run_as_admin: bool) -> Vec<RowAction> {
+/// Actions for an application row; running apps list Hide and Restart, then Quit and Force Quit last in their section.
+priv fn build_app_actions(is_running: bool) -> Vec<RowAction> {
+    build_app_actions_for(is_running, AppActionOptions {})
+}
+
+priv fn build_app_actions_for(is_running: bool, opts: AppActionOptions) -> Vec<RowAction> {
     let out: Vec<RowAction> = [act_make(RowActionKind.Open, "Open", "arrow.up.forward.app", "↵")]
-    if can_run_as_admin {
+    if opts.can_new_window {
+        out.push(act_make_kw(RowActionKind.NewWindow, ActionSpec { title: "New Window", symbol: "plus.square.on.square", shortcut: "", keywords: "new window open again launch another instance" }))
+    }
+    if opts.can_run_as_admin {
         out.push(act_make_kw(RowActionKind.RunAsAdmin, ActionSpec { title: "Run as Administrator", symbol: "lock.shield", shortcut: "⌘⇧↵", keywords: "admin administrator elevate elevated uac runas" }))
     }
     if is_running {

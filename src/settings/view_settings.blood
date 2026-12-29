@@ -198,6 +198,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.MenuBarIcon => view_emit_widget_switch(mut vs, cy, s.menu_bar_icon, clip)
         SettingRow.MeetingNotifications => view_emit_widget_switch(mut vs, cy, s.meeting_notifications, clip)
         SettingRow.SnippetsAutoExpand => view_emit_widget_switch(mut vs, cy, s.snippets_auto_expand, clip)
+        SettingRow.FocusExistingWindow => view_emit_widget_switch(mut vs, cy, s.focus_existing_window, clip)
         SettingRow.ClipboardHistory => view_emit_widget_switch(mut vs, cy, s.clip_recording, clip)
         SettingRow.ClipRetention => view_emit_settings_value(mut vs, cy, s.clip_retention, is_sel, clip)
         SettingRow.ClipMaxItems => view_emit_settings_value(mut vs, cy, s.clip_max_items, is_sel, clip)
@@ -262,7 +263,7 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.AiCommandsModel => "Edit"
         SettingRow.SummonHotkey => "Change"
-        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost | SettingRow.LabsGifMode => "Toggle"
+        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.FocusExistingWindow | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost | SettingRow.LabsGifMode => "Toggle"
         SettingRow.CheckUpdates => "Check"
         SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts => "Open"
     }

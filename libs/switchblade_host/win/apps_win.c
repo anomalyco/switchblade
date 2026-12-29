@@ -54,6 +54,8 @@
 #include <string.h>
 #include <wchar.h>
 
+#include "app_focus_win.h"
+
 // switchblade_host/host.blood APP_OP_* and menu event codes.
 #define SB_APP_OP_QUIT       1u
 #define SB_APP_OP_FORCE_QUIT 2u
@@ -63,6 +65,7 @@
 #define SB_APP_OP_TRACK_QUIT 6u
 #define SB_APP_OP_TRACK_FORCE_QUIT 7u
 #define SB_APP_OP_QUIT_STATUS 8u
+#define SB_APP_OP_FOCUS      10u
 #define SB_EV_MENU           9u
 #define SB_MENU_UNINSTALL_SCAN_READY 322
 #define SB_MENU_UNINSTALL_DONE       323
@@ -3184,9 +3187,121 @@ static bool sb_has_cabinet_window(DWORD pid) {
     return c.found;
 }
 
+#ifdef APPS_WIN_TEST_HOOKS
+// Standalone host_win_test and apps_win_test do not link windows_win.c; tests inject a mock hook.
+static int (*g_sb_test_focus_app_cb)(const SbFocusTarget *target) = NULL;
+static int sb_focus_app_window(const SbFocusTarget *target) {
+    return g_sb_test_focus_app_cb ? g_sb_test_focus_app_cb(target) : 0;
+}
+#else
+extern int switchblade_win_focus_app_window(const SbFocusTarget *target);
+static int sb_focus_app_window(const SbFocusTarget *target) {
+    return switchblade_win_focus_app_window(target);
+}
+#endif
+
+static bool sb_focus_headless(void) {
+    wchar_t v[8] = {0};
+    DWORD n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    return n > 0u && v[0] != 0 && wcscmp(v, L"0") != 0;
+}
+
+// Resolve a launch spec (`.exe`, `.lnk`, or `shell:AppsFolder\<AUMID>`) into a strict focus target.
+// Never falls back to bare process-name matching, and rejects parameterized shortcuts, URIs,
+// non-`.exe` targets, Switchblade itself, and protected system processes (except File Explorer,
+// which is restricted to CabinetWClass/ExploreWClass folder windows).
+static bool sb_focus_resolve_spec(const wchar_t *raw_spec, SbFocusTarget *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    wchar_t spec[SB_WPATH];
+    if (!sb_focus_copy_trimmed(spec, SB_WPATH, raw_spec) || !spec[0]) return false;
+
+    if (_wcsnicmp(spec, L"shell:AppsFolder\\", 17) == 0) {
+        if (!sb_looks_like_aumid(spec)) return false;
+        return sb_focus_copy_trimmed(out->aumid, SB_FOCUS_WAUMID, spec + 17) && out->aumid[0] != 0;
+    }
+    if (sb_has_uri_scheme_w(spec)) return false;
+    if (sb_looks_like_aumid(spec)) {
+        return sb_focus_copy_trimmed(out->aumid, SB_FOCUS_WAUMID, spec) && out->aumid[0] != 0;
+    }
+
+    sb_normalize_slashes(spec);
+    if (sb_ends_i(spec, L".lnk")) {
+        if (!sb_path_exists_w(spec) || sb_path_isdir_w(spec)) return false;
+        SbLink link;
+        if (!sb_resolve_lnk_auto(spec, &link)) return false;
+
+        wchar_t squirrel_exe[SB_WPATH] = {0};
+        bool is_squirrel_args = false;
+        if (link.target[0] && link.args[0]) {
+            wchar_t proc_exe[SB_WNAME] = {0};
+            if (sb_squirrel_extract_exe(link.args, proc_exe, SB_WNAME)) {
+                is_squirrel_args = true;
+                if (sb_focus_squirrel_args_bare(link.args)) {
+                    (void)sb_squirrel_resolve_exe(link.target, proc_exe, squirrel_exe, SB_WPATH);
+                }
+            }
+        }
+
+        wchar_t explorer_exe[SB_WPATH] = {0};
+        if (!link.target[0] && sb_focus_eq_i(link.aumid, L"Microsoft.Windows.Explorer")) {
+            wchar_t windir[MAX_PATH] = {0};
+            UINT wn = GetWindowsDirectoryW(windir, MAX_PATH);
+            if (wn > 0u && wn < MAX_PATH) {
+                (void)sb_join_w(explorer_exe, SB_WPATH, windir, L"explorer.exe");
+            }
+        }
+
+        if (!sb_focus_target_from_link(link.target, link.args, link.aumid,
+                                       sb_looks_like_aumid(link.aumid),
+                                       squirrel_exe, is_squirrel_args, explorer_exe, out)) {
+            return false;
+        }
+        if (out->exe[0] && (!sb_path_exists_w(out->exe) || sb_path_isdir_w(out->exe))) {
+            memset(out, 0, sizeof(*out));
+            return false;
+        }
+    } else {
+        if (!sb_focus_norm_exe_path(spec, out->exe, SB_FOCUS_WPATH)) return false;
+        if (!sb_path_exists_w(out->exe) || sb_path_isdir_w(out->exe)) {
+            memset(out, 0, sizeof(*out));
+            return false;
+        }
+        out->cabinet_only = sb_focus_is_explorer_exe(out->exe);
+    }
+
+    if (out->exe[0]) {
+        wchar_t self_raw[SB_WPATH] = {0};
+        wchar_t self_norm[SB_FOCUS_WPATH] = {0};
+        DWORD sn = GetModuleFileNameW(NULL, self_raw, (DWORD)SB_WPATH);
+        if (sn > 0u && sn < (DWORD)SB_WPATH &&
+            sb_focus_norm_exe_path(self_raw, self_norm, SB_FOCUS_WPATH) &&
+            sb_focus_eq_i(self_norm, out->exe)) {
+            memset(out, 0, sizeof(*out));
+            return false;
+        }
+        if (sb_focus_is_skip_exe(out->exe) ||
+            (sb_is_protected_process_name(out->exe) && !sb_is_explorer_name(out->exe))) {
+            memset(out, 0, sizeof(*out));
+            return false;
+        }
+    }
+    return sb_focus_target_valid(out);
+}
+
 int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, uint64_t op) {
-    if (!sb_valid_utf8_arg(path_or_bid, len, 2048u)) return 0;
-    if (op < SB_APP_OP_QUIT || op > SB_APP_OP_QUIT_STATUS) return 0;
+    if (op < SB_APP_OP_QUIT || (op > SB_APP_OP_QUIT_STATUS && op != SB_APP_OP_FOCUS)) return 0;
+    if (!sb_valid_utf8_arg(path_or_bid, len, op == SB_APP_OP_FOCUS ? 4096u : 2048u)) return 0;
+    if (op == SB_APP_OP_FOCUS) {
+        if (sb_focus_headless()) return 0;
+        wchar_t *raw = sb_wide_alloc(path_or_bid, len);
+        if (!raw) return 0;
+        SbFocusTarget target;
+        bool ok = sb_focus_resolve_spec(raw, &target);
+        free(raw);
+        if (!ok) return 0;
+        return sb_focus_app_window(&target) ? 1 : 0;
+    }
     static uint8_t quit_spec[2048];
     static size_t quit_len, quit_count, quit_cap;
     static SbQuitEntry *quitting = NULL;
@@ -4267,5 +4382,11 @@ bool sb_apps_win_test_hidden_has(HWND h) { return sb_hidden_has(h); }
 bool sb_apps_win_test_hidden_remove(HWND h) { return sb_hidden_remove(h); }
 bool sb_apps_win_test_assoc_key(const wchar_t *file, wchar_t *out, size_t cap, bool *is_dir) {
     return sb_assoc_key_w(file, out, cap, is_dir);
+}
+bool sb_apps_win_test_focus_resolve_spec(const wchar_t *spec, SbFocusTarget *out) {
+    return sb_focus_resolve_spec(spec, out);
+}
+void sb_apps_win_test_set_focus_cb(int (*cb)(const SbFocusTarget *target)) {
+    g_sb_test_focus_app_cb = cb;
 }
 #endif

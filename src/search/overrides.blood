@@ -131,6 +131,9 @@ pub struct OverrideStore {
     /// Opt-in Cmd+Tab / Cmd+` window switcher interception (default false).
     pub cmd_tab_switcher: bool = false
     pub cmd_tab_switcher_set: bool = false
+    /// Windows-only opt-in: focus a running app's existing window instead of opening it again (`FW` row).
+    pub focus_existing_window: bool = false
+    pub focus_existing_window_set: bool = false
     /// Hyperkey: a key held as ⌃⌥⌘ (`HK` row once changed from the defaults).
     pub hyperkey: HyperkeyConfig = HyperkeyConfig {}
     /// Hide the frontmost app when pressing its global hotkey again (`HV` row only when true).
@@ -193,6 +196,11 @@ pub struct OverrideStore {
     /// Settings › Search › Fallback Commands, in order (`FB` rows once changed from Google, GitHub).
     pub fallbacks: Vec<str> = []
     pub fallbacks_set: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn app_focus_existing_enabled(platform: Platform, overrides: OverrideStore) -> bool {
+    platform.is_windows() && overrides.focus_existing_window
 }
 
 pub fn OverrideStore.new_unseeded() -> OverrideStore {

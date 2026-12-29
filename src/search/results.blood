@@ -647,6 +647,11 @@ priv fn row_can_run_as_admin(row: DisplayRow, platform: Platform) -> bool {
     platform.is_windows() && row.kind is DisplayRowKind.App && row.app_lifecycle is .None && is_win_runas_target(row.copy_text)
 }
 
+/// True when `row` is a plain external Windows app row while Focus Existing App Window is enabled.
+priv fn row_can_open_new_window(row: DisplayRow, platform: Platform, overrides: OverrideStore) -> bool {
+    app_focus_existing_enabled(platform, overrides) && row.kind is DisplayRowKind.App && row.app_lifecycle is .None && !app_path_is_self(row.copy_text, row.title)
+}
+
 /// Whether ⌘P can pin `row`: an app, file or command Root can find again, not an answer or a live result.
 @budget(max_heap_allocs: 0)
 priv fn row_can_pin(row: DisplayRow) -> bool {
@@ -671,7 +676,7 @@ priv fn build_actions_for_row(
     let base = match row.kind {
         DisplayRowKind.App => match row.app_lifecycle {
             .Some(verb) => build_app_lifecycle_row_actions(verb)
-            .None => build_app_actions_for(row.is_running && !app_path_is_self(row.copy_text, row.title), row_can_run_as_admin(row, platform))
+            .None => build_app_actions_for(row.is_running && !app_path_is_self(row.copy_text, row.title), AppActionOptions { can_new_window: row_can_open_new_window(row, platform, overrides), can_run_as_admin: row_can_run_as_admin(row, platform) })
         }
         DisplayRowKind.Entry => {
             let kind = if row.entry_id.raw.to_u64() < idx.entries.len() { idx.entries[row.entry_id.raw.to_u64()].kind } else { EntryKind.File }

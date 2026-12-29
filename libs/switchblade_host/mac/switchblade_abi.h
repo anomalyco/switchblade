@@ -198,6 +198,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_APP_OP_QUIT_STATUS 8u
 // Hide the target app only when it is frontmost with an on-screen window (1 = hide sent, 0 = otherwise).
 #define SWITCHBLADE_APP_OP_HIDE_IF_FRONTMOST 9u
+// Focus an existing eligible window of the app (Windows; 1 focused, 0 not found / unsupported).
+#define SWITCHBLADE_APP_OP_FOCUS      10u
 
 // Window switcher operations for switchblade_mac_windows_action.
 #define SWITCHBLADE_WIN_OP_FOCUS      1u

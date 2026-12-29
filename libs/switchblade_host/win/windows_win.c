@@ -1,4 +1,4 @@
-// libs: dwmapi.lib user32.lib version.lib
+// libs: dwmapi.lib user32.lib version.lib shell32.lib ole32.lib
 // Windows window switcher (WINS_V1), monitor geometry and native window placement.
 //
 // Real symbols: switchblade_mac_windows_request / windows_read / windows_action,
@@ -13,10 +13,13 @@
 // with a non-destructive, row-aligned read, mirroring G2TsvSlot from the macOS shim.
 
 #define WIN32_LEAN_AND_MEAN 1
+#define COBJMACROS
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <appmodel.h>
 #include <dwmapi.h>
+#include <propsys.h>
+#include <shellapi.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -24,12 +27,14 @@
 #include <string.h>
 #include <wchar.h>
 
+#include "app_focus_win.h"
 #include "switchblade_abi.h"
 
 // libs/ui/win/shell_win.c (the Windows WindowHost): queues a HostEvent for the Blood event loop.
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 // libs/switchblade_host/win/panel_win.c: prevents the next panel hide from restoring the old window.
 extern void switchblade_win_suppress_focus_restore(void);
+extern void switchblade_win_clear_focus_restore_suppression(void);
 HWND switchblade_win_previous_window(void);
 
 #define WINS_MAX_BYTES       (128u * 1024u)
@@ -705,6 +710,135 @@ uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pi
     }
     CloseHandle(t);
     return 1u;
+}
+
+// PKEY_AppUserModel_ID ({9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5) and IID_IPropertyStore kept
+// local so windows_win.c neither pulls in initguid.h (already in apps_win.c) nor breaks standalone
+// links.
+static const PROPERTYKEY k_win_pkey_aumid = {
+    { 0x9F4C2855u, 0x9F79u, 0x4B39u, { 0xA8u, 0xD0u, 0xE1u, 0xD4u, 0x2Du, 0xE1u, 0xD5u, 0xF3u } },
+    5u
+};
+static const IID k_win_iid_prop_store = {
+    0x886D8EEBu, 0x8CF2u, 0x4446u, { 0x8Du, 0x02u, 0xCDu, 0xBAu, 0x1Du, 0xBDu, 0xCFu, 0x99u }
+};
+
+static void win_read_window_aumid(HWND hwnd, wchar_t *out, size_t cap) {
+    if (!out || cap == 0u) return;
+    out[0] = 0;
+    if (!hwnd || IsHungAppWindow(hwnd)) return;
+    IPropertyStore *ps = NULL;
+    if (FAILED(SHGetPropertyStoreForWindow(hwnd, &k_win_iid_prop_store, (void **)&ps)) || !ps) return;
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    if (SUCCEEDED(IPropertyStore_GetValue(ps, &k_win_pkey_aumid, &pv))) {
+        if (pv.vt == VT_LPWSTR && pv.pwszVal && pv.pwszVal[0]) {
+            win_wcopy(out, cap, pv.pwszVal);
+            win_trim(out);
+        }
+        PropVariantClear(&pv);
+    }
+    IPropertyStore_Release(ps);
+}
+
+typedef struct {
+    const SbFocusTarget *target;
+    DWORD                self_pid;
+    SbFocusPick          pick;
+} WinAppFocusCtx;
+
+static BOOL CALLBACK win_app_focus_cb(HWND hwnd, LPARAM lp) {
+    WinAppFocusCtx *c = (WinAppFocusCtx *)lp;
+    DWORD pid = 0u;
+    if (!win_is_candidate(hwnd, c->self_pid, &pid)) return TRUE;
+    if (IsHungAppWindow(hwnd)) return TRUE;
+
+    wchar_t cls[64];
+    cls[0] = 0;
+    (void)GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0])));
+    bool is_cabinet = sb_focus_is_cabinet_class(cls);
+    if (c->target->cabinet_only && !is_cabinet) return TRUE;
+
+    // Cross-process GetWindowTextW reads the cached caption without sending WM_GETTEXT.
+    wchar_t title[256];
+    title[0] = 0;
+    (void)GetWindowTextW(hwnd, title, (int)(sizeof(title) / sizeof(title[0])));
+    win_trim(title);
+    if (!title[0]) return TRUE;
+
+    wchar_t exe[SB_FOCUS_WPATH];
+    wchar_t proc_aumid[SB_FOCUS_WAUMID];
+    wchar_t win_aumid[SB_FOCUS_WAUMID];
+    exe[0] = 0;
+    proc_aumid[0] = 0;
+    win_aumid[0] = 0;
+
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return TRUE;
+    if (c->target->aumid[0]) {
+        UINT32 alen = (UINT32)SB_FOCUS_WAUMID;
+        if (GetApplicationUserModelId(h, &alen, proc_aumid) != ERROR_SUCCESS) proc_aumid[0] = 0;
+    } else {
+        DWORD elen = (DWORD)SB_FOCUS_WPATH;
+        if (!QueryFullProcessImageNameW(h, 0, exe, &elen)) exe[0] = 0;
+    }
+    CloseHandle(h);
+
+    if (c->target->aumid[0]) {
+        win_trim(proc_aumid);
+    } else if (c->target->win_aumid[0]) {
+        // Only inspect the per-window property store once the full executable path matches.
+        wchar_t norm_exe[SB_FOCUS_WPATH];
+        if (!sb_focus_norm_exe_path(exe, norm_exe, SB_FOCUS_WPATH) ||
+            !sb_focus_eq_i(c->target->exe, norm_exe)) {
+            return TRUE;
+        }
+        win_read_window_aumid(hwnd, win_aumid, SB_FOCUS_WAUMID);
+    }
+
+    SbFocusCandidate cand = {
+        .handle = (uintptr_t)hwnd,
+        .pid = pid,
+        .visible = true,
+        .cloaked = false,
+        .tool_window = false,
+        .alt_tab_root = true,
+        .has_title = true,
+        .minimized = IsIconic(hwnd) != FALSE,
+        .hung = false,
+        .is_cabinet = is_cabinet,
+        .exe = exe,
+        .proc_aumid = proc_aumid,
+        .win_aumid = win_aumid,
+    };
+    return sb_focus_pick_step(&c->pick, c->target, c->self_pid, &cand) ? FALSE : TRUE;
+}
+
+// Find the most recently used eligible window matching `target` (first non-minimized in Z-order,
+// else first minimized in Z-order), or NULL when none is open.
+HWND switchblade_win_find_app_window(const SbFocusTarget *target) {
+    if (!sb_focus_target_valid(target)) return NULL;
+    SbFocusTarget norm = *target;
+    if (!norm.aumid[0] && !sb_focus_norm_exe_path(target->exe, norm.exe, SB_FOCUS_WPATH)) {
+        return NULL;
+    }
+    WinAppFocusCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.target = &norm;
+    ctx.self_pid = GetCurrentProcessId();
+    EnumWindows(win_app_focus_cb, (LPARAM)&ctx);
+    return (HWND)sb_focus_pick_result(&ctx.pick, NULL);
+}
+
+// Focus (and restore if minimized) the MRU eligible window matching `target`. Returns 1 when a
+// matching window was handed focus, or 0 when none matched or focusing could not start.
+int switchblade_win_focus_app_window(const SbFocusTarget *target) {
+    HWND hwnd = switchblade_win_find_app_window(target);
+    if (!hwnd || IsHungAppWindow(hwnd)) return 0;
+    switchblade_win_suppress_focus_restore();
+    if (win_apply_focus(hwnd)) return 1;
+    switchblade_win_clear_focus_restore_suppression();
+    return 0;
 }
 
 // The opt-in Alt+Tab hook lives in keys_win.c with Hyperkey, so both share one low-level hook and

@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, WindowGaps, ScreenShare, ImportLauncher, FilesInSearch, FileIgnorePatterns, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, FocusExistingWindow, DefaultCurrency, WindowGaps, ScreenShare, ImportLauncher, FilesInSearch, FileIgnorePatterns, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
 
-priv const SETTING_ROW_COUNT: u64 = 52
+priv const SETTING_ROW_COUNT: u64 = 53
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -35,6 +35,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .MenuBarIcon => SettingMeta { row: SettingRow.MenuBarIcon, support: PlatformSupport.MacAndWindows, slug: "menu_bar_icon", title: "Show Menu Bar Icon", symbol: "menubar.rectangle", section: SettingsSection.General, keywords: "menu bar menubar status item tray icon general", linux_keywords: "", cycles: false }
         .MeetingNotifications => SettingMeta { row: SettingRow.MeetingNotifications, support: PlatformSupport.MacAndWindows, slug: "meeting_notifications", title: "Meeting Reminders", symbol: "bell.badge", section: SettingsSection.General, keywords: "notifications reminders meetings calendar schedule banners alerts general", linux_keywords: "", cycles: false }
         .SnippetsAutoExpand => SettingMeta { row: SettingRow.SnippetsAutoExpand, support: PlatformSupport.MacAndWindows, slug: "snippets_auto_expand", title: "Auto-Expand Snippets", symbol: "text.quote", section: SettingsSection.General, keywords: "snippets auto expand autocomplete trigger global typing text expansion editor opt in", linux_keywords: "", cycles: false }
+        .FocusExistingWindow => SettingMeta { row: SettingRow.FocusExistingWindow, support: PlatformSupport.WindowsOnly, slug: "focus_existing_window", title: "Focus Existing App Window", symbol: "macwindow.on.rectangle", section: SettingsSection.General, keywords: "focus existing window running app apps open again launch new instance switch restore general", linux_keywords: "", cycles: false }
         .ScreenShare => SettingMeta { row: SettingRow.ScreenShare, support: PlatformSupport.MacAndWindows, slug: "screen_share", title: "Hide from Screen Share", symbol: "eye.slash", section: SettingsSection.General, keywords: "privacy recording zoom capture screenshot general", linux_keywords: "", cycles: false }
         .CmdTabSwitcher => SettingMeta { row: SettingRow.CmdTabSwitcher, support: PlatformSupport.MacAndWindows, slug: "cmd_tab_switcher", title: "Replace ⌘Tab Switcher", symbol: "macwindow.on.rectangle", section: SettingsSection.Hotkeys, keywords: "cmd tab command window switcher contexts alt tab replace hotkeys", linux_keywords: "", cycles: false }
         .Hyperkey => SettingMeta { row: SettingRow.Hyperkey, support: PlatformSupport.MacAndWindows, slug: "hyperkey", title: "Hyperkey", symbol: "capslock", section: SettingsSection.Hotkeys, keywords: "hyper key caps lock capslock control option command modifier remap chord escape hotkeys", linux_keywords: "", cycles: false }
@@ -81,18 +82,19 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
 pub fn SettingRow.from_ix(i: u64) -> SettingRow {
     match i {
         0 => .LoginItem, 1 => .MenuBarIcon, 2 => .DockIcon, 3 => .MeetingNotifications
-        4 => .SnippetsAutoExpand, 5 => .DefaultCurrency, 6 => .WindowGaps, 7 => .ScreenShare
-        8 => .ImportLauncher, 9 => .FilesInSearch, 10 => .FileIgnorePatterns, 11 => .ClipInSearch
-        12 => .LabsHideRowTypes, 13 => .LabsInlineGhost, 14 => .Applications, 15 => .Aliases
-        16 => .FallbackCommands, 17 => .Appearance, 18 => .Glass, 19 => .Accent
-        20 => .UiScale, 21 => .LabsFocusedSearch, 22 => .Widgets, 23 => .AppIcon
-        24 => .SummonHotkey, 25 => .CmdTabSwitcher, 26 => .Hyperkey, 27 => .HotkeyToggleVisibility
-        28 => .ClipboardHistory, 29 => .ClipEnterAction, 30 => .LinkPreviews, 31 => .ClipRetention
-        32 => .ClipMaxItems, 33 => .ClipMaxBytes, 34 => .ClipIgnoredApps, 35 => .ClipIgnoredPatterns
-        36 => .ClipIgnoreSecrets, 37 => .ExtensionsFolder, 38 => .AiCommandsModel, 39 => .OpenCodeUrl
-        40 => .OpenCodePassword, 41 => .OpenCodeCliHint, 42 => .Accessibility, 43 => .Camera
-        44 => .Calendar, 45 => .Contacts, 46 => .AutoUpdates, 47 => .CheckUpdates
-        48 => .SendFeedback, 49 => .LabsExpandMotion, 50 => .GlassKnobs, _ => .LabsGifMode
+        4 => .SnippetsAutoExpand, 5 => .FocusExistingWindow, 6 => .DefaultCurrency, 7 => .WindowGaps
+        8 => .ScreenShare, 9 => .ImportLauncher, 10 => .FilesInSearch, 11 => .FileIgnorePatterns
+        12 => .ClipInSearch, 13 => .LabsHideRowTypes, 14 => .LabsInlineGhost, 15 => .Applications
+        16 => .Aliases, 17 => .FallbackCommands, 18 => .Appearance, 19 => .Glass
+        20 => .Accent, 21 => .UiScale, 22 => .LabsFocusedSearch, 23 => .Widgets
+        24 => .AppIcon, 25 => .SummonHotkey, 26 => .CmdTabSwitcher, 27 => .Hyperkey
+        28 => .HotkeyToggleVisibility, 29 => .ClipboardHistory, 30 => .ClipEnterAction, 31 => .LinkPreviews
+        32 => .ClipRetention, 33 => .ClipMaxItems, 34 => .ClipMaxBytes, 35 => .ClipIgnoredApps
+        36 => .ClipIgnoredPatterns, 37 => .ClipIgnoreSecrets, 38 => .ExtensionsFolder, 39 => .AiCommandsModel
+        40 => .OpenCodeUrl, 41 => .OpenCodePassword, 42 => .OpenCodeCliHint, 43 => .Accessibility
+        44 => .Camera, 45 => .Calendar, 46 => .Contacts, 47 => .AutoUpdates
+        48 => .CheckUpdates, 49 => .SendFeedback, 50 => .LabsExpandMotion, 51 => .GlassKnobs
+        _ => .LabsGifMode
     }
 }
 
@@ -312,6 +314,7 @@ pub struct SettingsSnapshot {
     pub menu_bar_icon: bool = false
     pub meeting_notifications: bool = false
     pub cmd_tab_switcher: bool = false
+    pub focus_existing_window: bool = false
     pub hyperkey: str = "Off"
     pub hotkey_toggle_visibility: bool = false
     pub window_gaps: str = "0 pt"
@@ -403,6 +406,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         menu_bar_icon: st.overrides.show_menu_bar_icon,
         meeting_notifications: st.overrides.meeting_notifications_on(st.platform),
         cmd_tab_switcher: st.overrides.cmd_tab_switcher,
+        focus_existing_window: st.overrides.focus_existing_window,
         hyperkey: hyperkey_settings_summary(st),
         hotkey_toggle_visibility: st.overrides.hotkey_toggle_visibility,
         window_gaps: if st.platform.is_windows() { "${st.overrides.window_gaps_pt} px" } else { win_gaps_label(st.overrides.window_gaps_pt) },
@@ -595,6 +599,12 @@ priv fn app_toggle_hotkey_visibility(mut st: LauncherState, host: HostHandle, no
     app_commit_override_toggle(mut st, host, st.overrides.hotkey_toggle_visibility, "App hotkey toggle visibility on", "App hotkey toggle visibility off", now_ns)
 }
 
+priv fn app_toggle_focus_existing_window(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+    st.overrides.focus_existing_window = !st.overrides.focus_existing_window
+    st.overrides.focus_existing_window_set = true
+    app_commit_override_toggle(mut st, host, st.overrides.focus_existing_window, "Running apps focus existing window", "Running apps open again", now_ns)
+}
+
 priv fn app_step_window_gaps(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
     st.overrides.window_gaps_pt = win_gaps_step(st.overrides.window_gaps_pt, forward)
     save_override_store(st.home, st.overrides)
@@ -705,6 +715,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.MenuBarIcon => app_toggle_menu_bar_icon(mut st, host, now_ns)
         SettingRow.MeetingNotifications => app_toggle_meeting_notifications(mut st, host, now_ns)
         SettingRow.SnippetsAutoExpand => app_toggle_snippets_auto_expand(mut st, host, now_ns)
+        SettingRow.FocusExistingWindow => app_toggle_focus_existing_window(mut st, host, now_ns)
         SettingRow.ClipboardHistory => app_toggle_clip_history(mut st, host, now_ns)
         SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction => app_settings_step(mut st, host, true, now_ns)
         SettingRow.ClipIgnoredApps => app_open_ignored_apps_page(mut st)

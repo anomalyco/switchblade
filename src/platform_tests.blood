@@ -77,6 +77,7 @@ test "Platform and PlatformSupport helpers resolve capabilities and modifier sym
     assert !PlatformSupport.LinuxOnly.supports(Platform.MacOS) && PlatformSupport.LinuxOnly.supports(Platform.Linux)
     assert PlatformSupport.MacAndWindows.supports(Platform.MacOS) && PlatformSupport.MacAndWindows.supports(Platform.Windows)
     assert !PlatformSupport.MacAndWindows.supports(Platform.Linux)
+    assert PlatformSupport.WindowsOnly.supports(Platform.Windows) && !PlatformSupport.WindowsOnly.supports(Platform.MacOS) && !PlatformSupport.WindowsOnly.supports(Platform.Linux)
     assert Platform.MacOS.supports_bluetooth() && Platform.Windows.supports_bluetooth() && !Platform.Linux.supports_bluetooth()
     assert Platform.MacOS.supports_bluetooth_control() && !Platform.Windows.supports_bluetooth_control() && !Platform.Linux.supports_bluetooth_control()
 }
@@ -553,6 +554,7 @@ test "Windows offers native session, app and window commands while omitting unsu
     assert has_setting_row(rows, SettingRow.SummonHotkey)
     assert has_setting_row(rows, SettingRow.ScreenShare)
     assert has_setting_row(rows, SettingRow.CmdTabSwitcher)
+    assert has_setting_row(rows, SettingRow.FocusExistingWindow)
     assert has_setting_row(rows, SettingRow.Hyperkey)
     assert has_setting_row(rows, SettingRow.Camera)
     assert has_setting_row(rows, SettingRow.AppIcon)

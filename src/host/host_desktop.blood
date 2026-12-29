@@ -129,8 +129,12 @@ priv fn host_open_app_url_ok(path: str) -> bool needs { Apps, std.sys.Fs } {
     Apps.open_url(path)
 }
 
-priv fn host_open_app_url(path: str) needs { Apps, std.sys.Fs } {
-    let _ = host_open_app_url_ok(path)
+/// Launch `path`, or when `focus_existing` is true try focusing its most recently used eligible
+/// window first and fall back to launching when none matched or could be focused.
+priv fn host_launch_app_ok(path: str, focus_existing: bool) -> bool needs { Apps, std.sys.Fs } {
+    if !app_url_path_allowed(path) { return false }
+    if focus_existing && Apps.focus_existing(path) { return true }
+    Apps.open_url(path)
 }
 
 /// Launch a local Windows application elevated via UAC (`switchblade-runas:`).

@@ -132,10 +132,13 @@ priv fn app_run_custom_hotkey(mut st: LauncherState, mut vs: LauncherViewState, 
             if st.overrides.hotkey_toggle_visibility && st.platform.is_macos() && !st.visible && !path.contains("://") && host_hide_frontmost_app(path) {
                 return ()
             }
+            let focus = app_focus_existing_enabled(st.platform, st.overrides)
             UsageStore.record_launch(mut st.catalog.usage, key, "", now_epoch_s())
+            // Focus or launch before hiding so Switchblade still owns foreground when visible and
+            // Windows suppresses restoring the prior window on the hide that follows.
+            let _ = host_launch_app_ok(path, focus)
             if st.visible { app_hide(mut st, host) }
             save_usage_store(st.home, st.catalog.usage)
-            host_open_app_url(path)
         } else if key.starts_with("snip:") || key.starts_with("script:") {
             app_run_item_hotkey(mut st, mut vs, host, key, now_ns)
         } else if key.starts_with("ext:") {

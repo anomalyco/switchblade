@@ -55,6 +55,18 @@ priv fn app_record_and_hide(mut st: LauncherState, host: HostHandle, uri: str, r
     save_usage_store(st.home, st.catalog.usage)
 }
 
+priv fn app_open_root_app(mut st: LauncherState, host: HostHandle, row_idx: u64, focus_existing: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let ruri = st.rows[row_idx].uri_key.clone()
+    let rcopy = st.rows[row_idx].copy_text.clone()
+    let rtitle = st.rows[row_idx].title.clone()
+    if st.is_live() && !host_launch_app_ok(rcopy, focus_existing) {
+        host_log(mut st.logs, "switchblade: failed to launch app $rtitle ($rcopy)")
+        app_set_toast(mut st, "Couldn't launch $rtitle", now_ns)
+    } else {
+        app_record_and_hide(mut st, host, ruri, true)
+    }
+}
+
 priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, row_idx: u64, action: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if row_idx >= st.rows.len() { return () }
     let rkind = st.rows[row_idx].kind
@@ -71,17 +83,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
     let live_io = st.is_live()
     match action {
         RowActionKind.Open => match rkind {
-            DisplayRowKind.App => {
-                let ruri = st.rows[row_idx].uri_key.clone()
-                let rcopy = st.rows[row_idx].copy_text.clone()
-                let rtitle = st.rows[row_idx].title.clone()
-                if live_io && !host_open_app_url_ok(rcopy) {
-                    host_log(mut st.logs, "switchblade: failed to launch app $rtitle ($rcopy)")
-                    app_set_toast(mut st, "Couldn't launch $rtitle", now_ns)
-                } else {
-                    app_record_and_hide(mut st, host, ruri, true)
-                }
-            }
+            DisplayRowKind.App => app_open_root_app(mut st, host, row_idx, app_focus_existing_enabled(st.platform, st.overrides), now_ns)
             DisplayRowKind.Timer => if timer_parse_query(st.query) is .Some(spec) {
                 app_start_timer_spec(mut st, host, spec, now_epoch_s(), now_ns)
                 host_haptic(host, HapticKind.Alignment)
@@ -143,6 +145,9 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             }
         }
         RowActionKind.UseInOpenDialog | RowActionKind.CopyForOpenDialog => app_exec_open_dialog_action(mut st, host, row_idx, action, now_ns)
+        RowActionKind.NewWindow => if st.platform.is_windows() && rkind is DisplayRowKind.App && st.rows[row_idx].app_lifecycle is .None && !app_path_is_self(st.rows[row_idx].copy_text, st.rows[row_idx].title) {
+            app_open_root_app(mut st, host, row_idx, false, now_ns)
+        }
         RowActionKind.RunAsAdmin => if row_can_run_as_admin(st.rows[row_idx], st.platform) {
             let ruri = st.rows[row_idx].uri_key.clone()
             let rcopy = st.rows[row_idx].copy_text.clone()

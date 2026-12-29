@@ -9,7 +9,11 @@
 #ifndef _UNICODE
 #define _UNICODE
 #endif
+#define COBJMACROS
 #include <windows.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <propsys.h>
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+
+#include "app_focus_win.h"
 
 // Stub for libs/ui/win/shell_win.c.
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
@@ -56,6 +62,8 @@ extern void     sb_apps_win_test_hidden_add(HWND h);
 extern bool     sb_apps_win_test_hidden_has(HWND h);
 extern bool     sb_apps_win_test_hidden_remove(HWND h);
 extern bool     sb_apps_win_test_assoc_key(const wchar_t *file, wchar_t *out, size_t cap, bool *is_dir);
+extern bool     sb_apps_win_test_focus_resolve_spec(const wchar_t *spec, SbFocusTarget *out);
+extern void     sb_apps_win_test_set_focus_cb(int (*cb)(const SbFocusTarget *target));
 
 // watch_win.c test hooks.
 extern size_t ww_test_apps_tsv_cap(void);
@@ -518,6 +526,183 @@ static void test_watch_win(const wchar_t *tmp) {
     assert(switchblade_mac_watch_stop(1u) == 1u);
 }
 
+static int g_focus_cb_calls = 0;
+static int g_focus_cb_ret = 0;
+static SbFocusTarget g_focus_cb_last;
+
+static int mock_focus_cb(const SbFocusTarget *target) {
+    g_focus_cb_calls++;
+    if (target) g_focus_cb_last = *target;
+    return g_focus_cb_ret;
+}
+
+static void create_test_lnk(const wchar_t *lnk_path, const wchar_t *target, const wchar_t *args, const wchar_t *aumid) {
+    static const PROPERTYKEY k_pkey_aumid = {
+        { 0x9F4C2855u, 0x9F79u, 0x4B39u, { 0xA8u, 0xD0u, 0xE1u, 0xD4u, 0x2Du, 0xE1u, 0xD5u, 0xF3u } }, 5u
+    };
+    IShellLinkW *sl = NULL;
+    HRESULT hr = CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&sl);
+    assert(SUCCEEDED(hr) && sl);
+    if (target && target[0]) assert(SUCCEEDED(IShellLinkW_SetPath(sl, target)));
+    if (args && args[0]) assert(SUCCEEDED(IShellLinkW_SetArguments(sl, args)));
+    if (aumid && aumid[0]) {
+        IPropertyStore *ps = NULL;
+        assert(SUCCEEDED(IShellLinkW_QueryInterface(sl, &IID_IPropertyStore, (void **)&ps)) && ps);
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        pv.vt = VT_LPWSTR;
+        pv.pwszVal = (LPWSTR)aumid;
+        assert(SUCCEEDED(IPropertyStore_SetValue(ps, &k_pkey_aumid, &pv)));
+        assert(SUCCEEDED(IPropertyStore_Commit(ps)));
+        IPropertyStore_Release(ps);
+    }
+    IPersistFile *pf = NULL;
+    assert(SUCCEEDED(IShellLinkW_QueryInterface(sl, &IID_IPersistFile, (void **)&pf)) && pf);
+    assert(SUCCEEDED(IPersistFile_Save(pf, lnk_path, TRUE)));
+    IPersistFile_Release(pf);
+    IShellLinkW_Release(sl);
+}
+
+static void test_app_focus_resolve_and_lifecycle(const wchar_t *tmp) {
+    HRESULT com_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    bool did_com = (com_hr == S_OK || com_hr == S_FALSE);
+
+    wchar_t dir_a[MAX_PATH], dir_b[MAX_PATH], exe_a[MAX_PATH], exe_b[MAX_PATH];
+    wchar_t sq_dir[MAX_PATH], sq_ver[MAX_PATH], sq_stub[MAX_PATH], sq_real[MAX_PATH];
+    swprintf(dir_a, MAX_PATH, L"%ls\\Helium", tmp);
+    swprintf(dir_b, MAX_PATH, L"%ls\\Chrome", tmp);
+    swprintf(exe_a, MAX_PATH, L"%ls\\chrome.exe", dir_a);
+    swprintf(exe_b, MAX_PATH, L"%ls\\chrome.exe", dir_b);
+    swprintf(sq_dir, MAX_PATH, L"%ls\\SqApp", tmp);
+    swprintf(sq_ver, MAX_PATH, L"%ls\\app-1.2.3", sq_dir);
+    swprintf(sq_stub, MAX_PATH, L"%ls\\SqApp.exe", sq_dir);
+    swprintf(sq_real, MAX_PATH, L"%ls\\SqApp.exe", sq_ver);
+    assert(CreateDirectoryW(dir_a, NULL) && CreateDirectoryW(dir_b, NULL));
+    assert(CreateDirectoryW(sq_dir, NULL) && CreateDirectoryW(sq_ver, NULL));
+    touch_file(exe_a);
+    touch_file(exe_b);
+    touch_file(sq_stub);
+    touch_file(sq_real);
+
+    // Direct .exe paths resolve cleanly and stay distinct despite sharing basename chrome.exe.
+    SbFocusTarget ta, tb, t;
+    assert(sb_apps_win_test_focus_resolve_spec(exe_a, &ta));
+    assert(sb_apps_win_test_focus_resolve_spec(exe_b, &tb));
+    assert(!sb_focus_eq_i(ta.exe, tb.exe));
+
+    // Real .lnk shortcuts: bare, Chromium shortcut-location flag, PWA/profile/host args, Squirrel,
+    // packaged AUMID, and virtual-PIDL File Explorer.
+    wchar_t lnk_plain[MAX_PATH], lnk_src[MAX_PATH], lnk_pwa[MAX_PATH], lnk_prof[MAX_PATH];
+    wchar_t lnk_sq[MAX_PATH], lnk_sq_args[MAX_PATH], lnk_pkg[MAX_PATH], lnk_exp[MAX_PATH];
+    wchar_t lnk_cmd[MAX_PATH], url_file[MAX_PATH];
+    swprintf(lnk_plain, MAX_PATH, L"%ls\\helium.lnk", tmp);
+    swprintf(lnk_src, MAX_PATH, L"%ls\\chrome_sm.lnk", tmp);
+    swprintf(lnk_pwa, MAX_PATH, L"%ls\\pwa.lnk", tmp);
+    swprintf(lnk_prof, MAX_PATH, L"%ls\\prof.lnk", tmp);
+    swprintf(lnk_sq, MAX_PATH, L"%ls\\sq.lnk", tmp);
+    swprintf(lnk_sq_args, MAX_PATH, L"%ls\\sq_args.lnk", tmp);
+    swprintf(lnk_pkg, MAX_PATH, L"%ls\\pkg.lnk", tmp);
+    swprintf(lnk_exp, MAX_PATH, L"%ls\\explorer.lnk", tmp);
+    swprintf(lnk_cmd, MAX_PATH, L"%ls\\devcmd.lnk", tmp);
+    swprintf(url_file, MAX_PATH, L"%ls\\game.url", tmp);
+
+    create_test_lnk(lnk_plain, exe_a, L"", L"Helium");
+    create_test_lnk(lnk_src, exe_b, L"--source-shortcut-location=start-menu", L"Chrome");
+    create_test_lnk(lnk_pwa, exe_b, L"--app-id=abcdefghijklmnop", L"Chrome._crx_abcdefghijklmnop");
+    create_test_lnk(lnk_prof, exe_b, L"--source-shortcut-location=start-menu --profile-directory=\"Profile 1\"", L"Chrome");
+    create_test_lnk(lnk_sq, sq_stub, L"--processStart SqApp.exe", L"com.squirrel.SqApp.SqApp");
+    create_test_lnk(lnk_sq_args, sq_stub, L"--processStart SqApp.exe --process-start-args \"--safe\"", L"com.squirrel.SqApp.SqApp");
+    create_test_lnk(lnk_pkg, L"", L"", L"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+    create_test_lnk(lnk_exp, L"", L"", L"Microsoft.Windows.Explorer");
+    create_test_lnk(lnk_cmd, L"C:\\Windows\\System32\\cmd.exe", L"/k echo hi", L"");
+    touch_file(url_file);
+
+    assert(sb_apps_win_test_focus_resolve_spec(lnk_plain, &t));
+    assert(sb_focus_eq_i(t.exe, ta.exe) && sb_focus_eq_i(t.win_aumid, L"Helium"));
+
+    assert(sb_apps_win_test_focus_resolve_spec(lnk_src, &t));
+    assert(sb_focus_eq_i(t.exe, tb.exe) && sb_focus_eq_i(t.win_aumid, L"Chrome"));
+
+    assert(!sb_apps_win_test_focus_resolve_spec(lnk_pwa, &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(lnk_prof, &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(lnk_cmd, &t));
+
+    assert(sb_apps_win_test_focus_resolve_spec(lnk_sq, &t));
+    wchar_t sq_real_norm[SB_FOCUS_WPATH];
+    assert(sb_focus_norm_exe_path(sq_real, sq_real_norm, SB_FOCUS_WPATH));
+    assert(sb_focus_eq_i(t.exe, sq_real_norm));
+    assert(!sb_apps_win_test_focus_resolve_spec(lnk_sq_args, &t));
+
+    assert(sb_apps_win_test_focus_resolve_spec(lnk_pkg, &t));
+    assert(t.exe[0] == 0 && sb_focus_eq_i(t.aumid, L"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+
+    assert(sb_apps_win_test_focus_resolve_spec(lnk_exp, &t));
+    assert(t.cabinet_only && sb_focus_is_explorer_exe(t.exe));
+
+    // Packaged shell:AppsFolder spec, invalid specs, URIs, self, and protected processes.
+    assert(sb_apps_win_test_focus_resolve_spec(L"shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", &t));
+    assert(t.exe[0] == 0 && sb_focus_eq_i(t.aumid, L"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"shell:AppsFolder\\..\\..\\evil", &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"shell:AppsFolder\\not-an-aumid", &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(url_file, &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(dir_a, &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"chrome.exe", &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"chrome", &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"https://example.com", &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"ms-settings:display", &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"switchblade-runas:C:\\Windows\\System32\\cmd.exe", &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"C:\\Windows\\System32\\services.msc", &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"C:\\Windows\\System32\\csrss.exe", &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"C:\\Windows\\System32\\dwm.exe", &t));
+    assert(!sb_apps_win_test_focus_resolve_spec(L"C:\\Windows\\System32\\consent.exe", &t));
+    assert(sb_apps_win_test_focus_resolve_spec(L"C:\\Windows\\explorer.exe", &t) && t.cabinet_only);
+
+    wchar_t self_w[MAX_PATH] = {0};
+    DWORD sn = GetModuleFileNameW(NULL, self_w, MAX_PATH);
+    assert(sn > 0u && sn < MAX_PATH);
+    assert(!sb_apps_win_test_focus_resolve_spec(self_w, &t));
+
+    // switchblade_mac_app_lifecycle(op = 10 = APP_OP_FOCUS): headless guard and mock dispatch.
+    char exe_a_u8[MAX_PATH * 3] = {0};
+    int un = WideCharToMultiByte(CP_UTF8, 0, exe_a, -1, exe_a_u8, (int)sizeof(exe_a_u8), NULL, NULL);
+    assert(un > 1);
+    wchar_t prev_hl[32] = {0};
+    DWORD had_hl = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", prev_hl, 32u);
+
+    g_focus_cb_calls = 0;
+    g_focus_cb_ret = 1;
+    memset(&g_focus_cb_last, 0, sizeof(g_focus_cb_last));
+    sb_apps_win_test_set_focus_cb(mock_focus_cb);
+
+    SetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", L"1");
+    assert(switchblade_mac_app_lifecycle((const uint8_t *)exe_a_u8, (uint64_t)(un - 1), 10u) == 0);
+    assert(g_focus_cb_calls == 0);
+
+    // Still zero real windows: apps_win_test routes through mock_focus_cb, not windows_win.c.
+    SetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", NULL);
+    assert(switchblade_mac_app_lifecycle((const uint8_t *)exe_a_u8, (uint64_t)(un - 1), 10u) == 1);
+    assert(g_focus_cb_calls == 1 && sb_focus_eq_i(g_focus_cb_last.exe, ta.exe));
+
+    g_focus_cb_ret = 0;
+    assert(switchblade_mac_app_lifecycle((const uint8_t *)exe_a_u8, (uint64_t)(un - 1), 10u) == 0);
+    assert(g_focus_cb_calls == 2);
+
+    // macOS-only op 9 (APP_OP_HIDE_IF_FRONTMOST) and unknown op 11 are refused.
+    assert(switchblade_mac_app_lifecycle((const uint8_t *)exe_a_u8, (uint64_t)(un - 1), 9u) == 0);
+    assert(switchblade_mac_app_lifecycle((const uint8_t *)exe_a_u8, (uint64_t)(un - 1), 11u) == 0);
+    assert(g_focus_cb_calls == 2);
+
+    sb_apps_win_test_set_focus_cb(NULL);
+    SetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", (had_hl > 0u && had_hl < 32u) ? prev_hl : NULL);
+
+    DeleteFileW(lnk_plain); DeleteFileW(lnk_src); DeleteFileW(lnk_pwa); DeleteFileW(lnk_prof);
+    DeleteFileW(lnk_sq); DeleteFileW(lnk_sq_args); DeleteFileW(lnk_pkg); DeleteFileW(lnk_exp);
+    DeleteFileW(lnk_cmd); DeleteFileW(url_file);
+    DeleteFileW(sq_real); DeleteFileW(sq_stub); RemoveDirectoryW(sq_ver); RemoveDirectoryW(sq_dir);
+    DeleteFileW(exe_a); DeleteFileW(exe_b); RemoveDirectoryW(dir_a); RemoveDirectoryW(dir_b);
+    if (did_com) CoUninitialize();
+}
+
 int main(void) {
     wchar_t base[MAX_PATH], tmp[MAX_PATH];
     DWORD bn = GetTempPathW(MAX_PATH, base);
@@ -532,6 +717,7 @@ int main(void) {
     test_uninstall_split(tmp);
     test_cpu_delta_and_hidden_and_assoc(tmp);
     test_scan_apps_contract(tmp);
+    test_app_focus_resolve_and_lifecycle(tmp);
     test_watch_win(tmp);
 
     RemoveDirectoryW(tmp);
