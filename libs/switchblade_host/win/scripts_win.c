@@ -1821,6 +1821,16 @@ static void wb_color_render_loupe(const WbColorPick *p, RECT lr) {
     if (old_font) SelectObject(dc, old_font);
 }
 
+// Wake GetMessageW on the dedicated picker thread even when cancelling from a non-queued
+// message (WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_CANCELMODE, WM_DISPLAYCHANGE,
+// or a sent WM_CLOSE), which GetMessageW dispatches synchronously without returning.
+static void wb_color_finish(WbColorPick *p) {
+    if (!p->done) {
+        p->done = true;
+        PostQuitMessage(0);
+    }
+}
+
 static LRESULT CALLBACK wb_color_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     WbColorPick *p = (WbColorPick *)GetWindowLongPtrW(w, GWLP_USERDATA);
     if (msg == WM_NCCREATE) {
@@ -1850,7 +1860,7 @@ static LRESULT CALLBACK wb_color_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDOWN: {
             POINT pt;
             if (!GetCursorPos(&pt)) {
-                p->done = true;
+                wb_color_finish(p);
                 return 0;
             }
             p->cx = pt.x - p->vx;
@@ -1861,32 +1871,32 @@ static LRESULT CALLBACK wb_color_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             SetCapture(w);
             if (GetCapture() != w) {
                 p->accepted = true;
-                p->done = true;
+                wb_color_finish(p);
             }
             return 0;
         }
         case WM_LBUTTONUP:
             if (p->pressing) {
                 p->accepted = true;
-                p->done = true;
+                wb_color_finish(p);
             }
             return 0;
         case WM_CAPTURECHANGED:
-            if (p->pressing && !p->accepted) p->done = true;
+            if (p->pressing && !p->accepted) wb_color_finish(p);
             return 0;
         case WM_KEYDOWN:
             if (wp != VK_ESCAPE) break;
-            p->done = true;
+            wb_color_finish(p);
             return 0;
         case WM_ACTIVATE:
             if (p->shown && LOWORD(wp) == WA_INACTIVE) {
-                p->done = true;
+                wb_color_finish(p);
                 return 0;
             }
             break;
         case WM_ACTIVATEAPP:
             if (p->shown && !wp) {
-                p->done = true;
+                wb_color_finish(p);
                 return 0;
             }
             break;
@@ -1895,7 +1905,7 @@ static LRESULT CALLBACK wb_color_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DISPLAYCHANGE:
         case WM_CLOSE:
         case WM_TIMER:
-            p->done = true;
+            wb_color_finish(p);
             return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps;
