@@ -79,4 +79,8 @@ echo "=== clip_win_test (mocked clipboard, zero real clipboard/input) ==="
   -luser32 -lole32 -lwindowscodecs -ldwmapi -ladvapi32 -luuid
 "$WORK/clip_win_test.exe"
 
-echo "test-win-host.sh: all 9 suites passed"
+echo "=== apps_win_test (apps_win + watch_win, headless) ==="
+"$CC" "${CFLAGS[@]}" -DAPPS_WIN_TEST_HOOKS -DWATCH_WIN_TEST_HOOKS -DSB_APPS_OWNS_LAUNCHERS tests/apps_win_test.c libs/switchblade_host/win/apps_win.c libs/switchblade_host/win/watch_win.c -o "$WORK/apps_win_test.exe" -lole32 -loleaut32 -luuid -lshell32 -lshlwapi -luser32 -ladvapi32 -liphlpapi -ldwmapi -lversion -lws2_32
+"$WORK/apps_win_test.exe"
+
+echo "test-win-host.sh: all 10 suites passed"
