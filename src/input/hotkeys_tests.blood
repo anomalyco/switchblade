@@ -250,3 +250,34 @@ test "a view command's hotkey summons the hidden panel into its view, and pressi
         }
     }
 }
+
+test "Paste Deck shortcut opens from the Clipboard list and hides on the second press" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Clipboard, true)
+            st.visible = true
+            st.catalog.cmds = builtin_commands()
+            OverrideStore.set_hotkey(mut st.overrides, "cmd:paste_deck", 2, MOD_CMD | MOD_SHIFT, "⌘⇧D")
+            assert !st.overlay.paste_deck.open
+
+            // From Clipboard list with deck closed: open Paste Deck without hiding.
+            app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 11, mods: 0, a: HOTKEY_CUSTOM_BASE.to_i32(), b: 0, t_ns: 100 }, 100)
+            assert st.visible && st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open
+
+            // Second press while deck is open: hide the panel.
+            app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 11, mods: 0, a: HOTKEY_CUSTOM_BASE.to_i32(), b: 0, t_ns: 200 }, 200)
+            assert !st.visible
+
+            // From Root: open Paste Deck, then hide on second press.
+            st.visible = true
+            app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+            assert !st.overlay.paste_deck.open
+            app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 11, mods: 0, a: HOTKEY_CUSTOM_BASE.to_i32(), b: 0, t_ns: 300 }, 300)
+            assert st.visible && st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open
+            app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 11, mods: 0, a: HOTKEY_CUSTOM_BASE.to_i32(), b: 0, t_ns: 400 }, 400)
+            assert !st.visible
+        }
+    }
+}

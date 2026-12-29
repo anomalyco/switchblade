@@ -123,6 +123,7 @@ priv fn res_build_empty_suggestions(
     quicklinks: Vec<Quicklink>,
     snippets: Vec<Snippet>,
     scripts: Vec<ScriptCmd>,
+    panes: Vec<SettingsPane>,
     exts: Vec<ExtCmd>,
     usage: UsageStore,
     overrides: OverrideStore,
@@ -196,6 +197,8 @@ priv fn res_build_empty_suggestions(
         suggest_root_snippets(mut out, snippets, usage, overrides, ctx)
         suggest_root_scripts(mut out, scripts, usage, overrides, ctx)
         suggest_root_extensions(mut out, exts, usage, overrides, ctx)
+        suggest_root_panes(mut out, panes, usage, overrides, ctx)
+        suggest_root_settings(mut out, usage, overrides, ctx)
         let has_scripts = scripts.len() > 0
         let groups = usage.stat_keys.values_view()
         for gi: u64 in 0..groups.len() {
@@ -353,13 +356,16 @@ priv fn build_root_rows_borrowed(
     if limit == 0 { return [] }
     let q_trim = std.text.trim(query)
     if q_trim.len() == 0 {
-        return res_build_empty_suggestions(cat, idx, cmds, quicklinks, snippets, scripts, exts, usage, overrides, scope, ctx)
+        return res_build_empty_suggestions(cat, idx, cmds, quicklinks, snippets, scripts, panes, exts, usage, overrides, scope, ctx)
     }
+    let q_low = std.text.lower(q_trim)
     if scope is SearchScope.Root {
         let port_only = parse_port_query(query) is .Some
         let colon_port = port_only || (parse_any_colon_port(query) is .Some)
         let emoji_sc = !port_only && is_emoji_shortcode_query(query)
-        if colon_port || emoji_sc {
+        let alias_owner = if overrides.aliases.len() > 0 { OverrideStore.alias_owner(overrides, q_low) } else { "" }
+        let has_alias = alias_owner.len() > 0 && !OverrideStore.is_hidden(overrides, alias_owner)
+        if (colon_port || emoji_sc) && !has_alias {
             let out: Vec<DisplayRow> = []
             if colon_port {
                 let phits = filter_processes(procs, query)
@@ -374,7 +380,6 @@ priv fn build_root_rows_borrowed(
         }
     }
 
-    let q_low = std.text.lower(q_trim)
     let terms = split_query_terms(q_low)
     if terms.len() == 0 { return [] }
     let sum_len: u64 = 0

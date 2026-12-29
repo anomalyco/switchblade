@@ -215,9 +215,12 @@ priv fn app_dev_inspect_copy_field(mut st: LauncherState, host: HostHandle, now_
     let sel = st.overlay.dev_inspect.selected
     if st.overlay.dev_inspect.cache_model is .Some(m) && sel < m.fields.len() {
         let f = m.fields[sel]
-        host_write_clipboard(host, f.copy_value)
-        host_haptic(host, HapticKind.Alignment)
-        toast_msg = "Copied ${f.label}"
+        if host_write_clipboard_as(host, f.copy_value, ClipboardWriteKind.Standard) {
+            host_haptic(host, HapticKind.Alignment)
+            toast_msg = "Copied ${f.label}"
+        } else {
+            toast_msg = "Couldn’t copy to clipboard"
+        }
     }
     if toast_msg.len() > 0 { app_set_toast(mut st, toast_msg, now_ns) }
 }
@@ -227,9 +230,12 @@ priv fn app_dev_inspect_copy_all(mut st: LauncherState, host: HostHandle, now_ns
     if !app_dev_inspect_ensure(mut st, 0) { return () }
     let toast_msg: str = ""
     if st.overlay.dev_inspect.cache_model is .Some(m) && m.copy_all.len() > 0 {
-        host_write_clipboard(host, m.copy_all)
-        host_haptic(host, HapticKind.Alignment)
-        toast_msg = "Copied ${m.body_title}"
+        if host_write_clipboard_as(host, m.copy_all, ClipboardWriteKind.Standard) {
+            host_haptic(host, HapticKind.Alignment)
+            toast_msg = "Copied ${m.body_title}"
+        } else {
+            toast_msg = "Couldn’t copy to clipboard"
+        }
     }
     if toast_msg.len() > 0 { app_set_toast(mut st, toast_msg, now_ns) }
 }

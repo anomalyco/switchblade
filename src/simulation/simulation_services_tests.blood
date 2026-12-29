@@ -664,3 +664,34 @@ test "top-level app_handle_key drives simulated Clipboard, Windows, and Clock on
         }
     }
 }
+
+test "source filters use only the latest app after a repeated copy" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let st = test_launcher(ViewMode.Clipboard, false)
+        st.demo = true
+        st.clipboard = ClipboardHistory.new()
+        st.clipboard.recording = true
+        let host = HostHandle { raw: 0 }
+        let raw = std.bytes.Bytes.zeroed(64)
+        let buf: [u8] = raw.slice_mut(0, 64)
+        ClipboardSimControl.set_source("org.example.alpha", "Alpha")
+        ClipboardSimControl.push_poll_text("sample")
+        app_poll_clipboard(mut st, host, mut buf)
+        assert ClipboardHistory.filter_by(st.clipboard, "from:alpha", ClipFilter.All).len() == 1
+
+        ClipboardSimControl.set_source("", "Bravo")
+        ClipboardSimControl.push_poll_text("sample")
+        app_poll_clipboard(mut st, host, mut buf)
+        assert st.clipboard.items.len() == 1
+        assert st.clipboard.items[0].src_name == "Bravo"
+        assert ClipboardHistory.filter_by(st.clipboard, "from:bravo", ClipFilter.All).len() == 1
+        assert ClipboardHistory.filter_by(st.clipboard, "from:alpha", ClipFilter.All).len() == 0
+        assert ClipboardHistory.filter_by(st.clipboard, "from:alpha from:bravo", ClipFilter.All).len() == 0
+
+        ClipboardSimControl.set_source("org.example.charlie", "")
+        ClipboardSimControl.push_poll_text("sample")
+        app_poll_clipboard(mut st, host, mut buf)
+        assert ClipboardHistory.filter_by(st.clipboard, "from:charlie", ClipFilter.All).len() == 1
+        assert ClipboardHistory.filter_by(st.clipboard, "from:bravo", ClipFilter.All).len() == 0
+    } }
+}

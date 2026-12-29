@@ -268,7 +268,7 @@ priv fn app_tr_apply_wire(mut st: LauncherState, host: HostHandle, evs: Vec<OcEv
     let _ = ChatState.apply_batch(mut st.live.translator.ai_chat, evs, now_ns)
     let phase = st.live.translator.ai_chat.phase
     if phase == ChatPhase.Complete {
-        let txt = ai_clean_answer(ChatState.last_assistant_text(st.live.translator.ai_chat))
+        let txt = tr_clean_answer(ChatState.last_assistant_text(st.live.translator.ai_chat))
         app_tr_end_ai(mut st, host)
         if txt.len() == 0 {
             app_tr_google(mut st, host)

@@ -169,7 +169,7 @@ test "Dev Inspector inspects Base64, CIDR, Timestamps/ISO-8601, and Colors with 
 
 test "RootTabTarget.DevInspect toggles split-pane, copies fields, closes on Esc without clearing query, and passes ui.audit_frame across all 8 kinds" {
     provide { std.sys.Host } {
-        provide { AppTest } { provide { TextMeasure.Proportional, Clipboard.None, Windows.None, Apps.None } {
+        provide { ClipboardSimStore, AppTest } { provide { TextMeasure.Proportional, Clipboard.Sim, Windows.None, Apps.None } {
             let host = HostHandle { raw: 0 }
             let vs = LauncherViewState.new()
             LauncherViewState.settle_motion(mut vs)
@@ -297,4 +297,32 @@ test "Dev Inspector caches model and highlighted body across hover, scroll, key,
             assert !st.overlay.dev_inspect.cache_body.valid
         } }
     }
+}
+
+test "Dev Inspector reports failure when copying an empty field or when clipboard rejects writes" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, switchblade_host.DesktopHost, AppTest } {
+        provide { Clipboard.Live } {
+            let st = di_test_launcher("{\"name\":\"\"}")
+            let vs = LauncherViewState.new()
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 100)
+            assert st.overlay.dev_inspect.open
+            assert st.overlay.dev_inspect.cache_model is .Some(m) && m.fields[0].copy_value == ""
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 200)
+            assert st.overlay.toast == "Couldn’t copy to clipboard"
+        }
+    }
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let vs = LauncherViewState.new()
+        let st = di_test_launcher("{\"a\":1,\"b\":2}")
+        app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 100)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 200)
+        assert st.overlay.toast == "Copied a" && ClipboardSimControl.read_text() == "1"
+        ClipboardSimControl.set_reject_writes(true)
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 300)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 400)
+        assert st.overlay.toast == "Couldn’t copy to clipboard" && ClipboardSimControl.read_text() == "1"
+        app_handle_key(mut st, mut vs, host, 'c', MOD_CMD | MOD_SHIFT, 500)
+        assert st.overlay.toast == "Couldn’t copy to clipboard" && ClipboardSimControl.read_text() == "1"
+    } }
 }

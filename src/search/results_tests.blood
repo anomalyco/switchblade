@@ -330,3 +330,44 @@ test "Windows direct path row renders inline in Root with Open/Reveal/Copy actio
     assert acts[1].kind is RowActionKind.RevealInFinder
     assert acts[2].kind is RowActionKind.CopyPath
 }
+
+test "pinned OS and Switchblade settings stay in empty Root above suggestions" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.MacOS
+            st.visible = true
+            st.catalog.cat = CatalogIndex.demo_for(st.platform)
+            st.catalog.cmds = builtin_commands_for(st.platform)
+            st.catalog.panes = settings_panes_for(st.platform)
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: 0 }
+            for key in ["pane:wifi", "setting:clip_retention", "cmd:clipboard"] {
+                let query = if key == "pane:wifi" { "wifi" } else if key == "cmd:clipboard" { "clipboard history" } else { "clipboard retention" }
+                app_set_query_plain(mut st, query)
+                app_refresh_results(mut st, mut vs, host)
+                for i: u64 in 0..st.rows.len() {
+                    if st.rows[i].uri_key == key { st.selected = i }
+                }
+                assert st.rows[st.selected].uri_key == key
+                app_open_actions(mut st, host)
+                app_handle_key(mut st, mut vs, host, 'p', MOD_CMD, 110)
+                assert OverrideStore.is_pinned(st.overrides, key)
+            }
+            app_set_query_plain(mut st, "")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 4
+            assert st.rows[0].uri_key == "pane:wifi" && st.rows[0].is_pinned
+            assert st.rows[1].uri_key == "setting:clip_retention" && st.rows[1].is_pinned
+            assert st.rows[2].uri_key == "cmd:clipboard" && st.rows[2].is_pinned
+            assert !st.rows[3].is_pinned
+
+            // Unpinning Wi-Fi leaves the other two pinned in order.
+            assert !OverrideStore.toggle_pin(mut st.overrides, "pane:wifi")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows[0].uri_key == "setting:clip_retention" && st.rows[0].is_pinned
+            assert st.rows[1].uri_key == "cmd:clipboard" && st.rows[1].is_pinned
+            assert !st.rows[2].is_pinned
+        }
+    }
+}

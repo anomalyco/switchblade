@@ -42,10 +42,10 @@ priv fn clip_stack_clear(mut h: ClipboardHistory) {
 }
 
 /// Attach source-app provenance (`bundle_id`, `app_name`) to the most recently recorded top clip.
-priv fn clip_set_top_source(mut h: ClipboardHistory, bundle: str, name: str) {
+priv fn clip_set_top_source(mut h: ClipboardHistory, app_id: str, name: str) {
     if h.items.len() == 0 { return () }
-    if bundle.len() > 0 { h.items[0].src_bundle = bundle.clone() }
-    if name.len() > 0 { h.items[0].src_name = name.clone() }
+    h.items[0].src_bundle = app_id.clone()
+    h.items[0].src_name = name.clone()
 }
 
 /// Resolve a clip's `src_bundle` to a warm-cached macOS `.app` path in `CatalogIndex`, if known.

@@ -667,6 +667,7 @@ pub fn app_dispatch_deep_link(
                 })
             }
             if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
+            if !(st.overlay.card is PanelCard.None) { app_close_card(mut st) }
             app_enter_mode(mut st, mut vs, host, mode)
             app_clear_root_back(mut st)
             if mode is ViewMode.Settings && settings_tab is .Some(sec) {
@@ -691,6 +692,7 @@ pub fn app_dispatch_deep_link(
                 return .Err(DeepLinkError.Unavailable { reason: GIF_LAB_OFF_TOAST.clone() })
             }
             if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
+            if !(st.overlay.card is PanelCard.None) { app_close_card(mut st) }
             app_run_system_action(mut st, mut vs, host, action, now_ns)
             app_clear_root_back(mut st)
             LauncherViewState.settle_motion(mut vs)
@@ -715,6 +717,7 @@ pub fn app_dispatch_deep_link(
                     reason: st.platform.unavailable(),
                 })
             }
+            if !(st.overlay.card is PanelCard.None) { app_close_card(mut st) }
             app_deep_link_stage_command(mut st, mut vs, host, action, now_ns)
             .Ok(DeepLinkOutcome.Staged)
         }
