@@ -295,7 +295,7 @@ test "Clipboard search switch drops cached Root previews, persists, and leaves h
             let hit = app_hit_mode_row(st, x, y)
             app_set_hover(mut st, mut vs, hit)
             assert tabs_snapshot(mut vs, st).elements.any(|e: UiElement| -> bool { e.ref_id == "setting:clip_in_search" && e.hovered })
-            app_settings_click(mut st, mut vs, host, x, y, 100)
+            app_settings_click(mut st, mut vs, host, x, y, 0, 100)
         }
         assert !st.overrides.clip_in_search && st.clipboard.recording
         assert !st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Clipboard })

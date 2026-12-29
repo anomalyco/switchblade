@@ -40,9 +40,9 @@ priv fn currency_page_viewport(count: u64) -> ListViewport {
 priv fn app_currency_page_show(mut st: LauncherState, query: str, sel: u64) {
     let n = currency_matches(query).len()
     let s = if n == 0 { 0 } else { std.num.min(sel, n - 1) }
-    let prev: f32 = if st.panel.settings.page is SettingsPage.Currency { scroll, .. } { scroll } else { 0.0 }
+    let (prev, pc, pa): (f32, u64, u64) = if st.panel.settings.page is SettingsPage.Currency { scroll, caret, anchor, .. } { (scroll, caret, anchor) } else { (0.0, 0, 0) }
     let scroll = currency_page_viewport(n).reveal(prev, s)
-    st.panel.settings.page = SettingsPage.Currency { query: query.clone(), sel: s, scroll, saved: st.overrides.default_currency.clone() }
+    st.panel.settings.page = SettingsPage.Currency { query: query.clone(), sel: s, scroll, saved: st.overrides.default_currency.clone(), caret: ti_clamp(query, pc), anchor: ti_clamp(query, pa) }
     st.dirty = true
 }
 
@@ -67,10 +67,10 @@ priv fn app_currency_page_key(mut st: LauncherState, host: HostHandle, query: st
         app_close_settings_page(mut st)
     } else if key == KEY_RETURN {
         app_currency_page_choose(mut st, query, sel, now_ns)
+    } else if app_settings_page_search_key(mut st, host, key, mods, now_ns) {
+        ()
     } else if settings_page_step(st.panel.settings.page, sel, key, mods, st.platform) is .Some(next) {
         app_currency_page_show(mut st, query, next)
-    } else {
-        let _ = app_settings_page_search_key(mut st, host, key, mods)
     }
 }
 
@@ -92,8 +92,8 @@ priv fn view_emit_currency_row(mut vs: LauncherViewState, idx: u64, ry: f32, is_
 }
 
 /// The picker: a search field in the header, then every match with its code, name and the saved one checked.
-priv fn render_settings_currency_page(mut vs: LauncherViewState, glass: GlassConfig, query: str, sel: u64, scroll: f32, saved: str, toast: str, clip: ui.Rect) needs { TextMeasure } {
-    view_emit_settings_search_header(mut vs, query, "Search currencies…", 0.0, clip)
+priv fn render_settings_currency_page(mut vs: LauncherViewState, glass: GlassConfig, query: str, caret: u64, anchor: u64, sel: u64, scroll: f32, saved: str, toast: str, clip: ui.Rect) needs { TextMeasure } {
+    view_emit_settings_search_header(mut vs, query, caret, anchor, "Search currencies…", 0.0, clip)
     let found = currency_matches(query)
     let hints: Vec<FooterHint> = [FooterHint { label: "Cancel", keys: ["⎋"] }]
     if found.len() == 0 {

@@ -308,7 +308,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
         }
     } else if !(st.mode is ViewMode.Root) && hit_test_mode_back(px, py) {
         app_back_step(mut st, mut vs, host)
-    } else if !drag_band_hit_control(st, vs, px, py) && app_try_query_click(mut st, vs, host, px, py, mods) {
+    } else if !drag_band_hit_control(st, vs, px, py) && (app_try_query_click(mut st, vs, host, px, py, mods) || app_try_settings_page_search_click(mut st, vs, px, py, mods)) {
         ()
     } else if in_panel_drag_band(px, py) && !drag_band_hit_control(st, vs, px, py) && host_start_drag(host) {
         ()
@@ -492,7 +492,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                     app_activate_widget_row(mut st, mut vs, host, now_ns)
                 }
             }
-            ViewMode.Settings => app_settings_click(mut st, mut vs, host, px, py, now_ns)
+            ViewMode.Settings => app_settings_click(mut st, mut vs, host, px, py, mods, now_ns)
             ViewMode.Uninstall => if uninstall_hit(st.live.uninstall, px, py, st.scroll_y) is .Some(row) {
                 st.selected = row
                 app_uninstall_toggle(mut st)
