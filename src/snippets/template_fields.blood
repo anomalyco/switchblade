@@ -208,11 +208,13 @@ priv fn tpl_collect_fields(content: str) -> TemplateSpec {
     TemplateSpec { fields, overflow }
 }
 
-/// Expand a Quicklink URL in a single pass, replacing `{query}` and matching `{argument ...}`
-/// placeholders with trimmed, RFC 3986 percent-encoded values without ever rescanning values.
-/// Unmatched `{argument ...}` tokens (such as fields past `TPL_MAX_FIELDS`) stay as written.
+/// Expand a Quicklink target in a single pass, replacing `{query}` and matching `{argument ...}`
+/// placeholders with trimmed values (RFC 3986 percent-encoded for URLs, literal for local paths)
+/// without ever rescanning values. Unmatched `{argument ...}` tokens stay as written.
 priv fn tpl_expand_quicklink(url: str, query: str, fields: Vec<TemplateField>, values: Vec<str>) -> str {
-    let q_enc: str = quicklink_percent_encode(std.text.trim(query))
+    let encode = !quicklink_is_path(url)
+    let q_trim = std.text.trim(query)
+    let q_enc: str = if encode { quicklink_percent_encode(q_trim) } else { q_trim }
     let buf = std.bytes.Bytes.with_capacity(url.len() + 32)
     let run: u64 = 0
     let i: u64 = 0
@@ -227,7 +229,8 @@ priv fn tpl_expand_quicklink(url: str, query: str, fields: Vec<TemplateField>, v
                 if tpl_parse_arg(url, i) is .Some(a) {
                     if tpl_find_field(fields, a.name) is .Some(k) && k < values.len() {
                         if i > run { buf.push_str(url[run..i]) }
-                        let enc: str = quicklink_percent_encode(std.text.trim(values[k]))
+                        let v_trim = std.text.trim(values[k])
+                        let enc: str = if encode { quicklink_percent_encode(v_trim) } else { v_trim }
                         buf.push_str(enc[0..enc.len()])
                         i = a.end
                         run = i

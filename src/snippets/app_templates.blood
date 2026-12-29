@@ -151,8 +151,8 @@ priv fn app_template_form_submit(mut st: LauncherState, mut vs: LauncherViewStat
         }
         TemplateTarget.Quicklink { ql, query, copy_only } => {
             let url = quicklink_url_with_args(ql, tpl_quicklink_query(ql, query, values), fields, values)
-            if !quicklink_url_allowed(url) {
-                app_set_toast(mut st, "URL must start with https:// or http://", now_ns)
+            if !quicklink_expanded_allowed(ql.url, url) {
+                app_set_toast(mut st, QUICKLINK_INVALID_TARGET_ERR, now_ns)
                 return ()
             }
             if copy_only {
