@@ -252,7 +252,7 @@ static void wm_x11_class(xcb_connection_t *c, xcb_window_t w, char *out, size_t 
     free(r);
 }
 
-static void wm_randr_query_version(xcb_connection_t *c) {
+static bool wm_randr_query_version(xcb_connection_t *c, uint32_t *maj_out, uint32_t *min_out) {
     struct { uint8_t major; uint8_t minor; uint16_t length; uint32_t want_major; uint32_t want_minor; } req;
     memset(&req, 0, sizeof(req));
     req.want_major = 1u;
@@ -265,15 +265,25 @@ static void wm_randr_query_version(xcb_connection_t *c) {
     xcb_protocol_request_t pr = { .count = 2, .ext = &wm_randr_ext, .opcode = 0, .isvoid = 0 };
     unsigned int seq = xcb_send_request(c, XCB_REQUEST_CHECKED, parts + 2, &pr);
     xcb_generic_error_t *err = NULL;
-    free(xcb_wait_for_reply(c, seq, &err));
+    uint8_t *rep = (uint8_t *)xcb_wait_for_reply(c, seq, &err);
     free(err);
+    if (!rep) return false;
+    uint32_t maj = 0, min = 0;
+    memcpy(&maj, rep + 8, 4);
+    memcpy(&min, rep + 12, 4);
+    free(rep);
+    if (maj_out) *maj_out = maj;
+    if (min_out) *min_out = min;
+    return true;
 }
 
-// RandR 1.5 GetMonitors, spoken through xcbext so only libxcb is needed. Fills x, y, w, h quads.
-static uint32_t wm_x11_monitors(xcb_connection_t *c, xcb_window_t root, int32_t *rects, uint32_t max) {
+// RandR 1.5 GetMonitors, spoken through xcbext so only libxcb is needed.
+uint32_t os_lin_x11_monitors(xcb_connection_t *c, uint32_t root, OsLinMonitor *out, uint32_t max) {
+    if (!c || !out || max == 0) return 0;
     const xcb_query_extension_reply_t *ext = xcb_get_extension_data(c, &wm_randr_ext);
     if (!ext || !ext->present) return 0;
-    wm_randr_query_version(c);
+    uint32_t maj = 0, min = 0;
+    if (!wm_randr_query_version(c, &maj, &min) || (maj == 0u) || (maj == 1u && min < 5u)) return 0;
     struct { uint8_t major; uint8_t minor; uint16_t length; uint32_t window; uint8_t get_active; uint8_t pad[3]; } req;
     memset(&req, 0, sizeof(req));
     req.window = root;
@@ -297,6 +307,7 @@ static uint32_t wm_x11_monitors(xcb_connection_t *c, xcb_window_t root, int32_t 
     uint32_t n = 0;
     for (uint32_t i = 0; i < nmon && n < max; i++) {
         if (off + 24u > total) break;
+        uint8_t primary = rep[off + 4];
         uint16_t nout = 0, w = 0, h = 0;
         int16_t x = 0, y = 0;
         memcpy(&nout, rep + off + 6, 2);
@@ -305,15 +316,84 @@ static uint32_t wm_x11_monitors(xcb_connection_t *c, xcb_window_t root, int32_t 
         memcpy(&w, rep + off + 12, 2);
         memcpy(&h, rep + off + 14, 2);
         if (w > 0 && h > 0) {
-            rects[n * 4u] = x;
-            rects[n * 4u + 1u] = y;
-            rects[n * 4u + 2u] = w;
-            rects[n * 4u + 3u] = h;
-            n++;
+            out[n++] = (OsLinMonitor){ .x = x, .y = y, .w = w, .h = h, .primary = (primary != 0u) };
         }
         off += 24u + (size_t)nout * 4u;
     }
     free(rep);
+    return n;
+}
+
+// Subscribe to RRScreenChangeNotify (opcode 4, mask 1) on root; returns RandR's event base or 0.
+uint8_t os_lin_x11_randr_select_screen_change(xcb_connection_t *c, uint32_t root) {
+    if (!c || !root) return 0u;
+    const xcb_query_extension_reply_t *ext = xcb_get_extension_data(c, &wm_randr_ext);
+    if (!ext || !ext->present || ext->first_event == 0u) return 0u;
+    struct { uint8_t major; uint8_t minor; uint16_t length; uint32_t window; uint16_t enable; uint16_t pad; } req;
+    memset(&req, 0, sizeof(req));
+    req.window = root;
+    req.enable = 1u; // RRScreenChangeNotifyMask
+    struct iovec parts[4];
+    parts[2].iov_base = &req;
+    parts[2].iov_len = sizeof(req);
+    parts[3].iov_base = NULL;
+    parts[3].iov_len = 0;
+    xcb_protocol_request_t pr = { .count = 2, .ext = &wm_randr_ext, .opcode = 4, .isvoid = 1 };
+    (void)xcb_send_request(c, 0, parts + 2, &pr);
+    return ext->first_event;
+}
+
+static int32_t wm_find_monitor_at(const OsLinMonitor *mons, uint32_t nmon, int32_t x, int32_t y) {
+    for (uint32_t i = 0; i < nmon; i++) {
+        if (x >= mons[i].x && x < mons[i].x + mons[i].w &&
+            y >= mons[i].y && y < mons[i].y + mons[i].h) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+static int16_t wm_clamp_i16(int32_t v) {
+    if (v < INT16_MIN) return INT16_MIN;
+    if (v > INT16_MAX) return INT16_MAX;
+    return (int16_t)v;
+}
+
+void os_lin_x11_pick_panel_pos(const OsLinMonitor *mons, uint32_t nmon,
+                               int32_t root_w, int32_t root_h,
+                               bool has_ptr, int32_t ptr_x, int32_t ptr_y,
+                               bool has_act, int32_t act_x, int32_t act_y,
+                               uint16_t pw, uint16_t ph,
+                               int16_t *out_x, int16_t *out_y) {
+    OsLinMonitor m = { .x = 0, .y = 0, .w = root_w > 0 ? root_w : 0, .h = root_h > 0 ? root_h : 0, .primary = false };
+    if (mons && nmon > 0u) {
+        int32_t pick = -1;
+        if (has_ptr) pick = wm_find_monitor_at(mons, nmon, ptr_x, ptr_y);
+        if (pick < 0 && has_act) pick = wm_find_monitor_at(mons, nmon, act_x, act_y);
+        if (pick < 0) {
+            for (uint32_t i = 0; i < nmon; i++) {
+                if (mons[i].primary) { pick = (int32_t)i; break; }
+            }
+        }
+        if (pick < 0) pick = 0;
+        m = mons[pick];
+    }
+    int32_t cx = m.x + ((m.w > (int32_t)pw) ? (m.w - (int32_t)pw) / 2 : 0);
+    int32_t cy = m.y + ((m.h > (int32_t)ph) ? (m.h - (int32_t)ph) / 3 : 0);
+    if (out_x) *out_x = wm_clamp_i16(cx);
+    if (out_y) *out_y = wm_clamp_i16(cy);
+}
+
+static uint32_t wm_x11_monitors(xcb_connection_t *c, xcb_window_t root, int32_t *rects, uint32_t max) {
+    OsLinMonitor mons[WM_MAX_MONITORS];
+    uint32_t cap = max < WM_MAX_MONITORS ? max : WM_MAX_MONITORS;
+    uint32_t n = os_lin_x11_monitors(c, root, mons, cap);
+    for (uint32_t i = 0; i < n; i++) {
+        rects[i * 4u] = mons[i].x;
+        rects[i * 4u + 1u] = mons[i].y;
+        rects[i * 4u + 2u] = mons[i].w;
+        rects[i * 4u + 3u] = mons[i].h;
+    }
     return n;
 }
 
