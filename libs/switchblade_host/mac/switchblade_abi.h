@@ -271,7 +271,7 @@ uint64_t switchblade_mac_app_icon_path(const uint8_t *slug, uint64_t slug_len, u
 float    switchblade_mac_measure_text_active(const uint8_t *text, uint64_t text_len, float size_pt, uint64_t weight);
 uint64_t switchblade_mac_should_reduce_motion(void);
 
-// Thumbnail, favicon & clipboard preview image slots (1..256 in libs/ui via blood_ui_image).
+// Thumbnail, favicon & clipboard preview image slots (1..240 in libs/ui via blood_ui_image; 241..256 are reserved for animated GIFs).
 uint64_t switchblade_mac_resolve_thumb(uint64_t host, uint64_t kind, const uint8_t *spec, uint64_t spec_len, uint64_t w_pt_milli, uint64_t h_pt_milli, uint64_t radius_milli);
 uint64_t switchblade_mac_evict_thumb(uint64_t host, const uint8_t *path, uint64_t path_len);
 

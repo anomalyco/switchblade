@@ -224,7 +224,7 @@ priv fn app_hit_mode_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
         } else if settings_has_page(st) { settings_page_hit_row(st.panel.settings.page, px, py) } else { hit_test_list_row(settings_state_viewport(st), px, py, st.scroll_y) }
         ViewMode.AppIcon => hit_test_studio3d_finish_card(px, py)
         ViewMode.Timers => hit_test_timer_row(px, py, st.scroll_y, st.live.timers.items.len())
-        ViewMode.Gif => hit_test_gif_tile(px, py, st.scroll_y, st.live.gif.hits.len())
+        ViewMode.Gif => hit_test_gif_tile(px, py, st.scroll_y, st.live.gif.layout)
         ViewMode.Tabs => hit_test_tab_row(px, py, st.scroll_y, st.live.tabs.filtered.len())
         ViewMode.Storage => if st.storage.cleanup.reviewing {
             hit_test_list_row(storage_review_viewport(st.storage.cleanup.marks.len()), px, py, st.scroll_y)
@@ -624,6 +624,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     app_tick_clocks(mut st, host, now_epoch_s(), latest_t)
     app_hyperkey_tick(mut st, host, latest_t)
     app_gif_tick(mut st)
+    app_gif_anim_tick(mut st, host, latest_t)
     app_quit_tick(mut st, mut vs, host, latest_t)
     app_speedtest_tick(mut st, latest_t)
     app_plugin_tick(mut st, host, latest_t)
@@ -655,6 +656,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
 /// Release application resources; a schema reset retains the native panel and control socket.
 pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewState, close_host: bool) needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc } {
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
+    app_gif_leave(mut st, host)
     app_dev_session_flush(mut st, vs, host)
     app_watch_stop(mut st, host)
     if close_host && st.rt.ctl_started { host_ctl_stop(host) }

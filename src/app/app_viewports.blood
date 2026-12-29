@@ -33,7 +33,7 @@ priv fn app_mode_list_info(st: LauncherState) -> Option<ModeListInfo> {
         } else if st.overlay.ql_editor.editing { .None }
         else { mode_list(ql_list_viewport(st.catalog.quicklink_indices.len()), st.catalog.quicklink_indices.len()) }
         ViewMode.Settings => if settings_has_page(st) { .None } else { let lv = settings_state_viewport(st); let n = lv.count; mode_list(lv, n) }
-        ViewMode.Gif => mode_list(gif_grid_viewport(st.live.gif.hits.len()), st.live.gif.hits.len())
+        ViewMode.Gif => mode_list(gif_grid_viewport(st.live.gif.layout.content_h), st.live.gif.hits.len())
         ViewMode.Tabs => mode_list(tabs_list_viewport(st.live.tabs.filtered.len()), st.live.tabs.filtered.len())
         ViewMode.Storage => if st.storage.cleanup.reviewing {
             let n = st.storage.cleanup.marks.len()

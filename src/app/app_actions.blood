@@ -279,6 +279,9 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
     if st.mode is ViewMode.Storage && !(next_mode is ViewMode.Storage) {
         app_storage_leave(mut st, host)
     }
+    if st.mode is ViewMode.Gif && !(next_mode is ViewMode.Gif) {
+        app_gif_leave(mut st, host)
+    }
     app_back_on_enter(mut st, next_mode)
     let from_root = st.mode is ViewMode.Root
     let to_root = next_mode is ViewMode.Root
@@ -412,6 +415,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
         app_plugin_suspend(mut st, host, std.sys.Clock.now())
     }
     app_plugin_root_on_hide(mut st, host)
+    app_gif_leave(mut st, host)
     // A completed map can resume when the user returns from Finder.
     if st.mode is ViewMode.Storage && st.storage.request != 0 && !st.storage.cleanup.moving {
         app_storage_leave(mut st, host)
