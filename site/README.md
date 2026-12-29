@@ -10,11 +10,11 @@ bunx serve site
 
 ## Releases
 
-The site deploys from `dev` to [the preview](https://dev.anoma.ly/switchblade/) and from `production` to [the public page](https://anoma.ly/switchblade/). All six download links follow the stable channel.
+The site deploys from `dev` to [the preview](https://dev.anoma.ly/switchblade/) and from `production` to [the public page](https://anoma.ly/switchblade/). All eight download links follow the stable channel.
 
-After publishing a release, verify the downloads on both platforms. Update the file sizes and version in `index.html` (including the structured data), `llms.txt` and `llms-full.txt`. Check the source link while signed out.
+After publishing a release, verify the downloads on all three platforms. Update the file sizes and version in `index.html` (including the structured data), `llms.txt` and `llms-full.txt`. Check the source link while signed out.
 
-Only macOS builds are signed and notarized. The standalone Linux updater checks SHA-256 over HTTPS. Before advertising signed Linux updates, pin `UPDATE_LINUX_ED25519_PUBKEY_HEX` in `src/updater/updater.blood` and verify the signed update path.
+macOS builds are signed and notarized, and Windows builds are Authenticode-signed (verified with WinVerifyTrust by the updater). The standalone Linux updater checks SHA-256 over HTTPS. Before advertising signed Linux updates, pin `UPDATE_LINUX_ED25519_PUBKEY_HEX` in `src/updater/updater.blood` and verify the signed update path.
 
 ## Editing
 
