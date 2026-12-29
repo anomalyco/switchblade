@@ -88,6 +88,13 @@ priv fn build_snippet_row_actions() -> Vec<RowAction> {
     ]
 }
 
+/// True when an action's shortcut hint should be drawn. On Windows `⌃` maps to the OS-reserved
+/// `Win` key and `input_actions.blood` disables `Win+*` chords, so omit those hints.
+@budget(max_heap_allocs: 0)
+priv fn act_shortcut_visible(shortcut: str, windows: bool) -> bool {
+    shortcut.len() > 0 && !(windows && shortcut.contains("⌃"))
+}
+
 priv fn act_reveal_label() -> str {
     if std.os.windows() { "Show in File Explorer" } else { "Reveal in Finder" }
 }

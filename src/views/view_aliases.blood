@@ -35,6 +35,14 @@ priv fn view_emit_alias_title(
     (badge.right(), true)
 }
 
+/// Wider Edit Alias popover on Windows so `Remove [Ctrl] [Backspace]` clears `Cancel [Esc]` and `Save [Enter]`.
+priv const ALIAS_POP_W_WIN_EDIT: f32 = 368.0
+
+@budget(max_heap_allocs: 0)
+priv fn alias_pop_w(ed: AliasEditorState) -> f32 {
+    if std.os.windows() && ed.current.len() > 0 { ALIAS_POP_W_WIN_EDIT } else { POP_W }
+}
+
 /// The item line, focused field, optional validation line and shared ⌘K footer.
 @budget(max_heap_allocs: 0)
 priv fn alias_pop_h(ed: AliasEditorState) -> f32 {
@@ -43,7 +51,7 @@ priv fn alias_pop_h(ed: AliasEditorState) -> f32 {
 
 @budget(max_heap_allocs: 0)
 priv fn alias_input_rect(lay: PopLayout) -> ui.Rect {
-    lay.place(POP_SPINE_X, POP_INPUT_H, POP_W - 2.0 * POP_SPINE_X, POP_ROW_H)
+    lay.place(POP_SPINE_X, POP_INPUT_H, lay.w - 2.0 * POP_SPINE_X, POP_ROW_H)
 }
 
 priv fn alias_prefix_w(draft: str, at: u64) -> f32 needs { TextMeasure } {
@@ -91,16 +99,25 @@ priv fn view_emit_alias_editor(mut vs: LauncherViewState, ed: AliasEditorState, 
     let editing = ed.current.len() > 0
     let label = if editing { "Edit Alias" } else { "Set Alias" }
     let w = view_text_w(label, TYPE_CHIP, 1) + 2.0
-    let status = lay.place(POP_W - POP_SPINE_X - w, (POP_INPUT_H - 20.0) * 0.5, w, 20.0)
+    let pw = lay.w
+    let status = lay.place(pw - POP_SPINE_X - w, (POP_INPUT_H - 20.0) * 0.5, w, 20.0)
     view_text(mut vs, status, clip, label, size: TYPE_CHIP, weight: 1, align: 2 | RUN_OV, ink: Ink.Quiet)
     pop_item_title(mut vs, lay, ed.icon_path, ed.symbol, ed.title, status.x, clip)
     alias_field(mut vs, ed, lay, clip)
     let fy = alias_pop_h(ed) - POP_INPUT_H
-    pop_footer_start(mut vs, lay, fy, clip)
+    if pw == POP_W {
+        pop_footer_start(mut vs, lay, fy, clip)
+    } else {
+        view_layer_box(mut vs, lay.place(RULE_W, fy - 0.25, pw - RULE_W * 2.0, 0.5), clip, LAYER_OV, 0.0, 0.0, view_glass_themed(vs.th, GlassTone.PopoverRule), ui.Color.clear())
+        if vs.actions_open {
+            vs.footer_hits.clear()
+            vs.hover_rects.clear()
+        }
+    }
     if editing {
         let _ = pop_footer_hint(mut vs, lay, POP_SPINE_X, fy, "Remove", "⌘⌫", clip)
     }
-    let save_l = pop_footer_hint(mut vs, lay, POP_W - POP_CAPS_RIGHT, fy, "Save", "↵", clip)
+    let save_l = pop_footer_hint(mut vs, lay, pw - POP_CAPS_RIGHT, fy, "Save", "↵", clip)
     let _ = pop_footer_hint(mut vs, lay, save_l - REC_HINTS_GAP, fy, "Cancel", "Esc", clip)
 }
 

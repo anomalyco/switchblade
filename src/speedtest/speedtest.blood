@@ -241,12 +241,25 @@ pub fn SpeedTest.fail_run(mut s: SpeedTest, advice: str) {
     s.advice = advice.clone()
 }
 
-pub fn SpeedTest.tool_name(s: SpeedTest) -> str { if s.fallback { "speedtest" } else { "networkQuality" } }
+priv const SPEEDTEST_WIN_ADVICE: str = "Check your internet connection or install the Ookla Speedtest CLI (winget install Ookla.Speedtest.CLI)."
+
+priv fn speedtest_missing_advice(platform: Platform) -> str {
+    if platform.is_windows() {
+        SPEEDTEST_WIN_ADVICE
+    } else {
+        "Check that networkQuality or speedtest is installed, then reload extensions."
+    }
+}
+
+pub fn SpeedTest.tool_name(s: SpeedTest) -> str { if s.fallback || std.os.windows() { "speedtest" } else { "networkQuality" } }
 
 priv fn speed_error(s: SpeedTest, code: u32, output: str) -> str {
     let tool = s.tool_name()
     if code == EXT_EXIT_TIMED_OUT { return "Timed out after two minutes. Check your internet connection." }
-    if code == 127 { return "Couldn’t start $tool. Check that it’s installed and executable." }
+    if code == 127 {
+        if std.os.windows() { return SPEEDTEST_WIN_ADVICE }
+        return "Couldn’t start $tool. Check that it’s installed and executable."
+    }
     let low = std.text.lower(output)
     if s.fallback && (low.contains("license") || low.contains("gdpr")) {
         return "Run speedtest in Terminal to review Ookla’s terms."

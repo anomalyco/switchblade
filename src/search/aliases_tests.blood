@@ -427,7 +427,7 @@ test "The same popover cancels, edits and clears over Settings without clicks re
             assert st.overlay.actions.alias_ed.draft == "new" && st.overlay.actions.query == "" && st.query == ""
             let ed = al_snapshot(mut vs, st)
             let pop = actions_popover_rect(st.overlay.actions)
-            assert pop.w == POP_W && pop.h < PANEL_H * 0.3 && ed.audit_warnings.len() == 0
+            assert pop.w == alias_pop_w(st.overlay.actions.alias_ed) && pop.h < PANEL_H * 0.3 && ed.audit_warnings.len() == 0
             assert al_find(ed, "settings:alias:gt") is .Some(UiElement { selected: true, .. })
             assert al_find(ed, "alias:input") is .Some(UiElement { rect, .. }) && rect == alias_input_rect(PopLayout.of(pop))
             for h in vs.footer_hits {
@@ -689,4 +689,23 @@ test "Settings › Aliases resolves Windows MSIX app display names instead of ra
     let items = alias_list_items(st)
     let wt_title = for it in items { if it.alias == "wt" { break it.title.clone() } } else { "" }
     assert wt_title == "Windows Terminal"
+}
+
+test "Edit Alias popover footer controls never overlap on Windows and Set Alias keeps POP_W" {
+    assert alias_pop_w(AliasEditorState { active: true }) == POP_W
+    let ed = AliasEditorState { active: true, key: "cmd:clipboard", title: "Clipboard", symbol: "doc.on.clipboard", current: "cb", draft: "cb", cursor: 2 }
+    assert alias_pop_w(ed) == (if std.os.windows() { ALIAS_POP_W_WIN_EDIT } else { POP_W })
+    let actions = ActionsMenuState { open: true, alias_ed: ed.clone() }
+    let pop = actions_popover_rect(actions)
+    let vs = LauncherViewState.new()
+    vs.actions_open = true
+    vs.linux_keys = std.os.windows()
+    provide { TextMeasure.Proportional } {
+        view_emit_alias_editor(mut vs, ed, PopLayout.of(pop), pop)
+    }
+    let rm = for h in vs.footer_hits { if h.label == "Remove" { break h.rect } } else { ui.Rect.zero() }
+    let cancel = for h in vs.footer_hits { if h.label == "Cancel" { break h.rect } } else { ui.Rect.zero() }
+    let save = for h in vs.footer_hits { if h.label == "Save" { break h.rect } } else { ui.Rect.zero() }
+    assert rm.w > 0.0 && cancel.w > 0.0 && save.w > 0.0
+    assert rm.right() <= cancel.x && cancel.right() <= save.x && save.right() <= pop.right()
 }
