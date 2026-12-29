@@ -698,9 +698,41 @@ static int wb_cmp_envptr(const void *a, const void *b) {
     return _wcsicmp(*pa, *pb);
 }
 
-static bool wb_env_name_is(const wchar_t *entry, const wchar_t *name) {
-    size_t n = wcslen(name);
-    return _wcsnicmp(entry, name, n) == 0 && entry[n] == L'=';
+static bool wb_wkey_eq(const wchar_t *k, size_t kn, const wchar_t *lit) {
+    size_t ln = wcslen(lit);
+    return kn == ln && _wcsnicmp(k, lit, ln) == 0;
+}
+
+static bool wb_wkey_prefix(const wchar_t *k, size_t kn, const wchar_t *lit) {
+    size_t ln = wcslen(lit);
+    return kn >= ln && _wcsnicmp(k, lit, ln) == 0;
+}
+
+static bool wb_wkey_suffix(const wchar_t *k, size_t kn, const wchar_t *lit) {
+    size_t ln = wcslen(lit);
+    return kn >= ln && _wcsnicmp(k + (kn - ln), lit, ln) == 0;
+}
+
+// Mirrors subtask_should_strip_env in libs/switchblade_host/mac/scripts_mac.m.
+static bool wb_env_should_strip(const wchar_t *entry) {
+    if (!entry || !entry[0]) return true;
+    // Preserve Windows hidden per-drive cwd entries such as "=C:=C:\...".
+    if (entry[0] == L'=') return false;
+    const wchar_t *eq = wcschr(entry, L'=');
+    size_t kn = eq ? (size_t)(eq - entry) : wcslen(entry);
+    if (kn == 0u) return true;
+    return wb_wkey_eq(entry, kn, L"SSH_AUTH_SOCK") ||
+           wb_wkey_eq(entry, kn, L"SSH_AGENT_PID") ||
+           wb_wkey_suffix(entry, kn, L"_PASSWORD") ||
+           wb_wkey_suffix(entry, kn, L"_PASSWD") ||
+           wb_wkey_suffix(entry, kn, L"_SECRET") ||
+           wb_wkey_suffix(entry, kn, L"_TOKEN") ||
+           wb_wkey_suffix(entry, kn, L"_API_KEY") ||
+           wb_wkey_suffix(entry, kn, L"_APIKEY") ||
+           wb_wkey_suffix(entry, kn, L"_KEY") ||
+           wb_wkey_prefix(entry, kn, L"OPENCODE_") ||
+           wb_wkey_eq(entry, kn, L"SWITCHBLADE_ARG") ||
+           wb_wkey_eq(entry, kn, L"SWITCHBLADE_SELECTION");
 }
 
 static wchar_t *wb_env_pair(const wchar_t *name, const wchar_t *value) {
@@ -713,21 +745,20 @@ static wchar_t *wb_env_pair(const wchar_t *name, const wchar_t *value) {
     return out;
 }
 
-// Sorted CREATE_UNICODE_ENVIRONMENT block with SWITCHBLADE_ARG / SWITCHBLADE_SELECTION replaced.
-static wchar_t *wb_build_env(const wchar_t *arg, const wchar_t *sel) {
-    LPWCH base = GetEnvironmentStringsW();
+// Sorted, scrubbed CREATE_UNICODE_ENVIRONMENT block with SWITCHBLADE_ARG / SWITCHBLADE_SELECTION replaced.
+static wchar_t *wb_build_env_from(const wchar_t *base, const wchar_t *arg, const wchar_t *sel) {
     if (!base) return NULL;
     size_t cap = 64u, count = 0u;
-    wchar_t **items = (wchar_t **)malloc(cap * sizeof(wchar_t *));
-    if (!items) {
-        FreeEnvironmentStringsW(base);
-        return NULL;
-    }
-    for (wchar_t *p = base; *p; p += wcslen(p) + 1u) {
-        if (wb_env_name_is(p, L"SWITCHBLADE_ARG") || wb_env_name_is(p, L"SWITCHBLADE_SELECTION")) continue;
+    const wchar_t **items = (const wchar_t **)malloc(cap * sizeof(const wchar_t *));
+    if (!items) return NULL;
+    for (const wchar_t *p = base; *p; p += wcslen(p) + 1u) {
+        if (wb_env_should_strip(p)) continue;
         if (count == cap) {
-            wchar_t **grown = (wchar_t **)realloc(items, cap * 2u * sizeof(wchar_t *));
-            if (!grown) break;
+            const wchar_t **grown = (const wchar_t **)realloc(items, cap * 2u * sizeof(const wchar_t *));
+            if (!grown) {
+                free(items);
+                return NULL;
+            }
             items = grown;
             cap *= 2u;
         }
@@ -735,17 +766,27 @@ static wchar_t *wb_build_env(const wchar_t *arg, const wchar_t *sel) {
     }
     wchar_t *extra_arg = (arg && arg[0]) ? wb_env_pair(L"SWITCHBLADE_ARG", arg) : NULL;
     wchar_t *extra_sel = (sel && sel[0]) ? wb_env_pair(L"SWITCHBLADE_SELECTION", sel) : NULL;
-    if ((extra_arg || extra_sel) && count + 2u > cap) {
-        wchar_t **grown = (wchar_t **)realloc(items, (count + 2u) * sizeof(wchar_t *));
-        if (grown) {
-            items = grown;
-            cap = count + 2u;
-        }
+    if ((arg && arg[0] && !extra_arg) || (sel && sel[0] && !extra_sel)) {
+        free(extra_arg);
+        free(extra_sel);
+        free(items);
+        return NULL;
     }
-    if (extra_arg && count < cap) items[count++] = extra_arg;
-    if (extra_sel && count < cap) items[count++] = extra_sel;
-    if (count > 1u) qsort(items, count, sizeof(wchar_t *), wb_cmp_envptr);
-    size_t total = 1u;
+    if ((extra_arg || extra_sel) && count + 2u > cap) {
+        const wchar_t **grown = (const wchar_t **)realloc(items, (count + 2u) * sizeof(const wchar_t *));
+        if (!grown) {
+            free(extra_arg);
+            free(extra_sel);
+            free(items);
+            return NULL;
+        }
+        items = grown;
+        cap = count + 2u;
+    }
+    if (extra_arg) items[count++] = extra_arg;
+    if (extra_sel) items[count++] = extra_sel;
+    if (count > 1u) qsort(items, count, sizeof(const wchar_t *), wb_cmp_envptr);
+    size_t total = count == 0u ? 2u : 1u;
     for (size_t i = 0; i < count; i++) total += wcslen(items[i]) + 1u;
     wchar_t *block = (wchar_t *)malloc(total * sizeof(wchar_t));
     if (block) {
@@ -755,11 +796,19 @@ static wchar_t *wb_build_env(const wchar_t *arg, const wchar_t *sel) {
             memcpy(o, items[i], n * sizeof(wchar_t));
             o += n;
         }
-        *o = 0;
+        *o++ = 0;
+        if (count == 0u) *o = 0;
     }
     free(extra_arg);
     free(extra_sel);
     free(items);
+    return block;
+}
+
+static wchar_t *wb_build_env(const wchar_t *arg, const wchar_t *sel) {
+    LPWCH base = GetEnvironmentStringsW();
+    if (!base) return NULL;
+    wchar_t *block = wb_build_env_from(base, arg, sel);
     FreeEnvironmentStringsW(base);
     return block;
 }
@@ -875,13 +924,78 @@ static char *wb_decode_output(const uint8_t *raw, size_t n) {
     return out;
 }
 
-// Runs app/cmdline, captures merged stdout+stderr (<= 32 KiB), writes stdin, enforces 15 s.
+// Deduplicates valid handles because PROC_THREAD_ATTRIBUTE_HANDLE_LIST rejects duplicates with
+// ERROR_INVALID_PARAMETER (for example when stdout and stderr share one pipe or NUL handle).
+static size_t wb_dedup_handles(HANDLE *dst, size_t dst_cap, const HANDLE *src, size_t src_n) {
+    size_t n = 0u;
+    for (size_t i = 0u; i < src_n && n < dst_cap; i++) {
+        HANDLE h = src[i];
+        if (!h || h == INVALID_HANDLE_VALUE) continue;
+        bool dup = false;
+        for (size_t j = 0u; j < n; j++) {
+            if (dst[j] == h) { dup = true; break; }
+        }
+        if (!dup) dst[n++] = h;
+    }
+    return n;
+}
+
+// `inherit` must outlive CreateProcessW: UpdateProcThreadAttribute stores the pointer, not a copy.
+static LPPROC_THREAD_ATTRIBUTE_LIST wb_make_handle_attrs(HANDLE *inherit, size_t count) {
+    if (!inherit || count == 0u) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    SIZE_T attr_size = 0u;
+    (void)InitializeProcThreadAttributeList(NULL, 1u, 0u, &attr_size);
+    if (attr_size == 0u) return NULL;
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs =
+        (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0u, attr_size);
+    if (!attrs) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    if (!InitializeProcThreadAttributeList(attrs, 1u, 0u, &attr_size)) {
+        DWORD err = GetLastError();
+        HeapFree(GetProcessHeap(), 0u, attrs);
+        SetLastError(err);
+        return NULL;
+    }
+    if (!UpdateProcThreadAttribute(attrs, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   inherit, count * sizeof(HANDLE), NULL, NULL)) {
+        DWORD err = GetLastError();
+        DeleteProcThreadAttributeList(attrs);
+        HeapFree(GetProcessHeap(), 0u, attrs);
+        SetLastError(err);
+        return NULL;
+    }
+    return attrs;
+}
+
+static void wb_free_handle_attrs(LPPROC_THREAD_ATTRIBUTE_LIST attrs) {
+    if (!attrs) return;
+    DeleteProcThreadAttributeList(attrs);
+    HeapFree(GetProcessHeap(), 0u, attrs);
+}
+
+static void wb_kill_captured(HANDLE job, HANDLE proc, UINT code) {
+    if (!job || !TerminateJobObject(job, code)) {
+        (void)TerminateProcess(proc, code);
+    }
+}
+
+// Runs app/cmdline, captures merged stdout+stderr (<= 32 KiB), writes stdin, enforces timeout_ms.
 // Returns false only when the process could not be started; *out_text then holds the error.
-static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
-                           const wchar_t *env, const uint8_t *stdin_buf, size_t stdin_len,
-                           char **out_text, int *out_code) {
+static bool wb_run_capture_timeout(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
+                                   const wchar_t *env, const uint8_t *stdin_buf, size_t stdin_len,
+                                   DWORD timeout_ms, char **out_text, int *out_code) {
     *out_text = NULL;
     *out_code = 127;
+    // Fail closed so CreateProcessW never inherits the unscrubbed parent environment.
+    if (!env) {
+        *out_text = wb_last_error_utf8(ERROR_NOT_ENOUGH_MEMORY);
+        return false;
+    }
     HANDLE in_r = INVALID_HANDLE_VALUE, in_w = INVALID_HANDLE_VALUE;
     HANDLE out_r = INVALID_HANDLE_VALUE, out_w = INVALID_HANDLE_VALUE;
     PROCESS_INFORMATION pi;
@@ -902,6 +1016,31 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
     (void)SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0u);
     (void)SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0u);
 
+    HANDLE raw_inherit[3] = { in_r, out_w, out_w };
+    HANDLE inherit[3] = { NULL, NULL, NULL };
+    size_t inherit_n = wb_dedup_handles(inherit, 3u, raw_inherit, 3u);
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = wb_make_handle_attrs(inherit, inherit_n);
+    if (!attrs) {
+        DWORD err = GetLastError();
+        CloseHandle(in_r);
+        CloseHandle(in_w);
+        CloseHandle(out_r);
+        CloseHandle(out_w);
+        *out_text = wb_last_error_utf8(err);
+        return false;
+    }
+
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+        memset(&jeli, 0, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, (DWORD)sizeof(jeli))) {
+            CloseHandle(job);
+            job = NULL;
+        }
+    }
+
     STARTUPINFOEXW si;
     memset(&si, 0, sizeof(si));
     si.StartupInfo.cb = sizeof(si);
@@ -909,44 +1048,34 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
     si.StartupInfo.hStdInput = in_r;
     si.StartupInfo.hStdOutput = out_w;
     si.StartupInfo.hStdError = out_w;
-    SIZE_T attr_size = 0u;
-    (void)InitializeProcThreadAttributeList(NULL, 1u, 0u, &attr_size);
-    LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
-    if (attr_size > 0u) attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0u, attr_size);
-    bool attr_ok = false;
-    if (attrs && InitializeProcThreadAttributeList(attrs, 1u, 0u, &attr_size)) {
-        HANDLE inherit[2] = { in_r, out_w };
-        attr_ok = UpdateProcThreadAttribute(attrs, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                            inherit, sizeof(inherit), NULL, NULL) != FALSE;
-        if (!attr_ok) DeleteProcThreadAttributeList(attrs);
-    }
-    DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
-    BOOL ok = FALSE;
-    if (attr_ok) {
-        ok = CreateProcessW(app, cmdline, NULL, NULL, TRUE,
-                            flags | EXTENDED_STARTUPINFO_PRESENT, (LPVOID)env, cwd,
-                            (LPSTARTUPINFOW)&si, &pi);
-    }
+    si.lpAttributeList = attrs;
+    DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_SUSPENDED |
+                  EXTENDED_STARTUPINFO_PRESENT;
+    BOOL ok = CreateProcessW(app, cmdline, NULL, NULL, TRUE, flags, (LPVOID)env, cwd,
+                             (LPSTARTUPINFOW)&si, &pi);
+    DWORD spawn_err = ok ? 0u : GetLastError();
+    wb_free_handle_attrs(attrs);
     if (!ok) {
-        if (attr_ok) {
-            DeleteProcThreadAttributeList(attrs);
-            attr_ok = false;
-        }
-        STARTUPINFOW si2;
-        memset(&si2, 0, sizeof(si2));
-        si2.cb = sizeof(si2);
-        si2.dwFlags = STARTF_USESTDHANDLES;
-        si2.hStdInput = in_r;
-        si2.hStdOutput = out_w;
-        si2.hStdError = out_w;
-        ok = CreateProcessW(app, cmdline, NULL, NULL, TRUE, flags, (LPVOID)env, cwd, &si2, &pi);
+        if (job) CloseHandle(job);
+        CloseHandle(in_r);
+        CloseHandle(in_w);
+        CloseHandle(out_r);
+        CloseHandle(out_w);
+        *out_text = wb_last_error_utf8(spawn_err);
+        return false;
     }
-    if (attrs) {
-        if (attr_ok) DeleteProcThreadAttributeList(attrs);
-        HeapFree(GetProcessHeap(), 0u, attrs);
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
+        // Nested jobs work on Windows 8+, but fall back to single-process termination if an
+        // enclosing job policy forbids assignment.
+        CloseHandle(job);
+        job = NULL;
     }
-    if (!ok) {
+    if (ResumeThread(pi.hThread) == (DWORD)-1) {
         DWORD err = GetLastError();
+        wb_kill_captured(job, pi.hProcess, 127u);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (job) CloseHandle(job);
         CloseHandle(in_r);
         CloseHandle(in_w);
         CloseHandle(out_r);
@@ -979,7 +1108,7 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
     uint8_t *raw = (uint8_t *)malloc(WB_SCRIPT_OUT_MAX);
     size_t got = 0u;
     bool timed_out = false;
-    uint64_t deadline = GetTickCount64() + WB_SCRIPT_TIMEOUT_MS;
+    uint64_t deadline = GetTickCount64() + (uint64_t)timeout_ms;
     for (;;) {
         DWORD avail = 0u;
         if (raw && PeekNamedPipe(out_r, NULL, 0u, NULL, &avail, NULL) && avail > 0u) {
@@ -1001,7 +1130,7 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
         }
         if (GetTickCount64() >= deadline) {
             timed_out = true;
-            (void)TerminateProcess(pi.hProcess, 124u);
+            wb_kill_captured(job, pi.hProcess, 124u);
             (void)WaitForSingleObject(pi.hProcess, 2000u);
             break;
         }
@@ -1011,13 +1140,16 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
 
     DWORD exit_code = 124u;
     if (!timed_out && WaitForSingleObject(pi.hProcess, 2000u) != WAIT_OBJECT_0) {
-        (void)TerminateProcess(pi.hProcess, 124u);
+        wb_kill_captured(job, pi.hProcess, 124u);
         (void)WaitForSingleObject(pi.hProcess, 2000u);
         timed_out = true;
     }
     (void)GetExitCodeProcess(pi.hProcess, &exit_code);
     if (timed_out) exit_code = 124u;
     CloseHandle(pi.hProcess);
+    // Closing the job before waiting on the stdin writer kills any lingering grandchild holding
+    // the read end of the pipe open so the writer unblocks immediately.
+    if (job) CloseHandle(job);
     if (writer) {
         (void)WaitForSingleObject(writer, 2000u);
         CloseHandle(writer);
@@ -1046,63 +1178,59 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
     return true;
 }
 
+static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
+                           const wchar_t *env, const uint8_t *stdin_buf, size_t stdin_len,
+                           char **out_text, int *out_code) {
+    return wb_run_capture_timeout(app, cmdline, cwd, env, stdin_buf, stdin_len,
+                                  WB_SCRIPT_TIMEOUT_MS, out_text, out_code);
+}
+
 static bool wb_spawn_detached(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
                               const wchar_t *env) {
+    if (!env) return false;
     HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     bool nul_inherit = false;
-    if (nul != INVALID_HANDLE_VALUE) {
-        (void)SetHandleInformation(nul, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    if (nul != INVALID_HANDLE_VALUE &&
+        SetHandleInformation(nul, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
         nul_inherit = true;
     }
+    HANDLE inherit[3] = { NULL, NULL, NULL };
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
     STARTUPINFOEXW si;
     memset(&si, 0, sizeof(si));
-    si.StartupInfo.cb = sizeof(si);
+    DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
+    BOOL inherit_handles = FALSE;
     if (nul_inherit) {
+        HANDLE raw_inherit[3] = { nul, nul, nul };
+        size_t inherit_n = wb_dedup_handles(inherit, 3u, raw_inherit, 3u);
+        attrs = wb_make_handle_attrs(inherit, inherit_n);
+        if (!attrs) {
+            CloseHandle(nul);
+            return false;
+        }
+        si.StartupInfo.cb = sizeof(si);
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         si.StartupInfo.hStdInput = nul;
         si.StartupInfo.hStdOutput = nul;
         si.StartupInfo.hStdError = nul;
-    }
-    SIZE_T attr_size = 0u;
-    (void)InitializeProcThreadAttributeList(NULL, 1u, 0u, &attr_size);
-    LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
-    if (attr_size > 0u) attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0u, attr_size);
-    bool attr_ok = false;
-    if (attrs && nul_inherit && InitializeProcThreadAttributeList(attrs, 1u, 0u, &attr_size)) {
-        HANDLE inherit[1] = { nul };
-        attr_ok = UpdateProcThreadAttribute(attrs, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                            inherit, sizeof(inherit), NULL, NULL) != FALSE;
-        if (!attr_ok) DeleteProcThreadAttributeList(attrs);
+        si.lpAttributeList = attrs;
+        flags |= EXTENDED_STARTUPINFO_PRESENT;
+        inherit_handles = TRUE;
+    } else {
+        si.StartupInfo.cb = sizeof(STARTUPINFOW);
     }
     PROCESS_INFORMATION pi;
     memset(&pi, 0, sizeof(pi));
-    DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
-    BOOL ok = FALSE;
-    if (attr_ok) {
-        ok = CreateProcessW(app, cmdline, NULL, NULL, TRUE, flags | EXTENDED_STARTUPINFO_PRESENT,
+    BOOL ok = CreateProcessW(app, cmdline, NULL, NULL, inherit_handles,
+                             flags | CREATE_BREAKAWAY_FROM_JOB,
+                             (LPVOID)env, cwd, (LPSTARTUPINFOW)&si, &pi);
+    if (!ok && GetLastError() == ERROR_ACCESS_DENIED) {
+        // Parent job forbids breakaway; retry inside the current job.
+        ok = CreateProcessW(app, cmdline, NULL, NULL, inherit_handles, flags,
                             (LPVOID)env, cwd, (LPSTARTUPINFOW)&si, &pi);
     }
-    if (!ok) {
-        if (attr_ok) {
-            DeleteProcThreadAttributeList(attrs);
-            attr_ok = false;
-        }
-        STARTUPINFOW si2;
-        memset(&si2, 0, sizeof(si2));
-        si2.cb = sizeof(si2);
-        if (nul_inherit) {
-            si2.dwFlags = STARTF_USESTDHANDLES;
-            si2.hStdInput = nul;
-            si2.hStdOutput = nul;
-            si2.hStdError = nul;
-        }
-        ok = CreateProcessW(app, cmdline, NULL, NULL, nul_inherit, flags, (LPVOID)env, cwd, &si2, &pi);
-    }
-    if (attrs) {
-        if (attr_ok) DeleteProcThreadAttributeList(attrs);
-        HeapFree(GetProcessHeap(), 0u, attrs);
-    }
+    wb_free_handle_attrs(attrs);
     if (ok) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
@@ -1205,6 +1333,11 @@ uint64_t switchblade_mac_run_script(
     }
     wchar_t *job_cwd = wb_choose_cwd(wcwd, wpath, detached);
     wchar_t *env = wb_build_env(warg, wsel);
+    if (!env) {
+        free(app); free(cmdline); free(job_cwd);
+        free(wpath); free(warg); free(wcwd); free(wsel);
+        return 0u;
+    }
 
     if (detached) {
         bool ok = wb_spawn_detached(app, cmdline, job_cwd, env);
@@ -1912,14 +2045,78 @@ static uint64_t wb_eject_all_disks(void) {
 }
 
 #define WB_RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define WB_STARTUP_APPROVED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
 #define WB_RUN_VAL L"Switchblade"
 
+// Windows Settings and Task Manager mark a StartupApproved\Run entry disabled by setting bit 0.
+static bool wb_startup_approved_disabled(const uint8_t *data, size_t len) {
+    return data != NULL && len >= 1u && (data[0] & 1u) != 0u;
+}
+
+static bool wb_run_cmd_matches_exe(const wchar_t *cmd, const wchar_t *exe) {
+    if (!cmd || !exe || !exe[0]) return false;
+    while (*cmd == L' ' || *cmd == L'\t') cmd++;
+    if (!*cmd) return false;
+    const wchar_t *start = cmd;
+    size_t len = 0u;
+    if (*cmd == L'"') {
+        start = cmd + 1;
+        const wchar_t *end = wcschr(start, L'"');
+        if (!end || (end[1] != 0 && end[1] != L' ' && end[1] != L'\t')) return false;
+        len = (size_t)(end - start);
+    } else {
+        const wchar_t *end = cmd;
+        while (*end && *end != L' ' && *end != L'\t') end++;
+        len = (size_t)(end - start);
+    }
+    size_t exe_len = wcslen(exe);
+    if (len == 0u || len != exe_len) return false;
+    for (size_t i = 0u; i < len; i++) {
+        wchar_t a = start[i] == L'/' ? L'\\' : start[i];
+        wchar_t b = exe[i] == L'/' ? L'\\' : exe[i];
+        if (CompareStringOrdinal(&a, 1, &b, 1, TRUE) != CSTR_EQUAL) return false;
+    }
+    return true;
+}
+
+static bool wb_startup_approved_read_disabled(HKEY hk) {
+    uint8_t stack[64];
+    DWORD type = 0u, sz = (DWORD)sizeof(stack);
+    LSTATUS st = RegQueryValueExW(hk, WB_RUN_VAL, NULL, &type, stack, &sz);
+    if (st == ERROR_SUCCESS) {
+        return type == REG_BINARY && wb_startup_approved_disabled(stack, (size_t)sz);
+    }
+    if (st == ERROR_MORE_DATA && type == REG_BINARY && sz > 0u) {
+        uint8_t *buf = (uint8_t *)malloc(sz);
+        if (!buf) return false;
+        bool dis = RegQueryValueExW(hk, WB_RUN_VAL, NULL, &type, buf, &sz) == ERROR_SUCCESS &&
+                   type == REG_BINARY && wb_startup_approved_disabled(buf, (size_t)sz);
+        free(buf);
+        return dis;
+    }
+    return false;
+}
+
 static uint64_t wb_login_item_status(void) {
-    DWORD type = 0u, sz = 0u;
-    LSTATUS st = RegGetValueW(HKEY_CURRENT_USER, WB_RUN_KEY, WB_RUN_VAL, RRF_RT_REG_SZ, &type, NULL, &sz);
-    if (st == ERROR_SUCCESS && sz > sizeof(wchar_t)) return 2u; // On
-    if (st == ERROR_FILE_NOT_FOUND || st == ERROR_SUCCESS) return 1u; // Off
-    return 0u;
+    wchar_t cmd[MAX_PATH * 4 + 64];
+    DWORD type = 0u, sz = (DWORD)sizeof(cmd);
+    LSTATUS st = RegGetValueW(HKEY_CURRENT_USER, WB_RUN_KEY, WB_RUN_VAL, RRF_RT_REG_SZ, &type, cmd, &sz);
+    if (st == ERROR_FILE_NOT_FOUND) return 1u; // Off
+    if (st != ERROR_SUCCESS) return 0u;
+    if (sz <= sizeof(wchar_t) || !cmd[0]) return 1u; // Off
+
+    wchar_t exe[MAX_PATH * 4];
+    DWORD en = GetModuleFileNameW(NULL, exe, (DWORD)(sizeof(exe) / sizeof(exe[0])));
+    if (en == 0u || en >= (DWORD)(sizeof(exe) / sizeof(exe[0]))) return 0u;
+    if (!wb_run_cmd_matches_exe(cmd, exe)) return 1u; // Off (points at another executable)
+
+    HKEY ahk = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, WB_STARTUP_APPROVED_KEY, 0u, KEY_QUERY_VALUE, &ahk) == ERROR_SUCCESS) {
+        bool disabled = wb_startup_approved_read_disabled(ahk);
+        RegCloseKey(ahk);
+        if (disabled) return 1u; // Disabled in Windows Settings / Task Manager
+    }
+    return 2u; // On
 }
 
 static uint64_t wb_login_item_set(bool enable) {
@@ -1942,6 +2139,16 @@ static uint64_t wb_login_item_set(bool enable) {
                 DWORD bytes = (DWORD)(((size_t)w + 1u) * sizeof(wchar_t));
                 if (RegSetValueExW(hk, WB_RUN_VAL, 0u, REG_SZ, (const BYTE *)cmd, bytes) == ERROR_SUCCESS) {
                     rc = 2u;
+                    HKEY ahk = NULL;
+                    LSTATUS ast = RegOpenKeyExW(HKEY_CURRENT_USER, WB_STARTUP_APPROVED_KEY, 0u,
+                                                KEY_QUERY_VALUE | KEY_SET_VALUE, &ahk);
+                    if (ast == ERROR_SUCCESS) {
+                        if (wb_startup_approved_read_disabled(ahk)) {
+                            LSTATUS dst = RegDeleteValueW(ahk, WB_RUN_VAL);
+                            if (dst != ERROR_SUCCESS && dst != ERROR_FILE_NOT_FOUND) rc = 0u;
+                        }
+                        RegCloseKey(ahk);
+                    }
                 }
             }
         }
@@ -2146,23 +2353,61 @@ static TOKEN_USER *wb_process_token_user(HANDLE proc) {
     return tu;
 }
 
-static bool wb_ctl_peer_same_user(SOCKET cfd) {
+static bool wb_process_integrity_rid(HANDLE proc, DWORD *out_rid) {
+    if (!out_rid) return false;
+    *out_rid = 0u;
+    HANDLE tok = NULL;
+    if (!OpenProcessToken(proc, TOKEN_QUERY, &tok)) return false;
+    DWORD need = 0u;
+    (void)GetTokenInformation(tok, TokenIntegrityLevel, NULL, 0u, &need);
+    if (need == 0u) { CloseHandle(tok); return false; }
+    TOKEN_MANDATORY_LABEL *tml = (TOKEN_MANDATORY_LABEL *)malloc(need);
+    if (!tml) { CloseHandle(tok); return false; }
+    bool ok = GetTokenInformation(tok, TokenIntegrityLevel, tml, need, &need) != FALSE;
+    CloseHandle(tok);
+    if (!ok || !tml->Label.Sid || !IsValidSid(tml->Label.Sid)) { free(tml); return false; }
+    UCHAR count = *GetSidSubAuthorityCount(tml->Label.Sid);
+    if (count == 0u) { free(tml); return false; }
+    *out_rid = *GetSidSubAuthority(tml->Label.Sid, (DWORD)(count - 1u));
+    free(tml);
+    return true;
+}
+
+static bool wb_ctl_integrity_allowed(DWORD peer_rid, DWORD self_rid) {
+    return peer_rid >= SECURITY_MANDATORY_MEDIUM_RID && peer_rid >= self_rid;
+}
+
+static bool wb_ctl_get_peer_pid(SOCKET s, DWORD *out_pid) {
     ULONG peer_pid = 0u;
     DWORD ret = 0u;
     // Note: Windows afunix.sys populates peer_pid on success while leaving lpcbBytesReturned as 0.
-    if (WSAIoctl(cfd, SIO_AF_UNIX_GETPEERPID, NULL, 0u,
+    if (WSAIoctl(s, SIO_AF_UNIX_GETPEERPID, NULL, 0u,
                  &peer_pid, (DWORD)sizeof(peer_pid), &ret, NULL, NULL) != 0 ||
         peer_pid == 0u) {
         return false;
     }
-    HANDLE peer = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)peer_pid);
+    *out_pid = (DWORD)peer_pid;
+    return true;
+}
+
+static bool wb_ctl_peer_same_user(SOCKET cfd) {
+    DWORD peer_pid = 0u;
+    if (!wb_ctl_get_peer_pid(cfd, &peer_pid)) return false;
+    HANDLE peer = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peer_pid);
     if (!peer) return false;
-    TOKEN_USER *self_tu = wb_process_token_user(GetCurrentProcess());
+    HANDLE self = GetCurrentProcess();
+    TOKEN_USER *self_tu = wb_process_token_user(self);
     TOKEN_USER *peer_tu = wb_process_token_user(peer);
-    CloseHandle(peer);
     bool same = self_tu && peer_tu && EqualSid(self_tu->User.Sid, peer_tu->User.Sid) != FALSE;
     free(self_tu);
     free(peer_tu);
+    if (same) {
+        DWORD self_rid = 0u, peer_rid = 0u;
+        same = wb_process_integrity_rid(self, &self_rid) &&
+               wb_process_integrity_rid(peer, &peer_rid) &&
+               wb_ctl_integrity_allowed(peer_rid, self_rid);
+    }
+    CloseHandle(peer);
     return same;
 }
 
@@ -2304,7 +2549,10 @@ uint64_t switchblade_mac_ctl_start(uint64_t h, const uint8_t *p, uint64_t pl) {
     if (n == 0u || n != (size_t)pl) return 0u;
     memcpy(path, p, n);
     path[n] = 0;
-    if (n >= sizeof(((struct sockaddr_un *)0)->sun_path)) return 0u;
+    if (n >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+        WSASetLastError(WSAENAMETOOLONG);
+        return 0u;
+    }
     wchar_t *wpath = wb_wide_n(p, pl);
     if (!wpath) return 0u;
     if (!wb_mkdir_parent(wpath)) {
@@ -2451,7 +2699,10 @@ uint64_t switchblade_mac_ctl_stop(uint64_t h) {
 uint64_t switchblade_mac_ctl_call(const uint8_t *p, uint64_t pl, const uint8_t *r, uint64_t rl,
                                   uint8_t *o, uint64_t oc) {
     if (!wb_wsa_ready() || !p || pl == 0u || pl >= sizeof(g_ctl_path) || !r || !o || oc == 0u) return 0u;
-    if (pl >= sizeof(((struct sockaddr_un *)0)->sun_path)) return 0u;
+    if (pl >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+        WSASetLastError(WSAENAMETOOLONG);
+        return 0u;
+    }
     char path[sizeof(g_ctl_path)];
     size_t n = wb_utf8_floor(p, (size_t)pl, sizeof(path) - 1u);
     if (n != (size_t)pl) return 0u;
@@ -2468,6 +2719,10 @@ uint64_t switchblade_mac_ctl_call(const uint8_t *p, uint64_t pl, const uint8_t *
     if (connect(fd, (struct sockaddr *)&addr, (int)sizeof(addr)) != 0) {
         closesocket(fd);
         return 0u;
+    }
+    DWORD peer_pid = 0u;
+    if (wb_ctl_get_peer_pid(fd, &peer_pid)) {
+        (void)AllowSetForegroundWindow(peer_pid);
     }
     if (!wb_ctl_write_all(fd, (const char *)r, (size_t)rl) ||
         !wb_ctl_write_all(fd, "\n", 1u)) {
@@ -2490,5 +2745,38 @@ bool sb_scripts_win_test_build_argv_cmd(const wchar_t *exe, wchar_t *const *tail
 }
 bool sb_scripts_win_test_socket_file(const wchar_t *path) {
     return wb_socket_file(path);
+}
+size_t sb_scripts_win_test_dedup_handles(HANDLE *dst, size_t dst_cap, const HANDLE *src, size_t src_n) {
+    return wb_dedup_handles(dst, dst_cap, src, src_n);
+}
+bool sb_scripts_win_test_env_should_strip(const wchar_t *entry) {
+    return wb_env_should_strip(entry);
+}
+wchar_t *sb_scripts_win_test_build_env_from(const wchar_t *base, const wchar_t *arg, const wchar_t *sel) {
+    return wb_build_env_from(base, arg, sel);
+}
+wchar_t *sb_scripts_win_test_build_env(const wchar_t *arg, const wchar_t *sel) {
+    return wb_build_env(arg, sel);
+}
+bool sb_scripts_win_test_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
+                                     const wchar_t *env, DWORD timeout_ms,
+                                     char **out_text, int *out_code) {
+    return wb_run_capture_timeout(app, cmdline, cwd, env, NULL, 0u, timeout_ms, out_text, out_code);
+}
+bool sb_scripts_win_test_spawn_detached(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
+                                        const wchar_t *env) {
+    return wb_spawn_detached(app, cmdline, cwd, env);
+}
+bool sb_scripts_win_test_startup_approved_disabled(const uint8_t *data, size_t len) {
+    return wb_startup_approved_disabled(data, len);
+}
+bool sb_scripts_win_test_run_cmd_matches_exe(const wchar_t *cmd, const wchar_t *exe) {
+    return wb_run_cmd_matches_exe(cmd, exe);
+}
+bool sb_scripts_win_test_ctl_integrity_allowed(DWORD peer_rid, DWORD self_rid) {
+    return wb_ctl_integrity_allowed(peer_rid, self_rid);
+}
+bool sb_scripts_win_test_self_integrity_rid(DWORD *out_rid) {
+    return wb_process_integrity_rid(GetCurrentProcess(), out_rid);
 }
 #endif
