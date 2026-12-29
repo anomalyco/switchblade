@@ -17,23 +17,7 @@ pub struct ImportUndo {
 }
 
 priv fn import_items(raw: str) -> MigrationBatch {
-    if !raw.starts_with("ALFRED\n") { return migration_decode(raw) }
-    let out = MigrationBatch {}
-    let payload = raw[7..raw.len()].clone()
-    for line in std.text.split(payload, "\n") {
-        if line.len() == 0 { continue }
-        if out.items.len() + out.rejected >= MIGRATION_MAX_ITEMS {
-            return MigrationBatch { issue: "Choose at most 2,000 entries" }
-        }
-        let batch = migration_decode(line)
-        if batch.items.len() == 1 && batch.items[0].kind is MigrationKind.Snippet {
-            out.items.push(batch.items[0].clone())
-        } else {
-            if batch.skips.len() > 0 { out.skips.push(batch.skips[0].clone()) }
-            out.rejected += 1
-        }
-    }
-    out
+    import_decode_text(raw, "", ImportFormat.Auto).1
 }
 
 priv fn import_line(s: str) -> str {

@@ -17,6 +17,7 @@ pub struct CtlLogsArgs { pub limit: u32 = 50, pub clear: bool = false }
 @derive(std.Json) pub struct CtlKeywordArgs { pub keyword: str }
 @derive(std.Json) pub struct CtlSaveTabArgs { pub keyword: str = "", pub name: str = "" }
 @derive(std.Json) pub struct CtlSnippetAddArgs { pub name: str, pub content: str, pub keyword: str = "" }
+@derive(std.Json) pub struct CtlImportArgs { pub path: str, @std.Json(omit_empty: true) pub format: str = "auto", pub dry_run: bool = false }
 @derive(std.Json) pub struct CtlPinArgs { pub mode: str }
 @derive(std.Json) pub struct CtlReloadShadersArgs { pub dir: str }
 
@@ -57,11 +58,11 @@ priv fn mcp_response_is_error(ctl_resp: str) -> bool {
 }
 
 @derive(Copy)
-priv enum McpArgShape { Empty, Inspect, Path, Logs, Mode, Search, Run, Toast, QuicklinkAdd, Keyword, SaveTab, SnippetAdd }
+priv enum McpArgShape { Empty, Inspect, Path, Logs, Mode, Search, Run, Toast, QuicklinkAdd, Keyword, SaveTab, SnippetAdd, Import }
 
 priv struct McpToolSpec { name: str, op: str, shape: McpArgShape, desc: str }
 
-priv const MCP_TOOLS: [McpToolSpec; 19] = [
+priv const MCP_TOOLS: [McpToolSpec; 20] = [
     McpToolSpec { name: "switchblade_status", op: "status", shape: McpArgShape.Empty, desc: "Read Switchblade's version, running status, socket, visibility, active view mode, and catalog counts." },
     McpToolSpec { name: "switchblade_inspect", op: "inspect", shape: McpArgShape.Inspect, desc: "Read Switchblade's semantic UI tree, exact control rects, state flags, and GPU frame-buffer layout audit." },
     McpToolSpec { name: "switchblade_screenshot", op: "screenshot", shape: McpArgShape.Path, desc: "Render an offscreen 1500x920 Display-P3 PNG without screen capture or focus theft and return frame stats + layout audit warnings." },
@@ -81,6 +82,7 @@ priv const MCP_TOOLS: [McpToolSpec; 19] = [
     McpToolSpec { name: "switchblade_snippets_list", op: "snippets.list", shape: McpArgShape.Empty, desc: "List all saved text snippets in Switchblade." },
     McpToolSpec { name: "switchblade_snippets_add", op: "snippets.add", shape: McpArgShape.SnippetAdd, desc: "Add a reusable text snippet to Switchblade." },
     McpToolSpec { name: "switchblade_snippets_remove", op: "snippets.remove", shape: McpArgShape.Keyword, desc: "Delete a snippet by keyword or name." },
+    McpToolSpec { name: "switchblade_import", op: "import", shape: McpArgShape.Import, desc: "Import snippets and quicklinks from a local export file (Raycast, Alfred, Espanso YAML, CSV/TSV, macOS Text Replacements plist/JSON, TextExpander plist, or JSON). Supports format override and dry_run preview." },
 ]
 
 priv fn mcp_shape_schema(shape: McpArgShape) -> str {
@@ -97,6 +99,7 @@ priv fn mcp_shape_schema(shape: McpArgShape) -> str {
         McpArgShape.Keyword => "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"}},\"required\":[\"keyword\"],\"additionalProperties\":false}"
         McpArgShape.SaveTab => "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"additionalProperties\":false}"
         McpArgShape.SnippetAdd => "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"keyword\":{\"type\":\"string\"}},\"required\":[\"name\",\"content\"],\"additionalProperties\":false}"
+        McpArgShape.Import => "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"raycast\",\"alfred\",\"espanso\",\"csv\",\"macos-plist\",\"textexpander\",\"json\"]},\"dry_run\":{\"type\":\"boolean\"}},\"required\":[\"path\"],\"additionalProperties\":false}"
     }
 }
 
@@ -134,6 +137,7 @@ priv fn mcp_shape_allows_key(shape: McpArgShape, key: str) -> bool {
         McpArgShape.Keyword => key == "keyword"
         McpArgShape.SaveTab => key == "keyword" || key == "name"
         McpArgShape.SnippetAdd => key == "name" || key == "content" || key == "keyword"
+        McpArgShape.Import => key == "path" || key == "format" || key == "dry_run"
     }
 }
 
@@ -266,6 +270,7 @@ priv fn mcp_encode_tool_idx(idx: u64, args: std.json.Value) -> Option<str> {
         McpArgShape.Keyword => mcp_decode_req<CtlKeywordArgs>(op, raw)
         McpArgShape.SaveTab => mcp_decode_req<CtlSaveTabArgs>(op, raw)
         McpArgShape.SnippetAdd => mcp_decode_req<CtlSnippetAddArgs>(op, raw)
+        McpArgShape.Import => mcp_decode_req<CtlImportArgs>(op, raw)
     }
 }
 

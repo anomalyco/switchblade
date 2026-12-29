@@ -97,7 +97,8 @@ priv fn launcher_import_parse_json_bytes(data: [u8], cap: u64) -> Option<str> {
     .Some(text)
 }
 
-/// Decode a raw framed import buffer prefixed with `"J\n"` (JSON) or `"A\n"` (Alfred ZIP).
+/// Decode a raw framed import buffer prefixed with `"J\n"` (JSON), `"A\n"` (Alfred ZIP),
+/// or `"T\n"` (NUL-free UTF-8 text export such as Espanso YAML, CSV/TSV, or XML plist).
 /// Returns `"ERROR"` when the frame header is invalid or the payload fails validation.
 priv fn launcher_import_decode_framed(raw: [u8]) -> str {
     if raw.len() <= LAUNCHER_IMPORT_PREFIX_BYTES || raw[1] != '\n' { return "ERROR" }
@@ -108,6 +109,10 @@ priv fn launcher_import_decode_framed(raw: [u8]) -> str {
     } else if raw[0] == 'A' {
         if payload.len() > LAUNCHER_IMPORT_MAX_INPUT_BYTES { return "ERROR" }
         launcher_import_parse_alfred_zip_bytes(payload, LAUNCHER_IMPORT_MAX_OUT_BYTES) ?? "ERROR"
+    } else if raw[0] == 'T' {
+        if payload.len() == 0 || payload.len() > MIGRATION_MAX_RAW_BYTES { return "ERROR" }
+        if std.bytes.find_byte(payload, 0, payload.len(), 0) < payload.len() { return "ERROR" }
+        (try std.bytes.to_str(payload)).ok() ?? "ERROR"
     } else {
         "ERROR"
     }
