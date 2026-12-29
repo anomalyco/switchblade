@@ -172,6 +172,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 // HostEvent.a codes on a Tick event (SWITCHBLADE_EV_TICK == 1u).
 #define SWITCHBLADE_TICK_CAMERA_FRAME 2
 #define SWITCHBLADE_TICK_ANIMATION    3
+#define SWITCHBLADE_TICK_AX_CHANGED   4
 
 // External texture slot in libs/ui: slot 1 for Camera Mirror.
 #define SWITCHBLADE_CAMERA_EXTERNAL_SLOT  1u

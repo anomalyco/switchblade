@@ -303,6 +303,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_EMOJI_SEMANTIC_READY", code: switchblade_host.MENU_EMOJI_SEMANTIC_READY },
             AbiCode { name: "SWITCHBLADE_TICK_CAMERA_FRAME", code: TICK_CAMERA_FRAME },
             AbiCode { name: "SWITCHBLADE_TICK_ANIMATION", code: TICK_ANIMATION },
+            AbiCode { name: "SWITCHBLADE_TICK_AX_CHANGED", code: TICK_AX_CHANGED },
             AbiCode { name: "SWITCHBLADE_CAMERA_EXTERNAL_SLOT", code: switchblade_host.CAMERA_EXTERNAL_SLOT.to_i32() },
             AbiCode { name: "SWITCHBLADE_THUMB_MINI", code: switchblade_host.THUMB_MINI.to_i32() },
             AbiCode { name: "SWITCHBLADE_THUMB_FAVICON", code: switchblade_host.THUMB_FAVICON.to_i32() },

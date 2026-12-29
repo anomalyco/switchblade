@@ -132,6 +132,7 @@ void switchblade_snippets_shutdown(void);
 
 // Summon key capture (summon_keys_mac.m): main thread only.
 void switchblade_summon_keys_on_visible(bool visible);
+void switchblade_summon_keys_on_trust(bool trusted);
 void switchblade_summon_keys_shutdown(void);
 // HID worker: request the tap separately from consuming F18. No waiting under the core lock.
 void switchblade_summon_keys_request_hyper(bool on);
