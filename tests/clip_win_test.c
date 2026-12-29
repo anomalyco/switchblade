@@ -1,0 +1,439 @@
+// Hermetic unit tests for libs/switchblade_host/win/clip_win.c.
+// All Win32 clipboard, focus, input, and sleep calls are redirected to in-memory stubs:
+// zero real clipboard access, zero SendInput, zero visible windows, zero wall-clock sleeps.
+#define WINVER 0x0601
+#define _WIN32_WINNT 0x0601
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <objbase.h>
+#include <wincodec.h>
+#include <dwmapi.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+// ---- Fake clipboard & Win32 state ----
+#define FAKE_FMT_BASE 0xC100u
+#define FAKE_FMT_MAX  32u
+#define FAKE_SLOT_MAX 32u
+
+typedef struct {
+    wchar_t name[128];
+    UINT id;
+} FakeFmt;
+
+typedef struct {
+    UINT fmt;
+    HGLOBAL data;
+} FakeSlot;
+
+static FakeFmt g_fmts[FAKE_FMT_MAX];
+static size_t g_fmt_count = 0u;
+static FakeSlot g_slots[FAKE_SLOT_MAX];
+static size_t g_slot_count = 0u;
+
+static DWORD g_fake_seq = 1u;
+static DWORD g_fake_seq_bump_on_get = 0u;
+static int g_fake_open_fail_remaining = 0;
+static int g_fake_open_calls = 0;
+static HWND g_fake_last_open_owner = NULL;
+static HWND g_fake_panel_hwnd = (HWND)(uintptr_t)0x12340u;
+static DWORD g_fake_slept_ms = 0u;
+static int g_fake_sleep_calls = 0;
+static int g_fake_send_input_calls = 0;
+static int g_fake_private_writes = 0;
+static char g_fake_private_path[512] = { 0 };
+static size_t g_fake_private_len = 0u;
+
+static void fake_clear_slots(void) {
+    for (size_t i = 0u; i < g_slot_count; i++) {
+        if (g_slots[i].data) GlobalFree(g_slots[i].data);
+    }
+    g_slot_count = 0u;
+}
+
+static UINT fake_RegisterClipboardFormatW(LPCWSTR name) {
+    for (size_t i = 0u; i < g_fmt_count; i++) {
+        if (wcscmp(g_fmts[i].name, name) == 0) return g_fmts[i].id;
+    }
+    if (g_fmt_count >= FAKE_FMT_MAX) return 0u;
+    UINT id = FAKE_FMT_BASE + (UINT)g_fmt_count;
+    wcsncpy(g_fmts[g_fmt_count].name, name, 127u);
+    g_fmts[g_fmt_count].name[127u] = 0;
+    g_fmts[g_fmt_count].id = id;
+    g_fmt_count++;
+    return id;
+}
+
+static BOOL fake_OpenClipboard(HWND owner) {
+    g_fake_open_calls++;
+    g_fake_last_open_owner = owner;
+    if (g_fake_open_fail_remaining > 0) {
+        g_fake_open_fail_remaining--;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL fake_CloseClipboard(void) { return TRUE; }
+
+static BOOL fake_EmptyClipboard(void) {
+    fake_clear_slots();
+    g_fake_seq++;
+    return TRUE;
+}
+
+static BOOL fake_IsClipboardFormatAvailable(UINT fmt) {
+    for (size_t i = 0u; i < g_slot_count; i++) {
+        if (g_slots[i].fmt == fmt) return TRUE;
+    }
+    return FALSE;
+}
+
+static HANDLE fake_GetClipboardData(UINT fmt) {
+    if (g_fake_seq_bump_on_get != 0u) {
+        g_fake_seq += g_fake_seq_bump_on_get;
+        g_fake_seq_bump_on_get = 0u;
+    }
+    for (size_t i = 0u; i < g_slot_count; i++) {
+        if (g_slots[i].fmt == fmt) return g_slots[i].data;
+    }
+    return NULL;
+}
+
+static HANDLE fake_SetClipboardData(UINT fmt, HANDLE h) {
+    for (size_t i = 0u; i < g_slot_count; i++) {
+        if (g_slots[i].fmt == fmt) {
+            if (g_slots[i].data) GlobalFree(g_slots[i].data);
+            g_slots[i].data = h;
+            return h;
+        }
+    }
+    if (g_slot_count >= FAKE_SLOT_MAX) return NULL;
+    g_slots[g_slot_count].fmt = fmt;
+    g_slots[g_slot_count].data = h;
+    g_slot_count++;
+    return h;
+}
+
+static DWORD fake_GetClipboardSequenceNumber(void) { return g_fake_seq; }
+static HWND fake_GetClipboardOwner(void) { return NULL; }
+static HWND fake_GetForegroundWindow(void) { return NULL; }
+static BOOL fake_IsWindow(HWND w) { return w == g_fake_panel_hwnd; }
+
+static VOID fake_Sleep(DWORD ms) {
+    g_fake_slept_ms += ms;
+    g_fake_sleep_calls++;
+}
+
+static UINT fake_SendInput(UINT n, LPINPUT in, int cb) {
+    (void)n; (void)in; (void)cb;
+    g_fake_send_input_calls++;
+    return 0u;
+}
+
+static void fake_put_bytes(UINT fmt, const void *data, size_t len) {
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, len ? len : 1u);
+    void *p = GlobalLock(h);
+    if (len) memcpy(p, data, len);
+    else *(uint8_t *)p = 0;
+    GlobalUnlock(h);
+    (void)fake_SetClipboardData(fmt, h);
+}
+
+static void fake_put_text(const wchar_t *s) {
+    fake_put_bytes(CF_UNICODETEXT, s, (wcslen(s) + 1u) * sizeof(wchar_t));
+}
+
+static bool fake_get_dword(const wchar_t *fmt_name, DWORD *out) {
+    UINT fmt = fake_RegisterClipboardFormatW(fmt_name);
+    for (size_t i = 0u; i < g_slot_count; i++) {
+        if (g_slots[i].fmt == fmt && GlobalSize(g_slots[i].data) >= sizeof(DWORD)) {
+            const DWORD *p = (const DWORD *)GlobalLock(g_slots[i].data);
+            if (!p) return false;
+            *out = *p;
+            GlobalUnlock(g_slots[i].data);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Host seams linked by clip_win.c in the full binary.
+void *ui_win_hwnd_for_host(uint64_t host) {
+    return host == 42u ? (void *)g_fake_panel_hwnd : NULL;
+}
+
+HWND switchblade_win_previous_window(void) {
+    return NULL;
+}
+
+uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_len,
+                                            const uint8_t *data, uint64_t data_len) {
+    (void)data;
+    g_fake_private_writes++;
+    size_t n = path_len < sizeof(g_fake_private_path) - 1u ? (size_t)path_len : sizeof(g_fake_private_path) - 1u;
+    memcpy(g_fake_private_path, path, n);
+    g_fake_private_path[n] = 0;
+    g_fake_private_len = (size_t)data_len;
+    return 1u;
+}
+
+#define OpenClipboard              fake_OpenClipboard
+#define CloseClipboard             fake_CloseClipboard
+#define EmptyClipboard             fake_EmptyClipboard
+#define IsClipboardFormatAvailable fake_IsClipboardFormatAvailable
+#define GetClipboardData           fake_GetClipboardData
+#define SetClipboardData           fake_SetClipboardData
+#define RegisterClipboardFormatW   fake_RegisterClipboardFormatW
+#define GetClipboardSequenceNumber fake_GetClipboardSequenceNumber
+#define GetClipboardOwner          fake_GetClipboardOwner
+#define GetForegroundWindow        fake_GetForegroundWindow
+#define IsWindow                   fake_IsWindow
+#define Sleep                      fake_Sleep
+#define SendInput                  fake_SendInput
+
+#include "clip_win.c"
+
+static int g_failures = 0;
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        g_failures++; \
+    } \
+} while (0)
+
+static void reset_all(void) {
+    fake_clear_slots();
+    g_fake_seq = 10u;
+    g_fake_seq_bump_on_get = 0u;
+    g_fake_open_fail_remaining = 0;
+    g_fake_open_calls = 0;
+    g_fake_last_open_owner = NULL;
+    g_fake_slept_ms = 0u;
+    g_fake_sleep_calls = 0;
+    g_fake_send_input_calls = 0;
+    g_fake_private_writes = 0;
+    g_fake_private_path[0] = 0;
+    g_fake_private_len = 0u;
+    g_seen_seq = 0u;
+    g_last_text_hash = 0u;
+    g_last_img_hash = 0u;
+    g_owner_hwnd = NULL;
+}
+
+static uint32_t mod_bit(WORD vk) {
+    for (size_t i = 0u; i < sizeof(kClipMods) / sizeof(kClipMods[0]); i++) {
+        if (kClipMods[i].vk == vk) return 1u << i;
+    }
+    return 0u;
+}
+
+static void test_paste_inputs(void) {
+    INPUT in[16];
+
+    // Plain Ctrl+V
+    size_t n = clip_build_paste_inputs(0u, false, in, 16u);
+    CHECK(n == 4u);
+    CHECK(in[0].ki.wVk == VK_LCONTROL && in[0].ki.dwFlags == 0u);
+    CHECK(in[1].ki.wVk == 'V' && in[1].ki.dwFlags == 0u);
+    CHECK(in[2].ki.wVk == 'V' && in[2].ki.dwFlags == KEYEVENTF_KEYUP);
+    CHECK(in[3].ki.wVk == VK_LCONTROL && in[3].ki.dwFlags == KEYEVENTF_KEYUP);
+
+    // Legacy console Shift+Insert (extended VK_INSERT)
+    n = clip_build_paste_inputs(0u, true, in, 16u);
+    CHECK(n == 4u);
+    CHECK(in[0].ki.wVk == VK_LSHIFT && in[0].ki.dwFlags == 0u);
+    CHECK(in[1].ki.wVk == VK_INSERT && in[1].ki.dwFlags == KEYEVENTF_EXTENDEDKEY);
+    CHECK(in[2].ki.wVk == VK_INSERT && in[2].ki.dwFlags == (KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+    CHECK(in[3].ki.wVk == VK_LSHIFT && in[3].ki.dwFlags == KEYEVENTF_KEYUP);
+
+    // Held Shift only: no mask key, RSHIFT is not extended.
+    n = clip_build_paste_inputs(mod_bit(VK_LSHIFT) | mod_bit(VK_RSHIFT), false, in, 16u);
+    CHECK(n == 6u);
+    CHECK(in[0].ki.wVk == VK_LSHIFT && in[0].ki.dwFlags == KEYEVENTF_KEYUP);
+    CHECK(in[1].ki.wVk == VK_RSHIFT && in[1].ki.dwFlags == KEYEVENTF_KEYUP);
+    CHECK(in[2].ki.wVk == VK_LCONTROL && in[2].ki.dwFlags == 0u);
+
+    // Held Alt + Win + RCtrl: 0xE8 mask down/up precedes keyups; extended flags preserved.
+    uint32_t mask = mod_bit(VK_RCONTROL) | mod_bit(VK_LMENU) | mod_bit(VK_RMENU) |
+                    mod_bit(VK_LWIN) | mod_bit(VK_RWIN);
+    n = clip_build_paste_inputs(mask, true, in, 16u);
+    CHECK(n == 11u);
+    CHECK(in[0].ki.wVk == CLIP_VK_MASK && in[0].ki.dwFlags == 0u);
+    CHECK(in[1].ki.wVk == CLIP_VK_MASK && in[1].ki.dwFlags == KEYEVENTF_KEYUP);
+    CHECK(in[2].ki.wVk == VK_RCONTROL && in[2].ki.dwFlags == (KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+    CHECK(in[3].ki.wVk == VK_LMENU && in[3].ki.dwFlags == KEYEVENTF_KEYUP);
+    CHECK(in[4].ki.wVk == VK_RMENU && in[4].ki.dwFlags == (KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+    CHECK(in[5].ki.wVk == VK_LWIN && in[5].ki.dwFlags == (KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+    CHECK(in[6].ki.wVk == VK_RWIN && in[6].ki.dwFlags == (KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+    CHECK(in[7].ki.wVk == VK_LSHIFT && in[7].ki.dwFlags == 0u);
+    CHECK(in[8].ki.wVk == VK_INSERT && in[8].ki.dwFlags == KEYEVENTF_EXTENDEDKEY);
+
+    // Undersized output buffer fails cleanly.
+    CHECK(clip_build_paste_inputs(mask, false, in, 10u) == 0u);
+    CHECK(clip_build_paste_inputs(0u, false, NULL, 16u) == 0u);
+}
+
+static void test_password_managers_and_shell_classes(void) {
+    static const char *const kExpected[] = {
+        "1password.exe", "1password7.exe", "1password8.exe", "1password-beta.exe",
+        "keepass.exe", "keepass2.exe", "keepassxc.exe", "keepassxc-proxy.exe",
+        "bitwarden.exe", "lastpass.exe", "dashlane.exe", "enpass.exe",
+        "keeper.exe", "keepersecurity.exe", "roboform.exe", "stickypassword.exe",
+        "sticky_password.exe", "passwords.exe", "deadbolt.exe", "protonpass.exe",
+        "nordpass.exe", "buttercup.exe", "pass.exe",
+    };
+    for (size_t i = 0u; i < sizeof(kExpected) / sizeof(kExpected[0]); i++) {
+        CHECK(clip_exe_is_password_manager(kExpected[i]));
+    }
+    CHECK(clip_exe_is_password_manager("StickyPassword.EXE"));
+    CHECK(clip_exe_is_password_manager("Deadbolt.exe"));
+    CHECK(!clip_exe_is_password_manager("notepad.exe"));
+    CHECK(!clip_exe_is_password_manager("ApplicationFrameHost.exe"));
+    CHECK(!clip_exe_is_password_manager(""));
+    CHECK(!clip_exe_is_password_manager(NULL));
+
+    CHECK(clip_is_shell_class(L"Progman"));
+    CHECK(clip_is_shell_class(L"workerw"));
+    CHECK(clip_is_shell_class(L"Shell_TrayWnd"));
+    CHECK(clip_is_shell_class(L"Shell_SecondaryTrayWnd"));
+    CHECK(!clip_is_shell_class(L"ConsoleWindowClass"));
+    CHECK(!clip_is_shell_class(L"CASCADIA_HOSTING_WINDOW_CLASS"));
+    CHECK(!clip_is_shell_class(L"Notepad"));
+}
+
+static void test_open_backoff_busy_and_toctou(void) {
+    reset_all();
+    fake_put_text(L"hello");
+
+    // Exhaust all 12 attempts -> 140 ms backoff, seq stays unseen.
+    g_fake_open_fail_remaining = 100;
+    uint8_t buf[64] = { 0 };
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(g_fake_open_calls == 12);
+    CHECK(g_fake_sleep_calls == 11);
+    CHECK(g_fake_slept_ms == 140u);
+    CHECK(clip_seen_seq() == 0u);
+
+    // Succeeds on retry (after 3 transient failures) and captures the clip.
+    g_fake_open_fail_remaining = 3;
+    g_fake_open_calls = 0;
+    uint64_t n = switchblade_mac_clipboard_poll(42u, buf, sizeof(buf));
+    CHECK(n == 5u && strcmp((const char *)buf, "hello") == 0);
+    CHECK(g_fake_open_calls == 4);
+    CHECK(clip_seen_seq() == 10u);
+
+    // TOCTOU: seq changes from 11 -> 12 mid-read; seq 12 MUST remain unseen.
+    g_fake_seq = 11u;
+    fake_put_text(L"stale");
+    g_fake_seq_bump_on_get = 1u;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(clip_seen_seq() != 12u);
+
+    // Next poll captures seq 12.
+    fake_put_text(L"fresh");
+    n = switchblade_mac_clipboard_poll(42u, buf, sizeof(buf));
+    CHECK(n == 5u && strcmp((const char *)buf, "fresh") == 0);
+    CHECK(clip_seen_seq() == 12u);
+}
+
+static void test_secret_markers_and_owner_hwnd(void) {
+    reset_all();
+    // Normal write passes the panel HWND to OpenClipboard and caches it.
+    CHECK(switchblade_mac_write_clipboard(42u, (const uint8_t *)"abc", 3u) == 1u);
+    CHECK(g_fake_last_open_owner == g_fake_panel_hwnd);
+
+    // Hostless secret write reuses the cached panel HWND and writes all exclusion markers.
+    g_fake_last_open_owner = NULL;
+    CHECK(switchblade_mac_clipboard_set_secret((const uint8_t *)"pw", 2u) == 1u);
+    CHECK(g_fake_last_open_owner == g_fake_panel_hwnd);
+    CHECK(fake_IsClipboardFormatAvailable(fake_RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing")));
+    CHECK(fake_IsClipboardFormatAvailable(fake_RegisterClipboardFormatW(L"Clipboard Viewer Ignore")));
+    DWORD hist = 99u, cloud = 99u;
+    CHECK(fake_get_dword(L"CanIncludeInClipboardHistory", &hist) && hist == 0u);
+    CHECK(fake_get_dword(L"CanUploadToCloudClipboard", &cloud) && cloud == 0u);
+
+    // CanIncludeInClipboardHistory == 0 blocks local capture.
+    reset_all();
+    fake_put_text(L"secret");
+    DWORD zero = 0u;
+    fake_put_bytes(fake_RegisterClipboardFormatW(L"CanIncludeInClipboardHistory"), &zero, sizeof(zero));
+    uint8_t buf[64] = { 0 };
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(clip_seen_seq() == 10u);
+
+    // CanUploadToCloudClipboard == 0 alone still permits strictly local history.
+    reset_all();
+    fake_put_text(L"local-only");
+    fake_put_bytes(fake_RegisterClipboardFormatW(L"CanUploadToCloudClipboard"), &zero, sizeof(zero));
+    uint64_t n = switchblade_mac_clipboard_poll(42u, buf, sizeof(buf));
+    CHECK(n == 10u && strcmp((const char *)buf, "local-only") == 0);
+}
+
+static void test_image_poll_busy_toctou_and_private_write(void) {
+    // Minimal 1x1 PNG header (signature + IHDR) matching clip_png_dims.
+    static const uint8_t kTinyPng[33] = {
+        0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+    };
+    reset_all();
+    UINT png_fmt = fake_RegisterClipboardFormatW(L"PNG");
+    fake_put_bytes(png_fmt, kTinyPng, sizeof(kTinyPng));
+
+    uint8_t out[512] = { 0 };
+    const char *dir = "C:/tmp/clip-images";
+
+    // Busy clipboard leaves seq unseen and writes nothing.
+    g_fake_open_fail_remaining = 100;
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 0u);
+    CHECK(clip_seen_seq() == 0u);
+    CHECK(g_fake_private_writes == 0);
+
+    // TOCTOU during image read leaves the newer seq unseen and writes nothing.
+    g_fake_open_fail_remaining = 0;
+    g_fake_seq_bump_on_get = 1u;
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 0u);
+    CHECK(clip_seen_seq() != 11u);
+    CHECK(g_fake_private_writes == 0);
+
+    // Clean read routes through switchblade_mac_write_private_file.
+    uint64_t n = switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out));
+    CHECK(n > 0u);
+    CHECK(g_fake_private_writes == 1);
+    CHECK(g_fake_private_len == sizeof(kTinyPng));
+    CHECK(strstr(g_fake_private_path, "C:/tmp/clip-images/clip-") == g_fake_private_path);
+    CHECK(clip_seen_seq() == 11u);
+}
+
+static void test_integrity_helper(void) {
+    DWORD il = 0u;
+    bool uia = false;
+    CHECK(clip_process_integrity(GetCurrentProcess(), &il, &uia));
+    CHECK(il > 0u);
+    CHECK(!clip_target_blocked_by_uipi(NULL));
+}
+
+int main(void) {
+    test_paste_inputs();
+    test_password_managers_and_shell_classes();
+    test_open_backoff_busy_and_toctou();
+    test_secret_markers_and_owner_hwnd();
+    test_image_poll_busy_toctou_and_private_write();
+    test_integrity_helper();
+    CHECK(g_fake_send_input_calls == 0);
+    fake_clear_slots();
+    if (g_failures != 0) {
+        fprintf(stderr, "clip_win_test: %d failure(s)\n", g_failures);
+        return 1;
+    }
+    printf("clip_win_test: ok\n");
+    return 0;
+}
