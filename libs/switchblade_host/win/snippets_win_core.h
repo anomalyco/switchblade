@@ -176,3 +176,64 @@ static inline bool snip_mem_contains(const char *hay, size_t hay_len, const char
     }
     return false;
 }
+
+typedef enum {
+    SNIP_KEY_UNICODE = 0,
+    SNIP_KEY_RETURN = 1,
+} SnipKeyKind;
+
+typedef struct {
+    SnipKeyKind kind;
+    uint16_t u16;
+} SnipKeyEvent;
+
+static inline bool snip_is_high_surrogate(uint16_t c) {
+    return c >= 0xD800u && c <= 0xDBFFu;
+}
+
+static inline bool snip_is_low_surrogate(uint16_t c) {
+    return c >= 0xDC00u && c <= 0xDFFFu;
+}
+
+// Encode the next SendInput batch from text[*pos..len) into out[0..max_events), where each
+// SnipKeyEvent expands to two INPUT structs (key down + key up). Never splits a UTF-16 surrogate
+// pair or a CRLF sequence across batches; collapses CRLF, CR and LF to one SNIP_KEY_RETURN; and
+// rejects C0 controls, DEL and unpaired surrogates. Requires max_events >= 2 so a surrogate pair
+// always fits in an empty batch.
+static inline bool snip_next_utf16_batch(const wchar_t *text, uint32_t len, uint32_t *pos,
+                                         SnipKeyEvent *out, uint32_t max_events,
+                                         uint32_t *out_count) {
+    if (!pos || !out || !out_count || max_events < 2u) return false;
+    if (!text && len > 0u) return false;
+    if (*pos > len) return false;
+    uint32_t i = *pos;
+    uint32_t n = 0u;
+    while (i < len) {
+        uint32_t ch = (uint32_t)text[i];
+        if (ch == L'\r' || ch == L'\n') {
+            if (n + 1u > max_events) break;
+            uint32_t step = (ch == L'\r' && i + 1u < len && text[i + 1u] == L'\n') ? 2u : 1u;
+            out[n++] = (SnipKeyEvent){ SNIP_KEY_RETURN, 0u };
+            i += step;
+        } else if (ch < 0x20u || ch == 0x7fu || ch > 0xFFFFu) {
+            return false;
+        } else if (snip_is_high_surrogate((uint16_t)ch)) {
+            if (i + 1u >= len) return false;
+            uint32_t lo = (uint32_t)text[i + 1u];
+            if (lo > 0xFFFFu || !snip_is_low_surrogate((uint16_t)lo)) return false;
+            if (n + 2u > max_events) break;
+            out[n++] = (SnipKeyEvent){ SNIP_KEY_UNICODE, (uint16_t)ch };
+            out[n++] = (SnipKeyEvent){ SNIP_KEY_UNICODE, (uint16_t)lo };
+            i += 2u;
+        } else if (snip_is_low_surrogate((uint16_t)ch)) {
+            return false;
+        } else {
+            if (n + 1u > max_events) break;
+            out[n++] = (SnipKeyEvent){ SNIP_KEY_UNICODE, (uint16_t)ch };
+            i += 1u;
+        }
+    }
+    *pos = i;
+    *out_count = n;
+    return true;
+}
