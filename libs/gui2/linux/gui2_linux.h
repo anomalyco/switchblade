@@ -249,6 +249,8 @@ typedef struct {
     bool           drain_to_eof;
     /// Run the child with LC_ALL=C so tools that localize their output stay parseable.
     bool           force_c_locale;
+    /// Strip sensitive inherited env vars and stale SWITCHBLADE_ARG/SELECTION before exec.
+    bool           scrub_env;
 } Gui2LinuxChildOpts;
 
 bool   gui2_linux_has_cmd(const char *cmd);

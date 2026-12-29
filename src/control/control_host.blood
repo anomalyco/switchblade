@@ -32,24 +32,25 @@ priv fn ctl_default_socket_for_home(home: str) -> str {
     if home.len() == 0 {
         ""
     } else {
-        match store_custom_root(home) {
+        let raw = match store_custom_root(home) {
             .Some(root) => "$root/control.sock"
             .None => "$home/.local/share/switchblade/control.sock"
         }
+        win_normalize_fs_path(raw)
     }
 }
 
 /// Default local control socket path (`SWITCHBLADE_CONTROL_SOCK`, `$SWITCHBLADE_HOME/control.sock`, or `~/.local/share/switchblade/control.sock`).
 priv fn ctl_socket_path(home: str) -> str needs { std.sys.Env } {
     let custom = std.os.env("SWITCHBLADE_CONTROL_SOCK") ?? ""
-    if custom.len() > 0 { custom } else { ctl_default_socket_for_home(home) }
+    if custom.len() > 0 { win_normalize_fs_path(custom) } else { ctl_default_socket_for_home(home) }
 }
 
 /// Resolve the Unix socket path a daemon instance should bind: `--socket` wins, then
 /// `SWITCHBLADE_CONTROL_SOCK`, then isolated `/tmp` sockets for `--headless-daemon` and `--demo`,
 /// and finally `ctl_default_socket_for_home(home)` for live `Switchblade.app` / `Switchblade Dev.app`.
 pub fn ctl_resolve_daemon_socket(home: str, explicit_sock: str, flags: SessionFlags, pid: u32) -> str needs { std.sys.Env } {
-    if explicit_sock.len() > 0 {
+    let raw = if explicit_sock.len() > 0 {
         explicit_sock.clone()
     } else {
         let custom = std.os.env("SWITCHBLADE_CONTROL_SOCK") ?? ""
@@ -83,6 +84,7 @@ pub fn ctl_resolve_daemon_socket(home: str, explicit_sock: str, flags: SessionFl
             ctl_default_socket_for_home(home)
         }
     }
+    win_normalize_fs_path(raw)
 }
 
 priv fn host_ctl_start_at(host: HostHandle, path: str) -> bool needs { ControlSocket } {

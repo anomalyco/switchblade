@@ -126,7 +126,8 @@ test "Speedtest partial results survive but empty, malformed, killed and failed 
         let res = speed_result(s.tag(), code, msg)
         assert SpeedTest.finish(mut s, res, 20)
         assert s.phase is SpeedPhase.Failed && !s.has_results() && s.summary() == ""
-        assert s.advice.contains(match code { 124 => "Timed out", 127 => "executable", 1 => "offline", 2 => "code 2", _ => "code 137" })
+        let want_127 = if std.os.windows() { "Ookla" } else { "executable" }
+        assert s.advice.contains(match code { 124 => "Timed out", 127 => want_127, 1 => "offline", 2 => "code 2", _ => "code 137" })
     }
     st.live.speed = s
     assert app_copy_shortcut_action(st, false) is .None
@@ -139,7 +140,7 @@ test "Speedtest only recommends reviewing Ookla’s terms for its own CLI" {
         let res = speed_result(s.tag(), 1, "License required (GDPR)")
         assert SpeedTest.finish(mut s, res, 20)
         assert s.phase is SpeedPhase.Failed && !s.has_results()
-        assert s.advice.contains(if fallback { "speedtest" } else { "networkQuality" })
+        assert s.advice.contains(if fallback || std.os.windows() { "speedtest" } else { "networkQuality" })
         assert s.advice.contains("Terminal") == fallback
     }
 }
@@ -260,6 +261,40 @@ test "Speedtest inspect, hover and click use rendered footer geometry in every s
                     assert st.live.speed.phase is SpeedPhase.Running
                 }
             }
+        }
+    }
+}
+
+test "Speedtest on Windows never mentions networkQuality, starts without the macOS pack, and fits its failure copy" {
+    let win_adv = speedtest_missing_advice(Platform.Windows)
+    assert !win_adv.contains("networkQuality") && win_adv.contains("winget install Ookla.Speedtest.CLI")
+    assert speedtest_missing_advice(Platform.MacOS).contains("networkQuality")
+    assert speedtest_missing_advice(Platform.Linux).contains("networkQuality")
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Speedtest, true)
+            st.visible = true
+            st.platform = Platform.Windows
+            st.catalog.exts = ExtRegistry.demo_for(Platform.Windows)
+            app_run_speedtest(mut st, mut vs, host, 100)
+            assert st.live.speed.phase is SpeedPhase.Running && st.live.speed.fallback
+            assert st.live.speed.tool_name() == "speedtest"
+            let cf = "{\"event_type\":\"final\",\"test_endpoint\":\"speed.cloudflare.com\",\"idle_latency_ms\":14.25,\"downlink_capacity_mbps\":312.50,\"uplink_capacity_mbps\":48.10}"
+            assert app_speedtest_result(mut st, speed_result(st.live.speed.tag(), 0, cf), 5_000_000_100)
+            assert st.live.speed.phase is SpeedPhase.Complete && st.live.speed.metrics.server == "speed.cloudflare.com"
+            assert st.live.speed.metrics.down == "312.5" && st.live.speed.metrics.up == "48.1" && st.live.speed.metrics.latency == "14.25"
+
+            SpeedTest.fail_run(mut st.live.speed, win_adv)
+            let vs_fail = LauncherViewState.new()
+            vs_fail.linux_keys = true
+            LauncherViewState.settle_motion(mut vs_fail)
+            let snap = provide { TextMeasure.Proportional } {
+                render_launcher(mut vs_fail, st, FrameOptions { mode: ViewMode.Speedtest, headless: true }, 1234, 1234)
+                build_ui_snapshot(st, vs_fail)
+            }
+            assert snap.audit_warnings.len() == 0
         }
     }
 }

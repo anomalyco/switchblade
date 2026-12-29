@@ -757,28 +757,26 @@ test "DisplayRowKind.Entry exposes Copy File on ⌘C and Copy Path on ⌘⇧C wh
 
 test "schedule actions name Outlook and use Ctrl shortcuts on Windows" {
     let sc = ScheduleState.demo(1700000000, 0)
-    let mac_title = ""
-    let mac_shortcut = ""
-    for a in build_schedule_actions(sc, 0, Platform.MacOS) {
-        if a.kind is RowActionKind.ScheduleOpenCalendar {
-            mac_title = a.title.clone()
-            mac_shortcut = a.shortcut.clone()
-        }
-    }
-    assert mac_title == "Open Calendar App" && mac_shortcut == "⌘O"
+    let mac = build_schedule_actions(sc, 0, Platform.MacOS)
+    let win = build_schedule_actions(sc, 0, Platform.Windows)
+    assert mac.any(|a: RowAction| -> bool { a.kind is RowActionKind.ScheduleOpenCalendar && a.title == "Open Calendar App" && a.shortcut == "⌘O" })
+    assert win.any(|a: RowAction| -> bool { a.kind is RowActionKind.ScheduleOpenCalendar && a.title == "Open Outlook Calendar" && a.shortcut == "Ctrl+O" })
+    assert win.any(|a: RowAction| -> bool { a.kind is RowActionKind.ScheduleRefresh && a.shortcut == "Ctrl+R" })
+}
 
-    let win_title = ""
-    let win_shortcut = ""
-    let refresh_shortcut = ""
-    for a in build_schedule_actions(sc, 0, Platform.Windows) {
-        if a.kind is RowActionKind.ScheduleOpenCalendar {
-            win_title = a.title.clone()
-            win_shortcut = a.shortcut.clone()
+test "Windows hides OS-reserved Win (⌃) shortcut hints on app, file, and command actions" {
+    let idx = SearchIndex.from_entries([])
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    for (k, uri) in [(DisplayRowKind.App, "app:C:\\a.exe"), (DisplayRowKind.Entry, "file:C:\\a.txt"), (DisplayRowKind.Command, "cmd:clipboard")] {
+        UsageStore.record_launch(mut usage, uri, "ap", 100)
+        let row = DisplayRow { kind: k, title: "Item", subtitle: "", kind_label: "Item", copy_text: "C:\\a.exe", uri_key: uri.clone() }
+        for a in build_actions_for_row(row, idx, usage, ov, "ap", 100, Platform.Windows) {
+            if act_shortcut_visible(a.shortcut, true) { assert !a.shortcut.contains("⌃") && !a.shortcut.contains("Win") }
         }
-        if a.kind is RowActionKind.ScheduleRefresh { refresh_shortcut = a.shortcut.clone() }
     }
-    assert win_title == "Open Outlook Calendar" && win_shortcut == "Ctrl+O"
-    assert refresh_shortcut == "Ctrl+R"
+    assert !act_shortcut_visible("⌃X", true) && !act_shortcut_visible("⌥⌃X", true) && !act_shortcut_visible("⌃⌫", true)
+    assert act_shortcut_visible("⌃X", false) && act_shortcut_visible("⌘P", true) && !act_shortcut_visible("", false)
 }
 
 test "Run as Administrator shows only on Windows for local drive-absolute exe/lnk/msc/cpl apps" {

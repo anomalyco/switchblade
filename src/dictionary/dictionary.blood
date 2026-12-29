@@ -467,7 +467,7 @@ priv fn dict_build_root_row(trig: DictTrigger, e: DictEntry, loading: bool) -> D
     let ans = if loading {
         "Looking up $hw…"
     } else if e.status is DictStatus.Idle {
-        "Press ↵ to look up '$hw'"
+        "Press $enter to look up '$hw'"
     } else if !(e.status is DictStatus.Ready) {
         "No entry found for '$hw' — press $enter to search"
     } else {

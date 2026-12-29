@@ -254,13 +254,17 @@ test "search policy skips hidden entries and profile AppData but keeps project L
     assert !idx_scan_entry_allowed("HiddenDir", true, true, true)
     assert idx_scan_entry_allowed("Local", false, true, true)
     assert idx_scan_entry_allowed("Temp", false, true, true)
-    assert idx_scan_entry_allowed("AppData", false, true, false)
+    assert idx_scan_entry_allowed("scoop", false, true, false)
     if std.os.windows() {
+        assert !idx_scan_entry_allowed("AppData", false, true, false)
         assert !idx_scan_entry_allowed("AppData", false, true, true)
+        assert !idx_scan_entry_allowed("scoop", false, true, true)
+    } else {
+        assert idx_scan_entry_allowed("AppData", false, true, false)
     }
 }
 
-test "default home index skips AppData but keeps project Local/Temp and explicit roots" {
+test "default home index skips AppData and scoop but keeps project Local/Temp and explicit roots" {
     provide { std.sys.Host } {
         let root = idxt_fixture_root("win-hidden")
         provide { std.os.Libc } { idxt_reset(root) }
@@ -268,22 +272,24 @@ test "default home index skips AppData but keeps project Local/Temp and explicit
             "$root/Documents/keep.txt",
             "$root/AppData/Local/junk.json",
             "$root/AppData/Local/keep.txt",
+            "$root/scoop/buckets/extras/bucket/app.json",
             "$root/project/Local/source.txt",
             "$root/project/Temp/build.txt",
+            "$root/project/scoop/keep.txt",
             "$root/project/AppData/nested.txt",
         ])
 
         let idx = index_files_soa(root, [], 7, 40000)
-        assert idx.paths.contains("$root/Documents/keep.txt")
-        assert idx.paths.contains("$root/project/Local/source.txt")
-        assert idx.paths.contains("$root/project/Temp/build.txt")
-        assert idx.paths.contains("$root/project/AppData/nested.txt")
+        assert idx.paths.contains("$root/Documents/keep.txt") && idx.paths.contains("$root/project/scoop/keep.txt")
+        assert idx.paths.contains("$root/project/Local/source.txt") && idx.paths.contains("$root/project/Temp/build.txt")
         if std.os.windows() {
-            assert !idx.paths.contains("$root/AppData")
-            assert !idx.paths.contains("$root/AppData/Local/junk.json")
+            assert !idx.paths.contains("$root/AppData") && !idx.paths.contains("$root/AppData/Local/junk.json")
+            assert !idx.paths.contains("$root/project/AppData/nested.txt") && !idx.paths.contains("$root/scoop/buckets/extras/bucket/app.json")
+        } else {
+            assert idx.paths.contains("$root/project/AppData/nested.txt")
         }
 
-        // An explicit --root under AppData still indexes: only the default home scan skips it.
+        // An explicit --root under AppData still indexes its children; a parent --root skips AppData.
         let explicit = index_files_soa("$root/AppData", ["$root/AppData"], 7, 40000)
         assert explicit.paths.contains("$root/AppData/Local/keep.txt")
     }
@@ -664,7 +670,8 @@ test "Windows path helpers normalize slashes, preserve drive roots, and match ca
 
     assert format_dir_display("c:\\users\\alex", "C:\\Users\\Alex") == "~"
     assert format_dir_display("c:\\users\\alex\\Documents", "C:\\Users\\Alex") == "~\\Documents"
-    assert format_dir_display("C:\\Users\\Alex/Downloads", "c:\\users\\alex\\") == "~/Downloads"
+    assert format_dir_display("C:\\Users\\Alex/Downloads", "c:\\users\\alex\\") == "~\\Downloads"
+    assert format_dir_display("C:\\tmp\\a/space name folder", "C:\\Users\\Alex") == "C:\\tmp\\a\\space name folder"
     assert format_dir_display("D:\\Work", "C:\\Users\\Alex") == "D:\\Work"
 
     assert ascii_byte_bit('\\') == SLASH_MASK_BIT
@@ -673,7 +680,7 @@ test "Windows path helpers normalize slashes, preserve drive roots, and match ca
     assert is_excluded_dir_win(r"$RECYCLE.BIN")
     assert is_excluded_dir_win("onedrivetemp")
     assert is_excluded_dir_win("System Volume Information")
-    assert is_excluded_dir_win("Videos")
+    assert is_excluded_dir_win("Videos") && is_excluded_dir_win("AppData") && is_excluded_dir_win("appdata")
     assert !is_excluded_dir_win("Documents")
 
     assert idx_classify("setup.exe", "exe", false).1 == "Executable"

@@ -1,24 +1,20 @@
-// Linux media transport and Now Playing (libs/gui2/linux/media_linux.c): playerctl first, then the
-// first MPRIS2 player on the session bus through busctl. Every read runs on its own detached thread
-// with a 250 ms poll deadline, waitpid reaping, SIGKILL cleanup on timeout, and zero shell usage.
+// Linux media transport and Now Playing (libs/gui2/linux/media_linux.c): playerctl first, then
+// MPRIS2 players on the session bus through busctl, preferring Playing > Paused (with title) >
+// Paused > Stopped with a deterministic bus-name tie-break. Every read runs on its own detached
+// thread with bounded deadlines, waitpid reaping, SIGKILL cleanup on timeout, and zero shell usage.
 // Results land as one NOW row, last-wins, then post GUI2_MENU_MEDIA_READY.
 #define _GNU_SOURCE
-#include "gui2_linux.h"
-#include <pthread.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <strings.h>
+#include "media_linux_art.h"
 
-#define MEDIA_TSV_CAP    2048u
-#define MEDIA_TIMEOUT_MS 250
-#define MEDIA_FIELD_MAX  192u
-#define MEDIA_NAME_MAX   256u
-#define MEDIA_META_MAX   16384u
-#define MEDIA_LIST_MAX   65536u
-#define MEDIA_SEP        ((char)0x1f)
+#define MEDIA_TSV_CAP     4096u
+#define MEDIA_TIMEOUT_MS  250
+#define MEDIA_FIELD_MAX   192u
+#define MEDIA_NAME_MAX    256u
+#define MEDIA_META_MAX    16384u
+#define MEDIA_LIST_MAX    65536u
+#define MEDIA_MAX_PLAYERS 16u
+#define MEDIA_SEP         ((char)0x1f)
+#define MEDIA_BUS_PREFIX  "org.mpris.MediaPlayer2."
 
 static pthread_mutex_t g_media_mu = PTHREAD_MUTEX_INITIALIZER;
 static char            g_media_tsv[MEDIA_TSV_CAP];
@@ -79,9 +75,16 @@ static void media_status(const char *raw, char *out, size_t cap) {
     }
 }
 
+// Higher rank wins: playing+title (4) > playing (3) > paused+title (2) > paused (1) > stopped (0).
+static int media_player_rank(const char *status, bool has_title) {
+    if (strcmp(status, "playing") == 0) return has_title ? 4 : 3;
+    if (strcmp(status, "paused") == 0) return has_title ? 2 : 1;
+    return 0;
+}
+
 static void media_emit(char *out, size_t cap, const char *status, const char *app, const char *bundle,
                        const char *title, const char *artist, const char *album,
-                       int64_t pos_ms, int64_t dur_ms) {
+                       int64_t pos_ms, int64_t dur_ms, const char *art_path) {
     char a[MEDIA_FIELD_MAX], b[MEDIA_FIELD_MAX], t[MEDIA_FIELD_MAX], ar[MEDIA_FIELD_MAX], al[MEDIA_FIELD_MAX];
     snprintf(a, sizeof(a), "%s", app ? app : "");
     snprintf(b, sizeof(b), "%s", bundle ? bundle : "");
@@ -95,118 +98,150 @@ static void media_emit(char *out, size_t cap, const char *status, const char *ap
     media_sanitize(al);
     if (pos_ms < 0) pos_ms = 0;
     if (dur_ms < 0) dur_ms = 0;
-    snprintf(out, cap, "NOW\t%s\t%s\t%s\t%s\t%s\t%s\t%lld\t%lld\t\n",
-        status, a, b, t, ar, al, (long long)pos_ms, (long long)dur_ms);
+    const char *art = (art_path && art_path[0] && !media_art_has_ctrl(art_path)) ? art_path : "";
+    snprintf(out, cap, "NOW\t%s\t%s\t%s\t%s\t%s\t%s\t%lld\t%lld\t%s\n",
+        status, a, b, t, ar, al, (long long)pos_ms, (long long)dur_ms, art);
 }
 
 // ============================================================================
-// playerctl: one exec, one row
+// playerctl: one exec across all players, ranked identically to busctl
 // ============================================================================
-static bool media_playerctl_row(char *out, size_t cap) {
+static bool media_playerctl_row(const char *art_dir, char *out, size_t cap) {
     if (!gui2_linux_has_cmd("playerctl")) return false;
     char fmt[256];
     snprintf(fmt, sizeof(fmt),
-        "{{status}}%c{{playerName}}%c{{playerBusName}}%c{{xesam:title}}%c{{xesam:artist}}%c{{xesam:album}}%c{{position}}%c{{mpris:length}}",
-        MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP);
-    char *argv[5];
-    argv[0] = (char *)"playerctl";
-    argv[1] = (char *)"metadata";
-    argv[2] = (char *)"--format";
-    argv[3] = fmt;
-    argv[4] = NULL;
+        "{{status}}%c{{playerName}}%c{{playerBusName}}%c{{xesam:title}}%c{{xesam:artist}}%c{{xesam:album}}%c{{position}}%c{{mpris:length}}%c{{mpris:artUrl}}",
+        MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP);
+    char *argv[] = {
+        (char *)"playerctl", (char *)"--all-players", (char *)"metadata",
+        (char *)"--format", fmt, NULL,
+    };
 
+    char *buf = (char *)malloc(MEDIA_META_MAX);
+    if (!buf) return false;
+    if (media_capture(argv, buf, MEDIA_META_MAX, MEDIA_TIMEOUT_MS) == 0) {
+        free(buf);
+        return false;
+    }
+
+    int best_rank = -1;
+    char best_status[16] = { 0 };
+    char best_app[MEDIA_FIELD_MAX] = { 0 };
+    char best_bus[MEDIA_NAME_MAX] = { 0 };
+    char best_title[MEDIA_FIELD_MAX] = { 0 };
+    char best_artist[MEDIA_FIELD_MAX] = { 0 };
+    char best_album[MEDIA_FIELD_MAX] = { 0 };
+    char best_art_url[MEDIA_ART_URL_MAX] = { 0 };
+    int64_t best_pos_us = 0, best_dur_us = 0;
+
+    char *cur = buf;
+    while (*cur) {
+        char *line = cur;
+        char *nl = strchr(cur, '\n');
+        if (nl) { *nl = '\0'; cur = nl + 1; }
+        else { cur += strlen(cur); }
+        size_t ll = strlen(line);
+        while (ll > 0u && line[ll - 1u] == '\r') line[--ll] = '\0';
+        if (ll == 0u) continue;
+
+        char *f[9];
+        size_t nf = media_split_sep(line, f, 9u);
+        if (nf < 8u || f[1][0] == 0) continue;
+
+        char status[16];
+        media_status(f[0], status, sizeof(status));
+        char bus[MEDIA_NAME_MAX];
+        if (f[2][0] != 0) snprintf(bus, sizeof(bus), "%s", f[2]);
+        else snprintf(bus, sizeof(bus), "%s%s", MEDIA_BUS_PREFIX, f[1]);
+
+        int rank = media_player_rank(status, f[3][0] != 0);
+        if (best_rank < 0 || rank > best_rank || (rank == best_rank && strcmp(bus, best_bus) < 0)) {
+            best_rank = rank;
+            snprintf(best_status, sizeof(best_status), "%s", status);
+            snprintf(best_app, sizeof(best_app), "%s", f[1]);
+            snprintf(best_bus, sizeof(best_bus), "%s", bus);
+            snprintf(best_title, sizeof(best_title), "%s", f[3]);
+            snprintf(best_artist, sizeof(best_artist), "%s", f[4]);
+            snprintf(best_album, sizeof(best_album), "%s", f[5]);
+            best_pos_us = gui2_parse_i64(f[6], NULL);
+            best_dur_us = gui2_parse_i64(f[7], NULL);
+            snprintf(best_art_url, sizeof(best_art_url), "%s", (nf >= 9u) ? f[8] : "");
+            media_trim(best_art_url);
+        }
+    }
+    free(buf);
+    if (best_rank < 0 || best_app[0] == 0 || best_title[0] == 0) return false;
+
+    char art_path[MEDIA_ART_PATH_MAX] = { 0 };
+    media_art_resolve(best_art_url, art_dir, art_path, sizeof(art_path));
+    media_emit(out, cap, best_status, best_app, best_bus, best_title, best_artist, best_album,
+               best_pos_us / 1000, best_dur_us / 1000, art_path);
+    return true;
+}
+
+static bool media_playerctl_pick(char *inst_out, size_t cap) {
+    if (!inst_out || cap == 0u) return false;
+    inst_out[0] = '\0';
+    char fmt[128];
+    snprintf(fmt, sizeof(fmt), "{{status}}%c{{playerName}}%c{{playerBusName}}%c{{xesam:title}}",
+             MEDIA_SEP, MEDIA_SEP, MEDIA_SEP);
+    char *argv[] = {
+        (char *)"playerctl", (char *)"--all-players", (char *)"metadata",
+        (char *)"--format", fmt, NULL,
+    };
     char buf[MEDIA_TSV_CAP];
     if (media_capture(argv, buf, sizeof(buf), MEDIA_TIMEOUT_MS) == 0) return false;
-    media_trim(buf);
-    if (buf[0] == 0) return false;
-    char *f[8];
-    if (media_split_sep(buf, f, 8) < 8) return false;
-    if (f[1][0] == 0 || f[3][0] == 0) return false;
 
-    char status[16];
-    media_status(f[0], status, sizeof(status));
-    char bundle[MEDIA_NAME_MAX];
-    if (f[2][0] != 0) {
-        snprintf(bundle, sizeof(bundle), "%s", f[2]);
-    } else {
-        snprintf(bundle, sizeof(bundle), "org.mpris.MediaPlayer2.%s", f[1]);
+    int best_rank = -1;
+    char best_bus[MEDIA_NAME_MAX] = { 0 };
+    char best_inst[MEDIA_NAME_MAX] = { 0 };
+    size_t plen = strlen(MEDIA_BUS_PREFIX);
+    char *cur = buf;
+    while (*cur) {
+        char *line = cur;
+        char *nl = strchr(cur, '\n');
+        if (nl) { *nl = '\0'; cur = nl + 1; }
+        else { cur += strlen(cur); }
+        size_t ll = strlen(line);
+        while (ll > 0u && line[ll - 1u] == '\r') line[--ll] = '\0';
+        if (ll == 0u) continue;
+        char *f[4];
+        if (media_split_sep(line, f, 4u) < 4u || f[1][0] == 0) continue;
+        char status[16];
+        media_status(f[0], status, sizeof(status));
+        char bus[MEDIA_NAME_MAX];
+        if (f[2][0] != 0) snprintf(bus, sizeof(bus), "%s", f[2]);
+        else snprintf(bus, sizeof(bus), "%s%s", MEDIA_BUS_PREFIX, f[1]);
+        int rank = media_player_rank(status, f[3][0] != 0);
+        if (best_rank < 0 || rank > best_rank || (rank == best_rank && strcmp(bus, best_bus) < 0)) {
+            best_rank = rank;
+            snprintf(best_bus, sizeof(best_bus), "%s", bus);
+            const char *inst = (strncmp(bus, MEDIA_BUS_PREFIX, plen) == 0 && bus[plen])
+                ? (bus + plen) : f[1];
+            snprintf(best_inst, sizeof(best_inst), "%s", inst);
+        }
     }
-    int64_t pos_us = gui2_parse_i64(f[6], NULL);
-    int64_t dur_us = gui2_parse_i64(f[7], NULL);
-    media_emit(out, cap, status, f[1], bundle, f[3], f[4], f[5], pos_us / 1000, dur_us / 1000);
+    if (best_rank < 0 || !best_inst[0] || strlen(best_inst) >= cap) return false;
+    snprintf(inst_out, cap, "%s", best_inst);
     return true;
 }
 
 // ============================================================================
-// busctl: find the first MPRIS2 player, then read its properties
+// busctl: rank MPRIS2 players by PlaybackStatus and title, then read properties
 // ============================================================================
 static const char *media_skip_spaces(const char *p) {
     while (*p == ' ') p++;
     return p;
 }
 
-static bool media_bus_player(char *out, size_t cap) {
-    if (!gui2_linux_has_cmd("busctl") || cap == 0) return false;
-    char *argv[5];
-    argv[0] = (char *)"busctl";
-    argv[1] = (char *)"--user";
-    argv[2] = (char *)"list";
-    argv[3] = (char *)"--no-legend";
-    argv[4] = NULL;
-
-    char *list = (char *)malloc(MEDIA_LIST_MAX);
-    if (!list) return false;
-    size_t n = media_capture(argv, list, MEDIA_LIST_MAX, MEDIA_TIMEOUT_MS);
-    bool found = false;
-    if (n > 0) {
-        const char *prefix = "org.mpris.MediaPlayer2.";
-        size_t plen = strlen(prefix);
-        size_t best = 0;
-        const char *p = list;
-        while (*p) {
-            const char *eol = strchr(p, '\n');
-            size_t len = eol ? (size_t)(eol - p) : strlen(p);
-            if (len > plen && strncmp(p, prefix, plen) == 0) {
-                size_t name_len = 0;
-                while (name_len < len && p[name_len] != ' ' && p[name_len] != '\t') name_len++;
-                if (name_len > plen && (best == 0 || name_len < best)) best = name_len;
-            }
-            if (!eol) break;
-            p = eol + 1;
-        }
-        if (best > 0 && best < cap) {
-            for (const char *q = list; *q; ) {
-                const char *eol = strchr(q, '\n');
-                size_t len = eol ? (size_t)(eol - q) : strlen(q);
-                size_t name_len = 0;
-                while (name_len < len && q[name_len] != ' ' && q[name_len] != '\t') name_len++;
-                if (name_len == best && strncmp(q, prefix, plen) == 0) {
-                    memcpy(out, q, name_len);
-                    out[name_len] = 0;
-                    found = true;
-                    break;
-                }
-                if (!eol) break;
-                q = eol + 1;
-            }
-        }
-    }
-    free(list);
-    return found;
-}
-
 static bool media_bus_prop(const char *name, const char *prop, char *out, size_t cap) {
     if (cap == 0) return false;
     out[0] = 0;
-    char *argv[8];
-    argv[0] = (char *)"busctl";
-    argv[1] = (char *)"--user";
-    argv[2] = (char *)"get-property";
-    argv[3] = (char *)name;
-    argv[4] = (char *)"/org/mpris/MediaPlayer2";
-    argv[5] = (char *)"org.mpris.MediaPlayer2.Player";
-    argv[6] = (char *)prop;
-    argv[7] = NULL;
+    char *argv[] = {
+        (char *)"busctl", (char *)"--user", (char *)"get-property",
+        (char *)name, (char *)"/org/mpris/MediaPlayer2",
+        (char *)"org.mpris.MediaPlayer2.Player", (char *)prop, NULL,
+    };
     size_t n = media_capture(argv, out, cap, MEDIA_TIMEOUT_MS);
     if (n == 0) return false;
     media_trim(out);
@@ -256,15 +291,111 @@ static bool media_bus_i64(const char *p, int64_t *out) {
     return true;
 }
 
-static bool media_bus_row(char *out, size_t cap) {
-    char name[MEDIA_NAME_MAX];
-    if (!media_bus_player(name, sizeof(name))) return false;
-    char status_buf[64];
+static int media_cmp_name(const void *a, const void *b) {
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static bool media_bus_select(char *out, size_t cap,
+                             char *status_out, size_t status_cap,
+                             char *meta_out, size_t meta_cap) {
+    if (status_out && status_cap > 0u) status_out[0] = '\0';
+    if (meta_out && meta_cap > 0u) meta_out[0] = '\0';
+    if (!gui2_linux_has_cmd("busctl") || !out || cap == 0u) return false;
+    out[0] = '\0';
+
+    char *argv[] = { (char *)"busctl", (char *)"--user", (char *)"list", (char *)"--no-legend", NULL };
+    char *list = (char *)malloc(MEDIA_LIST_MAX);
+    if (!list) return false;
+    size_t n = media_capture(argv, list, MEDIA_LIST_MAX, MEDIA_TIMEOUT_MS);
+
+    char names[MEDIA_MAX_PLAYERS][MEDIA_NAME_MAX];
+    size_t count = 0u;
+    size_t plen = strlen(MEDIA_BUS_PREFIX);
+    if (n > 0u) {
+        const char *p = list;
+        while (*p && count < MEDIA_MAX_PLAYERS) {
+            const char *eol = strchr(p, '\n');
+            size_t len = eol ? (size_t)(eol - p) : strlen(p);
+            if (len > plen && strncmp(p, MEDIA_BUS_PREFIX, plen) == 0) {
+                size_t nl = 0u;
+                while (nl < len && p[nl] != ' ' && p[nl] != '\t' && p[nl] != '\r') nl++;
+                if (nl > plen && nl < MEDIA_NAME_MAX && nl < cap) {
+                    memcpy(names[count], p, nl);
+                    names[count][nl] = '\0';
+                    count++;
+                }
+            }
+            if (!eol) break;
+            p = eol + 1;
+        }
+    }
+    free(list);
+    if (count == 0u) return false;
+    if (count == 1u) {
+        snprintf(out, cap, "%s", names[0]);
+        return true;
+    }
+
+    qsort(names, count, sizeof(names[0]), media_cmp_name);
+    char *meta_tmp = (char *)malloc(MEDIA_META_MAX);
+    int best_rank = -1;
+    size_t best_idx = 0u;
+    for (size_t i = 0u; i < count; i++) {
+        char sbuf[64] = { 0 };
+        char sraw[32] = { 0 };
+        char st[16] = "stopped";
+        bool have_st = media_bus_prop(names[i], "PlaybackStatus", sbuf, sizeof(sbuf));
+        if (have_st && media_bus_string(sbuf, sraw, sizeof(sraw))) {
+            media_status(sraw, st, sizeof(st));
+        }
+        int base_rank = media_player_rank(st, false);
+        bool has_title = false;
+        bool have_meta = false;
+        // Only fetch Metadata when a non-empty title could beat the current best player.
+        if (meta_tmp && base_rank > 0 && base_rank + 1 > best_rank) {
+            have_meta = media_bus_prop(names[i], "Metadata", meta_tmp, MEDIA_META_MAX);
+            if (have_meta) {
+                char title[MEDIA_FIELD_MAX];
+                has_title = media_bus_string(media_bus_after_key(meta_tmp, "xesam:title"),
+                                             title, sizeof(title));
+            }
+        }
+        int rank = media_player_rank(st, has_title);
+        if (rank > best_rank) {
+            best_rank = rank;
+            best_idx = i;
+            if (status_out && status_cap > 0u) {
+                snprintf(status_out, status_cap, "%s", have_st ? sbuf : "");
+            }
+            if (meta_out && meta_cap > 0u) {
+                snprintf(meta_out, meta_cap, "%s", have_meta ? meta_tmp : "");
+            }
+            if (rank == 4) break;
+        }
+    }
+    free(meta_tmp);
+    snprintf(out, cap, "%s", names[best_idx]);
+    return true;
+}
+
+static bool media_bus_player(char *out, size_t cap) {
+    return media_bus_select(out, cap, NULL, 0u, NULL, 0u);
+}
+
+static bool media_bus_row(const char *art_dir, char *out, size_t cap) {
     char *meta = (char *)malloc(MEDIA_META_MAX);
     if (!meta) return false;
+    char name[MEDIA_NAME_MAX];
+    char status_buf[64] = { 0 };
+    if (!media_bus_select(name, sizeof(name), status_buf, sizeof(status_buf), meta, MEDIA_META_MAX)) {
+        free(meta);
+        return false;
+    }
     char pos_buf[64];
-    bool have_status = media_bus_prop(name, "PlaybackStatus", status_buf, sizeof(status_buf));
-    bool have_meta = media_bus_prop(name, "Metadata", meta, MEDIA_META_MAX);
+    bool have_status = status_buf[0] != '\0' ||
+                       media_bus_prop(name, "PlaybackStatus", status_buf, sizeof(status_buf));
+    bool have_meta = meta[0] != '\0' ||
+                     media_bus_prop(name, "Metadata", meta, MEDIA_META_MAX);
     bool have_pos = media_bus_prop(name, "Position", pos_buf, sizeof(pos_buf));
     if (!have_status || !have_meta) {
         free(meta);
@@ -275,10 +406,12 @@ static bool media_bus_row(char *out, size_t cap) {
     char title[MEDIA_FIELD_MAX];
     char artist[MEDIA_FIELD_MAX];
     char album[MEDIA_FIELD_MAX];
+    char art_url[MEDIA_ART_URL_MAX];
     media_bus_string(status_buf, status_raw, sizeof(status_raw));
     if (!media_bus_string(media_bus_after_key(meta, "xesam:title"), title, sizeof(title))) title[0] = 0;
     if (!media_bus_string(media_bus_after_key(meta, "xesam:artist"), artist, sizeof(artist))) artist[0] = 0;
     if (!media_bus_string(media_bus_after_key(meta, "xesam:album"), album, sizeof(album))) album[0] = 0;
+    if (!media_bus_string(media_bus_after_key(meta, "mpris:artUrl"), art_url, sizeof(art_url))) art_url[0] = 0;
     int64_t dur_us = 0;
     int64_t pos_us = 0;
     if (!media_bus_i64(media_bus_after_key(meta, "mpris:length"), &dur_us)) dur_us = 0;
@@ -288,9 +421,13 @@ static bool media_bus_row(char *out, size_t cap) {
 
     char status[16];
     media_status(status_raw, status, sizeof(status));
-    const char *prefix = "org.mpris.MediaPlayer2.";
-    const char *app = strncmp(name, prefix, strlen(prefix)) == 0 ? name + strlen(prefix) : name;
-    media_emit(out, cap, status, app, name, title, artist, album, pos_us / 1000, dur_us / 1000);
+    size_t plen = strlen(MEDIA_BUS_PREFIX);
+    const char *app = strncmp(name, MEDIA_BUS_PREFIX, plen) == 0 ? name + plen : name;
+    media_trim(art_url);
+    char art_path[MEDIA_ART_PATH_MAX] = { 0 };
+    media_art_resolve(art_url, art_dir, art_path, sizeof(art_path));
+    media_emit(out, cap, status, app, name, title, artist, album,
+               pos_us / 1000, dur_us / 1000, art_path);
     return true;
 }
 
@@ -324,24 +461,25 @@ uint64_t switchblade_mac_media_command(uint64_t host, uint64_t cmd) {
     const char *verb = media_verb(cmd);
     if (!verb) return 0;
     if (gui2_linux_has_cmd("playerctl")) {
-        char *argv[3];
-        argv[0] = (char *)"playerctl";
-        argv[1] = (char *)verb;
-        argv[2] = NULL;
-        if (gui2_linux_spawn_detached(argv)) return 1;
+        char inst[MEDIA_NAME_MAX];
+        if (media_playerctl_pick(inst, sizeof(inst))) {
+            char flag[MEDIA_NAME_MAX + 16u];
+            snprintf(flag, sizeof(flag), "--player=%s", inst);
+            char *argv[] = { (char *)"playerctl", flag, (char *)verb, NULL };
+            if (gui2_linux_spawn_detached(argv)) return 1;
+        } else {
+            char *argv[] = { (char *)"playerctl", (char *)verb, NULL };
+            if (gui2_linux_spawn_detached(argv)) return 1;
+        }
     }
     const char *method = media_method(cmd);
     char name[MEDIA_NAME_MAX];
     if (!method || !media_bus_player(name, sizeof(name))) return 0;
-    char *argv[8];
-    argv[0] = (char *)"busctl";
-    argv[1] = (char *)"--user";
-    argv[2] = (char *)"call";
-    argv[3] = name;
-    argv[4] = (char *)"/org/mpris/MediaPlayer2";
-    argv[5] = (char *)"org.mpris.MediaPlayer2.Player";
-    argv[6] = (char *)method;
-    argv[7] = NULL;
+    char *argv[] = {
+        (char *)"busctl", (char *)"--user", (char *)"call",
+        name, (char *)"/org/mpris/MediaPlayer2",
+        (char *)"org.mpris.MediaPlayer2.Player", (char *)method, NULL,
+    };
     return gui2_linux_spawn_detached(argv) ? 1u : 0u;
 }
 
@@ -362,6 +500,7 @@ static void media_store(uint64_t seq, const char *row) {
 typedef struct {
     uint64_t host;
     uint64_t seq;
+    char     art_dir[MEDIA_ART_PATH_MAX];
 } MediaJob;
 
 static void *media_thread(void *arg) {
@@ -372,7 +511,8 @@ static void *media_thread(void *arg) {
         return NULL;
     }
     row[0] = 0;
-    if (!media_playerctl_row(row, MEDIA_TSV_CAP) && !media_bus_row(row, MEDIA_TSV_CAP)) {
+    if (!media_playerctl_row(job->art_dir, row, MEDIA_TSV_CAP) &&
+        !media_bus_row(job->art_dir, row, MEDIA_TSV_CAP)) {
         snprintf(row, MEDIA_TSV_CAP, "NOW\tstopped\t\t\t\t\t\t0\t0\t\n");
     }
     media_store(job->seq, row);
@@ -383,12 +523,13 @@ static void *media_thread(void *arg) {
 }
 
 uint64_t switchblade_mac_media_request(uint64_t host, const uint8_t *art_dir, uint64_t art_dir_len) {
-    (void)art_dir;
-    (void)art_dir_len;
     if (gui2_linux_shell_is_headless(host)) return 0;
     MediaJob *job = (MediaJob *)calloc(1, sizeof(MediaJob));
     if (!job) return 0;
     job->host = host;
+    if (art_dir && art_dir_len > 0u && art_dir_len < sizeof(job->art_dir)) {
+        os_lin_cstr_from_slice(job->art_dir, sizeof(job->art_dir), art_dir, art_dir_len);
+    }
     pthread_mutex_lock(&g_media_mu);
     job->seq = ++g_media_seq;
     pthread_mutex_unlock(&g_media_mu);

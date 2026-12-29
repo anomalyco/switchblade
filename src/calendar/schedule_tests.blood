@@ -418,6 +418,19 @@ test "a missing local provider parses as Unavailable with honest copy and no age
     assert std.text.contains(sub, "Outlook")
     assert sched_unavailable_toast(Platform.Windows) == "Calendar unavailable · classic Outlook required"
     assert sched_unavailable_toast(Platform.MacOS) == "Calendar unavailable"
+    provide { TextMeasure.Proportional } {
+        assert view_text_w(sub, TYPE_LABEL, 0) < 670.0
+        let st = test_launcher(ViewMode.Schedule, true)
+        st.visible = true
+        st.platform = Platform.Windows
+        st.live.schedule = sc
+        let vs = LauncherViewState.new()
+        vs.linux_keys = true
+        LauncherViewState.settle_motion(mut vs)
+        render_launcher(mut vs, st, FrameOptions { mode: ViewMode.Schedule, headless: true }, 1234, 1234)
+        let snap = build_ui_snapshot(st, vs)
+        assert snap.audit_warnings.len() == 0
+    }
 }
 
 test "insert_event keeps events ordered by start" {

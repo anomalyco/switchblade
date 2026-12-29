@@ -59,6 +59,8 @@ priv fn is_excluded_dir_win(name: str) -> bool {
     let n = name.len()
     if n == 6 {
         std.text.eq_ignore_ascii_case(name, "Videos")
+    } else if n == 7 {
+        std.text.eq_ignore_ascii_case(name, "AppData")
     } else if n == 12 {
         (name.byte(0) == '$' && std.text.eq_ignore_ascii_case(name[1..n], "Recycle.Bin"))
             || std.text.eq_ignore_ascii_case(name, "OneDriveTemp")
@@ -111,11 +113,22 @@ priv fn path_has_uri_scheme(s: str) -> bool {
     false
 }
 
+/// True when `s` carries a Windows drive letter, UNC prefix, or backslash separator.
+@budget(max_heap_allocs: 0)
+priv fn is_win_path_like(s: str) -> bool {
+    is_win_drive_prefix(s) || is_win_unc_path(s) || s.contains("\\")
+}
+
 /// Normalize `/` to `\` when copying a Windows filesystem path; leave URLs and shell URIs intact.
 priv fn win_normalize_copy_path(path: str) -> str {
     if path.len() == 0 || path_has_uri_scheme(path) { return path.clone() }
     if !path.contains("/") { return path.clone() }
     path.replace("/", "\\")
+}
+
+/// Normalize `/` to `\` only for Windows-shaped filesystem paths; leave POSIX paths and URIs intact.
+priv fn win_normalize_fs_path(path: str) -> str {
+    if is_win_path_like(path) { win_normalize_copy_path(path) } else { path.clone() }
 }
 
 /// Join `dir` and `name` without inserting a duplicate separator at `/` or `C:\`.

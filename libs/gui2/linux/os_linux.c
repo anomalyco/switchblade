@@ -180,6 +180,7 @@ size_t gui2_linux_run_child(
         if ((o->cwd && o->cwd[0]) || (o->chdir_script && o->chdir_script[0])) {
             script_chdir_target(o->chdir_script, o->cwd);
         }
+        if (o->scrub_env) os_lin_scrub_child_env();
         if (o->env_arg) {
             if (o->env_arg[0]) setenv("SWITCHBLADE_ARG", o->env_arg, 1);
             else unsetenv("SWITCHBLADE_ARG");
@@ -498,7 +499,7 @@ int os_lin_move_fd_above_stdio_cloexec(int fd) {
 
 // Double-fork detached launcher with CLOEXEC error pipe: reaps intermediate child synchronously
 // (zero zombies) and propagates chdir/execve errno back so broken targets return false immediately.
-bool os_lin_spawn_detached_exec(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc) {
+bool os_lin_spawn_detached_exec_env(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc, bool scrub_env, const char *env_arg, const char *env_sel) {
     if (!argv || !argv[0] || !argv[0][0]) return false;
     int err_pipe[2];
     if (pipe2(err_pipe, O_CLOEXEC) != 0) return false;
@@ -524,6 +525,7 @@ bool os_lin_spawn_detached_exec(const char *exact_path, char *const argv[], cons
         }
         int efd = os_lin_move_fd_above_stdio_cloexec(err_pipe[1]);
         os_lin_detach_stdio();
+        if (scrub_env) os_lin_apply_subtask_env(env_arg, env_sel);
         if (work_dir && work_dir[0] && chdir(work_dir) != 0) {
             int err = errno ? errno : ENOENT;
             os_lin_write_all_fd(efd, &err, sizeof(err));
@@ -554,6 +556,10 @@ bool os_lin_spawn_detached_exec(const char *exact_path, char *const argv[], cons
     close(err_pipe[0]);
     if (wr != mid || !WIFEXITED(mid_st) || WEXITSTATUS(mid_st) != 0) return false;
     return nr == 0 && child_err == 0;
+}
+
+bool os_lin_spawn_detached_exec(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc) {
+    return os_lin_spawn_detached_exec_env(exact_path, argv, work_dir, in_terminal, argc, false, NULL, NULL);
 }
 
 // ============================================================================

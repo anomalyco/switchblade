@@ -38,16 +38,42 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let shader_dir = if options.shader_dir.len() > 0 { options.shader_dir.clone() } else { std.os.env("SWITCHBLADE_SHADER_SRC_DIR") ?? "" }
     let dev_mode = options.dev || options.pin_dev || is_dev_bin || (store_custom_root(home) is .Some) || shader_dir.len() > 0
     let boot_logs = LogRing.new()
+    // Bind the control socket before scanning apps or indexing files so callers see it immediately
+    // (requests queue until app_run drains them) and a duplicate Windows instance exits without scanning.
+    let early_ctl_sock = ""
+    let early_ctl_started = false
+    let early_quit = false
+    if options.headless_daemon || !options.headless {
+        let sock = ctl_resolve_daemon_socket(home, options.socket_path, SessionFlags { demo: options.demo, headless: options.headless_daemon }, std.sys.Process.pid())
+        if sock.len() > 0 && (reuse_host || host_ctl_start_at(host, sock)) {
+            early_ctl_sock = sock.clone()
+            early_ctl_started = true
+            app_log(mut boot_logs, "switchblade: control socket = $sock")
+        } else if options.headless_daemon {
+            app_log(mut boot_logs, "switchblade: failed to bind control socket $sock")
+            early_quit = true
+        } else if platform.is_windows() && !offscreen && sock.len() > 0 {
+            let op = if options.start_hidden { "status" } else { "show" }
+            if host_ctl_call(sock, ctl_op_req_json(op)) is .Some {
+                app_log(mut boot_logs, "switchblade: activated existing instance at $sock")
+                early_quit = true
+            }
+        }
+    }
     let t_idx0 = std.sys.Clock.now()
-    let cat = if options.synthetic_catalog {
+    let cat = if early_quit {
+        CatalogIndex.new()
+    } else if options.synthetic_catalog {
         CatalogIndex.synthetic()
     } else if offscreen {
         CatalogIndex.demo_for(platform)
     } else {
         host_scan_apps_catalog_for(home, user_home)
     }
+    let t_apps1 = std.sys.Clock.now()
+    let apps_ms = (t_apps1 - t_idx0) / 1_000_000
     // Snapshot after scan_apps so SWITCHBLADE_KNOWN_* populated by apps_win.c are visible.
-    let win_env = if platform.is_windows() && !offscreen { WinEnv.from_env() } else { WinEnv {} }
+    let win_env = if platform.is_windows() && !offscreen && !early_quit { WinEnv.from_env() } else { WinEnv {} }
     let custom_roots = host_resolve_custom_roots(options.custom_roots)
     let overrides_read = if offscreen { ConfigRead.Missing } else { host_read_config(home, "overrides.tsv") }
     let (overrides_raw, overrides_present): (str, u64) = match overrides_read {
@@ -90,21 +116,29 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     apply_first_run_defaults(mut overrides, platform, first_run)
     let start_mode = if first_run { ViewMode.Onboarding } else { options.initial_mode }
     let defer_file_index = onboarding_defers_file_index(offscreen, start_mode)
-    let idx = if offscreen {
-        SearchIndex.from_entries(demo_file_entries())
-    } else if defer_file_index {
+    // On a visible live Windows launch of the default home root, defer the initial 40k-file walk to
+    // the background app_run_file_scan worker so frame 0 and control.sock respond right away.
+    let bg_file_index = !offscreen && !defer_file_index && !early_quit && platform.is_windows() && !options.start_hidden && custom_roots.len() == 0
+    let t_files0 = std.sys.Clock.now()
+    let idx = if early_quit || defer_file_index || bg_file_index {
         SearchIndex.from_entries([])
+    } else if offscreen {
+        SearchIndex.from_entries(demo_file_entries())
     } else {
         index_files_soa_with_env(user_home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env)
     }
-    let idx_ms = (std.sys.Clock.now() - t_idx0) / 1_000_000
+    let t_files1 = std.sys.Clock.now()
+    let files_ms = (t_files1 - t_files0) / 1_000_000
+    let idx_ms = (t_files1 - t_idx0) / 1_000_000
     if defer_file_index {
-        app_log(mut boot_logs, "switchblade: catalog ${cat.apps.len()} apps, deferred file index until onboarding finishes")
-    } else {
-        app_log(mut boot_logs, "switchblade: catalog ${cat.apps.len()} apps, indexed ${format_u64_commas(idx.entries.len())} files in ${idx_ms}ms")
+        app_log(mut boot_logs, "switchblade: catalog ${cat.apps.len()} apps (${apps_ms}ms), deferred file index until onboarding finishes")
+    } else if bg_file_index {
+        app_log(mut boot_logs, "switchblade: catalog ${cat.apps.len()} apps (${apps_ms}ms), scheduled background file index")
+    } else if !early_quit {
+        app_log(mut boot_logs, "switchblade: catalog ${cat.apps.len()} apps, indexed ${format_u64_commas(idx.entries.len())} files in ${idx_ms}ms (apps ${apps_ms}ms, files ${files_ms}ms)")
     }
-    let spotlight_owns_cmd_space = if !platform.is_macos() { false } else if offscreen { true } else { host_spotlight_cmd_space_active() }
-    let (active_hotkey_is_cmd, hk_note) = if options.headless { (false, "Headless (none)") } else if options.demo { (false, "Demo (none)") } else { register_preferred_hotkey(host, platform, options, overrides.summon_hotkey, spotlight_owns_cmd_space) }
+    let spotlight_owns_cmd_space = if !platform.is_macos() { false } else if offscreen || early_quit { true } else { host_spotlight_cmd_space_active() }
+    let (active_hotkey_is_cmd, hk_note) = if early_quit { (false, "Skipped (exiting)") } else if options.headless { (false, "Headless (none)") } else if options.demo { (false, "Demo (none)") } else { register_preferred_hotkey(host, platform, options, overrides.summon_hotkey, spotlight_owns_cmd_space) }
     app_log(mut boot_logs, "switchblade: hotkey = $hk_note")
     let proof_widgets = offscreen && options.proof_widgets.len() > 0
     let widgets_cfg = if proof_widgets {
@@ -278,7 +312,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     if !st.headless && custom_icon {
         let _ = host_apply_app_icon(st.overrides.app_icon, st.overrides.app_icon_blood)
     }
-    if !offscreen {
+    if !offscreen && !early_quit {
         let _ = host_set_ui_scale(host, ui_scale_milli(st.overrides.ui_scale))
         app_oc_init(mut st, host)
         st.panel.ax_trusted = !st.platform.is_macos() || host_ax_is_trusted()
@@ -306,25 +340,12 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             st.rt.idx_stale = true
         } else {
             app_watch_start(mut st, host)
+            if bg_file_index { st.rt.idx_stale = true }
         }
     }
-    if options.headless_daemon || !options.headless {
-        let sock = ctl_resolve_daemon_socket(st.home, options.socket_path, SessionFlags { demo: st.demo, headless: st.rt.headless_daemon }, std.sys.Process.pid())
-        if sock.len() > 0 && (reuse_host || host_ctl_start_at(host, sock)) {
-            st.rt.ctl_sock = sock.clone()
-            st.rt.ctl_started = true
-            app_log(mut st.logs, "switchblade: control socket = $sock")
-        } else if options.headless_daemon {
-            app_log(mut st.logs, "switchblade: failed to bind control socket $sock")
-            st.should_quit = true
-        } else if st.platform.is_windows() && st.is_live() && sock.len() > 0 {
-            let op = if options.start_hidden { "status" } else { "show" }
-            if host_ctl_call(sock, ctl_op_req_json(op)) is .Some {
-                app_log(mut st.logs, "switchblade: activated existing instance at $sock")
-                st.should_quit = true
-            }
-        }
-    }
+    st.rt.ctl_sock = early_ctl_sock
+    st.rt.ctl_started = early_ctl_started
+    if early_quit { st.should_quit = true }
     if offscreen {
         if options.demo && options.headless && start_mode is ViewMode.SystemMonitor {
             sysmon_demo_fixture(mut st.live.sysmon, options.proof_monitor)
