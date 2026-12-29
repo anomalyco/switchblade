@@ -45,6 +45,8 @@
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) __attribute__((weak));
 extern uint64_t switchblade_mac_ctl_stop(uint64_t host) __attribute__((weak));
 extern uint64_t switchblade_mac_set_menu_bar_visible(uint64_t host, uint64_t visible) __attribute__((weak));
+extern void switchblade_win_keys_shutdown(void) __attribute__((weak));
+extern void switchblade_win_tray_shutdown(void) __attribute__((weak));
 
 #define SB_EV_MENU 9u
 #define SB_MENU_UPDATE_READY 306
@@ -1947,24 +1949,27 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
     }
     if (wdir) (void)sb_rm_rf(wdir, 0);
 
-    // Release the control socket before spawning the replacement so it can bind immediately.
+    // Tear down the control socket, low-level keyboard hook, and tray icon before spawning the
+    // replacement so it can bind cleanly and no ghost icon lingers.
     if (switchblade_mac_ctl_stop) (void)switchblade_mac_ctl_stop(j->host);
+    if (switchblade_win_keys_shutdown) switchblade_win_keys_shutdown();
+    if (switchblade_win_tray_shutdown) switchblade_win_tray_shutdown();
 
     char rel_err[256];
     if (!sb_relaunch(wdest, rel_err, sizeof(rel_err))) {
+        if (j->host != 0u && switchblade_mac_set_menu_bar_visible) {
+            (void)switchblade_mac_set_menu_bar_visible(j->host, 1u);
+        }
         char msg[384];
         snprintf(msg, sizeof(msg), "Switchblade %s is installed; quit and reopen (%s)",
                  j->ver, rel_err[0] ? rel_err : "relaunch failed");
         const char *f[] = { "INSTALL_ERR", j->sha, msg };
         sb_upd_notify_fields(j->host, f, 3);
     } else {
-        // Remove the tray icon (giving the tray thread a brief slice to process NIM_DELETE)
-        // and call exit(0) so atexit handlers run without leaving a ghost icon.
-        if (switchblade_mac_set_menu_bar_visible) {
-            (void)switchblade_mac_set_menu_bar_visible(j->host, 0u);
-            Sleep(50);
-        }
-        exit(0);
+        // Terminate immediately (not exit(), which would run atexit handlers on this worker
+        // thread while the UI thread is active) so the OS releases UI-thread RegisterHotKey
+        // bindings before the new process registers its own.
+        ExitProcess(0);
     }
     free(wbin);
     free(wdest);
