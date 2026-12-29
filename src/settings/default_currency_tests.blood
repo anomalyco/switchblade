@@ -77,7 +77,8 @@ test "the currency picker opens on the saved currency, filters by code or name, 
         app_handle_key(mut st, mut vs, host, KEY_DOWN, MOD_CMD, 120)
         let (_, last, scrolled) = dc_picker(st)
         assert last == RATES_FIAT_CODES.len() - 1 && scrolled > 0.0
-        assert app_currency_page_scroll(mut st, 10_000.0)
+        app_handle_scroll(mut st, mut vs, 10_000.0, 125)
+        assert st.input.scroll_last_ns == 125
         let (_, kept, top) = dc_picker(st)
         assert kept == last && top == 0.0
 

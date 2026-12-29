@@ -150,7 +150,7 @@ proofs (synthetic data only):
   --settings-page NAME         open a Settings sub-view: ignored-apps, ignored-apps-empty,
                                ignored-patterns, opencode-password, ai-model, ai-model-set, hyperkey,
                                hyperkey-shift, hyperkey-ax, hyperkey-input, hyperkey-waiting, aliases, aliases-empty,
-                               aliases-edit, fallbacks, currency, hotkey (the Cmd-K hotkey recorder over
+                               aliases-edit, applications, fallbacks, currency, hotkey (the Cmd-K hotkey recorder over
                                Settings), personal-ai (sample prompt and bindings), extensions-off or extensions-pack-off (Extensions
                                scrolled to a switched-off command or pack), or hotkeys,
                                hotkeys-empty, hotkeys-conflict, hotkeys-actions,

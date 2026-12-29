@@ -20,6 +20,7 @@ pub struct AiModelEditor {
     pub note: str = ""
     pub overflow: bool = false
     pub sel: u64 = 0
+    pub scroll: f32 = 0.0
     pub browsing: bool = false
     pub has_catalog: bool = false
     pub default_label: str = ""
@@ -58,6 +59,7 @@ priv fn ai_model_editor_with_status(model: str, status: OcServerStatus) -> AiMod
         draft: model.clone(),
         cursor: model.len(),
         sel,
+        scroll: slot_list_reveal(settings_model_viewport(items.len()), 0.0, sel),
         has_catalog: has_cat,
         default_label,
         items,
@@ -96,6 +98,7 @@ priv fn app_refresh_ai_model_catalog(mut st: LauncherState) {
         if ed.has_catalog {
             ed.items = oc_build_model_choices(status, q)
             if ed.sel >= ed.items.len() { ed.sel = 0 }
+            ed.scroll = settings_model_viewport(ed.items.len()).clamp(ed.scroll)
         }
         app_set_ai_model_editor(mut st, ed)
     }
@@ -128,6 +131,7 @@ priv fn app_ai_model_insert(mut st: LauncherState, move ed: AiModelEditor, text:
         ed.anchor = anchor
         ed.note = ""
         ed.sel = 0
+        ed.scroll = 0.0
         ed.browsing = false
         ai_model_refilter(mut ed, st.live.http.oc.status)
     }
@@ -158,6 +162,7 @@ priv fn app_ai_model_key(mut st: LauncherState, host: HostHandle, move ed: AiMod
         } else {
             ed.sel = if ed.sel > 0 { ed.sel - 1 } else { ed.items.len() - 1 }
         }
+        ed.scroll = slot_list_reveal(settings_model_viewport(ed.items.len()), ed.scroll, ed.sel)
         ed.browsing = true
         app_set_ai_model_editor(mut st, ed)
         return ()
@@ -215,6 +220,11 @@ priv fn app_ai_model_key(mut st: LauncherState, host: HostHandle, move ed: AiMod
 }
 
 @budget(max_heap_allocs: 0)
+priv fn settings_model_viewport(count: u64) -> ListViewport {
+    slot_list_viewport(SETTINGS_MODEL_ROW_TOP, SETTINGS_MODEL_ROW_PITCH, OC_MODEL_PICKER_ROWS, count)
+}
+
+@budget(max_heap_allocs: 0)
 priv fn settings_model_row_rect(vi: u64) -> ui.Rect {
     ui.Rect { x: SETTINGS_PAGE_X, y: SETTINGS_MODEL_ROW_TOP + vi.to_f32() * SETTINGS_MODEL_ROW_PITCH, w: SETTINGS_PAGE_W, h: SETTINGS_MODEL_ROW_H }
 }
@@ -245,7 +255,7 @@ priv fn app_ai_model_click(mut st: LauncherState, move ed: AiModelEditor, px: f3
         return ()
     }
     if ed.has_catalog && ed.items.len() > 0 {
-        let (start, shown) = oc_picker_window(ed.items.len(), ed.sel, OC_MODEL_PICKER_ROWS)
+        let (start, shown) = slot_list_window(settings_model_viewport(ed.items.len()), ed.scroll)
         for vi in 0..shown {
             if hit_test_rect(settings_model_row_rect(vi), 0.0, px, py) {
                 let picked = ed.items[start + vi].ref_str.clone()

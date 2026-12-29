@@ -58,6 +58,13 @@ priv fn app_list_viewport(st: LauncherState) -> Option<ListViewport> {
     .Some(info.viewport)
 }
 
+/// The list on screen and its scroll: an open Settings sub-view's own, else the mode's.
+priv fn app_scroll_list(st: LauncherState) -> Option<(ListViewport, f32)> {
+    if settings_has_page(st) { return settings_page_list(st.panel.settings.page) }
+    let lv = app_list_viewport(st) ?? return .None
+    .Some((lv, st.scroll_y))
+}
+
 /// True when the pointer is within `SCROLLBAR_HOVER_PT` of the active list's scrollbar track and the
 /// list can scroll.
 priv fn app_hit_scrollbar(st: LauncherState, px: f32, py: f32) -> bool {
@@ -68,10 +75,9 @@ priv fn app_hit_scrollbar(st: LauncherState, px: f32, py: f32) -> bool {
     let (lv, tx) = if st.mode is ViewMode.Root && st.overlay.dev_inspect.open {
         let m = app_dev_inspect_model(st) ?? return false
         (dev_inspect_viewport(m.fields), CLIP_SPLIT_X - SCROLLBAR_X_INSET)
-    } else if app_list_viewport(st) is .Some(lv) {
-        (lv, app_scrollbar_x(st))
     } else {
-        return false
+        let (lv, _) = app_scroll_list(st) ?? return false
+        (lv, app_scrollbar_x(st))
     }
     lv.overflows() && px >= tx - SCROLLBAR_HOVER_PT && px <= tx + SCROLLBAR_W + SCROLLBAR_HOVER_PT && py >= lv.top && py <= lv.top + lv.h
 }
