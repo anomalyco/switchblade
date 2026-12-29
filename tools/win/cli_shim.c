@@ -47,9 +47,10 @@ typedef struct {
     HANDLE thread;
 } PipePump;
 
-static volatile LONG g_child_pid = 0;
-static PVOID volatile g_child_proc = NULL;
-static volatile LONG g_child_in_job = 0;
+static SRWLOCK g_child_lock = SRWLOCK_INIT;
+static DWORD g_child_pid = 0;
+static HANDLE g_child_proc = NULL;
+static bool g_child_in_job = false;
 
 static bool child_attached_to_console(DWORD pid) {
     for (DWORD cap = 16; cap <= 4096; ) {
@@ -71,29 +72,82 @@ static bool child_attached_to_console(DWORD pid) {
     return false;
 }
 
+static void set_child_state(DWORD pid, HANDLE proc, bool in_job) {
+    AcquireSRWLockExclusive(&g_child_lock);
+    g_child_pid = pid;
+    g_child_proc = proc;
+    g_child_in_job = in_job;
+    ReleaseSRWLockExclusive(&g_child_lock);
+}
+
 static BOOL WINAPI on_console_ctrl(DWORD event) {
     if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) return FALSE;
-    DWORD pid = (DWORD)InterlockedCompareExchange(&g_child_pid, 0, 0);
+    AcquireSRWLockShared(&g_child_lock);
+    DWORD pid = g_child_pid;
+    ReleaseSRWLockShared(&g_child_lock);
     if (pid == 0) return FALSE;
     /* Stay alive if the GUI child called AttachConsole so we report its exit
      * code; otherwise let default termination close the kill-on-close job. */
     if (child_attached_to_console(pid)) return TRUE;
-    if (!InterlockedCompareExchange(&g_child_in_job, 0, 0)) {
-        HANDLE proc = (HANDLE)InterlockedCompareExchangePointer(&g_child_proc, NULL, NULL);
-        if (proc) TerminateProcess(proc, STATUS_CONTROL_C_EXIT);
+    AcquireSRWLockShared(&g_child_lock);
+    if (!g_child_in_job && g_child_proc) {
+        TerminateProcess(g_child_proc, STATUS_CONTROL_C_EXIT);
     }
+    ReleaseSRWLockShared(&g_child_lock);
     return FALSE;
+}
+
+/* Return the length (0..3) of an incomplete UTF-8 sequence at the end of buf. */
+static DWORD utf8_incomplete_tail(const unsigned char *buf, DWORD len) {
+    DWORD limit = len < 3 ? len : 3;
+    for (DWORD i = 1; i <= limit; i++) {
+        unsigned char b = buf[len - i];
+        if ((b & 0x80u) == 0) return 0;
+        if ((b & 0xC0u) == 0x80u) continue;
+        DWORD need = 0;
+        if (b >= 0xC2u && b <= 0xDFu) need = 2;
+        else if ((b & 0xF0u) == 0xE0u) need = 3;
+        else if (b >= 0xF0u && b <= 0xF4u) need = 4;
+        else return 0;
+        return i < need ? i : 0;
+    }
+    return 0;
+}
+
+static void write_console_utf8(HANDLE dst, const char *buf, DWORD len, wchar_t *wbuf, int wcap) {
+    if (len == 0) return;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, buf, (int)len, wbuf, wcap);
+    if (wlen <= 0) return;
+    for (DWORD off = 0, wr = 0; off < (DWORD)wlen; off += wr) {
+        if (!WriteConsoleW(dst, wbuf + off, (DWORD)wlen - off, &wr, NULL) || wr == 0) break;
+    }
 }
 
 static DWORD WINAPI pump_proc(LPVOID param) {
     PipePump *p = (PipePump *)param;
     HANDLE rd = p->read_end, dst = p->src_con;
+    DWORD mode = 0;
+    bool is_console = GetConsoleMode(dst, &mode) != 0;
     char buf[4096];
-    DWORD n = 0;
-    while (ReadFile(rd, buf, sizeof(buf), &n, NULL) && n > 0) {
-        for (DWORD off = 0, wr = 0; off < n; off += wr) {
-            if (!WriteFile(dst, buf + off, n - off, &wr, NULL) || wr == 0) break;
+    wchar_t wbuf[4096]; /* each UTF-8 byte produces at most one UTF-16 code unit */
+    DWORD carry = 0, n = 0;
+    while (ReadFile(rd, buf + carry, (DWORD)sizeof(buf) - carry, &n, NULL) && n > 0) {
+        DWORD total = carry + n;
+        if (is_console) {
+            DWORD tail = utf8_incomplete_tail((const unsigned char *)buf, total);
+            DWORD ready = total - tail;
+            write_console_utf8(dst, buf, ready, wbuf, (int)(sizeof(wbuf) / sizeof(wbuf[0])));
+            if (tail > 0) memmove(buf, buf + ready, tail);
+            carry = tail;
+        } else {
+            for (DWORD off = 0, wr = 0; off < total; off += wr) {
+                if (!WriteFile(dst, buf + off, total - off, &wr, NULL) || wr == 0) break;
+            }
+            carry = 0;
         }
+    }
+    if (is_console && carry > 0) {
+        write_console_utf8(dst, buf, carry, wbuf, (int)(sizeof(wbuf) / sizeof(wbuf[0])));
     }
     CloseHandle(rd);
     return 0;
@@ -315,15 +369,12 @@ static int launch_and_wait(const wchar_t *exe_path, wchar_t *cmdline) {
         pumps[i].thread = CreateThread(NULL, 0, pump_proc, &pumps[i], 0, NULL);
         if (!pumps[i].thread) { CloseHandle(pumps[i].read_end); pumps[i].read_end = NULL; }
     }
-    InterlockedExchangePointer(&g_child_proc, pi.hProcess);
-    InterlockedExchange(&g_child_in_job, in_job ? 1 : 0);
-    InterlockedExchange(&g_child_pid, (LONG)pi.dwProcessId);
+    set_child_state(pi.dwProcessId, pi.hProcess, in_job);
 
     if ((flags & CREATE_SUSPENDED) && ResumeThread(pi.hThread) == (DWORD)-1) {
         DWORD err = GetLastError();
         TerminateProcess(pi.hProcess, 1);
-        InterlockedExchange(&g_child_pid, 0);
-        InterlockedExchangePointer(&g_child_proc, NULL);
+        set_child_state(0, NULL, false);
         SetConsoleCtrlHandler(on_console_ctrl, FALSE);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
@@ -338,8 +389,7 @@ static int launch_and_wait(const wchar_t *exe_path, wchar_t *cmdline) {
     DWORD exit_code = 1;
     if (!GetExitCodeProcess(pi.hProcess, &exit_code)) exit_code = 1;
 
-    InterlockedExchange(&g_child_pid, 0);
-    InterlockedExchangePointer(&g_child_proc, NULL);
+    set_child_state(0, NULL, false);
     SetConsoleCtrlHandler(on_console_ctrl, FALSE);
     CloseHandle(pi.hProcess);
     if (job) CloseHandle(job); /* release any non-breakaway grandchild before draining pipes */

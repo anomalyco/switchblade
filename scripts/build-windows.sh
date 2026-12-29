@@ -26,6 +26,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if command -v cygpath >/dev/null 2>&1; then
+  OUT="$(cygpath -u "$OUT")"
+fi
+
 . "$ROOT/scripts/toolchain.sh"
 if [ ! -f "$BLOOD" ]; then
   echo "build-windows.sh: missing Windows Blood compiler ($BLOOD). Run ./scripts/install-toolchain.sh windows-x86_64." >&2
@@ -36,6 +40,9 @@ ensure_std_store || { echo "build-windows.sh: stdlib setup failed." >&2; exit 1;
 if [ -z "${BLOOD_CC:-}" ]; then
   if command -v clang >/dev/null 2>&1; then
     BLOOD_CC="$(command -v clang)"
+    if command -v cygpath >/dev/null 2>&1; then
+      BLOOD_CC="$(cygpath -w "$BLOOD_CC")"
+    fi
   elif [ -f "/c/Program Files/LLVM/bin/clang.exe" ]; then
     BLOOD_CC="C:\\Program Files\\LLVM\\bin\\clang.exe"
   else
@@ -68,11 +75,21 @@ BUNDLE_VER="${SWITCHBLADE_VERSION:-$DEFAULT_VER}"
 BUNDLE_CHANNEL="${SWITCHBLADE_BUILD_CHANNEL:-local}"
 "$ROOT/scripts/write-build-info.sh" "$BUNDLE_VER" "$BUNDLE_CHANNEL"
 
-# Evict cached FFI C objects when native Windows host sources or headers change.
-C_STAMP="$DB/objs/.c-stamp-win"
-if [ -d "$DB/objs" ]; then
-  if [ ! -f "$C_STAMP" ] || [ -n "$(find "$ROOT/libs/ui/win" "$ROOT/libs/switchblade_host/win" -type f \( -name '*.c' -o -name '*.h' -o -name '*.inc' \) -newer "$C_STAMP" -print -quit 2>/dev/null)" ]; then
-    rm -f "$DB/objs/"c*.o "$DB/objs/"c*.obj
+# Evict cached FFI C objects when native Windows host sources or shared headers change.
+DB_U="$DB"
+if command -v cygpath >/dev/null 2>&1; then
+  DB_U="$(cygpath -u "$DB")"
+fi
+C_STAMP="$DB_U/objs/.c-stamp-win"
+if [ -d "$DB_U/objs" ]; then
+  if [ ! -f "$C_STAMP" ] || [ -n "$(
+    {
+      find "$ROOT/libs/ui/win" "$ROOT/libs/switchblade_host/win" -type f \( -name '*.c' -o -name '*.h' -o -name '*.inc' \) -newer "$C_STAMP" -print -quit
+      find "$ROOT/libs/ui" -maxdepth 1 -type f -name '*.h' -newer "$C_STAMP" -print -quit
+      find "$ROOT/libs/ui/mac" "$ROOT/libs/switchblade_host/mac" -type f -name '*.h' -newer "$C_STAMP" -print -quit
+    } 2>/dev/null
+  )" ]; then
+    rm -f "$DB_U/objs/"c*.o "$DB_U/objs/"c*.obj
   fi
 fi
 
@@ -94,15 +111,77 @@ if [ "$RELEASE_MODE" = "0" ] && [ "${SWITCHBLADE_DEV_BUILD:-0}" = "1" ]; then
   BUILD_FLAGS+=(--dev)
 fi
 "$BLOOD" --db "$DB" build "${BUILD_FLAGS[@]}" switchblade.main -o "$OUT"
-if [ -d "$DB/objs" ]; then touch "$C_STAMP"; fi
+if [ -d "$DB_U/objs" ]; then touch "$C_STAMP"; fi
 rm -f "$OUT.publish.lock"
 
 # Build the console-subsystem companion shim (.com) beside the /SUBSYSTEM:WINDOWS .exe
 # so terminals get stdout/stderr, stdin, Ctrl+C, and exact exit codes.
-OUT_COM="${OUT%.exe}.com"
+case "$OUT" in
+  *.[eE][xX][eE]) OUT_COM="${OUT%.*}.com" ;;
+  *) OUT_COM="$OUT.com" ;;
+esac
+
+BLOOD_CC_U="$BLOOD_CC"
+if command -v cygpath >/dev/null 2>&1; then
+  BLOOD_CC_U="$(cygpath -u "$BLOOD_CC")"
+fi
+LLVM_RC=""
+if [ -x "$(dirname "$BLOOD_CC_U")/llvm-rc.exe" ]; then
+  LLVM_RC="$(dirname "$BLOOD_CC_U")/llvm-rc.exe"
+elif command -v llvm-rc >/dev/null 2>&1; then
+  LLVM_RC="$(command -v llvm-rc)"
+fi
+
+SHIM_TMP=""
+SHIM_RES_ARGS=()
+if [ -n "$LLVM_RC" ] && [ -f "$ROOT/src/switchblade.ico" ]; then
+  SHIM_TMP="$(mktemp -d)"
+  trap 'rm -rf "$SHIM_TMP"' EXIT
+  VER_CORE="${BUNDLE_VER%%[-+]*}"
+  IFS='.' read -r V_MAJ V_MIN V_PAT _ <<< "$VER_CORE"
+  case "${V_MAJ:-}" in ''|*[!0-9]*) V_MAJ=0 ;; esac
+  case "${V_MIN:-}" in ''|*[!0-9]*) V_MIN=0 ;; esac
+  case "${V_PAT:-}" in ''|*[!0-9]*) V_PAT=0 ;; esac
+  cat > "$SHIM_TMP/cli_shim.rc" <<RC
+1 ICON "switchblade.ico"
+1 VERSIONINFO
+FILEVERSION $V_MAJ,$V_MIN,$V_PAT,0
+PRODUCTVERSION $V_MAJ,$V_MIN,$V_PAT,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Anomaly"
+      VALUE "FileDescription", "Switchblade"
+      VALUE "FileVersion", "$BUNDLE_VER"
+      VALUE "InternalName", "switchblade"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Anomaly"
+      VALUE "OriginalFilename", "switchblade.com"
+      VALUE "ProductName", "Switchblade"
+      VALUE "ProductVersion", "$BUNDLE_VER"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
+RC
+  "$LLVM_RC" -no-preprocess -I "$ROOT/src" -fo "$SHIM_TMP/cli_shim.res" "$SHIM_TMP/cli_shim.rc"
+  SHIM_RES_ARGS=("$SHIM_TMP/cli_shim.res")
+else
+  echo "build-windows.sh: warning: llvm-rc not found; building switchblade.com without embedded icon/VERSIONINFO." >&2
+fi
+
 "$BLOOD_CC" -std=c11 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE \
   -D_CRT_SECURE_NO_WARNINGS -Wall -Wextra -Werror -fuse-ld=lld -fms-runtime-lib=static \
-  "$ROOT/tools/win/cli_shim.c" -o "$OUT_COM"
+  -Wl,-Brepro "$ROOT/tools/win/cli_shim.c" "${SHIM_RES_ARGS[@]}" -o "$OUT_COM"
 
 # Stage bundled app icons beside switchblade.exe for App Icon Studio and the tray icon.
 if [ -d "$ROOT/assets/icons" ]; then
@@ -112,9 +191,46 @@ if [ -d "$ROOT/assets/icons" ]; then
   done
 fi
 
-# Bundle app-local vcruntime140.dll when packaging a release and MSVC redist is present.
-if [ "$RELEASE_MODE" = "1" ] && [ -f "/c/Windows/System32/vcruntime140.dll" ]; then
-  cp -f "/c/Windows/System32/vcruntime140.dll" "$OUT_DIR/vcruntime140.dll"
+find_vcruntime_redist() {
+  local vswhere="" vs_path="" candidate=""
+  for vswhere in \
+    "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" \
+    "/c/Program Files/Microsoft Visual Studio/Installer/vswhere.exe"; do
+    if [ -x "$vswhere" ]; then
+      candidate="$("$vswhere" -latest -products '*' -find 'VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/vcruntime140.dll' 2>/dev/null | tr -d '\r' | sort -V | tail -n 1 || true)"
+      if [ -n "$candidate" ]; then
+        if command -v cygpath >/dev/null 2>&1; then
+          candidate="$(cygpath -u "$candidate")"
+        fi
+        if [ -f "$candidate" ]; then
+          printf '%s\n' "$candidate"
+          return 0
+        fi
+      fi
+    fi
+  done
+  candidate="$(
+    for vs_path in \
+      "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/vcruntime140.dll \
+      "/c/Program Files (x86)/Microsoft Visual Studio"/*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/vcruntime140.dll; do
+      [ -f "$vs_path" ] && printf '%s\n' "$vs_path"
+    done | sort -V | tail -n 1
+  )"
+  if [ -n "$candidate" ] && [ -f "$candidate" ]; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+  return 1
+}
+
+# Bundle app-local x64 vcruntime140.dll from the MSVC Redist when packaging a release.
+# (switchblade.exe imports VCRUNTIME140.dll only, not vcruntime140_1.dll.)
+if [ "$RELEASE_MODE" = "1" ]; then
+  if VCRUNTIME_DLL="$(find_vcruntime_redist)"; then
+    cp -f "$VCRUNTIME_DLL" "$OUT_DIR/vcruntime140.dll"
+  else
+    echo "build-windows.sh: warning: MSVC x64 redist vcruntime140.dll not found; skipping app-local copy." >&2
+  fi
 fi
 
 if [ "$FAST_MODE" != "1" ]; then

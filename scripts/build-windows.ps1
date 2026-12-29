@@ -28,7 +28,10 @@ if (-not $bash) {
 $argsList = @((Join-Path $PSScriptRoot "build-windows.sh"))
 if ($Release) { $argsList += "--release" }
 if ($Fast) { $argsList += "--fast" }
-if ($Out -ne "") { $argsList += @("-o", $Out) }
+if ($Out -ne "") {
+    $resolvedOut = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+    $argsList += @("-o", $resolvedOut)
+}
 
 Push-Location $root
 try {
