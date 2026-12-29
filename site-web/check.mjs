@@ -137,6 +137,29 @@ ok(picked.said('copy').join() === 'https://github.com/anomalyco/switchblade/pull
 picked.mode('emoji'); picked.clear(); picked.key(KEY.Enter)
 ok(picked.said('copy').length === 1 && /\p{Extended_Pictographic}/u.test(picked.said('copy')[0]), 'a demo emoji paste copies its glyph')
 
+// A clip also has a “Copied” timestamp. Check the footer independently of the metadata.
+const confirmed = frame => frame.runs.some(([s, , y]) => y >= 400 && /^(Copied|Pasted)\b/.test(s))
+const waiting = await open()
+waiting.mode('clipboard')
+waiting.clear()
+waiting.app.key(KEY.Enter)
+const started = waiting.run(1)
+ok(waiting.said('copy').length === 1 && waiting.said('toast').length === 0 &&
+  !confirmed(started), 'no success message while a browser copy is pending')
+waiting.app.control({ op: 'toast', message: 'Clipboard access denied' })
+ok(waiting.run(1).text.includes('Clipboard access denied') && waiting.said('toast').join() === 'Clipboard access denied',
+  'a rejected clipboard write only reports the error')
+waiting.clear()
+waiting.app.key(KEY.Enter)
+waiting.run(1)
+waiting.app.control({ op: 'toast', message: 'Copied to clipboard' })
+ok(waiting.run(1).text.includes('Copied to clipboard') && waiting.said('toast').join() === 'Copied to clipboard',
+  'the browser can confirm a successful retry')
+waiting.mode('root'); waiting.type('pw'); waiting.clear()
+waiting.app.key(KEY.Enter)
+ok(!confirmed(waiting.run(1)) && waiting.said('toast').length === 0 &&
+  waiting.said('secret').length === 1, 'the password action waits for the browser too')
+
 // Never print a generated password, including on failure.
 const secrets = await open()
 function generated(query, channel) {
@@ -151,6 +174,18 @@ ok(secrets.said('secret').length === 2 && !secrets.said('copy').length &&
   !secrets.heard.some(([kind, text]) => kind !== 'secret' && text.includes(fresh)), 'passwords only reach the dedicated clipboard event')
 const uuid = generated('uuid', 'copy')
 ok(uuid?.length === 36 && generated('uuid', 'copy') !== uuid, 're-entering the UUID generator gives a different UUID')
+
+// A browser that refuses randomness must never fall back to a repeatable credential.
+const locked = await open()
+const random = crypto.getRandomValues
+try {
+  crypto.getRandomValues = () => { throw Error('unavailable') }
+  for (const query of ['pw', 'uuid']) {
+    locked.mode('root'); locked.clear()
+    locked.type(query); locked.key(KEY.Enter)
+    ok(!locked.said('secret').length && !locked.said('copy').length, `${query} stops if the browser cannot supply randomness`)
+  }
+} finally { crypto.getRandomValues = random }
 
 const spoken = await open()
 const last = () => spoken.said('state').at(-1)?.split('\t').slice(5).join(' ')

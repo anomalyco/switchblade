@@ -22,7 +22,7 @@ const EMITS = ['', 'open', 'copy', 'toast', 'hidden', 'join', 'quit', 'state', '
 export async function session(source, {
   measure, present, emit, clock = () => performance.now(), wall = () => Date.now(), zone = () => new Date().getTimezoneOffset() * -60,
 }) {
-  let memory, frames = 0
+  let memory, frames = 0, copyRequested = false
   const events = [], requests = []
   const decode = new TextDecoder(), encode = new TextEncoder()
   const bytes = (at, n) => new Uint8Array(memory.buffer, at, n)
@@ -60,7 +60,12 @@ export async function session(source, {
         runs: view(runs, nr * 64), icons: view(icons, ni * 48), chars: bytes(text, size), active: (flags & 1) === 1,
       })
     },
-    emit: (kind, at, n) => emit(EMITS[kind], decode.decode(bytes(at, n))),
+    emit(kind, at, n) {
+      const name = EMITS[kind]
+      if (name === 'copy' || name === 'secret') copyRequested = true
+      emit(name, decode.decode(bytes(at, n)))
+    },
+    copy_requested: () => Number(copyRequested),
     panel_height() {},
     take_request(at, room) {
       const next = requests.shift()
@@ -83,7 +88,12 @@ export async function session(source, {
     get frames() { return frames },
     get bytes() { return memory.buffer.byteLength },
     get pending() { return events.length > 0 },
-    step() { do wasm.step(id); while (events.length) },
+    step() {
+      do {
+        copyRequested = false
+        wasm.step(id)
+      } while (events.length)
+    },
     settle: reduced => wasm.settle(id, Number(reduced)),
     tick: () => send(KIND.tick, 0, 1),
     move: (x, y) => send(KIND.move, 0, x * 16, y * 16),

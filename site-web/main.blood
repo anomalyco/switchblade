@@ -21,6 +21,7 @@ shareable extern service Browser {
     ) = "present_frame"
     /// Something the page should act on. Kinds are the `EMIT_*` constants.
     fn emit(kind: u32, text: [u8]) = "emit"
+    fn copy_requested() -> u32 = "copy_requested"
     fn height(points: f32) = "panel_height"
     /// The next queued control request, or zero when there are none.
     fn request(mut out: [u8]) -> u32 = "take_request"
@@ -92,12 +93,8 @@ layer PagePanel: switchblade.Panel needs { Browser } {
     fn has_key_focus(_host: switchblade.HostHandle) -> bool { true }
     fn reassert_key(_host: switchblade.HostHandle) -> bool { true }
     fn start_drag(_host: switchblade.HostHandle) -> bool { false }
-    fn present_icons(_host: switchblade.HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64) {
-        Browser.present(
-            fb.quads.view_of(), fb.strokes.view_of(), fb.clips.view_of(), fb.runs.view_of(),
-            icons.view_of(), fb.tris.view_of(), fb.images.view_of(), text.view_of(), flags.to_u32(),
-        )
-    }
+    // The page presents the completed display list in step, after adapting desktop feedback.
+    fn present_icons(_host: switchblade.HostHandle, mut _fb: ui.FrameBuffers, mut _icons: Vec<ui.IconRun>, mut _text: std.bytes.Bytes, _flags: u64) {}
     fn render_screenshot(_host: switchblade.HostHandle, mut _fb: ui.FrameBuffers, mut _icons: Vec<ui.IconRun>, mut _text: std.bytes.Bytes, _path: str) -> bool { false }
     fn sync_glass(_host: switchblade.HostHandle, _g: switchblade.GlassConfig, _slots: switchblade.GlassSlots) {}
     fn read_glass(_host: switchblade.HostHandle, fallback: switchblade.GlassConfig) -> switchblade.GlassConfig { fallback }
@@ -237,6 +234,20 @@ fn step(id: u64) {
             switchblade.app_step_frame(HOST, mut s.st, mut s.vs, 0, mut events, mut clip)
         }
         report(mut s, was, events)
+        // A translated paste or an unconfirmed copy invalidates the desktop footer. Rebuild it
+        // before presenting anything, without taking input from the next batch.
+        if s.st.dirty && s.st.visible {
+            let none: [ui.HostEvent] = std.slice.new<ui.HostEvent>(0, switchblade.host_event_zero())
+            switchblade.app_step_frame(HOST, mut s.st, mut s.vs, 0, mut none, mut clip)
+        }
+        if s.st.visible && s.vs.buffers.quads.len() > 0 {
+            Browser.present(
+                s.vs.buffers.quads.view_of(), s.vs.buffers.strokes.view_of(), s.vs.buffers.clips.view_of(), s.vs.buffers.runs.view_of(),
+                s.vs.icons.view_of(), s.vs.buffers.tris.view_of(), s.vs.buffers.images.view_of(), s.vs.text.view_of(),
+                if s.vs.any_active { 1 } else { 0 },
+            )
+        }
+        s.vs.buffers.clear()
     } } }
 }
 
@@ -369,20 +380,22 @@ priv fn report(mut s: Session, was: Before, events: [ui.HostEvent]) needs { Brow
         s.st.should_quit = false
         switchblade.app_set_toast(mut s.st, "Nice try", (Browser.now() * NS_PER_MS).to_u64())
     }
+    // Desktop pastes are simulated. Offer an actual browser copy only for supported payloads.
+    if s.st.overlay.toast.starts_with("Pasted ") {
+        let text = paste_text(s.st, s.st.overlay.toast)
+        if text.len() > 0 {
+            Browser.emit(EMIT_COPY, text)
+        } else {
+            switchblade.app_set_toast(mut s.st, "Paste needs the desktop app", (Browser.now() * NS_PER_MS).to_u64())
+        }
+    }
+    // The synchronous clipboard service only requested the write. The page will send
+    // the result back via the control socket when the browser grants or denies it.
+    if Browser.copy_requested() != 0 && s.st.overlay.toast.len() > 0 {
+        switchblade.app_set_toast(mut s.st, "", (Browser.now() * NS_PER_MS).to_u64())
+    }
     if s.st.overlay.toast != s.toast {
         s.toast = s.st.overlay.toast.clone()
-        // Keep other desktop-only paste commands from reporting a successful copy.
-        if s.toast.starts_with("Pasted ") {
-            let text = paste_text(s.st, s.toast)
-            if text.len() > 0 {
-                Browser.emit(EMIT_COPY, text)
-                s.toast = "Copied to clipboard"
-            } else {
-                s.toast = "Paste needs the desktop app"
-            }
-            s.st.overlay.toast = s.toast.clone()
-            s.st.dirty = true
-        }
         if s.toast.len() > 0 { Browser.emit(EMIT_TOAST, s.toast) }
     }
     let title = meeting_title(s.st)
