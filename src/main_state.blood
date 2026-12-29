@@ -170,6 +170,7 @@ pub struct LiveWidgetsState {
     pub price: PriceState = PriceState {}
     pub timers: TimersState = TimersState.new()
     pub tabs: TabsState = TabsState {}
+    pub bookmarks: BookmarksState = BookmarksState {}
     pub windows: WindowsState = WindowsState {}
     pub menu_items: MenuItemsState = MenuItemsState {}
     /// Window-management cycle & per-window restore memory (persists across summons).

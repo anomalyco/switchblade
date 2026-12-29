@@ -315,6 +315,7 @@ uint64_t switchblade_mac_tabs_request(uint64_t host);
 uint64_t switchblade_mac_tabs_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_tab_focus(uint64_t host, const uint8_t *bundle, uint64_t bundle_len, uint64_t win_idx, uint64_t tab_idx);
 uint64_t switchblade_mac_tab_close(uint64_t host, const uint8_t *bundle, uint64_t bundle_len, uint64_t win_idx, uint64_t tab_idx);
+uint64_t switchblade_mac_firefox_bookmarks_read(const uint8_t *db_path, uint64_t db_path_len, uint8_t *buf, uint64_t cap);
 
 // Media transport & Now Playing.
 uint64_t switchblade_mac_media_request(uint64_t host, const uint8_t *art_dir, uint64_t art_dir_len);

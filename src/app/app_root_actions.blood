@@ -220,6 +220,12 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 open_url(rurl)
                 st.panel.reset_to_root_on_show = true
                 app_hide(mut st, host)
+            } else if rkind is DisplayRowKind.Bookmark {
+                if rurl.len() > 0 && bookmark_url_allowed(rurl) {
+                    let ruri = st.rows[row_idx].uri_key.clone()
+                    app_record_and_hide(mut st, host, ruri, false)
+                    if live_io { open_url(rurl) }
+                }
             } else if rkind is DisplayRowKind.Pane {
                 let ruri = st.rows[row_idx].uri_key.clone()
                 if st.rows[row_idx].setting_row is .Some(srow) {

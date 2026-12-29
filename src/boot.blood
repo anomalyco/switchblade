@@ -354,6 +354,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         app_sync_menu_bar_meeting(mut st, host, now_epoch_s())
         if st.overrides.screen_share_private { host_set_screen_share_private(host, true) }
         if !(st.mode is ViewMode.Onboarding) { app_prefetch_live_widgets(mut st, host) }
+        let _ = app_bookmarks_refresh(mut st)
         let _ = host_dict_lookup(" ")
         app_probe_hotkey_apps(mut st)
         for key in app_sync_custom_hotkeys(st, host) {

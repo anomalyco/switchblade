@@ -10,7 +10,7 @@ priv fn primary_action_for_row(row: DisplayRow, cmd_mod: bool) -> RowActionKind 
         DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Emoji => RowActionKind.CopyResult
         DisplayRowKind.Stock => if cmd_mod { RowActionKind.OpenUrl } else { RowActionKind.CopyResult }
         DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Contact => RowActionKind.Open
-        DisplayRowKind.Quicklink | DisplayRowKind.Pane => RowActionKind.OpenUrl
+        DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.Pane => RowActionKind.OpenUrl
         DisplayRowKind.Process => if cmd_mod { RowActionKind.KillForce } else { RowActionKind.KillTerm }
         DisplayRowKind.Command => RowActionKind.RunCommand
         DisplayRowKind.Snippet => RowActionKind.PasteSnippet

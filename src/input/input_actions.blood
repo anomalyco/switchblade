@@ -67,7 +67,7 @@ priv fn app_copy_shortcut_action(st: LauncherState, shift: bool) -> Option<RowAc
                     DisplayRowKind.Emoji => .Some(if shift { RowActionKind.CopyName } else { RowActionKind.CopyEmoji })
                     DisplayRowKind.Entry => .Some(if shift { RowActionKind.CopyPath } else { RowActionKind.CopyFile })
                     DisplayRowKind.App | DisplayRowKind.Script => act_when(shift, RowActionKind.CopyPath)
-                    DisplayRowKind.Quicklink | DisplayRowKind.Pane => act_when(shift, RowActionKind.CopyUrl)
+                    DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.Pane => act_when(shift, RowActionKind.CopyUrl)
                     DisplayRowKind.Process => act_when(shift, RowActionKind.CopyPid)
                     DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color
                         | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer

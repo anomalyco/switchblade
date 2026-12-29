@@ -137,6 +137,7 @@ priv fn row_jewel_ink(row: DisplayRow) -> Ink {
         | DisplayRowKind.Script
         | DisplayRowKind.Pane
         | DisplayRowKind.BrowserTab
+        | DisplayRowKind.Bookmark
         | DisplayRowKind.Quicklink
         | DisplayRowKind.App
         | DisplayRowKind.Entry
