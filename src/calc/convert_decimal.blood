@@ -30,14 +30,33 @@ priv fn conv_pow10_exp(u: ConvUnit) -> Option<i64> {
     }
 }
 
-/// Format the leading decimal literal of `lower` scaled by `10^(from_exp - to_exp)` with at most
-/// four fractional digits (half away from zero). Returns `.None` when either unit is not a pure
-/// power of 10, the literal is oversized, or a non-zero value rounds to `0` (so the caller falls
-/// back to scientific notation via `conv_format`).
-priv fn conv_exact_pow10(lower: str, from: ConvUnit, to: ConvUnit) -> Option<str> {
+/// Base-10 exponent for decimal bit units (kept separate from bytes because 1 byte = 8 bits).
+priv fn conv_bit_pow10_exp(u: ConvUnit) -> Option<i64> {
+    if !(u.kind is ConvKind.Data) || u.shift != 0.0 { return .None }
+    match u.label {
+        "bit" => .Some(0), "kbit" => .Some(3), "Mbit" => .Some(6), "Gbit" => .Some(9), "Tbit" => .Some(12),
+        _ => .None,
+    }
+}
+
+/// Exact base-10 exponent delta `from - to` when both units share the same power-of-10 ladder.
+priv fn conv_pow10_delta(from: ConvUnit, to: ConvUnit) -> Option<i64> {
     if from.kind != to.kind { return .None }
-    let from_exp = conv_pow10_exp(from) ?? return .None
-    let to_exp = conv_pow10_exp(to) ?? return .None
+    if conv_pow10_exp(from) is .Some(fe) {
+        let te = conv_pow10_exp(to) ?? return .None
+        return .Some(fe - te)
+    }
+    let fb = conv_bit_pow10_exp(from) ?? return .None
+    let tb = conv_bit_pow10_exp(to) ?? return .None
+    .Some(fb - tb)
+}
+
+/// Format the leading decimal literal of `lower` scaled by `10^(from_exp - to_exp)` with at most
+/// four fractional digits (half away from zero). Returns `.None` when the units do not share a
+/// power-of-10 ladder, the literal is oversized, or a non-zero value rounds to `0` (so the caller
+/// falls back to scientific notation via `conv_format`).
+priv fn conv_exact_pow10(lower: str, from: ConvUnit, to: ConvUnit) -> Option<str> {
+    let delta = conv_pow10_delta(from, to) ?? return .None
     let i: u64 = 0
     let negative = false
     if i < lower.len() && lower.byte(i) == '-' {
@@ -77,7 +96,7 @@ priv fn conv_exact_pow10(lower: str, from: ConvUnit, to: ConvUnit) -> Option<str
     if whole_digits == 0 && frac_len == 0 { return .None }
     if ds.len() == 0 { return .Some("0") }
     if ds.len() > 64 { return .None }
-    let exp: i64 = (from_exp - to_exp) - frac_len
+    let exp: i64 = delta - frac_len
     let len = ds.len()
     while len > 0 && ds[len - 1] == '0' {
         len = len - 1

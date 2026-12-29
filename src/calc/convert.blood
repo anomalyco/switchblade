@@ -83,15 +83,6 @@ priv fn conv_match(name: str) -> Option<ConvUnit> {
         "oz" | "ounce" => Option<ConvUnit>.Some(conv_scale(ConvKind.Mass, 28.349523125, "oz"))
         "tonne" | "tonnes" => Option<ConvUnit>.Some(conv_scale(ConvKind.Mass, 1_000_000.0, "t"))
         "st" | "stone" => Option<ConvUnit>.Some(conv_scale(ConvKind.Mass, 6_350.29318, "st"))
-        "b" | "byte" => Option<ConvUnit>.Some(conv_scale(ConvKind.Data, 1.0, "B"))
-        "kb" | "kilobyte" => Option<ConvUnit>.Some(conv_scale(ConvKind.Data, 1_000.0, "KB"))
-        "mb" | "megabyte" => Option<ConvUnit>.Some(conv_scale(ConvKind.Data, 1_000_000.0, "MB"))
-        "gb" | "gigabyte" => Option<ConvUnit>.Some(conv_scale(ConvKind.Data, 1_000_000_000.0, "GB"))
-        "tb" | "terabyte" => Option<ConvUnit>.Some(conv_scale(ConvKind.Data, 1_000_000_000_000.0, "TB"))
-        "kib" => Option<ConvUnit>.Some(conv_scale(ConvKind.Data, 1_024.0, "KiB"))
-        "mib" => Option<ConvUnit>.Some(conv_scale(ConvKind.Data, 1_048_576.0, "MiB"))
-        "gib" => Option<ConvUnit>.Some(conv_scale(ConvKind.Data, 1_073_741_824.0, "GiB"))
-        "tib" => Option<ConvUnit>.Some(conv_scale(ConvKind.Data, 1_099_511_627_776.0, "TiB"))
         "ms" | "millisecond" => Option<ConvUnit>.Some(conv_scale(ConvKind.Time, 0.001, "ms"))
         "s" | "sec" | "second" => Option<ConvUnit>.Some(conv_scale(ConvKind.Time, 1.0, "s"))
         "min" | "minute" => Option<ConvUnit>.Some(conv_scale(ConvKind.Time, 60.0, "min"))
@@ -120,7 +111,7 @@ priv fn conv_match(name: str) -> Option<ConvUnit> {
         "rem" => Option<ConvUnit>.Some(conv_scale(ConvKind.Css, 16.0, "rem"))
         "em" => Option<ConvUnit>.Some(conv_scale(ConvKind.Css, 16.0, "em"))
         "csspt" => Option<ConvUnit>.Some(conv_scale(ConvKind.Css, 4.0 / 3.0, "pt"))
-        _ => Option<ConvUnit>.None
+        _ => conv_match_data(name)
     }
 }
 
@@ -270,11 +261,6 @@ priv const CONV_PFX_VOLUME: [(str, str); 14] = [
     ("liters", "l"), ("litres", "l"), ("gallons", "gal"), ("cups", "cup"),
     ("pints", "pt"), ("quarts", "qt"), ("tablespoons", "tbsp"), ("tbsp", "tbsp"),
     ("teaspoons", "tsp"), ("tsp", "tsp"), ("floz", "floz"),
-]
-priv const CONV_PFX_DATA: [(str, str); 13] = [
-    ("terabytes", "tb"), ("tb", "tb"), ("gigabytes", "gb"), ("gb", "gb"),
-    ("megabytes", "mb"), ("mb", "mb"), ("kilobytes", "kb"), ("kb", "kb"),
-    ("bytes", "b"), ("gib", "gib"), ("mib", "mib"), ("kib", "kib"), ("tib", "tib"),
 ]
 priv const CONV_PFX_TIME: [(str, str); 13] = [
     ("milliseconds", "ms"), ("ms", "ms"), ("seconds", "s"), ("sec", "s"),
@@ -433,18 +419,9 @@ priv fn conv_counterpart(u: ConvUnit, value: f64, rates: RateTable, default_curr
         "km/h" => conv_match("mph")
         "mph" => conv_match("kmh")
         "kt" => conv_match("kmh")
-        "B" => conv_byte_target(value)
-        "KB" => conv_match("kib")
-        "KiB" => conv_match("kb")
-        "MB" => conv_match("mib")
-        "MiB" => conv_match("mb")
-        "GB" => conv_match("gib")
-        "GiB" => conv_match("gb")
-        "TB" => conv_match("tib")
-        "TiB" => conv_match("tb")
         "rem" | "em" => conv_match("px")
         "px" => conv_match("rem")
-        _ => Option<ConvUnit>.None
+        _ => conv_data_counterpart(u.label, value)
     }
 }
 
@@ -495,22 +472,27 @@ priv fn conv_feet_inches_end(lower: str, p3: u64, by_mark: bool) -> bool {
 
 priv fn conv_parse_query(raw: str, lower: str, rates: RateTable, default_currency: str) -> Option<ConvQuery> {
     if conv_currency_symbol_at(lower, 0) is .Some((code, start_at)) {
-        let num = conv_parse_number(lower, skip_spaces(lower, start_at)) ?? return Option<ConvQuery>.None
+        let num = conv_parse_money_number(lower, skip_spaces(lower, start_at), false) ?? return Option<ConvQuery>.None
         let from_unit = conv_match_with(code, rates) ?? return Option<ConvQuery>.None
-        return conv_tail_query(lower, num, from_unit, skip_spaces(lower, num.end), rates, default_currency, false)
+        return conv_tail_query(raw, lower, num, from_unit, skip_spaces(lower, num.end), rates, default_currency, false)
+    }
+    if conv_parse_shorthand_money(raw, lower, rates) is .Some((num, from_unit, after, need_explicit)) {
+        return conv_tail_query(raw, lower, num, from_unit, after, rates, default_currency, need_explicit)
     }
     let num = conv_parse_number(lower, 0) ?? return Option<ConvQuery>.None
-    let src = conv_parse_unit_token(lower, skip_spaces(lower, num.end)) ?? return Option<ConvQuery>.None
-    let from_unit = conv_lookup_with(src.text, rates) ?? return Option<ConvQuery>.None
-    let raw_src = if conv_parse_token(raw, skip_spaces(raw, num.end)) is .Some(t) { t.text } else { "" }
+    let src_at = skip_spaces(lower, num.end)
+    let src = conv_parse_unit_token(lower, src_at) ?? return Option<ConvQuery>.None
+    let raw_src = conv_raw_token_text(raw, lower, src_at)
+    let src_name = conv_case_bit_unit(raw_src) ?? src.text
+    let from_unit = conv_lookup_with(src_name, rates) ?? return Option<ConvQuery>.None
     let need_explicit = conv_fx_source_needs_explicit_target(from_unit, raw_src)
-    conv_tail_query(lower, num, from_unit, skip_spaces(lower, src.end), rates, default_currency, need_explicit)
+    conv_tail_query(raw, lower, num, from_unit, skip_spaces(lower, src.end), rates, default_currency, need_explicit)
 }
 
 /// The rest of the query after `<number> <unit>`: a bare or half-typed tail takes the natural
 /// counterpart (unless `need_explicit` guards an ambiguous lowercase currency code), and a
 /// separator with a target word resolves that word against `from_unit`.
-priv fn conv_tail_query(lower: str, num: ConvNumber, from_unit: ConvUnit, after: u64, rates: RateTable, default_currency: str, need_explicit: bool) -> Option<ConvQuery> {
+priv fn conv_tail_query(raw: str, lower: str, num: ConvNumber, from_unit: ConvUnit, after: u64, rates: RateTable, default_currency: str, need_explicit: bool) -> Option<ConvQuery> {
     let tail: str = lower[after..lower.len()].clone()
     if after == lower.len() || conv_is_partial_sep(tail) {
         if need_explicit { return .None }
@@ -528,7 +510,12 @@ priv fn conv_tail_query(lower: str, num: ConvNumber, from_unit: ConvUnit, after:
     if skip_spaces(lower, dst.end) != lower.len() {
         return Option<ConvQuery>.None
     }
-    let to_unit = conv_resolve_target(from_unit, dst.text, rates, !need_explicit) ?? return Option<ConvQuery>.None
+    let dst_name = if from_unit.kind is ConvKind.Data {
+        conv_case_bit_unit(conv_raw_token_text(raw, lower, after_sep_sp)) ?? dst.text
+    } else {
+        dst.text
+    }
+    let to_unit = conv_resolve_target(from_unit, dst_name, rates, !need_explicit) ?? return Option<ConvQuery>.None
     conv_query(num.value, from_unit, to_unit, false)
 }
 
