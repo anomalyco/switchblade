@@ -162,7 +162,10 @@ priv fn ui_lv_row_rect(lv: ListViewport, scroll_y: f32, idx: u64, w: f32) -> ui.
 
 
 priv fn ui_mode_scroll_metrics(st: LauncherState) -> (f32, f32, ui.Rect, ui.Rect) needs { TextMeasure } {
-    if weather_scene_enabled(st) {
+    if script_output_open(st) {
+        let r = ui.Rect.new(0.0, SCRIPT_OUT_TOP, PANEL_W, script_output_viewport_h())
+        (st.overlay.script_out.scroll_y, script_output_max_scroll(st.overlay.script_out), r, r)
+    } else if weather_scene_enabled(st) {
         let r = ui.Rect.new(0.0, HEADER_H, PANEL_W, PANEL_H - HEADER_H - FOOTER_H)
         (0.0, 0.0, r, r)
     } else if st.mode is ViewMode.Timers {

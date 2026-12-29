@@ -89,8 +89,10 @@ pub struct OverlayState {
     pub combo_draft: EmojiDraftState = EmojiDraftState {}
     /// Shared editor over Snippets and Clipboard.
     pub snip_ed: SnippetEditorState = SnippetEditorState {}
-    /// Named `{argument ...}` form over Root, Snippets, or Quicklinks.
+    /// Named `{argument ...}` form over Root, Snippets, Quicklinks, or Script Commands.
     pub tpl_form: TemplateFormState = TemplateFormState {}
+    /// Scrollable monospaced output overlay for finished `fullOutput` Script Commands.
+    pub script_out: ScriptOutputState = ScriptOutputState {}
     pub paste_deck: PasteDeckState = PasteDeckState {}
     pub dev_inspect: DevInspectState = DevInspectState {}
     pub feedback: ToastFeedback = ToastFeedback {}

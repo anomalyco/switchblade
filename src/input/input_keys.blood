@@ -45,7 +45,7 @@ priv fn app_handle_tab(mut st: LauncherState, mut vs: LauncherViewState, host: H
             RootTabTarget.ScriptSubmit => app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.RunScript, now_ns)
             RootTabTarget.ScriptEnterArg { id } => {
                 if id < st.catalog.scripts.items.len() {
-                    app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Script { sc: script_at(st.catalog.scripts, ScriptId { raw: id.to_u32() }) })
+                    app_stage_or_prompt_script(mut st, mut vs, host, script_at(st.catalog.scripts, ScriptId { raw: id.to_u32() }))
                 }
             }
             RootTabTarget.ExtSubmit => app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.RunExtension, now_ns)
@@ -423,7 +423,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         return ()
     }
     if app_alias_editor_key(mut st, mut vs, host, key, m, now_ns) { return () }
-    if !st.overlay.actions.open && (app_template_form_key(mut st, mut vs, host, key, m, now_ns) || app_emoji_combo_editor_key(mut st, host, key, m, now_ns) || app_snip_editor_key(mut st, host, key, m, now_ns) || app_win_layout_editor_key(mut st, key, m, now_ns)) {
+    if !st.overlay.actions.open && (app_template_form_key(mut st, mut vs, host, key, m, now_ns) || app_script_output_key(mut st, host, key, m, now_ns) || app_emoji_combo_editor_key(mut st, host, key, m, now_ns) || app_snip_editor_key(mut st, host, key, m, now_ns) || app_win_layout_editor_key(mut st, key, m, now_ns)) {
         return ()
     }
     if st.mode is ViewMode.Storage && !st.overlay.actions.open {
@@ -498,7 +498,7 @@ priv fn app_handle_text(mut st: LauncherState, mut vs: LauncherViewState, host: 
             let nq: str = if st.overlay.actions.query_sel_all { "" } else { st.overlay.actions.query.clone() }
             nq.push(std.text.from_scalar(ch.to_u32()))
             app_set_actions_query(mut st, host, nq)
-        } else if app_template_form_text(mut st, ch) || app_emoji_combo_editor_text(mut st, ch) || app_snip_editor_text(mut st, ch) || app_win_layout_editor_text(mut st, ch) || app_quicklinks_editor_text(mut st, mut vs, ch) || app_chat_picker_text(mut st, ch) || app_settings_page_text(mut st, ch) {
+        } else if app_template_form_text(mut st, ch) || app_script_output_text(st) || app_emoji_combo_editor_text(mut st, ch) || app_snip_editor_text(mut st, ch) || app_win_layout_editor_text(mut st, ch) || app_quicklinks_editor_text(mut st, mut vs, ch) || app_chat_picker_text(mut st, ch) || app_settings_page_text(mut st, ch) {
             ()
         } else if st.mode is ViewMode.Onboarding {
             app_onboarding_text(mut st, host, ch)
