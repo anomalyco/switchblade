@@ -108,10 +108,7 @@ priv fn di_json_scalar_summary(v: std.json.Value) -> (str, str) {
 }
 
 priv fn di_jwt_epoch(jobj: std.json.Value, key: str) -> Option<i64> {
-    match json_u64_coerce(jobj, key) {
-        .Some(u) => .Some(u.to_i64())
-        .None => .None
-    }
+    json_numeric_date_i64(jobj, key)
 }
 
 priv fn di_is_std_jwt_claim(k: str) -> bool {

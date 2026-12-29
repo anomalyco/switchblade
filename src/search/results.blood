@@ -101,6 +101,7 @@ pub struct DisplayRow {
 pub struct RootQueryContext {
     pub now_s: i64 = 0
     pub tz_offset_s: i64 = 0
+    pub dt_target_tz_offset_s: Option<i64> = .None
     pub platform: Platform = Platform.MacOS
     pub limit: u64 = 48
     pub panes: Vec<SettingsPane> = []
@@ -291,7 +292,7 @@ priv fn res_collect_inline_answers(
         .Some(col) => pinned_inline.push(row_from_color(col)),
         .None => ()
     }
-    match eval_datetime(query, ctx.now_s, ctx.tz_offset_s) {
+    match eval_datetime_with_target(query, ctx.now_s, ctx.tz_offset_s, ctx.dt_target_tz_offset_s) {
         .Some(dt) => {
             let sym = if dt.category == "Date" { "calendar" } else { "clock" }
             pinned_inline.push(row_inline(DisplayRowKind.DateTime, dt.title, dt.category, dt.copy_text, subtitle: dt.subtitle, sf_symbol: sym))

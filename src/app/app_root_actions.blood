@@ -513,7 +513,7 @@ priv fn app_build_root_query_ctx(
     limit: u64,
     now_s: i64,
     dt_memo: DevToolMemo,
-) -> RootQueryContext needs { Lookup } {
+) -> RootQueryContext needs { Lookup, std.sys.Clock } {
     let tz_offset_s = st.rt.tz_offset_s
     let platform = st.platform
     if scope is SearchScope.Files {
@@ -571,6 +571,7 @@ priv fn app_build_root_query_ctx(
     RootQueryContext {
         now_s,
         tz_offset_s,
+        dt_target_tz_offset_s: dt_query_target_offset_s(query, now_s, tz_offset_s),
         platform,
         limit,
         dict_entry,

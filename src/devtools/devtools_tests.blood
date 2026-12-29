@@ -84,6 +84,24 @@ test "JWT decoder extracts subject and expiry status offline" {
             assert a.subtitle.contains("Expires in 3h")
             assert a.copy_text.contains("\"sub\":\"kit\"")
         }
+        // RFC 7519 NumericDate permits fractional and exponent JSON numbers.
+        let frac_exp = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1IiwiZXhwIjoxNzAwMDAwMDAwLjV9.c2ln"
+        let frac_past = eval_devtools(frac_exp, 1700003600)
+        if frac_past is .Some(a) { assert a.subtitle.contains("Expired 1h ago") } else { assert false }
+        let frac_fut_pay = base64_encode_str("{\"sub\":\"u\",\"exp\":1700007200.5}")
+        if eval_devtools("$hdr.$frac_fut_pay.sig", 1700000000) is .Some(a) { assert a.subtitle.contains("Expires in 2h") } else { assert false }
+        let zero_frac_pay = base64_encode_str("{\"sub\":\"u\",\"exp\":1699996400.0}")
+        if eval_devtools("$hdr.$zero_frac_pay.sig", 1700000000) is .Some(a) { assert a.subtitle.contains("Expired 1h ago") } else { assert false }
+        let no_exp_pay = base64_encode_str("{\"sub\":\"u\"}")
+        if eval_devtools("$hdr.$no_exp_pay.sig", 1700000000) is .Some(a) { assert a.subtitle.contains("No exp claim") } else { assert false }
+        assert parse_numeric_date_i64("1.7e9") == Option<i64>.Some(1700000000)
+        assert parse_numeric_date_i64("0.5") == Option<i64>.Some(0)
+        assert parse_numeric_date_i64("-0.0") == Option<i64>.Some(0)
+        assert parse_numeric_date_i64("9223372036854775807.9") == Option<i64>.Some(9223372036854775807)
+        assert parse_numeric_date_i64("9223372036854775808") is .None
+        assert parse_numeric_date_i64("1e30") is .None
+        assert parse_numeric_date_i64("-1") is .None
+        assert parse_numeric_date_i64("1700.") is .None
     }
 }
 

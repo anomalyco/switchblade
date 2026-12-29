@@ -522,7 +522,7 @@ test "Root preview Idle row prompts Enter instead of claiming a miss" {
 }
 
 test "Root query context never schedules a network lookup for an uncached define" {
-    provide { AppTest } {
+    provide { AppTest, std.sys.Clock.Fixed } {
         let st = test_launcher(ViewMode.Root, false)
         let ctx = app_build_root_query_ctx(st, "define zzqxvbnmqwer", SearchScope.Root, 10, 1000, DevToolMemo {})
         assert !ctx.dict_loading

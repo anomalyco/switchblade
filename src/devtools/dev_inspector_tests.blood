@@ -47,6 +47,16 @@ test "Dev Inspector decodes JWT header, claims, expiry tone, and pretty payload"
     if exp_m is .Some(m) {
         assert m.status_pill.contains("Expired 1h ago")
     }
+
+    let frac_pay = base64_encode_str("{\"sub\":\"u\",\"iat\":1699990000.25,\"nbf\":1699990000.5,\"exp\":1699996400.75}")
+    let frac_m = dev_inspect_build("$hdr.$frac_pay.sig", DI_TEST_NOW_S)
+    assert frac_m is .Some(DevInspectModel { kind_badge: "JWT", status_tone: 3, .. })
+    if frac_m is .Some(m) {
+        assert m.status_pill.contains("Expired 1h ago")
+        assert di_find_field(m, "iat") is .Some(DevInspectField { copy_value: "1699990000", .. })
+        assert di_find_field(m, "nbf") is .Some(DevInspectField { copy_value: "1699990000", .. })
+        assert di_find_field(m, "exp") is .Some(DevInspectField { copy_value: "1699996400", .. })
+    }
 }
 
 test "Dev Inspector and eval_devtools handle JSON objects and arrays offline" {

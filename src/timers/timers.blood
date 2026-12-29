@@ -129,23 +129,45 @@ priv fn timer_read_clock(s: str, at: u64) -> Option<(i64, u64)> {
     if b < 60 { Option<(i64, u64)>.Some((a * 60 + b, ib)) } else { Option<(i64, u64)>.None }
 }
 
-/// One duration run at `at`: a clock (`1:30`) or a number and its unit (`45s`, `12m`, `1h`).
+/// One duration run at `at`: a clock (`1:30`) or a whole/decimal number and its optional unit,
+/// attached (`45s`, `1.5h`) or space-separated (`30 seconds`, `2 hours`).
 priv fn timer_scan_run(s: str, at: u64) -> Option<(i64, u64)> {
     if at >= s.len() { return Option<(i64, u64)>.None }
     if timer_read_clock(s, at) is .Some((secs, end)) {
         return Option<(i64, u64)>.Some((secs, end))
     }
-    if timer_read_digits(s, at) is .Some((n, i)) {
-        let j: u64 = i
-        while j < s.len() {
-            let b: u8 = s.byte(j)
-            if std.text.is_ascii_alpha(b) { j = j + 1 } else { break () }
-        }
-        if timer_unit_secs(s, i, j) is .Some(mult) {
-            return Option<(i64, u64)>.Some((n * mult, j))
-        }
+    let (n, int_end) = timer_read_digits(s, at) ?? return Option<(i64, u64)>.None
+    let num_end: u64 = int_end
+    let frac_num: i64 = 0
+    let frac_den: i64 = 1
+    if num_end < s.len() && s.byte(num_end) == '.' {
+        let (fn_val, f_end) = timer_read_digits(s, num_end + 1) ?? return Option<(i64, u64)>.None
+        frac_num = fn_val
+        for _ in 0..(f_end - (num_end + 1)) { frac_den = frac_den * 10 }
+        num_end = f_end
     }
-    Option<(i64, u64)>.None
+    if num_end < s.len() && (s.byte(num_end) == '.' || s.byte(num_end) == ':') {
+        return Option<(i64, u64)>.None
+    }
+    let u_start: u64 = skip_spaces(s, num_end)
+    let spaced: bool = u_start > num_end
+    let u_end: u64 = u_start
+    while u_end < s.len() && std.text.is_ascii_alpha(s.byte(u_end)) {
+        u_end = u_end + 1
+    }
+    let (mult, end): (i64, u64) = if !spaced {
+        let m = timer_unit_secs(s, num_end, u_end) ?? return Option<(i64, u64)>.None
+        (m, u_end)
+    } else if u_end > u_start && (u_end == s.len() || s.byte(u_end) == ' ' || s.byte(u_end) == '\t') {
+        match timer_unit_secs(s, u_start, u_end) {
+            .Some(m) => (m, u_end)
+            .None => (60, num_end)
+        }
+    } else {
+        (60, num_end)
+    }
+    let secs: i64 = n * mult + (frac_num * mult + frac_den / 2) / frac_den
+    Option<(i64, u64)>.Some((secs, end))
 }
 
 /// Sum the duration runs from `at`, across spaces (`1h 20m`) and without them (`1h30m`); returns the

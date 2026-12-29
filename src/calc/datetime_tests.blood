@@ -425,3 +425,55 @@ test "Vancouver stays on permanent UTC-7 year-round while Seattle follows US DST
     assert dtt_at("12pm seattle to utc", dec_2026, 0).title == "8:00 PM UTC"
     assert dtt_at("time in vancouver", DTT_SUMMER, 0).subtitle == "Vancouver (UTC-7)  ·  7h behind"
 }
+
+test "Calgary stays on permanent UTC-6 and Morocco on permanent UTC+0 after 2026 changes" {
+    let dec_2026: i64 = days_from_civil(2026, 12, 28) * DT_DAY_S + 12 * 3600
+    let jul_2027: i64 = days_from_civil(2027, 7, 15) * DT_DAY_S + 12 * 3600
+    assert dtt_at("time in calgary", dec_2026, 0).subtitle == "Calgary (UTC-6)  ·  6h behind"
+    assert dtt_at("time in calgary", jul_2027, 0).subtitle == "Calgary (UTC-6)  ·  6h behind"
+    let cal_utc = dtt_at("2pm calgary to utc", dec_2026, 0)
+    assert cal_utc.title == "8:00 PM UTC" && cal_utc.copy_text == "8:00 PM UTC"
+    assert dtt_at("time in denver", dec_2026, 0).subtitle == "Denver (UTC-7)  ·  7h behind"
+    assert dtt_at("time in casablanca", dec_2026, 0).subtitle == "Morocco (UTC+0)  ·  same as local"
+    assert dtt_at("time in morocco", jul_2027, 0).subtitle == "Morocco (UTC+0)  ·  same as local"
+    let cas_lon = dtt_at("2pm casablanca in london", dec_2026, 0)
+    assert cas_lon.title == "2:00 PM London" && cas_lon.copy_text == "2:00 PM London"
+}
+
+priv layer DttNewYorkClock: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        let secs = dt_floor_div(t.ns, 1_000_000_000)
+        let ny = DtZone { name: "New York", std_offset_s: -18000, rule: DtRule.Us }
+        dt_offset_at(ny, secs)
+    }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+test "timestamps and sub-day shifts use the target instant's local DST offset" {
+    let dec_2026: i64 = days_from_civil(2026, 12, 28) * DT_DAY_S + 12 * 3600
+    let est: i64 = -18000
+    provide { DttNewYorkClock } {
+        let off_sum = dt_query_target_offset_s("1720000000", dec_2026, est)
+        assert off_sum == Option<i64>.Some(-14400)
+        assert eval_datetime_with_target("1720000000", dec_2026, est, off_sum) is .Some(DateTimeAnswer { title: "Wed Jul 3, 2024 05:46:40", .. })
+
+        let off_iso = dt_query_target_offset_s("2026-07-01T16:00:00Z", dec_2026, est)
+        assert off_iso == Option<i64>.Some(-14400)
+        assert eval_datetime_with_target("2026-07-01T16:00:00Z", dec_2026, est, off_iso) is .Some(DateTimeAnswer { title: "Wed Jul 1, 2026 12:00:00", .. })
+
+        let off_win = dt_query_target_offset_s("1700000000", dec_2026, est)
+        assert off_win == Option<i64>.Some(-18000)
+        assert eval_datetime_with_target("1700000000", dec_2026, est, off_win) is .Some(DateTimeAnswer { title: "Tue Nov 14, 2023 17:13:20", .. })
+
+        let off_shift = dt_query_target_offset_s("now + 5000 hours", dec_2026, est)
+        assert off_shift == Option<i64>.Some(-14400)
+        assert eval_datetime_with_target("now + 5000 hours", dec_2026, est, off_shift) is .Some(DateTimeAnswer { title: "Sat Jul 24, 2027 4:00 PM", copy_text: "2027-07-24 16:00", .. })
+
+        // Synthetic caller offset that disagrees with Clock at now_s stays untouched.
+        assert dt_query_target_offset_s("1720000000", dec_2026, 32400) is .None
+        // Out-of-range Timestamp falls back cleanly without overflowing nanoseconds.
+        assert dt_local_offset_at(253402300799, est) == est
+    }
+}

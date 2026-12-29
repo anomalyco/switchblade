@@ -52,6 +52,31 @@ test "timers: a Root query needs the timer keyword so plain searches never start
     assert timers_test_secs(i) == 7200
 }
 
+test "timers: space-separated units and decimal durations parse cleanly" {
+    let s = timer_parse_query("timer 30 seconds")
+    assert timers_test_secs(s) == 30 && timers_test_label(s) == ""
+    let h = timer_parse_query("timer 2 hours")
+    assert timers_test_secs(h) == 7200 && timers_test_label(h) == ""
+    let hm = timer_parse_query("timer 1 hour 30 minutes")
+    assert timers_test_secs(hm) == 5400 && timers_test_label(hm) == ""
+    let hml = timer_parse_query("timer 1 hr 15 mins pasta")
+    assert timers_test_secs(hml) == 4500 && timers_test_label(hml) == "pasta"
+    let dec_h = timer_parse_query("timer 1.5h")
+    assert timers_test_secs(dec_h) == 5400 && timers_test_label(dec_h) == ""
+    let dec_hs = timer_parse_query("timer 1.5 hours")
+    assert timers_test_secs(dec_hs) == 5400 && timers_test_label(dec_hs) == ""
+    let dec_m = timer_parse_query("timer 0.5m tea")
+    assert timers_test_secs(dec_m) == 30 && timers_test_label(dec_m) == "tea"
+    let bare_lbl = timer_parse_query("timer 12 pasta")
+    assert timers_test_secs(bare_lbl) == 720 && timers_test_label(bare_lbl) == "pasta"
+    let word_bound = timer_parse_query("timer 5 m2")
+    assert timers_test_secs(word_bound) == 300 && timers_test_label(word_bound) == "m2"
+    let bare_sp = timer_parse_bare_spec("30 seconds")
+    assert timers_test_secs(bare_sp) == 30 && timers_test_label(bare_sp) == ""
+    assert timer_parse_query("timer 1.h") is .None
+    assert timer_parse_query("timer 1.5.2h") is .None
+}
+
 test "timers: bare specs work only inside the Timers view" {
     let a = timer_parse_bare_spec("12m pasta")
     assert timers_test_secs(a) == 720 && timers_test_label(a) == "pasta"
