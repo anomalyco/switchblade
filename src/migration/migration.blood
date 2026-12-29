@@ -193,6 +193,25 @@ priv fn mig_clean_keyword(opt: MigOptStr) -> Option<str> {
     }
 }
 
+/// Trim leading and trailing Unicode `White_Space` (matching macOS `whitespaceAndNewlineCharacterSet`,
+/// unlike `std.text.trim` which only strips ASCII whitespace).
+priv fn mig_trim_ws(s: str) -> str {
+    let start: u64 = 0
+    while start < s.len() {
+        let d = std.text.decode_char(s, start)
+        if !std.text.is_whitespace(d.c) { break () }
+        start = start + d.len
+    }
+    let end: u64 = start
+    let pos: u64 = start
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        pos = pos + d.len
+        if !std.text.is_whitespace(d.c) { end = pos }
+    }
+    s[start..end].clone()
+}
+
 priv fn mig_build_snippet(name: str, keyword: str, raw_text: str) -> Option<MigrationItem> {
     if raw_text.len() > MIGRATION_MAX_SNIPPET_BYTES || mig_has_snippet_ctrl(raw_text) {
         return Option<MigrationItem>.None
@@ -201,7 +220,8 @@ priv fn mig_build_snippet(name: str, keyword: str, raw_text: str) -> Option<Migr
     let warnings: Vec<str> = []
     let value: str = mig_rewrite_snippet(raw_text, mut warnings)
     if value.len() > MIGRATION_MAX_SNIPPET_BYTES { return Option<MigrationItem>.None }
-    if keyword != std.text.trim(keyword) {
+    let trimmed_kw = mig_trim_ws(keyword)
+    if keyword != trimmed_kw {
         mig_push_warning(mut warnings, "Keyword begins or ends with whitespace")
     } else {
         mig_warn_keyword(mut warnings, keyword, false)
@@ -209,7 +229,7 @@ priv fn mig_build_snippet(name: str, keyword: str, raw_text: str) -> Option<Migr
     Option<MigrationItem>.Some(MigrationItem {
             kind: MigrationKind.Snippet,
             name: name.clone(),
-            keyword: std.text.trim(keyword),
+            keyword: trimmed_kw,
             value,
             warning: mig_join_warnings(warnings),
         })
