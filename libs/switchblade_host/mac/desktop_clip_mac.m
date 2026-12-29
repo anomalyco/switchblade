@@ -39,16 +39,29 @@ static bool pb_is_blocked(NSPasteboard *pb, NSRunningApplication *front) {
     return g2_pasteboard_has_concealed_marker(pb) || (front && ax_is_password_manager_bundle(front.bundleIdentifier));
 }
 
-uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t cap) {
+static bool pb_is_blocked_for_paste(NSPasteboard *pb, NSRunningApplication *front) {
+    return g2_pasteboard_has_paste_block_marker(pb) || (front && ax_is_password_manager_bundle(front.bundleIdentifier));
+}
+
+static uint64_t pb_read_clipboard_text(uint64_t host, uint8_t *buf, uint64_t cap, bool for_paste) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || !buf || cap == 0 || d->headless) return 0;
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        if (pb_is_blocked(pb, [[NSWorkspace sharedWorkspace] frontmostApplication])) return 0;
+        NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        if (for_paste ? pb_is_blocked_for_paste(pb, front) : pb_is_blocked(pb, front)) return 0;
         NSString *str = [pb stringForType:NSPasteboardTypeString];
         if (!str || str.length == 0) return 0;
         return g2_copy_utf8_out(str, buf, cap, false);
     }
+}
+
+uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t cap) {
+    return pb_read_clipboard_text(host, buf, cap, false);
+}
+
+uint64_t switchblade_mac_read_clipboard_for_paste(uint64_t host, uint8_t *buf, uint64_t cap) {
+    return pb_read_clipboard_text(host, buf, cap, true);
 }
 
 uint64_t switchblade_mac_write_clipboard(uint64_t host, const uint8_t *text, uint64_t text_len) {

@@ -14,6 +14,7 @@ pub layer Clipboard.None: Clipboard {
     fn sync(host: HostHandle) { let _ = host }
     fn set_watch(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn read_paste_line(host: HostHandle) -> str { let _ = host; "" }
+    fn read_paste_text(host: HostHandle) -> str { let _ = host; "" }
     fn read_context(host: HostHandle) -> str { let _ = host; "" }
     fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; ("", false) }
     fn read_script(host: HostHandle) -> str { let _ = host; "" }
@@ -183,6 +184,7 @@ pub layer Clipboard.Sim: Clipboard needs { ClipboardSimControl } {
     fn sync(host: HostHandle) { let _ = host; ClipboardSimControl.record_sync() }
     fn set_watch(host: HostHandle, enabled: bool) { let _ = host; ClipboardSimControl.record_watch(enabled) }
     fn read_paste_line(host: HostHandle) -> str { let _ = host; ClipboardSimControl.read_text() }
+    fn read_paste_text(host: HostHandle) -> str { let _ = host; clip_read_bounded(ClipboardSimControl.read_text(), CLIP_MAX_BYTES).0 }
     fn read_context(host: HostHandle) -> str { let _ = host; clip_read_bounded(ClipboardSimControl.read_text(), CLIP_MAX_BYTES).0 }
     fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; clip_read_bounded(ClipboardSimControl.read_text(), CLIP_MAX_BYTES) }
     fn read_script(host: HostHandle) -> str { let _ = host; ClipboardSimControl.read_text() }

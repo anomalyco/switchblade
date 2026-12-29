@@ -353,7 +353,7 @@ test "switchblade_abi.h declares every switchblade_mac symbol the DesktopHost se
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert ops.len() == 174
+        assert ops.len() == 175
         for op in ops { assert abi.contains(" ${op.symbol}(") }
     }
 }
@@ -369,7 +369,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let desktop_m: str = abi_read_host_mac("desktop", true)?
         let c_ops: Vec<AbiSignature> = abi_c_signatures(abi, "switchblade_mac_")
         let blood_ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert blood_ops.len() == 174
+        assert blood_ops.len() == 175
         assert std.text.count(host, "= \"switchblade_mac_") == blood_ops.len()
         assert c_ops.len() == blood_ops.len()
         for i in 0..blood_ops.len() {
@@ -458,6 +458,10 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let win_panel: str = std.sys.Fs.read_text("libs/switchblade_host/win/panel_win.c")?
         assert shell_lin.contains(" switchblade_mac_reset_panel_position(")
         assert win_panel.contains(" switchblade_mac_reset_panel_position(")
+        let lin_clip: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_clip.c")?
+        let win_clip: str = std.sys.Fs.read_text("libs/switchblade_host/win/clip_win.c")?
+        assert lin_clip.contains(" switchblade_mac_read_clipboard_for_paste(")
+        assert win_clip.contains(" switchblade_mac_read_clipboard_for_paste(")
         for ui_sym in [
             "blood_ui_present_frame",
             "blood_ui_poll",

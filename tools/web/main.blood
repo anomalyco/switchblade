@@ -75,6 +75,7 @@ layer PageClipboard: switchblade.Clipboard needs { Browser } {
     fn write_file(_host: switchblade.HostHandle, _path: str) -> bool { false }
     fn sync(_host: switchblade.HostHandle) {}
     fn read_paste_line(_host: switchblade.HostHandle) -> str { "" }
+    fn read_paste_text(_host: switchblade.HostHandle) -> str { "" }
     fn read_context(_host: switchblade.HostHandle) -> str { "" }
     fn read_script(_host: switchblade.HostHandle) -> str { "" }
     fn read_rich(_host: switchblade.HostHandle, _fmt: switchblade.ClipRichFormat) -> str { "" }

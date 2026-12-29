@@ -275,6 +275,7 @@ uint64_t switchblade_mac_evict_thumb(uint64_t host, const uint8_t *path, uint64_
 
 // Clipboard & Pasteboard.
 uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_read_clipboard_for_paste(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_write_clipboard(uint64_t host, const uint8_t *text, uint64_t text_len);
 uint64_t switchblade_mac_clipboard_set_secret(const uint8_t *text, uint64_t text_len);
 uint64_t switchblade_mac_clipboard_sync(uint64_t host);

@@ -243,6 +243,10 @@ uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t ca
     return linux_read_clipboard_text(buf, cap, NULL);
 }
 
+uint64_t switchblade_mac_read_clipboard_for_paste(uint64_t host, uint8_t *buf, uint64_t cap) {
+    return switchblade_mac_read_clipboard(host, buf, cap);
+}
+
 // Matches macOS CLIP_IMG_MAX_COMPRESSED_BYTES and the write-side PNG limit.
 #define OS_LIN_CLIP_IMG_MAX_BYTES   (16u * 1024u * 1024u)
 #define OS_LIN_CLIP_IMG_TIMEOUT_MS  1500

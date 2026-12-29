@@ -166,6 +166,9 @@ pub extern service DesktopHost {
     fn evict_thumb(host: u64, path: [u8]) -> u64 = "switchblade_mac_evict_thumb"
 
     fn read_clipboard(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_read_clipboard"
+    /// Read plain-text clipboard content for an explicit user paste into a Switchblade field.
+    /// Allows macOS transient/auto-generated markers while still blocking concealed and password-manager items.
+    fn read_clipboard_for_paste(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_read_clipboard_for_paste"
     fn write_clipboard(host: u64, text: [u8]) -> u64 = "switchblade_mac_write_clipboard"
     fn clipboard_set_secret(text: [u8]) -> u64 = "switchblade_mac_clipboard_set_secret"
     fn clipboard_sync(host: u64) -> u64 = "switchblade_mac_clipboard_sync"
