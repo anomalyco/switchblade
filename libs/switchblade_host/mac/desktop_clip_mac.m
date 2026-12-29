@@ -15,13 +15,21 @@ static bool pasteboard_type_is_lazy_promise(NSPasteboardType type) {
            [type rangeOfString:@"filepromise" options:NSCaseInsensitiveSearch].location != NSNotFound;
 }
 
-bool pasteboard_has_lazy_promises(NSPasteboard *pb) {
-    for (NSPasteboardItem *item in pb.pasteboardItems) {
-        for (NSPasteboardType type in item.types) {
+bool pasteboard_items_have_lazy_promises(NSArray<NSPasteboardItem *> *items) {
+    // Fail closed when AppKit returns nil for a pasteboard item or type list.
+    if (!items) return true;
+    for (NSPasteboardItem *item in items) {
+        NSArray<NSPasteboardType> *types = item.types;
+        if (!types) return true;
+        for (NSPasteboardType type in types) {
             if (pasteboard_type_is_lazy_promise(type)) return true;
         }
     }
     return false;
+}
+
+bool pasteboard_has_lazy_promises(NSPasteboard *pb) {
+    return pasteboard_items_have_lazy_promises(pb.pasteboardItems);
 }
 
 static void pasteboard_capture_source_app(SwitchbladeDesktop *d, NSRunningApplication *front) {
