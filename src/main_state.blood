@@ -135,6 +135,7 @@ pub struct CatalogRuntimeState {
     pub snippets: SnippetStore = SnippetStore.new()
     pub snippet_indices: Vec<u64> = []
     pub snippet_clip: str = ""
+    pub snippet_clip_truncated: bool = false
     /// Script Commands scanned from `~/.config/switchblade/scripts`.
     pub scripts: ScriptCatalog = ScriptCatalog.new()
     /// Tier 0 declarative & app-discovered Extensions.

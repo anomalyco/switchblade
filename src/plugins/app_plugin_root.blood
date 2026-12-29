@@ -38,14 +38,6 @@ priv fn plugin_root_toast(
     }
 }
 
-priv fn plugin_root_persist_kv(home: str, slug: str, inst: plugin.host.PluginInstance, is_secrets: bool) needs { Store } {
-    if home.len() == 0 || slug.len() == 0 { return () }
-    let path = if is_secrets { plugin_secrets_path(home, slug) } else { plugin_kv_path(home, slug) }
-    if path.len() == 0 { return () }
-    let text = if is_secrets { inst.secrets_text() } else { inst.kv_text() }
-    let _ = Store.write_private(path, text)
-}
-
 priv fn plugin_root_spawn(
     st: LauncherState,
     host: HostHandle,
@@ -165,8 +157,8 @@ priv fn plugin_root_drain_outcome(
             .ClosePanel => {
                 if st.visible { want_hide = true }
             }
-            .StoreDirty => plugin_root_persist_kv(st.home, ctx.slug, inst, false)
-            .SecretsDirty => plugin_root_persist_kv(st.home, ctx.slug, inst, true)
+            .StoreDirty => plugin_persist_kv(mut st, ctx.slug, ctx.instance_id, inst, false)
+            .SecretsDirty => plugin_persist_kv(mut st, ctx.slug, ctx.instance_id, inst, true)
             .YieldRequested => ()
         }
     }
