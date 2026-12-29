@@ -307,21 +307,29 @@ priv fn query_search_rect(st: LauncherState, vs: LauncherViewState) -> Option<ui
     vs.mode_search
 }
 
-/// Place (or with Shift, extend) the search-field caret when clicking a non-empty `st.query` bar.
-priv fn app_try_query_click(mut st: LauncherState, vs: LauncherViewState, host: HostHandle, px: f32, py: f32, mods: u32) -> bool needs { Panel, TextMeasure } {
+/// Nearest UTF-8 scalar boundary in the rendered `st.query` bar at panel-space `px`.
+priv fn app_query_caret_at(st: LauncherState, host: HostHandle, r: ui.Rect, px: f32) -> u64 needs { Panel } {
+    let cx_rel = if st.input.query_caret_x >= 0.0 { st.input.query_caret_x } else { st.input.query_w }
+    let scroll_x = ti_scroll_x(st.input.query_w, cx_rel, r.w)
+    ti_caret_at_x(host, st.query, px - r.x + scroll_x)
+}
+
+/// Place (or with Shift, extend) the search-field caret when clicking a non-empty `st.query` bar,
+/// and begin a pointer drag selection anchored at the resulting selection anchor.
+priv fn app_try_query_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, mods: u32) -> bool needs { Panel, TextMeasure } {
     if st.query.len() == 0 { return false }
     let .Some(r) = query_search_rect(st, vs) else { return false }
     let hit = ui.Rect.new(r.x - 6.0, r.y - 2.0, r.w + 6.0, r.h + 4.0)
     if !hit_test_rect(hit, 0.0, px, py) { return false }
-    let cx_rel = if st.input.query_caret_x >= 0.0 { st.input.query_caret_x } else { st.input.query_w }
-    let scroll_x = ti_scroll_x(st.input.query_w, cx_rel, r.w)
-    let target = ti_caret_at_x(host, st.query, px - r.x + scroll_x)
-    app_commit_query_move(mut st, host, target, (mods & MOD_SHIFT) != 0)
+    let target = app_query_caret_at(st, host, r, px)
+    let _ = app_commit_query_move(mut st, host, target, (mods & MOD_SHIFT) != 0)
+    app_text_drag_start(st, mut vs, TextDragTarget.Query, st.input.query_anchor)
+    true
 }
 
 priv fn app_sync_query_metrics(mut st: LauncherState, host: HostHandle) needs { Panel } {
     let n = st.query.len()
-    if st.input.query_sel_all && n > 0 && !((st.mode is ViewMode.Translate || st.platform.is_windows()) && st.input.query_anchor == n && st.input.query_cursor == 0) {
+    if st.input.query_sel_all && n > 0 && !(st.input.query_anchor == n && st.input.query_cursor == 0) {
         st.input.query_anchor = 0
         st.input.query_cursor = n
     } else {

@@ -45,6 +45,8 @@ pub struct LauncherViewState {
     pub sb_alpha: f32
     /// Active overlay scrollbar drag (`scrollbar_drag.blood`), empty at rest.
     pub sb_drag: Option<ScrollbarDrag> = .None
+    /// Active text-field drag selection (`text_drag.blood`), empty at rest.
+    pub text_drag: Option<TextDrag> = .None
     /// The Root pin glide (`row_flip.blood`), inactive at rest.
     pub row_flip: RootRowFlip = RootRowFlip {}
     /// A pressed or dragged Root favorite (`pin_drag.blood`), idle at rest.
@@ -225,6 +227,7 @@ pub fn LauncherViewState.scratch() -> LauncherViewState {
 pub fn LauncherViewState.clear_pointer(mut vs: LauncherViewState) {
     vs.audio_scrub = .None
     vs.sb_drag = .None
+    vs.text_drag = .None
     if !(vs.pin_drag.phase is PinDragPhase.Idle) { vs.pin_drag = PinDrag {} }
     vs.ptr_x = -1.0
     vs.ptr_y = -1.0
@@ -273,6 +276,7 @@ pub fn LauncherViewState.settle_motion(mut vs: LauncherViewState) {
     vs.audio_vol_f = -1.0
     vs.audio_scrub = .None
     vs.sb_drag = .None
+    vs.text_drag = .None
     vs.pop_p = 0.0
     vs.row_flip = RootRowFlip {}
     vs.pin_drag = PinDrag {}

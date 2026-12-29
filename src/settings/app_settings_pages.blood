@@ -421,6 +421,9 @@ priv fn app_settings_page_click(mut st: LauncherState, host: HostHandle, px: f32
 priv fn app_settings_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if settings_has_page(st) {
         app_settings_page_click(mut st, host, px, py, mods, now_ns)
+        if settings_ignored_edit(st) is .Some((draft, _, anchor)) && draft.len() > 0 && hit_test_rect(settings_page_input_rect(), 0.0, px, py) {
+            app_text_drag_start(st, mut vs, TextDragTarget.SettingsIgnored { kind: settings_page_kind(st.panel.settings.page) }, anchor)
+        }
         return ()
     }
     if hit_test_settings_tab(vs.settings_tabs, px, py) is .Some(sec) {

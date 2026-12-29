@@ -265,7 +265,9 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         HostEventKind.Down | HostEventKind.Scroll | HostEventKind.Move) { return () }
     if kind is HostEventKind.Down | HostEventKind.Blur | HostEventKind.Key | HostEventKind.Text {
         vs.audio_scrub = .None
-        if app_scrollbar_drag_cancel(mut st, mut vs, latest_t) && (kind is HostEventKind.Key) && ev.a == KEY_ESCAPE.to_i32() {
+        let sb_cancelled = app_scrollbar_drag_cancel(mut st, mut vs, latest_t)
+        let td_cancelled = app_text_drag_end(mut vs)
+        if (sb_cancelled || td_cancelled) && (kind is HostEventKind.Key) && ev.a == KEY_ESCAPE.to_i32() {
             return ()
         }
     }
@@ -337,6 +339,8 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                 let inside = px >= 0.0 && px <= PANEL_W && py >= 0.0 && py <= PANEL_H
                 if app_scrollbar_drag_move(mut st, mut vs, py, latest_t) {
                     if st.mode is ViewMode.Schedule { app_maybe_extend_schedule(mut st, host) }
+                } else if app_text_drag_move(mut st, mut vs, host, px) {
+                    ()
                 } else if st.mode is ViewMode.Weather && !(st.scenery.drag is WeatherDrag.None) {
                     weather_scene_move(mut st, px, py, false)
                 } else if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
@@ -491,7 +495,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         HostEventKind.Up => if st.visible {
             let px = ev.a.to_f32() / 16.0
             let py = ev.b.to_f32() / 16.0
-            if !app_scrollbar_drag_up(mut st, mut vs, px, py, latest_t) {
+            if !app_scrollbar_drag_up(mut st, mut vs, px, py, latest_t) && !app_text_drag_end(mut vs) {
                 if st.mode is ViewMode.Weather { weather_scene_move(mut st, px, py, true) }
                 st.live.translator.dragging = false
                 app_pin_drag_up(mut st, mut vs, host, px, py, latest_t)
@@ -509,8 +513,13 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         vs.pop_scroll_acc = 0.0
         st.live.translator.dragging = false
         LauncherViewState.clear_pointer(mut vs)
-    } else if vs.sb_drag is .Some && !app_scrollbar_drag_valid(st, vs) {
-        let _ = app_scrollbar_drag_cancel(mut st, mut vs, latest_t)
+    } else {
+        if vs.sb_drag is .Some && !app_scrollbar_drag_valid(st, vs) {
+            let _ = app_scrollbar_drag_cancel(mut st, mut vs, latest_t)
+        }
+        if vs.text_drag is .Some && !app_text_drag_valid(st, vs) {
+            vs.text_drag = .None
+        }
     }
     // Some system commands switch directly to Root without going through app_enter_mode.
     if was_translate && !(st.mode is ViewMode.Translate) { app_tr_leave(mut st, host) }

@@ -1,0 +1,106 @@
+/// Pointer drag-to-select for the shared `st.query` search field and Settings sub-view text fields.
+/// A press on a non-empty field records its selection anchor; subsequent `Move` events extend the
+/// caret from that anchor (even when drifting vertically or past the panel edge) until release or
+/// cancellation, without re-running search or disturbing row hover.
+namespace switchblade
+
+/// Which single-line text field owns an active pointer drag selection.
+@derive(Eq, Copy)
+pub enum TextDragTarget {
+    Query,
+    SettingsSearch { kind: u8 },
+    SettingsIgnored { kind: u8 },
+}
+
+/// Active pointer drag-to-select state stored on `LauncherViewState.text_drag`.
+@derive(Copy)
+pub struct TextDrag {
+    pub target: TextDragTarget
+    pub mode: ViewMode
+    pub settings_tab: SettingsSection
+    pub anchor: u64
+}
+
+/// Begin tracking a drag selection anchored at `anchor` in `target`.
+priv fn app_text_drag_start(st: LauncherState, mut vs: LauncherViewState, target: TextDragTarget, anchor: u64) {
+    vs.text_drag = .Some(TextDrag {
+        target,
+        mode: st.mode,
+        settings_tab: st.panel.settings.tab,
+        anchor,
+    })
+}
+
+/// True while `vs.text_drag` is active and its field remains visible, non-empty, and unobstructed.
+priv fn app_text_drag_valid(st: LauncherState, vs: LauncherViewState) -> bool needs { TextMeasure } {
+    let drag = vs.text_drag ?? return false
+    if !st.visible || !(st.overlay.card is PanelCard.None) { return false }
+    if alias_editor_open(st) || st.overlay.actions.recording() || st.overlay.actions.open { return false }
+    if template_form_open(st) || emoji_combo_editor_open(st) || snip_editor_open(st) || win_layout_editor_open(st) { return false }
+    if st.mode != drag.mode || st.panel.settings.tab != drag.settings_tab { return false }
+    match drag.target {
+        TextDragTarget.Query => st.query.len() > 0 && (query_search_rect(st, vs) is .Some)
+        TextDragTarget.SettingsSearch { kind } => {
+            if !settings_has_page(st) || settings_page_kind(st.panel.settings.page) != kind { return false }
+            let (q, _, _) = settings_page_query_edit(st.panel.settings.page) ?? return false
+            q.len() > 0 && (vs.mode_search is .Some)
+        }
+        TextDragTarget.SettingsIgnored { kind } => {
+            if !settings_has_page(st) || settings_page_kind(st.panel.settings.page) != kind { return false }
+            let (d, _, _) = settings_ignored_edit(st) ?? return false
+            d.len() > 0
+        }
+    }
+}
+
+priv fn app_text_drag_apply(mut st: LauncherState, vs: LauncherViewState, host: HostHandle, drag: TextDrag, px: f32) -> bool needs { Panel, TextMeasure } {
+    if !app_text_drag_valid(st, vs) { return false }
+    match drag.target {
+        TextDragTarget.Query => {
+            let .Some(r) = query_search_rect(st, vs) else { return false }
+            let target = app_query_caret_at(st, host, r, px)
+            let anchor = ti_clamp(st.query, drag.anchor)
+            if target != st.input.query_cursor || anchor != st.input.query_anchor {
+                st.input.query_anchor = anchor
+                let _ = app_commit_query_move(mut st, host, target, true)
+            }
+            true
+        }
+        TextDragTarget.SettingsSearch { .. } => {
+            let (query, caret, cur_anchor) = settings_page_query_edit(st.panel.settings.page) ?? return false
+            let .Some(r) = vs.mode_search else { return false }
+            let target = ti_field_caret_at(query, caret, r.x, r.w, px, TYPE_SEARCH)
+            let anchor = ti_clamp(query, drag.anchor)
+            if target != caret || anchor != cur_anchor {
+                app_settings_page_set_caret(mut st, target, anchor)
+            }
+            true
+        }
+        TextDragTarget.SettingsIgnored { .. } => {
+            let (draft, caret, cur_anchor) = settings_ignored_edit(st) ?? return false
+            let target = settings_field_caret_at(draft, caret, settings_page_input_rect(), px)
+            let anchor = ti_clamp(draft, drag.anchor)
+            if target != caret || anchor != cur_anchor {
+                app_ignored_page_set_caret(mut st, target, anchor)
+            }
+            true
+        }
+    }
+}
+
+/// Extend an active text drag selection to pointer `px` (ignoring vertical or off-panel drift).
+priv fn app_text_drag_move(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32) -> bool needs { Panel, TextMeasure } {
+    let drag = vs.text_drag ?? return false
+    if !app_text_drag_apply(mut st, vs, host, drag, px) {
+        vs.text_drag = .None
+        return false
+    }
+    true
+}
+
+/// End an active text drag on release or cancellation, leaving the selection itself intact.
+priv fn app_text_drag_end(mut vs: LauncherViewState) -> bool {
+    if vs.text_drag is .None { return false }
+    vs.text_drag = .None
+    true
+}

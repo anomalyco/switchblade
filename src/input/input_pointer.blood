@@ -257,6 +257,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
     // A press whose release never arrived.
     app_pin_drag_cancel(mut st, mut vs, now_ns)
     vs.sb_drag = .None
+    vs.text_drag = .None
     if !(st.overlay.card is PanelCard.None) {
         app_handle_card_click(mut st, host, px, py, now_ns)
     } else if alias_editor_open(st) {
@@ -302,14 +303,14 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             if st.query.len() == 0 {
                 let _ = host_start_drag(host)
             } else if !drag_band_hit_control(st, vs, px, py) {
-                let _ = app_try_query_click(mut st, vs, host, px, py, mods)
+                let _ = app_try_query_click(mut st, mut vs, host, px, py, mods)
             }
         } else {
             weather_scene_down(mut st, px, py)
         }
     } else if !(st.mode is ViewMode.Root) && hit_test_mode_back(px, py) {
         app_back_step(mut st, mut vs, host)
-    } else if !drag_band_hit_control(st, vs, px, py) && (app_try_query_click(mut st, vs, host, px, py, mods) || app_try_settings_page_search_click(mut st, vs, px, py, mods)) {
+    } else if !drag_band_hit_control(st, vs, px, py) && (app_try_query_click(mut st, mut vs, host, px, py, mods) || app_try_settings_page_search_click(mut st, mut vs, px, py, mods)) {
         ()
     } else if in_panel_drag_band(px, py) && !drag_band_hit_control(st, vs, px, py) && host_start_drag(host) {
         ()
