@@ -471,8 +471,7 @@ priv fn app_commit_override_toggle(mut st: LauncherState, host: HostHandle, val:
 
 priv fn app_toggle_clip_history(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     let next = !st.clipboard.recording
-    if next { host_clipboard_sync(host) }
-    ClipboardHistory.set_recording(mut st.clipboard, next)
+    app_set_clip_recording(mut st, host, next)
     st.overrides.clip_enabled = next
     st.overrides.clip_enabled_set = true
     app_commit_override_toggle(mut st, host, next, "Clipboard History on", "Clipboard History off", now_ns)

@@ -8,6 +8,8 @@ static _Atomic bool on_console = true;
 static _Atomic bool session_dict_present = true;
 static _Atomic unsigned hk_console_calls;
 static _Atomic bool hk_last_console;
+static _Atomic unsigned clip_console_calls;
+static _Atomic bool clip_last_console;
 static _Atomic bool hk_consuming;
 static unsigned wakes;
 static unsigned hotkey_toggles;
@@ -110,6 +112,10 @@ void switchblade_hyperkey_on_console(bool active) {
     atomic_store(&hk_last_console, active);
     atomic_fetch_add(&hk_console_calls, 1);
 }
+void switchblade_clip_on_console(bool active) {
+    atomic_store(&clip_last_console, active);
+    atomic_fetch_add(&clip_console_calls, 1);
+}
 bool switchblade_hyperkey_consuming(void) { return atomic_load(&hk_consuming); }
 void switchblade_hyperkey_toggle_caps_lock(void) { abort(); }
 void switchblade_hyperkey_shutdown(void) {}
@@ -197,6 +203,7 @@ static void check_console_switching(SwitchbladeDesktop *desktop) {
 
     // Becoming active on-console installs both taps and notifies Hyperkey.
     unsigned hk_before = atomic_load(&hk_console_calls);
+    unsigned clip_before = atomic_load(&clip_console_calls);
     unsigned installs_before = installs;
     unsigned passive_before = atomic_load(&passive_installs);
     atomic_store(&on_console, true);
@@ -206,6 +213,7 @@ static void check_console_switching(SwitchbladeDesktop *desktop) {
     assert(switchblade_session_on_console() && g_snip_tap && atomic_load(&g_sk_live));
     assert(installs == installs_before + 1 && atomic_load(&passive_installs) == passive_before + 1);
     assert(atomic_load(&hk_console_calls) == hk_before + 1 && atomic_load(&hk_last_console));
+    assert(atomic_load(&clip_console_calls) == clip_before + 1 && atomic_load(&clip_last_console));
 
     // Seed a held key and a held Hyperkey; resigning must drop both without posting (CGEventPost aborts).
     CGEventRef held = CGEventCreateKeyboardEvent(NULL, 0, true);
@@ -228,6 +236,7 @@ static void check_console_switching(SwitchbladeDesktop *desktop) {
     assert(!atomic_load(&g_sk_running) && !atomic_load(&g_sk_live));
     assert(!g_snip_tap && !g_snip_installing);
     assert(!atomic_load(&hk_last_console));
+    assert(atomic_load(&clip_console_calls) == clip_before + 2 && !atomic_load(&clip_last_console));
     uintptr_t leftover = 0;
     pthread_mutex_lock(&g_sk_mu);
     assert(!g_sk.capturing && !g_sk.hyper_held && !sk_take(&g_sk, &leftover));

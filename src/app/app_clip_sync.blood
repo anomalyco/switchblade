@@ -101,6 +101,13 @@ priv fn app_known_frontmost_source(st: LauncherState, host: HostHandle) -> (str,
     }
 }
 
+/// Update clipboard recording and keep the host change watcher in sync, skipping existing contents when enabled.
+priv fn app_set_clip_recording(mut st: LauncherState, host: HostHandle, on: bool) needs { Clipboard } {
+    if on { host_clipboard_sync(host) }
+    ClipboardHistory.set_recording(mut st.clipboard, on)
+    host_clipboard_watch(host, on)
+}
+
 priv fn app_poll_clipboard(mut st: LauncherState, host: HostHandle, mut clip_buf: [u8]) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if st.clipboard.recording {
         let keep = app_selected_clip_id(st)

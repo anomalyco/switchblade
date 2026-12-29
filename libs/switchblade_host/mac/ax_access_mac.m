@@ -22,6 +22,7 @@ static void ax_set_on_console(bool on_console) {
     switchblade_summon_keys_on_console(on_console);
     switchblade_snippets_on_console(on_console);
     switchblade_hyperkey_on_console(on_console);
+    switchblade_clip_on_console(on_console);
 }
 
 bool switchblade_session_on_console(void) {
