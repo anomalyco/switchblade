@@ -161,7 +161,7 @@ proofs (synthetic data only):
   --headless-strip             select the first Root widget
   --headless-cmd-held          render with Cmd/Ctrl held (reveals Root 1–9 hints)
   --widgets SLUG,...           show exactly these Root widgets (e.g. weather,price:BTC)
-  --fallbacks KEY,...          use these fallback commands in order: ai (Ask AI) or a quicklink
+  --fallbacks KEY,...          use these fallback commands in order: files, define, ai, or a quicklink
                                keyword such as g, gh, wiki; none turns them all off
   --headless-weather 0..7|week select a forecast hour or the five-day view in a Weather proof
   --weather-units c|f          show the demo weather in °C or °F (default °F)

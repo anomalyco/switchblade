@@ -172,22 +172,15 @@ priv fn cfg_set_fallbacks(mut ov: OverrideStore, val: std.json.Value) -> Result<
         return .Ok(())
     }
     let raw = cfg_parse_list_items("search.fallbacks", val)?
-    let ask = fallback_ask_ai_key()
     let next: Vec<str> = []
     for item in raw {
         let p = std.text.lower(std.text.trim(item))
         if p.len() == 0 || cfg_has_ascii_space(p) {
-            return .Err("invalid value for search.fallbacks: expected quicklink keywords (ql:<keyword>) or 'ai' without spaces")
+            return .Err("invalid value for search.fallbacks: expected 'files', 'define', 'ai', or quicklink keywords (ql:<keyword>) without spaces")
         }
-        let k = if p == "ai" || p == "ask" {
-            ask.clone()
-        } else if p.contains(":") {
-            p
-        } else {
-            "ql:$p"
-        }
-        if k != ask && !(k.starts_with("ql:") && k.len() > 3) {
-            return .Err("invalid value for search.fallbacks: '$item' must be 'ai', '$ask', or 'ql:<keyword>'")
+        let k = fallback_normalize_token(p)
+        if !fallback_is_valid_key(k) {
+            return .Err("invalid value for search.fallbacks: '$item' must be 'files', 'define', 'ai', a built-in fallback key, or 'ql:<keyword>'")
         }
         if !fallback_has(next, k) { next.push(k) }
     }

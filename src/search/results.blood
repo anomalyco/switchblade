@@ -97,6 +97,8 @@ pub struct DisplayRow {
     pub sensitive: bool = false
     /// What a Root Ask AI fallback row asks; "" for every other row.
     pub ask_prompt: str = ""
+    /// Query a Root Search Files fallback row opens with; "" for every other row.
+    pub files_query: str = ""
 }
 
 pub struct RootQueryContext {
@@ -620,11 +622,6 @@ priv fn build_root_rows_borrowed(
     ranked.truncate(limit - out.len())
     out.append_move(move ranked)
     if scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2 && out.len() < limit {
-        if q_trim.len() >= 3 {
-            if dict_fallback_word(query) is .Some(w) {
-                out.push(dict_fallback_row(w))
-            }
-        }
         for fb in fallback_rows(quicklinks, cmds, OverrideStore.fallback_keys(overrides), query) {
             let dup = fb.kind is DisplayRowKind.Quicklink && res_has_u32(emitted_qls, fb.quicklink_id.raw)
             if !dup && out.len() < limit { out.push(fb.clone()) }
@@ -698,7 +695,7 @@ priv fn build_actions_for_row(
         DisplayRowKind.Quicklink => build_quicklink_actions(row.quicklink_takes_arg)
         DisplayRowKind.Process => build_process_port_actions(row.proc_port)
         DisplayRowKind.Emoji => build_emoji_actions()
-        DisplayRowKind.Command => if row.ask_prompt.len() > 0 { build_ask_ai_fallback_actions() } else if row.uri_key == DIRECT_PATH_URI_KEY { build_direct_path_actions() } else { build_command_actions(row.run_label) }
+        DisplayRowKind.Command => if row.ask_prompt.len() > 0 { build_ask_ai_fallback_actions() } else if row.files_query.len() > 0 { build_search_files_fallback_actions() } else if row.uri_key == DIRECT_PATH_URI_KEY { build_direct_path_actions() } else { build_command_actions(row.run_label) }
         DisplayRowKind.Snippet => build_snippet_row_actions()
         DisplayRowKind.Script => build_script_row_actions(ScriptRowSpec { takes_arg: row.script_takes_arg, has_selection: row.script_has_sel })
         DisplayRowKind.Extension => build_ext_row_actions(row.ext_arg_mode())
@@ -733,7 +730,7 @@ priv fn build_actions_for_row(
             }
             act_mark_group(mut base, g_hide)
         }
-    } else if row.uri_key.len() == 0 && (row.kind is DisplayRowKind.Quicklink || row.ask_prompt.len() > 0) {
+    } else if row.uri_key.len() == 0 && (row.kind is DisplayRowKind.Quicklink || row_is_cmd_fallback(row)) {
         let start = base.len()
         push_root_bindings(mut base, row, overrides)
         act_mark_group(mut base, start)
