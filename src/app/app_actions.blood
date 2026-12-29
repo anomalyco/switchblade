@@ -85,6 +85,28 @@ priv fn app_paste_back_text(mut st: LauncherState, host: HostHandle, text: str, 
     }
 }
 
+/// Paste a secret into the previous frontmost app while preserving concealed and transient clipboard
+/// markers so clipboard managers and Switchblade's own history skip it. Never writes unconcealed text.
+priv fn app_paste_back_secret(mut st: LauncherState, host: HostHandle, text: str, label: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !st.is_live() {
+        host_haptic(host, HapticKind.Alignment)
+        app_set_toast(mut st, "Pasted $label", now_ns)
+    } else if !host_ax_is_trusted() {
+        if host_clipboard_set_secret(host, text) {
+            host_haptic(host, HapticKind.Alignment)
+            st.overlay.card = PanelCard.AxPrimer { copied: "it", emoji: false, window_mgmt: false }
+            st.dirty = true
+        } else {
+            app_secret_copy_failed_toast(mut st, now_ns)
+        }
+    } else if host_ax_paste_back_secret(host, text) {
+        host_haptic(host, HapticKind.Alignment)
+        app_hide(mut st, host)
+    } else {
+        root_copy_secret_haptic(mut st, host, text, "Copied $label", now_ns)
+    }
+}
+
 /// Paste the image at `path` into the previous frontmost app and hide; falls back to copying or the AX primer.
 priv fn app_paste_back_image(mut st: LauncherState, host: HostHandle, path: str, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
     if !st.is_live() {

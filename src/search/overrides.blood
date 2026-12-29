@@ -161,6 +161,8 @@ pub struct OverrideStore {
     pub ignored_apps_custom: bool = false
     /// User-defined wildcard/substring patterns skipped while recording text clips (`J\t` rows).
     pub ignored_patterns: Vec<str> = []
+    /// Skip high-confidence API keys, tokens, and private keys while recording (`IS` row only when false).
+    pub ignore_secrets: bool = true
     /// Panel startup and Labs flags (`F` = compact panel on open, `L` = spring expand; both default false).
     pub labs_focused_search: bool = false
     pub labs_focused_search_set: bool = false

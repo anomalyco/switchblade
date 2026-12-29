@@ -244,6 +244,48 @@ test "CSPRNG password and UUIDv4 generators have zero modulo bias, same-now_s un
     }
 }
 
+test "pasting a generated password in live mode uses concealed paste-back and never writes plain text" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let vs = LauncherViewState.new()
+        let st = LauncherState { visible: true, demo: false, headless: false, ..test_launcher(ViewMode.Root, false) }
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+        app_commit_query_edit(mut st, mut vs, host, ("password", 8, 8))
+        assert st.rows.len() >= 1 && st.rows[0].sensitive
+        let pw = st.rows[0].copy_text.clone()
+
+        // Ctrl+Enter / Cmd+Enter (PasteClip) uses start_paste_secret, hides, and skips history.
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 1000)
+        let ws1 = ClipboardSimControl.writes()
+        assert ws1.len() == 1 && ws1[0].tag == "paste_secret" && ws1[0].secret && ws1[0].value == pw
+        assert !st.visible && st.clipboard.items.len() == 0
+
+        // When paste-back is unavailable, fallback still writes concealed (never standard text).
+        st.visible = true
+        ClipboardSimControl.set_reject_pastes(true)
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 2000)
+        let ws2 = ClipboardSimControl.writes()
+        assert ws2.len() == 2 && ws2[1].tag == "text" && ws2[1].secret && ws2[1].value == pw
+        assert st.overlay.toast == "Copied password" && !std.text.contains(st.overlay.toast, pw)
+
+        // When concealed writes are also refused, nothing is written and a safe error toast shows.
+        ClipboardSimControl.set_reject_writes(true)
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 3000)
+        assert ClipboardSimControl.writes().len() == 2
+        assert std.text.starts_with(st.overlay.toast, "Couldn't copy password safely")
+        assert !std.text.contains(st.overlay.toast, pw)
+
+        // Non-sensitive UUID paste-back still takes the normal paste path.
+        ClipboardSimControl.set_reject_writes(false)
+        ClipboardSimControl.set_reject_pastes(false)
+        app_commit_query_edit(mut st, mut vs, host, ("uuid", 4, 4))
+        assert st.rows.len() >= 1 && !st.rows[0].sensitive
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 4000)
+        let ws3 = ClipboardSimControl.writes()
+        assert ws3.len() == 3 && ws3[2].tag == "paste" && !ws3[2].secret
+    } }
+}
+
 test "url decode and url encode yield to explicit inline transforms while plain url still encodes" {
     assert eval_devtools_memo("url decode a%20b", 1700000000, DevToolMemo {}) is .None
     assert eval_devtools_memo("url encode a b", 1700000000, DevToolMemo {}) is .None

@@ -103,7 +103,7 @@ priv fn app_poll_clipboard(mut st: LauncherState, host: HostHandle, mut clip_buf
         let keep = app_selected_clip_id(st)
         if host_poll_clipboard_into(host, mut clip_buf) is .Some(text) {
             let (sb, sn) = host_clipboard_source(host)
-            if !clip_should_skip_source(st.overrides, sb, sn) && !clip_should_ignore_text(text, st.overrides.ignored_patterns) {
+            if !clip_should_skip_source(st.overrides, sb, sn) && !clip_should_skip_text(st.overrides, text) {
                 if ClipboardHistory.record(mut st.clipboard, text, now_epoch_s()) {
                     clip_set_top_source(mut st.clipboard, sb, sn)
                     app_clip_capture_rich(mut st, host)

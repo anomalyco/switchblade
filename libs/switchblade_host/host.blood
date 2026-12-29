@@ -307,6 +307,8 @@ pub extern service DesktopHost {
 
     fn ax_read_context(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_ax_read_context"
     fn ax_paste_back(host: u64, text: [u8], cursor_back: u64) -> u64 = "switchblade_mac_ax_paste_back"
+    /// Paste `text` into the previous frontmost app with concealed and transient clipboard markers.
+    fn ax_paste_back_secret(host: u64, text: [u8]) -> u64 = "switchblade_mac_ax_paste_back_secret"
     fn ax_paste_back_image(host: u64, path: [u8]) -> u64 = "switchblade_mac_ax_paste_back_image"
     /// Paste `text` with its RTF and HTML flavors into the previous frontmost app via the pasteboard + ⌘V.
     fn ax_paste_back_rich(host: u64, text: [u8], rtf: [u8], html: [u8]) -> u64 = "switchblade_mac_ax_paste_back_rich"
