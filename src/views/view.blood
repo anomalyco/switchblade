@@ -93,16 +93,23 @@ priv fn should_show_ask_hint(query: str, row_count: u64) -> bool {
 /// SF Symbol leading Root's Ask hint and its footer action: a plain chat bubble.
 priv const ASK_SYMBOL: str = "bubble.left.fill"
 
-/// Width of the top-right `Ask ⇥` hint, from its chat bubble to the keycap's right edge.
+/// Width of the top-right `Ask ⇥` hint for the active keycap style, from its chat bubble to the keycap's right edge.
+priv fn view_ask_hint_w_for(linux_keys: bool) -> f32 needs { TextMeasure } {
+    20.0 + view_text_w("Ask", TYPE_UI, 1) + 6.0 + footer_keycap_w(view_key_label(linux_keys, "⇥"))
+}
+
+/// Width of the top-right `Ask ⇥` hint on macOS.
 priv fn view_ask_hint_w() -> f32 needs { TextMeasure } {
-    20.0 + view_text_w("Ask", TYPE_UI, 1) + 6.0 + 20.0
+    view_ask_hint_w_for(false)
 }
 
 /// The `Ask ⇥` hint in the search row, ending flush at `PANEL_W - SPINE_X` and centred on the
 /// search text's line.
 priv fn view_emit_ask_hint(mut vs: LauncherViewState, full_clip: ui.Rect) needs { TextMeasure } {
     let aw = view_text_w("Ask", TYPE_UI, 1)
-    let x0 = PANEL_W - SPINE_X - view_ask_hint_w()
+    let lbl = view_key_label(vs.linux_keys, "⇥")
+    let cw = footer_keycap_w(lbl)
+    let x0 = PANEL_W - SPINE_X - (20.0 + aw + 6.0 + cw)
     let cap_y: f32 = 18.0
     view_emit_icon(
         mut vs, ui.Rect { x: x0, y: cap_y + 3.0, w: 14.0, h: 14.0 },
@@ -110,7 +117,7 @@ priv fn view_emit_ask_hint(mut vs: LauncherViewState, full_clip: ui.Rect) needs 
         IconTint.Role { ink: Ink.AccentSoft, state: State.Rest },
     )
     view_text(mut vs, ui.Rect { x: x0 + 20.0, y: cap_y, w: aw + 4.0, h: 20.0 }, full_clip, "Ask", size: TYPE_UI, weight: 1, ink: Ink.Quiet, state: State.Selected)
-    view_emit_keycap(mut vs, x0 + 20.0 + aw + 6.0, cap_y, 20.0, "⇥", full_clip, 0)
+    view_emit_keycap(mut vs, x0 + 20.0 + aw + 6.0, cap_y, cw, lbl, full_clip, 0)
 }
 
 /// The Root footer's quiet left label: empty at rest (showing only the Switchblade mark), else what the list holds.
@@ -381,7 +388,7 @@ priv fn view_emit_root_body(
         let top_is_ans = rows.len() > 0 && row_is_answer(rows[0])
         let is_ask_tab = tab_target == RootTabTarget.AskStage || tab_target == RootTabTarget.AskSubmit
         let show_ask = is_ask_tab && !top_is_ans && !actions.open && !vs.card_open && opts.scope is SearchScope.Root && should_show_ask_hint(query, rows.len())
-        let input_w = if show_ask { PANEL_W - SPINE_X * 2.0 - view_ask_hint_w() - 16.0 } else { PANEL_W - SPINE_X * 2.0 }
+        let input_w = if show_ask { PANEL_W - SPINE_X * 2.0 - view_ask_hint_w_for(vs.linux_keys) - 16.0 } else { PANEL_W - SPINE_X * 2.0 }
         let ghost = if opts.inline_ghost && !opts.query_sel_all && opts.cursor_at_end && query.len() > 0 && rows.len() > 0 && !top_is_ans {
             inline_ghost_suffix(query, rows[0].title)
         } else {
@@ -416,12 +423,14 @@ priv fn view_emit_root_body(
             let q_trim = std.text.trim(query)
             let es = if screenshots_is_active(st) { screenshots_empty_state(st.screenshots, query) } else if opts.active_ql_name.len() > 0 {
                 let sym = if opts.active_ql_symbol.len() > 0 { opts.active_ql_symbol.clone() } else { "magnifyingglass" }
-                EmptyState { symbol: sym, headline: "Search ${opts.active_ql_name}", message: "Type a query above and press ↵ to open" }
+                let ret_k = if opts.platform.is_windows() { "Enter" } else { "↵" }
+                EmptyState { symbol: sym, headline: "Search ${opts.active_ql_name}", message: "Type a query above and press $ret_k to open" }
             } else if parse_port_query(query) is .Some {
                 EmptyState { symbol: "network", headline: "Nothing listening on $q_trim", message: "Try another port or open Processes to inspect live sockets" }
             } else if q_trim.len() > 0 {
                 let q_disp = if q_trim.len() <= 36 { q_trim } else { "${q_trim[0..utf8_floor(q_trim, 35)]}…" }
-                EmptyState { symbol: "magnifyingglass", headline: "No results for “$q_disp”", message: "Check your spelling or press ⇥ to ask OpenCode" }
+                let tab_k = if opts.platform.is_windows() { "Tab" } else { "⇥" }
+                EmptyState { symbol: "magnifyingglass", headline: "No results for “$q_disp”", message: "Check your spelling or press $tab_k to ask OpenCode" }
             } else {
                 EmptyState { symbol: "magnifyingglass", headline: "No matching results", message: "Search for an app, file, or command above" }
             }

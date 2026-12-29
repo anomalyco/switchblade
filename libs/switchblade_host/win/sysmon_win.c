@@ -203,6 +203,66 @@ static int sysmon_pressure(int load_pct) {
     return 1;
 }
 
+#define SYSMON_SYSTEM_PAGEFILE_INFO 18u
+#define SYSMON_STATUS_INFO_LENGTH_MISMATCH ((LONG)0xC0000004L)
+
+typedef struct {
+    ULONG NextEntryOffset;
+    ULONG TotalSize;
+    ULONG TotalInUse;
+    ULONG PeakUsage;
+    UNICODE_STRING PageFileName;
+} SysmonPagefileInfo;
+
+// Query actual pagefile occupancy via SystemPageFileInformation (18) instead of
+// commit_used - phys_used, which over-reports swap when committed pages sit in RAM.
+static uint64_t sysmon_pagefile_used(void) {
+    SysmonNtQueryFn query = sysmon_nt_query();
+    if (!query) return 0u;
+    SYSTEM_INFO si;
+    GetNativeSystemInfo(&si);
+    uint64_t page_size = (uint64_t)si.dwPageSize;
+    if (page_size == 0u) return 0u;
+
+    uint64_t local[512] = { 0 };
+    uint8_t *buf = (uint8_t *)local;
+    ULONG cap = (ULONG)sizeof(local);
+    ULONG ret = 0u;
+    bool heap = false;
+    LONG status = query(SYSMON_SYSTEM_PAGEFILE_INFO, buf, cap, &ret);
+    for (int attempt = 0; status == SYSMON_STATUS_INFO_LENGTH_MISMATCH && attempt < 4; attempt++) {
+        ULONG next = ret > cap ? ret : cap * 2u;
+        if (next <= cap || next > (1024u * 1024u)) break;
+        uint8_t *grown = (uint8_t *)malloc(next);
+        if (!grown) break;
+        if (heap) free(buf);
+        buf = grown;
+        cap = next;
+        heap = true;
+        ret = 0u;
+        status = query(SYSMON_SYSTEM_PAGEFILE_INFO, buf, cap, &ret);
+    }
+
+    uint64_t used_pages = 0u;
+    uint64_t total_pages = 0u;
+    if (status >= 0 && ret >= (ULONG)sizeof(SysmonPagefileInfo)) {
+        size_t limit = ret < cap ? (size_t)ret : (size_t)cap;
+        size_t off = 0u;
+        while (off + sizeof(SysmonPagefileInfo) <= limit) {
+            SysmonPagefileInfo pf;
+            memcpy(&pf, buf + off, sizeof(pf));
+            used_pages += (uint64_t)pf.TotalInUse;
+            total_pages += (uint64_t)pf.TotalSize;
+            if (pf.NextEntryOffset == 0u || (size_t)pf.NextEntryOffset > limit - off) break;
+            off += (size_t)pf.NextEntryOffset;
+        }
+    }
+    if (heap) free(buf);
+    if (used_pages > total_pages) used_pages = total_pages;
+    if (used_pages > UINT64_MAX / page_size) return UINT64_MAX;
+    return used_pages * page_size;
+}
+
 static void sysmon_mem(SysmonOut *o) {
     MEMORYSTATUSEX ms;
     memset(&ms, 0, sizeof(ms));
@@ -210,10 +270,7 @@ static void sysmon_mem(SysmonOut *o) {
     if (!GlobalMemoryStatusEx(&ms)) return;
     uint64_t total = (uint64_t)ms.ullTotalPhys;
     uint64_t used = total > ms.ullAvailPhys ? total - (uint64_t)ms.ullAvailPhys : 0;
-    // The page-file figure includes physical memory, so the part of the commit charge above RAM
-    // is the closest Windows equivalent of the Mac/Linux swap-used number.
-    uint64_t commit_used = ms.ullTotalPageFile > ms.ullAvailPageFile ? (uint64_t)ms.ullTotalPageFile - (uint64_t)ms.ullAvailPageFile : 0;
-    uint64_t swap = commit_used > used ? commit_used - used : 0;
+    uint64_t swap = sysmon_pagefile_used();
     sysmon_put(o, "MEM\t%llu\t%llu\t%llu\t%d\n", (unsigned long long)used, (unsigned long long)total, (unsigned long long)swap, sysmon_pressure((int)ms.dwMemoryLoad));
 }
 
@@ -283,7 +340,7 @@ static SysmonBattery g_bat = { 0, 0, -1, -1, -1 };
 // unknown marker rather than an estimate.
 static SysmonBattery sysmon_battery_from_status(const SYSTEM_POWER_STATUS *st) {
     SysmonBattery b = { 0, 0, -1, -1, -1 };
-    if (st->BatteryFlag == 128) return b; // no system battery (desktops)
+    if (st->BatteryFlag != 255 && (st->BatteryFlag & 128) != 0) return b; // no system battery (desktops)
     if (st->BatteryFlag == 255 && st->BatteryLifePercent == 255) return b;
     int pct = st->BatteryLifePercent <= 100 ? (int)st->BatteryLifePercent : 0;
     bool charging = (st->BatteryFlag & 8) != 0;

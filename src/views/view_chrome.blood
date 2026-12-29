@@ -19,7 +19,7 @@ pub struct FooterHit {
 
 /// The hint every footer ends with, using the platform's command modifier.
 priv fn footer_actions_hint_for(platform: Platform) -> FooterHint {
-    FooterHint { label: "Actions", keys: [platform.mod_symbol(), "K"] }
+    FooterHint { label: "Actions", keys: [if platform.is_macos() { "⌘" } else { "Ctrl" }, "K"] }
 }
 
 /// The macOS actions hint (the default footer uses ⌘K).
@@ -50,10 +50,11 @@ priv fn footer_keycap_w(k: str) -> f32 needs { TextMeasure } {
 }
 
 priv fn view_emit_footer_hint(mut vs: LauncherViewState, right_x: f32, hint: FooterHint, clip: ui.Rect) -> f32 needs { TextMeasure } {
-    let nk: u64 = hint.keys.len()
+    let keys = view_order_keycaps(vs.linux_keys, hint.keys)
+    let nk: u64 = keys.len()
     let keys_w: f32 = 0.0
     for ki: u64 in 0..nk {
-        keys_w = keys_w + footer_keycap_w(view_key_label(vs.linux_keys, hint.keys[ki]))
+        keys_w = keys_w + footer_keycap_w(view_key_label(vs.linux_keys, keys[ki]))
     }
     if nk > 1 { keys_w = keys_w + (nk - 1).to_f32() * 3.0 }
     let kx: f32 = right_x - keys_w
@@ -72,7 +73,7 @@ priv fn view_emit_footer_hint(mut vs: LauncherViewState, right_x: f32, hint: Foo
 
         let cx: f32 = kx
         for ki: u64 in 0..nk {
-            let lbl = view_key_label(vs.linux_keys, hint.keys[ki])
+            let lbl = view_key_label(vs.linux_keys, keys[ki])
             let cw = footer_keycap_w(lbl)
             view_emit_keycap(mut vs, cx, FOOTER_CAP_Y, cw, lbl, clip, LAYER_OV_ROUND)
             cx = cx + cw + 3.0

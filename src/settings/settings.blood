@@ -90,8 +90,10 @@ pub fn SettingRow.from_ix(i: u64) -> SettingRow {
 pub fn SettingMeta.title_on(m: SettingMeta, platform: Platform) -> str {
     if platform.is_windows() {
         match m.row {
+            .LoginItem => "Start with Windows"
             .MenuBarIcon => "Show Tray Icon"
             .CmdTabSwitcher => "Replace Alt+Tab Switcher"
+            .ClipEnterAction => "Enter Key"
             .GlassKnobs => "Backdrop"
             _ => m.title.clone()
         }
@@ -403,7 +405,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         meeting_notifications: st.overrides.meeting_notifications_on(st.platform),
         cmd_tab_switcher: st.overrides.cmd_tab_switcher,
         hyperkey: hyperkey_settings_summary(st),
-        window_gaps: win_gaps_label(st.overrides.window_gaps_pt),
+        window_gaps: if st.platform.is_windows() { "${st.overrides.window_gaps_pt} px" } else { win_gaps_label(st.overrides.window_gaps_pt) },
         aliases_n: st.overrides.aliases.len(),
         fallbacks_label: fallback_summary(app_fallback_items(st)),
         snippets_auto_expand: snippet_auto_expand_enabled(st.platform, st.overrides),

@@ -43,11 +43,16 @@ priv fn uninstall_detail(u: UninstallState) -> str {
     } else { "" }
 }
 
-priv fn uninstall_commit_label(u: UninstallState) -> str {
+priv fn uninstall_commit_label_for(u: UninstallState, platform: Platform) -> str {
+    let bin = if platform.is_windows() { "Recycle Bin" } else { "Trash" }
     if u.zap { if u.is_running { "Quit & Deep Clean" } else { "Uninstall & Deep Clean" } }
     else if u.uses_brew() { if u.is_running { "Quit & Uninstall Cask" } else { "Uninstall Cask" } }
-    else if u.is_running { "Quit & Move to Trash" }
-    else { "Move to Trash" }
+    else if u.is_running { "Quit & Move to $bin" }
+    else { "Move to $bin" }
+}
+
+priv fn uninstall_commit_label(u: UninstallState) -> str {
+    uninstall_commit_label_for(u, Platform.MacOS)
 }
 
 priv fn uninstall_row_label(u: UninstallState, i: u64, item: UninstallItem) -> str {
@@ -56,8 +61,18 @@ priv fn uninstall_row_label(u: UninstallState, i: u64, item: UninstallItem) -> s
     else { item.display_path.clone() }
 }
 
-priv fn uninstall_row_kind(u: UninstallState, i: u64, item: UninstallItem) -> str {
-    if i == 0 && u.cask.len() > 0 { "Homebrew cask" } else { item.kind.clone() }
+priv fn uninstall_row_kind(u: UninstallState, i: u64, item: UninstallItem, platform: Platform) -> str {
+    if i == 0 && u.cask.len() > 0 { return "Homebrew cask" }
+    if platform.is_windows() {
+        return match item.kind {
+            "App Support" => "App data"
+            "Preferences" => "Settings"
+            "Login item" => "Startup app"
+            "Background item" => "Background task"
+            _ => item.kind.clone()
+        }
+    }
+    item.kind.clone()
 }
 
 priv fn uninstall_row_size(u: UninstallState, i: u64, item: UninstallItem) -> str {
@@ -77,14 +92,15 @@ priv fn uninstall_draw_row(mut vs: LauncherViewState, st: LauncherState, r: ui.R
     } else {
         view_box(mut vs, box, clip, RADIUS_ICON, 1.0, ui.Color.clear(), vs.th.ink_color(Ink.Quiet, State.Rest, 0.6))
     }
-    let size_r = ui.Rect.new(r.right() - PAD_INNER - 80.0, r.y, 80.0, r.h)
+    let ty = r.y + (r.h - 20.0) * 0.5
+    let size_r = ui.Rect.new(r.right() - PAD_INNER - 80.0, ty, 80.0, 20.0)
     let type_r = size_r.offset(-126.0, 0.0).with_w(126.0 - PAD_INNER)
-    let path_r = ui.Rect.new(ROW_TEXT_X, r.y, type_r.x - ROW_TEXT_X - PAD_INNER, r.h)
+    let path_r = ui.Rect.new(ROW_TEXT_X, ty, type_r.x - ROW_TEXT_X - PAD_INNER, 20.0)
     let weight: u8 = if i == 0 || deep { 1 } else { 0 }
     let label = view_fit_text(uninstall_row_label(u, i, item), path_r.w, TYPE_LABEL, weight.to_u64())
     view_text(mut vs, path_r, clip, label, size: TYPE_LABEL, weight: weight,
         ink: if deep && u.zap { Ink.Danger } else if selected { Ink.Title } else { Ink.Text })
-    view_text(mut vs, type_r, clip, uninstall_row_kind(u, i, item), size: TYPE_LABEL, ink: Ink.Quiet)
+    view_text(mut vs, type_r, clip, uninstall_row_kind(u, i, item, st.platform), size: TYPE_LABEL, ink: Ink.Quiet)
     let size = uninstall_row_size(u, i, item)
     let width = std.num.min(size_r.w, view_text_w(size, TYPE_LABEL, WEIGHT_TABULAR.to_u64()).ceil() + 1.0)
     view_text(mut vs, size_r.offset(size_r.w - width, 0.0).with_w(width), clip, size, size: TYPE_LABEL, weight: WEIGHT_TABULAR, ink: Ink.Quiet)
@@ -119,7 +135,7 @@ priv fn render_uninstall_view(mut vs: LauncherViewState, st: LauncherState, sy: 
         }
         if u.status is UninstallStatus.Ready {
             hints.push(FooterHint { label: "Toggle", keys: ["Space"] })
-            if u.can_commit() { hints.push(FooterHint { label: uninstall_commit_label(u), keys: ["⌘", "↵"], primary: true }) }
+            if u.can_commit() { hints.push(FooterHint { label: uninstall_commit_label_for(u, st.platform), keys: ["⌘", "↵"], primary: true }) }
         }
     }
     if u.app_path.len() > 0 && (u.status is UninstallStatus.Failed || (u.status is UninstallStatus.Ready && u.items.len() == 0)) {
@@ -135,7 +151,7 @@ priv fn ui_emit_uninstall(st: LauncherState, vs: LauncherViewState, crisp: ui.Re
     for i: u64 in 0..lv.count {
         let item = u.row(i)
         let row = UiElement.list_row(i, uninstall_row_label(u, i, item), uninstall_rect(lv, st.scroll_y, i), crisp, i == st.selected, vs.hover_row,
-            role: UiRole.Switch, subtitle: uninstall_row_kind(u, i, item), value: uninstall_row_size(u, i, item), checked: .Some(item.checked))
+            role: UiRole.Switch, subtitle: uninstall_row_kind(u, i, item, st.platform), value: uninstall_row_size(u, i, item), checked: .Some(item.checked))
         row.disabled = !(u.status is UninstallStatus.Ready)
         els.push(row)
     }

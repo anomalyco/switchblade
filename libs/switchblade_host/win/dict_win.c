@@ -10,7 +10,7 @@
 // file carry the same owner-only DACL as Switchblade's other private state (the Linux 0600
 // equivalent).
 #ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0601
+#define _WIN32_WINNT 0x0A00
 #endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -669,8 +669,13 @@ static char *dict_http_get(const char *url, size_t max_bytes, size_t *out_len) {
     char *body = NULL;
     HINTERNET session = NULL, conn = NULL, req = NULL;
     session = WinHttpOpen(L"Switchblade/0.2 (+https://github.com/anomalyco/switchblade)",
-                          WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                          WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                           WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) {
+        session = WinHttpOpen(L"Switchblade/0.2 (+https://github.com/anomalyco/switchblade)",
+                              WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                              WINHTTP_NO_PROXY_BYPASS, 0);
+    }
     if (!session) goto done;
     (void)WinHttpSetTimeouts(session, 2500, 2500, 3000, 4000);
     conn = WinHttpConnect(session, host, uc.nPort, 0);

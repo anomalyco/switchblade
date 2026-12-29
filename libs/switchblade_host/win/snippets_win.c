@@ -1,15 +1,22 @@
 // Windows global snippet auto-expansion over UI Automation (libs/switchblade_host/win/snippets_win.c).
 // - Opt-in through Settings > General > Auto-Expand Snippets; an empty TSV tears every listener down.
-// - Watches UIA value/text-change events, reads only a bounded caret-local tail (<= 96 UTF-16 units)
-//   and never installs a keyboard hook or keeps general typed text.
+// - Runs UIA (CUIAutomation8 / IUIAutomation2 with bounded timeouts, falling back to CUIAutomation)
+//   on a dedicated MTA worker thread so the UI thread never blocks on UIA calls or sleeps.
+// - Tracks focus with AddFocusChangedEventHandler and attaches text/value listeners with
+//   TreeScope_Element only to the currently focused editor (never desktop-root TreeScope_Subtree).
+// - Reads only a bounded caret-local tail (<= 96 UTF-16 units) and never installs a keyboard hook
+//   or keeps general typed text.
 // - Skips Switchblade itself, password managers, password/read-only/unknown fields, non-editors and
 //   headless runs; re-checks foreground focus and the caret selection immediately before replacing.
 // - Hands the matched template to Blood (snippets_take -> snippet_pending_expand -> snippets_apply),
 //   so placeholder, date/time and {cursor} formatting stay in src/snippet_format.blood.
 // - Types the expansion with SendInput Unicode, so the real clipboard is never written or snapped.
-// - Cache-bust marker for the native object graph: 2026-12-12 hardening pass.
-#define WINVER 0x0601
-#define _WIN32_WINNT 0x0601
+#ifndef WINVER
+#define WINVER 0x0A00
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
 #ifndef CINTERFACE
 #define CINTERFACE
 #endif
@@ -60,6 +67,8 @@ enum {
 #define SNIP_SUPPRESS_MS 800u
 #define SNIP_PENDING_MS 2000u
 #define SNIP_INPUT_CAP 128u
+#define SNIP_UIA_TIMEOUT_MS 250u
+#define SNIP_PRE_GETTEXT_MAX 1024
 
 typedef struct {
     wchar_t *kw;
@@ -74,6 +83,11 @@ typedef struct {
 } SnipRuleSet;
 
 typedef struct {
+    IUIAutomationFocusChangedEventHandlerVtbl *lpVtbl;
+    LONG refs;
+} SnipFocusHandler;
+
+typedef struct {
     IUIAutomationEventHandlerVtbl *lpVtbl;
     LONG refs;
 } SnipTextHandler;
@@ -83,19 +97,42 @@ typedef struct {
     LONG refs;
 } SnipPropHandler;
 
+// UI-visible snapshot of a matched candidate (no COM pointers; guarded by g_lock).
 typedef struct {
     bool active;
+    bool taken;
+    uint64_t seq;
+    uint64_t at_ms;
+    DWORD pid;
+    HWND target;
+    bool multiline;
+    uint32_t kw_len;
+    char *tpl;
+    uint32_t tpl_len;
+} SnipPendingUi;
+
+// Apply request handed from the UI thread to the MTA worker (guarded by g_lock).
+typedef struct {
+    bool active;
+    uint64_t seq;
+    uint8_t *text;
+    uint64_t text_len;
+    uint64_t cursor_back;
+} SnipApplyReq;
+
+// Worker-owned COM side of the matched candidate (touched only on the MTA worker).
+typedef struct {
+    bool active;
+    uint64_t seq;
     uint64_t at_ms;
     DWORD pid;
     HWND target;
     bool multiline;
     uint32_t kw_len;
     wchar_t kw[SNIP_MAX_KEYWORD_UTF16 + 1u];
-    char *tpl;
-    uint32_t tpl_len;
     IUIAutomationElement *focus;
     IUIAutomationTextPattern *tp;
-} SnipPending;
+} SnipPendingCom;
 
 // A bounded tail hash of the text we just typed. UIA may deliver our own SendInput events after the
 // short time-based suppression; while the tail is still exactly this, ignore them so an expansion
@@ -109,19 +146,42 @@ typedef struct {
     IUIAutomationElement *focus;
 } SnipSelf;
 
-static IUIAutomation *g_uia = NULL;
-static IUIAutomationElement *g_root = NULL;
-static SnipRuleSet *g_rules = NULL;
-static SnipPending g_pending;
-static SnipSelf g_self;
-// UIA may deliver callbacks on its own threads. Only signal the owner; never
-// dereference its rule table, pending template or apartment-bound UIA objects here.
-static volatile LONG64 g_host;
-static volatile LONG g_changed_pid;
+typedef struct {
+    IUIAutomation *uia;
+    SnipRuleSet *rules;
+    IUIAutomationElement *watched;
+    bool watched_text;
+    bool watched_prop;
+    SnipPendingCom pending;
+    SnipSelf self;
+    uint64_t suppress_until_ms;
+} SnipWorker;
+
+typedef struct {
+    DWORD frame_pid;
+    DWORD app_pid;
+} SnipHostedPid;
+
+// g_lock is strictly a leaf lock: never hold it across UIA calls, COM init/teardown,
+// SendInput, blood_ui_post_event, or WaitForSingleObject.
+static INIT_ONCE g_init_once = INIT_ONCE_STATIC_INIT;
+static SRWLOCK g_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_cv = CONDITION_VARIABLE_INIT;
+static HANDLE g_worker = NULL;
+static uint64_t g_host = 0u;
+static bool g_stopping = false;
+static bool g_worker_exited = false;
+static SnipRuleSet *g_rules_next = NULL;
+static bool g_rules_dirty = false;
+static IUIAutomationElement *g_focus_next = NULL;
+static bool g_focus_dirty = false;
+static bool g_change_dirty = false;
+static uint64_t g_next_seq = 0u;
+static SnipPendingUi g_pending;
+static SnipApplyReq g_apply;
 static DWORD g_owner_thread = 0u;
-static bool g_com_init = false;
-static bool g_applying = false;
-static uint64_t g_suppress_until_ms = 0u;
+
+static SnipFocusHandler g_focus_handler;
 static SnipTextHandler g_text_handler;
 static SnipPropHandler g_prop_handler;
 
@@ -129,7 +189,6 @@ extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods,
 extern uint64_t switchblade_mac_ax_is_trusted(void);
 
 static void snip_stop(void);
-static bool snip_still_target(DWORD pid, HWND target);
 
 static bool snip_headless(void) {
     wchar_t v[16];
@@ -145,6 +204,46 @@ static bool snip_owner_thread(void) {
         return true;
     }
     return g_owner_thread == tid;
+}
+
+static BOOL CALLBACK snip_core_window_cb(HWND hwnd, LPARAM lp) {
+    SnipHostedPid *s = (SnipHostedPid *)lp;
+    wchar_t cls[64];
+    if (GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0]))) == 0) return TRUE;
+    if (_wcsicmp(cls, L"Windows.UI.Core.CoreWindow") != 0) return TRUE;
+    DWORD pid = 0u;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != 0u && pid != s->frame_pid) {
+        s->app_pid = pid;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// A UWP app's top-level window belongs to ApplicationFrameHost.exe; its CoreWindow child is the app.
+static DWORD snip_window_app_pid(HWND hwnd) {
+    if (!hwnd) return 0u;
+    DWORD owner_pid = 0u;
+    GetWindowThreadProcessId(hwnd, &owner_pid);
+    if (owner_pid == 0u) return 0u;
+    wchar_t cls[64];
+    if (GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0]))) == 0) return owner_pid;
+    if (_wcsicmp(cls, L"ApplicationFrameWindow") != 0) return owner_pid;
+    SnipHostedPid s = { owner_pid, 0u };
+    EnumChildWindows(hwnd, snip_core_window_cb, (LPARAM)&s);
+    return s.app_pid != 0u ? s.app_pid : owner_pid;
+}
+
+static bool snip_still_target(DWORD pid, HWND target) {
+    if (!target || !IsWindow(target)) return false;
+    if (GetForegroundWindow() != target) return false;
+    return snip_window_app_pid(target) == pid;
+}
+
+static bool snip_candidate_stale(uint64_t at_ms, DWORD pid, HWND target) {
+    if (GetTickCount64() - at_ms > SNIP_PENDING_MS) return true;
+    if (!switchblade_mac_ax_is_trusted()) return true;
+    return !snip_still_target(pid, target);
 }
 
 static bool snip_exe_for_pid(DWORD pid, char *out, size_t cap) {
@@ -285,10 +384,41 @@ static SnipRuleSet *snip_parse_rules(const uint8_t *tsv, uint64_t tsv_len) {
     return set;
 }
 
+static char *snip_pending_ui_take_clear_locked(void) {
+    char *tpl = g_pending.tpl;
+    memset(&g_pending, 0, sizeof(g_pending));
+    return tpl;
+}
+
+static uint8_t *snip_apply_take_clear_locked(void) {
+    uint8_t *text = g_apply.text;
+    memset(&g_apply, 0, sizeof(g_apply));
+    return text;
+}
+
+static bool snip_worker_sleep(DWORD ms) {
+    uint64_t deadline = GetTickCount64() + (uint64_t)ms;
+    AcquireSRWLockExclusive(&g_lock);
+    while (!g_stopping) {
+        uint64_t now = GetTickCount64();
+        if (now >= deadline) {
+            ReleaseSRWLockExclusive(&g_lock);
+            return true;
+        }
+        DWORD rem = (DWORD)(deadline - now);
+        (void)SleepConditionVariableSRW(&g_cv, &g_lock, rem, 0u);
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    return false;
+}
+
 static IUIAutomationTextPattern *snip_text_pattern(IUIAutomationElement *el) {
     if (!el) return NULL;
     IUIAutomationTextPattern *tp = NULL;
-    if (FAILED(IUIAutomationElement_GetCurrentPattern(el, SNIP_UIA_TEXTPATTERN_ID, (IUnknown **)&tp))) return NULL;
+    if (FAILED(IUIAutomationElement_GetCurrentPatternAs(
+            el, SNIP_UIA_TEXTPATTERN_ID, &IID_IUIAutomationTextPattern, (void **)&tp))) {
+        return NULL;
+    }
     return tp;
 }
 
@@ -313,14 +443,11 @@ static bool snip_selection_tail(IUIAutomationTextPattern *tp, wchar_t *tail, uin
     }
     IUIAutomationTextRangeArray_Release(sel);
 
-    BSTR selected = NULL;
-    if (FAILED(IUIAutomationTextRange_GetText(range, -1, &selected))) {
-        IUIAutomationTextRange_Release(range);
-        return false;
-    }
-    UINT selected_len = selected ? SysStringLen(selected) : 0u;
-    if (selected) SysFreeString(selected);
-    if (selected_len != 0u) {
+    // Check for a collapsed caret without marshaling the selected text.
+    int cmp = 0;
+    if (FAILED(IUIAutomationTextRange_CompareEndpoints(
+            range, TextPatternRangeEndpoint_Start,
+            range, TextPatternRangeEndpoint_End, &cmp)) || cmp != 0) {
         IUIAutomationTextRange_Release(range);
         return false;
     }
@@ -338,7 +465,7 @@ static bool snip_selection_tail(IUIAutomationTextPattern *tp, wchar_t *tail, uin
         return false;
     }
     BSTR text = NULL;
-    if (FAILED(IUIAutomationTextRange_GetText(pre, -1, &text))) {
+    if (FAILED(IUIAutomationTextRange_GetText(pre, SNIP_PRE_GETTEXT_MAX, &text))) {
         IUIAutomationTextRange_Release(pre);
         return false;
     }
@@ -349,6 +476,12 @@ static bool snip_selection_tail(IUIAutomationTextPattern *tp, wchar_t *tail, uin
         return true;
     }
     UINT len = SysStringLen(text);
+    if (len >= (UINT)SNIP_PRE_GETTEXT_MAX) {
+        // Provider hit the read cap; avoid matching against a potentially truncated tail.
+        SysFreeString(text);
+        IUIAutomationTextRange_Release(pre);
+        return false;
+    }
     int moved_abs = moved < 0 ? -moved : moved;
     if (len > cap) {
         wmemcpy(tail, text + (len - cap), cap);
@@ -364,10 +497,11 @@ static bool snip_selection_tail(IUIAutomationTextPattern *tp, wchar_t *tail, uin
     return true;
 }
 
-static const SnipRule *snip_find_rule(const wchar_t *tail, uint32_t tail_len, bool boundary_known) {
-    if (!g_rules) return NULL;
-    for (uint32_t i = 0u; i < g_rules->count; i++) {
-        const SnipRule *r = &g_rules->items[i];
+static const SnipRule *snip_find_rule(const SnipRuleSet *rules, const wchar_t *tail,
+                                     uint32_t tail_len, bool boundary_known) {
+    if (!rules) return NULL;
+    for (uint32_t i = 0u; i < rules->count; i++) {
+        const SnipRule *r = &rules->items[i];
         if (snip_tail_matches(tail, tail_len, r->kw, r->kw_len, boundary_known)) return r;
     }
     return NULL;
@@ -382,55 +516,58 @@ static uint64_t snip_hash_wchars(const wchar_t *text, uint32_t len) {
     return h ? h : 1uLL;
 }
 
-static void snip_self_clear(void) {
-    if (g_self.focus) IUIAutomationElement_Release(g_self.focus);
-    memset(&g_self, 0, sizeof(g_self));
+static void snip_self_clear(SnipWorker *w) {
+    if (w->self.focus) IUIAutomationElement_Release(w->self.focus);
+    memset(&w->self, 0, sizeof(w->self));
 }
 
 // True only while the focused field still holds exactly the bounded tail we typed. A differing tail
 // is a real change (or the user moved on), so the guard clears and lets normal tracking continue.
-static bool snip_self_matches(IUIAutomationElement *focus, DWORD pid, const wchar_t *tail, uint32_t len) {
-    if (!g_self.active) return false;
-    if (GetTickCount64() - g_self.at_ms > 10000uLL) {
-        snip_self_clear();
+static bool snip_self_matches(SnipWorker *w, IUIAutomationElement *focus, DWORD pid,
+                              const wchar_t *tail, uint32_t len) {
+    if (!w->self.active) return false;
+    if (GetTickCount64() - w->self.at_ms > 10000uLL) {
+        snip_self_clear(w);
         return false;
     }
-    if (g_self.pid != pid || g_self.len != len || g_self.hash != snip_hash_wchars(tail, len)) {
-        snip_self_clear();
+    if (w->self.pid != pid || w->self.len != len || w->self.hash != snip_hash_wchars(tail, len)) {
+        snip_self_clear(w);
         return false;
     }
     BOOL same = FALSE;
-    if (FAILED(IUIAutomation_CompareElements(g_uia, g_self.focus, focus, &same)) || !same) {
-        snip_self_clear();
+    if (FAILED(IUIAutomation_CompareElements(w->uia, w->self.focus, focus, &same)) || !same) {
+        snip_self_clear(w);
         return false;
     }
     return true;
 }
 
-static void snip_self_arm(IUIAutomationElement *focus, DWORD pid, const wchar_t *tail, uint32_t len) {
+static void snip_self_arm(SnipWorker *w, IUIAutomationElement *focus, DWORD pid,
+                          const wchar_t *tail, uint32_t len) {
     if (!focus || !tail) return;
-    snip_self_clear();
+    snip_self_clear(w);
     IUIAutomationElement_AddRef(focus);
-    g_self.focus = focus;
-    g_self.pid = pid;
-    g_self.at_ms = GetTickCount64();
-    g_self.hash = snip_hash_wchars(tail, len);
-    g_self.len = len;
-    g_self.active = true;
+    w->self.focus = focus;
+    w->self.pid = pid;
+    w->self.at_ms = GetTickCount64();
+    w->self.hash = snip_hash_wchars(tail, len);
+    w->self.len = len;
+    w->self.active = true;
 }
 
-// Wait until the target has actually applied our input, then hash two identical bounded tails.
-// Arming only after the tail differs from the pre-edit tail keeps queued UIA events from our own
-// insertion from ever reaching the matcher, even when the target processes SendInput slowly.
-static void snip_self_arm_from_current(DWORD pid, HWND target, uint64_t pre_hash, uint32_t pre_len) {
+// Wait on the worker thread until the target has actually applied our input, then hash two identical
+// bounded tails. Arming only after the tail differs from the pre-edit tail keeps queued UIA events
+// from our own insertion from ever reaching the matcher, even when the target processes SendInput slowly.
+static void snip_self_arm_from_current(SnipWorker *w, DWORD pid, HWND target,
+                                       uint64_t pre_hash, uint32_t pre_len) {
     bool have = false;
     uint32_t prev_len = 0u;
     uint64_t prev_hash = 0u;
     for (int attempt = 0; attempt < 5; attempt++) {
-        Sleep(25);
+        if (!snip_worker_sleep(25u)) return;
         if (!snip_still_target(pid, target)) return;
         IUIAutomationElement *focus = NULL;
-        if (FAILED(IUIAutomation_GetFocusedElement(g_uia, &focus)) || !focus) return;
+        if (FAILED(IUIAutomation_GetFocusedElement(w->uia, &focus)) || !focus) return;
         int fpid = 0;
         if (FAILED(IUIAutomationElement_get_CurrentProcessId(focus, &fpid)) || fpid != (int)pid) {
             IUIAutomationElement_Release(focus);
@@ -445,7 +582,7 @@ static void snip_self_arm_from_current(DWORD pid, HWND target, uint64_t pre_hash
                 uint64_t hash = snip_hash_wchars(tail, tail_len);
                 bool changed = hash != pre_hash || tail_len != pre_len;
                 if (changed && have && tail_len == prev_len && hash == prev_hash) {
-                    snip_self_arm(focus, pid, tail, tail_len);
+                    snip_self_arm(w, focus, pid, tail, tail_len);
                     IUIAutomationTextPattern_Release(tp);
                     IUIAutomationElement_Release(focus);
                     return;
@@ -465,11 +602,11 @@ static bool snip_send_input(INPUT *in, UINT count) {
     return SendInput(count, in, (int)sizeof(INPUT)) == count;
 }
 
-static void snip_input_key(INPUT *in, WORD vk, bool up) {
+static void snip_input_key(INPUT *in, WORD vk, bool up, bool extended) {
     memset(in, 0, sizeof(*in));
     in->type = INPUT_KEYBOARD;
     in->ki.wVk = vk;
-    if (up) in->ki.dwFlags = KEYEVENTF_KEYUP;
+    in->ki.dwFlags = (extended ? KEYEVENTF_EXTENDEDKEY : 0u) | (up ? KEYEVENTF_KEYUP : 0u);
 }
 
 static void snip_input_unicode(INPUT *in, wchar_t ch, bool up) {
@@ -479,48 +616,55 @@ static void snip_input_unicode(INPUT *in, wchar_t ch, bool up) {
     in->ki.dwFlags = KEYEVENTF_UNICODE | (up ? KEYEVENTF_KEYUP : 0u);
 }
 
-static bool snip_still_target(DWORD pid, HWND target) {
-    if (!target || !IsWindow(target)) return false;
-    if (GetForegroundWindow() != target) return false;
-    DWORD current = 0u;
-    GetWindowThreadProcessId(target, &current);
-    return current == pid;
-}
-
-static bool snip_pending_stale(void) {
-    if (!g_pending.active) return true;
-    if (GetTickCount64() - g_pending.at_ms > SNIP_PENDING_MS) return true;
-    if (!switchblade_mac_ax_is_trusted()) return true;
-    return !snip_still_target(g_pending.pid, g_pending.target);
+// Release any held modifier keys before injecting replacement input so a still-held Shift/Ctrl/Alt/Win
+// cannot turn VK_DELETE into Cut, VK_RETURN into a shortcut, or VK_LEFT into a selection.
+static bool snip_release_modifiers(DWORD pid, HWND target) {
+    static const struct {
+        WORD vk;
+        bool extended;
+    } mods[] = {
+        { VK_LSHIFT,   false },
+        { VK_RSHIFT,   false },
+        { VK_LCONTROL, false },
+        { VK_RCONTROL, true  },
+        { VK_LMENU,    false },
+        { VK_RMENU,    true  },
+        { VK_LWIN,     true  },
+        { VK_RWIN,     true  },
+    };
+    INPUT in[8];
+    UINT n = 0u;
+    for (size_t i = 0u; i < sizeof(mods) / sizeof(mods[0]); i++) {
+        if ((GetAsyncKeyState(mods[i].vk) & 0x8000) != 0) {
+            snip_input_key(&in[n++], mods[i].vk, true, mods[i].extended);
+        }
+    }
+    if (n == 0u) return true;
+    return snip_still_target(pid, target) && snip_send_input(in, n);
 }
 
 static bool snip_type_utf16(const wchar_t *text, uint32_t len, DWORD pid, HWND target) {
     if (!text || len == 0u) return true;
+    SnipKeyEvent ev[SNIP_INPUT_CAP / 2u];
     INPUT in[SNIP_INPUT_CAP];
-    UINT n = 0u;
-    for (uint32_t i = 0u; i < len; i++) {
-        wchar_t ch = text[i];
-        if (ch == L'\r') {
-            if (i + 1u < len && text[i + 1u] == L'\n') continue;
-            ch = L'\n';
-        }
-        if (n + 4u > SNIP_INPUT_CAP) {
-            if (!snip_still_target(pid, target) || !snip_send_input(in, n)) return false;
-            n = 0u;
-            Sleep(1);
-        }
-        if (ch == L'\n') {
-            snip_input_unicode(&in[n++], L'\r', false);
-            snip_input_unicode(&in[n++], L'\r', true);
-        } else if (ch < 0x20u || ch == 0x7fu) {
-            // Tabs and other controls are never synthesized (they act as focus/submit shortcuts).
+    uint32_t pos = 0u;
+    while (pos < len) {
+        uint32_t ev_count = 0u;
+        if (!snip_next_utf16_batch(text, len, &pos, ev, (uint32_t)(sizeof(ev) / sizeof(ev[0])), &ev_count)) {
             return false;
-        } else {
-            snip_input_unicode(&in[n++], ch, false);
-            snip_input_unicode(&in[n++], ch, true);
         }
+        UINT n = 0u;
+        for (uint32_t i = 0u; i < ev_count; i++) {
+            if (ev[i].kind == SNIP_KEY_RETURN) {
+                snip_input_key(&in[n++], VK_RETURN, false, false);
+                snip_input_key(&in[n++], VK_RETURN, true, false);
+            } else {
+                snip_input_unicode(&in[n++], (wchar_t)ev[i].u16, false);
+                snip_input_unicode(&in[n++], (wchar_t)ev[i].u16, true);
+            }
+        }
+        if (n > 0u && (!snip_still_target(pid, target) || !snip_send_input(in, n))) return false;
     }
-    if (n > 0u && (!snip_still_target(pid, target) || !snip_send_input(in, n))) return false;
     return true;
 }
 
@@ -547,20 +691,20 @@ static bool snip_left_arrows(DWORD pid, HWND target, uint64_t count) {
         UINT chunk = count > 32u ? 32u : (UINT)count;
         UINT n = 0u;
         for (UINT i = 0u; i < chunk; i++) {
-            snip_input_key(&in[n++], VK_LEFT, false);
-            snip_input_key(&in[n++], VK_LEFT, true);
+            snip_input_key(&in[n++], VK_LEFT, false, true);
+            snip_input_key(&in[n++], VK_LEFT, true, true);
         }
         if (!snip_still_target(pid, target) || !snip_send_input(in, n)) return false;
         count -= chunk;
-        if (count > 0u) Sleep(5);
+        if (count > 0u && !snip_worker_sleep(5u)) return false;
     }
     return true;
 }
 
 static bool snip_delete_selection(DWORD pid, HWND target) {
     INPUT in[2];
-    snip_input_key(&in[0], VK_DELETE, false);
-    snip_input_key(&in[1], VK_DELETE, true);
+    snip_input_key(&in[0], VK_DELETE, false, true);
+    snip_input_key(&in[1], VK_DELETE, true, true);
     return snip_still_target(pid, target) && snip_send_input(in, 2u);
 }
 
@@ -589,69 +733,190 @@ static bool snip_select_keyword(IUIAutomationTextPattern *tp, uint32_t kw_len) {
     return selected;
 }
 
-static void snip_pending_clear(void) {
-    if (g_pending.focus) IUIAutomationElement_Release(g_pending.focus);
-    if (g_pending.tp) IUIAutomationTextPattern_Release(g_pending.tp);
-    free(g_pending.tpl);
-    memset(&g_pending, 0, sizeof(g_pending));
+static void snip_worker_pending_clear(SnipWorker *w) {
+    if (w->pending.focus) IUIAutomationElement_Release(w->pending.focus);
+    if (w->pending.tp) IUIAutomationTextPattern_Release(w->pending.tp);
+    memset(&w->pending, 0, sizeof(w->pending));
 }
 
-static bool snip_pending_store(const SnipRule *rule, IUIAutomationElement *focus,
-                               IUIAutomationTextPattern *tp, DWORD pid, HWND target, bool multiline) {
+static void snip_worker_publish_clear(SnipWorker *w) {
+    snip_worker_pending_clear(w);
+    AcquireSRWLockExclusive(&g_lock);
+    char *old_tpl = snip_pending_ui_take_clear_locked();
+    ReleaseSRWLockExclusive(&g_lock);
+    free(old_tpl);
+}
+
+static bool snip_worker_pending_store(SnipWorker *w, const SnipRule *rule,
+                                      IUIAutomationElement *focus, IUIAutomationTextPattern *tp,
+                                      DWORD pid, HWND target, bool multiline) {
     if (!rule || !focus || !tp || rule->kw_len > SNIP_MAX_KEYWORD_UTF16) return false;
-    snip_pending_clear();
-    g_pending.tpl = (char *)malloc((size_t)rule->tpl_len + 1u);
-    if (!g_pending.tpl) return false;
-    memcpy(g_pending.tpl, rule->tpl, rule->tpl_len);
-    g_pending.tpl[rule->tpl_len] = '\0';
-    g_pending.tpl_len = rule->tpl_len;
-    g_pending.kw_len = rule->kw_len;
-    memcpy(g_pending.kw, rule->kw, (size_t)rule->kw_len * sizeof(wchar_t));
-    g_pending.kw[rule->kw_len] = 0;
-    g_pending.pid = pid;
-    g_pending.target = target;
-    g_pending.multiline = multiline;
-    g_pending.focus = focus;
-    g_pending.tp = tp;
-    g_pending.at_ms = GetTickCount64();
-    g_pending.active = true;
+    char *tpl = (char *)malloc((size_t)rule->tpl_len + 1u);
+    if (!tpl) return false;
+    memcpy(tpl, rule->tpl, rule->tpl_len);
+    tpl[rule->tpl_len] = '\0';
+
+    uint64_t now = GetTickCount64();
+    uint64_t seq = 0u;
+    uint64_t host = 0u;
+    char *old_tpl = NULL;
+    AcquireSRWLockExclusive(&g_lock);
+    if (!g_stopping && g_host != 0u) {
+        old_tpl = snip_pending_ui_take_clear_locked();
+        seq = ++g_next_seq;
+        host = g_host;
+        g_pending.active = true;
+        g_pending.taken = false;
+        g_pending.seq = seq;
+        g_pending.at_ms = now;
+        g_pending.pid = pid;
+        g_pending.target = target;
+        g_pending.multiline = multiline;
+        g_pending.kw_len = rule->kw_len;
+        g_pending.tpl = tpl;
+        g_pending.tpl_len = rule->tpl_len;
+        tpl = NULL;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    free(old_tpl);
+    if (seq == 0u) {
+        free(tpl);
+        return false;
+    }
+
+    snip_worker_pending_clear(w);
+    w->pending.active = true;
+    w->pending.seq = seq;
+    w->pending.at_ms = now;
+    w->pending.pid = pid;
+    w->pending.target = target;
+    w->pending.multiline = multiline;
+    w->pending.kw_len = rule->kw_len;
+    memcpy(w->pending.kw, rule->kw, (size_t)rule->kw_len * sizeof(wchar_t));
+    w->pending.kw[rule->kw_len] = 0;
+    w->pending.focus = focus;
+    w->pending.tp = tp;
+
+    (void)blood_ui_post_event(host, 9u, 0u, 0, 0);
     return true;
 }
 
-static void snip_on_change(IUIAutomationElement *sender) {
-    uint64_t host = (uint64_t)InterlockedCompareExchange64(&g_host, 0, 0);
-    if (!host || !sender) return;
-    int pid = 0;
-    BOOL focused = FALSE;
-    if (FAILED(IUIAutomationElement_get_CurrentProcessId(sender, &pid)) || pid <= 0 ||
-        (DWORD)pid == GetCurrentProcessId() ||
-        FAILED(IUIAutomationElement_get_CurrentHasKeyboardFocus(sender, &focused)) || !focused) return;
-    if (!InterlockedExchange(&g_changed_pid, pid) && !blood_ui_post_event(host, 9u, 0u, 0, 0))
-        InterlockedCompareExchange(&g_changed_pid, 0, pid);
+static void snip_worker_unwatch(SnipWorker *w) {
+    if (!w->watched) return;
+    if (w->uia) {
+        if (w->watched_text) {
+            (void)IUIAutomation_RemoveAutomationEventHandler(
+                w->uia, SNIP_UIA_TEXT_CHANGED_EVENT_ID, w->watched,
+                (IUIAutomationEventHandler *)&g_text_handler);
+        }
+        if (w->watched_prop) {
+            (void)IUIAutomation_RemovePropertyChangedEventHandler(
+                w->uia, w->watched,
+                (IUIAutomationPropertyChangedEventHandler *)&g_prop_handler);
+        }
+    }
+    IUIAutomationElement_Release(w->watched);
+    w->watched = NULL;
+    w->watched_text = false;
+    w->watched_prop = false;
 }
 
-static void snip_match_change(int pid) {
-    if (!g_uia || !g_rules || !g_rules->count || g_applying) return;
-    if (!switchblade_mac_ax_is_trusted() || GetTickCount64() < g_suppress_until_ms) return;
+static void snip_worker_watch_focus(SnipWorker *w, IUIAutomationElement *candidate) {
+    if (!w->uia || !switchblade_mac_ax_is_trusted()) {
+        snip_worker_unwatch(w);
+        return;
+    }
+    // Check the foreground window before calling into UIA so we never poke our own UI thread
+    // (WM_GETOBJECT) or force unsupported apps / password managers to build accessibility trees.
     HWND fg = GetForegroundWindow();
-    if (!fg) return;
-    DWORD fg_pid = 0u;
-    GetWindowThreadProcessId(fg, &fg_pid);
-    if (fg_pid != (DWORD)pid) return;
+    DWORD fg_pid = snip_window_app_pid(fg);
+    if (!fg || fg_pid == 0u || fg_pid == GetCurrentProcessId()) {
+        snip_worker_unwatch(w);
+        return;
+    }
+    char exe[512];
+    if (!snip_exe_for_pid(fg_pid, exe, sizeof(exe)) || snip_exe_class(exe) != SNIP_EXE_SUPPORTED) {
+        snip_worker_unwatch(w);
+        return;
+    }
+
+    IUIAutomationElement *el = NULL;
+    if (candidate) {
+        el = candidate;
+        IUIAutomationElement_AddRef(el);
+    } else if (FAILED(IUIAutomation_GetFocusedElement(w->uia, &el)) || !el) {
+        snip_worker_unwatch(w);
+        return;
+    }
+
+    int pid = 0;
+    if (FAILED(IUIAutomationElement_get_CurrentProcessId(el, &pid)) || pid <= 0 ||
+        (DWORD)pid == GetCurrentProcessId() || (DWORD)pid != fg_pid) {
+        IUIAutomationElement_Release(el);
+        snip_worker_unwatch(w);
+        return;
+    }
+    BOOL is_password = TRUE;
+    if (FAILED(IUIAutomationElement_get_CurrentIsPassword(el, &is_password)) || is_password) {
+        IUIAutomationElement_Release(el);
+        snip_worker_unwatch(w);
+        return;
+    }
+    CONTROLTYPEID control_type = 0;
+    if (FAILED(IUIAutomationElement_get_CurrentControlType(el, &control_type)) ||
+        (control_type != SNIP_UIA_EDIT_CONTROL_TYPE_ID && control_type != SNIP_UIA_DOCUMENT_CONTROL_TYPE_ID)) {
+        IUIAutomationElement_Release(el);
+        snip_worker_unwatch(w);
+        return;
+    }
+
+    if (w->watched) {
+        BOOL same = FALSE;
+        if (SUCCEEDED(IUIAutomation_CompareElements(w->uia, w->watched, el, &same)) && same) {
+            IUIAutomationElement_Release(el);
+            return;
+        }
+    }
+
+    snip_worker_unwatch(w);
+    HRESULT hr_text = IUIAutomation_AddAutomationEventHandler(
+        w->uia, SNIP_UIA_TEXT_CHANGED_EVENT_ID, el, TreeScope_Element, NULL,
+        (IUIAutomationEventHandler *)&g_text_handler);
+    PROPERTYID props[1] = { SNIP_UIA_VALUE_PROPERTY_ID };
+    HRESULT hr_prop = IUIAutomation_AddPropertyChangedEventHandlerNativeArray(
+        w->uia, el, TreeScope_Element, NULL,
+        (IUIAutomationPropertyChangedEventHandler *)&g_prop_handler, props, 1);
+    if (SUCCEEDED(hr_text) || SUCCEEDED(hr_prop)) {
+        w->watched = el;
+        w->watched_text = SUCCEEDED(hr_text);
+        w->watched_prop = SUCCEEDED(hr_prop);
+    } else {
+        IUIAutomationElement_Release(el);
+    }
+}
+
+static void snip_worker_match(SnipWorker *w) {
+    snip_worker_publish_clear(w);
+    if (!w->uia || !w->rules || !w->rules->count) return;
+    if (!switchblade_mac_ax_is_trusted() || GetTickCount64() < w->suppress_until_ms) return;
+
+    HWND fg = GetForegroundWindow();
+    DWORD fg_pid = snip_window_app_pid(fg);
+    if (!fg || fg_pid == 0u || fg_pid == GetCurrentProcessId()) return;
 
     char exe[512];
-    if (!snip_exe_for_pid((DWORD)pid, exe, sizeof(exe))) return;
+    if (!snip_exe_for_pid(fg_pid, exe, sizeof(exe))) return;
     if (snip_exe_class(exe) != SNIP_EXE_SUPPORTED) return;
 
     IUIAutomationElement *focus = NULL;
-    if (FAILED(IUIAutomation_GetFocusedElement(g_uia, &focus)) || !focus) return;
+    if (FAILED(IUIAutomation_GetFocusedElement(w->uia, &focus)) || !focus) return;
     int fpid = 0;
-    if (FAILED(IUIAutomationElement_get_CurrentProcessId(focus, &fpid)) || fpid != pid) {
+    if (FAILED(IUIAutomationElement_get_CurrentProcessId(focus, &fpid)) || fpid <= 0 || (DWORD)fpid != fg_pid) {
         IUIAutomationElement_Release(focus);
         return;
     }
 
-    BOOL is_password = FALSE;
+    BOOL is_password = TRUE;
     if (FAILED(IUIAutomationElement_get_CurrentIsPassword(focus, &is_password)) || is_password) {
         IUIAutomationElement_Release(focus);
         return;
@@ -695,14 +960,14 @@ static void snip_match_change(int pid) {
     uint32_t tail_len = 0u;
     bool boundary_known = false;
     bool read_ok = snip_selection_tail(tp, tail, (uint32_t)(sizeof(tail) / sizeof(tail[0])), &tail_len, &boundary_known);
-    if (read_ok && snip_self_matches(focus, (DWORD)pid, tail, tail_len)) {
+    if (read_ok && snip_self_matches(w, focus, fg_pid, tail, tail_len)) {
         IUIAutomationTextPattern_Release(tp);
         IUIAutomationElement_Release(focus);
         return;
     }
     if (read_ok) {
-        const SnipRule *rule = snip_find_rule(tail, tail_len, boundary_known);
-        if (rule && snip_pending_store(rule, focus, tp, (DWORD)pid, fg, multiline)) {
+        const SnipRule *rule = snip_find_rule(w->rules, tail, tail_len, boundary_known);
+        if (rule && snip_worker_pending_store(w, rule, focus, tp, fg_pid, fg, multiline)) {
             focus = NULL;
             tp = NULL;
         }
@@ -710,6 +975,124 @@ static void snip_match_change(int pid) {
     if (tp) IUIAutomationTextPattern_Release(tp);
     if (focus) IUIAutomationElement_Release(focus);
 }
+
+static void snip_worker_apply(SnipWorker *w, const SnipApplyReq *req) {
+    if (!w->pending.active || w->pending.seq != req->seq) return;
+    if (snip_candidate_stale(w->pending.at_ms, w->pending.pid, w->pending.target)) {
+        snip_worker_pending_clear(w);
+        return;
+    }
+    if (req->text_len > SNIP_AUTOEXPAND_MAX || req->cursor_back > SNIP_CURSOR_MAX ||
+        !snip_text_supported((const char *)req->text, (size_t)req->text_len, w->pending.multiline)) {
+        snip_worker_pending_clear(w);
+        return;
+    }
+
+    DWORD pid = w->pending.pid;
+    HWND target = w->pending.target;
+    IUIAutomationElement *current = NULL;
+    if (FAILED(IUIAutomation_GetFocusedElement(w->uia, &current)) || !current) {
+        snip_worker_pending_clear(w);
+        return;
+    }
+    BOOL same = FALSE;
+    HRESULT hr = IUIAutomation_CompareElements(w->uia, w->pending.focus, current, &same);
+    IUIAutomationElement_Release(current);
+    if (FAILED(hr) || !same) {
+        snip_worker_pending_clear(w);
+        return;
+    }
+    wchar_t tail[SNIP_SCAN_MAX_UTF16 + 1u];
+    uint32_t tail_len = 0u;
+    bool boundary_known = false;
+    if (!snip_selection_tail(w->pending.tp, tail, (uint32_t)(sizeof(tail) / sizeof(tail[0])), &tail_len, &boundary_known) ||
+        !snip_tail_matches(tail, tail_len, w->pending.kw, w->pending.kw_len, boundary_known)) {
+        snip_worker_pending_clear(w);
+        return;
+    }
+    uint64_t pre_hash = snip_hash_wchars(tail, tail_len);
+    uint32_t pre_len = tail_len;
+
+    w->suppress_until_ms = GetTickCount64() + SNIP_SUPPRESS_MS;
+    bool edited = snip_select_keyword(w->pending.tp, w->pending.kw_len);
+    if (edited) edited = snip_release_modifiers(pid, target);
+    if (edited) {
+        edited = req->text_len > 0u
+            ? snip_type_utf8(req->text, req->text_len, pid, target)
+            : snip_delete_selection(pid, target);
+    }
+    if (edited && req->cursor_back > 0u && snip_worker_sleep(20u)) {
+        (void)snip_left_arrows(pid, target, req->cursor_back);
+    }
+    if (edited) snip_self_arm_from_current(w, pid, target, pre_hash, pre_len);
+    snip_worker_pending_clear(w);
+}
+
+// UIA delivers callbacks on its own MTA threads. Never query UIA, add/remove handlers, or block on
+// worker operations here; just enqueue and wake the dedicated worker thread.
+static void snip_on_focus(IUIAutomationElement *sender) {
+    if (sender) IUIAutomationElement_AddRef(sender);
+    IUIAutomationElement *old = NULL;
+    bool wake = false;
+    AcquireSRWLockExclusive(&g_lock);
+    if (!g_stopping && g_host != 0u) {
+        old = g_focus_next;
+        g_focus_next = sender;
+        g_focus_dirty = true;
+        sender = NULL;
+        wake = true;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (old) IUIAutomationElement_Release(old);
+    if (sender) IUIAutomationElement_Release(sender);
+    if (wake) WakeConditionVariable(&g_cv);
+}
+
+static void snip_on_change(void) {
+    bool wake = false;
+    AcquireSRWLockExclusive(&g_lock);
+    if (!g_stopping && g_host != 0u) {
+        g_change_dirty = true;
+        wake = true;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (wake) WakeConditionVariable(&g_cv);
+}
+
+static HRESULT STDMETHODCALLTYPE snip_focus_QueryInterface(IUIAutomationFocusChangedEventHandler *This, REFIID riid, void **ppv) {
+    (void)This;
+    if (!ppv) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IUIAutomationFocusChangedEventHandler)) {
+        InterlockedIncrement(&g_focus_handler.refs);
+        *ppv = &g_focus_handler;
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE snip_focus_AddRef(IUIAutomationFocusChangedEventHandler *This) {
+    (void)This;
+    return (ULONG)InterlockedIncrement(&g_focus_handler.refs);
+}
+
+static ULONG STDMETHODCALLTYPE snip_focus_Release(IUIAutomationFocusChangedEventHandler *This) {
+    (void)This;
+    return (ULONG)InterlockedDecrement(&g_focus_handler.refs);
+}
+
+static HRESULT STDMETHODCALLTYPE snip_focus_HandleFocusChangedEvent(IUIAutomationFocusChangedEventHandler *This, IUIAutomationElement *sender) {
+    (void)This;
+    snip_on_focus(sender);
+    return S_OK;
+}
+
+static IUIAutomationFocusChangedEventHandlerVtbl SNIP_FOCUS_VTBL = {
+    snip_focus_QueryInterface,
+    snip_focus_AddRef,
+    snip_focus_Release,
+    snip_focus_HandleFocusChangedEvent,
+};
 
 static HRESULT STDMETHODCALLTYPE snip_text_QueryInterface(IUIAutomationEventHandler *This, REFIID riid, void **ppv) {
     (void)This;
@@ -735,12 +1118,13 @@ static ULONG STDMETHODCALLTYPE snip_text_Release(IUIAutomationEventHandler *This
 
 static HRESULT STDMETHODCALLTYPE snip_text_HandleAutomationEvent(IUIAutomationEventHandler *This, IUIAutomationElement *sender, EVENTID eventId) {
     (void)This;
+    (void)sender;
     (void)eventId;
-    snip_on_change(sender);
+    snip_on_change();
     return S_OK;
 }
 
-static const IUIAutomationEventHandlerVtbl SNIP_TEXT_VTBL = {
+static IUIAutomationEventHandlerVtbl SNIP_TEXT_VTBL = {
     snip_text_QueryInterface,
     snip_text_AddRef,
     snip_text_Release,
@@ -771,83 +1155,235 @@ static ULONG STDMETHODCALLTYPE snip_prop_Release(IUIAutomationPropertyChangedEve
 
 static HRESULT STDMETHODCALLTYPE snip_prop_HandlePropertyChangedEvent(IUIAutomationPropertyChangedEventHandler *This, IUIAutomationElement *sender, PROPERTYID propertyId, VARIANT newValue) {
     (void)This;
+    (void)sender;
     (void)propertyId;
     (void)newValue;
-    snip_on_change(sender);
+    snip_on_change();
     return S_OK;
 }
 
-static const IUIAutomationPropertyChangedEventHandlerVtbl SNIP_PROP_VTBL = {
+static IUIAutomationPropertyChangedEventHandlerVtbl SNIP_PROP_VTBL = {
     snip_prop_QueryInterface,
     snip_prop_AddRef,
     snip_prop_Release,
     snip_prop_HandlePropertyChangedEvent,
 };
 
-static bool snip_register(void) {
-    if (g_uia) return true;
-    if (snip_headless() || !switchblade_mac_ax_is_trusted()) return false;
-    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    if (hr != S_OK && hr != S_FALSE) return false;
-    g_com_init = true;
-
-    hr = CoCreateInstance(&CLSID_CUIAutomation, NULL, CLSCTX_INPROC_SERVER, &IID_IUIAutomation, (void **)&g_uia);
-    if (FAILED(hr) || !g_uia) {
-        g_uia = NULL;
-        return false;
+static IUIAutomation *snip_create_uia(void) {
+    IUIAutomation *uia = NULL;
+    IUIAutomation2 *uia2 = NULL;
+    HRESULT hr = CoCreateInstance(&CLSID_CUIAutomation8, NULL, CLSCTX_INPROC_SERVER,
+                                  &IID_IUIAutomation2, (void **)&uia2);
+    if (SUCCEEDED(hr) && uia2) {
+        (void)IUIAutomation2_put_ConnectionTimeout(uia2, SNIP_UIA_TIMEOUT_MS);
+        (void)IUIAutomation2_put_TransactionTimeout(uia2, SNIP_UIA_TIMEOUT_MS);
+        hr = IUIAutomation2_QueryInterface(uia2, &IID_IUIAutomation, (void **)&uia);
+        IUIAutomation2_Release(uia2);
+        if (FAILED(hr)) uia = NULL;
     }
-    if (FAILED(IUIAutomation_GetRootElement(g_uia, &g_root)) || !g_root) return false;
+    if (!uia) {
+        hr = CoCreateInstance(&CLSID_CUIAutomation, NULL, CLSCTX_INPROC_SERVER,
+                              &IID_IUIAutomation, (void **)&uia);
+        if (FAILED(hr)) uia = NULL;
+    }
+    return uia;
+}
 
-    g_text_handler.lpVtbl = (IUIAutomationEventHandlerVtbl *)&SNIP_TEXT_VTBL;
-    g_text_handler.refs = 1;
-    g_prop_handler.lpVtbl = (IUIAutomationPropertyChangedEventHandlerVtbl *)&SNIP_PROP_VTBL;
-    g_prop_handler.refs = 1;
+static DWORD WINAPI snip_worker_main(LPVOID arg) {
+    (void)arg;
+    SnipWorker w;
+    memset(&w, 0, sizeof(w));
 
-    hr = IUIAutomation_AddAutomationEventHandler(g_uia, SNIP_UIA_TEXT_CHANGED_EVENT_ID, g_root,
-                                                 TreeScope_Subtree, NULL,
-                                                 (IUIAutomationEventHandler *)&g_text_handler);
-    if (FAILED(hr)) return false;
-    PROPERTYID props[1] = { SNIP_UIA_VALUE_PROPERTY_ID };
-    hr = IUIAutomation_AddPropertyChangedEventHandlerNativeArray(g_uia, g_root, TreeScope_Subtree, NULL,
-                                                                   (IUIAutomationPropertyChangedEventHandler *)&g_prop_handler,
-                                                                   props, 1);
-    return SUCCEEDED(hr);
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    bool com_init = (hr == S_OK || hr == S_FALSE);
+    if (!com_init) goto done;
+
+    w.uia = snip_create_uia();
+    if (!w.uia) goto done;
+
+    hr = IUIAutomation_AddFocusChangedEventHandler(
+        w.uia, NULL, (IUIAutomationFocusChangedEventHandler *)&g_focus_handler);
+    if (FAILED(hr)) goto done;
+
+    for (;;) {
+        SnipRuleSet *new_rules = NULL;
+        bool has_rules = false;
+        SnipApplyReq apply_req;
+        memset(&apply_req, 0, sizeof(apply_req));
+        IUIAutomationElement *focus_el = NULL;
+        bool has_focus = false;
+        bool has_change = false;
+
+        AcquireSRWLockExclusive(&g_lock);
+        while (!g_stopping && !g_rules_dirty && !g_apply.active && !g_focus_dirty && !g_change_dirty) {
+            (void)SleepConditionVariableSRW(&g_cv, &g_lock, INFINITE, 0u);
+        }
+        if (g_stopping) {
+            ReleaseSRWLockExclusive(&g_lock);
+            break;
+        }
+        if (g_rules_dirty) {
+            new_rules = g_rules_next;
+            g_rules_next = NULL;
+            g_rules_dirty = false;
+            has_rules = true;
+        }
+        if (g_apply.active) {
+            apply_req = g_apply;
+            memset(&g_apply, 0, sizeof(g_apply));
+        }
+        if (g_focus_dirty) {
+            focus_el = g_focus_next;
+            g_focus_next = NULL;
+            g_focus_dirty = false;
+            has_focus = true;
+        }
+        if (g_change_dirty) {
+            g_change_dirty = false;
+            has_change = true;
+        }
+        ReleaseSRWLockExclusive(&g_lock);
+
+        if (has_rules) {
+            snip_free_rules(w.rules);
+            w.rules = new_rules;
+            snip_worker_pending_clear(&w);
+            snip_self_clear(&w);
+        }
+        if (apply_req.active) {
+            snip_worker_apply(&w, &apply_req);
+            free(apply_req.text);
+        }
+        if (has_focus) {
+            snip_worker_watch_focus(&w, focus_el);
+            if (focus_el) IUIAutomationElement_Release(focus_el);
+        }
+        if (has_change) {
+            snip_worker_match(&w);
+        }
+    }
+
+done:
+    snip_worker_unwatch(&w);
+    if (w.uia) (void)IUIAutomation_RemoveAllEventHandlers(w.uia);
+    snip_worker_pending_clear(&w);
+    snip_self_clear(&w);
+
+    AcquireSRWLockExclusive(&g_lock);
+    IUIAutomationElement *leftover_focus = g_focus_next;
+    g_focus_next = NULL;
+    g_focus_dirty = false;
+    SnipRuleSet *leftover_rules = g_rules_next;
+    g_rules_next = NULL;
+    g_rules_dirty = false;
+    char *leftover_tpl = snip_pending_ui_take_clear_locked();
+    uint8_t *leftover_apply = snip_apply_take_clear_locked();
+    g_change_dirty = false;
+    g_worker_exited = true;
+    ReleaseSRWLockExclusive(&g_lock);
+
+    if (leftover_focus) IUIAutomationElement_Release(leftover_focus);
+    snip_free_rules(leftover_rules);
+    free(leftover_tpl);
+    free(leftover_apply);
+    snip_free_rules(w.rules);
+
+    if (w.uia) IUIAutomation_Release(w.uia);
+    if (com_init) CoUninitialize();
+    return 0u;
+}
+
+static void snip_stop_wait(DWORD timeout_ms) {
+    AcquireSRWLockExclusive(&g_lock);
+    g_host = 0u;
+    g_stopping = true;
+    SnipRuleSet *old_rules = g_rules_next;
+    g_rules_next = NULL;
+    g_rules_dirty = false;
+    char *old_tpl = snip_pending_ui_take_clear_locked();
+    uint8_t *old_apply = snip_apply_take_clear_locked();
+    g_change_dirty = false;
+    HANDLE th = g_worker;
+    g_worker = NULL;
+    ReleaseSRWLockExclusive(&g_lock);
+
+    WakeAllConditionVariable(&g_cv);
+    snip_free_rules(old_rules);
+    free(old_tpl);
+    free(old_apply);
+
+    bool exited = true;
+    if (th) {
+        if (GetThreadId(th) == GetCurrentThreadId()) {
+            exited = false;
+        } else {
+            exited = (WaitForSingleObject(th, timeout_ms) == WAIT_OBJECT_0);
+        }
+        CloseHandle(th);
+    }
+
+    // Leave g_stopping set if the worker is still alive (self-call or bounded wait timeout).
+    if (exited) {
+        AcquireSRWLockExclusive(&g_lock);
+        if (!g_worker) {
+            g_stopping = false;
+            g_worker_exited = false;
+        }
+        ReleaseSRWLockExclusive(&g_lock);
+    }
 }
 
 static void snip_stop(void) {
-    InterlockedExchange64(&g_host, 0);
-    InterlockedExchange(&g_changed_pid, 0);
-    snip_pending_clear();
-    snip_self_clear();
-    if (g_uia) {
-        (void)IUIAutomation_RemoveAllEventHandlers(g_uia);
-        if (g_root) {
-            IUIAutomationElement_Release(g_root);
-            g_root = NULL;
-        }
-        IUIAutomation_Release(g_uia);
-        g_uia = NULL;
-    }
-    if (g_com_init) {
-        CoUninitialize();
-        g_com_init = false;
-    }
-    snip_free_rules(g_rules);
-    g_rules = NULL;
-    g_suppress_until_ms = 0u;
+    snip_stop_wait(INFINITE);
 }
 
-// The Blood side asks for the matched template only after a wake event; the keyword length header
+static void snip_atexit(void) {
+    snip_stop_wait(750u);
+}
+
+static BOOL CALLBACK snip_init_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    g_focus_handler.lpVtbl = &SNIP_FOCUS_VTBL;
+    g_focus_handler.refs = 1;
+    g_text_handler.lpVtbl = &SNIP_TEXT_VTBL;
+    g_text_handler.refs = 1;
+    g_prop_handler.lpVtbl = &SNIP_PROP_VTBL;
+    g_prop_handler.refs = 1;
+    (void)atexit(snip_atexit);
+    return TRUE;
+}
+
+static void snip_ensure_init(void) {
+    (void)InitOnceExecuteOnce(&g_init_once, snip_init_once_cb, NULL, NULL);
+}
+
+// The Blood side asks for the matched template after a wake event; the keyword length header
 // tells it how many units the native apply step will replace.
 uint64_t switchblade_mac_snippets_pending(uint64_t host) {
-    if (!host || (LONG64)host != InterlockedCompareExchange64(&g_host, 0, 0) || !snip_owner_thread()) return 0u;
-    int pid = InterlockedExchange(&g_changed_pid, 0);
-    if (!pid) return 0u;
-    snip_pending_clear();
-    snip_match_change(pid);
-    if (!g_pending.active) return 0u;
-    if (snip_pending_stale()) {
-        snip_pending_clear();
+    if (!host || !snip_owner_thread()) return 0u;
+    uint64_t seq = 0u;
+    uint64_t at_ms = 0u;
+    DWORD pid = 0u;
+    HWND target = NULL;
+    AcquireSRWLockExclusive(&g_lock);
+    bool ready = (g_host == host && g_pending.active && !g_pending.taken);
+    if (ready) {
+        seq = g_pending.seq;
+        at_ms = g_pending.at_ms;
+        pid = g_pending.pid;
+        target = g_pending.target;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (!ready) return 0u;
+
+    if (snip_candidate_stale(at_ms, pid, target)) {
+        char *old_tpl = NULL;
+        AcquireSRWLockExclusive(&g_lock);
+        if (g_pending.active && g_pending.seq == seq) old_tpl = snip_pending_ui_take_clear_locked();
+        ReleaseSRWLockExclusive(&g_lock);
+        free(old_tpl);
         return 0u;
     }
     return 1u;
@@ -855,94 +1391,176 @@ uint64_t switchblade_mac_snippets_pending(uint64_t host) {
 
 uint64_t switchblade_mac_snippets_take(uint64_t host, uint8_t *buf, uint64_t cap) {
     (void)host;
-    if (!buf || cap == 0u || snip_pending_stale()) {
-        snip_pending_clear();
+    if (!buf || cap == 0u) {
+        AcquireSRWLockExclusive(&g_lock);
+        char *old_tpl = snip_pending_ui_take_clear_locked();
+        ReleaseSRWLockExclusive(&g_lock);
+        free(old_tpl);
         return 0u;
     }
-    char hdr[4];
-    int hlen = 0;
-    if (g_pending.kw_len >= 10u) hdr[hlen++] = (char)('0' + (g_pending.kw_len / 10u) % 10u);
-    hdr[hlen++] = (char)('0' + g_pending.kw_len % 10u);
-    uint64_t need = (uint64_t)hlen + 1u + (uint64_t)g_pending.tpl_len;
-    if (need > cap) {
-        snip_pending_clear();
+
+    uint64_t seq = 0u;
+    uint64_t at_ms = 0u;
+    DWORD pid = 0u;
+    HWND target = NULL;
+    uint64_t need = 0u;
+    char *old_tpl = NULL;
+
+    AcquireSRWLockExclusive(&g_lock);
+    if (g_pending.active && !g_pending.taken) {
+        char hdr[4];
+        int hlen = 0;
+        if (g_pending.kw_len >= 10u) hdr[hlen++] = (char)('0' + (g_pending.kw_len / 10u) % 10u);
+        hdr[hlen++] = (char)('0' + g_pending.kw_len % 10u);
+        uint64_t total = (uint64_t)hlen + 1u + (uint64_t)g_pending.tpl_len;
+        if (total > cap) {
+            old_tpl = snip_pending_ui_take_clear_locked();
+        } else {
+            memcpy(buf, hdr, (size_t)hlen);
+            buf[hlen] = '\n';
+            if (g_pending.tpl_len > 0u) memcpy(buf + hlen + 1, g_pending.tpl, g_pending.tpl_len);
+            g_pending.taken = true;
+            seq = g_pending.seq;
+            at_ms = g_pending.at_ms;
+            pid = g_pending.pid;
+            target = g_pending.target;
+            need = total;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    free(old_tpl);
+
+    if (need == 0u) return 0u;
+    if (snip_candidate_stale(at_ms, pid, target)) {
+        AcquireSRWLockExclusive(&g_lock);
+        old_tpl = (g_pending.active && g_pending.seq == seq) ? snip_pending_ui_take_clear_locked() : NULL;
+        ReleaseSRWLockExclusive(&g_lock);
+        free(old_tpl);
         return 0u;
     }
-    memcpy(buf, hdr, (size_t)hlen);
-    buf[hlen] = '\n';
-    if (g_pending.tpl_len > 0u) memcpy(buf + hlen + 1, g_pending.tpl, g_pending.tpl_len);
     return need;
 }
 
 uint64_t switchblade_mac_snippets_apply(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t cursor_back) {
     (void)host;
-    if (!g_pending.active || g_applying) return 0u;
-    if (!switchblade_mac_ax_is_trusted() || snip_pending_stale()) {
-        snip_pending_clear();
-        return 0u;
+    uint64_t seq = 0u;
+    uint64_t at_ms = 0u;
+    DWORD pid = 0u;
+    HWND target = NULL;
+    bool multiline = false;
+    char *old_tpl = NULL;
+
+    AcquireSRWLockExclusive(&g_lock);
+    bool have = (g_pending.active && g_pending.taken && !g_stopping && g_worker != NULL && !g_worker_exited);
+    if (have) {
+        seq = g_pending.seq;
+        at_ms = g_pending.at_ms;
+        pid = g_pending.pid;
+        target = g_pending.target;
+        multiline = g_pending.multiline;
     }
+    if (g_pending.taken) old_tpl = snip_pending_ui_take_clear_locked();
+    ReleaseSRWLockExclusive(&g_lock);
+    free(old_tpl);
+
+    if (!have || snip_candidate_stale(at_ms, pid, target)) return 0u;
     // Refuse before touching the selection: Tabs/C0 controls would act as focus/submit shortcuts,
     // and a line break in a single-line field could submit a message or form.
     if (text_len > SNIP_AUTOEXPAND_MAX || cursor_back > SNIP_CURSOR_MAX ||
-        !snip_text_supported((const char *)text, (size_t)text_len, g_pending.multiline)) {
-        snip_pending_clear();
+        !snip_text_supported((const char *)text, (size_t)text_len, multiline)) {
         return 0u;
     }
-    DWORD pid = g_pending.pid;
-    HWND target = g_pending.target;
-    IUIAutomationElement *current = NULL;
-    if (FAILED(IUIAutomation_GetFocusedElement(g_uia, &current)) || !current) {
-        snip_pending_clear();
-        return 0u;
-    }
-    BOOL same = FALSE;
-    HRESULT hr = IUIAutomation_CompareElements(g_uia, g_pending.focus, current, &same);
-    IUIAutomationElement_Release(current);
-    if (FAILED(hr) || !same) {
-        snip_pending_clear();
-        return 0u;
-    }
-    wchar_t tail[SNIP_SCAN_MAX_UTF16 + 1u];
-    uint32_t tail_len = 0u;
-    bool boundary_known = false;
-    if (!snip_selection_tail(g_pending.tp, tail, (uint32_t)(sizeof(tail) / sizeof(tail[0])), &tail_len, &boundary_known) ||
-        !snip_tail_matches(tail, tail_len, g_pending.kw, g_pending.kw_len, boundary_known)) {
-        snip_pending_clear();
-        return 0u;
-    }
-    uint64_t pre_hash = snip_hash_wchars(tail, tail_len);
-    uint32_t pre_len = tail_len;
 
-    g_applying = true;
-    g_suppress_until_ms = GetTickCount64() + SNIP_SUPPRESS_MS;
-    bool edited = snip_select_keyword(g_pending.tp, g_pending.kw_len);
-    if (edited) {
-        edited = text_len > 0u ? snip_type_utf8(text, text_len, pid, target) : snip_delete_selection(pid, target);
+    uint8_t *copy = NULL;
+    if (text_len > 0u) {
+        copy = (uint8_t *)malloc((size_t)text_len);
+        if (!copy) return 0u;
+        memcpy(copy, text, (size_t)text_len);
     }
-    if (edited && cursor_back > 0u) {
-        Sleep(20);
-        (void)snip_left_arrows(pid, target, cursor_back);
+
+    uint8_t *old_apply = NULL;
+    bool queued = false;
+    AcquireSRWLockExclusive(&g_lock);
+    if (!g_stopping && g_worker != NULL && !g_worker_exited) {
+        old_apply = snip_apply_take_clear_locked();
+        g_apply.active = true;
+        g_apply.seq = seq;
+        g_apply.text = copy;
+        g_apply.text_len = text_len;
+        g_apply.cursor_back = cursor_back;
+        copy = NULL;
+        queued = true;
     }
-    g_applying = false;
-    if (edited) snip_self_arm_from_current(pid, target, pre_hash, pre_len);
-    snip_pending_clear();
-    return edited ? 1u : 0u;
+    ReleaseSRWLockExclusive(&g_lock);
+    free(old_apply);
+    free(copy);
+    if (!queued) return 0u;
+    WakeConditionVariable(&g_cv);
+    return 1u;
 }
 
 uint64_t switchblade_mac_snippets_sync(uint64_t host, const uint8_t *tsv, uint64_t tsv_len) {
     if (host == 0u || !snip_owner_thread()) return 0u;
-    snip_stop();
-    InterlockedExchange64(&g_host, (LONG64)host);
-    if (!tsv || tsv_len == 0u || snip_headless()) return 0u;
-    SnipRuleSet *set = snip_parse_rules(tsv, tsv_len);
-    if (!set || set->count == 0u) {
-        snip_free_rules(set);
-        return 0u;
-    }
-    g_rules = set;
-    if (!snip_register()) {
+    if (!tsv || tsv_len == 0u || snip_headless() || !switchblade_mac_ax_is_trusted()) {
         snip_stop();
         return 0u;
     }
-    return (uint64_t)set->count;
+    SnipRuleSet *set = snip_parse_rules(tsv, tsv_len);
+    if (!set || set->count == 0u) {
+        snip_free_rules(set);
+        snip_stop();
+        return 0u;
+    }
+    uint64_t count = (uint64_t)set->count;
+    snip_ensure_init();
+
+    // Reap a worker that exited early (for example if UIA initialization failed).
+    HANDLE dead = NULL;
+    AcquireSRWLockExclusive(&g_lock);
+    if (g_worker && g_worker_exited) {
+        dead = g_worker;
+        g_worker = NULL;
+        g_worker_exited = false;
+        g_stopping = false;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (dead) {
+        (void)WaitForSingleObject(dead, INFINITE);
+        CloseHandle(dead);
+    }
+
+    SnipRuleSet *old_rules = NULL;
+    char *old_tpl = NULL;
+    uint8_t *old_apply = NULL;
+    bool need_start = false;
+    AcquireSRWLockExclusive(&g_lock);
+    g_host = host;
+    g_stopping = false;
+    old_rules = g_rules_next;
+    g_rules_next = set;
+    g_rules_dirty = true;
+    old_tpl = snip_pending_ui_take_clear_locked();
+    old_apply = snip_apply_take_clear_locked();
+    if (!g_worker) {
+        g_focus_dirty = true;
+        need_start = true;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    snip_free_rules(old_rules);
+    free(old_tpl);
+    free(old_apply);
+
+    if (need_start) {
+        HANDLE th = CreateThread(NULL, 0u, snip_worker_main, NULL, 0u, NULL);
+        if (!th) {
+            snip_stop();
+            return 0u;
+        }
+        AcquireSRWLockExclusive(&g_lock);
+        g_worker = th;
+        ReleaseSRWLockExclusive(&g_lock);
+    } else {
+        WakeConditionVariable(&g_cv);
+    }
+    return count;
 }

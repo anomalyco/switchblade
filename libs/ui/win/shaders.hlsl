@@ -80,6 +80,16 @@ cbuffer DrawCB : register(b1) {
     uint draw_pad;
 };
 
+cbuffer FrostCB : register(b2) {
+    float4 frost_rect;
+    float2 frost_viewport_pt;
+    float  frost_radius;
+    float  frost_alpha;
+    float  frost_scale;
+    uint   frost_squircle;
+    float2 frost_step; // texel_step for blur_fs; pad (0, 0) for frosted/scroll passes
+};
+
 StructuredBuffer<QuadInst>   quads   : register(t0);
 StructuredBuffer<TriInst>    tris    : register(t1);
 StructuredBuffer<GlyphInst>  glyphs  : register(t2);
@@ -102,6 +112,20 @@ float4 unpack_f16x4(uint2 v) {
         f16tof32(v.x & 0xFFFFu), f16tof32(v.x >> 16),
         f16tof32(v.y & 0xFFFFu), f16tof32(v.y >> 16)
     );
+}
+
+// QuadInst, TriInst, and StrokeInst colors carry premultiplied linear Display P3
+// (matching macOS's Display P3 layer and src/ui/ui_helpers.blood). Convert into
+// the Windows sRGB target's linear sRGB gamut via the inverse CSS Color 4 D65
+// 3x3 matrix; clamping to [0, a] preserves premultiplied alpha bounds.
+float4 p3_to_srgb_premul(float4 c) {
+    float3 s = float3(
+         1.2249401 * c.r - 0.2249401 * c.g,
+        -0.0420570 * c.r + 1.0420570 * c.g,
+        -0.0196376 * c.r - 0.0786361 * c.g + 1.0982737 * c.b
+    );
+    float a = max(c.a, 0.0);
+    return float4(clamp(s, float3(0.0, 0.0, 0.0), float3(a, a, a)), c.a);
 }
 
 float4 to_ndc(float2 pt) {
@@ -358,6 +382,7 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
         float3 premul = saturate(res.rgb * out_a + dith);
         return float4(premul, out_a);
     }
+    fill = p3_to_srgb_premul(fill);
     float rad = quad_corner_radius(p, r4);
     float max_rad = max(max(r4.x, r4.y), max(r4.z, r4.w));
     bool cont = (q.flags & 2u) != 0u;
@@ -385,8 +410,8 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
         float4 brd = unpack_f16x4(q.border);
         float side = 0.5 + 0.5 * slope.y / mag;
         float2 gain = lerp(brd.xz, brd.yw, side);
-        float4 key = unpack_f16x4(q.second_ink) * gain.x;
-        float4 lip = unpack_f16x4(q.shadow) * gain.y;
+        float4 key = p3_to_srgb_premul(unpack_f16x4(q.second_ink)) * gain.x;
+        float4 lip = p3_to_srgb_premul(unpack_f16x4(q.shadow)) * gain.y;
         float outer = saturate(-0.5 - px);
         float inside = saturate(0.5 - px - clamp(sc, 1.0, 2.0));
         float4 edge = key + base * (1.0 - key.a);
@@ -438,7 +463,7 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
         if (fill_cov <= 0.0005) { discard; }
         float4 rim = unpack_f16x4(q.border);
         float4 lit = unpack_f16x4(q.shadow);
-        float4 rim_ink = unpack_f16x4(q.second_ink);
+        float4 rim_ink = p3_to_srgb_premul(unpack_f16x4(q.second_ink));
         bool pill = (q.kind == 3u);
         float2 k = min(float2(max(max_rad * 1.25, 12.0), max(max_rad * 1.25, 12.0)), max(half_sz * 0.85, float2(2.0, 2.0)));
         float2 d_pos = max(half_sz - p, float2(0.0, 0.0));
@@ -493,7 +518,7 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
         float tx = saturate((inp.pt.x - q.rect.x) / max(q.rect.z, 1.0));
         float ty = saturate((inp.pt.y - q.rect.y) / max(q.rect.w, 1.0));
         float t = (gsh.x > 0.5) ? ty : tx;
-        float4 grad = lerp(fill, unpack_f16x4(q.second_ink), t);
+        float4 grad = lerp(fill, p3_to_srgb_premul(unpack_f16x4(q.second_ink)), t);
         float ra = 0.0;
         if (gb.x > 0.01 && gsh.y > 0.001) {
             float ring = saturate(fill_cov - saturate(0.5 - (d + gb.x) / (2.0 * aa)));
@@ -517,7 +542,7 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
     //    so outer AA is never double-counted, then composite once over the shadow.
     float4 bc = float4(0.0, 0.0, 0.0, 0.0);
     float bw = unpack_f16x4(q.border).x;
-    float4 ink = unpack_f16x4(q.second_ink);
+    float4 ink = p3_to_srgb_premul(unpack_f16x4(q.second_ink));
     if (bw > 0.01 && ink.w > 0.001) {
         float inner_cov = saturate(0.5 - (d + bw) / (2.0 * aa));
         bc = ink * saturate(fill_cov - inner_cov);
@@ -613,9 +638,9 @@ float4 tri_fs(QuadVOut inp) : SV_Target0 {
     float wc = cross2(e0, inp.pt - t.a) / area2;
     float3 w = max(float3(wa, 1.0 - wa - wc, wc), float3(0.0, 0.0, 0.0));
     w /= max(w.x + w.y + w.z, 1e-6);
-    float4 ink_a = unpack_f16x4(t.ink_a);
-    float4 ink_b = unpack_f16x4(t.ink_b);
-    float4 ink_c = unpack_f16x4(t.ink_c);
+    float4 ink_a = p3_to_srgb_premul(unpack_f16x4(t.ink_a));
+    float4 ink_b = p3_to_srgb_premul(unpack_f16x4(t.ink_b));
+    float4 ink_c = p3_to_srgb_premul(unpack_f16x4(t.ink_c));
     float4 col = (ink_a * w.x + ink_b * w.y + ink_c * w.z) * cov;
     if (col.a <= 0.0005) { discard; }
     if (!(all(ink_a == ink_b) && all(ink_a == ink_c))) {
@@ -850,6 +875,7 @@ float4 stroke_fs(StrokeVOut inp) : SV_Target0 {
         t = (sweep == 0.0) ? 0.0 : (rel / sweep);
         // Rounded-corner ring sector (matches Metal/WGSL when end_w.y > 0).
         if (s.end_w.y > 0.0) {
+            aa = 1.15 / max(scale, 1.0);
             if (abs(sweep) < 6.28318) {
                 float along = abs(rel - 0.5 * sweep);
                 along = min(along, 6.2831853 - along);
@@ -936,7 +962,7 @@ float4 stroke_fs(StrokeVOut inp) : SV_Target0 {
         float duty = (float)s.meta.y / 255.0;
         if (frac(t * len / period) > duty) { discard; }
     }
-    float4 ink = unpack_f16x4(s.ink);
+    float4 ink = p3_to_srgb_premul(unpack_f16x4(s.ink));
     float a = ink.a * cov * fade;
     if (a <= 0.0005) { discard; }
     float4 out_col = float4(ink.rgb * cov * fade, a);
@@ -1110,5 +1136,178 @@ GlyphCtFOut glyph_ct_fs(GlyphVOut inp) {
     // lin.rgb is already premultiplied by lin.a: lin.rgb * boosted == ink_lin * boosted * alpha.
     outf.color = float4(lin.rgb * boosted, 0.0);
     outf.mask = float4(lin.a * boosted, 1.0);
+    return outf;
+}
+
+// -----------------------------------------------------------------------------
+// Frosted backdrop & scroll-edge progressive blur (QUAD_FROST, matches Metal)
+// -----------------------------------------------------------------------------
+
+struct FullscreenVOut {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+static const float BLUR_WEIGHTS[5] = {
+    0.2270270270, 0.1945945946, 0.1216216216, 0.0540540541, 0.0162162162
+};
+
+FullscreenVOut fullscreen_vs(uint vid : SV_VertexID) {
+    float2 p = float2((float)((vid << 1u) & 2u), (float)(vid & 2u));
+    FullscreenVOut outv;
+    outv.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);
+    outv.uv = float2(p.x, 1.0 - p.y);
+    return outv;
+}
+
+// One direction of a 9-tap separable Gaussian on linear-premultiplied sRGB targets.
+float4 blur_fs(FullscreenVOut inp) : SV_Target0 {
+    float4 acc = image_tex.SampleLevel(image_samp, inp.uv, 0.0) * BLUR_WEIGHTS[0];
+    [unroll]
+    for (uint i = 1u; i < 5u; i++) {
+        float2 o = frost_step * (float)i;
+        acc += (image_tex.SampleLevel(image_samp, inp.uv + o, 0.0)
+              + image_tex.SampleLevel(image_samp, inp.uv - o, 0.0)) * BLUR_WEIGHTS[i];
+    }
+    return acc;
+}
+
+struct FrostedVOut {
+    float4 pos : SV_Position;
+    float2 pt  : TEXCOORD0;
+};
+
+// Dual-source output: SV_Target0 is frosted color at coverage k, SV_Target1.a carries
+// blurred alpha so alpha blends to lerp(dst.a, blurred.a, k) instead of saturating.
+struct FrostedFOut {
+    float4 color  : SV_Target0;
+    float4 source : SV_Target1;
+};
+
+FrostedVOut frosted_vs(uint vid : SV_VertexID) {
+    float2 lo = frost_rect.xy - float2(1.0, 1.0);
+    float2 hi = frost_rect.xy + frost_rect.zw + float2(1.0, 1.0);
+    float2 pt = lerp(lo, hi, unit_quad(vid));
+    float2 vp = max(frost_viewport_pt, float2(1.0, 1.0));
+    FrostedVOut outv;
+    outv.pos = float4((pt.x / vp.x) * 2.0 - 1.0, 1.0 - (pt.y / vp.y) * 2.0, 0.0, 1.0);
+    outv.pt = pt;
+    return outv;
+}
+
+float scroll_depth(float y) {
+    float t = saturate((y - frost_rect.y) / max(frost_rect.w, 1e-4));
+    return (((frost_squircle >> 1u) & 3u) == 2u) ? (1.0 - t) : t;
+}
+
+float4 scroll_filter(float2 pt, bool vertical) {
+    float2 vp = max(frost_viewport_pt, float2(1.0, 1.0));
+    float t = scroll_depth(pt.y);
+    bool chrome = frost_rect.w > 28.0;
+    float radius_pt = chrome ? (14.0 * smoothstep(0.0, 0.74, t))
+                             : (8.0 * smoothstep(0.0, 0.78, t));
+    uint sw, sh;
+    image_tex.GetDimensions(sw, sh);
+    float2 size = max(float2((float)sw, (float)sh), float2(1.0, 1.0));
+    float2 axis = vertical ? float2(0.0, 1.0) : float2(1.0, 0.0);
+    float radius = min(radius_pt * frost_alpha * dot(axis, size / vp), 128.0);
+    float2 uv = pt / vp;
+    float4 sum = image_tex.SampleLevel(image_samp, uv, 0.0);
+    if (radius <= 1.0) { return sum; }
+
+    // Read across the list boundary, never past a split or into the panel rim.
+    float2 lo = frost_rect.xy / vp + 0.5 / size;
+    float2 hi = (frost_rect.xy + frost_rect.zw) / vp - 0.5 / size;
+    if (chrome && vertical) {
+        lo.y = 8.0 / vp.y;
+        hi.y = 1.0 - lo.y;
+    }
+    hi = max(hi, lo);
+    // Compact bell (1 - x^2)^4 with paired bilinear taps on each side.
+    float weight = 1.0;
+    [loop]
+    for (float i = 1.0; i < radius; i += 2.0) {
+        float2 x = float2(i, i + 1.0) / radius;
+        float2 w = saturate(float2(1.0, 1.0) - x * x);
+        w *= w;
+        w *= w;
+        float pair = w.x + w.y;
+        float2 offset = axis * (i + w.y / max(pair, 1e-8)) / size;
+        sum += pair * (image_tex.SampleLevel(image_samp, clamp(uv + offset, lo, hi), 0.0)
+                     + image_tex.SampleLevel(image_samp, clamp(uv - offset, lo, hi), 0.0));
+        weight += 2.0 * pair;
+    }
+    return sum / weight;
+}
+
+float4 scroll_vertical_fs(FrostedVOut inp) : SV_Target0 {
+    return scroll_filter(inp.pt, true);
+}
+
+FrostedFOut frosted_fs(FrostedVOut inp) {
+    float2 vp = max(frost_viewport_pt, float2(1.0, 1.0));
+    float2 half_sz = frost_rect.zw * 0.5;
+    float2 p = inp.pt - (frost_rect.xy + half_sz);
+    float aa = 0.75 / max(frost_scale, 1.0);
+    uint grad_mode = (frost_squircle >> 1u) & 3u;
+    float d = ((frost_squircle & 8u) != 0u)
+        ? sdf_continuous(p, half_sz, frost_radius)
+        : sdf_rrect(p, half_sz, frost_radius, (frost_squircle & 1u) != 0u);
+    float cov = saturate(0.5 - d / (2.0 * aa));
+    if (grad_mode != 0u) {
+        float t = scroll_depth(inp.pt.y);
+        bool chrome = frost_rect.w > 28.0;
+        float2 side = float2(inp.pt.x - frost_rect.x, frost_rect.x + frost_rect.z - inp.pt.x);
+        float outer = chrome ? smoothstep(1.0, 6.0, (1.0 - t) * frost_rect.w) : 1.0;
+        float gk = cov * smoothstep(0.0, 8.0, min(side.x, side.y)) * outer;
+        if (chrome) {
+            float2 center = vp * 0.5;
+            float panel_d = sdf_continuous(inp.pt - center, max(center - float2(2.0, 2.0), float2(1.0, 1.0)), 20.0);
+            gk *= saturate(0.5 - panel_d / (2.0 * aa));
+        }
+        if (gk <= 0.0005) { discard; }
+        float4 b = scroll_filter(inp.pt, false);
+        float gutter_y = chrome ? (frost_rect.y + half_sz.y)
+                                : clamp(inp.pt.y, frost_rect.y + 0.5, max(frost_rect.y + frost_rect.w - 0.5, frost_rect.y + 0.5));
+        float2 gutter = float2(frost_rect.x + min(5.0, half_sz.x), gutter_y);
+        float4 glass = image_tex.SampleLevel(image_samp, gutter / vp, 0.0);
+        if (chrome) {
+            float transmission = pow(max(1.0 - smoothstep(0.0, 0.76, t), 0.0), 2.85);
+            float veil = (1.0 - transmission) * frost_alpha;
+            if (grad_mode == 2u) {
+                veil = lerp(veil, 1.0, smoothstep(0.20, 0.39, t));
+            }
+            b = lerp(b, glass, veil);
+        } else {
+            // Inset list (under filter chips or above an inline edge): dissolve
+            // into the gutter before the row reaches the scissor edge.
+            float transmission = pow(max(1.0 - smoothstep(0.0, 0.88, t), 0.0), 2.0);
+            float veil = (1.0 - transmission) * frost_alpha;
+            if (grad_mode == 2u) {
+                veil = lerp(veil, 1.0, smoothstep(0.58, 0.90, t));
+            }
+            b = lerp(b, glass, veil);
+        }
+        FrostedFOut outf;
+        outf.color = float4(b.rgb * gk, gk);
+        outf.source = float4(0.0, 0.0, 0.0, b.a);
+        return outf;
+    }
+    float k = cov * saturate(frost_alpha);
+    if (k <= 0.0005) { discard; }
+    float edge = exp(-max(-d, 0.0) / 5.0);
+    float2 across = p / max(half_sz, float2(1.0, 1.0));
+    float2 bent = inp.pt - across * (edge * 3.0);
+    float4 b = image_tex.SampleLevel(image_samp, bent / vp, 0.0);
+    // Linear sRGB (Rec. 709) luminance weights for the Windows sRGB render target.
+    float lum = dot(b.rgb, float3(0.2126, 0.7152, 0.0722));
+    float3 scattered = lerp(b.rgb, float3(lum, lum, lum), 0.28);
+    float top_t = saturate(1.0 - (inp.pt.y - frost_rect.y) / max(frost_rect.w, 1.0));
+    float frost_lift = (0.008 + 0.012 * top_t * top_t) * b.a;
+    float spec = edge * edge * (0.25 + 0.75 * saturate(-across.y)) * 0.06;
+    float3 frosted = scattered + float3(frost_lift + spec, frost_lift + spec, frost_lift + spec);
+    FrostedFOut outf;
+    outf.color = float4(frosted * k, k);
+    outf.source = float4(0.0, 0.0, 0.0, b.a);
     return outf;
 }

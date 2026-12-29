@@ -127,11 +127,17 @@ test "the Camera view's pills click where they draw: Snap up to the divider, Act
     assert !hit_test_camera_actions_btn(s.x + 40.0, mid_y, false) && hit_test_camera_actions_btn(idle.x, mid_y, false)
     assert !hit_test_camera_snap_btn(s.x + 10.0, s.y - 3.0) && !hit_test_camera_actions_btn(live.x + 10.0, s.y + s.h + 3.0, true)
 
-    assert cam_device_pill_rect(6).w == 154.0 && cam_device_pill_rect(15).w == 236.0 && cam_device_pill_rect(27).w == 290.0
     let d = cam_device_pill_rect(6)
+    let d15 = cam_device_pill_rect(15)
+    let d27 = cam_device_pill_rect(27)
+    if std.os.windows() {
+        assert d.w == 96.0 && d15.w > d.w && d27.w > d15.w && cam_device_pill_rect(40).w == 290.0
+    } else {
+        assert d.w == 154.0 && d15.w == 236.0 && d27.w == 290.0
+    }
     assert d.y == s.y && d.h == s.h && d.x == 14.0
     assert hit_test_camera_device_pill(d.x + d.w, mid_y, 6) && !hit_test_camera_device_pill(d.x + 200.0, mid_y, 6)
-    assert hit_test_camera_device_pill(d.x + 200.0, mid_y, 15) && hit_test_camera_device_pill(d.x + 280.0, mid_y, 27)
+    assert hit_test_camera_device_pill(d15.x + d15.w - 4.0, mid_y, 15) && hit_test_camera_device_pill(d27.x + d27.w - 4.0, mid_y, 27)
     assert cam_device_label(CameraState {}, "") == "Camera"
     assert cam_device_label(CameraState { device_name: "FaceTime HD Camera" }, "") == "FaceTime HD Camera"
     assert cam_device_label(CameraState { device_name: "FaceTime HD Camera" }, "Copied photo") == "Copied photo"

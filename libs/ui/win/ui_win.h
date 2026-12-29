@@ -13,15 +13,24 @@ extern "C" {
 #endif
 
 // TextRun.face slots 0..3 are system sans (regular/medium/semibold/bold), 4 mono, 5 light sans,
-// 6 tabular-digits mono, 7 internal Windows icon font (lowered IconRuns); UI_FACE_USER..UI_FACE_SLOTS-1 are app-registered faces.
-#define UI_FACE_MONO         4u
-#define UI_FACE_LIGHT        5u
-#define UI_FACE_TABULAR_MONO 6u
-#define UI_FACE_ICON         7u
-#define UI_FACE_USER         16u
-#define UI_FACE_SLOTS        256u
+// 6 tabular-figures regular sans, 7..8 italic sans (regular/medium), 9..11 serif (regular/semibold/italic),
+// 12..13 tabular-figures sans (medium/light), 15 internal Windows icon font (lowered IconRuns);
+// UI_FACE_USER..UI_FACE_SLOTS-1 are app-registered faces.
+#define UI_FACE_MONO           4u
+#define UI_FACE_LIGHT          5u
+#define UI_FACE_TABULAR_MONO   6u
+#define UI_FACE_ITALIC         7u
+#define UI_FACE_ITALIC_MEDIUM  8u
+#define UI_FACE_SERIF          9u
+#define UI_FACE_SERIF_BOLD     10u
+#define UI_FACE_SERIF_ITALIC   11u
+#define UI_FACE_TABULAR_MEDIUM 12u
+#define UI_FACE_TABULAR_LIGHT  13u
+#define UI_FACE_ICON           15u
+#define UI_FACE_USER           16u
+#define UI_FACE_SLOTS          256u
 static inline uint32_t ui_win_sanitize_caller_face(uint32_t face) {
-    if (face > UI_FACE_TABULAR_MONO && face < UI_FACE_USER) return 0u;
+    if (face > UI_FACE_TABULAR_LIGHT && face < UI_FACE_USER) return 0u;
     return face < UI_FACE_SLOTS ? face : 0u;
 }
 // TextRun.align: bits 0..1 horizontal align (0..2), bits 4..5 backdrop polarity, bit 7 overlay.
@@ -261,10 +270,10 @@ uint64_t ui_gpu_debug_error_count(const UiGpu *g);
 
 // -----------------------------------------------------------------------------
 // Windows capability mask & internal Win32 shell / UIA / IME / Clipboard hooks
-// (UI_CAP_GLASS stays unset until D3D12 implements per-quad QUAD_FROST blur.)
 // -----------------------------------------------------------------------------
 #define UI_CAP_WIN_ALL (        \
     UI_CAP_TRIS               | \
+    UI_CAP_GLASS              | \
     UI_CAP_HOTKEYS            | \
     UI_CAP_EXTERNAL_TEX       | \
     UI_CAP_SHADER_RELOAD      | \

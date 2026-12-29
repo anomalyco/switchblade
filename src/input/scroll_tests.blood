@@ -111,6 +111,13 @@ test "one key decoder names every navigation chord: ⌘↑/⌘↓ ends, ⌥↑/�
     assert NavStep.for_key('j', KeyMods { alt: true, ctrl: true }) == Option<NavStep>.None
     assert NavStep.for_key(KEY_LEFT, cmd) == Option<NavStep>.None
     assert NavStep.for_key(KEY_RETURN, cmd) == Option<NavStep>.None
+    assert NavStep.for_key_on('p', ctrl, Platform.Windows) == Option<NavStep>.None
+    assert NavStep.for_key_on('n', ctrl, Platform.Windows) == Option<NavStep>.None
+    assert NavStep.for_key_on('k', ctrl, Platform.Windows) == Option<NavStep>.None
+    assert NavStep.for_key_on('j', ctrl, Platform.Windows) == Option<NavStep>.None
+    assert NavStep.for_key_on('p', ctrl, Platform.Linux) == Option<NavStep>.Some(NavStep.Up)
+    assert NavStep.for_key_on(KEY_HOME, cmd, Platform.Windows) == Option<NavStep>.Some(NavStep.Top)
+    assert NavStep.for_key_on(KEY_END, cmd, Platform.Windows) == Option<NavStep>.Some(NavStep.Bottom)
 }
 
 test "⌘↑ and ⌘↓ jump a list to its ends and ⌥↑ and ⌥↓ page it, exactly as Home, End and the Page keys do" {

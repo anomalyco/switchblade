@@ -6,11 +6,39 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
-static UINT held, taps;
+
+typedef struct {
+    WORD vk;
+    DWORD flags;
+    ULONG_PTR extra;
+} SentKey;
+
+static SentKey sent[128];
+static size_t sent_n;
+static UINT held;
+
+static void reset_sent(void) {
+    sent_n = 0;
+}
+
+static size_t count_sent(WORD vk, bool up) {
+    size_t n = 0;
+    for (size_t i = 0; i < sent_n; i++) {
+        bool is_up = (sent[i].flags & KEYEVENTF_KEYUP) != 0u;
+        if (sent[i].vk == vk && is_up == up) n++;
+    }
+    return n;
+}
+
 static SHORT fake_state(int vk) { (void)vk; return 0; }
 static UINT fake_send(UINT count, INPUT *in, int size) {
     assert(count == 1 && size == sizeof(INPUT));
-    if (in->ki.wVk == VK_ESCAPE && !(in->ki.dwFlags & KEYEVENTF_KEYUP)) taps++;
+    assert(sent_n < sizeof(sent) / sizeof(sent[0]));
+    sent[sent_n++] = (SentKey){
+        .vk = in->ki.wVk,
+        .flags = in->ki.dwFlags,
+        .extra = in->ki.dwExtraInfo,
+    };
     if (in->ki.dwFlags & KEYEVENTF_KEYUP) { assert(held); held--; }
     else held++;
     return 1;
@@ -31,25 +59,166 @@ uint64_t blood_ui_post_event(uint64_t h, uint64_t k, uint64_t m, int64_t a, int6
     return 1;
 }
 
-static LRESULT press(WORD key, WPARAM event, DWORD flags) {
-    KBDLLHOOKSTRUCT k = { .vkCode = key, .flags = flags };
+static LRESULT press_ex(WORD key, WPARAM event, DWORD flags, ULONG_PTR extra) {
+    KBDLLHOOKSTRUCT k = { .vkCode = key, .flags = flags, .dwExtraInfo = extra };
     return hk_proc(HC_ACTION, event, (LPARAM)&k);
+}
+
+static LRESULT press(WORD key, WPARAM event, DWORD flags) {
+    return press_ex(key, event, flags, 0);
+}
+
+static void assert_all_tagged(void) {
+    for (size_t i = 0; i < sent_n; i++) {
+        assert(sent[i].extra == SB_HK_INJECT_TAG);
+    }
+}
+
+static void assert_no_hyper_mods(void) {
+    assert(count_sent(VK_LCONTROL, false) == 0 && count_sent(VK_LCONTROL, true) == 0);
+    assert(count_sent(VK_LMENU, false) == 0 && count_sent(VK_LMENU, true) == 0);
+    assert(count_sent(VK_LWIN, false) == 0 && count_sent(VK_LWIN, true) == 0);
+    assert(count_sent(VK_LSHIFT, false) == 0 && count_sent(VK_LSHIFT, true) == 0);
 }
 
 int main(void) {
     g_hk_host = 1;
     g_hk_hyper_on = true;
+    g_hk_hyper_shift = 0;
     g_hk_hyper_quick = SB_HK_QUICK_ESCAPE;
-    assert(!press(VK_CAPITAL, WM_KEYDOWN, LLKHF_INJECTED) && held == 0);
-    assert(press(VK_CAPITAL, WM_KEYDOWN, 0) && held == 3);
-    assert(!press('T', WM_KEYDOWN, 0) && held == 3);
-    assert(press(VK_CAPITAL, WM_KEYDOWN, 0) && held == 3);
-    assert(press(VK_CAPITAL, WM_KEYUP, 0) && held == 0 && taps == 0);
-    assert(press(VK_CAPITAL, WM_KEYDOWN, 0));
-    assert(press(VK_CAPITAL, WM_KEYUP, 0) && taps == 1 && held == 0);
-    assert(!press(VK_TAB, WM_SYSKEYDOWN, LLKHF_ALTDOWN));
+
+    // 1. Injected input and our own injection tag pass through untouched.
+    reset_sent();
+    assert(!press(VK_CAPITAL, WM_KEYDOWN, LLKHF_INJECTED) && held == 0 && sent_n == 0);
+    assert(!press_ex(VK_CAPITAL, WM_KEYDOWN, 0, SB_HK_INJECT_TAG) && held == 0 && sent_n == 0);
+
+    // 2. Quick tap defers modifier injection: zero Ctrl+Alt+Win(+Shift) emitted (no Office key).
+    for (uint32_t shift = 0; shift <= 1; shift++) {
+        g_hk_hyper_shift = shift;
+        reset_sent();
+        assert(press(VK_CAPITAL, WM_KEYDOWN, 0) && held == 0 && sent_n == 0);
+        assert(press(VK_CAPITAL, WM_KEYDOWN, 0) && held == 0 && sent_n == 0);
+        assert(press(VK_CAPITAL, WM_KEYUP, 0) && held == 0);
+        assert_no_hyper_mods();
+        assert(count_sent(SB_HK_MASK_VK, false) == 0);
+        assert(sent_n == 2 && sent[0].vk == VK_ESCAPE && !(sent[0].flags & KEYEVENTF_KEYUP));
+        assert(sent[1].vk == VK_ESCAPE && (sent[1].flags & KEYEVENTF_KEYUP));
+        assert_all_tagged();
+    }
+
+    // 3. Pressing only a modifier while holding Hyperkey still does not inject Ctrl+Alt+Win.
+    g_hk_hyper_shift = 0;
+    reset_sent();
+    assert(press(VK_CAPITAL, WM_KEYDOWN, 0) && sent_n == 0);
+    assert(!press(VK_LSHIFT, WM_KEYDOWN, 0) && held == 0 && sent_n == 0);
+    assert(!press(VK_LSHIFT, WM_KEYUP, 0) && held == 0 && sent_n == 0);
+    assert(press(VK_CAPITAL, WM_KEYUP, 0) && held == 0);
+    assert_no_hyper_mods();
+
+    // 4. Chord injection happens on the first non-modifier key; VK_LWIN carries KEYEVENTF_EXTENDEDKEY.
+    g_hk_hyper_shift = 1;
+    reset_sent();
+    assert(press(VK_CAPITAL, WM_KEYDOWN, 0) && held == 0 && sent_n == 0);
+    assert(!press('T', WM_KEYDOWN, 0) && held == 4);
+    assert(press(VK_CAPITAL, WM_KEYDOWN, 0) && held == 4 && sent_n == 4);
+    assert(press(VK_CAPITAL, WM_KEYUP, 0) && held == 0);
+    assert(count_sent(VK_ESCAPE, false) == 0);
+    assert(count_sent(SB_HK_MASK_VK, false) == 0);
+    assert(count_sent(VK_LCONTROL, false) == 1 && count_sent(VK_LCONTROL, true) == 1);
+    assert(count_sent(VK_LMENU, false) == 1 && count_sent(VK_LMENU, true) == 1);
+    assert(count_sent(VK_LWIN, false) == 1 && count_sent(VK_LWIN, true) == 1);
+    assert(count_sent(VK_LSHIFT, false) == 1 && count_sent(VK_LSHIFT, true) == 1);
+    for (size_t i = 0; i < sent_n; i++) {
+        bool ext = (sent[i].flags & KEYEVENTF_EXTENDEDKEY) != 0u;
+        assert(ext == (sent[i].vk == VK_LWIN));
+    }
+    assert_all_tagged();
+
+    // 5. Extended key flag also applies to VK_RWIN, VK_RMENU, and VK_RCONTROL.
+    reset_sent();
+    const WORD ext_vks[] = { VK_LWIN, VK_RWIN, VK_RMENU, VK_RCONTROL };
+    for (size_t i = 0; i < sizeof(ext_vks) / sizeof(ext_vks[0]); i++) {
+        hk_send(ext_vks[i], false);
+        hk_send(ext_vks[i], true);
+    }
+    assert(held == 0 && sent_n == 8);
+    for (size_t i = 0; i < sent_n; i++) {
+        assert((sent[i].flags & KEYEVENTF_EXTENDEDKEY) != 0u);
+    }
+    assert_all_tagged();
+
+    // 6. Releasing injected Alt/Win without a consuming chord emits the mask key first.
+    reset_sent();
+    hk_ensure_mods(0);
+    assert(held == 3);
+    reset_sent();
+    hk_release_mods(false);
+    assert(held == 0 && sent_n == 5);
+    assert(sent[0].vk == SB_HK_MASK_VK && !(sent[0].flags & KEYEVENTF_KEYUP));
+    assert(sent[1].vk == SB_HK_MASK_VK && (sent[1].flags & KEYEVENTF_KEYUP));
+    assert(sent[2].vk == VK_LWIN && (sent[2].flags & KEYEVENTF_KEYUP));
+    assert(sent[3].vk == VK_LMENU && (sent[3].flags & KEYEVENTF_KEYUP));
+    assert(sent[4].vk == VK_LCONTROL && (sent[4].flags & KEYEVENTF_KEYUP));
+    assert_all_tagged();
+
+    // 7. Opt-in Alt+Tab passes through when off, and masks Alt-up on commit and cancel when on.
+    g_hk_hyper_shift = 0;
+    last = 0;
+    reset_sent();
+    assert(!press(VK_TAB, WM_SYSKEYDOWN, LLKHF_ALTDOWN) && last == 0 && sent_n == 0);
+
     g_hk_cmd_tab_on = true;
     assert(press(VK_TAB, WM_SYSKEYDOWN, LLKHF_ALTDOWN) && last == SWITCHBLADE_MENU_CMD_TAB_NEXT);
+    assert(press(VK_TAB, WM_SYSKEYUP, LLKHF_ALTDOWN));
+    reset_sent();
     assert(!press(VK_LMENU, WM_SYSKEYUP, 0) && last == SWITCHBLADE_MENU_CMD_TAB_COMMIT);
-    puts("PASS: Hyperkey chords, repeat, tap, injected input and Alt+Tab opt-in");
+    assert(held == 0 && sent_n == 2);
+    assert(sent[0].vk == SB_HK_MASK_VK && !(sent[0].flags & KEYEVENTF_KEYUP));
+    assert(sent[1].vk == SB_HK_MASK_VK && (sent[1].flags & KEYEVENTF_KEYUP));
+    assert_all_tagged();
+
+    assert(press(VK_TAB, WM_SYSKEYDOWN, LLKHF_ALTDOWN) && last == SWITCHBLADE_MENU_CMD_TAB_NEXT);
+    reset_sent();
+    assert(press(VK_ESCAPE, WM_SYSKEYDOWN, LLKHF_ALTDOWN) && last == SWITCHBLADE_MENU_CMD_TAB_CANCEL);
+    assert(held == 0 && sent_n == 2);
+    assert(sent[0].vk == SB_HK_MASK_VK && !(sent[0].flags & KEYEVENTF_KEYUP));
+    assert(sent[1].vk == SB_HK_MASK_VK && (sent[1].flags & KEYEVENTF_KEYUP));
+    assert_all_tagged();
+
+    // Hyperkey+Alt+Tab is treated as a Hyperkey chord, not hijacked by the Alt+Tab switcher.
+    last = 0;
+    reset_sent();
+    assert(press(VK_CAPITAL, WM_KEYDOWN, 0));
+    assert(!press(VK_TAB, WM_SYSKEYDOWN, LLKHF_ALTDOWN) && last == 0 && held == 3);
+    assert(press(VK_CAPITAL, WM_KEYUP, 0) && held == 0);
+
+    // 8. Desktop switch (Win+L / Ctrl+Alt+Del / UAC) posts both resets and releases held modifiers.
+    MSG msg;
+    (void)PeekMessageW(&msg, NULL, 0u, 0u, PM_NOREMOVE);
+    reset_sent();
+    assert(press(VK_CAPITAL, WM_KEYDOWN, 0));
+    assert(!press('T', WM_KEYDOWN, 0) && held == 3);
+    h_cmd_tab_active = true;
+    h_tab_down = true;
+
+    hk_win_event_proc(NULL, EVENT_SYSTEM_FOREGROUND, NULL, 0, 0, 0, 0);
+    assert(!PeekMessageW(&msg, NULL, SB_HK_MSG_RESET_HYPER, SB_HK_MSG_RESET_CMD_TAB, PM_REMOVE));
+
+    hk_win_event_proc(NULL, EVENT_SYSTEM_DESKTOPSWITCH, NULL, 0, 0, 0, 0);
+    bool got_hyper = false;
+    bool got_cmd_tab = false;
+    while (PeekMessageW(&msg, NULL, SB_HK_MSG_RESET_HYPER, SB_HK_MSG_RESET_CMD_TAB, PM_REMOVE)) {
+        if (msg.message == SB_HK_MSG_RESET_HYPER) got_hyper = true;
+        if (msg.message == SB_HK_MSG_RESET_CMD_TAB) got_cmd_tab = true;
+        assert(hk_handle_msg(msg.message));
+    }
+    assert(got_hyper && got_cmd_tab);
+    assert(held == 0 && h_mods_down == 0u);
+    assert(!h_hyper_held && !h_hyper_chorded && !h_cmd_tab_active && !h_tab_down);
+
+    // 9. Shutdown clears enabled flags cleanly when no hook thread is running.
+    switchblade_win_keys_shutdown();
+    assert(!g_hk_hyper_on && !g_hk_cmd_tab_on);
+
+    puts("PASS: Hyperkey deferred tap, chords, extended keys, mask key, Alt+Tab, desktop-switch reset, and shutdown");
 }

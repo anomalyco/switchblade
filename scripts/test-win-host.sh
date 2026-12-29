@@ -67,4 +67,10 @@ echo "=== camera_win_test (host 0 synthetic, no webcam) ==="
   -lmf -lmfplat -lmfreadwrite -lmfuuid -lwindowscodecs -lole32 -ladvapi32 -lshell32 -luser32
 "$WORK/camera_win_test.exe"
 
-echo "test-win-host.sh: all 7 suites passed"
+echo "=== clip_win_test (mocked clipboard, zero real clipboard/input) ==="
+"$CC" "${CFLAGS[@]}" tests/clip_win_test.c \
+  -o "$WORK/clip_win_test.exe" \
+  -luser32 -lole32 -lwindowscodecs -ldwmapi -ladvapi32 -luuid
+"$WORK/clip_win_test.exe"
+
+echo "test-win-host.sh: all 8 suites passed"

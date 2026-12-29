@@ -1,4 +1,4 @@
-// libs: user32.lib ole32.lib windowscodecs.lib dwmapi.lib
+// libs: user32.lib ole32.lib windowscodecs.lib dwmapi.lib advapi32.lib
 // Windows x64 clipboard service for Switchblade (libs/switchblade_host/win/clip_win.c).
 // Drop-in replacement for libs/gui2/linux/os_linux_clip.c and libs/switchblade_host/mac/desktop_clip_mac.m:
 // CF_UNICODETEXT read/write, password-manager/concealed marker guard + secret tagging, sequence-number
@@ -29,18 +29,27 @@
 #define CLIP_PATH_CAP        2048u
 #define CLIP_LEFT_KEYS_MAX   1024u
 #define CLIP_LEFT_CHUNK      32u
-#define CLIP_PASTE_DELAY_MS  90u
-#define CLIP_ARROW_DELAY_MS  50u
+#define CLIP_PASTE_DELAY_MS   90u
+#define CLIP_ARROW_DELAY_MS   50u
+#define CLIP_FOCUS_WAIT_STEPS 10u
+#define CLIP_FOCUS_WAIT_MS    15u
+// Unassigned virtual key sent before releasing held Alt/Win so Windows does not open the
+// Start menu or focus the target window's menu bar.
+#define CLIP_VK_MASK          0xE8u
 
 // Global poll state (same role as macOS pb_last_change_count / Linux g_last_*_hash).
 static SRWLOCK g_clip_lock = SRWLOCK_INIT;
 static uint64_t g_seen_seq = 0u;
 static uint64_t g_last_text_hash = 0u;
 static uint64_t g_last_img_hash = 0u;
+static HWND g_owner_hwnd = NULL;
 static char g_src_bundle[256] = { 0 };
 static char g_src_name[256] = { 0 };
 
-static void clip_ensure_focus_watch(void);
+extern void *ui_win_hwnd_for_host(uint64_t host);
+extern HWND switchblade_win_previous_window(void);
+extern uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_len,
+                                                   const uint8_t *data, uint64_t data_len);
 
 // ============================================================================
 // Small text helpers (UTF-8 <-> UTF-16 at the ABI boundary)
@@ -151,14 +160,6 @@ static bool clip_exe_for_pid(DWORD pid, char *out, size_t cap) {
     return true;
 }
 
-static bool clip_exe_for_window(HWND w, char *out, size_t cap, DWORD *pid_out) {
-    if (!w) return false;
-    DWORD pid = 0u;
-    GetWindowThreadProcessId(w, &pid);
-    if (pid_out) *pid_out = pid;
-    return clip_exe_for_pid(pid, out, cap);
-}
-
 static bool clip_ascii_ieq(const char *a, const char *b) {
     while (*a && *b) {
         char ca = *a;
@@ -172,14 +173,67 @@ static bool clip_ascii_ieq(const char *a, const char *b) {
     return *a == 0 && *b == 0;
 }
 
+typedef struct {
+    DWORD frame_pid;
+    DWORD app_pid;
+} ClipHostedPid;
+
+static BOOL CALLBACK clip_core_window_cb(HWND hwnd, LPARAM lp) {
+    ClipHostedPid *s = (ClipHostedPid *)lp;
+    wchar_t cls[64];
+    if (GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0]))) == 0) return TRUE;
+    if (_wcsicmp(cls, L"Windows.UI.Core.CoreWindow") != 0) return TRUE;
+    DWORD pid = 0u;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != 0u && pid != s->frame_pid) {
+        s->app_pid = pid;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// Store/UWP windows are hosted by ApplicationFrameHost.exe; the real app owns a CoreWindow child.
+static DWORD clip_hosted_app_pid(HWND w, DWORD frame_pid) {
+    ClipHostedPid s = { frame_pid, 0u };
+    EnumChildWindows(w, clip_core_window_cb, (LPARAM)&s);
+    if (s.app_pid == 0u) {
+        HWND root = GetAncestor(w, GA_ROOT);
+        if (root && root != w) EnumChildWindows(root, clip_core_window_cb, (LPARAM)&s);
+    }
+    return s.app_pid;
+}
+
+// Keep *pid_out as the window's own PID so callers (switchblade_win_source ->
+// switchblade_win_app_identity / switchblade_win_paste_current) still match GetWindowThreadProcessId,
+// while resolving `out` to the hosted UWP executable when `w` belongs to ApplicationFrameHost.exe.
+static bool clip_exe_for_window(HWND w, char *out, size_t cap, DWORD *pid_out) {
+    if (!w) return false;
+    DWORD pid = 0u;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid_out) *pid_out = pid;
+    if (!clip_exe_for_pid(pid, out, cap)) return false;
+    if (clip_ascii_ieq(out, "ApplicationFrameHost.exe")) {
+        DWORD app_pid = clip_hosted_app_pid(w, pid);
+        if (app_pid != 0u) {
+            char app_exe[256];
+            if (clip_exe_for_pid(app_pid, app_exe, sizeof(app_exe))) {
+                size_t n = strlen(app_exe);
+                if (n < cap) memcpy(out, app_exe, n + 1u);
+            }
+        }
+    }
+    return true;
+}
+
+// Keep aligned with default_clip_ignored_apps() in src/clipboard/clip_policy.blood.
 static bool clip_exe_is_password_manager(const char *exe) {
     static const char *const kDeny[] = {
         "1password.exe", "1password7.exe", "1password8.exe", "1password-beta.exe",
         "keepass.exe", "keepass2.exe", "keepassxc.exe", "keepassxc-proxy.exe",
         "bitwarden.exe", "lastpass.exe", "dashlane.exe", "enpass.exe",
-        "keeper.exe", "keepersecurity.exe", "roboform.exe", "sticky_password.exe",
-        "passwords.exe", "deadbolt.exe", "protonpass.exe", "nordpass.exe",
-        "buttercup.exe", "pass.exe",
+        "keeper.exe", "keepersecurity.exe", "roboform.exe", "stickypassword.exe",
+        "sticky_password.exe", "passwords.exe", "deadbolt.exe", "protonpass.exe",
+        "nordpass.exe", "buttercup.exe", "pass.exe",
         NULL
     };
     if (!exe || !exe[0]) return false;
@@ -233,6 +287,9 @@ static bool clip_clipboard_blocked_locked(void) {
     if (concealed && IsClipboardFormatAvailable(concealed)) return true;
     UINT transient = RegisterClipboardFormatW(L"org.nspasteboard.TransientType");
     if (transient && IsClipboardFormatAvailable(transient)) return true;
+    // CanUploadToCloudClipboard == 0 alone is intentionally not blocked here: per Microsoft's
+    // clipboard-format contract it opts out of cloud sync while still permitting local history,
+    // and Switchblade's clipboard history stays strictly local.
     if (!clip_can_include_history_allows()) return true;
 
     HWND owner = GetClipboardOwner();
@@ -279,22 +336,56 @@ static uint64_t clip_seen_seq(void) {
 // ============================================================================
 // Text clipboard
 // ============================================================================
-// Another process (clipboard manager, browser, shell) can hold the clipboard open for a few ms.
-static bool clip_open_clipboard(void) {
-    for (int i = 0; i < 6; i++) {
-        if (OpenClipboard(NULL)) return true;
-        Sleep(5);
+// Resolve the panel HWND so EmptyClipboard assigns a real owner instead of NULL.
+// Also caches the latest live panel HWND for hostless callers such as clipboard_set_secret.
+static HWND clip_owner_hwnd(uint64_t host) {
+    HWND w = NULL;
+    if (host != 0u) {
+        w = (HWND)ui_win_hwnd_for_host(host);
+        if (w && IsWindow(w)) {
+            AcquireSRWLockExclusive(&g_clip_lock);
+            g_owner_hwnd = w;
+            ReleaseSRWLockExclusive(&g_clip_lock);
+            return w;
+        }
+        return NULL;
+    }
+    AcquireSRWLockShared(&g_clip_lock);
+    w = g_owner_hwnd;
+    ReleaseSRWLockShared(&g_clip_lock);
+    return (w && IsWindow(w)) ? w : NULL;
+}
+
+// 11 sleeps (12 attempts total), 140 ms cumulative backoff.
+static const DWORD kClipOpenBackoffMs[] = { 2u, 4u, 6u, 8u, 10u, 12u, 16u, 18u, 20u, 22u, 22u };
+
+// Another process (clipboard manager, browser, shell) can hold the clipboard open briefly.
+static bool clip_open_clipboard(HWND owner) {
+    if (OpenClipboard(owner)) return true;
+    for (size_t i = 0u; i < sizeof(kClipOpenBackoffMs) / sizeof(kClipOpenBackoffMs[0]); i++) {
+        Sleep(kClipOpenBackoffMs[i]);
+        if (OpenClipboard(owner)) return true;
     }
     return false;
 }
 
-static uint64_t clip_read_text(uint8_t *buf, uint64_t cap, bool *blocked, bool *has_image) {
-    if (blocked) *blocked = false;
+typedef enum {
+    CLIP_TEXT_EMPTY = 0,
+    CLIP_TEXT_OK = 1,
+    CLIP_TEXT_BLOCKED = 2,
+    CLIP_TEXT_BUSY = 3,
+} ClipTextResult;
+
+static uint64_t clip_read_text(uint8_t *buf, uint64_t cap, ClipTextResult *status, bool *has_image) {
+    if (status) *status = CLIP_TEXT_EMPTY;
     if (has_image) *has_image = false;
     if (!buf || cap < 2u) return 0u;
-    if (!clip_open_clipboard()) return 0u;
+    if (!clip_open_clipboard(NULL)) {
+        if (status) *status = CLIP_TEXT_BUSY;
+        return 0u;
+    }
     if (clip_clipboard_blocked_locked()) {
-        if (blocked) *blocked = true;
+        if (status) *status = CLIP_TEXT_BLOCKED;
         CloseClipboard();
         return 0u;
     }
@@ -315,15 +406,14 @@ static uint64_t clip_read_text(uint8_t *buf, uint64_t cap, bool *blocked, bool *
         }
     }
     CloseClipboard();
+    if (n > 0u && status) *status = CLIP_TEXT_OK;
     return n;
 }
 
 uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t cap) {
     (void)host;
     if (!buf || cap < 2u) return 0u;
-    clip_ensure_focus_watch();
-    bool blocked = false;
-    return clip_read_text(buf, cap, &blocked, NULL);
+    return clip_read_text(buf, cap, NULL, NULL);
 }
 
 static HGLOBAL clip_hglobal(const void *data, size_t len) {
@@ -364,6 +454,8 @@ static void clip_put_secret_markers_locked(void) {
     (void)clip_put_format_locked(f, kEmpty, sizeof(kEmpty));
     f = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
     (void)clip_put_format_locked(f, &zero, sizeof(zero));
+    f = RegisterClipboardFormatW(L"CanUploadToCloudClipboard");
+    (void)clip_put_format_locked(f, &zero, sizeof(zero));
     f = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
     (void)clip_put_format_locked(f, kEmpty, sizeof(kEmpty));
     for (size_t i = 0; i < sizeof(kMac) / sizeof(kMac[0]); i++) {
@@ -383,7 +475,7 @@ static UINT clip_rich_format(uint64_t fmt) {
 uint64_t switchblade_mac_clipboard_read_rich(uint64_t host, uint64_t fmt, uint8_t *out, uint64_t cap) {
     if (!host || fmt > 1 || !out || !cap) return 0;
     uint64_t seq = clip_seen_seq();
-    if (!seq || seq != GetClipboardSequenceNumber() || !clip_open_clipboard()) return 0;
+    if (!seq || seq != GetClipboardSequenceNumber() || !clip_open_clipboard(NULL)) return 0;
     size_t n = 0;
     UINT type = clip_rich_format(fmt);
     if (type && seq == GetClipboardSequenceNumber() && !clip_clipboard_blocked_locked()) {
@@ -421,7 +513,7 @@ static void clip_put_rich_locked(uint64_t fmt, const uint8_t *data, uint64_t len
     GlobalFree(h);
 }
 
-static uint64_t clip_write_text_internal(const uint8_t *text, uint64_t text_len, bool secret,
+static uint64_t clip_write_text_internal(HWND owner, const uint8_t *text, uint64_t text_len, bool secret,
                                          const uint8_t *rtf, uint64_t rtf_len,
                                          const uint8_t *html, uint64_t html_len) {
     if (!text || text_len == 0u || text_len > CLIP_TEXT_CAP) return 0u;
@@ -442,7 +534,7 @@ static uint64_t clip_write_text_internal(const uint8_t *text, uint64_t text_len,
     w[need] = 0;
     GlobalUnlock(h);
 
-    if (!clip_open_clipboard()) {
+    if (!clip_open_clipboard(owner)) {
         GlobalFree(h);
         return 0u;
     }
@@ -471,30 +563,24 @@ static uint64_t clip_write_text_internal(const uint8_t *text, uint64_t text_len,
 }
 
 uint64_t switchblade_mac_write_clipboard(uint64_t host, const uint8_t *text, uint64_t text_len) {
-    (void)host;
-    clip_ensure_focus_watch();
-    return clip_write_text_internal(text, text_len, false, NULL, 0, NULL, 0);
+    return clip_write_text_internal(clip_owner_hwnd(host), text, text_len, false, NULL, 0, NULL, 0);
 }
 
 uint64_t switchblade_mac_write_clipboard_rich(uint64_t host, const uint8_t *text, uint64_t text_len,
                                              const uint8_t *rtf, uint64_t rtf_len,
                                              const uint8_t *html, uint64_t html_len) {
     if (!host) return 0;
-    clip_ensure_focus_watch();
-    return clip_write_text_internal(text, text_len, false, rtf, rtf_len, html, html_len);
+    return clip_write_text_internal(clip_owner_hwnd(host), text, text_len, false, rtf, rtf_len, html, html_len);
 }
 
 uint64_t switchblade_mac_clipboard_set_secret(const uint8_t *text, uint64_t text_len) {
-    clip_ensure_focus_watch();
-    return clip_write_text_internal(text, text_len, true, NULL, 0, NULL, 0);
+    return clip_write_text_internal(clip_owner_hwnd(0u), text, text_len, true, NULL, 0, NULL, 0);
 }
 
 uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
-    (void)host;
-    clip_ensure_focus_watch();
+    (void)clip_owner_hwnd(host);
     uint8_t tmp[4096];
-    bool blocked = false;
-    uint64_t n = clip_read_text(tmp, sizeof(tmp), &blocked, NULL);
+    uint64_t n = clip_read_text(tmp, sizeof(tmp), NULL, NULL);
     if (n > 0u) {
         uint64_t hash = clip_fnv1a_bytes(tmp, (size_t)n);
         AcquireSRWLockExclusive(&g_clip_lock);
@@ -508,15 +594,16 @@ uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
 uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t cap) {
     (void)host;
     if (!buf || cap < 2u) return 0u;
-    clip_ensure_focus_watch();
     uint64_t seq = GetClipboardSequenceNumber();
     uint64_t seen = clip_seen_seq();
     if (seq != 0u && seq == seen) return 0u;
 
-    bool blocked = false;
+    ClipTextResult status = CLIP_TEXT_EMPTY;
     bool has_image = false;
-    uint64_t n = clip_read_text(buf, cap, &blocked, &has_image);
-    if (blocked) {
+    uint64_t n = clip_read_text(buf, cap, &status, &has_image);
+    // Leave seq unseen when another process holds the clipboard so the next poll retries it.
+    if (status == CLIP_TEXT_BUSY) return 0u;
+    if (status == CLIP_TEXT_BLOCKED) {
         clip_mark_seen(seq);
         return 0u;
     }
@@ -525,11 +612,9 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
         return 0u;
     }
     // TOCTOU guard: the owner may have republished inside the read window.
+    // Leave seq2 unseen so the next poll captures the newer copy.
     uint64_t seq2 = GetClipboardSequenceNumber();
-    if (seq2 != seq) {
-        clip_mark_seen(seq2);
-        return 0u;
-    }
+    if (seq2 != seq) return 0u;
     uint64_t h = clip_fnv1a_bytes(buf, (size_t)n);
     bool fresh = false;
     AcquireSRWLockExclusive(&g_clip_lock);
@@ -862,6 +947,7 @@ typedef enum {
     CLIP_IMG_NONE = 0,
     CLIP_IMG_OK = 1,
     CLIP_IMG_BLOCKED = 2,
+    CLIP_IMG_BUSY = 3,
 } ClipImgResult;
 
 static ClipImgResult clip_read_clipboard_png(uint8_t **out_png, size_t *out_len, uint32_t *out_w, uint32_t *out_h) {
@@ -869,7 +955,7 @@ static ClipImgResult clip_read_clipboard_png(uint8_t **out_png, size_t *out_len,
     *out_len = 0u;
     *out_w = 0u;
     *out_h = 0u;
-    if (!clip_open_clipboard()) return CLIP_IMG_NONE;
+    if (!clip_open_clipboard(NULL)) return CLIP_IMG_BUSY;
     if (clip_clipboard_blocked_locked()) {
         CloseClipboard();
         return CLIP_IMG_BLOCKED;
@@ -943,24 +1029,6 @@ static ClipImgResult clip_read_clipboard_png(uint8_t **out_png, size_t *out_len,
     return CLIP_IMG_OK;
 }
 
-static bool clip_write_file_bytes(const wchar_t *path, const uint8_t *data, size_t len) {
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    bool ok = true;
-    size_t off = 0u;
-    while (off < len) {
-        DWORD chunk = (len - off) > 0x40000000u ? 0x40000000u : (DWORD)(len - off);
-        DWORD wrote = 0u;
-        if (!WriteFile(h, data + off, chunk, &wrote, NULL) || wrote != chunk) {
-            ok = false;
-            break;
-        }
-        off += wrote;
-    }
-    CloseHandle(h);
-    if (!ok) DeleteFileW(path);
-    return ok;
-}
 
 static uint8_t *clip_read_file_bytes(const wchar_t *path, size_t cap, size_t *out_len) {
     *out_len = 0u;
@@ -1046,8 +1114,8 @@ static bool clip_decode_image(const uint8_t *data, size_t len, ClipDecoded *out)
     return ok;
 }
 
-static bool clip_write_image_to_clipboard(const uint8_t *dib, size_t dib_len, const uint8_t *png, size_t png_len) {
-    if (!clip_open_clipboard()) return false;
+static bool clip_write_image_to_clipboard(HWND owner, const uint8_t *dib, size_t dib_len, const uint8_t *png, size_t png_len) {
+    if (!clip_open_clipboard(owner)) return false;
     if (!EmptyClipboard()) {
         CloseClipboard();
         return false;
@@ -1077,7 +1145,6 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir,
     (void)host;
     if (!dir || dir_len == 0u || dir_len > CLIP_PATH_CAP || !out_buf || out_cap == 0u) return 0u;
     if (memchr(dir, 0, (size_t)dir_len)) return 0u;
-    clip_ensure_focus_watch();
 
     uint64_t seq = GetClipboardSequenceNumber();
     uint64_t seen = clip_seen_seq();
@@ -1088,12 +1155,19 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir,
     uint32_t pw = 0u;
     uint32_t ph = 0u;
     ClipImgResult r = clip_read_clipboard_png(&png, &png_len, &pw, &ph);
+    // Leave seq unseen when another process holds the clipboard so the next poll retries it.
+    if (r == CLIP_IMG_BUSY) return 0u;
     if (r == CLIP_IMG_BLOCKED) {
         clip_mark_seen(seq);
         return 0u;
     }
     if (r != CLIP_IMG_OK || !png) {
         clip_mark_seen(seq);
+        return 0u;
+    }
+    // TOCTOU guard: leave a newer sequence unseen so the next poll captures it.
+    if (GetClipboardSequenceNumber() != seq) {
+        free(png);
         return 0u;
     }
     uint64_t hash = clip_fnv1a_bytes(png, png_len);
@@ -1122,9 +1196,8 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir,
         free(png);
         return 0u;
     }
-    wchar_t *wpath = clip_wide_from_utf8((const uint8_t *)path, strlen(path));
-    bool wrote = wpath && clip_write_file_bytes(wpath, png, png_len);
-    free(wpath);
+    bool wrote = switchblade_mac_write_private_file((const uint8_t *)path, (uint64_t)pwrote,
+                                                   png, (uint64_t)png_len) != 0u;
     uint64_t result = 0u;
     if (wrote) {
         int out_wrote = snprintf((char *)out_buf, (size_t)out_cap, "%s\t%u\t%u\t%zu", path, pw, ph, png_len);
@@ -1137,7 +1210,6 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir,
 }
 
 uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *p, uint64_t pl) {
-    (void)host;
     if (!p || pl == 0u || pl >= CLIP_PATH_CAP) return 0u;
     char path[CLIP_PATH_CAP];
     if (!clip_slice_to_cstr(path, sizeof(path), p, pl)) return 0u;
@@ -1157,7 +1229,7 @@ uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *p, 
     uint8_t *dib = clip_bgra_to_dib(img.bgra, img.w, img.h, &dib_len);
     bool ok = false;
     if (dib) {
-        ok = clip_write_image_to_clipboard(dib, dib_len, img.png, img.png_len);
+        ok = clip_write_image_to_clipboard(clip_owner_hwnd(host), dib, dib_len, img.png, img.png_len);
         free(dib);
     }
     if (ok) {
@@ -1189,7 +1261,6 @@ _Static_assert(sizeof(ClipDropFiles) == 20, "ClipDropFiles must match Win32 DROP
 #endif
 
 uint64_t switchblade_mac_write_clipboard_file(uint64_t host, const uint8_t *p, uint64_t pl) {
-    (void)host;
     if (!p || pl == 0u || pl >= CLIP_PATH_CAP) return 0u;
     char raw[CLIP_PATH_CAP];
     if (!clip_slice_to_cstr(raw, sizeof(raw), p, pl)) return 0u;
@@ -1239,7 +1310,7 @@ uint64_t switchblade_mac_write_clipboard_file(uint64_t host, const uint8_t *p, u
     GlobalUnlock(h);
     free(wabs);
 
-    if (!clip_open_clipboard()) {
+    if (!clip_open_clipboard(clip_owner_hwnd(host))) {
         GlobalFree(h);
         return 0u;
     }
@@ -1281,58 +1352,83 @@ uint64_t switchblade_mac_clipboard_source(uint64_t host, uint8_t *out_buf, uint6
 }
 
 // ============================================================================
-// Paste-back: remember the last foreign foreground window, restore it, send Ctrl+V
+// Paste-back: reuse the window the panel was summoned over, restore it, send paste
 // ============================================================================
-static HWND g_prev_fg = NULL;
-static ULONGLONG g_prev_fg_tick = 0u;
-static INIT_ONCE g_watch_once = INIT_ONCE_STATIC_INIT;
+static bool clip_is_shell_class(const wchar_t *cls) {
+    static const wchar_t *const kSkip[] = {
+        L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
+    };
+    if (!cls || !cls[0]) return false;
+    for (size_t i = 0u; i < sizeof(kSkip) / sizeof(kSkip[0]); i++) {
+        if (_wcsicmp(cls, kSkip[i]) == 0) return true;
+    }
+    return false;
+}
 
 static bool clip_window_is_foreign(HWND w) {
-    if (!w || !IsWindowVisible(w)) return false;
+    if (!w || !IsWindow(w) || !IsWindowVisible(w)) return false;
     DWORD pid = 0u;
     GetWindowThreadProcessId(w, &pid);
     if (pid == 0u || pid == GetCurrentProcessId()) return false;
+    wchar_t cls[64];
+    cls[0] = 0;
+    if (GetClassNameW(w, cls, (int)(sizeof(cls) / sizeof(cls[0]))) > 0 && clip_is_shell_class(cls)) {
+        return false;
+    }
     // UWP shell windows (search, action center, ...) stay "visible" while cloaked.
     BOOL cloaked = FALSE;
     if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return false;
     return true;
 }
 
-static DWORD WINAPI clip_focus_watch_thread(LPVOID param) {
-    (void)param;
-    for (;;) {
-        HWND fg = GetForegroundWindow();
-        if (clip_window_is_foreign(fg)) {
-            AcquireSRWLockExclusive(&g_clip_lock);
-            g_prev_fg = fg;
-            g_prev_fg_tick = GetTickCount64();
-            ReleaseSRWLockExclusive(&g_clip_lock);
+static bool clip_window_is_legacy_console(HWND w) {
+    if (!w) return false;
+    wchar_t cls[64];
+    cls[0] = 0;
+    return GetClassNameW(w, cls, (int)(sizeof(cls) / sizeof(cls[0]))) > 0 &&
+           _wcsicmp(cls, L"ConsoleWindowClass") == 0;
+}
+
+static bool clip_process_integrity(HANDLE proc, DWORD *il_out, bool *ui_access_out) {
+    HANDLE tok = NULL;
+    if (!OpenProcessToken(proc, TOKEN_QUERY, &tok)) return false;
+    _Alignas(TOKEN_MANDATORY_LABEL) uint8_t buf[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    DWORD need = 0u;
+    bool ok = false;
+    if (GetTokenInformation(tok, TokenIntegrityLevel, buf, (DWORD)sizeof(buf), &need)) {
+        const TOKEN_MANDATORY_LABEL *tml = (const TOKEN_MANDATORY_LABEL *)buf;
+        if (tml->Label.Sid && IsValidSid(tml->Label.Sid)) {
+            UCHAR count = *GetSidSubAuthorityCount(tml->Label.Sid);
+            if (count > 0u) {
+                *il_out = *GetSidSubAuthority(tml->Label.Sid, (DWORD)(count - 1u));
+                ok = true;
+            }
         }
-        Sleep(150);
     }
-    return 0u;
+    if (ok && ui_access_out) {
+        DWORD uia = 0u;
+        DWORD uia_len = 0u;
+        *ui_access_out = GetTokenInformation(tok, TokenUIAccess, &uia, sizeof(uia), &uia_len) && uia != 0u;
+    }
+    CloseHandle(tok);
+    return ok;
 }
 
-static BOOL CALLBACK clip_watch_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
-    (void)once;
-    (void)param;
-    (void)ctx;
-    HANDLE th = CreateThread(NULL, 0u, clip_focus_watch_thread, NULL, 0u, NULL);
-    if (th) CloseHandle(th);
-    return TRUE;
-}
-
-static void clip_ensure_focus_watch(void) {
-    (void)InitOnceExecuteOnce(&g_watch_once, clip_watch_init, NULL, NULL);
-}
-
-static HWND clip_prev_foreground(ULONGLONG *tick_out) {
-    AcquireSRWLockShared(&g_clip_lock);
-    HWND w = g_prev_fg;
-    ULONGLONG tick = g_prev_fg_tick;
-    ReleaseSRWLockShared(&g_clip_lock);
-    if (tick_out) *tick_out = tick;
-    return w;
+// SendInput silently drops events directed at a higher-integrity window without setting an error.
+static bool clip_target_blocked_by_uipi(HWND target) {
+    if (!target) return false;
+    DWORD pid = 0u;
+    GetWindowThreadProcessId(target, &pid);
+    if (pid == 0u || pid == GetCurrentProcessId()) return false;
+    DWORD self_il = 0u;
+    bool self_uia = false;
+    if (!clip_process_integrity(GetCurrentProcess(), &self_il, &self_uia) || self_uia) return false;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return false;
+    DWORD target_il = 0u;
+    bool got = clip_process_integrity(proc, &target_il, NULL);
+    CloseHandle(proc);
+    return got && target_il > self_il;
 }
 
 static void clip_focus_window(HWND target) {
@@ -1356,17 +1452,93 @@ static void clip_focus_window(HWND target) {
     }
 }
 
-static bool clip_send_ctrl_v(void) {
-    INPUT in[4];
-    memset(in, 0, sizeof(in));
-    for (int i = 0; i < 4; i++) in[i].type = INPUT_KEYBOARD;
-    in[0].ki.wVk = (WORD)VK_CONTROL;
-    in[1].ki.wVk = (WORD)'V';
-    in[2].ki.wVk = (WORD)'V';
-    in[2].ki.dwFlags = KEYEVENTF_KEYUP;
-    in[3].ki.wVk = (WORD)VK_CONTROL;
-    in[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    return SendInput(4u, in, (int)sizeof(INPUT)) == 4;
+typedef struct {
+    WORD vk;
+    DWORD flags;
+    bool needs_mask;
+} ClipModKey;
+
+static const ClipModKey kClipMods[] = {
+    { VK_LSHIFT,   0u,                    false },
+    { VK_RSHIFT,   0u,                    false },
+    { VK_LCONTROL, 0u,                    false },
+    { VK_RCONTROL, KEYEVENTF_EXTENDEDKEY, false },
+    { VK_LMENU,    0u,                    true  },
+    { VK_RMENU,    KEYEVENTF_EXTENDEDKEY, true  },
+    { VK_LWIN,     KEYEVENTF_EXTENDEDKEY, true  },
+    { VK_RWIN,     KEYEVENTF_EXTENDEDKEY, true  },
+};
+
+static uint32_t clip_held_modifier_mask(void) {
+    uint32_t mask = 0u;
+    for (size_t i = 0u; i < sizeof(kClipMods) / sizeof(kClipMods[0]); i++) {
+        if (((uint16_t)GetAsyncKeyState(kClipMods[i].vk) & 0x8000u) != 0u) {
+            mask |= (1u << i);
+        }
+    }
+    return mask;
+}
+
+static void clip_set_key_input(INPUT *in, WORD vk, DWORD flags) {
+    memset(in, 0, sizeof(*in));
+    in->type = INPUT_KEYBOARD;
+    in->ki.wVk = vk;
+    in->ki.dwFlags = flags;
+}
+
+// Build the keyboard event sequence that releases any held modifiers (masking Alt/Win first so
+// the menu bar or Start menu does not pop) and then sends Shift+Insert (legacy conhost) or Ctrl+V.
+static size_t clip_build_paste_inputs(uint32_t held_mask, bool use_shift_insert, INPUT *out, size_t cap) {
+    if (!out) return 0u;
+    bool need_mask = false;
+    size_t held_count = 0u;
+    for (size_t i = 0u; i < sizeof(kClipMods) / sizeof(kClipMods[0]); i++) {
+        if ((held_mask & (1u << i)) == 0u) continue;
+        held_count++;
+        if (kClipMods[i].needs_mask) need_mask = true;
+    }
+    size_t total = (need_mask ? 2u : 0u) + held_count + 4u;
+    if (total > cap) return 0u;
+
+    size_t n = 0u;
+    if (need_mask) {
+        clip_set_key_input(&out[n++], (WORD)CLIP_VK_MASK, 0u);
+        clip_set_key_input(&out[n++], (WORD)CLIP_VK_MASK, KEYEVENTF_KEYUP);
+    }
+    for (size_t i = 0u; i < sizeof(kClipMods) / sizeof(kClipMods[0]); i++) {
+        if ((held_mask & (1u << i)) == 0u) continue;
+        clip_set_key_input(&out[n++], kClipMods[i].vk, kClipMods[i].flags | KEYEVENTF_KEYUP);
+    }
+    if (use_shift_insert) {
+        clip_set_key_input(&out[n++], (WORD)VK_LSHIFT, 0u);
+        clip_set_key_input(&out[n++], (WORD)VK_INSERT, KEYEVENTF_EXTENDEDKEY);
+        clip_set_key_input(&out[n++], (WORD)VK_INSERT, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+        clip_set_key_input(&out[n++], (WORD)VK_LSHIFT, KEYEVENTF_KEYUP);
+    } else {
+        clip_set_key_input(&out[n++], (WORD)VK_LCONTROL, 0u);
+        clip_set_key_input(&out[n++], (WORD)'V', 0u);
+        clip_set_key_input(&out[n++], (WORD)'V', KEYEVENTF_KEYUP);
+        clip_set_key_input(&out[n++], (WORD)VK_LCONTROL, KEYEVENTF_KEYUP);
+    }
+    return n;
+}
+
+static bool clip_send_paste(HWND target) {
+    if (clip_target_blocked_by_uipi(target)) {
+        OutputDebugStringA("switchblade: paste-back skipped (target has higher integrity level)\n");
+        return false;
+    }
+    INPUT in[16];
+    size_t n = clip_build_paste_inputs(clip_held_modifier_mask(), clip_window_is_legacy_console(target),
+                                       in, sizeof(in) / sizeof(in[0]));
+    if (n == 0u) return false;
+    SetLastError(0u);
+    UINT sent = SendInput((UINT)n, in, (int)sizeof(INPUT));
+    if (sent != (UINT)n) {
+        OutputDebugStringA("switchblade: paste-back SendInput blocked or incomplete\n");
+        return false;
+    }
+    return true;
 }
 
 // AI paste-back may take seconds. Never restore focus after the user has moved on.
@@ -1376,7 +1548,7 @@ bool switchblade_win_paste_current(HWND window, HWND focus, DWORD pid, DWORD seq
     DWORD thread = GetWindowThreadProcessId(window, &owner);
     return thread && owner == pid && GetGUIThreadInfo(thread, &info) && info.hwndFocus == focus &&
            sequence && sequence == clip_seen_seq() && sequence == GetClipboardSequenceNumber() &&
-           GetForegroundWindow() == window && clip_send_ctrl_v();
+           GetForegroundWindow() == window && clip_send_paste(window);
 }
 
 static void clip_send_lefts(uint64_t n) {
@@ -1391,7 +1563,8 @@ static void clip_send_lefts(uint64_t n) {
             in[i * 2u + 1u].ki.wVk = (WORD)VK_LEFT;
             in[i * 2u + 1u].ki.dwFlags = KEYEVENTF_KEYUP;
         }
-        (void)SendInput((UINT)(chunk * 2u), in, (int)sizeof(INPUT));
+        UINT want = (UINT)(chunk * 2u);
+        if (SendInput(want, in, (int)sizeof(INPUT)) != want) break;
         n -= chunk;
         if (n > 0u) Sleep(10);
     }
@@ -1406,23 +1579,36 @@ static DWORD WINAPI clip_paste_thread(LPVOID param) {
     ClipPasteJob job = *(ClipPasteJob *)param;
     free(param);
     Sleep(CLIP_PASTE_DELAY_MS);
-    HWND now = GetForegroundWindow();
-    if (!now) return 0u;
-    bool ours = !clip_window_is_foreign(now);
-    // Never inject into a window the user switched to after invoking the paste.
-    if (!ours && now != job.target) return 0u;
-    if (ours) {
-        if (job.target) clip_focus_window(job.target);
-        if (GetForegroundWindow() != job.target) {
-            // The panel may not have hidden yet; give focus one beat to leave it.
-            Sleep(80);
-            HWND later = GetForegroundWindow();
-            // After the grace period only the recorded target is acceptable.
-            if (later != job.target) return 0u;
+    HWND target = job.target;
+    if (target) {
+        if (!clip_window_is_foreign(target)) return 0u;
+        HWND now = GetForegroundWindow();
+        if (now != target) {
+            // Never inject into a different app the user switched to after invoking the paste.
+            if (now && clip_window_is_foreign(now)) return 0u;
+            clip_focus_window(target);
+            for (unsigned i = 0u; i < CLIP_FOCUS_WAIT_STEPS && GetForegroundWindow() != target; i++) {
+                Sleep(CLIP_FOCUS_WAIT_MS);
+                HWND cur = GetForegroundWindow();
+                if (cur && cur != target && clip_window_is_foreign(cur)) return 0u;
+            }
+            if (GetForegroundWindow() != target) return 0u;
         }
+    } else {
+        // Fallback when no summon target was recorded (e.g. a WS_EX_TOOLWINDOW): wait briefly
+        // for panel_win.c's hide to restore focus to a valid foreign window.
+        for (unsigned i = 0u; i <= CLIP_FOCUS_WAIT_STEPS; i++) {
+            HWND cur = GetForegroundWindow();
+            if (clip_window_is_foreign(cur)) {
+                target = cur;
+                break;
+            }
+            if (i < CLIP_FOCUS_WAIT_STEPS) Sleep(CLIP_FOCUS_WAIT_MS);
+        }
+        if (!target) return 0u;
     }
     Sleep(20);
-    if (!job.target || GetForegroundWindow() != job.target || !clip_send_ctrl_v()) return 0;
+    if (!clip_window_is_foreign(target) || GetForegroundWindow() != target || !clip_send_paste(target)) return 0u;
     uint64_t back = job.cursor_back;
     if (back > CLIP_LEFT_KEYS_MAX) back = CLIP_LEFT_KEYS_MAX;
     if (back > 0u) {
@@ -1433,15 +1619,19 @@ static DWORD WINAPI clip_paste_thread(LPVOID param) {
 }
 
 static uint64_t clip_start_paste_back(uint64_t cursor_back) {
-    clip_ensure_focus_watch();
-    ULONGLONG tick = 0u;
-    HWND target = clip_prev_foreground(&tick);
+    HWND target = NULL;
     HWND fg = GetForegroundWindow();
     if (clip_window_is_foreign(fg)) {
         target = fg;
-    } else if (target && (tick == 0u || GetTickCount64() - tick > 15000uLL)) {
-        // Stale history: let the app's own hide restore focus naturally instead of stealing it.
-        target = NULL;
+    } else {
+        // Called on the UI thread; switchblade_win_previous_window() validates the identity
+        // captured when the panel was shown, with no arbitrary timeout while the user browses.
+        HWND prev = switchblade_win_previous_window();
+        if (clip_window_is_foreign(prev)) target = prev;
+    }
+    if (target && clip_target_blocked_by_uipi(target)) {
+        OutputDebugStringA("switchblade: paste-back skipped (target has higher integrity level)\n");
+        return 0u;
     }
     ClipPasteJob *job = (ClipPasteJob *)malloc(sizeof(*job));
     if (!job) return 0u;

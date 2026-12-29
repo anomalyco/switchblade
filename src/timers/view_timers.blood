@@ -92,7 +92,7 @@ priv fn timers_preset_dur(secs: i64) -> str {
 
 priv fn timers_preset_shortcut(idx: u64, linux_keys: bool) -> str {
     if linux_keys {
-        match idx { 0 => "^1", 1 => "^2", 2 => "^3", 3 => "^4", 4 => "^5", 5 => "^6", _ => "^${idx + 1}" }
+        match idx { 0 => "Ctrl+1", 1 => "Ctrl+2", 2 => "Ctrl+3", 3 => "Ctrl+4", 4 => "Ctrl+5", 5 => "Ctrl+6", _ => "Ctrl+${idx + 1}" }
     } else {
         match idx { 0 => "⌘1", 1 => "⌘2", 2 => "⌘3", 3 => "⌘4", 4 => "⌘5", 5 => "⌘6", _ => "⌘${idx + 1}" }
     }
@@ -523,7 +523,7 @@ priv fn timers_strip_build(
     v.end(move pills)
 
     v.spacer("flex", ui.slab.Len.Fill, ui.slab.Len.Fixed { pt: 1.0 })
-    v.text_box("hint", if linux_keys { "^1–6" } else { "⌘1–6" }, ui.slab.Len.Fixed { pt: 54.0 }, ui.slab.Len.Fixed { pt: 16.0 }, ui.slab.Font.aligned(TYPE_MICRO, ui.FACE_REGULAR, ui.TextAlign.Right))
+    v.text_box("hint", if linux_keys { "Ctrl+1–6" } else { "⌘1–6" }, ui.slab.Len.Fixed { pt: 64.0 }, ui.slab.Len.Fixed { pt: 16.0 }, ui.slab.Font.aligned(TYPE_MICRO, ui.FACE_REGULAR, ui.TextAlign.Right))
     v.style(slab_text_style(th, Ink.Faint, State.Rest))
     v.end(move row)
 

@@ -93,13 +93,13 @@ priv fn oc_tsv_sanitize(s: str, max_bytes: u64) -> str {
     bytes_into_str(out)
 }
 
-/// Final non-empty path component of `dir`, or `""` for empty/`"/"`.
+/// Final non-empty path component of `dir`, or `""` for empty/`"/"`/`"\\"`.
 priv fn oc_path_basename(dir: str) -> str {
     let end = dir.len()
-    while end > 0 && dir.byte(end - 1) == '/' { end = end - 1 }
+    while end > 0 && (dir.byte(end - 1) == '/' || dir.byte(end - 1) == '\\') { end = end - 1 }
     if end == 0 { return "" }
     let start = end
-    while start > 0 && dir.byte(start - 1) != '/' { start = start - 1 }
+    while start > 0 && dir.byte(start - 1) != '/' && dir.byte(start - 1) != '\\' { start = start - 1 }
     dir[start..end].clone()
 }
 

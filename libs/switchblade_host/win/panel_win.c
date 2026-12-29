@@ -5,6 +5,8 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shobjidl.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -29,6 +31,16 @@ static uint64_t g_active_host = 0u;
 // activate over. NULL means the panel was launched visible (its summon target is unknown).
 static HWND g_show_foreground = NULL;
 static ULONGLONG g_show_tick_ms = 0u;
+static volatile LONG g_suppress_focus_restore = 0;
+static bool g_aumid_set = false;
+static HWND g_panel_hwnd = NULL;
+static WNDPROC g_prev_wndproc = NULL;
+
+// Suppress the next g_show_foreground restore in switchblade_mac_on_set_visible(0) when an action
+// (window switch, browser tab focus, or app launch) is intentionally handing focus elsewhere.
+void switchblade_win_suppress_focus_restore(void) {
+    (void)InterlockedExchange(&g_suppress_focus_restore, 1);
+}
 
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
@@ -44,12 +56,97 @@ static ULONGLONG g_show_tick_ms = 0u;
 #define DWMWA_COLOR_NONE 0xFFFFFFFEu
 #endif
 
-static void center_panel_on_active_monitor(HWND hwnd, HWND ref_fg) {
+typedef HRESULT (WINAPI *PanelGetDpiForMonitorFn)(HMONITOR, int, UINT *, UINT *);
+static PanelGetDpiForMonitorFn g_panel_get_dpi = NULL;
+static INIT_ONCE g_panel_dpi_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK panel_dpi_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    HMODULE shcore = LoadLibraryExW(L"shcore.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (shcore) g_panel_get_dpi = (PanelGetDpiForMonitorFn)(void *)GetProcAddress(shcore, "GetDpiForMonitor");
+    return TRUE;
+}
+
+static float panel_monitor_scale(HMONITOR mon, float fallback) {
+    (void)InitOnceExecuteOnce(&g_panel_dpi_once, panel_dpi_init, NULL, NULL);
+    if (mon && g_panel_get_dpi) {
+        UINT dx = 96u, dy = 96u;
+        if (SUCCEEDED(g_panel_get_dpi(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx >= 48u) {
+            return (float)dx / 96.0f;
+        }
+    }
+    return fallback > 0.0f ? fallback : 1.0f;
+}
+
+static bool window_is_ours(HWND hwnd) {
+    DWORD pid = 0u;
+    if (!hwnd) return false;
+    (void)GetWindowThreadProcessId(hwnd, &pid);
+    return pid != 0u && pid == GetCurrentProcessId();
+}
+
+static bool is_shell_desktop_window(HWND hwnd) {
+    if (!hwnd) return false;
+    wchar_t cls[64];
+    cls[0] = 0;
+    if (GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0]))) <= 0) return false;
+    return _wcsicmp(cls, L"Progman") == 0 ||
+           _wcsicmp(cls, L"WorkerW") == 0 ||
+           _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
+           _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0;
+}
+
+static bool is_ime_window(HWND hwnd) {
+    if (!hwnd) return false;
+    wchar_t cls[64];
+    cls[0] = 0;
+    if (GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0]))) <= 0) return false;
+    return _wcsicmp(cls, L"IME") == 0 ||
+           _wcsicmp(cls, L"MSCTFIME UI") == 0 ||
+           _wcsicmp(cls, L"Microsoft.IME.UIManager.CandidateWindow.Host") == 0;
+}
+
+// Compute the panel's physical placement on `work` at `target_scale`, matching
+// libs/switchblade_host/mac/panel_placement.h: reserve the expanded 460 pt height even for a
+// compact one-line panel so expanding keeps the exact same top edge without jumping.
+static bool panel_compute_placement(RECT work, int cur_w, int cur_h,
+                                    double cur_scale, double target_scale,
+                                    int *out_x, int *out_y, int *out_w, int *out_h) {
+    int mw = (int)(work.right - work.left);
+    int mh = (int)(work.bottom - work.top);
+    if (cur_w <= 0 || cur_h <= 0 || mw <= 0 || mh <= 0) return false;
+    if (!(cur_scale > 0.0)) cur_scale = 1.0;
+    if (!(target_scale > 0.0)) target_scale = cur_scale;
+    double ratio = target_scale / cur_scale;
+    int tw = (int)llround((double)cur_w * ratio);
+    int th = (int)llround((double)cur_h * ratio);
+    if (tw <= 0 || th <= 0) return false;
+    double free_x = fmax(0.0, (double)mw - (double)tw);
+    double free_y = fmax(0.0, (double)mh - round(460.0 * target_scale));
+    double top_gap = round(fmin(free_y * 0.40, (double)mh * 0.22));
+    int x = (int)work.left + (int)llround(free_x / 2.0);
+    int y = (int)work.top + (int)llround(top_gap);
+    if (y + th > (int)work.bottom) y = (int)work.bottom - th;
+    if (y < (int)work.top) y = (int)work.top;
+    if (x + tw > (int)work.right) x = (int)work.right - tw;
+    if (x < (int)work.left) x = (int)work.left;
+    if (out_x) *out_x = x;
+    if (out_y) *out_y = y;
+    if (out_w) *out_w = tw;
+    if (out_h) *out_h = th;
+    return true;
+}
+
+static void center_panel_on_active_monitor(uint64_t host, HWND hwnd, HWND ref_fg) {
     if (!hwnd) return;
     HMONITOR mon = NULL;
     POINT cur = { 0, 0 };
-    if (ref_fg && IsWindow(ref_fg)) mon = MonitorFromWindow(ref_fg, MONITOR_DEFAULTTONULL);
-    if (!mon && GetCursorPos(&cur)) mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONULL);
+    if (ref_fg && IsWindow(ref_fg) && !window_is_ours(ref_fg) && !is_shell_desktop_window(ref_fg)) {
+        mon = MonitorFromWindow(ref_fg, MONITOR_DEFAULTTONULL);
+    }
+    if (!mon && GetCursorPos(&cur)) mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
     if (!mon) mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi;
     memset(&mi, 0, sizeof(mi));
@@ -57,17 +154,24 @@ static void center_panel_on_active_monitor(HWND hwnd, HWND ref_fg) {
     if (!mon || !GetMonitorInfoW(mon, &mi)) return;
     RECT wr = { 0 };
     if (!GetWindowRect(hwnd, &wr)) return;
-    int ww = (int)(wr.right - wr.left);
-    int wh = (int)(wr.bottom - wr.top);
-    int mw = (int)(mi.rcWork.right - mi.rcWork.left);
-    int mh = (int)(mi.rcWork.bottom - mi.rcWork.top);
-    if (ww <= 0 || wh <= 0 || mw <= 0 || mh <= 0) return;
-    int x = (int)mi.rcWork.left + (mw - ww) / 2;
-    int y = (int)mi.rcWork.top + (mh * 20) / 100;
-    if (y + wh > (int)mi.rcWork.bottom) y = (int)mi.rcWork.bottom - wh;
-    if (y < (int)mi.rcWork.top) y = (int)mi.rcWork.top;
-    if (x < (int)mi.rcWork.left) x = (int)mi.rcWork.left;
-    (void)SetWindowPos(hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    UINT cur_dpi = GetDpiForWindow(hwnd);
+    float cur_scale = cur_dpi >= 48u ? (float)cur_dpi / 96.0f : 1.0f;
+    float target_scale = panel_monitor_scale(mon, cur_scale);
+    int x = 0, y = 0, tw = 0, th = 0;
+    if (!panel_compute_placement(mi.rcWork, (int)(wr.right - wr.left), (int)(wr.bottom - wr.top),
+                                 (double)cur_scale, (double)target_scale, &x, &y, &tw, &th)) {
+        return;
+    }
+    // Route through blood_ui_set_panel_origin so cross-DPI moves resize atomically with
+    // WM_DPICHANGED's suggested rect suppressed (preventing double-scaling or drift).
+    if (host != 0u) {
+        float lx = (float)mi.rcMonitor.left + (float)(x - (int)mi.rcMonitor.left) / target_scale;
+        float ly = (float)mi.rcMonitor.top + (float)(y - (int)mi.rcMonitor.top) / target_scale;
+        if (blood_ui_set_panel_origin(host, lx, ly) != 0u) return;
+    }
+    bool dpi_diff = fabsf(target_scale - cur_scale) > 0.001f;
+    UINT flags = (dpi_diff ? 0u : SWP_NOSIZE) | SWP_NOZORDER | SWP_NOACTIVATE;
+    (void)SetWindowPos(hwnd, NULL, x, y, tw, th, flags);
 }
 
 #ifndef DWMWA_SYSTEMBACKDROP_TYPE
@@ -85,7 +189,83 @@ static void center_panel_on_active_monitor(HWND hwnd, HWND ref_fg) {
 static SwitchbladeGlassKnobs g_last_knobs;
 static uint64_t g_knobs_host = 0u;
 
+static uint64_t apply_glass_backdrop(HWND hwnd, const SwitchbladeGlassKnobs *knobs) {
+    if (!hwnd || !knobs) return 1u;
+    // Auto (0) uses transparent DComp (DWMSBT_NONE) so the 22 pt continuous-corner squircle
+    // floats cleanly without DWM's 8 px corner box; explicit Mica/Acrylic/Tabbed opts into DWM.
+    uint32_t mode = (knobs->preset_id >> 14) & 7u;
+    int backdrop = DWMSBT_NONE;
+    switch (mode) {
+        case 0u: backdrop = DWMSBT_NONE; break;
+        case 1u: backdrop = DWMSBT_MAINWINDOW; break;
+        case 2u: backdrop = DWMSBT_TRANSIENTWINDOW; break;
+        case 3u: backdrop = DWMSBT_TABBEDWINDOW; break;
+        case 4u: backdrop = DWMSBT_NONE; break;
+        default: return 1u;
+    }
+    int corner = (backdrop == DWMSBT_NONE) ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+    COLORREF no_border = (COLORREF)DWMWA_COLOR_NONE;
+    (void)DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    (void)DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &no_border, sizeof(no_border));
+    MARGINS m = (backdrop == DWMSBT_NONE) ? (MARGINS){ 0, 0, 0, 0 } : (MARGINS){ -1, -1, -1, -1 };
+    (void)DwmExtendFrameIntoClientArea(hwnd, &m);
+    return SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop))) ? 1u : 0u;
+}
+
+// libs/ui/win/shell_win.c resets panel DWM backdrop/corner attributes on WM_SETTINGCHANGE
+// (ImmersiveColorSet / SPI_SETHIGHCONTRAST). Re-apply g_last_knobs right after so an explicit
+// Mica/Acrylic/Tabbed selection survives even when the app's light/dark theme did not change.
+static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    WNDPROC prev = (hwnd == g_panel_hwnd) ? g_prev_wndproc : NULL;
+    bool destroying = (msg == WM_NCDESTROY && hwnd == g_panel_hwnd);
+    if (destroying && prev && (WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == panel_wndproc) {
+        (void)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)prev);
+    }
+    LRESULT res = prev ? CallWindowProcW(prev, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
+    if (destroying) {
+        g_panel_hwnd = NULL;
+        g_prev_wndproc = NULL;
+        return res;
+    }
+    if (msg == WM_SETTINGCHANGE &&
+        (wp == SPI_SETHIGHCONTRAST || (lp != 0 && wcscmp((const wchar_t *)lp, L"ImmersiveColorSet") == 0))) {
+        if (g_active_host != 0u && g_knobs_host == g_active_host && IsWindow(hwnd)) {
+            (void)apply_glass_backdrop(hwnd, &g_last_knobs);
+        }
+    }
+    return res;
+}
+
+static void panel_detach_wndproc(void) {
+    if (!g_panel_hwnd) return;
+    if (!IsWindow(g_panel_hwnd)) {
+        g_panel_hwnd = NULL;
+        g_prev_wndproc = NULL;
+        return;
+    }
+    if (g_prev_wndproc && (WNDPROC)GetWindowLongPtrW(g_panel_hwnd, GWLP_WNDPROC) == panel_wndproc) {
+        (void)SetWindowLongPtrW(g_panel_hwnd, GWLP_WNDPROC, (LONG_PTR)g_prev_wndproc);
+        g_panel_hwnd = NULL;
+        g_prev_wndproc = NULL;
+    }
+    // If an outer subclass sits above panel_wndproc, keep g_panel_hwnd/g_prev_wndproc intact so
+    // later WM_DESTROY/WM_NCDESTROY still chain to shell_win.c until WM_NCDESTROY clears them.
+}
+
+static void panel_attach_wndproc(HWND hwnd) {
+    if (hwnd == g_panel_hwnd) return;
+    panel_detach_wndproc();
+    if (g_panel_hwnd || !hwnd || !IsWindow(hwnd)) return;
+    WNDPROC prev = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)panel_wndproc);
+    if (prev && prev != panel_wndproc) {
+        g_panel_hwnd = hwnd;
+        g_prev_wndproc = prev;
+    }
+}
+
 extern void switchblade_confetti_shutdown(uint64_t host);
+extern void switchblade_win_tray_shutdown(void);
+extern void switchblade_win_keys_shutdown(void);
 
 // Feed Switchblade's requested capture instead of the generic UI shell's test keystrokes.
 typedef struct {
@@ -151,23 +331,22 @@ static void schedule_focus_check(uint64_t host) {
     (void)blood_ui_post_event(host, SWITCHBLADE_EV_MENU, 0, SWITCHBLADE_MENU_FOCUS_CHECK, 0);
 }
 
-static bool window_is_ours(HWND hwnd) {
-    DWORD pid = 0u;
-    if (!hwnd) return false;
-    (void)GetWindowThreadProcessId(hwnd, &pid);
-    return pid != 0u && pid == GetCurrentProcessId();
-}
-
 uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, uint64_t start_hidden) {
     (void)corner_radius_q4;
+    if (!g_aumid_set) {
+        g_aumid_set = true;
+        (void)SetCurrentProcessExplicitAppUserModelID(L"Anomaly.Switchblade");
+    }
     if (host != 0u) {
         g_active_host = host;
+        (void)InterlockedExchange(&g_suppress_focus_restore, 0);
         capture_init();
         // A visible launch is already on screen; a hidden one schedules its check from
         // on_set_visible (the Windows show_after_attach path opens the shell hidden first).
         HWND hwnd = ui_win_hwnd_for_host(host);
+        panel_attach_wndproc(hwnd);
         if ((start_hidden & 1u) == 0u && hwnd && IsWindowVisible(hwnd)) schedule_focus_check(host);
-        switchblade_win_preview_set_panel(ui_win_hwnd_for_host(host));
+        switchblade_win_preview_set_panel(hwnd);
     }
     return 1u;
 }
@@ -176,14 +355,16 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
     if (host != 0u) {
         if (visible != 0u) {
             g_active_host = host;
+            (void)InterlockedExchange(&g_suppress_focus_restore, 0);
             HWND hwnd = ui_win_hwnd_for_host(host);
             if (hwnd) {
+                panel_attach_wndproc(hwnd);
                 // Capture before the Win32 show activates: this is the window the user summoned
                 // the panel over, and the only foreign window the key retry may activate over.
                 // A show over an already visible panel has no fresh summon target, so never retry.
                 if (!IsWindowVisible(hwnd)) {
                     g_show_foreground = GetForegroundWindow();
-                    center_panel_on_active_monitor(hwnd, g_show_foreground);
+                    center_panel_on_active_monitor(host, hwnd, g_show_foreground);
                 } else if (GetForegroundWindow() != hwnd) {
                     g_show_foreground = NULL;
                 }
@@ -192,6 +373,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
                 schedule_focus_check(host);
             }
         } else if (g_active_host == host) {
+            LONG suppressed = InterlockedExchange(&g_suppress_focus_restore, 0);
             HWND prev = g_show_foreground;
             HWND hwnd = ui_win_hwnd_for_host(host);
             g_show_foreground = NULL;
@@ -199,7 +381,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             switchblade_win_preview_close();
             switchblade_win_camera_shutdown(host);
             HWND cur_fg = GetForegroundWindow();
-            if (prev && IsWindow(prev) && !window_is_ours(prev) &&
+            if (!suppressed && prev && IsWindow(prev) && !window_is_ours(prev) &&
                 (cur_fg == NULL || cur_fg == hwnd || window_is_ours(cur_fg))) {
                 (void)SetForegroundWindow(prev);
             }
@@ -224,17 +406,24 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     switchblade_win_preview_destroy();
     switchblade_confetti_shutdown(host);
     switchblade_win_http_shutdown(host);
+    switchblade_win_keys_shutdown();
+    switchblade_win_tray_shutdown();
     if (g_active_host == host) {
+        panel_detach_wndproc();
         capture_reset();
         switchblade_win_capture_target(NULL);
         g_active_host = 0u;
         g_show_foreground = NULL;
+        (void)InterlockedExchange(&g_suppress_focus_restore, 0);
     }
     return 1u;
 }
 
 uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
-    if (host == 0u || host != g_active_host || g_show_tick_ms == 0u) return 0u;
+    if (host == 0u || host != g_active_host) return 0u;
+    HWND fg = GetForegroundWindow();
+    if (fg && (window_is_ours(fg) || is_ime_window(fg))) return 1u;
+    if (g_show_tick_ms == 0u) return 0u;
     ULONGLONG now = GetTickCount64();
     return (now >= g_show_tick_ms && (now - g_show_tick_ms) < 180u) ? 1u : 0u;
 }
@@ -252,7 +441,7 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     if (fg != NULL && fg != g_show_foreground && !window_is_ours(fg)) return 0u;
     (void)SetForegroundWindow(hwnd);
     if (GetForegroundWindow() == hwnd) return 1u;
-    DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, NULL) : 0u;
+    DWORD fg_tid = (fg && !IsHungAppWindow(fg)) ? GetWindowThreadProcessId(fg, NULL) : 0u;
     DWORD self_tid = GetCurrentThreadId();
     if (fg_tid != 0u && fg_tid != self_tid && AttachThreadInput(self_tid, fg_tid, TRUE)) {
         (void)SetForegroundWindow(hwnd);
@@ -307,32 +496,11 @@ uint64_t switchblade_mac_set_glass_knobs(uint64_t host, const SwitchbladeGlassKn
     g_last_knobs = knobs[0];
     g_knobs_host = host;
     uint32_t rgb = g_last_knobs.fill_rgb;
-    if (rgb != 0u) {
-        uint32_t r = (rgb >> 16) & 0xFFu, g = (rgb >> 8) & 0xFFu, b = rgb & 0xFFu;
-        uint32_t luma = (r * 2126u + g * 7152u + b * 722u) / 10000u;
-        (void)blood_ui_set_theme(host, luma >= 140u ? 1u : 0u);
-    }
+    uint32_t r = (rgb >> 16) & 0xFFu, g = (rgb >> 8) & 0xFFu, b = rgb & 0xFFu;
+    uint32_t luma = (r * 2126u + g * 7152u + b * 722u) / 10000u;
+    (void)blood_ui_set_theme(host, luma >= 140u ? 1u : 0u);
     HWND hwnd = (HWND)ui_win_hwnd_for_host(host);
-    if (!hwnd) return 1u;
-    // Auto (0) uses transparent DComp (DWMSBT_NONE) so the 22 pt continuous-corner squircle
-    // floats cleanly without DWM's 8 px corner box; explicit Mica/Acrylic/Tabbed opts into DWM.
-    uint32_t mode = (g_last_knobs.preset_id >> 14) & 7u;
-    int backdrop = DWMSBT_NONE;
-    switch (mode) {
-        case 0u: backdrop = DWMSBT_NONE; break;
-        case 1u: backdrop = DWMSBT_MAINWINDOW; break;
-        case 2u: backdrop = DWMSBT_TRANSIENTWINDOW; break;
-        case 3u: backdrop = DWMSBT_TABBEDWINDOW; break;
-        case 4u: backdrop = DWMSBT_NONE; break;
-        default: return 1u;
-    }
-    int corner = (backdrop == DWMSBT_NONE) ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
-    COLORREF no_border = (COLORREF)DWMWA_COLOR_NONE;
-    (void)DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-    (void)DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &no_border, sizeof(no_border));
-    MARGINS m = (backdrop == DWMSBT_NONE) ? (MARGINS){ 0, 0, 0, 0 } : (MARGINS){ -1, -1, -1, -1 };
-    (void)DwmExtendFrameIntoClientArea(hwnd, &m);
-    return SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop))) ? 1u : 0u;
+    return apply_glass_backdrop(hwnd, &g_last_knobs);
 }
 
 uint64_t switchblade_mac_read_glass_knobs(uint64_t host, SwitchbladeGlassKnobs *knobs, uint64_t count) {

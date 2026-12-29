@@ -192,16 +192,37 @@ priv fn windows_key_label(key: str) -> str {
         "⌥" => "Alt"
         "⌃" => "Win"
         "⇧" => "Shift"
-        "✦" => "Win+Alt+Ctrl"
+        "✦" => "Win+Ctrl+Alt"
         _ => key.clone()
     }
 }
 
 priv fn shortcut_text(platform: Platform, label: str) -> str {
     if !platform.is_windows() { return label.clone() }
-    let parts: Vec<str> = []
+    let has_win = false
+    let has_ctrl = false
+    let has_alt = false
+    let has_shift = false
+    let rest: Vec<str> = []
     for part in shortcut_keycap_labels(label) {
-        parts.push(windows_key_label(part))
+        match part {
+            "⌃" | "Win" => { has_win = true }
+            "⌘" | "Ctrl" => { has_ctrl = true }
+            "⌥" | "Alt" => { has_alt = true }
+            "⇧" | "Shift" => { has_shift = true }
+            "✦" => {
+                has_win = true
+                has_ctrl = true
+                has_alt = true
+            }
+            _ => rest.push(windows_key_label(part))
+        }
     }
+    let parts: Vec<str> = []
+    if has_win { parts.push("Win") }
+    if has_ctrl { parts.push("Ctrl") }
+    if has_alt { parts.push("Alt") }
+    if has_shift { parts.push("Shift") }
+    for r in rest { parts.push(r.clone()) }
     std.text.join(parts, "+")
 }

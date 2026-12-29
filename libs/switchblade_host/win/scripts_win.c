@@ -25,7 +25,12 @@
 #include <afunix.h>
 #include <aclapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <exdisp.h>
+#include <servprov.h>
 #include <winioctl.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
 #include <objbase.h>
 #include <oleauto.h>
 
@@ -698,9 +703,41 @@ static int wb_cmp_envptr(const void *a, const void *b) {
     return _wcsicmp(*pa, *pb);
 }
 
-static bool wb_env_name_is(const wchar_t *entry, const wchar_t *name) {
-    size_t n = wcslen(name);
-    return _wcsnicmp(entry, name, n) == 0 && entry[n] == L'=';
+static bool wb_wkey_eq(const wchar_t *k, size_t kn, const wchar_t *lit) {
+    size_t ln = wcslen(lit);
+    return kn == ln && _wcsnicmp(k, lit, ln) == 0;
+}
+
+static bool wb_wkey_prefix(const wchar_t *k, size_t kn, const wchar_t *lit) {
+    size_t ln = wcslen(lit);
+    return kn >= ln && _wcsnicmp(k, lit, ln) == 0;
+}
+
+static bool wb_wkey_suffix(const wchar_t *k, size_t kn, const wchar_t *lit) {
+    size_t ln = wcslen(lit);
+    return kn >= ln && _wcsnicmp(k + (kn - ln), lit, ln) == 0;
+}
+
+// Mirrors subtask_should_strip_env in libs/switchblade_host/mac/scripts_mac.m.
+static bool wb_env_should_strip(const wchar_t *entry) {
+    if (!entry || !entry[0]) return true;
+    // Preserve Windows hidden per-drive cwd entries such as "=C:=C:\...".
+    if (entry[0] == L'=') return false;
+    const wchar_t *eq = wcschr(entry, L'=');
+    size_t kn = eq ? (size_t)(eq - entry) : wcslen(entry);
+    if (kn == 0u) return true;
+    return wb_wkey_eq(entry, kn, L"SSH_AUTH_SOCK") ||
+           wb_wkey_eq(entry, kn, L"SSH_AGENT_PID") ||
+           wb_wkey_suffix(entry, kn, L"_PASSWORD") ||
+           wb_wkey_suffix(entry, kn, L"_PASSWD") ||
+           wb_wkey_suffix(entry, kn, L"_SECRET") ||
+           wb_wkey_suffix(entry, kn, L"_TOKEN") ||
+           wb_wkey_suffix(entry, kn, L"_API_KEY") ||
+           wb_wkey_suffix(entry, kn, L"_APIKEY") ||
+           wb_wkey_suffix(entry, kn, L"_KEY") ||
+           wb_wkey_prefix(entry, kn, L"OPENCODE_") ||
+           wb_wkey_eq(entry, kn, L"SWITCHBLADE_ARG") ||
+           wb_wkey_eq(entry, kn, L"SWITCHBLADE_SELECTION");
 }
 
 static wchar_t *wb_env_pair(const wchar_t *name, const wchar_t *value) {
@@ -713,21 +750,20 @@ static wchar_t *wb_env_pair(const wchar_t *name, const wchar_t *value) {
     return out;
 }
 
-// Sorted CREATE_UNICODE_ENVIRONMENT block with SWITCHBLADE_ARG / SWITCHBLADE_SELECTION replaced.
-static wchar_t *wb_build_env(const wchar_t *arg, const wchar_t *sel) {
-    LPWCH base = GetEnvironmentStringsW();
+// Sorted, scrubbed CREATE_UNICODE_ENVIRONMENT block with SWITCHBLADE_ARG / SWITCHBLADE_SELECTION replaced.
+static wchar_t *wb_build_env_from(const wchar_t *base, const wchar_t *arg, const wchar_t *sel) {
     if (!base) return NULL;
     size_t cap = 64u, count = 0u;
-    wchar_t **items = (wchar_t **)malloc(cap * sizeof(wchar_t *));
-    if (!items) {
-        FreeEnvironmentStringsW(base);
-        return NULL;
-    }
-    for (wchar_t *p = base; *p; p += wcslen(p) + 1u) {
-        if (wb_env_name_is(p, L"SWITCHBLADE_ARG") || wb_env_name_is(p, L"SWITCHBLADE_SELECTION")) continue;
+    const wchar_t **items = (const wchar_t **)malloc(cap * sizeof(const wchar_t *));
+    if (!items) return NULL;
+    for (const wchar_t *p = base; *p; p += wcslen(p) + 1u) {
+        if (wb_env_should_strip(p)) continue;
         if (count == cap) {
-            wchar_t **grown = (wchar_t **)realloc(items, cap * 2u * sizeof(wchar_t *));
-            if (!grown) break;
+            const wchar_t **grown = (const wchar_t **)realloc(items, cap * 2u * sizeof(const wchar_t *));
+            if (!grown) {
+                free(items);
+                return NULL;
+            }
             items = grown;
             cap *= 2u;
         }
@@ -735,17 +771,27 @@ static wchar_t *wb_build_env(const wchar_t *arg, const wchar_t *sel) {
     }
     wchar_t *extra_arg = (arg && arg[0]) ? wb_env_pair(L"SWITCHBLADE_ARG", arg) : NULL;
     wchar_t *extra_sel = (sel && sel[0]) ? wb_env_pair(L"SWITCHBLADE_SELECTION", sel) : NULL;
-    if ((extra_arg || extra_sel) && count + 2u > cap) {
-        wchar_t **grown = (wchar_t **)realloc(items, (count + 2u) * sizeof(wchar_t *));
-        if (grown) {
-            items = grown;
-            cap = count + 2u;
-        }
+    if ((arg && arg[0] && !extra_arg) || (sel && sel[0] && !extra_sel)) {
+        free(extra_arg);
+        free(extra_sel);
+        free(items);
+        return NULL;
     }
-    if (extra_arg && count < cap) items[count++] = extra_arg;
-    if (extra_sel && count < cap) items[count++] = extra_sel;
-    if (count > 1u) qsort(items, count, sizeof(wchar_t *), wb_cmp_envptr);
-    size_t total = 1u;
+    if ((extra_arg || extra_sel) && count + 2u > cap) {
+        const wchar_t **grown = (const wchar_t **)realloc(items, (count + 2u) * sizeof(const wchar_t *));
+        if (!grown) {
+            free(extra_arg);
+            free(extra_sel);
+            free(items);
+            return NULL;
+        }
+        items = grown;
+        cap = count + 2u;
+    }
+    if (extra_arg) items[count++] = extra_arg;
+    if (extra_sel) items[count++] = extra_sel;
+    if (count > 1u) qsort(items, count, sizeof(const wchar_t *), wb_cmp_envptr);
+    size_t total = count == 0u ? 2u : 1u;
     for (size_t i = 0; i < count; i++) total += wcslen(items[i]) + 1u;
     wchar_t *block = (wchar_t *)malloc(total * sizeof(wchar_t));
     if (block) {
@@ -755,11 +801,19 @@ static wchar_t *wb_build_env(const wchar_t *arg, const wchar_t *sel) {
             memcpy(o, items[i], n * sizeof(wchar_t));
             o += n;
         }
-        *o = 0;
+        *o++ = 0;
+        if (count == 0u) *o = 0;
     }
     free(extra_arg);
     free(extra_sel);
     free(items);
+    return block;
+}
+
+static wchar_t *wb_build_env(const wchar_t *arg, const wchar_t *sel) {
+    LPWCH base = GetEnvironmentStringsW();
+    if (!base) return NULL;
+    wchar_t *block = wb_build_env_from(base, arg, sel);
     FreeEnvironmentStringsW(base);
     return block;
 }
@@ -875,13 +929,78 @@ static char *wb_decode_output(const uint8_t *raw, size_t n) {
     return out;
 }
 
-// Runs app/cmdline, captures merged stdout+stderr (<= 32 KiB), writes stdin, enforces 15 s.
+// Deduplicates valid handles because PROC_THREAD_ATTRIBUTE_HANDLE_LIST rejects duplicates with
+// ERROR_INVALID_PARAMETER (for example when stdout and stderr share one pipe or NUL handle).
+static size_t wb_dedup_handles(HANDLE *dst, size_t dst_cap, const HANDLE *src, size_t src_n) {
+    size_t n = 0u;
+    for (size_t i = 0u; i < src_n && n < dst_cap; i++) {
+        HANDLE h = src[i];
+        if (!h || h == INVALID_HANDLE_VALUE) continue;
+        bool dup = false;
+        for (size_t j = 0u; j < n; j++) {
+            if (dst[j] == h) { dup = true; break; }
+        }
+        if (!dup) dst[n++] = h;
+    }
+    return n;
+}
+
+// `inherit` must outlive CreateProcessW: UpdateProcThreadAttribute stores the pointer, not a copy.
+static LPPROC_THREAD_ATTRIBUTE_LIST wb_make_handle_attrs(HANDLE *inherit, size_t count) {
+    if (!inherit || count == 0u) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    SIZE_T attr_size = 0u;
+    (void)InitializeProcThreadAttributeList(NULL, 1u, 0u, &attr_size);
+    if (attr_size == 0u) return NULL;
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs =
+        (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0u, attr_size);
+    if (!attrs) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    if (!InitializeProcThreadAttributeList(attrs, 1u, 0u, &attr_size)) {
+        DWORD err = GetLastError();
+        HeapFree(GetProcessHeap(), 0u, attrs);
+        SetLastError(err);
+        return NULL;
+    }
+    if (!UpdateProcThreadAttribute(attrs, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   inherit, count * sizeof(HANDLE), NULL, NULL)) {
+        DWORD err = GetLastError();
+        DeleteProcThreadAttributeList(attrs);
+        HeapFree(GetProcessHeap(), 0u, attrs);
+        SetLastError(err);
+        return NULL;
+    }
+    return attrs;
+}
+
+static void wb_free_handle_attrs(LPPROC_THREAD_ATTRIBUTE_LIST attrs) {
+    if (!attrs) return;
+    DeleteProcThreadAttributeList(attrs);
+    HeapFree(GetProcessHeap(), 0u, attrs);
+}
+
+static void wb_kill_captured(HANDLE job, HANDLE proc, UINT code) {
+    if (!job || !TerminateJobObject(job, code)) {
+        (void)TerminateProcess(proc, code);
+    }
+}
+
+// Runs app/cmdline, captures merged stdout+stderr (<= 32 KiB), writes stdin, enforces timeout_ms.
 // Returns false only when the process could not be started; *out_text then holds the error.
-static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
-                           const wchar_t *env, const uint8_t *stdin_buf, size_t stdin_len,
-                           char **out_text, int *out_code) {
+static bool wb_run_capture_timeout(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
+                                   const wchar_t *env, const uint8_t *stdin_buf, size_t stdin_len,
+                                   DWORD timeout_ms, char **out_text, int *out_code) {
     *out_text = NULL;
     *out_code = 127;
+    // Fail closed so CreateProcessW never inherits the unscrubbed parent environment.
+    if (!env) {
+        *out_text = wb_last_error_utf8(ERROR_NOT_ENOUGH_MEMORY);
+        return false;
+    }
     HANDLE in_r = INVALID_HANDLE_VALUE, in_w = INVALID_HANDLE_VALUE;
     HANDLE out_r = INVALID_HANDLE_VALUE, out_w = INVALID_HANDLE_VALUE;
     PROCESS_INFORMATION pi;
@@ -902,6 +1021,31 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
     (void)SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0u);
     (void)SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0u);
 
+    HANDLE raw_inherit[3] = { in_r, out_w, out_w };
+    HANDLE inherit[3] = { NULL, NULL, NULL };
+    size_t inherit_n = wb_dedup_handles(inherit, 3u, raw_inherit, 3u);
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = wb_make_handle_attrs(inherit, inherit_n);
+    if (!attrs) {
+        DWORD err = GetLastError();
+        CloseHandle(in_r);
+        CloseHandle(in_w);
+        CloseHandle(out_r);
+        CloseHandle(out_w);
+        *out_text = wb_last_error_utf8(err);
+        return false;
+    }
+
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+        memset(&jeli, 0, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, (DWORD)sizeof(jeli))) {
+            CloseHandle(job);
+            job = NULL;
+        }
+    }
+
     STARTUPINFOEXW si;
     memset(&si, 0, sizeof(si));
     si.StartupInfo.cb = sizeof(si);
@@ -909,44 +1053,34 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
     si.StartupInfo.hStdInput = in_r;
     si.StartupInfo.hStdOutput = out_w;
     si.StartupInfo.hStdError = out_w;
-    SIZE_T attr_size = 0u;
-    (void)InitializeProcThreadAttributeList(NULL, 1u, 0u, &attr_size);
-    LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
-    if (attr_size > 0u) attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0u, attr_size);
-    bool attr_ok = false;
-    if (attrs && InitializeProcThreadAttributeList(attrs, 1u, 0u, &attr_size)) {
-        HANDLE inherit[2] = { in_r, out_w };
-        attr_ok = UpdateProcThreadAttribute(attrs, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                            inherit, sizeof(inherit), NULL, NULL) != FALSE;
-        if (!attr_ok) DeleteProcThreadAttributeList(attrs);
-    }
-    DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
-    BOOL ok = FALSE;
-    if (attr_ok) {
-        ok = CreateProcessW(app, cmdline, NULL, NULL, TRUE,
-                            flags | EXTENDED_STARTUPINFO_PRESENT, (LPVOID)env, cwd,
-                            (LPSTARTUPINFOW)&si, &pi);
-    }
+    si.lpAttributeList = attrs;
+    DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_SUSPENDED |
+                  EXTENDED_STARTUPINFO_PRESENT;
+    BOOL ok = CreateProcessW(app, cmdline, NULL, NULL, TRUE, flags, (LPVOID)env, cwd,
+                             (LPSTARTUPINFOW)&si, &pi);
+    DWORD spawn_err = ok ? 0u : GetLastError();
+    wb_free_handle_attrs(attrs);
     if (!ok) {
-        if (attr_ok) {
-            DeleteProcThreadAttributeList(attrs);
-            attr_ok = false;
-        }
-        STARTUPINFOW si2;
-        memset(&si2, 0, sizeof(si2));
-        si2.cb = sizeof(si2);
-        si2.dwFlags = STARTF_USESTDHANDLES;
-        si2.hStdInput = in_r;
-        si2.hStdOutput = out_w;
-        si2.hStdError = out_w;
-        ok = CreateProcessW(app, cmdline, NULL, NULL, TRUE, flags, (LPVOID)env, cwd, &si2, &pi);
+        if (job) CloseHandle(job);
+        CloseHandle(in_r);
+        CloseHandle(in_w);
+        CloseHandle(out_r);
+        CloseHandle(out_w);
+        *out_text = wb_last_error_utf8(spawn_err);
+        return false;
     }
-    if (attrs) {
-        if (attr_ok) DeleteProcThreadAttributeList(attrs);
-        HeapFree(GetProcessHeap(), 0u, attrs);
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
+        // Nested jobs work on Windows 8+, but fall back to single-process termination if an
+        // enclosing job policy forbids assignment.
+        CloseHandle(job);
+        job = NULL;
     }
-    if (!ok) {
+    if (ResumeThread(pi.hThread) == (DWORD)-1) {
         DWORD err = GetLastError();
+        wb_kill_captured(job, pi.hProcess, 127u);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (job) CloseHandle(job);
         CloseHandle(in_r);
         CloseHandle(in_w);
         CloseHandle(out_r);
@@ -979,7 +1113,7 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
     uint8_t *raw = (uint8_t *)malloc(WB_SCRIPT_OUT_MAX);
     size_t got = 0u;
     bool timed_out = false;
-    uint64_t deadline = GetTickCount64() + WB_SCRIPT_TIMEOUT_MS;
+    uint64_t deadline = GetTickCount64() + (uint64_t)timeout_ms;
     for (;;) {
         DWORD avail = 0u;
         if (raw && PeekNamedPipe(out_r, NULL, 0u, NULL, &avail, NULL) && avail > 0u) {
@@ -1001,7 +1135,7 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
         }
         if (GetTickCount64() >= deadline) {
             timed_out = true;
-            (void)TerminateProcess(pi.hProcess, 124u);
+            wb_kill_captured(job, pi.hProcess, 124u);
             (void)WaitForSingleObject(pi.hProcess, 2000u);
             break;
         }
@@ -1011,13 +1145,16 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
 
     DWORD exit_code = 124u;
     if (!timed_out && WaitForSingleObject(pi.hProcess, 2000u) != WAIT_OBJECT_0) {
-        (void)TerminateProcess(pi.hProcess, 124u);
+        wb_kill_captured(job, pi.hProcess, 124u);
         (void)WaitForSingleObject(pi.hProcess, 2000u);
         timed_out = true;
     }
     (void)GetExitCodeProcess(pi.hProcess, &exit_code);
     if (timed_out) exit_code = 124u;
     CloseHandle(pi.hProcess);
+    // Closing the job before waiting on the stdin writer kills any lingering grandchild holding
+    // the read end of the pipe open so the writer unblocks immediately.
+    if (job) CloseHandle(job);
     if (writer) {
         (void)WaitForSingleObject(writer, 2000u);
         CloseHandle(writer);
@@ -1046,63 +1183,59 @@ static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *
     return true;
 }
 
+static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
+                           const wchar_t *env, const uint8_t *stdin_buf, size_t stdin_len,
+                           char **out_text, int *out_code) {
+    return wb_run_capture_timeout(app, cmdline, cwd, env, stdin_buf, stdin_len,
+                                  WB_SCRIPT_TIMEOUT_MS, out_text, out_code);
+}
+
 static bool wb_spawn_detached(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
                               const wchar_t *env) {
+    if (!env) return false;
     HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     bool nul_inherit = false;
-    if (nul != INVALID_HANDLE_VALUE) {
-        (void)SetHandleInformation(nul, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    if (nul != INVALID_HANDLE_VALUE &&
+        SetHandleInformation(nul, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
         nul_inherit = true;
     }
+    HANDLE inherit[3] = { NULL, NULL, NULL };
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
     STARTUPINFOEXW si;
     memset(&si, 0, sizeof(si));
-    si.StartupInfo.cb = sizeof(si);
+    DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
+    BOOL inherit_handles = FALSE;
     if (nul_inherit) {
+        HANDLE raw_inherit[3] = { nul, nul, nul };
+        size_t inherit_n = wb_dedup_handles(inherit, 3u, raw_inherit, 3u);
+        attrs = wb_make_handle_attrs(inherit, inherit_n);
+        if (!attrs) {
+            CloseHandle(nul);
+            return false;
+        }
+        si.StartupInfo.cb = sizeof(si);
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         si.StartupInfo.hStdInput = nul;
         si.StartupInfo.hStdOutput = nul;
         si.StartupInfo.hStdError = nul;
-    }
-    SIZE_T attr_size = 0u;
-    (void)InitializeProcThreadAttributeList(NULL, 1u, 0u, &attr_size);
-    LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
-    if (attr_size > 0u) attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0u, attr_size);
-    bool attr_ok = false;
-    if (attrs && nul_inherit && InitializeProcThreadAttributeList(attrs, 1u, 0u, &attr_size)) {
-        HANDLE inherit[1] = { nul };
-        attr_ok = UpdateProcThreadAttribute(attrs, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                            inherit, sizeof(inherit), NULL, NULL) != FALSE;
-        if (!attr_ok) DeleteProcThreadAttributeList(attrs);
+        si.lpAttributeList = attrs;
+        flags |= EXTENDED_STARTUPINFO_PRESENT;
+        inherit_handles = TRUE;
+    } else {
+        si.StartupInfo.cb = sizeof(STARTUPINFOW);
     }
     PROCESS_INFORMATION pi;
     memset(&pi, 0, sizeof(pi));
-    DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
-    BOOL ok = FALSE;
-    if (attr_ok) {
-        ok = CreateProcessW(app, cmdline, NULL, NULL, TRUE, flags | EXTENDED_STARTUPINFO_PRESENT,
+    BOOL ok = CreateProcessW(app, cmdline, NULL, NULL, inherit_handles,
+                             flags | CREATE_BREAKAWAY_FROM_JOB,
+                             (LPVOID)env, cwd, (LPSTARTUPINFOW)&si, &pi);
+    if (!ok && GetLastError() == ERROR_ACCESS_DENIED) {
+        // Parent job forbids breakaway; retry inside the current job.
+        ok = CreateProcessW(app, cmdline, NULL, NULL, inherit_handles, flags,
                             (LPVOID)env, cwd, (LPSTARTUPINFOW)&si, &pi);
     }
-    if (!ok) {
-        if (attr_ok) {
-            DeleteProcThreadAttributeList(attrs);
-            attr_ok = false;
-        }
-        STARTUPINFOW si2;
-        memset(&si2, 0, sizeof(si2));
-        si2.cb = sizeof(si2);
-        if (nul_inherit) {
-            si2.dwFlags = STARTF_USESTDHANDLES;
-            si2.hStdInput = nul;
-            si2.hStdOutput = nul;
-            si2.hStdError = nul;
-        }
-        ok = CreateProcessW(app, cmdline, NULL, NULL, nul_inherit, flags, (LPVOID)env, cwd, &si2, &pi);
-    }
-    if (attrs) {
-        if (attr_ok) DeleteProcThreadAttributeList(attrs);
-        HeapFree(GetProcessHeap(), 0u, attrs);
-    }
+    wb_free_handle_attrs(attrs);
     if (ok) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
@@ -1205,6 +1338,11 @@ uint64_t switchblade_mac_run_script(
     }
     wchar_t *job_cwd = wb_choose_cwd(wcwd, wpath, detached);
     wchar_t *env = wb_build_env(warg, wsel);
+    if (!env) {
+        free(app); free(cmdline); free(job_cwd);
+        free(wpath); free(warg); free(wcwd); free(wsel);
+        return 0u;
+    }
 
     if (detached) {
         bool ok = wb_spawn_detached(app, cmdline, job_cwd, env);
@@ -1543,53 +1681,390 @@ uint64_t switchblade_mac_ext_run_argv(
 }
 
 // ---------------------------------------------------------------------------
-// Color picker (GDI screen pixel)
+// Color picker (frozen virtual-screen overlay + zoomed magnifier loupe)
 // ---------------------------------------------------------------------------
+#define WB_LOUPE_CELLS   11
+#define WB_LOUPE_ZOOM    10
+#define WB_LOUPE_SIZE    (WB_LOUPE_CELLS * WB_LOUPE_ZOOM)
+#define WB_LOUPE_PAD     2
+#define WB_LOUPE_GAP     6
+#define WB_LOUPE_PILL_H  24
+#define WB_LOUPE_OFFSET  18
+#define WB_LOUPE_BOX_W   (WB_LOUPE_SIZE + WB_LOUPE_PAD * 2)
+#define WB_LOUPE_BOX_H   (WB_LOUPE_SIZE + WB_LOUPE_PAD * 2 + WB_LOUPE_GAP + WB_LOUPE_PILL_H)
+
+static volatile LONG g_color_picker_busy = 0;
+
 typedef struct {
     uint64_t host;
 } WbColorJob;
+
+typedef struct {
+    int vx, vy, vw, vh;
+    int cx, cy;
+    RECT loupe_rect;
+    const uint8_t *bits;
+    HDC cap_dc;
+    HDC loupe_dc;
+    HFONT font;
+    uint32_t picked_rgb;
+    bool shown;
+    bool pressing;
+    bool accepted;
+    bool done;
+} WbColorPick;
+
+// Sample a top-down 32-bit BGRA DIBSection as packed 0x00RRGGBB, clamping to bounds.
+static uint32_t wb_color_sample_bgra(const uint8_t *bits, int w, int h, int x, int y) {
+    if (!bits || w <= 0 || h <= 0) return 0u;
+    if (x < 0) x = 0;
+    else if (x >= w) x = w - 1;
+    if (y < 0) y = 0;
+    else if (y >= h) y = h - 1;
+    const uint8_t *px = bits + (((size_t)y * (size_t)w + (size_t)x) * 4u);
+    return ((uint32_t)px[2] << 16) | ((uint32_t)px[1] << 8) | (uint32_t)px[0];
+}
+
+// Position the loupe + hex pill beside the cursor, flipping away from virtual-screen edges.
+static RECT wb_color_loupe_rect(int cx, int cy, int vw, int vh) {
+    int x = cx + WB_LOUPE_OFFSET;
+    if (x + WB_LOUPE_BOX_W > vw) x = cx - WB_LOUPE_OFFSET - WB_LOUPE_BOX_W;
+    int y = cy + WB_LOUPE_OFFSET;
+    if (y + WB_LOUPE_BOX_H > vh) y = cy - WB_LOUPE_OFFSET - WB_LOUPE_BOX_H;
+    int max_x = vw > WB_LOUPE_BOX_W ? vw - WB_LOUPE_BOX_W : 0;
+    int max_y = vh > WB_LOUPE_BOX_H ? vh - WB_LOUPE_BOX_H : 0;
+    if (x < 0) x = 0;
+    else if (x > max_x) x = max_x;
+    if (y < 0) y = 0;
+    else if (y > max_y) y = max_y;
+    RECT r = { x, y, x + WB_LOUPE_BOX_W, y + WB_LOUPE_BOX_H };
+    return r;
+}
+
+static void wb_color_format_hex(uint32_t rgb, wchar_t out[8]) {
+    static const wchar_t hex[] = L"0123456789ABCDEF";
+    out[0] = L'#';
+    out[1] = hex[(rgb >> 20) & 0xFu];
+    out[2] = hex[(rgb >> 16) & 0xFu];
+    out[3] = hex[(rgb >> 12) & 0xFu];
+    out[4] = hex[(rgb >> 8) & 0xFu];
+    out[5] = hex[(rgb >> 4) & 0xFu];
+    out[6] = hex[rgb & 0xFu];
+    out[7] = L'\0';
+}
+
+static void wb_color_fill_rect(HDC dc, const RECT *r, COLORREF c) {
+    SetBkColor(dc, c);
+    (void)ExtTextOutW(dc, 0, 0, ETO_OPAQUE, r, NULL, 0u, NULL);
+}
+
+static void wb_color_render_loupe(const WbColorPick *p, RECT lr) {
+    HDC dc = p->loupe_dc;
+    (void)BitBlt(dc, 0, 0, WB_LOUPE_BOX_W, WB_LOUPE_BOX_H, p->cap_dc, lr.left, lr.top, SRCCOPY);
+
+    // Outer dark border + inner white border around the 11x11 zoomed grid.
+    RECT outer = { 0, 0, WB_LOUPE_BOX_W, WB_LOUPE_BOX_W };
+    RECT inner = { 1, 1, WB_LOUPE_BOX_W - 1, WB_LOUPE_BOX_W - 1 };
+    wb_color_fill_rect(dc, &outer, RGB(24, 24, 27));
+    wb_color_fill_rect(dc, &inner, RGB(255, 255, 255));
+
+    int half = WB_LOUPE_CELLS / 2;
+    for (int gy = 0; gy < WB_LOUPE_CELLS; gy++) {
+        for (int gx = 0; gx < WB_LOUPE_CELLS; gx++) {
+            uint32_t rgb = wb_color_sample_bgra(p->bits, p->vw, p->vh,
+                                                p->cx + (gx - half), p->cy + (gy - half));
+            RECT cell = {
+                WB_LOUPE_PAD + gx * WB_LOUPE_ZOOM,
+                WB_LOUPE_PAD + gy * WB_LOUPE_ZOOM,
+                WB_LOUPE_PAD + (gx + 1) * WB_LOUPE_ZOOM,
+                WB_LOUPE_PAD + (gy + 1) * WB_LOUPE_ZOOM,
+            };
+            COLORREF c = RGB((rgb >> 16) & 0xFFu, (rgb >> 8) & 0xFFu, rgb & 0xFFu);
+            wb_color_fill_rect(dc, &cell, c);
+        }
+    }
+
+    // Double-ring crosshair around the center pixel so it reads on light and dark surfaces.
+    int c0 = WB_LOUPE_PAD + half * WB_LOUPE_ZOOM;
+    RECT ring_out = { c0 - 1, c0 - 1, c0 + WB_LOUPE_ZOOM + 1, c0 + WB_LOUPE_ZOOM + 1 };
+    RECT ring_in = { c0, c0, c0 + WB_LOUPE_ZOOM, c0 + WB_LOUPE_ZOOM };
+    (void)FrameRect(dc, &ring_out, (HBRUSH)GetStockObject(BLACK_BRUSH));
+    (void)FrameRect(dc, &ring_in, (HBRUSH)GetStockObject(WHITE_BRUSH));
+
+    // #RRGGBB pill with live color swatch underneath the loupe.
+    int py = WB_LOUPE_BOX_W + WB_LOUPE_GAP;
+    HBRUSH pill_br = CreateSolidBrush(RGB(24, 24, 27));
+    HPEN pill_pen = CreatePen(PS_SOLID, 1, RGB(82, 82, 91));
+    if (pill_br && pill_pen) {
+        HGDIOBJ old_br = SelectObject(dc, pill_br);
+        HGDIOBJ old_pen = SelectObject(dc, pill_pen);
+        (void)RoundRect(dc, 0, py, WB_LOUPE_BOX_W, py + WB_LOUPE_PILL_H, 8, 8);
+        if (old_br) SelectObject(dc, old_br);
+        if (old_pen) SelectObject(dc, old_pen);
+    }
+    if (pill_br) DeleteObject(pill_br);
+    if (pill_pen) DeleteObject(pill_pen);
+
+    uint32_t center = wb_color_sample_bgra(p->bits, p->vw, p->vh, p->cx, p->cy);
+    RECT sw_frame = { 8, py + 5, 22, py + 19 };
+    RECT sw_fill = { 9, py + 6, 21, py + 18 };
+    wb_color_fill_rect(dc, &sw_frame, RGB(212, 212, 216));
+    wb_color_fill_rect(dc, &sw_fill, RGB((center >> 16) & 0xFFu, (center >> 8) & 0xFFu, center & 0xFFu));
+
+    wchar_t label[8];
+    wb_color_format_hex(center, label);
+    RECT tr = { 26, py, WB_LOUPE_BOX_W - 6, py + WB_LOUPE_PILL_H };
+    HGDIOBJ old_font = p->font ? SelectObject(dc, p->font) : NULL;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(250, 250, 250));
+    (void)DrawTextW(dc, label, 7, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (old_font) SelectObject(dc, old_font);
+}
+
+// Wake GetMessageW on the dedicated picker thread even when cancelling from a non-queued
+// message (WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_CANCELMODE, WM_DISPLAYCHANGE,
+// or a sent WM_CLOSE), which GetMessageW dispatches synchronously without returning.
+static void wb_color_finish(WbColorPick *p) {
+    if (!p->done) {
+        p->done = true;
+        PostQuitMessage(0);
+    }
+}
+
+static LRESULT CALLBACK wb_color_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    WbColorPick *p = (WbColorPick *)GetWindowLongPtrW(w, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        p = (WbColorPick *)((CREATESTRUCTW *)lp)->lpCreateParams;
+        SetWindowLongPtrW(w, GWLP_USERDATA, (LONG_PTR)p);
+    }
+    if (!p) return DefWindowProcW(w, msg, wp, lp);
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_MOUSEMOVE: {
+            POINT pt;
+            if (GetCursorPos(&pt)) {
+                int nx = pt.x - p->vx;
+                int ny = pt.y - p->vy;
+                if (nx != p->cx || ny != p->cy) {
+                    RECT old_r = p->loupe_rect;
+                    p->cx = nx;
+                    p->cy = ny;
+                    p->loupe_rect = wb_color_loupe_rect(nx, ny, p->vw, p->vh);
+                    (void)InvalidateRect(w, &old_r, FALSE);
+                    (void)InvalidateRect(w, &p->loupe_rect, FALSE);
+                }
+            }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            POINT pt;
+            if (!GetCursorPos(&pt)) {
+                wb_color_finish(p);
+                return 0;
+            }
+            p->cx = pt.x - p->vx;
+            p->cy = pt.y - p->vy;
+            p->picked_rgb = wb_color_sample_bgra(p->bits, p->vw, p->vh, p->cx, p->cy);
+            p->pressing = true;
+            // Hold capture until WM_LBUTTONUP so neither down nor up leaks to the app below.
+            SetCapture(w);
+            if (GetCapture() != w) {
+                p->accepted = true;
+                wb_color_finish(p);
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP:
+            if (p->pressing) {
+                p->accepted = true;
+                wb_color_finish(p);
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (p->pressing && !p->accepted) wb_color_finish(p);
+            return 0;
+        case WM_KEYDOWN:
+            if (wp != VK_ESCAPE) break;
+            wb_color_finish(p);
+            return 0;
+        case WM_ACTIVATE:
+            if (p->shown && LOWORD(wp) == WA_INACTIVE) {
+                wb_color_finish(p);
+                return 0;
+            }
+            break;
+        case WM_ACTIVATEAPP:
+            if (p->shown && !wp) {
+                wb_color_finish(p);
+                return 0;
+            }
+            break;
+        case WM_RBUTTONDOWN:
+        case WM_CANCELMODE:
+        case WM_DISPLAYCHANGE:
+        case WM_CLOSE:
+        case WM_TIMER:
+            wb_color_finish(p);
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(w, &ps);
+            RECT lr = p->loupe_rect;
+            RECT inter;
+            bool draw_loupe = IntersectRect(&inter, &ps.rcPaint, &lr) != FALSE;
+            int saved = SaveDC(dc);
+            if (draw_loupe) (void)ExcludeClipRect(dc, lr.left, lr.top, lr.right, lr.bottom);
+            (void)BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
+                         ps.rcPaint.right - ps.rcPaint.left,
+                         ps.rcPaint.bottom - ps.rcPaint.top,
+                         p->cap_dc, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
+            if (saved) (void)RestoreDC(dc, saved);
+            if (draw_loupe) {
+                wb_color_render_loupe(p, lr);
+                (void)BitBlt(dc, inter.left, inter.top,
+                             inter.right - inter.left, inter.bottom - inter.top,
+                             p->loupe_dc, inter.left - lr.left, inter.top - lr.top, SRCCOPY);
+            }
+            EndPaint(w, &ps);
+            return 0;
+        }
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+static bool wb_color_pick(int32_t *out_rgb) {
+    (void)SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (vw <= 0 || vh <= 0) return false;
+
+    HDC screen_dc = GetDC(NULL);
+    if (!screen_dc) return false;
+    HDC cap_dc = CreateCompatibleDC(screen_dc);
+    HDC loupe_dc = CreateCompatibleDC(screen_dc);
+    HBITMAP cap_bmp = NULL, loupe_bmp = NULL;
+    HGDIOBJ old_cap = NULL, old_loupe = NULL;
+    void *bits = NULL;
+    bool captured = false;
+
+    if (cap_dc && loupe_dc) {
+        BITMAPINFO bmi;
+        memset(&bmi, 0, sizeof(bmi));
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = (LONG)vw;
+        bmi.bmiHeader.biHeight = -(LONG)vh;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        cap_bmp = CreateDIBSection(cap_dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0u);
+        loupe_bmp = CreateCompatibleBitmap(screen_dc, WB_LOUPE_BOX_W, WB_LOUPE_BOX_H);
+        if (cap_bmp && bits && loupe_bmp) {
+            old_cap = SelectObject(cap_dc, cap_bmp);
+            old_loupe = SelectObject(loupe_dc, loupe_bmp);
+            if (old_cap && old_loupe &&
+                BitBlt(cap_dc, 0, 0, vw, vh, screen_dc, vx, vy, SRCCOPY | CAPTUREBLT)) {
+                GdiFlush();
+                captured = true;
+            }
+        }
+    }
+    ReleaseDC(NULL, screen_dc);
+
+    bool ok = false;
+    HFONT font = NULL;
+    if (captured) {
+        font = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                           CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+        HINSTANCE inst = GetModuleHandleW(NULL);
+        WNDCLASSW cls = {
+            .lpfnWndProc = wb_color_proc,
+            .hInstance = inst,
+            .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32515)),
+            .lpszClassName = L"Switchblade.ColorPicker",
+        };
+        if (RegisterClassW(&cls) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            POINT pt = { vx + vw / 2, vy + vh / 2 };
+            (void)GetCursorPos(&pt);
+            WbColorPick p;
+            memset(&p, 0, sizeof(p));
+            p.vx = vx; p.vy = vy; p.vw = vw; p.vh = vh;
+            p.cx = pt.x - vx;
+            p.cy = pt.y - vy;
+            p.loupe_rect = wb_color_loupe_rect(p.cx, p.cy, vw, vh);
+            p.bits = (const uint8_t *)bits;
+            p.cap_dc = cap_dc;
+            p.loupe_dc = loupe_dc;
+            p.font = font;
+
+            HWND w = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                cls.lpszClassName, L"Switchblade - Pick color (Esc to cancel)",
+                WS_POPUP, vx, vy, vw, vh, NULL, NULL, inst, &p);
+            if (w) {
+                if (SetTimer(w, 1u, 120000u, NULL)) {
+                    ShowWindow(w, SW_SHOW);
+                    (void)UpdateWindow(w);
+                    if (!SetForegroundWindow(w) && GetForegroundWindow() != w) {
+                        p.done = true;
+                    } else {
+                        (void)SetFocus(w);
+                        p.shown = true;
+                    }
+                    MSG msg;
+                    while (!p.done && GetMessageW(&msg, NULL, 0u, 0u) > 0) {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                if (GetCapture() == w) ReleaseCapture();
+                DestroyWindow(w);
+                if (p.accepted) {
+                    *out_rgb = (int32_t)p.picked_rgb;
+                    ok = true;
+                }
+            }
+        }
+    }
+
+    if (font) DeleteObject(font);
+    if (old_loupe) SelectObject(loupe_dc, old_loupe);
+    if (old_cap) SelectObject(cap_dc, old_cap);
+    if (loupe_bmp) DeleteObject(loupe_bmp);
+    if (cap_bmp) DeleteObject(cap_bmp);
+    if (loupe_dc) DeleteDC(loupe_dc);
+    if (cap_dc) DeleteDC(cap_dc);
+    return ok;
+}
 
 static DWORD WINAPI wb_color_thread(LPVOID ptr) {
     WbColorJob *j = (WbColorJob *)ptr;
     uint64_t host = j->host;
     free(j);
-    bool was_down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-    uint64_t deadline = GetTickCount64() + 120000u;
-    for (;;) {
-        if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) break;
-        bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        if (!was_down && down) {
-            POINT pt;
-            if (GetCursorPos(&pt)) {
-                HDC dc = GetDC(NULL);
-                if (dc) {
-                    COLORREF c = GetPixel(dc, pt.x, pt.y);
-                    ReleaseDC(NULL, dc);
-                    if (c != CLR_INVALID) {
-                        int32_t packed = (int32_t)((GetRValue(c) << 16) | (GetGValue(c) << 8) | GetBValue(c));
-                        wb_post_menu(host, SWITCHBLADE_MENU_COLOR_PICKED, packed);
-                        return 0u;
-                    }
-                }
-            }
-            break;
-        }
-        was_down = down;
-        if (GetTickCount64() >= deadline) break;
-        Sleep(15u);
-    }
-    wb_post_menu(host, SWITCHBLADE_MENU_COLOR_CANCELLED, 0);
+    int32_t packed = 0;
+    bool picked = wb_color_pick(&packed);
+    InterlockedExchange(&g_color_picker_busy, 0);
+    if (picked) wb_post_menu(host, SWITCHBLADE_MENU_COLOR_PICKED, packed);
+    else wb_post_menu(host, SWITCHBLADE_MENU_COLOR_CANCELLED, 0);
     return 0u;
 }
 
 uint64_t switchblade_mac_pick_color(uint64_t h) {
     if (h == 0u) return 0u;
+    if (InterlockedCompareExchange(&g_color_picker_busy, 1, 0) != 0) return 0u;
     WbColorJob *j = (WbColorJob *)malloc(sizeof(WbColorJob));
-    if (!j) return 0u;
+    if (!j) {
+        InterlockedExchange(&g_color_picker_busy, 0);
+        return 0u;
+    }
     j->host = h;
     HANDLE th = CreateThread(NULL, 0u, wb_color_thread, j, 0u, NULL);
     if (!th) {
         free(j);
+        InterlockedExchange(&g_color_picker_busy, 0);
         return 0u;
     }
     CloseHandle(th);
@@ -1648,6 +2123,46 @@ static uint64_t wb_hidden_files_status(void) {
     return wb_hidden_files_show() ? 2u : 1u;
 }
 
+static void wb_refresh_explorer_windows(void) {
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool uninit = SUCCEEDED(init);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return;
+
+    IShellWindows *windows = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_ALL,
+                                   &IID_IShellWindows, (void **)&windows)) && windows) {
+        long count = 0;
+        if (SUCCEEDED(windows->lpVtbl->get_Count(windows, &count))) {
+            for (long i = 0; i < count; i++) {
+                VARIANT idx;
+                VariantInit(&idx);
+                idx.vt = VT_I4;
+                idx.lVal = i;
+                IDispatch *disp = NULL;
+                if (SUCCEEDED(windows->lpVtbl->Item(windows, idx, &disp)) && disp) {
+                    IServiceProvider *sp = NULL;
+                    if (SUCCEEDED(disp->lpVtbl->QueryInterface(disp, &IID_IServiceProvider, (void **)&sp)) && sp) {
+                        IShellBrowser *browser = NULL;
+                        if (SUCCEEDED(sp->lpVtbl->QueryService(sp, &SID_STopLevelBrowser,
+                                                               &IID_IShellBrowser, (void **)&browser)) && browser) {
+                            IShellView *view = NULL;
+                            if (SUCCEEDED(browser->lpVtbl->QueryActiveShellView(browser, &view)) && view) {
+                                (void)view->lpVtbl->Refresh(view);
+                                view->lpVtbl->Release(view);
+                            }
+                            browser->lpVtbl->Release(browser);
+                        }
+                        sp->lpVtbl->Release(sp);
+                    }
+                    disp->lpVtbl->Release(disp);
+                }
+            }
+        }
+        windows->lpVtbl->Release(windows);
+    }
+    if (uninit) CoUninitialize();
+}
+
 static uint64_t wb_hidden_files_toggle(void) {
     bool show = !wb_hidden_files_show();
     HKEY key = NULL;
@@ -1659,9 +2174,16 @@ static uint64_t wb_hidden_files_toggle(void) {
     rc = RegSetValueExW(key, L"Hidden", 0u, REG_DWORD, (const BYTE *)&value, sizeof(value));
     RegCloseKey(key);
     if (rc != ERROR_SUCCESS) return 0u;
+    SHELLSTATE ss;
+    memset(&ss, 0, sizeof(ss));
+    // fShowAllObjects is a signed 1-bit BOOL bitfield; -1 sets the bit without truncation.
+    ss.fShowAllObjects = show ? -1 : 0;
+    SHGetSetSettings(&ss, SSF_SHOWALLOBJECTS, TRUE);
     (void)SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0u,
                               (LPARAM)L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
                               SMTO_ABORTIFHUNG, 1000u, NULL);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+    wb_refresh_explorer_windows();
     return show ? 2u : 1u;
 }
 
@@ -1708,6 +2230,28 @@ static bool wb_sleep_displays(void) {
     return sent != 0;
 }
 
+// Ensure a REG_SZ / REG_EXPAND_SZ buffer returned by RegQueryValueExW is NUL-terminated without
+// trimming the final character of an unterminated value. Returns false when empty or full without NUL.
+static bool wb_reg_sz_terminate(wchar_t *buf, size_t cap_chars, DWORD byte_size) {
+    if (!buf || cap_chars == 0u) return false;
+    if (byte_size < sizeof(wchar_t)) {
+        buf[0] = L'\0';
+        return false;
+    }
+    size_t chars = (size_t)byte_size / sizeof(wchar_t);
+    if (chars > cap_chars) {
+        buf[0] = L'\0';
+        return false;
+    }
+    while (chars > 0u && buf[chars - 1u] == L'\0') chars--;
+    if (chars >= cap_chars) {
+        buf[0] = L'\0';
+        return false;
+    }
+    buf[chars] = L'\0';
+    return chars > 0u;
+}
+
 // Start the user's configured .scr in screensaver mode; false when none is configured.
 static bool wb_start_screensaver(void) {
     wchar_t path[1024];
@@ -1715,22 +2259,18 @@ static bool wb_start_screensaver(void) {
     HKEY key = NULL;
     LONG rc = RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", 0u, KEY_READ, &key);
     if (rc == ERROR_SUCCESS) {
-        DWORD type = 0u, size = (DWORD)sizeof(path);
+        DWORD type = 0u, size = (DWORD)(sizeof(path) - sizeof(wchar_t));
         rc = RegQueryValueExW(key, L"SCRNSAVE.EXE", NULL, &type, (LPBYTE)path, &size);
         RegCloseKey(key);
-        if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || size < sizeof(wchar_t)) {
+        if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) ||
+            !wb_reg_sz_terminate(path, sizeof(path) / sizeof(path[0]), size)) {
             path[0] = 0;
-        } else {
-            DWORD chars = size / (DWORD)sizeof(wchar_t);
-            if (chars > 0u) path[chars - 1u] = 0;
-            path[1023] = 0;
-            if (type == REG_EXPAND_SZ) {
-                wchar_t expanded[1024];
-                DWORD n = ExpandEnvironmentStringsW(path, expanded, 1024u);
-                if (n > 0u && n <= 1024u) {
-                    memcpy(path, expanded, (size_t)n * sizeof(wchar_t));
-                    path[1023] = 0;
-                }
+        } else if (type == REG_EXPAND_SZ) {
+            wchar_t expanded[1024];
+            DWORD n = ExpandEnvironmentStringsW(path, expanded, 1024u);
+            if (n > 0u && n <= 1024u) {
+                memcpy(path, expanded, (size_t)n * sizeof(wchar_t));
+                path[1023] = 0;
             }
         }
     }
@@ -1870,12 +2410,115 @@ static bool wb_volume_is_usb(wchar_t letter) {
     return usb;
 }
 
-// Lock the volume so no file writes race the eject, request media ejection, then always unlock.
-// Anything in use refuses the lock and is left untouched: no forced removal.
-static bool wb_eject_volume(wchar_t letter) {
+typedef HDEVINFO (WINAPI *WbSetupDiGetClassDevsWFn)(const GUID *, PCWSTR, HWND, DWORD);
+typedef BOOL (WINAPI *WbSetupDiEnumDeviceInterfacesFn)(HDEVINFO, PSP_DEVINFO_DATA, const GUID *, DWORD, PSP_DEVICE_INTERFACE_DATA);
+typedef BOOL (WINAPI *WbSetupDiGetDeviceInterfaceDetailWFn)(HDEVINFO, PSP_DEVICE_INTERFACE_DATA, PSP_DEVICE_INTERFACE_DETAIL_DATA_W, DWORD, PDWORD, PSP_DEVINFO_DATA);
+typedef BOOL (WINAPI *WbSetupDiDestroyDeviceInfoListFn)(HDEVINFO);
+typedef CONFIGRET (WINAPI *WbCmGetParentFn)(PDEVINST, DEVINST, ULONG);
+typedef CONFIGRET (WINAPI *WbCmRequestDeviceEjectWFn)(DEVINST, PPNP_VETO_TYPE, PWSTR, ULONG, ULONG);
+
+static bool wb_storage_device_number(const wchar_t *path, STORAGE_DEVICE_NUMBER *out) {
+    HANDLE h = CreateFileW(path, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0u, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD bytes = 0u;
+    memset(out, 0, sizeof(*out));
+    bool ok = DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0u,
+                              out, (DWORD)sizeof(*out), &bytes, NULL) != FALSE;
+    CloseHandle(h);
+    return ok;
+}
+
+// Safely eject a disk via CfgMgr32/SetupAPI so non-admin USB drives eject cleanly. Both DLLs are
+// loaded from System32 at runtime to keep package.blood and standalone test link lines unchanged.
+static bool wb_eject_volume_cm(wchar_t letter, bool is_usb) {
+    static const GUID k_devinterface_disk = {
+        0x53f56307u, 0xb6bfu, 0x11d0u, { 0x94u, 0xf2u, 0x00u, 0xa0u, 0xc9u, 0x1eu, 0xfbu, 0x8bu }
+    };
+    wchar_t dev[7] = { L'\\', L'\\', L'.', L'\\', letter, L':', 0 };
+    STORAGE_DEVICE_NUMBER target;
+    if (!wb_storage_device_number(dev, &target)) return false;
+
+    HMODULE setupapi = LoadLibraryExW(L"setupapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE cfgmgr = LoadLibraryExW(L"cfgmgr32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!setupapi || !cfgmgr) {
+        if (setupapi) FreeLibrary(setupapi);
+        if (cfgmgr) FreeLibrary(cfgmgr);
+        return false;
+    }
+    WbSetupDiGetClassDevsWFn get_devs =
+        (WbSetupDiGetClassDevsWFn)(void *)GetProcAddress(setupapi, "SetupDiGetClassDevsW");
+    WbSetupDiEnumDeviceInterfacesFn enum_if =
+        (WbSetupDiEnumDeviceInterfacesFn)(void *)GetProcAddress(setupapi, "SetupDiEnumDeviceInterfaces");
+    WbSetupDiGetDeviceInterfaceDetailWFn get_detail =
+        (WbSetupDiGetDeviceInterfaceDetailWFn)(void *)GetProcAddress(setupapi, "SetupDiGetDeviceInterfaceDetailW");
+    WbSetupDiDestroyDeviceInfoListFn destroy_devs =
+        (WbSetupDiDestroyDeviceInfoListFn)(void *)GetProcAddress(setupapi, "SetupDiDestroyDeviceInfoList");
+    WbCmGetParentFn cm_parent =
+        (WbCmGetParentFn)(void *)GetProcAddress(cfgmgr, "CM_Get_Parent");
+    WbCmRequestDeviceEjectWFn cm_eject =
+        (WbCmRequestDeviceEjectWFn)(void *)GetProcAddress(cfgmgr, "CM_Request_Device_EjectW");
+
+    bool ejected = false;
+    if (get_devs && enum_if && get_detail && destroy_devs && cm_parent && cm_eject) {
+        HDEVINFO devs = get_devs(&k_devinterface_disk, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+        if (devs != INVALID_HANDLE_VALUE) {
+            DEVINST devinst = 0u;
+            SP_DEVICE_INTERFACE_DATA ifdata;
+            memset(&ifdata, 0, sizeof(ifdata));
+            ifdata.cbSize = (DWORD)sizeof(ifdata);
+            for (DWORD i = 0u; enum_if(devs, NULL, &k_devinterface_disk, i, &ifdata); i++) {
+                DWORD need = 0u;
+                (void)get_detail(devs, &ifdata, NULL, 0u, &need, NULL);
+                if (need < (DWORD)sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)) continue;
+                SP_DEVICE_INTERFACE_DETAIL_DATA_W *detail = (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)malloc(need);
+                if (!detail) break;
+                detail->cbSize = (DWORD)sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+                SP_DEVINFO_DATA devinfo;
+                memset(&devinfo, 0, sizeof(devinfo));
+                devinfo.cbSize = (DWORD)sizeof(devinfo);
+                STORAGE_DEVICE_NUMBER cand;
+                if (get_detail(devs, &ifdata, detail, need, NULL, &devinfo) &&
+                    wb_storage_device_number(detail->DevicePath, &cand) &&
+                    cand.DeviceType == target.DeviceType &&
+                    cand.DeviceNumber == target.DeviceNumber) {
+                    devinst = devinfo.DevInst;
+                    free(detail);
+                    break;
+                }
+                free(detail);
+            }
+            (void)destroy_devs(devs);
+
+            if (devinst != 0u) {
+                DEVINST eject_inst = devinst;
+                if (is_usb) {
+                    DEVINST parent = 0u;
+                    if (cm_parent(&parent, devinst, 0u) == CR_SUCCESS && parent != 0u) {
+                        eject_inst = parent;
+                    }
+                }
+                PNP_VETO_TYPE veto = PNP_VetoTypeUnknown;
+                wchar_t veto_name[MAX_PATH] = { 0 };
+                CONFIGRET cr = cm_eject(eject_inst, &veto, veto_name, MAX_PATH, 0u);
+                ejected = (cr == CR_SUCCESS && veto == PNP_VetoTypeUnknown);
+            }
+        }
+    }
+    FreeLibrary(cfgmgr);
+    FreeLibrary(setupapi);
+    return ejected;
+}
+
+// Lock and dismount the volume so no file writes race the eject, request media ejection, then
+// always unlock. Anything in use refuses the lock and is left untouched: no forced removal.
+static bool wb_eject_volume(wchar_t letter, UINT drive_type, bool is_usb) {
+    if (drive_type != DRIVE_CDROM && wb_eject_volume_cm(letter, is_usb)) return true;
     wchar_t dev[7] = { L'\\', L'\\', L'.', L'\\', letter, L':', 0 };
     HANDLE h = CreateFileW(dev, GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0u, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        h = CreateFileW(dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0u, NULL);
+    }
     if (h == INVALID_HANDLE_VALUE) {
         h = CreateFileW(dev, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0u, NULL);
     }
@@ -1885,7 +2528,10 @@ static bool wb_eject_volume(wchar_t letter) {
         CloseHandle(h);
         return false;
     }
-    bool ejected = DeviceIoControl(h, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0u, NULL, 0u, &bytes, NULL) != 0;
+    bool ejected = false;
+    if (DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, NULL, 0u, NULL, 0u, &bytes, NULL)) {
+        ejected = DeviceIoControl(h, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0u, NULL, 0u, &bytes, NULL) != 0;
+    }
     (void)DeviceIoControl(h, FSCTL_UNLOCK_VOLUME, NULL, 0u, NULL, 0u, &bytes, NULL);
     CloseHandle(h);
     return ejected;
@@ -1903,23 +2549,107 @@ static uint64_t wb_eject_all_disks(void) {
         if (letter == system_letter) continue;
         wchar_t root[4] = { letter, L':', L'\\', 0 };
         UINT type = GetDriveTypeW(root);
-        bool candidate = type == DRIVE_REMOVABLE || type == DRIVE_CDROM;
-        if (!candidate && type == DRIVE_FIXED) candidate = wb_volume_is_usb(letter);
+        bool is_usb = (type == DRIVE_REMOVABLE || type == DRIVE_FIXED) ? wb_volume_is_usb(letter) : false;
+        bool candidate = type == DRIVE_REMOVABLE || type == DRIVE_CDROM || (type == DRIVE_FIXED && is_usb);
         if (!candidate) continue;
-        if (wb_eject_volume(letter)) count++;
+        if (wb_eject_volume(letter, type, is_usb)) count++;
     }
     return count == 0u ? 0u : count + 1u;
 }
 
+static uint64_t wb_empty_recycle_bin(void) {
+    SHQUERYRBINFO info;
+    memset(&info, 0, sizeof(info));
+    info.cbSize = (DWORD)sizeof(info);
+    if (SUCCEEDED(SHQueryRecycleBinW(NULL, &info)) && info.i64NumItems == 0) {
+        return 1u;
+    }
+    // Switchblade already prompts its own confirmation before invoking this op.
+    HRESULT hr = SHEmptyRecycleBinW(NULL, NULL, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI);
+    if (SUCCEEDED(hr)) return 1u;
+    if (hr == E_UNEXPECTED) {
+        memset(&info, 0, sizeof(info));
+        info.cbSize = (DWORD)sizeof(info);
+        if (SUCCEEDED(SHQueryRecycleBinW(NULL, &info)) && info.i64NumItems == 0) {
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
 #define WB_RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define WB_STARTUP_APPROVED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
 #define WB_RUN_VAL L"Switchblade"
 
+// Windows Settings and Task Manager mark a StartupApproved\Run entry disabled by setting bit 0.
+static bool wb_startup_approved_disabled(const uint8_t *data, size_t len) {
+    return data != NULL && len >= 1u && (data[0] & 1u) != 0u;
+}
+
+static bool wb_run_cmd_matches_exe(const wchar_t *cmd, const wchar_t *exe) {
+    if (!cmd || !exe || !exe[0]) return false;
+    while (*cmd == L' ' || *cmd == L'\t') cmd++;
+    if (!*cmd) return false;
+    const wchar_t *start = cmd;
+    size_t len = 0u;
+    if (*cmd == L'"') {
+        start = cmd + 1;
+        const wchar_t *end = wcschr(start, L'"');
+        if (!end || (end[1] != 0 && end[1] != L' ' && end[1] != L'\t')) return false;
+        len = (size_t)(end - start);
+    } else {
+        const wchar_t *end = cmd;
+        while (*end && *end != L' ' && *end != L'\t') end++;
+        len = (size_t)(end - start);
+    }
+    size_t exe_len = wcslen(exe);
+    if (len == 0u || len != exe_len) return false;
+    for (size_t i = 0u; i < len; i++) {
+        wchar_t a = start[i] == L'/' ? L'\\' : start[i];
+        wchar_t b = exe[i] == L'/' ? L'\\' : exe[i];
+        if (CompareStringOrdinal(&a, 1, &b, 1, TRUE) != CSTR_EQUAL) return false;
+    }
+    return true;
+}
+
+static bool wb_startup_approved_read_disabled(HKEY hk) {
+    uint8_t stack[64];
+    DWORD type = 0u, sz = (DWORD)sizeof(stack);
+    LSTATUS st = RegQueryValueExW(hk, WB_RUN_VAL, NULL, &type, stack, &sz);
+    if (st == ERROR_SUCCESS) {
+        return type == REG_BINARY && wb_startup_approved_disabled(stack, (size_t)sz);
+    }
+    if (st == ERROR_MORE_DATA && type == REG_BINARY && sz > 0u) {
+        uint8_t *buf = (uint8_t *)malloc(sz);
+        if (!buf) return false;
+        bool dis = RegQueryValueExW(hk, WB_RUN_VAL, NULL, &type, buf, &sz) == ERROR_SUCCESS &&
+                   type == REG_BINARY && wb_startup_approved_disabled(buf, (size_t)sz);
+        free(buf);
+        return dis;
+    }
+    return false;
+}
+
 static uint64_t wb_login_item_status(void) {
-    DWORD type = 0u, sz = 0u;
-    LSTATUS st = RegGetValueW(HKEY_CURRENT_USER, WB_RUN_KEY, WB_RUN_VAL, RRF_RT_REG_SZ, &type, NULL, &sz);
-    if (st == ERROR_SUCCESS && sz > sizeof(wchar_t)) return 2u; // On
-    if (st == ERROR_FILE_NOT_FOUND || st == ERROR_SUCCESS) return 1u; // Off
-    return 0u;
+    wchar_t cmd[MAX_PATH * 4 + 64];
+    DWORD type = 0u, sz = (DWORD)sizeof(cmd);
+    LSTATUS st = RegGetValueW(HKEY_CURRENT_USER, WB_RUN_KEY, WB_RUN_VAL, RRF_RT_REG_SZ, &type, cmd, &sz);
+    if (st == ERROR_FILE_NOT_FOUND) return 1u; // Off
+    if (st != ERROR_SUCCESS) return 0u;
+    if (sz <= sizeof(wchar_t) || !cmd[0]) return 1u; // Off
+
+    wchar_t exe[MAX_PATH * 4];
+    DWORD en = GetModuleFileNameW(NULL, exe, (DWORD)(sizeof(exe) / sizeof(exe[0])));
+    if (en == 0u || en >= (DWORD)(sizeof(exe) / sizeof(exe[0]))) return 0u;
+    if (!wb_run_cmd_matches_exe(cmd, exe)) return 1u; // Off (points at another executable)
+
+    HKEY ahk = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, WB_STARTUP_APPROVED_KEY, 0u, KEY_QUERY_VALUE, &ahk) == ERROR_SUCCESS) {
+        bool disabled = wb_startup_approved_read_disabled(ahk);
+        RegCloseKey(ahk);
+        if (disabled) return 1u; // Disabled in Windows Settings / Task Manager
+    }
+    return 2u; // On
 }
 
 static uint64_t wb_login_item_set(bool enable) {
@@ -1942,6 +2672,16 @@ static uint64_t wb_login_item_set(bool enable) {
                 DWORD bytes = (DWORD)(((size_t)w + 1u) * sizeof(wchar_t));
                 if (RegSetValueExW(hk, WB_RUN_VAL, 0u, REG_SZ, (const BYTE *)cmd, bytes) == ERROR_SUCCESS) {
                     rc = 2u;
+                    HKEY ahk = NULL;
+                    LSTATUS ast = RegOpenKeyExW(HKEY_CURRENT_USER, WB_STARTUP_APPROVED_KEY, 0u,
+                                                KEY_QUERY_VALUE | KEY_SET_VALUE, &ahk);
+                    if (ast == ERROR_SUCCESS) {
+                        if (wb_startup_approved_read_disabled(ahk)) {
+                            LSTATUS dst = RegDeleteValueW(ahk, WB_RUN_VAL);
+                            if (dst != ERROR_SUCCESS && dst != ERROR_FILE_NOT_FOUND) rc = 0u;
+                        }
+                        RegCloseKey(ahk);
+                    }
                 }
             }
         }
@@ -1981,8 +2721,7 @@ uint64_t switchblade_mac_system_command(uint64_t op) {
             (void)wb_shutdown_privilege();
             return ExitWindowsEx(EWX_LOGOFF | EWX_FORCEIFHUNG, 0u) ? 1u : 0u;
         case WB_SYS_OP_EMPTY_TRASH:
-            // The shell owns the confirmation and progress UI, including hotkey invocations.
-            return SUCCEEDED(SHEmptyRecycleBinW(NULL, NULL, 0u)) ? 1u : 0u;
+            return wb_empty_recycle_bin();
         case WB_SYS_OP_SLEEP_DISPLAYS:
             return wb_sleep_displays() ? 1u : 0u;
         case WB_SYS_OP_SCREENSAVER:
@@ -2146,23 +2885,61 @@ static TOKEN_USER *wb_process_token_user(HANDLE proc) {
     return tu;
 }
 
-static bool wb_ctl_peer_same_user(SOCKET cfd) {
+static bool wb_process_integrity_rid(HANDLE proc, DWORD *out_rid) {
+    if (!out_rid) return false;
+    *out_rid = 0u;
+    HANDLE tok = NULL;
+    if (!OpenProcessToken(proc, TOKEN_QUERY, &tok)) return false;
+    DWORD need = 0u;
+    (void)GetTokenInformation(tok, TokenIntegrityLevel, NULL, 0u, &need);
+    if (need == 0u) { CloseHandle(tok); return false; }
+    TOKEN_MANDATORY_LABEL *tml = (TOKEN_MANDATORY_LABEL *)malloc(need);
+    if (!tml) { CloseHandle(tok); return false; }
+    bool ok = GetTokenInformation(tok, TokenIntegrityLevel, tml, need, &need) != FALSE;
+    CloseHandle(tok);
+    if (!ok || !tml->Label.Sid || !IsValidSid(tml->Label.Sid)) { free(tml); return false; }
+    UCHAR count = *GetSidSubAuthorityCount(tml->Label.Sid);
+    if (count == 0u) { free(tml); return false; }
+    *out_rid = *GetSidSubAuthority(tml->Label.Sid, (DWORD)(count - 1u));
+    free(tml);
+    return true;
+}
+
+static bool wb_ctl_integrity_allowed(DWORD peer_rid, DWORD self_rid) {
+    return peer_rid >= SECURITY_MANDATORY_MEDIUM_RID && peer_rid >= self_rid;
+}
+
+static bool wb_ctl_get_peer_pid(SOCKET s, DWORD *out_pid) {
     ULONG peer_pid = 0u;
     DWORD ret = 0u;
     // Note: Windows afunix.sys populates peer_pid on success while leaving lpcbBytesReturned as 0.
-    if (WSAIoctl(cfd, SIO_AF_UNIX_GETPEERPID, NULL, 0u,
+    if (WSAIoctl(s, SIO_AF_UNIX_GETPEERPID, NULL, 0u,
                  &peer_pid, (DWORD)sizeof(peer_pid), &ret, NULL, NULL) != 0 ||
         peer_pid == 0u) {
         return false;
     }
-    HANDLE peer = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)peer_pid);
+    *out_pid = (DWORD)peer_pid;
+    return true;
+}
+
+static bool wb_ctl_peer_same_user(SOCKET cfd) {
+    DWORD peer_pid = 0u;
+    if (!wb_ctl_get_peer_pid(cfd, &peer_pid)) return false;
+    HANDLE peer = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peer_pid);
     if (!peer) return false;
-    TOKEN_USER *self_tu = wb_process_token_user(GetCurrentProcess());
+    HANDLE self = GetCurrentProcess();
+    TOKEN_USER *self_tu = wb_process_token_user(self);
     TOKEN_USER *peer_tu = wb_process_token_user(peer);
-    CloseHandle(peer);
     bool same = self_tu && peer_tu && EqualSid(self_tu->User.Sid, peer_tu->User.Sid) != FALSE;
     free(self_tu);
     free(peer_tu);
+    if (same) {
+        DWORD self_rid = 0u, peer_rid = 0u;
+        same = wb_process_integrity_rid(self, &self_rid) &&
+               wb_process_integrity_rid(peer, &peer_rid) &&
+               wb_ctl_integrity_allowed(peer_rid, self_rid);
+    }
+    CloseHandle(peer);
     return same;
 }
 
@@ -2304,7 +3081,10 @@ uint64_t switchblade_mac_ctl_start(uint64_t h, const uint8_t *p, uint64_t pl) {
     if (n == 0u || n != (size_t)pl) return 0u;
     memcpy(path, p, n);
     path[n] = 0;
-    if (n >= sizeof(((struct sockaddr_un *)0)->sun_path)) return 0u;
+    if (n >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+        WSASetLastError(WSAENAMETOOLONG);
+        return 0u;
+    }
     wchar_t *wpath = wb_wide_n(p, pl);
     if (!wpath) return 0u;
     if (!wb_mkdir_parent(wpath)) {
@@ -2451,7 +3231,10 @@ uint64_t switchblade_mac_ctl_stop(uint64_t h) {
 uint64_t switchblade_mac_ctl_call(const uint8_t *p, uint64_t pl, const uint8_t *r, uint64_t rl,
                                   uint8_t *o, uint64_t oc) {
     if (!wb_wsa_ready() || !p || pl == 0u || pl >= sizeof(g_ctl_path) || !r || !o || oc == 0u) return 0u;
-    if (pl >= sizeof(((struct sockaddr_un *)0)->sun_path)) return 0u;
+    if (pl >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+        WSASetLastError(WSAENAMETOOLONG);
+        return 0u;
+    }
     char path[sizeof(g_ctl_path)];
     size_t n = wb_utf8_floor(p, (size_t)pl, sizeof(path) - 1u);
     if (n != (size_t)pl) return 0u;
@@ -2468,6 +3251,10 @@ uint64_t switchblade_mac_ctl_call(const uint8_t *p, uint64_t pl, const uint8_t *
     if (connect(fd, (struct sockaddr *)&addr, (int)sizeof(addr)) != 0) {
         closesocket(fd);
         return 0u;
+    }
+    DWORD peer_pid = 0u;
+    if (wb_ctl_get_peer_pid(fd, &peer_pid)) {
+        (void)AllowSetForegroundWindow(peer_pid);
     }
     if (!wb_ctl_write_all(fd, (const char *)r, (size_t)rl) ||
         !wb_ctl_write_all(fd, "\n", 1u)) {
@@ -2490,5 +3277,53 @@ bool sb_scripts_win_test_build_argv_cmd(const wchar_t *exe, wchar_t *const *tail
 }
 bool sb_scripts_win_test_socket_file(const wchar_t *path) {
     return wb_socket_file(path);
+}
+size_t sb_scripts_win_test_dedup_handles(HANDLE *dst, size_t dst_cap, const HANDLE *src, size_t src_n) {
+    return wb_dedup_handles(dst, dst_cap, src, src_n);
+}
+bool sb_scripts_win_test_env_should_strip(const wchar_t *entry) {
+    return wb_env_should_strip(entry);
+}
+wchar_t *sb_scripts_win_test_build_env_from(const wchar_t *base, const wchar_t *arg, const wchar_t *sel) {
+    return wb_build_env_from(base, arg, sel);
+}
+wchar_t *sb_scripts_win_test_build_env(const wchar_t *arg, const wchar_t *sel) {
+    return wb_build_env(arg, sel);
+}
+bool sb_scripts_win_test_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
+                                     const wchar_t *env, DWORD timeout_ms,
+                                     char **out_text, int *out_code) {
+    return wb_run_capture_timeout(app, cmdline, cwd, env, NULL, 0u, timeout_ms, out_text, out_code);
+}
+bool sb_scripts_win_test_spawn_detached(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
+                                        const wchar_t *env) {
+    return wb_spawn_detached(app, cmdline, cwd, env);
+}
+bool sb_scripts_win_test_startup_approved_disabled(const uint8_t *data, size_t len) {
+    return wb_startup_approved_disabled(data, len);
+}
+bool sb_scripts_win_test_run_cmd_matches_exe(const wchar_t *cmd, const wchar_t *exe) {
+    return wb_run_cmd_matches_exe(cmd, exe);
+}
+bool sb_scripts_win_test_ctl_integrity_allowed(DWORD peer_rid, DWORD self_rid) {
+    return wb_ctl_integrity_allowed(peer_rid, self_rid);
+}
+bool sb_scripts_win_test_self_integrity_rid(DWORD *out_rid) {
+    return wb_process_integrity_rid(GetCurrentProcess(), out_rid);
+}
+bool sb_scripts_win_test_reg_sz_terminate(wchar_t *buf, size_t cap_chars, DWORD byte_size) {
+    return wb_reg_sz_terminate(buf, cap_chars, byte_size);
+}
+uint32_t sb_scripts_win_test_color_sample_bgra(const uint8_t *bits, int w, int h, int x, int y) {
+    return wb_color_sample_bgra(bits, w, h, x, y);
+}
+RECT sb_scripts_win_test_color_loupe_rect(int cx, int cy, int vw, int vh) {
+    return wb_color_loupe_rect(cx, cy, vw, vh);
+}
+void sb_scripts_win_test_color_format_hex(uint32_t rgb, wchar_t out[8]) {
+    wb_color_format_hex(rgb, out);
+}
+void sb_scripts_win_test_set_color_busy(LONG busy) {
+    InterlockedExchange(&g_color_picker_busy, busy);
 }
 #endif

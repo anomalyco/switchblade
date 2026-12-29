@@ -156,8 +156,9 @@ priv fn default_clip_ignored_apps() -> Vec<str> {
             "1password", "1password7", "1password8", "1password-beta",
             "keepass", "keepass2", "keepassxc", "keepassxc-proxy",
             "bitwarden", "lastpass", "dashlane", "enpass",
-            "keeper", "keepersecurity", "roboform", "protonpass",
-            "nordpass", "buttercup", "stickypassword", "passwords", "pass",
+            "keeper", "keepersecurity", "roboform", "stickypassword",
+            "sticky_password", "passwords", "deadbolt", "protonpass",
+            "nordpass", "buttercup", "pass",
         ]
     } else {
         [
