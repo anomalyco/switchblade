@@ -101,6 +101,7 @@ priv fn app_handle_tab(mut st: LauncherState, mut vs: LauncherViewState, host: H
 
 priv fn app_expand_focused_root(mut st: LauncherState) {
     st.panel.labs_root_expanded = true
+    st.live.strip_sel = .None
     st.selected = 0
     st.scroll_y = 0.0
     st.dirty = true

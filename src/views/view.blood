@@ -444,23 +444,22 @@ priv fn view_emit_root_body(
         view_emit_calendar_preview(mut vs, preview, st, full_clip)
         return false
     }
+    if compact { return false }
     let has_widgets = widgets.len() > 0
     let strip_focused = match strip_sel {
         .Some(si) => si < widgets.len()
         .None => false
     }
-    let show_list = !compact || lv.count > 0
-    if (show_list || has_widgets) && cur_h > HEADER_H + 4.0 {
+    if cur_h > HEADER_H + 4.0 {
         let raw_clip = lv.ink_clip(vs, scroll_y, PANEL_W)
         let clip_bot = if cur_h < PANEL_H - 0.5 {
             std.num.min(raw_clip.bottom(), std.num.min(LIST_BOTTOM, cur_h - 6.0))
         } else { raw_clip.bottom() }
         let list_clip = raw_clip.with_h(std.num.max(clip_bot - raw_clip.y, 0.0))
         if has_widgets && root_widget_y(scroll_y) + lv.leading_h > list_clip.y {
-            let strip_rule = show_list && lv.sections.len() == 0
+            let strip_rule = lv.sections.len() == 0
             view_emit_widget_strip(mut vs, widgets, strip_sel, glass, WidgetStripOptions { y_override: root_widget_y(scroll_y), actions_open: actions.open, show_rule: strip_rule }, now_s, list_clip)
         }
-        if !show_list { return false }
         if rows.len() == 0 {
             let q_trim = std.text.trim(query)
             let es = if screenshots_is_active(st) { screenshots_empty_state(st.screenshots, query) } else if opts.active_ql_name.len() > 0 {
@@ -482,7 +481,7 @@ priv fn view_emit_root_body(
                 EmptyState { symbol: "magnifyingglass", headline: "No matching results", message: "Search for an app, file, or command above" }
             }
             view_emit_empty_state(mut vs, es, full_clip)
-        } else if !compact && root_uses_stock_card(rows, has_widgets) {
+        } else if root_uses_stock_card(rows, has_widgets) {
             view_emit_stock_card(mut vs, glass, rows[0], stock_q, stock_range, full_clip)
         } else {
             let grouped = root_groups_pins(lv)
@@ -491,7 +490,7 @@ priv fn view_emit_root_body(
             let show_cmd_held = opts.cmd_held && !opts.knobs_open
             if vs.pin_drag.dragging() {
                 moving = view_emit_pin_drag(mut vs, st, rows, lv, glass, opts.hide_row_types, scroll_y, list_clip, full_clip, t_ns)
-            } else if flip_moving && (!compact || vs.row_flip.held) {
+            } else if flip_moving {
                 view_emit_flip_sections(mut vs, lv, scroll_y, flip_f, list_clip)
                 view_emit_flip_rows(mut vs, st, rows, lv, glass, selected, strip_focused, scroll_y, flip_f, actions.open, show_cmd_held, opts.hide_row_types, list_clip)
             } else {
@@ -506,12 +505,10 @@ priv fn view_emit_root_body(
                     view_emit_root_row(mut vs, st, rows[row_idx], row_idx, lv.row_y(scroll_y, row_idx), lv.row_height(row_idx), is_sel, grouped, actions.open, show_cmd_held, opts.hide_row_types, glass, LAYER_BASE, list_clip)
                 }
             }
-            if !compact {
-                view_emit_list_scrollbar(mut vs, lv, mode_scrollbar_x(opts.mode), scroll_y, vs.sb_alpha, full_clip)
-            }
+            view_emit_list_scrollbar(mut vs, lv, mode_scrollbar_x(opts.mode), scroll_y, vs.sb_alpha, full_clip)
         }
     }
-    if !compact && cur_h >= 440.0 {
+    if cur_h >= 440.0 {
         let footer_alpha = clamp_unit((cur_h - 440.0) / 20.0)
         let prev_fade = vs.fade
         let prev_hint = vs.hint_alpha
@@ -555,7 +552,11 @@ priv fn render_launcher(
     let backed = options.headless || (st.platform.is_windows() && (st.panel.glass.backdrop is GlassBackdrop.Auto | GlassBackdrop.None))
     view_emit_glass_card(mut vs, st.panel.glass, backed, panel_corner_radius(st.platform, st.panel.glass.backdrop), full_clip)
     let (mode_a, _, mode_moving) = view_drive_mode_fade(mut vs, vs.frame_snap, t_s)
-    widget_motion_frame(mut vs, options.mode, st.live.root_widgets, t_s)
+    if focused_compact(st) {
+        if vs.widget_motion.ready { vs.widget_motion = WidgetMotion {} }
+    } else {
+        widget_motion_frame(mut vs, options.mode, st.live.root_widgets, t_s)
+    }
     let pop_moving = view_drive_actions_popover(mut vs, st.overlay.actions.open, options, t_s)
     let card_open = !(st.overlay.card is PanelCard.None)
     vs.card_open = card_open

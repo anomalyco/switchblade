@@ -125,7 +125,7 @@ priv fn app_encode_frame(mut st: LauncherState, mut vs: LauncherViewState, t_ns:
 
 /// Announce the focused app once, not on every animation frame or background launch.
 priv fn app_running_announcement(mut st: LauncherState) -> str {
-    if st.mode is ViewMode.Root && st.selected < st.rows.len() && st.live.strip_sel is .None
+    if st.mode is ViewMode.Root && st.selected < root_visible_count(st) && st.live.strip_sel is .None
         && !st.overlay.actions.open && !st.overlay.dev_inspect.open && st.overlay.card is PanelCard.None {
         let row = st.rows[st.selected]
         if row.is_running_app() {
@@ -240,9 +240,9 @@ priv fn app_hit_mode_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
     }
 }
 
-/// The Root widget under the pointer, or `.None` when the strip is empty.
+/// The Root widget under the pointer, or `.None` when the strip is empty or hidden in compact mode.
 priv fn app_hit_root_widget(st: LauncherState, px: f32, py: f32) -> Option<u64> {
-    if !st.overlay.dev_inspect.open && st.live.root_widgets.len() > 0 {
+    if !focused_compact(st) && !st.overlay.dev_inspect.open && st.live.root_widgets.len() > 0 {
         hit_test_root_widget(px, py, st.live.root_widgets.len(), root_widgets_wide_first(st.live.root_widgets), st.scroll_y)
     } else {
         .None

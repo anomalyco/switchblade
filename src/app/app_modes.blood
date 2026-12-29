@@ -595,8 +595,9 @@ priv fn app_sync_live_widgets(mut st: LauncherState, now_s: i64) {
     } else {
         []
     }
-    st.live.strip_sel = if empty_root { clamp_strip_sel(st.live.strip_sel, st.live.root_widgets.len()) } else { Option<u64>.None }
-    if empty_root && focused is .Some(kind) {
+    let strip_focusable = empty_root && !focused_compact(st)
+    st.live.strip_sel = if strip_focusable { clamp_strip_sel(st.live.strip_sel, st.live.root_widgets.len()) } else { Option<u64>.None }
+    if strip_focusable && focused is .Some(kind) {
         for i: u64 in 0..st.live.root_widgets.len() {
             if st.live.root_widgets[i].kind == kind { st.live.strip_sel = .Some(i); break () }
         }

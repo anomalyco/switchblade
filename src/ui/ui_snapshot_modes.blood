@@ -242,7 +242,7 @@ priv fn ui_emit_mode_elements(
                     return ()
                 }
             }
-            let wn = st.live.root_widgets.len()
+            let wn = if focused_compact(st) { 0 } else { st.live.root_widgets.len() }
             let wide_first = root_widgets_wide_first(st.live.root_widgets)
             for wi: u64 in 0..wn {
                 let aw = st.live.root_widgets[wi]

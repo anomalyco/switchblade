@@ -39,7 +39,7 @@ priv fn root_chord_action(key: u32, mods: KeyMods, mode: ViewMode, row_kind: Opt
 /// Visible Root row count (matches `root_viewport(st).count` without allocating sections).
 @budget(max_heap_allocs: 0)
 priv fn root_visible_count(st: LauncherState) -> u64 {
-    if focused_compact(st) { focused_compact_pin_count(st.rows) } else { st.rows.len() }
+    if focused_compact(st) { 0 } else { st.rows.len() }
 }
 
 /// True when `⌃⌫` in Root should hide the selected row instead of editing the query.

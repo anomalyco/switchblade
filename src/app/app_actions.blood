@@ -451,7 +451,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
         ViewMode.Root => {
             if root_has_staged_create_event(st) {
                 calendar_preview_actions(st)
-            } else if st.live.strip_sel is .Some(wi) && wi < st.live.root_widgets.len() {
+            } else if !focused_compact(st) && st.live.strip_sel is .Some(wi) && wi < st.live.root_widgets.len() {
                 build_widget_strip_actions(st.live.root_widgets[wi].clone())
             } else if st.selected < root_visible_count(st) {
                 let row = st.rows[st.selected].clone()

@@ -111,7 +111,7 @@ priv fn price_widget(live: LiveWidgetsState, now_s: i64) -> ActiveWidget {
 
 /// The widget never issues requests for hidden slots, typed drafts, or synthetic sessions.
 priv fn price_visible(st: LauncherState) -> bool {
-    st.visible && (root_is_empty(st) || st.mode is ViewMode.Widgets)
+    st.visible && root_widgets_visible(st)
         && st.live.widgets_cfg.is_enabled(WidgetKind.Price) && root_widgets_shows(st.live.root_widgets, WidgetKind.Price)
 }
 
