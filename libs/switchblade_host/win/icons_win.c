@@ -663,8 +663,9 @@ static void sbw_add_subtle_plate(uint8_t *rgba, uint32_t w, uint32_t h) {
     }
 }
 
-static bool sbw_shell_image_wide(const wchar_t *parse, bool icon_only, uint32_t want_w, uint32_t want_h,
-                                 uint8_t **out, uint32_t *ow, uint32_t *oh) {
+static bool sbw_shell_image_wide_ex(const wchar_t *parse, bool icon_only, bool thumb_only,
+                                    uint32_t want_w, uint32_t want_h,
+                                    uint8_t **out, uint32_t *ow, uint32_t *oh) {
     SbwCom com = sbw_com_enter();
     IShellItemImageFactory *fac = NULL;
     HBITMAP hbm = NULL;
@@ -685,7 +686,7 @@ static bool sbw_shell_image_wide(const wchar_t *parse, bool icon_only, uint32_t 
         hr = IShellItemImageFactory_GetImage(fac, sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK | extra, &hbm);
     } else {
         hr = IShellItemImageFactory_GetImage(fac, sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT | extra, &hbm);
-        if (FAILED(hr) || !hbm) {
+        if (!thumb_only && (FAILED(hr) || !hbm)) {
             hr = IShellItemImageFactory_GetImage(fac, sz, SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT | extra, &hbm);
         }
     }
@@ -716,6 +717,11 @@ static bool sbw_shell_image_wide(const wchar_t *parse, bool icon_only, uint32_t 
     IShellItemImageFactory_Release(fac);
     sbw_com_leave(com);
     return ok;
+}
+
+static bool sbw_shell_image_wide(const wchar_t *parse, bool icon_only, uint32_t want_w, uint32_t want_h,
+                                 uint8_t **out, uint32_t *ow, uint32_t *oh) {
+    return sbw_shell_image_wide_ex(parse, icon_only, false, want_w, want_h, out, ow, oh);
 }
 
 // ----------------------------------------------------------------------------
@@ -1364,6 +1370,11 @@ static bool sbw_extract_icon_raw(const uint8_t *spec, uint64_t spec_len,
     if (!src && icon_only && sbw_ends_ci(w, L".url")) {
         ok = sbw_url_icon_wide(w, fmx, &src, &sw, &sh, &skip_shell);
     }
+    // Control Panel applets (.cpl) are PE DLLs with their real icon at index 0;
+    // IShellItemImageFactory returns the generic document-with-gears association icon instead.
+    if (!src && icon_only && sbw_ends_ci(w, L".cpl")) {
+        ok = sbw_extract_icon_location(w, 0, fmx, &src, &sw, &sh);
+    }
     if (!src && !skip_shell && !sbw_missing_app_bundle(w)) {
         ok = sbw_shell_image_wide(w, icon_only, fw, fh, &src, &sw, &sh);
     }
@@ -1653,7 +1664,9 @@ static bool sbw_decode_thumb(uint64_t kind, const uint8_t *spec, uint32_t spec_l
     if (!src) {
         uint32_t want = (kind == SWITCHBLADE_THUMB_PREVIEW) ? 1024u : (mx > 512u ? 512u : mx);
         if (want < 128u) want = 128u;
-        if (!sbw_missing_app_bundle(w)) (void)sbw_shell_image_wide(w, false, want, want, &src, &sw, &sh);
+        // For image files, keep SIIGBF_THUMBNAILONLY so an undecodable/empty file (e.g. a failed
+        // link-preview OG download) never renders as a stretched generic Photos association icon.
+        if (!sbw_missing_app_bundle(w)) (void)sbw_shell_image_wide_ex(w, false, is_img, want, want, &src, &sw, &sh);
         if (!src && !is_img) (void)sbw_icon_fallback_rgba(spec, spec_len, w, want, want, &src, &sw, &sh);
     }
     free(w);
@@ -2130,7 +2143,7 @@ static bool sbw_render_icon_kind(uint8_t kind, uint8_t weight, const uint8_t *st
             if (GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) { free(w); return false; }
             src = sbw_wic_decode_wide(w, limit, &sw, &sh);
         }
-        if (!src) (void)sbw_shell_image_wide(w, false, pw, ph, &src, &sw, &sh);
+        if (!src) (void)sbw_shell_image_wide_ex(w, false, is_img, pw, ph, &src, &sw, &sh);
         if (!src && !is_img) (void)sbw_icon_fallback_rgba(str, slen, w, pw, ph, &src, &sw, &sh);
         free(w);
         if (!src) return false;

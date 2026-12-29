@@ -12,7 +12,7 @@
 // Threading: nothing here blocks the UI thread on slow work. The tray window lives on its
 // own message thread (CreateThread) and all shared state is guarded by an SRWLOCK.
 //
-// libs: user32.lib shell32.lib gdi32.lib ole32.lib uuid.lib windowscodecs.lib
+// libs: user32.lib shell32.lib gdi32.lib ole32.lib uuid.lib windowscodecs.lib advapi32.lib
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -122,10 +122,47 @@ static void tray_post(uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     if (host != 0u) (void)blood_ui_post_event(host, kind, mods, a, b);
 }
 
+typedef int (WINAPI *SbSetPreferredAppModeFn)(int);
+typedef void (WINAPI *SbFlushMenuThemesFn)(void);
+
+static bool tray_system_is_dark(void) {
+    static const wchar_t key[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    DWORD val = 1u;
+    DWORD cb = (DWORD)sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER, key, L"SystemUsesLightTheme", RRF_RT_REG_DWORD, NULL, &val, &cb) == ERROR_SUCCESS) {
+        return val == 0u;
+    }
+    cb = (DWORD)sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER, key, L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &val, &cb) == ERROR_SUCCESS) {
+        return val == 0u;
+    }
+    return false;
+}
+
+// Sync Win32 popup menu theming with the Windows taskbar theme (uxtheme ordinals 135/136:
+// SetPreferredAppMode 0=Default, 1=AllowDark, 2=ForceDark, 3=ForceLight; FlushMenuThemes).
+// Runs on the tray thread only; safe no-op when uxtheme.dll or either ordinal is unavailable.
+static void tray_apply_menu_theme(void) {
+    static bool resolved = false;
+    static SbSetPreferredAppModeFn set_mode = NULL;
+    static SbFlushMenuThemesFn flush_menus = NULL;
+    if (!resolved) {
+        resolved = true;
+        HMODULE ux = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (ux) {
+            set_mode = (SbSetPreferredAppModeFn)(uintptr_t)GetProcAddress(ux, MAKEINTRESOURCEA(135));
+            flush_menus = (SbFlushMenuThemesFn)(uintptr_t)GetProcAddress(ux, MAKEINTRESOURCEA(136));
+        }
+    }
+    if (set_mode) (void)set_mode(tray_system_is_dark() ? 2 : 3);
+    if (flush_menus) flush_menus();
+}
+
 static void tray_context_menu(HWND hwnd, POINT anchor, bool has_anchor) {
     POINT pt = anchor;
     bool valid = has_anchor && (pt.x != 0 || pt.y != 0) && (pt.x != -1 || pt.y != -1);
     if (!valid && !GetCursorPos(&pt)) { pt.x = 0; pt.y = 0; }
+    tray_apply_menu_theme();
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     (void)AppendMenuW(menu, MF_STRING, 1u, L"Open Switchblade");
