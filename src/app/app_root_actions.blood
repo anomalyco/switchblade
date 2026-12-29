@@ -409,8 +409,11 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                         let rtitle = st.rows[row_idx].title.clone()
                         if action is RowActionKind.OcOpenInOpenCode {
                             let ruri = st.rows[row_idx].uri_key.clone()
+                            if live_io {
+                                let _ = app_oc_graduate(mut st, host, sid, rtitle, "")
+                                if !app_oc_flush_launches(mut st, host, now_ns) { return () }
+                            }
                             app_record_and_hide(mut st, host, ruri, true)
-                            if live_io { let _ = app_oc_graduate(mut st, host, sid, rtitle, "") }
                         } else if action is RowActionKind.OcInterruptSession {
                             if live_io { app_oc_interrupt(mut st, host, sid) }
                             let _ = oc_sessions_set_status(mut st.live.oc_sessions, sid, OC_STATUS_IDLE)

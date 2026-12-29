@@ -92,11 +92,27 @@ static void sysmon_lin_meminfo(SysmonLinOut *o) {
     }
 }
 
-static void sysmon_lin_disk(SysmonLinOut *o) {
+static bool sysmon_lin_statvfs_ok(const char *path, uint64_t *free_out, uint64_t *total_out) {
+    if (!path || path[0] != '/') return false;
     struct statvfs vfs;
-    if (statvfs("/", &vfs) != 0) return;
+    if (statvfs(path, &vfs) != 0 || vfs.f_blocks == 0) return false;
     uint64_t frag = vfs.f_frsize ? (uint64_t)vfs.f_frsize : (uint64_t)vfs.f_bsize;
-    sysmon_lin_put(o, "DISK\t%llu\t%llu\n", (unsigned long long)((uint64_t)vfs.f_bavail * frag), (unsigned long long)((uint64_t)vfs.f_blocks * frag));
+    if (frag == 0) return false;
+    *free_out = (uint64_t)vfs.f_bavail * frag;
+    *total_out = (uint64_t)vfs.f_blocks * frag;
+    return true;
+}
+
+static void sysmon_lin_disk(SysmonLinOut *o) {
+    uint64_t free_b = 0, total_b = 0;
+    const char *home = getenv("HOME");
+    // Prefer the filesystem holding $HOME so a separate /home partition or subvolume
+    // is reported instead of a small system-only / (without double-counting shared pools).
+    if (!sysmon_lin_statvfs_ok(home, &free_b, &total_b) &&
+        !sysmon_lin_statvfs_ok("/", &free_b, &total_b)) {
+        return;
+    }
+    sysmon_lin_put(o, "DISK\t%llu\t%llu\n", (unsigned long long)free_b, (unsigned long long)total_b);
 }
 
 static void sysmon_lin_net(SysmonLinOut *o) {
