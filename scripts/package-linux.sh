@@ -28,7 +28,7 @@ version="${SWITCHBLADE_VERSION:-$default_ver}"
 channel="${SWITCHBLADE_BUILD_CHANNEL:-local}"
 expected="switchblade $version ($channel)"
 
-for cmd in curl sha256sum mksquashfs rpmbuild rpm dpkg-deb; do
+for cmd in curl sha256sum objdump mksquashfs rpmbuild rpm dpkg-deb; do
   command -v "$cmd" >/dev/null 2>&1 || {
     echo "package-linux.sh: missing required tool: $cmd" >&2
     exit 1
@@ -48,6 +48,13 @@ if [ "$actual" != "$expected" ]; then
   echo "package-linux.sh: version mismatch: got '$actual', expected '$expected'" >&2
   exit 1
 fi
+
+# Use the versions the executable imports. The build host may have a newer libc.
+glibc_min=$(objdump -T "$bin" | sed -nE 's/.*\*UND\*.*\(GLIBC_([0-9.]+)\).*/\1/p' | sort -uV | tail -n 1)
+[[ "$glibc_min" =~ ^[0-9]+(\.[0-9]+)+$ ]] || {
+  echo "package-linux.sh: no versioned glibc imports in $bin" >&2
+  exit 1
+}
 
 machine=$(uname -m)
 case "$machine" in
@@ -75,9 +82,13 @@ trap 'rm -rf "$work"' EXIT
 root="$work/root"
 icon="share/icons/hicolor/1024x1024/apps/switchblade.png"
 desktop="share/applications/switchblade.desktop"
+copyright="share/doc/switchblade/copyright"
 
 install -Dm755 "$bin" "$root/usr/bin/switchblade"
 install -Dm644 "$icon_src" "$root/usr/$icon"
+install -Dm644 "$repo_root/LICENSE" "$root/usr/$copyright"
+printf '\nWebAssembly runtime\n\n' >> "$root/usr/$copyright"
+cat "$repo_root/libs/bwasm/LICENSE" >> "$root/usr/$copyright"
 mkdir -p "$root/usr/share/applications"
 cat > "$root/usr/$desktop" <<'EOF'
 [Desktop Entry]
@@ -125,9 +136,10 @@ Name: switchblade
 Version: $pkg_version
 Release: 1
 Summary: Fast native launcher by Anomaly
-License: Proprietary
+License: MIT
 URL: https://github.com/anomalyco/switchblade
 AutoReqProv: no
+Requires: glibc >= $glibc_min, libgcc_s.so.1()(64bit)
 Requires: libcairo.so.2()(64bit), libpng16.so.16()(64bit), libharfbuzz.so.0()(64bit), libfontconfig.so.1()(64bit), libfreetype.so.6()(64bit), libwayland-client.so.0()(64bit), libxkbcommon.so.0()(64bit), libxcb.so.1()(64bit), libvulkan.so.1()(64bit), curl
 Recommends: wl-clipboard, xdg-utils
 
@@ -139,6 +151,7 @@ mkdir -p "%{buildroot}"
 cp -a "$root/usr" "%{buildroot}/"
 
 %files
+%license /usr/$copyright
 /usr/bin/switchblade
 /usr/$icon
 /usr/$desktop
@@ -161,9 +174,13 @@ fi
 EOF
 rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' "$work/switchblade.spec"
 cp "$work/rpm/RPMS/$machine/"*.rpm "$stem.rpm"
-rpm -qp --list "$stem.rpm" | grep -Fxq /usr/bin/switchblade
-rpm -qp --list "$stem.rpm" | grep -Fxq "/usr/$desktop"
-rpm -qp --list "$stem.rpm" | grep -Fxq "/usr/$icon"
+rpm_files=$(rpm -qp --list "$stem.rpm")
+grep -Fxq /usr/bin/switchblade <<< "$rpm_files"
+grep -Fxq "/usr/$desktop" <<< "$rpm_files"
+grep -Fxq "/usr/$icon" <<< "$rpm_files"
+[ "$(rpm -qp --queryformat '%{LICENSE}' "$stem.rpm")" = MIT ]
+rpm_licenses=$(rpm -qp --list --licensefiles "$stem.rpm")
+grep -Fxq "/usr/$copyright" <<< "$rpm_licenses"
 
 # 3. DEB package (Debian / Ubuntu).
 mkdir -p "$root/DEBIAN"
@@ -175,7 +192,7 @@ Section: utils
 Priority: optional
 Maintainer: Anomaly <support@anoma.ly>
 Homepage: https://github.com/anomalyco/switchblade
-Depends: libc6, libgcc-s1, libcairo2, libpng16-16t64 | libpng16-16, libharfbuzz0b, libfontconfig1, libfreetype6, libwayland-client0, libxkbcommon0, libxcb1, libvulkan1, curl
+Depends: libc6 (>= $glibc_min), libgcc-s1, libcairo2, libpng16-16t64 | libpng16-16, libharfbuzz0b, libfontconfig1, libfreetype6, libwayland-client0, libxkbcommon0, libxcb1, libvulkan1, curl
 Recommends: mesa-vulkan-drivers, wl-clipboard, xdg-utils
 Description: Fast native launcher by Anomaly
  Switchblade is a fast native launcher for Linux (Wayland/X11 + Vulkan).
@@ -213,5 +230,6 @@ if [ "$deb_ver" != "$expected" ]; then
   exit 1
 fi
 grep -Fxq "Exec=switchblade" "$work/installed/usr/$desktop"
+cmp "$root/usr/$copyright" "$work/installed/usr/$copyright"
 
 ls -lh "$stem.AppImage" "$stem.deb" "$stem.rpm"

@@ -39,6 +39,9 @@ macOS adds Switchblade to **System Settings → Privacy & Security → Contacts*
 - A verified single-app Homebrew cask in a standard prefix uses `brew uninstall --cask` instead of Trash for the app. Homebrew removal is permanent. **Deep Clean** is a separate opt-in for casks with a zap stanza: `--zap` replaces manual file selection and can permanently remove data outside the checklist.
 
 ### Linux x86_64
+
+All four Linux downloads for 0.1.0 require glibc 2.38 or newer. Check your version with `getconf GNU_LIBC_VERSION`.
+
 ```sh
 gh repo clone anomalyco/switchblade && cd switchblade
 ./scripts/install-toolchain.sh linux-x86_64
