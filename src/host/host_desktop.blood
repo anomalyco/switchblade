@@ -77,8 +77,7 @@ priv fn host_watch_drain_files(host: HostHandle) -> str needs { Apps } {
 }
 
 priv fn host_refresh_running_apps(mut cat: CatalogIndex) needs { Apps } {
-    let raw = Apps.running_raw()
-    if raw.len() > 0 { CatalogIndex.refresh_running(mut cat, raw) }
+    CatalogIndex.refresh_running(mut cat, Apps.running_raw())
 }
 
 priv fn app_url_path_allowed(path: str) -> bool needs { std.sys.Fs } {
@@ -262,10 +261,11 @@ priv fn host_is_linux() -> bool {
 }
 
 priv fn path_parent_dir(path: str) -> str {
-    let end = if path.len() > 1 && path.byte(path.len() - 1) == '/' { path.len() - 1 } else { path.len() }
+    let end = path_trimmed_len(path)
+    if end == 3 && is_win_drive_root(path[0..end]) { return path[0..end].clone() }
     let i = end
-    while i > 0 && path.byte(i - 1) != '/' { i = i - 1 }
-    if i == 0 { "." } else if i == 1 { "/" } else { path[0..i - 1].clone() }
+    while i > 0 && !is_path_sep(path.byte(i - 1)) { i = i - 1 }
+    if i == 0 { "." } else if i == 1 { "/" } else if i == 3 && is_win_drive_prefix(path) { path[0..3].clone() } else { path[0..i - 1].clone() }
 }
 
 priv fn open_path_ok(path: str, reveal: bool) -> bool needs { Shell } {

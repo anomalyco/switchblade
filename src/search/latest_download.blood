@@ -2,6 +2,7 @@ namespace switchblade
 
 priv fn is_incomplete_download_name(name: str) -> bool {
     let low = std.text.lower(name)
+    if low == "desktop.ini" || low == "thumbs.db" { return true }
     for ext in [".crdownload", ".download", ".part", ".tmp", ".opdownload", ".partial"] {
         if low.ends_with(ext) { return true }
     }
@@ -19,8 +20,8 @@ priv fn latest_download_in_dir(dir: str) -> Option<(str, str)> needs { std.sys.F
     let best_name = ""
     let best_path = ""
     for e in entries {
-        if e.name.len() == 0 || e.name.byte(0) == '.' || is_incomplete_download_name(e.name) { continue }
-        let full = "$base/${e.name}"
+        if e.hidden || e.name.len() == 0 || e.name.byte(0) == '.' || is_incomplete_download_name(e.name) { continue }
+        let full = path_join_child(base, e.name)
         let meta = match (try std.sys.Fs.stat(full)).ok() {
             .Some(m) => m
             .None => continue

@@ -636,3 +636,117 @@ test "watch_mac.m excluded_dir_name and bundle_suffix match src/index.blood tabl
     }
 }
 
+test "Windows path helpers normalize slashes, preserve drive roots, and match case-insensitively" {
+    assert trim_trailing_slash("/") == "/"
+    assert trim_trailing_slash("C:\\") == "C:\\"
+    assert trim_trailing_slash("C:\\\\\\") == "C:\\"
+    assert trim_trailing_slash("C:/") == "C:/"
+    assert trim_trailing_slash("C:\\Users\\alex\\") == "C:\\Users\\alex"
+    assert trim_trailing_slash("C:\\Users\\alex/") == "C:\\Users\\alex"
+    assert path_join_child("C:\\", "a.pdf") == "C:\\a.pdf"
+    assert path_join_child("/", "a.pdf") == "/a.pdf"
+    assert path_join_child("C:\\Users\\alex", "a.pdf") == "C:\\Users\\alex/a.pdf"
+    assert path_parent_dir("C:\\a.pdf") == "C:\\"
+    assert path_parent_dir("C:\\") == "C:\\"
+    assert path_parent_dir("C:\\Users\\alex\\a.pdf") == "C:\\Users\\alex"
+
+    assert win_normalize_copy_path("C:\\Users\\alex/Documents/a.pdf") == "C:\\Users\\alex\\Documents\\a.pdf"
+    assert win_normalize_copy_path("https://example.com/a/b") == "https://example.com/a/b"
+    assert win_normalize_copy_path("ms-settings:network-wifi") == "ms-settings:network-wifi"
+    assert win_normalize_copy_path("shell:AppsFolder\\Pkg_1!App") == "shell:AppsFolder\\Pkg_1!App"
+
+    assert idx_trim_root("C:\\", "") == "C:\\"
+    assert idx_trim_root("C:\\Users\\alex\\", "") == "C:\\Users\\alex"
+    assert idx_rel_of("c:\\a.pdf", "C:\\") == Option<str>.Some("a.pdf")
+    assert idx_rel_of("c:\\users\\alex\\Docs\\a.pdf", "C:\\Users\\Alex") == Option<str>.Some("Docs\\a.pdf")
+    assert idx_rel_of("c:/users/alex/Docs/a.pdf", "C:\\Users\\Alex") == Option<str>.Some("Docs/a.pdf")
+    assert idx_rel_of("D:\\a.pdf", "C:\\") is .None
+
+    assert format_dir_display("c:\\users\\alex", "C:\\Users\\Alex") == "~"
+    assert format_dir_display("c:\\users\\alex\\Documents", "C:\\Users\\Alex") == "~\\Documents"
+    assert format_dir_display("C:\\Users\\Alex/Downloads", "c:\\users\\alex\\") == "~/Downloads"
+    assert format_dir_display("D:\\Work", "C:\\Users\\Alex") == "D:\\Work"
+
+    assert ascii_byte_bit('\\') == SLASH_MASK_BIT
+    assert is_word_sep('\\')
+    assert is_excluded_dir_win(r"$Recycle.Bin")
+    assert is_excluded_dir_win(r"$RECYCLE.BIN")
+    assert is_excluded_dir_win("onedrivetemp")
+    assert is_excluded_dir_win("System Volume Information")
+    assert is_excluded_dir_win("Videos")
+    assert !is_excluded_dir_win("Documents")
+
+    assert idx_classify("setup.exe", "exe", false).1 == "Executable"
+    assert idx_classify("app.msi", "msi", false).1 == "Installer"
+    assert idx_classify("run.ps1", "ps1", false).1 == "PowerShell"
+    assert idx_classify("build.bat", "bat", false).1 == "Batch"
+    assert idx_classify("main.cs", "cs", false).1 == "C#"
+    assert idx_classify("main.cpp", "cpp", false).1 == "C++"
+    assert idx_classify("doc.docx", "docx", false).1 == "Word"
+    assert idx_classify("sheet.xlsx", "xlsx", false).1 == "Excel"
+    assert idx_classify("deck.pptx", "pptx", false).1 == "PowerPoint"
+    assert idx_classify("arc.7z", "7z", false).1 == "Archive"
+    assert idx_classify("arc.zip", "zip", false).1 == "Archive"
+    assert idx_classify("img.iso", "iso", false).1 == "Disk Image"
+    assert idx_classify("app.sln", "sln", false).1 == "Solution"
+
+    assert is_incomplete_download_name("desktop.ini")
+    assert is_incomplete_download_name("DESKTOP.INI")
+    assert is_incomplete_download_name("Thumbs.db")
+    assert is_incomplete_download_name("file.CRDOWNLOAD")
+    assert is_incomplete_download_name("file.PART")
+    assert is_incomplete_download_name("file.tmp")
+    assert !is_incomplete_download_name("report.pdf")
+}
+
+test "Windows Known Folders and direct path expansion handle env vars, tilde, OneDrive, and UNC" {
+    provide { std.sys.Host } {
+        let root = idxt_fixture_root("win-known")
+        provide { std.os.Libc } { idxt_reset(root) }
+        let od = "$root/OneDrive"
+        std.sys.Fs.make_dir_all("$od/Desktop")?
+        std.sys.Fs.make_dir_all("$root/Downloads")?
+        std.sys.Fs.make_dir_all("$root/RedirectedDL")?
+        let vars: Map<str, str> = Map.new()
+        vars.insert("USERPROFILE", root.clone())
+        vars.insert("OneDrive", od.clone())
+        vars.insert("SWITCHBLADE_KNOWN_DOWNLOADS", "$root/RedirectedDL")
+        vars.insert("APPDATA", "C:\\Users\\demo\\AppData\\Roaming")
+        vars.insert("ProgramFiles(x86)", "C:\\Program Files (x86)")
+        let env = WinEnv { vars }
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("SWITCHBLADE_KNOWN_DOWNLOADS", "$root/RedirectedDL")
+            std.sys.Env.Test.set("USERPROFILE", root)
+            let snap = WinEnv.from_env()
+            assert win_resolve_known_folder(root, "SWITCHBLADE_KNOWN_DOWNLOADS", "Downloads", false, snap) == "$root/RedirectedDL"
+        }
+        let home_env = WinEnv.from_home("C:\\Users\\demo")
+        assert win_expand_direct_path("%LOCALAPPDATA%", "C:\\Users\\demo", true, home_env) == Option<str>.Some("C:\\Users\\demo\\AppData\\Local")
+        assert win_expand_direct_path("%WINDIR%", "C:\\Users\\demo", true, home_env) == Option<str>.Some("C:\\Windows")
+        assert win_resolve_known_folder(root, "SWITCHBLADE_KNOWN_DOWNLOADS", "Downloads", false, env) == "$root/RedirectedDL"
+        assert win_resolve_known_folder(root, "SWITCHBLADE_KNOWN_DESKTOP", "Desktop", true, env) == "$od/Desktop"
+        assert win_resolve_known_folder(root, "SWITCHBLADE_KNOWN_DOCUMENTS", "Documents", true, env) == "$root/Documents"
+        // Unrelated fixture home ignores USERPROFILE's redirected Known Folders.
+        assert win_resolve_known_folder("$root/other", "SWITCHBLADE_KNOWN_DOWNLOADS", "Downloads", false, env) == "$root/other/Downloads"
+
+        assert win_expand_direct_path("C:\\Windows", "C:\\Users\\demo", true, env) == Option<str>.Some("C:\\Windows")
+        assert win_expand_direct_path("D:/", "C:\\Users\\demo", true, env) == Option<str>.Some("D:\\")
+        assert win_expand_direct_path("~\\Downloads", "C:\\Users\\demo", true, env) == Option<str>.Some("C:\\Users\\demo\\Downloads")
+        assert win_expand_direct_path("~/Downloads", "C:\\Users\\demo", true, env) == Option<str>.Some("C:\\Users\\demo\\Downloads")
+        assert win_expand_direct_path("%APPDATA%", "C:\\Users\\demo", true, env) == Option<str>.Some("C:\\Users\\demo\\AppData\\Roaming")
+        assert win_expand_direct_path("%appdata%\\Code", "C:\\Users\\demo", true, env) == Option<str>.Some("C:\\Users\\demo\\AppData\\Roaming\\Code")
+        assert win_expand_direct_path("%ProgramFiles(x86)%", "C:\\Users\\demo", true, env) == Option<str>.Some("C:\\Program Files (x86)")
+        assert win_expand_direct_path("%APPDATA%", "C:\\Users\\demo", false, env) is .None
+        assert win_expand_direct_path("%UNCLOSED", "C:\\Users\\demo", true, env) is .None
+        assert win_expand_direct_path("%MISSING_VAR_XYZ%", "C:\\Users\\demo", true, env) is .None
+        assert win_expand_direct_path("\\\\server\\share\\docs", "C:\\Users\\demo", true, env) == Option<str>.Some("\\\\server\\share\\docs")
+        assert win_expand_direct_path("\\\\server", "C:\\Users\\demo", true, env) is .None
+        assert win_expand_direct_path("\\\\?\\C:\\Windows", "C:\\Users\\demo", true, env) is .None
+        assert win_expand_direct_path("terminal", "C:\\Users\\demo", true, env) is .None
+
+        // UNC paths resolve without calling stat (no network stall on keystrokes).
+        let unc = win_resolve_direct_path("\\\\nonexistent-host.invalid\\share", "C:\\Users\\demo", true, true, env)
+        assert unc == Option<DirectPathHit>.Some(DirectPathHit { path: "\\\\nonexistent-host.invalid\\share", kind: DirectPathKind.Unc })
+    }
+}
+

@@ -17,11 +17,10 @@ priv fn get_home_dir() -> str needs { std.sys.Env } {
     std.os.env("HOME") ?? ""
 }
 
-/// Strip trailing `/` characters while keeping root `/` intact.
+/// Strip trailing `/` and `\` characters while keeping root `/` and drive roots (`C:\`) intact.
 priv fn trim_trailing_slash(raw: str) -> str {
     let s = std.text.trim(raw)
-    let end: u64 = s.len()
-    while end > 1 && s.byte(end - 1) == '/' { end = end - 1 }
+    let end = path_trimmed_len(s)
     s[0..end].clone()
 }
 

@@ -90,11 +90,15 @@ test "system commands register hotkey-bindable slugs, titles, symbols and confir
     assert cmd_accent_ink("cmd:keep_awake") is Ink.Warn
     assert cmd_accent_ink("cmd:eject_disks") is Ink.Warn
     assert cmd_accent_ink("cmd:unhide_apps") is Ink.Ok
-    assert cmd_confirm_toast(SystemAction.Restart) == "Press ↵ again to restart"
-    assert cmd_confirm_toast(SystemAction.ShutDown) == "Press ↵ again to shut down"
-    assert cmd_confirm_toast(SystemAction.LogOut) == "Press ↵ again to log out"
-    assert cmd_confirm_toast(SystemAction.EmptyTrash) == "Press ↵ again to empty trash"
-    assert cmd_confirm_toast(SystemAction.Sleep) == "Press ↵ again to confirm"
+    assert cmd_confirm_toast(SystemAction.Restart, Platform.MacOS) == "Press ↵ again to restart"
+    assert cmd_confirm_toast(SystemAction.ShutDown, Platform.MacOS) == "Press ↵ again to shut down"
+    assert cmd_confirm_toast(SystemAction.LogOut, Platform.MacOS) == "Press ↵ again to log out"
+    assert cmd_confirm_toast(SystemAction.EmptyTrash, Platform.MacOS) == "Press ↵ again to empty trash"
+    assert cmd_confirm_toast(SystemAction.Sleep, Platform.MacOS) == "Press ↵ again to confirm"
+    assert cmd_confirm_toast(SystemAction.LogOut, Platform.Windows) == "Press ↵ again to sign out"
+    assert cmd_confirm_toast(SystemAction.EmptyTrash, Platform.Windows) == "Press ↵ again to empty Recycle Bin"
+    assert cmd_confirm_hotkey_query(SystemAction.LogOut, Platform.Windows) == "sign out"
+    assert cmd_confirm_hotkey_query(SystemAction.EmptyTrash, Platform.Windows) == "empty recycle bin"
 }
 
 test "system commands route title and keyword queries without shadowing existing actions" {
@@ -554,9 +558,10 @@ test "stateful system commands flip state, rewrite Root subtitles, and toast wha
             assert st.overlay.toast == "Dismissed 2 notifications"
             app_run_system_action(mut st, mut vs, host, SystemAction.DismissNotifications, 11000)
             assert st.overlay.toast == "No notifications to dismiss"
-            assert dismiss_notifications_toast(DismissNotifOutcome.NeedsAx) == "Grant Accessibility to dismiss notifications"
-            assert dismiss_notifications_toast(DismissNotifOutcome.Unsupported) == "Unavailable on Linux"
-            assert dismiss_notifications_toast(DismissNotifOutcome.Dismissed { count: 1 }) == "Dismissed 1 notification"
+            assert dismiss_notifications_toast(DismissNotifOutcome.NeedsAx, Platform.MacOS) == "Grant Accessibility to dismiss notifications"
+            assert dismiss_notifications_toast(DismissNotifOutcome.Unsupported, Platform.Linux) == "Unavailable on Linux"
+            assert dismiss_notifications_toast(DismissNotifOutcome.Unsupported, Platform.Windows) == "Unavailable on Windows"
+            assert dismiss_notifications_toast(DismissNotifOutcome.Dismissed { count: 1 }, Platform.MacOS) == "Dismissed 1 notification"
         }
     }
 }

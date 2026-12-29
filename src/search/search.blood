@@ -9,7 +9,7 @@ priv const SWAR_LANE: u64 = 0xff
 @inline
 @budget(max_heap_allocs: 0)
 priv fn is_word_sep(b: u8) -> bool {
-    b == ' ' || b == '/' || b == '-' || b == '_' || b == '.' || b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == ':'
+    b == ' ' || b == '/' || b == '\\' || b == '-' || b == '_' || b == '.' || b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == ':'
 }
 
 /// Find the first index >= `start` where `needle` occurs inside `hay`.
@@ -106,7 +106,7 @@ priv fn search_files_two_phase(
         let c0 = t0.byte(0)
         let cm0 = t_cm[0]
         let bm0 = t_bm[0]
-        let allow_path = tl0 >= 4 || (in_files_scope && tl0 >= 3) || std.text.contains(t0, "/")
+        let allow_path = tl0 >= 4 || (in_files_scope && tl0 >= 3) || std.text.contains(t0, "/") || std.text.contains(t0, "\\")
         let path_lex = 210 * tl0.to_i64()
         let max_path_sc = path_lex - 250
         let tli = tl0.to_i64()

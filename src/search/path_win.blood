@@ -1,0 +1,430 @@
+/// Windows-first path normalization, Known Folder resolution, and direct path / `%ENVVAR%`
+/// navigation helpers. Pure helpers stay cross-platform so macOS and Linux callers are unchanged.
+namespace switchblade
+
+/// Sentinel `uri_key` for an inline "Open <path>" Root row.
+priv const DIRECT_PATH_URI_KEY: str = "path:open"
+
+@derive(Eq, Copy)
+pub enum DirectPathKind {
+    Dir,
+    File,
+    Unc,
+    Unchecked,
+}
+
+@derive(Eq)
+pub struct DirectPathHit {
+    pub path: str
+    pub kind: DirectPathKind
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn is_path_sep(b: u8) -> bool {
+    b == '/' || b == '\\'
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if std.text.is_ascii_upper(b) { b + ('a' - 'A') } else { b }
+}
+
+/// True when `s` starts with an ASCII drive letter and colon (`C:`, `d:\...`).
+@inline
+@budget(max_heap_allocs: 0)
+priv fn is_win_drive_prefix(s: str) -> bool {
+    s.len() >= 2 && std.text.is_ascii_alpha(s.byte(0)) && s.byte(1) == ':'
+}
+
+/// True when `s` is a 3-byte Windows drive root (`C:\` or `C:/`).
+@inline
+@budget(max_heap_allocs: 0)
+priv fn is_win_drive_root(s: str) -> bool {
+    s.len() == 3 && is_win_drive_prefix(s) && is_path_sep(s.byte(2))
+}
+
+/// True when `s` begins with a UNC prefix (`\\`).
+@inline
+@budget(max_heap_allocs: 0)
+priv fn is_win_unc_path(s: str) -> bool {
+    s.len() >= 2 && s.byte(0) == '\\' && s.byte(1) == '\\'
+}
+
+/// Windows-only excluded directory names (kept separate from `is_excluded_dir` so the shared
+/// literal table in `index.blood` stays 1:1 with `watch_mac.m`).
+@budget(max_heap_allocs: 0)
+priv fn is_excluded_dir_win(name: str) -> bool {
+    let n = name.len()
+    if n == 6 {
+        std.text.eq_ignore_ascii_case(name, "Videos")
+    } else if n == 12 {
+        (name.byte(0) == '$' && std.text.eq_ignore_ascii_case(name[1..n], "Recycle.Bin"))
+            || std.text.eq_ignore_ascii_case(name, "OneDriveTemp")
+    } else if n == 25 {
+        std.text.eq_ignore_ascii_case(name, "System Volume Information")
+    } else {
+        false
+    }
+}
+
+/// True when `path` is a Windows packaged-app `shell:AppsFolder\...` target.
+@budget(max_heap_allocs: 0)
+priv fn is_win_apps_folder_path(path: str) -> bool {
+    let prefix = "shell:appsfolder"
+    let start: u64 = 0
+    while start < path.len() && std.text.is_ascii_space(path.byte(start)) { start = start + 1 }
+    if path.len() - start <= prefix.len() { return false }
+    std.text.eq_ignore_ascii_case(path[start..(start + prefix.len())], prefix) && is_path_sep(path.byte(start + prefix.len()))
+}
+
+/// True when `s` carries a URI scheme (`https://`, `ms-settings:`, `shell:`, ...), never a drive letter.
+@budget(max_heap_allocs: 0)
+priv fn path_has_uri_scheme(s: str) -> bool {
+    if s.len() < 3 { return false }
+    if !std.text.is_ascii_alpha(s.byte(0)) { return false }
+    let i: u64 = 1
+    while i < s.len() && i <= 64 {
+        let b = s.byte(i)
+        if b == ':' { return i >= 2 }
+        if !(std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.') { return false }
+        i = i + 1
+    }
+    false
+}
+
+/// Normalize `/` to `\` when copying a Windows filesystem path; leave URLs and shell URIs intact.
+priv fn win_normalize_copy_path(path: str) -> str {
+    if path.len() == 0 || path_has_uri_scheme(path) { return path.clone() }
+    if !path.contains("/") { return path.clone() }
+    path.replace("/", "\\")
+}
+
+/// Join `dir` and `name` without inserting a duplicate separator at `/` or `C:\`.
+priv fn path_join_child(dir: str, name: str) -> str {
+    if dir.len() == 0 {
+        name.clone()
+    } else if is_path_sep(dir.byte(dir.len() - 1)) {
+        "$dir$name"
+    } else {
+        "$dir/$name"
+    }
+}
+
+/// Length of `s` with trailing `/` and `\` stripped, keeping `/` (1) and `C:\` (3) intact.
+@budget(max_heap_allocs: 0)
+priv fn path_trimmed_len(s: str) -> u64 {
+    let min_len: u64 = if s.len() >= 3 && is_win_drive_prefix(s) && is_path_sep(s.byte(2)) { 3 } else { 1 }
+    let end: u64 = s.len()
+    while end > min_len && is_path_sep(s.byte(end - 1)) { end = end - 1 }
+    end
+}
+
+/// ASCII case-insensitive, separator-insensitive prefix check for Windows paths.
+@budget(max_heap_allocs: 0)
+priv fn path_starts_with_win(hay: str, prefix: str) -> bool {
+    if hay.len() < prefix.len() { return false }
+    for i: u64 in 0..prefix.len() {
+        let hb = hay.byte(i)
+        let pb = prefix.byte(i)
+        if is_path_sep(hb) && is_path_sep(pb) { continue }
+        if ascii_lower_byte(hb) != ascii_lower_byte(pb) { return false }
+    }
+    true
+}
+
+/// ASCII case-insensitive, separator-insensitive equality after trimming trailing separators.
+@budget(max_heap_allocs: 0)
+priv fn path_eq_win_trimmed(a: str, b: str) -> bool {
+    let al = path_trimmed_len(a)
+    let bl = path_trimmed_len(b)
+    al == bl && path_starts_with_win(a[0..al], b[0..bl])
+}
+
+/// Snapshot of Windows environment variables (uppercased keys) used for Known Folder resolution
+/// and `%ENVVAR%` path expansion. Callers holding `std.sys.Env` capture `WinEnv.from_env()`;
+/// pure callers without `std.sys.Env` in their `needs` use `WinEnv.from_home(home)`.
+pub struct WinEnv {
+    pub vars: Map<str, str> = Map.new()
+}
+
+priv const WIN_ENV_KEYS: [str; 21] = [
+    "USERPROFILE",
+    "SWITCHBLADE_KNOWN_DESKTOP",
+    "SWITCHBLADE_KNOWN_DOCUMENTS",
+    "SWITCHBLADE_KNOWN_DOWNLOADS",
+    "SWITCHBLADE_KNOWN_PICTURES",
+    "OneDrive",
+    "OneDriveConsumer",
+    "OneDriveCommercial",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "WINDIR",
+    "SystemRoot",
+    "SystemDrive",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramData",
+    "PUBLIC",
+    "HOMEDRIVE",
+    "HOMEPATH",
+]
+
+/// Capture the real process environment via `std.sys.Env.var` (including `SWITCHBLADE_KNOWN_*`).
+pub fn WinEnv.from_env() -> WinEnv needs { std.sys.Env } {
+    let vars: Map<str, str> = Map.new()
+    for key in WIN_ENV_KEYS {
+        if std.sys.Env.var(key) is .Some(v) && v.len() > 0 {
+            vars.insert(std.text.upper(key), v)
+        }
+    }
+    WinEnv { vars }
+}
+
+/// Derive standard Windows directory variables from `home` when `std.sys.Env` is not in scope.
+pub fn WinEnv.from_home(home: str) -> WinEnv {
+    let vars: Map<str, str> = Map.new()
+    let base = trim_trailing_slash(home)
+    let drive = if is_win_drive_prefix(base) { std.text.upper(base[0..2].clone()) } else { "C:" }
+    vars.insert("SYSTEMDRIVE", drive.clone())
+    vars.insert("HOMEDRIVE", drive.clone())
+    vars.insert("WINDIR", "$drive\\Windows")
+    vars.insert("SYSTEMROOT", "$drive\\Windows")
+    vars.insert("PROGRAMFILES", "$drive\\Program Files")
+    vars.insert("PROGRAMFILES(X86)", "$drive\\Program Files (x86)")
+    vars.insert("PROGRAMDATA", "$drive\\ProgramData")
+    vars.insert("PUBLIC", "$drive\\Users\\Public")
+    if base.len() > 0 {
+        let win_base = if base.contains("/") { base.replace("/", "\\") } else { base.clone() }
+        vars.insert("USERPROFILE", win_base.clone())
+        vars.insert("APPDATA", "$win_base\\AppData\\Roaming")
+        vars.insert("LOCALAPPDATA", "$win_base\\AppData\\Local")
+        vars.insert("TEMP", "$win_base\\AppData\\Local\\Temp")
+        vars.insert("TMP", "$win_base\\AppData\\Local\\Temp")
+        vars.insert("ONEDRIVE", path_join_child(base, "OneDrive"))
+    }
+    WinEnv { vars }
+}
+
+priv fn win_env_get(env: WinEnv, name: str) -> Option<str> {
+    if env.vars.lookup(name) is .Some(v) && v.len() > 0 { return .Some(v) }
+    let up = std.text.upper(name)
+    if env.vars.lookup(up) is .Some(v) && v.len() > 0 { return .Some(v) }
+    .None
+}
+
+/// True when `home` matches the active `$USERPROFILE` (or `$USERPROFILE` is unset), so tests using
+/// a temporary fixture home never pull in the real user's redirected Known Folders or OneDrive.
+priv fn win_home_matches_profile(home: str, env: WinEnv) -> bool {
+    if home.len() == 0 { return false }
+    let profile = win_env_get(env, "USERPROFILE") ?? ""
+    if profile.len() == 0 { return true }
+    path_eq_win_trimmed(home, profile)
+}
+
+/// Resolve a Windows Known Folder from `SWITCHBLADE_KNOWN_*`, falling back to an existing
+/// `$OneDrive\<leaf>` (when `allow_onedrive` is true) and finally `<home>/<leaf>`.
+priv fn win_resolve_known_folder(home: str, env_key: str, leaf: str, allow_onedrive: bool, env: WinEnv) -> str needs { std.sys.Fs } {
+    if win_home_matches_profile(home, env) {
+        let known = std.text.trim(win_env_get(env, env_key) ?? "")
+        if known.len() > 0 { return trim_trailing_slash(known) }
+        if allow_onedrive {
+            for od_key in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+                let od = std.text.trim(win_env_get(env, od_key) ?? "")
+                if od.len() == 0 { continue }
+                let cand = path_join_child(trim_trailing_slash(od), leaf)
+                if std.sys.Fs.exists(cand) ?? false { return cand }
+            }
+        }
+    }
+    if home.len() == 0 { "" } else { path_join_child(trim_trailing_slash(home), leaf) }
+}
+
+/// Resolve the user's Downloads directory on Windows using `SWITCHBLADE_KNOWN_DOWNLOADS` when set.
+priv fn win_downloads_dir_live(home: str) -> str needs { std.sys.Fs } {
+    win_resolve_known_folder(home, "SWITCHBLADE_KNOWN_DOWNLOADS", "Downloads", false, WinEnv.from_home(home))
+}
+
+/// Priority Known Folders (`Desktop`, `Downloads`, `Documents`) to drain before the rest of `home`
+/// on Windows, including redirected or OneDrive-backed folders when `home` is `$USERPROFILE`.
+priv fn win_known_priority_dirs(home: str, env: WinEnv) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if !win_home_matches_profile(home, env) { return out }
+    let specs: [(str, str, bool); 3] = [
+        ("SWITCHBLADE_KNOWN_DESKTOP", "Desktop", true),
+        ("SWITCHBLADE_KNOWN_DOWNLOADS", "Downloads", false),
+        ("SWITCHBLADE_KNOWN_DOCUMENTS", "Documents", true),
+    ]
+    for spec in specs {
+        let dir = win_resolve_known_folder(home, spec.0, spec.1, spec.2, env)
+        if dir.len() == 0 { continue }
+        let dup = for cur in out { if path_eq_win_trimmed(cur, dir) { break true } } else { false }
+        if !dup && (std.sys.Fs.exists(dir) ?? false) { out.push(dir) }
+    }
+    out
+}
+
+
+@budget(max_heap_allocs: 0)
+priv fn win_env_name_ok(name: str) -> bool {
+    if name.len() == 0 || name.len() > 64 { return false }
+    for i: u64 in 0..name.len() {
+        let b = name.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '_' || b == '(' || b == ')') { return false }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn win_path_chars_ok(s: str) -> bool {
+    for i: u64 in 0..s.len() {
+        let b = s.byte(i)
+        if b < ' ' || b == '"' || b == '<' || b == '>' || b == '|' || b == '*' || b == '?' {
+            return false
+        }
+    }
+    true
+}
+
+/// True for a `\\server\share` (or deeper) UNC path; rejects `\\?\` and `\\.\` device namespaces.
+@budget(max_heap_allocs: 0)
+priv fn win_unc_has_share(s: str) -> bool {
+    if !is_win_unc_path(s) || s.len() < 5 { return false }
+    let b2 = s.byte(2)
+    if b2 == '?' || b2 == '.' || is_path_sep(b2) { return false }
+    let sep: u64 = 2
+    while sep < s.len() && !is_path_sep(s.byte(sep)) { sep = sep + 1 }
+    if sep + 1 >= s.len() { return false }
+    !is_path_sep(s.byte(sep + 1))
+}
+
+/// Expand `%VAR%` segments in `s`; returns `.None` if any `%VAR%` is unclosed, malformed, or unset.
+priv fn win_expand_env_vars(s: str, env: WinEnv) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 32)
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' {
+            let close: u64 = i + 1
+            while close < s.len() && s.byte(close) != '%' { close = close + 1 }
+            if close >= s.len() { return .None }
+            let name = s[(i + 1)..close].clone()
+            if !win_env_name_ok(name) { return .None }
+            let val = win_env_get(env, name) ?? return .None
+            out.push_str(val)
+            i = close + 1
+        } else {
+            out.push_byte(s.byte(i))
+            i = i + 1
+        }
+    }
+    .Some(bytes_into_str(out))
+}
+
+/// Expand a typed Windows path (`C:\...`, `D:\`, `\\server\share`, `~\...`, `~/...`, `%VAR%...`)
+/// into a backslash-normalized absolute path, or `.None` when `raw` is not a direct path query.
+priv fn win_expand_direct_path(raw: str, home: str, allow_env: bool, env: WinEnv) -> Option<str> {
+    let s = std.text.trim(raw)
+    if s.len() == 0 || !win_path_chars_ok(s) { return .None }
+    let expanded = if s == "~" {
+        if !allow_env || home.len() == 0 { return .None }
+        trim_trailing_slash(home)
+    } else if s.len() >= 2 && s.byte(0) == '~' && is_path_sep(s.byte(1)) {
+        if !allow_env || home.len() == 0 { return .None }
+        let base = trim_trailing_slash(home)
+        let tail = s[2..s.len()].clone()
+        if tail.len() == 0 { base } else { path_join_child(base, tail) }
+    } else if s.byte(0) == '%' {
+        if !allow_env { return .None }
+        let close: u64 = 1
+        while close < s.len() && s.byte(close) != '%' { close = close + 1 }
+        if close >= s.len() { return .None }
+        if close + 1 < s.len() && !is_path_sep(s.byte(close + 1)) { return .None }
+        win_expand_env_vars(s, env) ?? return .None
+    } else if s.len() >= 3 && is_win_drive_prefix(s) && is_path_sep(s.byte(2)) {
+        if s.contains("%") {
+            if !allow_env { return .None }
+            win_expand_env_vars(s, env) ?? return .None
+        } else {
+            s.clone()
+        }
+    } else if win_unc_has_share(s) {
+        s.clone()
+    } else {
+        return .None
+    }
+    if !win_path_chars_ok(expanded) { return .None }
+    let norm = if expanded.contains("/") { expanded.replace("/", "\\") } else { expanded }
+    let valid_drive = norm.len() >= 3 && is_win_drive_prefix(norm) && norm.byte(2) == '\\'
+    if !valid_drive && !win_unc_has_share(norm) { return .None }
+    .Some(norm)
+}
+
+/// Resolve a direct path query with filesystem `stat` for local paths. UNC paths are never
+/// `stat`-ed synchronously while typing.
+priv fn win_resolve_direct_path(raw: str, home: str, allow_stat: bool, allow_env: bool, env: WinEnv) -> Option<DirectPathHit> needs { std.sys.Fs } {
+    let path = win_expand_direct_path(raw, home, allow_env, env) ?? return .None
+    if is_win_unc_path(path) {
+        return .Some(DirectPathHit { path, kind: DirectPathKind.Unc })
+    }
+    if !allow_stat {
+        return .Some(DirectPathHit { path, kind: DirectPathKind.Unchecked })
+    }
+    let meta = (try std.sys.Fs.stat(path)).ok() ?? return .None
+    let kind = if meta.kind is std.sys.FileKind.Dir {
+        DirectPathKind.Dir
+    } else if meta.kind is std.sys.FileKind.File {
+        DirectPathKind.File
+    } else {
+        return .None
+    }
+    .Some(DirectPathHit { path, kind })
+}
+
+/// Fast, non-blocking context-builder entrypoint for Root: expands `~` and `%VAR%` unless private
+/// data is redacted (demo mode), without performing synchronous disk or UNC `stat` on keystrokes.
+/// `open_path_ok` validates existence when the user activates the row.
+priv fn win_resolve_direct_path_for_ctx(raw: str, home: str, redact_private: bool) -> Option<DirectPathHit> {
+    let s = std.text.trim(raw)
+    if s.len() == 0 { return .None }
+    let b0 = s.byte(0)
+    let looks_like = b0 == '~' || b0 == '%' || is_win_unc_path(s) || (s.len() >= 3 && is_win_drive_prefix(s) && is_path_sep(s.byte(2)))
+    if !looks_like { return .None }
+    let env = if redact_private { WinEnv {} } else { WinEnv.from_home(home) }
+    let path = win_expand_direct_path(s, home, !redact_private, env) ?? return .None
+    let kind = if is_win_unc_path(path) { DirectPathKind.Unc } else { DirectPathKind.Unchecked }
+    .Some(DirectPathHit { path, kind })
+}
+
+/// Build the inline Root row for a resolved `DirectPathHit`.
+priv fn win_direct_path_row(hit: DirectPathHit) -> DisplayRow {
+    let (subtitle, kind_label, symbol) = match hit.kind {
+        DirectPathKind.Dir => ("Open folder in File Explorer", "Folder", "folder.fill")
+        DirectPathKind.File => ("Open file", "File", "doc.text")
+        DirectPathKind.Unc => ("Open network path", "Network", "network")
+        DirectPathKind.Unchecked => ("Open path in File Explorer", "Path", "folder.fill")
+    }
+    let rk = pack_rank_key(7, 49000, 4900, 0, 9900)
+    DisplayRow {
+        kind: DisplayRowKind.Command,
+        title: "Open ${hit.path}",
+        subtitle,
+        kind_label,
+        copy_text: hit.path.clone(),
+        uri_key: DIRECT_PATH_URI_KEY,
+        rank_key: rk,
+        receipt: RankReceipt { rank_key: rk, stratum: 7, prior_cb: 4900, lexical_cb: 4900 },
+        run_label: "Open",
+        sf_symbol: symbol,
+    }
+}
+
+priv fn build_direct_path_actions() -> Vec<RowAction> {
+    [
+        act_make(RowActionKind.RunCommand, "Open", "arrow.up.forward.app", "↵"),
+        act_make(RowActionKind.RevealInFinder, "Show in File Explorer", "folder", ""),
+        act_make(RowActionKind.CopyPath, "Copy Path", "doc.on.doc", "⌘⇧C"),
+    ]
+}

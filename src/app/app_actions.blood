@@ -385,11 +385,20 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                     build_actions_for_row(row, st.idx, st.catalog.usage, st.overrides, q_low, now_s, st.platform)
                 }
                 if st.platform.is_windows() {
-                    out.retain(|a: RowAction| -> bool { !(a.kind is RowActionKind.QuickLook) })
+                    let is_packaged = is_win_apps_folder_path(row.copy_text)
+                    let can_preview = (row.kind is DisplayRowKind.Entry) && !is_packaged && row.copy_text.len() > 0
+                    out.retain(|a: RowAction| -> bool {
+                        if a.kind is RowActionKind.QuickLook { can_preview }
+                        else if a.kind is RowActionKind.RevealInFinder { !is_packaged }
+                        else { true }
+                    })
                     for i: u64 in 0..out.len() {
                         if out[i].kind is RowActionKind.RevealInFinder {
                             out[i].title = "Show in File Explorer"
                             out[i].title_lower = "show in file explorer"
+                        } else if out[i].kind is RowActionKind.QuickLook {
+                            out[i].title = "Preview"
+                            out[i].title_lower = "preview"
                         }
                     }
                 }
@@ -512,7 +521,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         }
         SystemAction.CopyLatestDownload => {
             let uhome = st_user_home(st)
-            let dl_dir = if uhome.len() > 0 { "${trim_trailing_slash(uhome)}/Downloads" } else { "" }
+            let dl_dir = if st.platform.is_windows() { win_downloads_dir_live(uhome) } else if uhome.len() > 0 { "${trim_trailing_slash(uhome)}/Downloads" } else { "" }
             match latest_download_in_dir(dl_dir) {
                 .None => app_set_toast(mut st, "No files in Downloads", now_ns)
                 .Some((full_path, name)) => {
@@ -527,7 +536,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         }
         SystemAction.OpenLatestDownload => {
             let uhome = st_user_home(st)
-            let dl_dir = if uhome.len() > 0 { "${trim_trailing_slash(uhome)}/Downloads" } else { "" }
+            let dl_dir = if st.platform.is_windows() { win_downloads_dir_live(uhome) } else if uhome.len() > 0 { "${trim_trailing_slash(uhome)}/Downloads" } else { "" }
             match latest_download_in_dir(dl_dir) {
                 .None => app_set_toast(mut st, "No files in Downloads", now_ns)
                 .Some((full_path, name)) => {

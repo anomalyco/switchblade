@@ -35,28 +35,10 @@ priv fn pane_make(spec: PaneSpec) -> SettingsPane {
     }
 }
 
-/// Curated Windows Settings routes. Only these fixed URIs can be opened as settings panes.
+/// Curated OS Settings routes for `platform`. Windows routes live in `panes_win.blood`.
 priv fn settings_panes_for(platform: Platform) -> Vec<SettingsPane> {
     if platform.is_linux() { return [] }
-    if !platform.is_windows() { return builtin_settings_panes() }
-    [
-        pane_make(PaneSpec { slug: "wifi", title: "Wi-Fi Settings", keywords: "wifi wireless hotspot internet", symbol: "wifi", url: "ms-settings:network-wifi" }),
-        pane_make(PaneSpec { slug: "bluetooth", title: "Bluetooth Settings", keywords: "bluetooth pair headphones devices", symbol: "dot.radiowaves.left.and.right", url: "ms-settings:bluetooth" }),
-        pane_make(PaneSpec { slug: "network", title: "Network & Internet", keywords: "network ethernet dns proxy ip", symbol: "network", url: "ms-settings:network" }),
-        pane_make(PaneSpec { slug: "sound", title: "Sound Settings", keywords: "sound audio volume microphone speakers", symbol: "speaker.wave.2.fill", url: "ms-settings:sound" }),
-        pane_make(PaneSpec { slug: "displays", title: "Display Settings", keywords: "displays resolution scale brightness monitor hdr", symbol: "display", url: "ms-settings:display" }),
-        pane_make(PaneSpec { slug: "wallpaper", title: "Background", keywords: "wallpaper desktop background", symbol: "photo.fill", url: "ms-settings:personalization-background" }),
-        pane_make(PaneSpec { slug: "appearance", title: "Colors", keywords: "appearance dark mode light accent color theme", symbol: "paintbrush.fill", url: "ms-settings:colors" }),
-        pane_make(PaneSpec { slug: "notifications", title: "Notifications", keywords: "notifications alerts banners do not disturb", symbol: "bell.badge.fill", url: "ms-settings:notifications" }),
-        pane_make(PaneSpec { slug: "general", title: "About this PC", keywords: "computer windows version system device specifications", symbol: "gear", url: "ms-settings:about" }),
-        pane_make(PaneSpec { slug: "software-update", title: "Windows Update", keywords: "software updates upgrade version", symbol: "arrow.down.circle.fill", url: "ms-settings:windowsupdate" }),
-        pane_make(PaneSpec { slug: "storage", title: "Storage Settings", keywords: "storage disk space ssd capacity", symbol: "internaldrive.fill", url: "ms-settings:storagesense" }),
-        pane_make(PaneSpec { slug: "apps", title: "Installed Apps", keywords: "apps uninstall remove programs features", symbol: "square.grid.2x2", url: "ms-settings:appsfeatures" }),
-        pane_make(PaneSpec { slug: "power", title: "Power & Battery", keywords: "power battery energy sleep screen timeout", symbol: "battery.100", url: "ms-settings:powersleep" }),
-        pane_make(PaneSpec { slug: "privacy", title: "Privacy & Security", keywords: "privacy security permissions", symbol: "lock.fill", url: "ms-settings:privacy" }),
-        pane_make(PaneSpec { slug: "taskbar", title: "Taskbar", keywords: "taskbar tray notification area", symbol: "rectangle.bottomthird.inset.filled", url: "ms-settings:taskbar" }),
-        pane_make(PaneSpec { slug: "clipboard", title: "Clipboard Settings", keywords: "clipboard history sync", symbol: "doc.on.clipboard", url: "ms-settings:clipboard" }),
-    ]
+    if platform.is_windows() { windows_settings_panes() } else { builtin_settings_panes() }
 }
 
 priv fn windows_settings_url_allowed(url: str) -> bool {

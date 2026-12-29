@@ -7,19 +7,22 @@ priv struct WalkNode {
 }
 
 priv fn idx_trim_root(root: str, home: str) -> str {
-    let base = if root.len() > 0 { root.clone() } else { home.clone() }
-    if base.len() > 1 && base.byte(base.len() - 1) == '/' {
-        base[0..(base.len() - 1)].clone()
-    } else {
-        base
-    }
+    let base = if root.len() > 0 { root } else { home }
+    trim_trailing_slash(base)
 }
 
 priv fn idx_rel_of(abs_path: str, root: str) -> Option<str> {
     if root == "/" {
         if abs_path.len() <= 1 || abs_path.byte(0) != '/' { return Option<str>.None }
-        Option<str>.Some(abs_path[1..abs_path.len()].clone())
-    } else if abs_path.len() > root.len() + 1 && abs_path.starts_with(root) && abs_path.byte(root.len()) == '/' {
+        return Option<str>.Some(abs_path[1..abs_path.len()].clone())
+    }
+    if is_win_drive_root(root) {
+        if abs_path.len() <= 3 || !path_starts_with_win(abs_path, root) { return Option<str>.None }
+        return Option<str>.Some(abs_path[3..abs_path.len()].clone())
+    }
+    let win_like = std.os.windows() || is_win_drive_prefix(root) || is_win_unc_path(root)
+    let matched = if win_like { path_starts_with_win(abs_path, root) } else { abs_path.starts_with(root) }
+    if abs_path.len() > root.len() + 1 && matched && is_path_sep(abs_path.byte(root.len())) {
         Option<str>.Some(abs_path[(root.len() + 1)..abs_path.len()].clone())
     } else {
         Option<str>.None
@@ -79,7 +82,7 @@ priv fn idx_walk_new_dir(mut idx: SearchIndex, dir: str, home: str, root: str, m
         if !idx_scan_entry_allowed(item.name, item.hidden, is_dir, false) { continue }
         let lowered = idx_lower(item.name)
         if is_dir && lowered.ends_with(".app") { continue }
-        let child = if dir == "/" { "/${item.name}" } else { "$dir/${item.name}" }
+        let child = path_join_child(dir, item.name)
         let _ = idx_upsert_cached(mut idx, child, home, root, max_depth, mut cache)
     }
 }
@@ -89,7 +92,8 @@ priv fn idx_upsert_cached(mut idx: SearchIndex, abs_path: str, home: str, root: 
     if base.len() == 0 { return false }
     let rel = idx_rel_of(abs_path, base) ?? return false
     if idx_profile_appdata_path(rel, base, home) { return false }
-    let comps: Vec<str> = [part.clone() for part in std.text.split(rel, "/")]
+    let rel_norm = if rel.contains("\\") { rel.replace("\\", "/") } else { rel.clone() }
+    let comps: Vec<str> = [part.clone() for part in std.text.split(rel_norm, "/")]
     if comps.len() == 0 { return false }
     let depth = comps.len().to_u32()
     if depth == 0 || depth > max_depth { return false }
@@ -99,7 +103,7 @@ priv fn idx_upsert_cached(mut idx: SearchIndex, abs_path: str, home: str, root: 
     let name = comps[comps.len() - 1].clone()
     let last_slash = abs_path.len() - name.len() - 1
     if !idx_path_allowed(comps, is_dir, depth, max_depth) { return false }
-    let parent = if last_slash == 0 { "/" } else { abs_path[0..last_slash].clone() }
+    let parent = if last_slash == 0 { "/" } else if last_slash == 2 && is_win_drive_prefix(abs_path) { abs_path[0..3].clone() } else { abs_path[0..last_slash].clone() }
     idx_resolve_parent_cache(mut cache, parent, home)
     let lower = idx_lower(name)
     let entry = new_entry_prelowered(name, lower, IndexDir { path: parent.clone(), lower: cache.dir_lower.clone(), disp: cache.dir_disp.clone() }, is_dir, depth)
@@ -181,7 +185,7 @@ priv fn idx_scan_dir_files_only(
                         let bundle = idx_is_bundle(lower)
                         idx_push(mut idx, item.name, lower, dir_info, dir_mask, dir_bi, dir_last, !bundle, cur_depth + 1, scan_cap)
                         if !bundle && cur_depth + 1 < max_depth {
-                            let child = if cur_dir == "/" { "/${item.name}" } else { "$cur_dir/${item.name}" }
+                            let child = path_join_child(cur_dir, item.name)
                             queue.push(WalkNode { dir: child, depth: cur_depth + 1 })
                         }
                     }
@@ -217,25 +221,51 @@ priv fn idx_drain_walk(mut idx: SearchIndex, mut queue: Vec<WalkNode>, home: str
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn idx_ends_with_leaf(dir: str, leaf: str) -> bool {
+    let n = dir.len()
+    let m = leaf.len()
+    if n <= m || !is_path_sep(dir.byte(n - m - 1)) { return false }
+    let tail = dir[(n - m)..n]
+    if std.os.windows() { std.text.eq_ignore_ascii_case(tail, leaf) } else { tail == leaf }
+}
+
 /// Personal roots drained before the rest of home so a 40,000-entry cap never drops them.
 @budget(max_heap_allocs: 0)
 priv fn idx_priority_dir(dir: str) -> bool {
-    dir.ends_with("/Desktop") || dir.ends_with("/Downloads") || dir.ends_with("/Documents")
+    idx_ends_with_leaf(dir, "Desktop") || idx_ends_with_leaf(dir, "Downloads") || idx_ends_with_leaf(dir, "Documents")
 }
 
 /// Files-only SoA indexer (skips .app bundles which live exclusively in CatalogIndex).
 priv fn index_files_soa(home: str, custom_root: str, max_depth: u32, max_entries: u64) -> SearchIndex needs { std.sys.Fs } {
+    let env = if std.os.windows() { WinEnv.from_home(home) } else { WinEnv {} }
+    index_files_soa_with_env(home, custom_root, max_depth, max_entries, env)
+}
+
+/// Files-only SoA indexer accepting a captured `WinEnv` so callers with `std.sys.Env` honor
+/// redirected `SWITCHBLADE_KNOWN_*` and `OneDrive*` roots on Windows.
+priv fn index_files_soa_with_env(home: str, custom_root: str, max_depth: u32, max_entries: u64, win_env: WinEnv) -> SearchIndex needs { std.sys.Fs } {
     let idx = idx_new_index(std.num.min(max_entries, 4096))
     let queue: Vec<WalkNode> = Vec.with_capacity(512)
     if custom_root.len() > 0 {
-        queue.push(WalkNode { dir: custom_root.clone(), depth: 0 })
+        queue.push(WalkNode { dir: trim_trailing_slash(custom_root), depth: 0 })
         idx_drain_walk(mut idx, mut queue, home, max_depth, max_entries)
     } else if home.len() > 0 {
-        idx_scan_dir_files_only(home, 0, home, max_depth, max_entries, true, mut idx, mut queue)
+        let base_home = trim_trailing_slash(home)
+        idx_scan_dir_files_only(base_home, 0, base_home, max_depth, max_entries, true, mut idx, mut queue)
         let prio: Vec<WalkNode> = [node.clone() for node in queue if idx_priority_dir(node.dir)]
         let rest: Vec<WalkNode> = [node.clone() for node in queue if !idx_priority_dir(node.dir)]
-        idx_drain_walk(mut idx, mut prio, home, max_depth, max_entries)
-        idx_drain_walk(mut idx, mut rest, home, max_depth, max_entries)
+        if std.os.windows() && max_depth > 1 {
+            for kd in win_known_priority_dirs(base_home, win_env) {
+                let in_prio = for n in prio { if path_eq_win_trimmed(n.dir, kd) { break true } } else { false }
+                if !in_prio {
+                    prio.push(WalkNode { dir: kd.clone(), depth: 1 })
+                    rest.retain(|n: WalkNode| -> bool { !path_eq_win_trimmed(n.dir, kd) })
+                }
+            }
+        }
+        idx_drain_walk(mut idx, mut prio, base_home, max_depth, max_entries)
+        idx_drain_walk(mut idx, mut rest, base_home, max_depth, max_entries)
     }
     idx
 }

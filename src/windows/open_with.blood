@@ -30,18 +30,19 @@ priv struct ScoredOpenWithApp {
 
 priv fn open_with_strip_app_suffix(raw: str) -> str {
     let clean = std.text.trim(raw)
-    if clean.len() > 4 && clean.byte(clean.len() - 4) == '.' && std.text.eq_ignore_ascii_case(clean[(clean.len() - 4)..clean.len()], ".app") {
-        std.text.trim(clean[0..(clean.len() - 4)])
-    } else {
-        clean.clone()
+    if clean.len() > 4 && clean.byte(clean.len() - 4) == '.' {
+        let ext = clean[(clean.len() - 4)..clean.len()]
+        if std.text.eq_ignore_ascii_case(ext, ".app")
+            || std.text.eq_ignore_ascii_case(ext, ".exe")
+            || std.text.eq_ignore_ascii_case(ext, ".lnk") {
+            return std.text.trim(clean[0..(clean.len() - 4)])
+        }
     }
+    clean.clone()
 }
 
 priv fn open_with_normalize_app_path(raw: str) -> str {
-    let s = std.text.trim(raw)
-    let end: u64 = s.len()
-    while end > 1 && s.byte(end - 1) == '/' { end = end - 1 }
-    s[0..end].clone()
+    trim_trailing_slash(raw)
 }
 
 priv fn open_with_file_basename(path: str) -> str {
@@ -49,7 +50,7 @@ priv fn open_with_file_basename(path: str) -> str {
     if norm.len() == 0 { return "" }
     let last_slash: Option<u64> = .None
     for i in 0..norm.len() {
-        if norm.byte(i) == '/' { last_slash = .Some(i) }
+        if is_path_sep(norm.byte(i)) { last_slash = .Some(i) }
     }
     match last_slash {
         .Some(at) => if at + 1 < norm.len() { norm[(at + 1)..norm.len()].clone() } else { norm }
@@ -60,7 +61,7 @@ priv fn open_with_file_basename(path: str) -> str {
 priv fn open_with_is_word_boundary(s: str, pos: u64) -> bool {
     if pos == 0 { return true }
     let prev = s.byte(pos - 1)
-    prev == ' ' || prev == '-' || prev == '_' || prev == '.' || prev == '/'
+    prev == ' ' || prev == '-' || prev == '_' || prev == '.' || is_path_sep(prev)
 }
 
 priv fn open_with_find_word_prefix(hay_low: str, needle_low: str) -> Option<u64> {

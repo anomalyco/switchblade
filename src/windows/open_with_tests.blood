@@ -127,3 +127,15 @@ test "host_apps_for_file and host_open_file_with validate paths and discover mac
         }
     }
 }
+
+test "open_with strips .exe/.lnk suffixes and handles Windows backslash paths" {
+    assert open_with_strip_app_suffix("notepad.EXE") == "notepad"
+    assert open_with_strip_app_suffix("Code.lnk") == "Code"
+    assert open_with_strip_app_suffix("TextEdit.app") == "TextEdit"
+    assert open_with_normalize_app_path("C:\\Program Files\\App\\") == "C:\\Program Files\\App"
+    assert open_with_normalize_app_path("C:\\") == "C:\\"
+    assert open_with_file_basename("C:\\Users\\demo\\notes.md") == "notes.md"
+    assert open_with_file_basename("C:\\Program Files\\VS Code\\Code.exe") == "Code.exe"
+    let apps = parse_open_with_tsv("1\tCode.exe\tC:\\Program Files\\VS Code\\Code.exe\n0\tNotepad.lnk\tC:\\Windows\\notepad.exe\n")
+    assert apps.len() == 2 && apps[0].name == "Code" && apps[1].name == "Notepad"
+}

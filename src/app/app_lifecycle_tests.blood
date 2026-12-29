@@ -315,3 +315,32 @@ test "an old catalog index cannot target a replacement; a superseded request can
         assert st.overlay.toast == "App changed — select it again"
     }
 }
+
+test "Windows self-protection, renamed explorer.lnk Quit All guard, and uninstall gating" {
+    assert app_path_is_self("C:\\Users\\demo\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Switchblade.lnk", "Launcher")
+    assert app_path_is_self("C:\\Tools\\switchblade-dev.exe", "Dev")
+    assert app_path_is_self("C:\\Tools\\switchblade-dev.lnk", "Dev")
+    assert !app_path_is_self("C:\\Tools\\notepad.exe", "Notepad")
+
+    let tsv = std.text.join([
+        "C:\\Users\\demo\\Start Menu\\Explorateur.lnk\tC:\\Windows\\explorer.exe\tStart Menu\tc:\\windows\\explorer.exe\tExplorateur\t\t\t2\t1\t1\t100",
+        "C:\\Users\\demo\\Start Menu\\MyLauncher.lnk\tC:\\Tools\\switchblade-dev.exe\tStart Menu\tc:\\tools\\switchblade-dev.exe\tMyLauncher\t\t\t2\t1\t1\t100",
+        "shell:AppsFolder\\Microsoft.Windows.Photos_8wekyb3d8bbwe!Microsoft.Windows.Photos.App\tshell:AppsFolder\\Microsoft.Windows.Photos_8wekyb3d8bbwe!Microsoft.Windows.Photos.App\tApps\tMicrosoft.Windows.Photos_8wekyb3d8bbwe!Microsoft.Windows.Photos.App\tPhotos\t\t\t2\t1\t1\t100",
+    ], "\n")
+    let cat = CatalogIndex.parse_tsv(tsv, "C:\\Users\\demo")
+    assert app_is_protected_from_quit_all(cat.apps[0])
+    assert app_is_switchblade_self(cat.apps[1])
+    assert app_is_protected_from_quit_all(cat.apps[1])
+    assert !app_is_protected_from_quit_all(cat.apps[2])
+
+    let plan = plan_quit_all_apps(cat.apps, QuitAppsScope.All, "", "")
+    assert plan.indices.len() == 1 && cat.apps[plan.indices[0]].title == "Photos"
+
+    // Packaged AUMIDs ending in .App are never offered for macOS-only uninstall.
+    assert app_path_is_protected_for_uninstall(cat.apps[2].path, "Photos")
+    let ctx = RootQueryContext { platform: Platform.Windows, now_s: 1795800000, tz_offset_s: 0, limit: 12 }
+    let rows = build_root_rows(cat, SearchIndex.from_entries([]), builtin_commands_for(Platform.Windows), [], [], [], [], [], UsageStore.new(), OverrideStore.new(), "uninstall", SearchScope.Root, ctx)
+    for r in rows {
+        assert !(r.app_lifecycle is .Some(AppLifecycleVerb.Uninstall))
+    }
+}

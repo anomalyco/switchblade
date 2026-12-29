@@ -33,11 +33,25 @@ priv const FINDER_PATH: str = "/System/Library/CoreServices/Finder.app"
 
 /// Root application directories whose names are obvious, so rows carry no redundant parent label.
 priv fn path_dir_is_system_apps(dir: str) -> bool {
-    dir == "/Applications"
+    if dir == "/Applications"
         || dir == "/System/Applications"
         || dir == "/System/Library/CoreServices"
         || dir == "/usr/share/applications"
-        || dir == "/usr/local/share/applications"
+        || dir == "/usr/local/share/applications" {
+        return true
+    }
+    let trimmed = trim_trailing_slash(dir)
+    if trimmed.len() == 0 { return false }
+    let low = std.text.lower(trimmed).replace("/", "\\")
+    if low == "apps" || low == "start menu" || low == "start menu\\programs" { return true }
+    if low.ends_with("\\microsoft\\windows\\start menu") || low.ends_with("\\microsoft\\windows\\start menu\\programs") {
+        return true
+    }
+    if is_win_drive_prefix(low) {
+        let rest = low[2..low.len()]
+        if rest == "\\windows" || rest == "\\windows\\system32" { return true }
+    }
+    false
 }
 
 pub fn CatalogIndex.new() -> CatalogIndex {
@@ -161,6 +175,14 @@ pub fn CatalogIndex.parse_tsv(raw: str, home: str) -> CatalogIndex {
     cat_finalize_dedupe(raw_apps, home)
 }
 
+priv fn cat_running_path_key(path: str) -> str {
+    if std.os.windows() || is_win_drive_prefix(path) || is_win_unc_path(path) {
+        std.text.lower(path).replace("\\", "/")
+    } else {
+        path.clone()
+    }
+}
+
 /// Refresh live is_running flags with one parse and constant-time membership checks.
 pub fn CatalogIndex.refresh_running(mut cat: CatalogIndex, raw_running: str) {
     let run_paths: Map<str, bool> = Map.new()
@@ -169,42 +191,46 @@ pub fn CatalogIndex.refresh_running(mut cat: CatalogIndex, raw_running: str) {
         if line.len() == 0 { continue }
         let cols: Vec<str> = std.text.split(line, "\t")
         if cols.len() >= 2 {
-            if cols[0].len() > 0 { run_paths.insert(cols[0].clone(), true) }
-            if cols[1].len() > 0 { run_bids.insert(cols[1].clone(), true) }
+            if cols[0].len() > 0 { run_paths.insert(cat_running_path_key(cols[0]), true) }
+            if cols[1].len() > 0 { run_bids.insert(std.text.lower(cols[1]), true) }
         }
     }
     for a in mut cat.apps {
-        a.is_running = run_paths.contains(a.canon_path) || (
-            a.bundle_id.len() > 0 && !std.text.contains(a.title, "fix-") && run_bids.contains(a.bundle_id)
+        a.is_running = run_paths.contains(cat_running_path_key(a.canon_path)) || (
+            a.bundle_id.len() > 0 && !std.text.contains(a.title, "fix-") && run_bids.contains(std.text.lower(a.bundle_id))
         )
     }
 }
 
-/// Lowercase app name with any trailing `.app` / `.desktop` dropped, for catalog lookups.
+/// Lowercase app name with any trailing platform launcher extension dropped, for catalog lookups.
 priv fn cat_app_key(name: str) -> str {
     let low = std.text.lower(std.text.trim(name))
-    if low.ends_with(".desktop") {
+    if low.ends_with(".appref-ms") {
+        low[0..(low.len() - 10)].clone()
+    } else if low.ends_with(".desktop") {
         low[0..(low.len() - 8)].clone()
-    } else if low.ends_with(".app") {
+    } else if low.ends_with(".app") || low.ends_with(".lnk") || low.ends_with(".exe")
+        || low.ends_with(".url") || low.ends_with(".msc") || low.ends_with(".cpl") {
         low[0..(low.len() - 4)].clone()
     } else {
         low
     }
 }
 
-/// Final path component of `path` (the whole string when it has no `/`).
+/// Final path component of `path` (the whole string when it has no `/` or `\`).
 priv fn cat_path_base(path: str) -> str {
     let cut: u64 = loop (i: u64 = path.len()) {
         if i == 0 { break 0 }
-        if path.byte(i - 1) == '/' { break i }
+        if is_path_sep(path.byte(i - 1)) { break i }
         continue(i - 1)
     }
     path[cut..path.len()].clone()
 }
 
-/// Last reverse-DNS component of a bundle id or desktop id, lowercased (`org.gnome.Epiphany` → `epiphany`).
+/// Last reverse-DNS component of a bundle id, desktop id, or Windows executable path, lowercased
+/// (`org.gnome.Epiphany` → `epiphany`, `C:\...\chrome.exe` → `chrome`).
 priv fn cat_bundle_tail(bundle_id: str) -> str {
-    let key = cat_app_key(bundle_id)
+    let key = cat_app_key(cat_path_base(bundle_id))
     let cut: u64 = loop (i: u64 = key.len()) {
         if i == 0 { break 0 }
         if key.byte(i - 1) == '.' { break i }
@@ -296,6 +322,8 @@ pub fn CatalogIndex.demo_for(platform: Platform) -> CatalogIndex {
     for i: u64 in 0..cat.apps.len() {
         let app = cat.apps[i]
         let (name, id, aliases): (str, str, str) = match app.bundle_id {
+            "com.apple.Safari" => ("Microsoft Edge", "Microsoft.MicrosoftEdge.Stable_8wekyb3d8bbwe!App", "Edge|Browser")
+            "com.mitchellh.ghostty" => ("Windows PowerShell", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "PowerShell|Shell")
             "com.apple.systempreferences" => ("Settings", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", "System Settings|Preferences")
             "com.apple.Terminal" => ("Windows Terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Terminal|Console")
             "com.apple.ActivityMonitor" => ("Task Manager", "C:\\Windows\\System32\\Taskmgr.exe", "Activity Monitor|Processes")

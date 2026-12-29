@@ -148,10 +148,12 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             st.storage.page = StoragePage { path: st.rows[row_idx].copy_text.clone(), title: st.rows[row_idx].title.clone() }
             app_enter_mode(mut st, mut vs, host, ViewMode.Storage)
         }
-        RowActionKind.RevealInFinder => if rkind is DisplayRowKind.App || rkind is DisplayRowKind.Entry || rkind is DisplayRowKind.Script {
+        RowActionKind.RevealInFinder => if rkind is DisplayRowKind.App || rkind is DisplayRowKind.Entry || rkind is DisplayRowKind.Script || (rkind is DisplayRowKind.Command && st.rows[row_idx].uri_key == DIRECT_PATH_URI_KEY) {
             let path = st.rows[row_idx].copy_text.clone()
             let rtitle = st.rows[row_idx].title.clone()
-            if !open_path_ok(path, true) {
+            if st.platform.is_windows() && is_win_apps_folder_path(path) {
+                app_set_toast(mut st, "Packaged apps can't be shown in File Explorer", now_ns)
+            } else if !open_path_ok(path, true) {
                 host_log(mut st.logs, "switchblade: failed to reveal $rtitle ($path)")
                 app_set_toast(mut st, "Couldn't open $rtitle", now_ns)
             } else {
@@ -217,7 +219,11 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 app_set_toast(mut st, "Copied $rtitle", now_ns)
             }
         }
-        RowActionKind.CopyPath => { let v = st.rows[row_idx].copy_text.clone(); root_copy_haptic(mut st, host, v, "Copied path", now_ns) }
+        RowActionKind.CopyPath => {
+            let raw = st.rows[row_idx].copy_text.clone()
+            let v = if st.platform.is_windows() { win_normalize_copy_path(raw) } else { raw }
+            root_copy_haptic(mut st, host, v, "Copied path", now_ns)
+        }
         RowActionKind.CopyName => {
             let v = st.rows[row_idx].title.clone()
             if st.rows[row_idx].sensitive {
@@ -278,6 +284,15 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             let prompt = st.rows[row_idx].ask_prompt.clone()
             app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
             app_chat_submit(mut st, host, prompt, now_ns)
+        } else if rkind is DisplayRowKind.Command && st.rows[row_idx].uri_key == DIRECT_PATH_URI_KEY {
+            let path = st.rows[row_idx].copy_text.clone()
+            if !open_path_ok(path, false) {
+                host_log(mut st.logs, "switchblade: failed to open path $path")
+                app_set_toast(mut st, "Couldn't open $path", now_ns)
+            } else {
+                st.panel.reset_to_root_on_show = true
+                app_hide(mut st, host)
+            }
         } else if rkind is DisplayRowKind.Command {
             let cmd = cmd_at(st.catalog.cmds, st.rows[row_idx].cmd_id)
             // A destructive command only counts as launched once its second press confirms it.
@@ -551,6 +566,7 @@ priv fn app_build_root_query_ctx(
         dt_memo: memo,
         crypto_in_flight: st.live.rates.crypto_in_flight,
         context_sel: app_script_selection(st),
+        direct_path: if platform.is_windows() { win_resolve_direct_path_for_ctx(q_trim, st_user_home(st), st.redacts_private()) } else { Option<DirectPathHit>.None },
     }
 }
 
@@ -574,7 +590,7 @@ priv fn app_exec_ctl_root_row(
     let prev_audio = app_audio_selection(st)
     let prev_uri = root_selected_uri(st)
     let prev_scroll_y = st.scroll_y
-    if row.kind is DisplayRowKind.Command {
+    if row.kind is DisplayRowKind.Command && row.ask_prompt.len() == 0 && row.uri_key != DIRECT_PATH_URI_KEY {
         let cmd_act = cmd_at(st.catalog.cmds, row.cmd_id).action
         if cmd_requires_confirm(cmd_act) && !app_is_confirm_armed(st, cmd_act, now_ns) {
             app_show_confirm_command(mut st, mut vs, host, cmd_act, row.uri_key.clone(), row.title.clone(), now_ns)

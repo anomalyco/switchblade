@@ -395,3 +395,29 @@ test "executing Quit All Apps Except Frontmost and Quit All Apps from Root updat
         }
     }
 }
+
+test "Windows built-in commands use native copy and avoid bare explorer.exe for OpenTrash" {
+    let cmds = builtin_commands_for(Platform.Windows)
+    let saw_logout = false
+    let saw_bt = false
+    let saw_dl = false
+    let saw_scripts = false
+    for c in cmds {
+        if c.action is SystemAction.LogOut {
+            assert c.title == "Sign Out"
+            saw_logout = true
+        } else if c.action is SystemAction.OpenBluetooth {
+            assert c.subtitle == "View paired devices & battery"
+            saw_bt = true
+        } else if c.action is SystemAction.CopyLatestDownload || c.action is SystemAction.OpenLatestDownload {
+            assert !c.subtitle.contains("~/Downloads") && c.subtitle.contains("Downloads")
+            saw_dl = true
+        } else if c.action is SystemAction.OpenScriptsFolder || c.action is SystemAction.ReloadScripts {
+            assert !c.subtitle.contains("~/.config/switchblade/scripts")
+            saw_scripts = true
+        }
+    }
+    assert saw_logout && saw_bt && saw_dl && saw_scripts
+    let (prog, args) = cmd_program_for(SystemAction.OpenTrash, Platform.Windows)
+    assert prog == "" && args.len() == 0
+}

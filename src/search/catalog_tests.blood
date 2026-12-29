@@ -101,3 +101,42 @@ test "catalog refreshes live running apps and preserves Info.plist alternates" {
     CatalogIndex.refresh_running(mut cat, "/System/Applications/System Settings.app\tcom.apple.systempreferences\n")
     assert cat.apps[0].is_running
 }
+
+test "catalog handles Windows system app roots, extensions, bundle tails, and case-insensitive running refresh" {
+    assert path_dir_is_system_apps("Apps")
+    assert path_dir_is_system_apps("Start Menu")
+    assert path_dir_is_system_apps("Start Menu\\Programs")
+    assert path_dir_is_system_apps("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs")
+    assert path_dir_is_system_apps("C:\\Users\\alex\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\")
+    assert path_dir_is_system_apps("C:\\Windows\\System32")
+    assert path_dir_is_system_apps("C:\\Windows")
+    assert !path_dir_is_system_apps("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Git")
+    assert !path_dir_is_system_apps("D:\\Tools")
+
+    assert cat_app_key("Chrome.EXE") == "chrome"
+    assert cat_app_key("Visual Studio.lnk") == "visual studio"
+    assert cat_app_key("Portal.url") == "portal"
+    assert cat_app_key("ClickOnce.appref-ms") == "clickonce"
+    assert cat_app_key("services.msc") == "services"
+    assert cat_app_key("appwiz.cpl") == "appwiz"
+    assert cat_path_base("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe") == "chrome.exe"
+    assert cat_bundle_tail("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe") == "chrome"
+    assert cat_bundle_tail("org.gnome.Epiphany") == "epiphany"
+
+    let raw = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Notepad.lnk\tC:\\Windows\\System32\\notepad.exe\tC:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\tMicrosoft.Notepad.Exe\tNotepad\t\ttext\t2\t1\t0\t100\n"
+    let cat = CatalogIndex.parse_tsv(raw, "C:\\Users\\alex")
+    assert cat.apps.len() == 1 && cat.apps[0].dir_display == ""
+    CatalogIndex.refresh_running(mut cat, "c:\\other\\x.exe\tmicrosoft.notepad.exe\n")
+    assert cat.apps[0].is_running
+    CatalogIndex.refresh_running(mut cat, "")
+    assert !cat.apps[0].is_running
+    CatalogIndex.refresh_running(mut cat, "c:/windows/system32/NOTEPAD.EXE\t\n")
+    assert cat.apps[0].is_running
+
+    let demo = CatalogIndex.demo_for(Platform.Windows)
+    assert CatalogIndex.resolve_app(demo, "Microsoft Edge").contains("MicrosoftEdge")
+    assert CatalogIndex.resolve_app(demo, "Safari") == ""
+    assert CatalogIndex.resolve_app(demo, "Ghostty") == ""
+    assert HostReadOp.ScanApps.default_cap() == 1_048_576
+    assert HostReadOp.WatchDrainApps.default_cap() == 1_048_576
+}

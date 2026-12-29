@@ -96,15 +96,23 @@ priv fn app_primary_action(row: DisplayRow, cmd_mod: bool) -> RowActionKind {
 /// True when `path` or `title` names Switchblade itself so Switchblade never quits or hides itself as an external app.
 priv fn app_path_is_self(path: str, title: str) -> bool {
     let t_low = std.text.lower(std.text.trim(title))
-    if t_low == "switchblade" || t_low == "switchblade dev" {
+    if t_low == "switchblade" || t_low == "switchblade dev" || t_low == "switchblade-dev" {
         return true
     }
-    let p_low = std.text.lower(path)
+    let p_low = std.text.lower(std.text.trim(path)).replace("\\", "/")
+    if p_low == "switchblade.exe" || p_low == "switchblade.lnk"
+        || p_low == "switchblade-dev.exe" || p_low == "switchblade-dev.lnk"
+        || p_low == "switchblade dev.lnk" {
+        return true
+    }
     std.text.ends_with(p_low, "/switchblade.app")
         || std.text.ends_with(p_low, "/switchblade dev.app")
         || std.text.ends_with(p_low, "/switchblade.desktop")
-        || std.text.ends_with(p_low, "\\switchblade.exe")
         || std.text.ends_with(p_low, "/switchblade.exe")
+        || std.text.ends_with(p_low, "/switchblade.lnk")
+        || std.text.ends_with(p_low, "/switchblade-dev.exe")
+        || std.text.ends_with(p_low, "/switchblade-dev.lnk")
+        || std.text.ends_with(p_low, "/switchblade dev.lnk")
 }
 
 priv fn app_is_switchblade_self(a: AppRecord) -> bool {
@@ -118,6 +126,8 @@ priv fn app_is_switchblade_self(a: AppRecord) -> bool {
         return true
     }
     app_path_is_self(a.path, a.title)
+        || app_path_is_self(a.canon_path, "")
+        || app_path_is_self(a.bundle_id, "")
 }
 
 priv fn match_app_verb_prefix(low: str, trimmed: str, prefix: str) -> Option<str> {
@@ -209,6 +219,7 @@ priv fn rank_root_app_lifecycle(
     let limit = ctx.limit
     if limit == 0 { return 0 }
     let verb = parsed.verb
+    if verb is AppLifecycleVerb.Uninstall && !ctx.platform.is_macos() { return 0 }
     let f_trim = std.text.trim(parsed.filter)
     if f_trim.len() == 0 {
         let hits: u64 = 0

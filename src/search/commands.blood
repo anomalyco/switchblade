@@ -522,6 +522,15 @@ priv fn builtin_commands_for(platform: Platform) -> Vec<SystemCmd> {
                         sub = "Toggle between Ctrl+Space and Alt+Space"
                         kws = "summon hotkey shortcut ctrl alt space toggle switch hotkeys"
                     }
+                    SystemAction.LogOut => {
+                        title = "Sign Out"
+                        sub = "Sign out of your Windows account"
+                    }
+                    SystemAction.OpenBluetooth => sub = "View paired devices & battery"
+                    SystemAction.CopyLatestDownload => sub = "Copy the newest file from Downloads"
+                    SystemAction.OpenLatestDownload => sub = "Open the newest file in Downloads"
+                    SystemAction.OpenScriptsFolder => sub = "Open the Switchblade scripts folder in Explorer"
+                    SystemAction.ReloadScripts => sub = "Rescan the Switchblade scripts folder"
                     _ => ()
                 }
             }
@@ -591,10 +600,7 @@ priv fn linux_logout_shell() -> str {
 priv fn cmd_program_for(action: SystemAction, platform: Platform) -> (str, Vec<str>) {
     match platform {
         Platform.MacOS => system_action_shell_cmd(action)
-        Platform.Windows => match action {
-            SystemAction.OpenTrash => ("explorer.exe", ["shell:RecycleBinFolder"])
-            _ => ("", [])
-        }
+        Platform.Windows => ("", [])
         Platform.Linux => match action {
             SystemAction.LockScreen => ("loginctl", ["lock-session"])
             SystemAction.Restart => ("systemctl", ["reboot"])

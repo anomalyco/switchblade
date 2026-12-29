@@ -15,12 +15,11 @@ pub struct QuitAllPlan {
 priv fn quit_app_stem_lower(path: str) -> str {
     let p = trim_trailing_slash(path)
     let low = std.text.lower(p)
-    // Only Windows paths treat backslashes as separators and drop .exe, so macOS names stay intact.
-    let win_path = (p.len() >= 2 && p.byte(0) == '\\' && p.byte(1) == '\\')
-        || (p.len() >= 3 && p.byte(1) == ':' && (p.byte(2) == '\\' || p.byte(2) == '/'))
+    // Only Windows paths treat backslashes as separators and drop .exe/.lnk, so macOS names stay intact.
+    let win_path = quit_path_is_windows(p) || std.text.contains(p, "\\") || std.os.windows()
     let end = if std.text.ends_with(low, ".app") && p.len() >= 4 {
         p.len() - 4
-    } else if win_path && std.text.ends_with(low, ".exe") && p.len() >= 4 {
+    } else if win_path && (std.text.ends_with(low, ".exe") || std.text.ends_with(low, ".lnk")) && p.len() >= 4 {
         p.len() - 4
     } else {
         p.len()
@@ -44,7 +43,8 @@ priv fn quit_path_is_bg_helper(p_low: str) -> bool {
         || std.text.contains(p_low, "/loginitems/")
         || std.text.contains(p_low, "/privateframeworks/")
         || std.text.contains(p_low, "/privilegedhelpertools/")
-        || std.text.contains(p_low, "\\windows\\systemapps\\") {
+        || std.text.contains(p_low, "\\windows\\systemapps\\")
+        || std.text.contains(p_low, "/windows/systemapps/") {
         return true
     }
     std.text.starts_with(p_low, "/system/library/coreservices/")
@@ -76,18 +76,29 @@ priv fn app_is_protected_from_quit_all(a: AppRecord) -> bool {
         if t_low == sys_name || stem == sys_name { return true }
     }
     // Windows shell processes: quitting them would take the desktop with it.
+    let p_low = std.text.lower(a.path)
+    let c_low = std.text.lower(a.canon_path)
     let win_like = quit_path_is_windows(a.path)
         || quit_path_is_windows(a.canon_path)
         || quit_path_is_windows(a.bundle_id)
+        || is_win_apps_folder_path(a.path)
+        || std.text.ends_with(p_low, ".lnk")
+        || std.text.ends_with(p_low, ".exe")
+        || std.text.ends_with(c_low, ".exe")
     if win_like {
+        let canon_stem = quit_app_stem_lower(a.canon_path)
+        let bid_stem = quit_app_stem_lower(a.bundle_id)
         for sys_name in [
             "explorer", "file explorer", "windows explorer", "dwm", "sihost",
             "ctfmon", "taskhostw", "searchhost", "startmenuexperiencehost",
-            "shellexperiencehost", "textinputhost", "applicationframehost",
+            "shellexperiencehost", "shellhost", "textinputhost", "applicationframehost",
             "widgets", "widgetservicehost", "lockapp", "winlogon", "csrss",
             "services", "lsass", "smss", "wininit", "fontdrvhost",
+            "switchblade", "switchblade-dev", "switchblade dev",
         ] {
-            if t_low == sys_name || stem == sys_name { return true }
+            if t_low == sys_name || stem == sys_name || canon_stem == sys_name || bid_stem == sys_name {
+                return true
+            }
         }
     }
     quit_path_is_bg_helper(std.text.lower(a.path)) || quit_path_is_bg_helper(std.text.lower(a.canon_path))
@@ -103,7 +114,7 @@ priv fn quit_front_is_self(front_bid: str, front_name: str) -> bool {
         || std.text.starts_with(bid, "com.kitlangton.switchblade.") {
         return true
     }
-    app_path_is_self("", front_name)
+    app_path_is_self(front_bid, front_name)
 }
 
 /// True when `a` matches the previously active frontmost application (`bundle_id` preferred, else display/stem name).

@@ -70,7 +70,7 @@ priv fn app_observe_quit(mut st: LauncherState, mut vs: LauncherViewState, host:
 
     let title = st.catalog.quitting.title.clone()
     if status is QuitStatus.Exited | QuitStatus.Absent {
-        if st.is_live() && st.platform.is_macos() {
+        if st.is_live() && (st.platform.is_macos() || st.platform.is_windows()) {
             // The original instances exited, but a fresh launch may already own the running dot.
             app_on_running_apps_changed(mut st, mut vs, host)
         } else {

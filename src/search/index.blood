@@ -74,7 +74,7 @@ priv fn ascii_byte_bit(b: u8) -> u64 {
     else if b == '_' { 1 << 36 }
     else if b == '-' { 1 << 37 }
     else if b == '.' { 1 << 38 }
-    else if b == '/' { SLASH_MASK_BIT }
+    else if b == '/' || b == '\\' { SLASH_MASK_BIT }
     else if b == ' ' { 1 << 40 }
     else { 0 }
 }
@@ -161,6 +161,7 @@ priv fn is_excluded_dir(name: str) -> bool {
     let n = name.len()
     if n == 0 || name.byte(0) == '.' { return true }
     if n >= 8 && name.byte(n - 8) == '.' && std.text.eq_ignore_ascii_case(name[(n - 8)..n], ".noindex") { return true }
+    if std.os.windows() && is_excluded_dir_win(name) { return true }
     if n == 4 { name == "Pods" || name == "dist" || name == "objs" || name == "venv" }
     else if n == 5 { name == "build" || name == "packs" || name == "Music" || name == "cache" || name == "Cache" }
     else if n == 6 { name == "target" || name == "Caches" || name == "vendor" || name == "Movies" }
@@ -206,9 +207,9 @@ priv fn idx_scan_entry_allowed(name: str, hidden: bool, is_dir: bool, skip_profi
 /// True when a watcher-shaped relative path names the Windows profile AppData directory itself.
 @budget(max_heap_allocs: 0)
 priv fn idx_profile_appdata_path(rel: str, root: str, home: str) -> bool {
-    if !std.os.windows() || root.len() == 0 || home.len() == 0 || root != home || rel.len() < 7 { return false }
+    if !std.os.windows() || root.len() == 0 || home.len() == 0 || !path_eq_win_trimmed(root, home) || rel.len() < 7 { return false }
     let end: u64 = 0
-    while end < rel.len() && rel.byte(end) != '/' { end = end + 1 }
+    while end < rel.len() && !is_path_sep(rel.byte(end)) { end = end + 1 }
     end == 7 && std.text.eq_ignore_ascii_case(rel[0..end], "AppData")
 }
 
@@ -239,6 +240,8 @@ priv fn idx_classify_ext2(ext: str) -> (EntryKind, str) {
     else if ext == "py" { (EntryKind.Code, "Python") }
     else if ext == "sh" { (EntryKind.Code, "Shell") }
     else if ext == "mm" { (EntryKind.Code, "Objective-C") }
+    else if ext == "cs" { (EntryKind.Code, "C#") }
+    else if ext == "7z" { (EntryKind.File, "Archive") }
     else { (EntryKind.File, "File") }
 }
 
@@ -246,11 +249,24 @@ priv fn idx_classify_ext2(ext: str) -> (EntryKind, str) {
 priv fn idx_classify_ext3(ext: str) -> (EntryKind, str) {
     if ext == "tsx" { (EntryKind.Code, "TypeScript") }
     else if ext == "jsx" { (EntryKind.Code, "JavaScript") }
+    else if ext == "cpp" { (EntryKind.Code, "C++") }
+    else if ext == "ps1" { (EntryKind.Code, "PowerShell") }
+    else if ext == "bat" || ext == "cmd" { (EntryKind.Code, "Batch") }
+    else if ext == "sln" { (EntryKind.Code, "Solution") }
     else if ext == "png" || ext == "jpg" || ext == "svg" { (EntryKind.Media, "Image") }
     else if ext == "txt" { (EntryKind.Doc, "Text") }
     else if ext == "pdf" { (EntryKind.Doc, "PDF") }
-    else if ext == "yml" { (EntryKind.Doc, "Config") }
+    else if ext == "csv" { (EntryKind.Doc, "CSV") }
+    else if ext == "log" { (EntryKind.Doc, "Log") }
+    else if ext == "yml" || ext == "ini" { (EntryKind.Doc, "Config") }
+    else if ext == "reg" { (EntryKind.Doc, "Registry") }
     else if ext == "zsh" { (EntryKind.Code, "Shell") }
+    else if ext == "exe" { (EntryKind.File, "Executable") }
+    else if ext == "msi" { (EntryKind.File, "Installer") }
+    else if ext == "lnk" || ext == "url" { (EntryKind.File, "Shortcut") }
+    else if ext == "dll" { (EntryKind.File, "Library") }
+    else if ext == "zip" || ext == "rar" { (EntryKind.File, "Archive") }
+    else if ext == "iso" { (EntryKind.File, "Disk Image") }
     else if ext == "mp4" || ext == "mov" { (EntryKind.Media, "Video") }
     else if ext == "mp3" || ext == "wav" { (EntryKind.Media, "Audio") }
     else { (EntryKind.File, "File") }
@@ -260,6 +276,9 @@ priv fn idx_classify_ext3(ext: str) -> (EntryKind, str) {
 priv fn idx_classify_ext4(ext: str) -> (EntryKind, str) {
     if ext == "json" { (EntryKind.Doc, "JSON") }
     else if ext == "toml" || ext == "yaml" { (EntryKind.Doc, "Config") }
+    else if ext == "docx" { (EntryKind.Doc, "Word") }
+    else if ext == "xlsx" { (EntryKind.Doc, "Excel") }
+    else if ext == "pptx" { (EntryKind.Doc, "PowerPoint") }
     else if ext == "jpeg" || ext == "webp" { (EntryKind.Media, "Image") }
     else { (EntryKind.File, "File") }
 }
@@ -299,10 +318,25 @@ priv fn idx_entry_kind_label(e: FileEntry) -> str {
 }
 
 priv fn format_dir_display(dir_path: str, home: str) -> str {
-    if home.len() > 0 && dir_path == home {
+    if home.len() == 0 { return dir_path.clone() }
+    let hlen = path_trimmed_len(home)
+    let h = home[0..hlen]
+    let win_like = std.os.windows() || is_win_drive_prefix(h) || is_win_unc_path(h)
+    if win_like {
+        let dlen = path_trimmed_len(dir_path)
+        if dlen == hlen && path_starts_with_win(dir_path[0..dlen], h) {
+            return "~"
+        }
+        if dir_path.len() > hlen && path_starts_with_win(dir_path, h) && is_path_sep(dir_path.byte(hlen)) {
+            let tail = dir_path[hlen..dir_path.len()].clone()
+            return "~$tail"
+        }
+        return dir_path.clone()
+    }
+    if dir_path == h {
         "~"
-    } else if home.len() > 0 && dir_path.starts_with(home) && dir_path.len() > home.len() && dir_path.byte(home.len()) == '/' {
-        let tail = dir_path[home.len()..dir_path.len()].clone()
+    } else if dir_path.len() > hlen && dir_path.starts_with(h) && is_path_sep(dir_path.byte(hlen)) {
+        let tail = dir_path[hlen..dir_path.len()].clone()
         "~$tail"
     } else {
         dir_path.clone()
@@ -313,8 +347,8 @@ priv fn format_dir_display(dir_path: str, home: str) -> str {
 pub struct IndexDir { pub path: str, pub lower: str, pub disp: str }
 
 pub fn new_entry_prelowered(name: str, raw_lower: str, dir: IndexDir, is_dir: bool, depth: u32) -> FileEntry {
-    let full_path = if dir.path == "/" { "/$name" } else { "${dir.path}/$name" }
-    let path_lower = if dir.lower == "/" { "/$raw_lower" } else { "${dir.lower}/$raw_lower" }
+    let full_path = path_join_child(dir.path, name)
+    let path_lower = path_join_child(dir.lower, raw_lower)
     let ext = if is_dir { "" } else { extract_ext(raw_lower) }
     let (kind, kind_label) = idx_classify(raw_lower, ext, is_dir)
     let is_app = kind is EntryKind.App
@@ -338,8 +372,9 @@ priv struct SlotMasks {
 @budget(max_heap_allocs: 0)
 priv fn idx_masks_for(entry: FileEntry, raw_lower: str, dir_mask: u64, dir_bigrams: u64, dir_last_b: u8) -> SlotMasks {
     let (raw_mask, raw_bi) = ascii_masks(raw_lower)
-    let join_bi = (if dir_last_b != 0 && dir_last_b != '/' { bigram_bit(dir_last_b, '/') } else { 0 })
-        | (if raw_lower.len() > 0 { bigram_bit('/', raw_lower.byte(0)) } else { 0 })
+    let sep: u8 = if dir_last_b == '\\' { '\\' } else { '/' }
+    let join_bi = (if dir_last_b != 0 && !is_path_sep(dir_last_b) { bigram_bit(dir_last_b, sep) } else { 0 })
+        | (if raw_lower.len() > 0 { bigram_bit(sep, raw_lower.byte(0)) } else { 0 })
     let is_app = entry.kind is EntryKind.App
     let (nm_raw, nb) = if is_app { ascii_masks(entry.name_lower) } else { (raw_mask, raw_bi) }
     let nm = if is_app { nm_raw | APP_MASK_BIT } else { nm_raw }
@@ -481,10 +516,12 @@ pub fn SearchIndex.remove_path(mut idx: SearchIndex, abs_path: str) -> bool {
         idx_clear_slot(mut idx, i)
         idx.free_slots.push(i.to_u32())
         if was_dir {
-            let prefix = "$abs_path/"
+            let has_sep = abs_path.len() > 0 && is_path_sep(abs_path.byte(abs_path.len() - 1))
+            let prefix = if has_sep { abs_path.clone() } else { "$abs_path/" }
+            let prefix_bs = if has_sep { abs_path.clone() } else { "$abs_path\\" }
             let n = idx.entries.len()
             for j: u64 in 0..n {
-                if idx.entries[j].path.len() > 0 && idx.entries[j].path.starts_with(prefix) {
+                if idx.entries[j].path.len() > 0 && (idx.entries[j].path.starts_with(prefix) || idx.entries[j].path.starts_with(prefix_bs)) {
                     idx_clear_slot(mut idx, j)
                     idx.free_slots.push(j.to_u32())
                 }

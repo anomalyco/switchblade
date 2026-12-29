@@ -29,23 +29,23 @@ pub struct SystemCmdsState {
 
 /// The query a bound hotkey types in Root before arming a destructive command: the command ranks
 /// first, since a bare title ("restart") lets the app-lifecycle stratum insert running apps above it.
-priv fn cmd_confirm_hotkey_query(action: SystemAction) -> str {
+priv fn cmd_confirm_hotkey_query(action: SystemAction, platform: Platform) -> str {
     match action {
         SystemAction.Restart => "reboot"
         SystemAction.ShutDown => "shut down"
-        SystemAction.LogOut => "log out"
-        SystemAction.EmptyTrash => "empty trash"
+        SystemAction.LogOut => if platform.is_windows() { "sign out" } else { "log out" }
+        SystemAction.EmptyTrash => if platform.is_windows() { "empty recycle bin" } else { "empty trash" }
         _ => ""
     }
 }
 
 /// The second-press toast for a destructive command.
-priv fn cmd_confirm_toast(action: SystemAction) -> str {
+priv fn cmd_confirm_toast(action: SystemAction, platform: Platform) -> str {
     match action {
         SystemAction.Restart => "Press ↵ again to restart"
         SystemAction.ShutDown => "Press ↵ again to shut down"
-        SystemAction.LogOut => "Press ↵ again to log out"
-        SystemAction.EmptyTrash => "Press ↵ again to empty trash"
+        SystemAction.LogOut => if platform.is_windows() { "Press ↵ again to sign out" } else { "Press ↵ again to log out" }
+        SystemAction.EmptyTrash => if platform.is_windows() { "Press ↵ again to empty Recycle Bin" } else { "Press ↵ again to empty trash" }
         _ => "Press ↵ again to confirm"
     }
 }
@@ -120,7 +120,7 @@ priv fn eject_disks_toast(count: u64) -> str {
     }
 }
 
-priv fn dismiss_notifications_toast(out: DismissNotifOutcome) -> str {
+priv fn dismiss_notifications_toast(out: DismissNotifOutcome, platform: Platform) -> str {
     match out {
         DismissNotifOutcome.NeedsAx => "Grant Accessibility to dismiss notifications"
         DismissNotifOutcome.Dismissed { count } => if count == 0 {
@@ -130,6 +130,6 @@ priv fn dismiss_notifications_toast(out: DismissNotifOutcome) -> str {
         } else {
             "Dismissed $count notifications"
         }
-        DismissNotifOutcome.Unsupported => "Unavailable on Linux"
+        DismissNotifOutcome.Unsupported => platform.unavailable()
     }
 }

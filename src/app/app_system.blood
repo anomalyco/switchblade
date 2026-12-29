@@ -82,7 +82,7 @@ priv fn app_show_confirm_command(
     st.scope = SearchScope.Root
     st.live.strip_sel = Option<u64>.None
     app_clear_staged_root_args(mut st)
-    let hint = cmd_confirm_hotkey_query(act)
+    let hint = cmd_confirm_hotkey_query(act, st.platform)
     app_set_query_plain(mut st, if hint.len() > 0 { hint } else { title })
     st.input.query_sel_all = true
     app_refresh_results(mut st, mut vs, host)
@@ -125,7 +125,7 @@ priv fn app_try_arm_system_confirm(mut st: LauncherState, act: SystemAction, now
     }
     st.overlay.confirm_action = Option<SystemAction>.Some(act)
     st.overlay.confirm_until_ns = now_ns + CONFIRM_ARM_TTL_NS
-    app_set_toast(mut st, cmd_confirm_toast(act), now_ns)
+    app_set_toast(mut st, cmd_confirm_toast(act, st.platform), now_ns)
     true
 }
 
@@ -228,7 +228,7 @@ priv fn app_run_desktop_system_cmd(
             st.live.sys_cmds.demo_notifications = 0
             DismissNotifOutcome.Dismissed { count: n }
         }
-        app_set_toast(mut st, dismiss_notifications_toast(out), now_ns)
+        app_set_toast(mut st, dismiss_notifications_toast(out, st.platform), now_ns)
     } else if act is SystemAction.HideOtherApps {
         if live_io && !st.rt.synthetic_catalog { host_refresh_running_apps(mut st.catalog.cat) }
         let (front_bid, front_name) = app_resolve_frontmost_app(st, host)
@@ -305,6 +305,15 @@ priv fn app_reindex(mut st: LauncherState, mut vs: LauncherViewState, host: Host
 }
 
 priv fn app_run_session_action(mut st: LauncherState, host: HostHandle, act: SystemAction, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if st.platform.is_windows() && act is SystemAction.OpenTrash {
+        if !Apps.open_url("shell:RecycleBinFolder") {
+            app_set_toast(mut st, "Couldn't open Recycle Bin", now_ns)
+            return ()
+        }
+        st.panel.reset_to_root_on_show = true
+        app_hide(mut st, host)
+        return ()
+    }
     let (prog, args) = cmd_program_for(act, st.platform)
     if prog.len() == 0 {
         if !st.platform.is_windows() {
