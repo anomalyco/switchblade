@@ -201,6 +201,7 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.retention", "\"30d\"")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.ignored_apps", "\"com.example.One, com.example.Two\"")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.ignored_patterns", "[\"Bearer *\",\"tok_*\"]")))
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.file_ignore_patterns", "[\"*.ts\",\"build\\\\*\"]")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.fallbacks", "\"ai, g\"")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("extensions.disabled", "[\"ext:demo\",\"ext:demo/cmd\"]")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("opencode.ai_model", "\"vendor/example#fast\"")))
@@ -221,6 +222,7 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             assert loaded.clip_retention == ClipRetention.Month
             assert loaded.ignored_apps_custom && loaded.clip_ignore == ["com.example.one", "com.example.two"]
             assert loaded.ignored_patterns == ["Bearer *", "tok_*"]
+            assert loaded.file_ignore_patterns == ["*.ts", "build/*"]
             assert OverrideStore.fallback_keys(loaded) == [fallback_ask_ai_key(), "ql:g"]
             assert loaded.ext_off == ["ext:demo", "ext:demo/cmd"]
             assert loaded.ai_model == "vendor/example#fast"
@@ -244,6 +246,7 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("opencode.ai_model", "\"\"")))
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("extensions.disabled", "\"demo\"")))
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.ignored_apps", "\"[bad\"")))
+            assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.file_ignore_patterns", "[\"/\"]")))
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.fallbacks", "\"cmd:unknown\"")))
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"config.reset\"}"))
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"config.reset\",\"key\":\"appearance\",\"all\":true}"))
@@ -261,7 +264,7 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             let after = load_override_store(home)
             assert after.ignore_secrets && after.files_in_search && after.window_gaps_pt == 0
             assert !after.hyperkey.enabled && after.hyperkey.quick == HyperkeyQuick.Nothing
-            assert !after.ignored_apps_custom && after.ignored_patterns.len() == 0
+            assert !after.ignored_apps_custom && after.ignored_patterns.len() == 0 && after.file_ignore_patterns.len() == 0
             assert after.ext_off.len() == 0 && after.ai_model == "" && after.opencode_url == ""
             assert OverrideStore.is_pinned(after, "cmd:clipboard")
             assert OverrideStore.get_alias(after, "cmd:clipboard") == "cb"

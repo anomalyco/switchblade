@@ -102,6 +102,8 @@ pub struct OverrideStore {
     pub hidden: Vec<str>
     pub pin_keys: Map<str, u64> = Map.new()
     pub hidden_keys: Map<str, bool> = Map.new()
+    /// Cached paths (without the `file:` prefix) from `hidden` for zero-alloc recursive folder checks.
+    pub hidden_file_paths: Vec<str> = []
     pub hotkeys: Vec<UserHotkey> = []
     pub summon_hotkey: SummonHotkey = SummonHotkey.Auto
     pub show_dock_icon: bool = false
@@ -163,6 +165,8 @@ pub struct OverrideStore {
     pub ignored_apps_custom: bool = false
     /// User-defined wildcard/substring patterns skipped while recording text clips (`J\t` rows).
     pub ignored_patterns: Vec<str> = []
+    /// User-defined glob patterns excluded from file search (`FG\t` rows), separate from clipboard.
+    pub file_ignore_patterns: Vec<str> = []
     /// Skip high-confidence API keys, tokens, and private keys while recording (`IS` row only when false).
     pub ignore_secrets: bool = true
     /// Panel startup and Labs flags (`F` = compact panel on open, `L` = spring expand; both default false).
@@ -318,6 +322,9 @@ pub fn OverrideStore.hide(mut o: OverrideStore, key: str) -> bool {
     } else {
         o.hidden_keys.insert(key.clone(), true)
         o.hidden.push(key.clone())
+        if std.text.starts_with(key, "file:") && key.len() > 5 {
+            o.hidden_file_paths.push(key[5..key.len()].clone())
+        }
         true
     }
 }
@@ -326,6 +333,7 @@ pub fn OverrideStore.unhide_all(mut o: OverrideStore) -> u64 {
     let n = o.hidden.len()
     o.hidden = []
     o.hidden_keys = Map.new()
+    o.hidden_file_paths = []
     n
 }
 
@@ -490,6 +498,7 @@ pub fn OverrideStore.migrate_legacy_keys(mut o: OverrideStore, pairs: Vec<(str, 
     }
     o.hidden = next_hid
     o.hidden_keys = next_hid_keys
+    ov_rebuild_hidden_file_paths(mut o)
 
     let seen_alias_keys: Map<str, bool> = Map.new()
     for item in o.aliases {

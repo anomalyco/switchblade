@@ -699,6 +699,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         }
         SystemAction.UnhideItems => {
             let cnt = OverrideStore.unhide_all(mut st.overrides)
+            if cnt > 0 { st.rt.idx_stale = true }
             save_override_store(st.home, st.overrides)
             app_refresh_results(mut st, mut vs, host)
             app_set_toast(mut st, if cnt > 0 { "Restored $cnt hidden items" } else { "No hidden items" }, now_ns)

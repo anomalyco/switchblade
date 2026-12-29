@@ -197,6 +197,11 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
         tsv_push_escaped(mut buf, p)
         buf.push_byte('\n')
     }
+    for p in o.file_ignore_patterns {
+        buf.push_str("FG\t")
+        tsv_push_escaped(mut buf, p)
+        buf.push_byte('\n')
+    }
     ov_put_flag(mut buf, "F", o.labs_focused_search, o.labs_focused_search_set, false)
     ov_put_flag(mut buf, "L", o.labs_expand_spring, o.labs_expand_spring_set, false)
     ov_put_flag(mut buf, "T", o.labs_hide_row_types, o.labs_hide_row_types_set, true)
@@ -274,6 +279,7 @@ pub fn OverrideStore.decode_tsv(raw: str) -> OverrideStore {
                 if val.len() > 0 { let _ = OverrideStore.ignore_clip_source(mut o, val) }
             }
             "J" => { let _ = OverrideStore.ignore_clip_pattern(mut o, ov_field(c1, escaped)) }
+            "FG" => { let _ = OverrideStore.ignore_file_pattern(mut o, ov_field(c1, escaped)) }
             "XE" => { let _ = OverrideStore.set_ext_on(mut o, ov_field(c1, escaped), false) }
             "FB" => OverrideStore.add_fallback_row(mut o, ov_field(c1, escaped))
             _ => ()

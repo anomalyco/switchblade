@@ -99,6 +99,14 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         ConfigKey.SearchFiles => if !st.overrides.files_in_search {
             st.rows.retain(|r: DisplayRow| -> bool { !(r.kind is DisplayRowKind.Entry) })
         }
+        ConfigKey.SearchFileIgnorePatterns => {
+            app_prune_excluded_file_rows(mut st)
+            st.rt.idx_stale = true
+            if st.panel.settings.page is SettingsPage.FileIgnorePatterns { draft, .. } {
+                let d = draft.clone()
+                app_ignored_page_set(mut st, d, "")
+            }
+        }
         ConfigKey.SearchClipboard => if !st.overrides.clip_in_search {
             st.rows.retain(|r: DisplayRow| -> bool { !(r.kind is DisplayRowKind.Clipboard) })
         }
