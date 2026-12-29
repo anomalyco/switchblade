@@ -505,8 +505,9 @@ priv fn view_emit_model_choice_row(
             IconTint.Role { ink: Ink.AccentSoft, state: State.Rest },
         )
     }
+    // Keep text boxes <= size * 2.2 so macOS and Windows stay on the centered single-line path.
     view_ink_text(
-        mut vs, ui.Rect { x: title_x, y: r.y, w: title_w, h: r.h },
+        mut vs, ui.Rect { x: title_x, y: r.y + (r.h - 20.0) * 0.5, w: title_w, h: 20.0 },
         clip, view_fit_text(c.title, title_w, TYPE_LABEL, 0),
         TYPE_LABEL, 0, flags,
         if is_sel { Ink.Title } else { Ink.Text },
@@ -515,7 +516,7 @@ priv fn view_emit_model_choice_row(
     if c.subtitle.len() > 0 {
         let sx = r.x + r.w - right_pad - sub_w
         view_ink_text(
-            mut vs, ui.Rect { x: sx, y: r.y, w: sub_w, h: r.h },
+            mut vs, ui.Rect { x: sx, y: r.y + (r.h - 16.0) * 0.5, w: sub_w, h: 16.0 },
             clip, view_fit_text(c.subtitle, sub_w, TYPE_MICRO, 0),
             TYPE_MICRO, 0, flags | 2, Ink.Faint, State.Rest,
         )

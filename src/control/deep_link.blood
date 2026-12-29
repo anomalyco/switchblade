@@ -597,6 +597,7 @@ priv fn app_deep_link_apply_query(mut st: LauncherState, mut vs: LauncherViewSta
             app_tr_sync(mut st, host, now_ns)
             st.live.translator.due_ns = 0
             st.live.translator.awaiting_submit = true
+            st.live.translator.awaiting_context = false
             st.dirty = true
         }
         ViewMode.Weather => {

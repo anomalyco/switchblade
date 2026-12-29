@@ -1,0 +1,103 @@
+/// Regression tests for Translate adopting the async Accessibility selection after a custom hotkey summon.
+namespace switchblade
+
+priv fn tr_ctx_wire(status: u64, sel: str) -> str {
+    "$status\t100\tNotes\tcom.apple.Notes\t\t\t${sel.len()}\n$sel"
+}
+
+test "Translate opened by custom hotkey stages async ContextReady selection over empty or clipboard fallback" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.visible = false
+        st.catalog.cmds = builtin_commands()
+        st.input.context_sel = "stale selection"
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:translate", 17, MOD_CMD | MOD_CTRL, "⌃⌘T")
+
+        // Empty clipboard: hotkey summons into Translate and waits for the async selection.
+        app_run_custom_hotkey(mut st, mut vs, host, 0, 100)
+        assert st.visible && st.mode is ViewMode.Translate
+        assert st.query == "" && st.live.translator.awaiting_context && !st.live.translator.awaiting_submit
+
+        // Pending snapshots keep waiting.
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire(1, ""), 150)
+        assert st.query == "" && st.live.translator.awaiting_context
+
+        // Ready selection is staged without auto-sending, and a second event does not overwrite it.
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire(2, "Bonjour le monde"), 200)
+        assert st.query == "Bonjour le monde" && st.live.translator.source == "Bonjour le monde"
+        assert !st.live.translator.awaiting_context && st.live.translator.awaiting_submit
+        assert st.live.translator.status == TrStatus.Idle && st.live.translator.seq == 0 && st.live.translator.due_ns == 0
+        assert st.overlay.toast == "Press Return to translate · ⌘K for OpenCode only"
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire(2, "Later text"), 250)
+        assert st.query == "Bonjour le monde"
+
+        // Clipboard fallback is replaced by a Ready selection.
+        assert ClipboardSimControl.record_write("text", "Old clipboard", false, "", "")
+        app_hide(mut st, host)
+        app_run_custom_hotkey(mut st, mut vs, host, 0, 300)
+        assert st.query == "Old clipboard" && st.live.translator.awaiting_context
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire(2, "Highlighted text"), 350)
+        assert st.query == "Highlighted text" && !st.live.translator.awaiting_context && st.live.translator.awaiting_submit
+
+        // Empty, secure, and whitespace-only snapshots keep the clipboard fallback.
+        for wire in [tr_ctx_wire(3, ""), tr_ctx_wire(4, ""), tr_ctx_wire(2, "  \n\t ")] {
+            app_hide(mut st, host)
+            app_run_custom_hotkey(mut st, mut vs, host, 0, 400)
+            assert st.query == "Old clipboard" && st.live.translator.awaiting_context
+            app_apply_context_ready(mut st, mut vs, host, wire, 450)
+            assert st.query == "Old clipboard" && !st.live.translator.awaiting_context
+        }
+    } }
+}
+
+test "late ContextReady does not overwrite Translate after edit, IME, submit, deep link, or hide" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.visible = false
+        st.catalog.cmds = builtin_commands()
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:translate", 17, MOD_CMD | MOD_CTRL, "⌃⌘T")
+        assert ClipboardSimControl.record_write("text", "Old clipboard", false, "", "")
+
+        // User edit before ContextReady.
+        app_run_custom_hotkey(mut st, mut vs, host, 0, 100)
+        app_set_query_plain(mut st, "Typed by user")
+        app_tr_sync(mut st, host, 120)
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire(2, "Late selection"), 150)
+        assert st.query == "Typed by user" && !st.live.translator.awaiting_context
+
+        // IME preedit before ContextReady.
+        app_hide(mut st, host)
+        app_run_custom_hotkey(mut st, mut vs, host, 0, 200)
+        app_tr_ime(mut st, mut vs, host, false, "に")
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire(2, "Late selection"), 250)
+        assert st.query == "Old clipboard" && st.live.translator.marked == "に" && !st.live.translator.awaiting_context
+
+        // Explicit submit before ContextReady.
+        app_hide(mut st, host)
+        app_run_custom_hotkey(mut st, mut vs, host, 0, 300)
+        st.live.translator.opencode_only = true
+        app_exec_translator_action(mut st, host, RowActionKind.TranslateRun, 0, 320)
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire(2, "Late selection"), 350)
+        assert st.query == "Old clipboard" && !st.live.translator.awaiting_context
+
+        // Deep link query matching the clipboard fallback.
+        app_hide(mut st, host)
+        app_run_custom_hotkey(mut st, mut vs, host, 0, 400)
+        app_deep_link_apply_query(mut st, mut vs, host, "Old clipboard", 420)
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire(2, "Late selection"), 450)
+        assert st.query == "Old clipboard" && !st.live.translator.awaiting_context
+
+        // Hiding cancels waiting so a grace-period resume keeps the existing buffer.
+        app_hide(mut st, host)
+        app_run_custom_hotkey(mut st, mut vs, host, 0, 500)
+        assert st.live.translator.awaiting_context
+        app_hide(mut st, host)
+        assert !st.live.translator.awaiting_context
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire(2, "Late selection"), 550)
+        assert st.query == "Old clipboard"
+    } }
+}

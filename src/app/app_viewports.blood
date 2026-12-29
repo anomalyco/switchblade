@@ -516,6 +516,8 @@ priv fn app_apply_context_ready(mut st: LauncherState, mut vs: LauncherViewState
     if st.mode is ViewMode.Root {
         app_rebuild_rows(mut st, host)
         app_restore_root_action_target(mut st, host, keep, false)
+    } else if st.mode is ViewMode.Translate {
+        app_tr_on_context(mut st, host, parsed, now_ns)
     }
     st.dirty = true
     if st.live.ai.awaiting is .Some {
