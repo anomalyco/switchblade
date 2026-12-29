@@ -176,7 +176,47 @@ test "Windows Ctrl+Backspace deletes a word instead of quitting a running app or
                 app_set_actions_query(mut st, host, "open in")
                 app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 300)
                 assert st.overlay.actions.query == "open "
+                ActionsMenuState.close(mut st.overlay.actions)
             }
+
+            // Holding Ctrl+Backspace past empty (MOD_REPEAT) must not quit a running app; a fresh press still does.
+            let running2 = row_from_app(st.catalog.cat.apps[1], 1, false, RankReceipt {})
+            app_set_query_plain(mut st, "")
+            st.rows = [running2]
+            st.selected = 0
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD | MOD_REPEAT, 400)
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD | MOD_ALT | MOD_REPEAT, 410)
+            assert st.catalog.quitting.path == "" && st.catalog.quitting.next_ns == 0
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 420)
+            assert st.catalog.quitting.next_ns > 0
+
+            // Holding Ctrl+Backspace past empty in Clipboard must not delete an item; a fresh press still does.
+            let cs = test_launcher(ViewMode.Clipboard, true)
+            cs.platform = Platform.Windows
+            cs.visible = true
+            cs.clipboard = ClipboardHistory.demo(1000)
+            app_refresh_results(mut cs, mut vs, host)
+            let before = cs.clipboard.items.len()
+            assert before >= 2
+            cs.selected = 0
+            app_handle_key(mut cs, mut vs, host, KEY_BACKSPACE, MOD_CMD | MOD_REPEAT, 500)
+            assert cs.clipboard.items.len() == before
+            app_handle_key(mut cs, mut vs, host, KEY_BACKSPACE, MOD_CMD, 510)
+            assert cs.clipboard.items.len() == before - 1
+
+            // Same guard for Timers on Windows.
+            let ts = test_launcher(ViewMode.Timers, true)
+            ts.platform = Platform.Windows
+            ts.visible = true
+            ts.live.timers = TimersState.demo(1000)
+            let t_before = ts.live.timers.items.len()
+            assert t_before >= 2
+            ts.live.timers.selected = 0
+            ts.selected = 0
+            app_handle_key(mut ts, mut vs, host, KEY_BACKSPACE, MOD_CMD | MOD_REPEAT, 600)
+            assert ts.live.timers.items.len() == t_before
+            app_handle_key(mut ts, mut vs, host, KEY_BACKSPACE, MOD_CMD, 610)
+            assert ts.live.timers.items.len() == t_before - 1
         }
     }
 }

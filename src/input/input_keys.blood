@@ -2,6 +2,9 @@
 /// menu, the ⌘C/⌘⇧C copy chords, Camera keys, Tab, per-mode navigation, and typed characters.
 namespace switchblade
 
+/// Matches `UI_MOD_REPEAT` in `libs/ui/win/compat/ui_host_abi.h` (held-key auto-repeat).
+priv const MOD_REPEAT: u32 = 16
+
 priv fn app_handle_camera_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, cmd: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if key == KEY_ESCAPE {
         app_back_to_root(mut st, mut vs, host)
@@ -342,15 +345,16 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
     }
 }
 
-priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, m: KeyMods, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, m: KeyMods, is_repeat: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let win = st.platform.is_windows()
-    if (!win || st.query.len() == 0) && m.cmd && !m.shift && !m.ctrl && root_selected_running_app(st) is .Some(row_i) {
+    let win_fresh = !win || !is_repeat
+    if (!win || (st.query.len() == 0 && !is_repeat)) && m.cmd && !m.shift && !m.ctrl && root_selected_running_app(st) is .Some(row_i) {
         let act = if m.alt { RowActionKind.ForceQuitApp } else { RowActionKind.QuitApp }
         app_exec_root_action(mut st, mut vs, host, row_i, act, now_ns)
     } else if !win && m.ctrl && !m.cmd && !m.alt && !m.shift && root_can_hide_chord(st) {
         let row_i = st.selected
         app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.HideItem, now_ns)
-    } else if m.cmd && !m.alt && !m.ctrl && st.query.len() == 0 && (st.mode is ViewMode.Clipboard || st.mode is ViewMode.Snippets || st.mode is ViewMode.Quicklinks || st.mode is ViewMode.Processes || st.mode is ViewMode.CalcHistory) {
+    } else if win_fresh && m.cmd && !m.alt && !m.ctrl && st.query.len() == 0 && (st.mode is ViewMode.Clipboard || st.mode is ViewMode.Snippets || st.mode is ViewMode.Quicklinks || st.mode is ViewMode.Processes || st.mode is ViewMode.CalcHistory) {
         match st.mode {
             ViewMode.Clipboard => app_exec_clip_action(mut st, host, RowActionKind.DeleteClip, now_ns)
             ViewMode.Snippets => app_exec_snippet_action(mut st, host, RowActionKind.DeleteSnippet, now_ns)
@@ -444,8 +448,8 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ()
     } else if key == KEY_ESCAPE {
         app_handle_escape(mut st, mut vs, host, now_ns)
-    } else if key == KEY_BACKSPACE && !(m.cmd && st.mode is ViewMode.Timers && st.query.len() == 0) {
-        app_handle_backspace(mut st, mut vs, host, m, now_ns)
+    } else if key == KEY_BACKSPACE && !(m.cmd && st.mode is ViewMode.Timers && st.query.len() == 0 && !(st.platform.is_windows() && (mods & MOD_REPEAT) != 0)) {
+        app_handle_backspace(mut st, mut vs, host, m, (mods & MOD_REPEAT) != 0, now_ns)
     } else {
         app_handle_mode_nav(mut st, mut vs, host, key, m, now_ns)
     }

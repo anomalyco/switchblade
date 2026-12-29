@@ -670,8 +670,6 @@ typedef struct WinShell {
     size_t            icon_imgs_cap;
     IconRun          *icon_fallback;
     size_t            icon_fallback_cap;
-    QuadInst         *frost_quads;
-    size_t            frost_quads_cap;
     uint32_t          post_image_slot;
     bool              has_glass;
     GlassKnobs        glass;
@@ -3454,7 +3452,6 @@ static void destroy_shell(WinShell *s, bool save_png) {
     }
     free(s->icon_imgs);
     free(s->icon_fallback);
-    free(s->frost_quads);
     free(s->icon_runs);
     free(s->icon_text);
     free(s->icon_clips);
@@ -5698,7 +5695,7 @@ uint64_t blood_ui_present_frame(
     if (eff_runs == runs && runs && eff_rn > 0u) {
         bool dirty_face = false;
         for (uint32_t i = 0u; i < eff_rn; i++) {
-            if (runs[i].face > UI_FACE_TABULAR_MONO && runs[i].face < UI_FACE_USER) { dirty_face = true; break; }
+            if (runs[i].face > UI_FACE_TABULAR_LIGHT && runs[i].face < UI_FACE_USER) { dirty_face = true; break; }
         }
         if (dirty_face) {
             TextRun *nr = (TextRun *)win_ensure_buf(s->icon_runs, &s->icon_runs_cap, (size_t)eff_rn, sizeof(TextRun));
@@ -5742,50 +5739,6 @@ uint64_t blood_ui_present_frame(
         );
     } else if (!offscreen_only && !want_caption) {
         s->cap_frame.valid = false;
-    }
-    // Lower Switchblade's directional scroll-edge QUAD_FROST veils (flags bits 8/9: 0x100 down,
-    // 0x200 up) into smooth vertical QUAD_GRADIENT fades tinted with the active panel fill until
-    // D3D12 adds a per-quad Gaussian frost pass.
-    if (s->has_glass && eff_quads && eff_qn > 0u) {
-        bool has_edge_frost = false;
-        for (uint32_t i = 0u; i < eff_qn; i++) {
-            const QuadInst *q = &eff_quads[i];
-            if (q->kind == 0u && (q->flags & 16u) != 0u && (q->flags & 0x300u) != 0u) {
-                has_edge_frost = true;
-                break;
-            }
-        }
-        if (has_edge_frost) {
-            QuadInst *fq = (QuadInst *)win_ensure_buf(s->frost_quads, &s->frost_quads_cap, (size_t)eff_qn, sizeof(QuadInst));
-            if (fq) {
-                s->frost_quads = fq;
-                memcpy(fq, eff_quads, (size_t)eff_qn * sizeof(QuadInst));
-                uint32_t rgb = s->glass.tint_rgb;
-                float lr = ui_win_srgb_to_lin((uint8_t)((rgb >> 16) & 0xFFu));
-                float lg = ui_win_srgb_to_lin((uint8_t)((rgb >> 8) & 0xFFu));
-                float lb = ui_win_srgb_to_lin((uint8_t)(rgb & 0xFFu));
-                for (uint32_t i = 0u; i < eff_qn; i++) {
-                    QuadInst *q = &fq[i];
-                    if (q->kind != 0u || (q->flags & 16u) == 0u || (q->flags & 0x300u) == 0u) continue;
-                    uint16_t bbits[4];
-                    memcpy(bbits, &q->border, sizeof(bbits));
-                    float strength = ui_f16_bits_to_f32(bbits[3]);
-                    if (!(strength > 0.004f && isfinite(strength))) continue;
-                    if (strength > 1.0f) strength = 1.0f;
-                    float a = strength * 0.96f;
-                    blood_f16x4 clear_c = ui_f16x4(0.0f, 0.0f, 0.0f, 0.0f);
-                    blood_f16x4 solid_c = ui_f16x4(lr * a, lg * a, lb * a, a);
-                    bool down = (q->flags & 0x100u) != 0u;
-                    q->kind = 5u; // QUAD_GRADIENT
-                    q->flags &= ~(16u | 0x300u);
-                    q->fill = down ? clear_c : solid_c;
-                    q->second_ink = down ? solid_c : clear_c;
-                    q->border = ui_f16x4(0.0f, 0.0f, 0.0f, 0.0f);
-                    q->shadow = ui_f16x4(1.0f, 0.0f, 0.0f, 0.0f); // vertical
-                }
-                eff_quads = fq;
-            }
-        }
     }
     s->in_present = true;
     uint64_t us = ui_gpu_render(
