@@ -1861,6 +1861,19 @@ static NSWindowLevel ns_window_level(uint64_t level) {
     }
 }
 
+// Non-overlay panels omit Stationary: on macOS 27, a hidden panel with Stationary
+// that ends up assigned to one Space stays there on orderFrontRegardless instead
+// of rejoining the active Space. Overlay HUDs keep Stationary and ignore cycling.
+static NSWindowCollectionBehavior panel_collection_behavior(bool is_overlay) {
+    NSWindowCollectionBehavior cb = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                    NSWindowCollectionBehaviorFullScreenAuxiliary;
+    if (is_overlay) {
+        cb |= NSWindowCollectionBehaviorStationary |
+              NSWindowCollectionBehaviorIgnoresCycle;
+    }
+    return cb;
+}
+
 static int cmp_u64(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
     return (x > y) - (x < y);
@@ -1978,12 +1991,9 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
             panel.allowsKey = !s->no_key;
             panel.level = NSFloatingWindowLevel;
             panel.hidesOnDeactivate = NO;
-            panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                                       NSWindowCollectionBehaviorFullScreenAuxiliary |
-                                       NSWindowCollectionBehaviorStationary;
+            panel.collectionBehavior = panel_collection_behavior(s->is_overlay);
             if (s->is_overlay) {
                 panel.level = NSStatusWindowLevel;
-                panel.collectionBehavior |= NSWindowCollectionBehaviorIgnoresCycle;
                 panel.canHide = NO;
                 panel.hasShadow = NO;
                 panel.animationBehavior = NSWindowAnimationBehaviorNone;
@@ -2195,19 +2205,35 @@ bool ui_shell_test_panel_level_behavior(void) {
             NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskFullSizeContentView;
         NSRect r = NSMakeRect(0, 0, 240, 160);
         @try {
-            // Launcher panel: CanJoinAllSpaces | FullScreenAuxiliary | Stationary | IgnoresCycle.
+            // Non-overlay panel starts with CanJoinAllSpaces | FullScreenAuxiliary and no Stationary.
             UiPanel *panel = [[UiPanel alloc] initWithContentRect:r styleMask:pmask
                                                           backing:NSBackingStoreBuffered defer:YES];
             panel.releasedWhenClosed = NO;
             panel.floatingPanel = YES;
             panel.hidesOnDeactivate = NO;
-            panel.level = NSStatusWindowLevel;
-            const NSWindowCollectionBehavior launcher =
+            panel.level = NSFloatingWindowLevel;
+            const NSWindowCollectionBehavior base_panel =
                 NSWindowCollectionBehaviorCanJoinAllSpaces |
-                NSWindowCollectionBehaviorFullScreenAuxiliary |
-                NSWindowCollectionBehaviorStationary |
-                NSWindowCollectionBehaviorIgnoresCycle;
-            panel.collectionBehavior = launcher;
+                NSWindowCollectionBehaviorFullScreenAuxiliary;
+            panel.collectionBehavior = panel_collection_behavior(false);
+            if (panel.collectionBehavior != base_panel ||
+                (panel.collectionBehavior & NSWindowCollectionBehaviorStationary) != 0) {
+                return false;
+            }
+            // Raising to status level must not alter collectionBehavior.
+            panel.level = NSStatusWindowLevel;
+            if (panel.collectionBehavior != base_panel) {
+                return false;
+            }
+
+            // Launcher panel adds IgnoresCycle on attach and still omits Stationary.
+            const NSWindowCollectionBehavior launcher =
+                base_panel | NSWindowCollectionBehaviorIgnoresCycle;
+            panel.collectionBehavior |= NSWindowCollectionBehaviorIgnoresCycle;
+            if (panel.collectionBehavior != launcher ||
+                (panel.collectionBehavior & NSWindowCollectionBehaviorStationary) != 0) {
+                return false;
+            }
             MacShell s = {0};
             s.is_panel = true;
             s.window = panel;
@@ -2225,6 +2251,17 @@ bool ui_shell_test_panel_level_behavior(void) {
             }
             apply_window_level(&s, UI_WINDOW_LEVEL_STATUS);
             if (panel.level != NSStatusWindowLevel || panel.collectionBehavior != launcher ||
+                (panel.collectionBehavior & (NSWindowCollectionBehaviorStationary | managed)) != 0 ||
+                s.has_saved_panel_behavior) {
+                return false;
+            }
+
+            // Plain non-overlay panel also round-trips NORMAL -> FLOATING without Stationary.
+            panel.collectionBehavior = panel_collection_behavior(false);
+            apply_window_level(&s, UI_WINDOW_LEVEL_NORMAL);
+            apply_window_level(&s, UI_WINDOW_LEVEL_FLOATING);
+            if (panel.level != NSFloatingWindowLevel || panel.collectionBehavior != base_panel ||
+                (panel.collectionBehavior & (NSWindowCollectionBehaviorStationary | managed)) != 0 ||
                 s.has_saved_panel_behavior) {
                 return false;
             }
@@ -2245,14 +2282,20 @@ bool ui_shell_test_panel_level_behavior(void) {
                 return false;
             }
 
-            // Overlay HUD panels keep their collectionBehavior untouched.
+            // Overlay HUD panels keep Stationary | IgnoresCycle and stay untouched across level changes.
+            const NSWindowCollectionBehavior overlay =
+                base_panel | NSWindowCollectionBehaviorStationary |
+                NSWindowCollectionBehaviorIgnoresCycle;
             MacShell ov = {0};
             ov.is_panel = true;
             ov.is_overlay = true;
             ov.window = panel;
-            panel.collectionBehavior = launcher;
+            panel.collectionBehavior = panel_collection_behavior(true);
+            if (panel.collectionBehavior != overlay) {
+                return false;
+            }
             apply_window_level(&ov, UI_WINDOW_LEVEL_NORMAL);
-            if (panel.level != NSNormalWindowLevel || panel.collectionBehavior != launcher ||
+            if (panel.level != NSNormalWindowLevel || panel.collectionBehavior != overlay ||
                 ov.has_saved_panel_behavior) {
                 return false;
             }
