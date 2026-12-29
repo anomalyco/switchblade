@@ -3,6 +3,20 @@
 /// `SPLIT_DETAIL_X .. PANEL_W - SPINE_X` detail column).
 namespace switchblade
 
+/// Feather the ends of the hairline into the header and footer without blurring the preview.
+@budget(max_heap_allocs: 0)
+priv fn view_emit_split_divider(mut vs: LauncherViewState, top: f32, clip: ui.Rect) {
+    let rule = ui.Rect.new(CLIP_SPLIT_X, top, RULE_W, LIST_BOTTOM - top)
+    let feather = std.num.min(ROW_H, rule.h * 0.5)
+    let (head, rest) = rule.split_top(feather, 0.0)
+    let (stem, foot) = rest.split_top(rest.h - feather, 0.0)
+    let ink = view_glass_themed(vs.th, GlassTone.Hairline)
+    let clear = ui.Color.clear()
+    view_gradient(mut vs, head, clip, LAYER_BASE, 0.0, clear, ink, true, 0.0, 0.0)
+    view_fill(mut vs, stem, clip, 0.0, ink)
+    view_gradient(mut vs, foot, clip, LAYER_BASE, 0.0, ink, clear, true, 0.0, 0.0)
+}
+
 /// Shared left-column split-pane list frame: vertical divider rule at `CLIP_SPLIT_X`, scroll clip
 /// `0 .. CLIP_SPLIT_X - 4.0`, optional section headers, row selection/hover pills (`SPLIT_ROW_W`),
 /// per-row content callback, and overlay scrollbar at `CLIP_SPLIT_X - SCROLLBAR_X_INSET`.
@@ -17,15 +31,15 @@ priv fn view_emit_split_frame(
     full_clip: ui.Rect,
     draw_row: (mut LauncherViewState, u64, f32, bool, ui.Rect) -> (),
 ) {
-    view_rule(mut vs, ui.Rect { x: CLIP_SPLIT_X, y: lv.top, w: RULE_W, h: LIST_BOTTOM - lv.top }, full_clip, view_glass_themed(vs.th, GlassTone.Hairline))
-    let list_clip = lv.clip(scroll_y, 0.0, CLIP_SPLIT_X - 4.0)
+    view_emit_split_divider(mut vs, lv.top, full_clip)
+    let list_clip = lv.ink_clip(vs, scroll_y, CLIP_SPLIT_X - 4.0)
     for s: u64 in 0..lv.sections.len() {
         let hy = lv.header_y(scroll_y, s)
         if hy + SECTION_HEADER_H > list_clip.y && hy < list_clip.bottom() {
             view_text(mut vs, ui.Rect { x: SPINE_X, y: hy + 5.0, w: SPLIT_CONTENT_RIGHT - SPINE_X, h: 16.0 }, list_clip, lv.sections[s].title, size: TYPE_CHIP, weight: 1, ink: Ink.Faint)
         }
     }
-    for row_i: u64 in lv.first_row(scroll_y)..lv.end_row(scroll_y) {
+    for row_i: u64 in lv.first_painted_row(scroll_y, list_clip)..lv.end_row(scroll_y) {
         let ry = lv.row_y(scroll_y, row_i)
         let is_sel = row_i == selected
         view_emit_row_frame(mut vs, glass, ry, list_clip, row: row_i, selected: is_sel, actions_open: actions_open, w: SPLIT_ROW_W)

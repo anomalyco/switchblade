@@ -316,6 +316,44 @@ test "plugin_rebuild_flat, plugin_primary_action, and build_plugin_actions" {
     assert ps.flat_items.len() == 2
 }
 
+test "split plugin rows blur into search without covering the detail or fading the first row at rest" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Plugin, true)
+        st.live.plugin = plugin_demo_state()
+        for i: u64 in 0..16 {
+            st.live.plugin.flat_items.push(plugin.ListItem { id: "story-$i", title: "Story $i" })
+        }
+        let vp = plugin_list_viewport(st.live.plugin)
+        assert vp.overflows()
+        let opts = FrameOptions { mode: ViewMode.Plugin, headless: true }
+        let vs = LauncherViewState.new()
+        render_launcher(mut vs, st, opts, 1_000_000_000, 1_000_000_000)
+        let lower = false
+        for q in vs.buffers.quads {
+            assert q.flags != (LAYER_OV_FROST_UP | ui.QUAD_FROST)
+            if q.flags == (LAYER_OV_FROST_DOWN | ui.QUAD_FROST) { lower = true }
+        }
+        assert lower
+        assert vp.hit(vp.top + 1.0, 0.0) == Option<u64>.Some(0)
+
+        // The first story is out of the hit area, but still supplies ink for the blur.
+        st.scroll_y = ROW_H + 4.0
+        st.selected = 3
+        assert vp.hit(vp.top + 1.0, st.scroll_y) == Option<u64>.Some(1)
+        render_launcher(mut vs, st, opts, 1_016_000_000, 1_000_000_000)
+        let upper = false
+        for q in vs.buffers.quads {
+            if q.flags != (LAYER_OV_FROST_UP | ui.QUAD_FROST) { continue }
+            let r = std.simd.f32x4.to_array(q.rect)
+            assert r[1] < HEADER_PILL_Y && r[1] + r[3] == vp.top + SCROLL_CHROME_FEATHER
+            assert r[0] + r[2] < CLIP_SPLIT_X
+            upper = true
+        }
+        assert upper
+        assert bytes_into_str(vs.text).contains("Pure-Blood WebAssembly Sandbox")
+    }
+}
+
 test "ViewMode.Plugin renders empty, list, grid, detail, masked-secret form, and trap screens" {
     provide { std.sys.Host, AppTest } {
         let host = HostHandle { raw: 0 }

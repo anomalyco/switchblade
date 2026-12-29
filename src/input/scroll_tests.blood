@@ -422,6 +422,31 @@ test "app_handle_scroll updates vs.hover_row immediately when the pointer is ins
     assert vs.hover_row == Option<u64>.Some(1)
 }
 
+// Header controls below a search field need their own short blur, clear of both the search and the filters.
+test "Clipboard keeps a short top fade under its filters and a divider with two soft ends" {
+    let vs = LauncherViewState.new()
+    vs.mode_search = .Some(ui.Rect.new(MODE_SEARCH_X, 11.0, 240.0, 34.0))
+    let lv = clip_list_viewport(32)
+    let panel = ui.Rect.new(0.0, 0.0, PANEL_W, PANEL_H)
+    let sy = ROW_H * 2.0
+    let rows = lv.ink_clip(vs, sy, CLIP_SPLIT_X)
+    assert rows.y == lv.top - SCROLL_FRINGE
+    view_emit_list_edge_blur(mut vs, lv, CLIP_SPLIT_X - SCROLLBAR_X_INSET, sy, panel)
+    let band = std.simd.f32x4.to_array(vs.buffers.quads[1].rect)
+    assert band[1] == rows.y && band[3] == 2.0 * SCROLL_FRINGE
+
+    vs.buffers.clear()
+    view_emit_split_divider(mut vs, lv.top, panel)
+    assert vs.buffers.quads.len() == 3
+    let head = vs.buffers.quads[0]
+    let foot = vs.buffers.quads[2]
+    assert head.kind == ui.QUAD_GRADIENT && foot.kind == ui.QUAD_GRADIENT
+    assert std.simd.f16x4.to_array(head.fill)[3].to_f32() == 0.0
+    assert std.simd.f16x4.to_array(foot.second_ink)[3].to_f32() == 0.0
+    let alpha = std.simd.f16x4.to_array(head.second_ink)[3].to_f32()
+    assert alpha > 0.0 && std.simd.f16x4.to_array(foot.fill)[3].to_f32() == alpha
+}
+
 test "Scroll blur uses separate overlay bands without setting the indexed clip flag" {
     let vs = LauncherViewState.new()
     let lv = ListViewport { top: LIST_TOP, h: LIST_BOTTOM - LIST_TOP, row_h: ROOT_ROW_H, count: 40 }

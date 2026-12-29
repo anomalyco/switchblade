@@ -272,9 +272,9 @@ priv fn plugin_render_list(
         }
     } else {
         let vp = plugin_list_viewport(ps)
-        let list_clip = vp.clip(scroll_y, 0.0, PANEL_W)
+        let list_clip = vp.ink_clip(vs, scroll_y, PANEL_W)
         let right_x = PANEL_W - ROW_PILL_X
-        for row_i: u64 in vp.first_row(scroll_y)..vp.end_row(scroll_y) {
+        for row_i: u64 in vp.first_painted_row(scroll_y, list_clip)..vp.end_row(scroll_y) {
             let ry = vp.row_y(scroll_y, row_i)
             let is_sel = row_i == selected
             view_emit_row_frame(mut vs, glass, ry, list_clip, row: row_i, selected: is_sel, actions_open: actions_open, w: ROW_PILL_W)
@@ -307,7 +307,7 @@ priv fn plugin_render_grid(
     } else {
         let cols = plugin_grid_cols(gv.columns)
         let vp = plugin_list_viewport(ps)
-        let grid_clip = vp.clip(scroll_y, 0.0, PANEL_W)
+        let grid_clip = vp.ink_clip(vs, scroll_y, PANEL_W)
         for i: u64 in 0..cnt {
             let r = plugin_grid_tile_rect(cols, i, scroll_y)
             if r.bottom() < grid_clip.y || r.y > grid_clip.bottom() { continue }

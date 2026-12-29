@@ -297,6 +297,7 @@ pub fn ListViewport.hit(v: ListViewport, py: f32, y: f32) -> Option<u64> {
     }
 }
 
+priv const SCROLL_PANEL_INSET: f32 = 2.0
 priv const SCROLL_FRINGE: f32 = 8.0
 priv const SCROLL_CHROME_FEATHER: f32 = 14.0
 priv const SCROLL_BOTTOM_BAND: f32 = 20.0
@@ -327,9 +328,33 @@ pub fn ListViewport.clip(v: ListViewport, y: f32, x: f32, w: f32) -> ui.Rect {
     let lift = if full && bottom == LIST_BOTTOM {
         std.num.clamp(SCROLL_FADE_TOP - snap_scroll_y(y), SCROLL_FRINGE, SCROLL_FADE_TOP)
     } else { SCROLL_FRINGE }
-    let y0 = if v.top == LIST_TOP && full { 2.0 + SCROLL_FRINGE } else { v.top - lift }
+    let y0 = if v.top == LIST_TOP && full { SCROLL_PANEL_INSET + SCROLL_FRINGE } else { v.top - lift }
     let y1 = if !full { PANEL_H } else if bottom == LIST_BOTTOM { FOOTER_CAP_Y } else { bottom }
     ui.Rect.new(x, y0, w, y1 - y0)
+}
+
+/// A single search field leaves room for the entire fade. A second row of controls
+/// (for example Clipboard filters) needs the short, inset treatment instead.
+@budget(max_heap_allocs: 0)
+priv fn ListViewport.under_search(v: ListViewport, vs: LauncherViewState) -> bool {
+    if v.top == LIST_TOP { return true }
+    let .Some(field) = vs.mode_search else { return false }
+    v.top - field.bottom() <= SCROLL_FADE_TOP
+}
+
+/// Keep the source row alive until its last pixels have passed through the search blur.
+/// Hit testing and keyboard reveal continue to use the actual viewport.
+@budget(max_heap_allocs: 0)
+pub fn ListViewport.ink_clip(v: ListViewport, vs: LauncherViewState, y: f32, w: f32) -> ui.Rect {
+    let clip = v.clip(y, 0.0, w)
+    if !v.under_search(vs) || !v.overflows() { return clip }
+    let top = v.top - SCROLL_FADE_TOP
+    ui.Rect.new(clip.x, top, clip.w, clip.bottom() - top)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ListViewport.first_painted_row(v: ListViewport, y: f32, clip: ui.Rect) -> u64 {
+    v.first_row(y - (v.top - clip.y))
 }
 
 @derive(Copy)
@@ -455,8 +480,9 @@ priv fn view_emit_list_edge_blur(mut vs: LauncherViewState, v: ListViewport, tra
     if sy > 0.0 {
         let t = clamp_unit(sy / 20.0)
         let strength = t * t * (3.0 - 2.0 * t)
-        let top_y = if v.top == LIST_TOP { rows.y - SCROLL_FRINGE } else { v.top - SCROLL_FRINGE }
-        let top_h = if v.top == LIST_TOP { LIST_TOP + SCROLL_CHROME_FEATHER - top_y } else { SCROLL_FRINGE * 2.0 }
+        let search = v.under_search(vs)
+        let top_y = if search { SCROLL_PANEL_INSET } else { v.top - SCROLL_FRINGE }
+        let top_h = if search { v.top + SCROLL_CHROME_FEATHER - top_y } else { SCROLL_FRINGE * 2.0 }
         encode_frosted_quad(
             mut vs.buffers, ui.Rect { x: rows.x + 2.0, y: top_y, w: rows.w - 4.0, h: top_h }, clip,
             LAYER_OV_FROST_UP, 0.0, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, vs.fade * strength,

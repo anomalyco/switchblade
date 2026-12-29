@@ -402,14 +402,12 @@ priv fn view_emit_root_body(
     }
     let show_list = !compact || lv.count > 0
     if (show_list || has_widgets) && cur_h > HEADER_H + 4.0 {
-        let raw_clip = lv.clip(scroll_y, 0.0, PANEL_W)
-        // Feed the search blur through its entire fade, keeping source ink clear of the top rim.
-        let ink_top = std.num.max(raw_clip.y, LIST_TOP - SCROLL_FADE_TOP)
+        let raw_clip = lv.ink_clip(vs, scroll_y, PANEL_W)
         let clip_bot = if cur_h < PANEL_H - 0.5 {
             std.num.min(raw_clip.bottom(), std.num.min(LIST_BOTTOM, cur_h - 6.0))
         } else { raw_clip.bottom() }
-        let list_clip = ui.Rect.new(0.0, ink_top, PANEL_W, std.num.max(clip_bot - ink_top, 0.0))
-        if has_widgets && root_widget_y(scroll_y) + lv.leading_h > ink_top {
+        let list_clip = raw_clip.with_h(std.num.max(clip_bot - raw_clip.y, 0.0))
+        if has_widgets && root_widget_y(scroll_y) + lv.leading_h > list_clip.y {
             let strip_rule = show_list && lv.sections.len() == 0
             view_emit_widget_strip(mut vs, widgets, strip_sel, glass, WidgetStripOptions { y_override: root_widget_y(scroll_y), actions_open: actions.open, show_rule: strip_rule }, now_s, list_clip)
         }
@@ -439,7 +437,7 @@ priv fn view_emit_root_body(
                 view_emit_flip_sections(mut vs, lv, scroll_y, flip_f, list_clip)
                 view_emit_flip_rows(mut vs, st, rows, lv, glass, selected, strip_focused, scroll_y, flip_f, actions.open, show_cmd_held, opts.hide_row_types, list_clip)
             } else {
-                let vis0 = lv.first_row(scroll_y - (LIST_TOP - ink_top))
+                let vis0 = lv.first_painted_row(scroll_y, list_clip)
                 let vis1 = lv.end_row(scroll_y)
                 view_emit_list_sections(mut vs, lv, scroll_y, list_clip)
                 if !strip_focused {
