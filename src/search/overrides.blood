@@ -156,6 +156,8 @@ pub struct OverrideStore {
     pub files_in_search: bool = true
     /// The fiat code money converts to when a query names no target (`DC` row once changed from USD).
     pub default_currency: str = DEFAULT_CURRENCY
+    /// Default Fitzpatrick skin tone for emoji that support one (`ET` row once changed from Default).
+    pub emoji_skin_tone: EmojiSkinTone = EmojiSkinTone.Default
     /// Whether selecting a link in Clipboard fetches remote preview metadata (`LP` row; defaults to true).
     pub link_previews: bool = true
     pub link_previews_set: bool = false

@@ -376,7 +376,7 @@ priv fn build_root_rows_borrowed(
             }
             if emoji_sc && out.len() < limit {
                 for h in search_emojis(emojis, query, usage, ctx.now_s, limit - out.len()) {
-                    if out.len() < limit { out.push(row_from_emoji(emojis[h.emoji_idx])) }
+                    if out.len() < limit { out.push(row_from_emoji(emojis[h.emoji_idx], overrides.emoji_skin_tone)) }
                 }
             }
             return out

@@ -58,15 +58,16 @@ priv fn row_from_cmd_rc(cmds: Vec<SystemCmd>, id: CmdId, pinned: bool, rc: RankR
     }
 }
 
-priv fn row_from_emoji(e: EmojiEntry) -> DisplayRow {
+priv fn row_from_emoji(e: EmojiEntry, tone: EmojiSkinTone) -> DisplayRow {
+    let glyph = emoji_entry_glyph(e, tone)
     DisplayRow {
         kind: DisplayRowKind.Emoji,
         title: e.name.clone(),
         subtitle: emoji_category_name(e.category),
         kind_label: "Emoji",
-        copy_text: e.glyph.clone(),
+        copy_text: glyph.clone(),
         uri_key: emoji_usage_key(e.glyph),
-        emoji_glyph: e.glyph.clone(),
+        emoji_glyph: glyph,
     }
 }
 

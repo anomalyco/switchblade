@@ -1,6 +1,15 @@
 /// Personalization, summon chord and native icon settings.
 namespace switchblade
 
+priv fn app_step_emoji_skin_tone(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
+    st.overrides.emoji_skin_tone = st.overrides.emoji_skin_tone.step(forward)
+    save_override_store(st.home, st.overrides)
+    host_haptic(host, HapticKind.Alignment)
+    let sample = emoji_apply_skin_tone("👋", st.overrides.emoji_skin_tone)
+    app_set_toast(mut st, "Emoji skin tone: $sample ${st.overrides.emoji_skin_tone.label()}", now_ns)
+    st.dirty = true
+}
+
 priv fn app_settings_set_accent(mut st: LauncherState, host: HostHandle, acc: AccentPreset) needs { AppServices } {
     if acc != st.overrides.accent {
         st.overrides.accent = acc
