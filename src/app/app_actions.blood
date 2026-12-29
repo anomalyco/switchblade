@@ -352,9 +352,12 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ViewMode.Schedule => if !(st.live.schedule.status is ScheduleStatus.Ready && now_epoch_s() < st.live.schedule.fetched_s + 120) {
             app_request_schedule(mut st, host, ScheduleRequestOptions { allow_launch: true })
         }
-        ViewMode.Widgets => if st.demo {
-            if !st.weather.has_forecast { st.weather = WeatherState.demo_in(st.weather.units) }
-            if !(st.live.schedule.status is ScheduleStatus.Ready) { st.live.schedule = app_demo_schedule(st, now_epoch_s()) }
+        ViewMode.Widgets => {
+            app_plugin_sync_widgets(mut st, host)
+            if st.demo {
+                if !st.weather.has_forecast { st.weather = WeatherState.demo_in(st.weather.units) }
+                if !(st.live.schedule.status is ScheduleStatus.Ready) { st.live.schedule = app_demo_schedule(st, now_epoch_s()) }
+            }
         }
         ViewMode.Audio => app_audio_reload(mut st)
         ViewMode.Bluetooth => app_bluetooth_refresh(mut st, host, false)

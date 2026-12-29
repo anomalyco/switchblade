@@ -211,10 +211,10 @@ priv fn settings_state_viewport(st: LauncherState) -> ListViewport {
 }
 
 /// How many Root widgets are switched on, for the Widgets row.
-priv fn settings_widgets_label(config: WidgetConfig) -> str {
+priv fn settings_widgets_label(config: WidgetConfig, entries: Vec<PluginWidgetEntry>, overrides: OverrideStore) -> str {
     let n: u64 = 0
     for slot in config.slots {
-        if slot.enabled { n = n + 1 }
+        if slot.enabled && widget_slot_visible(slot, entries, overrides) { n = n + 1 }
     }
     if n == 0 { "Off" } else { "$n enabled" }
 }
@@ -390,7 +390,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         tabs: settings_sections_for(st.platform),
         tab: settings_effective_tab(st.panel.settings.tab, st.platform),
         filtering: !settings_query_is_blank(st.query),
-        widgets: settings_widgets_label(st.live.widgets_cfg),
+        widgets: settings_widgets_label(st.live.widgets_cfg, st.live.plugin_root.plugin_widgets, st.overrides),
         appearance: st.overrides.appearance.label(),
         accent: st.overrides.accent,
         app_icon: icon_slug.clone(),

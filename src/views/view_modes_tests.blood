@@ -444,15 +444,17 @@ test "Widget ink settles in place and switch reversals stay continuous" {
         view_emit_widget_strip(mut vs, cards, .None, GlassConfig {}, WidgetStripOptions {}, 0, vt_full())
     }
     assert !vs.any_active && vt_rect(vs.buffers.quads[0].rect) == anchor
-    assert widget_switch_progress(mut vs, 0, .Weather, false) == 0.0
-    assert widget_switch_progress(mut vs, 0, .Weather, true) == 0.0
+    assert widget_switch_progress(mut vs, 0, .Weather, "", false) == 0.0
+    assert widget_switch_progress(mut vs, 0, .Weather, "", true) == 0.0
     vs.widget_motion.time = 1.12
-    let p = widget_switch_progress(mut vs, 0, .Weather, true)
+    let p = widget_switch_progress(mut vs, 0, .Weather, "", true)
     assert p > 0.4 && p < 1.0
-    assert widget_switch_progress(mut vs, 0, .Weather, false) == p
-    assert widget_switch_progress(mut vs, 0, .Timer, true) == 1.0
+    assert widget_switch_progress(mut vs, 0, .Weather, "", false) == p
+    assert widget_switch_progress(mut vs, 0, .Timer, "", true) == 1.0
+    assert widget_switch_progress(mut vs, 8, .Plugin, "a/one", false) == 0.0
+    assert widget_switch_progress(mut vs, 8, .Plugin, "b/two", true) == 1.0
     vs.frame_snap = true
-    assert widget_switch_progress(mut vs, 0, .Timer, false) == 0.0
+    assert widget_switch_progress(mut vs, 0, .Timer, "", false) == 0.0
     vs.settle_motion()
     assert !vs.widget_motion.ready
 }
