@@ -416,7 +416,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                 }
                 if st.platform.is_linux() {
                     out.retain(|a: RowAction| -> bool {
-                        !(a.kind is RowActionKind.OpenWith | RowActionKind.QuickLook | RowActionKind.UninstallApp | RowActionKind.ConfigureHotkey | RowActionKind.ClearHotkey)
+                        !(a.kind is RowActionKind.OpenWith | RowActionKind.QuickLook | RowActionKind.UninstallApp)
                     })
                     for i: u64 in 0..out.len() {
                         if out[i].kind is RowActionKind.RevealInFinder {

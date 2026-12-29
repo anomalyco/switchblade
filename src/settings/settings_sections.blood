@@ -28,7 +28,7 @@ priv fn SettingsSection.meta(s: SettingsSection) -> SettingSectionMeta {
         .Appearance => SettingSectionMeta { section: .Appearance, support: .All, slug: "appearance", title: "Appearance" }
         .General => SettingSectionMeta { section: .General, support: .All, slug: "general", title: "General" }
         .Search => SettingSectionMeta { section: .Search, support: .All, slug: "search", title: "Search" }
-        .Hotkeys => SettingSectionMeta { section: .Hotkeys, support: .MacAndWindows, slug: "hotkeys", title: "Hotkeys" }
+        .Hotkeys => SettingSectionMeta { section: .Hotkeys, support: .All, slug: "hotkeys", title: "Hotkeys" }
         .Clipboard => SettingSectionMeta { section: .Clipboard, support: .All, slug: "clipboard", title: "Clipboard" }
         .Extensions => SettingSectionMeta { section: .Extensions, support: .All, slug: "extensions", title: "Extensions" }
         .OpenCode => SettingSectionMeta { section: .OpenCode, support: .All, slug: "opencode", title: "OpenCode" }

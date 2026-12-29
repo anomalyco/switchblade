@@ -230,14 +230,17 @@ test "a click on a hotkey row opens its recorder, and the footer's Change Hotkey
     }
 }
 
-test "Linux shows no Hotkeys tab, no custom hotkey rows and no Summon Hotkey conflict" {
+test "Linux shows the Hotkeys tab and custom hotkey rows without a Summon Hotkey conflict" {
     let st = hk_launcher()
     st.platform = Platform.Linux
     st.overrides.hotkeys.push(hk("cmd:emoji", 49, MOD_ALT, "⌥Space"))
-    assert settings_sections_for(Platform.Linux).len() == 8
-    for sec in settings_sections_for(Platform.Linux) { assert sec != SettingsSection.Hotkeys }
-    assert settings_hotkey_rows(st).len() == 0 && settings_summon_conflict(st) == ""
-    assert settings_effective_tab(SettingsSection.Hotkeys, Platform.Linux) == SettingsSection.General
+    let secs = settings_sections_for(Platform.Linux)
+    assert secs.len() == 9 && secs[3] == SettingsSection.Hotkeys
+    let rows = settings_hotkey_rows(st)
+    assert rows.len() == 3 && rows.any(|r: HotkeyListRow| -> bool { r.key == "cmd:emoji" && r.conflict == "" })
+    assert hotkey_item_title(st.catalog.cmds, "app:/usr/share/applications/org.gnome.Calculator.desktop") == "org.gnome.Calculator"
+    assert settings_summon_conflict(st) == ""
+    assert settings_effective_tab(SettingsSection.Hotkeys, Platform.Linux) == SettingsSection.Hotkeys
 }
 
 test "Windows Hotkeys switches chords without Spotlight and keeps the old binding on a custom collision" {

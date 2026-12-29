@@ -574,8 +574,6 @@ uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) { (void)host
 uint64_t switchblade_mac_set_menu_bar_visible(uint64_t host, uint64_t visible) { (void)host; (void)visible; return 1; }
 uint64_t switchblade_mac_set_menu_bar_title(uint64_t host, const uint8_t *title, uint64_t title_len) { (void)host; (void)title; (void)title_len; return 1; }
 uint64_t switchblade_mac_set_menu_bar_meeting(uint64_t host, const uint8_t *line, uint64_t line_len) { (void)host; (void)line; (void)line_len; return 1; }
-uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) { (void)host;(void)id;(void)key_code;(void)mods; return 1; }
-uint64_t blood_ui_unregister_hotkey(uint64_t host, uint64_t id) { (void)host;(void)id; return 1; }
 uint64_t switchblade_mac_should_reduce_motion(void) { return os_lin_should_reduce_motion(); }
 
 bool os_lin_mkdir_p_0700(const char *dir) {
@@ -736,7 +734,7 @@ uint64_t switchblade_mac_snippets_sync(uint64_t h, const uint8_t *t, uint64_t tl
 uint64_t switchblade_mac_snippets_pending(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_snippets_take(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
 uint64_t switchblade_mac_snippets_apply(uint64_t h, const uint8_t *t, uint64_t tl, uint64_t cb) { (void)h;(void)t;(void)tl;(void)cb; return 0; }
-uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled) { (void)host; (void)enabled; return 0; }
+uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled);
 uint64_t switchblade_mac_set_summon_keys(uint64_t h, uint64_t k, uint64_t m) { (void)h;(void)k;(void)m; return 0; }
 uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t h, uint64_t e) { (void)h;(void)e; return 0; }
 uint64_t switchblade_mac_windows_request(uint64_t h) { (void)h; return 0; }

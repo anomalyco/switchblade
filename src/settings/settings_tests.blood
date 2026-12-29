@@ -512,7 +512,7 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.DefaultCurrency)
 
             let _ = tabs_snapshot(mut vs, st)
-            let clip_tab = vs.settings_tabs[3].hit
+            let clip_tab = vs.settings_tabs[4].hit
             st.selected = 1
             app_settings_click(mut st, mut vs, host, clip_tab.x + clip_tab.w * 0.5, clip_tab.y + clip_tab.h * 0.5, 180)
             assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 0

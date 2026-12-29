@@ -157,7 +157,7 @@ priv fn app_run_custom_hotkey(mut st: LauncherState, mut vs: LauncherViewState, 
 priv fn hotkey_item_title(cmds: Vec<SystemCmd>, key: str) -> str {
     if key.starts_with("app:") {
         let low = std.text.lower(key)
-        let end = if key.ends_with(".app") || low.ends_with(".exe") || low.ends_with(".lnk") { key.len() - 4 } else { key.len() }
+        let end = if key.ends_with(".app") || low.ends_with(".exe") || low.ends_with(".lnk") { key.len() - 4 } else if low.ends_with(".desktop") { key.len() - 8 } else { key.len() }
         let start: u64 = end
         while start > 4 && key.byte(start - 1) != '/' && key.byte(start - 1) != '\\' { start = start - 1 }
         if start == end { "Application" } else { key[start..end].clone() }
@@ -323,6 +323,7 @@ priv fn app_recorder_offer(mut st: LauncherState, owner: UserHotkey) {
 }
 
 priv fn app_recorder_reserved(st: LauncherState, kc: u32, mods: u32) -> bool {
+    if st.platform.is_linux() { return false }
     let summon = summon_user_hotkey(st.panel.active_hotkey_is_cmd)
     kc == summon.mac_keycode && mods == summon.mods
 }
@@ -338,7 +339,7 @@ priv fn app_finish_hotkey_registration(mut st: LauncherState, mut vs: LauncherVi
         st.overrides.hotkeys = original.clone()
         app_probe_hotkey_apps(mut st)
         app_suspend_custom_hotkeys(host)
-        let reason = if too_many { "Remove a shortcut first (limit $HOTKEY_CUSTOM_MAX)" } else if taken { "$display is in use by another app" } else { "Couldn’t save shortcuts" }
+        let reason = if too_many { "Remove a shortcut first (limit $HOTKEY_CUSTOM_MAX)" } else if taken { if st.platform.is_linux() { "Shortcut unavailable (in use, or no X11/GlobalShortcuts portal)" } else { "$display is in use by another app" } } else { "Couldn’t save shortcuts" }
         app_set_recorder_note(mut st, reason)
         return ()
     }
@@ -414,7 +415,7 @@ priv fn app_recorder_key(mut st: LauncherState, mut vs: LauncherViewState, host:
         } else { app_set_recorder_note(mut st, "No shortcut to remove") }
     } else {
         match hotkey_chord(mods, key, mac_keycode) {
-            HotkeyChord.NeedsModifier => app_set_recorder_note(mut st, if st.platform.is_windows() { "Add Ctrl, Alt, or Win" } else { "Add ⌘, ⌥, or ⌃ (F-keys work bare)" })
+            HotkeyChord.NeedsModifier => app_set_recorder_note(mut st, if st.platform.is_windows() { "Add Ctrl, Alt, or Win" } else if st.platform.is_linux() { "Add Ctrl, Alt, or Super (F-keys work bare)" } else { "Add ⌘, ⌥, or ⌃ (F-keys work bare)" })
             HotkeyChord.Unsupported => app_set_recorder_note(mut st, "Unsupported key for a shortcut")
             HotkeyChord.Reserved { label } => {
                 let note = if st.platform.is_windows() { "${shortcut_text(st.platform, label)} is reserved — try adding Shift or Alt" } else { "$label is reserved — try adding ⇧ or ⌥" }

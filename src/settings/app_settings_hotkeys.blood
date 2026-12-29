@@ -41,7 +41,7 @@ priv fn hotkey_list_rows(st: LauncherState) -> Vec<HotkeyListRow> {
             off: !app_hotkey_enabled(st, hk.key),
         })
     }
-    let summon = summon_user_hotkey(st.panel.active_hotkey_is_cmd)
+    let summon = if st.platform.is_linux() { UserHotkey { key: "", mac_keycode: 65535, mods: 0, label: "" } } else { summon_user_hotkey(st.panel.active_hotkey_is_cmd) }
     for i: u64 in 0..out.len() {
         out[i].conflict = hotkey_conflict_label(st.overrides.hotkeys, titles, i, summon)
     }
@@ -62,7 +62,6 @@ priv fn settings_summon_conflict(st: LauncherState) -> str {
 /// Filter across sections just like the fixed settings. Resolve conflicts before filtering
 /// so a hidden peer still owns its chord. Never include a bundle path in the search text.
 priv fn settings_hotkey_rows(st: LauncherState) -> Vec<HotkeyListRow> {
-    if st.platform.is_linux() { return [] }
     if settings_query_is_blank(st.query) {
         return if st.panel.settings.tab == SettingsSection.Hotkeys { hotkey_list_rows(st) } else { [] }
     }

@@ -75,7 +75,7 @@ priv fn push_list_bindings(mut out: Vec<RowAction>, st: LauncherState, b: ItemBi
     let aliases = st.mode is ViewMode.Settings && st.panel.settings.page is SettingsPage.Aliases { .. }
     let hotkeys = st.mode is ViewMode.Settings && !aliases
     let start = out.len()
-    let has_hotkey = b.hotkey is Option.Some && !st.platform.is_linux() && !(st.mode is ViewMode.Quicklinks)
+    let has_hotkey = b.hotkey is Option.Some && !(st.mode is ViewMode.Quicklinks)
     if !hotkeys && b.alias.len() > 0 {
         out.push(RowAction { shortcut: if aliases { "↵" } else { "" }, ..act_set_alias(true) })
     }
