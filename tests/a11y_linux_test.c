@@ -26,9 +26,14 @@ _Static_assert(offsetof(SbDBusError, name) == offsetof(DBusError, name), "SbDBus
 _Static_assert(offsetof(SbDBusError, message) == offsetof(DBusError, message), "SbDBusError.message");
 _Static_assert(sizeof(SbDBusMessageIter) == sizeof(DBusMessageIter), "SbDBusMessageIter size");
 _Static_assert(_Alignof(SbDBusMessageIter) == _Alignof(DBusMessageIter), "SbDBusMessageIter align");
+_Static_assert(sizeof(DBusDispatchStatus) == sizeof(int), "DBusDispatchStatus size");
+_Static_assert(SB_DBUS_DISPATCH_DATA_REMAINS == DBUS_DISPATCH_DATA_REMAINS, "DATA_REMAINS");
+_Static_assert(SB_DBUS_DISPATCH_COMPLETE == DBUS_DISPATCH_COMPLETE, "COMPLETE");
+_Static_assert(SB_DBUS_DISPATCH_NEED_MEMORY == DBUS_DISPATCH_NEED_MEMORY, "NEED_MEMORY");
 #endif
 
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -38,6 +43,9 @@ _Static_assert(_Alignof(SbDBusMessageIter) == _Alignof(DBusMessageIter), "SbDBus
 #include <time.h>
 #include <unistd.h>
 
+typedef void (*SbA11yTestPostDispatchFn)(const SbDBusApi *d, SbDBusConnection *atspi,
+                                         const char *last_method);
+void sb_a11y_test_set_post_dispatch(SbA11yTestPostDispatchFn fn);
 void sb_a11y_test_reset(const char *soname_override);
 bool sb_a11y_test_is_started(void);
 
@@ -305,6 +313,37 @@ static void record_signal(DBusMessage *m, SeenSignals *s) {
     }
 }
 
+// Regression hook for #337:
+//   1 = flush GetRole reply and wait until GetChildren is readable on the bus fd.
+//   2 = same as 1, then drain GetChildren into libdbus's internal buffer before poll().
+static atomic_int g_post_dispatch_mode = 0;
+static atomic_bool g_post_dispatch_triggered = false;
+static atomic_bool g_post_dispatch_queued = false;
+
+static void post_dispatch_wait_next(const SbDBusApi *d, SbDBusConnection *atspi,
+                                    const char *last_method) {
+    if (strcmp(last_method, "GetRole") != 0) return;
+    int mode = atomic_exchange(&g_post_dispatch_mode, 0);
+    if (mode == 0) return;
+    d->connection_flush(atspi);
+    int fd = -1;
+    if (!d->connection_get_unix_fd(atspi, &fd) || fd < 0) return;
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    int pr = 0;
+    do {
+        pr = poll(&pfd, 1, 1500);
+    } while (pr < 0 && errno == EINTR);
+    if (pr > 0 && (pfd.revents & POLLIN)) {
+        atomic_store(&g_post_dispatch_triggered, true);
+        if (mode == 2) {
+            (void)d->connection_read_write(atspi, 0);
+            if (d->connection_get_dispatch_status(atspi) == SB_DBUS_DISPATCH_DATA_REMAINS) {
+                atomic_store(&g_post_dispatch_queued, true);
+            }
+        }
+    }
+}
+
 static DBusMessage *call_sync(DBusConnection *c, const char *dest, const char *path,
                               const char *iface, const char *method) {
     DBusMessage *m = dbus_message_new_method_call(dest, path, iface, method);
@@ -509,19 +548,33 @@ static void test_live_dbus(void) {
         dbus_message_unref(r);
     }
     {
-        r = call_sync(mock, app_bus, SB_A11Y_ROOT_PATH, "org.a11y.atspi.Accessible", "GetRole");
-        dbus_uint32_t role = 0;
-        dbus_message_get_args(r, &err, DBUS_TYPE_UINT32, &role, DBUS_TYPE_INVALID);
-        CHECK(role == SB_ATSPI_ROLE_APPLICATION);
-        dbus_message_unref(r);
+        // Back-to-back GetRole -> GetChildren while the UI is idle (#337):
+        //   mode 1: GetChildren arrives on the socket right after GetRole is dispatched.
+        //   mode 2: GetChildren is already drained into libdbus's queue before poll().
+        sb_a11y_test_set_post_dispatch(post_dispatch_wait_next);
+        for (int mode = 1; mode <= 2; mode++) {
+            atomic_store(&g_post_dispatch_triggered, false);
+            atomic_store(&g_post_dispatch_queued, false);
+            atomic_store(&g_post_dispatch_mode, mode);
 
-        r = call_sync(mock, app_bus, SB_A11Y_ROOT_PATH, "org.a11y.atspi.Accessible", "GetChildren");
-        dbus_message_iter_init(r, &it);
-        dbus_message_iter_recurse(&it, &arr);
-        int kids = 0;
-        while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_STRUCT) { kids++; dbus_message_iter_next(&arr); }
-        CHECK(kids == 2); // 10 and 12
-        dbus_message_unref(r);
+            r = call_sync(mock, app_bus, SB_A11Y_ROOT_PATH, "org.a11y.atspi.Accessible", "GetRole");
+            dbus_uint32_t role = 0;
+            dbus_message_get_args(r, &err, DBUS_TYPE_UINT32, &role, DBUS_TYPE_INVALID);
+            CHECK(role == SB_ATSPI_ROLE_APPLICATION);
+            dbus_message_unref(r);
+
+            r = call_sync(mock, app_bus, SB_A11Y_ROOT_PATH, "org.a11y.atspi.Accessible", "GetChildren");
+            dbus_message_iter_init(r, &it);
+            dbus_message_iter_recurse(&it, &arr);
+            int kids = 0;
+            while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_STRUCT) { kids++; dbus_message_iter_next(&arr); }
+            CHECK(kids == 2); // 10 and 12
+            dbus_message_unref(r);
+
+            CHECK(atomic_load(&g_post_dispatch_triggered));
+            if (mode == 2) CHECK(atomic_load(&g_post_dispatch_queued));
+        }
+        sb_a11y_test_set_post_dispatch(NULL);
 
         r = call_sync(mock, app_bus, "/org/a11y/atspi/accessible/12", "org.a11y.atspi.Accessible", "GetState");
         dbus_message_iter_init(r, &it);

@@ -48,6 +48,11 @@ typedef struct SbDBusMessageIter {
 #define SB_DBUS_MESSAGE_TYPE_ERROR         3
 #define SB_DBUS_MESSAGE_TYPE_SIGNAL        4
 
+// Matches enum DBusDispatchStatus in <dbus/dbus-connection.h> (verified in tests).
+#define SB_DBUS_DISPATCH_DATA_REMAINS 0
+#define SB_DBUS_DISPATCH_COMPLETE     1
+#define SB_DBUS_DISPATCH_NEED_MEMORY  2
+
 #define SB_DBUS_TYPE_INVALID     ((int)'\0')
 #define SB_DBUS_TYPE_BOOLEAN     ((int)'b')
 #define SB_DBUS_TYPE_INT32       ((int)'i')
@@ -79,6 +84,7 @@ typedef struct SbDBusApi {
     sb_dbus_bool_t    (*connection_get_is_connected)(SbDBusConnection *conn);
     sb_dbus_bool_t    (*connection_get_unix_fd)(SbDBusConnection *conn, int *fd);
     sb_dbus_bool_t    (*connection_read_write)(SbDBusConnection *conn, int timeout_ms);
+    int               (*connection_get_dispatch_status)(SbDBusConnection *conn);
     sb_dbus_bool_t    (*connection_has_messages_to_send)(SbDBusConnection *conn);
     SbDBusMessage    *(*connection_pop_message)(SbDBusConnection *conn);
     sb_dbus_bool_t    (*connection_send)(SbDBusConnection *conn, SbDBusMessage *msg, uint32_t *serial);
@@ -143,6 +149,7 @@ static inline bool sb_dbus_load(SbDBusApi *api, const char *soname) {
     SB_BIND(connection_get_is_connected, "dbus_connection_get_is_connected");
     SB_BIND(connection_get_unix_fd, "dbus_connection_get_unix_fd");
     SB_BIND(connection_read_write, "dbus_connection_read_write");
+    SB_BIND(connection_get_dispatch_status, "dbus_connection_get_dispatch_status");
     SB_BIND(connection_has_messages_to_send, "dbus_connection_has_messages_to_send");
     SB_BIND(connection_pop_message, "dbus_connection_pop_message");
     SB_BIND(connection_send, "dbus_connection_send");

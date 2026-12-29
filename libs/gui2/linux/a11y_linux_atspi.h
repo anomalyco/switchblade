@@ -51,6 +51,12 @@ static SbA11yRuntime g_sb_a11y = {
     .wake_fd = -1,
 };
 
+#ifdef SB_A11Y_TEST_HOOK
+typedef void (*SbA11yTestPostDispatchFn)(const SbDBusApi *d, SbDBusConnection *atspi,
+                                         const char *last_method);
+static _Atomic(SbA11yTestPostDispatchFn) g_sb_a11y_test_post_dispatch = NULL;
+#endif
+
 static inline bool sb_a11y_env_disabled(void) {
     const char *no_at = getenv("NO_AT_BRIDGE");
     if (no_at && strcmp(no_at, "1") == 0) return true;
@@ -373,9 +379,21 @@ static void *sb_a11y_worker_main(void *arg) {
                 continue;
             }
             const char *uname = d->bus_get_unique_name(atspi);
+#ifdef SB_A11Y_TEST_HOOK
+            char last_method[64] = { 0 };
+#endif
             while ((m = d->connection_pop_message(atspi)) != NULL) {
                 int mt = d->message_get_type(m);
                 if (mt == SB_DBUS_MESSAGE_TYPE_METHOD_CALL && uname) {
+#ifdef SB_A11Y_TEST_HOOK
+                    const char *mem = d->message_get_member(m);
+                    if (mem) {
+                        size_t ml = strlen(mem);
+                        if (ml >= sizeof(last_method)) ml = sizeof(last_method) - 1u;
+                        memcpy(last_method, mem, ml);
+                        last_method[ml] = '\0';
+                    }
+#endif
                     SbA11yCtx ctx = { d, atspi, uname, desktop_bus, desktop_path, &live, &app_id, cur_host };
                     sb_a11y_dispatch_call(&ctx, m);
                 } else if (embed_serial != 0u && d->message_get_reply_serial(m) == embed_serial) {
@@ -395,9 +413,25 @@ static void *sb_a11y_worker_main(void *arg) {
                 }
                 d->message_unref(m);
             }
-            (void)d->connection_read_write(atspi, 0);
+#ifdef SB_A11Y_TEST_HOOK
+            if (last_method[0]) {
+                SbA11yTestPostDispatchFn hook = atomic_load(&g_sb_a11y_test_post_dispatch);
+                if (hook) hook(d, atspi, last_method);
+            }
+#endif
+            // Keep connection_read_write paired with the pop loop above; calling it
+            // here could drain the next request into libdbus right before poll().
+            // Pending replies are flushed on the next iteration via POLLOUT below.
         }
         if (just_embedded) continue;
+
+        // Never sleep in poll() while libdbus still holds buffered incoming data
+        // on either connection (e.g. queued in the transport loader or drained
+        // during an earlier I/O call).
+        if (d->connection_get_dispatch_status(sess) == SB_DBUS_DISPATCH_DATA_REMAINS ||
+            (atspi && d->connection_get_dispatch_status(atspi) == SB_DBUS_DISPATCH_DATA_REMAINS)) {
+            continue;
+        }
 
         // Wait on wake eventfd + active D-Bus socket fds.
         struct pollfd pfds[3];
@@ -562,7 +596,11 @@ static inline uint64_t sb_a11y_linux_announce(
 }
 
 #ifdef SB_A11Y_TEST_HOOK
+void sb_a11y_test_set_post_dispatch(SbA11yTestPostDispatchFn fn) {
+    atomic_store(&g_sb_a11y_test_post_dispatch, fn);
+}
 void sb_a11y_test_reset(const char *soname_override) {
+    atomic_store(&g_sb_a11y_test_post_dispatch, NULL);
     sb_a11y_linux_shutdown();
     pthread_mutex_lock(&g_sb_a11y.mu);
     atomic_store(&g_sb_a11y.disabled, false);
