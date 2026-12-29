@@ -117,10 +117,11 @@ priv fn onboarding_defers_file_index(offscreen: bool, start_mode: ViewMode) -> b
     !offscreen && start_mode is ViewMode.Onboarding
 }
 
-/// Enable the macOS menu bar icon by default on brand-new installs without altering existing ones.
+/// Enable the menu bar icon on brand-new macOS installs, and the tray icon on Windows whenever
+/// the user has not explicitly opted out (Windows has no taskbar icon and Alt+F4 hides the panel).
 @budget(max_heap_allocs: 0)
 priv fn apply_first_run_defaults(mut overrides: OverrideStore, platform: Platform, first_run: bool) {
-    if first_run && platform.is_macos() && !overrides.show_menu_bar_icon_set {
+    if !overrides.show_menu_bar_icon_set && (platform.is_windows() || (first_run && platform.is_macos())) {
         overrides.show_menu_bar_icon = true
         overrides.show_menu_bar_icon_set = true
     }

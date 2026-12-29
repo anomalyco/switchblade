@@ -11,7 +11,7 @@ priv fn clip_selected_item_idx(st: LauncherState) -> Option<u64> {
 priv fn app_after_clip_used(mut st: LauncherState, cid: ClipId, toast: str, now_ns: u64) needs { Store, std.sys.Clock } {
     let _ = ClipboardHistory.promote(mut st.clipboard, cid, now_epoch_s())
     app_save_clipboard(st)
-    app_refresh_clip_keep_at(mut st, .Some(cid), now_epoch_s())
+    app_refresh_clip_keep(mut st, .Some(cid))
     if toast.len() > 0 { app_set_toast(mut st, toast, now_ns) }
 }
 
@@ -41,7 +41,7 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
             ClipboardHistory.clear_unpinned(mut st.clipboard)
             app_unlink_evicted_clip_files(mut st)
             app_save_clipboard(st)
-            app_refresh_clip_keep_at(mut st, .None, now_epoch_s())
+            app_refresh_clip_keep(mut st, .None)
             st.selected = 0
             st.scroll_y = 0.0
             app_set_toast(mut st, "Cleared unpinned", now_ns)
@@ -127,14 +127,14 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
             let now_pin = ClipboardHistory.is_pinned(st.clipboard, cid)
             app_save_clipboard(st)
             host_haptic(host, HapticKind.Alignment)
-            app_refresh_clip_keep_at(mut st, .Some(cid), now_epoch_s())
+            app_refresh_clip_keep(mut st, .Some(cid))
             app_set_toast(mut st, if now_pin { "Pinned" } else { "Unpinned" }, now_ns)
         }
         RowActionKind.DeleteClip => {
             let _ = ClipboardHistory.delete(mut st.clipboard, cid)
             app_unlink_evicted_clip_files(mut st)
             app_save_clipboard(st)
-            app_refresh_clip_keep_at(mut st, .None, now_epoch_s())
+            app_refresh_clip_keep(mut st, .None)
             let n = st.input.clip_indices.len()
             if n == 0 {
                 st.selected = 0

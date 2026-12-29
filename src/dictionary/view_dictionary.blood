@@ -220,7 +220,8 @@ priv fn render_dictionary_view(
     match dict.entry.status {
         DictStatus.Idle => {
             if dict.query.len() > 0 {
-                view_emit_empty_state(mut vs, EmptyState { symbol: "book.closed", headline: "Press ↵ to look up “${dict.query}”", message: "Definitions, synonyms, and word origins", top_y: 146.0 }, full_clip)
+                let enter = if std.os.windows() { "Enter" } else { "↵" }
+                view_emit_empty_state(mut vs, EmptyState { symbol: "book.closed", headline: "Press $enter to look up “${dict.query}”", message: "Definitions, synonyms, and word origins", top_y: 146.0 }, full_clip)
                 dict_emit_suggestions(mut vs, dict.entry, body_clip)
             } else {
                 view_emit_empty_state(mut vs, EmptyState { symbol: "book.closed", headline: "Look up any word", message: "Definitions, synonyms, and word origins" }, full_clip)

@@ -129,7 +129,8 @@ static dispatch_queue_t g_sk_output;
 static void sk_finish_batch(SkBatch batch, bool repost) {
     if (!batch.count) return;
     dispatch_async(g_sk_output, ^{
-        bool send = repost && atomic_load(&g_sk_trusted) && !atomic_load(&g_sk_shutdown) && !IsSecureEventInputEnabled();
+        bool send = repost && atomic_load(&g_sk_trusted) && switchblade_session_on_console() &&
+                    !atomic_load(&g_sk_shutdown) && !IsSecureEventInputEnabled();
         for (size_t i = 0; i < batch.count; i++) {
             CGEventRef ev = (CGEventRef)batch.events[i];
             if (send) sk_repost(ev);
@@ -140,7 +141,8 @@ static void sk_finish_batch(SkBatch batch, bool repost) {
 
 static void sk_request_quick(SkQuick quick) {
     dispatch_async(g_sk_output, ^{
-        if (!atomic_load(&g_sk_trusted) || atomic_load(&g_sk_shutdown) || IsSecureEventInputEnabled()) return;
+        if (!atomic_load(&g_sk_trusted) || !switchblade_session_on_console() ||
+            atomic_load(&g_sk_shutdown) || IsSecureEventInputEnabled()) return;
         if (quick == SK_QUICK_ESCAPE) sk_post_escape();
         if (quick == SK_QUICK_CAPS_LOCK) switchblade_hyperkey_toggle_caps_lock();
     });
@@ -168,6 +170,7 @@ static NSEvent *sk_nsevent_for_window(CGEventRef ev, NSWindow *win) {
 }
 
 static void sk_request_pump(void);
+static void sk_drop_capture(void);
 
 // Main thread: decide what happens to the held keys now.
 static void sk_pump_main(void) {
@@ -176,6 +179,10 @@ static void sk_pump_main(void) {
         return;
     }
     atomic_store(&g_sk_pump_queued, false);
+    if (!switchblade_session_on_console()) {
+        sk_drop_capture();
+        return;
+    }
     @autoreleasepool {
         SwitchbladeDesktop *d = desktop_current();
         NSWindow *win = d ? desktop_window(d) : nil;
@@ -237,7 +244,8 @@ static CGEventRef sk_tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef 
         break;
     default: return event;
     }
-    if (!event || !atomic_load(&g_sk_live) || !atomic_load(&g_sk_trusted) || atomic_load(&g_sk_shutdown)) return event;
+    if (!event || !atomic_load(&g_sk_live) || !atomic_load(&g_sk_trusted) ||
+        !switchblade_session_on_console() || atomic_load(&g_sk_shutdown)) return event;
     if ((uint64_t)CGEventGetIntegerValueField(event, kCGEventSourceUserData) == SWITCHBLADE_SYNTH_EVENT_TAG) return event;
     in.mods = sk_mods(CGEventGetFlags(event));
     if (in.kind != SK_IN_MOUSE_DOWN) {
@@ -251,7 +259,7 @@ static CGEventRef sk_tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     pthread_mutex_lock(&g_sk_mu);
     bool was_held = g_sk.hyper_held;
     if (g_sk.hyper_on && !switchblade_hyperkey_consuming()) sk_set_hyper(&g_sk, false, false, SK_QUICK_NONE);
-    if (in.t_ns >= atomic_load(&g_sk_safe_until)) {
+    if (in.t_ns >= atomic_load(&g_sk_safe_until) || !switchblade_session_on_console()) {
         sk_hyper_reset(&g_sk);
         sk_cmd_tab_reset(&g_sk);
         sk_cancel(&g_sk);
@@ -314,7 +322,8 @@ static CGEventRef sk_tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 }
 
 static bool sk_needed(void) {
-    if (atomic_load(&g_sk_shutdown) || !atomic_load(&g_sk_trusted) || sk_now_ns() < atomic_load(&g_sk_retry)) return false;
+    if (atomic_load(&g_sk_shutdown) || !atomic_load(&g_sk_trusted) ||
+        !switchblade_session_on_console() || sk_now_ns() < atomic_load(&g_sk_retry)) return false;
     return atomic_load(&g_sk_hot_key) != SK_NO_KEY || atomic_load(&g_sk_cmd_tab_on) || atomic_load(&g_sk_hyper_requested);
 }
 
@@ -358,14 +367,17 @@ static void *sk_thread_main(void *arg) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ sk_sample_input(session); });
     CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopCommonModes);
     atomic_store(&g_sk_live, true);
-    while (sk_needed() && atomic_load(&g_sk_live) && CFMachPortIsValid(tap) &&
-           mask == sk_event_mask(atomic_load(&g_sk_hyper_requested))) {
+    bool reconfigure = false;
+    while (atomic_load(&g_sk_live) && CFMachPortIsValid(tap)) {
+        if (!sk_needed() || mask != sk_event_mask(atomic_load(&g_sk_hyper_requested))) {
+            reconfigure = true;
+            break;
+        }
         if (hyper) switchblade_hyperkey_on_tap(true);
         @autoreleasepool {
             if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false) == kCFRunLoopRunFinished) break;
         }
     }
-    bool reconfigure = !sk_needed() || mask != sk_event_mask(atomic_load(&g_sk_hyper_requested));
     atomic_store(&g_sk_live, false);
     atomic_fetch_add(&g_sk_session, 1);
     switchblade_hyperkey_on_tap(false);
@@ -505,11 +517,26 @@ void switchblade_summon_keys_request_hyper(bool on) {
 }
 
 bool switchblade_summon_keys_set_hyper(bool on, bool shift, uint32_t quick) {
-    on = on && atomic_load(&g_sk_live) && !atomic_load(&g_sk_shutdown);
+    on = on && atomic_load(&g_sk_live) && switchblade_session_on_console() && !atomic_load(&g_sk_shutdown);
     pthread_mutex_lock(&g_sk_mu);
     sk_set_hyper(&g_sk, on, shift, quick <= (uint32_t)SK_QUICK_CAPS_LOCK ? (SkQuick)quick : SK_QUICK_NONE);
     pthread_mutex_unlock(&g_sk_mu);
     return on;
+}
+
+void switchblade_summon_keys_on_console(bool on_console) {
+    if (!on_console) {
+        pthread_mutex_lock(&g_sk_mu);
+        sk_hyper_reset(&g_sk);
+        pthread_mutex_unlock(&g_sk_mu);
+        sk_uninstall_on_main();
+        return;
+    }
+    if (!atomic_load(&g_sk_trusted)) return;
+    SwitchbladeDesktop *d = desktop_current();
+    bool visible = d && atomic_load(&d->visible);
+    atomic_store(&g_sk_visible, visible);
+    if (!visible || atomic_load(&g_sk_cmd_tab_on) || atomic_load(&g_sk_hyper_requested)) sk_install_on_main();
 }
 
 void switchblade_summon_keys_on_trust(bool trusted) {

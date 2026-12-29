@@ -361,3 +361,91 @@ test "filtered reassignment keeps the destination selected across a removed owne
         }
     }
 }
+
+/// Test-only `Input` layer that accepts ⌘Space and rejects ⌥Space so recovery of the old chord runs.
+priv layer Input.CmdOnly: Input {
+    fn register_hotkey(host: HostHandle, keycode: u64, mods: u32, hotkey_id: u64) -> bool { let _ = host; let _ = keycode; let _ = mods; let _ = hotkey_id; true }
+    fn unregister_hotkey(host: HostHandle, hotkey_id: u64) { let _ = host; let _ = hotkey_id }
+    fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool { let _ = host; let _ = keycode; mods == MOD_CMD }
+    fn unregister_summon_hotkey(host: HostHandle) { let _ = host }
+    fn hotkey_recorder(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
+    fn hyperkey_read_mapping(host: HostHandle) -> str { let _ = host; "" }
+    fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus { let _ = host; let _ = c; let _ = remap; let _ = marker; let _ = poll; HyperkeyStatus.Off }
+    fn spotlight_cmd_space_active() -> bool { false }
+    fn set_spotlight_cmd_space(enabled: bool) -> bool { let _ = enabled; true }
+    fn open_keyboard_shortcuts() { () }
+    fn ax_is_trusted() -> bool { true }
+    fn open_accessibility_settings() { () }
+    fn ax_read_context(host: HostHandle) -> str { let _ = host; "" }
+    fn permissions_status() -> u64 { 0 }
+    fn request_permission(host: HostHandle, kind: PermissionKind) { let _ = host; let _ = kind }
+    fn snippets_sync(host: HostHandle, tsv: str) -> bool { let _ = host; let _ = tsv; true }
+    fn snippets_pending(host: HostHandle) -> bool { let _ = host; false }
+    fn snippets_take(host: HostHandle, mut buf: [u8]) -> u64 { let _ = host; let _ = buf.len(); 0 }
+    fn snippets_apply(host: HostHandle, text: str, cursor_back: u64) -> bool { let _ = host; let _ = text; let _ = cursor_back; true }
+    fn ai_capture_selection(host: HostHandle) -> u64 { let _ = host; 0 }
+    fn ai_pin_target(host: HostHandle) -> bool { let _ = host; true }
+    fn ai_paste_back(host: HostHandle, text: str) -> bool { let _ = host; let _ = text; true }
+    fn menu_items_request(host: HostHandle, reuse: u64, prefetch: bool) -> str { let _ = host; let _ = reuse; let _ = prefetch; "" }
+    fn menu_items_read(host: HostHandle) -> str { let _ = host; "" }
+    fn menu_items_press(host: HostHandle, pid: u64, spec: str) -> bool { let _ = host; let _ = pid; let _ = spec; true }
+}
+
+test "macOS Summon Hotkey reports failed registration, restores the old chord or shows none active" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Settings, false)
+        st.platform = Platform.MacOS
+        st.panel.settings.tab = SettingsSection.Hotkeys
+        st.panel.active_hotkey_is_cmd = true
+        st.overrides.summon_hotkey = SummonHotkey.CmdSpace
+        assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.SummonHotkey)
+        assert settings_snapshot(st).summon_hotkey == "⌘ Space"
+
+        // ⌥Space rejected, ⌘Space recovery succeeds: stay on ⌘Space and keep preference.
+        provide { Input.CmdOnly } {
+            app_settings_activate(mut st, mut vs, host, 1000)
+            assert st.overlay.toast == "⌥Space is held by another app — staying on ⌘Space"
+            assert st.panel.active_hotkey_is_cmd && st.panel.active_hotkey_registered
+            assert st.overrides.summon_hotkey == SummonHotkey.CmdSpace
+            assert settings_snapshot(st).summon_hotkey == "⌘ Space"
+        }
+
+        // ⌥Space rejected and ⌘Space recovery also fails: keep preference and show none active.
+        provide { Input.Untrusted } {
+            app_settings_activate(mut st, mut vs, host, 2000)
+            assert st.overlay.toast == "⌥Space is unavailable — no summon shortcut active"
+            assert !st.panel.active_hotkey_registered
+            assert st.overrides.summon_hotkey == SummonHotkey.CmdSpace
+            assert settings_snapshot(st).summon_hotkey == "None (unavailable)"
+            assert settings_summon_conflict(st) == ""
+        }
+
+        // Once registration succeeds again, switching to ⌥Space marks it active and updates preference.
+        app_settings_activate(mut st, mut vs, host, 3000)
+        assert st.overlay.toast == "Summon hotkey set to ⌥Space"
+        assert !st.panel.active_hotkey_is_cmd && st.panel.active_hotkey_registered
+        assert st.overrides.summon_hotkey == SummonHotkey.OptSpace
+        assert settings_snapshot(st).summon_hotkey == "⌥ Space"
+
+        // ⌘Space rejected and ⌥Space recovery also fails: keep preference and show none active.
+        provide { Input.Untrusted } {
+            app_settings_activate(mut st, mut vs, host, 4000)
+            assert st.overlay.toast == "⌘Space is unavailable — no summon shortcut active"
+            assert !st.panel.active_hotkey_registered
+            assert st.overrides.summon_hotkey == SummonHotkey.OptSpace
+            assert settings_snapshot(st).summon_hotkey == "None (unavailable)"
+
+            // Restoring Spotlight when ⌥Space cannot register must not claim ⌥Space is active.
+            st.panel.active_hotkey_is_cmd = true
+            st.panel.active_hotkey_registered = true
+            st.overrides.summon_hotkey = SummonHotkey.CmdSpace
+            app_restore_spotlight_hotkey(mut st, host, 5000)
+            assert !st.panel.active_hotkey_registered
+            assert st.overrides.summon_hotkey == SummonHotkey.CmdSpace
+            assert settings_snapshot(st).summon_hotkey == "None (unavailable)"
+            assert st.overlay.toast.contains("unavailable")
+        }
+    }
+}

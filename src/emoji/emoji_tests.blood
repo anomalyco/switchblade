@@ -554,3 +554,25 @@ test "emoji_compact strips separators without splitting multibyte UTF-8" {
     assert emoji_compact("café-au_lait") == "caféaulait"
     assert emoji_compact("🔥-party_time") == "🔥partytime"
 }
+
+test "signed :-1: and :-1 shortcodes find Thumbs Down without breaking :1: or :thumbs_down:" {
+    let cat = builtin_emojis()
+    let usage = UsageStore.new()
+    assert is_emoji_shortcode_query(":-1:")
+    assert is_emoji_shortcode_query(":-1")
+
+    for q in [":-1:", ":-1", "-1"] {
+        let hits = search_emojis(cat, q, usage, 0, 12)
+        assert hits.len() >= 1
+        assert cat[hits[0].emoji_idx].glyph == "👎"
+    }
+
+    let one = search_emojis(cat, ":1:", usage, 0, 12)
+    assert one.len() >= 1 && cat[one[0].emoji_idx].glyph == "💯"
+
+    let td = search_emojis(cat, ":thumbs_down:", usage, 0, 12)
+    assert td.len() >= 1 && cat[td[0].emoji_idx].glyph == "👎"
+
+    let td_hyph = search_emojis(cat, ":thumbs-down:", usage, 0, 12)
+    assert td_hyph.len() >= 1 && cat[td_hyph[0].emoji_idx].glyph == "👎"
+}

@@ -336,9 +336,17 @@ static bool linux_spawn_detached_watched(char *const argv[], const char *work_di
     return ok == 1u;
 }
 
+// Match macOS and Windows: reject empty, NUL-containing, truncated-UTF-8, or >=4096-byte URLs
+// instead of silently shortening them before passing to xdg-open / gio.
+#define OS_LIN_OPEN_URL_MAX_BYTES 4096u
+
 uint64_t switchblade_mac_open_url(const uint8_t *url, uint64_t url_len) {
-    char u[1024]; os_lin_cstr_from_slice(u, sizeof(u), url, url_len);
-    if (!u[0]) return 0u;
+    if (!url || url_len == 0 || url_len >= OS_LIN_OPEN_URL_MAX_BYTES) return 0u;
+    if (memchr(url, '\0', (size_t)url_len) != NULL) return 0u;
+    if (gui2_linux_utf8_floor(url, (size_t)url_len, (size_t)url_len) != (size_t)url_len) return 0u;
+    char u[OS_LIN_OPEN_URL_MAX_BYTES];
+    memcpy(u, url, (size_t)url_len);
+    u[url_len] = '\0';
     if (os_lin_debug_on()) fprintf(stderr, "[switchblade] open_url: %s\n", u);
     if (os_lin_has_cmd("xdg-open")) {
         char *argv[] = { (char *)"xdg-open", u, NULL };

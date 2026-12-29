@@ -18,7 +18,7 @@ priv fn app_unlink_evicted_clip_files(mut st: LauncherState) needs { Store } {
 priv fn app_after_clip_recorded(mut st: LauncherState, keep: Option<ClipId>) needs { Store, std.sys.Clock } {
     app_unlink_evicted_clip_files(mut st)
     app_save_clipboard(st)
-    if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_at(mut st, keep, now_epoch_s()) }
+    if st.mode is ViewMode.Clipboard { app_refresh_clip_keep(mut st, keep) }
     if widget_tick_visible(st) && st.live.widgets_cfg.is_enabled(WidgetKind.Clipboard) {
         app_sync_live_widgets(mut st, now_epoch_s())
         st.dirty = true

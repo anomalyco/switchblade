@@ -269,7 +269,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if ev.a == TICK_AX_CHANGED && app_sync_ax_trust(mut st, host, latest_t) && st.panel.ax_trusted {
                 app_menu_items_on_focus(mut st, host, now_epoch_s())
             }
-            if st.visible {
+            if st.visible && ev.a != TICK_CLIPBOARD {
                 if st.mode is ViewMode.Camera {
                     if st.uses_camera_host() {
                         let (status, name) = host_camera_status(host)
@@ -535,8 +535,14 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     let n = host_poll(host, wait_ms, mut ev_buf)
     app_begin_event_batch(mut st)
     let latest_t = std.sys.Clock.now()
+    let clip_woke = false
+    for i: u64 in 0..n {
+        if host_event_kind(ev_buf[i]) is HostEventKind.Tick && ev_buf[i].a == TICK_CLIPBOARD {
+            clip_woke = true
+        }
+    }
     let clip_poll_ns = if st.visible { CLIP_POLL_VISIBLE_NS } else { CLIP_POLL_HIDDEN_NS }
-    if st.clipboard.recording && (st.live.last_clip_poll_ns == 0 || latest_t >= st.live.last_clip_poll_ns + clip_poll_ns) {
+    if st.clipboard.recording && (clip_woke || st.live.last_clip_poll_ns == 0 || latest_t >= st.live.last_clip_poll_ns + clip_poll_ns) {
         st.live.last_clip_poll_ns = latest_t
         app_poll_clipboard(mut st, host, mut clip_buf)
     }

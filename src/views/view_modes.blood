@@ -354,14 +354,20 @@ priv fn render_camera_view(
     platform: Platform,
 ) {
     let feed_rect = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+    // Match the panel glass card's corner radius (22 pt default, 8 pt under Windows DWM backdrops).
+    let corner_r: f32 = if vs.buffers.quads.len() > 0 {
+        std.simd.f16x4.to_array(vs.buffers.quads[0].radii)[0].to_f32()
+    } else {
+        PANEL_RADIUS
+    }
     if cam.status is CameraStatus.Live {
-        encode_icon_run(mut vs.icons, feed_rect, full_clip, 0, 0, ICON_CAMERA_FEED, if cam.mirrored { 1 } else { 0 }, 0.0, 0, 0, 0, 255)
+        encode_icon_run(mut vs.icons, feed_rect, full_clip, 0, 0, ICON_CAMERA_FEED, if cam.mirrored { 1 } else { 0 }, corner_r, 0, 0, 0, 255)
     } else if camera_shows_primer(cam.status) {
-        view_fill(mut vs, feed_rect, full_clip, PANEL_RADIUS, vs.th.surface_row(Surface.Sunken, State.Rest).with_alpha(0.78))
+        view_fill(mut vs, feed_rect, full_clip, corner_r, vs.th.surface_row(Surface.Sunken, State.Rest).with_alpha(0.78))
         let (head, sub, btn) = camera_perm_copy(cam.status is CameraStatus.Denied, platform)
         view_emit_permission_primer(mut vs, PermissionPrimer { symbol: if cam.status is CameraStatus.Denied { "video.slash.fill" } else { "camera.fill" }, headline: head, detail: sub, button: btn }, full_clip)
     } else {
-        view_fill(mut vs, feed_rect, full_clip, PANEL_RADIUS, vs.th.surface_row(Surface.Sunken, State.Rest).with_alpha(0.78))
+        view_fill(mut vs, feed_rect, full_clip, corner_r, vs.th.surface_row(Surface.Sunken, State.Rest).with_alpha(0.78))
         let sym = if cam.status is CameraStatus.Denied || cam.status is CameraStatus.NoCamera { "video.slash" } else { "camera" }
         view_emit_icon(mut vs, ui.Rect { x: PANEL_W * 0.5 - 18.0, y: 176.0, w: 36.0, h: 36.0 }, full_clip, sym, ICON_SF_SYMBOL, 0, 28.0, IconTint.Role { ink: Ink.Faint, state: State.Selected })
         view_ink_text(mut vs, ui.Rect { x: 40.0, y: 222.0, w: PANEL_W - 80.0, h: 22.0 }, full_clip, camera_status_headline(cam.status), TYPE_HEADLINE, 2, 1, Ink.Text, State.Rest)
@@ -424,7 +430,7 @@ priv fn render_camera_view(
     if cam.status is CameraStatus.Live && cam.shutter_flash > 0.001 {
         let fl: f32 = if cam.shutter_flash > 1.0 { 1.0 } else { cam.shutter_flash }
         let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: fl * 0.85 }
-        encode_quad(mut vs.buffers, feed_rect, full_clip, ui.QUAD_RECT, 0u32, 0.0, 0.0, white, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
+        encode_quad(mut vs.buffers, feed_rect, full_clip, ui.QUAD_RECT, 0u32, corner_r, 0.0, white, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
     }
 }
 

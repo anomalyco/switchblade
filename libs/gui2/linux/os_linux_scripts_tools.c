@@ -169,35 +169,90 @@ uint64_t switchblade_mac_system_command(uint64_t op) {
 }
 
 // ============================================================================
-// Color Picker (hyprpicker / kdialog / zenity) & Screen OCR (grim + slurp + tesseract)
+// Color Picker (session-aware) & Screen OCR (grim + slurp + tesseract)
 // ============================================================================
-static void *color_pick_thread(void *arg) {
-    uint64_t host = (uint64_t)(uintptr_t)arg;
-    char *argv_hp[] = { (char *)"hyprpicker", (char *)"-n", NULL };
-    char *argv_kd[] = { (char *)"kdialog", (char *)"--getcolor", NULL };
-    char *argv_zn[] = { (char *)"zenity", (char *)"--color-selection", NULL };
-    char *const *argv = NULL;
-    if (os_lin_has_cmd("hyprpicker")) argv = argv_hp;
-    else if (os_lin_has_cmd("kdialog")) argv = argv_kd;
-    else if (os_lin_has_cmd("zenity")) argv = argv_zn;
-    if (!argv) { gui2_linux_shell_post_menu(host, GUI2_MENU_COLOR_CANCELLED, 0); return NULL; }
-
-    char out[128] = { 0 };
-    Gui2LinuxChildOpts opts = { .timeout_ms = 120000, .merge_stderr = false, .drain_to_eof = true };
-    int code = 127;
-    if (gui2_linux_run_child((char *const *)argv, &opts, out, sizeof(out), &code) > 0 && code == 0) {
-        os_lin_trim_nl(out);
+static bool color_pick_is_hyprland(bool is_wl) {
+    const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    if (!is_wl || !sig || !sig[0] || strchr(sig, '/')) return false;
+    char path[512];
+    struct stat st;
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (rt && rt[0]) {
+        int n = snprintf(path, sizeof(path), "%s/hypr/%s/.socket.sock", rt, sig);
+        if (n > 0 && (size_t)n < sizeof(path) && stat(path, &st) == 0 && S_ISSOCK(st.st_mode)) return true;
     }
-    char *h = strchr(out, '#');
+    int n = snprintf(path, sizeof(path), "/tmp/hypr/%s/.socket.sock", sig);
+    return n > 0 && (size_t)n < sizeof(path) && stat(path, &st) == 0 && S_ISSOCK(st.st_mode);
+}
+
+static bool color_pick_parse_rgb(const char *out, int32_t *packed_out) {
+    const char *h = strchr(out, '#');
     if (h && strlen(h) >= 7) {
         int r1 = os_lin_hex_val(h[1]), r2 = os_lin_hex_val(h[2]);
         int g1 = os_lin_hex_val(h[3]), g2 = os_lin_hex_val(h[4]);
         int b1 = os_lin_hex_val(h[5]), b2 = os_lin_hex_val(h[6]);
         if (r1 >= 0 && r2 >= 0 && g1 >= 0 && g2 >= 0 && b1 >= 0 && b2 >= 0) {
-            int32_t packed = ((r1 * 16 + r2) << 16) | ((g1 * 16 + g2) << 8) | (b1 * 16 + b2);
-            gui2_linux_shell_post_menu(host, GUI2_MENU_COLOR_PICKED, packed);
-            return NULL;
+            *packed_out = ((r1 * 16 + r2) << 16) | ((g1 * 16 + g2) << 8) | (b1 * 16 + b2);
+            return true;
         }
+    }
+    // GTK3/GTK4 zenity --color-selection prints rgb(r,g,b) or rgba(r,g,b,a).
+    const char *p = strstr(out, "rgb");
+    if (p) {
+        int r = -1, g = -1, b = -1;
+        if ((sscanf(p, "rgb(%d , %d , %d)", &r, &g, &b) == 3 ||
+             sscanf(p, "rgba(%d , %d , %d ,", &r, &g, &b) == 3) &&
+            r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255) {
+            *packed_out = (r << 16) | (g << 8) | b;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void *color_pick_thread(void *arg) {
+    uint64_t host = (uint64_t)(uintptr_t)arg;
+    // Omit hyprpicker's -n (--notify) so it does not double-notify alongside Switchblade.
+    char *argv_hp[] = { (char *)"hyprpicker", NULL };
+    char *argv_xc[] = { (char *)"xcolor", NULL };
+    char *argv_kd[] = { (char *)"kdialog", (char *)"--getcolor", NULL };
+    char *argv_kc[] = { (char *)"kcolorchooser", (char *)"--print", NULL };
+    char *argv_zn[] = { (char *)"zenity", (char *)"--color-selection", NULL };
+    char *argv_gp[] = { (char *)"gpick", (char *)"-p", (char *)"-s", (char *)"-o", NULL };
+
+    const char *wl = getenv("WAYLAND_DISPLAY"), *st = getenv("XDG_SESSION_TYPE");
+    const char *x11 = getenv("DISPLAY"), *de = getenv("XDG_CURRENT_DESKTOP");
+    bool is_wl = (wl && wl[0]) || (st && strcmp(st, "wayland") == 0);
+    bool is_gnome = de && (strcasestr(de, "GNOME") || strcasestr(de, "Unity") ||
+                           strcasestr(de, "Pantheon") || strcasestr(de, "Budgie"));
+    typedef struct { char *const *argv; bool exit1_is_cancel; } PickerCand;
+    PickerCand cands[6];
+    size_t nc = 0;
+    if (color_pick_is_hyprland(is_wl)) cands[nc++] = (PickerCand){ argv_hp, false };
+    if (!is_wl && x11 && x11[0]) cands[nc++] = (PickerCand){ argv_xc, true };
+    if (is_gnome) cands[nc++] = (PickerCand){ argv_zn, true };
+    cands[nc++] = (PickerCand){ argv_kd, true };
+    cands[nc++] = (PickerCand){ argv_kc, true };
+    if (!is_gnome) cands[nc++] = (PickerCand){ argv_zn, true };
+    cands[nc++] = (PickerCand){ argv_gp, true };
+
+    Gui2LinuxChildOpts opts = { .timeout_ms = 120000, .merge_stderr = false, .drain_to_eof = true };
+    for (size_t i = 0; i < nc; i++) {
+        if (!os_lin_has_cmd(cands[i].argv[0])) continue;
+        char out[128] = { 0 };
+        int code = 127;
+        size_t got = gui2_linux_run_child(cands[i].argv, &opts, out, sizeof(out), &code);
+        if (got > 0 && code == 0) {
+            os_lin_trim_nl(out);
+            int32_t packed = 0;
+            if (color_pick_parse_rgb(out, &packed)) {
+                gui2_linux_shell_post_menu(host, GUI2_MENU_COLOR_PICKED, packed);
+                return NULL;
+            }
+        }
+        // Stop on user cancel (exit 0 with no color, or exit 1 for dialog pickers) and timeout;
+        // fall through when hyprpicker or a broken backend fails to run.
+        if (code == 0 || code == 124 || (code == 1 && cands[i].exit1_is_cancel)) break;
     }
     gui2_linux_shell_post_menu(host, GUI2_MENU_COLOR_CANCELLED, 0);
     return NULL;

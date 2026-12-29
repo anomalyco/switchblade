@@ -135,7 +135,7 @@ priv fn app_handle_os_url_request(
     body: str,
     now_ns: u64,
     suppress_initial_show: bool,
-) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let req = match json_parse(body) {
         .Some(r) => r
         .None => {

@@ -50,7 +50,7 @@ priv fn hotkey_list_rows(st: LauncherState) -> Vec<HotkeyListRow> {
 
 /// The custom hotkey that holds the Summon Hotkey's chord, for the Summon Hotkey row; "" when none does.
 priv fn settings_summon_conflict(st: LauncherState) -> str {
-    if st.platform.is_linux() { return "" }
+    if st.platform.is_linux() || !st.panel.active_hotkey_registered { return "" }
     let titles: Vec<str> = []
     for hk in st.overrides.hotkeys {
         let (title, _, _) = hotkey_row_label(st, hk.key)
@@ -213,10 +213,12 @@ priv fn app_toggle_windows_summon(mut st: LauncherState, host: HostHandle, now_n
     if !host_register_summon_hotkey(host, KEYCODE_SPACE, next) {
         let prev = if ctrl { MOD_ALT } else { MOD_CMD }
         let restored = host_register_summon_hotkey(host, KEYCODE_SPACE, prev)
+        st.panel.active_hotkey_registered = restored
         app_set_toast(mut st, if restored { "$chord is already in use" } else { "No summon shortcut available" }, now_ns)
         return ()
     }
     st.panel.active_hotkey_is_cmd = ctrl
+    st.panel.active_hotkey_registered = true
     st.overrides.summon_hotkey = if ctrl { SummonHotkey.CmdSpace } else { SummonHotkey.OptSpace }
     save_override_store(st.home, st.overrides)
     app_set_toast(mut st, "Summon hotkey set to $chord", now_ns)

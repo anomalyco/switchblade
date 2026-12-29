@@ -247,7 +247,7 @@ priv fn app_chat_dispatch_ask(mut st: LauncherState, host: HostHandle, sid: str,
     }
 }
 
-priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, now_ns: u64) needs { Http } {
+priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, now_ns: u64) needs { Http, Store } {
     let trimmed: str = std.text.trim(prompt)
     if trimmed.len() > 0 {
         if app_ai_result_open(st) { app_ai_continue_in_chat(mut st, host, now_ns) }
@@ -259,6 +259,7 @@ priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, no
         app_clear_toast(mut st)
         st.chat.copied_fence_idx = Option<u32>.None
         let adopted = ChatState.is_adopted(st.chat)
+        let first_quick_turn = !adopted && st.chat.run_sid.len() == 0 && st.chat.turns.len() == 0 && !st.chat.session_created
         if adopted {
             ChatState.finalize_for_steer(mut st.chat, now_ns)
         } else {
@@ -269,6 +270,9 @@ priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, no
         let sid: str = ChatState.session_id(st.chat)
         if adopted {
             let _ = oc_sessions_set_status(mut st.live.oc_sessions, sid, OcStatus.Busy)
+        } else if st.is_live() && first_quick_turn {
+            // Reserve the next slot on disk before creating this one so a restart never reuses it.
+            save_chat_gen(st.home, st.chat.gen + 1)
         }
         app_chat_dispatch_ask(mut st, host, sid, sent)
         st.dirty = true

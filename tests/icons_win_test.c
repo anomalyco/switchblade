@@ -333,7 +333,54 @@ int main(void) {
                                      (uint32_t)strlen(vamp), 64u, 64u, &rgba, &tw, &th));
         assert(rgba != NULL && tw == 64u && th == 64u);
         switchblade_win_icon_free(rgba);
-        printf("  missing image thumb returns false ok\n");
+
+        // Existing but undecodable .png must also return false instead of the generic Photos icon.
+        wchar_t tmp[MAX_PATH];
+        DWORD tn = GetTempPathW(MAX_PATH, tmp);
+        assert(tn > 0u && tn < MAX_PATH);
+        wchar_t bad_png[MAX_PATH];
+        swprintf(bad_png, MAX_PATH, L"%lssb-icons-bad-%lu.png", tmp, (unsigned long)GetCurrentProcessId());
+        HANDLE fh = CreateFileW(bad_png, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        assert(fh != INVALID_HANDLE_VALUE);
+        static const char junk[] = "not a real png image";
+        DWORD wrote = 0u;
+        assert(WriteFile(fh, junk, (DWORD)(sizeof(junk) - 1u), &wrote, NULL));
+        CloseHandle(fh);
+        char bad_u8[1024];
+        int bn = WideCharToMultiByte(CP_UTF8, 0, bad_png, -1, bad_u8, (int)sizeof(bad_u8), NULL, NULL);
+        assert(bn > 1);
+        rgba = NULL;
+        assert(!sbw_test_decode_thumb(3u /* THUMB_CARD */, (const uint8_t *)bad_u8,
+                                      (uint32_t)(bn - 1), 160u, 100u, &rgba, &tw, &th));
+        assert(rgba == NULL);
+        assert(!sbw_test_decode_thumb(4u /* THUMB_PREVIEW */, (const uint8_t *)bad_u8,
+                                      (uint32_t)(bn - 1), 320u, 240u, &rgba, &tw, &th));
+        assert(rgba == NULL);
+        DeleteFileW(bad_png);
+        printf("  missing/undecodable image thumb returns false ok\n");
+    }
+
+    // 11. Control Panel .cpl applets extract their embedded PE icon (not the generic .cpl icon).
+    {
+        const char *mmsys = "C:\\Windows\\System32\\mmsys.cpl";
+        const char *appwiz = "C:\\Windows\\System32\\appwiz.cpl";
+        uint8_t *mm = NULL, *aw = NULL, *gen = NULL;
+        uint32_t mw = 0u, mh = 0u, aw_w = 0u, aw_h = 0u, gw = 0u, gh = 0u;
+        assert(switchblade_win_icon_extract_rgba((const uint8_t *)mmsys, (uint64_t)strlen(mmsys),
+                                                 48u, 48u, true, &mm, &mw, &mh));
+        assert(switchblade_win_icon_extract_rgba((const uint8_t *)appwiz, (uint64_t)strlen(appwiz),
+                                                 48u, 48u, true, &aw, &aw_w, &aw_h));
+        assert(switchblade_win_icon_extract_rgba((const uint8_t *)".cpl", 4u,
+                                                 48u, 48u, true, &gen, &gw, &gh));
+        assert(mw == 48u && mh == 48u && count_visible(mm, mw, mh) > 0u);
+        assert(aw_w == 48u && aw_h == 48u && count_visible(aw, aw_w, aw_h) > 0u);
+        assert(memcmp(mm, gen, 48u * 48u * 4u) != 0);
+        assert(memcmp(aw, gen, 48u * 48u * 4u) != 0);
+        assert(memcmp(mm, aw, 48u * 48u * 4u) != 0);
+        switchblade_win_icon_free(mm);
+        switchblade_win_icon_free(aw);
+        switchblade_win_icon_free(gen);
+        printf("  .cpl embedded icons ok (mmsys.cpl, appwiz.cpl distinct from generic)\n");
     }
 
     switchblade_win_icons_shutdown();

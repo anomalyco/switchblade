@@ -512,13 +512,15 @@ test "Idle Dictionary view prompts Enter and draws cached suggestion pills" {
         render_dictionary_view(mut vs, GlassConfig {}, idle, "eph", 0.0, 0.0, FrameOptions { mode: ViewMode.Dictionary }, ActionsMenuState {}, "", full_clip)
     }
     let txt = bytes_into_str(vs.text)
-    assert std.text.contains(txt, "Press ↵ to look up")
+    let enter = if std.os.windows() { "Enter" } else { "↵" }
+    assert std.text.contains(txt, "Press $enter to look up")
     assert std.text.contains(txt, "ephemeral")
 }
 
 test "Root preview Idle row prompts Enter instead of claiming a miss" {
+    let enter = if std.os.windows() { "Enter" } else { "↵" }
     let row = dict_build_root_row(DictTrigger { tab: DictTab.Definitions, word: "zzqxvbnmqwer" }, DictEntry { status: DictStatus.Idle, headword: "zzqxvbnmqwer" }, false)
-    assert row.title == "Press ↵ to look up 'zzqxvbnmqwer'"
+    assert row.title == "Press $enter to look up 'zzqxvbnmqwer'"
     assert row_is_answer(row)
 }
 

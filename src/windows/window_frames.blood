@@ -456,21 +456,36 @@ priv fn win_restore_push(mut layout: WindowLayoutState, pid: u64, wid: u64, fram
                 layout.history[i].frames = kept
             }
             layout.history[i].frames.push(frame)
+            if i + 1 < layout.history.len() {
+                if (try layout.history.remove(i)).ok() is .Some(slot) {
+                    layout.history.push(move slot)
+                }
+            }
             return ()
         }
     }
-    if layout.history.len() < WIN_RESTORE_WIN_CAP {
-        layout.history.push(WinRestoreSlot { pid, wid, frames: [frame] })
+    while layout.history.len() >= WIN_RESTORE_WIN_CAP {
+        let evict = for i: u64 in 0..layout.history.len() {
+            if layout.history[i].frames.len() == 0 { break i }
+        } else { 0 }
+        let _ = (try layout.history.remove(evict)).ok()
     }
+    layout.history.push(WinRestoreSlot { pid, wid, frames: [frame] })
 }
 
 priv fn win_restore_pop(mut layout: WindowLayoutState, pid: u64, wid: u64) -> Option<ui.Rect> {
     for i: u64 in 0..layout.history.len() {
         if layout.history[i].pid == pid && layout.history[i].wid == wid {
             let n = layout.history[i].frames.len()
-            if n == 0 { return Option<ui.Rect>.None }
+            if n == 0 {
+                let _ = (try layout.history.remove(i)).ok()
+                return Option<ui.Rect>.None
+            }
             let top = layout.history[i].frames[n - 1]
             let _ = layout.history[i].frames.pop() ?? ui.Rect.zero()
+            if layout.history[i].frames.len() == 0 {
+                let _ = (try layout.history.remove(i)).ok()
+            }
             return Option<ui.Rect>.Some(top)
         }
     }
@@ -484,6 +499,9 @@ priv fn win_restore_pop_if_close(mut layout: WindowLayoutState, pid: u64, wid: u
             let n = layout.history[i].frames.len()
             if n > 0 && win_rects_close(layout.history[i].frames[n - 1], expected, 1.0) {
                 let _ = layout.history[i].frames.pop() ?? ui.Rect.zero()
+                if layout.history[i].frames.len() == 0 {
+                    let _ = (try layout.history.remove(i)).ok()
+                }
             }
             return ()
         }

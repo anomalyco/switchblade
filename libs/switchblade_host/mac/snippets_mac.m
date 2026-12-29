@@ -156,6 +156,7 @@ static void snip_clear_buffer(void) {
 
 static bool snip_target_is_safe(pid_t expected_pid) {
     if (expected_pid <= 0 || expected_pid == getpid()) return false;
+    if (!switchblade_session_on_console()) return false;
     if (atomic_load_explicit(&g_snip_panel_visible, memory_order_acquire)) return false;
     if (IsSecureEventInputEnabled()) return false;
     if ([NSRunningApplication currentApplication].active) return false;
@@ -275,7 +276,9 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
 
     if (type != kCGEventKeyDown) return event;
 
-    if (atomic_load_explicit(&g_snip_panel_visible, memory_order_acquire) || IsSecureEventInputEnabled()) {
+    if (!switchblade_session_on_console() ||
+        atomic_load_explicit(&g_snip_panel_visible, memory_order_acquire) ||
+        IsSecureEventInputEnabled()) {
         snip_clear_buffer();
         return event;
     }
@@ -490,6 +493,8 @@ static void snip_teardown_on_main(void) {
 static bool snip_install_on_main(void) {
     if (g_snip_tap || g_snip_installing) return true;
     if (!switchblade_mac_ax_is_trusted() || g_snip_retry == UINT64_MAX) return false;
+    // Keep synced rules while off-console so returning to the console reinstalls the tap.
+    if (!switchblade_session_on_console()) return true;
     g_snip_installing = true;
     uint64_t generation = ++g_snip_generation;
     uint64_t now = snip_now_ns();
@@ -513,7 +518,7 @@ static bool snip_install_on_main(void) {
             }
             g_snip_installing = false;
             if (!tap) return;
-            if (!atomic_load(&g_snip_host) || !switchblade_mac_ax_is_trusted()) {
+            if (!atomic_load(&g_snip_host) || !switchblade_mac_ax_is_trusted() || !switchblade_session_on_console()) {
                 snip_close_tap(tap);
                 return;
             }
@@ -533,6 +538,17 @@ static bool snip_install_on_main(void) {
         });
     });
     return true;
+}
+
+void switchblade_snippets_on_console(bool on_console) {
+    if (!on_console) {
+        atomic_fetch_add_explicit(&g_snip_epoch, 1uLL, memory_order_acq_rel);
+        snip_teardown_on_main();
+        return;
+    }
+    if (atomic_load_explicit(&g_snip_host, memory_order_acquire)) {
+        (void)snip_install_on_main();
+    }
 }
 
 void switchblade_snippets_on_panel_visible(bool visible) {

@@ -130,10 +130,19 @@ priv fn app_launch_ext_cmd(
         if OverrideStore.ext_allows(st.overrides, SPEEDTEST_URI) { app_run_speedtest(mut st, mut vs, host, now_ns) }
         return ()
     }
-    // Prompt and WASM commands resolve only their declared inputs.
-    let skip_ctx = cmd.exec is ExtExec.Prompt { .. } || cmd.exec is ExtExec.Wasm { .. }
-    let sel = if skip_ctx { "" } else { app_script_selection(st) }
-    let clip = if skip_ctx { "" } else { app_read_clipboard_context(st, host) }
+    // Prompt and WASM commands resolve only their declared inputs. Argv/AppleScript keep selection
+    // for SWITCHBLADE_SELECTION; clipboard is only read when an unshadowed {clipboard} is present.
+    let needs_sel = match cmd.exec {
+        ExtExec.Argv { .. } | ExtExec.AppleScript { .. } => true
+        ExtExec.Url { .. } => ext_exec_uses_token(cmd.exec, cmd.arg_name, ExtToken.Selection)
+        ExtExec.Prompt { .. } | ExtExec.Wasm { .. } => false
+    }
+    let sel = if needs_sel { app_script_selection(st) } else { "" }
+    let clip = if ext_exec_uses_token(cmd.exec, cmd.arg_name, ExtToken.Clipboard) {
+        app_read_clipboard_context(st, host)
+    } else {
+        ""
+    }
     let subst = ExtSubstContext {
         arg: arg.clone(),
         arg_name: cmd.arg_name.clone(),

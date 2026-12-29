@@ -189,9 +189,21 @@ priv fn emoji_has_non_ascii(s: str) -> bool {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn emoji_is_query_sep_at(s: str, i: u64) -> bool {
+    let b = s.byte(i)
+    if !emoji_is_query_sep(b) { return false }
+    // Keep a leading minus on a signed keyword token such as `-1` (`:-1:`).
+    if b == '-' && i + 1 < s.len() && std.text.is_ascii_digit(s.byte(i + 1))
+        && (i == 0 || emoji_is_query_sep(s.byte(i - 1))) {
+        return false
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
 priv fn emoji_has_query_sep(s: str) -> bool {
     for i: u64 in 0..s.len() {
-        if emoji_is_query_sep(s.byte(i)) { break true }
+        if emoji_is_query_sep_at(s, i) { break true }
     } else {
         false
     }
@@ -201,7 +213,7 @@ priv fn emoji_split_terms(lower: str) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     let start = 0
     for i: u64 in 0..lower.len() + 1 {
-        let at_sep = i == lower.len() || emoji_is_query_sep(lower.byte(i))
+        let at_sep = i == lower.len() || emoji_is_query_sep_at(lower, i)
         if at_sep {
             if i > start { out.push(lower[start..i].clone()) }
             start = i + 1

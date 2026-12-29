@@ -296,8 +296,8 @@ priv fn open_in_editor(path: str) needs { Shell } {
     Shell.open_in_editor(path)
 }
 
-priv fn open_in_terminal(path: str) needs { Shell } {
-    if path.len() == 0 { return () }
+priv fn open_in_terminal(path: str) -> bool needs { Shell } {
+    if path.len() == 0 { return false }
     Shell.open_in_terminal(path)
 }
 
