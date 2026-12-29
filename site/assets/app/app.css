@@ -18,7 +18,7 @@
 .live::after{box-shadow:0 0 0 1px rgba(255,255,255,0),0 0 0 4px rgba(255,255,255,0);transition:box-shadow .18s ease}
 .live:has(.field:focus)::before{opacity:1;background:linear-gradient(180deg,rgba(255,255,255,.32),rgba(255,255,255,.16) 30%,rgba(255,255,255,.11) 76%,rgba(255,255,255,.16))}
 .live:has(.field:focus)::after{box-shadow:0 0 0 1px rgba(255,255,255,.05),0 0 36px -12px rgba(255,255,255,.1)}
-.live.key-focus:has(.field:focus)::after{box-shadow:0 0 0 1px rgba(255,255,255,.42),0 0 0 4px rgba(255,255,255,.12)}
+.live.key-focus:has(.field:focus)::after{box-shadow:0 0 0 1px rgba(255,255,255,.28),0 0 0 4px rgba(255,255,255,.08)}
 .again{color:#CFCCCE;text-decoration:underline;text-decoration-color:rgba(255,255,255,.22);text-underline-offset:3px;transition:text-decoration-color .15s}
 .again:hover{text-decoration-color:currentColor}
 .ask{letter-spacing:inherit;text-align:left;transition:color .15s}
