@@ -181,7 +181,7 @@ priv fn view_emit_root_footer(
     } else if tab_target is RootTabTarget.DictionaryEnter { tab } {
         let fh = FooterHint { label: dict_tab_root_label(tab), keys: ["⇥"], primary: true }
         if has_sel { [fh, footer_actions_hint()] } else { [fh] }
-    } else if tab_target is RootTabTarget.PluginComplete && has_sel {
+    } else if (tab_target is RootTabTarget.PluginComplete || tab_target is RootTabTarget.PathComplete) && has_sel {
         [FooterHint { label: row_primary_label(rows[selected]), keys: ["↵"], primary: true }, FooterHint { label: "Complete", keys: ["⇥"] }, footer_actions_hint()]
     } else if is_dev_inspect_tab && has_sel {
         [FooterHint { label: row_primary_label(rows[selected]), keys: ["↵"], primary: true }, FooterHint { label: "Inspect", keys: ["⇥"] }, footer_actions_hint()]
@@ -435,8 +435,13 @@ priv fn view_emit_root_body(
                 EmptyState { symbol: "network", headline: "Nothing listening on $q_trim", message: "Try another port or open Processes to inspect live sockets" }
             } else if q_trim.len() > 0 {
                 let q_disp = if q_trim.len() <= 36 { q_trim } else { "${q_trim[0..utf8_floor(q_trim, 35)]}…" }
-                let tab_k = if opts.platform.is_windows() { "Tab" } else { "⇥" }
-                EmptyState { symbol: "magnifyingglass", headline: "No results for “$q_disp”", message: "Check your spelling or press $tab_k to ask OpenCode" }
+                let msg = if tab_target == RootTabTarget.AskSubmit || tab_target == RootTabTarget.AskStage {
+                    let tab_k = if opts.platform.is_windows() { "Tab" } else { "⇥" }
+                    "Check your spelling or press $tab_k to ask OpenCode"
+                } else {
+                    "Check your spelling or try a different path"
+                }
+                EmptyState { symbol: "magnifyingglass", headline: "No results for “$q_disp”", message: msg }
             } else {
                 EmptyState { symbol: "magnifyingglass", headline: "No matching results", message: "Search for an app, file, or command above" }
             }

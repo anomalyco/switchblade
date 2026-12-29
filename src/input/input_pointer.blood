@@ -187,7 +187,7 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
             return true
         }
         ViewMode.Root => match label {
-            "Arguments" | "Dictionary" | "Thesaurus" | "Etymology" | "Inspect" => {
+            "Arguments" | "Dictionary" | "Thesaurus" | "Etymology" | "Inspect" | "Complete" => {
                 app_handle_tab(mut st, mut vs, host, false, now_ns)
                 return true
             }
