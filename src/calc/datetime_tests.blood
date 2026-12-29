@@ -477,3 +477,55 @@ test "timestamps and sub-day shifts use the target instant's local DST offset" {
         assert dt_local_offset_at(253402300799, est) == est
     }
 }
+
+test "local-source time zone conversion accepts the as separator" {
+    let now_s: i64 = days_from_civil(2026, 6, 15) * DT_DAY_S + 6 * 3600
+    let jst: i64 = 32400
+    for q in ["3pm as utc", "15:00 as utc", "3pm tokyo as utc", "3pm in utc", "3pm to utc", "3pm -> utc"] {
+        let ans = dtt_at(q, now_s, jst)
+        assert ans.title == "6:00 AM UTC" && ans.copy_text == "6:00 AM UTC"
+    }
+    assert dtt_at("3pm as jst", now_s, 0).copy_text == "12:00 AM JST +1d"
+}
+
+test "Israel daylight saving follows Asia/Jerusalem Friday-before-last-Sunday rule" {
+    let il = DtZone { name: "Israel", std_offset_s: 7200, rule: DtRule.Israel }
+    let spring_2026: i64 = days_from_civil(2026, 3, 27) * DT_DAY_S
+    assert dt_offset_at(il, spring_2026 - 1) == 7200
+    assert dt_offset_at(il, spring_2026) == 10800
+    let fall_2026: i64 = days_from_civil(2026, 10, 24) * DT_DAY_S + 23 * 3600
+    assert dt_offset_at(il, fall_2026 - 1) == 10800
+    assert dt_offset_at(il, fall_2026) == 7200
+    // In 2029 the last Sunday of March is Mar 25, so DST starts Fri Mar 23 (not Mar 30).
+    let spring_2029: i64 = days_from_civil(2029, 3, 23) * DT_DAY_S
+    assert dt_offset_at(il, spring_2029 - 1) == 7200
+    assert dt_offset_at(il, spring_2029) == 10800
+
+    assert dtt_at("12pm utc to tel aviv", 1774526400, 0).copy_text == "2:00 PM Israel"
+    assert dtt_at("12pm utc to tel aviv", 1774612800, 0).copy_text == "3:00 PM Israel"
+    assert dtt_at("time in jerusalem", 1774612800, 0).title == "3:00 PM  ·  Fri Mar 27"
+    assert dtt_at("3pm israel to utc", 1774612800, 0).copy_text == "12:00 PM UTC"
+    assert dtt_at("12pm utc to athens", 1774612800, 0).copy_text == "2:00 PM Greece"
+    assert dtt_at("12pm utc to jerusalem", 1774785600, 0).copy_text == "3:00 PM Israel"
+}
+
+test "trailing question mark keeps the time on now shifts" {
+    let now_s: i64 = days_from_civil(2026, 12, 28) * DT_DAY_S + 14 * 3600 + 30 * 60
+    let day_plain = dtt_at("now + 1 day", now_s, 0)
+    let day_q = dtt_at("now + 1 day?", now_s, 0)
+    let day_sp_q = dtt_at("now + 1 day ?", now_s, 0)
+    assert day_q.title == day_plain.title && day_q.copy_text == day_plain.copy_text
+    assert day_sp_q.copy_text == day_plain.copy_text
+
+    let hr_plain = dtt_at("now + 1 hour", now_s, 0)
+    let hr_q = dtt_at("now + 1 hour?", now_s, 0)
+    assert hr_q.title == hr_plain.title && hr_q.copy_text == hr_plain.copy_text
+
+    let today_plain = dtt_at("today + 1 day", now_s, 0)
+    let today_q = dtt_at("today + 1 day?", now_s, 0)
+    assert today_q.copy_text == today_plain.copy_text && today_q.copy_text == "2026-12-29"
+
+    provide { DttNewYorkClock } {
+        assert dt_query_target_offset_s("now + 5000 hours?", now_s, -18000) == Option<i64>.Some(-14400)
+    }
+}

@@ -76,15 +76,13 @@ priv fn pow_f64(base: f64, exp: f64) -> f64 {
     if exp == -0.5 && base > 0.0 { return 1.0 / base.sqrt() }
     if exp == trunc_f64(exp) {
         let mag: f64 = exp.abs()
-        if mag <= 9007199254740991.0 {
+        if mag <= 1024.0 {
             let k: u64 = mag.to_u64()
             let p: f64 = pow_u64(base, k)
             if exp >= 0.0 { return p }
             return if p == 0.0 || !is_finite_f64(p) { pow_u64(1.0 / base, k) } else { 1.0 / p }
         }
-        let ab: f64 = base.abs()
-        if ab == 1.0 { return 1.0 }
-        return if (ab > 1.0 && exp > 0.0) || (ab < 1.0 && exp < 0.0) { 1.0 / 0.0 } else { 0.0 }
+        return std.f64.pow(base, exp)
     }
     if base < 0.0 { return 0.0 / 0.0 }
     std.f64.pow(base, exp)
@@ -160,7 +158,16 @@ priv fn has_calc_op(s: str) -> bool {
         else if std.text.is_ascii_digit(b) { has_digit = true }
         i = i + 1
     }
-    if !has_space { return false }
+    if !has_space {
+        if !has_digit { return false }
+        let n = span.len()
+        let ends_pi = n >= 3 && std.text.ascii_lower(span.byte(n - 2)) == 'p'
+            && std.text.ascii_lower(span.byte(n - 1)) == 'i'
+        let ends_tau = n >= 4 && std.text.ascii_lower(span.byte(n - 3)) == 't'
+            && std.text.ascii_lower(span.byte(n - 2)) == 'a'
+            && std.text.ascii_lower(span.byte(n - 1)) == 'u'
+        return ends_pi || ends_tau
+    }
     if has_digit { return true }
     let lo: str = std.text.lower(span)
     lo.contains("pi") || lo.contains("tau") || lo.ends_with(" e") || lo.contains(" e ")
@@ -189,7 +196,8 @@ priv fn calc_looks_like_date(s: str) -> bool {
     if s.len() >= 7 {
         for k: u64 in 0..(s.len() - 6) {
             let left_ok = k == 0 || !std.text.is_ascii_digit(s.byte(k - 1))
-            let right_ok = k + 7 == s.len() || !std.text.is_ascii_digit(s.byte(k + 7))
+            let right_ok = k + 7 == s.len()
+                || (!std.text.is_ascii_digit(s.byte(k + 7)) && s.byte(k + 7) != '%' && s.byte(k + 7) != '.')
             let sep_ok = s.byte(k + 4) == '-' || (s.len() == 7 && s.byte(k + 4) == '/')
             if left_ok && right_ok && sep_ok
                 && std.text.is_ascii_digit(s.byte(k)) && std.text.is_ascii_digit(s.byte(k + 1))
