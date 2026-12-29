@@ -276,6 +276,7 @@ jobs:
           mkdir -p "$out"
           bash scripts/build-windows.sh --release -o "$RUNNER_TEMP/windows/switchblade.exe"
           cp -f LICENSE "$out/LICENSE"
+          cp -f libs/bwasm/LICENSE "$out/LICENSE.bwasm"
           for notice in NOTICE NOTICE.txt THIRD_PARTY_NOTICES THIRD_PARTY_NOTICES.txt THIRD-PARTY-NOTICES.txt; do
             if [ -f "$notice" ]; then
               cp -f "$notice" "$out/$notice"
@@ -763,7 +764,7 @@ jobs:
   # raw updater .exe and portable .zip untouched), verifies both .exe files,
   # and writes .sha256 sidecars for all three release targets.
   sign-windows-installers:
-    needs: [plan, package-windows]
+    needs: [plan, sign-windows, package-windows]
     runs-on: windows-2025
     timeout-minutes: 30
     environment: release
@@ -780,8 +781,10 @@ jobs:
       - name: Download
         uses: ./.github/release/download
         with:
-          pattern: build-windows-packages
-          digests: build-windows-packages=${{ needs.package-windows.outputs.digest }}
+          pattern: "{sign-windows,build-windows-packages}"
+          digests: >-
+            sign-windows=${{ needs.sign-windows.outputs.digest }}
+            build-windows-packages=${{ needs.package-windows.outputs.digest }}
       - name: Stage only the installer for signing
         shell: pwsh
         env:
@@ -792,6 +795,7 @@ jobs:
           $setup = "$base-setup.exe"
           $expected = @('SHA256SUMS', "$base.exe", $setup, "$base.zip") | Sort-Object
           $src = Join-Path $env:RUNNER_TEMP 'in\build-windows-packages'
+          $signedExe = Join-Path $env:RUNNER_TEMP 'in\sign-windows\switchblade.exe'
           $work = Join-Path $env:RUNNER_TEMP 'work'
           if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work }
           New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -805,6 +809,11 @@ jobs:
           $actual = ($items.Name | Sort-Object) -join ','
           if ($actual -cne ($expected -join ',')) {
             throw "Unexpected files in build-windows-packages: $actual (expected $($expected -join ','))."
+          }
+          $signedHash = (Get-FileHash -LiteralPath $signedExe -Algorithm SHA256).Hash
+          $pkgExeHash = (Get-FileHash -LiteralPath (Join-Path $src "$base.exe") -Algorithm SHA256).Hash
+          if ($pkgExeHash -cne $signedHash) {
+            throw "$base.exe from package-windows does not match sign-windows/switchblade.exe."
           }
           Copy-Item -LiteralPath (Join-Path $src $setup) -Destination (Join-Path $work $setup)
       - *azure-login
@@ -821,13 +830,15 @@ jobs:
           $setup = "$base-setup.exe"
           $zip = "$base.zip"
           $src = Join-Path $env:RUNNER_TEMP 'in\build-windows-packages'
+          $signedExe = Join-Path $env:RUNNER_TEMP 'in\sign-windows\switchblade.exe'
           $work = Join-Path $env:RUNNER_TEMP 'work'
           $out = Join-Path $env:RUNNER_TEMP 'out'
           if (Test-Path -LiteralPath $out) { Remove-Item -Recurse -Force -LiteralPath $out }
           New-Item -ItemType Directory -Force -Path $out | Out-Null
 
           Copy-Item -LiteralPath (Join-Path $work $setup) -Destination (Join-Path $out $setup)
-          Copy-Item -LiteralPath (Join-Path $src $exe) -Destination (Join-Path $out $exe)
+          # Copy the raw updater .exe straight from sign-windows rather than package-windows.
+          Copy-Item -LiteralPath $signedExe -Destination (Join-Path $out $exe)
           Copy-Item -LiteralPath (Join-Path $src $zip) -Destination (Join-Path $out $zip)
 
           .github/release/verify-authenticode.ps1 -Folders $out -Extensions .exe
@@ -957,7 +968,7 @@ jobs:
           }
           $pkg = $top[0].FullName
 
-          foreach ($req in @('switchblade.exe', 'switchblade.com', 'LICENSE')) {
+          foreach ($req in @('switchblade.exe', 'switchblade.com', 'LICENSE', 'LICENSE.bwasm')) {
             if (-not (Test-Path -LiteralPath (Join-Path $pkg $req) -PathType Leaf)) {
               throw "Portable zip is missing $req."
             }

@@ -9,7 +9,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string[]]$Folders,
-    [string[]]$Extensions = @('.exe', '.com')
+    [string[]]$Extensions = @('.exe', '.com'),
+    [string]$ExpectedPublisher = 'Anomaly Innovations, Inc https://anoma.ly/'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -21,6 +22,11 @@ foreach ($file in $files) {
     $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
     if ($signature.Status -ne 'Valid') {
         throw "$($file.Name) is not validly signed: $($signature.Status) $($signature.StatusMessage)"
+    }
+    if (-not $signature.SignerCertificate) { throw "$($file.Name) has no signer certificate." }
+    $publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+    if ($publisher -cne $ExpectedPublisher) {
+        throw "$($file.Name) is signed by '$publisher', expected '$ExpectedPublisher'."
     }
     # Artifact Signing certificates last days; only the timestamp keeps
     # the signature valid afterwards.
