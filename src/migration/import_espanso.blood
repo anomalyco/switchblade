@@ -252,25 +252,29 @@ priv fn esp_read_block_scalar(lines: Vec<str>, start: u64, parent_indent: u64, s
             buf.push_str(collected[k])
         }
     } else {
-        let k: u64 = 0
-        while k < last_non_empty {
+        let saw_text = false
+        let prev_ind = false
+        let blanks: u64 = 0
+        for k: u64 in 0..last_non_empty {
             let cur = collected[k]
-            if k > 0 {
-                let prev = collected[k - 1]
-                let cur_ind = cur.len() > 0 && (cur.byte(0) == ' ' || cur.byte(0) == '\t')
-                let prev_ind = prev.len() > 0 && (prev.byte(0) == ' ' || prev.byte(0) == '\t')
-                if cur.len() == 0 {
-                    buf.push_byte('\n')
-                } else if prev.len() == 0 {
-                    // Blank line(s) between paragraphs already emitted their break.
-                } else if cur_ind || prev_ind {
-                    buf.push_byte('\n')
-                } else {
-                    buf.push_byte(' ')
-                }
+            if cur.len() == 0 {
+                blanks += 1
+                continue
+            }
+            let cur_ind = cur.byte(0) == ' ' || cur.byte(0) == '\t'
+            if !saw_text {
+                for _ in 0..blanks { buf.push_byte('\n') }
+            } else if prev_ind || cur_ind {
+                for _ in 0..(blanks + 1) { buf.push_byte('\n') }
+            } else if blanks > 0 {
+                for _ in 0..blanks { buf.push_byte('\n') }
+            } else {
+                buf.push_byte(' ')
             }
             buf.push_str(cur)
-            k += 1
+            saw_text = true
+            prev_ind = cur_ind
+            blanks = 0
         }
     }
     match spec.chomp {

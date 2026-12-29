@@ -401,3 +401,23 @@ test "default currency works with a dynamic code and falls back cleanly when off
     assert fx_title("1 usd", RateTable.offline(), "PLN") == "€0.93"
     assert fx_title("10 eur", RateTable.offline(), "PLN") == "$10.80"
 }
+
+test "decimal power-of-10 conversions avoid f64 rounding drift" {
+    let tb1 = conv_answer("1.001 TB to bytes")
+    assert tb1.title == "1001000000000 B" && tb1.copy_text == "1001000000000"
+    let tb2 = conv_answer("1.005 TB to bytes")
+    assert tb2.title == "1005000000000 B" && tb2.copy_text == "1005000000000"
+    let tb3 = conv_answer("8192.2 TB to B")
+    assert tb3.title == "8192200000000000 B" && tb3.copy_text == "8192200000000000"
+    assert conv_answer("8192200 GB to B").copy_text == "8192200000000000"
+    assert conv_answer("1.001 TB to GB").title == "1001 GB"
+    assert conv_answer("1001 GB to bytes").title == "1001000000000 B"
+    let half = conv_answer("0.0005 KB to bytes")
+    assert half.title == "0.5 B" && half.copy_text == "0.5"
+    assert conv_answer("-1.001 TB to B").copy_text == "-1001000000000"
+    assert conv_answer("0.0 TB to B").copy_text == "0"
+    assert conv_answer("1 B to TB").copy_text == "1e-12"
+    assert conv_answer("999999 B to MB").copy_text == "1"
+    assert conv_answer("50 B to MB").copy_text == "0.0001"
+    assert conv_answer("1.001 km to mm").copy_text == "1001000"
+}

@@ -728,7 +728,7 @@ priv fn eval_convert_with(query: str, rates: RateTable, default_currency: str) -
         let crypto_title: str = "${conv_group_thousands(crypto_copy)} $to_code"
         return Option<ConvertAnswer>.Some(ConvertAnswer { title: crypto_title, subtitle, copy_text: crypto_copy, category, note })
     }
-    let copy_text: str = conv_format(result)
+    let copy_text: str = conv_exact_pow10(lower, parts.from, parts.to) ?? conv_format(result)
     let title: str = "$copy_text ${parts.to.label}"
     let subtitle: str = "${conv_format(parts.value)} ${parts.from.label}"
     let note: str = if parts.implicit && parts.from.label == "B" { conv_bytes_note(parts.value, parts.to.label) } else { "" }

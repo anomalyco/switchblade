@@ -165,6 +165,24 @@ test "Dev Inspector inspects Base64, CIDR, Timestamps/ISO-8601, and Colors with 
         assert di_find_field(m, "vs Dark") is .Some
         assert di_find_field(m, "vs Light") is .Some
     }
+
+    // Translucent foreground in a contrast pair keeps its own alpha for vs Light / vs Dark.
+    for q in ["#0000 on black", "#0000", "#0000 on white"] {
+        let cm = dev_inspect_build(q, DI_TEST_NOW_S)
+        assert cm is .Some
+        if cm is .Some(m) {
+            assert di_find_field(m, "RGB") is .Some(DevInspectField { copy_value: "rgba(0, 0, 0, 0)", .. })
+            assert di_find_field(m, "vs Light") is .Some(DevInspectField { copy_value: "1:1 (Fail)", .. })
+            assert di_find_field(m, "vs Dark") is .Some(DevInspectField { copy_value: "1:1 (Fail)", .. })
+        }
+    }
+    if dev_inspect_build("#0000 on black", DI_TEST_NOW_S) is .Some(m) {
+        assert di_find_field(m, "Pair Ratio") is .Some(DevInspectField { copy_value: "1:1 (Fail)", .. })
+    }
+    if dev_inspect_build("#000 on black", DI_TEST_NOW_S) is .Some(m) {
+        assert di_find_field(m, "Pair Ratio") is .Some(DevInspectField { copy_value: "1:1 (Fail)", .. })
+        assert di_find_field(m, "vs Light") is .Some(DevInspectField { copy_value: "21:1 (AAA)", .. })
+    }
 }
 
 test "RootTabTarget.DevInspect toggles split-pane, copies fields, closes on Esc without clearing query, and passes ui.audit_frame across all 8 kinds" {

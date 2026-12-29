@@ -148,6 +148,14 @@ test "fresh_keyword takes the first word and avoids taken keywords" {
     let _ = SnippetStore.add(mut st, SnippetInput { keyword: ";hello", name: "Hello", symbol: "", content: "Hello" })
     assert SnippetStore.fresh_keyword(st, "hello again") == ";hello2"
     assert SnippetStore.fresh_keyword(st, "!!!") == ";snip"
+    assert SnippetStore.fresh_keyword(st, "Café") == ";café"
+    assert SnippetStore.fresh_keyword(st, "CAFÉ") == ";café"
+    assert SnippetStore.fresh_keyword(st, "会議 tomorrow") == ";会議"
+    assert SnippetStore.fresh_keyword(st, "こんにちは") == ";こんにちは"
+    assert SnippetStore.fresh_keyword(st, "「こんにちは」") == ";こんにちは"
+    assert SnippetStore.fresh_keyword(st, "あいうえおかきくけこさしすせそ") == ";あいうえおかきくけこさし"
+    let _ = SnippetStore.add(mut st, SnippetInput { keyword: ";café", name: "Coffee", symbol: "", content: "Café" })
+    assert SnippetStore.fresh_keyword(st, "Café latte") == ";café2"
 }
 
 test "snippet_key prefers the keyword and gives keywordless snippets stable non-colliding keys" {

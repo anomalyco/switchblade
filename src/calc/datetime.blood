@@ -22,6 +22,7 @@ pub enum DtUnit {
     Minute,
     Hour,
     Day,
+    BusinessDay,
     Week,
     Month,
     Year,
@@ -345,6 +346,7 @@ priv fn dt_unit(word: str) -> Option<DtUnit> {
         "m" | "min" | "mins" | "minute" | "minutes" => .Some(DtUnit.Minute)
         "h" | "hr" | "hrs" | "hour" | "hours" => .Some(DtUnit.Hour)
         "d" | "day" | "days" => .Some(DtUnit.Day)
+        "business day" | "business days" | "weekday" | "weekdays" => .Some(DtUnit.BusinessDay)
         "w" | "wk" | "wks" | "week" | "weeks" => .Some(DtUnit.Week)
         "mo" | "month" | "months" => .Some(DtUnit.Month)
         "y" | "yr" | "yrs" | "year" | "years" => .Some(DtUnit.Year)
@@ -358,6 +360,7 @@ priv fn dt_unit_word(unit: DtUnit, count: i64) -> str {
         DtUnit.Minute => if one { "minute" } else { "minutes" },
         DtUnit.Hour => if one { "hour" } else { "hours" },
         DtUnit.Day => if one { "day" } else { "days" },
+        DtUnit.BusinessDay => if one { "business day" } else { "business days" },
         DtUnit.Week => if one { "week" } else { "weeks" },
         DtUnit.Month => if one { "month" } else { "months" },
         DtUnit.Year => if one { "year" } else { "years" },
@@ -367,7 +370,7 @@ priv fn dt_unit_word(unit: DtUnit, count: i64) -> str {
 priv fn dt_sub_day(unit: DtUnit) -> bool {
     match unit {
         DtUnit.Minute | DtUnit.Hour => true,
-        DtUnit.Day | DtUnit.Week | DtUnit.Month | DtUnit.Year => false,
+        DtUnit.Day | DtUnit.BusinessDay | DtUnit.Week | DtUnit.Month | DtUnit.Year => false,
     }
 }
 
@@ -381,12 +384,10 @@ priv fn dt_parse_shift(q: str) -> Option<DtShift> {
     let num = dt_parse_digits(q, at) ?? return .None
     if num.digits > 6 { return .None }
     let unit_at = skip_spaces(q, num.end)
-    let end = unit_at
-    while end < q.len() && std.text.is_ascii_lower(q.byte(end)) { end = end + 1 }
-    let tail = skip_spaces(q, end)
-    let at_end = tail == q.len() || (tail + 1 == q.len() && q.byte(tail) == '?')
-    if !at_end || end == unit_at { return .None }
-    let u = dt_unit(q[unit_at..end].clone()) ?? return .None
+    let end = if q.len() > unit_at && q.byte(q.len() - 1) == '?' { q.len() - 1 } else { q.len() }
+    let unit_str = std.text.trim(q[unit_at..end])
+    if unit_str.len() == 0 { return .None }
+    let u = dt_unit(unit_str) ?? return .None
     if from_today && dt_sub_day(u) { return .None }
     .Some(DtShift { from_today, negative, count: num.value, unit: u })
 }
@@ -413,6 +414,7 @@ priv fn dt_eval_shift(q: str, now_s: i64, local_offset_s: i64, target_offset_s: 
         DtUnit.Minute => now_s + n * 60 + target_offset_s,
         DtUnit.Hour => now_s + n * 3600 + target_offset_s,
         DtUnit.Day => base + n * DT_DAY_S,
+        DtUnit.BusinessDay => dt_add_business_days(base_day, n) * DT_DAY_S + tod,
         DtUnit.Week => base + n * 7 * DT_DAY_S,
         DtUnit.Month => dt_add_months(base_day, n) * DT_DAY_S + tod,
         DtUnit.Year => dt_add_months(base_day, n * 12) * DT_DAY_S + tod,
