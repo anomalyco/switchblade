@@ -8,12 +8,9 @@ priv const DEFAULT_CURRENCY: str = "USD"
 priv const CURRENCY_QUERY_MAX: u64 = 48
 priv const CURRENCY_CODE_W: f32 = 48.0
 
-/// The supported fiat code `raw` spells, in any case, or `DEFAULT_CURRENCY` for anything else.
+/// A valid 3-letter ASCII fiat code `raw` spells (uppercased), or `DEFAULT_CURRENCY` for anything else.
 priv fn currency_from_code(raw: str) -> str {
-    for code in RATES_FIAT_CODES {
-        if std.text.eq_ignore_ascii_case(std.text.trim(raw), code) { return code }
-    }
-    DEFAULT_CURRENCY
+    rates_normalize_fiat_code(raw) ?? DEFAULT_CURRENCY
 }
 
 /// The currencies whose code or name holds every word of `query`, those starting with it first.
