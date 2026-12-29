@@ -43,6 +43,8 @@ pub struct LauncherViewState {
     pub hover_scrollbar: bool
     /// Opacity of the auto-hide overlay scrollbar this frame (`scrollbar_alpha`).
     pub sb_alpha: f32
+    /// Active overlay scrollbar drag (`scrollbar_drag.blood`), empty at rest.
+    pub sb_drag: Option<ScrollbarDrag> = .None
     /// The Root pin glide (`row_flip.blood`), inactive at rest.
     pub row_flip: RootRowFlip = RootRowFlip {}
     /// A pressed or dragged Root favorite (`pin_drag.blood`), idle at rest.
@@ -77,6 +79,8 @@ pub struct LauncherViewState {
     pub hover_sig: u64 = 0
     /// Rendered clickable footer hint targets for the current frame.
     pub footer_hits: Vec<FooterHit> = []
+    /// Rendered overflowing scrollbar tracks for the current frame (last-emitted-first z-order).
+    pub scrollbar_hits: Vec<ScrollbarHit> = []
     /// Settings tab geometry for this frame, shared by drawing, clicks and inspection.
     pub settings_tabs: Vec<SettingsTab> = []
     /// Cached Dictionary max-scroll for the active (headword, tab, counts) to avoid double layout per frame.
@@ -220,6 +224,7 @@ pub fn LauncherViewState.scratch() -> LauncherViewState {
 /// Clear live pointer coordinates and hover targets on leave, hide, mode switch, or modal change.
 pub fn LauncherViewState.clear_pointer(mut vs: LauncherViewState) {
     vs.audio_scrub = .None
+    vs.sb_drag = .None
     if !(vs.pin_drag.phase is PinDragPhase.Idle) { vs.pin_drag = PinDrag {} }
     vs.ptr_x = -1.0
     vs.ptr_y = -1.0
@@ -233,6 +238,7 @@ pub fn LauncherViewState.clear_pointer(mut vs: LauncherViewState) {
 /// Clear hover when showing or switching modes so no stale row stays highlighted.
 pub fn LauncherViewState.snap_selection(mut vs: LauncherViewState) {
     LauncherViewState.clear_pointer(mut vs)
+    vs.scrollbar_hits.clear()
 }
 
 /// True when the live pointer rests inside `r` and no modal overlay (⌘K popover or card) is open.
@@ -266,6 +272,7 @@ pub fn LauncherViewState.settle_motion(mut vs: LauncherViewState) {
     vs.fx = Tracks.new()
     vs.audio_vol_f = -1.0
     vs.audio_scrub = .None
+    vs.sb_drag = .None
     vs.pop_p = 0.0
     vs.row_flip = RootRowFlip {}
     vs.pin_drag = PinDrag {}

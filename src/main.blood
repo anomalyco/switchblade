@@ -265,6 +265,9 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         HostEventKind.Down | HostEventKind.Scroll | HostEventKind.Move) { return () }
     if kind is HostEventKind.Down | HostEventKind.Blur | HostEventKind.Key | HostEventKind.Text {
         vs.audio_scrub = .None
+        if app_scrollbar_drag_cancel(mut st, mut vs, latest_t) && (kind is HostEventKind.Key) && ev.a == KEY_ESCAPE.to_i32() {
+            return ()
+        }
     }
     match kind {
         HostEventKind.Tick => {
@@ -332,7 +335,9 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                 let px = ev.a.to_f32() / 16.0
                 let py = ev.b.to_f32() / 16.0
                 let inside = px >= 0.0 && px <= PANEL_W && py >= 0.0 && py <= PANEL_H
-                if st.mode is ViewMode.Weather && !(st.scenery.drag is WeatherDrag.None) {
+                if app_scrollbar_drag_move(mut st, mut vs, py, latest_t) {
+                    if st.mode is ViewMode.Schedule { app_maybe_extend_schedule(mut st, host) }
+                } else if st.mode is ViewMode.Weather && !(st.scenery.drag is WeatherDrag.None) {
                     weather_scene_move(mut st, px, py, false)
                 } else if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
                     app_audio_scrub(mut st, mut vs, host, px, py, false, latest_t)
@@ -357,7 +362,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                     vs.ptr_y = py
                     vs.ptr_in = true
                     let modal_open = st.overlay.actions.open || !(st.overlay.card is PanelCard.None)
-                    let hb = !modal_open && app_hit_scrollbar(st, px, py)
+                    let hb = !modal_open && (app_hit_scrollbar(st, px, py) || scrollbar_hits_hover(vs, px, py))
                     if hb != vs.hover_scrollbar {
                         vs.hover_scrollbar = hb
                         st.dirty = true
@@ -484,13 +489,17 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if st.overlay.actions.recording() { app_recorder_mods(mut st, ev.mods) }
         }
         HostEventKind.Up => if st.visible {
-            if st.mode is ViewMode.Weather { weather_scene_move(mut st, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, true) }
-            st.live.translator.dragging = false
-            app_pin_drag_up(mut st, mut vs, host, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, latest_t)
-            if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
-                app_audio_scrub(mut st, mut vs, host, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, true, latest_t)
-            } else if st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open && st.overlay.paste_deck.dragging {
-                app_handle_paste_deck_up(mut st, host, latest_t)
+            let px = ev.a.to_f32() / 16.0
+            let py = ev.b.to_f32() / 16.0
+            if !app_scrollbar_drag_up(mut st, mut vs, px, py, latest_t) {
+                if st.mode is ViewMode.Weather { weather_scene_move(mut st, px, py, true) }
+                st.live.translator.dragging = false
+                app_pin_drag_up(mut st, mut vs, host, px, py, latest_t)
+                if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
+                    app_audio_scrub(mut st, mut vs, host, px, py, true, latest_t)
+                } else if st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open && st.overlay.paste_deck.dragging {
+                    app_handle_paste_deck_up(mut st, host, latest_t)
+                }
             }
         }
         HostEventKind.Unknown => ()
@@ -500,6 +509,8 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         vs.pop_scroll_acc = 0.0
         st.live.translator.dragging = false
         LauncherViewState.clear_pointer(mut vs)
+    } else if vs.sb_drag is .Some && !app_scrollbar_drag_valid(st, vs) {
+        let _ = app_scrollbar_drag_cancel(mut st, mut vs, latest_t)
     }
     // Some system commands switch directly to Root without going through app_enter_mode.
     if was_translate && !(st.mode is ViewMode.Translate) { app_tr_leave(mut st, host) }

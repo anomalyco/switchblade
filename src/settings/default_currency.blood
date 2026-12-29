@@ -118,6 +118,6 @@ priv fn ui_emit_currency_page(query: str, sel: u64, scroll: f32, saved: str, hov
     let lv = currency_page_viewport(found.len())
     for i: u64 in lv.first_row(scroll)..lv.end_row(scroll) {
         let code = RATES_FIAT_CODES[found[i]]
-        els.push(UiElement { ref_id: "settings:currency:${std.text.lower(code)}", role: UiRole.Row, label: RATES_FIAT_NAMES[found[i]], value: code.clone(), checked: Option<bool>.Some(code == saved), rect: ui.Rect { x: ROW_PILL_X, y: lv.row_y(scroll, i), w: ROW_PILL_W, h: lv.row_h }, selected: i == sel, hovered: hover == Option<u64>.Some(i) })
+        els.push(UiElement { ref_id: "settings:currency:${std.text.lower(code)}", role: UiRole.Row, label: RATES_FIAT_NAMES[found[i]], value: code.clone(), checked: Option<bool>.Some(code == saved), rect: ui.Rect { x: ROW_PILL_X, y: lv.row_y(scroll, i), w: ROW_PILL_W, h: lv.row_h }, selected: i == sel, hovered: hover == Option<u64>.Some(i), scrollable: true })
     }
 }

@@ -496,6 +496,7 @@ priv fn render_launcher(
     vs.text.clear()
     vs.hover_rects.clear()
     vs.footer_hits.clear()
+    vs.scrollbar_hits.clear()
     vs.settings_tabs.clear()
     vs.alias_rows.clear()
     vs.actions_open = st.overlay.actions.open
@@ -507,7 +508,9 @@ priv fn render_launcher(
     vs.query_caret_x = st.input.query_caret_x
     vs.query_sel_x0 = st.input.query_sel_x0
     vs.query_sel_x1 = st.input.query_sel_x1
-    vs.sb_alpha = scrollbar_alpha(ScrollbarState { scroll_last_ns: st.input.scroll_last_ns, hover: vs.hover_scrollbar, headless: options.headless }, t_ns)
+    let sb_dragging = app_scrollbar_drag_valid(st, vs)
+    if !sb_dragging && vs.sb_drag is .Some { vs.sb_drag = .None }
+    vs.sb_alpha = scrollbar_alpha(ScrollbarState { scroll_last_ns: st.input.scroll_last_ns, hover: vs.hover_scrollbar, dragging: sb_dragging, headless: options.headless }, t_ns)
     let backed = options.headless || (st.platform.is_windows() && (st.panel.glass.backdrop is GlassBackdrop.Auto | GlassBackdrop.None))
     view_emit_glass_card(mut vs, st.panel.glass, backed, panel_corner_radius(st.platform, st.panel.glass.backdrop), full_clip)
     let (mode_a, _, mode_moving) = view_drive_mode_fade(mut vs, vs.frame_snap, t_s)
@@ -678,6 +681,6 @@ priv fn render_launcher(
     } else if st.overlay.actions.open || vs.pop_p > 0.01 {
         view_emit_actions_popover(mut vs, st.overlay.actions, full_clip)
     }
-    let sb_fading = !options.headless && !vs.hover_scrollbar && scrollbar_animating(st.input.scroll_last_ns, t_ns)
+    let sb_fading = !options.headless && !vs.hover_scrollbar && (vs.sb_drag is .None) && scrollbar_animating(st.input.scroll_last_ns, t_ns)
     vs.any_active = vs.any_active || body_moving || pop_moving || sb_fading || panel_moving || mode_moving
 }
