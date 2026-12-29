@@ -134,16 +134,23 @@ int main(void) {
         assert(rect_near(view.rects[0].rectValue, NSMakeRect(25, 15, 500, 40)));
         assert(view.cursors[0] == NSCursor.IBeamCursor);
 
-        // 3. A visible, key non-activating panel rebuilds cursor rects on the next event pump while NSApp stays inactive.
+        // 3. A visible, key non-activating panel keeps cursor rects enabled while NSApp stays
+        // inactive, records invalidation, and rebuilds the updated 1.0x rect on resetCursorRects.
+        // Do not assert that a single empty nextEventMatchingMask: poll triggers resetCursorRects
+        // automatically on this unordered-in fake-key fixture: macOS 27.3+ does not schedule a
+        // deferred rebuild for a panel that has never been ordered in by the window server.
         ui_mac_a11y_set_ui_scale(ax, 1.0f);
         panel.fakeVisible = YES;
         panel.fakeKey = YES;
+        panel.invalidations = 0;
         view.resets = 0;
         [view clearRecorded];
         [panel invalidateCursorRectsForView:view];
-        (void)[NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
+        assert(panel.invalidations == 1);
+        assert(panel.areCursorRectsEnabled);
         assert(!NSApp.isActive);
-        assert(view.resets >= 1);
+        [panel resetCursorRects];
+        assert(view.resets == 1);
         assert(view.rects.count == 1 && rect_near(view.rects[0].rectValue, NSMakeRect(20, 12, 400, 32)));
 
         // 4. Removing the last text field invalidates and clears all I-beam cursor rects.
