@@ -4,6 +4,8 @@
 #include "os_linux_internal.h"
 
 #define OS_LIN_MAX_RUNNING_PROCS 512u
+#define OS_LIN_COMM_MAX          15u   // Linux TASK_COMM_LEN - 1
+#define OS_LIN_CMDLINE_MAX       4096u
 
 static const char *path_base(const char *p) {
     const char *sl = strrchr(p, '/');
@@ -94,6 +96,23 @@ static bool copy_snap_pkg(const char *tok, char *out, size_t out_sz) {
     return true;
 }
 
+static bool skip_env_args(char *const *argv, size_t argc, size_t *idx) {
+    size_t i = *idx + 1u;
+    while (i < argc && argv[i]) {
+        const char *a = argv[i];
+        if (strcmp(a, "--") == 0) { i++; break; }
+        if (strcmp(a, "-i") == 0 || strcmp(a, "--ignore-environment") == 0 ||
+            strcmp(a, "-0") == 0 || strcmp(a, "--null") == 0 ||
+            strncmp(a, "--unset=", 8) == 0 || strncmp(a, "--chdir=", 8) == 0) i++;
+        else if ((strcmp(a, "-u") == 0 || strcmp(a, "-C") == 0) && i + 1u < argc) i += 2u;
+        else if (a[0] != '-' && a[0] != '=' && strchr(a, '=') != NULL) i++;
+        else if (a[0] == '-') return false;
+        else break;
+    }
+    *idx = i;
+    return true;
+}
+
 static bool parse_snap_run_pkg(char *const *argv, size_t argc, size_t i, char *out, size_t out_sz) {
     if (i >= argc || !argv[i] || strcmp(argv[i], "run") != 0) return false;
     i++;
@@ -128,18 +147,7 @@ void os_lin_parse_exec_target(const char *exec_line, const char *wm_class, OsLin
     while (i < argc && argv[i] && argv[i][0]) {
         const char *b = path_base(argv[i]);
         if (strcmp(b, "env") == 0) {
-            i++;
-            while (i < argc && argv[i]) {
-                const char *a = argv[i];
-                if (strcmp(a, "--") == 0) { i++; break; }
-                if (strcmp(a, "-i") == 0 || strcmp(a, "--ignore-environment") == 0 ||
-                    strcmp(a, "-0") == 0 || strcmp(a, "--null") == 0 ||
-                    strncmp(a, "--unset=", 8) == 0 || strncmp(a, "--chdir=", 8) == 0) i++;
-                else if ((strcmp(a, "-u") == 0 || strcmp(a, "-C") == 0) && i + 1u < argc) i += 2u;
-                else if (a[0] != '=' && strchr(a, '=') != NULL) i++;
-                else if (a[0] == '-') return;
-                else break;
-            }
+            if (!skip_env_args(argv, argc, &i)) return;
         } else if (strcmp(b, "nohup") == 0 || strcmp(b, "gamemoderun") == 0 ||
                    strcmp(b, "prime-run") == 0 || strcmp(b, "mangohud") == 0) {
             i++;
@@ -304,22 +312,104 @@ static void read_proc_flatpak_info(const char *proc_root, uint64_t pid, char *ou
     fclose(f);
 }
 
-static void read_proc_wrapper_cmdline(const char *proc_root, uint64_t pid, OsLinProcName *cur) {
-    char path[1024], buf[2048];
+// Reads NUL-separated /proc/<pid>/cmdline into buf and drops a trailing token that lacks a NUL
+// when the buffer filled completely, so callers never mistake a truncated argument for a full name.
+static size_t read_proc_cmdline_argv(const char *proc_root, uint64_t pid,
+                                     char *buf, size_t buf_sz, char **argv, size_t max_args) {
+    char path[1024];
     int n = snprintf(path, sizeof(path), "%s/%llu/cmdline", proc_root, (unsigned long long)pid);
-    if (n <= 0 || (size_t)n >= sizeof(path)) return;
+    if (n <= 0 || (size_t)n >= sizeof(path)) return 0;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return;
-    ssize_t nr = read(fd, buf, sizeof(buf) - 1u);
-    close(fd);
-    if (nr <= 0) return;
-    buf[nr] = 0;
-    char *argv[64];
-    size_t argc = 0, off = 0;
-    while (off < (size_t)nr && argc < 64u) {
-        argv[argc++] = buf + off;
-        off += strlen(buf + off) + 1u;
+    if (fd < 0) return 0;
+    size_t total = 0;
+    while (total < buf_sz) {
+        ssize_t nr = read(fd, buf + total, buf_sz - total);
+        if (nr < 0) { if (errno == EINTR) continue; close(fd); return 0; }
+        if (nr == 0) break;
+        total += (size_t)nr;
     }
+    close(fd);
+    if (total == 0) return 0;
+    size_t argc = 0, off = 0;
+    while (off < total && argc < max_args) {
+        const char *nul = (const char *)memchr(buf + off, '\0', total - off);
+        if (!nul) {
+            if (total < buf_sz) { buf[total] = '\0'; argv[argc++] = buf + off; }
+            break;
+        }
+        argv[argc++] = buf + off;
+        off = (size_t)(nul - buf) + 1u;
+    }
+    return argc;
+}
+
+static bool accept_cmd_base(const char *arg, const char *comm, char *out, size_t out_sz) {
+    if (!arg || !arg[0]) return false;
+    const char *base = path_base(arg);
+    size_t blen = strlen(base);
+    if (blen < OS_LIN_COMM_MAX || blen >= out_sz || strncmp(base, comm, OS_LIN_COMM_MAX) != 0) return false;
+    memcpy(out, base, blen + 1u);
+    return true;
+}
+
+// Resolves the full basename for a 15-byte (possibly truncated) /proc/<pid>/comm from argv[0],
+// or from the first non-option script operand of a known interpreter (after optional env wrappers).
+// Fails closed on inline-code flags, unknown long options, or mismatched comm prefixes.
+static void resolve_proc_cmd_base(char *const *argv, size_t argc, const char *comm,
+                                  char *out, size_t out_sz) {
+    if (argc == 0) return;
+    if (accept_cmd_base(argv[0], comm, out, out_sz)) return;
+    size_t i = 0;
+    while (i < argc && strcmp(path_base(argv[i]), "env") == 0) {
+        if (!skip_env_args(argv, argc, &i)) return;
+    }
+    if (i >= argc) return;
+    if (i > 0 && accept_cmd_base(argv[i], comm, out, out_sz)) return;
+
+    static const char *const k_shells[] = {
+        "sh", "bash", "dash", "zsh", "fish", "ksh", "ash", "csh", "tcsh", "mksh",
+    };
+    static const char *const k_other[] = {
+        "perl", "ruby", "node", "nodejs", "bun", "deno", "lua", "php", "tclsh", "wish",
+    };
+    const char *ib = path_base(argv[i]);
+    bool is_shell = str_in(ib, k_shells, sizeof(k_shells) / sizeof(k_shells[0]));
+    bool is_py = !is_shell && (strcmp(ib, "python") == 0 ||
+                               (strncmp(ib, "python", 6) == 0 && isdigit((unsigned char)ib[6])));
+    bool is_other = !is_shell && !is_py && str_in(ib, k_other, sizeof(k_other) / sizeof(k_other[0]));
+    if (!is_shell && !is_py && !is_other) return;
+
+    i++;
+    while (i < argc) {
+        const char *a = argv[i];
+        if (strcmp(a, "--") == 0) { i++; break; }
+        if (strcmp(a, "-") == 0) return;
+        if (is_shell && a[0] == '+') {
+            if (strcmp(a, "+o") == 0 && i + 1u < argc) { i += 2u; continue; }
+            return;
+        }
+        if (a[0] != '-') break;
+        if (a[1] == '-') {
+            if (is_shell && strcmp(a, "--command") != 0 && strncmp(a, "--command=", 10) != 0 &&
+                (strcmp(a, "--norc") == 0 || strcmp(a, "--noprofile") == 0 ||
+                 strcmp(a, "--posix") == 0 || strcmp(a, "--login") == 0 || strchr(a, '=') != NULL)) {
+                i++;
+                continue;
+            }
+            return;
+        }
+        if (is_shell) {
+            if (strchr(a + 1, 'c') || strchr(a + 1, 's')) return;
+            if (a[strlen(a) - 1u] == 'o') { if (i + 1u >= argc) return; i += 2u; continue; }
+        } else if (is_py) {
+            if (strspn(a + 1, "bBdEhiIOqRsSuvVx") != strlen(a + 1)) return;
+        } else if (strpbrk(a + 1, "ceEmprI") != NULL) return;
+        i++;
+    }
+    if (i < argc) (void)accept_cmd_base(argv[i], comm, out, out_sz);
+}
+
+static void parse_proc_wrapper_cmdline(char *const *argv, size_t argc, OsLinProcName *cur) {
     if (argc < 3u) return;
     const char *b0 = path_base(argv[0]);
     if (!cur->flatpak_id[0] && strcmp(b0, "flatpak") == 0) {
@@ -359,9 +449,16 @@ static void read_proc_identity(const char *proc_root, uint64_t pid, OsLinProcNam
     if (!cur->flatpak_id[0] && (!exe[0] || strncmp(exe, "/app/", 5) == 0 || strcmp(cur->exe_base, "bwrap") == 0)) {
         read_proc_flatpak_info(proc_root, pid, cur->flatpak_id, sizeof(cur->flatpak_id));
     }
-    if ((!cur->flatpak_id[0] && (strcmp(cur->exe_base, "flatpak") == 0 || strcmp(cur->comm, "flatpak") == 0)) ||
-        (!cur->snap_pkg[0] && (strcmp(cur->exe_base, "snap") == 0 || strcmp(cur->comm, "snap") == 0))) {
-        read_proc_wrapper_cmdline(proc_root, pid, cur);
+    bool need_wrapper =
+        (!cur->flatpak_id[0] && (strcmp(cur->exe_base, "flatpak") == 0 || strcmp(cur->comm, "flatpak") == 0)) ||
+        (!cur->snap_pkg[0] && (strcmp(cur->exe_base, "snap") == 0 || strcmp(cur->comm, "snap") == 0));
+    bool need_full_comm = (strlen(cur->comm) == OS_LIN_COMM_MAX);
+    if (need_wrapper || need_full_comm) {
+        char cmd_buf[OS_LIN_CMDLINE_MAX];
+        char *argv[64];
+        size_t argc = read_proc_cmdline_argv(proc_root, pid, cmd_buf, sizeof(cmd_buf), argv, 64u);
+        if (need_wrapper) parse_proc_wrapper_cmdline(argv, argc, cur);
+        if (need_full_comm) resolve_proc_cmd_base(argv, argc, cur->comm, cur->cmd_base, sizeof(cur->cmd_base));
     }
 }
 
@@ -370,9 +467,13 @@ static bool proc_matches_name(const OsLinProcName *p, const char *name, bool ign
     if (p->exe_base[0] && (ignore_case ? strcasecmp(p->exe_base, name) == 0 : strcmp(p->exe_base, name) == 0)) {
         return true;
     }
-    // Linux truncates /proc/<pid>/comm at 15 bytes (TASK_COMM_LEN - 1).
-    if (p->comm[0] && (ignore_case ? strncasecmp(p->comm, name, 15) == 0 : strncmp(p->comm, name, 15) == 0)) {
-        return true;
+    // Linux truncates /proc/<pid>/comm at 15 bytes (TASK_COMM_LEN - 1). Trust comm directly only
+    // when strictly shorter; otherwise require the full basename confirmed from /proc/<pid>/cmdline.
+    if (p->comm[0]) {
+        const char *cand = strlen(p->comm) < OS_LIN_COMM_MAX ? p->comm : p->cmd_base;
+        if (cand[0] && (ignore_case ? strcasecmp(cand, name) == 0 : strcmp(cand, name) == 0)) {
+            return true;
+        }
     }
     return false;
 }
@@ -413,6 +514,7 @@ size_t os_lin_collect_running_procs(const char *proc_root, uid_t uid, pid_t self
         bool dup = false;
         for (size_t i = 0; i < n; i++) {
             if (strcmp(out[i].exe_base, cur.exe_base) == 0 && strcmp(out[i].comm, cur.comm) == 0 &&
+                strcmp(out[i].cmd_base, cur.cmd_base) == 0 &&
                 strcmp(out[i].flatpak_id, cur.flatpak_id) == 0 && strcmp(out[i].snap_pkg, cur.snap_pkg) == 0) {
                 dup = true;
                 break;

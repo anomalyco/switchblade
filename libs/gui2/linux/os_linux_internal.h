@@ -72,6 +72,7 @@ typedef struct {
 typedef struct {
     char exe_base[128];
     char comm[32];
+    char cmd_base[128]; // full basename resolved from /proc/<pid>/cmdline when comm is 15 bytes
     char flatpak_id[128];
     char snap_pkg[64];
 } OsLinProcName;

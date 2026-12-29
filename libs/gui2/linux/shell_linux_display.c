@@ -235,14 +235,14 @@ static void wayland_destroy_window(LinuxShell *s) {
 
 static bool wayland_wait_configured(LinuxShell *s, int timeout_ms) {
     uint64_t deadline_ns = sb_sh_mono_ns() + (uint64_t)timeout_ms * 1000000uLL;
-    while (!s->configured) {
+    while (!sb_sh_wl_ready(s)) {
         if (wl_display_dispatch_pending(s->wl_dpy) < 0) return false;
-        if (s->configured) return true;
+        if (sb_sh_wl_ready(s)) return true;
         int spins = 0;
         while (wl_display_prepare_read(s->wl_dpy) != 0) {
             if (wl_display_dispatch_pending(s->wl_dpy) < 0 || ++spins >= 32) return false;
         }
-        if (s->configured) {
+        if (sb_sh_wl_ready(s)) {
             wl_display_cancel_read(s->wl_dpy);
             return true;
         }
@@ -267,7 +267,7 @@ static bool wayland_wait_configured(LinuxShell *s, int timeout_ms) {
             break;
         }
     }
-    return s->configured;
+    return sb_sh_wl_finish_wait(s);
 }
 
 static bool wayland_create_window(LinuxShell *s, bool want_backdrop) {

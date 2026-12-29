@@ -112,6 +112,7 @@ typedef struct LinuxShell {
     struct sb_zwlr_layer_surface_v1          *wl_backdrop_layer;
     struct sb_wp_viewport                    *wl_backdrop_viewport;
     struct wl_buffer                         *wl_backdrop_buf;
+    bool                  wl_backdrop_configured;
     uint32_t              wl_layer_shell_ver;
     uint32_t              wl_frac_scale_120;
     struct xkb_context       *xkb_ctx;

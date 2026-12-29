@@ -51,6 +51,7 @@ static void sb_sh_wl_backdrop_destroy(LinuxShell *s) {
     if (s->wl_backdrop_layer) { sb_zwlr_layer_surface_v1_destroy(s->wl_backdrop_layer); s->wl_backdrop_layer = NULL; }
     if (s->wl_backdrop_surf) { wl_surface_destroy(s->wl_backdrop_surf); s->wl_backdrop_surf = NULL; }
     if (s->wl_backdrop_buf) { wl_buffer_destroy(s->wl_backdrop_buf); s->wl_backdrop_buf = NULL; }
+    s->wl_backdrop_configured = false;
 }
 
 static struct wl_buffer *sb_sh_wl_make_transparent_1x1(struct wl_shm *shm) {
@@ -81,6 +82,8 @@ static void sb_sh_wl_backdrop_cfg(
         wl_surface_damage(s->wl_backdrop_surf, 0, 0, (int32_t)w, (int32_t)h);
     }
     wl_surface_commit(s->wl_backdrop_surf);
+    s->wl_backdrop_configured = true;
+    if (s->wl_dpy) wl_display_flush(s->wl_dpy);
 }
 
 static void sb_sh_wl_backdrop_closed(void *d, struct sb_zwlr_layer_surface_v1 *ls) {
@@ -93,11 +96,13 @@ static const struct sb_zwlr_layer_surface_v1_listener sb_sh_wl_backdrop_l = {
     .closed    = sb_sh_wl_backdrop_closed,
 };
 
-// Creates a transparent fullscreen click-catcher on LAYER_TOP (strictly beneath the panel on
-// LAYER_OVERLAY so ordering is guaranteed by the protocol) using a 1x1 wl_shm buffer stretched
+// Creates a transparent fullscreen click-catcher on LAYER_OVERLAY so it stays reachable above
+// fullscreen windows (which cover LAYER_TOP). Created, committed, and mapped before the panel's
+// own LAYER_OVERLAY surface so it stacks underneath the panel. Uses a 1x1 wl_shm buffer stretched
 // with wp_viewport. Returns true when active.
 static bool sb_sh_wl_backdrop_create(LinuxShell *s) {
     if (!s->wl_comp || !s->wl_layer_shell || !s->wl_shm || !s->wl_viewporter) return false;
+    s->wl_backdrop_configured = false;
     s->wl_backdrop_buf = sb_sh_wl_make_transparent_1x1(s->wl_shm);
     if (!s->wl_backdrop_buf) return false;
     s->wl_backdrop_surf = wl_compositor_create_surface(s->wl_comp);
@@ -105,7 +110,7 @@ static bool sb_sh_wl_backdrop_create(LinuxShell *s) {
     s->wl_backdrop_viewport = sb_wp_viewporter_get_viewport(s->wl_viewporter, s->wl_backdrop_surf);
     if (!s->wl_backdrop_viewport) { sb_sh_wl_backdrop_destroy(s); return false; }
     s->wl_backdrop_layer = sb_zwlr_layer_shell_v1_get_layer_surface(
-        s->wl_layer_shell, s->wl_backdrop_surf, NULL, SB_WLR_LAYER_TOP, "switchblade-backdrop");
+        s->wl_layer_shell, s->wl_backdrop_surf, NULL, SB_WLR_LAYER_OVERLAY, "switchblade-backdrop");
     if (!s->wl_backdrop_layer) { sb_sh_wl_backdrop_destroy(s); return false; }
     sb_zwlr_layer_surface_v1_add_listener(s->wl_backdrop_layer, &sb_sh_wl_backdrop_l, s);
     sb_zwlr_layer_surface_v1_set_anchor(
@@ -116,6 +121,21 @@ static bool sb_sh_wl_backdrop_create(LinuxShell *s) {
     sb_zwlr_layer_surface_v1_set_keyboard_interactivity(s->wl_backdrop_layer, SB_WLR_KBD_NONE);
     wl_surface_commit(s->wl_backdrop_surf);
     return true;
+}
+
+static inline bool sb_sh_wl_ready(const LinuxShell *s) {
+    return s->configured && (!s->wl_backdrop_layer || s->wl_backdrop_configured);
+}
+
+static inline bool sb_sh_wl_finish_wait(LinuxShell *s) {
+    if (s->configured && s->wl_backdrop_layer && !s->wl_backdrop_configured) {
+        // Never leave an unmapped backdrop to map later above the panel on LAYER_OVERLAY.
+        sb_sh_wl_backdrop_destroy(s);
+        if (s->wl_layer_surf && s->wl_layer_shell_ver >= 4u) {
+            sb_zwlr_layer_surface_v1_set_keyboard_interactivity(s->wl_layer_surf, SB_WLR_KBD_ON_DEMAND);
+        }
+    }
+    return s->configured;
 }
 
 static void sb_sh_wl_layer_cfg(
