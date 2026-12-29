@@ -22,6 +22,20 @@ namespace switchblade
 pub const PANEL_W: f32 = 750.0
 pub const PANEL_H: f32 = 460.0
 pub const PANEL_RADIUS: f32 = 22.0
+/// Outer panel corner radius on Windows 11 when an explicit DWM backdrop (`Mica`, `Acrylic`,
+/// `Tabbed`) sets `DWMWCP_ROUND` (fixed 8 pt), matching the DWM-rounded frame with no corner ears.
+pub const PANEL_RADIUS_DWM: f32 = 8.0
+
+/// Outer panel corner radius for `platform` and `backdrop`: `8.0` pt on Windows for explicit
+/// DWM-rounded backdrops (`Mica`, `Acrylic`, `Tabbed`), otherwise `PANEL_RADIUS` (`22.0` pt).
+@budget(max_heap_allocs: 0)
+pub fn panel_corner_radius(platform: Platform, backdrop: GlassBackdrop) -> f32 {
+    if platform.is_windows() && (backdrop is GlassBackdrop.Mica | GlassBackdrop.Acrylic | GlassBackdrop.Tabbed) {
+        PANEL_RADIUS_DWM
+    } else {
+        PANEL_RADIUS
+    }
+}
 
 /// Outer inset from the panel edge for pills, cards, emoji tiles, popover, and footer breathing room.
 priv const INSET_OUTER: f32 = 12.0

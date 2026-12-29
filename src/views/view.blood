@@ -501,7 +501,7 @@ priv fn render_launcher(
     vs.query_sel_x1 = st.input.query_sel_x1
     vs.sb_alpha = scrollbar_alpha(ScrollbarState { scroll_last_ns: st.input.scroll_last_ns, hover: vs.hover_scrollbar, headless: options.headless }, t_ns)
     let backed = options.headless || (st.platform.is_windows() && (st.panel.glass.backdrop is GlassBackdrop.Auto | GlassBackdrop.None))
-    view_emit_glass_card(mut vs, st.panel.glass, backed, full_clip)
+    view_emit_glass_card(mut vs, st.panel.glass, backed, panel_corner_radius(st.platform, st.panel.glass.backdrop), full_clip)
     let (mode_a, _, mode_moving) = view_drive_mode_fade(mut vs, vs.frame_snap, t_s)
     widget_motion_frame(mut vs, options.mode, st.live.root_widgets, t_s)
     let pop_moving = view_drive_actions_popover(mut vs, st.overlay.actions.open, options, t_s)

@@ -114,20 +114,6 @@ float4 unpack_f16x4(uint2 v) {
     );
 }
 
-// QuadInst, TriInst, and StrokeInst colors carry premultiplied linear Display P3
-// (matching macOS's Display P3 layer and src/ui/ui_helpers.blood). Convert into
-// the Windows sRGB target's linear sRGB gamut via the inverse CSS Color 4 D65
-// 3x3 matrix; clamping to [0, a] preserves premultiplied alpha bounds.
-float4 p3_to_srgb_premul(float4 c) {
-    float3 s = float3(
-         1.2249401 * c.r - 0.2249401 * c.g,
-        -0.0420570 * c.r + 1.0420570 * c.g,
-        -0.0196376 * c.r - 0.0786361 * c.g + 1.0982737 * c.b
-    );
-    float a = max(c.a, 0.0);
-    return float4(clamp(s, float3(0.0, 0.0, 0.0), float3(a, a, a)), c.a);
-}
-
 float4 to_ndc(float2 pt) {
     float2 vp = max(viewport_pt, float2(1.0, 1.0));
     return float4((pt.x / vp.x) * 2.0 - 1.0, 1.0 - (pt.y / vp.y) * 2.0, 0.0, 1.0);
@@ -382,7 +368,6 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
         float3 premul = saturate(res.rgb * out_a + dith);
         return float4(premul, out_a);
     }
-    fill = p3_to_srgb_premul(fill);
     float rad = quad_corner_radius(p, r4);
     float max_rad = max(max(r4.x, r4.y), max(r4.z, r4.w));
     bool cont = (q.flags & 2u) != 0u;
@@ -410,8 +395,8 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
         float4 brd = unpack_f16x4(q.border);
         float side = 0.5 + 0.5 * slope.y / mag;
         float2 gain = lerp(brd.xz, brd.yw, side);
-        float4 key = p3_to_srgb_premul(unpack_f16x4(q.second_ink)) * gain.x;
-        float4 lip = p3_to_srgb_premul(unpack_f16x4(q.shadow)) * gain.y;
+        float4 key = unpack_f16x4(q.second_ink) * gain.x;
+        float4 lip = unpack_f16x4(q.shadow) * gain.y;
         float outer = saturate(-0.5 - px);
         float inside = saturate(0.5 - px - clamp(sc, 1.0, 2.0));
         float4 edge = key + base * (1.0 - key.a);
@@ -463,7 +448,7 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
         if (fill_cov <= 0.0005) { discard; }
         float4 rim = unpack_f16x4(q.border);
         float4 lit = unpack_f16x4(q.shadow);
-        float4 rim_ink = p3_to_srgb_premul(unpack_f16x4(q.second_ink));
+        float4 rim_ink = unpack_f16x4(q.second_ink);
         bool pill = (q.kind == 3u);
         float2 k = min(float2(max(max_rad * 1.25, 12.0), max(max_rad * 1.25, 12.0)), max(half_sz * 0.85, float2(2.0, 2.0)));
         float2 d_pos = max(half_sz - p, float2(0.0, 0.0));
@@ -518,7 +503,7 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
         float tx = saturate((inp.pt.x - q.rect.x) / max(q.rect.z, 1.0));
         float ty = saturate((inp.pt.y - q.rect.y) / max(q.rect.w, 1.0));
         float t = (gsh.x > 0.5) ? ty : tx;
-        float4 grad = lerp(fill, p3_to_srgb_premul(unpack_f16x4(q.second_ink)), t);
+        float4 grad = lerp(fill, unpack_f16x4(q.second_ink), t);
         float ra = 0.0;
         if (gb.x > 0.01 && gsh.y > 0.001) {
             float ring = saturate(fill_cov - saturate(0.5 - (d + gb.x) / (2.0 * aa)));
@@ -542,7 +527,7 @@ float4 quad_fs(QuadVOut inp) : SV_Target0 {
     //    so outer AA is never double-counted, then composite once over the shadow.
     float4 bc = float4(0.0, 0.0, 0.0, 0.0);
     float bw = unpack_f16x4(q.border).x;
-    float4 ink = p3_to_srgb_premul(unpack_f16x4(q.second_ink));
+    float4 ink = unpack_f16x4(q.second_ink);
     if (bw > 0.01 && ink.w > 0.001) {
         float inner_cov = saturate(0.5 - (d + bw) / (2.0 * aa));
         bc = ink * saturate(fill_cov - inner_cov);
@@ -638,9 +623,9 @@ float4 tri_fs(QuadVOut inp) : SV_Target0 {
     float wc = cross2(e0, inp.pt - t.a) / area2;
     float3 w = max(float3(wa, 1.0 - wa - wc, wc), float3(0.0, 0.0, 0.0));
     w /= max(w.x + w.y + w.z, 1e-6);
-    float4 ink_a = p3_to_srgb_premul(unpack_f16x4(t.ink_a));
-    float4 ink_b = p3_to_srgb_premul(unpack_f16x4(t.ink_b));
-    float4 ink_c = p3_to_srgb_premul(unpack_f16x4(t.ink_c));
+    float4 ink_a = unpack_f16x4(t.ink_a);
+    float4 ink_b = unpack_f16x4(t.ink_b);
+    float4 ink_c = unpack_f16x4(t.ink_c);
     float4 col = (ink_a * w.x + ink_b * w.y + ink_c * w.z) * cov;
     if (col.a <= 0.0005) { discard; }
     if (!(all(ink_a == ink_b) && all(ink_a == ink_c))) {
@@ -962,7 +947,7 @@ float4 stroke_fs(StrokeVOut inp) : SV_Target0 {
         float duty = (float)s.meta.y / 255.0;
         if (frac(t * len / period) > duty) { discard; }
     }
-    float4 ink = p3_to_srgb_premul(unpack_f16x4(s.ink));
+    float4 ink = unpack_f16x4(s.ink);
     float a = ink.a * cov * fade;
     if (a <= 0.0005) { discard; }
     float4 out_col = float4(ink.rgb * cov * fade, a);

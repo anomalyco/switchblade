@@ -459,9 +459,16 @@ priv fn ListViewport.bottom_mask_h(v: ListViewport, y: f32) -> f32 {
 /// Progressive blur behind the search field and footer, with shorter fades for inset lists.
 priv fn view_emit_list_edge_blur(mut vs: LauncherViewState, v: ListViewport, track_x: f32, y: f32, clip: ui.Rect) {
     if !v.overflows() { return () }
+    view_emit_edge_blur(mut vs, v, v.max_scroll(), track_x, y, clip)
+}
+
+/// Progressive scroll-edge blur for a viewport with an explicit `max_scroll` (such as Chat's
+/// padded transcript, whose `max_scroll` already accounts for `CHAT_VP_PAD_BOT`).
+priv fn view_emit_edge_blur(mut vs: LauncherViewState, v: ListViewport, max_scroll: f32, track_x: f32, y: f32, clip: ui.Rect) {
+    if max_scroll <= 0.0 { return () }
     let rows = v.clip(y, 0.0, std.num.min(PANEL_W, track_x + SCROLLBAR_X_INSET))
     let sy = snap_scroll_y(y)
-    let rem = v.max_scroll() - sy
+    let rem = max_scroll - sy
     if v.top + v.h == LIST_BOTTOM {
         if rem > 0.0 {
             // Reach full strength by the time the last row touches the footer.

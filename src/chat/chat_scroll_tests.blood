@@ -186,3 +186,35 @@ test "headless and Reduce Motion snap every Chat animation on frame 0" {
         }
     }
 }
+
+priv fn chat_frost_edges(chat: ChatState) -> (bool, bool) {
+    let vs = LauncherViewState.new()
+    let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+    provide { TextMeasure.Proportional } {
+        let _ = render_chat_view(mut vs, chat, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, full)
+    }
+    let up = false
+    let down = false
+    for q in vs.buffers.quads {
+        if q.flags == (LAYER_OV_FROST_UP | ui.QUAD_FROST) { up = true }
+        if q.flags == (LAYER_OV_FROST_DOWN | ui.QUAD_FROST) { down = true }
+    }
+    (up, down)
+}
+
+test "Chat emits progressive scroll-edge blur only on edges with hidden transcript" {
+    let empty = ChatState.new(1)
+    let (eu, ed) = chat_frost_edges(empty)
+    assert !eu && !ed
+
+    let demo = ChatState.demo()
+    let max_s = ChatState.max_scroll(demo, chat_viewport_h(demo))
+    assert max_s > 0.0
+    demo.scroll_y = 0.0
+    let (tu, td) = chat_frost_edges(demo)
+    assert !tu && td
+
+    demo.scroll_y = max_s
+    let (bu, bd) = chat_frost_edges(demo)
+    assert bu && !bd
+}

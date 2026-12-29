@@ -651,3 +651,26 @@ test "restyling a hovered Slab sibling leaves its shared neighbor alone in layou
     assert stage.decl.style_of(a).radius == 9.0 && stage.shown.style[a].radius == 9.0
     assert stage.decl.style_of(b).radius == 4.0 && stage.shown.style[b].radius == 4.0
 }
+
+test "outer panel corner radius aligns with Windows DWM 8 pt rounding only for explicit DWM backdrops" {
+    for b in [GlassBackdrop.Mica, GlassBackdrop.Acrylic, GlassBackdrop.Tabbed] {
+        assert panel_corner_radius(Platform.Windows, b) == PANEL_RADIUS_DWM
+        assert panel_corner_radius(Platform.MacOS, b) == PANEL_RADIUS
+        assert panel_corner_radius(Platform.Linux, b) == PANEL_RADIUS
+    }
+    for b in [GlassBackdrop.Auto, GlassBackdrop.None] {
+        assert panel_corner_radius(Platform.Windows, b) == PANEL_RADIUS
+        assert panel_corner_radius(Platform.MacOS, b) == PANEL_RADIUS
+        assert panel_corner_radius(Platform.Linux, b) == PANEL_RADIUS
+    }
+    let full = ui.Rect.new(0.0, 0.0, PANEL_W, PANEL_H)
+    for preset in [GlassPreset.Obsidian, GlassPreset.Custom1] {
+        let vs = LauncherViewState.new()
+        let g = GlassConfig { preset, backdrop: GlassBackdrop.Acrylic }
+        view_emit_glass_card(mut vs, g, true, panel_corner_radius(Platform.Windows, g.backdrop), full)
+        assert vs.buffers.quads.len() == 2
+        for q in vs.buffers.quads {
+            assert std.simd.f16x4.to_array(q.radii)[0].to_f32() == PANEL_RADIUS_DWM
+        }
+    }
+}

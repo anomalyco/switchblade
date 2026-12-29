@@ -141,11 +141,11 @@ pub fn HyperkeyConfig.chord_label(c: HyperkeyConfig) -> str {
 }
 
 /// Windows has no Hyper star glyph or ⌘/⌥ keys: spell the same chord with the Win32 names
-/// `shortcut_text` already uses for stored chords (Hyper -> Win+Alt+Ctrl).
+/// `shortcut_text` already uses for stored chords (Hyper -> Win+Ctrl+Alt).
 @budget(max_heap_allocs: 0)
 priv fn HyperkeyConfig.chord_label_for(c: HyperkeyConfig, platform: Platform) -> str {
     if platform.is_windows() {
-        if c.shift { "Win+Alt+Ctrl+Shift" } else { "Win+Alt+Ctrl" }
+        if c.shift { "Win+Ctrl+Alt+Shift" } else { "Win+Ctrl+Alt" }
     } else {
         c.chord_label()
     }

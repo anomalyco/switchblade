@@ -405,6 +405,55 @@ priv fn materialize_host_media(
         }
     }
     icons.truncate(w_ix)
+    if std.os.windows() { uh_convert_frame_p3_to_srgb(mut fb) }
+}
+
+/// Convert one premultiplied linear Display P3 `f16x4` ink into premultiplied linear sRGB for
+/// `libs/ui`'s Windows sRGB render target (inverse CSS Color 4 D65 3x3 matrix, clamped to `[0, a]`).
+@budget(max_heap_allocs: 0)
+priv fn uh_p3_to_srgb_premul(v: simd<f16, 4>) -> simd<f16, 4> {
+    let c = std.simd.f16x4.to_array(v)
+    let r = c[0].to_f32()
+    let g = c[1].to_f32()
+    let b = c[2].to_f32()
+    let a = c[3].to_f32()
+    if r == g && g == b { return v }
+    let hi = std.num.max(a, 0.0)
+    let sr = std.num.clamp(1.2249401 * r - 0.2249401 * g, 0.0, hi)
+    let sg = std.num.clamp(-0.0420570 * r + 1.0420570 * g, 0.0, hi)
+    let sb = std.num.clamp(-0.0196376 * r - 0.0786361 * g + 1.0982737 * b, 0.0, hi)
+    uh_half4(sr, sg, sb, a)
+}
+
+/// Convert Switchblade's linear Display P3 frame inks into linear sRGB before presenting on
+/// Windows, keeping `render_launcher` and `libs/ui`'s linear sRGB `QuadInst`/`TriInst`/`StrokeInst`
+/// contract unchanged. Skips `kind > PANEL_BEVEL` (`STORAGE_SHADE`, `QUAD_WEATHER` packed uniforms).
+@budget(max_heap_allocs: 0)
+priv fn uh_convert_frame_p3_to_srgb(mut fb: ui.FrameBuffers) {
+    for i in 0..fb.quads.len() {
+        let q = fb.quads[i]
+        if q.kind > PANEL_BEVEL { continue }
+        let shadow = if q.kind == PANEL_BEVEL { uh_p3_to_srgb_premul(q.shadow) } else { q.shadow }
+        fb.quads[i] = ui.QuadInst {
+            fill: uh_p3_to_srgb_premul(q.fill),
+            second_ink: uh_p3_to_srgb_premul(q.second_ink),
+            shadow,
+            ..q
+        }
+    }
+    for i in 0..fb.tris.len() {
+        let t = fb.tris[i]
+        fb.tris[i] = ui.TriInst {
+            ink_a: uh_p3_to_srgb_premul(t.ink_a),
+            ink_b: uh_p3_to_srgb_premul(t.ink_b),
+            ink_c: uh_p3_to_srgb_premul(t.ink_c),
+            ..t
+        }
+    }
+    for i in 0..fb.strokes.len() {
+        let s = fb.strokes[i]
+        fb.strokes[i] = ui.StrokeInst { ink: uh_p3_to_srgb_premul(s.ink), ..s }
+    }
 }
 
 /// True when `k` resolves to Switchblade's Light glass theme (linear Rec.709 fill Y > 0.5 on a Custom slot),

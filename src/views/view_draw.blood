@@ -299,12 +299,12 @@ priv fn view_emit_icon(
     }
 }
 
-pub fn view_emit_glass_card(mut vs: LauncherViewState, glass: GlassConfig, backed: bool, full_clip: ui.Rect) {
+pub fn view_emit_glass_card(mut vs: LauncherViewState, glass: GlassConfig, backed: bool, radius: f32, full_clip: ui.Rect) {
     let rect = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: full_clip.h }
     if backed {
         let s = vs.th.surface(Surface.Raised, State.Rest)
         let y: f32 = 0.2289746 * s.r + 0.6917385 * s.g + 0.0792869 * s.b
-        view_layer_box(mut vs, rect, full_clip, LAYER_BASE | PANEL_CORNER, PANEL_RADIUS, 0.0, ui.Color { r: y, g: y, b: y, a: s.a }, ui.Color.clear())
+        view_layer_box(mut vs, rect, full_clip, LAYER_BASE | PANEL_CORNER, radius, 0.0, ui.Color { r: y, g: y, b: y, a: s.a }, ui.Color.clear())
     }
     let fill_a: f32 = if backed { std.num.min(glass.fill_alpha + 0.12, 0.96) } else { glass.fill_alpha }
     let fill = color_from_srgb_u8(glass.fill_r, glass.fill_g, glass.fill_b, fill_a)
@@ -325,10 +325,10 @@ pub fn view_emit_glass_card(mut vs: LauncherViewState, glass: GlassConfig, backe
         }
         let soft_top = glass.preset is GlassPreset.Mist && glass_theme(glass) == Theme.Dark
         let flags = if soft_top { LAYER_BASE | PANEL_SOFT_TOP } else { LAYER_BASE }
-        encode_bevel(mut vs.buffers, rect, full_clip, flags, PANEL_RADIUS, fill, edge)
+        encode_bevel(mut vs.buffers, rect, full_clip, flags, radius, fill, edge)
     } else {
         encode_glass_quad_styled(
-            mut vs.buffers, rect, full_clip, ui.QUAD_GLASS, PANEL_CORNER, PANEL_RADIUS, 1.0, glass.edge_band_px, glass.edge_glow, 0.0,
+            mut vs.buffers, rect, full_clip, ui.QUAD_GLASS, PANEL_CORNER, radius, 1.0, glass.edge_band_px, glass.edge_glow, 0.0,
             fill, rim, glass.rim_focus, glass.rim_focus * 0.45, glass.inner_wash, 0.0,
         )
     }

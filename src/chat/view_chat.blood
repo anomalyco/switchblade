@@ -511,7 +511,11 @@ priv fn chat_emit_scrollbar(mut vs: LauncherViewState, chat: ChatState, vp_top: 
     let max_s: f32 = ChatState.max_scroll(chat, vp_h)
     let content_h: f32 = ChatState.content_h(chat, vp_h)
     let frac: f32 = if content_h > 0.0 { vp_h / content_h } else { 1.0 }
-    view_emit_overlay_scrollbar(mut vs, PANEL_W - SCROLLBAR_X_INSET, vp_top + 4.0, CHAT_VP_BOTTOM - vp_top - 8.0, scroll_y, max_s, frac, vs.sb_alpha, full_clip)
+    let track_x: f32 = PANEL_W - SCROLLBAR_X_INSET
+    let span: f32 = CHAT_VP_BOTTOM - vp_top
+    let lv = ListViewport { top: vp_top, h: span, row_h: 0.0, count: 0, leading_h: span + max_s }
+    view_emit_edge_blur(mut vs, lv, max_s, track_x, scroll_y, full_clip)
+    view_emit_overlay_scrollbar(mut vs, track_x, vp_top + 4.0, span - 8.0, scroll_y, max_s, frac, vs.sb_alpha, full_clip)
 }
 
 /// Transcript clip from `top` to `bot`, using `scroll_region_clip` so top and bottom edges stay
