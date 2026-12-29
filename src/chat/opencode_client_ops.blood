@@ -164,7 +164,7 @@ priv fn occ_handle_rest(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env:
             if !ok {
                 occ_rollback_graduated(mut s, sid)
                 occ_emit(mut s, mut out, 0, OcEvent.GraduateFailed { sid: sid.clone(), msg: occ_err_msg(ev, infl.disp, "Could not update session") })
-            } else if dir.len() > 0 {
+            } else if dir.len() > 0 && oc_resolve_endpoint_cached(s.auth, env).trust_local {
                 let dir_base = oc_path_basename(dir)
                 let _ = occ_send(mut s, env, false, "POST", "/api/session/$sid/move", "{\"directory\":${jstr(dir)}}", 2500, 0, "application/json", OcOpKind.GradMove { sid: sid.clone(), title: title.clone(), dir_base }, mut out)
             } else {
