@@ -192,16 +192,16 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             let qtakes = st.rows[row_idx].quicklink_takes_arg
             let rurl = st.rows[row_idx].url.clone()
             if rkind is DisplayRowKind.Stock && rurl.len() > 0 {
+                open_url(rurl)
                 st.panel.reset_to_root_on_show = true
                 app_hide(mut st, host)
-                open_url(rurl)
             } else if rkind is DisplayRowKind.Pane {
                 let ruri = st.rows[row_idx].uri_key.clone()
                 if st.rows[row_idx].setting_row is .Some(srow) {
                     app_open_setting_from_root(mut st, mut vs, host, srow, ruri)
                 } else if rurl.len() > 0 {
-                    app_record_and_hide(mut st, host, ruri, false)
                     open_url(rurl)
+                    app_record_and_hide(mut st, host, ruri, false)
                 }
             } else if qtakes && !root_has_staged_ql(st) {
                 let ql = quicklink_at(st.catalog.quicklinks, qid)

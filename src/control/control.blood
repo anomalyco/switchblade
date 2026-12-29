@@ -160,10 +160,13 @@ priv fn ctl_row_kind_name(k: DisplayRowKind) -> str {
 
 priv fn ctl_rows_json(rows: Vec<DisplayRow>) -> str {
     let out: Vec<CtlRowWire> = Vec.with_capacity(rows.len())
+    let win = std.os.windows()
     for r in rows {
+        let is_path_row = r.kind is DisplayRowKind.Entry || r.kind is DisplayRowKind.App || r.kind is DisplayRowKind.Script || (r.kind is DisplayRowKind.Command && r.uri_key == DIRECT_PATH_URI_KEY)
+        let copy_text = if win && is_path_row { win_normalize_fs_path(r.copy_text) } else { r.copy_text.clone() }
         out.push(CtlRowWire {
             kind: ctl_row_kind_name(r.kind), title: r.title.clone(), subtitle: r.subtitle.clone(),
-            url: r.url.clone(), copy_text: r.copy_text.clone(), key: r.uri_key.clone(),
+            url: r.url.clone(), copy_text, key: r.uri_key.clone(),
         })
     }
     std.json.encode<Vec<CtlRowWire>>(out)

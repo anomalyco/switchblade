@@ -488,6 +488,9 @@ priv fn render_onboarding_view(mut vs: LauncherViewState, st: LauncherState, _op
 
 /// The walkthrough's semantic elements for `ctl inspect`: dots, Skip, the stage, and the step's controls.
 priv fn ui_onboarding_elements(st: LauncherState, mut els: Vec<UiElement>) needs { TextMeasure } {
+    if st.onboarding.ix == 0 {
+        els.retain(|el: UiElement| -> bool { el.ref_id != "chrome:back" })
+    }
     let linux = !st.platform.is_macos()
     let n = onb_step_count(linux)
     for i: u64 in 0..n {
