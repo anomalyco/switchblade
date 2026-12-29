@@ -234,8 +234,14 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
     return g_fake_post_event_ret;
 }
 
+static int g_fake_has_prev_window = 0;
+
 HWND switchblade_win_previous_window(void) {
     return NULL;
+}
+
+int switchblade_win_has_previous_window(void) {
+    return g_fake_has_prev_window;
 }
 
 uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_len,
@@ -281,6 +287,7 @@ static int g_failures = 0;
 } while (0)
 
 static void reset_all(void) {
+    g_fake_has_prev_window = 0;
     fake_clear_slots();
     g_fake_seq = 10u;
     g_fake_seq_bump_on_get = 0u;
@@ -628,6 +635,13 @@ static void test_busy_text_not_swallowed_by_image_poll(void) {
     CHECK(clip_seen_seq() == 11u);
 }
 
+static void test_paste_back_skips_closed_recorded_target(void) {
+    reset_all();
+    g_fake_has_prev_window = 1;
+    CHECK(clip_start_paste_back(0u) == 0u);
+    CHECK(g_fake_send_input_calls == 0);
+}
+
 int main(void) {
     test_paste_inputs();
     test_password_managers_and_shell_classes();
@@ -637,6 +651,7 @@ int main(void) {
     test_listener_wake_retry_and_teardown();
     test_busy_text_not_swallowed_by_image_poll();
     test_integrity_helper();
+    test_paste_back_skips_closed_recorded_target();
     CHECK(g_fake_send_input_calls == 0);
     fake_clear_slots();
     if (g_failures != 0) {

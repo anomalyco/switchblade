@@ -1278,3 +1278,13 @@ HWND switchblade_win_previous_window(void) {
     WmWindowId target;
     return wm_resolve_target(&target);
 }
+
+// True when a summon target was captured before showing the panel, even if it has since closed
+// or had its HWND recycled. Lets paste-back distinguish an unrecorded target (e.g. a tool window)
+// from a recorded target that disappeared while the panel stayed open.
+int switchblade_win_has_previous_window(void) {
+    AcquireSRWLockShared(&g_wm_target_lock);
+    int had = wm_previous.hwnd != NULL && wm_previous.pid != 0u;
+    ReleaseSRWLockShared(&g_wm_target_lock);
+    return had;
+}
