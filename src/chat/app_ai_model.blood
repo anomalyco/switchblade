@@ -401,7 +401,7 @@ priv fn app_chat_picker_close(mut st: LauncherState) {
 
 priv fn app_chat_picker_apply(mut st: LauncherState, host: HostHandle, choice: OcModelChoice, now_ns: u64) needs { Http } {
     let picked = choice.ref_str.clone()
-    st.chat.model = picked.clone()
+    st.chat.model = .Some(picked.clone())
     if st.is_live() && st.chat.session_created {
         let send_ref = if picked.len() > 0 { picked.clone() } else { st.chat.server.default_model.clone() }
         if send_ref.len() > 0 {
