@@ -329,6 +329,7 @@ priv fn app_clear_hotkey(mut st: LauncherState, mut vs: LauncherViewState, host:
 
 priv fn app_set_recorder_note(mut st: LauncherState, msg: str) {
     st.overlay.actions.rec.pending = .None
+    st.overlay.actions.rec.pending_label = ""
     st.overlay.actions.rec.before = []
     st.overlay.actions.rec.note = msg.clone()
     st.overlay.actions.rec.held = ""
@@ -368,18 +369,23 @@ priv fn app_recorder_offer(mut st: LauncherState, owner: UserHotkey) {
     let (title, _, _) = hotkey_row_label(st, owner.key)
     let group = if hotkey_kind_label(st.catalog.exts, owner.key) == AI_COMMANDS_TITLE { " · $AI_COMMANDS_TITLE" } else { "" }
     let suffix = if app_hotkey_missing(st, owner.key) { " · Not installed" } else if !app_hotkey_enabled(st, owner.key) { " · Off" } else { "" }
+    let canon = normalize_hotkey_label(owner.label)
+    let shown = app_hotkey_label(st, canon)
     app_set_recorder_note(mut st, "Used by $title$group$suffix")
     st.overlay.actions.rec.release_mask = owner.mods
     st.overlay.actions.rec.before = st.overrides.hotkeys.clone()
-    st.overlay.actions.rec.pending = .Some(owner.clone())
+    st.overlay.actions.rec.pending = .Some(UserHotkey { label: canon, ..owner.clone() })
+    st.overlay.actions.rec.pending_label = shown
 }
 
 priv fn app_recorder_warn(mut st: LauncherState, kc: u32, mods: u32, label: str) {
-    let shown = app_hotkey_label(st, label)
+    let canon = normalize_hotkey_label(label)
+    let shown = app_hotkey_label(st, canon)
     let display = shortcut_text(st.platform, shown)
     app_set_recorder_note(mut st, "$display is used by many apps — press again or ↵")
     st.overlay.actions.rec.release_mask = mods
-    st.overlay.actions.rec.pending = .Some(UserHotkey { key: "", mac_keycode: kc, mods, label: shown })
+    st.overlay.actions.rec.pending = .Some(UserHotkey { key: "", mac_keycode: kc, mods, label: canon })
+    st.overlay.actions.rec.pending_label = shown
 }
 
 priv fn app_recorder_reserved(st: LauncherState, kc: u32, mods: u32) -> bool {
@@ -435,7 +441,7 @@ priv fn app_recorder_bind_summon(mut st: LauncherState, host: HostHandle, kc: u3
     if owners.len() == 1 {
         app_probe_hotkey_apps(mut st)
         if !confirm {
-            app_recorder_offer(mut st, UserHotkey { key: owners[0].clone(), mac_keycode: kc, mods, label: app_hotkey_label(st, label) })
+            app_recorder_offer(mut st, UserHotkey { key: owners[0].clone(), mac_keycode: kc, mods, label: label.clone() })
             return ()
         }
         if !(st.overlay.actions.rec.pending is .Some(owner) && owner.key == owners[0]) {
@@ -523,7 +529,7 @@ priv fn app_recorder_bind(mut st: LauncherState, mut vs: LauncherViewState, host
             return ()
         }
         if !confirm {
-            app_recorder_offer(mut st, UserHotkey { key: owners[0].clone(), mac_keycode: kc, mods, label: app_hotkey_label(st, label) })
+            app_recorder_offer(mut st, UserHotkey { key: owners[0].clone(), mac_keycode: kc, mods, label: label.clone() })
             return ()
         }
         if !(st.overlay.actions.rec.pending is .Some(owner) && owner.key == owners[0]) {
@@ -582,9 +588,9 @@ priv fn app_recorder_key(mut st: LauncherState, mut vs: LauncherViewState, host:
                     app_recorder_summon_note(mut st)
                     return ()
                 }
-                let shown = app_hotkey_label(st, label)
+                let canon = normalize_hotkey_label(label)
                 if st.overlay.actions.rec.pending is .Some(owner) && owner.key.len() == 0
-                    && owner.mac_keycode == kc && owner.mods == m && owner.label == shown {
+                    && owner.mac_keycode == kc && owner.mods == m && owner.label == canon {
                     app_recorder_bind(mut st, mut vs, host, kc, m, label, false, now_ns)
                 } else {
                     app_recorder_warn(mut st, kc, m, label)

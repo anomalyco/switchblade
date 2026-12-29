@@ -242,7 +242,7 @@ priv fn perm_state_from_bits(bits: u64, shift: u64) -> PermState {
 
 priv fn app_sync_hotkey_cmds(mut st: LauncherState) {
     if !st.platform.is_macos() { return () }
-    let cur = summon_hotkey_compact_label(st.platform, st.panel.active_summon_hotkey)
+    let cur = app_summon_hotkey_compact_label(st, st.panel.active_summon_hotkey)
     let (title, sub) = if !st.panel.active_hotkey_registered {
         ("Switch Summon Hotkey", "No summon hotkey active · select to retry")
     } else if st.panel.active_summon_hotkey is SummonHotkey.CmdSpace {

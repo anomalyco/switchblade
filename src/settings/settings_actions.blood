@@ -59,7 +59,7 @@ priv fn app_restore_spotlight_hotkey(mut st: LauncherState, host: HostHandle, no
         }
         opt_ok
     }
-    let cur = summon_hotkey_compact_label(st.platform, st.panel.active_summon_hotkey)
+    let cur = app_summon_hotkey_compact_label(st, st.panel.active_summon_hotkey)
     if host_set_spotlight_cmd_space(true) {
         st.panel.spotlight_owns_cmd_space = true
         app_sync_hotkey_cmds(mut st)
