@@ -337,6 +337,7 @@ priv fn ui_emit_overlays(st: LauncherState, vs: LauncherViewState, mut els: Vec<
                 role: UiRole.Row,
                 label: act.title.clone(),
                 shortcut: if st.platform.is_linux() { std.text.replace(act.shortcut, "⌘", "Ctrl+") }
+                    else if st.platform.is_windows() && !act_shortcut_visible(act.shortcut, true) { "" }
                     else { shortcut_text(st.platform, act.shortcut) },
                 checked: match act.kind {
                     RowActionKind.AudioToggleMute => .Some(st.live.audio.muted),

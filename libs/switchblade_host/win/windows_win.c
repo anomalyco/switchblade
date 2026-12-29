@@ -202,6 +202,7 @@ DWORD switchblade_win_effective_pid(HWND hwnd) {
 static int win_skip_class(const wchar_t *cls) {
     static const wchar_t *const skip[] = {
         L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
+        L"$$$Secure UAP Dummy Window Class For Interim Dialog",
         L"MultitaskingViewFrame", L"ForegroundStaging", L"ApplicationManager_DesktopShellWindow",
         L"Windows.UI.Core.CoreWindow", L"SysShadow",
     };
