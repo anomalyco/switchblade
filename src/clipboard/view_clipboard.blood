@@ -287,7 +287,56 @@ priv fn vm_emit_clip_list_row(
     }
 }
 
+/// Clipboard's left column mid-pin-glide: every row at its sprung offset, with the pinned or
+/// unpinned row lifted onto the overlay pass above the rows making room for it.
+priv fn vm_emit_clip_flip_frame(
+    mut vs: LauncherViewState,
+    history: ClipboardHistory,
+    cat: CatalogIndex,
+    clip_indices: Vec<u64>,
+    lv: ListViewport,
+    scroll_y: f32,
+    flip_f: f32,
+    selected: u64,
+    glass: GlassConfig,
+    actions_open: bool,
+    headless: bool,
+    full_clip: ui.Rect,
+) needs { TextMeasure } {
+    view_emit_split_divider(mut vs, lv.top, full_clip)
+    let list_clip = lv.ink_clip(vs, scroll_y, CLIP_SPLIT_X - 4.0)
+    let cnt = clip_indices.len()
+    let hero: u64 = match vs.row_flip.hero_idx {
+        .Some(h) => h
+        .None => cnt
+    }
+    for row_i: u64 in 0..cnt {
+        let ry = lv.row_y(scroll_y, row_i) + RootRowFlip.row_offset(vs.row_flip, row_i, flip_f)
+        if row_i != hero && ry + ROW_H > list_clip.y && ry < list_clip.bottom() {
+            let is_sel = row_i == selected
+            view_emit_row_frame(mut vs, glass, ry, list_clip, row: row_i, selected: is_sel, actions_open: actions_open, w: SPLIT_ROW_W)
+            vm_emit_clip_list_row(mut vs, history, cat, history.items[clip_indices[row_i]], ry, is_sel, headless, list_clip)
+        }
+    }
+    if hero < cnt {
+        let hy = lv.row_y(scroll_y, hero) + RootRowFlip.row_offset(vs.row_flip, hero, flip_f)
+        if hy + ROW_H > list_clip.y && hy < list_clip.bottom() {
+            let hero_sel = hero == selected
+            let pill = ui.Rect { x: ROW_PILL_X, y: hy, w: SPLIT_ROW_W, h: ROW_H }
+            view_emit_flip_lift(mut vs, pill, flip_f, list_clip)
+            if hero_sel { view_emit_selection_surface_on(mut vs, glass, pill, RADIUS_PILL, list_clip, ui.QUAD_OVERLAY) }
+            let q0 = vs.buffers.quads.len()
+            let r0 = vs.buffers.runs.len()
+            let i0 = vs.icons.len()
+            vm_emit_clip_list_row(mut vs, history, cat, history.items[clip_indices[hero]], hy, hero_sel, headless, list_clip)
+            view_promote_overlay_since(mut vs, q0, r0, i0)
+        }
+    }
+    view_emit_list_scrollbar(mut vs, lv, CLIP_SPLIT_X - SCROLLBAR_X_INSET, scroll_y, vs.sb_alpha, full_clip)
+}
+
 /// Render Clipboard History v2 with 5 filter chips, left clip list, right split detail preview pane, and Cmd+K actions.
+/// Returns true while a pin/unpin reorder glide is still animating.
 priv fn render_clipboard_view(
     mut vs: LauncherViewState,
     history: ClipboardHistory,
@@ -302,8 +351,9 @@ priv fn render_clipboard_view(
     actions: ActionsMenuState,
     toast: str,
     now_s: i64,
+    t_ns: u64,
     full_clip: ui.Rect,
-) needs { TextMeasure } {
+) -> bool needs { TextMeasure } {
     let clip_filter = options.clip_filter
     let rec_on = history.recording
     let stack_n = history.paste_stack.len()
@@ -323,6 +373,10 @@ priv fn render_clipboard_view(
         view_ink_text(mut vs, r, full_clip, clip_filter_label(f), TYPE_MICRO, 1, 1, if active { Ink.Title } else { Ink.Faint }, if active { State.Selected } else { State.Rest })
     }
     let cnt = clip_indices.len()
+    if vs.row_flip.active && (options.reduced_motion || vs.row_flip.row_deltas.len() != cnt) {
+        vs.row_flip = RootRowFlip {}
+    }
+    let (flip_f, flip_moving) = RootRowFlip.eval(mut vs.row_flip, t_ns)
     let cnt_lbl = if cnt == 1 { "1 item" } else { "$cnt items" }
     view_ink_text(mut vs, ui.Rect { x: PANEL_W - SPINE_X - 140.0, y: CLIP_CHIP_Y + 2.0, w: 140.0, h: 18.0 }, full_clip, cnt_lbl, TYPE_MICRO, 0, 2, Ink.Faint, State.Rest)
 
@@ -338,12 +392,17 @@ priv fn render_clipboard_view(
         }
         view_emit_empty_state(mut vs, es, full_clip)
     } else {
-        view_emit_split_frame(
-            mut vs, clip_list_viewport(cnt), scroll_y, selected, glass, actions.open, full_clip,
-            |mut rvs: LauncherViewState, row_i: u64, ry: f32, is_sel: bool, list_clip: ui.Rect| -> () {
-                vm_emit_clip_list_row(mut rvs, history, cat, history.items[clip_indices[row_i]], ry, is_sel, options.headless, list_clip)
-            },
-        )
+        let lv = clip_list_viewport(cnt)
+        if flip_moving {
+            vm_emit_clip_flip_frame(mut vs, history, cat, clip_indices, lv, scroll_y, flip_f, selected, glass, actions.open, options.headless, full_clip)
+        } else {
+            view_emit_split_frame(
+                mut vs, lv, scroll_y, selected, glass, actions.open, full_clip,
+                |mut rvs: LauncherViewState, row_i: u64, ry: f32, is_sel: bool, list_clip: ui.Rect| -> () {
+                    vm_emit_clip_list_row(mut rvs, history, cat, history.items[clip_indices[row_i]], ry, is_sel, options.headless, list_clip)
+                },
+            )
+        }
         if selected < cnt {
             vm_emit_clip_preview_pane(mut vs, history.items[clip_indices[selected]], options.headless, now_s, full_clip)
         }
@@ -365,4 +424,5 @@ priv fn render_clipboard_view(
         [copy_hint, paste_hint, footer_actions_hint()]
     }
     view_emit_footer(mut vs, FooterLeft { symbol: "doc.on.clipboard", label: "Clipboard" }, toast, hints, full_clip)
+    flip_moving
 }

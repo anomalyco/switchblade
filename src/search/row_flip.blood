@@ -88,19 +88,44 @@ priv fn flip_find(pairs: Vec<(str, f32)>, key: str) -> Option<f32> {
     Option<f32>.None
 }
 
-/// Where Root draws `rows` and their headers right now: at scroll `scroll_y` plus whatever glide
-/// `fl` is still running, so a second ⌘P mid-flight turns back from where the rows are.
-priv fn capture_root_flip(lv: ListViewport, rows: Vec<DisplayRow>, scroll_y: f32, fl: RootRowFlip, t_ns: u64) -> FlipSnapshot {
+/// Where a list draws `keys` and its section headers right now: at scroll `scroll_y` plus whatever
+/// glide `fl` is still running, so a second ⌘P mid-flight turns back from where the rows are.
+priv fn capture_keyed_flip(lv: ListViewport, keys: Vec<str>, scroll_y: f32, fl: RootRowFlip, t_ns: u64) -> FlipSnapshot {
     let f = RootRowFlip.factor(fl, t_ns)
     let sy = snap_half_pt(scroll_y)
     let snap = FlipSnapshot {}
-    for i: u64 in 0..rows.len() {
-        snap.rows.push((rows[i].uri_key.clone(), lv.row_y(sy, i) + RootRowFlip.row_offset(fl, i, f)))
+    for i: u64 in 0..keys.len() {
+        snap.rows.push((keys[i].clone(), lv.row_y(sy, i) + RootRowFlip.row_offset(fl, i, f)))
     }
     for s: u64 in 0..lv.sections.len() {
         snap.sections.push((lv.sections[s].title.clone(), lv.header_y(sy, s) + RootRowFlip.sec_offset(fl, s, f)))
     }
     snap
+}
+
+priv fn root_flip_keys(rows: Vec<DisplayRow>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i: u64 in 0..rows.len() { out.push(rows[i].uri_key.clone()) }
+    out
+}
+
+priv fn clip_flip_keys(history: ClipboardHistory, indices: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i: u64 in 0..indices.len() {
+        let raw = history.items[indices[i]].id.raw
+        out.push("$raw")
+    }
+    out
+}
+
+/// Where Root draws `rows` and their headers right now.
+priv fn capture_root_flip(lv: ListViewport, rows: Vec<DisplayRow>, scroll_y: f32, fl: RootRowFlip, t_ns: u64) -> FlipSnapshot {
+    capture_keyed_flip(lv, root_flip_keys(rows), scroll_y, fl, t_ns)
+}
+
+/// Where Clipboard draws `indices` right now, keyed by `ClipId`.
+priv fn capture_clip_flip(lv: ListViewport, history: ClipboardHistory, indices: Vec<u64>, scroll_y: f32, fl: RootRowFlip, t_ns: u64) -> FlipSnapshot {
+    capture_keyed_flip(lv, clip_flip_keys(history, indices), scroll_y, fl, t_ns)
 }
 
 /// The moved row starts no further out than just past the viewport's edge, so a pin from far down
@@ -112,16 +137,16 @@ priv fn flip_hero_from(lv: ListViewport, old_y: f32) -> f32 {
     if old_y < lo { lo } else if old_y > hi { hi } else { old_y }
 }
 
-/// The glide from `snap` to the list `rows` now draws in `lv` at `scroll_y`, starting at `t_ns`.
+/// The glide from `snap` to the list `keys` now draws in `lv` at `scroll_y`, starting at `t_ns`.
 /// Inactive when nothing moved or faded.
-priv fn start_root_flip(snap: FlipSnapshot, lv: ListViewport, rows: Vec<DisplayRow>, scroll_y: f32, hero: Option<u64>, t_ns: u64) -> RootRowFlip {
+priv fn start_keyed_flip(snap: FlipSnapshot, lv: ListViewport, keys: Vec<str>, scroll_y: f32, hero: Option<u64>, t_ns: u64) -> RootRowFlip {
     let sy = snap_half_pt(scroll_y)
     let fl = RootRowFlip { t0_ns: t_ns, hero_idx: hero }
     let max_d: f32 = 0.0
-    for i: u64 in 0..rows.len() {
+    for i: u64 in 0..keys.len() {
         let new_y = lv.row_y(sy, i)
         let is_hero = hero == Option<u64>.Some(i)
-        let d: f32 = match flip_find(snap.rows, rows[i].uri_key) {
+        let d: f32 = match flip_find(snap.rows, keys[i]) {
             .Some(old_y) => (if is_hero { flip_hero_from(lv, old_y) } else { old_y }) - new_y
             .None => 0.0
         }
@@ -158,6 +183,40 @@ priv fn start_root_flip(snap: FlipSnapshot, lv: ListViewport, rows: Vec<DisplayR
     fl.active = max_d >= 1.0 || fades
     if fl.active { fl.seg = spring_segment(Spring.smooth(), 1.0, 0.0, 0.0) }
     fl
+}
+
+/// The glide from `snap` to the list `rows` now draws in `lv` at `scroll_y`, starting at `t_ns`.
+priv fn start_root_flip(snap: FlipSnapshot, lv: ListViewport, rows: Vec<DisplayRow>, scroll_y: f32, hero: Option<u64>, t_ns: u64) -> RootRowFlip {
+    start_keyed_flip(snap, lv, root_flip_keys(rows), scroll_y, hero, t_ns)
+}
+
+/// The glide from `snap` to Clipboard's `indices` in `lv` at `scroll_y`, starting at `t_ns`.
+priv fn start_clip_flip(snap: FlipSnapshot, lv: ListViewport, history: ClipboardHistory, indices: Vec<u64>, scroll_y: f32, hero: Option<u64>, t_ns: u64) -> RootRowFlip {
+    start_keyed_flip(snap, lv, clip_flip_keys(history, indices), scroll_y, hero, t_ns)
+}
+
+/// Filtered Clipboard row holding `id`, or `.None` when the active filter dropped it.
+@budget(max_heap_allocs: 0)
+priv fn clip_flip_hero(history: ClipboardHistory, indices: Vec<u64>, id: ClipId) -> Option<u64> {
+    for i: u64 in 0..indices.len() {
+        if history.items[indices[i]].id == id { return Option<u64>.Some(i) }
+    }
+    Option<u64>.None
+}
+
+/// Move quads, text runs and icons appended since `(q0, r0, i0)` onto the overlay pass so a
+/// gliding hero row paints cleanly above the base-layer rows and its frosted lift.
+@budget(max_heap_allocs: 0)
+priv fn view_promote_overlay_since(mut vs: LauncherViewState, q0: u64, r0: u64, i0: u64) {
+    for q: u64 in q0..vs.buffers.quads.len() {
+        vs.buffers.quads[q].flags = vs.buffers.quads[q].flags | ui.QUAD_OVERLAY
+    }
+    for r: u64 in r0..vs.buffers.runs.len() {
+        vs.buffers.runs[r].align = vs.buffers.runs[r].align | RUN_OV
+    }
+    for i: u64 in i0..vs.icons.len() {
+        vs.icons[i].kind = vs.icons[i].kind | ui.ICON_OVERLAY
+    }
 }
 
 /// The row whose `uri_key` is `key`, if the list has one.

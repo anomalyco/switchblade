@@ -1074,7 +1074,8 @@ static inline float4 scroll_filter(texture2d<float> src, constant FrostUniforms 
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float t = scroll_depth(pt.y, f);
     bool chrome = f.rect.w > 28.0f;
-    float radius_pt = chrome ? 14.0f * smoothstep(0.0f, 0.74f, t) : 3.5f * t * t;
+    float radius_pt = chrome ? 14.0f * smoothstep(0.0f, 0.74f, t)
+                             : 8.0f * smoothstep(0.0f, 0.78f, t);
     float2 size = float2(src.get_width(), src.get_height());
     float2 axis = vertical ? float2(0, 1) : float2(1, 0);
     float radius = radius_pt * f.alpha * dot(axis, size / f.viewport_pt);
@@ -1132,8 +1133,8 @@ fragment FrostedFOut fs_frosted(
         float t = scroll_depth(in.pt.y, f);
         bool chrome = f.rect.w > 28.0f;
         float2 side = float2(in.pt.x - f.rect.x, f.rect.x + f.rect.z - in.pt.x);
-        float gk = cov * smoothstep(0.0f, 8.0f, min(side.x, side.y))
-                       * smoothstep(1.0f, 6.0f, (1.0f - t) * f.rect.w);
+        float outer = chrome ? smoothstep(1.0f, 6.0f, (1.0f - t) * f.rect.w) : 1.0f;
+        float gk = cov * smoothstep(0.0f, 8.0f, min(side.x, side.y)) * outer;
         if (chrome) {
             float2 center = f.viewport_pt * 0.5f;
             float panel_d = sdf_continuous(in.pt - center, center - 2.0f, 20.0f);
@@ -1141,18 +1142,29 @@ fragment FrostedFOut fs_frosted(
         }
         if (gk <= 0.0005f) discard_fragment();
         float4 b = scroll_filter(blurred, f, in.pt, false);
+        // Tahoe Whisper: fade the composed ink once into the clear gutter.
+        // Use the same premultiplied glass for light, dark and translucent panels.
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float gutter_y = chrome ? (f.rect.y + half_sz.y)
+                                : clamp(in.pt.y, f.rect.y + 0.5f, f.rect.y + f.rect.w - 0.5f);
+        float2 gutter = float2(f.rect.x + min(5.0f, half_sz.x), gutter_y);
+        float4 glass = blurred.sample(s, gutter / f.viewport_pt, level(0));
         if (chrome) {
-            // Tahoe Whisper: fade the composed ink once into the clear gutter.
-            // Use the same premultiplied glass for light, dark and translucent panels.
-            constexpr sampler s(filter::linear, address::clamp_to_edge);
-            float2 gutter = f.rect.xy + float2(min(5.0f, half_sz.x), half_sz.y);
-            float4 glass = blurred.sample(s, gutter / f.viewport_pt, level(0));
             float transmission = pow(1.0f - smoothstep(0.0f, 0.76f, t), 2.85f);
             float veil = (1.0f - transmission) * f.alpha;
             if (grad_mode == 2u) {
                 // Search: finish the fade from the list edge (56 pt) to 5 pt
                 // below the caret (43.5 pt), even during a short scroll.
                 veil = mix(veil, 1.0f, smoothstep(0.20f, 0.39f, t));
+            }
+            b = mix(b, glass, veil);
+        } else {
+            // Inset list (under filter chips or above an inline edge): dissolve
+            // into the gutter before the row reaches the scissor edge.
+            float transmission = pow(1.0f - smoothstep(0.0f, 0.88f, t), 2.0f);
+            float veil = (1.0f - transmission) * f.alpha;
+            if (grad_mode == 2u) {
+                veil = mix(veil, 1.0f, smoothstep(0.58f, 0.90f, t));
             }
             b = mix(b, glass, veil);
         }

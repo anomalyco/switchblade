@@ -32,7 +32,7 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                     app_exec_clip_action(mut st, host, RowActionKind.PasteClip, now_ns)
                 }
             } else if mods.cmd && key == 'p' {
-                app_exec_clip_action(mut st, host, RowActionKind.PinClip, now_ns)
+                app_toggle_clip_pin(mut st, mut vs, host, now_ns)
             } else if mods.cmd && key == 'y' {
                 app_exec_clip_action(mut st, host, RowActionKind.QuickLook, now_ns)
             } else if mods.cmd && mods.shift && key == 'm' {

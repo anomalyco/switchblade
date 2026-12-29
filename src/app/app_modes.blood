@@ -15,6 +15,25 @@ priv fn app_after_clip_used(mut st: LauncherState, cid: ClipId, toast: str, now_
     if toast.len() > 0 { app_set_toast(mut st, toast, now_ns) }
 }
 
+/// Toggle pin on the selected Clipboard row and glide the list to its new order.
+priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let ci = clip_selected_item_idx(st) ?? return ()
+    let cid = st.clipboard.items[ci].id
+    let animate = !st.panel.reduced_motion
+    let snap = if animate {
+        capture_clip_flip(clip_list_viewport(st.input.clip_indices.len()), st.clipboard, st.input.clip_indices, st.scroll_y, vs.row_flip, now_ns)
+    } else {
+        FlipSnapshot {}
+    }
+    app_exec_clip_action(mut st, host, RowActionKind.PinClip, now_ns)
+    if animate {
+        let hero = clip_flip_hero(st.clipboard, st.input.clip_indices, cid)
+        vs.row_flip = start_clip_flip(snap, clip_list_viewport(st.input.clip_indices.len()), st.clipboard, st.input.clip_indices, st.scroll_y, hero, now_ns)
+    } else {
+        vs.row_flip = RootRowFlip {}
+    }
+}
+
 priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let live_io = st.is_live()
     match action {

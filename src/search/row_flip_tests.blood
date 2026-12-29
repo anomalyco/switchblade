@@ -114,3 +114,71 @@ test "a row the old list didn't draw rests where it lands" {
     assert root_row_with_key(rf_after(), "e") == Option<u64>.Some(2)
     assert root_row_with_key(rf_after(), "zz") is .None
 }
+
+test "clipboard pin and unpin glide rows smoothly and close the gap when filtered out" {
+    let h = ClipboardHistory.new()
+    h.recording = true
+    let _ = ClipboardHistory.record(mut h, "first", 10)
+    let _ = ClipboardHistory.record(mut h, "second", 20)
+    let _ = ClipboardHistory.record(mut h, "third", 30)
+    let _ = ClipboardHistory.record(mut h, "fourth", 40)
+    let before = ClipboardHistory.filter_by(h, "", ClipFilter.All)
+    assert before.len() == 4
+    let target = h.items[before[3]].id
+    let snap = capture_clip_flip(clip_list_viewport(before.len()), h, before, 0.0, RootRowFlip {}, 0)
+    let _ = ClipboardHistory.toggle_pin(mut h, target)
+    let after = ClipboardHistory.filter_by(h, "", ClipFilter.All)
+    let hero = clip_flip_hero(h, after, target)
+    assert hero == Option<u64>.Some(0)
+    let fl = start_clip_flip(snap, clip_list_viewport(after.len()), h, after, 0.0, hero, 0)
+    assert fl.active
+    assert fl.row_deltas[0] == 3.0 * ROW_H
+    assert fl.row_deltas[1] == -ROW_H && fl.row_deltas[2] == -ROW_H && fl.row_deltas[3] == -ROW_H
+
+    // Unpinning returns the clip to row 3 and glides the others back up.
+    let snap2 = capture_clip_flip(clip_list_viewport(after.len()), h, after, 0.0, RootRowFlip {}, 100)
+    let _ = ClipboardHistory.toggle_pin(mut h, target)
+    let back = ClipboardHistory.filter_by(h, "", ClipFilter.All)
+    let hero2 = clip_flip_hero(h, back, target)
+    assert hero2 == Option<u64>.Some(3)
+    let fl2 = start_clip_flip(snap2, clip_list_viewport(back.len()), h, back, 0.0, hero2, 100)
+    assert fl2.active
+    assert fl2.row_deltas[3] == -3.0 * ROW_H
+    assert fl2.row_deltas[0] == ROW_H && fl2.row_deltas[1] == ROW_H && fl2.row_deltas[2] == ROW_H
+
+    // Unpinning inside the Pinned tab drops the hero and glides the remaining pinned row up.
+    let other = h.items[back[1]].id
+    let _ = ClipboardHistory.toggle_pin(mut h, target)
+    let _ = ClipboardHistory.toggle_pin(mut h, other)
+    let p_before = ClipboardHistory.filter_by(h, "", ClipFilter.Pinned)
+    assert p_before.len() == 2
+    let p_snap = capture_clip_flip(clip_list_viewport(2), h, p_before, 0.0, RootRowFlip {}, 200)
+    let drop_id = h.items[p_before[0]].id
+    let _ = ClipboardHistory.toggle_pin(mut h, drop_id)
+    let p_after = ClipboardHistory.filter_by(h, "", ClipFilter.Pinned)
+    assert p_after.len() == 1
+    assert clip_flip_hero(h, p_after, drop_id) == Option<u64>.None
+    let p_fl = start_clip_flip(p_snap, clip_list_viewport(1), h, p_after, 0.0, Option<u64>.None, 200)
+    assert p_fl.active && p_fl.row_deltas[0] == ROW_H
+}
+
+test "view_promote_overlay_since promotes only newly emitted primitives" {
+    let vs = LauncherViewState.new()
+    let r = ui.Rect.new(10.0, 10.0, 40.0, 20.0)
+    view_fill(mut vs, r, r, 4.0, ui.Color.clear())
+    view_ink_text(mut vs, r, r, "base", TYPE_BODY, 0, 0, Ink.Text, State.Rest)
+    view_emit_icon(mut vs, r, r, "pin.fill", ICON_SF_SYMBOL, 0, 10.0, IconTint.Native)
+    let q0 = vs.buffers.quads.len()
+    let r0 = vs.buffers.runs.len()
+    let i0 = vs.icons.len()
+    view_fill(mut vs, r, r, 4.0, ui.Color.clear())
+    view_ink_text(mut vs, r, r, "hero", TYPE_BODY, 0, 0, Ink.Title, State.Selected)
+    view_emit_icon(mut vs, r, r, "pin.fill", ICON_SF_SYMBOL, 0, 10.0, IconTint.Native)
+    view_promote_overlay_since(mut vs, q0, r0, i0)
+    assert (vs.buffers.quads[0].flags & ui.QUAD_OVERLAY) == 0
+    assert (vs.buffers.quads[1].flags & ui.QUAD_OVERLAY) == ui.QUAD_OVERLAY
+    assert (vs.buffers.runs[0].align & RUN_OV) == 0
+    assert (vs.buffers.runs[1].align & RUN_OV) == RUN_OV
+    assert (vs.icons[0].kind & ui.ICON_OVERLAY) == 0
+    assert (vs.icons[1].kind & ui.ICON_OVERLAY) == ui.ICON_OVERLAY
+}

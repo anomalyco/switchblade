@@ -683,7 +683,7 @@ test "pinned image clips render both their thumbnail and a trailing pin indicato
         let ix = ClipboardHistory.filter_by(h, "", ClipFilter.All)
         let vs = LauncherViewState.new()
         let full = ui.Rect.new(0.0, 0.0, PANEL_W, PANEL_H)
-        render_clipboard_view(
+        let _ = render_clipboard_view(
             mut vs,
             h,
             CatalogIndex.demo(),
@@ -697,6 +697,7 @@ test "pinned image clips render both their thumbnail and a trailing pin indicato
             ActionsMenuState {},
             "",
             200,
+            0,
             full,
         )
         let row_thumb_x = row_icon_rect(CLIP_LIST_TOP).x

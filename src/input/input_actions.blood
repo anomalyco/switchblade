@@ -246,7 +246,7 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
         return ()
     }
     match st.mode {
-        ViewMode.Clipboard => if act_kind is RowActionKind.AskAiAboutClip { app_clip_ask_selected(mut st, mut vs, host, now_ns) } else { app_exec_clip_action(mut st, host, act_kind, now_ns) }
+        ViewMode.Clipboard => if act_kind is RowActionKind.AskAiAboutClip { app_clip_ask_selected(mut st, mut vs, host, now_ns) } else if act_kind is RowActionKind.PinClip { app_toggle_clip_pin(mut st, mut vs, host, now_ns) } else { app_exec_clip_action(mut st, host, act_kind, now_ns) }
         ViewMode.Emoji => {
             vs.hover_row = .None
             app_exec_emoji_action(mut st, host, act_kind, now_ns)
