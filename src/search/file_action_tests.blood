@@ -161,17 +161,29 @@ test "custom --root resolves to a fully qualified path before indexing" {
 }
 
 test "path_basename and Copy Name handle POSIX and Windows file, folder, and direct-path rows" {
-    assert path_basename("") == ""
-    assert path_basename("/") == "/"
-    assert path_basename("///") == "/"
-    assert path_basename("C:\\") == "C:\\"
-    assert path_basename("C:/") == "C:/"
-    assert path_basename("/Users/demo/Documents/report.pdf") == "report.pdf"
-    assert path_basename("/Users/demo/Projects/") == "Projects"
-    assert path_basename("C:\\Users\\demo\\Documents\\report.pdf") == "report.pdf"
-    assert path_basename("C:\\Users\\demo\\Projects\\") == "Projects"
-    assert path_basename("C:\\Users\\demo/Documents\\notes.txt") == "notes.txt"
-    assert path_basename("plain.md") == "plain.md"
+    assert path_basename("", Platform.MacOS) == ""
+    assert path_basename("/", Platform.MacOS) == "/"
+    assert path_basename("///", Platform.Linux) == "/"
+    assert path_basename("/Users/demo/Documents/report.pdf", Platform.MacOS) == "report.pdf"
+    assert path_basename("/Users/demo/Projects/", Platform.Linux) == "Projects"
+    assert path_basename("/fixtures/North\\South.txt", Platform.MacOS) == "North\\South.txt"
+    assert path_basename("/fixtures/North\\South.txt", Platform.Linux) == "North\\South.txt"
+    assert path_basename("/fixtures/trailing\\", Platform.MacOS) == "trailing\\"
+    assert path_basename("/fixtures/trailing\\/", Platform.Linux) == "trailing\\"
+    assert path_basename("North\\South.txt", Platform.MacOS) == "North\\South.txt"
+    assert path_basename("C:\\", Platform.MacOS) == "C:\\"
+    assert path_basename("C:/", Platform.MacOS) == "C:"
+    assert path_basename("plain.md", Platform.MacOS) == "plain.md"
+
+    assert path_basename("", Platform.Windows) == ""
+    assert path_basename("/", Platform.Windows) == "/"
+    assert path_basename("///", Platform.Windows) == "/"
+    assert path_basename("C:\\", Platform.Windows) == "C:\\"
+    assert path_basename("C:/", Platform.Windows) == "C:/"
+    assert path_basename("C:\\Users\\demo\\Documents\\report.pdf", Platform.Windows) == "report.pdf"
+    assert path_basename("C:\\Users\\demo\\Projects\\", Platform.Windows) == "Projects"
+    assert path_basename("C:\\Users\\demo/Documents\\notes.txt", Platform.Windows) == "notes.txt"
+    assert path_basename("plain.md", Platform.Windows) == "plain.md"
 
     provide { std.sys.Host, AppTest } {
         let host = HostHandle { raw: 0 }
@@ -184,7 +196,9 @@ test "path_basename and Copy Name handle POSIX and Windows file, folder, and dir
         let e_win = new_entry_prelowered("budget.xlsx", "budget.xlsx", win_dir, false, 1)
         let e_dir = new_entry_prelowered("Projects", "projects", win_dir, true, 1)
         let e_app = new_entry_prelowered("Safari.app", "safari.app", app_dir, true, 1)
-        st.idx = SearchIndex.from_entries([e_file, e_win, e_dir, e_app])
+        let e_bs = new_entry_prelowered("North\\South.txt", "north\\south.txt", posix_dir, false, 1)
+        let e_trail = new_entry_prelowered("trailing\\", "trailing\\", posix_dir, false, 1)
+        st.idx = SearchIndex.from_entries([e_file, e_win, e_dir, e_app, e_bs, e_trail])
         let rc = RankReceipt {}
         let r_file = row_from_entry_rc(st.idx.entries[0], EntryId { raw: 0 }, "f:0", false, rc)
         r_file.title = "report"
@@ -192,16 +206,31 @@ test "path_basename and Copy Name handle POSIX and Windows file, folder, and dir
         let r_dir = row_from_entry_rc(st.idx.entries[2], EntryId { raw: 2 }, "f:2", false, rc)
         let r_app = row_from_entry_rc(st.idx.entries[3], EntryId { raw: 3 }, "f:3", false, rc)
         let r_direct = win_direct_path_row(DirectPathHit { path: "C:\\Windows\\", kind: DirectPathKind.Dir })
-        st.rows = [r_file, r_win, r_dir, r_app, r_direct]
+        let r_bs = row_from_entry_rc(st.idx.entries[4], EntryId { raw: 4 }, "f:4", false, rc)
+        let r_trail = row_from_entry_rc(st.idx.entries[5], EntryId { raw: 5 }, "f:5", false, rc)
+        st.rows = [r_file, r_win, r_dir, r_app, r_direct, r_bs, r_trail]
 
+        st.platform = Platform.MacOS
         app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.CopyName, 100)
         assert st.overlay.toast == "Copied report.pdf"
+        app_exec_root_action(mut st, mut vs, host, 3, RowActionKind.CopyName, 400)
+        assert st.overlay.toast == "Copied Safari"
+        assert root_copy_name_value(st, 5) == "North\\South.txt"
+        app_exec_root_action(mut st, mut vs, host, 5, RowActionKind.CopyName, 600)
+        assert st.overlay.toast == "Copied North\\South.txt"
+        app_exec_root_action(mut st, mut vs, host, 6, RowActionKind.CopyName, 700)
+        assert st.overlay.toast == "Copied trailing\\"
+
+        st.platform = Platform.Linux
+        assert root_copy_name_value(st, 5) == "North\\South.txt"
+        app_exec_root_action(mut st, mut vs, host, 5, RowActionKind.CopyName, 800)
+        assert st.overlay.toast == "Copied North\\South.txt"
+
+        st.platform = Platform.Windows
         app_exec_root_action(mut st, mut vs, host, 1, RowActionKind.CopyName, 200)
         assert st.overlay.toast == "Copied budget.xlsx"
         app_exec_root_action(mut st, mut vs, host, 2, RowActionKind.CopyName, 300)
         assert st.overlay.toast == "Copied Projects"
-        app_exec_root_action(mut st, mut vs, host, 3, RowActionKind.CopyName, 400)
-        assert st.overlay.toast == "Copied Safari"
         app_exec_root_action(mut st, mut vs, host, 4, RowActionKind.CopyName, 500)
         assert st.overlay.toast == "Copied Windows"
     }
