@@ -399,7 +399,9 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
                 app_open_actions(mut st, host)
             }
         } else if options.proof_card == "alias" || options.proof_card == "alias-hover" || options.proof_card == "alias-new" || options.proof_card == "alias-error" {
-            app_set_query_plain(mut st, if options.proof_card == "alias" || options.proof_card == "alias-hover" { "gt" } else { "safari" })
+            let demo_alias = if st.platform.is_windows() { "wt" } else { "gt" }
+            let demo_other = if st.platform.is_windows() { "edge" } else { "safari" }
+            app_set_query_plain(mut st, if options.proof_card == "alias" || options.proof_card == "alias-hover" { demo_alias } else { demo_other })
             app_refresh_results(mut st, mut vs, host)
             app_open_alias_editor_for_row(mut st, st.selected)
             if options.proof_card == "alias-hover" {
@@ -408,7 +410,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
                 vs.ptr_x = pop.right() - POP_CAPS_RIGHT - POP_CAPS_GAP
                 vs.ptr_y = pop.bottom() - POP_INPUT_H * 0.5
             } else if options.proof_card == "alias-error" {
-                let _ = app_alias_editor_text(mut st, 'g')
+                let _ = app_alias_editor_text(mut st, if st.platform.is_windows() { 'w' } else { 'g' })
                 let _ = app_alias_editor_text(mut st, 't')
                 let _ = app_alias_editor_key(mut st, mut vs, host, KEY_RETURN, KeyMods.from_bits(0), 0)
             }

@@ -291,7 +291,8 @@ test "an empty Thesaurus drops Look Up and Copy from the footer" {
     let empty = DictState { tab: DictTab.Thesaurus, entry: dict_demo_lookup("pansy") }
     assert dict_flat_pills(empty.entry).len() == 0
     let labels = [h.label.clone() for h in dict_footer_hints(empty)]
-    assert labels.len() == 2 && labels[0] == "Tab" && labels[1] == "Actions"
+    let tab_lbl = if std.os.windows() { "Section" } else { "Tab" }
+    assert labels.len() == 2 && labels[0] == tab_lbl && labels[1] == "Actions"
     let full = DictState { tab: DictTab.Thesaurus, entry: dict_demo_lookup("ephemeral") }
     let full_labels = [h.label.clone() for h in dict_footer_hints(full)]
     assert full_labels.len() == 4 && full_labels[0] == "Look Up" && full_labels[1] == "Copy"
@@ -536,9 +537,10 @@ test "Root query context never schedules a network lookup for an uncached define
 test "Dictionary footer hides Copy Origin and Copy Def when the entry has no text for them" {
     let bare = DictEntry { status: DictStatus.Ready, headword: "bare" }
     let etym_empty = [h.label.clone() for h in dict_footer_hints(DictState { tab: DictTab.Etymology, entry: bare.clone() })]
-    assert etym_empty.len() == 2 && etym_empty[0] == "Tab" && etym_empty[1] == "Actions"
+    let tab_lbl = if std.os.windows() { "Section" } else { "Tab" }
+    assert etym_empty.len() == 2 && etym_empty[0] == tab_lbl && etym_empty[1] == "Actions"
     let def_empty = [h.label.clone() for h in dict_footer_hints(DictState { tab: DictTab.Definitions, entry: bare })]
-    assert def_empty.len() == 2 && def_empty[0] == "Tab" && def_empty[1] == "Actions"
+    assert def_empty.len() == 2 && def_empty[0] == tab_lbl && def_empty[1] == "Actions"
 
     let full = DictEntry {
         status: DictStatus.Ready,

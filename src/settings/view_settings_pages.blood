@@ -266,7 +266,12 @@ priv fn render_settings_password_page(mut vs: LauncherViewState, draft: str, has
     if has_existing {
         view_emit_header_pill(mut vs, settings_pw_clear_rect(), HeaderPill { label: "Clear", shortcut: "⌘⌫" }, clip)
     }
-    view_emit_settings_note(mut vs, note, "Sent as HTTP Basic auth (user: opencode). Stored locally (0600).", clip)
+    let storage_note = if std.os.windows() {
+        "Sent as HTTP Basic auth (user: opencode). Stored locally, readable only by your account."
+    } else {
+        "Sent as HTTP Basic auth (user: opencode). Stored locally (0600)."
+    }
+    view_emit_settings_note(mut vs, note, storage_note, clip)
     let hints: Vec<FooterHint> = []
     if has_existing { hints.push(FooterHint { label: "Clear", keys: ["⌘", "⌫"] }) }
     hints.push(FooterHint { label: "Cancel", keys: ["⎋"] })

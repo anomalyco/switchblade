@@ -166,7 +166,7 @@ priv fn dict_footer_hints(dict: DictState) -> Vec<FooterHint> {
             hints.push(dict_cmd_c_hint("Copy Def", true))
         },
     }
-    hints.push(dict_hint("Tab", "⇥", false))
+    hints.push(dict_hint(if std.os.windows() { "Section" } else { "Tab" }, "⇥", false))
     hints.push(footer_actions_hint())
     hints
 }

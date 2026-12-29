@@ -17,7 +17,12 @@ priv fn alias_key_tail(key: str) -> str {
 
 /// How item `key` reads and looks: its title, then its bundle path (apps, extensions) or SF Symbol.
 priv fn alias_item_label(st: LauncherState, key: str) -> (str, str, str) {
-    if key.starts_with("app:") { return (hotkey_item_title(st.catalog.cmds, key), key[4..key.len()].clone(), "") }
+    if key.starts_with("app:") {
+        for a in st.catalog.cat.apps {
+            if a.uri_key == key { return (a.title.clone(), a.path.clone(), "") }
+        }
+        return (hotkey_item_title(st.catalog.cmds, key), key[4..key.len()].clone(), "")
+    }
     if key.starts_with("snip:") {
         for s in st.catalog.snippets.items { if snippet_key(s) == key { return (s.name.clone(), "", s.symbol.clone()) } }
     } else if key.starts_with("script:") {

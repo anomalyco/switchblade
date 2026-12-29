@@ -679,3 +679,14 @@ test "deleting the alias that matched a Settings filter leaves its shortcut save
         }
     }
 }
+
+test "Settings › Aliases resolves Windows MSIX app display names instead of raw AUMIDs" {
+    let st = al_launcher()
+    st.platform = Platform.Windows
+    st.catalog.cat = CatalogIndex.demo_for(Platform.Windows)
+    st.catalog.cmds = builtin_commands_for(Platform.Windows)
+    st.overrides = OverrideStore.with_demo_aliases_for(OverrideStore.new(), Platform.Windows)
+    let items = alias_list_items(st)
+    let wt_title = for it in items { if it.alias == "wt" { break it.title.clone() } } else { "" }
+    assert wt_title == "Windows Terminal"
+}
