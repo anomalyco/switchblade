@@ -2,7 +2,7 @@
 
 # Switchblade
 
-A small, sharp launcher for macOS and Linux, written in [Blood](https://github.com/anomalyco/blood). Press a key to open apps, find files, search your clipboard and get quick answers.
+A small, sharp launcher for macOS, Windows and Linux, written in [Blood](https://github.com/anomalyco/blood). Press a key to open apps, find files, search your clipboard and get quick answers.
 
 [Try it in your browser](https://anoma.ly/switchblade/), no install needed.
 
@@ -11,13 +11,13 @@ A small, sharp launcher for macOS and Linux, written in [Blood](https://github.c
 | Platform | |
 | --- | --- |
 | **macOS 15+**, Apple Silicon | [Disk image](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg) · [Zip](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64) |
+| **Windows 11 x64** | [Installer](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-setup) · [Zip](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-zip) · [Portable](https://anoma.ly/release/switchblade/desktop/stable/windows-x64) |
 | **Linux x64**, Wayland or X11 | [AppImage](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage) · [DEB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb) · [RPM](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm) · [Executable](https://anoma.ly/release/switchblade/desktop/stable/linux-x64) |
 
-The Mac app is signed and notarized, and updates itself.
+The Mac app is signed and notarized, the Windows builds are Authenticode-signed, and both update themselves.
 
 Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage or executable runnable with `chmod +x`, start `switchblade --background`, then bind a shortcut to `switchblade` in your compositor.
 
-On Windows 11, [build from source](#build).
 
 ## What’s inside
 
@@ -62,7 +62,7 @@ cd switchblade
 ./scripts/build-windows.sh   # builds .build/win/switchblade.exe
 ```
 
-To contribute, read [AGENTS.md](AGENTS.md) and open a pull request against `dev`.
+To report a bug or suggest a feature, [open an issue](https://github.com/anomalyco/switchblade/issues). Pull requests are currently limited to collaborators.
 
 ## Docs
 
