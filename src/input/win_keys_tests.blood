@@ -122,3 +122,184 @@ test "Windows offscreen settings keep Hyperkey and the app switcher without touc
         }
     }
 }
+
+test "Windows formats shortcut modifier order as Win+Ctrl+Alt+Shift and strips .exe/.lnk titles" {
+    assert shortcut_text(Platform.Windows, "⌥⌘K") == "Ctrl+Alt+K"
+    assert shortcut_text(Platform.Windows, "⌥⌘⇧K") == "Ctrl+Alt+Shift+K"
+    assert shortcut_text(Platform.Windows, "⌘⇧V") == "Ctrl+Shift+V"
+    assert shortcut_text(Platform.Windows, "⌃⌥Space") == "Win+Alt+Space"
+    assert shortcut_text(Platform.Windows, "✦K") == "Win+Ctrl+Alt+K"
+    assert shortcut_text(Platform.Windows, "✦⇧K") == "Win+Ctrl+Alt+Shift+K"
+    assert shortcut_text(Platform.Windows, "Ctrl+⇧C") == "Ctrl+Shift+C"
+    assert shortcut_text(Platform.MacOS, "⌥⌘K") == "⌥⌘K"
+    assert shortcut_text(Platform.Linux, "⌥⌘K") == "⌥⌘K"
+
+    let cmds: Vec<SystemCmd> = []
+    assert hotkey_item_title(cmds, "app:C:\\Program Files\\Google\\Chrome\\chrome.exe") == "chrome"
+    assert hotkey_item_title(cmds, "app:C:\\Tools\\APP.EXE") == "APP"
+    assert hotkey_item_title(cmds, "app:C:\\Users\\demo\\Start Menu\\Notepad.lnk") == "Notepad"
+    assert hotkey_item_title(cmds, "app:/Applications/Safari.app") == "Safari"
+}
+
+test "Windows Ctrl+Backspace deletes a word instead of quitting a running app or wiping the line" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.Windows
+            st.visible = true
+            st.overrides.labs_focused_search = false
+            st.catalog.cat = CatalogIndex.demo()
+            st.catalog.cmds = builtin_commands_for(Platform.Windows)
+
+            // Pick a running external demo app and verify Ctrl+Backspace / Ctrl+Alt+Backspace edit text, never quit.
+            let running = row_from_app(st.catalog.cat.apps[1], 1, false, RankReceipt {})
+            assert running.is_running && !app_path_is_self(running.copy_text, running.title)
+            app_set_query_plain(mut st, "chrome foo")
+            st.rows = [running.clone()]
+            st.selected = 0
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 100)
+            assert st.query == "chrome "
+            assert st.catalog.quitting.path == "" && st.catalog.quitting.next_ns == 0
+
+            app_set_query_plain(mut st, "chrome bar")
+            st.rows = [running]
+            st.selected = 0
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD | MOD_ALT, 200)
+            assert st.query == "chrome "
+            assert st.catalog.quitting.path == "" && st.catalog.quitting.next_ns == 0
+
+            // Actions popover Ctrl+Backspace also deletes the previous word on Windows.
+            app_open_actions(mut st, host)
+            if st.overlay.actions.open {
+                app_set_actions_query(mut st, host, "open in")
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 300)
+                assert st.overlay.actions.query == "open "
+            }
+        }
+    }
+}
+
+test "Windows text editing uses Ctrl+Left/Right, Ctrl+Delete, Home/End, and ignores Win+Emacs chords" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.Windows
+            st.visible = true
+            st.overrides.labs_focused_search = false
+            st.catalog.cat = CatalogIndex.demo()
+            st.catalog.cmds = builtin_commands_for(Platform.Windows)
+
+            app_set_query_plain(mut st, "one two three")
+            app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_CMD, 100)
+            assert st.input.query_cursor == 8 && st.input.query_anchor == 8
+            app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_CMD | MOD_SHIFT, 110)
+            assert st.input.query_cursor == 4 && st.input.query_anchor == 8
+            app_handle_key(mut st, mut vs, host, KEY_RIGHT, MOD_CMD, 120)
+            assert st.input.query_cursor == 7 && st.input.query_anchor == 7
+
+            // Ctrl+Delete deletes the next word, not a single character.
+            app_handle_key(mut st, mut vs, host, KEY_HOME, 0, 130)
+            assert st.input.query_cursor == 0 && st.input.query_anchor == 0
+            app_handle_key(mut st, mut vs, host, KEY_DELETE, MOD_CMD, 140)
+            assert st.query == " two three" && st.input.query_cursor == 0
+
+            // End and Shift+Home move/select in the query without flipping cursor/anchor.
+            app_handle_key(mut st, mut vs, host, KEY_END, 0, 150)
+            assert st.input.query_cursor == st.query.len() && st.input.query_anchor == st.query.len()
+            app_handle_key(mut st, mut vs, host, KEY_HOME, MOD_SHIFT, 160)
+            assert st.input.query_cursor == 0 && st.input.query_anchor == st.query.len()
+
+            // Ctrl+End jumps the result list while plain Home/End edits when query is non-empty.
+            app_set_query_plain(mut st, "a")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 2 && st.selected == 0
+            app_handle_key(mut st, mut vs, host, KEY_END, 0, 170)
+            assert st.selected == 0
+            app_handle_key(mut st, mut vs, host, KEY_END, MOD_CMD, 180)
+            assert st.selected == st.rows.len() - 1
+            app_handle_key(mut st, mut vs, host, KEY_HOME, MOD_CMD, 190)
+            assert st.selected == 0
+
+            // Empty query: bare Home/End still jump the result list.
+            app_set_query_plain(mut st, "")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 2
+            app_handle_key(mut st, mut vs, host, KEY_END, 0, 200)
+            assert st.selected == st.rows.len() - 1
+            app_handle_key(mut st, mut vs, host, KEY_HOME, 0, 210)
+            assert st.selected == 0
+
+            // MOD_CTRL is the physical Windows key: Win+A/E/W/U/C/D/P/N/J/K/X/Backspace are ignored.
+            app_set_query_plain(mut st, "hello world")
+            st.input.query_cursor = 5
+            st.input.query_anchor = 5
+            st.rows = [
+                row_from_app(st.catalog.cat.apps[0], 0, false, RankReceipt {}),
+                row_from_app(st.catalog.cat.apps[1], 1, false, RankReceipt {}),
+            ]
+            st.selected = 0
+            let uri0 = st.rows[0].uri_key.clone()
+            let win_keys: Vec<u32> = ['a', 'e', 'w', 'u', 'c', 'd', 'p', 'n', 'j', 'k', 'x', KEY_BACKSPACE]
+            for k in win_keys {
+                app_handle_key(mut st, mut vs, host, k, MOD_CTRL, 300)
+            }
+            assert st.query == "hello world" && st.input.query_cursor == 5 && st.selected == 0
+            assert st.visible && !OverrideStore.is_hidden(st.overrides, uri0)
+        }
+    }
+}
+
+test "Windows rejects Ctrl+Alt+Q and Alt+Space text, routes Switch Window Ctrl+Q/Alt+F, hides on Alt+F4, and dirties on Resize" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.Windows
+            st.visible = true
+            st.catalog.cmds = builtin_commands_for(Platform.Windows)
+            app_set_query_plain(mut st, "abc")
+
+            // AltGr / Ctrl+Alt chords never trigger global or cmd-only shortcuts.
+            app_handle_key(mut st, mut vs, host, 'q', MOD_CMD | MOD_ALT, 100)
+            app_handle_key(mut st, mut vs, host, 'k', MOD_CMD | MOD_ALT, 110)
+            app_handle_key(mut st, mut vs, host, 'a', MOD_CMD | MOD_ALT, 120)
+            app_handle_key(mut st, mut vs, host, 'f', MOD_CMD | MOD_ALT, 130)
+            assert !st.should_quit && !st.overlay.actions.open && !st.input.query_sel_all && st.scope is SearchScope.Root
+
+            // Alt+Space key event does not insert a literal space.
+            app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 7, mods: MOD_ALT, a: ' ', b: 49, t_ns: 140 }, 140)
+            assert st.query == "abc"
+
+            // Switch Window: Ctrl+Q targets the selected app instead of quitting Switchblade; Alt+F pins Alt+Tab.
+            st.mode = ViewMode.Windows
+            st.live.windows = WindowsState.demo()
+            st.live.windows.cmd_tab_hold = true
+            app_handle_key(mut st, mut vs, host, 'f', MOD_CMD, 150)
+            assert st.live.windows.cmd_tab_hold
+            app_handle_key(mut st, mut vs, host, 'f', MOD_ALT, 160)
+            assert !st.live.windows.cmd_tab_hold
+            app_handle_key(mut st, mut vs, host, 'q', MOD_CMD, 170)
+            assert !st.should_quit
+
+            // Resize always marks dirty on Windows even when logical height matches (cross-DPI move).
+            st.dirty = false
+            vs.host_panel_h = 460
+            app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 2, mods: 0, a: 750 * 16, b: 460 * 16, t_ns: 180 }, 180)
+            assert st.dirty
+
+            // Live Windows WM_CLOSE / Alt+F4 (mods == 0) hides; UI_QUIT_APP (mods == 1) quits.
+            st.demo = false
+            st.headless = false
+            st.visible = true
+            app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 10, mods: 0, a: 0, b: 0, t_ns: 190 }, 190)
+            assert !st.visible && !st.should_quit
+            app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 10, mods: 1, a: 0, b: 0, t_ns: 200 }, 200)
+            assert st.should_quit
+        }
+    }
+}

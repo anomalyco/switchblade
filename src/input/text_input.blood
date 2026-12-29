@@ -90,7 +90,7 @@ priv fn ti_spans_all(n: u64, c: u64, a: u64) -> bool {
 
 priv fn app_sync_query_metrics(mut st: LauncherState, host: HostHandle) needs { Panel } {
     let n = st.query.len()
-    if st.input.query_sel_all && n > 0 && !(st.mode is ViewMode.Translate && st.input.query_anchor == n && st.input.query_cursor == 0) {
+    if st.input.query_sel_all && n > 0 && !((st.mode is ViewMode.Translate || st.platform.is_windows()) && st.input.query_anchor == n && st.input.query_cursor == 0) {
         st.input.query_anchor = 0
         st.input.query_cursor = n
     } else {
@@ -187,16 +187,23 @@ priv fn app_try_query_edit_key(
     if st.mode is ViewMode.AppIcon || st.mode is ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall { return false }
     if st.mode is ViewMode.Plugin && !plugin_has_search(st.live.plugin) { return false }
     let n = st.query.len()
+    let win = st.platform.is_windows()
     let has_sel = ti_has_sel(st.query, st.input.query_cursor, st.input.query_anchor)
-    let word_ctrl = mods.ctrl && !mods.cmd && !mods.alt
+    let word_ctrl = !win && mods.ctrl && !mods.cmd && !mods.alt
+
+    if win && (key == KEY_HOME || key == KEY_END) && !mods.cmd && !mods.alt && !mods.ctrl && (n > 0 || mods.shift) {
+        let target: u64 = if key == KEY_HOME { 0 } else { n }
+        return app_commit_query_move(mut st, host, target, mods.shift)
+    }
 
     if key == KEY_LEFT || key == KEY_RIGHT {
+        if win && mods.alt && !mods.cmd { return false }
         let settings_cycles = (st.mode is ViewMode.Settings) && !mods.cmd && !mods.alt && !mods.shift && (settings_selected_row(st) ?? SettingRow.DockIcon).cycles_for(st.platform)
         let take_arrow = if n == 0 || settings_cycles {
             false
         } else if st.mode is ViewMode.Emoji || (st.mode is ViewMode.Plugin && plugin_is_grid(st.live.plugin)) {
-            mods.alt || mods.shift || mods.cmd
-        } else if (st.mode is ViewMode.Settings || st.mode is ViewMode.Audio) && mods.cmd && !mods.shift {
+            (mods.alt && !win) || mods.shift || mods.cmd
+        } else if !win && (st.mode is ViewMode.Settings || st.mode is ViewMode.Audio) && mods.cmd && !mods.shift {
             false
         } else {
             true
@@ -204,15 +211,17 @@ priv fn app_try_query_edit_key(
         if !take_arrow { return false }
         let (lo, hi) = ti_sel_range(st.query, st.input.query_cursor, st.input.query_anchor)
         let plain = !mods.shift && has_sel && !mods.cmd && !mods.alt
+        let by_line = mods.cmd && !win
+        let by_word = (mods.cmd && win) || (mods.alt && !win)
         let target: u64 = if key == KEY_LEFT {
             if plain { lo }
-            else if mods.cmd { 0 }
-            else if mods.alt { ti_prev_word(st.query, st.input.query_cursor) }
+            else if by_line { 0 }
+            else if by_word { ti_prev_word(st.query, st.input.query_cursor) }
             else { ti_prev_char(st.query, st.input.query_cursor) }
         } else {
             if plain { hi }
-            else if mods.cmd { n }
-            else if mods.alt { ti_next_word(st.query, st.input.query_cursor) }
+            else if by_line { n }
+            else if by_word { ti_next_word(st.query, st.input.query_cursor) }
             else { ti_next_char(st.query, st.input.query_cursor) }
         }
         return app_commit_query_move(mut st, host, target, mods.shift)
@@ -244,9 +253,10 @@ priv fn app_try_query_edit_key(
     }
 
     if (key == KEY_DELETE || (word_ctrl && key == 'd')) && n > 0 {
+        let del_word = if win { mods.cmd && !mods.alt && !mods.ctrl } else { mods.alt }
         let edit = if has_sel {
             ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, "")
-        } else if mods.alt {
+        } else if del_word {
             ti_delete_range(st.query, st.input.query_cursor, ti_next_word(st.query, st.input.query_cursor))
         } else {
             ti_delete_range(st.query, st.input.query_cursor, ti_next_char(st.query, st.input.query_cursor))
