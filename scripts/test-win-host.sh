@@ -52,7 +52,7 @@ echo "=== preview_win_test ==="
 "$WORK/preview_win_test.exe"
 
 echo "=== icons_win_test ==="
-"$CC" "${CFLAGS[@]}" tests/icons_win_test.c libs/switchblade_host/win/icons_win.c \
+"$CC" "${CFLAGS[@]}" -DICONS_WIN_TEST_HOOKS tests/icons_win_test.c libs/switchblade_host/win/icons_win.c \
   -o "$WORK/icons_win_test.exe" \
   -lshell32 -lole32 -loleaut32 -luuid -lwindowscodecs -luser32 -lgdi32 -ld2d1 -ldwrite -ladvapi32 -lshlwapi
 "$WORK/icons_win_test.exe"

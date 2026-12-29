@@ -38,6 +38,8 @@ bool switchblade_win_icon_extract_rgba(const uint8_t *spec, uint64_t spec_len,
                                        uint8_t **out_rgba, uint32_t *out_w, uint32_t *out_h);
 void switchblade_win_icon_free(void *p);
 void switchblade_win_icons_shutdown(void);
+bool sbw_test_url_icon_wide(const wchar_t *path, uint32_t want,
+                            uint8_t **out, uint32_t *ow, uint32_t *oh, bool *out_unsafe);
 
 typedef struct UiWinIconAtlas UiWinIconAtlas;
 typedef struct UiWinIconTile {
@@ -240,6 +242,76 @@ int main(void) {
         const uint8_t *g = px + ((size_t)(sy - 1u) * dim + sx) * 4u;
         assert(g[0] == 255u && g[1] == 255u && g[2] == 255u && g[3] == 0u);
         blood_win_icon_atlas_destroy(a);
+    }
+
+    // 9. NULL out-param guard & zero-init on switchblade_win_icon_extract_rgba.
+    {
+        uint8_t *rgba = (uint8_t *)(uintptr_t)0x1;
+        uint32_t w = 99u, h = 99u;
+        assert(!switchblade_win_icon_extract_rgba((const uint8_t *)"folder", 6u, 16u, 16u, true, NULL, &w, &h));
+        assert(!switchblade_win_icon_extract_rgba((const uint8_t *)"folder", 6u, 16u, 16u, true, &rgba, NULL, &h));
+        assert(!switchblade_win_icon_extract_rgba((const uint8_t *)"folder", 6u, 16u, 16u, true, &rgba, &w, NULL));
+        assert(!switchblade_win_icon_extract_rgba(NULL, 0u, 16u, 16u, true, &rgba, &w, &h));
+        assert(rgba == NULL && w == 0u && h == 0u);
+    }
+
+    // 10. .url IconFile= rejects UNC, device, ADS, and relative paths without network access.
+    {
+        wchar_t tmp[MAX_PATH];
+        DWORD tn = GetTempPathW(MAX_PATH, tmp);
+        assert(tn > 0u && tn < MAX_PATH);
+        wchar_t url_path[MAX_PATH];
+        swprintf(url_path, MAX_PATH, L"%lssb-icons-test-%lu.url", tmp, (unsigned long)GetCurrentProcessId());
+        static const char *bad_icons[] = {
+            "\\\\192.0.2.1\\share\\x.ico",
+            "//192.0.2.1/share/x.ico",
+            "\\\\?\\UNC\\192.0.2.1\\share\\x.ico",
+            "\\\\.\\pipe\\sb-nonexistent.ico",
+            "C:\\Windows\\explorer.exe:stream",
+            "relative\\icon.ico",
+        };
+        for (size_t i = 0u; i < sizeof(bad_icons) / sizeof(bad_icons[0]); i++) {
+            char body[256];
+            int bn = snprintf(body, sizeof(body),
+                              "[InternetShortcut]\r\nURL=https://example.com\r\nIconFile=%s\r\nIconIndex=0\r\n",
+                              bad_icons[i]);
+            assert(bn > 0 && (size_t)bn < sizeof(body));
+            HANDLE fh = CreateFileW(url_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            assert(fh != INVALID_HANDLE_VALUE);
+            DWORD wrote = 0u;
+            assert(WriteFile(fh, body, (DWORD)bn, &wrote, NULL) && wrote == (DWORD)bn);
+            CloseHandle(fh);
+            // Flush INI cache for this path before reading.
+            (void)WritePrivateProfileStringW(NULL, NULL, NULL, url_path);
+
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false;
+            ULONGLONG t0 = GetTickCount64();
+            bool ok = sbw_test_url_icon_wide(url_path, 32u, &rgba, &w, &h, &unsafe);
+            ULONGLONG dt = GetTickCount64() - t0;
+            assert(!ok && rgba == NULL && unsafe);
+            assert(dt < 1000u);
+        }
+        // Valid local drive-letter IconFile= (including env expansion) still succeeds.
+        {
+            static const char good[] =
+                "[InternetShortcut]\r\nURL=https://example.com\r\nIconFile=%SystemRoot%\\explorer.exe\r\nIconIndex=0\r\n";
+            HANDLE fh = CreateFileW(url_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            assert(fh != INVALID_HANDLE_VALUE);
+            DWORD wrote = 0u;
+            assert(WriteFile(fh, good, (DWORD)(sizeof(good) - 1u), &wrote, NULL));
+            CloseHandle(fh);
+            (void)WritePrivateProfileStringW(NULL, NULL, NULL, url_path);
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false;
+            assert(sbw_test_url_icon_wide(url_path, 32u, &rgba, &w, &h, &unsafe));
+            assert(!unsafe && rgba != NULL && w > 0u && h > 0u);
+            switchblade_win_icon_free(rgba);
+        }
+        DeleteFileW(url_path);
+        printf("  .url IconFile= safety ok\n");
     }
 
     switchblade_win_icons_shutdown();

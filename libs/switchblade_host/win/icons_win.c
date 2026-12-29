@@ -1090,12 +1090,24 @@ static bool sbw_shell_assoc_wide(const wchar_t *path, uint32_t want_w, uint32_t 
     return ok;
 }
 
+static bool sbw_expand_local_icon_path(const wchar_t *file_raw, wchar_t *expanded, size_t cap) {
+    if (!file_raw || !file_raw[0] || !expanded || cap < 4u) return false;
+    DWORD en = ExpandEnvironmentStringsW(file_raw, expanded, (DWORD)cap);
+    if (en == 0u || en > cap) return false;
+    bool drive = (expanded[0] >= L'A' && expanded[0] <= L'Z') ||
+                 (expanded[0] >= L'a' && expanded[0] <= L'z');
+    if (!drive || expanded[1] != L':' || (expanded[2] != L'\\' && expanded[2] != L'/')) return false;
+    if (wcschr(expanded + 2, L':') != NULL) return false; // reject NTFS ADS too
+    return true;
+}
+
 static bool sbw_extract_icon_location(const wchar_t *file_raw, int index, uint32_t want,
                                       uint8_t **out, uint32_t *ow, uint32_t *oh) {
-    if (!file_raw || !file_raw[0]) return false;
     wchar_t expanded[1024];
-    DWORD en = ExpandEnvironmentStringsW(file_raw, expanded, (DWORD)(sizeof(expanded) / sizeof(expanded[0])));
-    const wchar_t *path = (en > 0u && en < sizeof(expanded) / sizeof(expanded[0])) ? expanded : file_raw;
+    if (!sbw_expand_local_icon_path(file_raw, expanded, sizeof(expanded) / sizeof(expanded[0]))) {
+        return false;
+    }
+    const wchar_t *path = expanded;
     if (sbw_is_cloud_only_wide(path)) return false;
     if (index == 0 && sbw_wide_is_image(path)) {
         uint32_t lim = want ? want * 2u : 256u;
@@ -1116,16 +1128,29 @@ static bool sbw_extract_icon_location(const wchar_t *file_raw, int index, uint32
 }
 
 static bool sbw_url_icon_wide(const wchar_t *path, uint32_t want,
-                              uint8_t **out, uint32_t *ow, uint32_t *oh) {
+                              uint8_t **out, uint32_t *ow, uint32_t *oh, bool *out_unsafe) {
+    if (out_unsafe) *out_unsafe = false;
     if (!sbw_ends_ci(path, L".url") || sbw_is_cloud_only_wide(path)) return false;
     wchar_t icon_file[1024];
     icon_file[0] = 0;
     DWORD n = GetPrivateProfileStringW(L"InternetShortcut", L"IconFile", L"",
                                        icon_file, (DWORD)(sizeof(icon_file) / sizeof(icon_file[0])), path);
     if (n == 0u || !icon_file[0]) return false;
+    wchar_t expanded[1024];
+    if (!sbw_expand_local_icon_path(icon_file, expanded, sizeof(expanded) / sizeof(expanded[0]))) {
+        if (out_unsafe) *out_unsafe = true;
+        return false;
+    }
     int idx = (int)GetPrivateProfileIntW(L"InternetShortcut", L"IconIndex", 0, path);
     return sbw_extract_icon_location(icon_file, idx, want, out, ow, oh);
 }
+
+#ifdef ICONS_WIN_TEST_HOOKS
+bool sbw_test_url_icon_wide(const wchar_t *path, uint32_t want,
+                            uint8_t **out, uint32_t *ow, uint32_t *oh, bool *out_unsafe) {
+    return sbw_url_icon_wide(path, want, out, ow, oh, out_unsafe);
+}
+#endif
 
 static bool sbw_lnk_icon_wide(const wchar_t *path, uint32_t want,
                               uint8_t **out, uint32_t *ow, uint32_t *oh) {
@@ -1335,10 +1360,11 @@ static bool sbw_extract_icon_raw(const uint8_t *spec, uint64_t spec_len,
         src = sbw_wic_decode_wide(w, limit, &sw, &sh);
         ok = src != NULL;
     }
+    bool skip_shell = false;
     if (!src && icon_only && sbw_ends_ci(w, L".url")) {
-        ok = sbw_url_icon_wide(w, fmx, &src, &sw, &sh);
+        ok = sbw_url_icon_wide(w, fmx, &src, &sw, &sh, &skip_shell);
     }
-    if (!src && !sbw_missing_app_bundle(w)) {
+    if (!src && !skip_shell && !sbw_missing_app_bundle(w)) {
         ok = sbw_shell_image_wide(w, icon_only, fw, fh, &src, &sw, &sh);
     }
     if (!src && icon_only && sbw_ends_ci(w, L".lnk")) {
@@ -1365,6 +1391,10 @@ static bool sbw_extract_icon_raw(const uint8_t *spec, uint64_t spec_len,
 bool switchblade_win_icon_extract_rgba(const uint8_t *spec, uint64_t spec_len,
                                        uint32_t want_w, uint32_t want_h, bool icon_only,
                                        uint8_t **out_rgba, uint32_t *out_w, uint32_t *out_h) {
+    if (!out_rgba || !out_w || !out_h) return false;
+    *out_rgba = NULL;
+    *out_w = 0u;
+    *out_h = 0u;
     uint8_t *src = NULL;
     uint32_t sw = 0u, sh = 0u;
     if (!sbw_extract_icon_raw(spec, spec_len, want_w, want_h, icon_only, &src, &sw, &sh)) return false;
