@@ -154,6 +154,8 @@ priv fn color_in_srgb_gamut(lr: f64, lg: f64, lb: f64) -> bool {
 
 /// OKLCH (hue in degrees) to sRGB, bisecting chroma to preserve L and H when out of gamut.
 priv fn color_from_oklch(l: f64, c: f64, h: f64, a: u8) -> ColorRgba {
+    if l <= 0.0 { return ColorRgba { r: 0, g: 0, b: 0, a } }
+    if l >= 1.0 { return ColorRgba { r: 255, g: 255, b: 255, a } }
     let rad: f64 = h * COLOR_PI / 180.0
     let cos_h: f64 = std.f64.cos(rad)
     let sin_h: f64 = std.f64.sin(rad)
@@ -222,11 +224,10 @@ priv fn color_push_hex_bytes(mut buf: std.bytes.Bytes, v: u8) {
 
 priv fn color_alpha_text(a: u8) -> str {
     let s2 = fmt_decimal_trimmed(a.to_f64() / 255.0, 2)
-    if a > 0 && a < 255 && (s2 == "0" || s2 == "1") {
-        fmt_decimal_trimmed(a.to_f64() / 255.0, 3)
-    } else {
-        s2
+    if color_parse_num(s2, 0) is .Some(n) && color_round_u8(n.value * 255.0) == a {
+        return s2
     }
+    fmt_decimal_trimmed(a.to_f64() / 255.0, 3)
 }
 
 priv fn color_hex_text(r: u8, g: u8, b: u8, a: u8) -> str {

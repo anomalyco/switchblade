@@ -91,6 +91,9 @@ void     gui2_notify_install_delegate(void);
 // Bluetooth paired-device enumeration (bluetooth_mac.m).
 bool     gui2_bluetooth_perm_prompt_active(void);
 
+// Open Browser Tabs Automation prompt (tabs_mac.m).
+bool     gui2_tabs_perm_prompt_active(void);
+
 // Script Commands & Tier 0 Extensions (scripts_mac.m, ext_mac.m).
 #define GUI2_SUBTASK_STDIN_MAX      (256u * 1024u)
 #define GUI2_SUBTASK_ENV_MAX        (64u * 1024u)

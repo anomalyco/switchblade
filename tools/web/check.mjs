@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { session, KEY, MOD } from '../../site/assets/app/session.js'
 globalThis.Path2D ??= class {}
 const { known } = await import('../../site/assets/app/icons.js')
+const { flick, motion, weight } = await import('../../site/assets/app/motion.js')
 
 const wasm = new WebAssembly.Module(readFileSync(new URL('../../site/assets/app/switchblade.wasm', import.meta.url)))
 const decoder = new TextDecoder()
@@ -259,4 +260,64 @@ ok(extra.said('toast').at(-1) === 'Pasted into Notes', 'snippet toast stays Past
 const calm = await open(true)
 calm.app.control({ op: 'mode', mode: 'storage' })
 ok(calm.run(3).text.includes('Scan complete'), 'reduced motion skips the staged scan')
+// The windows, on a 1200 by 800 page with a clock that only moves when asked.
+let paint = null, time = 0, gentle = false
+globalThis.requestAnimationFrame = run => { paint = run; return 1 }
+const realNow = performance.now
+performance.now = () => time
+const gone = [], range = { width: 320, height: 240, left: 8, top: 8, right: 872, bottom: 552 }
+const moves = motion({ room: () => range, quiet: () => gentle, draw: (w, pose) => { w.pose = pose }, gone: w => gone.push(w) })
+const drop = (x, y) => { const w = weight(); moves.put(w, x, y); return w }
+const frames = (n, each) => { for (let i = 0; i < n && paint; i++) { const run = paint; paint = null; time += 1000 / 60; run(time); each?.() } }
+const finite = w => Object.values(w.pose).every(Number.isFinite)
+const swipe = (vx, vy, hold = 0) => flick(Array.from({ length: 10 }, (_, i) => [i * 8, i * .008 * vx, i * .008 * vy]), 72 + hold)
+
+const [fast, down] = swipe(1500, -600)
+ok(Math.abs(fast - 1500) < 1 && Math.abs(down + 600) < 1, 'a flick keeps the speed of the hand', `${fast}, ${down}`)
+ok(swipe(1500, 0, 90).join() === '0,0' && swipe(40, 0).join() === '0,0', 'a pause or a nudge drops a window in place')
+ok(Math.hypot(...swipe(30000, 30000)) < 4201, 'a throw has a top speed')
+
+const thrown = drop(100, 200)
+moves.grab(thrown, 0, -102); moves.toss(thrown, [1200, 0])
+let farthest = 0, tilted = 0
+frames(6)
+const caught = { ...thrown.pose }
+moves.grab(thrown, 90, -100)
+moves.drag(thrown, thrown.x, thrown.y); frames(1)
+ok(Math.hypot(thrown.pose.x - caught.x, thrown.pose.y - caught.y) < 1.5, 'catching a window in flight doesn’t move it', `${caught.x} -> ${thrown.pose.x}`)
+moves.toss(thrown, [4200, 1500])
+frames(400, () => { farthest = Math.max(farthest, thrown.pose.x); tilted = Math.max(tilted, Math.abs(thrown.pose.turn)) })
+ok(!moves.busy && !paint, 'the loop stops once a throw is over')
+ok(farthest > 872 && farthest < 990 && thrown.x <= 872 && thrown.y <= 552, 'a hard throw gives at the edge and comes back', `${farthest}`)
+ok(tilted > 1 && tilted < 5 && thrown.pose.turn === 0 && thrown.pose.sx === 1 && Number.isInteger(thrown.pose.x), 'a window tilts in flight and lands level', `${tilted}`)
+
+moves.grab(thrown, 0, -102); moves.toss(thrown, [-2000, 0]); frames(3)
+moves.send(thrown, 24, 280); frames(400)
+ok(thrown.x === 24 && thrown.y === 280 && !moves.busy, 'snapping takes over from a throw')
+
+const away = { x: -200, y: 60, scale: .5, turn: -4, fade: [.55, 1] }, tuck = { x: -300, y: 40, scale: .1, turn: 0, fade: [.5, .95] }
+const popped = drop(400, 300)
+let swell = 0, leap = 0
+const follow = () => {
+  if (follow.last) leap = Math.max(leap, Math.abs(popped.pose.sx - follow.last.sx), Math.abs(popped.pose.fade - follow.last.fade) / 3)
+  follow.last = { ...popped.pose }
+  swell = Math.max(swell, popped.pose.sx)
+}
+moves.show(popped, away)
+ok(popped.pose.fade === 0 && popped.pose.sx === .5, 'a window starts small and clear')
+frames(9, follow); moves.hide(popped, tuck, true); frames(4, follow); moves.show(popped, away); frames(300, follow)
+ok(leap < .16 && popped.pose.fade === 1 && !gone.length && !moves.busy, 'reopening a window on its way out turns it around smoothly', `${leap}`)
+ok(swell > 1.005 && swell < 1.06, 'a window springs a little past open', `${swell}`)
+moves.hide(popped, tuck, true); frames(300)
+ok(gone.length === 1 && gone[0] === popped && !moves.busy && finite(popped), 'a window is only put away once it has left')
+
+gentle = true
+const calmWindow = drop(100, 100)
+moves.show(calmWindow, away)
+ok(calmWindow.pose.fade === 1 && calmWindow.pose.sx === 1 && !moves.busy, 'reduced motion opens a window at once')
+moves.grab(calmWindow, 0, -100); moves.drag(calmWindow, 5000, 100)
+ok(calmWindow.x === 872 && calmWindow.pose.sx === 1 && calmWindow.pose.turn === 0, 'reduced motion drags without tilt or give')
+moves.toss(calmWindow, [3000, 0]); moves.hide(calmWindow, tuck, true)
+ok(gone.length === 2 && !moves.busy && !paint, 'reduced motion closes a window at once')
+performance.now = realNow
 process.exit(failed ? 1 : 0)

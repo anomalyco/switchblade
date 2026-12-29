@@ -37,6 +37,7 @@ priv fn pane_make(spec: PaneSpec) -> SettingsPane {
 
 /// Curated Windows Settings routes. Only these fixed URIs can be opened as settings panes.
 priv fn settings_panes_for(platform: Platform) -> Vec<SettingsPane> {
+    if platform.is_linux() { return [] }
     if !platform.is_windows() { return builtin_settings_panes() }
     [
         pane_make(PaneSpec { slug: "wifi", title: "Wi-Fi Settings", keywords: "wifi wireless hotspot internet", symbol: "wifi", url: "ms-settings:network-wifi" }),

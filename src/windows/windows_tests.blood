@@ -40,12 +40,30 @@ test "windows_step_index wraps forward and backward cleanly" {
 
 test "WindowsState optimistic close, minimize, and quit update rows cleanly" {
     let w = WindowsState.demo()
+    w.selected = 4
     WindowsState.toggle_minimized(mut w, 102, 2002)
     assert w.items[1].minimized && !w.items[1].on_screen
     WindowsState.remove_window(mut w, 102, 2002)
     assert w.items.len() == 4
+    assert w.filtered == [0, 1, 2, 3]
+    assert w.selected == 3
     WindowsState.remove_app(mut w, 2001)
     assert w.items.len() == 2
+    assert w.filtered == [0, 1]
+    assert w.items[w.filtered[0]].wid == 103 && w.items[w.filtered[1]].wid == 105
+    assert w.selected == 1
+
+    // Custom filtered order is preserved and emptying filtered resets selected to 0.
+    let w2 = WindowsState.demo()
+    w2.filtered = [4, 1, 3]
+    w2.selected = 2
+    WindowsState.remove_window(mut w2, 102, 2002)
+    assert w2.filtered == [3, 2]
+    assert w2.items[w2.filtered[0]].wid == 105 && w2.items[w2.filtered[1]].wid == 104
+    assert w2.selected == 1
+    WindowsState.remove_app(mut w2, 2001)
+    WindowsState.remove_app(mut w2, 2004)
+    assert w2.filtered.len() == 0 && w2.selected == 0
 }
 
 test "cmd_tab_switcher override defaults to false and round-trips through TSV" {

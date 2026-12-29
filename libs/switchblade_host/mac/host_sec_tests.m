@@ -34,6 +34,7 @@
 #include "contacts_mac.m"
 #include "audio_mac.m"
 #include "tabs_mac.m"
+#include "media_mac.m"
 #include "uninstall_mac.m"
 #include "ext_mac.m"
 #pragma clang diagnostic pop
@@ -711,6 +712,7 @@ static void test_image_to_png_gates(NSString *tmp_root) {
 #include "host_sec_uninstall_tests.m"
 
 #include "host_sec_catalog_tests.m"
+#include "host_sec_perm_tests.m"
 
 // Simulate the CNContactStore preflight and completion statuses without consulting TCC.
 static void test_contacts_access(void) {
@@ -774,6 +776,7 @@ int main(void) {
         test_uninstall_safety_gates(tmp_root);
         test_finder_catalog(tmp_root);
         test_contacts_access();
+        test_ae_permission_policy();
         SEC_CHECK(switchblade_mac_screenshots_search(0, 1, NULL, 0) == 0);
         test_audio_names();
 

@@ -520,6 +520,24 @@ U	/elsewhere/y.txt
     }
 }
 
+test "apply_delta_tsv strips trailing CR on CRLF upserts, tombstones, and full-rescan markers" {
+    provide { std.sys.Host } {
+        let root = idxt_fixture_root("delta_crlf")
+        provide { std.os.Libc } { idxt_reset(root) }
+        idxt_write_files(["$root/Desktop/one.txt", "$root/Desktop/two.txt"])
+        let idx = SearchIndex.from_entries([])
+        let (c1, f1) = SearchIndex.apply_delta_tsv(mut idx, "U\t$root/Desktop/one.txt\r\n", root, root, 7)
+        assert c1 && !f1
+        assert idx.paths.contains("$root/Desktop/one.txt")
+        let (c2, f2) = SearchIndex.apply_delta_tsv(mut idx, "U\t$root/Desktop/two.txt\r\nD\t$root/Desktop/one.txt\r\n\r\n", root, root, 7)
+        assert c2 && !f2
+        assert !idx.paths.contains("$root/Desktop/one.txt")
+        assert idx.paths.contains("$root/Desktop/two.txt")
+        let (c3, f3) = SearchIndex.apply_delta_tsv(mut idx, "F\r\n", root, root, 7)
+        assert !c3 && f3
+    }
+}
+
 test "priority personal folders drain before the rest of home" {
     provide { std.sys.Host } {
         let root = idxt_fixture_root("priority")

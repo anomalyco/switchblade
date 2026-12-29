@@ -221,8 +221,20 @@ bool sb_upd_resolve_self_exe(char *out, size_t out_sz) {
 
 bool sb_upd_check_exe_replaceable(const char *exe_path, char *err_out, size_t err_sz) {
     if (err_out && err_sz > 0) err_out[0] = 0;
+    const char *appimage = getenv("APPIMAGE");
+    if (appimage && appimage[0]) {
+        if (err_out) snprintf(err_out, err_sz, "AppImage install: download the latest AppImage to update");
+        return false;
+    }
     if (!exe_path || exe_path[0] != '/') {
         if (err_out) snprintf(err_out, err_sz, "could not resolve running executable");
+        return false;
+    }
+    if (strncmp(exe_path, "/nix/store/", 11) == 0 ||
+        strncmp(exe_path, "/usr/bin/", 9) == 0 ||
+        strncmp(exe_path, "/usr/lib/", 9) == 0 ||
+        strncmp(exe_path, "/opt/", 5) == 0) {
+        if (err_out) snprintf(err_out, err_sz, "Managed by your system package manager; update through it");
         return false;
     }
     char parent[LINUX_UPD_PATH_MAX];
@@ -248,6 +260,10 @@ bool sb_upd_check_exe_replaceable(const char *exe_path, char *err_out, size_t er
         }
         if (!S_ISREG(est.st_mode) && !S_ISLNK(est.st_mode)) {
             if (err_out) snprintf(err_out, err_sz, "%s is not a regular file", exe_path);
+            return false;
+        }
+        if (est.st_uid != geteuid()) {
+            if (err_out) snprintf(err_out, err_sz, "%s is owned by another user", exe_path);
             return false;
         }
     }

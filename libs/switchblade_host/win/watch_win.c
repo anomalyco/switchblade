@@ -1,4 +1,4 @@
-// libs: kernel32.lib
+// libs: kernel32.lib shell32.lib ole32.lib advapi32.lib user32.lib uuid.lib
 // Live application & file discovery for Windows (libs/switchblade_host/win/watch_win.c).
 //
 // Drop-in replacement for libs/gui2/linux/watch_linux.c: the same five switchblade_mac_watch_*
@@ -25,6 +25,8 @@
 #define _UNICODE
 #endif
 #include <windows.h>
+#include <shlobj.h>
+#include <knownfolders.h>
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -32,25 +34,32 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <wctype.h>
 #include "switchblade_abi.h"
 
-#define WW_PATH_CAP       1024u
-#define WW_PENDING_CAP    (64u * 1024u)
-#define WW_APPS_TSV_CAP   (256u * 1024u)
-#define WW_FILES_TSV_CAP  (128u * 1024u)
-#define WW_DEBOUNCE_MS    300u
-#define WW_RETRY_MS       5000u
-#define WW_MAX_ROOTS      8
-#define WW_MAX_DEPTH      7u
-#define WW_NOTIFY_BYTES   (63u * 1024u)   // stays under the 64 KiB SMB notify cap
-#define WW_SET_CAP        1024u
+#ifndef REG_NOTIFY_THREAD_AGNOSTIC
+#define REG_NOTIFY_THREAD_AGNOSTIC 0x10000000L
+#endif
+
+#define WW_PATH_CAP            1024u
+#define WW_PENDING_CAP         (64u * 1024u)
+#define WW_APPS_TSV_CAP        (1024u * 1024u)
+#define WW_FILES_TSV_CAP       (128u * 1024u)
+#define WW_DEBOUNCE_MS         300u
+#define WW_RUNNING_DEBOUNCE_MS 200u
+#define WW_RETRY_MS            5000u
+#define WW_MAX_ROOTS           32
+#define WW_MAX_DEPTH           7u
+#define WW_NOTIFY_BYTES        (63u * 1024u)   // stays under the 64 KiB SMB notify cap
+#define WW_SET_CAP             1024u
 
 #define WW_KIND_APPS  0
 #define WW_KIND_FILES 1
 
 #define WW_KEY_STOP  0u
 #define WW_KEY_WAKE  1u
-#define WW_KEY_BASE  2u
+#define WW_KEY_REG   2u
+#define WW_KEY_BASE  3u
 
 // FILE_NOTIFY_CHANGE_FILE_NAME | DIR_NAME | ATTRIBUTES | SIZE | LAST_WRITE | CREATION.
 #define WW_NOTIFY_FILTER 0x0000005Fu
@@ -67,16 +76,24 @@ typedef struct {
     DWORD      buf_bytes;
     int        kind;
     ULONG_PTR  key;
+    bool       recursive;
     bool       listening;
     bool       dead;
 } WinRoot;
 
 typedef struct {
-    HANDLE       iocp;
-    HANDLE       thread;
-    atomic_bool  running;
-    atomic_bool  stopping;
-    uint64_t     host;
+    HANDLE           iocp;
+    HANDLE           thread;
+    HKEY             reg_key;
+    HANDLE           reg_event;
+    HANDLE           reg_wait;
+    HANDLE           shell_thread;
+    HANDLE           shell_ready;
+    atomic_uintptr_t shell_hwnd;
+    DWORD            shell_tid;
+    atomic_bool      running;
+    atomic_bool      stopping;
+    uint64_t         host;
 
     char         home[WW_PATH_CAP];
     char         root[WW_PATH_CAP];
@@ -214,30 +231,105 @@ static bool ww_ci_ends_with(const char *s, size_t n, const char *suffix, size_t 
     return true;
 }
 
+static bool ww_ci_eq(const char *s, size_t n, const char *lit) {
+    for (size_t i = 0; i < n; i++) {
+        char a = s[i];
+        char b = lit[i];
+        if (!b) return false;
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return lit[n] == 0;
+}
+
+static bool ww_is_link_reparse_tag(DWORD tag) {
+    // Name-surrogate tags (symlinks, junctions/mount points) act like POSIX symlinks and are
+    // skipped; non-surrogate tags such as IO_REPARSE_TAG_CLOUD* (OneDrive placeholders) stay live.
+    return IsReparseTagNameSurrogate(tag) ||
+           tag == IO_REPARSE_TAG_SYMLINK ||
+           tag == IO_REPARSE_TAG_MOUNT_POINT;
+}
+
+static bool ww_paths_equal_ci(const wchar_t *a, const wchar_t *b) {
+    if (!a || !b) return false;
+    size_t na = wcslen(a), nb = wcslen(b);
+    while (na > 1u && (a[na - 1u] == L'\\' || a[na - 1u] == L'/')) {
+        if (na == 3u && a[1] == L':') break;
+        na--;
+    }
+    while (nb > 1u && (b[nb - 1u] == L'\\' || b[nb - 1u] == L'/')) {
+        if (nb == 3u && b[1] == L':') break;
+        nb--;
+    }
+    if (na != nb) return false;
+    for (size_t i = 0; i < na; i++) {
+        wchar_t ca = a[i] == L'/' ? L'\\' : (wchar_t)towlower(a[i]);
+        wchar_t cb = b[i] == L'/' ? L'\\' : (wchar_t)towlower(b[i]);
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+static INIT_ONCE g_ww_kf_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK ww_export_known_folders_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    static const struct {
+        const wchar_t *env;
+        const KNOWNFOLDERID *id;
+    } kfs[] = {
+        { L"SWITCHBLADE_KNOWN_DESKTOP",   &FOLDERID_Desktop },
+        { L"SWITCHBLADE_KNOWN_DOCUMENTS", &FOLDERID_Documents },
+        { L"SWITCHBLADE_KNOWN_DOWNLOADS", &FOLDERID_Downloads },
+        { L"SWITCHBLADE_KNOWN_PICTURES",  &FOLDERID_Pictures },
+        { L"SWITCHBLADE_KNOWN_MUSIC",     &FOLDERID_Music },
+        { L"SWITCHBLADE_KNOWN_VIDEOS",    &FOLDERID_Videos },
+    };
+    for (size_t i = 0; i < sizeof(kfs) / sizeof(kfs[0]); i++) {
+        if (GetEnvironmentVariableW(kfs[i].env, NULL, 0) > 0u) continue;
+        PWSTR p = NULL;
+        if (SUCCEEDED(SHGetKnownFolderPath(kfs[i].id, KF_FLAG_DONT_VERIFY, NULL, &p)) && p) {
+            if (p[0]) (void)SetEnvironmentVariableW(kfs[i].env, p);
+            CoTaskMemFree(p);
+        }
+    }
+    return TRUE;
+}
+
+static void ww_export_known_folders_once(void) {
+    (void)InitOnceExecuteOnce(&g_ww_kf_once, ww_export_known_folders_cb, NULL, NULL);
+}
+
 static bool ww_excluded_dir(const char *s, size_t n) {
     if (n == 0u || s[0] == '.') return true;
     if (n >= 8u && ww_ci_ends_with(s, n, ".noindex", 8u)) return true;
     switch (n) {
-        case 4:  return memcmp(s, "Pods", 4) == 0 || memcmp(s, "dist", 4) == 0 ||
-                        memcmp(s, "objs", 4) == 0 || memcmp(s, "venv", 4) == 0;
-        case 5:  return memcmp(s, "build", 5) == 0 || memcmp(s, "packs", 5) == 0 ||
-                        memcmp(s, "Music", 5) == 0 || memcmp(s, "cache", 5) == 0 ||
-                        memcmp(s, "Cache", 5) == 0;
-        case 6:  return memcmp(s, "target", 6) == 0 || memcmp(s, "Caches", 6) == 0 ||
-                        memcmp(s, "vendor", 6) == 0 || memcmp(s, "Movies", 6) == 0;
-        case 7:  return memcmp(s, "Library", 7) == 0 || memcmp(s, "derived", 7) == 0;
-        case 8:  return memcmp(s, "Pictures", 8) == 0 || memcmp(s, "GPUCache", 8) == 0 ||
-                        memcmp(s, "Carthage", 8) == 0;
-        case 9:  return memcmp(s, "worktrees", 9) == 0 || memcmp(s, "zig-cache", 9) == 0 ||
-                        memcmp(s, "elm-stuff", 9) == 0 || memcmp(s, "artifacts", 9) == 0;
-        case 10: return memcmp(s, "Code Cache", 10) == 0 || memcmp(s, "xcuserdata", 10) == 0;
-        case 11: return memcmp(s, "DerivedData", 11) == 0 || memcmp(s, "__pycache__", 11) == 0;
-        case 12: return memcmp(s, "Applications", 12) == 0 || memcmp(s, "node_modules", 12) == 0;
-        case 13: return memcmp(s, "site-packages", 13) == 0 || memcmp(s, "oss-harnesses", 13) == 0;
-        case 14: return memcmp(s, "__pypackages__", 14) == 0;
-        case 16: return memcmp(s, "bower_components", 16) == 0;
-        case 17: return memcmp(s, "cmake-build-debug", 17) == 0;
-        case 19: return memcmp(s, "cmake-build-release", 19) == 0;
+        case 4:  return ww_ci_eq(s, 4, "pods") || ww_ci_eq(s, 4, "dist") ||
+                        ww_ci_eq(s, 4, "objs") || ww_ci_eq(s, 4, "venv");
+        case 5:  return ww_ci_eq(s, 5, "build") || ww_ci_eq(s, 5, "packs") ||
+                        ww_ci_eq(s, 5, "music") || ww_ci_eq(s, 5, "cache");
+        case 6:  return ww_ci_eq(s, 6, "target") || ww_ci_eq(s, 6, "caches") ||
+                        ww_ci_eq(s, 6, "vendor") || ww_ci_eq(s, 6, "movies") ||
+                        ww_ci_eq(s, 6, "videos");
+        case 7:  return ww_ci_eq(s, 7, "library") || ww_ci_eq(s, 7, "derived") ||
+                        ww_ci_eq(s, 7, "appdata");
+        case 8:  return ww_ci_eq(s, 8, "pictures") || ww_ci_eq(s, 8, "gpucache") ||
+                        ww_ci_eq(s, 8, "carthage");
+        case 9:  return ww_ci_eq(s, 9, "worktrees") || ww_ci_eq(s, 9, "zig-cache") ||
+                        ww_ci_eq(s, 9, "elm-stuff") || ww_ci_eq(s, 9, "artifacts");
+        case 10: return ww_ci_eq(s, 10, "code cache") || ww_ci_eq(s, 10, "xcuserdata");
+        case 11: return ww_ci_eq(s, 11, "deriveddata") || ww_ci_eq(s, 11, "__pycache__");
+        case 12: return ww_ci_eq(s, 12, "applications") || ww_ci_eq(s, 12, "node_modules") ||
+                        ww_ci_eq(s, 12, "$recycle.bin") || ww_ci_eq(s, 12, "onedrivetemp");
+        case 13: return ww_ci_eq(s, 13, "site-packages") || ww_ci_eq(s, 13, "oss-harnesses");
+        case 14: return ww_ci_eq(s, 14, "__pypackages__");
+        case 16: return ww_ci_eq(s, 16, "bower_components");
+        case 17: return ww_ci_eq(s, 17, "cmake-build-debug");
+        case 19: return ww_ci_eq(s, 19, "cmake-build-release");
+        case 25: return ww_ci_eq(s, 25, "system volume information");
         default: return false;
     }
 }
@@ -389,11 +481,21 @@ static void ww_flush_files(WinWatch *w) {
             path[l] = 0;
             wchar_t *wp = ww_utf8_to_wide((const uint8_t *)path, (uint64_t)l);
             DWORD attrs = wp ? GetFileAttributesW(wp) : INVALID_FILE_ATTRIBUTES;
+            bool is_link = false;
+            if (wp && attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+                WIN32_FIND_DATAW fd;
+                HANDLE fh = FindFirstFileW(wp, &fd);
+                if (fh == INVALID_HANDLE_VALUE) {
+                    is_link = true;
+                } else {
+                    is_link = ww_is_link_reparse_tag(fd.dwReserved0);
+                    FindClose(fh);
+                }
+            }
             free(wp);
-            // A missing path and a reparse point both read as "gone" to the index, exactly like
-            // lstat() + S_ISLNK on Linux and macOS.
-            char tag = (attrs == INVALID_FILE_ATTRIBUTES || ww_attrs_hidden_system(attrs) ||
-                        (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) ? 'D' : 'U';
+            // Missing paths, hidden/system files, and symlinks/junctions emit 'D'; OneDrive cloud
+            // placeholder reparse points (IO_REPARSE_TAG_CLOUD*) stay 'U'.
+            char tag = (attrs == INVALID_FILE_ATTRIBUTES || ww_attrs_hidden_system(attrs) || is_link) ? 'D' : 'U';
             if (rec + l + 3u > WW_FILES_TSV_CAP) {
                 full = true;
                 break;
@@ -447,7 +549,7 @@ static void ww_root_arm(WinRoot *r) {
     if (r->dir == INVALID_HANDLE_VALUE || r->listening) return;
     memset(&r->ov, 0, sizeof(r->ov));
     DWORD bytes = 0u;
-    if (!ReadDirectoryChangesW(r->dir, r->buf, r->buf_bytes, TRUE,
+    if (!ReadDirectoryChangesW(r->dir, r->buf, r->buf_bytes, r->recursive ? TRUE : FALSE,
                                WW_NOTIFY_FILTER, &bytes, &r->ov, NULL)) {
         if (GetLastError() != ERROR_IO_PENDING) {
             r->dead = true;
@@ -489,10 +591,10 @@ static bool ww_root_open(WinWatch *w, WinRoot *r) {
     return true;
 }
 
-static bool ww_root_add(WinWatch *w, const wchar_t *wpath, const char *utf8, int kind) {
-    if (!wpath || w->root_count >= WW_MAX_ROOTS) return false;
+static bool ww_root_add(WinWatch *w, const wchar_t *wpath, const char *utf8, int kind, bool recursive) {
+    if (!wpath || !wpath[0] || w->root_count >= WW_MAX_ROOTS) return false;
     for (int i = 0; i < w->root_count; i++) {
-        if (_wcsicmp(w->roots[i].wpath, wpath) == 0) return false;
+        if (w->roots[i].kind == kind && ww_paths_equal_ci(w->roots[i].wpath, wpath)) return false;
     }
     size_t wl = wcslen(wpath);
     wchar_t *wcopy = (wchar_t *)malloc((wl + 1u) * sizeof(wchar_t));
@@ -518,6 +620,7 @@ static bool ww_root_add(WinWatch *w, const wchar_t *wpath, const char *utf8, int
     r->dir = INVALID_HANDLE_VALUE;
     r->wpath = wcopy;
     r->kind = kind;
+    r->recursive = recursive;
     r->key = (ULONG_PTR)(WW_KEY_BASE + (unsigned)w->root_count);
     r->buf_bytes = (DWORD)WW_NOTIFY_BYTES;
     r->buf = (uint8_t *)malloc(WW_NOTIFY_BYTES);
@@ -531,27 +634,273 @@ static bool ww_root_add(WinWatch *w, const wchar_t *wpath, const char *utf8, int
     return true;
 }
 
+static bool ww_root_add_known(WinWatch *w, const KNOWNFOLDERID *id, int kind, bool recursive) {
+    PWSTR p = NULL;
+    if (FAILED(SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, NULL, &p)) || !p) return false;
+    bool ok = p[0] ? ww_root_add(w, p, NULL, kind, recursive) : false;
+    CoTaskMemFree(p);
+    return ok;
+}
+
+// Format a child root located under `profile` as "<trimmed profile_u8>/<rel with '/'>" so
+// ww_join emits paths matching SearchIndex's own walk format (idx_rel_of / remove_path).
+static bool ww_format_profile_child_u8(
+    const wchar_t *profile, const char *profile_u8, const wchar_t *child, char *out, size_t cap
+) {
+    if (!profile || !profile_u8 || !profile_u8[0] || !child || !out || cap < 2u) return false;
+    size_t pl = wcslen(profile);
+    while (pl > 0u && (profile[pl - 1u] == L'\\' || profile[pl - 1u] == L'/')) pl--;
+    if (pl == 0u) return false;
+    size_t cl = wcslen(child);
+    if (cl <= pl) return false;
+    for (size_t i = 0; i < pl; i++) {
+        wchar_t ca = profile[i] == L'/' ? L'\\' : (wchar_t)towlower(profile[i]);
+        wchar_t cb = child[i] == L'/' ? L'\\' : (wchar_t)towlower(child[i]);
+        if (ca != cb) return false;
+    }
+    if (child[pl] != L'\\' && child[pl] != L'/') return false;
+    const wchar_t *rel = child + pl;
+    while (*rel == L'\\' || *rel == L'/') rel++;
+    size_t rwl = wcslen(rel);
+    while (rwl > 0u && (rel[rwl - 1u] == L'\\' || rel[rwl - 1u] == L'/')) rwl--;
+    if (rwl == 0u) return false;
+
+    char rel_u8[WW_PATH_CAP];
+    size_t rl = ww_wide_to_utf8(rel, (int)rwl, rel_u8, sizeof(rel_u8));
+    if (rl == 0u) return false;
+    for (size_t i = 0; i < rl; i++) {
+        if (rel_u8[i] == '\\') rel_u8[i] = '/';
+    }
+    char base[WW_PATH_CAP];
+    if (!ww_copy_trim_path(base, sizeof(base), (const uint8_t *)profile_u8, (uint64_t)strlen(profile_u8))) {
+        return false;
+    }
+    return ww_join(out, cap, base, rel_u8);
+}
+
+static bool ww_root_add_profile_child(
+    WinWatch *w, const wchar_t *profile, const char *profile_u8, const wchar_t *wpath, bool recursive
+) {
+    char child_u8[WW_PATH_CAP];
+    const char *u8 = ww_format_profile_child_u8(profile, profile_u8, wpath, child_u8, sizeof(child_u8))
+        ? child_u8 : NULL;
+    return ww_root_add(w, wpath, u8, WW_KIND_FILES, recursive);
+}
+
+static void ww_add_userprofile_roots(WinWatch *w, const wchar_t *profile, const char *profile_u8) {
+    // Watch resolved Known Folders (handles OneDrive Known Folder Move and redirected drives)
+    // plus %USERPROFILE% non-recursively and its non-excluded top-level subdirectories, so
+    // constant AppData writes never wake the watcher thread.
+    static const KNOWNFOLDERID *const kfs[] = {
+        &FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads,
+        &FOLDERID_Pictures, &FOLDERID_Music,
+    };
+    int added = 0;
+    for (size_t i = 0; i < sizeof(kfs) / sizeof(kfs[0]); i++) {
+        PWSTR p = NULL;
+        if (SUCCEEDED(SHGetKnownFolderPath(kfs[i], KF_FLAG_DONT_VERIFY, NULL, &p)) && p) {
+            if (p[0] && ww_root_add_profile_child(w, profile, profile_u8, p, true)) added++;
+            CoTaskMemFree(p);
+        }
+    }
+    (void)ww_root_add(w, profile, profile_u8, WW_KIND_FILES, false);
+
+    size_t pl = wcslen(profile);
+    while (pl > 0u && (profile[pl - 1u] == L'\\' || profile[pl - 1u] == L'/')) pl--;
+    if (pl > 0u && pl + 3u < WW_PATH_CAP) {
+        wchar_t pat[WW_PATH_CAP];
+        memcpy(pat, profile, pl * sizeof(wchar_t));
+        pat[pl] = L'\\';
+        pat[pl + 1u] = L'*';
+        pat[pl + 2u] = 0;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(pat, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (w->root_count >= WW_MAX_ROOTS) break;
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) continue;
+                if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+                if (ww_attrs_hidden_system(fd.dwFileAttributes)) continue;
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u &&
+                    ww_is_link_reparse_tag(fd.dwReserved0)) continue;
+                char name_u8[WW_PATH_CAP];
+                size_t nl = ww_wide_to_utf8(fd.cFileName, (int)wcslen(fd.cFileName), name_u8, sizeof(name_u8));
+                if (nl == 0u || ww_excluded_dir(name_u8, nl)) continue;
+                size_t cl = wcslen(fd.cFileName);
+                if (pl + 1u + cl + 1u > WW_PATH_CAP) continue;
+                wchar_t sub[WW_PATH_CAP];
+                memcpy(sub, profile, pl * sizeof(wchar_t));
+                sub[pl] = L'\\';
+                memcpy(sub + pl + 1u, fd.cFileName, (cl + 1u) * sizeof(wchar_t));
+                if (ww_root_add_profile_child(w, profile, profile_u8, sub, true)) added++;
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+    if (added == 0) {
+        for (int i = 0; i < w->root_count; i++) {
+            if (w->roots[i].kind == WW_KIND_FILES && ww_paths_equal_ci(w->roots[i].wpath, profile)) {
+                w->roots[i].recursive = true;
+                break;
+            }
+        }
+    }
+}
+
 static void ww_roots_init(WinWatch *w) {
+    bool got_common = ww_root_add_known(w, &FOLDERID_CommonPrograms, WW_KIND_APPS, true);
+    bool got_user = ww_root_add_known(w, &FOLDERID_Programs, WW_KIND_APPS, true);
+    (void)ww_root_add_known(w, &FOLDERID_CommonStartMenu, WW_KIND_APPS, false);
+    (void)ww_root_add_known(w, &FOLDERID_StartMenu, WW_KIND_APPS, false);
+
     const wchar_t *suffix = L"\\Microsoft\\Windows\\Start Menu\\Programs";
-    wchar_t *common = ww_env_dir(L"ProgramData", suffix);
-    if (!common) common = ww_env_dir(L"ALLUSERSPROFILE", suffix);
-    if (common) {
-        (void)ww_root_add(w, common, NULL, WW_KIND_APPS);
-        free(common);
+    if (!got_common) {
+        wchar_t *common = ww_env_dir(L"ProgramData", suffix);
+        if (!common) common = ww_env_dir(L"ALLUSERSPROFILE", suffix);
+        if (common) {
+            (void)ww_root_add(w, common, NULL, WW_KIND_APPS, true);
+            free(common);
+        }
     }
-    wchar_t *user = ww_env_dir(L"APPDATA", suffix);
-    if (user) {
-        (void)ww_root_add(w, user, NULL, WW_KIND_APPS);
-        free(user);
+    if (!got_user) {
+        wchar_t *user = ww_env_dir(L"APPDATA", suffix);
+        if (user) {
+            (void)ww_root_add(w, user, NULL, WW_KIND_APPS, true);
+            free(user);
+        }
     }
+
     const char *file_root = w->root[0] ? w->root : w->home;
     if (file_root[0]) {
         wchar_t *wr = ww_utf8_to_wide((const uint8_t *)file_root, (uint64_t)strlen(file_root));
         if (wr) {
-            (void)ww_root_add(w, wr, file_root, WW_KIND_FILES);
+            wchar_t *up = ww_env_dir(L"USERPROFILE", L"");
+            if (up && ww_paths_equal_ci(wr, up)) {
+                ww_add_userprofile_roots(w, wr, file_root);
+            } else {
+                (void)ww_root_add(w, wr, file_root, WW_KIND_FILES, true);
+            }
+            free(up);
             free(wr);
         }
     }
+}
+
+// ============================================================================
+// Store/MSIX package registry watcher (RegNotifyChangeKeyValue -> IOCP)
+// ============================================================================
+static void CALLBACK ww_reg_wait_cb(PVOID param, BOOLEAN timed_out) {
+    (void)timed_out;
+    WinWatch *w = (WinWatch *)param;
+    if (!w || atomic_load(&w->stopping) || !w->iocp) return;
+    (void)PostQueuedCompletionStatus(w->iocp, 0u, (ULONG_PTR)WW_KEY_REG, NULL);
+}
+
+static void ww_reg_arm(WinWatch *w) {
+    if (!w->reg_key || !w->reg_event) return;
+    LONG rc = RegNotifyChangeKeyValue(
+        w->reg_key, FALSE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_THREAD_AGNOSTIC, w->reg_event, TRUE);
+    if (rc == ERROR_INVALID_PARAMETER) {
+        (void)RegNotifyChangeKeyValue(w->reg_key, FALSE, REG_NOTIFY_CHANGE_NAME, w->reg_event, TRUE);
+    }
+}
+
+static void ww_reg_init(WinWatch *w) {
+    static const wchar_t *k_pkg_key =
+        L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, k_pkg_key, 0, KEY_NOTIFY, &w->reg_key) != ERROR_SUCCESS) {
+        w->reg_key = NULL;
+        return;
+    }
+    w->reg_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!w->reg_event) {
+        RegCloseKey(w->reg_key);
+        w->reg_key = NULL;
+        return;
+    }
+    if (!RegisterWaitForSingleObject(&w->reg_wait, w->reg_event, ww_reg_wait_cb, w, INFINITE, WT_EXECUTEDEFAULT)) {
+        CloseHandle(w->reg_event);
+        w->reg_event = NULL;
+        RegCloseKey(w->reg_key);
+        w->reg_key = NULL;
+        return;
+    }
+    ww_reg_arm(w);
+}
+
+// ============================================================================
+// Live running-apps watcher (message-only RegisterShellHookWindow, 200 ms debounce)
+// ============================================================================
+static UINT g_shell_hook_msg = 0u;
+#define WW_SHELL_TIMER_ID 1u
+#define WW_SHELL_CLASS L"SwitchbladeWatchShellHook"
+
+static LRESULT CALLBACK ww_shell_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return TRUE;
+    }
+    WinWatch *w = (WinWatch *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (g_shell_hook_msg != 0u && msg == g_shell_hook_msg) {
+        if (wp == HSHELL_WINDOWCREATED || wp == HSHELL_WINDOWDESTROYED) {
+            if (w && !atomic_load(&w->stopping)) {
+                (void)SetTimer(hwnd, WW_SHELL_TIMER_ID, WW_RUNNING_DEBOUNCE_MS, NULL);
+            }
+        }
+        return 0;
+    }
+    if (msg == WM_TIMER && wp == WW_SHELL_TIMER_ID) {
+        (void)KillTimer(hwnd, WW_SHELL_TIMER_ID);
+        if (w && !atomic_load(&w->stopping)) {
+            ww_post_menu(w->host, SWITCHBLADE_MENU_RUNNING_APPS_CHANGED);
+        }
+        return 0;
+    }
+    if (msg == WM_CLOSE) {
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    if (msg == WM_DESTROY) {
+        (void)KillTimer(hwnd, WW_SHELL_TIMER_ID);
+        (void)DeregisterShellHookWindow(hwnd);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static DWORD WINAPI ww_shell_thread_fn(LPVOID arg) {
+    WinWatch *w = (WinWatch *)arg;
+    HINSTANCE hinst = GetModuleHandleW(NULL);
+    if (g_shell_hook_msg == 0u) g_shell_hook_msg = RegisterWindowMessageW(L"SHELLHOOK");
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = ww_shell_wndproc;
+    wc.hInstance = hinst;
+    wc.lpszClassName = WW_SHELL_CLASS;
+    (void)RegisterClassExW(&wc);
+
+    HWND hwnd = CreateWindowExW(0, WW_SHELL_CLASS, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, hinst, w);
+    if (hwnd) {
+        (void)RegisterShellHookWindow(hwnd);
+        atomic_store(&w->shell_hwnd, (uintptr_t)hwnd);
+    }
+    if (w->shell_ready) SetEvent(w->shell_ready);
+    if (!hwnd) return 0u;
+
+    if (atomic_load(&w->stopping)) {
+        DestroyWindow(hwnd);
+        return 0u;
+    }
+    MSG msg;
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    atomic_store(&w->shell_hwnd, 0u);
+    return 0u;
 }
 
 // Returns true when at least one missing root came back (the caller must rescan/flush).
@@ -590,24 +939,33 @@ static void ww_handle_entry(WinWatch *w, WinRoot *r, const wchar_t *name, DWORD 
         w->apps_dirty = true;
         return;
     }
+    // Filter excluded names, dotfiles, bundles, and excessive depth before touching the disk.
+    if (!ww_rel_allowed(rel, false)) return;
     char full[WW_PATH_CAP];
     if (!ww_join(full, sizeof(full), r->path, rel)) return;
     wchar_t *fw = ww_utf8_to_wide((const uint8_t *)full, (uint64_t)strlen(full));
     DWORD attrs = fw ? GetFileAttributesW(fw) : INVALID_FILE_ATTRIBUTES;
     free(fw);
+    bool is_dir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+    if (is_dir && !ww_rel_allowed(rel, true)) return;
     // Queue the leaf even when it just became hidden: flush emits a tombstone.
     if (ww_rel_hidden_ancestor(r->path, rel)) return;
-    bool is_dir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
-    if (!ww_rel_allowed(rel, is_dir)) return;
     ww_queue_path(w, full);
+}
+
+static void ww_mark_overflow(WinWatch *w, int kind) {
+    if (kind == WW_KIND_APPS) {
+        w->apps_dirty = true;
+    } else {
+        w->files_full = true;
+        w->files_dirty = true;
+    }
 }
 
 static void ww_handle_buffer(WinWatch *w, WinRoot *r, DWORD bytes) {
     const size_t header = offsetof(FILE_NOTIFY_INFORMATION, FileName);
     if (bytes < header + sizeof(WCHAR)) {
-        w->files_full = true;
-        w->files_dirty = true;
-        w->apps_dirty = true;
+        ww_mark_overflow(w, r->kind);
         return;
     }
     uint8_t *base = r->buf;
@@ -676,6 +1034,7 @@ static DWORD WINAPI ww_thread(LPVOID arg) {
 
     ww_roots_init(w);
     for (int i = 0; i < w->root_count; i++) (void)ww_root_open(w, &w->roots[i]);
+    ww_reg_init(w);
 
     uint64_t retry_at = ww_mono_ms() + WW_RETRY_MS;
     uint64_t deadline = 0u;
@@ -720,6 +1079,13 @@ static DWORD WINAPI ww_thread(LPVOID arg) {
                 ww_handle_rescan(w);
                 continue;
             }
+            if (key == (ULONG_PTR)WW_KEY_REG) {
+                w->apps_dirty = true;
+                dirty = true;
+                deadline = now + WW_DEBOUNCE_MS;
+                if (!atomic_load(&w->stopping)) ww_reg_arm(w);
+                continue;
+            }
             if (pov != NULL && key >= (ULONG_PTR)WW_KEY_BASE) {
                 int ix = (int)(key - (ULONG_PTR)WW_KEY_BASE);
                 if (ix >= 0 && ix < w->root_count) {
@@ -729,9 +1095,7 @@ static DWORD WINAPI ww_thread(LPVOID arg) {
                         if (bytes > 0u) {
                             ww_handle_buffer(w, r, bytes);
                         } else {
-                            w->files_full = true;
-                            w->files_dirty = true;
-                            w->apps_dirty = true;
+                            ww_mark_overflow(w, r->kind);
                         }
                         if (!atomic_load(&w->stopping)) ww_root_arm(r);
                         if (w->apps_dirty || w->files_dirty) {
@@ -761,9 +1125,7 @@ static DWORD WINAPI ww_thread(LPVOID arg) {
                         }
                     } else {
                         // ERROR_NOTIFY_ENUM_DIR (buffer overflow) or any other failure: no paths.
-                        w->files_full = true;
-                        w->files_dirty = true;
-                        w->apps_dirty = true;
+                        ww_mark_overflow(w, r->kind);
                         dirty = true;
                         deadline = now + WW_DEBOUNCE_MS;
                         if (!atomic_load(&w->stopping)) ww_root_arm(r);
@@ -804,11 +1166,16 @@ static DWORD WINAPI ww_thread(LPVOID arg) {
 // Lifecycle
 // ============================================================================
 static void ww_free(WinWatch *w) {
+    if (w->reg_wait) (void)UnregisterWaitEx(w->reg_wait, INVALID_HANDLE_VALUE);
+    if (w->reg_key) RegCloseKey(w->reg_key);
+    if (w->reg_event) CloseHandle(w->reg_event);
     for (int i = 0; i < w->root_count; i++) {
         ww_root_close(&w->roots[i]);
         free(w->roots[i].wpath);
         free(w->roots[i].buf);
     }
+    if (w->shell_thread) CloseHandle(w->shell_thread);
+    if (w->shell_ready) CloseHandle(w->shell_ready);
     if (w->thread) CloseHandle(w->thread);
     if (w->iocp) CloseHandle(w->iocp);
     free(w->apps_buf);
@@ -821,6 +1188,13 @@ static void ww_free(WinWatch *w) {
 
 static uint64_t ww_shutdown(WinWatch *w) {
     atomic_store(&w->stopping, true);
+    if (w->shell_thread) {
+        if (w->shell_ready) (void)WaitForSingleObject(w->shell_ready, 2000u);
+        HWND sh = (HWND)atomic_load(&w->shell_hwnd);
+        if (sh) (void)PostMessageW(sh, WM_CLOSE, 0, 0);
+        else if (w->shell_tid) (void)PostThreadMessageW(w->shell_tid, WM_QUIT, 0, 0);
+        if (WaitForSingleObject(w->shell_thread, 5000u) != WAIT_OBJECT_0) return 1u;
+    }
     if (w->iocp) (void)PostQueuedCompletionStatus(w->iocp, 0u, (ULONG_PTR)WW_KEY_STOP, NULL);
     if (w->thread) {
         DWORD wr = WaitForSingleObject(w->thread, 15000u);
@@ -829,6 +1203,10 @@ static uint64_t ww_shutdown(WinWatch *w) {
             // never touch freed memory. Leaking beats a use-after-free.
             return 1u;
         }
+    }
+    if (w->reg_wait) {
+        (void)UnregisterWaitEx(w->reg_wait, INVALID_HANDLE_VALUE);
+        w->reg_wait = NULL;
     }
     atomic_store(&w->running, false);
     ww_free(w);
@@ -841,6 +1219,7 @@ uint64_t switchblade_mac_watch_start(
     const uint8_t *custom_root, uint64_t root_len,
     const uint8_t *cache_path, uint64_t cache_len
 ) {
+    ww_export_known_folders_once();
     if (host == 0u) return 0u;
 
     AcquireSRWLockExclusive(&g_life_mu);
@@ -864,6 +1243,7 @@ uint64_t switchblade_mac_watch_start(
     atomic_init(&w->stopping, false);
     atomic_init(&w->rescan, false);
     atomic_init(&w->rescan_discard, false);
+    atomic_init(&w->shell_hwnd, 0u);
     for (uint32_t i = 0; i < WW_SET_CAP; i++) w->set_off[i] = UINT32_MAX;
     w->host = host;
     if (home && home_len > 0u) (void)ww_copy_trim_path(w->home, sizeof(w->home), home, home_len);
@@ -890,6 +1270,10 @@ uint64_t switchblade_mac_watch_start(
         ww_free(w);
         ReleaseSRWLockExclusive(&g_life_mu);
         return 0u;
+    }
+    w->shell_ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (w->shell_ready) {
+        w->shell_thread = CreateThread(NULL, 0u, ww_shell_thread_fn, w, 0u, &w->shell_tid);
     }
     g_watch = w;
     ReleaseSRWLockExclusive(&g_life_mu);
@@ -977,3 +1361,23 @@ uint64_t switchblade_mac_watch_drain_files(uint64_t host, uint8_t *buf, uint64_t
     ReleaseSRWLockExclusive(&g_life_mu);
     return (uint64_t)out;
 }
+
+#ifdef WATCH_WIN_TEST_HOOKS
+size_t ww_test_apps_tsv_cap(void) { return (size_t)WW_APPS_TSV_CAP; }
+bool ww_test_excluded_dir(const char *s) { return s ? ww_excluded_dir(s, strlen(s)) : true; }
+bool ww_test_rel_allowed(const char *rel, bool is_dir) { return rel ? ww_rel_allowed(rel, is_dir) : false; }
+bool ww_test_is_link_reparse_tag(DWORD tag) { return ww_is_link_reparse_tag(tag); }
+bool ww_test_paths_equal_ci(const wchar_t *a, const wchar_t *b) { return ww_paths_equal_ci(a, b); }
+bool ww_test_format_profile_child_u8(const wchar_t *profile, const char *profile_u8,
+                                     const wchar_t *child, char *out, size_t cap) {
+    return ww_format_profile_child_u8(profile, profile_u8, child, out, cap);
+}
+void ww_test_mark_overflow(int kind, bool *apps_dirty, bool *files_dirty, bool *files_full) {
+    WinWatch w;
+    memset(&w, 0, sizeof(w));
+    ww_mark_overflow(&w, kind);
+    if (apps_dirty) *apps_dirty = w.apps_dirty;
+    if (files_dirty) *files_dirty = w.files_dirty;
+    if (files_full) *files_full = w.files_full;
+}
+#endif

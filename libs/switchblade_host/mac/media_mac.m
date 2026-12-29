@@ -1,6 +1,7 @@
 // Media transport and Now Playing for Switchblade (libs/switchblade_host/mac/media_mac.m): MediaRemote first
 // (private but dlopen-able, no TCC grant), then the running Music/Spotify app over AppleScript,
-// then a single active-tab sweep of a running Brave/Chrome/Safari for a media page. Reads run on a
+// then a single active-tab sweep of a running Brave/Chrome/Safari for a media page. Both AppleScript
+// fallbacks are gated on an existing Automation grant (never prompting in the background). Reads run on a
 // background queue with one bounded wait, last-wins, so the panel never blocks and never polls at
 // 1 Hz. Transport prefers MRMediaRemoteSendCommand and falls back to the HID media keys.
 #import <Cocoa/Cocoa.h>
@@ -291,7 +292,7 @@ static bool media_mr_snapshot(MediaSnap *snap, NSString *art_dir) {
 }
 
 // ============================================================================
-// Step 2: the running Music or Spotify app over AppleScript (silently ignores a -1743 denial)
+// Step 2: the running Music or Spotify app over AppleScript (only when already granted; never prompts)
 // ============================================================================
 typedef struct {
     bool    ok;
@@ -329,10 +330,10 @@ static NSString *media_run_script(NSString *source) {
     return result;
 }
 
-static NSString *media_music_source(NSString *app) {
+static NSString *media_music_source(NSString *bundle_id) {
     return [NSString stringWithFormat:
         @"with timeout of 4 seconds\n"
-         "tell application \"%@\"\n"
+         "tell application id \"%@\"\n"
          "  if it is not running then return \"\"\n"
          "  try\n"
          "    set st to (player state as text)\n"
@@ -346,13 +347,13 @@ static NSString *media_music_source(NSString *app) {
          "    return \"\"\n"
          "  end try\n"
          "end tell\n"
-         "end timeout", app];
+         "end timeout", bundle_id];
 }
 
-static ScriptMedia media_script_snapshot(NSString *app, bool spotify) {
+static ScriptMedia media_script_snapshot(NSString *bundle_id, bool spotify) {
     ScriptMedia out;
     memset(&out, 0, sizeof(out));
-    NSString *raw = media_run_script(media_music_source(app));
+    NSString *raw = media_run_script(media_music_source(bundle_id));
     if (raw.length == 0) return out;
     NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSArray<NSString *> *f = [trimmed componentsSeparatedByString:@"\t"];
@@ -374,8 +375,9 @@ static bool media_try_native_apps(MediaSnap *snap) {
     NSString *bundles[2] = { @"com.spotify.client", @"com.apple.Music" };
     NSString *names[2] = { @"Spotify", @"Music" };
     for (int i = 0; i < 2; i++) {
-        if (!g2_bundle_is_running(bundles[i])) continue;
-        ScriptMedia sm = media_script_snapshot(names[i], i == 0);
+        // Background Now Playing polls must never trigger an Automation TCC prompt.
+        if (g2_ae_decide(g2_ae_permission(bundles[i], false), false) != G2AeRun) continue;
+        ScriptMedia sm = media_script_snapshot(bundles[i], i == 0);
         if (!sm.ok) continue;
         snprintf(snap->status, sizeof(snap->status), "%s", sm.status);
         g2_copy_tsv_field(names[i], snap->app, sizeof(snap->app));
@@ -391,14 +393,14 @@ static bool media_try_native_apps(MediaSnap *snap) {
 }
 
 // ============================================================================
-// Step 3: the front tab of a running Brave/Chrome/Safari, only when it is a media page
+// Step 3: the front tab of a running Brave/Chrome/Safari (only when already granted; never prompts)
 // ============================================================================
-static NSString *media_tab_source(NSString *app, bool safari) {
+static NSString *media_tab_source(NSString *bundle_id, bool safari) {
     NSString *title = safari ? @"name of current tab of front window" : @"title of active tab of front window";
     NSString *url = safari ? @"URL of current tab of front window" : @"URL of active tab of front window";
     return [NSString stringWithFormat:
         @"with timeout of 4 seconds\n"
-         "tell application \"%@\"\n"
+         "tell application id \"%@\"\n"
          "  if it is not running then return \"\"\n"
          "  try\n"
          "    set tn to (%@)\n"
@@ -408,7 +410,7 @@ static NSString *media_tab_source(NSString *app, bool safari) {
          "    return \"\"\n"
          "  end try\n"
          "end tell\n"
-         "end timeout", app, title, url];
+         "end timeout", bundle_id, title, url];
 }
 
 static bool media_url_is_playback(NSString *url) {
@@ -429,10 +431,10 @@ static NSString *media_strip_suffix(NSString *title, NSString *suffix) {
 
 static bool media_try_browser_tabs(MediaSnap *snap) {
     NSString *bundles[3] = { @"com.brave.Browser", @"com.google.Chrome", @"com.apple.Safari" };
-    NSString *names[3] = { @"Brave Browser", @"Google Chrome", @"Safari" };
     for (int i = 0; i < 3; i++) {
-        if (!g2_bundle_is_running(bundles[i])) continue;
-        NSString *raw = media_run_script(media_tab_source(names[i], i == 2));
+        // Background Now Playing polls must never trigger an Automation TCC prompt.
+        if (g2_ae_decide(g2_ae_permission(bundles[i], false), false) != G2AeRun) continue;
+        NSString *raw = media_run_script(media_tab_source(bundles[i], i == 2));
         if (raw.length == 0) continue;
         NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         NSArray<NSString *> *f = [trimmed componentsSeparatedByString:@"\t"];

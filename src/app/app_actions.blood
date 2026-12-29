@@ -393,7 +393,17 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                         }
                     }
                 }
-                if st.platform.is_linux() { out.retain(|a: RowAction| -> bool { !(a.kind == RowActionKind.OpenWith) }) }
+                if st.platform.is_linux() {
+                    out.retain(|a: RowAction| -> bool {
+                        !(a.kind is RowActionKind.OpenWith | RowActionKind.QuickLook | RowActionKind.UninstallApp | RowActionKind.ConfigureHotkey | RowActionKind.ClearHotkey)
+                    })
+                    for i: u64 in 0..out.len() {
+                        if out[i].kind is RowActionKind.RevealInFinder {
+                            out[i].title = "Show in Folder"
+                            out[i].title_lower = "show in folder"
+                        }
+                    }
+                }
                 if row.kind is DisplayRowKind.Command && audio_is_cmd_slug(row.uri_key) {
                     if audio_parse_cmd_slug(row.uri_key) is .Some(target) {
                         if audio_target_resolve(st.live.audio.devices, target) is .Some(idx) {
@@ -412,7 +422,11 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                 []
             }
         }
-        ViewMode.Clipboard => app_build_clipboard_actions(st)
+        ViewMode.Clipboard => {
+            let out = app_build_clipboard_actions(st)
+            if st.platform.is_linux() { out.retain(|a: RowAction| -> bool { !(a.kind is RowActionKind.QuickLook) }) }
+            out
+        }
         ViewMode.Emoji => build_emoji_mode_actions(st)
         ViewMode.Processes => build_process_view_actions(st)
         ViewMode.Camera => {

@@ -344,7 +344,7 @@ test "Windows Contacts renders a Windows-specific unavailable state and Ctrl hin
     provide { TextMeasure.Fixed } {
         render_launcher(mut vs2, st, FrameOptions { mode: ViewMode.Contacts, headless: true }, 1000000000, 1000000000)
         let text = bytes_into_str(vs2.text)
-        assert text.contains("Ctrl+") && !text.contains("⌘") && !text.contains("macOS")
+        assert text.contains("Ctrl") && !text.contains("Ctrl+") && !text.contains("⌘") && !text.contains("macOS")
         assert text.contains("Open Contact")
     }
 }

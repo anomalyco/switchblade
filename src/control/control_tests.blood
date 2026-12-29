@@ -570,3 +570,50 @@ test "cli_try_run_subcommand rejects malformed --ocr-worker without launching GU
         assert !CLI_USAGE.contains("--ocr-worker")
     }
 }
+
+priv layer CtlTokyoSystem: System {
+    fn keep_awake_status() -> bool { false }
+    fn toggle_keep_awake() -> Option<bool> { .Some(true) }
+    fn hidden_files_status() -> Option<bool> { .Some(false) }
+    fn toggle_hidden_files() -> Option<bool> { .Some(true) }
+    fn toggle_mic_mute() -> Option<bool> { .Some(true) }
+    fn eject_all_disks() -> Option<u64> { .Some(0) }
+    fn dismiss_notifications() -> DismissNotifOutcome { DismissNotifOutcome.Dismissed { count: 0 } }
+    fn login_item_status() -> LoginItemStatus { LoginItemStatus.Off }
+    fn login_item_set(enable: bool) -> LoginItemStatus { if enable { LoginItemStatus.On } else { LoginItemStatus.Off } }
+    fn windows_session_action(action: SystemAction) -> bool { windows_session_op(action) is .Some }
+    fn is_dark() -> bool { true }
+    fn tz_offset_s() -> i64 { 32400 }
+    fn weather_locale() -> str { "" }
+    fn should_reduce_motion() -> bool { false }
+    fn set_app_icon(slug: str) -> bool { let _ = slug; true }
+    fn set_dock_icon_visible(host: HostHandle, visible: bool) { let _ = host; let _ = visible }
+    fn set_menu_bar_visible(host: HostHandle, visible: bool) { let _ = host; let _ = visible }
+    fn set_screen_share_private(host: HostHandle, hidden: bool) { let _ = host; let _ = hidden }
+    fn sysmon_read(host: HostHandle) -> str { let _ = host; "" }
+    fn list_processes_raw(host: HostHandle) -> str { let _ = host; "" }
+    fn kill_process(host: HostHandle, pid: u32, force: bool) -> bool { let _ = host; let _ = pid; let _ = force; true }
+    fn storage_scan(host: HostHandle, path: str) -> u64 { let _ = host; let _ = path; 0 }
+    fn storage_read(host: HostHandle) -> str { let _ = host; "" }
+    fn storage_trash(host: HostHandle, records: str) -> u64 { let _ = host; let _ = records; 0 }
+    fn uninstall_scan(host: HostHandle, app_path: str) -> u64 { let _ = host; let _ = app_path; 0 }
+    fn uninstall_read(host: HostHandle) -> str { let _ = host; "" }
+    fn uninstall_exec(host: HostHandle, selection: str) -> u64 { let _ = host; let _ = selection; 0 }
+}
+
+test "ctl_dispatch_offline search uses host local timezone offset for time queries" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let tmp = std.os.temp_dir("/tmp", "sb_ctl_tz")?
+        let iso_home = resolve_store_home("/Users/demo", tmp)
+        let utc_resp = ctl_dispatch_offline(iso_home, "{\"op\":\"search\",\"query\":\"12pm in utc\"}")
+        assert ctl_response_is_ok(utc_resp) && utc_resp.contains("\"title\":\"12:00 PM UTC\"")
+        provide { CtlTokyoSystem } {
+            let conv = ctl_dispatch_offline(iso_home, "{\"op\":\"search\",\"query\":\"12pm in utc\"}")
+            assert ctl_response_is_ok(conv)
+            assert conv.contains("\"title\":\"3:00 AM UTC\"")
+            assert conv.contains("\"copy_text\":\"3:00 AM UTC\"")
+            let clk = ctl_dispatch_offline(iso_home, "{\"op\":\"search\",\"query\":\"time in utc\"}")
+            assert ctl_response_is_ok(clk) && clk.contains("9h behind")
+        }
+    }
+}

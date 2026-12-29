@@ -100,8 +100,10 @@ static bool cli_arg_takes_value(const char *a) {
         "--dev-session", "--shader-dir",
         "--headless-render", "--png-main", "--headless-query", "--headless-downs",
         "--headless-actions-query", "--headless-card", "--headless-timers", "--headless-camera-scan",
-        "--widgets", "--headless-ticks", "--accent", "--icon",
-        "--settings-tab", "--settings-page",
+        "--widgets", "--fallbacks", "--headless-ticks", "--accent", "--icon",
+        "--settings-tab", "--settings-page", "--onboarding-step",
+        "--weather-units", "--headless-weather", "--headless-monitor",
+        "--headless-confetti", "--confetti-seed",
         NULL
     };
     for (int i = 0; kValFlags[i]; i++) {
@@ -116,11 +118,14 @@ static bool argv_bypasses_daemon(const char *a) {
     static const char *const kBypass[] = {
         "--socket", "--allow-private", "--demo", "--no-daemon", "--oneshot",
         "--help", "-h", "--version", "-V",
-        "--motion-trace", "--explain", "--bench", "--bench-summon", "--perf", "--sheet", "--png-main",
-        "--light", "--blood", "--icon", "--accent", "--widgets",
-        "--settings-tab", "--settings-page",
+        "--motion-trace", "--explain", "--bench", "--bench-summon", "--bench-json",
+        "--bench-screens", "--bench-screens-json", "--perf", "--sheet", "--png-main",
+        "--light", "--dark", "--blood", "--icon", "--accent", "--widgets", "--fallbacks",
+        "--settings-tab", "--settings-page", "--onboarding", "--onboarding-step",
+        "--reduced-motion", "--lab-gif", "--ocr-worker",
         "--dev", "--pin-dev", "--dev-session", "--shader-dir", "--synthetic-catalog",
-        "ctl", "mcp", "ext", "extensions", "status", "state", "inspect", "screenshot",
+        "ctl", "mcp", "ext", "extensions", "gif", "ai-model", "opencode-url", "opencode-password",
+        "status", "state", "inspect", "screenshot",
         "mode", "search", "run", "toast", "active-tab", "quicklinks", "snippets",
         "logs", "pin", "reload", "reload-shaders",
         NULL

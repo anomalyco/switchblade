@@ -209,6 +209,18 @@ test "partial connector and target unit prefixes hold conversion smoothly withou
     assert conv_answer("$100 in g").title == "£78.74"
     assert conv_rejects("12 pounds in apples")
     assert conv_rejects("12 pounds in meters")
+    let floz_bare = conv_answer("1 floz")
+    assert floz_bare.title == "29.5735 mL" && floz_bare.copy_text == "29.5735"
+    let floz_part = conv_answer("1 floz in")
+    assert floz_part.title == "29.5735 mL" && floz_part.copy_text == "29.5735"
+    assert conv_answer("1 floz in ml").title == "29.5735 mL"
+    assert conv_answer("1 ml").title == "0.0338 fl oz"
+    assert conv_answer("1 km →").title == "0.6214 mi"
+    assert conv_answer("1 km → mi").title == "0.6214 mi"
+    let arrow_m = conv_answer("1 km → m")
+    assert arrow_m.title == "1000 m" && arrow_m.copy_text == "1000"
+    assert conv_answer("1 km→m").title == "1000 m"
+    assert conv_answer("1 km -> m").title == "1000 m"
     let a0: u64 = std.perf.heap_allocs()
     assert conv_lookup_prefix(ConvKind.Mass, "ounc") is .Some
     assert conv_lookup_prefix(ConvKind.Length, "kilom") is .Some

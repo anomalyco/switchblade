@@ -32,6 +32,12 @@
 
 static _Atomic uint32_t g_tabs_total_inflight = 0u;
 static _Atomic uint32_t g_tabs_browser_inflight[G2_BROWSER_COUNT];
+/// True while an explicit Browser Tabs Automation TCC prompt is up, holding off blur-hide.
+static _Atomic bool     g_tabs_perm_prompt_active = false;
+
+bool gui2_tabs_perm_prompt_active(void) {
+    return atomic_load(&g_tabs_perm_prompt_active);
+}
 
 @interface SwitchbladeTabScriptBox : NSObject
 @property (nonatomic, copy) NSString *result;
@@ -229,24 +235,121 @@ static NSUInteger tabs_append_records(NSMutableString *out, NSString *raw, const
     return rows;
 }
 
+/// Order browser indices with `preferred_bundle` first (when recognized) and the rest in table order.
+static void tabs_build_order(NSString *preferred_bundle, size_t order[G2_BROWSER_COUNT]) {
+    const G2BrowserSpec *table = g2_browsers();
+    const char *pref = preferred_bundle.length > 0 ? preferred_bundle.UTF8String : NULL;
+    size_t pos = 0;
+    size_t pref_idx = G2_BROWSER_COUNT;
+    if (pref) {
+        for (size_t i = 0; i < G2_BROWSER_COUNT; i++) {
+            if (strcmp(pref, table[i].bundle_id) == 0) {
+                pref_idx = i;
+                order[pos++] = i;
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < G2_BROWSER_COUNT; i++) {
+        if (i != pref_idx) order[pos++] = i;
+    }
+}
+
+/// Decide per-browser action for one explicit Browser Tabs pass: run every already-granted browser,
+/// skip denied or stopped browsers immediately, and prompt at most one undetermined browser (the
+/// first in `order`) so opening Browser Tabs never stacks multiple simultaneous TCC dialogs.
+static void tabs_plan_pass(const OSStatus perms[G2_BROWSER_COUNT],
+                           const size_t order[G2_BROWSER_COUNT],
+                           G2AeDecision out[G2_BROWSER_COUNT]) {
+    bool prompted = false;
+    for (size_t k = 0; k < G2_BROWSER_COUNT; k++) {
+        size_t i = order[k];
+        G2AeDecision d = g2_ae_decide(perms[i], !prompted);
+        if (d == G2AeAsk) prompted = true;
+        out[i] = d;
+    }
+}
+
+static NSString *tabs_preferred_browser_bundle(void) {
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (front && front.processIdentifier != getpid() &&
+        g2_browser_spec_for_bundle(front.bundleIdentifier)) {
+        return front.bundleIdentifier;
+    }
+    const G2BrowserSpec *top = g2_topmost_browser_spec(NULL);
+    return top ? [NSString stringWithUTF8String:top->bundle_id] : nil;
+}
+
+static bool tabs_seq_is_latest(uint64_t my_seq) {
+    pthread_mutex_lock(&g_tabs_slot.mu);
+    bool latest = (my_seq == g_tabs_slot.seq);
+    pthread_mutex_unlock(&g_tabs_slot.mu);
+    return latest;
+}
+
+static OSStatus tabs_ask_permission(NSString *bundle) {
+    atomic_store(&g_tabs_perm_prompt_active, true);
+    OSStatus st = g2_ae_permission(bundle, true);
+    atomic_store(&g_tabs_perm_prompt_active, false);
+    return st;
+}
+
+static void tabs_publish(uint64_t my_seq, uint64_t host, NSString *body) {
+    NSString *wire = [NSString stringWithFormat:@"TABS_V1\n%@", body];
+    if (g2_tsv_slot_store(&g_tabs_slot, my_seq, wire)) {
+        switchblade_desktop_notify_host(host, SWITCHBLADE_MENU_TABS_READY);
+    }
+}
+
 /// Every open tab of every running browser, one bulk script per browser.
 static void tabs_pass(uint64_t my_seq, uint64_t host) {
     @autoreleasepool {
+        const G2BrowserSpec *table = g2_browsers();
+        size_t order[G2_BROWSER_COUNT];
+        tabs_build_order(tabs_preferred_browser_bundle(), order);
+
+        OSStatus perms[G2_BROWSER_COUNT];
+        for (size_t i = 0; i < G2_BROWSER_COUNT; i++) {
+            NSString *bundle = [NSString stringWithUTF8String:table[i].bundle_id];
+            perms[i] = g2_ae_permission(bundle, false);
+        }
+        G2AeDecision plan[G2_BROWSER_COUNT];
+        tabs_plan_pass(perms, order, plan);
+
         NSMutableString *body = [NSMutableString stringWithCapacity:8192];
         NSUInteger rows = 0;
-        const G2BrowserSpec *table = g2_browsers();
-        for (size_t i = 0; i < G2_BROWSER_COUNT && rows < (NSUInteger)TABS_MAX_ROWS; i++) {
+        int ask_idx = -1;
+        for (size_t k = 0; k < G2_BROWSER_COUNT && rows < (NSUInteger)TABS_MAX_ROWS; k++) {
+            size_t i = order[k];
+            if (plan[i] == G2AeAsk) {
+                ask_idx = (int)i;
+                continue;
+            }
+            if (plan[i] != G2AeRun) continue;
             const G2BrowserSpec *b = &table[i];
-            NSString *bundle = [NSString stringWithUTF8String:b->bundle_id];
-            if (!bundle || !g2_bundle_is_running(bundle)) continue;
             NSString *raw = tabs_run_script(tabs_enum_script(b), TABS_SCRIPT_TIMEOUT_MS, (int)i);
             if (raw.length == 0) continue;
             rows = tabs_append_records(body, raw, b, rows);
         }
-        NSString *wire = [NSString stringWithFormat:@"TABS_V1\n%@", body];
-        if (g2_tsv_slot_store(&g_tabs_slot, my_seq, wire)) {
-            switchblade_desktop_notify_host(host, SWITCHBLADE_MENU_TABS_READY);
+
+        bool published = false;
+        if (ask_idx >= 0 && rows < (NSUInteger)TABS_MAX_ROWS && tabs_seq_is_latest(my_seq)) {
+            if (rows > 0) {
+                tabs_publish(my_seq, host, body);
+                published = true;
+            }
+            const G2BrowserSpec *b = &table[(size_t)ask_idx];
+            NSString *bundle = [NSString stringWithUTF8String:b->bundle_id];
+            if (bundle && tabs_ask_permission(bundle) == noErr) {
+                NSString *raw = tabs_run_script(tabs_enum_script(b), TABS_SCRIPT_TIMEOUT_MS, ask_idx);
+                if (raw.length > 0) {
+                    NSUInteger before = rows;
+                    rows = tabs_append_records(body, raw, b, rows);
+                    if (rows != before) published = false;
+                }
+            }
         }
+        if (!published) tabs_publish(my_seq, host, body);
     }
 }
 
@@ -277,6 +380,9 @@ static uint64_t tabs_queue_action(uint64_t host, const uint8_t *bundle, uint64_t
     NSString *script = tabs_action_script(b, win_idx, tab_idx, close_tab);
     if (script.length == 0) return 0;
     dispatch_async(tabs_action_queue(), ^{
+        G2AeDecision dec = g2_ae_decide(g2_ae_permission(bid, false), true);
+        if (dec == G2AeSkip) return;
+        if (dec == G2AeAsk && tabs_ask_permission(bid) != noErr) return;
         (void)tabs_run_script(script, TABS_SCRIPT_TIMEOUT_MS, -1);
     });
     return 1;

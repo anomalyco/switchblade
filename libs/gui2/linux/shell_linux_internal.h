@@ -98,10 +98,12 @@ typedef struct LinuxShell {
 
     // XCB
     xcb_connection_t *xcb_conn;
+    xcb_window_t      xcb_root;
     xcb_window_t      xcb_win;
     xcb_colormap_t    xcb_cmap;
     xcb_atom_t        xcb_wm_protocols;
     xcb_atom_t        xcb_wm_delete;
+    xcb_atom_t        xcb_net_active;
 
     SwitchbladeGlassKnobs knobs;
     bool       has_knobs;

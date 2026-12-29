@@ -77,6 +77,7 @@ typedef struct {
     void    *display_or_conn;
     void    *wl_surface;
     uint32_t xcb_window;
+    uint32_t buffer_scale; // Wayland wl_surface buffer_scale (>= 1); 0/1 means unaligned
 } Gui2LinuxSurfaceDesc;
 
 typedef struct Gui2LinuxText Gui2LinuxText;

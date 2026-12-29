@@ -9,6 +9,8 @@
 #define SWITCHBLADE_WIN_ICON_ART_H
 
 #include "icons_win_dwrite.h"
+#include "../../ui/switchblade_mark.h"
+#include "../../ui/switchblade_icons.h"
 
 typedef struct {
     const double *pts; // x,y pairs
@@ -268,52 +270,10 @@ static inline void sbwart_push_cubic(double *pts, uint32_t *n, uint32_t cap,
     }
 }
 
-// The exact 24x24 Switchblade slash mark used by metal_mac.m and icon_linux.c.
+// The exact 24x24 Switchblade mark from assets/switchblade-mark.svg (handle bottom-left,
+// blade top-right), shared with macOS and Linux via libs/ui/switchblade_mark.h.
 static inline void sbwart_draw_brand_mark(uint32_t pw, uint32_t ph, uint8_t *dst) {
-    static const double blade_pts[] = {
-        21.6, 2.4, 18.9, 9.5, 15.1, 13.3, 13.6, 11.8, 14.3, 11.1, 11.6, 8.4, 15.4, 4.6
-    };
-    double handle_pts[192 * 2];
-    uint32_t hn = 0u;
-    handle_pts[hn * 2u] = 9.6; handle_pts[hn * 2u + 1u] = 9.2; hn++;
-    handle_pts[hn * 2u] = 14.8; handle_pts[hn * 2u + 1u] = 14.4; hn++;
-    handle_pts[hn * 2u] = 13.5; handle_pts[hn * 2u + 1u] = 15.7; hn++;
-    handle_pts[hn * 2u] = 12.6; handle_pts[hn * 2u + 1u] = 14.8; hn++;
-    handle_pts[hn * 2u] = 6.9; handle_pts[hn * 2u + 1u] = 20.5; hn++;
-    sbwart_push_cubic(handle_pts, &hn, 192u, 6.9, 20.5, 6.1, 21.3, 4.8, 21.3, 4.0, 20.5, 12u);
-    handle_pts[hn * 2u] = 3.5; handle_pts[hn * 2u + 1u] = 20.0; hn++;
-    sbwart_push_cubic(handle_pts, &hn, 192u, 3.5, 20.0, 2.7, 19.2, 2.7, 17.9, 3.5, 17.1, 12u);
-    handle_pts[hn * 2u] = 5.8; handle_pts[hn * 2u + 1u] = 14.8; hn++;
-    handle_pts[hn * 2u] = 4.8; handle_pts[hn * 2u + 1u] = 13.8; hn++;
-    handle_pts[hn * 2u] = 6.7; handle_pts[hn * 2u + 1u] = 11.9; hn++;
-    handle_pts[hn * 2u] = 7.7; handle_pts[hn * 2u + 1u] = 12.9; hn++;
-    handle_pts[hn * 2u] = 9.2; handle_pts[hn * 2u + 1u] = 11.4; hn++;
-    handle_pts[hn * 2u] = 8.3; handle_pts[hn * 2u + 1u] = 10.5; hn++;
-    static const double hole_pts[] = {
-        6.4, 16.5, 7.5, 17.6, 10.3, 14.8, 9.2, 13.7
-    };
-    double sc = fmin((double)pw, (double)ph) * 0.92 / 18.9;
-    double ox = (double)pw * 0.5, oy = (double)ph * 0.5;
-    double blade[sizeof(blade_pts) / sizeof(blade_pts[0])];
-    for (size_t i = 0; i < sizeof(blade_pts) / sizeof(blade_pts[0]); i += 2u) {
-        blade[i] = ox + (blade_pts[i] - 12.15) * sc;
-        blade[i + 1u] = oy - (blade_pts[i + 1u] - 11.85) * sc;
-    }
-    for (uint32_t i = 0; i < hn; i++) {
-        handle_pts[i * 2u] = ox + (handle_pts[i * 2u] - 12.15) * sc;
-        handle_pts[i * 2u + 1u] = oy - (handle_pts[i * 2u + 1u] - 11.85) * sc;
-    }
-    double hole[4 * 2];
-    for (size_t i = 0; i < 8u; i += 2u) {
-        hole[i] = ox + (hole_pts[i] - 12.15) * sc;
-        hole[i + 1u] = oy - (hole_pts[i + 1u] - 11.85) * sc;
-    }
-    SbwArtSubpath subs[3] = {
-        { blade, (uint32_t)(sizeof(blade_pts) / sizeof(blade_pts[0]) / 2u) },
-        { handle_pts, hn },
-        { hole, 4u },
-    };
-    sbwart_fill_path_eo(dst, pw, ph, subs, 3u, 1.0, 1.0, 1.0, 1.0);
+    switchblade_mark(dst, pw, ph);
 }
 
 static inline uint64_t sbwart_hash(const char *s, uint32_t n) {
@@ -441,7 +401,7 @@ static inline bool sbwart_tint_codepoint(uint8_t *dst, uint32_t pw, uint32_t ph,
                                          double r, double g, double b, double opacity) {
     uint8_t *mask = (uint8_t *)calloc((size_t)pw * ph, 4u);
     if (!mask) return false;
-    bool ok = sbw_dw_render_codepoint(cp, weight, false, pw, ph, mask);
+    bool ok = sbw_dw_render_codepoint_fit(cp, weight, 0.56, 0.58, pw, ph, mask);
     if (ok) sbwart_blend_mask(dst, pw, ph, mask, r, g, b, opacity);
     free(mask);
     return ok;
@@ -452,8 +412,32 @@ static inline bool sbwart_tint_text(uint8_t *dst, uint32_t pw, uint32_t ph,
                                     double r, double g, double b, double opacity) {
     uint8_t *mask = (uint8_t *)calloc((size_t)pw * ph, 4u);
     if (!mask) return false;
-    bool ok = sbw_dw_render_text((const uint8_t *)text, len, bold, pw, ph, mask);
+    bool ok = sbw_dw_render_text_fit((const uint8_t *)text, len, bold, 0.78, 0.54, pw, ph, mask);
     if (ok) sbwart_blend_mask(dst, pw, ph, mask, r, g, b, opacity);
+    free(mask);
+    return ok;
+}
+
+static inline bool sbwart_tint_text_rect(uint8_t *dst, uint32_t pw, uint32_t ph,
+                                         int rx, int ry, uint32_t rw, uint32_t rh,
+                                         const char *text, uint32_t len, bool bold,
+                                         double r, double g, double b, double opacity) {
+    if (!dst || rw < 4u || rh < 4u) return false;
+    uint8_t *mask = (uint8_t *)calloc((size_t)rw * rh, 4u);
+    if (!mask) return false;
+    bool ok = sbw_dw_render_text_fit((const uint8_t *)text, len, bold, 0.85, 0.76, rw, rh, mask);
+    if (ok) {
+        for (uint32_t y = 0u; y < rh; y++) {
+            int dy = ry + (int)y;
+            if (dy < 0 || dy >= (int)ph) continue;
+            for (uint32_t x = 0u; x < rw; x++) {
+                int dx = rx + (int)x;
+                if (dx < 0 || dx >= (int)pw) continue;
+                double a = (double)mask[((size_t)y * rw + x) * 4u + 3u] / 255.0 * opacity;
+                if (a > 0.0) sbwart_blend(dst + ((size_t)dy * pw + (size_t)dx) * 4u, r, g, b, a);
+            }
+        }
+    }
     free(mask);
     return ok;
 }
@@ -916,7 +900,7 @@ static inline void sbwart_key(uint8_t *dst, uint32_t pw, uint32_t ph) {
     static const double top[3] = { 0.72, 0.64, 0.36 };
     static const double bot[3] = { 0.38, 0.32, 0.14 };
     sbwart_app_tile(dst, pw, ph, top, bot);
-    sbwart_tint_codepoint(dst, pw, ph, 0xE7B7u, 1u, 1.0, 1.0, 1.0, 0.98);
+    sbwart_tint_codepoint(dst, pw, ph, 0xE8D7u, 1u, 1.0, 1.0, 1.0, 0.98);
 }
 
 static inline void sbwart_game(uint8_t *dst, uint32_t pw, uint32_t ph) {
@@ -985,8 +969,8 @@ static inline void sbwart_draw_app(SbwArtApp kind, const char *path, uint32_t le
 }
 
 static inline void sbwart_draw_folder(uint32_t pw, uint32_t ph, uint8_t *dst) {
-    static const double top[3] = { 0.40, 0.76, 0.99 };
-    static const double bot[3] = { 0.16, 0.52, 0.92 };
+    static const double top[3] = { 0.99, 0.84, 0.36 };
+    static const double bot[3] = { 0.94, 0.67, 0.14 };
     double w = (double)pw, h = (double)ph;
     double pad = w * 0.07;
     sbwart_fill_rrect_grad(dst, pw, ph, pad, h * 0.18, w * 0.56, h * 0.38,
@@ -1027,7 +1011,7 @@ static inline void sbwart_draw_document(const char *ext, uint32_t ext_len,
             double bx0 = w * 0.18, bx1 = w * 0.82, by0 = h * 0.70, by1 = h * 0.88;
             sbwart_fill_rrect_solid(dst, pw, ph, bx0, by0, bx1, by1, w * 0.03,
                                     0.16, 0.42, 0.86, 1.0);
-            if (!sbwart_tint_text(dst, pw, ph, tag, n, true, 1.0, 1.0, 1.0, 0.98)) {
+            if (!sbwart_tint_text_rect(dst, pw, ph, (int)floor(bx0), (int)floor(by0), (uint32_t)fmax(4.0, bx1 - bx0), (uint32_t)fmax(4.0, by1 - by0), tag, n, true, 1.0, 1.0, 1.0, 0.98)) {
                 sbwart_fill_circle(dst, pw, ph, w * 0.5, h * 0.79, w * 0.05,
                                    1.0, 1.0, 1.0, 0.95);
             }
@@ -1039,7 +1023,7 @@ static inline void sbwart_draw_extension(uint32_t pw, uint32_t ph, uint8_t *dst)
     static const double top[3] = { 0.44, 0.32, 0.90 };
     static const double bot[3] = { 0.20, 0.12, 0.58 };
     sbwart_app_tile(dst, pw, ph, top, bot);
-    sbwart_tint_codepoint(dst, pw, ph, 0xE8F1u, 1u, 1.0, 1.0, 1.0, 0.97);
+    sbwart_tint_codepoint(dst, pw, ph, 0xEA86u, 1u, 1.0, 1.0, 1.0, 0.97);
 }
 
 static inline void sbwart_draw_prewarm(uint32_t pw, uint32_t ph, uint8_t *dst) {
@@ -1067,6 +1051,396 @@ static inline void sbwart_draw_emoji_fallback(uint32_t pw, uint32_t ph, uint8_t 
                 rad * 0.09, 0.12, 0.12, 0.14, 1.0);
     sbwart_line(dst, pw, ph, cx, cy + rad * 0.48, cx + rad * 0.30, cy + rad * 0.25,
                 rad * 0.09, 0.12, 0.12, 0.14, 1.0);
+}
+
+// ----------------------------------------------------------------------------
+// Crisp vector SF Symbols missing or ambiguous in Segoe Fluent Icons
+// (window-tiling rectangle.*, weather conditions, git branch, location, bookmark, #).
+// ----------------------------------------------------------------------------
+
+static inline bool sbwart_sym_eq(const char *name, uint32_t len, const char *lit) {
+    size_t n = strlen(lit);
+    return (size_t)len == n && memcmp(name, lit, n) == 0;
+}
+
+static inline void sbwart_mask_put(uint8_t *dst, uint32_t pw, uint32_t ph,
+                                   int32_t x, int32_t y, double cov) {
+    if (x < 0 || y < 0 || (uint32_t)x >= pw || (uint32_t)y >= ph || cov <= 0.0) return;
+    if (cov > 1.0) cov = 1.0;
+    uint8_t a = (uint8_t)floor(cov * 255.0 + 0.5);
+    uint8_t *p = dst + ((size_t)y * pw + (size_t)x) * 4u;
+    p[0] = p[1] = p[2] = 255u;
+    if (a > p[3]) p[3] = a;
+}
+
+static inline void sbwart_mask_cut(uint8_t *dst, uint32_t pw, uint32_t ph,
+                                   int32_t x, int32_t y, double cov) {
+    if (x < 0 || y < 0 || (uint32_t)x >= pw || (uint32_t)y >= ph || cov <= 0.0) return;
+    if (cov > 1.0) cov = 1.0;
+    uint8_t *p = dst + ((size_t)y * pw + (size_t)x) * 4u;
+    double keep = ((double)p[3] / 255.0) * (1.0 - cov);
+    p[0] = p[1] = p[2] = 255u;
+    p[3] = (uint8_t)floor(keep * 255.0 + 0.5);
+}
+
+static inline void sbwart_mask_circle(uint8_t *dst, uint32_t pw, uint32_t ph,
+                                      double cx, double cy, double r, bool cut) {
+    int32_t ix0 = (int32_t)floor(cx - r - 1.0), iy0 = (int32_t)floor(cy - r - 1.0);
+    int32_t ix1 = (int32_t)ceil(cx + r + 1.0), iy1 = (int32_t)ceil(cy + r + 1.0);
+    for (int32_t y = iy0; y < iy1; y++) {
+        for (int32_t x = ix0; x < ix1; x++) {
+            double dx = (double)x + 0.5 - cx, dy = (double)y + 0.5 - cy;
+            double cov = r + 0.5 - sqrt(dx * dx + dy * dy);
+            if (cut) sbwart_mask_cut(dst, pw, ph, x, y, cov);
+            else sbwart_mask_put(dst, pw, ph, x, y, cov);
+        }
+    }
+}
+
+static inline void sbwart_mask_ring(uint8_t *dst, uint32_t pw, uint32_t ph,
+                                    double cx, double cy, double r, double lw) {
+    double half = lw * 0.5;
+    int32_t ix0 = (int32_t)floor(cx - r - half - 1.0), iy0 = (int32_t)floor(cy - r - half - 1.0);
+    int32_t ix1 = (int32_t)ceil(cx + r + half + 1.0), iy1 = (int32_t)ceil(cy + r + half + 1.0);
+    for (int32_t y = iy0; y < iy1; y++) {
+        for (int32_t x = ix0; x < ix1; x++) {
+            double dx = (double)x + 0.5 - cx, dy = (double)y + 0.5 - cy;
+            double cov = half + 0.5 - fabs(sqrt(dx * dx + dy * dy) - r);
+            sbwart_mask_put(dst, pw, ph, x, y, cov);
+        }
+    }
+}
+
+static inline void sbwart_mask_seg(uint8_t *dst, uint32_t pw, uint32_t ph,
+                                   double x0, double y0, double x1, double y1, double lw) {
+    double half = lw * 0.5;
+    int32_t ix0 = (int32_t)floor(fmin(x0, x1) - half - 1.0);
+    int32_t iy0 = (int32_t)floor(fmin(y0, y1) - half - 1.0);
+    int32_t ix1 = (int32_t)ceil(fmax(x0, x1) + half + 1.0);
+    int32_t iy1 = (int32_t)ceil(fmax(y0, y1) + half + 1.0);
+    double vx = x1 - x0, vy = y1 - y0, vv = vx * vx + vy * vy;
+    for (int32_t y = iy0; y < iy1; y++) {
+        double py = (double)y + 0.5;
+        for (int32_t x = ix0; x < ix1; x++) {
+            double px = (double)x + 0.5;
+            double t = vv > 1e-9 ? sbwart_clampd(((px - x0) * vx + (py - y0) * vy) / vv, 0.0, 1.0) : 0.0;
+            double dx = px - (x0 + vx * t), dy = py - (y0 + vy * t);
+            sbwart_mask_put(dst, pw, ph, x, y, half + 0.5 - sqrt(dx * dx + dy * dy));
+        }
+    }
+}
+
+// Signed distance to a rounded cloud silhouette centered around (cx, cy) with scale s (16-unit grid).
+static inline double sbwart_cloud_sdf(double px, double py, double ox, double oy, double s,
+                                      double cx, double base_y, double sc) {
+    double x = (px - ox) / s;
+    double y = (py - oy) / s;
+    double lx = (x - cx) / sc;
+    double ly = (y - base_y) / sc;
+    // Flat-bottomed pill + two overlapping puffs.
+    double d_base = sbwart_sdf_rrect(lx + 5.2, ly + 4.0, 10.4, 4.0, 2.0);
+    double dx1 = lx + 1.4, dy1 = ly + 3.8;
+    double d1 = sqrt(dx1 * dx1 + dy1 * dy1) - 2.65;
+    double dx2 = lx - 2.0, dy2 = ly + 3.0;
+    double d2 = sqrt(dx2 * dx2 + dy2 * dy2) - 2.05;
+    double d = fmin(d_base, fmin(d1, d2));
+    return d * sc * s;
+}
+
+static inline void sbwart_draw_cloud(uint8_t *dst, uint32_t pw, uint32_t ph,
+                                     double ox, double oy, double s,
+                                     double cx, double base_y, double sc,
+                                     bool filled, double halo_px) {
+    double lw = fmax(1.0, 1.15 * s);
+    for (uint32_t y = 0u; y < ph; y++) {
+        double py = (double)y + 0.5;
+        for (uint32_t x = 0u; x < pw; x++) {
+            double px = (double)x + 0.5;
+            double d = sbwart_cloud_sdf(px, py, ox, oy, s, cx, base_y, sc);
+            if (halo_px > 0.0) {
+                sbwart_mask_cut(dst, pw, ph, (int32_t)x, (int32_t)y, halo_px + 0.5 - d);
+            }
+            double cov = filled ? (0.5 - d) : (lw * 0.5 + 0.5 - fabs(d + lw * 0.35));
+            sbwart_mask_put(dst, pw, ph, (int32_t)x, (int32_t)y, cov);
+        }
+    }
+}
+
+static inline void sbwart_draw_tile_rect(uint8_t *dst, uint32_t pw, uint32_t ph,
+                                         double fx0, double fy0, double fx1, double fy1) {
+    double s = (double)(pw < ph ? pw : ph) / 16.0;
+    double ox = ((double)pw - 16.0 * s) * 0.5;
+    double oy = ((double)ph - 16.0 * s) * 0.5;
+    double lw = fmax(1.0, 1.2 * s);
+    double x0 = ox + 1.5 * s, y0 = oy + 2.8 * s;
+    double x1 = ox + 14.5 * s, y1 = oy + 13.2 * s;
+    double rad = 1.9 * s;
+    sbwart_stroke_rrect(dst, pw, ph, x0, y0, x1, y1, rad, lw, 1.0, 1.0, 1.0, 1.0);
+    if (fx1 > fx0 && fy1 > fy0) {
+        double pad = lw * 0.5 + fmax(1.0, 1.05 * s);
+        double ix0 = x0 + pad, iy0 = y0 + pad, ix1 = x1 - pad, iy1 = y1 - pad;
+        double iw = ix1 - ix0, ih = iy1 - iy0;
+        if (iw > 1.0 && ih > 1.0) {
+            sbwart_fill_rrect_solid(dst, pw, ph,
+                                    ix0 + iw * fx0, iy0 + ih * fy0,
+                                    ix0 + iw * fx1, iy0 + ih * fy1,
+                                    fmax(0.6, 0.85 * s), 1.0, 1.0, 1.0, 1.0);
+        }
+    }
+}
+
+static inline bool sbwart_draw_vector_symbol(const char *name, uint32_t len,
+                                             uint32_t pw, uint32_t ph, uint8_t *dst) {
+    if (!name || len == 0u || !dst || pw < 4u || ph < 4u) return false;
+    double s = (double)(pw < ph ? pw : ph) / 16.0;
+    double ox = ((double)pw - 16.0 * s) * 0.5;
+    double oy = ((double)ph - 16.0 * s) * 0.5;
+    double lw = fmax(1.0, 1.2 * s);
+
+    // Window-tiling rectangle.* icons: crisp 2-rect vectors.
+    if (len > 10u && memcmp(name, "rectangle.", 10u) == 0) {
+        const char *sub = name + 10u;
+        uint32_t sl = len - 10u;
+        if (sbwart_sym_eq(sub, sl, "lefthalf.inset.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.0, 0.0, 0.48, 1.0); return true; }
+        if (sbwart_sym_eq(sub, sl, "righthalf.inset.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.52, 0.0, 1.0, 1.0); return true; }
+        if (sbwart_sym_eq(sub, sl, "tophalf.inset.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.0, 0.0, 1.0, 0.47); return true; }
+        if (sbwart_sym_eq(sub, sl, "bottomhalf.inset.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.0, 0.53, 1.0, 1.0); return true; }
+        if (sbwart_sym_eq(sub, sl, "bottomthird.inset.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.0, 0.66, 1.0, 1.0); return true; }
+        if (sbwart_sym_eq(sub, sl, "leadingthird.inset.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.0, 0.0, 0.34, 1.0); return true; }
+        if (sbwart_sym_eq(sub, sl, "trailingthird.inset.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.66, 0.0, 1.0, 1.0); return true; }
+        if (sbwart_sym_eq(sub, sl, "center.inset.filled") ||
+            sbwart_sym_eq(sub, sl, "center.inset.filled.badge.plus")) {
+            sbw_dw_clear_mask(dst, pw, ph);
+            sbwart_draw_tile_rect(dst, pw, ph, 0.22, 0.16, 0.78, 0.84);
+            return true;
+        }
+        if (sbwart_sym_eq(sub, sl, "inset.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.0, 0.0, 1.0, 1.0); return true; }
+        if (sbwart_sym_eq(sub, sl, "inset.topleft.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.0, 0.0, 0.48, 0.47); return true; }
+        if (sbwart_sym_eq(sub, sl, "inset.topright.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.52, 0.0, 1.0, 0.47); return true; }
+        if (sbwart_sym_eq(sub, sl, "inset.bottomleft.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.0, 0.53, 0.48, 1.0); return true; }
+        if (sbwart_sym_eq(sub, sl, "inset.bottomright.filled")) { sbw_dw_clear_mask(dst, pw, ph); sbwart_draw_tile_rect(dst, pw, ph, 0.52, 0.53, 1.0, 1.0); return true; }
+        if (sbwart_sym_eq(sub, sl, "split.2x1")) {
+            sbw_dw_clear_mask(dst, pw, ph);
+            sbwart_draw_tile_rect(dst, pw, ph, 0.0, 0.0, 0.0, 0.0);
+            sbwart_mask_seg(dst, pw, ph, ox + 8.0 * s, oy + 3.0 * s, ox + 8.0 * s, oy + 13.0 * s, lw);
+            return true;
+        }
+        if (sbwart_sym_eq(sub, sl, "split.3x1")) {
+            sbw_dw_clear_mask(dst, pw, ph);
+            sbwart_draw_tile_rect(dst, pw, ph, 0.0, 0.0, 0.0, 0.0);
+            sbwart_mask_seg(dst, pw, ph, ox + 5.85 * s, oy + 3.0 * s, ox + 5.85 * s, oy + 13.0 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 10.15 * s, oy + 3.0 * s, ox + 10.15 * s, oy + 13.0 * s, lw);
+            return true;
+        }
+        if (sbwart_sym_eq(sub, sl, "expand.vertical")) {
+            sbw_dw_clear_mask(dst, pw, ph);
+            sbwart_stroke_rrect(dst, pw, ph, ox + 2.0 * s, oy + 4.8 * s, ox + 14.0 * s, oy + 11.2 * s, 1.4 * s, lw, 1.0, 1.0, 1.0, 1.0);
+            sbwart_mask_seg(dst, pw, ph, ox + 5.8 * s, oy + 3.0 * s, ox + 8.0 * s, oy + 1.3 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 8.0 * s, oy + 1.3 * s, ox + 10.2 * s, oy + 3.0 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 5.8 * s, oy + 13.0 * s, ox + 8.0 * s, oy + 14.7 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 8.0 * s, oy + 14.7 * s, ox + 10.2 * s, oy + 13.0 * s, lw);
+            return true;
+        }
+        if (sbwart_sym_eq(sub, sl, "dashed")) {
+            sbw_dw_clear_mask(dst, pw, ph);
+            sbwart_mask_seg(dst, pw, ph, ox + 2.2 * s, oy + 3.0 * s, ox + 5.0 * s, oy + 3.0 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 6.8 * s, oy + 3.0 * s, ox + 9.2 * s, oy + 3.0 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 11.0 * s, oy + 3.0 * s, ox + 13.8 * s, oy + 3.0 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 2.2 * s, oy + 13.0 * s, ox + 5.0 * s, oy + 13.0 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 6.8 * s, oy + 13.0 * s, ox + 9.2 * s, oy + 13.0 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 11.0 * s, oy + 13.0 * s, ox + 13.8 * s, oy + 13.0 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 2.0 * s, oy + 3.2 * s, ox + 2.0 * s, oy + 6.2 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 2.0 * s, oy + 9.8 * s, ox + 2.0 * s, oy + 12.8 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 14.0 * s, oy + 3.2 * s, ox + 14.0 * s, oy + 6.2 * s, lw);
+            sbwart_mask_seg(dst, pw, ph, ox + 14.0 * s, oy + 9.8 * s, ox + 14.0 * s, oy + 12.8 * s, lw);
+            return true;
+        }
+    }
+
+    // Weather icons (Segoe Fluent Icons omits the weather glyph block).
+    if (sbwart_sym_eq(name, len, "cloud.sun") || sbwart_sym_eq(name, len, "cloud.sun.fill")) {
+        bool filled = sbwart_sym_eq(name, len, "cloud.sun.fill");
+        sbw_dw_clear_mask(dst, pw, ph);
+        double sx = ox + 10.6 * s, sy = oy + 5.8 * s, sr = 2.25 * s;
+        if (filled) sbwart_mask_circle(dst, pw, ph, sx, sy, sr, false);
+        else sbwart_mask_ring(dst, pw, ph, sx, sy, sr, lw * 0.9);
+        for (int i = 0; i < 8; i++) {
+            double ang = (double)i * 0.7853981633974483;
+            sbwart_mask_seg(dst, pw, ph,
+                            sx + cos(ang) * 3.35 * s, sy + sin(ang) * 3.35 * s,
+                            sx + cos(ang) * 4.45 * s, sy + sin(ang) * 4.45 * s,
+                            fmax(0.9, 1.0 * s));
+        }
+        sbwart_draw_cloud(dst, pw, ph, ox, oy, s, 6.8, 12.4, 0.92, filled, fmax(1.0, 0.95 * s));
+        return true;
+    }
+    if (sbwart_sym_eq(name, len, "cloud.moon.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_mask_circle(dst, pw, ph, ox + 10.9 * s, oy + 5.6 * s, 2.75 * s, false);
+        sbwart_mask_circle(dst, pw, ph, ox + 12.2 * s, oy + 4.4 * s, 2.35 * s, true);
+        sbwart_draw_cloud(dst, pw, ph, ox, oy, s, 6.8, 12.4, 0.92, true, fmax(1.0, 0.95 * s));
+        return true;
+    }
+    if (sbwart_sym_eq(name, len, "cloud.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_draw_cloud(dst, pw, ph, ox, oy, s, 8.0, 11.4, 1.12, true, 0.0);
+        return true;
+    }
+    if (sbwart_sym_eq(name, len, "cloud.fog.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_draw_cloud(dst, pw, ph, ox, oy, s, 8.0, 9.6, 1.05, true, 0.0);
+        sbwart_mask_seg(dst, pw, ph, ox + 3.2 * s, oy + 11.7 * s, ox + 12.8 * s, oy + 11.7 * s, lw * 0.9);
+        sbwart_mask_seg(dst, pw, ph, ox + 4.6 * s, oy + 13.8 * s, ox + 11.4 * s, oy + 13.8 * s, lw * 0.9);
+        return true;
+    }
+    if (sbwart_sym_eq(name, len, "cloud.drizzle.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_draw_cloud(dst, pw, ph, ox, oy, s, 8.0, 9.6, 1.05, true, 0.0);
+        double dr = fmax(0.75, 0.78 * s);
+        sbwart_mask_circle(dst, pw, ph, ox + 5.2 * s, oy + 11.8 * s, dr, false);
+        sbwart_mask_circle(dst, pw, ph, ox + 8.0 * s, oy + 13.2 * s, dr, false);
+        sbwart_mask_circle(dst, pw, ph, ox + 10.8 * s, oy + 11.8 * s, dr, false);
+        return true;
+    }
+    if (sbwart_sym_eq(name, len, "cloud.rain.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_draw_cloud(dst, pw, ph, ox, oy, s, 8.0, 9.4, 1.05, true, 0.0);
+        double rlw = fmax(0.95, 1.05 * s);
+        sbwart_mask_seg(dst, pw, ph, ox + 5.4 * s, oy + 11.2 * s, ox + 4.4 * s, oy + 13.4 * s, rlw);
+        sbwart_mask_seg(dst, pw, ph, ox + 8.4 * s, oy + 11.2 * s, ox + 7.4 * s, oy + 13.4 * s, rlw);
+        sbwart_mask_seg(dst, pw, ph, ox + 11.4 * s, oy + 11.2 * s, ox + 10.4 * s, oy + 13.4 * s, rlw);
+        return true;
+    }
+    if (sbwart_sym_eq(name, len, "cloud.heavyrain.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_draw_cloud(dst, pw, ph, ox, oy, s, 8.0, 9.0, 1.04, true, 0.0);
+        double rlw = fmax(0.95, 1.05 * s);
+        sbwart_mask_seg(dst, pw, ph, ox + 4.2 * s, oy + 10.7 * s, ox + 2.9 * s, oy + 14.0 * s, rlw);
+        sbwart_mask_seg(dst, pw, ph, ox + 6.9 * s, oy + 10.7 * s, ox + 5.6 * s, oy + 14.5 * s, rlw);
+        sbwart_mask_seg(dst, pw, ph, ox + 9.6 * s, oy + 10.7 * s, ox + 8.3 * s, oy + 14.0 * s, rlw);
+        sbwart_mask_seg(dst, pw, ph, ox + 12.3 * s, oy + 10.7 * s, ox + 11.0 * s, oy + 14.5 * s, rlw);
+        return true;
+    }
+    if (sbwart_sym_eq(name, len, "cloud.sleet.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_draw_cloud(dst, pw, ph, ox, oy, s, 8.0, 9.4, 1.05, true, 0.0);
+        double rlw = fmax(0.9, 1.0 * s);
+        sbwart_mask_seg(dst, pw, ph, ox + 5.2 * s, oy + 11.2 * s, ox + 4.3 * s, oy + 13.3 * s, rlw);
+        sbwart_mask_circle(dst, pw, ph, ox + 8.0 * s, oy + 12.6 * s, fmax(0.8, 0.85 * s), false);
+        sbwart_mask_seg(dst, pw, ph, ox + 11.2 * s, oy + 11.2 * s, ox + 10.3 * s, oy + 13.3 * s, rlw);
+        return true;
+    }
+    if (sbwart_sym_eq(name, len, "cloud.snow.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_draw_cloud(dst, pw, ph, ox, oy, s, 8.0, 9.4, 1.05, true, 0.0);
+        double sr = fmax(0.85, 0.92 * s);
+        sbwart_mask_circle(dst, pw, ph, ox + 4.8 * s, oy + 11.9 * s, sr, false);
+        sbwart_mask_circle(dst, pw, ph, ox + 8.0 * s, oy + 13.4 * s, sr, false);
+        sbwart_mask_circle(dst, pw, ph, ox + 11.2 * s, oy + 11.9 * s, sr, false);
+        sbwart_mask_circle(dst, pw, ph, ox + 8.0 * s, oy + 11.2 * s, sr * 0.78, false);
+        return true;
+    }
+    if (sbwart_sym_eq(name, len, "cloud.bolt.rain.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_draw_cloud(dst, pw, ph, ox, oy, s, 8.0, 9.0, 1.05, true, 0.0);
+        double bolt[6 * 2] = {
+            ox + 8.6 * s, oy + 9.6 * s,
+            ox + 6.4 * s, oy + 12.2 * s,
+            ox + 8.1 * s, oy + 12.2 * s,
+            ox + 7.2 * s, oy + 14.8 * s,
+            ox + 9.8 * s, oy + 11.5 * s,
+            ox + 8.1 * s, oy + 11.5 * s,
+        };
+        SbwArtSubpath bp = { bolt, 6u };
+        sbwart_fill_path_eo(dst, pw, ph, &bp, 1u, 1.0, 1.0, 1.0, 1.0);
+        double rlw = fmax(0.9, 0.95 * s);
+        sbwart_mask_seg(dst, pw, ph, ox + 4.6 * s, oy + 11.0 * s, ox + 3.8 * s, oy + 13.0 * s, rlw);
+        sbwart_mask_seg(dst, pw, ph, ox + 12.0 * s, oy + 11.0 * s, ox + 11.2 * s, oy + 13.0 * s, rlw);
+        return true;
+    }
+    if (sbwart_sym_eq(name, len, "moon.stars.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_mask_circle(dst, pw, ph, ox + 7.4 * s, oy + 8.6 * s, 4.8 * s, false);
+        sbwart_mask_circle(dst, pw, ph, ox + 9.8 * s, oy + 6.4 * s, 4.1 * s, true);
+        sbwart_mask_circle(dst, pw, ph, ox + 11.8 * s, oy + 4.2 * s, fmax(0.75, 0.85 * s), false);
+        sbwart_mask_circle(dst, pw, ph, ox + 13.2 * s, oy + 6.8 * s, fmax(0.6, 0.62 * s), false);
+        return true;
+    }
+
+    // Diagonal navigation arrow matching SF Symbols location / location.fill.
+    if (sbwart_sym_eq(name, len, "location") || sbwart_sym_eq(name, len, "location.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        double pts[4 * 2] = {
+            ox + 13.6 * s, oy + 2.4 * s,
+            ox + 2.2 * s,  oy + 7.3 * s,
+            ox + 7.3 * s,  oy + 8.7 * s,
+            ox + 8.7 * s,  oy + 13.8 * s,
+        };
+        if (sbwart_sym_eq(name, len, "location.fill")) {
+            SbwArtSubpath lp = { pts, 4u };
+            sbwart_fill_path_eo(dst, pw, ph, &lp, 1u, 1.0, 1.0, 1.0, 1.0);
+        } else {
+            for (int i = 0; i < 4; i++) {
+                int j = (i + 1) & 3;
+                sbwart_mask_seg(dst, pw, ph, pts[i * 2], pts[i * 2 + 1], pts[j * 2], pts[j * 2 + 1], lw);
+            }
+        }
+        return true;
+    }
+
+    // Git branch (arrow.triangle.branch).
+    if (sbwart_sym_eq(name, len, "arrow.triangle.branch")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        double nr = 1.65 * s;
+        sbwart_mask_ring(dst, pw, ph, ox + 5.0 * s, oy + 3.6 * s, nr, lw);
+        sbwart_mask_ring(dst, pw, ph, ox + 5.0 * s, oy + 12.4 * s, nr, lw);
+        sbwart_mask_ring(dst, pw, ph, ox + 11.2 * s, oy + 5.0 * s, nr, lw);
+        sbwart_mask_seg(dst, pw, ph, ox + 5.0 * s, oy + 5.3 * s, ox + 5.0 * s, oy + 10.7 * s, lw);
+        // Smooth elbow from right node down into the main stem.
+        double px = ox + 11.2 * s, py = oy + 6.7 * s;
+        for (int i = 1; i <= 10; i++) {
+            double t = (double)i / 10.0, u = 1.0 - t;
+            double nx = ox + (u * u * 11.2 + 2.0 * u * t * 11.2 + t * t * 5.0) * s;
+            double ny = oy + (u * u * 6.7 + 2.0 * u * t * 9.8 + t * t * 10.4) * s;
+            sbwart_mask_seg(dst, pw, ph, px, py, nx, ny, lw);
+            px = nx; py = ny;
+        }
+        return true;
+    }
+
+    // Bookmark ribbon.
+    if (sbwart_sym_eq(name, len, "bookmark") || sbwart_sym_eq(name, len, "bookmark.fill")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        double pts[5 * 2] = {
+            ox + 4.0 * s, oy + 2.2 * s,
+            ox + 12.0 * s, oy + 2.2 * s,
+            ox + 12.0 * s, oy + 13.8 * s,
+            ox + 8.0 * s, oy + 10.8 * s,
+            ox + 4.0 * s, oy + 13.8 * s,
+        };
+        if (sbwart_sym_eq(name, len, "bookmark.fill")) {
+            SbwArtSubpath bp = { pts, 5u };
+            sbwart_fill_path_eo(dst, pw, ph, &bp, 1u, 1.0, 1.0, 1.0, 1.0);
+        } else {
+            for (int i = 0; i < 5; i++) {
+                int j = (i + 1) % 5;
+                sbwart_mask_seg(dst, pw, ph, pts[i * 2], pts[i * 2 + 1], pts[j * 2], pts[j * 2 + 1], lw);
+            }
+        }
+        return true;
+    }
+
+    // Number sign (#).
+    if (sbwart_sym_eq(name, len, "number")) {
+        sbw_dw_clear_mask(dst, pw, ph);
+        sbwart_mask_seg(dst, pw, ph, ox + 6.4 * s, oy + 2.6 * s, ox + 5.0 * s, oy + 13.4 * s, lw);
+        sbwart_mask_seg(dst, pw, ph, ox + 11.0 * s, oy + 2.6 * s, ox + 9.6 * s, oy + 13.4 * s, lw);
+        sbwart_mask_seg(dst, pw, ph, ox + 2.8 * s, oy + 6.0 * s, ox + 13.4 * s, oy + 6.0 * s, lw);
+        sbwart_mask_seg(dst, pw, ph, ox + 2.4 * s, oy + 10.0 * s, ox + 13.0 * s, oy + 10.0 * s, lw);
+        return true;
+    }
+
+    return false;
 }
 
 #endif // SWITCHBLADE_WIN_ICON_ART_H

@@ -1,5 +1,7 @@
 // Small windows for the apps, files, links and secrets the launcher opens.
 // They float over the page and belong to it.
+import { flick, motion, weight } from './motion.js?v=3'
+
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props)
   node.append(...children)
@@ -485,14 +487,27 @@ export function desk({ from, focus, quiet, touch, settings, stats, copy, mac }) 
       return 'Trash emptied · 716 MB freed'
     },
   }
-  const spring = 'linear(0,.112 4.4%,.387 9.6%,.79 16.6%,.963 20.8%,1.049 24.6%,1.077 28.6%,1.069 32.8%,1.011 46%,.996 54%,1)'
-
-  const place = (w, x, y, smooth = false) => {
-    const { offsetWidth: width, offsetHeight: height } = w.node, wide = document.documentElement.clientWidth, tall = innerHeight
-    w.x = Math.min(Math.max(8, x), Math.max(8, wide - width - 8))
-    w.y = Math.min(Math.max(8, y), Math.max(8, tall - Math.min(height, tall - 16) - 8))
-    w.node.classList.toggle('snapping', smooth && !quiet())
-    w.node.style.translate = `${Math.round(w.x)}px ${Math.round(w.y)}px`
+  const moves = motion({
+    quiet,
+    room({ node: { offsetWidth: width, offsetHeight: height } }) {
+      const wide = document.documentElement.clientWidth, tall = innerHeight
+      return { width, height, left: 8, top: 8, right: Math.max(8, wide - width - 8), bottom: Math.max(8, tall - Math.min(height, tall - 16) - 8) }
+    },
+    draw({ node }, { x, y, turn, sx, sy, fade }) {
+      const level = Math.abs(turn) < .001 && Math.abs(sx - 1) + Math.abs(sy - 1) < .0001
+      node.style.transform = `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)${level ? '' : ` rotate(${turn.toFixed(3)}deg) scale(${sx.toFixed(4)},${sy.toFixed(4)})`}`
+      node.style.opacity = fade < 1 ? fade.toFixed(3) : ''
+    },
+    gone(w) {
+      if (w.keep) { w.node.hidden = true; return }
+      w.end?.()
+      w.node.remove()
+    },
+  })
+  /** The way from a window's own place to the launcher, for coming and going. */
+  const toward = (w, by) => {
+    const box = from.getBoundingClientRect(), { offsetWidth: width, offsetHeight: height } = w.node
+    return { x: (box.left + box.width / 2 - w.x - width / 2) * by, y: (box.top + box.height / 2 - w.y - height / 2) * by }
   }
   const raise = w => {
     lastFront = w
@@ -509,32 +524,28 @@ export function desk({ from, focus, quiet, touch, settings, stats, copy, mac }) 
     rest(w)
     const inside = w.node.contains(document.activeElement)
     if (!keep) open.delete(w.name)
-    const done = () => { if (keep) { if (w.leaving) w.node.hidden = true } else w.node.remove() }
     w.leaving = true
+    w.keep = keep
     w.node.inert = true
-    w.node.classList.remove('front')
-    const box = from.getBoundingClientRect(), dx = box.left + box.width / 2 - w.x - w.node.offsetWidth / 2, dy = box.top + box.height - w.y - w.node.offsetHeight / 2
-    if (quiet() || w.node.hidden) done()
-    else w.node.animate(keep
-      ? [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: `translate(${dx}px, ${dy}px) scale(.12)` }]
-      : [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.96)' }],
-    { duration: keep ? 260 : 130, easing: keep ? 'cubic-bezier(.5,0,.8,.5)' : 'ease-in', fill: 'forwards' }).onfinish = done
+    w.node.classList.remove('front', 'held')
+    // Minimizing tucks a window into the launcher. Closing drops it.
+    moves.hide(w, keep
+      ? { ...toward(w, 1), scale: .1, turn: 0, fade: [.5, .95] }
+      : { x: 0, y: 34, scale: .8, turn: w.x + w.node.offsetWidth / 2 < innerWidth / 2 ? -2.5 : 2.5, fade: [.1, .85] }, keep)
     if (!inside) return
     const other = [...open.values()].filter(o => o !== w && shown(o)).sort((a, b) => b.node.style.zIndex - a.node.style.zIndex)[0]
     if (other) { raise(other); enter(other) } else focus()
   }
 
   function appear(w) {
-    w.leaving = false
     const minimized = w.node.hidden
+    w.leaving = false
     w.node.hidden = false
     w.node.inert = false
-    if (minimized) place(w, w.x, w.y)
-    for (const old of w.node.getAnimations()) old.cancel()
-    if (!quiet()) {
-      w.node.animate([{ transform: 'scale(.9)' }, { transform: 'none' }], { duration: 480, easing: spring })
-      w.node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 })
-    }
+    if (minimized) moves.put(w, w.x, w.y)
+    const way = toward(w, minimized ? 1 : .45)
+    moves.show(w, minimized ? { ...way, scale: .1, turn: 0, fade: [.5, .95] }
+      : { ...way, scale: .5, turn: Math.max(-5, Math.min(5, way.x * .04)), fade: [.55, 1] })
     raise(w)
     run(w)
     enter(w)
@@ -542,15 +553,27 @@ export function desk({ from, focus, quiet, touch, settings, stats, copy, mac }) 
 
   function drag(w, handle) {
     handle.addEventListener('pointerdown', e => {
-      if (e.button || e.target.closest('button')) return
-      w.node.classList.remove('snapping')
-      const grab = [e.clientX - w.x, e.clientY - w.y]
+      if (e.button || w.held || w.leaving || e.target.closest('button')) return
       handle.setPointerCapture(e.pointerId)
-      const move = m => place(w, m.clientX - grab[0], m.clientY - grab[1])
-      const drop = () => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', drop); handle.removeEventListener('pointercancel', drop) }
-      handle.addEventListener('pointermove', move)
-      handle.addEventListener('pointerup', drop)
-      handle.addEventListener('pointercancel', drop)
+      w.node.classList.add('held')
+      moves.grab(w, e.clientX - w.x - w.node.offsetWidth / 2, e.clientY - w.y - w.node.offsetHeight / 2)
+      const grab = [e.clientX - w.x, e.clientY - w.y], trail = []
+      const move = m => {
+        if (m.pointerId !== e.pointerId || !w.held) return
+        const seen = m.getCoalescedEvents?.() ?? []
+        for (const s of seen.length ? seen : [m]) trail.push([s.timeStamp, s.clientX, s.clientY])
+        if (trail.length > 240) trail.splice(0, 120)
+        moves.drag(w, m.clientX - grab[0], m.clientY - grab[1])
+      }
+      const drop = m => {
+        if (m.pointerId !== e.pointerId) return
+        for (const [name, run] of listening) handle.removeEventListener(name, run)
+        w.node.classList.remove('held')
+        // Closing a window takes it out of the hand that was holding it.
+        if (w.held) moves.toss(w, m.type === 'pointerup' && !quiet() ? flick(trail, m.timeStamp) : [0, 0])
+      }
+      const listening = [['pointermove', move], ['pointerup', drop], ['pointercancel', drop]]
+      for (const [name, run] of listening) handle.addEventListener(name, run)
     })
   }
 
@@ -673,11 +696,11 @@ export function desk({ from, focus, quiet, touch, settings, stats, copy, mac }) 
   function make(name, about) {
     if (!layer) {
       layer = document.body.appendChild(el('div', { className: 'desk' }))
-      addEventListener('resize', () => { for (const w of open.values()) if (!w.node.hidden) place(w, w.x, w.y) })
+      addEventListener('resize', () => { for (const w of open.values()) if (shown(w)) moves.settle(w) })
       document.addEventListener('visibilitychange', () => { for (const w of open.values()) if (document.hidden) rest(w); else if (shown(w)) run(w) })
       document.addEventListener('pointerdown', e => { if (!e.target.closest('.win')) for (const w of open.values()) w.node.classList.remove('front') }, true)
     }
-    const w = { name, x: 0, y: 0, stop: null, leaving: false }
+    const w = { name, ...weight(), stop: null, leaving: false }
     const close = () => vanish(w, false)
     Object.assign(w, apps[name]({ close, about, settings, stats, bin, copy, flood, launch: openTarget }))
     const light = (kind, label, mark, action) => {
@@ -699,7 +722,7 @@ export function desk({ from, focus, quiet, touch, settings, stats, copy, mac }) 
     layer.append(w.node)
     open.set(name, w)
     const box = from.getBoundingClientRect(), step = count++ % 6 * 30
-    place(w, box.left + Math.max(0, box.width * .42) + step, Math.max(box.top, 0) + 64 + step)
+    moves.put(w, box.left + Math.max(0, box.width * .42) + step, Math.max(box.top, 0) + 64 + step)
     return w
   }
 
@@ -707,7 +730,7 @@ export function desk({ from, focus, quiet, touch, settings, stats, copy, mac }) 
     if (!Object.hasOwn(apps, name)) return false
     const w = open.get(name)
     if (w && ((name === 'Call' && w.title !== about) || ((name === 'Browser' || name === 'File') && w.key !== about))) {
-      rest(w); w.node.remove(); open.delete(name)
+      rest(w); moves.drop(w); w.node.remove(); open.delete(name)
     }
     const now = open.get(name)
     if (now && shown(now)) { raise(now); enter(now) } else appear(now ?? make(name, about))
@@ -757,15 +780,15 @@ export function desk({ from, focus, quiet, touch, settings, stats, copy, mac }) 
       if (!w) return false
       const wide = document.documentElement.clientWidth, tall = innerHeight
       const ww = w.node.offsetWidth, wh = w.node.offsetHeight, padX = 24, padY = 24
-      if (label === 'Left Half' || label === 'First Third' || label === 'Move Left') place(w, padX, (tall - wh) / 2, true)
-      else if (label === 'Right Half' || label === 'Last Third' || label === 'Move Right') place(w, wide - ww - padX, (tall - wh) / 2, true)
-      else if (label === 'Top Half' || label === 'Move Up') place(w, (wide - ww) / 2, padY, true)
-      else if (label === 'Bottom Half' || label === 'Move Down') place(w, (wide - ww) / 2, tall - wh - padY, true)
-      else if (label === 'Top Left Quarter') place(w, padX, padY, true)
-      else if (label === 'Top Right Quarter') place(w, wide - ww - padX, padY, true)
-      else if (label === 'Bottom Left Quarter') place(w, padX, tall - wh - padY, true)
-      else if (label === 'Bottom Right Quarter') place(w, wide - ww - padX, tall - wh - padY, true)
-      else if (label === 'Center' || label === 'Center Third' || label === 'Maximize' || label === 'Almost Maximize' || label === 'Restore') place(w, (wide - ww) / 2, (tall - wh) / 2, true)
+      if (label === 'Left Half' || label === 'First Third' || label === 'Move Left') moves.send(w, padX, (tall - wh) / 2)
+      else if (label === 'Right Half' || label === 'Last Third' || label === 'Move Right') moves.send(w, wide - ww - padX, (tall - wh) / 2)
+      else if (label === 'Top Half' || label === 'Move Up') moves.send(w, (wide - ww) / 2, padY)
+      else if (label === 'Bottom Half' || label === 'Move Down') moves.send(w, (wide - ww) / 2, tall - wh - padY)
+      else if (label === 'Top Left Quarter') moves.send(w, padX, padY)
+      else if (label === 'Top Right Quarter') moves.send(w, wide - ww - padX, padY)
+      else if (label === 'Bottom Left Quarter') moves.send(w, padX, tall - wh - padY)
+      else if (label === 'Bottom Right Quarter') moves.send(w, wide - ww - padX, tall - wh - padY)
+      else if (label === 'Center' || label === 'Center Third' || label === 'Maximize' || label === 'Almost Maximize' || label === 'Restore') moves.send(w, (wide - ww) / 2, (tall - wh) / 2)
       else return false
       return true
     },

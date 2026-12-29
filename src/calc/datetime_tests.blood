@@ -413,3 +413,15 @@ test "dt_timestamp_answer uses floor division for negative epoch milliseconds" {
     assert dt_timestamp_answer(1000, true, 0, 0) is .Some(DateTimeAnswer { title: "Thu Jan 1, 1970 00:00:01", copy_text: "1970-01-01T00:00:01Z", .. })
     assert dtt_at("1969-12-31T23:59:59.500Z", 0, 0).copy_text == "1969-12-31T23:59:59.500Z"
 }
+
+test "Vancouver stays on permanent UTC-7 year-round while Seattle follows US DST" {
+    let dec_2026: i64 = days_from_civil(2026, 12, 28) * DT_DAY_S + 12 * 3600
+    assert dtt_at("time in vancouver", dec_2026, 0).subtitle == "Vancouver (UTC-7)  ·  7h behind"
+    assert dtt_at("time in vancouver", dec_2026, 0).title == "5:00 AM  ·  Mon Dec 28"
+    let to_utc = dtt_at("12pm vancouver to utc", dec_2026, 0)
+    assert to_utc.title == "7:00 PM UTC" && to_utc.copy_text == "7:00 PM UTC"
+    let from_utc = dtt_at("12pm utc to vancouver", dec_2026, 0)
+    assert from_utc.title == "5:00 AM Vancouver" && from_utc.copy_text == "5:00 AM Vancouver"
+    assert dtt_at("12pm seattle to utc", dec_2026, 0).title == "8:00 PM UTC"
+    assert dtt_at("time in vancouver", DTT_SUMMER, 0).subtitle == "Vancouver (UTC-7)  ·  7h behind"
+}

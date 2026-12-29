@@ -61,7 +61,8 @@ static void wl_kbd_mods(void *data, struct wl_keyboard *k, uint32_t ser, uint32_
 }
 static void wl_kbd_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay) {
     (void)k; LinuxShell *s = (LinuxShell *)d;
-    s->rep_rate_hz = rate > 0 ? rate : 30;
+    // Per wl_keyboard::repeat_info, rate == 0 explicitly disables key repeat.
+    s->rep_rate_hz = rate >= 0 ? rate : 0;
     s->rep_delay_ms = delay > 0 ? delay : 350;
 }
 static const struct wl_keyboard_listener kbd_l = {
@@ -219,7 +220,7 @@ static bool wayland_wait_configured(LinuxShell *s, int timeout_ms) {
             break;
         }
     }
-    return true;
+    return s->configured;
 }
 
 static bool wayland_create_window(LinuxShell *s) {
@@ -235,7 +236,7 @@ static bool wayland_create_window(LinuxShell *s) {
     s->configured = false;
     s->wl_surf = wl_compositor_create_surface(s->wl_comp);
     if (!s->wl_surf) return false;
-    if (sc_i > 1) wl_surface_set_buffer_scale(s->wl_surf, sc_i);
+    if (sc_i > 1 && wl_surface_get_version(s->wl_surf) >= 3) wl_surface_set_buffer_scale(s->wl_surf, sc_i);
     s->xdg_surf = xdg_wm_base_get_xdg_surface(s->xdg_base, s->wl_surf);
     if (!s->xdg_surf) { wayland_destroy_window(s); return false; }
     xdg_surface_add_listener(s->xdg_surf, &xdg_surf_l, s);
@@ -247,7 +248,7 @@ static bool wayland_create_window(LinuxShell *s) {
     xdg_toplevel_set_min_size(s->xdg_top, phys_w, phys_h);
     xdg_toplevel_set_max_size(s->xdg_top, phys_w, phys_h);
     wl_surface_commit(s->wl_surf);
-    if (!wayland_wait_configured(s, 250)) {
+    if (!wayland_wait_configured(s, 1000)) {
         wayland_destroy_window(s);
         return false;
     }
@@ -299,7 +300,7 @@ bool sb_sh_try_wayland(LinuxShell *s) {
     const char *env_sc = getenv("SWITCHBLADE_SCALE");
     int sc_i = env_sc ? (int)gui2_parse_i64(env_sc, NULL) : s->wl_out_scale;
     if (sc_i < 1) sc_i = 1;
-    if (sc_i > 3) sc_i = 3;
+    if (sc_i > 4) sc_i = 4;
     s->base_scale = (float)sc_i;
     s->scale = s->base_scale * (s->ui_scale > 0.0f ? s->ui_scale : 1.0f);
 
@@ -307,7 +308,8 @@ bool sb_sh_try_wayland(LinuxShell *s) {
         wayland_cleanup(s);
         return false;
     }
-    Gui2LinuxSurfaceDesc sd = { .kind = GUI2_LINUX_SURFACE_WAYLAND, .display_or_conn = s->wl_dpy, .wl_surface = s->wl_surf };
+    uint32_t bs = (sc_i > 1 && wl_surface_get_version(s->wl_surf) >= 3) ? (uint32_t)sc_i : 1u;
+    Gui2LinuxSurfaceDesc sd = { .kind = GUI2_LINUX_SURFACE_WAYLAND, .display_or_conn = s->wl_dpy, .wl_surface = s->wl_surf, .buffer_scale = bs };
     s->gpu = gui2_linux_gpu_create(&sd, s->w_pt, s->h_pt, s->scale, s->light_mode);
     if (!s->gpu) {
         wayland_cleanup(s);
@@ -354,18 +356,44 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     const char *env_sc = getenv("SWITCHBLADE_SCALE");
     int sc_i = env_sc ? (int)gui2_parse_i64(env_sc, NULL) : 1;
     if (sc_i < 1) sc_i = 1;
-    if (sc_i > 3) sc_i = 3;
+    if (sc_i > 4) sc_i = 4;
     s->base_scale = (float)sc_i;
     s->scale = s->base_scale * (s->ui_scale > 0.0f ? s->ui_scale : 1.0f);
-
-    s->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    s->xkb_map = xkb_keymap_new_from_names(s->xkb_ctx, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
-    if (s->xkb_map) s->xkb_st = xkb_state_new(s->xkb_map);
 
     const xcb_setup_t *setup = xcb_get_setup(s->xcb_conn);
     xcb_screen_iterator_t it = xcb_setup_roots_iterator(setup);
     for (int i = 0; i < scr_num; i++) xcb_screen_next(&it);
     xcb_screen_t *scr = it.data;
+    s->xcb_root = scr->root;
+
+    // Read the X server's _XKB_RULES_NAMES root property so non-US/multi-layout sessions
+    // match the active keyboard layout without adding an extra shared-library dependency.
+    s->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    xcb_atom_t xkb_atom = xcb_intern(s->xcb_conn, "_XKB_RULES_NAMES");
+    xcb_get_property_reply_t *xkb_rep = NULL;
+    struct xkb_rule_names rnames = { 0 };
+    if (xkb_atom != XCB_ATOM_NONE) {
+        xcb_get_property_cookie_t ck = xcb_get_property(s->xcb_conn, 0, scr->root, xkb_atom, XCB_ATOM_STRING, 0, 1024);
+        xkb_rep = xcb_get_property_reply(s->xcb_conn, ck, NULL);
+        if (xkb_rep && xkb_rep->format == 8) {
+            const char *p = (const char *)xcb_get_property_value(xkb_rep);
+            int rem = xcb_get_property_value_length(xkb_rep);
+            const char *fields[5] = { 0 };
+            for (int fi = 0; fi < 5 && rem > 0; fi++) {
+                const char *nul = (const char *)memchr(p, '\0', (size_t)rem);
+                if (!nul) break;
+                if (p[0]) fields[fi] = p;
+                int step = (int)(nul - p) + 1;
+                p += step; rem -= step;
+            }
+            rnames.rules = fields[0]; rnames.model = fields[1]; rnames.layout = fields[2];
+            rnames.variant = fields[3]; rnames.options = fields[4];
+        }
+    }
+    if (rnames.layout) s->xkb_map = xkb_keymap_new_from_names(s->xkb_ctx, &rnames, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    if (!s->xkb_map) s->xkb_map = xkb_keymap_new_from_names(s->xkb_ctx, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    free(xkb_rep);
+    if (s->xkb_map) s->xkb_st = xkb_state_new(s->xkb_map);
 
     uint16_t pw = (uint16_t)roundf((float)s->w_pt * s->scale);
     uint16_t ph = (uint16_t)roundf((float)s->h_pt * s->scale);
@@ -381,7 +409,7 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     uint32_t ev_mask = XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY |
                        XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_BUTTON_PRESS |
                        XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION |
-                       XCB_EVENT_MASK_FOCUS_CHANGE;
+                       XCB_EVENT_MASK_BUTTON_MOTION | XCB_EVENT_MASK_FOCUS_CHANGE;
 
     if (argb_vis != 0) {
         depth = 32;
@@ -451,6 +479,14 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     uint32_t blur_rect[4] = { 0, 0, pw, ph };
     xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, kde_blur, XCB_ATOM_CARDINAL, 32, 4, blur_rect);
 
+    // ICCCM WM_NORMAL_HINTS (18 uint32s): PMinSize (16) | PMaxSize (32) keeps the panel fixed-size.
+    uint32_t size_hints[18] = { 0 };
+    size_hints[0] = (1u << 4) | (1u << 5);
+    size_hints[5] = pw; size_hints[6] = ph;
+    size_hints[7] = pw; size_hints[8] = ph;
+    xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, size_hints);
+
+    s->xcb_net_active = xcb_intern(s->xcb_conn, "_NET_ACTIVE_WINDOW");
     s->xcb_wm_protocols = xcb_intern(s->xcb_conn, "WM_PROTOCOLS");
     s->xcb_wm_delete = xcb_intern(s->xcb_conn, "WM_DELETE_WINDOW");
     xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, s->xcb_wm_protocols, XCB_ATOM_ATOM, 32, 1, &s->xcb_wm_delete);
@@ -491,16 +527,27 @@ static void pump_xcb_events(LinuxShell *s) {
                 if (s->daemon_mode) sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_BLUR, .t_ns = sb_sh_mono_ns() });
                 else sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_QUIT, .t_ns = sb_sh_mono_ns() });
             }
+        } else if (rt == XCB_MAP_NOTIFY) {
+            if (s->visible) {
+                xcb_set_input_focus(s->xcb_conn, XCB_INPUT_FOCUS_POINTER_ROOT, s->xcb_win, XCB_CURRENT_TIME);
+                xcb_flush(s->xcb_conn);
+            }
+        } else if (rt == XCB_FOCUS_IN) {
+            sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_FOCUS, .t_ns = sb_sh_mono_ns() });
         } else if (rt == XCB_FOCUS_OUT) {
-            if (s->daemon_mode && s->visible && (sb_sh_mono_ns() - s->shown_at_ns) > 250000000uLL) {
+            xcb_focus_out_event_t *fo = (xcb_focus_out_event_t *)ev;
+            bool real_blur = (fo->mode == XCB_NOTIFY_MODE_NORMAL || fo->mode == XCB_NOTIFY_MODE_WHILE_GRABBED) &&
+                             fo->detail != XCB_NOTIFY_DETAIL_INFERIOR && fo->detail != XCB_NOTIFY_DETAIL_POINTER;
+            if (real_blur && s->daemon_mode && s->visible && (sb_sh_mono_ns() - s->shown_at_ns) > 250000000uLL) {
                 sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_BLUR, .t_ns = sb_sh_mono_ns() });
             }
         } else if (rt == XCB_KEY_PRESS) {
             xcb_key_press_event_t *kp = (xcb_key_press_event_t *)ev;
             if (s->xkb_st) {
                 uint32_t mask = kp->state & 0xFFu;
-                uint32_t locked = mask & (uint32_t)XCB_MOD_MASK_LOCK;
-                xkb_state_update_mask(s->xkb_st, mask & ~locked, 0, locked, 0, 0, 0);
+                uint32_t locked = mask & (uint32_t)(XCB_MOD_MASK_LOCK | XCB_MOD_MASK_2);
+                uint32_t group = ((uint32_t)kp->state >> 13) & 3u;
+                xkb_state_update_mask(s->xkb_st, mask & ~locked, 0, locked, 0, 0, group);
                 sb_sh_push_xkb_key(s, kp->detail, xcb_state_to_mods(kp->state), true);
             }
         } else if (rt == XCB_MOTION_NOTIFY) {
@@ -525,14 +572,28 @@ static void pump_xcb_events(LinuxShell *s) {
 bool sb_sh_display_show(LinuxShell *s) {
     if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) {
         if (!wayland_create_window(s)) return false;
-        Gui2LinuxSurfaceDesc sd = { .kind = GUI2_LINUX_SURFACE_WAYLAND, .display_or_conn = s->wl_dpy, .wl_surface = s->wl_surf };
+        int sc_i = (int)roundf(s->base_scale > 0.0f ? s->base_scale : 1.0f);
+        uint32_t bs = (sc_i > 1 && wl_surface_get_version(s->wl_surf) >= 3) ? (uint32_t)sc_i : 1u;
+        Gui2LinuxSurfaceDesc sd = { .kind = GUI2_LINUX_SURFACE_WAYLAND, .display_or_conn = s->wl_dpy, .wl_surface = s->wl_surf, .buffer_scale = bs };
         bool ready = gui2_linux_gpu_rebind_surface(s->gpu, &sd, s->w_pt, s->h_pt, s->scale);
         if (!ready) wayland_destroy_window(s);
         return ready;
     }
     if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn) {
+        if (s->gpu) gui2_linux_gpu_resize(s->gpu, s->w_pt, s->h_pt, s->scale);
         xcb_map_window(s->xcb_conn, s->xcb_win);
-        xcb_set_input_focus(s->xcb_conn, XCB_INPUT_FOCUS_POINTER_ROOT, s->xcb_win, XCB_CURRENT_TIME);
+        if (s->xcb_net_active != XCB_ATOM_NONE && s->xcb_root) {
+            xcb_client_message_event_t cm = { 0 };
+            cm.response_type = XCB_CLIENT_MESSAGE;
+            cm.format = 32;
+            cm.window = s->xcb_win;
+            cm.type = s->xcb_net_active;
+            cm.data.data32[0] = 2u; // source indication: pager/launcher
+            cm.data.data32[1] = XCB_CURRENT_TIME;
+            xcb_send_event(s->xcb_conn, 0, s->xcb_root,
+                           XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+                           (const char *)&cm);
+        }
         xcb_flush(s->xcb_conn);
         return true;
     }
@@ -555,6 +616,11 @@ void sb_sh_display_apply_scale(LinuxShell *s) {
             (uint32_t)lroundf((float)s->h_pt * s->scale),
         };
         if (vals[0] >= 16u && vals[1] >= 16u) {
+            uint32_t size_hints[18] = { 0 };
+            size_hints[0] = (1u << 4) | (1u << 5);
+            size_hints[5] = vals[0]; size_hints[6] = vals[1];
+            size_hints[7] = vals[0]; size_hints[8] = vals[1];
+            xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, size_hints);
             xcb_configure_window(s->xcb_conn, s->xcb_win, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, vals);
             xcb_flush(s->xcb_conn);
         }

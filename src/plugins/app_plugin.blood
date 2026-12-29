@@ -308,7 +308,7 @@ priv fn app_plugin_spawn_bytes(
             st.live.plugin.inst = .Some(move inst)
             app_plugin_apply_outcome(mut st, host, outcome, now_ns, 0)
             if no_view {
-                if app_plugin_in_flight(st) == 0 {
+                if app_plugin_no_view_idle(st) {
                     app_plugin_close(mut st, host)
                 }
                 return ()
@@ -340,6 +340,14 @@ priv fn app_plugin_in_flight(st: LauncherState) -> u64 {
         .Some(inst) => inst.in_flight_count()
         .None => 0
     }
+}
+
+/// True when a `no_view` plugin has no in-flight HTTP, pending yield, or scheduled timer left.
+priv fn app_plugin_no_view_idle(st: LauncherState) -> bool {
+    st.live.plugin.no_view
+        && app_plugin_in_flight(st) == 0
+        && !st.live.plugin.yield_pending
+        && st.live.plugin.next_timer_ms is .None
 }
 
 priv fn app_plugin_persist_store(mut st: LauncherState, is_secrets: bool) needs { Store } {
@@ -593,7 +601,7 @@ priv fn app_plugin_on_http(
     if st.live.plugin.inst is .None { return () }
     let msg = plugin_http_event_to_abi(plugin_req_id, ev)
     app_plugin_send_event(mut st, host, msg, now_ns)
-    if st.live.plugin.no_view && app_plugin_in_flight(st) == 0 {
+    if app_plugin_no_view_idle(st) {
         app_plugin_close(mut st, host)
     }
 }
@@ -731,17 +739,21 @@ priv fn app_plugin_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) ne
         if st.live.plugin.inst is .None { return () }
     }
     let mono_ms = now_ns / 1_000_000
-    let .Some(next_ms) = st.live.plugin.next_timer_ms else { return () }
-    if mono_ms < next_ms { return () }
-    let taken = std.mem.replace(mut st.live.plugin.inst, Option<plugin.host.PluginInstance>.None)
-    let .Some(inst) = taken else { return () }
-    let due = inst.drain_due_timers(mono_ms)
-    st.live.plugin.next_timer_ms = inst.next_timer_ms()
-    st.live.plugin.inst = .Some(move inst)
-    let now_ms: i64 = now_epoch_s() * 1000
-    for (id, dt_ms) in due {
-        if st.live.plugin.inst is .None { break () }
-        app_plugin_send_event(mut st, host, .Tick { id, now_ms, mono_ms, dt_ms }, now_ns)
+    if st.live.plugin.next_timer_ms is .Some(next_ms) && mono_ms >= next_ms {
+        let taken = std.mem.replace(mut st.live.plugin.inst, Option<plugin.host.PluginInstance>.None)
+        if taken is .Some(inst) {
+            let due = inst.drain_due_timers(mono_ms)
+            st.live.plugin.next_timer_ms = inst.next_timer_ms()
+            st.live.plugin.inst = .Some(move inst)
+            let now_ms: i64 = now_epoch_s() * 1000
+            for (id, dt_ms) in due {
+                if st.live.plugin.inst is .None { break () }
+                app_plugin_send_event(mut st, host, .Tick { id, now_ms, mono_ms, dt_ms }, now_ns)
+            }
+        }
+    }
+    if st.live.plugin.inst is .Some && app_plugin_no_view_idle(st) {
+        app_plugin_close(mut st, host)
     }
 }
 

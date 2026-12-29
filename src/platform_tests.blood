@@ -646,3 +646,12 @@ test "keycap labels strip trailing plus, translate Windows keys, and order Windo
     let mac_order = view_order_keycaps(false, ["⌥", "⌘", "⌫"])
     assert mac_order[0] == "⌥" && mac_order[1] == "⌘" && mac_order[2] == "⌫"
 }
+
+test "Linux omits macOS System Settings panes and maps Shift keycap" {
+    assert settings_panes_for(Platform.Linux).len() == 0
+    assert settings_panes_for(Platform.MacOS).len() > 0
+    assert view_key_label(true, "⌘") == "Ctrl"
+    assert view_key_label(true, "⌥") == "Alt"
+    assert view_key_label(true, "⇧") == "Shift"
+    assert view_key_label(false, "⇧") == "⇧"
+}

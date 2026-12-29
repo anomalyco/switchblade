@@ -2,6 +2,7 @@
 namespace switchblade
 
 priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: CliOptions, pref: SummonHotkey, spotlight_active: bool) -> (bool, str) needs { Input } {
+    if platform.is_linux() { return (false, "Compositor (bind switchblade --show)") }
     let windows = platform.is_windows()
     let preferred = startup_summon_pref(platform, pref)
     let want_cmd = startup_wants_cmd_space(opts.cli_hotkey, preferred, spotlight_active)

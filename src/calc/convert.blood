@@ -208,7 +208,7 @@ priv fn conv_parse_token(s: str, at: u64) -> Option<ConvToken> {
     Option<ConvToken>.Some(ConvToken { text: s[start..i].clone(), end: i })
 }
 
-/// Where the target unit starts, for "to", "in", "as", "into", "->" and "=".
+/// Where the target unit starts, for "to", "in", "as", "into", "->", "→" and "=".
 priv fn conv_sep_end(s: str, at: u64) -> Option<u64> {
     if at >= s.len() {
         return Option<u64>.None
@@ -219,6 +219,9 @@ priv fn conv_sep_end(s: str, at: u64) -> Option<u64> {
     }
     if b == '-' && at + 1 < s.len() && s.byte(at + 1) == '>' {
         return Option<u64>.Some(at + 2)
+    }
+    if b == 0xE2 && at + 2 < s.len() && s.byte(at + 1) == 0x86 && s.byte(at + 2) == 0x92 {
+        return Option<u64>.Some(at + 3)
     }
     let token = conv_parse_token(s, at) ?? return Option<u64>.None
     if token.text != "to" && token.text != "in" && token.text != "as" && token.text != "into" {
@@ -404,7 +407,7 @@ priv fn conv_counterpart(u: ConvUnit, value: f64, rates: RateTable) -> Option<Co
         "g" => conv_match("oz")
         "oz" => conv_match("g")
         "mL" => conv_match("floz")
-        "floz" => conv_match("ml")
+        "fl oz" => conv_match("ml")
         "tsp" | "tbsp" => conv_match("ml")
         "L" => conv_match("gal")
         "gal" => conv_match("l")

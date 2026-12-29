@@ -493,7 +493,8 @@ priv fn sched_parse_tz_col(s: str) -> Option<i64> {
 pub fn ScheduleState.parse_tsv(mut sc: ScheduleState, raw: str, now_s: i64) {
     let evs: Vec<ScheduleEvent> = []
     let st = ScheduleStatus.Ready
-    for line in std.text.split(raw, "\n") {
+    for raw_line in std.text.split(raw, "\n") {
+        let line = strip_cr(raw_line)
         if line.len() == 0 { continue }
         let cols: Vec<str> = std.text.split(line, "\t")
         if cols.len() >= 2 && cols[0] == "STATUS" {

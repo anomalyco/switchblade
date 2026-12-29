@@ -477,3 +477,24 @@ test "schedule footer hides the Open hint while Calendar is loading" {
     }
     assert !vs_stale.footer_hits.any(|h: FooterHit| -> bool { h.label == "Open" })
 }
+
+test "schedule TSV strips trailing CR on CRLF status and event rows" {
+    let now: i64 = 1795626000
+    let sc = ScheduleState.new()
+    ScheduleState.parse_tsv(mut sc, "STATUS\tunavailable\r\n", now)
+    assert sc.status is ScheduleStatus.Unavailable
+    ScheduleState.parse_tsv(mut sc, "STATUS\tprompt\r\n", now)
+    assert sc.status is ScheduleStatus.NeedsPermission
+    ScheduleState.parse_tsv(mut sc, "STATUS\tdenied\r\n", now)
+    assert sc.status is ScheduleStatus.Denied
+
+    let t0 = now + 600
+    let t1 = now + 1800
+    let raw = "STATUS\tok\r\nEV\t$t0\t$t1\t0\t0\t0\t0\tWork\tSync\t\t\thttps://meet.google.com/abc-defg-hij\r\nEV\t$t0\t$t1\t0\t0\t0\t0\tWork\tTZ Sync\t\t\t\t336699\t-18000\t-14400\r\n"
+    ScheduleState.parse_tsv(mut sc, raw, now)
+    assert sc.status is ScheduleStatus.Ready
+    assert sc.events.len() == 2
+    assert sc.events[0].notes == "https://meet.google.com/abc-defg-hij"
+    assert sc.events[0].video_url == "https://meet.google.com/abc-defg-hij"
+    assert sc.events[1].has_tz_offset && sc.events[1].tz_offset_s == -18000 && sc.events[1].end_tz_offset_s == -14400
+}

@@ -491,7 +491,8 @@ static uint64_t wm_hypr_apply(uint64_t addr, float x, float y, float w, float h,
                      ";dispatch movewindowpixel exact %d %d,address:0x%" PRIx64,
                      addr, wm_round(w), wm_round(h), addr, wm_round(x), wm_round(y), addr);
     } else if (op == WM_OP_EXIT_FS || op == WM_OP_ENTER_FS) {
-        n = snprintf(cmd, sizeof(cmd), "[[BATCH]]dispatch focuswindow address:0x%" PRIx64 ";dispatch fullscreen 0", addr);
+        int fs_state = (op == WM_OP_ENTER_FS) ? 2 : 0;
+        n = snprintf(cmd, sizeof(cmd), "[[BATCH]]dispatch focuswindow address:0x%" PRIx64 ";dispatch fullscreenstate %d %d", addr, fs_state, fs_state);
     }
     if (n <= 0 || (size_t)n >= sizeof(cmd)) return 0;
     char reply[256];

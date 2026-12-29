@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -146,6 +147,87 @@ int main(void) {
     printf("preview png bytes: text=%lu image=%lu folder=%lu exe=%lu\n",
            (unsigned long)text_size, (unsigned long)image_size,
            (unsigned long)folder_size, (unsigned long)exe_size);
+
+    // ---- UTF-8 tail trimming, BOM-only, and 256 KB boundary truncation ----
+    {
+        const uint8_t ascii[] = "hello";
+        assert(sbp_utf8_trim_incomplete_tail(ascii, 5u) == 5u);
+        const uint8_t full2[] = { 'a', 0xC3u, 0xA9u }; // "aé"
+        assert(sbp_utf8_trim_incomplete_tail(full2, 3u) == 3u);
+        assert(sbp_utf8_trim_incomplete_tail(full2, 2u) == 1u);
+        const uint8_t full3[] = { 'a', 0xE2u, 0x80u, 0x94u }; // "a—"
+        assert(sbp_utf8_trim_incomplete_tail(full3, 4u) == 4u);
+        assert(sbp_utf8_trim_incomplete_tail(full3, 3u) == 1u);
+        assert(sbp_utf8_trim_incomplete_tail(full3, 2u) == 1u);
+        const uint8_t full4[] = { 'a', 0xF0u, 0x9Fu, 0x94u, 0xA5u }; // "a🔥"
+        assert(sbp_utf8_trim_incomplete_tail(full4, 5u) == 5u);
+        assert(sbp_utf8_trim_incomplete_tail(full4, 4u) == 1u);
+        assert(sbp_utf8_trim_incomplete_tail(full4, 3u) == 1u);
+        assert(sbp_utf8_trim_incomplete_tail(full4, 2u) == 1u);
+    }
+
+    wchar_t bom_path[MAX_PATH];
+    join_path(bom_path, MAX_PATH, dir, L"preview-bom-only.txt");
+    static const uint8_t bom_only[3] = { 0xEFu, 0xBBu, 0xBFu };
+    assert(write_all(bom_path, bom_only, 3u));
+    uint8_t bom_u8[1024]; uint64_t bom_len = 0; utf8_of(bom_path, bom_u8, sizeof(bom_u8), &bom_len);
+    wchar_t bom_png[MAX_PATH]; join_path(bom_png, MAX_PATH, dir, L"render-bom.png");
+    uint8_t bom_out[1024]; uint64_t bom_out_len = 0; utf8_of(bom_png, bom_out, sizeof(bom_out), &bom_out_len);
+    assert(switchblade_win_preview_render_offscreen(bom_u8, bom_len, bom_out, bom_out_len, 900, 680) == 1);
+    DWORD bom_size = 0;
+    assert(file_has_png_prefix(bom_png, &bom_size));
+
+    // 256 KB + 4 bytes with a 4-byte UTF-8 character straddling byte 262144.
+    {
+        const size_t cap = 256u * 1024u;
+        uint8_t *big = (uint8_t *)malloc(cap + 16u);
+        assert(big != NULL);
+        memset(big, 'x', cap + 16u);
+        for (size_t i = 79u; i < cap - 4u; i += 80u) big[i] = '\n';
+        big[cap - 2u] = 0xF0u;
+        big[cap - 1u] = 0x9Fu;
+        big[cap + 0u] = 0x94u;
+        big[cap + 1u] = 0xA5u;
+        wchar_t big_path[MAX_PATH];
+        join_path(big_path, MAX_PATH, dir, L"preview-utf8-split.txt");
+        assert(write_all(big_path, big, (DWORD)(cap + 16u)));
+        free(big);
+        uint8_t big_u8[1024]; uint64_t big_len = 0; utf8_of(big_path, big_u8, sizeof(big_u8), &big_len);
+        wchar_t big_png[MAX_PATH]; join_path(big_png, MAX_PATH, dir, L"render-utf8-split.png");
+        uint8_t big_out[1024]; uint64_t big_out_len = 0; utf8_of(big_png, big_out, sizeof(big_out), &big_out_len);
+        assert(switchblade_win_preview_render_offscreen(big_u8, big_len, big_out, big_out_len, 900, 680) == 1);
+        DWORD big_size = 0;
+        assert(file_has_png_prefix(big_png, &big_size));
+    }
+
+    // Multi-frame .ico (1x1 + 2x2) renders cleanly without error.
+    {
+        uint8_t ico[6 + 16 * 2 + (40 + 4 + 4) + (40 + 16 + 8)];
+        memset(ico, 0, sizeof(ico));
+        ico[2] = 1; ico[4] = 2; // type=ICO, count=2
+        uint32_t off0 = 6u + 32u, sz0 = 40u + 4u + 4u;
+        uint32_t off1 = off0 + sz0, sz1 = 40u + 16u + 8u;
+        ico[6 + 0] = 1; ico[6 + 1] = 1; ico[6 + 4] = 1; ico[6 + 6] = 32;
+        memcpy(ico + 6 + 8, &sz0, 4); memcpy(ico + 6 + 12, &off0, 4);
+        ico[22 + 0] = 2; ico[22 + 1] = 2; ico[22 + 4] = 1; ico[22 + 6] = 32;
+        memcpy(ico + 22 + 8, &sz1, 4); memcpy(ico + 22 + 12, &off1, 4);
+        uint32_t hdr = 40u; int32_t w0 = 1, h0 = 2, w1 = 2, h1 = 4; uint16_t pl = 1, bpp = 32;
+        memcpy(ico + off0, &hdr, 4); memcpy(ico + off0 + 4, &w0, 4); memcpy(ico + off0 + 8, &h0, 4);
+        memcpy(ico + off0 + 12, &pl, 2); memcpy(ico + off0 + 14, &bpp, 2);
+        ico[off0 + 40 + 0] = 0xFF; ico[off0 + 40 + 3] = 0xFF;
+        memcpy(ico + off1, &hdr, 4); memcpy(ico + off1 + 4, &w1, 4); memcpy(ico + off1 + 8, &h1, 4);
+        memcpy(ico + off1 + 12, &pl, 2); memcpy(ico + off1 + 14, &bpp, 2);
+        for (int i = 0; i < 4; i++) { ico[off1 + 40 + i * 4 + 2] = 0xFF; ico[off1 + 40 + i * 4 + 3] = 0xFF; }
+        wchar_t ico_path[MAX_PATH];
+        join_path(ico_path, MAX_PATH, dir, L"preview-multi.ico");
+        assert(write_all(ico_path, ico, (DWORD)sizeof(ico)));
+        uint8_t ico_u8[1024]; uint64_t ico_len = 0; utf8_of(ico_path, ico_u8, sizeof(ico_u8), &ico_len);
+        wchar_t ico_png[MAX_PATH]; join_path(ico_png, MAX_PATH, dir, L"render-ico.png");
+        uint8_t ico_out[1024]; uint64_t ico_out_len = 0; utf8_of(ico_png, ico_out, sizeof(ico_out), &ico_out_len);
+        assert(switchblade_win_preview_render_offscreen(ico_u8, ico_len, ico_out, ico_out_len, 900, 680) == 1);
+        DWORD ico_size = 0;
+        assert(file_has_png_prefix(ico_png, &ico_size));
+    }
 
     // Unsafe paths are rejected before any file is opened.
     wchar_t unsafe[MAX_PATH];

@@ -437,7 +437,7 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
         if ([NSColorPanel sharedColorPanelExists] && [[NSColorPanel sharedColorPanel] isVisible]) return 1uLL;
     }
     if (gui2_sys_schedule_perm_prompt_active() || gui2_notify_perm_prompt_active() || gui2_contacts_perm_prompt_active()) return 1uLL;
-    if (gui2_bluetooth_perm_prompt_active()) return 1uLL;
+    if (gui2_bluetooth_perm_prompt_active() || gui2_tabs_perm_prompt_active()) return 1uLL;
     if (atomic_load(&g_ax_perm_prompt_active)) {
         if (!AXIsProcessTrusted()) return 1uLL;
         atomic_store(&g_ax_perm_prompt_active, false);

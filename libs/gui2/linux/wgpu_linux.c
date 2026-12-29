@@ -169,9 +169,16 @@ static void release_target_resources(Gui2LinuxGpu *g) {
     if (g->target_tex)  { wgpuTextureRelease(g->target_tex); g->target_tex = NULL; }
 }
 
+static float valid_scale(float scale, float fallback) {
+    return (isfinite(scale) && scale >= 0.25f && scale <= 8.0f) ? scale : fallback;
+}
+
 bool sb_wgpu_configure_targets(Gui2LinuxGpu *g) {
-    uint32_t pw = (uint32_t)fmaxf(1.0f, roundf((float)g->width_pt * g->scale));
-    uint32_t ph = (uint32_t)fmaxf(1.0f, roundf((float)g->height_pt * g->scale));
+    // Wayland requires buffer dimensions to be exact multiples of wl_surface buffer_scale.
+    uint32_t bs = (!g->headless && g->buffer_scale > 1u) ? g->buffer_scale : 1u;
+    float log_scale = g->scale / (float)bs;
+    uint32_t pw = (uint32_t)fmaxf(1.0f, roundf((float)g->width_pt * log_scale)) * bs;
+    uint32_t ph = (uint32_t)fmaxf(1.0f, roundf((float)g->height_pt * log_scale)) * bs;
 
     if (!g->headless && g->surface && (!g->surface_configured || g->px_w != pw || g->px_h != ph)) {
         surface_configure(g, pw, ph);
@@ -221,8 +228,9 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     if (!g) return NULL;
     g->width_pt = width_pt > 0 ? width_pt : 750;
     g->height_pt = height_pt > 0 ? height_pt : 460;
-    g->scale = scale >= 1.0f ? scale : 2.0f;
+    g->scale = valid_scale(scale, 2.0f);
     g->headless = (!surf || surf->kind == GUI2_LINUX_SURFACE_HEADLESS);
+    g->buffer_scale = (!g->headless && surf && surf->buffer_scale > 1u) ? surf->buffer_scale : 1u;
     g->light_bg = light_bg;
     g->target_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
 
@@ -230,7 +238,10 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     g->instance = wgpuCreateInstance(&idesc);
     if (!g->instance) { free(g); return NULL; }
 
-    if (!g->headless) g->surface = create_surface(g->instance, surf);
+    if (!g->headless) {
+        g->surface = create_surface(g->instance, surf);
+        if (!g->surface) { gui2_linux_gpu_destroy(g); return NULL; }
+    }
 
     WGPURequestAdapterOptions aopts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
     aopts.backendType = WGPUBackendType_Vulkan;
@@ -240,7 +251,17 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     aci.mode = WGPUCallbackMode_AllowSpontaneous;
     aci.callback = on_adapter; aci.userdata1 = &aw;
     wgpuInstanceRequestAdapter(g->instance, &aopts, aci);
-    if (!aw.adapter) { gui2_linux_gpu_destroy(g); return NULL; }
+    if (!aw.adapter) {
+        // Fall back to any available backend (e.g. OpenGL ES) on systems without a Vulkan ICD.
+        aopts.backendType = WGPUBackendType_Undefined;
+        aw = (AdapterWait){ 0 };
+        wgpuInstanceRequestAdapter(g->instance, &aopts, aci);
+    }
+    if (!aw.adapter) {
+        fprintf(stderr, "switchblade: no Vulkan or OpenGL adapter found; install a Vulkan driver (e.g. mesa-vulkan-drivers)\n");
+        gui2_linux_gpu_destroy(g);
+        return NULL;
+    }
     g->adapter = aw.adapter;
     if (!g->headless && g->surface) surface_pick_caps(g->surface, g->adapter, &g->target_fmt, NULL);
 
@@ -388,8 +409,9 @@ bool gui2_linux_gpu_rebind_surface(Gui2LinuxGpu *g, const Gui2LinuxSurfaceDesc *
     g->surface_configured = false;
     if (width_pt > 0) g->width_pt = width_pt;
     if (height_pt > 0) g->height_pt = height_pt;
-    if (scale >= 1.0f) g->scale = scale;
+    g->scale = valid_scale(scale, g->scale);
     if (!sd || sd->kind == GUI2_LINUX_SURFACE_HEADLESS) return true;
+    g->buffer_scale = sd->buffer_scale > 1u ? sd->buffer_scale : 1u;
     g->surface = create_surface(g->instance, sd);
     if (!g->surface) return false;
     return sb_wgpu_configure_targets(g);
@@ -409,7 +431,7 @@ void gui2_linux_gpu_resize(Gui2LinuxGpu *g, uint32_t width_pt, uint32_t height_p
     if (!g) return;
     g->width_pt = width_pt > 0 ? width_pt : g->width_pt;
     g->height_pt = height_pt > 0 ? height_pt : g->height_pt;
-    g->scale = scale >= 1.0f ? scale : g->scale;
+    g->scale = valid_scale(scale, g->scale);
     sb_wgpu_configure_targets(g);
 }
 

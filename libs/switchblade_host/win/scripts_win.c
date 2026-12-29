@@ -25,7 +25,12 @@
 #include <afunix.h>
 #include <aclapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <exdisp.h>
+#include <servprov.h>
 #include <winioctl.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
 #include <objbase.h>
 #include <oleauto.h>
 
@@ -1676,53 +1681,390 @@ uint64_t switchblade_mac_ext_run_argv(
 }
 
 // ---------------------------------------------------------------------------
-// Color picker (GDI screen pixel)
+// Color picker (frozen virtual-screen overlay + zoomed magnifier loupe)
 // ---------------------------------------------------------------------------
+#define WB_LOUPE_CELLS   11
+#define WB_LOUPE_ZOOM    10
+#define WB_LOUPE_SIZE    (WB_LOUPE_CELLS * WB_LOUPE_ZOOM)
+#define WB_LOUPE_PAD     2
+#define WB_LOUPE_GAP     6
+#define WB_LOUPE_PILL_H  24
+#define WB_LOUPE_OFFSET  18
+#define WB_LOUPE_BOX_W   (WB_LOUPE_SIZE + WB_LOUPE_PAD * 2)
+#define WB_LOUPE_BOX_H   (WB_LOUPE_SIZE + WB_LOUPE_PAD * 2 + WB_LOUPE_GAP + WB_LOUPE_PILL_H)
+
+static volatile LONG g_color_picker_busy = 0;
+
 typedef struct {
     uint64_t host;
 } WbColorJob;
+
+typedef struct {
+    int vx, vy, vw, vh;
+    int cx, cy;
+    RECT loupe_rect;
+    const uint8_t *bits;
+    HDC cap_dc;
+    HDC loupe_dc;
+    HFONT font;
+    uint32_t picked_rgb;
+    bool shown;
+    bool pressing;
+    bool accepted;
+    bool done;
+} WbColorPick;
+
+// Sample a top-down 32-bit BGRA DIBSection as packed 0x00RRGGBB, clamping to bounds.
+static uint32_t wb_color_sample_bgra(const uint8_t *bits, int w, int h, int x, int y) {
+    if (!bits || w <= 0 || h <= 0) return 0u;
+    if (x < 0) x = 0;
+    else if (x >= w) x = w - 1;
+    if (y < 0) y = 0;
+    else if (y >= h) y = h - 1;
+    const uint8_t *px = bits + (((size_t)y * (size_t)w + (size_t)x) * 4u);
+    return ((uint32_t)px[2] << 16) | ((uint32_t)px[1] << 8) | (uint32_t)px[0];
+}
+
+// Position the loupe + hex pill beside the cursor, flipping away from virtual-screen edges.
+static RECT wb_color_loupe_rect(int cx, int cy, int vw, int vh) {
+    int x = cx + WB_LOUPE_OFFSET;
+    if (x + WB_LOUPE_BOX_W > vw) x = cx - WB_LOUPE_OFFSET - WB_LOUPE_BOX_W;
+    int y = cy + WB_LOUPE_OFFSET;
+    if (y + WB_LOUPE_BOX_H > vh) y = cy - WB_LOUPE_OFFSET - WB_LOUPE_BOX_H;
+    int max_x = vw > WB_LOUPE_BOX_W ? vw - WB_LOUPE_BOX_W : 0;
+    int max_y = vh > WB_LOUPE_BOX_H ? vh - WB_LOUPE_BOX_H : 0;
+    if (x < 0) x = 0;
+    else if (x > max_x) x = max_x;
+    if (y < 0) y = 0;
+    else if (y > max_y) y = max_y;
+    RECT r = { x, y, x + WB_LOUPE_BOX_W, y + WB_LOUPE_BOX_H };
+    return r;
+}
+
+static void wb_color_format_hex(uint32_t rgb, wchar_t out[8]) {
+    static const wchar_t hex[] = L"0123456789ABCDEF";
+    out[0] = L'#';
+    out[1] = hex[(rgb >> 20) & 0xFu];
+    out[2] = hex[(rgb >> 16) & 0xFu];
+    out[3] = hex[(rgb >> 12) & 0xFu];
+    out[4] = hex[(rgb >> 8) & 0xFu];
+    out[5] = hex[(rgb >> 4) & 0xFu];
+    out[6] = hex[rgb & 0xFu];
+    out[7] = L'\0';
+}
+
+static void wb_color_fill_rect(HDC dc, const RECT *r, COLORREF c) {
+    SetBkColor(dc, c);
+    (void)ExtTextOutW(dc, 0, 0, ETO_OPAQUE, r, NULL, 0u, NULL);
+}
+
+static void wb_color_render_loupe(const WbColorPick *p, RECT lr) {
+    HDC dc = p->loupe_dc;
+    (void)BitBlt(dc, 0, 0, WB_LOUPE_BOX_W, WB_LOUPE_BOX_H, p->cap_dc, lr.left, lr.top, SRCCOPY);
+
+    // Outer dark border + inner white border around the 11x11 zoomed grid.
+    RECT outer = { 0, 0, WB_LOUPE_BOX_W, WB_LOUPE_BOX_W };
+    RECT inner = { 1, 1, WB_LOUPE_BOX_W - 1, WB_LOUPE_BOX_W - 1 };
+    wb_color_fill_rect(dc, &outer, RGB(24, 24, 27));
+    wb_color_fill_rect(dc, &inner, RGB(255, 255, 255));
+
+    int half = WB_LOUPE_CELLS / 2;
+    for (int gy = 0; gy < WB_LOUPE_CELLS; gy++) {
+        for (int gx = 0; gx < WB_LOUPE_CELLS; gx++) {
+            uint32_t rgb = wb_color_sample_bgra(p->bits, p->vw, p->vh,
+                                                p->cx + (gx - half), p->cy + (gy - half));
+            RECT cell = {
+                WB_LOUPE_PAD + gx * WB_LOUPE_ZOOM,
+                WB_LOUPE_PAD + gy * WB_LOUPE_ZOOM,
+                WB_LOUPE_PAD + (gx + 1) * WB_LOUPE_ZOOM,
+                WB_LOUPE_PAD + (gy + 1) * WB_LOUPE_ZOOM,
+            };
+            COLORREF c = RGB((rgb >> 16) & 0xFFu, (rgb >> 8) & 0xFFu, rgb & 0xFFu);
+            wb_color_fill_rect(dc, &cell, c);
+        }
+    }
+
+    // Double-ring crosshair around the center pixel so it reads on light and dark surfaces.
+    int c0 = WB_LOUPE_PAD + half * WB_LOUPE_ZOOM;
+    RECT ring_out = { c0 - 1, c0 - 1, c0 + WB_LOUPE_ZOOM + 1, c0 + WB_LOUPE_ZOOM + 1 };
+    RECT ring_in = { c0, c0, c0 + WB_LOUPE_ZOOM, c0 + WB_LOUPE_ZOOM };
+    (void)FrameRect(dc, &ring_out, (HBRUSH)GetStockObject(BLACK_BRUSH));
+    (void)FrameRect(dc, &ring_in, (HBRUSH)GetStockObject(WHITE_BRUSH));
+
+    // #RRGGBB pill with live color swatch underneath the loupe.
+    int py = WB_LOUPE_BOX_W + WB_LOUPE_GAP;
+    HBRUSH pill_br = CreateSolidBrush(RGB(24, 24, 27));
+    HPEN pill_pen = CreatePen(PS_SOLID, 1, RGB(82, 82, 91));
+    if (pill_br && pill_pen) {
+        HGDIOBJ old_br = SelectObject(dc, pill_br);
+        HGDIOBJ old_pen = SelectObject(dc, pill_pen);
+        (void)RoundRect(dc, 0, py, WB_LOUPE_BOX_W, py + WB_LOUPE_PILL_H, 8, 8);
+        if (old_br) SelectObject(dc, old_br);
+        if (old_pen) SelectObject(dc, old_pen);
+    }
+    if (pill_br) DeleteObject(pill_br);
+    if (pill_pen) DeleteObject(pill_pen);
+
+    uint32_t center = wb_color_sample_bgra(p->bits, p->vw, p->vh, p->cx, p->cy);
+    RECT sw_frame = { 8, py + 5, 22, py + 19 };
+    RECT sw_fill = { 9, py + 6, 21, py + 18 };
+    wb_color_fill_rect(dc, &sw_frame, RGB(212, 212, 216));
+    wb_color_fill_rect(dc, &sw_fill, RGB((center >> 16) & 0xFFu, (center >> 8) & 0xFFu, center & 0xFFu));
+
+    wchar_t label[8];
+    wb_color_format_hex(center, label);
+    RECT tr = { 26, py, WB_LOUPE_BOX_W - 6, py + WB_LOUPE_PILL_H };
+    HGDIOBJ old_font = p->font ? SelectObject(dc, p->font) : NULL;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(250, 250, 250));
+    (void)DrawTextW(dc, label, 7, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (old_font) SelectObject(dc, old_font);
+}
+
+// Wake GetMessageW on the dedicated picker thread even when cancelling from a non-queued
+// message (WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_CANCELMODE, WM_DISPLAYCHANGE,
+// or a sent WM_CLOSE), which GetMessageW dispatches synchronously without returning.
+static void wb_color_finish(WbColorPick *p) {
+    if (!p->done) {
+        p->done = true;
+        PostQuitMessage(0);
+    }
+}
+
+static LRESULT CALLBACK wb_color_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    WbColorPick *p = (WbColorPick *)GetWindowLongPtrW(w, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        p = (WbColorPick *)((CREATESTRUCTW *)lp)->lpCreateParams;
+        SetWindowLongPtrW(w, GWLP_USERDATA, (LONG_PTR)p);
+    }
+    if (!p) return DefWindowProcW(w, msg, wp, lp);
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_MOUSEMOVE: {
+            POINT pt;
+            if (GetCursorPos(&pt)) {
+                int nx = pt.x - p->vx;
+                int ny = pt.y - p->vy;
+                if (nx != p->cx || ny != p->cy) {
+                    RECT old_r = p->loupe_rect;
+                    p->cx = nx;
+                    p->cy = ny;
+                    p->loupe_rect = wb_color_loupe_rect(nx, ny, p->vw, p->vh);
+                    (void)InvalidateRect(w, &old_r, FALSE);
+                    (void)InvalidateRect(w, &p->loupe_rect, FALSE);
+                }
+            }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            POINT pt;
+            if (!GetCursorPos(&pt)) {
+                wb_color_finish(p);
+                return 0;
+            }
+            p->cx = pt.x - p->vx;
+            p->cy = pt.y - p->vy;
+            p->picked_rgb = wb_color_sample_bgra(p->bits, p->vw, p->vh, p->cx, p->cy);
+            p->pressing = true;
+            // Hold capture until WM_LBUTTONUP so neither down nor up leaks to the app below.
+            SetCapture(w);
+            if (GetCapture() != w) {
+                p->accepted = true;
+                wb_color_finish(p);
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP:
+            if (p->pressing) {
+                p->accepted = true;
+                wb_color_finish(p);
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (p->pressing && !p->accepted) wb_color_finish(p);
+            return 0;
+        case WM_KEYDOWN:
+            if (wp != VK_ESCAPE) break;
+            wb_color_finish(p);
+            return 0;
+        case WM_ACTIVATE:
+            if (p->shown && LOWORD(wp) == WA_INACTIVE) {
+                wb_color_finish(p);
+                return 0;
+            }
+            break;
+        case WM_ACTIVATEAPP:
+            if (p->shown && !wp) {
+                wb_color_finish(p);
+                return 0;
+            }
+            break;
+        case WM_RBUTTONDOWN:
+        case WM_CANCELMODE:
+        case WM_DISPLAYCHANGE:
+        case WM_CLOSE:
+        case WM_TIMER:
+            wb_color_finish(p);
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(w, &ps);
+            RECT lr = p->loupe_rect;
+            RECT inter;
+            bool draw_loupe = IntersectRect(&inter, &ps.rcPaint, &lr) != FALSE;
+            int saved = SaveDC(dc);
+            if (draw_loupe) (void)ExcludeClipRect(dc, lr.left, lr.top, lr.right, lr.bottom);
+            (void)BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
+                         ps.rcPaint.right - ps.rcPaint.left,
+                         ps.rcPaint.bottom - ps.rcPaint.top,
+                         p->cap_dc, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
+            if (saved) (void)RestoreDC(dc, saved);
+            if (draw_loupe) {
+                wb_color_render_loupe(p, lr);
+                (void)BitBlt(dc, inter.left, inter.top,
+                             inter.right - inter.left, inter.bottom - inter.top,
+                             p->loupe_dc, inter.left - lr.left, inter.top - lr.top, SRCCOPY);
+            }
+            EndPaint(w, &ps);
+            return 0;
+        }
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+static bool wb_color_pick(int32_t *out_rgb) {
+    (void)SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (vw <= 0 || vh <= 0) return false;
+
+    HDC screen_dc = GetDC(NULL);
+    if (!screen_dc) return false;
+    HDC cap_dc = CreateCompatibleDC(screen_dc);
+    HDC loupe_dc = CreateCompatibleDC(screen_dc);
+    HBITMAP cap_bmp = NULL, loupe_bmp = NULL;
+    HGDIOBJ old_cap = NULL, old_loupe = NULL;
+    void *bits = NULL;
+    bool captured = false;
+
+    if (cap_dc && loupe_dc) {
+        BITMAPINFO bmi;
+        memset(&bmi, 0, sizeof(bmi));
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = (LONG)vw;
+        bmi.bmiHeader.biHeight = -(LONG)vh;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        cap_bmp = CreateDIBSection(cap_dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0u);
+        loupe_bmp = CreateCompatibleBitmap(screen_dc, WB_LOUPE_BOX_W, WB_LOUPE_BOX_H);
+        if (cap_bmp && bits && loupe_bmp) {
+            old_cap = SelectObject(cap_dc, cap_bmp);
+            old_loupe = SelectObject(loupe_dc, loupe_bmp);
+            if (old_cap && old_loupe &&
+                BitBlt(cap_dc, 0, 0, vw, vh, screen_dc, vx, vy, SRCCOPY | CAPTUREBLT)) {
+                GdiFlush();
+                captured = true;
+            }
+        }
+    }
+    ReleaseDC(NULL, screen_dc);
+
+    bool ok = false;
+    HFONT font = NULL;
+    if (captured) {
+        font = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                           CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+        HINSTANCE inst = GetModuleHandleW(NULL);
+        WNDCLASSW cls = {
+            .lpfnWndProc = wb_color_proc,
+            .hInstance = inst,
+            .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32515)),
+            .lpszClassName = L"Switchblade.ColorPicker",
+        };
+        if (RegisterClassW(&cls) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            POINT pt = { vx + vw / 2, vy + vh / 2 };
+            (void)GetCursorPos(&pt);
+            WbColorPick p;
+            memset(&p, 0, sizeof(p));
+            p.vx = vx; p.vy = vy; p.vw = vw; p.vh = vh;
+            p.cx = pt.x - vx;
+            p.cy = pt.y - vy;
+            p.loupe_rect = wb_color_loupe_rect(p.cx, p.cy, vw, vh);
+            p.bits = (const uint8_t *)bits;
+            p.cap_dc = cap_dc;
+            p.loupe_dc = loupe_dc;
+            p.font = font;
+
+            HWND w = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                cls.lpszClassName, L"Switchblade - Pick color (Esc to cancel)",
+                WS_POPUP, vx, vy, vw, vh, NULL, NULL, inst, &p);
+            if (w) {
+                if (SetTimer(w, 1u, 120000u, NULL)) {
+                    ShowWindow(w, SW_SHOW);
+                    (void)UpdateWindow(w);
+                    if (!SetForegroundWindow(w) && GetForegroundWindow() != w) {
+                        p.done = true;
+                    } else {
+                        (void)SetFocus(w);
+                        p.shown = true;
+                    }
+                    MSG msg;
+                    while (!p.done && GetMessageW(&msg, NULL, 0u, 0u) > 0) {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                if (GetCapture() == w) ReleaseCapture();
+                DestroyWindow(w);
+                if (p.accepted) {
+                    *out_rgb = (int32_t)p.picked_rgb;
+                    ok = true;
+                }
+            }
+        }
+    }
+
+    if (font) DeleteObject(font);
+    if (old_loupe) SelectObject(loupe_dc, old_loupe);
+    if (old_cap) SelectObject(cap_dc, old_cap);
+    if (loupe_bmp) DeleteObject(loupe_bmp);
+    if (cap_bmp) DeleteObject(cap_bmp);
+    if (loupe_dc) DeleteDC(loupe_dc);
+    if (cap_dc) DeleteDC(cap_dc);
+    return ok;
+}
 
 static DWORD WINAPI wb_color_thread(LPVOID ptr) {
     WbColorJob *j = (WbColorJob *)ptr;
     uint64_t host = j->host;
     free(j);
-    bool was_down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-    uint64_t deadline = GetTickCount64() + 120000u;
-    for (;;) {
-        if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) break;
-        bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        if (!was_down && down) {
-            POINT pt;
-            if (GetCursorPos(&pt)) {
-                HDC dc = GetDC(NULL);
-                if (dc) {
-                    COLORREF c = GetPixel(dc, pt.x, pt.y);
-                    ReleaseDC(NULL, dc);
-                    if (c != CLR_INVALID) {
-                        int32_t packed = (int32_t)((GetRValue(c) << 16) | (GetGValue(c) << 8) | GetBValue(c));
-                        wb_post_menu(host, SWITCHBLADE_MENU_COLOR_PICKED, packed);
-                        return 0u;
-                    }
-                }
-            }
-            break;
-        }
-        was_down = down;
-        if (GetTickCount64() >= deadline) break;
-        Sleep(15u);
-    }
-    wb_post_menu(host, SWITCHBLADE_MENU_COLOR_CANCELLED, 0);
+    int32_t packed = 0;
+    bool picked = wb_color_pick(&packed);
+    InterlockedExchange(&g_color_picker_busy, 0);
+    if (picked) wb_post_menu(host, SWITCHBLADE_MENU_COLOR_PICKED, packed);
+    else wb_post_menu(host, SWITCHBLADE_MENU_COLOR_CANCELLED, 0);
     return 0u;
 }
 
 uint64_t switchblade_mac_pick_color(uint64_t h) {
     if (h == 0u) return 0u;
+    if (InterlockedCompareExchange(&g_color_picker_busy, 1, 0) != 0) return 0u;
     WbColorJob *j = (WbColorJob *)malloc(sizeof(WbColorJob));
-    if (!j) return 0u;
+    if (!j) {
+        InterlockedExchange(&g_color_picker_busy, 0);
+        return 0u;
+    }
     j->host = h;
     HANDLE th = CreateThread(NULL, 0u, wb_color_thread, j, 0u, NULL);
     if (!th) {
         free(j);
+        InterlockedExchange(&g_color_picker_busy, 0);
         return 0u;
     }
     CloseHandle(th);
@@ -1781,6 +2123,46 @@ static uint64_t wb_hidden_files_status(void) {
     return wb_hidden_files_show() ? 2u : 1u;
 }
 
+static void wb_refresh_explorer_windows(void) {
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool uninit = SUCCEEDED(init);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return;
+
+    IShellWindows *windows = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_ALL,
+                                   &IID_IShellWindows, (void **)&windows)) && windows) {
+        long count = 0;
+        if (SUCCEEDED(windows->lpVtbl->get_Count(windows, &count))) {
+            for (long i = 0; i < count; i++) {
+                VARIANT idx;
+                VariantInit(&idx);
+                idx.vt = VT_I4;
+                idx.lVal = i;
+                IDispatch *disp = NULL;
+                if (SUCCEEDED(windows->lpVtbl->Item(windows, idx, &disp)) && disp) {
+                    IServiceProvider *sp = NULL;
+                    if (SUCCEEDED(disp->lpVtbl->QueryInterface(disp, &IID_IServiceProvider, (void **)&sp)) && sp) {
+                        IShellBrowser *browser = NULL;
+                        if (SUCCEEDED(sp->lpVtbl->QueryService(sp, &SID_STopLevelBrowser,
+                                                               &IID_IShellBrowser, (void **)&browser)) && browser) {
+                            IShellView *view = NULL;
+                            if (SUCCEEDED(browser->lpVtbl->QueryActiveShellView(browser, &view)) && view) {
+                                (void)view->lpVtbl->Refresh(view);
+                                view->lpVtbl->Release(view);
+                            }
+                            browser->lpVtbl->Release(browser);
+                        }
+                        sp->lpVtbl->Release(sp);
+                    }
+                    disp->lpVtbl->Release(disp);
+                }
+            }
+        }
+        windows->lpVtbl->Release(windows);
+    }
+    if (uninit) CoUninitialize();
+}
+
 static uint64_t wb_hidden_files_toggle(void) {
     bool show = !wb_hidden_files_show();
     HKEY key = NULL;
@@ -1792,9 +2174,16 @@ static uint64_t wb_hidden_files_toggle(void) {
     rc = RegSetValueExW(key, L"Hidden", 0u, REG_DWORD, (const BYTE *)&value, sizeof(value));
     RegCloseKey(key);
     if (rc != ERROR_SUCCESS) return 0u;
+    SHELLSTATE ss;
+    memset(&ss, 0, sizeof(ss));
+    // fShowAllObjects is a signed 1-bit BOOL bitfield; -1 sets the bit without truncation.
+    ss.fShowAllObjects = show ? -1 : 0;
+    SHGetSetSettings(&ss, SSF_SHOWALLOBJECTS, TRUE);
     (void)SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0u,
                               (LPARAM)L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
                               SMTO_ABORTIFHUNG, 1000u, NULL);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+    wb_refresh_explorer_windows();
     return show ? 2u : 1u;
 }
 
@@ -1841,6 +2230,28 @@ static bool wb_sleep_displays(void) {
     return sent != 0;
 }
 
+// Ensure a REG_SZ / REG_EXPAND_SZ buffer returned by RegQueryValueExW is NUL-terminated without
+// trimming the final character of an unterminated value. Returns false when empty or full without NUL.
+static bool wb_reg_sz_terminate(wchar_t *buf, size_t cap_chars, DWORD byte_size) {
+    if (!buf || cap_chars == 0u) return false;
+    if (byte_size < sizeof(wchar_t)) {
+        buf[0] = L'\0';
+        return false;
+    }
+    size_t chars = (size_t)byte_size / sizeof(wchar_t);
+    if (chars > cap_chars) {
+        buf[0] = L'\0';
+        return false;
+    }
+    while (chars > 0u && buf[chars - 1u] == L'\0') chars--;
+    if (chars >= cap_chars) {
+        buf[0] = L'\0';
+        return false;
+    }
+    buf[chars] = L'\0';
+    return chars > 0u;
+}
+
 // Start the user's configured .scr in screensaver mode; false when none is configured.
 static bool wb_start_screensaver(void) {
     wchar_t path[1024];
@@ -1848,22 +2259,18 @@ static bool wb_start_screensaver(void) {
     HKEY key = NULL;
     LONG rc = RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", 0u, KEY_READ, &key);
     if (rc == ERROR_SUCCESS) {
-        DWORD type = 0u, size = (DWORD)sizeof(path);
+        DWORD type = 0u, size = (DWORD)(sizeof(path) - sizeof(wchar_t));
         rc = RegQueryValueExW(key, L"SCRNSAVE.EXE", NULL, &type, (LPBYTE)path, &size);
         RegCloseKey(key);
-        if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || size < sizeof(wchar_t)) {
+        if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) ||
+            !wb_reg_sz_terminate(path, sizeof(path) / sizeof(path[0]), size)) {
             path[0] = 0;
-        } else {
-            DWORD chars = size / (DWORD)sizeof(wchar_t);
-            if (chars > 0u) path[chars - 1u] = 0;
-            path[1023] = 0;
-            if (type == REG_EXPAND_SZ) {
-                wchar_t expanded[1024];
-                DWORD n = ExpandEnvironmentStringsW(path, expanded, 1024u);
-                if (n > 0u && n <= 1024u) {
-                    memcpy(path, expanded, (size_t)n * sizeof(wchar_t));
-                    path[1023] = 0;
-                }
+        } else if (type == REG_EXPAND_SZ) {
+            wchar_t expanded[1024];
+            DWORD n = ExpandEnvironmentStringsW(path, expanded, 1024u);
+            if (n > 0u && n <= 1024u) {
+                memcpy(path, expanded, (size_t)n * sizeof(wchar_t));
+                path[1023] = 0;
             }
         }
     }
@@ -2003,12 +2410,115 @@ static bool wb_volume_is_usb(wchar_t letter) {
     return usb;
 }
 
-// Lock the volume so no file writes race the eject, request media ejection, then always unlock.
-// Anything in use refuses the lock and is left untouched: no forced removal.
-static bool wb_eject_volume(wchar_t letter) {
+typedef HDEVINFO (WINAPI *WbSetupDiGetClassDevsWFn)(const GUID *, PCWSTR, HWND, DWORD);
+typedef BOOL (WINAPI *WbSetupDiEnumDeviceInterfacesFn)(HDEVINFO, PSP_DEVINFO_DATA, const GUID *, DWORD, PSP_DEVICE_INTERFACE_DATA);
+typedef BOOL (WINAPI *WbSetupDiGetDeviceInterfaceDetailWFn)(HDEVINFO, PSP_DEVICE_INTERFACE_DATA, PSP_DEVICE_INTERFACE_DETAIL_DATA_W, DWORD, PDWORD, PSP_DEVINFO_DATA);
+typedef BOOL (WINAPI *WbSetupDiDestroyDeviceInfoListFn)(HDEVINFO);
+typedef CONFIGRET (WINAPI *WbCmGetParentFn)(PDEVINST, DEVINST, ULONG);
+typedef CONFIGRET (WINAPI *WbCmRequestDeviceEjectWFn)(DEVINST, PPNP_VETO_TYPE, PWSTR, ULONG, ULONG);
+
+static bool wb_storage_device_number(const wchar_t *path, STORAGE_DEVICE_NUMBER *out) {
+    HANDLE h = CreateFileW(path, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0u, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD bytes = 0u;
+    memset(out, 0, sizeof(*out));
+    bool ok = DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0u,
+                              out, (DWORD)sizeof(*out), &bytes, NULL) != FALSE;
+    CloseHandle(h);
+    return ok;
+}
+
+// Safely eject a disk via CfgMgr32/SetupAPI so non-admin USB drives eject cleanly. Both DLLs are
+// loaded from System32 at runtime to keep package.blood and standalone test link lines unchanged.
+static bool wb_eject_volume_cm(wchar_t letter, bool is_usb) {
+    static const GUID k_devinterface_disk = {
+        0x53f56307u, 0xb6bfu, 0x11d0u, { 0x94u, 0xf2u, 0x00u, 0xa0u, 0xc9u, 0x1eu, 0xfbu, 0x8bu }
+    };
+    wchar_t dev[7] = { L'\\', L'\\', L'.', L'\\', letter, L':', 0 };
+    STORAGE_DEVICE_NUMBER target;
+    if (!wb_storage_device_number(dev, &target)) return false;
+
+    HMODULE setupapi = LoadLibraryExW(L"setupapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE cfgmgr = LoadLibraryExW(L"cfgmgr32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!setupapi || !cfgmgr) {
+        if (setupapi) FreeLibrary(setupapi);
+        if (cfgmgr) FreeLibrary(cfgmgr);
+        return false;
+    }
+    WbSetupDiGetClassDevsWFn get_devs =
+        (WbSetupDiGetClassDevsWFn)(void *)GetProcAddress(setupapi, "SetupDiGetClassDevsW");
+    WbSetupDiEnumDeviceInterfacesFn enum_if =
+        (WbSetupDiEnumDeviceInterfacesFn)(void *)GetProcAddress(setupapi, "SetupDiEnumDeviceInterfaces");
+    WbSetupDiGetDeviceInterfaceDetailWFn get_detail =
+        (WbSetupDiGetDeviceInterfaceDetailWFn)(void *)GetProcAddress(setupapi, "SetupDiGetDeviceInterfaceDetailW");
+    WbSetupDiDestroyDeviceInfoListFn destroy_devs =
+        (WbSetupDiDestroyDeviceInfoListFn)(void *)GetProcAddress(setupapi, "SetupDiDestroyDeviceInfoList");
+    WbCmGetParentFn cm_parent =
+        (WbCmGetParentFn)(void *)GetProcAddress(cfgmgr, "CM_Get_Parent");
+    WbCmRequestDeviceEjectWFn cm_eject =
+        (WbCmRequestDeviceEjectWFn)(void *)GetProcAddress(cfgmgr, "CM_Request_Device_EjectW");
+
+    bool ejected = false;
+    if (get_devs && enum_if && get_detail && destroy_devs && cm_parent && cm_eject) {
+        HDEVINFO devs = get_devs(&k_devinterface_disk, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+        if (devs != INVALID_HANDLE_VALUE) {
+            DEVINST devinst = 0u;
+            SP_DEVICE_INTERFACE_DATA ifdata;
+            memset(&ifdata, 0, sizeof(ifdata));
+            ifdata.cbSize = (DWORD)sizeof(ifdata);
+            for (DWORD i = 0u; enum_if(devs, NULL, &k_devinterface_disk, i, &ifdata); i++) {
+                DWORD need = 0u;
+                (void)get_detail(devs, &ifdata, NULL, 0u, &need, NULL);
+                if (need < (DWORD)sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)) continue;
+                SP_DEVICE_INTERFACE_DETAIL_DATA_W *detail = (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)malloc(need);
+                if (!detail) break;
+                detail->cbSize = (DWORD)sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+                SP_DEVINFO_DATA devinfo;
+                memset(&devinfo, 0, sizeof(devinfo));
+                devinfo.cbSize = (DWORD)sizeof(devinfo);
+                STORAGE_DEVICE_NUMBER cand;
+                if (get_detail(devs, &ifdata, detail, need, NULL, &devinfo) &&
+                    wb_storage_device_number(detail->DevicePath, &cand) &&
+                    cand.DeviceType == target.DeviceType &&
+                    cand.DeviceNumber == target.DeviceNumber) {
+                    devinst = devinfo.DevInst;
+                    free(detail);
+                    break;
+                }
+                free(detail);
+            }
+            (void)destroy_devs(devs);
+
+            if (devinst != 0u) {
+                DEVINST eject_inst = devinst;
+                if (is_usb) {
+                    DEVINST parent = 0u;
+                    if (cm_parent(&parent, devinst, 0u) == CR_SUCCESS && parent != 0u) {
+                        eject_inst = parent;
+                    }
+                }
+                PNP_VETO_TYPE veto = PNP_VetoTypeUnknown;
+                wchar_t veto_name[MAX_PATH] = { 0 };
+                CONFIGRET cr = cm_eject(eject_inst, &veto, veto_name, MAX_PATH, 0u);
+                ejected = (cr == CR_SUCCESS && veto == PNP_VetoTypeUnknown);
+            }
+        }
+    }
+    FreeLibrary(cfgmgr);
+    FreeLibrary(setupapi);
+    return ejected;
+}
+
+// Lock and dismount the volume so no file writes race the eject, request media ejection, then
+// always unlock. Anything in use refuses the lock and is left untouched: no forced removal.
+static bool wb_eject_volume(wchar_t letter, UINT drive_type, bool is_usb) {
+    if (drive_type != DRIVE_CDROM && wb_eject_volume_cm(letter, is_usb)) return true;
     wchar_t dev[7] = { L'\\', L'\\', L'.', L'\\', letter, L':', 0 };
     HANDLE h = CreateFileW(dev, GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0u, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        h = CreateFileW(dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0u, NULL);
+    }
     if (h == INVALID_HANDLE_VALUE) {
         h = CreateFileW(dev, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0u, NULL);
     }
@@ -2018,7 +2528,10 @@ static bool wb_eject_volume(wchar_t letter) {
         CloseHandle(h);
         return false;
     }
-    bool ejected = DeviceIoControl(h, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0u, NULL, 0u, &bytes, NULL) != 0;
+    bool ejected = false;
+    if (DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, NULL, 0u, NULL, 0u, &bytes, NULL)) {
+        ejected = DeviceIoControl(h, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0u, NULL, 0u, &bytes, NULL) != 0;
+    }
     (void)DeviceIoControl(h, FSCTL_UNLOCK_VOLUME, NULL, 0u, NULL, 0u, &bytes, NULL);
     CloseHandle(h);
     return ejected;
@@ -2036,12 +2549,32 @@ static uint64_t wb_eject_all_disks(void) {
         if (letter == system_letter) continue;
         wchar_t root[4] = { letter, L':', L'\\', 0 };
         UINT type = GetDriveTypeW(root);
-        bool candidate = type == DRIVE_REMOVABLE || type == DRIVE_CDROM;
-        if (!candidate && type == DRIVE_FIXED) candidate = wb_volume_is_usb(letter);
+        bool is_usb = (type == DRIVE_REMOVABLE || type == DRIVE_FIXED) ? wb_volume_is_usb(letter) : false;
+        bool candidate = type == DRIVE_REMOVABLE || type == DRIVE_CDROM || (type == DRIVE_FIXED && is_usb);
         if (!candidate) continue;
-        if (wb_eject_volume(letter)) count++;
+        if (wb_eject_volume(letter, type, is_usb)) count++;
     }
     return count == 0u ? 0u : count + 1u;
+}
+
+static uint64_t wb_empty_recycle_bin(void) {
+    SHQUERYRBINFO info;
+    memset(&info, 0, sizeof(info));
+    info.cbSize = (DWORD)sizeof(info);
+    if (SUCCEEDED(SHQueryRecycleBinW(NULL, &info)) && info.i64NumItems == 0) {
+        return 1u;
+    }
+    // Switchblade already prompts its own confirmation before invoking this op.
+    HRESULT hr = SHEmptyRecycleBinW(NULL, NULL, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI);
+    if (SUCCEEDED(hr)) return 1u;
+    if (hr == E_UNEXPECTED) {
+        memset(&info, 0, sizeof(info));
+        info.cbSize = (DWORD)sizeof(info);
+        if (SUCCEEDED(SHQueryRecycleBinW(NULL, &info)) && info.i64NumItems == 0) {
+            return 1u;
+        }
+    }
+    return 0u;
 }
 
 #define WB_RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
@@ -2188,8 +2721,7 @@ uint64_t switchblade_mac_system_command(uint64_t op) {
             (void)wb_shutdown_privilege();
             return ExitWindowsEx(EWX_LOGOFF | EWX_FORCEIFHUNG, 0u) ? 1u : 0u;
         case WB_SYS_OP_EMPTY_TRASH:
-            // The shell owns the confirmation and progress UI, including hotkey invocations.
-            return SUCCEEDED(SHEmptyRecycleBinW(NULL, NULL, 0u)) ? 1u : 0u;
+            return wb_empty_recycle_bin();
         case WB_SYS_OP_SLEEP_DISPLAYS:
             return wb_sleep_displays() ? 1u : 0u;
         case WB_SYS_OP_SCREENSAVER:
@@ -2778,5 +3310,20 @@ bool sb_scripts_win_test_ctl_integrity_allowed(DWORD peer_rid, DWORD self_rid) {
 }
 bool sb_scripts_win_test_self_integrity_rid(DWORD *out_rid) {
     return wb_process_integrity_rid(GetCurrentProcess(), out_rid);
+}
+bool sb_scripts_win_test_reg_sz_terminate(wchar_t *buf, size_t cap_chars, DWORD byte_size) {
+    return wb_reg_sz_terminate(buf, cap_chars, byte_size);
+}
+uint32_t sb_scripts_win_test_color_sample_bgra(const uint8_t *bits, int w, int h, int x, int y) {
+    return wb_color_sample_bgra(bits, w, h, x, y);
+}
+RECT sb_scripts_win_test_color_loupe_rect(int cx, int cy, int vw, int vh) {
+    return wb_color_loupe_rect(cx, cy, vw, vh);
+}
+void sb_scripts_win_test_color_format_hex(uint32_t rgb, wchar_t out[8]) {
+    wb_color_format_hex(rgb, out);
+}
+void sb_scripts_win_test_set_color_busy(LONG busy) {
+    InterlockedExchange(&g_color_picker_busy, busy);
 }
 #endif

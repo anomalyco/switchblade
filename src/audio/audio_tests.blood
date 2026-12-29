@@ -15,6 +15,17 @@ test "audio TSV parses volume, mute and one row per device direction" {
     assert a.volume_pct == 100 && a.muted && !a.has_volume && a.devices.len() == 0
 }
 
+test "audio TSV strips trailing CR on CRLF lines for volume, legacy names and UID hashes" {
+    let a = AudioState.new()
+    let uid = std.text.repeat("a", AUDIO_UID_HASH_LEN)
+    let raw = "VOL\t55\t0\t1\r\nDEV\t11\tout\t1\tusb\tDesk Speakers\r\nDEV\t12\tin\t1\tusb\tUSB Mic\t$uid\r\n\r\n"
+    AudioState.parse_tsv(mut a, raw)
+    assert a.volume_pct == 55 && !a.muted && a.has_volume
+    assert a.devices.len() == 2
+    assert a.devices[0].name == "Desk Speakers" && a.devices[0].uid_hash == ""
+    assert a.devices[1].name == "USB Mic" && a.devices[1].uid_hash == uid
+}
+
 test "audio transports map every wire word and fall back to Other" {
     assert audio_transport_from_wire("builtin") is AudioTransport.BuiltIn
     assert audio_transport_from_wire("airplay") is AudioTransport.AirPlay

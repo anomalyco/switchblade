@@ -54,7 +54,7 @@ priv fn dt_zone(word: str) -> Option<DtZone> {
         "portland" | "oregon" => dt_zone_of("Portland", -28800, DtRule.Us)
         "seattle" | "washington" => dt_zone_of("Seattle", -28800, DtRule.Us)
         "las vegas" | "vegas" => dt_zone_of("Las Vegas", -28800, DtRule.Us)
-        "vancouver" => dt_zone_of("Vancouver", -28800, DtRule.Us)
+        "vancouver" => dt_zone_of("Vancouver", -25200, DtRule.Fixed)
         "mst" => dt_zone_of("MST", -25200, DtRule.Fixed)
         "mdt" => dt_zone_of("MDT", -21600, DtRule.Fixed)
         "mt" | "mountain" => dt_zone_of("Mountain Time", -25200, DtRule.Us)

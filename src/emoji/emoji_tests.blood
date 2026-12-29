@@ -69,6 +69,7 @@ test "builtin catalog spans all nine categories with unique glyphs and clean low
         let want_id: EmojiId = EmojiId { raw: i.to_u32() }
         assert e.id == want_id
         assert e.glyph.len() > 0
+        assert !e.glyph.contains("@")
         assert e.name.len() > 0
         assert e.name_lower == std.text.lower(e.name)
         assert e.keywords.len() > 0

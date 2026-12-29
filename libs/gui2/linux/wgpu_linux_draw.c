@@ -123,14 +123,14 @@ uint64_t gui2_linux_gpu_render(
     for (uint32_t i = ov_q_start; i < ov_q_start + ov_q_count && frost_n < MAX_FROSTED; i++) {
         const QuadInst *q = &g->quad_scratch[i];
         float fa = (float)q->border[3];
-        if (q->kind != 0u || (q->flags & GUI2_QUAD_FROST) == 0u || fa <= 0.004f || q->rect[2] < 1.0f || q->rect[3] < 1.0f) continue;
+        if (q->kind == 1u || (q->flags & GUI2_QUAD_FROST) == 0u || fa <= 0.004f || q->rect[2] < 1.0f || q->rect[3] < 1.0f) continue;
         frost[frost_n++] = (FrostUniforms){
             .rect = q->rect,
             .viewport_pt = { (float)g->width_pt, (float)g->height_pt },
             .radius = (float)q->radii[0],
             .alpha = fminf(fa, 1.0f),
             .scale = g->scale,
-            .squircle = q->flags & 1u,
+            .squircle = (q->flags & 1u) | ((q->flags & 0x300u) >> 7) | ((q->flags & 2u) << 2),
         };
     }
 

@@ -158,8 +158,9 @@ priv fn parse_power(mut p: CalcParser) -> Option<CalcVal> {
 }
 
 priv fn parse_postfix(mut p: CalcParser) -> Option<CalcVal> {
-    let val: f64 = parse_primary(mut p) ?? return .None
-    let from_pct: bool = false
+    let prim: CalcVal = parse_primary(mut p) ?? return .None
+    let val: f64 = prim.value
+    let from_pct: bool = prim.from_pct
     while p.pos < p.tokens.len() {
         let tok: CalcTok = p.tokens[p.pos]
         if tok is CalcTok.Mod { attached: att } && calc_is_postfix_pct(p, att) {
@@ -183,16 +184,16 @@ priv fn parse_postfix(mut p: CalcParser) -> Option<CalcVal> {
     .Some(CalcVal { value: val, from_pct })
 }
 
-priv fn parse_primary(mut p: CalcParser) -> Option<f64> {
+priv fn parse_primary(mut p: CalcParser) -> Option<CalcVal> {
     if p.pos >= p.tokens.len() { return .None }
     let tok: CalcTok = p.tokens[p.pos]
     if tok is CalcTok.Num { value: v } {
         p.pos = p.pos + 1
-        return .Some(v)
+        return .Some(CalcVal { value: v, from_pct: false })
     }
     if tok is CalcTok.Const { value: v } {
         p.pos = p.pos + 1
-        return .Some(v)
+        return .Some(CalcVal { value: v, from_pct: false })
     }
     if tok is CalcTok.Func { kind: fk } && p.pos + 1 < p.tokens.len() && p.tokens[p.pos + 1] is CalcTok.Open {
         p.pos = p.pos + 2
@@ -209,20 +210,21 @@ priv fn parse_primary(mut p: CalcParser) -> Option<f64> {
             }
             if count >= 2 && p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Close {
                 p.pos = p.pos + 1
-                return .Some(best)
+                return .Some(CalcVal { value: best, from_pct: false })
             }
             return .None
         }
         let arg: f64 = parse_expr(mut p) ?? return .None
         if p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Close {
             p.pos = p.pos + 1
-            return calc_apply_fn(fk, arg)
+            let out = calc_apply_fn(fk, arg) ?? return .None
+            return .Some(CalcVal { value: out, from_pct: false })
         }
         return .None
     }
     if tok is CalcTok.Open {
         p.pos = p.pos + 1
-        let val: Option<f64> = parse_expr(mut p)
+        let val: Option<CalcVal> = parse_expr_val(mut p)
         if val is .Some(_) && p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Close {
             p.pos = p.pos + 1
             return val
@@ -241,13 +243,18 @@ priv fn calc_eval_sub(s: str, allow_bare: bool) -> Option<CalcVal> {
     if parser.pos == parser.tokens.len() && is_finite_f64(cv.value) { .Some(cv) } else { .None }
 }
 
-priv fn calc_format_radix(v: f64, radix: u8) -> Option<str> {
-    if radix == 10 { return .Some(format_calc_number(v)) }
-    if !is_finite_f64(v) || v != trunc_f64(v) || v.abs() > 9223372036854774784.0 { return .None }
-    let mag: u64 = v.abs().to_u64()
+/// Largest integer magnitude (2^53 - 1) where binary64 represents every consecutive integer uniquely.
+priv const CALC_MAX_SAFE_INT_F64: f64 = 9007199254740991.0
+
+priv fn calc_format_radix_u64(neg: bool, mag: u64, radix: u8) -> str {
+    let sign: str = if neg && mag > 0 { "-" } else { "" }
+    if radix == 10 {
+        let out: str = sign.clone()
+        std.text.push_u64(mut out, mag)
+        return out
+    }
     let pfx: str = if radix == 16 { "0x" } else if radix == 2 { "0b" } else { "0o" }
-    if mag == 0 { return .Some("${pfx}0") }
-    let sign: str = if v < 0.0 { "-" } else { "" }
+    if mag == 0 { return "${pfx}0" }
     let rev: Vec<u8> = []
     let r: u64 = radix.to_u64()
     let cur: u64 = mag
@@ -264,7 +271,13 @@ priv fn calc_format_radix(v: f64, radix: u8) -> Option<str> {
         k = k - 1
         out.push_byte(rev[k])
     }
-    .Some(bytes_into_str(out))
+    bytes_into_str(out)
+}
+
+priv fn calc_format_radix(v: f64, radix: u8) -> Option<str> {
+    if radix == 10 { return .Some(format_calc_number(v)) }
+    if !is_finite_f64(v) || v != trunc_f64(v) || v.abs() > CALC_MAX_SAFE_INT_F64 { return .None }
+    .Some(calc_format_radix_u64(v < 0.0, v.abs().to_u64(), radix))
 }
 
 priv fn calc_radix_hit(s: str, word: str, radix: u8) -> Option<(u64, u8)> {
@@ -337,7 +350,13 @@ priv fn calc_chg_pct_pfx_len(sq: str) -> u64 {
 
 priv fn calc_eval_special(trimmed: str) -> Option<CalcAnswer> {
     if calc_match_radix_tail(trimmed) is .Some((lhs_end, radix)) {
-        let cv = calc_eval_sub(trimmed[0..lhs_end], true) ?? return .None
+        let lhs = trimmed[0..lhs_end]
+        if calc_parse_exact_int(lhs) is .Some((neg, mag)) {
+            let fmt = calc_format_radix_u64(neg, mag, radix)
+            let raw = if neg { -mag.to_f64() } else { mag.to_f64() }
+            return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: raw })
+        }
+        let cv = calc_eval_sub(lhs, true) ?? return .None
         let fmt = calc_format_radix(cv.value, radix) ?? return .None
         return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: cv.value })
     }

@@ -4,6 +4,8 @@
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include <hb.h>
+#include <hb-ft.h>
 #include <math.h>
 #include <dirent.h>
 #include <stdio.h>
@@ -25,6 +27,8 @@ typedef struct {
 struct Gui2LinuxIcon {
     FT_Library ft;
     FT_Face    emoji_face;
+    hb_font_t *emoji_hb;
+    hb_buffer_t *emoji_buf;
     IconEntry  map[ICON_MAP_CAP];
     uint8_t   *atlas; // BGRA8 premultiplied (2048 x 2048 x 4)
     uint32_t   pen_x, pen_y, shelf_h;
@@ -81,6 +85,8 @@ Gui2LinuxIcon *gui2_linux_icon_create(void) {
                 if (ic->emoji_face->num_fixed_sizes > 0) {
                     FT_Select_Size(ic->emoji_face, 0);
                 }
+                ic->emoji_hb = hb_ft_font_create_referenced(ic->emoji_face);
+                ic->emoji_buf = hb_buffer_create();
             }
         }
     }
@@ -89,6 +95,8 @@ Gui2LinuxIcon *gui2_linux_icon_create(void) {
 
 void gui2_linux_icon_destroy(Gui2LinuxIcon *ic) {
     if (!ic) return;
+    if (ic->emoji_buf) hb_buffer_destroy(ic->emoji_buf);
+    if (ic->emoji_hb) hb_font_destroy(ic->emoji_hb);
     if (ic->emoji_face) FT_Done_Face(ic->emoji_face);
     if (ic->ft) FT_Done_FreeType(ic->ft);
     free(ic->atlas);
@@ -274,15 +282,19 @@ static bool find_desktop_icon(const char *desktop_path, char *out, size_t out_sz
     }
 
     icon_search_init();
+    // Prefer >=48px raster PNGs ahead of scalable SVGs because nanosvg skips SVG <pattern>/<filter>/<mask>
+    // (which otherwise turns icons like btop.svg solid black when a crisp 48x48 PNG exists beside it).
     static const char *subdirs[] = {
+        "256x256/apps", "128x128/apps", "96x96/apps", "64x64/apps", "512x512/apps", "192x192/apps",
+        "512x512@2/apps", "256x256@2/apps", "1024x1024/apps", "48x48/apps",
+        "apps/128", "apps/64", "apps/48",
         "scalable/apps", "apps/scalable",
-        "256x256/apps", "128x128/apps", "96x96/apps", "64x64/apps", "48x48/apps", "512x512/apps", "192x192/apps",
-        "32x32/apps", "24x24/apps", "16x16/apps",
-        "apps/128", "apps/64", "apps/48", "apps/32",
+        "32x32/apps", "24x24/apps", "16x16/apps", "apps/32",
+        "48x48/status", "32x32/status", "scalable/status", "status/scalable",
         "scalable/categories", "scalable/places", "scalable/devices", "scalable/mimetypes",
         "symbolic/apps", NULL
     };
-    static const char *exts[] = { ".svg", ".png", NULL };
+    static const char *exts[] = { ".png", ".svg", NULL };
     char cand[768];
     for (int ti = 0; ti < g_icon_search.theme_count; ti++) {
         for (int bi = 0; bi < g_icon_search.base_count; bi++) {
@@ -328,8 +340,21 @@ static uint32_t utf8_first_cp(const uint8_t *s, uint32_t len) {
 
 static bool draw_emoji_ft(Gui2LinuxIcon *ic, cairo_t *cr, const uint8_t *utf8, uint32_t len, uint32_t px_w, uint32_t px_h) {
     if (!ic->emoji_face || len == 0) return false;
-    uint32_t cp = utf8_first_cp(utf8, len);
-    FT_UInt gid = FT_Get_Char_Index(ic->emoji_face, cp);
+    FT_UInt gid = 0;
+    // Shape with HarfBuzz first so ZWJ sequences (e.g. astronaut), skin tones, and flags pick their ligature glyph.
+    if (ic->emoji_hb && ic->emoji_buf) {
+        hb_buffer_clear_contents(ic->emoji_buf);
+        hb_buffer_add_utf8(ic->emoji_buf, (const char *)utf8, (int)len, 0, (int)len);
+        hb_buffer_guess_segment_properties(ic->emoji_buf);
+        hb_shape(ic->emoji_hb, ic->emoji_buf, NULL, 0);
+        unsigned int n = 0;
+        hb_glyph_info_t *info = hb_buffer_get_glyph_infos(ic->emoji_buf, &n);
+        if (n >= 1 && info && info[0].codepoint != 0) gid = (FT_UInt)info[0].codepoint;
+    }
+    if (!gid) {
+        uint32_t cp = utf8_first_cp(utf8, len);
+        gid = FT_Get_Char_Index(ic->emoji_face, cp);
+    }
     if (!gid) return false;
     if (FT_Load_Glyph(ic->emoji_face, gid, FT_LOAD_COLOR) != 0) return false;
     if (FT_Render_Glyph(ic->emoji_face->glyph, FT_RENDER_MODE_NORMAL) != 0) return false;
@@ -522,6 +547,14 @@ uint32_t gui2_linux_icon_shape_runs(
         uint8_t base_kind = ir->kind & 0x3Fu;
         if (base_kind == GUI2_ICON_CAMERA_FEED) continue;
         if (ir->byte_len > 0 && (uint64_t)ir->byte_off + ir->byte_len > text_len) continue;
+        if (base_kind == GUI2_ICON_PREWARM) {
+            if (ir->byte_len > 0) {
+                (void)atlas_get_or_raster(ic, GUI2_ICON_FILE_PATH, 0, 0, scale, text_bytes + ir->byte_off, ir->byte_len, 64u, 64u);
+            }
+            continue;
+        }
+        // Alpha-0 SF symbols must be skipped; icon_fs treats color.a == 0 as an untinted full-color texture.
+        if (base_kind == GUI2_ICON_SF_SYMBOL && ir->rgba[3] == 0u) continue;
 
         uint32_t px_w = (uint32_t)fmaxf(2.0f, roundf(ir->rect[2] * scale));
         uint32_t px_h = (uint32_t)fmaxf(2.0f, roundf(ir->rect[3] * scale));

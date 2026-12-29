@@ -263,6 +263,16 @@ static inline void sbw_dw_sample(const uint8_t *data, UINT stride, UINT w, UINT 
     out[3] = (uint8_t)(a > 255.0 ? 255.0 : a);
 }
 
+static inline void sbw_dw_clear_mask(uint8_t *rgba, uint32_t pw, uint32_t ph) {
+    size_t n = (size_t)pw * (size_t)ph;
+    for (size_t i = 0u; i < n; i++) {
+        rgba[i * 4u + 0u] = 255u;
+        rgba[i * 4u + 1u] = 255u;
+        rgba[i * 4u + 2u] = 255u;
+        rgba[i * 4u + 3u] = 0u;
+    }
+}
+
 static inline bool sbw_dw_render_utf16(const WCHAR *text, uint32_t tlen, const WCHAR *family,
                                        uint32_t weight, bool color, float font_scale,
                                        uint32_t pw, uint32_t ph, uint8_t *out_rgba) {
@@ -276,7 +286,8 @@ static inline bool sbw_dw_render_utf16(const WCHAR *text, uint32_t tlen, const W
     IWICBitmap *bmp = NULL;
     void *rt = NULL, *brush = NULL, *fmt = NULL, *layout = NULL;
     bool ok = false;
-    memset(out_rgba, 0, (size_t)pw * ph * 4u);
+    if (color) memset(out_rgba, 0, (size_t)pw * ph * 4u);
+    else sbw_dw_clear_mask(out_rgba, pw, ph);
     if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
                                 &IID_IWICImagingFactory, (void **)&wic)) || !wic) {
         goto done;
@@ -306,7 +317,7 @@ static inline bool sbw_dw_render_utf16(const WCHAR *text, uint32_t tlen, const W
     bprops.transform[0] = 1.0f;
     bprops.transform[3] = 1.0f;
     if (FAILED(SBW_DW_CALL(rt, 8, SbwDwCreateBrushFn, &white, &bprops, &brush)) || !brush) goto end_draw;
-    float em = (float)((double)(pw < ph ? pw : ph) * (double)font_scale);
+    float em = (float)((double)(pw < ph ? pw : ph) * (double)font_scale * (double)SBW_DW_SS);
     UINT32 dw_weight = weight >= 2u ? SBW_DW_WEIGHT_SEMIBOLD : (weight == 1u ? SBW_DW_WEIGHT_MEDIUM : SBW_DW_WEIGHT_NORMAL);
     if (FAILED(SBW_DW_CALL(st->dwrite, 15, SbwDwCreateTextFormatFn,
                            family, NULL, dw_weight, SBW_DW_STYLE_NORMAL, SBW_DW_STRETCH_NORMAL,
@@ -414,13 +425,14 @@ static inline uint8_t sbw_u8_sample(const uint8_t *src, uint32_t w, uint32_t h,
 
 // GDI gives crisp grayscale coverage for icon fonts and UI text; D2D/DWrite stay responsible for
 // color emoji, whose embedded palette GDI cannot render.
-static inline bool sbw_gdi_render_mask_scaled(const WCHAR *text, uint32_t tlen, const WCHAR *family,
-                                              uint32_t weight, double font_scale,
-                                              uint32_t pw, uint32_t ph, uint8_t *out_rgba) {
+static inline bool sbw_gdi_render_mask_ex(const WCHAR *text, uint32_t tlen, const WCHAR *family,
+                                          uint32_t weight, double font_scale, double fit,
+                                          bool allow_upscale,
+                                          uint32_t pw, uint32_t ph, uint8_t *out_rgba) {
     if (!text || tlen == 0u || !family || !out_rgba) return false;
     if (pw < 2u || ph < 2u || pw > SBW_DW_MAX_PX || ph > SBW_DW_MAX_PX) return false;
     uint32_t w = pw * SBW_DW_SS, h = ph * SBW_DW_SS;
-    memset(out_rgba, 0, (size_t)pw * ph * 4u);
+    sbw_dw_clear_mask(out_rgba, pw, ph);
     BITMAPINFO bmi;
     memset(&bmi, 0, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -442,7 +454,12 @@ static inline bool sbw_gdi_render_mask_scaled(const WCHAR *text, uint32_t tlen, 
     memset(bits, 0, (size_t)w * h * 4u);
     int em = (int)floor((double)(pw < ph ? pw : ph) * font_scale * (double)SBW_DW_SS);
     if (em < 8) em = 8;
-    int fw = weight >= 2u ? FW_SEMIBOLD : (weight == 1u ? FW_MEDIUM : FW_NORMAL);
+    // Segoe Fluent Icons and Segoe MDL2 Assets are single-weight fonts; asking GDI for
+    // medium/semibold triggers faux-bold smearing.
+    bool single_weight = _wcsicmp(family, L"Segoe Fluent Icons") == 0 ||
+                         _wcsicmp(family, L"Segoe MDL2 Assets") == 0;
+    int fw = single_weight ? FW_NORMAL
+                           : (weight >= 2u ? FW_SEMIBOLD : (weight == 1u ? FW_MEDIUM : FW_NORMAL));
     HFONT font = CreateFontW(-em, 0, 0, 0, fw, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                              DEFAULT_PITCH | FF_DONTCARE, family);
@@ -460,6 +477,7 @@ static inline bool sbw_gdi_render_mask_scaled(const WCHAR *text, uint32_t tlen, 
     SelectObject(dc, old_font);
     DeleteObject(font);
     SelectObject(dc, old_bmp);
+    GdiFlush();
 
     uint8_t *mask = (uint8_t *)malloc((size_t)w * h);
     if (!mask) {
@@ -495,8 +513,12 @@ static inline bool sbw_gdi_render_mask_scaled(const WCHAR *text, uint32_t tlen, 
     }
     double bw = (double)(maxx - minx + 1u);
     double bh = (double)(maxy - miny + 1u);
-    double fit = 0.90;
     double sc = fmin(fit * (double)pw / bw, fit * (double)ph / bh);
+    if (!allow_upscale) {
+        // Keep font-designed optical proportions for compact glyphs (minus, chevron, dot).
+        double native_sc = 1.0 / (double)SBW_DW_SS;
+        if (sc > native_sc) sc = native_sc;
+    }
     double dw = bw * sc, dh = bh * sc;
     double ox = ((double)pw - dw) * 0.5;
     double oy = ((double)ph - dh) * 0.5;
@@ -520,24 +542,35 @@ static inline bool sbw_gdi_render_mask_scaled(const WCHAR *text, uint32_t tlen, 
     return true;
 }
 
+static inline bool sbw_gdi_render_mask_scaled(const WCHAR *text, uint32_t tlen, const WCHAR *family,
+                                              uint32_t weight, double font_scale,
+                                              uint32_t pw, uint32_t ph, uint8_t *out_rgba) {
+    return sbw_gdi_render_mask_ex(text, tlen, family, weight, font_scale, 0.90, false, pw, ph, out_rgba);
+}
+
 static inline bool sbw_gdi_render_mask(const WCHAR *text, uint32_t tlen, const WCHAR *family,
                                        uint32_t weight, uint32_t pw, uint32_t ph,
                                        uint8_t *out_rgba) {
-    return sbw_gdi_render_mask_scaled(text, tlen, family, weight, 0.82, pw, ph, out_rgba);
+    return sbw_gdi_render_mask_ex(text, tlen, family, weight, 0.86, 0.90, false, pw, ph, out_rgba);
+}
+
+static inline bool sbw_dw_render_codepoint_fit(uint32_t cp, uint32_t weight, double font_scale, double fit,
+                                               uint32_t pw, uint32_t ph, uint8_t *out_rgba) {
+    WCHAR family[64];
+    if (cp == 0u || !sbw_dw_pick_icon_family(cp, family, sizeof(family) / sizeof(family[0]))) return false;
+    if (cp > 0xFFFFu) {
+        uint32_t v = cp - 0x10000u;
+        WCHAR text[3] = { (WCHAR)(0xD800u + (v >> 10)), (WCHAR)(0xDC00u + (v & 0x3FFu)), 0 };
+        return sbw_gdi_render_mask_ex(text, 2u, family, weight, font_scale, fit, false, pw, ph, out_rgba);
+    }
+    WCHAR text[2] = { (WCHAR)cp, 0 };
+    return sbw_gdi_render_mask_ex(text, 1u, family, weight, font_scale, fit, false, pw, ph, out_rgba);
 }
 
 static inline bool sbw_dw_render_codepoint(uint32_t cp, uint32_t weight, bool color,
                                           uint32_t pw, uint32_t ph, uint8_t *out_rgba) {
-    WCHAR family[64];
-    if (cp == 0u || !sbw_dw_pick_icon_family(cp, family, sizeof(family) / sizeof(family[0]))) return false;
     (void)color;
-    if (cp > 0xFFFFu) {
-        uint32_t v = cp - 0x10000u;
-        WCHAR text[3] = { (WCHAR)(0xD800u + (v >> 10)), (WCHAR)(0xDC00u + (v & 0x3FFu)), 0 };
-        return sbw_gdi_render_mask(text, 2u, family, weight, pw, ph, out_rgba);
-    }
-    WCHAR text[2] = { (WCHAR)cp, 0 };
-    return sbw_gdi_render_mask(text, 1u, family, weight, pw, ph, out_rgba);
+    return sbw_dw_render_codepoint_fit(cp, weight, 0.86, 0.90, pw, ph, out_rgba);
 }
 
 // Country flags are regional-indicator pairs, and England/Scotland/Wales are tag sequences. Segoe UI
@@ -571,6 +604,60 @@ static inline bool sbw_dw_flag_code(const WCHAR *w, uint32_t n, WCHAR out[4]) {
     return false;
 }
 
+static inline bool sbw_dw_render_flag_pill(const WCHAR *code, uint32_t pw, uint32_t ph, uint8_t *out_rgba) {
+    uint32_t clen = (uint32_t)wcslen(code);
+    if (clen == 0u || pw < 4u || ph < 4u) return false;
+    uint8_t *mask = (uint8_t *)calloc((size_t)pw * ph, 4u);
+    if (!mask) return false;
+    double fs = clen >= 3u ? 0.36 : 0.48;
+    double fit = clen >= 3u ? 0.72 : 0.68;
+    bool ok = sbw_gdi_render_mask_ex(code, clen, L"Segoe UI", 2u, fs, fit, false, pw, ph, mask);
+    if (!ok) { free(mask); return false; }
+    memset(out_rgba, 0, (size_t)pw * ph * 4u);
+    // Contrast-safe rounded slate pill so US/JP/ENG stay crisp in both Light and Dark mode.
+    double w = (double)pw, h = (double)ph;
+    double px0 = w * 0.06, px1 = w * 0.94;
+    double py0 = h * 0.18, py1 = h * 0.82;
+    double bw = px1 - px0, bh = py1 - py0;
+    double rad = fmin(bw, bh) * 0.28;
+    double hw = bw * 0.5, hh = bh * 0.5;
+    double border_w = fmax(1.0, fmin(w, h) * 0.045);
+    for (uint32_t y = 0u; y < ph; y++) {
+        double qy = fabs((double)y + 0.5 - (py0 + hh)) - (hh - rad);
+        double ay = qy > 0.0 ? qy : 0.0;
+        for (uint32_t x = 0u; x < pw; x++) {
+            double qx = fabs((double)x + 0.5 - (px0 + hw)) - (hw - rad);
+            double ax = qx > 0.0 ? qx : 0.0;
+            double d = sqrt(ax * ax + ay * ay) + fmin(fmax(qx, qy), 0.0) - rad;
+            double cov = 0.5 - d;
+            if (cov <= 0.0) continue;
+            if (cov > 1.0) cov = 1.0;
+            double r = 56.0, g = 62.0, b = 74.0;
+            double rim = border_w * 0.5 + 0.5 - fabs(d + border_w * 0.5);
+            if (rim > 0.0) {
+                if (rim > 1.0) rim = 1.0;
+                double ra = 0.24 * rim;
+                r = r * (1.0 - ra) + 255.0 * ra;
+                g = g * (1.0 - ra) + 255.0 * ra;
+                b = b * (1.0 - ra) + 255.0 * ra;
+            }
+            double ta = (double)mask[((size_t)y * pw + x) * 4u + 3u] / 255.0;
+            if (ta > 0.0) {
+                r = r * (1.0 - ta) + 248.0 * ta;
+                g = g * (1.0 - ta) + 250.0 * ta;
+                b = b * (1.0 - ta) + 252.0 * ta;
+            }
+            uint8_t *dst = out_rgba + ((size_t)y * pw + x) * 4u;
+            dst[0] = (uint8_t)floor(r + 0.5);
+            dst[1] = (uint8_t)floor(g + 0.5);
+            dst[2] = (uint8_t)floor(b + 0.5);
+            dst[3] = (uint8_t)floor(cov * 255.0 + 0.5);
+        }
+    }
+    free(mask);
+    return true;
+}
+
 static inline bool sbw_dw_render_emoji(const uint8_t *utf8, uint32_t len,
                                       uint32_t pw, uint32_t ph, uint8_t *out_rgba) {
     SbwDwState *st = sbw_dw_state();
@@ -581,24 +668,28 @@ static inline bool sbw_dw_render_emoji(const uint8_t *utf8, uint32_t len,
     if (!w) return false;
     WCHAR code[4] = { 0, 0, 0, 0 };
     bool flag = sbw_dw_flag_code(w, n, code);
-    double code_scale = flag && code[2] != 0 ? 0.42 : 0.60;
-    bool ok = flag &&
-              sbw_gdi_render_mask_scaled(code, (uint32_t)wcslen(code), L"Segoe UI", 2u, code_scale, pw, ph, out_rgba);
+    bool ok = flag && sbw_dw_render_flag_pill(code, pw, ph, out_rgba);
     if (!ok) ok = sbw_dw_render_utf16(w, n, family, 0u, true, 0.88f, pw, ph, out_rgba);
+    free(w);
+    return ok;
+}
+
+static inline bool sbw_dw_render_text_fit(const uint8_t *utf8, uint32_t len, bool bold,
+                                          double font_scale, double fit,
+                                          uint32_t pw, uint32_t ph, uint8_t *out_rgba) {
+    WCHAR family[64];
+    if (!sbw_dw_pick_text_family(family, sizeof(family) / sizeof(family[0]))) return false;
+    uint32_t n = 0u;
+    WCHAR *w = sbw_dw_utf16(utf8, len, &n);
+    if (!w) return false;
+    bool ok = sbw_gdi_render_mask_ex(w, n, family, bold ? 2u : 1u, font_scale, fit, true, pw, ph, out_rgba);
     free(w);
     return ok;
 }
 
 static inline bool sbw_dw_render_text(const uint8_t *utf8, uint32_t len, bool bold,
                                       uint32_t pw, uint32_t ph, uint8_t *out_rgba) {
-    WCHAR family[64];
-    if (!sbw_dw_pick_text_family(family, sizeof(family) / sizeof(family[0]))) return false;
-    uint32_t n = 0u;
-    WCHAR *w = sbw_dw_utf16(utf8, len, &n);
-    if (!w) return false;
-    bool ok = sbw_gdi_render_mask(w, n, family, bold ? 2u : 1u, pw, ph, out_rgba);
-    free(w);
-    return ok;
+    return sbw_dw_render_text_fit(utf8, len, bold, 0.78, 0.54, pw, ph, out_rgba);
 }
 
 // SF Symbol -> Segoe Fluent Icons / Segoe MDL2 Assets codepoint. Names are matched exactly;
@@ -609,7 +700,11 @@ typedef struct {
 } SbwSymbolMap;
 
 static const SbwSymbolMap sbw_symbol_map[] = {
-    { "accessibility", 0xE716u },
+    { "accessibility", 0xE776u },
+    { "airplayaudio", 0xE767u },
+    { "airpods", 0xF4C0u },
+    { "airpodsmax", 0xE7F6u },
+    { "airpodspro", 0xF4C0u },
     { "app.badge", 0xE8A9u },
     { "app.badge.checkmark", 0xE930u },
     { "archivebox", 0xE7B8u },
@@ -621,64 +716,89 @@ static const SbwSymbolMap sbw_symbol_map[] = {
     { "arrow.counterclockwise.circle", 0xE777u },
     { "arrow.counterclockwise.circle.fill", 0xE777u },
     { "arrow.down", 0xE74Bu },
-    { "arrow.down.circle", 0xE118u },
-    { "arrow.down.circle.fill", 0xE118u },
+    { "arrow.down.circle", 0xE896u },
+    { "arrow.down.circle.fill", 0xE896u },
     { "arrow.down.doc", 0xE896u },
     { "arrow.down.square", 0xE74Bu },
-    { "arrow.down.to.line", 0xE118u },
-    { "arrow.left.and.right", 0xE8ABu },
+    { "arrow.down.to.line", 0xE896u },
     { "arrow.left", 0xE72Bu },
+    { "arrow.left.and.right", 0xE8ABu },
     { "arrow.left.arrow.right", 0xE8ABu },
     { "arrow.left.square", 0xE72Bu },
     { "arrow.right", 0xE72Au },
     { "arrow.right.circle.fill", 0xE761u },
     { "arrow.right.square", 0xE72Au },
+    { "arrow.right.to.line", 0xE893u },
     { "arrow.triangle.2.circlepath", 0xE895u },
+    { "arrow.triangle.branch", 0xF003u },
     { "arrow.turn.down.right", 0xE751u },
     { "arrow.up", 0xE74Au },
     { "arrow.up.and.down", 0xE8CBu },
     { "arrow.up.and.down.circle", 0xE8CBu },
     { "arrow.up.and.down.text.horizontal", 0xE8CBu },
     { "arrow.up.arrow.down", 0xE8CBu },
+    { "arrow.up.circle", 0xE898u },
+    { "arrow.up.circle.fill", 0xE898u },
     { "arrow.up.doc.on.clipboard", 0xE77Fu },
     { "arrow.up.forward", 0xE8ADu },
-    { "arrow.up.forward.app", 0xE8ADu },
+    { "arrow.up.forward.app", 0xE8A7u },
     { "arrow.up.left.and.arrow.down.right", 0xE740u },
     { "arrow.up.left.and.arrow.down.right.circle", 0xE740u },
     { "arrow.up.right", 0xE8ADu },
-    { "arrow.up.right.square", 0xE8ADu },
+    { "arrow.up.right.square", 0xE8A7u },
     { "arrow.up.square", 0xE74Au },
-    { "arrow.uturn.backward", 0xE751u },
-    { "backward", 0xE100u },
-    { "backward.end.fill", 0xE100u },
-    { "backward.fill", 0xE100u },
+    { "arrow.up.to.line", 0xE898u },
+    { "arrow.uturn.backward", 0xE7A7u },
+    { "aspectratio", 0xE799u },
+    { "backward", 0xEB9Eu },
+    { "backward.end.fill", 0xE892u },
+    { "backward.fill", 0xEB9Eu },
     { "battery.100", 0xEBA0u },
+    { "beats.earphones", 0xF4C0u },
+    { "beats.fit.pro", 0xF4C0u },
+    { "beats.headphones", 0xE7F6u },
+    { "beats.powerbeatspro", 0xF4C0u },
+    { "beats.studiobuds", 0xF4C0u },
+    { "bell.badge", 0xEA8Fu },
     { "bell.badge.fill", 0xEA8Fu },
     { "bell.slash.fill", 0xE7EDu },
     { "bluetooth", 0xE702u },
+    { "bolt", 0xE945u },
     { "bolt.fill", 0xE945u },
     { "bolt.slash", 0xE945u },
     { "bolt.slash.fill", 0xE945u },
+    { "book", 0xE82Du },
     { "book.closed", 0xE8F1u },
     { "book.closed.fill", 0xE8F1u },
-    { "bookmark.fill", 0xE12Fu },
+    { "bookmark", 0xE728u },
+    { "bookmark.fill", 0xE728u },
     { "bubble.left", 0xE90Au },
-    { "bubble.left.and.text.bubble.right", 0xE90Au },
+    { "bubble.left.and.text.bubble.right", 0xE8F2u },
     { "bubble.left.fill", 0xE90Au },
-    { "calendar", 0xE787u },
+    { "cable.connector", 0xE88Eu },
     { "calculator", 0xE8EFu },
+    { "calendar", 0xE787u },
+    { "calendar.badge.exclamationmark", 0xE787u },
     { "calendar.badge.plus", 0xE787u },
+    { "calendar.circle", 0xE787u },
     { "camera", 0xE722u },
     { "camera.fill", 0xE722u },
     { "camera.viewfinder", 0xE722u },
-    { "capslock", 0xE8FCu },
+    { "capslock", 0xE752u },
+    { "character.bubble", 0xE8BDu },
     { "character.cursor.ibeam", 0xE933u },
-    { "chart.line.uptrend.xyaxis", 0xE904u },
+    { "chart.line.uptrend.xyaxis", 0xEAFCu },
+    { "chart.pie", 0xEB05u },
+    { "chart.pie.fill", 0xEB05u },
+    { "checklist", 0xE9D5u },
     { "checkmark", 0xE73Eu },
     { "checkmark.circle", 0xE930u },
-    { "checkmark.circle.fill", 0xE930u },
-    { "checkmark.seal.fill", 0xE930u },
+    { "checkmark.circle.fill", 0xEC61u },
+    { "checkmark.seal.fill", 0xEC61u },
+    { "checkmark.shield", 0xEA18u },
     { "checkmark.shield.fill", 0xEA18u },
+    { "checkmark.square", 0xE73Au },
+    { "checkmark.square.fill", 0xE73Au },
     { "chevron.down", 0xE70Du },
     { "chevron.left", 0xE76Bu },
     { "chevron.left.forwardslash.chevron.right", 0xE943u },
@@ -687,10 +807,11 @@ static const SbwSymbolMap sbw_symbol_map[] = {
     { "circle.fill", 0xE915u },
     { "circle.lefthalf.filled", 0xE7A1u },
     { "clipboard", 0xE77Fu },
-    { "clock", 0xE917u },
-    { "clock.arrow.circlepath", 0xE8EDu },
+    { "clock", 0xE823u },
+    { "clock.arrow.circlepath", 0xE81Cu },
     { "clock.badge.checkmark", 0xE930u },
-    { "clock.fill", 0xE917u },
+    { "clock.badge.exclamationmark", 0xE823u },
+    { "clock.fill", 0xE823u },
     { "cloud", 0xE753u },
     { "cloud.bolt.rain.fill", 0xE753u },
     { "cloud.drizzle.fill", 0xE753u },
@@ -706,43 +827,57 @@ static const SbwSymbolMap sbw_symbol_map[] = {
     { "command", 0xE765u },
     { "command.square", 0xE765u },
     { "computermouse.fill", 0xE962u },
+    { "cpu", 0xE950u },
     { "cpu.fill", 0xE950u },
+    { "cup.and.saucer", 0xEC32u },
     { "curlybraces", 0xE943u },
+    { "delete.left", 0xE750u },
+    { "desktopcomputer", 0xE7F4u },
+    { "display", 0xE7F4u },
     { "doc", 0xE7C3u },
     { "doc.on.clipboard", 0xE77Fu },
     { "doc.on.clipboard.fill", 0xE77Fu },
     { "doc.on.doc", 0xE8C8u },
+    { "doc.plaintext", 0xE8A5u },
     { "doc.text", 0xE8A5u },
     { "doc.text.magnifyingglass", 0xE721u },
-    { "dock.rectangle", 0xED6Eu },
+    { "dock.rectangle", 0xE90Eu },
     { "dot.radiowaves.left.and.right", 0xE702u },
-    { "drop.fill", 0xE753u },
-    { "eject.fill", 0xE108u },
+    { "drop", 0xEB42u },
+    { "drop.fill", 0xEB42u },
+    { "earpods", 0xF4C0u },
+    { "eject.fill", 0xF847u },
+    { "envelope", 0xE715u },
+    { "envelope.fill", 0xE715u },
+    { "equal", 0xE94Eu },
     { "equal.square.fill", 0xE94Eu },
     { "exclamationmark.circle.fill", 0xE783u },
+    { "exclamationmark.magnifyingglass", 0xE721u },
     { "exclamationmark.triangle", 0xE7BAu },
     { "exclamationmark.triangle.fill", 0xE7BAu },
-    { "externaldrive.badge.checkmark", 0xE8BFu },
+    { "externaldrive.badge.checkmark", 0xEDA2u },
     { "eye", 0xE890u },
     { "eye.fill", 0xE890u },
     { "eye.slash", 0xED1Au },
     { "eye.slash.circle", 0xED1Au },
     { "eye.slash.fill", 0xED1Au },
-    { "eyedropper.halffull", 0xE771u },
+    { "eyedropper.halffull", 0xEF3Cu },
     { "face.smiling", 0xE76Eu },
     { "face.smiling.inverse", 0xE76Eu },
     { "folder", 0xE8B7u },
     { "folder.badge.gearshape", 0xE8F4u },
     { "folder.badge.plus", 0xE8F4u },
-    { "folder.fill", 0xE8B7u },
-    { "forward", 0xE101u },
-    { "forward.end.fill", 0xE101u },
-    { "forward.fill", 0xE101u },
+    { "folder.fill", 0xE8D5u },
+    { "forward", 0xEB9Du },
+    { "forward.end.fill", 0xE893u },
+    { "forward.fill", 0xEB9Du },
     { "gamecontroller.fill", 0xE7FCu },
-    { "gauge.with.dots.needle.33percent", 0xE916u },
+    { "gauge.with.dots.needle.33percent", 0xEC49u },
+    { "gear", 0xE713u },
     { "gearshape", 0xE713u },
     { "gearshape.fill", 0xE713u },
-    { "gift.fill", 0xE719u },
+    { "gift", 0xF133u },
+    { "gift.fill", 0xF133u },
     { "globe", 0xE774u },
     { "hand.point.up.left.fill", 0xE8B0u },
     { "hand.raised", 0xE8B0u },
@@ -750,115 +885,145 @@ static const SbwSymbolMap sbw_symbol_map[] = {
     { "hand.raised.slash", 0xE733u },
     { "hand.tap", 0xE8B0u },
     { "hand.wave.fill", 0xE8E1u },
-    { "heart", 0xE0F7u },
-    { "heart.fill", 0xE0F7u },
+    { "headphones", 0xE7F6u },
+    { "heart", 0xEB51u },
+    { "heart.fill", 0xEB52u },
+    { "hourglass", 0xEA3Fu },
     { "house", 0xE80Fu },
     { "info.circle", 0xE946u },
-    { "internaldrive.fill", 0xE8BFu },
-    { "key", 0xE7B7u },
-    { "key.fill", 0xE7B7u },
-    { "keyboard", 0xE8FCu },
-    { "keyboard.badge.eye", 0xE8FCu },
+    { "internaldrive", 0xEDA2u },
+    { "internaldrive.fill", 0xEDA2u },
+    { "key", 0xE8D7u },
+    { "key.fill", 0xE8D7u },
+    { "keyboard", 0xE765u },
+    { "keyboard.badge.eye", 0xE765u },
+    { "ladybug", 0xEBE8u },
     { "link", 0xE71Bu },
     { "link.badge.plus", 0xE71Bu },
     { "list.bullet", 0xE8FDu },
     { "list.bullet.clipboard", 0xE77Fu },
-    { "location.fill", 0xE707u },
+    { "list.bullet.rectangle", 0xE8FDu },
+    { "location", 0xE81Du },
+    { "location.fill", 0xE81Du },
     { "lock", 0xE72Eu },
     { "lock.fill", 0xE72Eu },
-    { "lock.shield", 0xE705u },
-    { "lock.shield.fill", 0xE705u },
+    { "lock.shield", 0xEA18u },
+    { "lock.shield.fill", 0xEA18u },
     { "macwindow", 0xE7F4u },
     { "macwindow.on.rectangle", 0xE97Cu },
     { "magnifyingglass", 0xE721u },
-    { "menubar.arrow.up.rectangle", 0xED6Eu },
-    { "menubar.rectangle", 0xED6Eu },
+    { "map", 0xE707u },
+    { "mappin", 0xE707u },
+    { "menubar.arrow.up.rectangle", 0xE90Eu },
+    { "menubar.rectangle", 0xE90Eu },
+    { "message", 0xE8BDu },
+    { "message.fill", 0xE8BDu },
+    { "mic", 0xE720u },
     { "mic.fill", 0xE720u },
-    { "mic.slash.fill", 0xE74Fu },
-    { "minus.circle", 0xE738u },
+    { "mic.slash", 0xEC54u },
+    { "mic.slash.fill", 0xEC54u },
+    { "minus", 0xE738u },
+    { "minus.circle", 0xECC9u },
     { "minus.rectangle", 0xE738u },
     { "moon.fill", 0xE708u },
-    { "moon.stars.fill", 0xE794u },
+    { "moon.stars.fill", 0xE708u },
     { "moon.zzz.fill", 0xE708u },
     { "music.note", 0xE8D6u },
     { "network", 0xE774u },
-    { "pause.fill", 0xE769u },
+    { "newspaper", 0xF000u },
+    { "number", 0xE8EFu },
+    { "number.square", 0xE8EFu },
     { "paintbrush.fill", 0xE771u },
+    { "paintpalette", 0xE790u },
     { "paintpalette.fill", 0xE790u },
+    { "pause.fill", 0xE769u },
+    { "pencil", 0xE70Fu },
     { "person.2.crop.square.stack.fill", 0xE716u },
     { "person.2.fill", 0xE716u },
     { "person.2.wave.2", 0xE716u },
-    { "person.crop.circle", 0xE780u },
-    { "person.crop.circle.fill", 0xE780u },
-    { "person.fill", 0xE77Bu },
+    { "person.crop.circle", 0xE77Bu },
+    { "person.crop.circle.fill", 0xEA8Cu },
+    { "person.fill", 0xEA8Cu },
+    { "phone", 0xE717u },
+    { "phone.fill", 0xE717u },
+    { "photo", 0xE8B9u },
     { "photo.fill", 0xE8B9u },
+    { "photo.on.rectangle", 0xEB9Fu },
     { "pin", 0xE718u },
     { "pin.fill", 0xE718u },
-    { "pin.slash", 0xE733u },
+    { "pin.slash", 0xE77Au },
     { "play.circle", 0xE786u },
     { "play.circle.fill", 0xE786u },
     { "play.fill", 0xE768u },
     { "play.rectangle", 0xE786u },
+    { "play.rectangle.on.rectangle", 0xE714u },
     { "playpause.fill", 0xE768u },
+    { "plus", 0xE710u },
     { "plus.bubble", 0xE90Au },
     { "plus.circle", 0xE710u },
     { "plus.circle.fill", 0xE710u },
     { "plus.rectangle", 0xE710u },
+    { "plus.square", 0xE710u },
     { "plus.square.on.square", 0xE710u },
     { "power", 0xE7E8u },
     { "power.circle.fill", 0xE7E8u },
-    { "puzzlepiece.extension.fill", 0xE8F1u },
     { "printer.fill", 0xE749u },
-    { "qrcode.viewfinder", 0xE773u },
+    { "puzzlepiece.extension", 0xEA86u },
+    { "puzzlepiece.extension.fill", 0xEA86u },
+    { "qrcode.viewfinder", 0xED14u },
     { "questionmark.bubble", 0xE897u },
     { "quicklinks.add", 0xE710u },
     { "quicklinks.list", 0xE8FDu },
     { "quicklinks.remove", 0xE738u },
     { "quote.bubble", 0xE8BDu },
-    { "record.circle", 0xE93Cu },
-    { "rectangle.bottomhalf.inset.filled", 0xE746u },
+    { "record.circle", 0xE7C8u },
+    { "rectangle.3.group", 0xE80Au },
+    { "rectangle.bottomhalf.inset.filled", 0xE90Eu },
+    { "rectangle.bottomthird.inset.filled", 0xE90Eu },
     { "rectangle.center.inset.filled", 0xE746u },
     { "rectangle.center.inset.filled.badge.plus", 0xE746u },
     { "rectangle.dashed", 0xE746u },
-    { "rectangle.dashed.badge.record", 0xE93Cu },
+    { "rectangle.dashed.badge.record", 0xE7C8u },
     { "rectangle.expand.vertical", 0xE746u },
-    { "rectangle.inset.bottomleft.filled", 0xE744u },
-    { "rectangle.inset.bottomright.filled", 0xE745u },
-    { "rectangle.inset.filled", 0xE747u },
-    { "rectangle.inset.topleft.filled", 0xE743u },
-    { "rectangle.inset.topright.filled", 0xE744u },
-    { "rectangle.leadingthird.inset.filled", 0xE746u },
-    { "rectangle.lefthalf.inset.filled", 0xE746u },
+    { "rectangle.inset.bottomleft.filled", 0xE90Cu },
+    { "rectangle.inset.bottomright.filled", 0xE90Du },
+    { "rectangle.inset.filled", 0xE746u },
+    { "rectangle.inset.topleft.filled", 0xE90Cu },
+    { "rectangle.inset.topright.filled", 0xE90Du },
+    { "rectangle.leadingthird.inset.filled", 0xE90Cu },
+    { "rectangle.lefthalf.inset.filled", 0xE90Cu },
     { "rectangle.on.rectangle", 0xE97Cu },
-    { "rectangle.portrait.and.arrow.right", 0xE8A7u },
-    { "rectangle.righthalf.inset.filled", 0xE746u },
-    { "rectangle.split.2x1", 0xE746u },
-    { "rectangle.split.3x1", 0xE746u },
+    { "rectangle.portrait.and.arrow.right", 0xF3B1u },
+    { "rectangle.righthalf.inset.filled", 0xE90Du },
+    { "rectangle.split.2x1", 0xE90Cu },
+    { "rectangle.split.3x1", 0xE90Cu },
     { "rectangle.stack", 0xE97Cu },
     { "rectangle.stack.badge.minus", 0xE97Cu },
-    { "rectangle.tophalf.inset.filled", 0xE746u },
-    { "rectangle.trailingthird.inset.filled", 0xE746u },
+    { "rectangle.tophalf.inset.filled", 0xE90Eu },
+    { "rectangle.trailingthird.inset.filled", 0xE90Du },
+    { "repeat", 0xE8EEu },
     { "return", 0xE751u },
     { "safari", 0xE774u },
     { "scissors", 0xE8C6u },
-    { "server.rack", 0xE7F4u },
+    { "server.rack", 0xE83Bu },
+    { "shift", 0xE752u },
+    { "shippingbox", 0xE7B8u },
+    { "signature", 0xE929u },
+    { "slider.horizontal.3", 0xE9E9u },
     { "snippets.add", 0xE710u },
     { "snippets.list", 0xE8FDu },
     { "snippets.remove", 0xE738u },
-    { "shippingbox", 0xE7B8u },
-    { "shift", 0xE74Cu },
-    { "slider.horizontal.3", 0xE9E9u },
-    { "speaker.minus", 0xE767u },
-    { "speaker.minus.fill", 0xE767u },
-    { "speaker.plus", 0xE767u },
-    { "speaker.plus.fill", 0xE767u },
+    { "speaker.minus", 0xE993u },
+    { "speaker.minus.fill", 0xE993u },
+    { "speaker.plus", 0xE995u },
+    { "speaker.plus.fill", 0xE995u },
     { "speaker.slash", 0xE74Fu },
     { "speaker.slash.fill", 0xE74Fu },
-    { "speaker.wave.1.fill", 0xE767u },
-    { "speaker.wave.2", 0xE767u },
-    { "speaker.wave.2.fill", 0xE767u },
-    { "speaker.wave.3.fill", 0xE767u },
-    { "square.and.arrow.down", 0xE118u },
+    { "speaker.wave.1.fill", 0xE993u },
+    { "speaker.wave.2", 0xE994u },
+    { "speaker.wave.2.fill", 0xE994u },
+    { "speaker.wave.3.fill", 0xE995u },
+    { "square.and.arrow.down", 0xE896u },
     { "square.and.pencil", 0xE70Fu },
     { "square.grid.2x2", 0xE8A9u },
     { "square.grid.2x2.fill", 0xE8A9u },
@@ -874,6 +1039,7 @@ static const SbwSymbolMap sbw_symbol_map[] = {
     { "tag", 0xE8ECu },
     { "terminal", 0xE756u },
     { "terminal.fill", 0xE756u },
+    { "text.alignleft", 0xE8E4u },
     { "text.badge.xmark", 0xE894u },
     { "text.cursor", 0xE933u },
     { "text.insert", 0xE933u },
@@ -882,53 +1048,29 @@ static const SbwSymbolMap sbw_symbol_map[] = {
     { "text.viewfinder", 0xE773u },
     { "textformat", 0xE8ACu },
     { "textformat.size", 0xE8E9u },
-    { "textformat.size.larger", 0xE8D2u },
-    { "textformat.size.smaller", 0xE8E9u },
+    { "textformat.size.larger", 0xE8E8u },
+    { "textformat.size.smaller", 0xE8E7u },
     { "thermometer.medium", 0xE9CAu },
     { "timer", 0xE916u },
+    { "touchid", 0xE928u },
     { "trash", 0xE74Du },
     { "trash.fill", 0xE74Du },
     { "trash.slash", 0xE74Du },
     { "tray.full", 0xE7B8u },
+    { "video", 0xE714u },
     { "video.fill", 0xE714u },
     { "video.slash", 0xE8CDu },
     { "video.slash.fill", 0xE8CDu },
+    { "viewfinder", 0xE773u },
     { "wand.and.stars", 0xE794u },
+    { "waveform", 0xE93Eu },
     { "waveform.circle", 0xE93Eu },
     { "wifi", 0xE701u },
     { "wrench.and.screwdriver", 0xE90Fu },
     { "xmark", 0xE711u },
     { "xmark.bin", 0xE74Du },
-    { "xmark.circle", 0xE711u },
-    { "xmark.circle.fill", 0xE711u },
-    { "airplayaudio", 0xE767u },
-    { "arrow.right.to.line", 0xE893u },
-    { "aspectratio", 0xE799u },
-    { "bell.badge", 0xEA8Fu },
-    { "book", 0xE82Du },
-    { "calendar.badge.exclamationmark", 0xE787u },
-    { "calendar.circle", 0xE787u },
-    { "character.bubble", 0xE8BDu },
-    { "chart.pie.fill", 0xEB05u },
-    { "clock.badge.exclamationmark", 0xE823u },
-    { "cpu", 0xE950u },
-    { "cup.and.saucer", 0xEC32u },
-    { "desktopcomputer", 0xE7F4u },
-    { "equal", 0xE94Eu },
-    { "exclamationmark.magnifyingglass", 0xE721u },
-    { "hourglass", 0xEA3Fu },
-    { "internaldrive", 0xEDA2u },
-    { "ladybug", 0xEBE8u },
-    { "location", 0xE81Du },
-    { "map", 0xE707u },
-    { "mappin", 0xE707u },
-    { "number.square", 0xE8EFu },
-    { "photo.on.rectangle", 0xEB9Fu },
-    { "play.rectangle.on.rectangle", 0xE714u },
-    { "plus.square", 0xE710u },
-    { "rectangle.3.group", 0xE80Au },
-    { "repeat", 0xE8EEu },
-    { "touchid", 0xE928u },
+    { "xmark.circle", 0xEA39u },
+    { "xmark.circle.fill", 0xEA39u },
     { "xmark.square", 0xE711u },
 };
 

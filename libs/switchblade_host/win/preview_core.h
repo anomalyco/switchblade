@@ -5,6 +5,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <wchar.h>
 
 typedef enum {
@@ -184,6 +185,27 @@ static inline const wchar_t *sbp_kind_label(SbPreviewKind kind) {
         case SBP_KIND_OTHER: return L"File";
     }
     return L"File";
+}
+
+// Trims a trailing incomplete UTF-8 multi-byte sequence after a byte-capped read so strict
+// MB_ERR_INVALID_CHARS decoding does not misclassify a truncated UTF-8 file as binary.
+static inline size_t sbp_utf8_trim_incomplete_tail(const uint8_t *buf, size_t len) {
+    if (!buf || len == 0u) return 0u;
+    size_t i = len;
+    size_t cont = 0u;
+    while (i > 0u && cont < 3u && (buf[i - 1u] & 0xC0u) == 0x80u) {
+        i--;
+        cont++;
+    }
+    if (i == 0u) return len;
+    uint8_t lead = buf[i - 1u];
+    size_t need = 0u;
+    if ((lead & 0xE0u) == 0xC0u) need = 2u;
+    else if ((lead & 0xF0u) == 0xE0u) need = 3u;
+    else if ((lead & 0xF8u) == 0xF0u) need = 4u;
+    else return len;
+    size_t have = 1u + cont;
+    return have < need ? (i - 1u) : len;
 }
 
 #endif

@@ -14,6 +14,126 @@
 #define SB_STROKE(c) CGContextStrokePath(c)
 #define SB_CIRCLE_STROKE(c, cx, cy, r) do { CGContextBeginPath(c); CGContextAddEllipseInRect(c, CGRectMake((cx)-(r), (cy)-(r), (r)*2.0, (r)*2.0)); CGContextStrokePath(c); } while (0)
 #define SB_CIRCLE_FILL(c, cx, cy, r) do { CGContextBeginPath(c); CGContextAddEllipseInRect(c, CGRectMake((cx)-(r), (cy)-(r), (r)*2.0, (r)*2.0)); CGContextFillPath(c); } while (0)
+#elif defined(_WIN32)
+#include <math.h>
+#include <stdint.h>
+
+typedef struct {
+    uint8_t *dst;
+    uint32_t w, h;
+    double ox, oy, sc, half_lw;
+    double cx, cy, sx, sy;
+    bool has_cur;
+} SbWinIconCtx;
+
+static inline void sb_win_icon_put(SbWinIconCtx *c, uint32_t x, uint32_t y, double cov) {
+    if (cov <= 0.0) return;
+    if (cov > 1.0) cov = 1.0;
+    uint8_t a = (uint8_t)floor(cov * 255.0 + 0.5);
+    uint8_t *p = c->dst + ((size_t)y * c->w + x) * 4u;
+    p[0] = 255u;
+    p[1] = 255u;
+    p[2] = 255u;
+    if (a > p[3]) p[3] = a;
+}
+
+static inline void sb_win_icon_seg(SbWinIconCtx *c, double ax, double ay, double bx, double by) {
+    double x0 = c->ox + ax * c->sc, y0 = c->oy + ay * c->sc;
+    double x1 = c->ox + bx * c->sc, y1 = c->oy + by * c->sc;
+    double pad = c->half_lw + 1.0;
+    int32_t ix0 = (int32_t)floor((x0 < x1 ? x0 : x1) - pad);
+    int32_t iy0 = (int32_t)floor((y0 < y1 ? y0 : y1) - pad);
+    int32_t ix1 = (int32_t)ceil((x0 > x1 ? x0 : x1) + pad);
+    int32_t iy1 = (int32_t)ceil((y0 > y1 ? y0 : y1) + pad);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > (int32_t)c->w) ix1 = (int32_t)c->w;
+    if (iy1 > (int32_t)c->h) iy1 = (int32_t)c->h;
+    double vx = x1 - x0, vy = y1 - y0;
+    double vv = vx * vx + vy * vy;
+    for (int32_t y = iy0; y < iy1; y++) {
+        double py = (double)y + 0.5;
+        for (int32_t x = ix0; x < ix1; x++) {
+            double px = (double)x + 0.5;
+            double t = vv > 1e-9 ? ((px - x0) * vx + (py - y0) * vy) / vv : 0.0;
+            if (t < 0.0) t = 0.0;
+            else if (t > 1.0) t = 1.0;
+            double dx = px - (x0 + vx * t), dy = py - (y0 + vy * t);
+            double d = sqrt(dx * dx + dy * dy);
+            sb_win_icon_put(c, (uint32_t)x, (uint32_t)y, c->half_lw + 0.5 - d);
+        }
+    }
+}
+
+static inline void sb_win_icon_move(SbWinIconCtx *c, double x, double y) {
+    c->cx = c->sx = x;
+    c->cy = c->sy = y;
+    c->has_cur = true;
+}
+
+static inline void sb_win_icon_line(SbWinIconCtx *c, double x, double y) {
+    if (c->has_cur) sb_win_icon_seg(c, c->cx, c->cy, x, y);
+    c->cx = x;
+    c->cy = y;
+    c->has_cur = true;
+}
+
+static inline void sb_win_icon_curve(SbWinIconCtx *c, double x1, double y1,
+                                     double x2, double y2, double x3, double y3) {
+    double x0 = c->cx, y0 = c->cy;
+    const uint32_t steps = 16u;
+    double px = x0, py = y0;
+    for (uint32_t i = 1u; i <= steps; i++) {
+        double t = (double)i / (double)steps;
+        double u = 1.0 - t;
+        double nx = u * u * u * x0 + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x3;
+        double ny = u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y3;
+        sb_win_icon_seg(c, px, py, nx, ny);
+        px = nx;
+        py = ny;
+    }
+    c->cx = x3;
+    c->cy = y3;
+    c->has_cur = true;
+}
+
+static inline void sb_win_icon_close(SbWinIconCtx *c) {
+    if (c->has_cur) {
+        sb_win_icon_seg(c, c->cx, c->cy, c->sx, c->sy);
+        c->cx = c->sx;
+        c->cy = c->sy;
+    }
+}
+
+static inline void sb_win_icon_circle(SbWinIconCtx *c, double cx, double cy, double r, bool fill) {
+    double px0 = c->ox + cx * c->sc, py0 = c->oy + cy * c->sc, pr = r * c->sc;
+    double pad = pr + (fill ? 1.0 : c->half_lw + 1.0);
+    int32_t ix0 = (int32_t)floor(px0 - pad), iy0 = (int32_t)floor(py0 - pad);
+    int32_t ix1 = (int32_t)ceil(px0 + pad), iy1 = (int32_t)ceil(py0 + pad);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > (int32_t)c->w) ix1 = (int32_t)c->w;
+    if (iy1 > (int32_t)c->h) iy1 = (int32_t)c->h;
+    for (int32_t y = iy0; y < iy1; y++) {
+        double dy = (double)y + 0.5 - py0;
+        for (int32_t x = ix0; x < ix1; x++) {
+            double dx = (double)x + 0.5 - px0;
+            double d = sqrt(dx * dx + dy * dy);
+            double cov = fill ? (pr + 0.5 - d) : (c->half_lw + 0.5 - fabs(d - pr));
+            sb_win_icon_put(c, (uint32_t)x, (uint32_t)y, cov);
+        }
+    }
+}
+
+#define SB_CTX SbWinIconCtx *
+#define SB_BEGIN(c) do { (c)->has_cur = false; } while (0)
+#define SB_MOVE(c, x, y) sb_win_icon_move((c), (x), (y))
+#define SB_LINE(c, x, y) sb_win_icon_line((c), (x), (y))
+#define SB_CURVE(c, x1, y1, x2, y2, x3, y3) sb_win_icon_curve((c), (x1), (y1), (x2), (y2), (x3), (y3))
+#define SB_CLOSE(c) sb_win_icon_close((c))
+#define SB_STROKE(c) do { (c)->has_cur = false; } while (0)
+#define SB_CIRCLE_STROKE(c, cx, cy, r) sb_win_icon_circle((c), (cx), (cy), (r), false)
+#define SB_CIRCLE_FILL(c, cx, cy, r) sb_win_icon_circle((c), (cx), (cy), (r), true)
 #else
 #define SB_CTX cairo_t *
 #define SB_BEGIN(c) cairo_new_path(c)
@@ -842,6 +962,69 @@ static inline bool switchblade_draw_custom_icon(const char *name, CGContextRef c
     else { drawn = false; }
     CGContextRestoreGState(ctx);
     return drawn;
+}
+#elif defined(_WIN32)
+static inline bool switchblade_draw_custom_icon(const char *name, uint8_t *dst_rgba, uint32_t w, uint32_t h) {
+    if (!name || strncmp(name, "sb.", 3) != 0 || !dst_rgba || w == 0u || h == 0u) return false;
+    const char *id = name + 3;
+    const double s = (double)(w < h ? w : h) / 16.0;
+    SbWinIconCtx state;
+    state.dst = dst_rgba;
+    state.w = w;
+    state.h = h;
+    state.ox = ((double)w - 16.0 * s) * 0.5;
+    state.oy = ((double)h - 16.0 * s) * 0.5;
+    state.sc = s;
+    state.half_lw = 0.5 * 1.25 * s;
+    if (state.half_lw < 0.45) state.half_lw = 0.45;
+    state.cx = state.cy = state.sx = state.sy = 0.0;
+    state.has_cur = false;
+    for (size_t i = 0u; i < (size_t)w * (size_t)h; i++) {
+        dst_rgba[i * 4u + 0u] = 255u;
+        dst_rgba[i * 4u + 1u] = 255u;
+        dst_rgba[i * 4u + 2u] = 255u;
+        dst_rgba[i * 4u + 3u] = 0u;
+    }
+    SbWinIconCtx *ctx = &state;
+    if (strcmp(id, "audio") == 0) { sb_icon_audio(ctx); }
+    else if (strcmp(id, "calculator") == 0) { sb_icon_calculator(ctx); }
+    else if (strcmp(id, "camera") == 0) { sb_icon_camera(ctx); }
+    else if (strcmp(id, "chat") == 0) { sb_icon_chat(ctx); }
+    else if (strcmp(id, "clipboard") == 0) { sb_icon_clipboard(ctx); }
+    else if (strcmp(id, "color-picker") == 0) { sb_icon_color_picker(ctx); }
+    else if (strcmp(id, "dark-mode") == 0) { sb_icon_dark_mode(ctx); }
+    else if (strcmp(id, "dictionary") == 0) { sb_icon_dictionary(ctx); }
+    else if (strcmp(id, "dock-bar") == 0) { sb_icon_dock_bar(ctx); }
+    else if (strcmp(id, "download") == 0) { sb_icon_download(ctx); }
+    else if (strcmp(id, "emoji") == 0) { sb_icon_emoji(ctx); }
+    else if (strcmp(id, "files") == 0) { sb_icon_files(ctx); }
+    else if (strcmp(id, "keyboard") == 0) { sb_icon_keyboard(ctx); }
+    else if (strcmp(id, "lock") == 0) { sb_icon_lock(ctx); }
+    else if (strcmp(id, "media-next") == 0) { sb_icon_media_next(ctx); }
+    else if (strcmp(id, "media-play-pause") == 0) { sb_icon_media_play_pause(ctx); }
+    else if (strcmp(id, "media-prev") == 0) { sb_icon_media_prev(ctx); }
+    else if (strcmp(id, "mute") == 0) { sb_icon_mute(ctx); }
+    else if (strcmp(id, "opencode") == 0) { sb_icon_opencode(ctx); }
+    else if (strcmp(id, "paste-deck") == 0) { sb_icon_paste_deck(ctx); }
+    else if (strcmp(id, "processes") == 0) { sb_icon_processes(ctx); }
+    else if (strcmp(id, "quicklinks") == 0) { sb_icon_quicklinks(ctx); }
+    else if (strcmp(id, "quit") == 0) { sb_icon_quit(ctx); }
+    else if (strcmp(id, "refresh") == 0) { sb_icon_refresh(ctx); }
+    else if (strcmp(id, "schedule") == 0) { sb_icon_schedule(ctx); }
+    else if (strcmp(id, "screen-ocr") == 0) { sb_icon_screen_ocr(ctx); }
+    else if (strcmp(id, "scripts") == 0) { sb_icon_scripts(ctx); }
+    else if (strcmp(id, "secrets") == 0) { sb_icon_secrets(ctx); }
+    else if (strcmp(id, "settings") == 0) { sb_icon_settings(ctx); }
+    else if (strcmp(id, "sleep") == 0) { sb_icon_sleep(ctx); }
+    else if (strcmp(id, "snippets") == 0) { sb_icon_snippets(ctx); }
+    else if (strcmp(id, "tabs") == 0) { sb_icon_tabs(ctx); }
+    else if (strcmp(id, "timers") == 0) { sb_icon_timers(ctx); }
+    else if (strcmp(id, "uninstall") == 0) { sb_icon_uninstall(ctx); }
+    else if (strcmp(id, "weather") == 0) { sb_icon_weather(ctx); }
+    else if (strcmp(id, "widgets") == 0) { sb_icon_widgets(ctx); }
+    else if (strcmp(id, "windows") == 0) { sb_icon_windows(ctx); }
+    else { return false; }
+    return true;
 }
 #else
 static inline bool switchblade_draw_custom_icon(const char *name, cairo_t *ctx, double w, double h) {

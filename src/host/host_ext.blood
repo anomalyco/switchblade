@@ -69,7 +69,8 @@ priv fn ext_url_allowed(url: str) -> bool {
         if b <= 0x20 || b == 0x7f { return false }
     }
     let colon = (try std.text.find(s, ":")).ok() ?? return false
-    if colon == 0 || colon > 64 { return false }
+    // Reject single-letter schemes so Windows drive-letter paths (e.g. `C:\...`) cannot pass.
+    if colon < 2 || colon > 64 { return false }
     let first = std.text.ascii_lower(s.byte(0))
     if first < 'a' || first > 'z' { return false }
     for i: u64 in 1..colon {
@@ -78,13 +79,21 @@ priv fn ext_url_allowed(url: str) -> bool {
         if !ok { return false }
     }
     let scheme = std.text.lower(s[0..colon])
-    if scheme == "file" || scheme == "javascript" || scheme == "data" || scheme == "vbscript"
-        || scheme == "ssh" || scheme == "sftp" || scheme == "ftp" || scheme == "telnet"
-        || scheme == "smb" || scheme == "afp" || scheme == "nfs" || scheme == "vnc"
-        || scheme == "rdp" || scheme == "jar" || scheme == "blob" || scheme == "about" {
+    if scheme.starts_with("ms-") || scheme.starts_with("microsoft-edge") {
         return false
     }
-    true
+    match scheme {
+        "file" | "javascript" | "data" | "vbscript" | "jscript" | "livescript" | "mocha"
+        | "ssh" | "sftp" | "ftp" | "telnet" | "gopher" | "ldap" | "ldaps"
+        | "smb" | "cifs" | "afp" | "nfs" | "dav" | "davs" | "webdav" | "webdavs"
+        | "vnc" | "rdp" | "jar" | "blob" | "about" | "view-source" | "filesystem"
+        | "shell" | "search" | "search-ms" | "mhtml" | "mk" | "its" | "hcp" | "res"
+        | "net.tcp" | "net.pipe" | "ie.http" | "ie.https" | "ieframe"
+        | "chrome" | "chrome-extension" | "edge" | "moz-extension"
+        | "cmd" | "powershell" | "pwsh" | "wsl" | "mshta" | "hta"
+        | "wscript" | "cscript" | "rundll32" | "applescript" | "osascript" | "x-man-page" => false
+        _ => true
+    }
 }
 
 /// Open a validated declarative extension URL or custom app deep link.
