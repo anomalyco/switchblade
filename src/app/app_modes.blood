@@ -191,15 +191,21 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
     }
 }
 
-priv fn app_kill_pid(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, pid: u32, force: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
-    for p in st.live.procs {
+priv fn app_proc_protected_reason(procs: Vec<ProcessEntry>, pid: u32) -> Option<str> {
+    for p in procs {
         if p.pid == pid && proc_is_protected(p) {
-            app_set_toast(mut st, proc_protected_toast(p), now_ns)
-            return ()
+            return .Some(proc_protected_toast(p))
         }
     }
     if pid <= 1 {
-        app_set_toast(mut st, "Protected system process", now_ns)
+        return .Some("Protected system process")
+    }
+    .None
+}
+
+priv fn app_kill_pid(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, pid: u32, force: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if app_proc_protected_reason(st.live.procs, pid) is .Some(reason) {
+        app_set_toast(mut st, reason, now_ns)
         return ()
     }
     let ok = if st.demo { true } else { host_kill_process(host, pid, force) }
@@ -223,6 +229,20 @@ priv fn app_kill_pid(mut st: LauncherState, mut vs: LauncherViewState, host: Hos
     app_set_toast(mut st, msg, now_ns)
 }
 
+priv fn app_request_kill_pid(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, pid: u32, port: u16, force: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if app_proc_protected_reason(st.live.procs, pid) is .Some(reason) {
+        let _ = app_clear_system_confirm(mut st)
+        app_set_toast(mut st, reason, now_ns)
+        return ()
+    }
+    if port > 0 {
+        if app_try_arm_port_kill_confirm(mut st, pid, port, force, now_ns) { return () }
+    } else {
+        let _ = app_clear_system_confirm(mut st)
+    }
+    app_kill_pid(mut st, mut vs, host, pid, force, now_ns)
+}
+
 priv fn app_exec_pid_port_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, pid: u32, port: u16, action: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
     match action {
         RowActionKind.OpenPortUrl => if port > 0 {
@@ -230,12 +250,16 @@ priv fn app_exec_pid_port_action(mut st: LauncherState, mut vs: LauncherViewStat
             open_url("http://localhost:$port")
         }
         RowActionKind.CopyCurl => if port > 0 {
+            let _ = app_clear_system_confirm(mut st)
             let c = "curl -s http://localhost:$port"
             app_copy_to_clipboard(mut st, host, c, "Copied $c", now_ns)
         }
-        RowActionKind.KillTerm => app_kill_pid(mut st, mut vs, host, pid, false, now_ns)
-        RowActionKind.KillForce => app_kill_pid(mut st, mut vs, host, pid, true, now_ns)
-        RowActionKind.CopyPid => app_copy_to_clipboard(mut st, host, "$pid", "Copied PID $pid", now_ns)
+        RowActionKind.KillTerm => app_request_kill_pid(mut st, mut vs, host, pid, port, false, now_ns)
+        RowActionKind.KillForce => app_request_kill_pid(mut st, mut vs, host, pid, port, true, now_ns)
+        RowActionKind.CopyPid => {
+            let _ = app_clear_system_confirm(mut st)
+            app_copy_to_clipboard(mut st, host, "$pid", "Copied PID $pid", now_ns)
+        }
         _ => ()
     }
 }
@@ -253,6 +277,7 @@ priv fn build_process_view_actions(st: LauncherState) -> Vec<RowAction> {
 
 priv fn app_toggle_process_sort(mut st: LauncherState, mut vs: LauncherViewState) {
     if st.query.len() > 0 || st.live.proc_indices.len() < 2 { return () }
+    let _ = app_clear_system_confirm(mut st)
     st.live.proc_by_memory = !st.live.proc_by_memory
     st.live.proc_indices = process_view_indices(st.live.procs, st.query, st.live.proc_by_memory)
     st.selected = 0

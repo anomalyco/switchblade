@@ -430,6 +430,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     st.release_cmd()
     st.overlay.reset_all_armed_ns = 0
     st.overlay.confirm_action = Option<SystemAction>.None
+    st.overlay.confirm_kill = Option<PendingPortKill>.None
     st.overlay.confirm_until_ns = 0
     if st.screenshots.active { app_leave_screenshots(mut st, host) }
     st.scope = SearchScope.Root

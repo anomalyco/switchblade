@@ -108,6 +108,7 @@ priv fn app_expand_focused_root(mut st: LauncherState) {
 
 priv fn app_activate_root_row(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, row_i: u64, cmd_mod: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     st.live.strip_sel = .None
+    if row_i != st.selected { let _ = app_clear_system_confirm(mut st) }
     st.selected = row_i
     let lv = root_viewport(st)
     if row_i < lv.count { st.scroll_y = lv.reveal(st.scroll_y, row_i) }
@@ -116,6 +117,7 @@ priv fn app_activate_root_row(mut st: LauncherState, mut vs: LauncherViewState, 
 }
 
 priv fn app_refresh_processes(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let _ = app_clear_system_confirm(mut st)
     app_ensure_processes(mut st, host, now_ns, ProcFetch.Force)
     app_refresh_results(mut st, mut vs, host)
     app_set_toast(mut st, "Refreshed processes", now_ns)
