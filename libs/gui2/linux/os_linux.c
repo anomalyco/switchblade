@@ -28,9 +28,25 @@ bool gui2_linux_has_cmd(const char *cmd) {
     return false;
 }
 
+// AppImage's type2-runtime exports ARGV0, which zsh uses as argv[0] for every external command.
+// Clear ARGV0 once at startup (covering std.sys.Process children too); keep APPIMAGE in the parent
+// because the updater checks it, and strip the AppImage runtime vars from forked external children.
+__attribute__((constructor))
+static void os_lin_clear_appimage_argv0(void) {
+    unsetenv("ARGV0");
+}
+
+static void os_lin_strip_appimage_env(void) {
+    unsetenv("ARGV0");
+    unsetenv("APPIMAGE");
+    unsetenv("APPDIR");
+    unsetenv("OWD");
+}
+
 void os_lin_detach_stdio(void) {
     signal(SIGCHLD, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
+    os_lin_strip_appimage_env();
     setsid();
     int devnull = open("/dev/null", O_RDWR);
     if (devnull >= 0) {
@@ -173,6 +189,7 @@ size_t gui2_linux_run_child(
             else unsetenv("SWITCHBLADE_SELECTION");
         }
         if (o->force_c_locale) setenv("LC_ALL", "C", 1);
+        os_lin_strip_appimage_env();
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -370,21 +387,63 @@ uint64_t os_lin_ring_drain(OsLinStrRing *r, uint8_t *buf, uint64_t cap, bool rej
     return (uint64_t)n;
 }
 
-static void exec_term_with_argv(const char *term, const char *flag1, const char *flag2, char *const *cmd_argv, size_t cmd_argc) {
-    char *targv[72];
+// Split $TERMINAL on ASCII whitespace with single/double quotes (no shell, no expansion).
+// Returns 0 on empty input, overflow, or unterminated quote.
+static size_t os_lin_split_term_argv(const char *s, char *buf, size_t buf_sz, char **out, size_t max_out) {
+    if (!s || !s[0] || !buf || buf_sz == 0 || max_out == 0) return 0;
+    if (os_lin_has_cmd(s)) {
+        size_t sl = strlen(s);
+        if (sl < buf_sz) { memcpy(buf, s, sl + 1u); out[0] = buf; return 1u; }
+    }
+    size_t argc = 0, o = 0;
+    while (*s) {
+        while (*s == ' ' || *s == '\t') s++;
+        if (!*s) break;
+        if (argc >= max_out) return 0;
+        out[argc++] = buf + o;
+        char q = 0;
+        while (*s && (q || (*s != ' ' && *s != '\t'))) {
+            if (!q && (*s == '\'' || *s == '"')) { q = *s++; continue; }
+            if (q && *s == q) { q = 0; s++; continue; }
+            if (*s == '\\' && q != '\'' && s[1]) s++;
+            if (o + 1u >= buf_sz) return 0;
+            buf[o++] = *s++;
+        }
+        if (q || o + 1u >= buf_sz) return 0;
+        buf[o++] = '\0';
+    }
+    return argc;
+}
+
+static void exec_term_prefix(char *const *prefix, size_t npref, const char *flag1, const char *flag2,
+                             char *const *cmd_argv, size_t cmd_argc) {
+    char *targv[96];
     size_t n = 0;
-    targv[n++] = (char *)term;
-    if (flag1) targv[n++] = (char *)flag1;
-    if (flag2) targv[n++] = (char *)flag2;
-    for (size_t i = 0; i < cmd_argc && n + 1 < 72u; i++) targv[n++] = cmd_argv[i];
+    for (size_t i = 0; i < npref && n + 1u < 96u; i++) targv[n++] = prefix[i];
+    if (flag1 && n + 1u < 96u) targv[n++] = (char *)flag1;
+    if (flag2 && n + 1u < 96u) targv[n++] = (char *)flag2;
+    for (size_t i = 0; i < cmd_argc && n + 1u < 96u; i++) targv[n++] = cmd_argv[i];
     targv[n] = NULL;
-    execvp(term, targv);
+    execvp(prefix[0], targv);
+}
+
+static void exec_term_with_argv(const char *term, const char *flag1, const char *flag2, char *const *cmd_argv, size_t cmd_argc) {
+    char *p = (char *)term;
+    exec_term_prefix(&p, 1u, flag1, flag2, cmd_argv, cmd_argc);
 }
 
 static void exec_in_terminal(char *const *cmd_argv, size_t cmd_argc) {
-    const char *env_term = getenv("TERMINAL");
-    if (env_term && env_term[0] && (env_term[0] == '/' ? access(env_term, X_OK) == 0 : os_lin_has_cmd(env_term))) {
-        exec_term_with_argv(env_term, "-e", NULL, cmd_argv, cmd_argc);
+    char tbuf[1024];
+    char *tparts[24];
+    size_t nt = os_lin_split_term_argv(getenv("TERMINAL"), tbuf, sizeof(tbuf), tparts, 24u);
+    if (nt > 0 && os_lin_has_cmd(tparts[0])) {
+        const char *sl = strrchr(tparts[0], '/');
+        const char *base = sl ? sl + 1 : tparts[0];
+        const char *f1 = "-e", *f2 = NULL;
+        if (strcmp(base, "xdg-terminal-exec") == 0 || strcmp(base, "foot") == 0) f1 = NULL;
+        else if (strcmp(base, "wezterm") == 0) { f1 = "start"; f2 = "--"; }
+        else if (strcmp(base, "gnome-terminal") == 0) f1 = "--";
+        exec_term_prefix(tparts, nt, f1, f2, cmd_argv, cmd_argc);
     }
     if (os_lin_has_cmd("xdg-terminal-exec")) exec_term_with_argv("xdg-terminal-exec", NULL, NULL, cmd_argv, cmd_argc);
     if (os_lin_has_cmd("ghostty")) exec_term_with_argv("ghostty", "-e", NULL, cmd_argv, cmd_argc);
@@ -398,8 +457,10 @@ static void exec_in_terminal(char *const *cmd_argv, size_t cmd_argc) {
 }
 
 bool os_lin_has_terminal(void) {
-    const char *env_term = getenv("TERMINAL");
-    if (env_term && env_term[0] && os_lin_has_cmd(env_term)) return true;
+    char tbuf[1024];
+    char *tparts[24];
+    size_t nt = os_lin_split_term_argv(getenv("TERMINAL"), tbuf, sizeof(tbuf), tparts, 24u);
+    if (nt > 0 && os_lin_has_cmd(tparts[0])) return true;
     static const char *const terms[] = {
         "xdg-terminal-exec", "ghostty", "kitty", "alacritty", "foot",
         "wezterm", "konsole", "gnome-terminal", "xterm",

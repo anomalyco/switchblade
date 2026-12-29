@@ -5,9 +5,9 @@
 //   clang -std=c11 -O2 -Wall -Wextra -Werror -DSB_UPD_OPT_PREFIX='"/tmp/sb-opt-test/"' \
 //     -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac \
 //     tests/os_linux_test.c libs/gui2/linux/os_linux.c libs/gui2/linux/os_linux_clip.c \
-//     libs/gui2/linux/os_linux_wm.c libs/gui2/linux/notify_linux.c \
+//     libs/gui2/linux/os_linux_apps.c libs/gui2/linux/os_linux_wm.c libs/gui2/linux/notify_linux.c \
 //     libs/gui2/linux/os_linux_scripts_tools.c libs/gui2/linux/os_linux_updater_verify.c \
-//     $(pkg-config --cflags --libs xcb) -lpthread -o .build/os_linux_test && .build/os_linux_test
+//     $(pkg-config --cflags --libs xcb wayland-client) -lpthread -o .build/os_linux_test && .build/os_linux_test
 //
 // Live X11 tests (requires Xvfb and xclip; run under a fresh Xvfb DISPLAY):
 //   .build/os_linux_test --x11
@@ -23,19 +23,33 @@ static bool            g_headless = false;
 static pthread_mutex_t g_ev_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_ev_cv = PTHREAD_COND_INITIALIZER;
 static int             g_ocr_ready = 0;
+static int             g_color_events;
+static int32_t         g_color_menu;
+static int32_t         g_color_val;
 
 // Minimal stubs for shell/http symbols referenced by os_linux*.c.
 bool gui2_linux_shell_is_headless(uint64_t host) { (void)host; return g_headless; }
 void gui2_linux_shell_post_menu(uint64_t host, int32_t menu_id, int32_t val) {
-    (void)host; (void)val;
+    (void)host;
     if (menu_id == GUI2_MENU_SCREEN_OCR_READY) {
         pthread_mutex_lock(&g_ev_mu);
         g_ocr_ready++;
         pthread_cond_signal(&g_ev_cv);
         pthread_mutex_unlock(&g_ev_mu);
+    } else if (menu_id == GUI2_MENU_COLOR_PICKED || menu_id == GUI2_MENU_COLOR_CANCELLED) {
+        pthread_mutex_lock(&g_ev_mu);
+        g_color_menu = menu_id;
+        g_color_val = val;
+        g_color_events++;
+        pthread_cond_signal(&g_ev_cv);
+        pthread_mutex_unlock(&g_ev_mu);
     }
 }
 void switchblade_http_shutdown(uint64_t host) { (void)host; }
+bool gui2_linux_find_desktop_icon(const char *p, char *o, uint64_t s) { (void)p; (void)o; (void)s; return false; }
+void os_lin_parse_exec_target(const char *e, const char *w, OsLinAppTarget *o) { (void)e; (void)w; (void)o; }
+size_t os_lin_collect_running_procs(const char *r, uid_t u, pid_t s, OsLinProcName *o, size_t c) { (void)r; (void)u; (void)s; (void)o; (void)c; return 0; }
+bool os_lin_any_proc_matches_target(const OsLinProcName *p, size_t n, const OsLinAppTarget *t) { (void)p; (void)n; (void)t; return false; }
 
 static void die(const char *msg) {
     fprintf(stderr, "FAIL: %s\n", msg);
@@ -642,12 +656,40 @@ static void test_x11_live(void) {
     CHECK(os_lin_active_app(id, sizeof(id), name, sizeof(name)));
     CHECK(strcmp(id, "Navigator") == 0 && strcmp(name, "firefox") == 0);
 
+    // #133: re-copying identical text on X11 is detected as a new selection, while leaving the
+    // clipboard untouched returns 0, and Switchblade's own write does not echo back.
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    char *xc_in[] = { (char *)"/bin/sh", (char *)"-c",
+                      (char *)"printf invoice | xclip -i -selection clipboard >/dev/null 2>&1", NULL };
+    Gui2LinuxChildOpts xopts = { .timeout_ms = 2000 };
+    char xsink[16];
+    int xcode = 127;
+    (void)gui2_linux_run_child(xc_in, &xopts, xsink, sizeof(xsink), &xcode);
+    CHECK(xcode == 0);
+    sleep_ms(150);
+    CHECK(switchblade_mac_clipboard_poll(1, rbuf, sizeof(rbuf)) == 7u && memcmp(rbuf, "invoice", 7) == 0);
+    sleep_ms(150);
+    CHECK(switchblade_mac_clipboard_poll(1, rbuf, sizeof(rbuf)) == 0u);
+    // Copy identical "invoice" again (simulating re-copy after deleting from history).
+    (void)gui2_linux_run_child(xc_in, &xopts, xsink, sizeof(xsink), &xcode);
+    CHECK(xcode == 0);
+    sleep_ms(150);
+    CHECK(switchblade_mac_clipboard_poll(1, rbuf, sizeof(rbuf)) == 7u && memcmp(rbuf, "invoice", 7) == 0);
+    // Self-write must not be re-recorded when xclip takes ownership.
+    CHECK(switchblade_mac_write_clipboard(1, (const uint8_t *)"self-copy", 9u) == 1u);
+    sleep_ms(150);
+    CHECK(switchblade_mac_clipboard_poll(1, rbuf, sizeof(rbuf)) == 0u);
+
     xcb_destroy_window(c, win);
     xcb_disconnect(c);
     printf("PASS test_x11_live\n");
 }
 
+#include "os_linux_test_cases.h"
+
 int main(int argc, char **argv) {
+    // #143: startup constructor clears ARGV0 before main() while leaving APPIMAGE intact.
+    CHECK(getenv("ARGV0") == NULL);
     if (argc > 1 && strcmp(argv[1], "--x11") == 0) {
         test_x11_live();
         return 0;
@@ -660,6 +702,9 @@ int main(int argc, char **argv) {
     test_active_app_wayland(root);
     test_screen_ocr(root);
     test_updater_opt(root);
+    test_clip_mime_and_recopy(root);
+    test_color_picker(root);
+    test_spawn_env_terminal_and_url(root);
     (void)sb_upd_rm_rf_nofollow(root, 0);
     printf("ALL PASS\n");
     return 0;
