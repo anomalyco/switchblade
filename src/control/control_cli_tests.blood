@@ -102,3 +102,217 @@ test "cli_strip_socket_flag keeps literal --socket inside subcommand arguments" 
         }
     }
 }
+
+test "ctl quicklinks.add rename via orig_keyword migrates overrides and usage offline and live" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ql_ren_mig")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let iso_home = resolve_store_home("/Users/demo", tmp)
+
+            let ov = OverrideStore.new()
+            assert OverrideStore.toggle_pin(mut ov, "ql:g")
+            OverrideStore.set_alias(mut ov, "zz", "ql:g")
+            OverrideStore.set_hotkey(mut ov, "ql:g", 5, 1, "⌘G")
+            save_override_store(iso_home, ov)
+            let us = UsageStore.new()
+            UsageStore.record_launch(mut us, "ql:g", "otters", 100)
+            save_usage_store(iso_home, us)
+
+            let ren = "{\"op\":\"quicklinks.add\",\"keyword\":\"goog\",\"orig_keyword\":\"g\",\"url\":\"https://www.google.com/search?q={query}\"}"
+            assert ctl_response_is_ok(ctl_dispatch_offline(iso_home, ren))
+            let ov_after = load_override_store(iso_home)
+            assert OverrideStore.is_pinned(ov_after, "ql:goog") && !OverrideStore.is_pinned(ov_after, "ql:g")
+            assert OverrideStore.alias_owner(ov_after, "zz") == "ql:goog"
+            assert OverrideStore.get_hotkey(ov_after, "ql:goog") is .Some
+            assert OverrideStore.fallback_keys(ov_after) == ["ql:goog", "ql:gh"]
+            let us_after = load_usage_store(iso_home)
+            assert UsageStore.has_item(us_after, "ql:goog") && !UsageStore.has_item(us_after, "ql:g")
+
+            // Live dispatch migrates in-memory overrides and usage as well.
+            let st = test_launcher(ViewMode.Root, true)
+            let vs = LauncherViewState.new()
+            st.catalog.quicklinks = builtin_quicklinks()
+            assert OverrideStore.toggle_pin(mut st.overrides, "ql:g")
+            OverrideStore.set_alias(mut st.overrides, "zz", "ql:g")
+            UsageStore.record_launch(mut st.catalog.usage, "ql:g", "otters", 100)
+            assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, HostHandle { raw: 0 }, ren, 1000))
+            assert OverrideStore.is_pinned(st.overrides, "ql:goog")
+            assert OverrideStore.alias_owner(st.overrides, "zz") == "ql:goog"
+            assert OverrideStore.fallback_keys(st.overrides) == ["ql:goog", "ql:gh"]
+            assert UsageStore.has_item(st.catalog.usage, "ql:goog")
+        }
+    }
+}
+
+test "offline ctl snippets.list and status distinguish unreadable snippets.tsv from empty" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_snip_unreadable")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let iso_home = resolve_store_home("/Users/demo", tmp)
+            let path = host_config_path(iso_home, "snippets.tsv")
+
+            assert save_snippets_tsv_raw(iso_home, "SWITCHBLADE_SNIPPETS_V1\n", .None)
+            let empty_list = ctl_dispatch_offline(iso_home, "{\"op\":\"snippets.list\"}")
+            assert ctl_response_is_ok(empty_list) && empty_list.contains("\"data\":[]")
+            assert ctl_dispatch_offline(iso_home, "{\"op\":\"status\"}").contains("\"snippets\":0")
+
+            let add = ctl_req_json("snippets.add", CtlSnippetAddArgs { keyword: ";hello", name: "Greeting", content: "Hello" })
+            assert ctl_response_is_ok(ctl_dispatch_offline(iso_home, add))
+            let one_list = ctl_dispatch_offline(iso_home, "{\"op\":\"snippets.list\"}")
+            assert ctl_response_is_ok(one_list) && one_list.contains(";hello")
+            assert ctl_dispatch_offline(iso_home, "{\"op\":\"status\"}").contains("\"snippets\":1")
+
+            // Unreadable via invalid UTF-8 (works even under root/Windows).
+            let saved = std.sys.Fs.read(path)?
+            let bad_utf8: Vec<u8> = [0xffu8, 0xfeu8, 0x00u8]
+            std.sys.Fs.write(path, bad_utf8)?
+            let bad_list = ctl_dispatch_offline(iso_home, "{\"op\":\"snippets.list\"}")
+            assert !ctl_response_is_ok(bad_list) && bad_list.contains("Could not read snippets")
+            let bad_status = ctl_dispatch_offline(iso_home, "{\"op\":\"status\"}")
+            assert ctl_response_is_ok(bad_status) && bad_status.contains("\"snippets\":null")
+            let bad_rm = ctl_dispatch_offline(iso_home, "{\"op\":\"snippets.remove\",\"keyword\":\";hello\"}")
+            assert !ctl_response_is_ok(bad_rm) && bad_rm.contains("Could not read snippets")
+
+            // Unreadable via I/O error (directory in place of file).
+            std.sys.Fs.remove(path)?
+            std.sys.Fs.make_dir_all(path)?
+            assert !ctl_response_is_ok(ctl_dispatch_offline(iso_home, "{\"op\":\"snippets.list\"}"))
+            assert ctl_dispatch_offline(iso_home, "{\"op\":\"status\"}").contains("\"snippets\":null")
+            std.sys.Fs.remove_tree(path)?
+
+            // Restoring the readable file brings back the saved snippet.
+            std.sys.Fs.write(path, saved)?
+            let back = ctl_dispatch_offline(iso_home, "{\"op\":\"snippets.list\"}")
+            assert ctl_response_is_ok(back) && back.contains(";hello")
+        }
+    }
+}
+
+test "offline ctl search honors saved Root fallback quicklinks" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_off_fb")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let iso_home = resolve_store_home("/Users/demo", tmp)
+            let q = "{\"op\":\"search\",\"query\":\"purple otters\"}"
+
+            assert host_write_config_text(iso_home, "overrides.tsv", "FB\tql:wiki\n")
+            let wiki = ctl_dispatch_offline(iso_home, q)
+            assert ctl_response_is_ok(wiki)
+            assert wiki.contains("wikipedia.org/w/index.php?search=purple%20otters")
+            assert !wiki.contains("google.com/search") && !wiki.contains("github.com/search")
+
+            assert host_write_config_text(iso_home, "overrides.tsv", "FB\t\n")
+            let none = ctl_dispatch_offline(iso_home, q)
+            assert ctl_response_is_ok(none)
+            assert !none.contains("google.com/search") && !none.contains("github.com/search") && !none.contains("wikipedia.org")
+
+            assert host_write_config_text(iso_home, "overrides.tsv", "")
+            let def = ctl_dispatch_offline(iso_home, q)
+            assert ctl_response_is_ok(def)
+            let g_at = def.find("google.com/search?q=purple%20otters") ?? 0
+            let gh_at = def.find("github.com/search?q=purple%20otters") ?? 0
+            assert g_at > 0 && gh_at > g_at
+        }
+    }
+}
+
+test "offline ctl config lock is exclusive and stays under cache directory" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.os.temp_dir("/tmp", "sb_off_lock")?
+        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let iso_home = resolve_store_home("/Users/demo", tmp)
+        let lock_path = "${host_cache_dir(iso_home, "locks")}/snippets.tsv.lock"
+        {
+            let fd1 = ctl_lock_offline_config(iso_home, "snippets.tsv")?
+            defer std.sys.Fs.close_quiet(move fd1)
+            assert !(std.sys.Fs.exists(host_config_path(iso_home, "snippets.tsv.lock"))?)
+            let fd2 = std.sys.Fs.open(lock_path, std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd2)
+            let blocked = try {
+                std.sys.Fs.lock(fd2, std.os.FlockMode.ExclusiveNonBlocking)?
+                false
+            } catch {
+                std.sys.IoError { kind, .. } => kind is std.sys.IoKind.WouldBlock
+            }
+            assert blocked
+        }
+        let fd3 = std.sys.Fs.open(lock_path, std.sys.OpenHow.ReadWrite)?
+        defer std.sys.Fs.close_quiet(move fd3)
+        std.sys.Fs.lock(fd3, std.os.FlockMode.ExclusiveNonBlocking)?
+    }
+}
+
+test "ctl run strips quicklink keyword for template preview even when another quicklink is staged" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        st.catalog.quicklinks = builtin_quicklinks()
+        let add = ctl_req_json("quicklinks.add", CtlQuicklinkAddArgs {
+            keyword: "iss",
+            url: "https://example.test/{argument name=\"Owner\" default=\"acme\"}/issues?q={query}",
+            name: "Issues",
+        })
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, add, 100))
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"run\",\"command\":\"gh\"}", 200))
+        assert root_has_staged_ql(st)
+
+        let rep = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"run\",\"command\":\"iss crash\"}", 300)
+        assert ctl_response_is_ok(rep)
+        assert template_form_open(st)
+        assert st.input.active_arg is .None
+        assert view_tpl_preview_text(st, st.overlay.tpl_form, 0) == "https://example.test/acme/issues?q=crash"
+    }
+}
+
+test "MCP stdio reader handles Unicode-escaped requests over 128 KiB and reports oversized lines" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, std.sys.Stdio.Capture } {
+            let tmp = std.os.temp_dir("/tmp", "sb_mcp_big")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let iso_home = resolve_store_home("/Users/demo", tmp)
+            assert save_snippets_tsv_raw(iso_home, "SWITCHBLADE_SNIPPETS_V1\n", .None)
+
+            let req = std.bytes.Bytes.with_capacity(140_000)
+            req.push_str("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_snippets_add\",\"arguments\":{\"keyword\":\";letter\",\"name\":\"Letter\",\"content\":\"")
+            for _: u64 in 0..22_000 { req.push_str("\\u00e9") }
+            req.push_str("\"}}}\r\n")
+            assert req.len() > 131_072
+            std.sys.Stdio.Capture.feed(req.view_of())
+            std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\",\"params\":{}}\n")
+
+            let reader = McpLineReader {}
+            match mcp_read_line(mut reader) {
+                McpReadLine.Line { text } => {
+                    let reply = mcp_handle_line(iso_home, "", text) ?? ""
+                    assert reply.contains("\"id\":3") && reply.contains("\"isError\":false")
+                }
+                _ => assert false
+            }
+            match mcp_read_line(mut reader) {
+                McpReadLine.Line { text } => {
+                    let reply = mcp_handle_line(iso_home, "", text) ?? ""
+                    assert reply.contains("\"id\":4") && reply.contains("\"result\":{}")
+                }
+                _ => assert false
+            }
+            assert mcp_read_line(mut reader) is McpReadLine.Eof
+
+            let store = load_snippet_store(iso_home)
+            assert store.items.len() == 1 && store.items[0].content.len() == 44_000
+
+            // Lines above max_bytes report TooLong and keep the following line framed.
+            std.sys.Stdio.Capture.feed_text("0123456789abcdef\n{\"id\":5}\r\n")
+            let small = McpLineReader { max_bytes: 8 }
+            assert mcp_read_line(mut small) is McpReadLine.TooLong
+            match mcp_read_line(mut small) {
+                McpReadLine.Line { text } => assert text == "{\"id\":5}"
+                _ => assert false
+            }
+            assert mcp_read_line(mut small) is McpReadLine.Eof
+        }
+    }
+}

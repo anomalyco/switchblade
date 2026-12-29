@@ -302,16 +302,111 @@ priv fn mcp_handle_line(home: str, explicit_sock: str, line: str) -> Option<str>
     .Some(mcp_result_envelope(id_json, payload))
 }
 
-/// Stdio loop for `switchblade mcp`.
-priv fn mcp_run_stdio(home: str, explicit_sock: str) -> u8 needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
+/// Maximum bytes accepted for one MCP JSON-RPC line before rejecting it as oversized.
+/// Matches the 16 MiB private-file read cap so ASCII-escaped Unicode (up to 6x UTF-8) fits cleanly.
+priv const MCP_MAX_LINE_BYTES: u64 = 16_777_216
+priv const MCP_COMPACT_AFTER_BYTES: u64 = 65_536
+
+priv enum McpReadLine {
+    Line { text: str },
+    TooLong,
+    InvalidUtf8,
+    Eof,
+}
+
+priv struct McpLineReader {
+    buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    pos: u64 = 0
+    max_bytes: u64 = MCP_MAX_LINE_BYTES
+}
+
+priv fn mcp_find_newline(raw: [u8], from: u64) -> Option<u64> {
+    for i: u64 in from..raw.len() {
+        if raw[i] == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+priv fn mcp_finish_line(raw: [u8], start: u64, end: u64, max_bytes: u64) -> McpReadLine {
+    let stop = if end > start && raw[end - 1] == '\r' { end - 1 } else { end }
+    if stop - start > max_bytes { return McpReadLine.TooLong }
+    try {
+        McpReadLine.Line { text: std.text.from_utf8_slice(raw[start..stop])? }
+    } catch {
+        std.Malformed { .. } => McpReadLine.InvalidUtf8
+    }
+}
+
+priv fn mcp_reader_compact(mut r: McpLineReader) {
+    let n = r.buf.len()
+    if r.pos >= n {
+        r.buf.clear()
+        r.pos = 0
+    } else if r.pos > MCP_COMPACT_AFTER_BYTES {
+        let rest = std.bytes.Bytes.with_capacity(n - r.pos)
+        rest.push_bytes(r.buf.view_of()[r.pos..n])
+        r.buf = rest
+        r.pos = 0
+    }
+}
+
+/// Read one newline-terminated line from `std.sys.Stdio`, discarding any line longer than
+/// `r.max_bytes` through its terminating `\n` so the next request on the stream stays framed.
+priv fn mcp_read_line(mut r: McpLineReader) -> McpReadLine needs { std.sys.Stdio } {
+    let discarding = false
+    let scan = r.pos
     while true {
-        match host_stdin_readline() {
-            .None => break ()
-            .Some(line) => {
-                if mcp_handle_line(home, explicit_sock, line) is .Some(reply) {
-                    let _ = std.os.print("$reply\n") ?? ()
-                }
+        let n = r.buf.len()
+        if mcp_find_newline(r.buf.view_of(), scan) is .Some(nl) {
+            let start = r.pos
+            r.pos = nl + 1
+            let out = if discarding {
+                McpReadLine.TooLong
+            } else {
+                mcp_finish_line(r.buf.view_of(), start, nl, r.max_bytes)
             }
+            mcp_reader_compact(mut r)
+            return out
+        }
+        scan = n
+        if discarding || n - r.pos > r.max_bytes + 1 {
+            discarding = true
+            r.buf.clear()
+            r.pos = 0
+            scan = 0
+        } else {
+            let before_pos = r.pos
+            mcp_reader_compact(mut r)
+            scan = scan - (before_pos - r.pos)
+        }
+        let got = try { std.sys.Stdio.read_in(mut r.buf)? } catch {
+            std.sys.IoError { .. } => 0
+        }
+        if got == 0 {
+            if discarding { return McpReadLine.TooLong }
+            let end = r.buf.len()
+            if r.pos >= end { return McpReadLine.Eof }
+            let out = mcp_finish_line(r.buf.view_of(), r.pos, end, r.max_bytes)
+            r.buf.clear()
+            r.pos = 0
+            return out
+        }
+    }
+    McpReadLine.Eof
+}
+
+/// Stdio loop for `switchblade mcp`.
+priv fn mcp_run_stdio(home: str, explicit_sock: str) -> u8 needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio } {
+    let reader = McpLineReader {}
+    while true {
+        let reply: Option<str> = match mcp_read_line(mut reader) {
+            McpReadLine.Eof => break ()
+            McpReadLine.TooLong => .Some(mcp_error_envelope("null", -32600, "Request exceeds 16 MiB limit"))
+            McpReadLine.InvalidUtf8 => .Some(mcp_error_envelope("null", -32700, "Parse error"))
+            McpReadLine.Line { text } => mcp_handle_line(home, explicit_sock, text)
+        }
+        if reply is .Some(out) {
+            let _ = std.os.print("$out\n") ?? ()
         }
     }
     0

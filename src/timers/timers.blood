@@ -73,7 +73,10 @@ priv fn timer_format_duration(secs: i64) -> str {
     let m: i64 = (s % 3600) / 60
     let sec: i64 = s % 60
     if h > 0 {
-        if m > 0 { "${h}h ${m}m" } else { "${h}h" }
+        if m > 0 && sec > 0 { "${h}h ${m}m ${sec}s" }
+        else if m > 0 { "${h}h ${m}m" }
+        else if sec > 0 { "${h}h ${sec}s" }
+        else { "${h}h" }
     } else if m > 0 {
         if sec > 0 { "${m}m ${sec}s" } else { "${m}m" }
     } else {
@@ -331,11 +334,12 @@ pub fn TimersState.pause_toggle(mut st: TimersState, id: u32, now_s: i64) {
 }
 
 /// Extend or shorten a live timer by `delta_s`; `total_s` grows with it so the bar stays a fraction.
-pub fn TimersState.add_seconds(mut st: TimersState, id: u32, delta_s: i64, now_s: i64) {
+/// Returns true when a live timer was updated, false when missing or already finished.
+pub fn TimersState.add_seconds(mut st: TimersState, id: u32, delta_s: i64, now_s: i64) -> bool {
     for i: u64 in 0..st.items.len() {
         if st.items[i].id == id {
             let run: TimerRun = st.items[i].run
-            if run == TimerRun.Done { return () }
+            if run == TimerRun.Done { return false }
             let total: i64 = st.items[i].total_s + delta_s
             st.items[i].total_s = if total < 1 { 1 } else { total }
             if run == TimerRun.Running {
@@ -346,9 +350,10 @@ pub fn TimersState.add_seconds(mut st: TimersState, id: u32, delta_s: i64, now_s
                 let left: i64 = st.items[i].left_s + delta_s
                 st.items[i].left_s = if left < 0 { 0 } else { left }
             }
-            return ()
+            return true
         }
     }
+    false
 }
 
 /// Restart a timer from its full span, running, and armed to notify again.
@@ -366,29 +371,44 @@ pub fn TimersState.reset(mut st: TimersState, id: u32, now_s: i64) {
     }
 }
 
+priv fn timer_shift_index(idx: u64, removed_before: u64, new_len: u64) -> u64 {
+    if new_len == 0 { return 0 }
+    let shifted = if idx > removed_before { idx - removed_before } else { 0 }
+    if shifted >= new_len { new_len - 1 } else { shifted }
+}
+
 pub fn TimersState.remove(mut st: TimersState, id: u32) {
     let before = st.items.len()
+    let sel_before: u64 = 0
+    let last_before: u64 = 0
+    for i: u64 in 0..before {
+        if st.items[i].id == id {
+            if i < st.selected { sel_before = sel_before + 1 }
+            if i < st.last_timer { last_before = last_before + 1 }
+        }
+    }
     st.items.retain(|t: TimerItem| -> bool { t.id != id })
     if st.items.len() < before {
-        if st.items.len() == 0 {
-            st.selected = 0
-            st.last_timer = 0
-        } else {
-            if st.selected >= st.items.len() { st.selected = st.items.len() - 1 }
-            if st.last_timer >= st.items.len() { st.last_timer = st.items.len() - 1 }
-        }
+        st.selected = timer_shift_index(st.selected, sel_before, st.items.len())
+        st.last_timer = timer_shift_index(st.last_timer, last_before, st.items.len())
     }
 }
 
 /// Drop every finished timer, keeping the live ones in order.
 pub fn TimersState.clear_done(mut st: TimersState) {
+    let before = st.items.len()
+    let sel_before: u64 = 0
+    let last_before: u64 = 0
+    for i: u64 in 0..before {
+        if st.items[i].run is TimerRun.Done {
+            if i < st.selected { sel_before = sel_before + 1 }
+            if i < st.last_timer { last_before = last_before + 1 }
+        }
+    }
     st.items.retain(|t: TimerItem| -> bool { !(t.run is TimerRun.Done) })
-    if st.items.len() == 0 {
-        st.selected = 0
-        st.last_timer = 0
-    } else {
-        if st.selected >= st.items.len() { st.selected = st.items.len() - 1 }
-        if st.last_timer >= st.items.len() { st.last_timer = st.items.len() - 1 }
+    if st.items.len() < before {
+        st.selected = timer_shift_index(st.selected, sel_before, st.items.len())
+        st.last_timer = timer_shift_index(st.last_timer, last_before, st.items.len())
     }
 }
 /// Advance the clock: a running timer whose end has passed turns Done exactly once, and its label is

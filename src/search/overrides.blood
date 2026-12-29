@@ -427,7 +427,7 @@ priv fn override_lookup_migration(key: str, pairs: Vec<(str, str)>) -> Option<st
     .None
 }
 
-/// Migrate pins, hidden items, aliases, and hotkeys across `(legacy_key, canonical_key)` pairs.
+/// Migrate pins, hidden items, aliases, hotkeys, and Root fallbacks across `(legacy_key, canonical_key)` pairs.
 pub fn OverrideStore.migrate_legacy_keys(mut o: OverrideStore, pairs: Vec<(str, str)>) -> bool {
     if pairs.len() == 0 { return false }
     let changed = false
@@ -508,6 +508,24 @@ pub fn OverrideStore.migrate_legacy_keys(mut o: OverrideStore, pairs: Vec<(str, 
         }
     }
     o.hotkeys = next_hks
+
+    let cur_fb = OverrideStore.fallback_keys(o)
+    let next_fb: Vec<str> = []
+    let fb_changed = false
+    for fk in cur_fb {
+        let k = match override_lookup_migration(fk, pairs) {
+            .Some(nk) => {
+                fb_changed = true
+                nk
+            }
+            .None => fk.clone()
+        }
+        if !fallback_has(next_fb, k) { next_fb.push(k) }
+    }
+    if fb_changed {
+        OverrideStore.set_fallback_keys(mut o, next_fb)
+        changed = true
+    }
     changed
 }
 

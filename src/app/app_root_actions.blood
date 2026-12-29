@@ -618,6 +618,9 @@ priv fn app_exec_ctl_root_row(
             return ()
         }
     }
+    // `ctl run` resolves `row` from an unstaged Root search, so hide any previously staged
+    // argument chip while running it (otherwise a staged quicklink swallows the new keyword).
+    let prev_active_arg = std.mem.replace(mut st.input.active_arg, Option<StagedRootArg>.None)
     let exec_q = if aff_query.len() > 0 { aff_query } else { " " }
     st.query = exec_q.clone()
     st.input.query_cursor = exec_q.len()
@@ -630,6 +633,7 @@ priv fn app_exec_ctl_root_row(
     if st.input.active_arg is .Some {
         st.mode = ViewMode.Root
     } else if st.mode == prev_mode && st.scope == prev_scope && st.query == exec_q {
+        if !template_form_open(st) { st.input.active_arg = prev_active_arg }
         st.query = prev_query
         st.input.query_cursor = prev_cursor
         st.input.query_anchor = prev_anchor

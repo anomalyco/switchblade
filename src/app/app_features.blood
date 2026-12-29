@@ -106,8 +106,7 @@ priv fn app_exec_timer_action(mut st: LauncherState, host: HostHandle, act: RowA
         RowActionKind.TimerPause | RowActionKind.TimerResume => {
             if sel_id > 0 { TimersState.pause_toggle(mut st.live.timers, sel_id, now_s) }
         }
-        RowActionKind.TimerAddMinute => if sel_id > 0 {
-            TimersState.add_seconds(mut st.live.timers, sel_id, 60, now_s)
+        RowActionKind.TimerAddMinute => if sel_id > 0 && TimersState.add_seconds(mut st.live.timers, sel_id, 60, now_s) {
             app_set_toast(mut st, "+1 minute", now_ns)
         }
         RowActionKind.TimerReset => if sel_id > 0 {
