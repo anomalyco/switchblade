@@ -23,7 +23,8 @@ jobs:
   build-windows:
     name: Windows x64 (build, C23 host tests, Blood tests, smoke)
     runs-on: windows-2025
-    timeout-minutes: 45
+    # Cold builds can take seven minutes before the full test suite starts.
+    timeout-minutes: 60
     steps:
       - name: Configure Git LF line endings
         shell: pwsh
@@ -97,4 +98,6 @@ jobs:
           test -s "$out/root.png"
 
       - name: Run Blood test suite
+        env:
+          BLOOD_TEST_PROFILE: "1"
         run: bash scripts/test.sh
