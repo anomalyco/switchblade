@@ -603,8 +603,9 @@ priv fn build_root_rows_borrowed(
         }
     }
     let out: Vec<DisplayRow> = []
-    if has_alias && pinned_inline.len() > 0 {
-        // An exact user alias puts its target ahead of inline answers (such as color or calc rows).
+    if has_alias && pinned_inline.len() > 0 && !(rates_cashtag(q_trim) is .Some) {
+        // An exact user alias puts its target ahead of inline answers (such as color or calc rows),
+        // while explicit $TICKER cashtag quotes stay pinned at row 0.
         for ri: u64 in 0..ranked.len() {
             if ranked[ri].receipt.stratum == 6 && ranked[ri].uri_key == alias_owner {
                 if (try ranked.remove(ri)).ok() is .Some(hit) { out.push(move hit) }
