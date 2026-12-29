@@ -696,6 +696,7 @@ test "native host capabilities guard AX window yield, UI scale, clipboard file c
     provide { std.sys.Host, ui.WindowHost, switchblade_host.DesktopHost, Clipboard.Live, Panel.Live, Input.Live, Lookup.Live, Shell.Live } {
         let null_host = HostHandle { raw: 0 }
         assert !host_set_ui_scale(null_host, 1150)
+        assert !host_set_window_level(null_host, ui.WindowLevel.Normal)
         assert !host_write_clipboard_file(null_host, "/tmp/nonexistent")
         assert !host_clipboard_set_secret(null_host, "s3cr3t")
         assert !host_snippets_sync(null_host, "")

@@ -262,7 +262,9 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
     } else if app_template_form_click(mut st, mut vs, host, px, py, now_ns) || app_emoji_combo_editor_click(mut st, vs, host, px, py, now_ns) || app_snip_editor_click(mut st, vs, host, px, py, now_ns) || app_win_layout_editor_click(mut st, vs, px, py, now_ns) {
         ()
     } else if st.mode is ViewMode.Onboarding {
-        app_onboarding_click(mut st, mut vs, host, px, py, now_ns)
+        if !app_onboarding_click(mut st, mut vs, host, px, py, now_ns) {
+            let _ = host_start_drag(host)
+        }
     } else if st.mode is ViewMode.Storage && hit_test_mode_back(px, py) {
         app_back_storage(mut st, mut vs, host)
     } else if st.mode is ViewMode.Quicklinks && st.overlay.ql_editor.editing && hit_test_mode_back(px, py) {
