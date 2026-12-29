@@ -366,7 +366,8 @@ priv fn build_root_rows_borrowed(
         let port_only = parse_port_query(query) is .Some
         let colon_port = port_only || (parse_any_colon_port(query) is .Some)
         let emoji_sc = !port_only && is_emoji_shortcode_query(query)
-        if (colon_port || emoji_sc) && !has_alias {
+        let has_ql_kw = (colon_port || emoji_sc) && quicklink_find_idx(quicklinks, q_low) is .Some && !OverrideStore.is_hidden(overrides, "ql:$q_low")
+        if (colon_port || emoji_sc) && !has_alias && !has_ql_kw {
             let out: Vec<DisplayRow> = []
             if colon_port {
                 let phits = filter_processes(procs, query)
@@ -544,7 +545,7 @@ priv fn build_root_rows_borrowed(
     let scan_files = in_files || (overrides.files_in_search && (q_low.len() >= 3 || explicit_file))
     if scan_files {
         let file_cap: u64 = if in_files || explicit_file || catalog_hits == 0 { std.num.max(limit, 24) } else { 24 }
-        let fres = search_files_two_phase(idx, terms, in_files, catalog_hits, file_cap)
+        let fres = search_files_two_phase_visible(idx, terms, in_files, catalog_hits, file_cap, overrides.hidden_keys)
         let has_scripts = !in_files && scripts.len() > 0
         let cold_file_state = usage.stats.len() == 0 && usage.affs.len() == 0 && overrides.hidden.len() == 0 && overrides.aliases.len() == 0
         for fh in fres.hits {

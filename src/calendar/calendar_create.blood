@@ -452,7 +452,7 @@ priv fn cal_span(words: Vec<(u64, u64)>, offset: u64, i: u64, n: u64) -> CalSpan
 }
 
 priv fn cal_parse_input(raw: str, now_s: i64, tz_offset_s: i64, mut spans: CalSpans) -> Option<CalendarDraft> {
-    let s = cal_strip_trigger(raw)
+    let s = std.text.trim(raw)
     let offset = std.text.trim_end(raw).len() - s.len()
     let words = cal_words(s)
     if words.len() == 0 { return .None }

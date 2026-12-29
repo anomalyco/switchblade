@@ -398,3 +398,28 @@ test "hyphenated time range consumes a trailing separate am/pm word" {
 
     assert cal_rejects("Party tomorrow 11:00-1:00 am")
 }
+
+test "calendar root query strips only the leading trigger and keeps trigger-like titles" {
+    let now = cal_test_now()
+    let ctx = RootQueryContext { now_s: now, tz_offset_s: 0, limit: 12, platform: Platform.MacOS }
+    for (title_first, time_first, want_title) in [
+        ("cal New Event Planning tomorrow 9am", "cal tomorrow 9am New Event Planning", "New Event Planning"),
+        ("cal Cal Club tomorrow 9am", "cal tomorrow 9am Cal Club", "Cal Club"),
+        ("create event Add Event Sync tomorrow 9am", "create event tomorrow 9am Add Event Sync", "Add Event Sync"),
+    ] {
+        let a = parse_calendar_root_query(title_first, now, 0)
+        let b = parse_calendar_root_query(time_first, now, 0)
+        assert a is .Some(da) && da.title == want_title && da.hour == 9 && da.duration_min == 60
+        assert b is .Some(db) && db.title == want_title && db.hour == 9 && db.duration_min == 60
+        let ra = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [], [], [], [], [], UsageStore.new(), OverrideStore.new(), title_first, SearchScope.Root, ctx)
+        let rb = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [], [], [], [], [], UsageStore.new(), OverrideStore.new(), time_first, SearchScope.Root, ctx)
+        assert ra.len() >= 1 && rb.len() >= 1
+        assert ra[0].kind is DisplayRowKind.CalendarCreate && rb[0].kind is DisplayRowKind.CalendarCreate
+        assert ra[0].title == rb[0].title && ra[0].copy_text == rb[0].copy_text
+    }
+    // Staged draft input (already stripped once) also keeps the full title and span.
+    let staged = "New Event Planning tomorrow 9am"
+    let spans = CalSpans {}
+    assert cal_parse_input(staged, now, 0, mut spans) is .Some(sd) && sd.title == "New Event Planning"
+    assert staged[spans.title.start..spans.title.end] == "New Event Planning"
+}
