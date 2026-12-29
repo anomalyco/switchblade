@@ -37,6 +37,7 @@ pub layer Windows.None: Windows {
     fn close(host: HostHandle, wid: u64, pid: u64) -> bool { let _ = host; let _ = wid; let _ = pid; false }
     fn minimize(host: HostHandle, wid: u64, pid: u64) -> bool { let _ = host; let _ = wid; let _ = pid; false }
     fn quit_app(host: HostHandle, pid: u64) -> bool { let _ = host; let _ = pid; false }
+    fn hide_frontmost_app(path: str) -> bool { let _ = path; false }
     fn metrics_read(host: HostHandle) -> str { let _ = host; "" }
     fn metrics_read_pairs(host: HostHandle) -> str { let _ = host; "" }
     fn metrics_read_layouts(host: HostHandle) -> str { let _ = host; "" }
@@ -252,6 +253,7 @@ pub layer Windows.Sim: Windows needs { WindowsSimControl } {
     fn close(host: HostHandle, wid: u64, pid: u64) -> bool { let _ = host; if pid == 0 { false } else { WindowsSimControl.record_op("close:$wid:$pid") } }
     fn minimize(host: HostHandle, wid: u64, pid: u64) -> bool { let _ = host; if pid == 0 { false } else { WindowsSimControl.record_op("min:$wid:$pid") } }
     fn quit_app(host: HostHandle, pid: u64) -> bool { let _ = host; if pid == 0 { false } else { WindowsSimControl.record_op("quit:$pid") } }
+    fn hide_frontmost_app(path: str) -> bool { if path.len() == 0 { false } else { WindowsSimControl.record_op("hide_front:$path") } }
     fn metrics_read(host: HostHandle) -> str { let _ = host; WindowsSimControl.get_metrics(0) }
     fn metrics_read_pairs(host: HostHandle) -> str { let _ = host; WindowsSimControl.get_metrics(1) }
     fn metrics_read_layouts(host: HostHandle) -> str { let _ = host; WindowsSimControl.get_metrics(2) }
