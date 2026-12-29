@@ -250,7 +250,7 @@ priv fn app_onboarding_pick_hotkey(mut st: LauncherState, host: HostHandle, cmd:
     st.dirty = true
 }
 
-/// Appearance Size, applied to the live panel at once.
+/// Interface Size, applied to the live panel at once.
 priv fn app_onboarding_set_scale(mut st: LauncherState, host: HostHandle, slug: str) needs { AppServices } {
     let next = normalize_ui_scale(slug)
     if next == normalize_ui_scale(st.overrides.ui_scale) { return () }

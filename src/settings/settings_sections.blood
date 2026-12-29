@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingsSection { Appearance, General, Hotkeys, Clipboard, Extensions, OpenCode, Permissions, Updates, Labs }
+pub enum SettingsSection { General, Search, Appearance, Hotkeys, Clipboard, Extensions, OpenCode, Permissions, Updates, Labs }
 
-priv const SETTINGS_SECTION_COUNT: u64 = 9
+priv const SETTINGS_SECTION_COUNT: u64 = 10
 
 priv struct SettingSectionMeta {
     section: SettingsSection
@@ -18,8 +18,8 @@ priv struct SettingSectionMeta {
 /// Every Settings tab, in strip order. A section whose `support` excludes the platform draws no tab.
 pub fn SettingsSection.from_ix(i: u64) -> SettingsSection {
     match i {
-        0 => .General, 1 => .Appearance, 2 => .Hotkeys, 3 => .Clipboard, 4 => .Extensions,
-        5 => .OpenCode, 6 => .Permissions, 7 => .Updates, _ => .Labs
+        0 => .General, 1 => .Search, 2 => .Appearance, 3 => .Hotkeys, 4 => .Clipboard,
+        5 => .Extensions, 6 => .OpenCode, 7 => .Permissions, 8 => .Updates, _ => .Labs
     }
 }
 
@@ -27,6 +27,7 @@ priv fn SettingsSection.meta(s: SettingsSection) -> SettingSectionMeta {
     match s {
         .Appearance => SettingSectionMeta { section: .Appearance, support: .All, slug: "appearance", title: "Appearance" }
         .General => SettingSectionMeta { section: .General, support: .All, slug: "general", title: "General" }
+        .Search => SettingSectionMeta { section: .Search, support: .All, slug: "search", title: "Search" }
         .Hotkeys => SettingSectionMeta { section: .Hotkeys, support: .MacAndWindows, slug: "hotkeys", title: "Hotkeys" }
         .Clipboard => SettingSectionMeta { section: .Clipboard, support: .All, slug: "clipboard", title: "Clipboard" }
         .Extensions => SettingSectionMeta { section: .Extensions, support: .All, slug: "extensions", title: "Extensions" }
@@ -46,6 +47,7 @@ priv fn settings_section_from_slug(raw: str) -> Option<SettingsSection> {
     match std.text.lower(std.text.trim(raw)) {
         "appearance" => .Some(.Appearance)
         "general" => .Some(.General)
+        "search" => .Some(.Search)
         "hotkeys" => .Some(.Hotkeys)
         "clipboard" => .Some(.Clipboard)
         "extensions" => .Some(.Extensions)
@@ -112,6 +114,8 @@ pub enum SettingsPage {
     /// Settings › Fallback Commands: every quicklink plus Ask AI (the chosen ones first, in order), the
     /// selected row, and the list's scroll.
     Fallbacks { items: Vec<FallbackItem>, sel: u64, scroll: f32 },
+    /// Settings › Default Currency: the search text, the selected match, the list's scroll, and the saved code.
+    Currency { query: str, sel: u64, scroll: f32, saved: str },
 }
 
 /// Where Settings is: the active tab, the open sub-view, and the row a drill-in (Widgets, App Icon)
@@ -136,23 +140,19 @@ priv fn settings_return_row(st: LauncherState) -> Option<SettingRow> {
 priv const SETTINGS_TAB_Y: f32 = HEADER_H
 priv const SETTINGS_TAB_H: f32 = 24.0
 priv const SETTINGS_TAB_GAP: f32 = 4.0
-/// What the strip gives up at its right end to the match count while a filter is active.
-priv const SETTINGS_TAB_MATCH_W: f32 = 70.0
+priv const SETTINGS_MATCH_W: f32 = 66.0
 priv const SETTINGS_LIST_TOP: f32 = 88.0
 
-/// The band the tabs show in: spine to spine, stopping short of the match count while `filtering`.
-/// Tabs are drawn, hovered, clicked and reported only inside it.
+/// The band the tabs show in, spine to spine. Tabs are drawn, hovered, clicked and reported only inside it.
 @budget(max_heap_allocs: 0)
-priv fn settings_tab_strip_rect(filtering: bool) -> ui.Rect {
-    let w = PANEL_W - SPINE_X * 2.0 - if filtering { SETTINGS_TAB_MATCH_W } else { 0.0 }
-    ui.Rect { x: SPINE_X, y: SETTINGS_TAB_Y, w, h: SETTINGS_TAB_H }
+priv fn settings_tab_strip_rect() -> ui.Rect {
+    ui.Rect { x: SPINE_X, y: SETTINGS_TAB_Y, w: PANEL_W - SPINE_X * 2.0, h: SETTINGS_TAB_H }
 }
 
-/// Where the match count sits while a filter is active: the room the strip gave up, on the right spine.
+/// Where the match count sits while a filter is active: beside the search field, on the right spine.
 @budget(max_heap_allocs: 0)
 priv fn settings_match_count_rect() -> ui.Rect {
-    let w = SETTINGS_TAB_MATCH_W - SETTINGS_TAB_GAP * 2.0
-    ui.Rect { x: PANEL_W - SPINE_X - w, y: SETTINGS_TAB_Y + 3.0, w, h: 18.0 }
+    ui.Rect { x: PANEL_W - SPINE_X - SETTINGS_MATCH_W, y: 19.0, w: SETTINGS_MATCH_W, h: 18.0 }
 }
 
 /// Full pill for centring its label; only the visible part receives hover, clicks and inspection.

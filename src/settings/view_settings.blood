@@ -205,6 +205,8 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.ClipIgnoredPatterns => view_emit_settings_drill(mut vs, cy, settings_ignored_patterns_label(s.clip_ignored_patterns_n), is_sel, clip)
         SettingRow.LinkPreviews => view_emit_widget_switch(mut vs, cy, s.link_previews, clip)
         SettingRow.ClipInSearch => view_emit_widget_switch(mut vs, cy, s.clip_in_search, clip)
+        SettingRow.FilesInSearch => view_emit_widget_switch(mut vs, cy, s.files_in_search, clip)
+        SettingRow.DefaultCurrency => view_emit_settings_drill(mut vs, cy, s.default_currency, is_sel, clip)
         SettingRow.ExtensionsFolder => view_emit_settings_drill(mut vs, cy, view_fit_text(extensions_folder_label(s.platform), 320.0, TYPE_LABEL, 0), is_sel, clip)
         SettingRow.OpenCodeUrl => {
             let st_lbl = oc_conn_label(s.opencode_conn)
@@ -252,10 +254,11 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns => "Edit"
         SettingRow.OpenCodeUrl => "Edit"
         SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
+        SettingRow.DefaultCurrency => "Choose"
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.AiCommandsModel => "Edit"
         SettingRow.SummonHotkey => "Change"
-        SettingRow.CmdTabSwitcher | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost | SettingRow.LabsGifMode => "Toggle"
+        SettingRow.CmdTabSwitcher | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost | SettingRow.LabsGifMode => "Toggle"
         SettingRow.CheckUpdates => "Check"
         SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts => "Open"
     }
@@ -273,11 +276,15 @@ priv fn render_settings_view(
     toast: str,
     full_clip: ui.Rect,
 ) needs { TextMeasure } {
-    view_emit_mode_header(mut vs, query, query_w_pt, "Filter settings…", 0.0, SearchInputOptions { sel_all: options.query_sel_all }, full_clip)
-    view_emit_settings_tabs(mut vs, s, full_clip)
+    let reserved = if s.filtering { SETTINGS_MATCH_W + SPINE_X - HEADER_INSET_X } else { 0.0 }
+    view_emit_mode_header(mut vs, query, query_w_pt, "Filter settings…", reserved, SearchInputOptions { sel_all: options.query_sel_all }, full_clip)
+    view_emit_settings_tabs(mut vs, s)
     let fixed = s.rows.len()
     let ext_end = fixed + s.ext_rows.len()
     let cnt = ext_end + s.hotkey_rows.len()
+    if s.filtering {
+        view_text(mut vs, settings_match_count_rect(), full_clip, if cnt == 1 { "1 match" } else { "$cnt matches" }, size: TYPE_MICRO, align: 2, ink: Ink.Faint)
+    }
     if cnt == 0 {
         view_emit_empty_state(mut vs, EmptyState { symbol: "gearshape", headline: "No matching settings", message: "Try another word, like Clipboard or Accent" }, full_clip)
     } else {

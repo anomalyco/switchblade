@@ -3,7 +3,7 @@
 namespace switchblade
 
 priv fn rconv(query: str, rates: RateTable) -> ConvertAnswer {
-    if eval_convert_with(query, rates) is .Some(ans) { return ans }
+    if eval_convert_with(query, rates, DEFAULT_CURRENCY) is .Some(ans) { return ans }
     ConvertAnswer { title: "none", subtitle: "none", copy_text: "none", category: "none" }
 }
 
@@ -60,13 +60,13 @@ test "every conversion spelling the converter accepts also triggers the backgrou
     let d = RateTable.demo()
     for q in ["0.5 btc in eur", "0.5btc in eur", "2eth to usd", "1btc->eth", "$100=btc", "2 bitcoins in usd", "100 euros to btc", "0.5 BTC", "3 Dogecoins"] {
         let low = std.text.lower(q)
-        assert eval_convert_with(q, d) is .Some
+        assert eval_convert_with(q, d, DEFAULT_CURRENCY) is .Some
         assert rates_query_wants_crypto(low)
         assert rates_query_wants_fiat(low)
     }
     for q in ["100 euros to usd", "250usd in gbp", "$100", "100 dollars=yen", "12eur->chf"] {
         let low = std.text.lower(q)
-        assert eval_convert_with(q, d) is .Some
+        assert eval_convert_with(q, d, DEFAULT_CURRENCY) is .Some
         assert rates_query_wants_fiat(low)
         assert !rates_query_wants_crypto(low)
     }
@@ -161,7 +161,7 @@ test "crypto parsing and precision formatting over the demo table" {
     assert bare.title == "$49,212.50" && bare.subtitle == "0.5 BTC" && bare.copy_text == "49212.5"
     assert rconv("0.5 btc in e", d).title == "€45,567.13"
     assert rconv("0.5 btc in so", d).category == "Crypto"
-    assert eval_convert_with("0.5 btc to km", d) is .None
+    assert eval_convert_with("0.5 btc to km", d, DEFAULT_CURRENCY) is .None
     assert rconv("0.001 usd to eur", d).copy_text == "0.000926"
 }
 

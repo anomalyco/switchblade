@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
 #include "os_linux_motion.h"
+#include "os_linux_theme.h"
 
 bool gui2_linux_has_cmd(const char *cmd) {
     if (!cmd || !cmd[0]) return false;
@@ -748,7 +749,7 @@ uint64_t switchblade_mac_import_review(uint64_t h, const uint8_t *p, uint64_t n,
 }
 
 uint64_t switchblade_mac_storage_trash(uint64_t h, const uint8_t *p, uint64_t l) { (void)h;(void)p;(void)l; return 0; }
-uint64_t switchblade_mac_system_is_dark(void) { return 1; }
+uint64_t switchblade_mac_system_is_dark(void) { return os_lin_theme_at_launch() ? 1u : 0u; }
 uint64_t switchblade_mac_storage_read(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
 uint64_t switchblade_mac_uninstall_scan(uint64_t h, const uint8_t *p, uint64_t l) { (void)h;(void)p;(void)l; return 0; }
 uint64_t switchblade_mac_uninstall_read(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }

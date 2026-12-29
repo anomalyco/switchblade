@@ -276,11 +276,12 @@ priv const CONV_PFX_SPEED: [(str, str); 6] = [
     ("mps", "mps"), ("knots", "kt"), ("kt", "kt"),
 ]
 priv const CONV_PFX_CSS: [(str, str); 4] = [("pixels", "px"), ("px", "px"), ("rem", "rem"), ("em", "em")]
-priv const CONV_PFX_MONEY: [(str, str); 19] = [
+priv const CONV_PFX_MONEY: [(str, str); 23] = [
     ("usd", "usd"), ("dollars", "usd"), ("eur", "eur"), ("euros", "eur"),
     ("gbp", "gbp"), ("sterling", "gbp"), ("jpy", "jpy"), ("yen", "jpy"),
     ("cad", "cad"), ("aud", "aud"), ("chf", "chf"), ("cny", "cny"), ("rmb", "rmb"),
     ("krw", "krw"), ("inr", "inr"), ("mxn", "mxn"), ("sek", "sek"), ("sgd", "sgd"), ("hkd", "hkd"),
+    ("idr", "idr"), ("rupiah", "idr"), ("huf", "huf"), ("forints", "huf"),
 ]
 priv const CONV_PFX_CRYPTO: [(str, str); 18] = [
     ("bitcoin", "btc"), ("btc", "btc"), ("ethereum", "eth"), ("eth", "eth"),
@@ -385,12 +386,12 @@ priv fn conv_bytes_note(bytes: f64, to_label: str) -> str {
 }
 
 /// Natural default counterpart when a user types a bare unit like "180c", "12 km", or "0.5 btc".
-priv fn conv_counterpart(u: ConvUnit, value: f64, rates: RateTable) -> Option<ConvUnit> {
-    if u.kind is ConvKind.Crypto {
-        return conv_match_with("usd", rates)
-    }
-    if u.kind is ConvKind.Money {
-        return if u.label == "USD" { conv_match_with("eur", rates) } else { conv_match_with("usd", rates) }
+/// Money and coins land in `default_currency` (a fiat code); that currency itself converts to USD,
+/// or to EUR when it is USD.
+priv fn conv_counterpart(u: ConvUnit, value: f64, rates: RateTable, default_currency: str) -> Option<ConvUnit> {
+    if u.kind is ConvKind.Money || u.kind is ConvKind.Crypto {
+        let target = if u.label != default_currency { default_currency } else if u.label == "USD" { "EUR" } else { "USD" }
+        return conv_match_with(std.text.lower(target), rates)
     }
     match u.label {
         "°C" => conv_match("f")
@@ -493,30 +494,30 @@ priv fn conv_feet_inches_end(lower: str, p3: u64, by_mark: bool) -> bool {
     false
 }
 
-priv fn conv_parse_query(lower: str, rates: RateTable) -> Option<ConvQuery> {
+priv fn conv_parse_query(lower: str, rates: RateTable, default_currency: str) -> Option<ConvQuery> {
     if conv_currency_prefix(lower) is .Some((code, start_at)) {
         let num = conv_parse_number(lower, skip_spaces(lower, start_at)) ?? return Option<ConvQuery>.None
         let from_unit = conv_match_with(code, rates) ?? return Option<ConvQuery>.None
-        return conv_tail_query(lower, num, from_unit, skip_spaces(lower, num.end), rates)
+        return conv_tail_query(lower, num, from_unit, skip_spaces(lower, num.end), rates, default_currency)
     }
     let num = conv_parse_number(lower, 0) ?? return Option<ConvQuery>.None
     let src = conv_parse_token(lower, skip_spaces(lower, num.end)) ?? return Option<ConvQuery>.None
     let from_unit = conv_lookup_with(src.text, rates) ?? return Option<ConvQuery>.None
-    conv_tail_query(lower, num, from_unit, skip_spaces(lower, src.end), rates)
+    conv_tail_query(lower, num, from_unit, skip_spaces(lower, src.end), rates, default_currency)
 }
 
 /// The rest of the query after `<number> <unit>`: a bare or half-typed tail takes the natural
 /// counterpart, and a separator with a target word resolves that word against `from_unit`.
-priv fn conv_tail_query(lower: str, num: ConvNumber, from_unit: ConvUnit, after: u64, rates: RateTable) -> Option<ConvQuery> {
+priv fn conv_tail_query(lower: str, num: ConvNumber, from_unit: ConvUnit, after: u64, rates: RateTable, default_currency: str) -> Option<ConvQuery> {
     let tail: str = lower[after..lower.len()].clone()
     if after == lower.len() || conv_is_partial_sep(tail) {
-        let to_unit = conv_counterpart(from_unit, num.value, rates) ?? return Option<ConvQuery>.None
+        let to_unit = conv_counterpart(from_unit, num.value, rates, default_currency) ?? return Option<ConvQuery>.None
         return conv_query(num.value, from_unit, to_unit, true)
     }
     let after_sep = conv_sep_end(lower, after) ?? return Option<ConvQuery>.None
     let after_sep_sp = skip_spaces(lower, after_sep)
     if after_sep_sp == lower.len() {
-        let to_unit = conv_counterpart(from_unit, num.value, rates) ?? return Option<ConvQuery>.None
+        let to_unit = conv_counterpart(from_unit, num.value, rates, default_currency) ?? return Option<ConvQuery>.None
         return conv_query(num.value, from_unit, to_unit, true)
     }
     let dst = conv_parse_token(lower, after_sep_sp) ?? return Option<ConvQuery>.None
@@ -559,6 +560,7 @@ priv fn conv_money_symbol(code: str) -> str {
         "EUR" => "€"
         "GBP" => "£"
         "JPY" => "¥"
+        "IDR" => "Rp"
         _ => ""
     }
 }
@@ -571,10 +573,14 @@ priv fn conv_money_text(amount: str, code: str) -> str {
     if grouped.len() > 0 && grouped.byte(0) == '-' { "-$sym${grouped[1..grouped.len()]}" } else { "$sym$grouped" }
 }
 
-/// A converted amount: two decimals, or none for currencies without minor units.
+/// Currencies written in whole units.
+@budget(max_heap_allocs: 0)
+priv fn conv_money_is_whole(code: str) -> bool { code == "JPY" || code == "KRW" || code == "IDR" || code == "HUF" }
+
+/// A converted amount: two decimals, or none for currencies written in whole units.
 priv fn conv_money_amount(v: f64, code: str) -> str {
     let raw: str = ""
-    std.text.push_f64(mut raw, v, if code == "JPY" || code == "KRW" { 0 } else { 2 })
+    std.text.push_f64(mut raw, v, if conv_money_is_whole(code) { 0 } else { 2 })
     if raw == "-0" || raw == "-0.00" { raw[1..raw.len()].clone() } else { raw }
 }
 
@@ -649,8 +655,9 @@ priv fn conv_temp(value: f64, from: str, to: str) -> f64 {
 }
 
 /// Convert "<number> <unit> <separator> <unit>" (physical, currency, or crypto) against `rates`,
-/// answering None when it isn't a conversion. Money and crypto answers carry a "Rate · date" note.
-priv fn eval_convert_with(query: str, rates: RateTable) -> Option<ConvertAnswer> {
+/// answering None when it isn't a conversion. Money without a target lands in `default_currency`, and
+/// money and crypto answers carry a "Rate · date" note.
+priv fn eval_convert_with(query: str, rates: RateTable, default_currency: str) -> Option<ConvertAnswer> {
     let lead = skip_spaces(query, 0)
     if lead >= query.len() || !conv_number_start(query.byte(lead)) { return .None }
     let text: str = std.text.trim(query)
@@ -658,7 +665,7 @@ priv fn eval_convert_with(query: str, rates: RateTable) -> Option<ConvertAnswer>
     if conv_parse_feet_inches(lower) is .Some(fi) {
         return Option<ConvertAnswer>.Some(fi)
     }
-    let parts = conv_parse_query(lower, rates) ?? return Option<ConvertAnswer>.None
+    let parts = conv_parse_query(lower, rates, default_currency) ?? return Option<ConvertAnswer>.None
     let result: f64 = if parts.from.kind is ConvKind.Temp && parts.to.kind is ConvKind.Temp {
         conv_temp(parts.value, parts.from.label, parts.to.label)
     } else {
@@ -688,11 +695,11 @@ priv fn eval_convert_with(query: str, rates: RateTable) -> Option<ConvertAnswer>
             "${conv_group_thousands(conv_crypto_amount(parts.value))} $from_code"
         }
         if to_money {
-            if result == 0.0 || result.abs() >= 0.01 || to_code == "JPY" || to_code == "KRW" {
+            if result == 0.0 || result.abs() >= 0.01 || conv_money_is_whole(to_code) {
                 return Option<ConvertAnswer>.Some(ConvertAnswer {
                         title: conv_money_text(conv_money_amount(result, to_code), to_code),
                         subtitle,
-                        copy_text: fmt_decimal_trimmed(result, if to_code == "JPY" || to_code == "KRW" { 0 } else { 2 }),
+                        copy_text: fmt_decimal_trimmed(result, if conv_money_is_whole(to_code) { 0 } else { 2 }),
                         category,
                         note,
                     })
@@ -720,12 +727,12 @@ priv fn conv_missing_crypto_index(unit: ConvUnit, rates: RateTable) -> Option<u6
 
 /// Non-copyable status answer for a valid crypto conversion whose coin rate is missing in `rates`,
 /// paired with the missing coin's ticker code for its `crypto:<code>` row key.
-priv fn eval_convert_crypto_status(query: str, rates: RateTable, loading: bool) -> Option<(ConvertAnswer, str)> {
+priv fn eval_convert_crypto_status(query: str, rates: RateTable, loading: bool, default_currency: str) -> Option<(ConvertAnswer, str)> {
     let lead = skip_spaces(query, 0)
     if lead >= query.len() || !conv_number_start(query.byte(lead)) { return .None }
     let lower: str = std.text.lower(std.text.trim(query))
     let probe = RateTable { fiat_usd_per: rates.fiat_usd_per, crypto_usd_per: [1.0; 14] }
-    let parts = conv_parse_query(lower, probe) ?? return .None
+    let parts = conv_parse_query(lower, probe, default_currency) ?? return .None
     let missing = match conv_missing_crypto_index(parts.from, rates) {
         .Some(i) => i
         .None => conv_missing_crypto_index(parts.to, rates) ?? return .None
@@ -747,5 +754,5 @@ priv fn eval_convert_crypto_status(query: str, rates: RateTable, loading: bool) 
 
 /// Offline converter over the static fiat table and physical/CSS units (kept for parity and tests).
 priv fn eval_convert(query: str) -> Option<ConvertAnswer> {
-    eval_convert_with(query, RateTable.offline())
+    eval_convert_with(query, RateTable.offline(), DEFAULT_CURRENCY)
 }

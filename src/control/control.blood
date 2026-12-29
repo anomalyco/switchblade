@@ -605,6 +605,7 @@ priv fn ctl_offline_search_rows(home: str, req: std.json.Value, platform: Platfo
     let ov = OverrideStore.new()
     ov.fallbacks = saved_ov.fallbacks
     ov.fallbacks_set = saved_ov.fallbacks_set
+    ov.default_currency = saved_ov.default_currency.clone()
     build_root_rows_borrowed(
         CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands_for(platform), [],
         links, snips.items, [], [], [], [], [], rates, UsageStore.new(), ov, q, SearchScope.Root, ctx,

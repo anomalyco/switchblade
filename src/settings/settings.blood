@@ -1,12 +1,12 @@
-/// Switchblade Settings: appearance, general, clipboard policy, OpenCode server endpoint, permissions,
-/// updates, and experimental labs. Each row belongs to one `SettingsSection` tab
+/// Switchblade Settings: general, search, appearance, hotkeys, clipboard policy, OpenCode server endpoint,
+/// permissions, updates, and experimental labs. Each row belongs to one `SettingsSection` tab
 /// (`settings_sections.blood`); `view_settings.blood` draws the active tab, or every match while filtering.
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, DockIcon, MenuBarIcon, MeetingNotifications, SnippetsAutoExpand, LabsInlineGhost, ScreenShare, CmdTabSwitcher, Hyperkey, WindowGaps, Aliases, FallbackCommands, ImportLauncher, Appearance, Accent, AppIcon, UiScale, LabsFocusedSearch, Glass, Widgets, LabsHideRowTypes, SummonHotkey, ClipboardHistory, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipEnterAction, ClipIgnoredApps, ClipIgnoredPatterns, LinkPreviews, ClipInSearch, ExtensionsFolder, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, AiCommandsModel, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, WindowGaps, ScreenShare, ImportLauncher, FilesInSearch, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
 
-priv const SETTING_ROW_COUNT: u64 = 46
+priv const SETTING_ROW_COUNT: u64 = 48
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -22,10 +22,10 @@ pub struct SettingMeta {
 
 pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
     match r {
-        .Appearance => SettingMeta { row: SettingRow.Appearance, support: PlatformSupport.MacAndWindows, slug: "appearance", title: "Appearance", symbol: "sun.max", section: SettingsSection.Appearance, keywords: "appearance theme dark light mode system auto automatic night day", linux_keywords: "", cycles: true }
+        .Appearance => SettingMeta { row: SettingRow.Appearance, support: PlatformSupport.All, slug: "appearance", title: "Appearance", symbol: "sun.max", section: SettingsSection.Appearance, keywords: "appearance theme dark light mode system auto automatic night day", linux_keywords: "", cycles: true }
         .Accent => SettingMeta { row: SettingRow.Accent, support: PlatformSupport.All, slug: "accent", title: "Accent", symbol: "paintpalette.fill", section: SettingsSection.Appearance, keywords: "color colour theme tint sapphire monochrome copper teal appearance", linux_keywords: "", cycles: true }
         .AppIcon => SettingMeta { row: SettingRow.AppIcon, support: PlatformSupport.MacAndWindows, slug: "app_icon", title: "App Icon", symbol: "app.badge", section: SettingsSection.Appearance, keywords: "edition badge squircle vamp velvet scoop thread icon studio finish appearance", linux_keywords: "", cycles: false }
-        .UiScale => SettingMeta { row: SettingRow.UiScale, support: PlatformSupport.All, slug: "ui_scale", title: "Appearance Size", symbol: "textformat.size", section: SettingsSection.Appearance, keywords: "appearance size scale zoom font text bigger larger compact small medium large xl", linux_keywords: "", cycles: true }
+        .UiScale => SettingMeta { row: SettingRow.UiScale, support: PlatformSupport.All, slug: "ui_scale", title: "Interface Size", symbol: "textformat.size", section: SettingsSection.Appearance, keywords: "appearance interface size scale zoom font text bigger larger compact small medium large xl", linux_keywords: "", cycles: true }
         .LabsFocusedSearch => SettingMeta { row: SettingRow.LabsFocusedSearch, support: PlatformSupport.All, slug: "default_panel", title: "Default Panel", symbol: "rectangle.expand.vertical", section: SettingsSection.Appearance, keywords: "appearance default panel expand expanded open startup focused search compact capsule spotlight", linux_keywords: "appearance default panel expand expanded open startup focused search compact capsule bar", cycles: true }
         .Glass => SettingMeta { row: SettingRow.Glass, support: PlatformSupport.MacAndWindows, slug: "glass", title: "Glass", symbol: "circle.lefthalf.filled", section: SettingsSection.Appearance, keywords: "theme preset mist dusk obsidian carbon solid custom appearance", linux_keywords: "", cycles: true }
         .GlassKnobs => SettingMeta { row: SettingRow.GlassKnobs, support: PlatformSupport.MacAndWindows, slug: "glass_knobs", title: "Glass Knobs", symbol: "slider.horizontal.3", section: SettingsSection.Labs, keywords: "tune blur opacity frost rim appearance labs", linux_keywords: "", cycles: false }
@@ -36,11 +36,11 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .MeetingNotifications => SettingMeta { row: SettingRow.MeetingNotifications, support: PlatformSupport.MacAndWindows, slug: "meeting_notifications", title: "Meeting Reminders", symbol: "bell.badge", section: SettingsSection.General, keywords: "notifications reminders meetings calendar schedule banners alerts general", linux_keywords: "", cycles: false }
         .SnippetsAutoExpand => SettingMeta { row: SettingRow.SnippetsAutoExpand, support: PlatformSupport.MacAndWindows, slug: "snippets_auto_expand", title: "Auto-Expand Snippets", symbol: "text.quote", section: SettingsSection.General, keywords: "snippets auto expand autocomplete trigger global typing text expansion editor opt in", linux_keywords: "", cycles: false }
         .ScreenShare => SettingMeta { row: SettingRow.ScreenShare, support: PlatformSupport.MacAndWindows, slug: "screen_share", title: "Hide from Screen Share", symbol: "eye.slash", section: SettingsSection.General, keywords: "privacy recording zoom capture screenshot general", linux_keywords: "", cycles: false }
-        .CmdTabSwitcher => SettingMeta { row: SettingRow.CmdTabSwitcher, support: PlatformSupport.MacAndWindows, slug: "cmd_tab_switcher", title: "Replace ⌘Tab Switcher", symbol: "macwindow.on.rectangle", section: SettingsSection.General, keywords: "cmd tab command window switcher contexts alt tab replace general", linux_keywords: "", cycles: false }
-        .Hyperkey => SettingMeta { row: SettingRow.Hyperkey, support: PlatformSupport.MacAndWindows, slug: "hyperkey", title: "Hyperkey", symbol: "capslock", section: SettingsSection.General, keywords: "hyper key caps lock capslock control option command modifier remap chord escape general", linux_keywords: "", cycles: false }
+        .CmdTabSwitcher => SettingMeta { row: SettingRow.CmdTabSwitcher, support: PlatformSupport.MacAndWindows, slug: "cmd_tab_switcher", title: "Replace ⌘Tab Switcher", symbol: "macwindow.on.rectangle", section: SettingsSection.Hotkeys, keywords: "cmd tab command window switcher contexts alt tab replace hotkeys", linux_keywords: "", cycles: false }
+        .Hyperkey => SettingMeta { row: SettingRow.Hyperkey, support: PlatformSupport.MacAndWindows, slug: "hyperkey", title: "Hyperkey", symbol: "capslock", section: SettingsSection.Hotkeys, keywords: "hyper key caps lock capslock control option command modifier remap chord escape hotkeys", linux_keywords: "", cycles: false }
         .WindowGaps => SettingMeta { row: SettingRow.WindowGaps, support: PlatformSupport.All, slug: "window_gaps", title: "Window Gaps", symbol: "rectangle.split.2x1", section: SettingsSection.General, keywords: "window gaps tile tiling snap margin padding spacing border general", linux_keywords: "", cycles: true }
-        .Aliases => SettingMeta { row: SettingRow.Aliases, support: PlatformSupport.All, slug: "aliases", title: "Aliases", symbol: "tag", section: SettingsSection.General, keywords: "aliases alias nickname abbreviation short name keyword search root general", linux_keywords: "", cycles: false }
-        .FallbackCommands => SettingMeta { row: SettingRow.FallbackCommands, support: PlatformSupport.All, slug: "fallback_commands", title: "Fallback Commands", symbol: "arrow.turn.down.right", section: SettingsSection.General, keywords: "fallback fallbacks no results nothing matches search web google github ask ai quicklinks order general", linux_keywords: "", cycles: false }
+        .Aliases => SettingMeta { row: SettingRow.Aliases, support: PlatformSupport.All, slug: "aliases", title: "Aliases", symbol: "tag", section: SettingsSection.Search, keywords: "aliases alias nickname abbreviation short name keyword search root", linux_keywords: "", cycles: false }
+        .FallbackCommands => SettingMeta { row: SettingRow.FallbackCommands, support: PlatformSupport.All, slug: "fallback_commands", title: "Fallback Commands", symbol: "arrow.turn.down.right", section: SettingsSection.Search, keywords: "fallback fallbacks no results nothing matches search web google github ask ai quicklinks order", linux_keywords: "", cycles: false }
         .ImportLauncher => SettingMeta { row: SettingRow.ImportLauncher, support: PlatformSupport.MacOnly, slug: "import_launcher", title: "Import from Raycast or Alfred", symbol: "square.and.arrow.down", section: SettingsSection.General, keywords: "import migrate raycast alfred snippets quicklinks json alfredsnippets general", linux_keywords: "", cycles: false }
         .SummonHotkey => SettingMeta { row: SettingRow.SummonHotkey, support: PlatformSupport.MacAndWindows, slug: "summon_hotkey", title: "Summon Hotkey", symbol: "command.square", section: SettingsSection.Hotkeys, keywords: "shortcut keybind spotlight cmd command option alt space toggle hotkeys", linux_keywords: "", cycles: false }
         .ClipboardHistory => SettingMeta { row: SettingRow.ClipboardHistory, support: PlatformSupport.All, slug: "clipboard_history", title: "Clipboard History", symbol: "doc.on.clipboard", section: SettingsSection.Clipboard, keywords: "clipboard record recording pause paste history", linux_keywords: "", cycles: false }
@@ -51,7 +51,9 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .ClipIgnoredApps => SettingMeta { row: SettingRow.ClipIgnoredApps, support: PlatformSupport.All, slug: "clip_ignored_apps", title: "Ignored Apps", symbol: "hand.raised.slash", section: SettingsSection.Clipboard, keywords: "clipboard ignore skip exclude bundle id app recording", linux_keywords: "", cycles: false }
         .ClipIgnoredPatterns => SettingMeta { row: SettingRow.ClipIgnoredPatterns, support: PlatformSupport.All, slug: "clip_ignored_patterns", title: "Ignored Patterns", symbol: "text.badge.xmark", section: SettingsSection.Clipboard, keywords: "clipboard ignored patterns ignore pattern wildcard glob secret token skip exclude recording", linux_keywords: "", cycles: false }
         .LinkPreviews => SettingMeta { row: SettingRow.LinkPreviews, support: PlatformSupport.All, slug: "link_previews", title: "Link Previews", symbol: "link", section: SettingsSection.Clipboard, keywords: "clipboard link preview previews url rich card metadata github fetch unfurl", linux_keywords: "", cycles: false }
-        .ClipInSearch => SettingMeta { row: SettingRow.ClipInSearch, support: PlatformSupport.All, slug: "clip_in_search", title: "Show Clipboard Items in Search", symbol: "magnifyingglass", section: SettingsSection.Clipboard, keywords: "clipboard history clips root search results command palette", linux_keywords: "", cycles: false }
+        .ClipInSearch => SettingMeta { row: SettingRow.ClipInSearch, support: PlatformSupport.All, slug: "clip_in_search", title: "Show Clipboard Items in Search", symbol: "magnifyingglass", section: SettingsSection.Search, keywords: "clipboard history clips root search results command palette", linux_keywords: "", cycles: false }
+        .FilesInSearch => SettingMeta { row: SettingRow.FilesInSearch, support: PlatformSupport.All, slug: "files_in_search", title: "Show Files in Search", symbol: "doc.text", section: SettingsSection.Search, keywords: "files folders documents root search results hide", linux_keywords: "", cycles: false }
+        .DefaultCurrency => SettingMeta { row: SettingRow.DefaultCurrency, support: PlatformSupport.All, slug: "default_currency", title: "Default Currency", symbol: "dollarsign.circle", section: SettingsSection.General, keywords: "calculator convert conversion exchange rate money target usd eur idr rupiah general", linux_keywords: "", cycles: false }
         .ExtensionsFolder => SettingMeta { row: SettingRow.ExtensionsFolder, support: PlatformSupport.All, slug: "extensions_folder", title: "Extensions Folder", symbol: "folder.badge.plus", section: SettingsSection.Extensions, keywords: "extensions extension packs pack plugins user manifest toml folder add install enable disable", linux_keywords: "", cycles: false }
         .OpenCodeUrl => SettingMeta { row: SettingRow.OpenCodeUrl, support: PlatformSupport.All, slug: "opencode_url", title: "Server URL", symbol: "server.rack", section: SettingsSection.OpenCode, keywords: "opencode server url host tailscale remote endpoint api port cli", linux_keywords: "", cycles: false }
         .OpenCodePassword => SettingMeta { row: SettingRow.OpenCodePassword, support: PlatformSupport.All, slug: "opencode_password", title: "Server Password", symbol: "key", section: SettingsSection.OpenCode, keywords: "opencode server password auth basic user secret login credential", linux_keywords: "", cycles: false }
@@ -65,26 +67,27 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .CheckUpdates => SettingMeta { row: SettingRow.CheckUpdates, support: PlatformSupport.All, slug: "check_updates", title: "Check for Updates", symbol: "arrow.down.circle", section: SettingsSection.Updates, keywords: "updates upgrade check version release install", linux_keywords: "", cycles: false }
         .SendFeedback => SettingMeta { row: SettingRow.SendFeedback, support: PlatformSupport.All, slug: "send_feedback", title: "Send Feedback", symbol: "bubble.left.and.text.bubble.right", section: SettingsSection.Updates, keywords: "feedback bug report issue github support updates", linux_keywords: "", cycles: false }
         .LabsExpandMotion => SettingMeta { row: SettingRow.LabsExpandMotion, support: PlatformSupport.All, slug: "labs_expand_motion", title: "Expand Motion", symbol: "arrow.up.and.down.circle", section: SettingsSection.Labs, keywords: "labs experiment animate height spring instant jump morph", linux_keywords: "", cycles: true }
-        .LabsHideRowTypes => SettingMeta { row: SettingRow.LabsHideRowTypes, support: PlatformSupport.All, slug: "labs_hide_row_types", title: "Hide Row Types", symbol: "eye.slash.circle", section: SettingsSection.Appearance, keywords: "appearance noise labels application command minimal", linux_keywords: "", cycles: false }
-        .LabsInlineGhost => SettingMeta { row: SettingRow.LabsInlineGhost, support: PlatformSupport.All, slug: "labs_inline_ghost", title: "Inline Autocomplete", symbol: "arrow.right.to.line", section: SettingsSection.General, keywords: "general ghost cursor tab completion preview autocomplete", linux_keywords: "", cycles: false }
+        .LabsHideRowTypes => SettingMeta { row: SettingRow.LabsHideRowTypes, support: PlatformSupport.All, slug: "labs_hide_row_types", title: "Hide Row Types", symbol: "eye.slash.circle", section: SettingsSection.Search, keywords: "noise labels application command minimal search", linux_keywords: "", cycles: false }
+        .LabsInlineGhost => SettingMeta { row: SettingRow.LabsInlineGhost, support: PlatformSupport.All, slug: "labs_inline_ghost", title: "Inline Autocomplete", symbol: "arrow.right.to.line", section: SettingsSection.Search, keywords: "ghost cursor tab completion preview autocomplete search", linux_keywords: "", cycles: false }
         .LabsGifMode => SettingMeta { row: SettingRow.LabsGifMode, support: PlatformSupport.All, slug: "labs_gif_mode", title: "GIF Mode", symbol: "play.rectangle.on.rectangle", section: SettingsSection.Labs, keywords: "labs experiment gif gifs animated meme reaction convert video", linux_keywords: "", cycles: false }
     }
 }
 
+/// Every row in list order: grouped by tab, and within a tab the everyday choices first.
 pub fn SettingRow.from_ix(i: u64) -> SettingRow {
     match i {
-        0 => .LoginItem, 1 => .DockIcon, 2 => .MenuBarIcon, 3 => .MeetingNotifications
-        4 => .SnippetsAutoExpand, 5 => .LabsInlineGhost, 6 => .ScreenShare, 7 => .CmdTabSwitcher
-        8 => .Hyperkey, 9 => .WindowGaps, 10 => .Aliases, 11 => .FallbackCommands
-        12 => .ImportLauncher, 13 => .Appearance, 14 => .Accent, 15 => .AppIcon
-        16 => .UiScale, 17 => .LabsFocusedSearch, 18 => .Glass, 19 => .Widgets
-        20 => .LabsHideRowTypes, 21 => .SummonHotkey, 22 => .ClipboardHistory, 23 => .ClipRetention
-        24 => .ClipMaxItems, 25 => .ClipMaxBytes, 26 => .ClipEnterAction, 27 => .ClipIgnoredApps
-        28 => .ClipIgnoredPatterns, 29 => .LinkPreviews, 30 => .ClipInSearch, 31 => .ExtensionsFolder
-        32 => .OpenCodeUrl, 33 => .OpenCodePassword, 34 => .OpenCodeCliHint, 35 => .AiCommandsModel
-        36 => .Accessibility, 37 => .Camera, 38 => .Calendar, 39 => .Contacts
-        40 => .AutoUpdates, 41 => .CheckUpdates, 42 => .SendFeedback, 43 => .LabsExpandMotion
-        44 => .GlassKnobs, _ => .LabsGifMode
+        0 => .LoginItem, 1 => .MenuBarIcon, 2 => .DockIcon, 3 => .MeetingNotifications
+        4 => .SnippetsAutoExpand, 5 => .DefaultCurrency, 6 => .WindowGaps, 7 => .ScreenShare
+        8 => .ImportLauncher, 9 => .FilesInSearch, 10 => .ClipInSearch, 11 => .LabsHideRowTypes
+        12 => .LabsInlineGhost, 13 => .Aliases, 14 => .FallbackCommands, 15 => .Appearance
+        16 => .Glass, 17 => .Accent, 18 => .UiScale, 19 => .LabsFocusedSearch
+        20 => .Widgets, 21 => .AppIcon, 22 => .SummonHotkey, 23 => .CmdTabSwitcher
+        24 => .Hyperkey, 25 => .ClipboardHistory, 26 => .ClipEnterAction, 27 => .LinkPreviews
+        28 => .ClipRetention, 29 => .ClipMaxItems, 30 => .ClipMaxBytes, 31 => .ClipIgnoredApps
+        32 => .ClipIgnoredPatterns, 33 => .ExtensionsFolder, 34 => .AiCommandsModel, 35 => .OpenCodeUrl
+        36 => .OpenCodePassword, 37 => .OpenCodeCliHint, 38 => .Accessibility, 39 => .Camera
+        40 => .Calendar, 41 => .Contacts, 42 => .AutoUpdates, 43 => .CheckUpdates
+        44 => .SendFeedback, 45 => .LabsExpandMotion, 46 => .GlassKnobs, _ => .LabsGifMode
     }
 }
 
@@ -106,8 +109,8 @@ pub fn SettingMeta.keywords_on(m: SettingMeta, platform: Platform) -> str {
             .GlassKnobs => return "backdrop mica acrylic tabbed transparency blur glass appearance"
             .SummonHotkey => return "summon hotkey shortcut keybind ctrl alt space hotkeys"
             .MenuBarIcon => return "tray icon notification area hide show general"
-            .CmdTabSwitcher => return "alt tab window switcher app replace general"
-            .Hyperkey => return "hyper key caps lock capslock control alt shift win win key modifier remap chord escape general"
+            .CmdTabSwitcher => return "alt tab window switcher app replace hotkeys"
+            .Hyperkey => return "hyper key caps lock capslock control alt shift win win key modifier remap chord escape hotkeys"
             .ScreenShare => return "privacy screen share recording capture screenshot general"
             _ => ()
         }
@@ -335,6 +338,8 @@ pub struct SettingsSnapshot {
     pub clip_ignored_patterns_n: u64 = 0
     pub link_previews: bool = true
     pub clip_in_search: bool = true
+    pub files_in_search: bool = true
+    pub default_currency: str = DEFAULT_CURRENCY
     pub opencode_url: str = ""
     pub opencode_url_label: str = "127.0.0.1:49374 (auto)"
     pub opencode_conn: OcConnState = OcConnState.Unknown
@@ -428,6 +433,8 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         clip_ignored_patterns_n: st.overrides.ignored_patterns.len(),
         link_previews: st.overrides.link_previews,
         clip_in_search: st.overrides.clip_in_search,
+        files_in_search: st.overrides.files_in_search,
+        default_currency: st.overrides.default_currency.clone(),
         opencode_url: st.overrides.opencode_url.clone(),
         opencode_url_label: opencode_url_display_label_for(st.overrides.opencode_url, st.live.http.oc.status.endpoint),
         opencode_conn: st.live.http.oc.status.conn,
@@ -500,6 +507,13 @@ priv fn app_toggle_clip_in_search(mut st: LauncherState, host: HostHandle, now_n
     app_commit_override_toggle(mut st, host, next, "Clipboard items shown in search", "Clipboard items hidden from search", now_ns)
 }
 
+priv fn app_toggle_files_in_search(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+    let next = !st.overrides.files_in_search
+    st.overrides.files_in_search = next
+    if !next { st.rows.retain(|r: DisplayRow| -> bool { !(r.kind is DisplayRowKind.Entry) }) }
+    app_commit_override_toggle(mut st, host, next, "Files shown in search", "Files hidden from search", now_ns)
+}
+
 priv fn app_toggle_link_previews(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     let next = !st.overrides.link_previews
     st.overrides.link_previews = next
@@ -557,7 +571,7 @@ priv fn app_step_ui_scale(mut st: LauncherState, host: HostHandle, forward: bool
     if st.is_live() { let _ = host_set_ui_scale(host, ui_scale_milli(st.overrides.ui_scale)) }
     save_override_store(st.home, st.overrides)
     host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, "Appearance size: ${ui_scale_label(st.overrides.ui_scale)}", now_ns)
+    app_set_toast(mut st, "Interface size: ${ui_scale_label(st.overrides.ui_scale)}", now_ns)
     st.dirty = true
 }
 
@@ -602,8 +616,6 @@ priv fn app_commit_opencode_url(mut st: LauncherState, host: HostHandle, move ne
     app_set_toast(mut st, msg, now_ns)
     st.dirty = true
 }
-
-
 
 priv fn app_activate_opencode_cli_hint(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Clipboard } {
     let url = opencode_effective_url(st.overrides.opencode_url)
@@ -699,6 +711,8 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.ClipIgnoredPatterns => app_open_ignored_patterns_page(mut st)
         SettingRow.LinkPreviews => app_toggle_link_previews(mut st, host, now_ns)
         SettingRow.ClipInSearch => app_toggle_clip_in_search(mut st, host, now_ns)
+        SettingRow.FilesInSearch => app_toggle_files_in_search(mut st, host, now_ns)
+        SettingRow.DefaultCurrency => app_open_currency_page(mut st)
         SettingRow.ExtensionsFolder => app_open_extensions_folder(mut st, host, now_ns)
         SettingRow.OpenCodeUrl => app_open_oc_url_page(mut st)
         SettingRow.OpenCodePassword => app_open_oc_password_page(mut st)

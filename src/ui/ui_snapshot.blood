@@ -244,7 +244,8 @@ priv fn ui_emit_chrome(
         let qv = ui_redacted_query(st, st.redacts_private())
         let picker = ql_picker_open(st)
         let label = if picker { "Search applications" } else if st.mode is ViewMode.Widgets { "Price symbol" } else if st.mode is ViewMode.Weather { "Search for a city" } else { "Search" }
-        els.push(UiElement { ref_id: "chrome:search", role: UiRole.SearchBox, label, value: if picker { st.overlay.ql_editor.picker.query.clone() } else { qv }, rect: input })
+        let value = if picker { st.overlay.ql_editor.picker.query.clone() } else if st.mode is ViewMode.Settings && st.panel.settings.page is SettingsPage.Currency { query: cq, .. } { cq.clone() } else { qv }
+        els.push(UiElement { ref_id: "chrome:search", role: UiRole.SearchBox, label, value, rect: input })
     }
     if !st.overlay.actions.open {
         if weather_scene_enabled(st) && st.weather.query_city.len() > 0 && st.overlay.card is PanelCard.None {

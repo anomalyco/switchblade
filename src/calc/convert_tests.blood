@@ -273,10 +273,10 @@ test "bare data units and partial byte queries convert automatically with compan
 test "cold crypto conversions emit a non-copyable status row and repaint on failure and recovery" {
     let offline = RateTable.offline()
     assert eval_convert("0.5 BTC to USD") is .None
-    assert eval_convert_crypto_status("0.5 btc to km", offline, false) is .None
-    assert eval_convert_crypto_status("100 usd to eur", offline, false) is .None
-    assert eval_convert_crypto_status("0.5 BTC to USD", RateTable.demo(), false) is .None
-    if eval_convert_crypto_status("0.5 BTC to USD", offline, true) is .Some((cv, code)) {
+    assert eval_convert_crypto_status("0.5 btc to km", offline, false, DEFAULT_CURRENCY) is .None
+    assert eval_convert_crypto_status("100 usd to eur", offline, false, DEFAULT_CURRENCY) is .None
+    assert eval_convert_crypto_status("0.5 BTC to USD", RateTable.demo(), false, DEFAULT_CURRENCY) is .None
+    if eval_convert_crypto_status("0.5 BTC to USD", offline, true, DEFAULT_CURRENCY) is .Some((cv, code)) {
         assert cv.title == "Fetching USD price" && cv.copy_text == "" && cv.subtitle == "0.5 BTC" && code == "BTC"
     } else {
         assert false

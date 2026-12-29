@@ -253,6 +253,7 @@ typedef struct {
     bool           scrub_env;
 } Gui2LinuxChildOpts;
 
+void   gui2_linux_theme_refresh(uint64_t host);
 bool   gui2_linux_has_cmd(const char *cmd);
 int    gui2_linux_fork_detached(void);
 bool   gui2_linux_spawn_detached(char *const argv[]);

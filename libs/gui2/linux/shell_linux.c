@@ -597,7 +597,8 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_mill
     (void)host; (void)corner_radius_milli; (void)start_hidden; return 1;
 }
 uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
-    (void)host; (void)visible; return 1;
+    if (visible) gui2_linux_theme_refresh(host);
+    return 1;
 }
 uint64_t switchblade_mac_detach_panel(uint64_t host) {
     (void)switchblade_mac_watch_stop(host);

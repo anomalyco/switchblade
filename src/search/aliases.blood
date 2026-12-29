@@ -1,6 +1,6 @@
 /// Aliases (#178): a short word typed in Root that puts one app, command, snippet, script, extension
 /// command or quicklink first. ⌘K › Set Alias on a Root row opens a popover editor
-/// (`AliasEditorState`); Settings › General › Aliases lists every alias to edit or remove. They live
+/// (`AliasEditorState`); Settings › Search › Aliases lists every alias to edit or remove. They live
 /// in overrides.tsv as `A` rows (`OverrideStore.aliases`), one alias per item.
 namespace switchblade
 

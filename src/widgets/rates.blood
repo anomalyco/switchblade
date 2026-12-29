@@ -8,9 +8,14 @@ priv const RATES_RETRY_COOLDOWN_S: i64 = 600
 priv const RATES_CACHE_HEADER: str = "SWITCHBLADE_RATES_V1"
 
 /// Fiat codes in index order (USD per 1 unit scales).
-priv const RATES_FIAT_CODES: [str; 14] = ["USD", "EUR", "GBP", "JPY", "CAD", "AUD", "CHF", "CNY", "KRW", "INR", "MXN", "SEK", "SGD", "HKD"]
+priv const RATES_FIAT_CODES: [str; 16] = ["USD", "EUR", "GBP", "JPY", "CAD", "AUD", "CHF", "CNY", "KRW", "INR", "MXN", "SEK", "SGD", "HKD", "IDR", "HUF"]
+/// Currency names, in `RATES_FIAT_CODES` index order.
+priv const RATES_FIAT_NAMES: [str; 16] = [
+    "US Dollar", "Euro", "British Pound", "Japanese Yen", "Canadian Dollar", "Australian Dollar", "Swiss Franc", "Chinese Yuan",
+    "South Korean Won", "Indian Rupee", "Mexican Peso", "Swedish Krona", "Singapore Dollar", "Hong Kong Dollar", "Indonesian Rupiah", "Hungarian Forint",
+]
 /// Static offline fiat fallback scales (USD per 1 unit), in `RATES_FIAT_CODES` index order.
-priv const RATES_FIAT_FALLBACK_USD: [f64; 14] = [1.0, 1.08, 1.27, 0.0065, 0.72, 0.65, 1.13, 0.138, 0.00072, 0.0118, 0.050, 0.094, 0.74, 0.128]
+priv const RATES_FIAT_FALLBACK_USD: [f64; 16] = [1.0, 1.08, 1.27, 0.0065, 0.72, 0.65, 1.13, 0.138, 0.00072, 0.0118, 0.050, 0.094, 0.74, 0.128, 0.000054, 0.0029]
 /// Crypto tickers in index order (USD per 1 coin prices).
 priv const RATES_CRYPTO_CODES: [str; 14] = ["BTC", "ETH", "SOL", "XRP", "BNB", "ADA", "DOGE", "AVAX", "DOT", "LINK", "LTC", "BCH", "USDC", "USDT"]
 priv const RATES_CRYPTO_NAMES: [str; 14] = [
@@ -18,10 +23,10 @@ priv const RATES_CRYPTO_NAMES: [str; 14] = [
     "Avalanche", "Polkadot", "Chainlink", "Litecoin", "Bitcoin Cash", "USD Coin", "Tether",
 ]
 
-/// One snapshot of live scales: 14 fiat codes (USD per 1 unit) and 14 crypto tickers (USD per 1 coin),
+/// One snapshot of live scales: 16 fiat codes (USD per 1 unit) and 14 crypto tickers (USD per 1 coin),
 /// plus the fiat date and per-kind fetch epochs (0 while using the static offline fallback).
 pub struct RateTable {
-    pub fiat_usd_per: [f64; 14]
+    pub fiat_usd_per: [f64; 16]
     pub crypto_usd_per: [f64; 14]
     pub fiat_day: i64 = 0
     pub fiat_fetched_s: i64 = 0
@@ -64,7 +69,7 @@ pub struct RatesState {
     pub crypto_attempt_s: i64 = 0
 }
 
-/// Fiat code index (0..14) for a code or common name, else None.
+/// Fiat code index (0..16) for a code or common name, else None.
 @budget(max_heap_allocs: 0)
 priv fn rates_fiat_index(word: str) -> Option<u64> {
     match word {
@@ -82,6 +87,8 @@ priv fn rates_fiat_index(word: str) -> Option<u64> {
         "sek" => .Some(11)
         "sgd" => .Some(12)
         "hkd" => .Some(13)
+        "idr" | "rupiah" | "rp" => .Some(14)
+        "huf" | "forint" | "forints" => .Some(15)
         _ => .None
     }
 }
@@ -110,12 +117,12 @@ priv fn rates_crypto_index(word: str) -> Option<u64> {
 
 @budget(max_heap_allocs: 0)
 priv fn rates_fiat_code(idx: u64) -> str {
-    RATES_FIAT_CODES[if idx < 14 { idx } else { 0 }]
+    RATES_FIAT_CODES[if idx < RATES_FIAT_CODES.len() { idx } else { 0 }]
 }
 
 @budget(max_heap_allocs: 0)
 priv fn rates_fiat_fallback_usd(i: u64) -> f64 {
-    RATES_FIAT_FALLBACK_USD[if i < 14 { i } else { 0 }]
+    RATES_FIAT_FALLBACK_USD[if i < RATES_FIAT_FALLBACK_USD.len() { i } else { 0 }]
 }
 
 @budget(max_heap_allocs: 0)
@@ -261,7 +268,7 @@ priv fn rates_encode_cache_tsv(rs: RatesState) -> str {
     buf.push_byte('\t')
     buf.push_i64(rs.crypto_attempt_s)
     buf.push_byte('\n')
-    for i: u64 in 0..14 {
+    for i: u64 in 0..RATES_FIAT_CODES.len() {
         buf.push_str("F")
         buf.push_byte('\t')
         buf.push_str(rates_fiat_code(i))
@@ -419,7 +426,7 @@ priv fn app_rates_apply_records(mut st: LauncherState, host: HostHandle, recs: V
     // A failed or empty response must also retire a visible "Fetching" row.
     if changed || (loading && !st.live.rates.crypto_in_flight && st.mode is ViewMode.Root
         && (rates_cashtag(std.text.trim(st.query)) is .Some
-            || eval_convert_crypto_status(st.query, st.live.rates.table, false) is .Some)) {
+            || eval_convert_crypto_status(st.query, st.live.rates.table, false, st.overrides.default_currency) is .Some)) {
         if st.mode is ViewMode.Root {
             app_rebuild_rows(mut st, host)
             st.scroll_y = root_viewport(st).clamp(st.scroll_y)

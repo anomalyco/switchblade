@@ -287,7 +287,7 @@ test "Settings › General opens the Hyperkey editor, whose keys and clicks chan
             let host = HostHandle { raw: 0 }
             let vs = LauncherViewState.new()
             let st = hk_state()
-            app_settings_set_tab(mut st, mut vs, host, SettingsSection.General)
+            app_settings_set_tab(mut st, mut vs, host, SettingsSection.Hotkeys)
             let rows = settings_state_rows(st)
             let at: u64 = for i: u64 in 0..rows.len() { if rows[i] == SettingRow.Hyperkey { break i } } else { 99 }
             assert at < rows.len() && rows[at - 1] == SettingRow.CmdTabSwitcher
@@ -334,7 +334,7 @@ test "Settings › General opens the Hyperkey editor, whose keys and clicks chan
 
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 230)
             assert st.panel.settings.page is SettingsPage.None && st.mode is ViewMode.Settings
-            assert st.panel.settings.tab == SettingsSection.General && st.selected == at
+            assert st.panel.settings.tab == SettingsSection.Hotkeys && st.selected == at
             assert settings_snapshot(st).hyperkey == "Right ⌘ → ${hk_star()}⇧"
 
             // Without Accessibility the editor says what is missing, in the warning line.
@@ -367,7 +367,7 @@ test "the Hyperkey proof pages are made-up demo content that audits clean, and L
     assert proof_settings_page("hyperkey-ax") is SettingsPage.Hyperkey { config: HyperkeyConfig { enabled: true, .. }, .. }
     assert OverrideStore.demo().hyperkey.enabled
     for r in settings_visible_rows_for("", Platform.Linux) { assert r != SettingRow.Hyperkey }
-    assert SettingRow.Hyperkey.support() == PlatformSupport.MacAndWindows && SettingRow.Hyperkey.section() == SettingsSection.General
+    assert SettingRow.Hyperkey.support() == PlatformSupport.MacAndWindows && SettingRow.Hyperkey.section() == SettingsSection.Hotkeys
 }
 
 test "Hyperkey distinguishes a persisted request from an active mapping, retries without flipping it and shares hover and click geometry" {

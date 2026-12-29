@@ -50,8 +50,8 @@ keywords can expand automatically. You can still find every snippet by name.
 | Command hotkeys | Global shortcuts | `overrides.tsv` `H` rows, or `⌘K` → **Configure Hotkey** |
 | Summon hotkey | Summon chord | `overrides.tsv` `K` row |
 | AI Commands | `prompt` commands in an extension pack (OpenCode) | `~/.config/switchblade/extensions/<slug>/switchblade.toml` |
-| Hyper Key | Hyperkey (macOS) | Settings › General › **Hyperkey** |
-| Fallback commands | Fallback Commands | Settings › General › **Fallback Commands** |
+| Hyper Key | Hyperkey (macOS) | Settings › Hotkeys › **Hyperkey** |
+| Fallback commands | Fallback Commands | Settings › Search › **Fallback Commands** |
 | Clipboard history | Built in: `⌘⇧V` | Nothing to migrate |
 | Emoji picker | Built in: `⌘⇧E` | Nothing to migrate |
 | Calculator / conversions | Built into Root search | Nothing to migrate |
@@ -368,7 +368,7 @@ There is no `ctl` verb for aliases or hotkeys, and `overrides.tsv` is read **onl
 also rewrites the whole file from memory on any setting toggle, pin, alias or hotkey change, so edit
 it with Switchblade quit (Phase A) or you will lose the edit. For a handful of entries, the app's own
 editors are simpler: `⌘K` → **Set Alias** and `⌘K` → **Configure Hotkey** on a Root row, with
-Settings › General › **Aliases** and the Settings **Hotkeys** tab listing what is bound.
+Settings › Search › **Aliases** and the Settings **Hotkeys** tab listing what is bound.
 On a bound item, open ⌘K and choose **Edit Alias** or **Change Hotkey**. **Delete Alias**
 and **Delete Hotkey** remove just that binding immediately, including from either Settings list.
 
@@ -413,7 +413,7 @@ A	sig	snip:;sig
   anything else, so do not write it by hand.
 - `label` is display text only; write the glyphs in `⌃⌥⌘⇧` order followed by the uppercase key,
   `Space` or the key's label below, with `✦` in place of `⌃⌥⌘` (the app rewrites `⌃⌥⌘` to `✦`).
-  Raycast's Hyper Key (⌃⌥⌘⇧) chords become `mods` `15`, label `✦⇧K`; turn on Settings › General ›
+  Raycast's Hyper Key (⌃⌥⌘⇧) chords become `mods` `15`, label `✦⇧K`; turn on Settings › Hotkeys ›
   **Hyperkey** with Shift to keep pressing them with one key.
 - Hotkeys target `app:`, `cmd:`, `snip:`, `script:` and `ext:` only. Not quicklinks, panes or files.
   A hotkey on a command of a pack switched off in Settings › Extensions stays unregistered.

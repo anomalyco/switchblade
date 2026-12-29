@@ -146,7 +146,7 @@ test "AX watch caps wait_ms only on visible live macOS views showing or awaiting
     assert !app_wants_ax_watch(set)
     set.panel.settings.tab = SettingsSection.Permissions
     assert app_wants_ax_watch(set) && app_wait_ms_for(set, WaitActivity {}, 1000, 1_000_000) == AX_WATCH_WAIT_MS
-    set.panel.settings.tab = SettingsSection.General
+    set.panel.settings.tab = SettingsSection.Hotkeys
     assert !app_wants_ax_watch(set)
     set.overrides.hyperkey = HyperkeyConfig { enabled: true }
     assert app_wants_ax_watch(set)

@@ -1,4 +1,4 @@
-/// Hyperkey's controller: the full-panel editor under Settings › General (keys, clicks, persistence)
+/// Hyperkey's controller: the full-panel editor under Settings › Hotkeys (keys, clicks, persistence)
 /// and keeping the host's remap in step with `OverrideStore.hyperkey`, at boot, on every change and
 /// after a crash. Demo, headless and Linux runs never reach the host: they only keep the setting.
 namespace switchblade

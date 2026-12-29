@@ -204,12 +204,12 @@ priv fn res_build_empty_suggestions(
         for gi: u64 in 0..groups.len() {
             let id0 = groups[gi][0]
             let uk = usage.stats[id0].key
-            if std.text.starts_with(uk, "file:") && (!has_scripts || !res_scripts_has_path(scripts, uk[5..uk.len()])) {
+            if overrides.files_in_search && std.text.starts_with(uk, "file:") && (!has_scripts || !res_scripts_has_path(scripts, uk[5..uk.len()])) {
                 res_add_file_suggestion(mut out, idx, overrides, uk, UsageStore.suggestion_group(usage, groups[gi], ctx.now_s), 0, ctx)
             }
         }
         for uk in overrides.pins {
-            if std.text.starts_with(uk, "file:") && !usage.stat_keys.contains_str(uk) && (!has_scripts || !res_scripts_has_path(scripts, uk[5..uk.len()])) {
+            if overrides.files_in_search && std.text.starts_with(uk, "file:") && !usage.stat_keys.contains_str(uk) && (!has_scripts || !res_scripts_has_path(scripts, uk[5..uk.len()])) {
                 res_add_file_suggestion(mut out, idx, overrides, uk, 0, 0, ctx)
             }
         }
@@ -272,6 +272,7 @@ priv fn res_collect_inline_answers(
     procs: Vec<ProcessEntry>,
     sel_hits: u64,
     rates: RateTable,
+    default_currency: str,
     ctx: RootQueryContext,
 ) -> bool {
     if ctx.platform.is_windows() && ctx.direct_path is .Some(dp) {
@@ -316,9 +317,9 @@ priv fn res_collect_inline_answers(
         }
         .None => ()
     }
-    match eval_convert_with(query, rates) {
+    match eval_convert_with(query, rates, default_currency) {
         .Some(cv) => pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text, subtitle: cv.note, answer_from: cv.subtitle, sf_symbol: "arrow.left.arrow.right")),
-        .None => if eval_convert_crypto_status(query, rates, ctx.crypto_in_flight) is .Some((cv, code)) {
+        .None => if eval_convert_crypto_status(query, rates, ctx.crypto_in_flight, default_currency) is .Some((cv, code)) {
             pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text, subtitle: cv.note, answer_from: cv.subtitle, uri_key: "crypto:$code", sf_symbol: "arrow.left.arrow.right"))
         }
     }
@@ -411,7 +412,7 @@ priv fn build_root_rows_borrowed(
             pinned_inline.push(row_from_quicklink_match(qm, 7))
             ql_pin_n = 1
         }
-        if res_collect_inline_answers(mut pinned_inline, query, q_low, procs, sel_hits, rates, ctx) {
+        if res_collect_inline_answers(mut pinned_inline, query, q_low, procs, sel_hits, rates, overrides.default_currency, ctx) {
             non_pin_inline = true
         }
         if parse_app_lifecycle_query(query) is .Some(alq) {
@@ -540,7 +541,7 @@ priv fn build_root_rows_borrowed(
     }
 
     let in_files = scope is SearchScope.Files
-    let scan_files = in_files || q_low.len() >= 3 || explicit_file
+    let scan_files = in_files || (overrides.files_in_search && (q_low.len() >= 3 || explicit_file))
     if scan_files {
         let file_cap: u64 = if in_files || explicit_file || catalog_hits == 0 { std.num.max(limit, 24) } else { 24 }
         let fres = search_files_two_phase(idx, terms, in_files, catalog_hits, file_cap)

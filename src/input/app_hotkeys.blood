@@ -483,7 +483,7 @@ priv fn app_wants_ax_watch(st: LauncherState) -> bool {
     if st.mode is ViewMode.Settings {
         return st.panel.settings.tab is SettingsSection.Permissions
             || st.panel.settings.page is SettingsPage.Hyperkey { .. }
-            || (st.panel.settings.tab is SettingsSection.General && st.overrides.hyperkey.enabled)
+            || (st.panel.settings.tab is SettingsSection.Hotkeys && st.overrides.hyperkey.enabled)
             || st.query.len() > 0
     }
     st.mode is ViewMode.MenuItems && st.live.menu_items.status is MenuItemsStatus.NeedsPermission

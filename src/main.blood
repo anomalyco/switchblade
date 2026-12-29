@@ -211,6 +211,8 @@ priv fn app_hit_mode_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
             alias_page_hit(aliases_page_viewport(items.len()), px, py, scroll)
         } else if st.panel.settings.page is SettingsPage.Hyperkey {
             hit_test_hyperkey_row(px, py)
+        } else if st.panel.settings.page is SettingsPage.Currency { query, scroll, .. } {
+            hit_test_list_row(currency_page_viewport(currency_matches(query).len()), px, py, scroll)
         } else if settings_has_page(st) { .None } else { hit_test_list_row(settings_state_viewport(st), px, py, st.scroll_y) }
         ViewMode.AppIcon => hit_test_studio3d_finish_card(px, py)
         ViewMode.Timers => hit_test_timer_row(px, py, st.scroll_y, st.live.timers.items.len())

@@ -178,7 +178,7 @@ test "Settings › General › Fallback Commands turns fallbacks on and off, reo
             let vs = LauncherViewState.new()
             let st = fb_launcher()
             app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
-            app_settings_set_tab(mut st, mut vs, host, SettingsSection.General)
+            app_settings_set_tab(mut st, mut vs, host, SettingsSection.Search)
             let rows = settings_state_rows(st)
             let at: u64 = for i: u64 in 0..rows.len() { if rows[i] == SettingRow.FallbackCommands { break i } } else { 99 }
             assert at < rows.len() && rows[at - 1] == SettingRow.Aliases && settings_enter_label(SettingRow.FallbackCommands) == "Edit"
@@ -236,10 +236,10 @@ test "Settings › General › Fallback Commands turns fallbacks on and off, reo
     }
 }
 
-test "Linux lists Fallback Commands under General and its page names Alt, not Option" {
-    let rows = settings_active_rows(SettingsSection.General, "", Platform.Linux)
-    assert rows.len() == 4 && rows[0] == SettingRow.LabsInlineGhost && rows[1] == SettingRow.WindowGaps && rows[2] == SettingRow.Aliases && rows[3] == SettingRow.FallbackCommands
-    assert settings_active_rows(SettingsSection.General, "fallback", Platform.Linux).len() == 1
+test "Linux lists Fallback Commands under Search and its page names Alt, not Option" {
+    let rows = settings_active_rows(SettingsSection.Search, "", Platform.Linux)
+    assert rows.len() == 6 && rows[4] == SettingRow.Aliases && rows[5] == SettingRow.FallbackCommands
+    assert settings_active_rows(SettingsSection.Search, "fallback", Platform.Linux).len() == 1
     provide { TextMeasure.Proportional } {
         let vs = LauncherViewState.new()
         vs.linux_keys = true
