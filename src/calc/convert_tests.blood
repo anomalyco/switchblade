@@ -421,3 +421,16 @@ test "decimal power-of-10 conversions avoid f64 rounding drift" {
     assert conv_answer("50 B to MB").copy_text == "0.0001"
     assert conv_answer("1.001 km to mm").copy_text == "1001000"
 }
+
+test "leading-dot decimal numbers convert like zero-prefixed decimals" {
+    let half = conv_answer(".5 kg to g")
+    assert half.title == "500 g" && half.copy_text == "500"
+    let zero_half = conv_answer("0.5 kg to g")
+    assert zero_half.title == "500 g" && zero_half.copy_text == "500"
+    assert conv_answer("-.5 kg to g").copy_text == "-500"
+    assert conv_answer("+.5 kg to g").copy_text == "500"
+    assert conv_answer(".001 TB to B").copy_text == "1000000000"
+    assert conv_rejects(". kg to g")
+    assert conv_rejects("-. kg to g")
+    assert conv_rejects("..5 kg to g")
+}

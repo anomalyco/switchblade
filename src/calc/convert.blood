@@ -186,9 +186,6 @@ priv fn conv_parse_number(s: str, at: u64) -> Option<ConvNumber> {
             break ()
         }
     }
-    if digits == 0 {
-        return Option<ConvNumber>.None
-    }
     if i < s.len() && s.byte(i) == '.' {
         i = i + 1
         let frac: f64 = 0.0
@@ -196,9 +193,13 @@ priv fn conv_parse_number(s: str, at: u64) -> Option<ConvNumber> {
         while i < s.len() && std.text.is_ascii_digit(s.byte(i)) {
             frac = frac * 10.0 + (s.byte(i) - '0').to_f64()
             scale = scale * 10.0
+            digits = digits + 1
             i = i + 1
         }
         whole = whole + frac / scale
+    }
+    if digits == 0 {
+        return Option<ConvNumber>.None
     }
     let value: f64 = if negative { -whole } else { whole }
     Option<ConvNumber>.Some(ConvNumber { value, end: i })

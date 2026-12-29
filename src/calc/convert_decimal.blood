@@ -64,7 +64,6 @@ priv fn conv_exact_pow10(lower: str, from: ConvUnit, to: ConvUnit) -> Option<str
             break ()
         }
     }
-    if whole_digits == 0 { return .None }
     let frac_len: i64 = 0
     if i < lower.len() && lower.byte(i) == '.' {
         i = i + 1
@@ -75,6 +74,7 @@ priv fn conv_exact_pow10(lower: str, from: ConvUnit, to: ConvUnit) -> Option<str
             i = i + 1
         }
     }
+    if whole_digits == 0 && frac_len == 0 { return .None }
     if ds.len() == 0 { return .Some("0") }
     if ds.len() > 64 { return .None }
     let exp: i64 = (from_exp - to_exp) - frac_len
