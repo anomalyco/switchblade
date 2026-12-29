@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "switchblade_abi.h"
@@ -37,13 +38,20 @@ extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods,
 #define SB_HK_MOD_WIN 4u
 #define SB_HK_MOD_SHIFT 8u
 
+// Unassigned virtual key used to suppress bare Alt menu-bar and bare Win Start-menu activation.
+#define SB_HK_MASK_VK 0xE8u
+#define SB_HK_INJECT_TAG ((ULONG_PTR)0x5342484Bu)
+
 static SRWLOCK g_hk_lock = SRWLOCK_INIT;
 static SRWLOCK g_hk_lifecycle = SRWLOCK_INIT;
 
 static HANDLE g_hk_thread;
 static DWORD g_hk_thread_id;
 static HANDLE g_hk_ready;
+static bool g_hk_atexit;
 static HHOOK g_hk_hook;
+
+void switchblade_win_keys_shutdown(void);
 static uint64_t g_hk_host;
 static bool g_hk_hyper_on;
 static bool g_hk_cmd_tab_on;
@@ -85,13 +93,30 @@ static bool hk_phys_down(WORD vk) {
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
+static bool hk_is_extended(WORD vk) {
+    return vk == VK_LWIN || vk == VK_RWIN || vk == VK_RMENU || vk == VK_RCONTROL;
+}
+
+static bool hk_is_modifier(DWORD vk) {
+    return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT
+        || vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL
+        || vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU
+        || vk == VK_LWIN || vk == VK_RWIN;
+}
+
 static void hk_send(WORD vk, bool up) {
     INPUT in;
     memset(&in, 0, sizeof(in));
     in.type = INPUT_KEYBOARD;
     in.ki.wVk = vk;
-    in.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0u;
+    in.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0u) | (hk_is_extended(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
+    in.ki.dwExtraInfo = SB_HK_INJECT_TAG;
     (void)SendInput(1u, &in, sizeof(in));
+}
+
+static void hk_send_mask(void) {
+    hk_send(SB_HK_MASK_VK, false);
+    hk_send(SB_HK_MASK_VK, true);
 }
 
 static WORD hk_mod_vk(uint32_t bit) {
@@ -115,11 +140,26 @@ static void hk_ensure_mods(uint32_t shift) {
     }
 }
 
-static void hk_release_mods(void) {
+static void hk_release_mods(bool chorded) {
+    if (!chorded && (h_mods_down & (SB_HK_MOD_ALT | SB_HK_MOD_WIN)) != 0u) {
+        hk_send_mask();
+    }
     for (uint32_t bit = SB_HK_MOD_SHIFT; bit; bit >>= 1u) {
         if ((h_mods_down & bit) != 0u) hk_send(hk_mod_vk(bit), true);
     }
     h_mods_down = 0u;
+}
+
+static void hk_reset_hyper(void) {
+    bool chorded = h_hyper_chorded;
+    h_hyper_held = false;
+    h_hyper_chorded = false;
+    hk_release_mods(chorded);
+}
+
+static void hk_reset_cmd_tab(void) {
+    h_cmd_tab_active = false;
+    h_tab_down = false;
 }
 
 static WORD hk_hyper_vk(uint32_t key) {
@@ -148,7 +188,9 @@ static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
         return CallNextHookEx(g_hk_hook, code, wp, lp);
     }
     const KBDLLHOOKSTRUCT *k = (const KBDLLHOOKSTRUCT *)lp;
-    if (!k || (k->flags & LLKHF_INJECTED) != 0u) return CallNextHookEx(g_hk_hook, code, wp, lp);
+    if (!k || (k->flags & LLKHF_INJECTED) != 0u || k->dwExtraInfo == SB_HK_INJECT_TAG) {
+        return CallNextHookEx(g_hk_hook, code, wp, lp);
+    }
 
     bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
     HkConfig c = hk_config();
@@ -158,9 +200,8 @@ static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
             bool alt = (k->flags & LLKHF_ALTDOWN) != 0u || hk_phys_down(VK_MENU);
             bool ctrl = hk_phys_down(VK_CONTROL);
             bool win = hk_phys_down(VK_LWIN) || hk_phys_down(VK_RWIN);
-            if (alt && !ctrl && !win) {
+            if (alt && !ctrl && !win && !h_hyper_held) {
                 bool shift = hk_phys_down(VK_SHIFT);
-                if (h_hyper_held) h_hyper_chorded = true;
                 h_cmd_tab_active = true;
                 h_tab_down = true;
                 hk_post(c.host, shift ? SWITCHBLADE_MENU_CMD_TAB_PREV : SWITCHBLADE_MENU_CMD_TAB_NEXT);
@@ -172,14 +213,16 @@ static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
         } else if (down && k->vkCode == VK_ESCAPE && h_cmd_tab_active) {
             h_cmd_tab_active = false;
             h_tab_down = false;
+            hk_send_mask();
             hk_post(c.host, SWITCHBLADE_MENU_CMD_TAB_CANCEL);
             return 1;
         } else if (!down && (k->vkCode == VK_MENU || k->vkCode == VK_LMENU || k->vkCode == VK_RMENU)
                    && h_cmd_tab_active) {
             h_cmd_tab_active = false;
             h_tab_down = false;
+            hk_send_mask();
             hk_post(c.host, SWITCHBLADE_MENU_CMD_TAB_COMMIT);
-            // Let Alt-up reach the app so its menu state closes normally.
+            // Let Alt-up reach the app after the mask key so its menu bar stays closed.
         }
     }
 
@@ -193,25 +236,56 @@ static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
                 h_hyper_held = true;
                 h_hyper_chorded = false;
                 h_hyper_down_ms = GetTickCount64();
-                hk_ensure_mods(c.shift);
+                // Defer modifier injection until a non-modifier chord key is pressed so a bare
+                // tap never emits Ctrl+Alt+Win(+Shift) (which launches Microsoft 365 on Windows 11).
                 return 1;
             }
             if (h_hyper_held) {
                 ULONGLONG now = GetTickCount64();
-                bool quick = !h_hyper_chorded && c.quick != 0u
+                bool chorded = h_hyper_chorded;
+                bool quick = !chorded && c.quick != 0u
                     && (now - h_hyper_down_ms) * 1000000ull < SB_HK_QUICK_NS;
                 h_hyper_held = false;
                 h_hyper_chorded = false;
-                hk_release_mods();
+                hk_release_mods(chorded);
                 if (quick) hk_quick_action(c.quick);
                 return 1;
             }
-        } else if (h_hyper_held && down) {
+        } else if (h_hyper_held && down && !hk_is_modifier(k->vkCode)) {
             h_hyper_chorded = true;
             hk_ensure_mods(c.shift);
         }
     }
     return CallNextHookEx(g_hk_hook, code, wp, lp);
+}
+
+static bool hk_handle_msg(UINT msg) {
+    if (msg == SB_HK_MSG_RESET_HYPER) {
+        hk_reset_hyper();
+        return true;
+    }
+    if (msg == SB_HK_MSG_RESET_CMD_TAB) {
+        hk_reset_cmd_tab();
+        return true;
+    }
+    return false;
+}
+
+// Win+L, Ctrl+Alt+Del, and UAC switch to a secure desktop where key-up events never reach
+// our WH_KEYBOARD_LL hook. Clear held state and release injected modifiers on desktop switch.
+static void CALLBACK hk_win_event_proc(HWINEVENTHOOK hook, DWORD event, HWND hwnd,
+                                       LONG id_object, LONG id_child,
+                                       DWORD event_thread, DWORD event_time) {
+    (void)hook;
+    (void)hwnd;
+    (void)id_object;
+    (void)id_child;
+    (void)event_thread;
+    (void)event_time;
+    if (event != EVENT_SYSTEM_DESKTOPSWITCH) return;
+    DWORD tid = GetCurrentThreadId();
+    (void)PostThreadMessageW(tid, SB_HK_MSG_RESET_HYPER, 0u, 0u);
+    (void)PostThreadMessageW(tid, SB_HK_MSG_RESET_CMD_TAB, 0u, 0u);
 }
 
 static DWORD WINAPI hk_thread_proc(LPVOID param) {
@@ -222,25 +296,18 @@ static DWORD WINAPI hk_thread_proc(LPVOID param) {
     g_hk_hook = SetWindowsHookExW(WH_KEYBOARD_LL, hk_proc, GetModuleHandleW(NULL), 0u);
     (void)SetEvent(g_hk_ready);
     if (!g_hk_hook) return 0u;
+    HWINEVENTHOOK ev_hook = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH,
+                                            NULL, hk_win_event_proc, 0u, 0u, WINEVENT_OUTOFCONTEXT);
     while (GetMessageW(&msg, NULL, 0u, 0u) > 0) {
-        if (msg.message == SB_HK_MSG_RESET_HYPER) {
-            h_hyper_held = false;
-            h_hyper_chorded = false;
-            hk_release_mods();
-            continue;
-        }
-        if (msg.message == SB_HK_MSG_RESET_CMD_TAB) {
-            h_cmd_tab_active = false;
-            h_tab_down = false;
-            continue;
-        }
+        if (hk_handle_msg(msg.message)) continue;
         (void)TranslateMessage(&msg);
         (void)DispatchMessageW(&msg);
     }
+    if (ev_hook) (void)UnhookWinEvent(ev_hook);
     if (g_hk_hook) (void)UnhookWindowsHookEx(g_hk_hook);
     g_hk_hook = NULL;
-    h_hyper_held = h_hyper_chorded = h_cmd_tab_active = h_tab_down = false;
-    hk_release_mods();
+    hk_reset_hyper();
+    hk_reset_cmd_tab();
     return 0u;
 }
 
@@ -264,6 +331,10 @@ static bool hk_start_locked(void) {
         g_hk_thread_id = 0u;
         return false;
     }
+    if (!g_hk_atexit) {
+        g_hk_atexit = true;
+        (void)atexit(switchblade_win_keys_shutdown);
+    }
     return true;
 }
 
@@ -271,7 +342,9 @@ static bool hk_start_locked(void) {
 static void hk_stop_locked(void) {
     if (!g_hk_thread) return;
     if (g_hk_hook) (void)PostThreadMessageW(g_hk_thread_id, WM_QUIT, 0u, 0u);
-    (void)WaitForSingleObject(g_hk_thread, 5000u);
+    if (GetCurrentThreadId() != g_hk_thread_id) {
+        (void)WaitForSingleObject(g_hk_thread, 5000u);
+    }
     (void)CloseHandle(g_hk_thread);
     g_hk_thread = NULL;
     g_hk_thread_id = 0u;
@@ -280,6 +353,16 @@ static void hk_stop_locked(void) {
         g_hk_ready = NULL;
     }
     g_hk_hook = NULL;
+}
+
+void switchblade_win_keys_shutdown(void) {
+    AcquireSRWLockExclusive(&g_hk_lock);
+    g_hk_hyper_on = false;
+    g_hk_cmd_tab_on = false;
+    ReleaseSRWLockExclusive(&g_hk_lock);
+    AcquireSRWLockExclusive(&g_hk_lifecycle);
+    hk_stop_locked();
+    ReleaseSRWLockExclusive(&g_hk_lifecycle);
 }
 
 static bool hk_refresh(void) {
