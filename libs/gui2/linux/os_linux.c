@@ -1,6 +1,7 @@
 // Core Linux process/spawn utilities, thread-safe string rings, private file I/O, and macOS stubs.
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
+#include "os_linux_motion.h"
 
 bool gui2_linux_has_cmd(const char *cmd) {
     if (!cmd || !cmd[0]) return false;
@@ -574,7 +575,7 @@ uint64_t switchblade_mac_set_menu_bar_title(uint64_t host, const uint8_t *title,
 uint64_t switchblade_mac_set_menu_bar_meeting(uint64_t host, const uint8_t *line, uint64_t line_len) { (void)host; (void)line; (void)line_len; return 1; }
 uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) { (void)host;(void)id;(void)key_code;(void)mods; return 1; }
 uint64_t blood_ui_unregister_hotkey(uint64_t host, uint64_t id) { (void)host;(void)id; return 1; }
-uint64_t switchblade_mac_should_reduce_motion(void) { return 0; }
+uint64_t switchblade_mac_should_reduce_motion(void) { return os_lin_should_reduce_motion(); }
 
 bool os_lin_mkdir_p_0700(const char *dir) {
     if (!dir || !dir[0]) return false;

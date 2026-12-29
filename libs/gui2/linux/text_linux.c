@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "gui2_linux.h"
+#include "text_linux_atlas.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,6 +90,7 @@ struct Gui2LinuxText {
     uint64_t     lru_tick;
     GlyphEntry   glyphs[GLYPH_CAP];
     uint8_t     *atlas;
+    uint32_t     atlas_dim;
     uint32_t     pen_x, pen_y, shelf_h;
     bool         dirty;
     bool         reset_pending;
@@ -199,15 +200,15 @@ Gui2LinuxText *gui2_linux_text_create(void) {
     if (!fc_find("DejaVu Sans:weight=regular", t->fallback_reg, sizeof(t->fallback_reg))) {
         snprintf(t->fallback_reg, sizeof(t->fallback_reg), "%s", t->sans_reg);
     }
-    t->atlas = (uint8_t *)calloc((size_t)GUI2_LINUX_GLYPH_ATLAS_DIM * GUI2_LINUX_GLYPH_ATLAS_DIM, 1);
+    // Atlas is allocated lazily on the first rasterized glyph (512x512, doubling up to 2048x2048).
     t->hb_buf = hb_buffer_create();
-    if (!t->atlas || !t->hb_buf) { gui2_linux_text_destroy(t); return NULL; }
-    t->pen_x = 1; t->pen_y = 1; t->shelf_h = 0; t->dirty = true;
+    if (!t->hb_buf) { gui2_linux_text_destroy(t); return NULL; }
+    t->pen_x = 1; t->pen_y = 1; t->shelf_h = 0; t->dirty = false;
     return t;
 }
 
 static void text_atlas_reset(Gui2LinuxText *t) {
-    memset(t->atlas, 0, (size_t)GUI2_LINUX_GLYPH_ATLAS_DIM * GUI2_LINUX_GLYPH_ATLAS_DIM);
+    if (t->atlas && t->atlas_dim > 0u) memset(t->atlas, 0, (size_t)t->atlas_dim * t->atlas_dim);
     memset(t->glyphs, 0, sizeof(t->glyphs));
     t->pen_x = 1u;
     t->pen_y = 1u;
@@ -354,16 +355,21 @@ static GlyphEntry *raster_builtin_glyph(Gui2LinuxText *t, FontSlot *fs, uint32_t
             float em_px = (float)(fs->key >> 8) / 4.0f;
             uint32_t gw = (uint32_t)fmaxf(6.0f, sb_text_builtin_symbol_advance(cp, em_px));
             uint32_t gh = (uint32_t)fmaxf(6.0f, roundf(em_px * 0.90f));
-            if (gw + 3u > GUI2_LINUX_GLYPH_ATLAS_DIM || gh + 3u > GUI2_LINUX_GLYPH_ATLAS_DIM) return NULL;
-            uint32_t px = t->pen_x, py = t->pen_y, sh = t->shelf_h;
-            if (px + gw + 2u >= GUI2_LINUX_GLYPH_ATLAS_DIM) { px = 1u; py += sh + 2u; sh = 0u; }
-            if (py + gh + 2u >= GUI2_LINUX_GLYPH_ATLAS_DIM) { t->reset_pending = true; return NULL; }
+            uint32_t px = 0, py = 0, sh = 0;
+            bool grew = false, full = false;
+            if (!sb_r8_atlas_reserve(&t->atlas, &t->atlas_dim, GUI2_LINUX_GLYPH_ATLAS_DIM,
+                                     t->pen_x, t->pen_y, t->shelf_h, gw, gh, &px, &py, &sh, &grew, &full)) {
+                if (grew) t->dirty = true;
+                if (full) t->reset_pending = true;
+                return NULL;
+            }
+            if (grew) t->dirty = true;
             uint8_t *tmp = (uint8_t *)calloc((size_t)gw * gh, 1);
             if (!tmp) return NULL;
             bool ok = sb_text_raster_builtin_symbol(cp, gw, gh, tmp);
             if (ok) {
                 for (uint32_t r = 0; r < gh; r++) {
-                    memcpy(t->atlas + (size_t)(py + r) * GUI2_LINUX_GLYPH_ATLAS_DIM + px, tmp + (size_t)r * gw, gw);
+                    memcpy(t->atlas + (size_t)(py + r) * t->atlas_dim + px, tmp + (size_t)r * gw, gw);
                 }
             }
             free(tmp);
@@ -410,15 +416,13 @@ static GlyphEntry *raster_glyph(Gui2LinuxText *t, FontSlot *fs, uint32_t gid, ui
                 e->bearing_y = (int16_t)fs->ft_face->glyph->bitmap_top;
                 return e;
             }
-            if (gw + 3u > GUI2_LINUX_GLYPH_ATLAS_DIM || gh + 3u > GUI2_LINUX_GLYPH_ATLAS_DIM) return NULL;
-
-            uint32_t px = t->pen_x, py = t->pen_y, sh = t->shelf_h;
-            if (px + gw + 2u >= GUI2_LINUX_GLYPH_ATLAS_DIM) {
-                px = 1u; py += sh + 2u; sh = 0u;
-            }
-            if (py + gh + 2u >= GUI2_LINUX_GLYPH_ATLAS_DIM) {
-                // Defer full-atlas clear to the next frame start so glyphs already emitted in this frame keep valid UVs.
-                t->reset_pending = true;
+            uint32_t px = 0, py = 0, sh = 0;
+            bool grew = false, full = false;
+            if (!sb_r8_atlas_reserve(&t->atlas, &t->atlas_dim, GUI2_LINUX_GLYPH_ATLAS_DIM,
+                                     t->pen_x, t->pen_y, t->shelf_h, gw, gh, &px, &py, &sh, &grew, &full)) {
+                if (grew) t->dirty = true;
+                // Defer full-atlas clear to the next frame start so glyphs already emitted keep valid UVs.
+                if (full) t->reset_pending = true;
                 return NULL;
             }
             e->key = key; e->used = true;
@@ -428,7 +432,7 @@ static GlyphEntry *raster_glyph(Gui2LinuxText *t, FontSlot *fs, uint32_t gid, ui
             e->u0 = (uint16_t)px;
             e->v0 = (uint16_t)py;
             for (uint32_t r = 0; r < gh; r++) {
-                memcpy(t->atlas + (size_t)(py + r) * GUI2_LINUX_GLYPH_ATLAS_DIM + px,
+                memcpy(t->atlas + (size_t)(py + r) * t->atlas_dim + px,
                        bm->buffer + (size_t)r * (size_t)bm->pitch, gw);
             }
             t->pen_x = px + gw + 2u;
@@ -598,13 +602,18 @@ uint64_t gui2_linux_text_field_offsets(
 
 static uint32_t push_glyph_inst(
     Gui2LinuxText *t, FontSlot *fs, uint32_t gid, float gx, float gy,
-    blood_f16x4 col, uint32_t clip_ix, GlyphInst *out_glyphs, uint32_t gn
+    blood_f16x4 col, uint32_t clip_ix, GlyphInst *out_glyphs, uint32_t glyph_start, uint32_t gn
 ) {
     float fl_x = floorf(gx);
     uint32_t subbin = (uint32_t)floorf((gx - fl_x) * 4.0f) & 3u;
+    uint32_t prev_dim = t->atlas_dim;
     GlyphEntry *ge = raster_glyph(t, fs, gid, subbin);
+    if (prev_dim > 0u && t->atlas_dim != prev_dim) {
+        float r = (float)prev_dim / (float)t->atlas_dim;
+        sb_atlas_rescale_uvs(out_glyphs, glyph_start, gn, r, r);
+    }
     if (!ge || ge->w == 0 || ge->h == 0) return gn;
-    float inv_dim = 1.0f / (float)GUI2_LINUX_GLYPH_ATLAS_DIM;
+    float inv_dim = 1.0f / (float)t->atlas_dim;
     out_glyphs[gn++] = (GlyphInst){
         .pos = (blood_f32x2){ fl_x + (float)ge->bearing_x, gy - (float)ge->bearing_y },
         .color = col,
@@ -622,7 +631,7 @@ static uint32_t emit_shaped(
     float box_x_px, float box_w_px, float baseline_px,
     uint8_t align, blood_f16x4 col,
     uint32_t clip_ix, bool truncate,
-    GlyphInst *out_glyphs, uint32_t gn, uint32_t glyph_cap
+    GlyphInst *out_glyphs, uint32_t glyph_start, uint32_t gn, uint32_t glyph_cap
 ) {
     if (len == 0) return gn;
     unsigned int count = 0;
@@ -675,16 +684,21 @@ static uint32_t emit_shaped(
         }
         if (need_trunc && pen_x + adv > limit_x) {
             if (ell_gid && gn < glyph_cap) {
-                gn = push_glyph_inst(t, fs, ell_gid, pen_x, baseline_px, col, clip_ix, out_glyphs, gn);
+                gn = push_glyph_inst(t, fs, ell_gid, pen_x, baseline_px, col, clip_ix, out_glyphs, glyph_start, gn);
             }
             break;
         }
         float gx = pen_x + (float)pos[i].x_offset / 64.0f;
         float gy = baseline_px - (float)pos[i].y_offset / 64.0f;
         if (builtin_cp != 0) {
+            uint32_t prev_dim = t->atlas_dim;
             GlyphEntry *ge = raster_builtin_glyph(t, fs, builtin_cp);
+            if (prev_dim > 0u && t->atlas_dim != prev_dim) {
+                float r = (float)prev_dim / (float)t->atlas_dim;
+                sb_atlas_rescale_uvs(out_glyphs, glyph_start, gn, r, r);
+            }
             if (ge && ge->w > 0 && ge->h > 0) {
-                float inv_dim = 1.0f / (float)GUI2_LINUX_GLYPH_ATLAS_DIM;
+                float inv_dim = 1.0f / (float)t->atlas_dim;
                 out_glyphs[gn++] = (GlyphInst){
                     .pos = (blood_f32x2){ roundf(gx) + (float)ge->bearing_x, gy - (float)ge->bearing_y },
                     .color = col,
@@ -695,7 +709,7 @@ static uint32_t emit_shaped(
                 };
             }
         } else {
-            gn = push_glyph_inst(t, use_fs, gid, gx, gy, col, clip_ix, out_glyphs, gn);
+            gn = push_glyph_inst(t, use_fs, gid, gx, gy, col, clip_ix, out_glyphs, glyph_start, gn);
         }
         pen_x += adv;
     }
@@ -714,7 +728,8 @@ uint32_t gui2_linux_text_shape_runs(
 ) {
     if (!t) return 0;
     if (!overlay_layer && glyph_start == 0 &&
-        (t->reset_pending || t->pen_y + t->shelf_h + 96u >= GUI2_LINUX_GLYPH_ATLAS_DIM)) {
+        (t->reset_pending || (t->atlas_dim >= GUI2_LINUX_GLYPH_ATLAS_DIM &&
+                              t->pen_y + t->shelf_h + 96u >= GUI2_LINUX_GLYPH_ATLAS_DIM))) {
         text_atlas_reset(t);
     }
     uint32_t gn = glyph_start;
@@ -756,7 +771,7 @@ uint32_t gui2_linux_text_shape_runs(
         gn = emit_shaped(
             t, fs, fb, tr->size_milli, scale, text_bytes + tr->byte_off, tr->byte_len,
             box_x_px, box_w_px, baseline_px, al, col,
-            clip_ix, can_trunc, out_glyphs, gn, glyph_cap
+            clip_ix, can_trunc, out_glyphs, glyph_start, gn, glyph_cap
         );
     }
 
@@ -768,4 +783,8 @@ uint32_t gui2_linux_text_shape_runs(
 
 const uint8_t *gui2_linux_text_atlas_pixels(const Gui2LinuxText *t) {
     return t ? t->atlas : NULL;
+}
+
+uint32_t sb_text_atlas_dim(const Gui2LinuxText *t) {
+    return t ? t->atlas_dim : 0u;
 }

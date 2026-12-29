@@ -18,14 +18,17 @@ static void submit_and_release(WGPUQueue queue, WGPUCommandEncoder enc) {
     wgpuCommandEncoderRelease(enc);
 }
 
-static void upload_atlas(WGPUQueue queue, WGPUTexture tex, const uint8_t *pixels, uint32_t dim, uint32_t bpp) {
+static void upload_atlas_rect(WGPUQueue queue, WGPUTexture tex, const uint8_t *pixels,
+                              uint32_t src_stride_px, uint32_t w, uint32_t h, uint32_t bpp) {
+    if (!tex || !pixels || w == 0u || h == 0u) return;
     WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture = tex;
     WGPUTexelCopyBufferLayout lay = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    lay.bytesPerRow = dim * bpp;
-    lay.rowsPerImage = dim;
-    WGPUExtent3D ext = { dim, dim, 1 };
-    wgpuQueueWriteTexture(queue, &dst, pixels, (size_t)dim * dim * bpp, &lay, &ext);
+    lay.bytesPerRow = src_stride_px * bpp;
+    lay.rowsPerImage = h;
+    WGPUExtent3D ext = { w, h, 1 };
+    size_t data_sz = (size_t)lay.bytesPerRow * (h - 1u) + (size_t)w * bpp;
+    wgpuQueueWriteTexture(queue, &dst, pixels, data_sz, &lay, &ext);
 }
 
 static void run_blur_pass(Gui2LinuxGpu *g, WGPUBindGroup bg, WGPUTextureView dst_view, float dx, float dy) {
@@ -56,7 +59,7 @@ uint64_t gui2_linux_gpu_render(
     const ClipRect *clips, uint64_t clip_count,
     bool preview_backdrop
 ) {
-    if (!g || !sb_wgpu_configure_targets(g)) return 0;
+    if (!g || !sb_wgpu_configure_targets(g) || !sb_wgpu_ensure_draw_buffers(g)) return 0;
     uint64_t t0 = now_us();
 
     uint32_t frame_clips = clips ? (uint32_t)(clip_count < UI_CLIP_CAP ? clip_count : UI_CLIP_CAP) : 0;
@@ -136,20 +139,67 @@ uint64_t gui2_linux_gpu_render(
 
     uint32_t clip_n = frame_clips;
     bool glyph_dirty = false, icon_dirty = false;
-    uint32_t base_i_count = gui2_linux_icon_shape_runs(g->icon, icons, icon_count, text_bytes, text_len, false, g->scale, g->icon_scratch, 0, MAX_ICONS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, &icon_dirty);
-    bool icon_dirty2 = false;
-    uint32_t ov_i_start = base_i_count;
-    uint32_t ov_i_count = gui2_linux_icon_shape_runs(g->icon, icons, icon_count, text_bytes, text_len, true, g->scale, g->icon_scratch, ov_i_start, MAX_ICONS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, &icon_dirty2);
-    icon_dirty = icon_dirty || icon_dirty2;
+    uint32_t base_i_count = 0, ov_i_start = 0, ov_i_count = 0;
+    if (icon_count > 0u && icons) {
+        if (!g->icon) g->icon = gui2_linux_icon_create();
+        if (g->icon) {
+            base_i_count = gui2_linux_icon_shape_runs(g->icon, icons, icon_count, text_bytes, text_len, false, g->scale, g->icon_scratch, 0, MAX_ICONS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, &icon_dirty);
+            bool icon_dirty2 = false;
+            ov_i_start = base_i_count;
+            ov_i_count = gui2_linux_icon_shape_runs(g->icon, icons, icon_count, text_bytes, text_len, true, g->scale, g->icon_scratch, ov_i_start, MAX_ICONS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, &icon_dirty2);
+            icon_dirty = icon_dirty || icon_dirty2;
+        }
+    }
 
     uint32_t base_g_count = gui2_linux_text_shape_runs(g->text, runs, run_count, text_bytes, text_len, false, g->scale, g->glyph_scratch, 0, MAX_GLYPHS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, &glyph_dirty);
+    uint32_t base_g_dim = sb_text_atlas_dim(g->text);
     bool glyph_dirty2 = false;
     uint32_t ov_g_start = base_g_count;
     uint32_t ov_g_count = gui2_linux_text_shape_runs(g->text, runs, run_count, text_bytes, text_len, true, g->scale, g->glyph_scratch, ov_g_start, MAX_GLYPHS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, &glyph_dirty2);
     glyph_dirty = glyph_dirty || glyph_dirty2;
+    uint32_t g_dim = sb_text_atlas_dim(g->text);
+    if (base_g_dim > 0u && g_dim != base_g_dim) {
+        float r = (float)base_g_dim / (float)g_dim;
+        sb_atlas_rescale_uvs(g->glyph_scratch, 0u, base_g_count, r, r);
+    }
 
-    if (glyph_dirty) upload_atlas(g->queue, g->glyph_tex, gui2_linux_text_atlas_pixels(g->text), GUI2_LINUX_GLYPH_ATLAS_DIM, 1u);
-    if (icon_dirty)  upload_atlas(g->queue, g->icon_tex,  gui2_linux_icon_atlas_pixels(g->icon), GUI2_LINUX_ICON_ATLAS_DIM,  4u);
+    // Size the GPU icon atlas to the active power-of-two sub-rect (512x256 up to 2048x2048) and
+    // rescale emitted UVs (exact binary16 exponent shift) so unused rows stay unallocated.
+    uint32_t total_i = ov_i_start + ov_i_count;
+    uint32_t need_iw = g->icon_tex_w, need_ih = g->icon_tex_h;
+    if (total_i > 0u) {
+        uint32_t max_x = 0u, max_y = 0u;
+        for (uint32_t i = 0; i < total_i; i++) {
+            float u1 = ((float)g->icon_scratch[i].uv_pos[0] + (float)g->icon_scratch[i].uv_size[0]) * (float)GUI2_LINUX_ICON_ATLAS_DIM;
+            float v1 = ((float)g->icon_scratch[i].uv_pos[1] + (float)g->icon_scratch[i].uv_size[1]) * (float)GUI2_LINUX_ICON_ATLAS_DIM;
+            uint32_t rx = (uint32_t)ceilf(fmaxf(0.0f, u1)) + 2u;
+            uint32_t ry = (uint32_t)ceilf(fmaxf(0.0f, v1)) + 2u;
+            if (rx > max_x) max_x = rx;
+            if (ry > max_y) max_y = ry;
+        }
+        uint32_t w = sb_atlas_next_pow2(max_x, SB_ICON_ATLAS_INIT_W, GUI2_LINUX_ICON_ATLAS_DIM);
+        uint32_t h = sb_atlas_next_pow2(max_y, SB_ICON_ATLAS_INIT_H, GUI2_LINUX_ICON_ATLAS_DIM);
+        if (w > need_iw) need_iw = w;
+        if (h > need_ih) need_ih = h;
+    }
+
+    bool glyph_new = false, icon_new = false;
+    if (!sb_wgpu_ensure_atlases(g, g_dim, need_iw, need_ih, &glyph_new, &icon_new)) return 0;
+
+    if (g_dim > 0u && (glyph_dirty || glyph_new)) {
+        upload_atlas_rect(g->queue, g->glyph_tex, gui2_linux_text_atlas_pixels(g->text), g_dim, g_dim, g_dim, 1u);
+    }
+    if (icon_dirty) g->icon_upload_pending = true;
+    if (g->icon && g->icon_tex_w > 1u && (g->icon_upload_pending || icon_new)) {
+        upload_atlas_rect(g->queue, g->icon_tex, gui2_linux_icon_atlas_pixels(g->icon),
+                          GUI2_LINUX_ICON_ATLAS_DIM, g->icon_tex_w, g->icon_tex_h, 4u);
+        g->icon_upload_pending = false;
+    }
+    if (total_i > 0u && (g->icon_tex_w < GUI2_LINUX_ICON_ATLAS_DIM || g->icon_tex_h < GUI2_LINUX_ICON_ATLAS_DIM)) {
+        sb_atlas_rescale_uvs(g->icon_scratch, 0u, total_i,
+                             (float)GUI2_LINUX_ICON_ATLAS_DIM / (float)g->icon_tex_w,
+                             (float)GUI2_LINUX_ICON_ATLAS_DIM / (float)g->icon_tex_h);
+    }
 
     FrameUniforms u = {
         .viewport_pt = { (float)g->width_pt, (float)g->height_pt },
@@ -203,7 +253,7 @@ uint64_t gui2_linux_gpu_render(
     }
 
     // Pass 2: If any QUAD_FROST overlay exists, run 6-pass separable Gaussian blur on base layer!
-    if (frost_n > 0) {
+    if (frost_n > 0 && sb_wgpu_ensure_blur_targets(g)) {
         submit_and_release(g->queue, enc);
 
         float tx = 1.0f / (float)g->blur_w;

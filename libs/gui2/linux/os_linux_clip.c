@@ -260,25 +260,23 @@ uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t ca
 
 static uint64_t g_last_clip_hash         = 0;
 static uint64_t g_last_img_hash          = 0;
-static uint64_t g_last_sel_gen           = 0;
+static OsLinClipGenGate g_clip_gate      = { 0 };
 static uint64_t g_self_text_hash         = 0;
 static uint64_t g_self_img_hash          = 0;
 static uint64_t g_self_write_until_ns    = 0;
 static uint64_t g_img_backoff_until_ns   = 0;
 static bool     g_img_oversize_logged    = false;
 
-static void linux_clip_check_gen(ClipBackend be) {
-    uint64_t gen = os_lin_clip_selection_gen(be == CLIP_BACKEND_WL, be == CLIP_BACKEND_XCLIP);
-    if (gen == 0) return;
-    if (g_last_sel_gen == 0) { g_last_sel_gen = gen; return; }
-    if (gen != g_last_sel_gen) {
-        g_last_sel_gen = gen;
+static bool linux_clip_begin_poll(ClipBackend be, bool is_img, uint64_t *out_gen) {
+    bool changed = false;
+    bool skip = os_lin_clip_gate_begin(&g_clip_gate, be == CLIP_BACKEND_WL, be == CLIP_BACKEND_XCLIP,
+                                       is_img, &changed, out_gen);
+    if (changed) {
         g_clip_snap.until_ns = 0;
-        g_last_clip_hash = 0;
-        g_last_img_hash = 0;
-        g_img_backoff_until_ns = 0;
+        g_last_clip_hash = g_last_img_hash = g_img_backoff_until_ns = 0;
         g_img_oversize_logged = false;
     }
+    return skip;
 }
 static char     g_clip_src_id[128]       = { 0 };
 static char     g_clip_src_name[128]     = { 0 };
@@ -352,7 +350,9 @@ uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
     g_self_text_hash = 0;
     g_self_img_hash = 0;
     g_self_write_until_ns = 0;
-    g_last_sel_gen = os_lin_clip_selection_gen(be == CLIP_BACKEND_WL, be == CLIP_BACKEND_XCLIP);
+    bool exact = false;
+    uint64_t gen = os_lin_clip_selection_gen(be == CLIP_BACKEND_WL, be == CLIP_BACKEND_XCLIP, &exact);
+    g_clip_gate = (OsLinClipGenGate){ .last_gen = gen };
     // Match the 64 KiB poll buffer so existing >4 KiB clips are skipped on startup.
     const size_t sync_cap = 65536u;
     uint8_t *tmp = (uint8_t *)malloc(sync_cap);
@@ -367,41 +367,42 @@ uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
         if (snap.valid && !snap.concealed && snap.has_png) {
             size_t n = 0;
             uint8_t *img = linux_read_clipboard_png(be, &n, NULL, NULL);
-            if (img) {
-                g_last_img_hash = os_lin_fnv1a_bytes(img, n);
-                free(img);
-            }
+            if (img) { g_last_img_hash = os_lin_fnv1a_bytes(img, n); free(img); }
         }
     }
+    if (exact && gen != 0) os_lin_clip_gate_done(&g_clip_gate, gen, true, true);
     return 1;
 }
 
 uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0) return 0;
     ClipBackend be = pick_clip_read_backend();
-    if (be == CLIP_BACKEND_NONE) return 0;
-    linux_clip_check_gen(be);
+    uint64_t gen = 0;
+    if (be == CLIP_BACKEND_NONE || linux_clip_begin_poll(be, false, &gen)) return 0;
     ClipTypesSnap snap = linux_clipboard_inspect(be);
     if (snap.empty || (snap.valid && snap.concealed)) {
-        g_last_clip_hash = 0;
-        g_last_img_hash = 0;
+        g_last_clip_hash = g_last_img_hash = 0;
+        os_lin_clip_gate_done(&g_clip_gate, gen, true, true);
         return 0;
     }
     if (!snap.valid) return 0;
-    if (!snap.has_text) { g_last_clip_hash = 0; return 0; }
-    if (!snap.has_png) g_last_img_hash = 0;
+    if (!snap.has_text) {
+        g_last_clip_hash = 0;
+        os_lin_clip_gate_done(&g_clip_gate, gen, true, !snap.has_png);
+        return 0;
+    }
+    if (!snap.has_png) { g_last_img_hash = 0; os_lin_clip_gate_done(&g_clip_gate, gen, false, true); }
     bool empty_ok = false;
     uint64_t n = linux_read_clipboard_text(buf, cap, &empty_ok);
     if (n == 0) {
-        if (empty_ok) g_last_clip_hash = 0;
+        if (empty_ok) { g_last_clip_hash = 0; os_lin_clip_gate_done(&g_clip_gate, gen, true, false); }
         return 0;
     }
+    os_lin_clip_gate_done(&g_clip_gate, gen, true, false);
     uint64_t h = os_lin_fnv1a_bytes(buf, (size_t)n);
     if (h == g_last_clip_hash) return 0;
     if (g_self_text_hash != 0 && h == g_self_text_hash && os_lin_mono_ns() <= g_self_write_until_ns) {
-        g_self_text_hash = 0;
-        g_last_clip_hash = h;
-        return 0;
+        g_self_text_hash = 0; g_last_clip_hash = h; return 0;
     }
     g_last_clip_hash = h;
     linux_capture_clip_source(host);
@@ -411,32 +412,31 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
 uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *d, uint64_t dl, uint8_t *o, uint64_t oc) {
     if (!d || dl == 0 || !o || oc == 0) return 0;
     ClipBackend be = pick_clip_read_backend();
-    if (be != CLIP_BACKEND_WL && be != CLIP_BACKEND_XCLIP) return 0;
-    linux_clip_check_gen(be);
+    uint64_t gen = 0;
+    if ((be != CLIP_BACKEND_WL && be != CLIP_BACKEND_XCLIP) || linux_clip_begin_poll(be, true, &gen)) return 0;
     ClipTypesSnap snap = linux_clipboard_inspect(be);
     if (snap.empty || (snap.valid && snap.concealed)) {
-        g_last_clip_hash = 0;
-        g_last_img_hash = 0;
+        g_last_clip_hash = g_last_img_hash = 0;
+        os_lin_clip_gate_done(&g_clip_gate, gen, true, true);
         return 0;
     }
     if (!snap.valid || !snap.has_png) {
-        if (snap.valid && !snap.has_png) {
-            g_last_img_hash = 0;
-            g_img_backoff_until_ns = 0;
-            g_img_oversize_logged = false;
+        if (snap.valid) {
+            g_last_img_hash = g_img_backoff_until_ns = 0; g_img_oversize_logged = false;
+            os_lin_clip_gate_done(&g_clip_gate, gen, !snap.has_text, true);
         }
         return 0;
     }
     if (!snap.has_text) g_last_clip_hash = 0;
-    else if (g_last_clip_hash != 0) return 0;
-    uint64_t now = os_lin_mono_ns();
-    if (g_img_backoff_until_ns > now) return 0;
+    else if (g_last_clip_hash != 0) { os_lin_clip_gate_done(&g_clip_gate, gen, false, true); return 0; }
+    if (g_img_backoff_until_ns > os_lin_mono_ns()) return 0;
 
     size_t n = 0;
     bool oversize = false, timed_out = false;
     uint8_t *img = linux_read_clipboard_png(be, &n, &oversize, &timed_out);
     if (oversize) {
         g_img_backoff_until_ns = os_lin_mono_ns() + OS_LIN_CLIP_IMG_BACKOFF_NS;
+        os_lin_clip_gate_done(&g_clip_gate, gen, false, true);
         if (!g_img_oversize_logged || os_lin_debug_on()) {
             g_img_oversize_logged = true;
             fprintf(stderr, "switchblade: skipping clipboard image larger than %u MiB\n",
@@ -444,19 +444,17 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *d, u
         }
         return 0;
     }
-    if (timed_out) {
-        g_clip_snap = (ClipTypesSnap){ .until_ns = os_lin_mono_ns() + 1000000000uLL };
-        return 0;
-    }
+    if (timed_out) { g_clip_snap = (ClipTypesSnap){ .until_ns = os_lin_mono_ns() + 1000000000uLL }; return 0; }
     if (!img) return 0;
     g_img_oversize_logged = false;
 
     g_clip_snap.until_ns = 0;
     ClipTypesSnap after = linux_clipboard_inspect(be);
     if (!after.valid || after.concealed) {
-        free(img);
-        return 0;
+        if (after.valid) os_lin_clip_gate_done(&g_clip_gate, gen, true, true);
+        free(img); return 0;
     }
+    os_lin_clip_gate_done(&g_clip_gate, gen, false, true);
     uint64_t h = os_lin_fnv1a_bytes(img, n);
     if (h == g_last_img_hash) { free(img); return 0; }
     if (g_self_img_hash != 0 && h == g_self_img_hash && os_lin_mono_ns() <= g_self_write_until_ns) {

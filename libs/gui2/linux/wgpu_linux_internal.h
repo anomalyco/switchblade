@@ -2,7 +2,7 @@
 // Non-inline internal symbols use the sb_wgpu_* prefix to avoid cross-TU collisions.
 #pragma once
 
-#include "gui2_linux.h"
+#include "text_linux_atlas.h"
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 
@@ -53,9 +53,12 @@ struct Gui2LinuxGpu {
 
     WGPUTexture          glyph_tex;
     WGPUTextureView      glyph_view;
+    uint32_t             glyph_tex_dim;
     WGPUSampler          glyph_samp;
     WGPUTexture          icon_tex;
     WGPUTextureView      icon_view;
+    uint32_t             icon_tex_w, icon_tex_h;
+    bool                 icon_upload_pending;
     WGPUSampler          icon_samp;
     WGPUSampler          linear_samp;
     WGPUBindGroup        main_bg;
@@ -88,4 +91,10 @@ struct Gui2LinuxGpu {
     ClipRect            *clip_scratch;
 };
 
+void sb_wgpu_target_dims(const Gui2LinuxGpu *g, uint32_t *out_w, uint32_t *out_h);
 bool sb_wgpu_configure_targets(Gui2LinuxGpu *g);
+bool sb_wgpu_ensure_blur_targets(Gui2LinuxGpu *g);
+bool sb_wgpu_ensure_draw_buffers(Gui2LinuxGpu *g);
+bool sb_wgpu_ensure_atlases(Gui2LinuxGpu *g, uint32_t glyph_dim, uint32_t icon_w, uint32_t icon_h,
+                            bool *out_glyph_new, bool *out_icon_new);
+void gui2_linux_gpu_release_hidden(Gui2LinuxGpu *g);

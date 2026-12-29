@@ -130,6 +130,8 @@ typedef struct {
 } OsLinWlClipWatch;
 
 static OsLinWlClipWatch g_wl_clip_watch = { 0 };
+// Monotonic across reconnects so a fresh watcher connection never reuses a prior generation.
+static uint64_t         g_clip_watch_seq = 0;
 
 static void os_lin_dc_destroy_proxy(struct wl_proxy *p, uint32_t opcode) {
     if (!p) return;
@@ -158,7 +160,7 @@ static void os_lin_dc_on_selection(void *data, struct wl_proxy *dev, struct wl_p
     if (w->pending_offer && w->pending_offer != id) os_lin_dc_destroy_proxy(w->pending_offer, 1u);
     w->pending_offer = NULL;
     if (id) os_lin_dc_destroy_proxy(id, 1u);
-    w->gen++;
+    w->gen = ++g_clip_watch_seq;
 }
 
 static void os_lin_dc_on_finished(void *data, struct wl_proxy *dev) {
@@ -256,7 +258,7 @@ static uint64_t os_lin_clip_wl_gen(void) {
             return 0;
         }
         (void)wl_display_flush(w->dpy);
-        w->gen = 1u;
+        w->gen = ++g_clip_watch_seq;
         return w->gen;
     }
     if (w->finished) { os_lin_wl_watch_close(w, 5000000000uLL); return 0; }
@@ -271,6 +273,7 @@ static uint64_t os_lin_clip_wl_gen(void) {
             os_lin_wl_watch_close(w, 5000000000uLL);
             return 0;
         }
+        (void)wl_display_flush(w->dpy);
     } else {
         wl_display_cancel_read(w->dpy);
         if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP))) {
@@ -278,7 +281,6 @@ static uint64_t os_lin_clip_wl_gen(void) {
             return 0;
         }
     }
-    (void)wl_display_flush(w->dpy);
     return w->gen;
 }
 
@@ -352,7 +354,8 @@ static xcb_timestamp_t os_lin_x11_query_ts(OsLinX11ClipWatch *w) {
     }
 }
 
-static uint64_t os_lin_clip_x11_gen(void) {
+static uint64_t os_lin_clip_x11_gen(bool *out_exact) {
+    if (out_exact) *out_exact = false;
     const char *env = getenv("DISPLAY");
     if (!env || !env[0]) return 0;
     OsLinX11ClipWatch *w = &g_x11_clip_watch;
@@ -393,23 +396,75 @@ static uint64_t os_lin_clip_x11_gen(void) {
     if (w->gen == 0) {
         w->last_owner = owner;
         w->last_ts = (owner != XCB_WINDOW_NONE) ? os_lin_x11_query_ts(w) : 0;
-        w->gen = 1u;
-        return w->gen;
-    }
-    if (owner != w->last_owner) {
+        w->gen = ++g_clip_watch_seq;
+    } else if (owner != w->last_owner) {
         w->last_owner = owner;
         w->last_ts = (owner != XCB_WINDOW_NONE) ? os_lin_x11_query_ts(w) : 0;
-        w->gen++;
+        w->gen = ++g_clip_watch_seq;
     } else if (owner != XCB_WINDOW_NONE) {
         xcb_timestamp_t ts = os_lin_x11_query_ts(w);
-        if (ts != 0 && w->last_ts != 0 && ts != w->last_ts) w->gen++;
+        if (ts != 0 && w->last_ts != 0 && ts != w->last_ts) w->gen = ++g_clip_watch_seq;
         if (ts != 0) w->last_ts = ts;
     }
+    // An X11 owner that ignores ICCCM TIMESTAMP can replace contents on the same window without
+    // changing owner or ts; only mark exact when empty or TIMESTAMP-capable.
+    if (out_exact) *out_exact = (w->last_owner == XCB_WINDOW_NONE || w->last_ts != 0);
     return w->gen;
 }
 
-static uint64_t os_lin_clip_selection_gen(bool is_wl, bool is_x11) {
-    if (is_wl) return os_lin_clip_wl_gen();
-    if (is_x11) return os_lin_clip_x11_gen();
+#ifdef SB_CLIP_WATCH_TEST_HOOK
+uint64_t sb_test_clip_sel_gen(bool is_wl, bool is_x11, bool *out_exact);
+#endif
+
+static uint64_t os_lin_clip_selection_gen(bool is_wl, bool is_x11, bool *out_exact) {
+    if (out_exact) *out_exact = false;
+#ifdef SB_CLIP_WATCH_TEST_HOOK
+    (void)os_lin_clip_wl_gen;
+    (void)os_lin_clip_x11_gen;
+    return sb_test_clip_sel_gen(is_wl, is_x11, out_exact);
+#else
+    if (is_wl) {
+        uint64_t g = os_lin_clip_wl_gen();
+        if (out_exact) *out_exact = (g != 0);
+        return g;
+    }
+    if (is_x11) return os_lin_clip_x11_gen(out_exact);
     return 0;
+#endif
+}
+
+typedef struct {
+    uint64_t last_gen;
+    uint64_t text_done_gen;
+    uint64_t img_done_gen;
+} OsLinClipGenGate;
+
+// Returns true when an authoritative watcher is active and the current selection generation has
+// already been inspected for `is_image`, letting callers skip spawning wl-paste/xclip on idle ticks.
+static inline bool os_lin_clip_gate_begin(OsLinClipGenGate *g, bool is_wl, bool is_x11,
+                                          bool is_image, bool *out_changed, uint64_t *out_gen) {
+    *out_changed = false;
+    *out_gen = 0;
+    bool exact = false;
+    uint64_t gen = os_lin_clip_selection_gen(is_wl, is_x11, &exact);
+    if (gen == 0) {
+        g->last_gen = g->text_done_gen = g->img_done_gen = 0;
+        return false;
+    }
+    if (g->last_gen == 0) {
+        g->last_gen = gen;
+    } else if (gen != g->last_gen) {
+        g->last_gen = gen;
+        g->text_done_gen = g->img_done_gen = 0;
+        *out_changed = true;
+    }
+    if (!exact) return false;
+    *out_gen = gen;
+    return (is_image ? g->img_done_gen : g->text_done_gen) == gen;
+}
+
+static inline void os_lin_clip_gate_done(OsLinClipGenGate *g, uint64_t gen, bool text, bool img) {
+    if (gen == 0 || gen != g->last_gen) return;
+    if (text) g->text_done_gen = gen;
+    if (img) g->img_done_gen = gen;
 }
