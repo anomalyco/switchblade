@@ -136,12 +136,13 @@ test "contextual Cmd+K actions match each unified row kind" {
 
     let r_file = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "launcher.blood", SearchScope.Root, ctx)
     let file_acts = build_actions_for_row(r_file[0], idx, usage, ov, "launcher.blood", 1000, Platform.MacOS)
-    assert file_acts.len() == 9
+    assert file_acts.len() == 10
     assert file_acts[1].kind is RowActionKind.OpenWith
     assert file_acts[2].kind is RowActionKind.QuickLook
     assert file_acts[4].kind is RowActionKind.CopyFile
-    assert file_acts[5].kind is RowActionKind.CopyPath
-    assert file_acts[6].kind is RowActionKind.CopyName && file_acts[6].title == "Copy Name"
+    assert file_acts[5].kind is RowActionKind.PasteFile && file_acts[5].title == "Paste File"
+    assert file_acts[6].kind is RowActionKind.CopyPath
+    assert file_acts[7].kind is RowActionKind.CopyName && file_acts[7].title == "Copy Name"
     assert filter_actions(file_acts, "filename")[0].kind is RowActionKind.CopyName
     assert !file_acts.any(|a: RowAction| -> bool { a.kind is RowActionKind.MoveToTrash })
 

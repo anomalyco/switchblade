@@ -427,6 +427,7 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
 uint64_t switchblade_mac_ax_paste_back(uint64_t host, const uint8_t *buf, uint64_t len, uint64_t cursor_back);
 uint64_t switchblade_mac_ax_paste_back_secret(uint64_t host, const uint8_t *buf, uint64_t len);
 uint64_t switchblade_mac_ax_paste_back_image(uint64_t host, const uint8_t *path, uint64_t path_len);
+uint64_t switchblade_mac_ax_paste_back_file(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_open_dialog_status(uint64_t host);
 uint64_t switchblade_mac_open_dialog_use(uint64_t host, uint64_t expected_seq, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_snippets_sync(uint64_t host, const uint8_t *tsv, uint64_t tsv_len);

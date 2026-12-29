@@ -44,7 +44,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .Aliases => SettingMeta { row: SettingRow.Aliases, support: PlatformSupport.All, slug: "aliases", title: "Aliases", symbol: "tag", section: SettingsSection.Search, keywords: "aliases alias nickname abbreviation short name keyword search root", linux_keywords: "", cycles: false }
         .FallbackCommands => SettingMeta { row: SettingRow.FallbackCommands, support: PlatformSupport.All, slug: "fallback_commands", title: "Fallback Commands", symbol: "arrow.turn.down.right", section: SettingsSection.Search, keywords: "fallback fallbacks no results nothing matches search web google github ask ai quicklinks order", linux_keywords: "", cycles: false }
         .ImportLauncher => SettingMeta { row: SettingRow.ImportLauncher, support: PlatformSupport.MacOnly, slug: "import_launcher", title: "Import from Raycast or Alfred", symbol: "square.and.arrow.down", section: SettingsSection.General, keywords: "import migrate raycast alfred snippets quicklinks json alfredsnippets general", linux_keywords: "", cycles: false }
-        .SummonHotkey => SettingMeta { row: SettingRow.SummonHotkey, support: PlatformSupport.MacAndWindows, slug: "summon_hotkey", title: "Summon Hotkey", symbol: "command.square", section: SettingsSection.Hotkeys, keywords: "shortcut keybind spotlight cmd command option alt ctrl control space custom record toggle hotkeys", linux_keywords: "", cycles: false }
+        .SummonHotkey => SettingMeta { row: SettingRow.SummonHotkey, support: PlatformSupport.All, slug: "summon_hotkey", title: "Summon Hotkey", symbol: "command.square", section: SettingsSection.Hotkeys, keywords: "shortcut keybind spotlight cmd command option alt ctrl control space custom record toggle hotkeys", linux_keywords: "summon hotkey shortcut keybind ctrl alt super space custom record toggle compositor portal wayland x11 hotkeys", cycles: false }
         .ClipboardHistory => SettingMeta { row: SettingRow.ClipboardHistory, support: PlatformSupport.All, slug: "clipboard_history", title: "Clipboard History", symbol: "doc.on.clipboard", section: SettingsSection.Clipboard, keywords: "clipboard record recording pause paste history", linux_keywords: "", cycles: false }
         .ClipRetention => SettingMeta { row: SettingRow.ClipRetention, support: PlatformSupport.All, slug: "clip_retention", title: "Retention", symbol: "clock.arrow.circlepath", section: SettingsSection.Clipboard, keywords: "clipboard keep clips for retention expiry expire prune age days history", linux_keywords: "", cycles: true }
         .ClipMaxItems => SettingMeta { row: SettingRow.ClipMaxItems, support: PlatformSupport.All, slug: "clip_max_items", title: "History Size", symbol: "tray.full", section: SettingsSection.Clipboard, keywords: "clipboard limit cap size items history", linux_keywords: "", cycles: true }
@@ -306,6 +306,7 @@ pub struct SettingsSnapshot {
     pub glass_backdrop: str = ""
     pub knobs_open: bool
     pub summon_hotkey: str = "⌘ Space"
+    pub summon_registered: bool = true
     pub login_item: bool = false
     pub dock_icon: bool
     pub menu_bar_icon: bool = false
@@ -396,6 +397,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         glass_backdrop: if st.platform.is_windows() { glass_backdrop_name(st.panel.glass.backdrop) } else { "" },
         knobs_open: st.panel.knobs_open,
         summon_hotkey: summon_hotkey_settings_label(st),
+        summon_registered: st.panel.active_hotkey_registered,
         login_item: st.panel.login_item_enabled,
         dock_icon: st.overrides.show_dock_icon,
         menu_bar_icon: st.overrides.show_menu_bar_icon,
@@ -690,7 +692,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.AppIcon => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.AppIcon, SettingRow.AppIcon)
         SettingRow.Widgets => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.Widgets, SettingRow.Widgets)
         SettingRow.GlassKnobs => if st.platform.is_windows() { app_settings_step_backdrop(mut st, host, true, now_ns) } else { st.panel.knobs_open = host_toggle_knobs(host, 2); st.dirty = true }
-        SettingRow.SummonHotkey => app_open_summon_hotkey_recorder(mut st, host)
+        SettingRow.SummonHotkey => app_open_summon_recorder(mut st, host)
         SettingRow.CmdTabSwitcher => app_toggle_cmd_tab_switcher(mut st, host, now_ns)
         SettingRow.Hyperkey => app_open_hyperkey_page(mut st)
         SettingRow.HotkeyToggleVisibility => app_toggle_hotkey_visibility(mut st, host, now_ns)

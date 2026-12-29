@@ -1994,3 +1994,8 @@ uint64_t switchblade_mac_ax_paste_back_image(uint64_t host, const uint8_t *path,
     if (!switchblade_mac_write_clipboard_image(host, path, path_len)) return 0u;
     return clip_start_paste_back(0u);
 }
+
+uint64_t switchblade_mac_ax_paste_back_file(uint64_t host, const uint8_t *path, uint64_t path_len) {
+    if (host == 0u || !switchblade_mac_write_clipboard_file(host, path, path_len)) return 0u;
+    return clip_start_paste_back(0u);
+}

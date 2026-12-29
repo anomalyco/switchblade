@@ -500,6 +500,11 @@ priv fn host_start_paste_image(host: HostHandle, path: str) -> u64 needs { Clipb
     Clipboard.start_paste_image(host, path)
 }
 
+/// Paste the file or folder at `path` into the previous frontmost app via pasteboard + synthetic paste.
+priv fn host_ax_paste_back_file(host: HostHandle, path: str) -> bool needs { Clipboard } {
+    Clipboard.start_paste_file(host, path) != 0
+}
+
 /// Cached macOS standard file-open dialog state for the current summon (no AX IPC on UI thread).
 priv fn host_open_dialog_target(host: HostHandle) -> OpenDialogTarget needs { Shell } {
     if host.raw == 0 { return OpenDialogTarget {} }
