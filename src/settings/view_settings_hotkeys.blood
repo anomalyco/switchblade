@@ -25,7 +25,8 @@ priv fn hotkeys_tab_note(rows: Vec<HotkeyListRow>, summon_conflict: str, mod_k: 
     } else if n == 1 {
         "1 hotkey shares its keys with another, so only one of them works"
     } else if n > 1 {
-        "$n hotkeys share their keys with another, so only one of each works"
+        let total = if summon_conflict.len() > 0 { n + 1 } else { n }
+        "$total hotkeys share their keys with another, so only one of each works"
     } else if rows.len() == 0 {
         "Press $mod_k on an app or command and choose Configure Hotkey to add one"
     } else {

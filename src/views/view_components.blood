@@ -436,18 +436,61 @@ priv fn view_emit_keycap(mut vs: LauncherViewState, x: f32, y: f32, w: f32, labe
     view_keycap_label(mut vs, cap, clip, label, size: TYPE_CHIP, weight: 1, align: 1 | ov, ink: Ink.Quiet, state: State.Selected)
 }
 
-/// Display label for one keycap token: on Linux and Windows, maps `⌘` -> `Ctrl` and `⌥` -> `Alt`.
+/// Display label for one keycap token: on Linux and Windows, maps `⌘` -> `Ctrl` and `⌥` -> `Alt`,
+/// strips a trailing `+` from inline modifier prefixes like `Ctrl+`, and uses native Windows key names.
 priv fn view_key_label(linux: bool, k: str) -> str {
     if !linux { return k.clone() }
-    if std.os.windows() { return windows_key_label(k) }
-    if k == "⌘" { "Ctrl" } else if k == "⌥" { "Alt" } else { k.clone() }
+    let tok = if k.len() > 1 && k.ends_with("+") { k[0..(k.len() - 1)].clone() } else { k.clone() }
+    if std.os.windows() {
+        return match tok {
+            "⎋" => "Esc"
+            "⇥" => "Tab"
+            "↵" => "Enter"
+            "⌫" => "Backspace"
+            _ => windows_key_label(tok)
+        }
+    }
+    if tok == "⌘" { "Ctrl" } else if tok == "⌥" { "Alt" } else if tok == "⎋" { "Esc" } else { tok }
+}
+
+/// Standard Windows modifier sort rank (`Win`, `Ctrl`, `Alt`, `Shift`); non-modifiers return 99.
+@budget(max_heap_allocs: 0)
+priv fn view_win_mod_rank(k: str) -> u8 {
+    match k {
+        "⌃" | "Win" | "Win+" => 0
+        "⌘" | "Ctrl" | "Ctrl+" => 1
+        "⌥" | "Alt" | "Alt+" => 2
+        "⇧" | "Shift" | "Shift+" => 3
+        _ => 99
+    }
+}
+
+/// Reorder leading modifier keycaps into Windows order (`Win`, `Ctrl`, `Alt`, `Shift`) when drawing
+/// on Windows, leaving macOS, Linux, and trailing non-modifier keys untouched.
+priv fn view_order_keycaps(linux: bool, keys: Vec<str>) -> Vec<str> {
+    if !linux || !std.os.windows() || keys.len() < 2 { return keys.clone() }
+    let out = keys.clone()
+    let n = out.len()
+    let mod_end: u64 = 0
+    while mod_end < n && view_win_mod_rank(out[mod_end]) < 99 { mod_end = mod_end + 1 }
+    if mod_end < 2 { return out }
+    for i: u64 in 1..mod_end {
+        let j = i
+        while j > 0 && view_win_mod_rank(out[j]) < view_win_mod_rank(out[j - 1]) {
+            let tmp = out[j - 1].clone()
+            out[j - 1] = out[j].clone()
+            out[j] = tmp
+            j = j - 1
+        }
+    }
+    out
 }
 
 /// A shortcut as small keycaps ending at `right_x` on quad layer `layer` (`⌘⇧C` as ⌘ ⇧ C, `⌥Space` as
 /// ⌥ and Space, a word like `Active` as one badge), one cap per `shortcut_keycap_labels` token.
 /// Returns the left edge of the first cap.
 priv fn view_emit_mini_keycaps(mut vs: LauncherViewState, right_x: f32, y: f32, label: str, clip: ui.Rect, layer: u32, selected: bool) -> f32 needs { TextMeasure } {
-    let keys = shortcut_keycap_labels(label)
+    let keys = view_order_keycaps(vs.linux_keys, shortcut_keycap_labels(label))
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
     let left = right_x - mini_keycaps_w_for(label, vs.linux_keys)
     let x = left

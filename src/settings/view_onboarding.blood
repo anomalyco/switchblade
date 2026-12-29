@@ -277,12 +277,6 @@ priv fn onb_emit_chrome(mut vs: LauncherViewState, ix: u64, n: u64, clip: ui.Rec
 /// Page one: the brand, one line of what it is, and how to summon it.
 priv fn onb_emit_deploy(mut vs: LauncherViewState, st: LauncherState, glass: GlassConfig, clip: ui.Rect) needs { TextMeasure } {
     let _ = onb_emit_heading(mut vs, "Switchblade", ONB_BRAND_SIZE, "A fast, native launcher built in Blood.", clip)
-    if st.platform.is_windows() {
-        onb_emit_eyebrow(mut vs, 196.0, "Summon", clip)
-        let chord = if st.panel.active_hotkey_is_cmd { "Ctrl+Space" } else { "Alt+Space" }
-        dict_text(mut vs, ONB_COL_X, 222.0, ONB_COL_W, clip, "Press $chord to open Switchblade.", size: TYPE_LABEL, ink: Ink.Text)
-        return ()
-    }
     if st.platform.is_linux() {
         onb_emit_eyebrow(mut vs, 196.0, "Summon", clip)
         dict_text(mut vs, ONB_COL_X, 222.0, ONB_COL_W, clip, "Bind this command to a shortcut", size: TYPE_LABEL, ink: Ink.Text)
@@ -293,6 +287,7 @@ priv fn onb_emit_deploy(mut vs: LauncherViewState, st: LauncherState, glass: Gla
         view_text(mut vs, cr.offset(0.0, 5.0).with_h(20.0), clip, code, size: TYPE_UI, weight: 4, align: 1, ink: Ink.Title, state: State.Selected)
         return ()
     }
+    let win = st.platform.is_windows()
     onb_emit_eyebrow(mut vs, 196.0, "Summon with", clip)
     for i: u64 in 0..2 {
         let r = onb_hotkey_rect(i)
@@ -305,11 +300,17 @@ priv fn onb_emit_deploy(mut vs: LauncherViewState, st: LauncherState, glass: Gla
             view_fill(mut vs, r, clip, RADIUS_PILL, view_glass_themed(vs.th, GlassTone.Hover))
         }
         let ky = r.y + (r.h - 20.0) * 0.5
-        view_emit_keycap(mut vs, ONB_COL_X, ky, 20.0, if is_cmd { "⌘" } else { "⌥" }, clip, 0)
-        view_emit_keycap(mut vs, ONB_COL_X + 23.0, ky, 46.0, "Space", clip, 0)
-        let tx = ONB_COL_X + 84.0
-        let title = if is_cmd { "Replace Spotlight" } else { "Alongside Spotlight" }
-        let sub = if is_cmd {
+        let mod_lbl = if win { if is_cmd { "Ctrl" } else { "Alt" } } else { if is_cmd { "⌘" } else { "⌥" } }
+        let mod_w: f32 = if win { footer_keycap_w(mod_lbl) } else { 20.0 }
+        view_emit_keycap(mut vs, ONB_COL_X, ky, mod_w, mod_lbl, clip, 0)
+        view_emit_keycap(mut vs, ONB_COL_X + mod_w + 3.0, ky, 46.0, "Space", clip, 0)
+        let tx = ONB_COL_X + (if win { 96.0 } else { 84.0 })
+        let title = if win {
+            if is_cmd { "Ctrl+Space" } else { "Alt+Space" }
+        } else if is_cmd { "Replace Spotlight" } else { "Alongside Spotlight" }
+        let sub = if win {
+            if is_cmd { "Alternative launcher shortcut" } else { "Default on Windows" }
+        } else if is_cmd {
             if st.panel.spotlight_owns_cmd_space { "Turns off Spotlight’s shortcut" } else { "The classic launcher chord" }
         } else {
             "Nothing else changes"
@@ -497,9 +498,10 @@ priv fn ui_onboarding_elements(st: LauncherState, mut els: Vec<UiElement>) needs
     }
     els.push(UiElement { ref_id: "onboarding:stage", role: UiRole.Widget, label: "App Icon", value: app_icon_variant_slug(st.overrides.app_icon, st.overrides.app_icon_blood), rect: onb_stage_rect() })
     match st.onb_step() {
-        OnbStep.Deploy => if !linux {
-            els.push(UiElement { ref_id: "onboarding:hotkey:cmd", role: UiRole.Row, label: "⌘ Space", rect: onb_hotkey_rect(0), selected: st.panel.active_hotkey_is_cmd })
-            els.push(UiElement { ref_id: "onboarding:hotkey:opt", role: UiRole.Row, label: "⌥ Space", rect: onb_hotkey_rect(1), selected: !st.panel.active_hotkey_is_cmd })
+        OnbStep.Deploy => if !st.platform.is_linux() {
+            let win = st.platform.is_windows()
+            els.push(UiElement { ref_id: "onboarding:hotkey:cmd", role: UiRole.Row, label: if win { "Ctrl+Space" } else { "⌘ Space" }, rect: onb_hotkey_rect(0), selected: st.panel.active_hotkey_is_cmd })
+            els.push(UiElement { ref_id: "onboarding:hotkey:opt", role: UiRole.Row, label: if win { "Alt+Space" } else { "⌥ Space" }, rect: onb_hotkey_rect(1), selected: !st.panel.active_hotkey_is_cmd })
         }
         OnbStep.TryIt => {
             els.push(UiElement { ref_id: "onboarding:field", role: UiRole.SearchBox, label: "Try It", value: st.onboarding.query.clone(), rect: onb_field_rect() })

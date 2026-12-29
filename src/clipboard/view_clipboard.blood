@@ -360,7 +360,7 @@ priv fn render_clipboard_view(
     } else if cnt == 0 {
         []
     } else if sel_is_img {
-        [FooterHint { label: "Quick Look", keys: ["⌘", "Y"] }, copy_hint, paste_hint, footer_actions_hint()]
+        [FooterHint { label: if options.platform.is_windows() { "Preview" } else { "Quick Look" }, keys: ["⌘", "Y"] }, copy_hint, paste_hint, footer_actions_hint()]
     } else {
         [copy_hint, paste_hint, footer_actions_hint()]
     }

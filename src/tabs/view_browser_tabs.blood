@@ -125,12 +125,14 @@ priv fn tabs_emit_row(mut vs: LauncherViewState, t: BrowserTab, ry: f32, is_sel:
 }
 
 /// The message under the header when there is nothing to show, or "" while rows exist.
-priv fn tabs_empty_message(tabs: TabsState, query: str) -> str {
+priv fn tabs_empty_message(tabs: TabsState, query: str, platform: Platform) -> str {
+    let win = platform.is_windows()
+    let open_msg = if win { "Open a tab in Edge, Chrome, Firefox, or Brave to see it here" } else { "Open a tab in Safari, Brave, or Chrome to see it here" }
     match tabs.status {
-        TabsStatus.Idle => "Open a tab in Safari, Brave, or Chrome to see it here",
+        TabsStatus.Idle => open_msg,
         TabsStatus.Loading => "Checking your active browser windows",
-        TabsStatus.Unsupported => "Tab enumeration needs macOS Automation access",
-        TabsStatus.Ready => if query.len() > 0 { "Try another title, host, or browser name" } else { "Open a tab in Safari, Brave, or Chrome to see it here" },
+        TabsStatus.Unsupported => if win { "Open a browser window to list its tabs" } else { "Tab enumeration needs macOS Automation access" },
+        TabsStatus.Ready => if query.len() > 0 { "Try another title, host, or browser name" } else { open_msg },
     }
 }
 
@@ -151,11 +153,13 @@ priv fn render_browser_tabs_view(
     view_emit_counted_header(mut vs, query, query_w_pt, "Search open browser tabs…", cnt, SearchInputOptions { sel_all: options.query_sel_all, hide_caret: actions.open }, full_clip)
 
     if cnt == 0 {
-        let msg = if vs.linux_keys && tabs.status is TabsStatus.Unsupported {
+        let msg = if options.platform.is_windows() {
+            tabs_empty_message(tabs, query, options.platform)
+        } else if vs.linux_keys && tabs.status is TabsStatus.Unsupported {
             "Browser tabs are unavailable on this system"
         } else if vs.linux_keys && query.len() == 0 && !(tabs.status is TabsStatus.Loading) {
             "Open a tab in Edge, Chrome, Firefox or Brave"
-        } else { tabs_empty_message(tabs, query) }
+        } else { tabs_empty_message(tabs, query, options.platform) }
         let head = match tabs.status {
             TabsStatus.Unsupported => "Browser tabs unavailable",
             TabsStatus.Loading => "Reading open tabs…",

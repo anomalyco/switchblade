@@ -322,7 +322,7 @@ priv fn camera_perm_copy(denied: bool, platform: Platform) -> (str, str, str) {
         if denied {
             ("Camera Access Denied", "Enable camera access in Windows Settings → Privacy & security → Camera", "Open Camera Settings  ↵")
         } else {
-            ("Camera Access Needed", "Windows controls camera access under Settings → Privacy & security → Camera.", "Open Camera Settings  ↵")
+            ("Camera Access Needed", "Allow desktop apps to access your camera in Windows Settings → Privacy & security → Camera.", "Open Camera Settings  ↵")
         }
     } else if denied {
         ("Camera Access Denied", "Enable Switchblade in System Settings → Privacy & Security → Camera", "Open Camera Settings  ↵")

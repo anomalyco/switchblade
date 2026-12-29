@@ -277,7 +277,7 @@ priv fn render_weather_view(
         } else {
             let msg = if w.error_msg.len() > 0 { w.error_msg.clone() } else { "Weather unavailable" }
             view_ink_text(mut vs, ui.Rect { x: 40.0, y: 196.0, w: PANEL_W - 80.0, h: 24.0 }, full_clip, msg, TYPE_ROW, 1, 1, Ink.Danger, State.Rest)
-            view_ink_text(mut vs, ui.Rect { x: 40.0, y: 224.0, w: PANEL_W - 80.0, h: 20.0 }, full_clip, "Type a city and ↵, or ${options.platform.mod_symbol()}R to retry", TYPE_UI, 0, 1, Ink.Faint, State.Rest)
+            view_ink_text(mut vs, ui.Rect { x: 40.0, y: 224.0, w: PANEL_W - 80.0, h: 20.0 }, full_clip, "Type a city and ${if options.platform.is_windows() { "Enter" } else { "↵" }}, or ${options.platform.mod_symbol()}R to retry", TYPE_UI, 0, 1, Ink.Faint, State.Rest)
         }
     }
     let hints: Vec<FooterHint> = if std.text.trim(query).len() == 0 {
@@ -466,7 +466,7 @@ priv fn render_schedule_view(
     let hints: Vec<FooterHint> = []
     if !hide_open { hints.push(FooterHint { label: prim_lbl, keys: ["↵"], primary: true }) }
     if sc.can_create_event(platform) {
-        hints.push(FooterHint { label: "Create Event", keys: [platform.mod_symbol(), "N"], primary: hide_open })
+        hints.push(FooterHint { label: "Create Event", keys: ["⌘", "N"], primary: hide_open })
     }
     hints.push(footer_actions_hint_for(platform))
     view_emit_footer(mut vs, FooterLeft { symbol: "calendar", label: "Schedule" }, toast, hints, full_clip)
