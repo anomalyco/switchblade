@@ -425,6 +425,8 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/dist"
           mkdir -p "$dir"
-          cp "$RUNNER_TEMP"/in/sign-macos/* "$RUNNER_TEMP"/in/build-linux-x64/* "$dir/"
+          cp "$RUNNER_TEMP"/in/sign-macos/* "$dir/"
+          rm -f "$dir/SHA256SUMS"
+          cp "$RUNNER_TEMP"/in/build-linux-x64/* "$dir/"
           rm -f "$dir/SHA256SUMS"
           bash .github/release/publish-github-release.sh "$dir"
