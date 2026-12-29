@@ -225,9 +225,11 @@ priv fn app_onboarding_finish(mut st: LauncherState, mut vs: LauncherViewState, 
         app_watch_start(mut st, host)
     }
     if completed {
-        let msg = if st.platform.is_linux() { "All set" } else if st.platform.is_windows() {
-            if st.panel.active_hotkey_is_cmd { "All set — Ctrl+Space opens Switchblade" } else { "All set — Alt+Space opens Switchblade" }
-        } else if st.panel.active_hotkey_is_cmd { "All set — ⌘ Space opens Switchblade" } else { "All set — ⌥ Space opens Switchblade" }
+        let msg = if st.platform.is_linux() || !st.panel.active_hotkey_registered {
+            "All set"
+        } else {
+            "All set — ${summon_hotkey_display_label(st.platform, st.panel.active_summon_hotkey)} opens Switchblade"
+        }
         app_set_toast(mut st, msg, now_ns)
     }
 }
@@ -245,7 +247,8 @@ priv fn app_onboarding_next(mut st: LauncherState, mut vs: LauncherViewState, ho
 /// when needed.
 priv fn app_onboarding_pick_hotkey(mut st: LauncherState, host: HostHandle, cmd: bool, now_ns: u64) needs { AppServices } {
     if st.platform.is_linux() { return () }
-    if cmd != st.panel.active_hotkey_is_cmd { app_toggle_summon_hotkey(mut st, host, now_ns) }
+    let want = if cmd { SummonHotkey.CmdSpace } else { SummonHotkey.OptSpace }
+    if st.panel.active_summon_hotkey != want { app_set_summon_hotkey(mut st, host, want, now_ns) }
     host_haptic(host, HapticKind.Alignment)
     st.dirty = true
 }

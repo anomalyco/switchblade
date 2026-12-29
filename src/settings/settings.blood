@@ -43,7 +43,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .Aliases => SettingMeta { row: SettingRow.Aliases, support: PlatformSupport.All, slug: "aliases", title: "Aliases", symbol: "tag", section: SettingsSection.Search, keywords: "aliases alias nickname abbreviation short name keyword search root", linux_keywords: "", cycles: false }
         .FallbackCommands => SettingMeta { row: SettingRow.FallbackCommands, support: PlatformSupport.All, slug: "fallback_commands", title: "Fallback Commands", symbol: "arrow.turn.down.right", section: SettingsSection.Search, keywords: "fallback fallbacks no results nothing matches search web google github ask ai quicklinks order", linux_keywords: "", cycles: false }
         .ImportLauncher => SettingMeta { row: SettingRow.ImportLauncher, support: PlatformSupport.MacOnly, slug: "import_launcher", title: "Import from Raycast or Alfred", symbol: "square.and.arrow.down", section: SettingsSection.General, keywords: "import migrate raycast alfred snippets quicklinks json alfredsnippets general", linux_keywords: "", cycles: false }
-        .SummonHotkey => SettingMeta { row: SettingRow.SummonHotkey, support: PlatformSupport.MacAndWindows, slug: "summon_hotkey", title: "Summon Hotkey", symbol: "command.square", section: SettingsSection.Hotkeys, keywords: "shortcut keybind spotlight cmd command option alt space toggle hotkeys", linux_keywords: "", cycles: false }
+        .SummonHotkey => SettingMeta { row: SettingRow.SummonHotkey, support: PlatformSupport.MacAndWindows, slug: "summon_hotkey", title: "Summon Hotkey", symbol: "command.square", section: SettingsSection.Hotkeys, keywords: "shortcut keybind spotlight cmd command option alt ctrl control space custom record toggle hotkeys", linux_keywords: "", cycles: false }
         .ClipboardHistory => SettingMeta { row: SettingRow.ClipboardHistory, support: PlatformSupport.All, slug: "clipboard_history", title: "Clipboard History", symbol: "doc.on.clipboard", section: SettingsSection.Clipboard, keywords: "clipboard record recording pause paste history", linux_keywords: "", cycles: false }
         .ClipRetention => SettingMeta { row: SettingRow.ClipRetention, support: PlatformSupport.All, slug: "clip_retention", title: "Retention", symbol: "clock.arrow.circlepath", section: SettingsSection.Clipboard, keywords: "clipboard keep clips for retention expiry expire prune age days history", linux_keywords: "", cycles: true }
         .ClipMaxItems => SettingMeta { row: SettingRow.ClipMaxItems, support: PlatformSupport.All, slug: "clip_max_items", title: "History Size", symbol: "tray.full", section: SettingsSection.Clipboard, keywords: "clipboard limit cap size items history", linux_keywords: "", cycles: true }
@@ -233,35 +233,17 @@ priv fn perm_state_from_bits(bits: u64, shift: u64) -> PermState {
     if v == 1 { PermState.Granted } else if v == 0 { PermState.NotAsked } else { PermState.Denied }
 }
 
-@derive(Eq, Copy)
-pub enum ActiveSummonKey {
-    CmdSpace,
-    OptSpace,
-    None,
-}
-
-priv fn settings_summon_hotkey_label(active: ActiveSummonKey, spotlight_owns_cmd_space: bool) -> str {
-    if active is ActiveSummonKey.None {
-        "None (unavailable)"
-    } else if active is ActiveSummonKey.CmdSpace {
-        "⌘ Space"
-    } else if spotlight_owns_cmd_space {
-        "⌥ Space · Click for ⌘Space"
-    } else {
-        "⌥ Space"
-    }
-}
-
 priv fn app_sync_hotkey_cmds(mut st: LauncherState) {
     if !st.platform.is_macos() { return () }
+    let cur = summon_hotkey_compact_label(st.platform, st.panel.active_summon_hotkey)
     let (title, sub) = if !st.panel.active_hotkey_registered {
         ("Switch Summon Hotkey", "No summon hotkey active · select to retry")
-    } else if st.panel.active_hotkey_is_cmd {
+    } else if st.panel.active_summon_hotkey is SummonHotkey.CmdSpace {
         ("Switch Summon Hotkey", "Currently ⌘Space · switch to ⌥Space")
     } else if st.panel.spotlight_owns_cmd_space {
-        ("Use ⌘Space (Disable Spotlight)", "Disable macOS Spotlight ⌘Space and switch from ⌥Space")
+        ("Use ⌘Space (Disable Spotlight)", "Disable macOS Spotlight ⌘Space and switch from $cur")
     } else {
-        ("Switch Summon Hotkey", "Currently ⌥Space · switch to ⌘Space")
+        ("Switch Summon Hotkey", "Currently $cur · switch to ⌘Space")
     }
     let kws = "summon hotkey shortcut use cmd space disable spotlight opt option toggle switch"
     for i: u64 in 0..st.catalog.cmds.len() {
@@ -409,16 +391,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         glass: glass_preset_name(st.panel.glass.preset),
         glass_backdrop: if st.platform.is_windows() { glass_backdrop_name(st.panel.glass.backdrop) } else { "" },
         knobs_open: st.panel.knobs_open,
-        summon_hotkey: if st.platform.is_linux() {
-            ""
-        } else if !st.panel.active_hotkey_registered {
-            settings_summon_hotkey_label(ActiveSummonKey.None, false)
-        } else if st.platform.is_windows() {
-            windows_summon_label(st.panel.active_hotkey_is_cmd)
-        } else {
-            let active_key = if st.panel.active_hotkey_is_cmd { ActiveSummonKey.CmdSpace } else { ActiveSummonKey.OptSpace }
-            settings_summon_hotkey_label(active_key, st.panel.spotlight_owns_cmd_space)
-        },
+        summon_hotkey: summon_hotkey_settings_label(st),
         login_item: st.panel.login_item_enabled,
         dock_icon: st.overrides.show_dock_icon,
         menu_bar_icon: st.overrides.show_menu_bar_icon,
@@ -707,7 +680,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.AppIcon => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.AppIcon, SettingRow.AppIcon)
         SettingRow.Widgets => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.Widgets, SettingRow.Widgets)
         SettingRow.GlassKnobs => if st.platform.is_windows() { app_settings_step_backdrop(mut st, host, true, now_ns) } else { st.panel.knobs_open = host_toggle_knobs(host, 2); st.dirty = true }
-        SettingRow.SummonHotkey => app_toggle_summon_hotkey(mut st, host, now_ns)
+        SettingRow.SummonHotkey => app_open_summon_hotkey_recorder(mut st, host)
         SettingRow.CmdTabSwitcher => app_toggle_cmd_tab_switcher(mut st, host, now_ns)
         SettingRow.Hyperkey => app_open_hyperkey_page(mut st)
         SettingRow.Applications => app_open_apps_page(mut st)

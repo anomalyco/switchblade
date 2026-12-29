@@ -301,7 +301,7 @@ priv fn ui_emit_hotkey_recorder(rec: HotkeyRecorderState, redact: bool, pop_r: u
     let lbl = if redact && rec.key.starts_with("snip:") { REDACTED_CLIP } else { rec.title.clone() }
     els.push(UiElement { ref_id: "popover:hotkey", role: UiRole.Popover, label: lbl, subtitle: if rec.note.len() == 0 && rec.chord().len() == 0 { "Press a shortcut" } else { rec.note.clone() }, value: rec.chord(), rect: pop_r, layer: 1 })
     for h in vs.footer_hits {
-        if h.label != "Cancel" && !(h.label == "Replace" && rec.pending is .Some) && !(h.label == "Delete" && rec.can_remove()) { continue }
+        if h.label != "Cancel" && !(h.label == "Replace" && rec.pending is .Some) && !(h.label == rec.remove_label() && rec.can_remove()) { continue }
         els.push(UiElement { ref_id: "hotkey:${std.text.lower(h.label)}", parent_ref: "popover:hotkey", role: UiRole.Button, label: h.label.clone(), shortcut: h.key.clone(), rect: h.rect, hovered: vs.ptr_in && hit_test_rect(h.rect, 0.0, vs.ptr_x, vs.ptr_y), layer: 1 })
     }
 }

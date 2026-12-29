@@ -387,3 +387,50 @@ test "MCP switchblade_config_* tools enforce strict arguments and dispatch end t
         }
     }
 }
+
+test "ctl config summon_hotkey accepts presets and custom chords, rejects invalid or conflicting values, and resets" {
+    let ov = OverrideStore.new()
+    let ix = config_find_idx("summon_hotkey") ?? 999
+    assert ix < CONFIG_SPEC_COUNT
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "ctrl+space" }, Platform.MacOS) is .Ok
+    assert ov.summon_hotkey == SummonHotkey.CtrlSpace && cfg_summon_slug(ov.summon_hotkey) == "ctrl+space"
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "ctrl+space" }, Platform.Windows) is .Ok
+    assert ov.summon_hotkey == SummonHotkey.CmdSpace
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "alt+space" }, Platform.Windows) is .Ok
+    assert ov.summon_hotkey == SummonHotkey.OptSpace
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "cmd+shift+space" }, Platform.MacOS) is .Ok
+    assert ov.summon_hotkey == SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }
+    assert cfg_summon_slug(ov.summon_hotkey) == "cmd+shift+space"
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "f13" }, Platform.MacOS) is .Ok
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "cmd+q" }, Platform.MacOS) is .Err
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "space" }, Platform.MacOS) is .Err
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "ctrl+space\n" }, Platform.MacOS) is .Err
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Bool { value: true }, Platform.MacOS) is .Err
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "auto" }, Platform.MacOS) is .Ok
+    assert ov.summon_hotkey == SummonHotkey.Auto
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.platform = Platform.MacOS
+        st.panel.spotlight_owns_cmd_space = true
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:clipboard", 9, MOD_CMD | MOD_SHIFT, "⌘⇧V")
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("summon_hotkey", "\"ctrl+space\""), 10))
+        assert st.overrides.summon_hotkey == SummonHotkey.CtrlSpace && st.panel.active_summon_hotkey == SummonHotkey.CtrlSpace
+        let got = ctl_dispatch_live(mut st, mut vs, host, cfg_test_get_req("summon_hotkey"), 20)
+        assert ctl_response_is_ok(got) && got.contains("\"ctrl+space\"")
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("summon_hotkey", "\"cmd+shift+space\""), 30))
+        assert st.panel.active_summon_hotkey == SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }
+
+        // Conflict with existing custom hotkey is rejected and keeps the prior summon hotkey.
+        let conflict = ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("summon_hotkey", "\"cmd+shift+v\""), 40)
+        assert !ctl_response_is_ok(conflict) && conflict.contains("conflicts")
+        assert st.panel.active_summon_hotkey == SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }
+
+        let rst = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("config.reset", CtlConfigResetArgs { key: "summon_hotkey" }), 50)
+        assert ctl_response_is_ok(rst) && st.overrides.summon_hotkey == SummonHotkey.Auto && st.panel.active_summon_hotkey == SummonHotkey.OptSpace
+    }
+}

@@ -250,23 +250,23 @@ test "an empty ignore-list sub-view shows its icon tile, headline and hint below
 }
 
 test "Summon Hotkey row formats ⌘Space and ⌥Space Spotlight states in SettingsSnapshot and view" {
-    assert settings_summon_hotkey_label(ActiveSummonKey.CmdSpace, false) == "⌘ Space"
-    assert settings_summon_hotkey_label(ActiveSummonKey.CmdSpace, true) == "⌘ Space"
-    assert settings_summon_hotkey_label(ActiveSummonKey.OptSpace, true) == "⌥ Space · Click for ⌘Space"
-    assert settings_summon_hotkey_label(ActiveSummonKey.OptSpace, false) == "⌥ Space"
+    assert summon_hotkey_display_label(Platform.MacOS, SummonHotkey.CmdSpace) == "⌘ Space"
+    assert summon_hotkey_display_label(Platform.MacOS, SummonHotkey.OptSpace) == "⌥ Space"
+    assert summon_hotkey_display_label(Platform.MacOS, SummonHotkey.CtrlSpace) == "⌃ Space"
+    assert summon_hotkey_display_label(Platform.MacOS, SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }) == "⌘⇧Space"
     assert !SettingRow.SummonHotkey.cycles() && settings_enter_label(SettingRow.SummonHotkey) == "Change"
     let st = test_launcher(ViewMode.Root, true)
     st.headless = false
     st.catalog.cmds = builtin_commands()
-    st.panel.active_hotkey_is_cmd = false
+    st.panel.active_summon_hotkey = SummonHotkey.OptSpace
     st.panel.spotlight_owns_cmd_space = true
     st.panel.settings.tab = SettingsSection.Hotkeys
     let snap = settings_snapshot(st)
-    assert snap.summon_hotkey == "⌥ Space · Click for ⌘Space"
+    assert snap.summon_hotkey == "⌥ Space"
     app_sync_hotkey_cmds(mut st)
     let t0 = for c in st.catalog.cmds { if c.action is SystemAction.ToggleSummonHotkey { break c.title.clone() } } else { "" }
     assert t0 == "Use ⌘Space (Disable Spotlight)"
-    st.panel.active_hotkey_is_cmd = true
+    st.panel.active_summon_hotkey = SummonHotkey.CmdSpace
     st.panel.spotlight_owns_cmd_space = false
     assert settings_snapshot(st).summon_hotkey == "⌘ Space"
     app_sync_hotkey_cmds(mut st)
@@ -275,7 +275,7 @@ test "Summon Hotkey row formats ⌘Space and ⌥Space Spotlight states in Settin
     provide { TextMeasure.Fixed } {
         let vs = LauncherViewState.new()
         render_settings_view(mut vs, snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
-        assert st_has_run(vs, "Summon Hotkey") && st_has_run(vs, "⌥ Space · Click for ⌘Space") && st_has_run(vs, "Change")
+        assert st_has_run(vs, "Summon Hotkey") && st_has_run(vs, "⌥ Space") && st_has_run(vs, "Change")
     }
 }
 

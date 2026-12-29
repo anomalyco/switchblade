@@ -579,7 +579,7 @@ test "Windows onboarding uses the active summon shortcut and skips macOS permiss
     provide { TextMeasure.Fixed } {
         let st = test_launcher(ViewMode.Onboarding, true)
         st.platform = Platform.Windows
-        st.panel.active_hotkey_is_cmd = false
+        st.panel.active_summon_hotkey = SummonHotkey.OptSpace
         let vs = LauncherViewState.new()
         vs.linux_keys = true
         let _ = render_onboarding_view(mut vs, st, FrameOptions { mode: ViewMode.Onboarding, headless: true }, ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })

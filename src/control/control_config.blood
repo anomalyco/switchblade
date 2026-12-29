@@ -120,7 +120,7 @@ priv const CONFIG_SPECS: [ConfigSpec; 43] = [
     ConfigSpec { id: ConfigKey.SearchInlineAutocomplete, key: "search.inline_autocomplete", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "", desc: "Show inline ghost autocomplete in the search bar." },
     ConfigSpec { id: ConfigKey.SearchFallbacks, key: "search.fallbacks", kind: ConfigType.List, store: ConfigStoreKind.Overrides, platform: "", desc: "Ordered fallback command keys (ql:<keyword> or Ask AI) shown at the end of Root search." },
 
-    ConfigSpec { id: ConfigKey.SummonHotkey, key: "summon_hotkey", kind: ConfigType.Enum, store: ConfigStoreKind.Overrides, platform: "macos,windows", desc: "Preferred global shortcut to open Switchblade." },
+    ConfigSpec { id: ConfigKey.SummonHotkey, key: "summon_hotkey", kind: ConfigType.String, store: ConfigStoreKind.Overrides, platform: "macos,windows", desc: "Preferred global shortcut to open Switchblade: auto, cmd+space, opt+space, ctrl+space, or a custom chord (e.g. cmd+shift+space)." },
     ConfigSpec { id: ConfigKey.CmdTabSwitcher, key: "cmd_tab_switcher", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "macos,windows", desc: "Replace the system Cmd+Tab / Alt+Tab window switcher." },
     ConfigSpec { id: ConfigKey.HyperkeyEnabled, key: "hyperkey.enabled", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "macos,windows", desc: "Remap the chosen key to act as the Hyper modifier chord while held." },
     ConfigSpec { id: ConfigKey.HyperkeyKey, key: "hyperkey.key", kind: ConfigType.Enum, store: ConfigStoreKind.Overrides, platform: "macos,windows", desc: "Physical key remapped to Hyper." },
@@ -195,7 +195,6 @@ priv fn config_allowed(id: ConfigKey, platform: Platform) -> Vec<str> {
         ConfigKey.AppIcon => ["vamp", "velvet"]
         ConfigKey.GlassPreset => ["mist", "dusk", "obsidian", "carbon", "solid"]
         ConfigKey.GlassBackdrop => ["auto", "mica", "acrylic", "tabbed", "none"]
-        ConfigKey.SummonHotkey => ["auto", "cmd+space", "opt+space"]
         ConfigKey.HyperkeyKey => ["caps", "rcmd", "ropt"]
         ConfigKey.HyperkeyQuickPress => if platform.is_windows() {
             ["none", "escape", "caps"]
@@ -233,7 +232,7 @@ priv fn cfg_glass_preset_slug(p: GlassPreset) -> str {
 }
 
 priv fn cfg_summon_slug(s: SummonHotkey) -> str {
-    match s { SummonHotkey.Auto => "auto", SummonHotkey.CmdSpace => "cmd+space", SummonHotkey.OptSpace => "opt+space" }
+    summon_hotkey_slug(s)
 }
 
 priv fn cfg_retention_slug(r: ClipRetention) -> str {
