@@ -161,10 +161,19 @@ priv fn root_row_show_subtitle(row: DisplayRow, hide_row_types: bool) -> bool {
     row.subtitle.len() > 0 && !(hide_row_types && (row.kind is DisplayRowKind.App) && (row.app_lifecycle is .None))
 }
 
-/// The Root list as Root draws, hit-tests, scrolls and steps it: empty in compact rest, or under
-/// the widget strip when it shows, grouped on empty Root and in a Root search.
+/// Map a Root item index to its `root_viewport` row (tile row in the Screenshots grid).
+@budget(max_heap_allocs: 0)
+priv fn root_viewport_row(st: LauncherState, idx: u64) -> u64 {
+    if screenshots_is_grid(st) { idx / SCREENSHOT_GRID_COLS } else { idx }
+}
+
+/// The Root list as Root draws, hit-tests, scrolls and steps it: a 3-column grid in Search
+/// Screenshots grid view, empty in compact rest, or under the widget strip when it shows, grouped
+/// on empty Root and in a Root search.
 priv fn root_viewport(st: LauncherState) -> ListViewport {
-    if focused_compact(st) {
+    if screenshots_is_grid(st) {
+        screenshots_grid_viewport(st.rows.len())
+    } else if focused_compact(st) {
         let lv = root_list_viewport_ex(0, false)
         lv.h = 0.0
         lv

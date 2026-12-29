@@ -49,7 +49,7 @@ priv fn app_refresh_root_after_watch(mut st: LauncherState, mut vs: LauncherView
     if prev_sel == 0 && !st.overlay.actions.open {
         st.scroll_y = 0.0
     } else {
-        st.scroll_y = root_viewport(st).reveal(st.scroll_y, st.selected)
+        st.scroll_y = root_viewport(st).reveal(st.scroll_y, root_viewport_row(st, st.selected))
     }
     st.dirty = true
 }

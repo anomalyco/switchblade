@@ -36,7 +36,7 @@ priv fn root_chord_action(key: u32, mods: KeyMods, mode: ViewMode, row_kind: Opt
     else { .None }
 }
 
-/// Visible Root row count (matches `root_viewport(st).count` without allocating sections).
+/// Visible Root item count (tile count in the Screenshots grid; row count otherwise).
 @budget(max_heap_allocs: 0)
 priv fn root_visible_count(st: LauncherState) -> u64 {
     if focused_compact(st) { 0 } else { st.rows.len() }
@@ -122,6 +122,7 @@ priv fn actions_cmd_letter(key: u32) -> str {
     match key {
         'n' => "⌘N"
         'e' => "⌘E"
+        'g' => "⌘G"
         's' => "⌘S"
         'j' => "⌘J"
         'r' => "⌘R"
@@ -249,6 +250,10 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
     }
     if act_kind is RowActionKind.EditPrice {
         app_edit_price(mut st, mut vs, host)
+        return ()
+    }
+    if act_kind is RowActionKind.ToggleScreenshotsView {
+        app_set_screenshots_grid(mut st, mut vs, host, !st.overrides.screenshots_grid)
         return ()
     }
     if act_kind is RowActionKind.RefreshQuote && price_focused(st) {

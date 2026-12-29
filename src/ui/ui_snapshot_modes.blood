@@ -279,6 +279,10 @@ priv fn ui_emit_mode_elements(
                     })
                 }
             }
+            if screenshots_is_grid(st) {
+                ui_emit_screenshot_tiles(st, crisp_vp, vs.hover_row, mut els)
+                return ()
+            }
             let lv = root_viewport(st)
             ui_emit_sections(lv, st.scroll_y, mut els)
             let row_n = std.num.min(lv.count, st.rows.len())

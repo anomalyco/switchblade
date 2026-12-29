@@ -422,7 +422,10 @@ priv fn view_emit_root_body(
     if opts.active_ql_name.len() > 0 {
         let in_x = view_emit_scope_pill(mut vs, opts.active_ql_symbol, opts.active_ql_name, full_clip)
         let ph = if opts.active_arg_placeholder.len() > 0 { opts.active_arg_placeholder.clone() } else { "Search ${opts.active_ql_name}…" }
-        view_emit_search_input(mut vs, query, query_w_pt, ph, in_x, PANEL_W - in_x - SPINE_X, sopts, full_clip)
+        let ss_on = screenshots_is_active(st)
+        let right = if ss_on { screenshots_search_right() } else { PANEL_W - SPINE_X }
+        view_emit_search_input(mut vs, query, query_w_pt, ph, in_x, std.num.max(right - in_x, 40.0), sopts, full_clip)
+        if ss_on { view_emit_screenshots_view_toggle(mut vs, st.overrides.screenshots_grid, full_clip) }
     } else if opts.scope is SearchScope.Files {
         let in_x = view_emit_scope_pill(mut vs, "folder.fill", "Files", full_clip)
         view_emit_search_input(mut vs, query, query_w_pt, "Search files…", in_x, PANEL_W - in_x - SPINE_X, sopts, full_clip)
@@ -483,6 +486,8 @@ priv fn view_emit_root_body(
             view_emit_empty_state(mut vs, es, full_clip)
         } else if root_uses_stock_card(rows, has_widgets) {
             view_emit_stock_card(mut vs, glass, rows[0], stock_q, stock_range, full_clip)
+        } else if screenshots_is_grid(st) {
+            view_emit_screenshots_grid(mut vs, st, rows, lv, selected, scroll_y, glass, actions.open, full_clip)
         } else {
             let grouped = root_groups_pins(lv)
             let (flip_f, flip_moving) = RootRowFlip.eval(mut vs.row_flip, t_ns)

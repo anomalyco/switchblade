@@ -17,7 +17,7 @@ priv fn mode_list(move lv: ListViewport, count: u64) -> Option<ModeListInfo> {
 priv fn app_mode_list_info(st: LauncherState) -> Option<ModeListInfo> {
     if snip_editor_open(st) || template_form_open(st) || script_output_open(st) { return .None }
     match st.mode {
-        ViewMode.Root => { let lv = root_viewport(st); let n = lv.count; mode_list(lv, n) }
+        ViewMode.Root => mode_list(root_viewport(st), root_visible_count(st))
         ViewMode.Widgets => { let n = widget_row_count(st); mode_list(widgets_list_viewport(n), n) }
         ViewMode.Processes => mode_list(root_list_viewport(st.live.proc_indices.len()), st.live.proc_indices.len())
         ViewMode.Clipboard => if st.overlay.paste_deck.open { .None } else { mode_list(clip_list_viewport(st.input.clip_indices.len()), st.input.clip_indices.len()) }
@@ -153,7 +153,7 @@ priv fn app_refresh_root_selection(mut st: LauncherState, host: HostHandle, uri:
     if uri.len() == 0 || st.live.strip_sel is .Some { return () }
     let limit = root_visible_count(st)
     st.selected = if limit == 0 { 0 } else { root_back_find_row(st.rows, limit, uri, false, 0) }
-    st.scroll_y = if limit == 0 { 0.0 } else { root_viewport(st).reveal(st.scroll_y, st.selected) }
+    st.scroll_y = if limit == 0 { 0.0 } else { root_viewport(st).reveal(st.scroll_y, root_viewport_row(st, st.selected)) }
     st.dirty = true
 }
 
@@ -265,7 +265,7 @@ priv fn app_restore_root_action_target(mut st: LauncherState, host: HostHandle, 
                     }
                     st.selected = idx
                     let lv = root_viewport(st)
-                    st.scroll_y = if idx != prev_sel { lv.reveal(st.scroll_y, idx) } else { lv.clamp(st.scroll_y) }
+                    st.scroll_y = if idx != prev_sel { lv.reveal(st.scroll_y, root_viewport_row(st, idx)) } else { lv.clamp(st.scroll_y) }
                 }
                 .None => {
                     app_close_stale_actions(mut st, host)

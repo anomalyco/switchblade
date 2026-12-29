@@ -201,6 +201,8 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                         }
                     } else if focused_compact(st) && (NavStep.for_key(key, mods) is .Some(NavStep.Down | NavStep.PageDown | NavStep.Bottom)) {
                         app_expand_focused_root(mut st)
+                    } else if screenshots_is_grid(st) {
+                        app_step_screenshots_grid(mut st, mut vs, key, mods, now_ns)
                     } else {
                         app_step_list(mut st, mut vs, root_viewport(st), key, mods, now_ns)
                     }

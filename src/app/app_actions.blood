@@ -507,8 +507,11 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                 if row.kind is DisplayRowKind.Stock || row.is_crypto_quote() { push_follow_price(mut out, st.query) }
                 push_pin_moves(mut out, st)
                 od_target = app_open_dialog_augment(st, host, row, mut out)
+                if screenshots_is_active(st) { out.push(act_with_divider(screenshots_view_toggle_action(st.overrides.screenshots_grid))) }
                 out.push(act_make(RowActionKind.OpenWidgets, "Customize Root Widgets", "square.grid.2x2", ""))
                 out
+            } else if screenshots_is_active(st) {
+                [screenshots_view_toggle_action(st.overrides.screenshots_grid)]
             } else {
                 []
             }

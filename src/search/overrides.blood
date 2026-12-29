@@ -189,6 +189,8 @@ pub struct OverrideStore {
     /// Whether the Contacts mode has ever been opened (`CO` flag; zero contact data is persisted).
     pub contacts_opened: bool = false
     pub contacts_opened_set: bool = false
+    /// Last-used Search Screenshots layout (`SG\t1` for grid, omitted for list).
+    pub screenshots_grid: bool = false
     pub ext_off: Vec<str> = []
     /// Settings › Search › Fallback Commands, in order (`FB` rows once changed from Google, GitHub).
     pub fallbacks: Vec<str> = []
