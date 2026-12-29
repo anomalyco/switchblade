@@ -81,6 +81,7 @@ static bool    g_tray_atexit;
 static HWND    g_tray_hwnd;
 static UINT    g_tray_taskbar_msg;
 static bool    g_tray_added;
+static bool    g_tray_hidden;
 static bool    g_tray_v4;
 static uint64_t g_tray_host;
 static bool    g_tray_visible;
@@ -111,6 +112,7 @@ static void tray_remove_icon(HWND hwnd) {
     del.uID = SB_TRAY_UID;
     (void)Shell_NotifyIconW(NIM_DELETE, &del);
     g_tray_added = false;
+    g_tray_hidden = false;
     g_tray_v4 = false;
 }
 
@@ -183,9 +185,59 @@ static void tray_context_menu(HWND hwnd, POINT anchor, bool has_anchor) {
     }
 }
 
+static void tray_ensure_default_icon(HWND hwnd) {
+    UINT dpi = tray_dpi(hwnd);
+    if (g_default_icon && g_default_icon_dpi == dpi) return;
+    int cx = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+    int cy = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
+    if (cx <= 0) cx = 16;
+    if (cy <= 0) cy = 16;
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    HICON loaded = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
+    bool owned = loaded != NULL;
+    if (!loaded) {
+        loaded = (HICON)LoadImageW(NULL, IDI_APPLICATION, IMAGE_ICON, cx, cy,
+                                   LR_DEFAULTCOLOR | LR_SHARED);
+        owned = false;
+    }
+    if (loaded) {
+        if (g_default_icon && g_default_icon_owned) (void)DestroyIcon(g_default_icon);
+        g_default_icon = loaded;
+        g_default_icon_owned = owned;
+        g_default_icon_dpi = dpi;
+    }
+}
+
 // Only the tray thread updates balloon contents and the matching click target.
+// When Show Tray Icon is off, register a temporary NIS_HIDDEN icon so Windows still
+// delivers the notification without showing an icon in the notification area.
 static void tray_balloon(HWND hwnd, const wchar_t *title, const wchar_t *body, const wchar_t *url, bool sound) {
-    if (!hwnd || !g_tray_added || !title || !title[0]) return;
+    if (!hwnd || !title || !title[0]) return;
+    if (!g_tray_added) {
+        tray_ensure_default_icon(hwnd);
+        NOTIFYICONDATAW add;
+        ZeroMemory(&add, sizeof(add));
+        add.cbSize = (DWORD)sizeof(add);
+        add.hWnd = hwnd;
+        add.uID = SB_TRAY_UID;
+        add.uFlags = NIF_MESSAGE | NIF_STATE | NIF_TIP;
+        if (g_default_icon) add.uFlags |= NIF_ICON;
+        add.uCallbackMessage = SBWM_TRAY;
+        add.hIcon = g_default_icon;
+        add.dwState = NIS_HIDDEN;
+        add.dwStateMask = NIS_HIDDEN;
+        lstrcpynW(add.szTip, L"Switchblade", ARRAYSIZE(add.szTip));
+        if (!Shell_NotifyIconW(NIM_ADD, &add)) return;
+        g_tray_added = true;
+        g_tray_hidden = true;
+        NOTIFYICONDATAW ver;
+        ZeroMemory(&ver, sizeof(ver));
+        ver.cbSize = (DWORD)sizeof(ver);
+        ver.hWnd = hwnd;
+        ver.uID = SB_TRAY_UID;
+        ver.uVersion = NOTIFYICON_VERSION_4;
+        g_tray_v4 = Shell_NotifyIconW(NIM_SETVERSION, &ver) != FALSE;
+    }
     NOTIFYICONDATAW nid;
     ZeroMemory(&nid, sizeof(nid));
     nid.cbSize = (DWORD)sizeof(nid);
@@ -193,11 +245,21 @@ static void tray_balloon(HWND hwnd, const wchar_t *title, const wchar_t *body, c
     nid.uID = SB_TRAY_UID;
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = NIIF_INFO | (sound ? 0u : NIIF_NOSOUND);
-    lstrcpynW(nid.szInfoTitle, title, (int)(sizeof(nid.szInfoTitle) / sizeof(wchar_t)));
-    if (body) lstrcpynW(nid.szInfo, body, (int)(sizeof(nid.szInfo) / sizeof(wchar_t)));
+    // Shell_NotifyIconW treats an empty szInfo as removing any active balloon.
+    if (body && body[0]) {
+        lstrcpynW(nid.szInfoTitle, title, ARRAYSIZE(nid.szInfoTitle));
+        lstrcpynW(nid.szInfo, body, ARRAYSIZE(nid.szInfo));
+    } else {
+        lstrcpynW(nid.szInfoTitle, L"Switchblade", ARRAYSIZE(nid.szInfoTitle));
+        lstrcpynW(nid.szInfo, title, ARRAYSIZE(nid.szInfo));
+    }
     g_meeting_link[0] = 0;
-    if (Shell_NotifyIconW(NIM_MODIFY, &nid) && url && wcslen(url) < ARRAYSIZE(g_meeting_link))
-        wcscpy_s(g_meeting_link, ARRAYSIZE(g_meeting_link), url);
+    if (Shell_NotifyIconW(NIM_MODIFY, &nid)) {
+        if (url && wcslen(url) < ARRAYSIZE(g_meeting_link))
+            wcscpy_s(g_meeting_link, ARRAYSIZE(g_meeting_link), url);
+    } else if (g_tray_hidden) {
+        tray_remove_icon(hwnd);
+    }
 }
 
 // Runs on the tray thread only.
@@ -230,27 +292,7 @@ static void tray_apply(void) {
     }
     tip[SB_TIP_MAX] = L'\0';
 
-    UINT dpi = tray_dpi(hwnd);
-    if (!g_default_icon || g_default_icon_dpi != dpi) {
-        int cx = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
-        int cy = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
-        if (cx <= 0) cx = 16;
-        if (cy <= 0) cy = 16;
-        HINSTANCE inst = GetModuleHandleW(NULL);
-        HICON loaded = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
-        bool owned = loaded != NULL;
-        if (!loaded) {
-            loaded = (HICON)LoadImageW(NULL, IDI_APPLICATION, IMAGE_ICON, cx, cy,
-                                       LR_DEFAULTCOLOR | LR_SHARED);
-            owned = false;
-        }
-        if (loaded) {
-            if (g_default_icon && g_default_icon_owned) (void)DestroyIcon(g_default_icon);
-            g_default_icon = loaded;
-            g_default_icon_owned = owned;
-            g_default_icon_dpi = dpi;
-        }
-    }
+    tray_ensure_default_icon(hwnd);
     HICON icon = icon_copy ? icon_copy : g_default_icon;
 
     NOTIFYICONDATAW nid;
@@ -259,10 +301,12 @@ static void tray_apply(void) {
     nid.hWnd = hwnd;
     nid.uID = SB_TRAY_UID;
     // NOTIFYICON_VERSION_4 suppresses the standard szTip tooltip unless NIF_SHOWTIP is set.
-    nid.uFlags = NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+    nid.uFlags = NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP | NIF_STATE;
     if (icon) nid.uFlags |= NIF_ICON;
     nid.uCallbackMessage = SBWM_TRAY;
     nid.hIcon = icon;
+    nid.dwState = 0u;
+    nid.dwStateMask = NIS_HIDDEN;
     memcpy(nid.szTip, tip, sizeof(nid.szTip));
     nid.szTip[SB_TIP_MAX] = L'\0';
 
@@ -270,6 +314,7 @@ static void tray_apply(void) {
         if (!g_tray_added) {
             if (Shell_NotifyIconW(NIM_ADD, &nid)) {
                 g_tray_added = true;
+                g_tray_hidden = false;
                 NOTIFYICONDATAW ver;
                 memset(&ver, 0, sizeof(ver));
                 ver.cbSize = sizeof(ver);
@@ -278,10 +323,10 @@ static void tray_apply(void) {
                 ver.uVersion = NOTIFYICON_VERSION_4;
                 g_tray_v4 = Shell_NotifyIconW(NIM_SETVERSION, &ver) != FALSE;
             }
-        } else {
-            (void)Shell_NotifyIconW(NIM_MODIFY, &nid);
+        } else if (Shell_NotifyIconW(NIM_MODIFY, &nid)) {
+            g_tray_hidden = false;
         }
-    } else if (g_tray_added) {
+    } else if (g_tray_added && !g_tray_hidden) {
         NOTIFYICONDATAW del;
         memset(&del, 0, sizeof(del));
         del.cbSize = sizeof(del);
@@ -289,6 +334,7 @@ static void tray_apply(void) {
         del.uID = SB_TRAY_UID;
         if (Shell_NotifyIconW(NIM_DELETE, &del)) {
             g_tray_added = false;
+            g_tray_hidden = false;
             g_tray_v4 = false;
         }
     }
@@ -307,18 +353,23 @@ static LRESULT CALLBACK tray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         AcquireSRWLockExclusive(&g_tray_mu);
         TrayNotifyText t = g_pending_balloon;
         SecureZeroMemory(&g_pending_balloon, sizeof(g_pending_balloon));
-        bool visible = g_tray_visible;
         ReleaseSRWLockExclusive(&g_tray_mu);
-        if (visible) tray_balloon(hwnd, t.title, t.body, t.url, t.sound);
+        tray_balloon(hwnd, t.title, t.body, t.url, t.sound);
         return 0;
     }
     case SBWM_TRAY: {
         UINT ev = g_tray_v4 ? LOWORD(lp) : (UINT)lp;
-        if (ev == NIN_BALLOONUSERCLICK && g_meeting_link[0]) {
-            ShellExecuteW(NULL, L"open", g_meeting_link, NULL, NULL, SW_SHOWNORMAL);
+        if (ev == NIN_BALLOONUSERCLICK || ev == NIN_BALLOONTIMEOUT || ev == NIN_BALLOONHIDE) {
+            if (ev == NIN_BALLOONUSERCLICK && g_meeting_link[0]) {
+                ShellExecuteW(NULL, L"open", g_meeting_link, NULL, NULL, SW_SHOWNORMAL);
+            }
             g_meeting_link[0] = 0;
-        } else if (ev == NIN_BALLOONTIMEOUT || ev == NIN_BALLOONHIDE) {
-            g_meeting_link[0] = 0;
+            if (g_tray_hidden) {
+                AcquireSRWLockShared(&g_tray_mu);
+                bool keep = g_tray_visible;
+                ReleaseSRWLockShared(&g_tray_mu);
+                if (!keep) tray_remove_icon(hwnd);
+            }
         } else if (g_tray_v4) {
             // Under NOTIFYICON_VERSION_4, WM_LBUTTONUP fires alongside NIN_SELECT and
             // WM_RBUTTONUP fires alongside WM_CONTEXTMENU; handle only the v4 events.
@@ -363,6 +414,7 @@ static LRESULT CALLBACK tray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         if (g_tray_taskbar_msg != 0u && msg == g_tray_taskbar_msg) {
             // Explorer restarted: the shell dropped every tray icon, so add ours again.
             g_tray_added = false;
+            g_tray_hidden = false;
             g_tray_v4 = false;
             tray_apply();
             return 0;
@@ -481,14 +533,10 @@ void switchblade_win_tray_shutdown(void) {
     if (old_sm && old_sm != old_big) (void)DestroyIcon(old_sm);
 }
 
-// Post through the existing tray icon. Respect Show Tray Icon and never create
-// a second icon just to display a notification.
+// Post through the tray icon, registering a temporary NIS_HIDDEN icon when Show Tray Icon
+// is off so notifications still appear without adding a visible tray icon.
 uint64_t switchblade_win_tray_balloon(const wchar_t *title, const wchar_t *body, const wchar_t *url, bool sound) {
-    bool want;
-    AcquireSRWLockShared(&g_tray_mu);
-    want = g_tray_visible;
-    ReleaseSRWLockShared(&g_tray_mu);
-    if (!want || !title || !title[0] || !tray_ensure()) return 0u;
+    if (!title || !title[0] || !tray_ensure()) return 0u;
 
     TrayNotifyText t = { .sound = sound };
     lstrcpynW(t.title, title, ARRAYSIZE(t.title));
