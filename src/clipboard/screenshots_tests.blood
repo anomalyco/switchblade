@@ -44,8 +44,80 @@ test "ScreenshotsState ignores stale sequence responses and preserves recent on 
     assert s.remote.len() == 0 && s.recent.len() == 1
     s.req_seq = 3
     s.in_flight = true
+    s.remote_query = "zebra"
+    s.remote = [screenshot_make_item("/Users/demo/Desktop/invoice.png", "invoice.png", 100, 0, 0, 0, "")]
+    assert !ScreenshotsState.apply_response(mut s, screenshots_parse_tsv("ERR\t2\tunavailable\n"))
+    assert s.in_flight && s.remote.len() == 1
     assert ScreenshotsState.apply_response(mut s, screenshots_parse_tsv("ERR\t3\tunavailable\n"))
-    assert !s.in_flight && !s.unavailable && s.recent.len() == 1
+    assert !s.in_flight && !s.unavailable && s.recent.len() == 1 && s.remote.len() == 0
+}
+
+priv layer ScreenshotLookupErr2: Lookup {
+    fn dict_lookup(query: str) -> str { let _ = query; "" }
+    fn dict_request(host: HostHandle, query: str) -> bool { let _ = host; let _ = query; false }
+    fn dict_read(host: HostHandle) -> str { let _ = host; "" }
+    fn emoji_semantic_init(host: HostHandle, tsv: str) -> bool { let _ = host; let _ = tsv; false }
+    fn emoji_semantic_query(host: HostHandle, query: str) -> str { let _ = host; let _ = query; "" }
+    fn ocr_image(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
+    fn ocr_worker(path: str, join_newline: bool) -> u8 { let _ = path; let _ = join_newline; 1 }
+    fn ocr_drain(host: HostHandle) -> Vec<str> { let _ = host; [] }
+    fn screen_ocr(host: HostHandle) -> bool { let _ = host; false }
+    fn screen_ocr_read(host: HostHandle) -> str { let _ = host; "" }
+    fn screenshots_search(host: HostHandle, seq: u64, query: str) -> bool { let _ = host; let _ = seq; let _ = query; true }
+    fn screenshots_read(host: HostHandle) -> str { let _ = host; "ERR\t2\tunavailable\n" }
+}
+
+test "Search Screenshots discards prior remote hits on dispatch, Spotlight error, and rejected search" {
+    let host = HostHandle { raw: 1 }
+    let st = test_launcher(ViewMode.Root, false)
+    st.platform = Platform.MacOS
+    st.scope = SearchScope.Files
+    st.screenshots = ScreenshotsState { active: true, loaded_recent: true }
+
+    provide { ScreenshotLookupErr2 } {
+        app_set_query_plain(mut st, "invoice")
+        app_screenshots_dispatch(mut st, host, "invoice")
+        assert ScreenshotsState.apply_response(mut st.screenshots, screenshots_parse_tsv("OK\t1\tsearch\t1\nR\t100\t0\t0\t0\tinvoice.png\t/fixtures/invoice.png\n"))
+        app_rebuild_screenshot_rows(mut st, host, 100, 1)
+        assert st.rows.len() == 1 && st.rows[0].title == "invoice.png"
+
+        // Empty recent list: failed Spotlight search for "zebra" must not resurrect "invoice.png".
+        app_set_query_plain(mut st, "zebra")
+        app_rebuild_screenshot_rows(mut st, host, 100, 2)
+        assert st.rows.len() == 0
+        app_screenshots_tick(mut st, host, 100, 200_000_000)
+        assert !st.screenshots.in_flight && st.screenshots.remote_query == "zebra" && st.screenshots.remote.len() == 0
+        assert st.rows.len() == 0
+
+        // A later successful search shows its own hits, and dispatching a new query clears remote immediately.
+        app_set_query_plain(mut st, "alpha")
+        app_screenshots_dispatch(mut st, host, "alpha")
+        assert ScreenshotsState.apply_response(mut st.screenshots, screenshots_parse_tsv("OK\t3\tsearch\t1\nR\t120\t0\t0\t0\talpha.png\t/fixtures/alpha.png\n"))
+        app_rebuild_screenshot_rows(mut st, host, 130, 300_000_000)
+        assert st.rows.len() == 1 && st.rows[0].title == "alpha.png"
+
+        st.screenshots.recent = [screenshot_make_item("/fixtures/beta-local.png", "beta-local.png", 140, 0, 0, 0, "")]
+        app_set_query_plain(mut st, "beta")
+        app_screenshots_dispatch(mut st, host, "beta")
+        assert st.screenshots.in_flight && st.screenshots.remote.len() == 0
+        app_rebuild_screenshot_rows(mut st, host, 150, 400_000_000)
+        assert st.rows.len() == 1 && st.rows[0].title == "beta-local.png" && st.rows[0].kind_label == "Screenshot"
+        assert ScreenshotsState.apply_response(mut st.screenshots, screenshots_parse_tsv("ERR\t4\tunavailable\n"))
+        app_rebuild_screenshot_rows(mut st, host, 150, 400_000_001)
+        assert st.rows.len() == 1 && st.rows[0].title == "beta-local.png"
+    }
+
+    // Synchronous dispatch rejection also clears prior remote hits and marks the view dirty.
+    provide { AppTest } {
+        st.screenshots.remote_query = "beta"
+        st.screenshots.remote = [screenshot_make_item("/fixtures/beta-old.png", "beta-old.png", 160, 0, 0, 0, "")]
+        app_set_query_plain(mut st, "gamma")
+        app_rebuild_screenshot_rows(mut st, host, 170, 500_000_000)
+        st.dirty = false
+        app_screenshots_tick(mut st, host, 170, 700_000_000)
+        assert !st.screenshots.in_flight && st.screenshots.remote_query == "gamma" && st.screenshots.remote.len() == 0
+        assert st.rows.len() == 0 && st.dirty
+    }
 }
 
 test "screenshots_build_rows merges name matches ahead of deduplicated Spotlight text hits" {

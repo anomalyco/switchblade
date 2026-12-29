@@ -281,3 +281,84 @@ test "Paste Deck shortcut opens from the Clipboard list and hides on the second 
         }
     }
 }
+
+test "hotkey_toggle_visibility defaults to false and omits HV from TSV when off" {
+    let o = OverrideStore.new()
+    assert !o.hotkey_toggle_visibility
+    assert !OverrideStore.encode_tsv(o).contains("HV\t")
+
+    o.hotkey_toggle_visibility = true
+    let enc = OverrideStore.encode_tsv(o)
+    assert enc.contains("HV\t1\n")
+    assert OverrideStore.decode_tsv(enc).hotkey_toggle_visibility
+
+    o.hotkey_toggle_visibility = false
+    let enc_off = OverrideStore.encode_tsv(o)
+    assert !enc_off.contains("HV\t")
+    assert !OverrideStore.decode_tsv("# switchblade-overrides v2\nHV\t0\n").hotkey_toggle_visibility
+}
+
+test "app hotkey toggle visibility hides a frontmost macOS app only when enabled and panel is hidden" {
+    provide { std.sys.Host, std.os.Libc, WindowsSimStore, AppsSimStore, AppTest } {
+        provide { Windows.Sim, Apps.Sim } {
+            let tmp = std.os.temp_dir("/tmp", "sb_hk_vis")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let app_path = "$tmp/Demo.app"
+            std.sys.Fs.write(app_path, [])?
+            let key = "app:$app_path"
+
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.MacOS
+            st.visible = false
+            st.overrides.hotkeys = []
+            OverrideStore.set_hotkey(mut st.overrides, key, 1, MOD_ALT, "⌥S")
+            let ev = ui.HostEvent { kind: 11, mods: 0, a: HOTKEY_CUSTOM_BASE.to_i32(), b: 0, t_ns: 100 }
+
+            // Off (default): always opens and records usage, never calls hide_frontmost_app.
+            app_dispatch_event(mut st, mut vs, host, ev, 100)
+            assert WindowsSimControl.ops().len() == 0
+            assert AppsSimControl.opened_urls() == [app_path.clone()]
+            assert UsageStore.has_item(st.catalog.usage, key)
+
+            // On, panel hidden, app is frontmost with a visible window: hides without opening or recording usage.
+            UsageStore.reset_all(mut st.catalog.usage)
+            st.overrides.hotkey_toggle_visibility = true
+            app_dispatch_event(mut st, mut vs, host, ev, 200)
+            assert WindowsSimControl.ops() == ["hide_front:$app_path"]
+            assert AppsSimControl.opened_urls().len() == 1
+            assert !UsageStore.has_item(st.catalog.usage, key)
+
+            // On, panel hidden, app is not frontmost or has no visible window: falls back to opening and records usage.
+            WindowsSimControl.set_fail_ops(true)
+            app_dispatch_event(mut st, mut vs, host, ev, 300)
+            assert AppsSimControl.opened_urls().len() == 2
+            assert UsageStore.has_item(st.catalog.usage, key)
+            WindowsSimControl.set_fail_ops(false)
+
+            // On, panel visible: hides Switchblade and opens the app instead of hiding the app.
+            st.visible = true
+            app_dispatch_event(mut st, mut vs, host, ev, 400)
+            assert !st.visible
+            assert WindowsSimControl.ops().len() == 1
+            assert AppsSimControl.opened_urls().len() == 3
+
+            // On, non-macOS: never calls hide_frontmost_app and opens as usual.
+            st.platform = Platform.Windows
+            app_dispatch_event(mut st, mut vs, host, ev, 500)
+            st.platform = Platform.Linux
+            app_dispatch_event(mut st, mut vs, host, ev, 600)
+            assert WindowsSimControl.ops().len() == 1
+            assert AppsSimControl.opened_urls().len() == 5
+
+            // On, URL-scheme target: never calls hide_frontmost_app and opens the URL.
+            st.platform = Platform.MacOS
+            OverrideStore.set_hotkey(mut st.overrides, "app:https://example.com", 2, MOD_ALT, "⌥D")
+            let url_ev = ui.HostEvent { kind: 11, mods: 0, a: (HOTKEY_CUSTOM_BASE + 1).to_i32(), b: 0, t_ns: 700 }
+            app_dispatch_event(mut st, mut vs, host, url_ev, 700)
+            assert WindowsSimControl.ops().len() == 1
+            assert AppsSimControl.opened_urls().len() == 6
+        }
+    }
+}

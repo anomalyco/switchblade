@@ -133,6 +133,8 @@ pub struct OverrideStore {
     pub cmd_tab_switcher_set: bool = false
     /// Hyperkey: a key held as ⌃⌥⌘ (`HK` row once changed from the defaults).
     pub hyperkey: HyperkeyConfig = HyperkeyConfig {}
+    /// Hide the frontmost app when pressing its global hotkey again (`HV` row only when true).
+    pub hotkey_toggle_visibility: bool = false
     /// Window Gaps preset (0 / 4 / 8 / 12 / 16 / 24 pt) for window management tiling.
     pub window_gaps_pt: u64 = 0
     /// Keep the panel out of screen shares and recordings (`NSWindowSharingNone`).

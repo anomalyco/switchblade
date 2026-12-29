@@ -29,8 +29,8 @@ priv fn root_copy_secret_haptic(mut st: LauncherState, host: HostHandle, text: s
     }
 }
 
-/// Resolve the text copied by `Copy Name`: the path basename (handling `/` and `\`) for file,
-/// folder, and direct-path rows, and the row's display title for apps and everything else.
+/// Resolve the text copied by `Copy Name`: the path basename (treating `\` as a separator only on
+/// Windows) for file, folder, and direct-path rows, and the row's display title for everything else.
 priv fn root_copy_name_value(st: LauncherState, row_idx: u64) -> str {
     let row = st.rows[row_idx]
     let is_direct_path = (row.kind is DisplayRowKind.Command) && row.uri_key == DIRECT_PATH_URI_KEY
@@ -42,7 +42,7 @@ priv fn root_copy_name_value(st: LauncherState, row_idx: u64) -> str {
     }
     if is_fs_entry || is_direct_path {
         let raw_path = if is_fs_entry { root_entry_path(st.idx, row) } else { row.copy_text.clone() }
-        let base = path_basename(raw_path)
+        let base = path_basename(raw_path, st.platform)
         if base.len() > 0 { return base }
     }
     row.title.clone()

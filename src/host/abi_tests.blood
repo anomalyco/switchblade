@@ -320,6 +320,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_APP_OP_TRACK_QUIT", code: switchblade_host.APP_OP_TRACK_QUIT.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_TRACK_FORCE_QUIT", code: switchblade_host.APP_OP_TRACK_FORCE_QUIT.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_QUIT_STATUS", code: switchblade_host.APP_OP_QUIT_STATUS.to_i32() },
+            AbiCode { name: "SWITCHBLADE_APP_OP_HIDE_IF_FRONTMOST", code: switchblade_host.APP_OP_HIDE_IF_FRONTMOST.to_i32() },
             AbiCode { name: "SWITCHBLADE_SYS_OP_KEEP_AWAKE_STATUS", code: switchblade_host.SYS_OP_KEEP_AWAKE_STATUS.to_i32() },
             AbiCode { name: "SWITCHBLADE_SYS_OP_KEEP_AWAKE_TOGGLE", code: switchblade_host.SYS_OP_KEEP_AWAKE_TOGGLE.to_i32() },
             AbiCode { name: "SWITCHBLADE_SYS_OP_HIDDEN_FILES_STATUS", code: switchblade_host.SYS_OP_HIDDEN_FILES_STATUS.to_i32() },
