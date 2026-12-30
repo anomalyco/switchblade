@@ -10,6 +10,11 @@
 extern "C" {
 #endif
 
+// HostEvent.mods bit set on held-key auto-repeat (matches macOS and Windows).
+#ifndef UI_MOD_REPEAT
+#define UI_MOD_REPEAT 16u
+#endif
+
 #define GUI2_LINUX_GLYPH_ATLAS_DIM 2048u
 #define GUI2_LINUX_ICON_ATLAS_DIM  2048u
 #define GUI2_QUAD_FROST            16u

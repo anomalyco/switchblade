@@ -154,36 +154,36 @@ static void test_xkb_push_keycode_and_recorder_mods(struct xkb_context *ctx) {
 
     // Normal mode: Ctrl+Alt+K -> a='k', b=40 (Carbon k), mods=CMD|OPT.
     g_nev = 0;
-    sb_sh_push_xkb_key(&s, KC(KEY_K), UI_MOD_CTRL | UI_MOD_OPT, true);
+    sb_sh_push_xkb_key(&s, KC(KEY_K), UI_MOD_CTRL | UI_MOD_OPT, true, false);
     assert(g_nev == 1 && g_evs[0].kind == GUI2_EV_KEY);
     assert(g_evs[0].a == 'k' && g_evs[0].b == 40 && g_evs[0].mods == (UI_MOD_CMD | UI_MOD_OPT));
 
     // Ctrl+Tab carries b=48 (not 0/'a'), so the recorder marks it Unsupported.
     g_nev = 0;
-    sb_sh_push_xkb_key(&s, KC(KEY_TAB), UI_MOD_CTRL, true);
+    sb_sh_push_xkb_key(&s, KC(KEY_TAB), UI_MOD_CTRL, true, false);
     assert(g_nev == 1 && g_evs[0].a == 9 && g_evs[0].b == 48);
 
     // Alt+Space -> b=49, F5 -> b=96.
     g_nev = 0;
-    sb_sh_push_xkb_key(&s, KC(KEY_SPACE), UI_MOD_OPT, true);
+    sb_sh_push_xkb_key(&s, KC(KEY_SPACE), UI_MOD_OPT, true, false);
     assert(g_nev == 1 && g_evs[0].a == 32 && g_evs[0].b == 49);
     g_nev = 0;
-    sb_sh_push_xkb_key(&s, KC(KEY_F5), 0u, true);
+    sb_sh_push_xkb_key(&s, KC(KEY_F5), 0u, true, false);
     assert(g_nev == 1 && g_evs[0].b == 96);
 
     // Ctrl+Shift+= (sym=plus) falls back to level-0 '=' -> b=24.
     xkb_state_update_mask(s.xkb_st, XCB_MOD_MASK_SHIFT | XCB_MOD_MASK_CONTROL, 0, 0, 0, 0, 0);
     g_nev = 0;
-    sb_sh_push_xkb_key(&s, KC(KEY_EQUAL), UI_MOD_CTRL | UI_MOD_SHIFT, true);
+    sb_sh_push_xkb_key(&s, KC(KEY_EQUAL), UI_MOD_CTRL | UI_MOD_SHIFT, true, false);
     assert(g_nev == 1 && g_evs[0].b == 24);
     xkb_state_update_mask(s.xkb_st, 0, 0, 0, 0, 0, 0);
 
     // Recorder mode distinguishes Ctrl+K, Super+K, and Ctrl+Super+K.
     s.hk_recording = true;
     g_nev = 0;
-    sb_sh_push_xkb_key(&s, KC(KEY_K), UI_MOD_CTRL, true);
-    sb_sh_push_xkb_key(&s, KC(KEY_K), UI_MOD_CMD, true);
-    sb_sh_push_xkb_key(&s, KC(KEY_K), UI_MOD_CMD | UI_MOD_CTRL, true);
+    sb_sh_push_xkb_key(&s, KC(KEY_K), UI_MOD_CTRL, true, false);
+    sb_sh_push_xkb_key(&s, KC(KEY_K), UI_MOD_CMD, true, false);
+    sb_sh_push_xkb_key(&s, KC(KEY_K), UI_MOD_CMD | UI_MOD_CTRL, true, false);
     assert(g_nev == 3);
     assert(g_evs[0].mods == UI_MOD_CMD);
     assert(g_evs[1].mods == UI_MOD_CTRL);
