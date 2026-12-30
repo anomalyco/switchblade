@@ -29,6 +29,24 @@ priv fn app_snippet_preview_ctx(st: LauncherState, now_s: i64) -> SnippetExpandC
 }
 
 priv const SNIPPET_HUD_TOAST_MS: u64 = 2400
+/// Maximum expanded UTF-8 bytes accepted by native global auto-expansion.
+/// macOS pastes via the pasteboard (256 KiB clipboard + 16 KiB template); Windows types via SendInput (16 KiB).
+priv const SNIPPET_AUTOEXPAND_MAX_MAC: u64 = CLIP_MAX_BYTES + 16_384
+priv const SNIPPET_AUTOEXPAND_MAX_WIN: u64 = 16_384
+
+priv fn snippet_auto_expand_max_bytes(platform: Platform) -> u64 {
+    if platform.is_windows() { SNIPPET_AUTOEXPAND_MAX_WIN } else { SNIPPET_AUTOEXPAND_MAX_MAC }
+}
+
+priv fn snippet_auto_expand_toast(platform: Platform, applied: bool, text_len: u64, clip_truncated: bool) -> str {
+    if applied {
+        if clip_truncated { "Clipboard trimmed to 256 KB" } else { "" }
+    } else if text_len > snippet_auto_expand_max_bytes(platform) {
+        "Snippet too long to auto-expand"
+    } else {
+        ""
+    }
+}
 
 priv fn snippet_clip_toast(base: str, truncated: bool) -> str {
     if truncated { "$base (clipboard trimmed to 256 KB)" } else { base.clone() }
@@ -107,9 +125,11 @@ priv fn app_poll_snippet_candidate(mut st: LauncherState, host: HostHandle) need
         if n == 0 { return }
         let payload = host_bytes_to_str(buf, n, false)
         if app_expand_pending_snippet(mut st, host, payload) is .Some(exp) {
-            let _ = host_snippets_apply(host, exp.text, exp.cursor_back)
-            if snippet_uses_clipboard(payload) && st.catalog.snippet_clip_truncated {
-                Notify.hud_toast(host, "Clipboard trimmed to 256 KB", SNIPPET_HUD_TOAST_MS)
+            let applied = host_snippets_apply(host, exp.text, exp.cursor_back)
+            let trimmed = snippet_uses_clipboard(payload) && st.catalog.snippet_clip_truncated
+            let msg = snippet_auto_expand_toast(st.platform, applied, exp.text.len(), trimmed)
+            if msg.len() > 0 {
+                Notify.hud_toast(host, msg, SNIPPET_HUD_TOAST_MS)
             }
         }
     }
@@ -370,7 +390,7 @@ priv fn app_launch_script_req(mut st: LauncherState, mut vs: LauncherViewState, 
     let is_path_cmd = sc.is_path_cmd
     let cwd = script_expand_cwd(sc.cwd, st_user_home(st))
     let sel = app_script_selection(st)
-    let launch_query = st.query.clone()
+    let launch_query = if root_has_staged_script(st) { "" } else { st.query.clone() }
     let first_arg = if args.len() == 1 { args[0].clone() } else { "" }
     if root_has_staged_script(st) {
         app_clear_staged_root_args(mut st)

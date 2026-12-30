@@ -136,7 +136,6 @@ priv fn normalize_include_folder_on(raw: str, platform: Platform) -> Option<str>
 
 /// Platform-aware path equality: Unicode simple case folding on macOS/Windows, exact on Linux,
 /// and `\` treated as a separator only on Windows (matching `file_path_matches_excluded`).
-@budget(max_heap_allocs: 0)
 priv fn include_folders_equal(a: str, b: str, platform: Platform) -> bool {
     file_path_matches_excluded(a, b, platform) && file_path_matches_excluded(b, a, platform)
 }

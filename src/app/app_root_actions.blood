@@ -49,7 +49,8 @@ priv fn root_copy_name_value(st: LauncherState, row_idx: u64) -> str {
 }
 
 priv fn app_record_and_hide(mut st: LauncherState, host: HostHandle, uri: str, reset_root: bool) needs { AppServices, std.sys.Clock } {
-    UsageStore.record_launch(mut st.catalog.usage, uri, st.query, now_epoch_s())
+    let learn_q = if st.input.active_arg is .Some { "" } else { st.query.clone() }
+    UsageStore.record_launch(mut st.catalog.usage, uri, learn_q, now_epoch_s())
     if reset_root { st.panel.reset_to_root_on_show = true }
     app_hide(mut st, host)
     save_usage_store(st.home, st.catalog.usage)

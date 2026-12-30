@@ -470,3 +470,122 @@ test "online GIF download-then-copy, cancel on Esc, Copy Link, and Save to Libra
         assert st.live.gif.items.len() == 1
     } }
 }
+
+test "online GIF search retries after a failed load on re-enter or filter switch, not after success" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let tmp = "${std.sys.temp_dir()}/sb-gif-retry-${std.sys.Process.pid()}"
+        let _ = (try std.sys.Fs.remove_tree(tmp)).ok()
+        defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
+        let home = resolve_store_home(tmp, "$tmp/sb")
+        std.sys.Fs.make_dir_all(host_config_path(home, "gifs"))?
+        std.sys.Fs.write(host_config_path(home, GIF_CONFIG_FILE), std.bytes.of_str("provider\tklipy\nklipy_key\t$GIF_TEST_KEY\n"))?
+
+        let host = HostHandle { raw: 1 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.home = home.clone()
+        st.rt.user_home = tmp.clone()
+        st.visible = true
+
+        app_enter_mode(mut st, mut vs, host, ViewMode.Gif)
+        app_gif_tick(mut st)
+        app_gif_set_filter(mut st, host, GifFilter.Online)
+        app_gif_online_tick(mut st, host, 1_000_000_000)
+        assert HttpSimControl.requests().len() == 1
+        HttpSimControl.push_event(sim_http_err(HttpSimControl.requests()[0].req_id, "offline"), false)
+        app_http_on_ready(mut st, mut vs, host, 2_000_000_000)
+        assert gif_empty_state(st.live.gif).headline == "Online search failed"
+
+        // Staying on the failed tab does not hammer the provider on the next tick.
+        app_gif_online_tick(mut st, host, 3_000_000_000)
+        assert HttpSimControl.requests().len() == 1
+
+        // Switching to Library and back to Online retries instead of caching an empty result.
+        app_gif_set_filter(mut st, host, GifFilter.Library)
+        app_gif_online_tick(mut st, host, 4_000_000_000)
+        app_gif_set_filter(mut st, host, GifFilter.Online)
+        app_gif_online_tick(mut st, host, 5_000_000_000)
+        assert HttpSimControl.requests().len() == 2
+        HttpSimControl.push_event(sim_http_err(HttpSimControl.requests()[1].req_id, "offline"), false)
+        app_http_on_ready(mut st, mut vs, host, 6_000_000_000)
+        assert gif_empty_state(st.live.gif).headline == "Online search failed"
+
+        // Leaving GIFs and reopening retries the failed load.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        app_enter_mode(mut st, mut vs, host, ViewMode.Gif)
+        app_gif_tick(mut st)
+        app_gif_online_tick(mut st, host, 600_000_000_000)
+        assert st.live.gif.filter is GifFilter.Online
+        assert HttpSimControl.requests().len() == 3
+
+        // A successful load stays cached across leave and re-enter.
+        HttpSimControl.push_event(sim_http_resp(HttpSimControl.requests()[2].req_id, 200, "{\"result\":true,\"data\":{\"data\":[]}}", 0), false)
+        app_http_on_ready(mut st, mut vs, host, 601_000_000_000)
+        assert gif_empty_state(st.live.gif).headline == "No matching GIFs"
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        app_enter_mode(mut st, mut vs, host, ViewMode.Gif)
+        app_gif_tick(mut st)
+        app_gif_online_tick(mut st, host, 602_000_000_000)
+        assert HttpSimControl.requests().len() == 3
+    } }
+}
+
+test "online GIF search clears stale debounce and in-flight request when typing is undone" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let tmp = "${std.sys.temp_dir()}/sb-gif-undo-${std.sys.Process.pid()}"
+        let _ = (try std.sys.Fs.remove_tree(tmp)).ok()
+        defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
+        let home = resolve_store_home(tmp, "$tmp/sb")
+        std.sys.Fs.make_dir_all(host_config_path(home, "gifs"))?
+        std.sys.Fs.write(host_config_path(home, GIF_CONFIG_FILE), std.bytes.of_str("provider\tklipy\nklipy_key\t$GIF_TEST_KEY\n"))?
+
+        let host = HostHandle { raw: 1 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Gif, false)
+        st.home = home.clone()
+        st.rt.user_home = tmp.clone()
+        st.visible = true
+        app_gif_tick(mut st)
+        let ms: u64 = 1_000_000
+
+        st.query = "zzz"
+        app_gif_set_filter(mut st, host, GifFilter.Online)
+        app_gif_on_query(mut st, host)
+        app_gif_online_tick(mut st, host, 1000 * ms)
+        app_gif_online_tick(mut st, host, 1000 * ms + GIF_ONLINE_DEBOUNCE_NS)
+        assert HttpSimControl.requests().len() == 1
+        HttpSimControl.push_event(sim_http_resp(HttpSimControl.requests()[0].req_id, 200, "{\"result\":true,\"data\":{\"data\":[]}}", 0), false)
+        app_http_on_ready(mut st, mut vs, host, 1500 * ms)
+        assert gif_empty_state(st.live.gif).headline == "No matching GIFs"
+
+        // Type an extra letter and delete it before the debounce fires.
+        st.query = "zzzz"
+        app_gif_on_query(mut st, host)
+        app_gif_online_tick(mut st, host, 2000 * ms)
+        assert st.live.gif.online.due_ns > 0
+        st.query = "zzz"
+        app_gif_on_query(mut st, host)
+        st.dirty = false
+        app_gif_online_tick(mut st, host, 2100 * ms)
+        assert st.live.gif.online.due_ns == 0 && st.dirty
+        app_gif_online_tick(mut st, host, 60_000 * ms)
+        assert gif_empty_state(st.live.gif).headline == "No matching GIFs"
+        assert gif_anim_wait_ms(st, 60_000, 60_000 * ms) == 60_000
+        assert HttpSimControl.requests().len() == 1
+
+        // Type an extra letter, let its request start, then delete back to the cached query.
+        st.query = "zzzz"
+        app_gif_on_query(mut st, host)
+        app_gif_online_tick(mut st, host, 61_000 * ms)
+        app_gif_online_tick(mut st, host, 61_000 * ms + GIF_ONLINE_DEBOUNCE_NS)
+        assert HttpSimControl.requests().len() == 2
+        let stale_id = HttpSimControl.requests()[1].req_id
+        st.query = "zzz"
+        app_gif_on_query(mut st, host)
+        app_gif_online_tick(mut st, host, 62_000 * ms)
+        assert sim_http_has_id(HttpSimControl.cancelled_ids(), stale_id)
+        assert !st.live.gif.online.loading && st.live.gif.online.due_ns == 0
+        assert gif_empty_state(st.live.gif).headline == "No matching GIFs"
+        assert gif_anim_wait_ms(st, 60_000, 62_000 * ms) == 60_000
+    } }
+}

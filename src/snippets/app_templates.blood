@@ -193,7 +193,8 @@ priv fn app_template_form_submit(mut st: LauncherState, mut vs: LauncherViewStat
                 host_haptic(host, HapticKind.Alignment)
             } else {
                 let was_staged = root_has_staged_ql(st)
-                UsageStore.record_launch(mut st.catalog.usage, quicklink_key(ql), st.query, now_epoch_s())
+                let learn_q = if was_staged { "" } else { st.query.clone() }
+                UsageStore.record_launch(mut st.catalog.usage, quicklink_key(ql), learn_q, now_epoch_s())
                 app_clear_staged_root_args(mut st)
                 if st.is_live() {
                     save_usage_store(st.home, st.catalog.usage)

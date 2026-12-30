@@ -278,3 +278,73 @@ test "thematic breaks with spaces or tabs are rules, not bullets" {
     assert md_block("- - - a") == MdBlock.Bullet { level: 0, text: "- - a" }
     assert md_block("--") == MdBlock.Para { text: "--" }
 }
+
+test "numbered list items start after their marker for multi-digit numbers (#990)" {
+    let st = cmd_t_answer("9. nine\n10. ten\n20. twenty\n100. hundred")
+    ChatState.follow(mut st, chat_viewport_h(st))
+    let vs = LauncherViewState.new()
+    provide { TextMeasure.Proportional } {
+        let _ = render_chat_view(mut vs, st, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, vt_full())
+        for (number, item) in [("9.", "nine"), ("10.", "ten"), ("20.", "twenty"), ("100.", "hundred")] {
+            let n = vt_find_run(vs, number) ?? { assert false; return () }
+            let t = vt_find_run(vs, item) ?? { assert false; return () }
+            let number_right = vt_rect(n.rect).x + view_text_w(number, vt_size(n), 0)
+            let text_left = vt_rect(t.rect).x
+            assert number_right < text_left
+            if number == "9." {
+                assert text_left == CHAT_PAD_X + CHAT_LIST_X + CHAT_LIST_NUM_W
+            }
+        }
+    }
+}
+
+priv fn cmd_t_rows_and_right(md: str) -> (u64, f32, bool) {
+    let st = cmd_t_answer(md)
+    let rows: u64 = 0
+    let right: f32 = 0.0
+    let spans_ok = true
+    for line in st.lines {
+        if line.is_user_header || line.is_fence_header || line.spans.len() == 0 { continue }
+        rows += 1
+        for sp in line.spans {
+            right = std.num.max(right, sp.x_pt + sp.w_pt)
+            if sp.text.len() > CHAT_MAX_SPAN_BYTES { spans_ok = false }
+        }
+    }
+    (rows, right, spans_ok)
+}
+
+test "long CJK code block lines wrap inside the answer column (#993)" {
+    let ascii = std.text.repeat("abcdefgh ", 20)
+    let (a_rows, a_right, a_ok) = cmd_t_rows_and_right("```\n$ascii\n```")
+    assert a_rows == 2 && a_right <= CHAT_CONTENT_W && a_ok
+
+    let wide = std.text.repeat("漢字", 40)
+    let (w_rows, w_right, w_ok) = cmd_t_rows_and_right("```\n$wide\n```")
+    assert w_rows >= 2 && w_right <= CHAT_CONTENT_W - CHAT_FENCE_PAD_X && w_ok
+
+    let (p_rows, p_right, p_ok) = cmd_t_rows_and_right(wide)
+    assert p_rows == 2 && p_right <= CHAT_CONTENT_W && p_ok
+}
+
+test "Chinese and Japanese paragraphs fill the answer column before wrapping (#999)" {
+    for md in [
+        "The quick brown fox jumps over the lazy dog and runs through the quiet forest until it reaches the river, where it stops to drink and rest in the shade before it sets off again toward the hills on the far side of the valley.",
+        "敏捷的棕色狐狸跳过了那只懒狗，然后穿过安静的森林一直跑到河边，在那里停下来喝水，并在树荫下休息了一会儿，接着又朝山谷另一边的小山出发，直到太阳落山之前才终于回到自己的家里。",
+        "素早い茶色の狐はのろまな犬を飛び越え、静かな森を抜けて川まで走り、そこで立ち止まって水を飲み、木陰で少し休んでから、谷の向こう側にある丘へ向かって再び走り出しました。",
+    ] {
+        let st = cmd_t_answer(md)
+        let ends: Vec<f32> = []
+        for line in st.lines {
+            if line.is_user_header || line.spans.len() == 0 { continue }
+            for sp in line.spans { assert sp.text.len() <= CHAT_MAX_SPAN_BYTES }
+            let last = line.spans[line.spans.len() - 1]
+            ends.push(last.x_pt + last.w_pt)
+        }
+        assert ends.len() >= 2
+        for i in 0..ends.len() {
+            assert ends[i] <= CHAT_CONTENT_W
+            if i + 1 < ends.len() { assert ends[i] >= CHAT_CONTENT_W * 0.8 }
+        }
+    }
+}
