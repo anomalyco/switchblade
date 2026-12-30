@@ -83,12 +83,44 @@ static void storage_cache_invalidate_path(NSString *path) {
     pthread_mutex_unlock(&storage_cache_mu);
 }
 
+static bool storage_path_is_trash(const char *p) {
+    for (const char *s = p; s && *s; ) {
+        while (*s == '/') s++;
+        const char *e = strchr(s, '/');
+        size_t n = e ? (size_t)(e - s) : strlen(s);
+        if ((n == 6 && !memcmp(s, ".Trash", 6)) || (n == 8 && !memcmp(s, ".Trashes", 8)))
+            return true;
+        if (!e) break;
+        s = e + 1;
+    }
+    return false;
+}
+
 static void storage_cache_invalidate_trash(NSArray<NSString *> *records, NSString *mask) {
+    bool moved = false;
     for (NSUInteger i = 0; i < mask.length && i < records.count; i++) {
         if ([mask characterAtIndex:i] != '1') continue;
+        moved = true;
         NSArray<NSString *> *f = [records[i] componentsSeparatedByString:@"\t"];
         if (f.count == 4) storage_cache_invalidate_path(f[3]);
     }
+    if (!moved) return;
+    // Also drop cached Trash folders (and their ancestors) so a subsequent
+    // ancestor scan does not splice a pre-move Trash total and lose the bytes.
+    NSString *home = NSHomeDirectory();
+    if (home.length) storage_cache_invalidate_path([home stringByAppendingPathComponent:@".Trash"]);
+    NSMutableArray<NSString *> *trash_paths = [NSMutableArray array];
+    pthread_mutex_lock(&storage_cache_mu);
+    for (size_t i = 0; i < STORAGE_SPLICE_CAP; i++) {
+        StorageCacheSlot *sl = &storage_cache_slots[i];
+        if (sl->used && storage_path_is_trash(sl->local_path)) {
+            NSString *p = [NSString stringWithUTF8String:sl->local_path];
+            if (p) [trash_paths addObject:p];
+            else storage_cache_slot_clear(sl);
+        }
+    }
+    pthread_mutex_unlock(&storage_cache_mu);
+    for (NSString *p in trash_paths) storage_cache_invalidate_path(p);
 }
 
 // Takes ownership of `inodes` (always freed on rejection or eviction).

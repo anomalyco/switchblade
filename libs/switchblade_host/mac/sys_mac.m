@@ -122,54 +122,7 @@ static uint32_t compute_delta_cpu_x10(pid_t pid, uint64_t cur_cpu_ns, uint64_t n
     return 0u;
 }
 
-#define PROC_PORT_CACHE_CAP 2048u
-typedef struct {
-    pid_t    pid;
-    uint64_t start_sec;
-    uint64_t cached_ns;
-    uint16_t port;
-    bool     used;
-} ProcPortCache;
-static ProcPortCache g_port_cache[PROC_PORT_CACHE_CAP];
-
-static uint16_t find_listening_tcp_port(pid_t pid, uint64_t start_sec, uint64_t now_ns) {
-    uint32_t slot = ((uint32_t)pid * 2654435761u) & (PROC_PORT_CACHE_CAP - 1u);
-    ProcPortCache *ce = &g_port_cache[slot];
-    if (ce->used && ce->pid == pid && ce->start_sec == start_sec &&
-        now_ns >= ce->cached_ns && (now_ns - ce->cached_ns) < 5000000000uLL) {
-        return ce->port;
-    }
-    int buf_sz = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
-    if (buf_sz <= 0 || buf_sz > 256 * 1024) return 0;
-    struct proc_fdinfo *fds = (struct proc_fdinfo *)malloc((size_t)buf_sz);
-    if (!fds) return 0;
-    int actual = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, buf_sz);
-    uint16_t found_port = 0;
-    if (actual > 0) {
-        int count = actual / (int)sizeof(struct proc_fdinfo);
-        for (int i = 0; i < count; i++) {
-            if (fds[i].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
-            struct socket_fdinfo si;
-            int sr = proc_pidfdinfo(pid, fds[i].proc_fd, PROC_PIDFDSOCKETINFO, &si, (int)sizeof(si));
-            if (sr != (int)sizeof(si)) continue;
-            if (si.psi.soi_kind == SOCKINFO_TCP &&
-                si.psi.soi_proto.pri_tcp.tcpsi_state == TSI_S_LISTEN) {
-                uint16_t port = (uint16_t)ntohs((uint16_t)si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport);
-                if (port > 0) {
-                    found_port = port;
-                    break;
-                }
-            }
-        }
-    }
-    free(fds);
-    ce->pid = pid;
-    ce->start_sec = start_sec;
-    ce->cached_ns = now_ns;
-    ce->port = found_port;
-    ce->used = true;
-    return found_port;
-}
+#include "sys_ports_mac.h"
 
 uint64_t switchblade_mac_list_processes(uint64_t host, uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0) return 0;
@@ -235,14 +188,16 @@ uint64_t switchblade_mac_list_processes(uint64_t host, uint8_t *buf, uint64_t ca
             next_samples[next_count].wall_ns = now_wall_ns;
             next_count++;
         }
-        uint16_t port = find_listening_tcp_port(pid, (uint64_t)tai.pbsd.pbi_start_tvsec, now_wall_ns);
+        char ports_buf[PROC_PORTS_PER_PID * 6u + 1u];
+        find_listening_tcp_ports(pid, (uint64_t)tai.pbsd.pbi_start_tvsec, now_wall_ns,
+                                 ports_buf, sizeof(ports_buf));
 
-        char line[512];
+        char line[768];
         int ln = snprintf(
-            line, sizeof(line), "%d\t%u\t%llu\t%u\t%s\t%s\n",
-            (int)pid, cpu_x10, mem_mb, (unsigned)port, name_clean, cmd_clean
+            line, sizeof(line), "%d\t%u\t%llu\t%s\t%s\t%s\n",
+            (int)pid, cpu_x10, mem_mb, ports_buf, name_clean, cmd_clean
         );
-        if (ln <= 0) continue;
+        if (ln <= 0 || (size_t)ln >= sizeof(line)) continue;
         if (written + (uint64_t)ln > cap) break;
         memcpy(buf + written, line, (size_t)ln);
         written += (uint64_t)ln;
@@ -495,12 +450,13 @@ static void collect_app_bundles(
         [seenCanon addObject:canon];
 
         long long mtime = (long long)st.st_mtime;
-        NSString *plistPath = [canon stringByAppendingPathComponent:@"Contents/Info.plist"];
+        NSString *resPath = nil;
+        NSString *plistPath = sb_app_info_paths(canon, &resPath);
         struct stat pst;
         bool hasPlist = (stat(plistPath.fileSystemRepresentation, &pst) == 0);
         if (hasPlist && (long long)pst.st_mtime > mtime) mtime = (long long)pst.st_mtime;
         struct stat rst;
-        bool hasRes = (stat([canon stringByAppendingPathComponent:@"Contents/Resources"].fileSystemRepresentation, &rst) == 0);
+        bool hasRes = (stat(resPath.fileSystemRepresentation, &rst) == 0);
         char fpHex[17];
         snprintf(fpHex, sizeof(fpHex), "%016llx", (unsigned long long)app_bundle_fingerprint(&st, &pst, hasPlist, &rst, hasRes, langFp));
         NSString *fp = [NSString stringWithUTF8String:fpHex];

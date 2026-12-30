@@ -210,7 +210,9 @@ static const char *bt_kind_name(const wchar_t *name, uint32_t cod) {
     if (bt_name_has(low, L"keyboard") || bt_name_has(low, L"keychron")) return "keyboard";
     if (bt_name_has(low, L"mouse")) return "mouse";
     if (bt_name_has(low, L"trackpad") || bt_name_has(low, L"touchpad")) return "trackpad";
-    if (bt_name_has(low, L"controller") || bt_name_has(low, L"gamepad") || bt_name_has(low, L"joy")) return "controller";
+    if (bt_name_has(low, L"controller") || bt_name_has(low, L"gamepad") ||
+        bt_name_has(low, L"joystick") || bt_name_has(low, L"joypad") ||
+        bt_name_has(low, L"joy-con") || bt_name_has(low, L"joycon")) return "controller";
 
     uint32_t maj = (cod >> 8) & 0x1Fu;
     uint32_t mn = (cod >> 2) & 0x3Fu;

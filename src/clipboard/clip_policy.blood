@@ -511,6 +511,7 @@ priv fn app_clip_apply_limits_loaded(mut st: LauncherState, now_s: i64, refreshe
         true
     }
     if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_local(mut st, Option<ClipId>.None, now_s) }
+    if saved { app_flush_stale_clip_import_undo(mut st) }
     st.dirty = true
     saved
 }
@@ -574,6 +575,11 @@ priv fn clip_sweep_allowed(h: ClipboardHistory) -> bool {
 priv fn app_clip_cache_sweep(st: LauncherState) needs { Store, std.sys.Fs } {
     if st.home.len() == 0 || !clip_sweep_allowed(st.clipboard) { return () }
     let live = clip_referenced_paths(st.clipboard.items)
+    if st.catalog.last_import.file == "clipboard.tsv" {
+        for p in st.catalog.last_import.deferred_unlinks {
+            live.insert_str_view(p, true)
+        }
+    }
     let dirs: Vec<str> = [host_data_path(st.home, "clip-images"), app_link_preview_cache_dir(st.home)]
     for dir in dirs {
         if dir.len() == 0 { continue }

@@ -310,6 +310,19 @@ test "TextExpander XML plist skips cursor, selection, delimiter, and unnamed fil
     }
 }
 
+test "TextExpander XML plist skips nested %Snippet: macros regardless of case and keeps %S" {
+    let te = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>snippetPlists</key><array>\n<dict><key>abbreviation</key><string>rreply</string><key>label</key><string>Reply</string><key>plainText</key><string>Thanks! %Snippet:ssig%</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>llower</string><key>label</key><string>Lowercase</string><key>plainText</key><string>Thanks! %snippet:ssig%</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>uupper</string><key>label</key><string>Uppercase</string><key>plainText</key><string>Thanks! %SNIPPET:ssig%</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>ssec</string><key>label</key><string>Seconds</string><key>plainText</key><string>at %S</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>eesc</string><key>label</key><string>Escaped</string><key>plainText</key><string>%%Snippet:ssig%%</string><key>snippetType</key><integer>0</integer></dict>\n</array></dict></plist>"
+    let b = import_textexpander_decode(te)
+    assert b.issue.len() == 0
+    assert b.items.len() == 2 && b.rejected == 3
+    assert b.items[0].keyword == "ssec" && b.items[0].value == "at {time format=\"ss\"}"
+    assert b.items[1].keyword == "eesc" && b.items[1].value == "%Snippet:ssig%"
+    assert b.skips.len() == 3
+    for s in b.skips {
+        assert s.contains("uses unsupported TextExpander macro")
+    }
+}
+
 test "Espanso YAML imports multi-line flow scalars and braced flow mappings" {
     let yaml = "matches:\n  - trigger: \":addr\"\n    replace: \"12 Main Street,\n      Springfield\"\n  - trigger: \":plain\"\n    replace: 12 Main Street,\n      Springfield\n  - {trigger: \":flow\", replace: \"flow entry\"}\n  - trigger: \":one\"\n    replace: \"12 Main Street, Springfield\"\n"
     let b = import_espanso_decode(yaml)

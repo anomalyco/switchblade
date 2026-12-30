@@ -650,6 +650,7 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
         let sid = ChatState.session_id(st.chat)
         app_oc_delete(mut st, host, sid)
     }
+    app_flush_import_undo_unlinks(mut st)
     app_system_shutdown(mut st)
     if close_host { host_close(host) }
 }

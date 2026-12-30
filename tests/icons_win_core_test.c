@@ -259,11 +259,41 @@ static void test_row_image_thumb_policy(void) {
     assert(sbw_image_thumb_policy(true, normal, UINT64_MAX) == SBW_THUMB_CACHE_ONLY);
 }
 
+static void test_failed_set_single_path_evict_multi_size(void) {
+    // #1344: Evicting one path_hash clears every cached failure variant (size/kind) for that path
+    // while keeping unrelated paths marked failed, including after ring wraparound.
+    SbwIconFailedSet fs = {0};
+    for (uint32_t i = 0u; i < SBW_ICON_FAILED_CAP + 8u; i++) {
+        sbw_icon_failed_add(&fs, 1000u + i, 5000u + i);
+    }
+    const uint64_t target_hash = 0xCAFEu;
+    const uint64_t other_hash = 0xBEEFu;
+    sbw_icon_failed_add(&fs, 11u, target_hash);
+    sbw_icon_failed_add(&fs, 12u, target_hash);
+    sbw_icon_failed_add(&fs, 21u, other_hash);
+    assert(sbw_icon_failed_contains(&fs, 11u));
+    assert(sbw_icon_failed_contains(&fs, 12u));
+    assert(sbw_icon_failed_contains(&fs, 21u));
+
+    sbw_icon_failed_evict_hash(&fs, target_hash, target_hash);
+    assert(!sbw_icon_failed_contains(&fs, 11u));
+    assert(!sbw_icon_failed_contains(&fs, 12u));
+    assert(sbw_icon_failed_contains(&fs, 21u));
+
+    // A still-broken file can be recorded as failed again after eviction.
+    sbw_icon_failed_add(&fs, 11u, target_hash);
+    assert(sbw_icon_failed_contains(&fs, 11u));
+    sbw_icon_failed_clear(&fs);
+    assert(!sbw_icon_failed_contains(&fs, 11u));
+    assert(!sbw_icon_failed_contains(&fs, 21u));
+}
+
 int main(void) {
     test_dirty_rect_basic_and_union();
     test_queue_lifo_dedup_and_promote();
     test_queue_bounded_evicts_oldest_and_wraps();
     test_queue_evict_hash_and_failed_set();
+    test_failed_set_single_path_evict_multi_size();
     test_row_image_thumb_policy();
     printf("icons_win_core_test: ok\n");
     return 0;
