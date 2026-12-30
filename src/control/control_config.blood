@@ -114,7 +114,7 @@ priv const CONFIG_SPECS: [ConfigSpec; 51] = [
     ConfigSpec { id: ConfigKey.UiScale, key: "ui_scale", kind: ConfigType.Enum, store: ConfigStoreKind.Overrides, platform: "", desc: "Interface size preset (90%, 100%, 115%, or 130%)." },
     ConfigSpec { id: ConfigKey.DefaultPanel, key: "default_panel", kind: ConfigType.Enum, store: ConfigStoreKind.Overrides, platform: "", desc: "Initial panel height when opened with an empty query." },
     ConfigSpec { id: ConfigKey.AppIcon, key: "app_icon", kind: ConfigType.Enum, store: ConfigStoreKind.Overrides, platform: "macos,windows", desc: "App icon finish." },
-    ConfigSpec { id: ConfigKey.AppIconThread, key: "app_icon_thread", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "macos,windows", desc: "Show the Thread accent variant on the app icon." },
+    ConfigSpec { id: ConfigKey.AppIconThread, key: "app_icon_thread", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "macos,windows", desc: "Show the Thread accent variant on Vamp and Velvet." },
     ConfigSpec { id: ConfigKey.GlassPreset, key: "glass.preset", kind: ConfigType.Enum, store: ConfigStoreKind.Glass, platform: "macos,windows", desc: "Built-in panel glass preset." },
     ConfigSpec { id: ConfigKey.GlassBackdrop, key: "glass.backdrop", kind: ConfigType.Enum, store: ConfigStoreKind.Glass, platform: "windows", desc: "Windows DWM system backdrop behind the panel." },
 
@@ -208,7 +208,7 @@ priv fn config_allowed(id: ConfigKey, platform: Platform) -> Vec<str> {
         ConfigKey.Accent => ["sapphire", "monochrome", "copper", "teal"]
         ConfigKey.UiScale => ["small", "default", "large", "xlarge"]
         ConfigKey.DefaultPanel => ["expanded", "compact"]
-        ConfigKey.AppIcon => ["vamp", "velvet"]
+        ConfigKey.AppIcon => ["vamp", "velvet", "comb", "spork", "bubble-wand", "tulip"]
         ConfigKey.GlassPreset => ["mist", "dusk", "obsidian", "carbon", "solid"]
         ConfigKey.GlassBackdrop => ["auto", "mica", "acrylic", "tabbed", "none"]
         ConfigKey.HyperkeyKey => ["caps", "rcmd", "ropt"]

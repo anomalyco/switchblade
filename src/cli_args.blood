@@ -47,7 +47,7 @@ pub struct CliOptions {
     pub proof_cmd_held: bool = false
     /// `--accent copper`: draw with that accent preset (demo or headless proofs only).
     pub proof_accent: AccentPreset = AccentPreset.Sapphire
-    /// `--icon vamp|velvet`: App icon finish (demo or headless proofs only).
+    /// `--icon FINISH`: App icon finish (demo or headless proofs only).
     pub proof_icon: str = ""
     /// `--blood`: enable the Thread icon variant in demo/headless proofs.
     pub proof_blood: bool = false
@@ -164,7 +164,7 @@ proofs (synthetic data only):
   --headless-weather 0..7|week select a forecast hour or the five-day view in a Weather proof
   --weather-units c|f          show the demo weather in °C or °F (default °F)
   --accent NAME                draw with an accent: sapphire, monochrome, copper, teal
-  --icon FINISH                App icon: vamp, velvet
+  --icon FINISH                App icon: vamp, velvet, comb, spork, bubble-wand, tulip
   --blood                      enable the Thread icon variant in demo/headless proofs
   --light, --dark              hold the Light or the Dark appearance (demo or headless only)
   --headless-confetti MS       draw Confetti's Flood frozen MS milliseconds in

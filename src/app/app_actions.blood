@@ -569,7 +569,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
         ViewMode.Settings => if st.platform.is_linux() && !settings_has_page(st) && settings_selected_row(st) is .Some(SettingRow.SummonHotkey) { build_summon_hotkey_actions(st) } else { build_settings_actions(st) }
         ViewMode.MenuItems => [act_make(RowActionKind.MenuItemsRefresh, "Refresh Menu Items", "arrow.clockwise", "⌘R")]
         ViewMode.Widgets => widget_actions(st)
-        ViewMode.AppIcon => build_studio3d_actions(st.overrides.app_icon_blood)
+        ViewMode.AppIcon => build_studio3d_actions(st.overrides.app_icon, st.overrides.app_icon_blood)
         ViewMode.Onboarding => []
     }
     if acts.len() == 0 { return () }
