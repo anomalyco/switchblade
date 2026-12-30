@@ -191,6 +191,7 @@ pub struct LiveWidgetsState {
     pub speed: SpeedTest = SpeedTest {}
     pub sysmon: SysMonState = SysMonState {}
     pub translator: TranslatorState = TranslatorState {}
+    pub scratchpad: ScratchpadState = ScratchpadState {}
     pub plugin: PluginState = PluginState {}
     pub plugin_root: PluginRootState = PluginRootState {}
     pub stocks: StockState = StockState.new()

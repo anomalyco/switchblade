@@ -693,6 +693,7 @@ priv fn ui_emit_mode_elements(
             }
         }
         ViewMode.Translate => ui_emit_translator(st.live.translator, st.query, redact_clip, mut els)
+        ViewMode.Scratchpad => ui_emit_scratchpad(st.query, redact_clip, mut els)
         ViewMode.Dictionary => {
             if st.dict.history.len() > 0 {
                 els.push(UiElement { ref_id: "dict:back_pill", role: UiRole.Pill, label: "Back", shortcut: "${mod_p}[", rect: dict_back_pill_rect(), hovered: view_hovered(vs, dict_back_pill_rect()) })

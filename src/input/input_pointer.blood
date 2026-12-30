@@ -94,6 +94,11 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
             "Swap" => ('s', MOD_CMD)
             _ => (KEY_RETURN, 0)
         }
+        ViewMode.Scratchpad => match label {
+            "Copy All" => ('c', MOD_CMD | MOD_SHIFT)
+            "Close" => (KEY_ESCAPE, 0)
+            _ => (KEY_RETURN, 0)
+        }
         ViewMode.Chat => match label {
             "Paste" => (KEY_RETURN, MOD_CMD)
             "Open in OpenCode" => ('j', MOD_CMD)
@@ -432,6 +437,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             ViewMode.Plugin => app_plugin_handle_click(mut st, vs, host, px, py, now_ns)
             ViewMode.SystemMonitor => ()
             ViewMode.Translate => app_tr_handle_click(mut st, host, px, py, mods, now_ns)
+            ViewMode.Scratchpad => app_scratchpad_handle_click(mut st, px, py, mods)
             ViewMode.Weather => {
                 if hit_test_weather_unit_pill(px, py) {
                     let ur = weather_unit_pill_rect()
