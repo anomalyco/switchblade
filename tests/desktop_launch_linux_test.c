@@ -434,11 +434,197 @@ static void test_desktop_env_wrapper_options(void) {
     rm_rf(base);
 }
 
+static void test_desktop_scan_seen_ids_past_2048(void) {
+    // Direct set checks: zero-hash normalization, growth past 2,048, duplicate detection, reuse.
+    OsLinDesktopIdSet set = { 0 };
+    assert(os_lin_desktop_id_set_add(&set, 0u) == OS_LIN_DESKTOP_ID_ADDED);
+    assert(os_lin_desktop_id_set_add(&set, 0u) == OS_LIN_DESKTOP_ID_SEEN);
+    for (uint64_t i = 2u; i <= 5000u; i++) {
+        uint64_t h = i * 11400714819323198485uLL;
+        assert(os_lin_desktop_id_set_add(&set, h) == OS_LIN_DESKTOP_ID_ADDED);
+        assert(os_lin_desktop_id_set_add(&set, h) == OS_LIN_DESKTOP_ID_SEEN);
+    }
+    assert(set.len == 5000u);
+    os_lin_desktop_id_set_free(&set);
+    assert(set.slots == NULL && set.len == 0u && set.cap == 0u);
+
+    // #690 repro: 2,048 hidden fillers in A must not drop B's masks or shadowing over C.
+    char base[] = "/tmp/sb-ids-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char home[256], da[256], db[256], dc[256];
+    char ha[320], aa[320], ba[320], ca[320];
+    snprintf(home, sizeof(home), "%s/h", base);
+    snprintf(da, sizeof(da), "%s/a", base);
+    snprintf(db, sizeof(db), "%s/b", base);
+    snprintf(dc, sizeof(dc), "%s/c", base);
+    snprintf(ha, sizeof(ha), "%s/applications", home);
+    snprintf(aa, sizeof(aa), "%s/applications", da);
+    snprintf(ba, sizeof(ba), "%s/applications", db);
+    snprintf(ca, sizeof(ca), "%s/applications", dc);
+    assert(mkdir(home, 0700) == 0 && mkdir(ha, 0700) == 0);
+    assert(mkdir(da, 0700) == 0 && mkdir(aa, 0700) == 0);
+    assert(mkdir(db, 0700) == 0 && mkdir(ba, 0700) == 0);
+    assert(mkdir(dc, 0700) == 0 && mkdir(ca, 0700) == 0);
+
+    const char *filler_body =
+        "[Desktop Entry]\nType=Application\nName=Filler\nExec=/bin/true\nHidden=true\n";
+    char p[512];
+    for (int i = 0; i < 2048; i++) {
+        snprintf(p, sizeof(p), "%s/org.example.Filler%d.desktop", aa, i);
+        write_file(p, filler_body);
+    }
+    char b_notes[512], c_notes[512];
+    snprintf(b_notes, sizeof(b_notes), "%s/org.example.Notes.desktop", ba);
+    snprintf(c_notes, sizeof(c_notes), "%s/org.example.Notes.desktop", ca);
+    write_file(b_notes, "[Desktop Entry]\nType=Application\nName=Notes\nExec=/bin/true\nHidden=true\n");
+    write_file(c_notes, "[Desktop Entry]\nType=Application\nName=Notes\nExec=/bin/true\n");
+
+    snprintf(p, sizeof(p), "%s/org.example.NoDisp.desktop", ba);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=NoDisp\nExec=/bin/true\nNoDisplay=true\n");
+    snprintf(p, sizeof(p), "%s/org.example.NoDisp.desktop", ca);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=NoDisp\nExec=/bin/true\n");
+
+    snprintf(p, sizeof(p), "%s/org.example.Shadow.desktop", ba);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Shadow High\nExec=/bin/true\n");
+    snprintf(p, sizeof(p), "%s/org.example.Shadow.desktop", ca);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Shadow Low\nExec=/bin/true\n");
+
+    char xdg_dirs[1024];
+    snprintf(xdg_dirs, sizeof(xdg_dirs), "%s:%s:%s", da, db, dc);
+    char *save_xh = getenv("XDG_DATA_HOME") ? strdup(getenv("XDG_DATA_HOME")) : NULL;
+    char *save_xd = getenv("XDG_DATA_DIRS") ? strdup(getenv("XDG_DATA_DIRS")) : NULL;
+    assert(setenv("XDG_DATA_HOME", home, 1) == 0);
+    assert(setenv("XDG_DATA_DIRS", xdg_dirs, 1) == 0);
+
+    uint8_t *scan = (uint8_t *)calloc(1u, 131072u);
+    assert(scan != NULL);
+    uint64_t n = gui2_linux_scan_apps_buf(scan, 131072u);
+    scan[n < 131072u ? n : 131071u] = '\0';
+    const char *tsv = (const char *)scan;
+    assert(!scan_has_id(tsv, "org.example.Notes"));
+    assert(strstr(tsv, c_notes) == NULL);
+    assert(!scan_has_id(tsv, "org.example.NoDisp"));
+    assert(count_substr(tsv, "\torg.example.Shadow\t") == 1);
+    assert(strstr(tsv, "\torg.example.Shadow\tShadow High\t") != NULL);
+    assert(strstr(tsv, "Shadow Low") == NULL);
+
+    // Removing B's mask with all 2,048 fillers still present reveals C's Notes entry.
+    assert(unlink(b_notes) == 0);
+    memset(scan, 0, 131072u);
+    n = gui2_linux_scan_apps_buf(scan, 131072u);
+    scan[n < 131072u ? n : 131071u] = '\0';
+    assert(scan_has_id(tsv, "org.example.Notes"));
+    assert(strstr(tsv, c_notes) != NULL);
+
+    free(scan);
+    if (save_xh) { setenv("XDG_DATA_HOME", save_xh, 1); free(save_xh); } else unsetenv("XDG_DATA_HOME");
+    if (save_xd) { setenv("XDG_DATA_DIRS", save_xd, 1); free(save_xd); } else unsetenv("XDG_DATA_DIRS");
+    rm_rf(base);
+}
+
+static bool find_tsv_row_for_id(const char *tsv, const char *id, char *out, size_t out_sz) {
+    char needle[300];
+    snprintf(needle, sizeof(needle), "\t%s\t", id);
+    const char *p = tsv;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len > 0u && len < out_sz) {
+            memcpy(out, p, len);
+            out[len] = '\0';
+            if (strstr(out, needle) != NULL) return true;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return false;
+}
+
+static void assert_tsv_row_cols(char *row, const char *want_name,
+                                const char *want_generic, const char *want_kws) {
+    assert(strchr(row, '\r') == NULL);
+    assert(strchr(row, '\n') == NULL);
+    char *cols[16];
+    int ncols = 0;
+    char *p = row;
+    for (;;) {
+        assert(ncols < 16);
+        cols[ncols++] = p;
+        char *tab = strchr(p, '\t');
+        if (!tab) break;
+        *tab = '\0';
+        p = tab + 1;
+    }
+    assert(ncols == 11);
+    assert(strcmp(cols[4], want_name) == 0);
+    assert(strcmp(cols[5], want_generic) == 0);
+    assert(strcmp(cols[6], want_kws) == 0);
+}
+
+static void test_desktop_escaped_names_and_tsv_safety(void) {
+    // #695: Name, GenericName, and Keywords unescape \s, \\, \t, \n, \r; TSV sanitizes \t/\n/\r.
+    char base[] = "/tmp/sb-names-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char apps[512], empty_dirs[512], p[640];
+    snprintf(apps, sizeof(apps), "%s/applications", base);
+    snprintf(empty_dirs, sizeof(empty_dirs), "%s/empty", base);
+    assert(mkdir(apps, 0700) == 0);
+    assert(mkdir(empty_dirs, 0700) == 0);
+
+    snprintf(p, sizeof(p), "%s/org.example.InkTest.desktop", apps);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Quill\\sProbe\n"
+                  "GenericName=Zinnia\\sEditor\nKeywords=blue\\spencil;\nExec=/bin/true\n");
+
+    snprintf(p, sizeof(p), "%s/org.example.InkLiteral.desktop", apps);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Quill Probe\n"
+                  "GenericName=Zinnia Editor\nKeywords=blue pencil;\nExec=/bin/true\n");
+
+    snprintf(p, sizeof(p), "%s/org.example.InkSlash.desktop", apps);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Quill\\\\sProbe\n"
+                  "GenericName=A\\\\B\\sC\nKeywords=x\\\\sy;\nExec=/bin/true\n");
+
+    snprintf(p, sizeof(p), "%s/org.example.InkCtrl.desktop", apps);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Line\\nOne\\tTwo\\rThree\n"
+                  "GenericName=Gen\\tTab\\nLf\\rCr\nKeywords=k1\\tk2;k3\\nk4\\rk5;\nExec=/bin/true\n");
+
+    char *save_xh = getenv("XDG_DATA_HOME") ? strdup(getenv("XDG_DATA_HOME")) : NULL;
+    char *save_xd = getenv("XDG_DATA_DIRS") ? strdup(getenv("XDG_DATA_DIRS")) : NULL;
+    assert(setenv("XDG_DATA_HOME", base, 1) == 0);
+    assert(setenv("XDG_DATA_DIRS", empty_dirs, 1) == 0);
+
+    uint8_t *scan = (uint8_t *)calloc(1u, 131072u);
+    assert(scan != NULL);
+    uint64_t n = gui2_linux_scan_apps_buf(scan, 131072u);
+    scan[n < 131072u ? n : 131071u] = '\0';
+    const char *tsv = (const char *)scan;
+
+    char row[4096];
+    assert(find_tsv_row_for_id(tsv, "org.example.InkTest", row, sizeof(row)));
+    assert_tsv_row_cols(row, "Quill Probe", "Zinnia Editor", "blue pencil ");
+
+    assert(find_tsv_row_for_id(tsv, "org.example.InkLiteral", row, sizeof(row)));
+    assert_tsv_row_cols(row, "Quill Probe", "Zinnia Editor", "blue pencil ");
+
+    assert(find_tsv_row_for_id(tsv, "org.example.InkSlash", row, sizeof(row)));
+    assert_tsv_row_cols(row, "Quill\\sProbe", "A\\B C", "x\\sy ");
+
+    assert(find_tsv_row_for_id(tsv, "org.example.InkCtrl", row, sizeof(row)));
+    assert_tsv_row_cols(row, "Line One Two Three", "Gen Tab Lf Cr", "k1 k2 k3 k4 k5 ");
+    assert(strstr(tsv, "\nOne") == NULL && strstr(tsv, "\nLf") == NULL && strstr(tsv, "\nk4") == NULL);
+
+    free(scan);
+    if (save_xh) { setenv("XDG_DATA_HOME", save_xh, 1); free(save_xh); } else unsetenv("XDG_DATA_HOME");
+    if (save_xd) { setenv("XDG_DATA_DIRS", save_xd, 1); free(save_xd); } else unsetenv("XDG_DATA_DIRS");
+    rm_rf(base);
+}
+
 int main(void) {
     test_sysmon_battery_capacity_fallback();
     test_desktop_escaped_path_and_tryexec();
     test_desktop_exec_many_args();
     test_desktop_env_wrapper_options();
+    test_desktop_scan_seen_ids_past_2048();
+    test_desktop_escaped_names_and_tsv_safety();
     reset_spawn();
     printf("desktop_launch_linux_test: ok\n");
     return 0;

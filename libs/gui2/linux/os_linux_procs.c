@@ -557,8 +557,7 @@ static void sanitize_tsv_inplace(char *s) {
 typedef struct {
     const OsLinProcName *procs;
     size_t               nprocs;
-    uint64_t            *seen_ids;
-    uint32_t             seen_n;
+    OsLinDesktopIdSet    seen_ids;
     uint8_t             *buf;
     size_t               cap;
     size_t               off;
@@ -569,10 +568,9 @@ static bool running_app_visit(const char *full, const char *file_id, size_t file
     (void)st;
     RunningAppsCtx *c = (RunningAppsCtx *)ud;
     uint64_t id_hash = os_lin_fnv1a_bytes((const uint8_t *)file_id, file_id_len);
-    for (uint32_t si = 0; si < c->seen_n; si++) {
-        if (c->seen_ids[si] == id_hash) return true;
-    }
-    if (c->seen_n < 2048u) c->seen_ids[c->seen_n++] = id_hash;
+    OsLinDesktopIdStatus id_st = os_lin_desktop_id_set_add(&c->seen_ids, id_hash);
+    if (id_st == OS_LIN_DESKTOP_ID_SEEN) return true;
+    if (id_st == OS_LIN_DESKTOP_ID_FULL) return false;
 
     OsLinAppTarget tgt;
     if (!read_desktop_target(full, &tgt, true)) return true;
@@ -605,14 +603,14 @@ uint64_t os_lin_running_apps_from(const char *proc_root, const Gui2LinuxAppDir *
     size_t nprocs = os_lin_collect_running_procs(proc_root, uid, self_pid, procs, OS_LIN_MAX_RUNNING_PROCS);
     if (nprocs == 0) { free(procs); return 0; }
 
-    uint64_t seen_ids[2048];
     RunningAppsCtx ctx = {
-        .procs = procs, .nprocs = nprocs, .seen_ids = seen_ids,
+        .procs = procs, .nprocs = nprocs,
         .buf = buf, .cap = (size_t)cap,
     };
     for (int di = 0; di < ndirs; di++) {
         if (!os_lin_walk_desktop_dir(dirs[di].dir, running_app_visit, &ctx)) break;
     }
+    os_lin_desktop_id_set_free(&ctx.seen_ids);
     free(procs);
     return (uint64_t)ctx.off;
 }

@@ -3,11 +3,75 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define OS_LIN_DESKTOP_EXEC_MAX_ARGS  4096u
-#define OS_LIN_DESKTOP_EXEC_MAX_BYTES 131072u
+#define OS_LIN_DESKTOP_EXEC_MAX_ARGS   4096u
+#define OS_LIN_DESKTOP_EXEC_MAX_BYTES  131072u
+#define OS_LIN_DESKTOP_ID_SET_MAX_CAP  524288u // power of two; 50% max load -> 262,144 IDs (4 MiB)
+
+typedef enum {
+    OS_LIN_DESKTOP_ID_ADDED = 0,
+    OS_LIN_DESKTOP_ID_SEEN  = 1,
+    OS_LIN_DESKTOP_ID_FULL  = 2,
+} OsLinDesktopIdStatus;
+
+// Dynamically growing open-addressing set of non-zero 64-bit desktop-file-ID hashes
+// (0 marks an empty slot). Keeps higher-precedence Hidden=true / NoDisplay=true masks
+// across large XDG trees without a small fixed cap.
+typedef struct {
+    uint64_t *slots;
+    size_t    len;
+    size_t    cap;
+} OsLinDesktopIdSet;
+
+static inline void os_lin_desktop_id_set_free(OsLinDesktopIdSet *s) {
+    if (!s) return;
+    free(s->slots);
+    s->slots = NULL;
+    s->len = 0u;
+    s->cap = 0u;
+}
+
+static inline OsLinDesktopIdStatus os_lin_desktop_id_set_add(OsLinDesktopIdSet *s, uint64_t hash) {
+    if (!s) return OS_LIN_DESKTOP_ID_FULL;
+    if (hash == 0u) hash = 1u;
+    if (s->cap > 0u) {
+        size_t mask = s->cap - 1u;
+        size_t idx = (size_t)((hash ^ (hash >> 32)) & (uint64_t)mask);
+        while (s->slots[idx] != 0u) {
+            if (s->slots[idx] == hash) return OS_LIN_DESKTOP_ID_SEEN;
+            idx = (idx + 1u) & mask;
+        }
+        if ((s->len + 1u) * 2u <= s->cap) {
+            s->slots[idx] = hash;
+            s->len++;
+            return OS_LIN_DESKTOP_ID_ADDED;
+        }
+    }
+    if (s->cap >= OS_LIN_DESKTOP_ID_SET_MAX_CAP) return OS_LIN_DESKTOP_ID_FULL;
+    size_t new_cap = s->cap ? s->cap * 2u : 512u;
+    if (new_cap > OS_LIN_DESKTOP_ID_SET_MAX_CAP) new_cap = OS_LIN_DESKTOP_ID_SET_MAX_CAP;
+    uint64_t *ns = (uint64_t *)calloc(new_cap, sizeof(uint64_t));
+    if (!ns) return OS_LIN_DESKTOP_ID_FULL;
+    size_t nmask = new_cap - 1u;
+    for (size_t i = 0u; i < s->cap; i++) {
+        uint64_t h = s->slots[i];
+        if (h == 0u) continue;
+        size_t idx = (size_t)((h ^ (h >> 32)) & (uint64_t)nmask);
+        while (ns[idx] != 0u) idx = (idx + 1u) & nmask;
+        ns[idx] = h;
+    }
+    free(s->slots);
+    s->slots = ns;
+    s->cap = new_cap;
+    size_t idx = (size_t)((hash ^ (hash >> 32)) & (uint64_t)nmask);
+    while (s->slots[idx] != 0u) idx = (idx + 1u) & nmask;
+    s->slots[idx] = hash;
+    s->len++;
+    return OS_LIN_DESKTOP_ID_ADDED;
+}
 
 // True when ';'-separated desktop list contains `item` (length `item_len`).
 static inline bool os_lin_desktop_list_has(const char *list, const char *item, size_t item_len) {

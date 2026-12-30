@@ -499,18 +499,16 @@ typedef struct {
     const char          *cur_desktop;
     const OsLinProcName *procs;
     size_t               nprocs;
-    uint64_t            *seen_ids;
-    uint32_t             seen_n;
+    OsLinDesktopIdSet    seen_ids;
 } AppScanCtx;
 
 static bool scan_app_visit(const char *full, const char *file_id, size_t file_id_len,
                            const struct stat *st, void *ud) {
     AppScanCtx *c = (AppScanCtx *)ud;
     uint64_t id_hash = os_lin_fnv1a_bytes((const uint8_t *)file_id, file_id_len);
-    for (uint32_t si = 0; si < c->seen_n; si++) {
-        if (c->seen_ids[si] == id_hash) return true;
-    }
-    if (c->seen_n < 2048u) c->seen_ids[c->seen_n++] = id_hash;
+    OsLinDesktopIdStatus id_st = os_lin_desktop_id_set_add(&c->seen_ids, id_hash);
+    if (id_st == OS_LIN_DESKTOP_ID_SEEN) return true;
+    if (id_st == OS_LIN_DESKTOP_ID_FULL) return false; // fail closed so unrecorded masks cannot leak
     FILE *f = fopen(full, "r");
     if (!f) return true;
     char line[1024];
@@ -524,9 +522,9 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
         if (!in_entry) continue;
         const char *key = NULL, *val = NULL;
         if (!gui2_linux_desktop_split_kv(line, &key, &val)) continue;
-        if (strcmp(key, "Name") == 0 && !name[0]) snprintf(name, sizeof(name), "%s", val);
-        else if (strcmp(key, "GenericName") == 0 && !generic[0]) snprintf(generic, sizeof(generic), "%s", val);
-        else if (strcmp(key, "Keywords") == 0 && !keywords[0]) snprintf(keywords, sizeof(keywords), "%s", val);
+        if (strcmp(key, "Name") == 0 && !name[0]) (void)os_lin_desktop_unescape_string(val, name, sizeof(name));
+        else if (strcmp(key, "GenericName") == 0 && !generic[0]) (void)os_lin_desktop_unescape_string(val, generic, sizeof(generic));
+        else if (strcmp(key, "Keywords") == 0 && !keywords[0]) (void)os_lin_desktop_unescape_string(val, keywords, sizeof(keywords));
         else if (strcmp(key, "Icon") == 0 && !icon[0]) snprintf(icon, sizeof(icon), "%s", val);
         else if (strcmp(key, "Exec") == 0 && val[0]) {
             has_exec = true;
@@ -581,16 +579,16 @@ uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
     size_t nprocs = procs ? os_lin_collect_running_procs("/proc", geteuid(), getpid(), procs, 512u) : 0u;
 
     // Track seen desktop-file-ids in precedence order so a user Hidden=true/NoDisplay=true masks system entries.
-    uint64_t seen_ids[2048];
     AppScanCtx ctx = {
         .buf = buf, .cap = (size_t)cap, .cur_desktop = getenv("XDG_CURRENT_DESKTOP"),
-        .procs = procs, .nprocs = nprocs, .seen_ids = seen_ids,
+        .procs = procs, .nprocs = nprocs,
     };
     for (int di = 0; di < nd; di++) {
         ctx.root_dir = dirs[di].dir;
         ctx.prio = dirs[di].prio;
         if (!os_lin_walk_desktop_dir(dirs[di].dir, scan_app_visit, &ctx)) break;
     }
+    os_lin_desktop_id_set_free(&ctx.seen_ids);
     free(procs);
     if (os_lin_debug_on()) fprintf(stderr, "[switchblade] scan_apps: dirs=%d apps=%u bytes=%zu\n", nd, ctx.found, ctx.off);
     return (uint64_t)ctx.off;
