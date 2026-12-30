@@ -44,6 +44,7 @@
 #include <wchar.h>
 #include <wctype.h>
 
+#include "ctl_framing.h"
 #include "switchblade_abi.h"
 #include "scripts_win_core.h"
 
@@ -67,7 +68,6 @@ extern void *ui_win_hwnd_for_host(uint64_t host) __attribute__((weak));
 #define WB_STDIN_MAX           (256u * 1024u)
 #define WB_EXT_MANIFEST_MAX    (256u * 1024u)
 #define WB_EXT_MAX_ARGS        64
-#define WB_CTL_MAX_REQ         (64u * 1024u)
 #define WB_CTL_SLOTS           16
 
 // switchblade_mac_system_command ops 1..7 mirror SWITCHBLADE_SYS_OP_*; the Windows build also
@@ -3106,20 +3106,12 @@ static bool wb_ctl_write_all(SOCKET s, const char *buf, size_t len) {
     return true;
 }
 
-static size_t wb_ctl_read_line(SOCKET s, char *buf, size_t cap) {
-    size_t len = 0u;
-    while (len + 1u < cap) {
-        char ch = 0;
-        int r = recv(s, &ch, 1, 0);
-        if (r == SOCKET_ERROR) {
-            if (WSAGetLastError() == WSAEINTR) continue;
-            break;
-        }
-        if (r == 0 || ch == '\n') break;
-        if (ch != '\r') buf[len++] = ch;
-    }
-    buf[len] = '\0';
-    return len;
+static ptrdiff_t wb_ctl_recv_cb(void *ctx, char *buf, size_t len) {
+    SOCKET s = *(const SOCKET *)ctx;
+    int want = len > 0x40000000u ? 0x40000000 : (int)len;
+    int r = recv(s, buf, want, 0);
+    if (r == SOCKET_ERROR) return WSAGetLastError() == WSAEINTR ? -2 : -1;
+    return (ptrdiff_t)r;
 }
 
 static void wb_ctl_socket_timeouts(SOCKET s, DWORD ms) {
@@ -3303,14 +3295,14 @@ static DWORD WINAPI wb_ctl_accept_thread(LPVOID ptr) {
             continue;
         }
         wb_ctl_socket_timeouts(cfd, 5000u);
-        char *buf = (char *)malloc(WB_CTL_MAX_REQ);
+        size_t n = 0u;
+        SbCtlReadStatus rstat = SB_CTL_READ_EOF_OR_ERR;
+        char *buf = sb_ctl_read_line_alloc(wb_ctl_recv_cb, &cfd, SB_CTL_MAX_REQ, &n, &rstat);
         if (!buf) {
-            closesocket(cfd);
-            continue;
-        }
-        size_t n = wb_ctl_read_line(cfd, buf, WB_CTL_MAX_REQ);
-        if (n == 0u) {
-            free(buf);
+            if (rstat == SB_CTL_READ_TOO_LARGE) {
+                (void)wb_ctl_write_all(cfd, SB_CTL_ERR_REQ_TOO_LARGE_NL, sizeof(SB_CTL_ERR_REQ_TOO_LARGE_NL) - 1u);
+                (void)shutdown(cfd, SD_SEND);
+            }
             closesocket(cfd);
             continue;
         }
@@ -3486,20 +3478,26 @@ uint64_t switchblade_mac_ctl_take(uint64_t h, uint8_t *b, uint64_t c) {
     int slot = g_ctl_head;
     uint64_t id = g_ctl_id[slot];
     char *body = g_ctl_body[slot];
+    size_t blen = body ? strlen(body) : 0u;
+    char hbuf[32];
+    int hdr = snprintf(hbuf, sizeof(hbuf), "%llu\t", (unsigned long long)id);
+    if (hdr <= 0) {
+        ReleaseSRWLockExclusive(&g_ctl_lock);
+        return 0u;
+    }
+    uint64_t out_len = (uint64_t)hdr + (uint64_t)blen;
+    if (out_len + 1u > c) {
+        ReleaseSRWLockExclusive(&g_ctl_lock);
+        return out_len + 1u;
+    }
     g_ctl_body[slot] = NULL;
     g_ctl_head = (slot + 1) % WB_CTL_SLOTS;
-    int w = snprintf((char *)b, (size_t)c, "%llu\t%s", (unsigned long long)id, body ? body : "");
-    bool ok = (w > 0 && (uint64_t)w < c);
-    SOCKET orphan = INVALID_SOCKET;
-    if (!ok && g_ctl_fd_valid[slot]) {
-        orphan = g_ctl_fd[slot];
-        g_ctl_fd_valid[slot] = false;
-        g_ctl_id[slot] = 0u;
-    }
+    memcpy(b, hbuf, (size_t)hdr);
+    if (blen > 0u) memcpy(b + hdr, body, blen);
+    b[out_len] = '\0';
     ReleaseSRWLockExclusive(&g_ctl_lock);
-    if (orphan != INVALID_SOCKET) closesocket(orphan);
     free(body);
-    return ok ? (uint64_t)w : 0u;
+    return out_len;
 }
 
 uint64_t switchblade_mac_ctl_reply(uint64_t h, uint64_t id, const uint8_t *r, uint64_t rl) {
@@ -3516,6 +3514,10 @@ uint64_t switchblade_mac_ctl_reply(uint64_t h, uint64_t id, const uint8_t *r, ui
     }
     ReleaseSRWLockExclusive(&g_ctl_lock);
     if (fd == INVALID_SOCKET) return 0u;
+    if (rl > SB_CTL_MAX_RESP) {
+        r = (const uint8_t *)SB_CTL_ERR_RESP_TOO_LARGE;
+        rl = sizeof(SB_CTL_ERR_RESP_TOO_LARGE) - 1u;
+    }
     if (r && rl > 0u) (void)wb_ctl_write_all(fd, (const char *)r, (size_t)rl);
     (void)wb_ctl_write_all(fd, "\n", 1u);
     (void)shutdown(fd, SD_SEND);
@@ -3577,13 +3579,21 @@ uint64_t switchblade_mac_ctl_call(const uint8_t *p, uint64_t pl, const uint8_t *
     if (wb_ctl_get_peer_pid(fd, &peer_pid)) {
         (void)AllowSetForegroundWindow(peer_pid);
     }
+    if (rl > SB_CTL_MAX_REQ) {
+        closesocket(fd);
+        return sb_ctl_copy_err(o, oc, SB_CTL_ERR_REQ_TOO_LARGE, sizeof(SB_CTL_ERR_REQ_TOO_LARGE) - 1u);
+    }
     if (!wb_ctl_write_all(fd, (const char *)r, (size_t)rl) ||
         !wb_ctl_write_all(fd, "\n", 1u)) {
         closesocket(fd);
         return 0u;
     }
-    size_t total = wb_ctl_read_line(fd, (char *)o, (size_t)oc);
+    SbCtlReadStatus rstat = SB_CTL_READ_EOF_OR_ERR;
+    size_t total = sb_ctl_read_line_into(wb_ctl_recv_cb, &fd, (char *)o, (size_t)oc, &rstat);
     closesocket(fd);
+    if (rstat == SB_CTL_READ_TOO_LARGE) {
+        return sb_ctl_copy_err(o, oc, SB_CTL_ERR_RESP_TOO_LARGE, sizeof(SB_CTL_ERR_RESP_TOO_LARGE) - 1u);
+    }
     return (uint64_t)total;
 }
 

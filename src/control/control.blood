@@ -19,9 +19,14 @@ pub fn ctl_err_json(msg: str) -> str {
     "{\"ok\":false,\"error\":${jstr(msg)}}"
 }
 
-/// True when `resp` carries a top-level `{"ok":true,...}` control envelope.
+/// True when `resp` carries a complete top-level `{"ok":true,...}` control envelope.
 priv fn ctl_response_is_ok(resp: str) -> bool {
-    std.text.starts_with(std.text.trim(resp), "{\"ok\":true")
+    let t = std.text.trim(resp)
+    if !std.text.starts_with(t, "{\"ok\":true") || !std.text.ends_with(t, "}") { return false }
+    match json_parse(t) {
+        .Some(v) => json_bool(v, "ok", false)
+        .None => false
+    }
 }
 
 /// Actual pixel dimensions `(w, h)` from a PNG's IHDR chunk, or None when not a valid PNG header.

@@ -210,3 +210,78 @@ test "live config reset of default_currency restores the locale currency immedia
         }
     }
 }
+
+/// Test-only `ControlSocket` layer that always returns a fixed JSON reply (simulating a live server error).
+priv layer CtlFixedReplySocket(move reply_json: str): ControlSocket {
+    fn start_at(_host: HostHandle, _path: str) -> bool { false }
+    fn stop(_host: HostHandle) {}
+    fn take(_host: HostHandle) -> Option<(u64, str)> { .None }
+    fn reply(_host: HostHandle, _req_id: u64, _resp: str) {}
+    fn call(_path: str, _req_json: str) -> Option<str> { .Some(reply_json.clone()) }
+    fn stdin_readline() -> Option<str> { .None }
+    fn hot_request(_req_id: u64, _path: str) -> bool { false }
+}
+
+test "ctl size caps match framing contract and ctl_response_is_ok rejects truncated JSON" {
+    assert CTL_MAX_REQ_BYTES == 1_048_576
+    assert CTL_MAX_RESP_BYTES == 4_194_304
+    assert CTL_TAKE_MAX_CAP == CTL_MAX_REQ_BYTES + 32
+    assert CTL_CALL_BUF_CAP == CTL_MAX_RESP_BYTES + 1
+    assert HostReadOp.CtlTake.default_cap() == CTL_TAKE_MAX_CAP
+    assert HostReadOp.CtlCall.default_cap() == CTL_CALL_BUF_CAP
+
+    // Verify Arena can allocate the full client reply buffer without failing.
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(CTL_CALL_BUF_CAP, 0)
+        assert buf.len() == CTL_CALL_BUF_CAP
+    }
+
+    assert ctl_response_is_ok("{\"ok\":true,\"data\":{}}")
+    assert ctl_response_is_ok("  {\"ok\":true,\"data\":[1,2]}  \n")
+    assert !ctl_response_is_ok("{\"ok\":false,\"error\":\"control response exceeds maximum size (4194304 bytes)\"}")
+    assert !ctl_response_is_ok("{\"ok\":true,\"data\":\"cut off")
+    assert !ctl_response_is_ok("{\"ok\":true,\"data\":\"cut off}")
+    assert !ctl_response_is_ok("")
+}
+
+test "ctl_send_to_or_offline does not write snippets.tsv when a live server rejects an oversized request" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let tmp = std.os.temp_dir("/tmp", "sb_ctl_oversize")?
+        let home = tmp.clone()
+        let err_reply = "{\"ok\":false,\"error\":\"control request exceeds maximum size (1048576 bytes)\"}"
+        let req = "{\"op\":\"snippets.add\",\"keyword\":\";big\",\"name\":\"Big\",\"content\":\"hello\"}"
+        provide { CtlFixedReplySocket(err_reply.clone()) } {
+            let got = ctl_send_to_or_offline(home, "", req)
+            assert got == err_reply
+            assert !ctl_response_is_ok(got)
+            assert host_read_config(home, "snippets.tsv") is ConfigRead.Missing
+        }
+        let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+    }
+}
+
+test "ctl_dispatch_live handles a 66 KB snippet add and a >256 KB snippets.list reply" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        let base_count = st.catalog.snippets.items.len()
+
+        let big_text = std.text.repeat("x", 66_000)
+        let add_big = "{\"op\":\"snippets.add\",\"keyword\":\";big66\",\"name\":\"Big\",\"content\":${jstr(big_text)}}"
+        assert add_big.len() > 65_536 && add_big.len() < CTL_MAX_REQ_BYTES
+        let add_resp = ctl_dispatch_live(mut st, mut vs, host, add_big, 1)
+        assert ctl_response_is_ok(add_resp)
+
+        let chunk = std.text.repeat("word ", 1_600)
+        for i: u64 in 1..41 {
+            let req = "{\"op\":\"snippets.add\",\"keyword\":\";prompt$i\",\"name\":\"Prompt $i\",\"content\":${jstr(chunk)}}"
+            assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, req, i + 1))
+        }
+        let list_resp = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"snippets.list\"}", 100)
+        assert list_resp.len() > 262_144 && list_resp.len() < CTL_MAX_RESP_BYTES
+        assert ctl_response_is_ok(list_resp)
+        let parsed = json_parse(list_resp) ?? std.json.Value.Null
+        assert json_get(parsed, "data") is .Some(std.json.Value.List { items }) && items.len() == base_count + 41
+    }
+}
