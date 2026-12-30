@@ -517,7 +517,7 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
     if (!f) return true;
     char line[1024];
     char name[256] = { 0 }, generic[256] = { 0 }, keywords[1024] = { 0 }, icon[256] = { 0 }, try_exec[512] = { 0 };
-    int name_rank = 0;
+    int name_rank = 0, generic_rank = 0, keywords_rank = 0;
     char only_in[256] = { 0 }, not_in[256] = { 0 }, exec_line[512] = { 0 }, wm_class[128] = { 0 };
     bool nodisp = false, has_exec = false, dbus_act = false, has_only_in = false, bad_type = false, in_entry = false;
     while (fgets(line, sizeof(line), f)) {
@@ -528,8 +528,8 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
         const char *key = NULL, *val = NULL;
         if (!gui2_linux_desktop_split_kv(line, &key, &val)) continue;
         if (os_lin_desktop_pick_localized(key, "Name", val, &c->locale, &name_rank, name, sizeof(name))) {}
-        else if (strcmp(key, "GenericName") == 0 && !generic[0]) (void)os_lin_desktop_unescape_string(val, generic, sizeof(generic));
-        else if (strcmp(key, "Keywords") == 0 && !keywords[0]) (void)os_lin_desktop_unescape_string(val, keywords, sizeof(keywords));
+        else if (os_lin_desktop_pick_localized(key, "GenericName", val, &c->locale, &generic_rank, generic, sizeof(generic))) {}
+        else if (os_lin_desktop_pick_localized(key, "Keywords", val, &c->locale, &keywords_rank, keywords, sizeof(keywords))) {}
         else if (strcmp(key, "Icon") == 0 && !icon[0]) snprintf(icon, sizeof(icon), "%s", val);
         else if (strcmp(key, "Exec") == 0 && val[0]) {
             has_exec = true;

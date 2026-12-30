@@ -623,14 +623,15 @@ static void set_or_unset(const char *k, const char *v) {
     else assert(unsetenv(k) == 0);
 }
 
-static void assert_localized_entry(const char *entry, const char *id, const char *want) {
+static void assert_localized_entry(const char *entry, const char *id, const char *want,
+                                   const char *want_generic, const char *want_kws) {
     uint8_t *scan = (uint8_t *)calloc(1u, 131072u);
     assert(scan != NULL);
     uint64_t n = gui2_linux_scan_apps_buf(scan, 131072u);
     scan[n < 131072u ? n : 131071u] = '\0';
     char row[4096];
     assert(find_tsv_row_for_id((const char *)scan, id, row, sizeof(row)));
-    assert_tsv_row_cols(row, want, "", "");
+    assert_tsv_row_cols(row, want, want_generic, want_kws);
     free(scan);
     reset_spawn();
     assert(switchblade_mac_open_app_url((const uint8_t *)entry, strlen(entry)) == 1u);
@@ -639,7 +640,7 @@ static void assert_localized_entry(const char *entry, const char *id, const char
 }
 
 static void test_desktop_localized_name_and_exec_c(void) {
-    // #709: Desktop Entry Spec 1.5 section 5 locale matching for catalog Name and Exec %c.
+    // #709: Desktop Entry Spec 1.5 sections 5-6 locale matching for Name, GenericName, Keywords, Exec %c.
     char base[] = "/tmp/sb-loc-XXXXXX";
     assert(mkdtemp(base) != NULL);
     char apps[512], empty_dirs[512], calc[640], prec[640];
@@ -649,7 +650,11 @@ static void test_desktop_localized_name_and_exec_c(void) {
     snprintf(calc, sizeof(calc), "%s/org.example.Calculator.desktop", apps);
     write_file(calc, "[Desktop Entry]\nType=Application\nName=Calculator\n"
                      "Name[C]=WrongC\nName[fr]=Calculatrice\nName[fr]=DupIgnored\n"
-                     "Name[de]=Taschen\\sRechner\nName[es]=\nExec=/bin/true %c\n");
+                     "Name[de]=Taschen\\sRechner\nName[es]=\n"
+                     "GenericName=Editor\nGenericName[fr]=\xC3\x89""diteur\n"
+                     "GenericName[de]=Text\\sEditor\nGenericName[es]=\n"
+                     "Keywords=draw;\nKeywords[fr]=dessiner;\n"
+                     "Keywords[de]=malen\\splus;\nKeywords[es]=\nExec=/bin/true %c\n");
     snprintf(prec, sizeof(prec), "%s/org.example.Prec.desktop", apps);
     write_file(prec, "[Desktop Entry]\nType=Application\nName[sr]=Lang\n"
                      "Name[sr@latin]=LangMod\nName[sr_RS]=LangCountry\n"
@@ -662,40 +667,40 @@ static void test_desktop_localized_name_and_exec_c(void) {
     set_or_unset("XDG_DATA_HOME", base);
     set_or_unset("XDG_DATA_DIRS", empty_dirs);
 
-    // fr_FR.UTF-8 falls back to Name[fr]; C / C.UTF-8 / POSIX use default Name (not Name[C]).
+    // fr_FR.UTF-8 falls back to [fr]; C / C.UTF-8 / POSIX use defaults (not Name[C]).
     set_or_unset("LC_ALL", NULL); set_or_unset("LC_MESSAGES", "fr_FR.UTF-8"); set_or_unset("LANG", "de_DE.UTF-8");
-    assert_localized_entry(calc, "org.example.Calculator", "Calculatrice");
+    assert_localized_entry(calc, "org.example.Calculator", "Calculatrice", "\xC3\x89""diteur", "dessiner ");
     set_or_unset("LC_MESSAGES", "C");
-    assert_localized_entry(calc, "org.example.Calculator", "Calculator");
+    assert_localized_entry(calc, "org.example.Calculator", "Calculator", "Editor", "draw ");
     set_or_unset("LC_MESSAGES", "C.UTF-8");
-    assert_localized_entry(calc, "org.example.Calculator", "Calculator");
+    assert_localized_entry(calc, "org.example.Calculator", "Calculator", "Editor", "draw ");
     set_or_unset("LC_MESSAGES", "POSIX");
-    assert_localized_entry(calc, "org.example.Calculator", "Calculator");
+    assert_localized_entry(calc, "org.example.Calculator", "Calculator", "Editor", "draw ");
 
     // Empty LC_ALL/LC_MESSAGES fall through to LANG; LC_ALL overrides LC_MESSAGES; escapes decode.
     set_or_unset("LC_ALL", ""); set_or_unset("LC_MESSAGES", ""); set_or_unset("LANG", "de_DE.UTF-8");
-    assert_localized_entry(calc, "org.example.Calculator", "Taschen Rechner");
+    assert_localized_entry(calc, "org.example.Calculator", "Taschen Rechner", "Text Editor", "malen plus ");
     set_or_unset("LC_ALL", "fr_CA.UTF-8"); set_or_unset("LC_MESSAGES", "de_DE.UTF-8");
-    assert_localized_entry(calc, "org.example.Calculator", "Calculatrice");
-    // Empty localized value does not wipe out the default Name.
+    assert_localized_entry(calc, "org.example.Calculator", "Calculatrice", "\xC3\x89""diteur", "dessiner ");
+    // Empty localized values do not wipe out the defaults.
     set_or_unset("LC_ALL", "es_ES.UTF-8");
-    assert_localized_entry(calc, "org.example.Calculator", "Calculator");
+    assert_localized_entry(calc, "org.example.Calculator", "Calculator", "Editor", "draw ");
 
     // Precedence: lang_COUNTRY@MODIFIER > lang_COUNTRY > lang@MODIFIER > lang > default.
     set_or_unset("LC_ALL", "sr_RS.UTF-8@latin");
-    assert_localized_entry(prec, "org.example.Prec", "Full");
+    assert_localized_entry(prec, "org.example.Prec", "Full", "", "");
     set_or_unset("LC_ALL", "sr_RS.UTF-8");
-    assert_localized_entry(prec, "org.example.Prec", "LangCountry");
+    assert_localized_entry(prec, "org.example.Prec", "LangCountry", "", "");
     set_or_unset("LC_ALL", "sr.UTF-8@latin");
-    assert_localized_entry(prec, "org.example.Prec", "LangMod");
+    assert_localized_entry(prec, "org.example.Prec", "LangMod", "", "");
     set_or_unset("LC_ALL", "sr_BA.UTF-8@latin");
-    assert_localized_entry(prec, "org.example.Prec", "LangMod");
+    assert_localized_entry(prec, "org.example.Prec", "LangMod", "", "");
     set_or_unset("LC_ALL", "sr_BA.UTF-8");
-    assert_localized_entry(prec, "org.example.Prec", "Lang");
+    assert_localized_entry(prec, "org.example.Prec", "Lang", "", "");
     write_file(prec, "[Desktop Entry]\nType=Application\nName=Default\n"
                      "Name[sr@latin]=LangMod\nName[sr_RS]=LangCountry\nExec=/bin/true %c\n");
     set_or_unset("LC_ALL", "sr_RS.UTF-8@latin");
-    assert_localized_entry(prec, "org.example.Prec", "LangCountry");
+    assert_localized_entry(prec, "org.example.Prec", "LangCountry", "", "");
 
     OsLinDesktopLocale loc;
     assert(os_lin_desktop_locale_parse("fr_FR.UTF-8", 11u, &loc));
