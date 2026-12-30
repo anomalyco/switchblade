@@ -767,7 +767,7 @@ uint64_t switchblade_mac_should_reduce_motion(void) {
     return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion ? 1uLL : 0uLL;
 }
 
-// Language & Region: temperature pref ("F"/"C"/"-"), region, locale identifier, and clock ("24"/"12"/"-").
+// Language & Region: temperature pref ("F"/"C"/"-"), region, locale identifier, clock ("24"/"12"/"-"), and IANA tz.
 uint64_t switchblade_mac_weather_locale(uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0) return 0;
     @autoreleasepool {
@@ -783,7 +783,9 @@ uint64_t switchblade_mac_weather_locale(uint8_t *buf, uint64_t cap) {
         const char *clk = "-";
         if (jfmt && ([jfmt rangeOfString:@"H"].location != NSNotFound || [jfmt rangeOfString:@"k"].location != NSNotFound)) clk = "24";
         else if (jfmt && ([jfmt rangeOfString:@"h"].location != NSNotFound || [jfmt rangeOfString:@"K"].location != NSNotFound)) clk = "12";
-        int n = snprintf((char *)buf, (size_t)cap, "%s\t%s\t%s\t%s", pref, rc ? rc : "", lc ? lc : "", clk);
+        NSString *tzn = [NSTimeZone localTimeZone].name;
+        const char *tz = tzn ? [tzn UTF8String] : "";
+        int n = snprintf((char *)buf, (size_t)cap, "%s\t%s\t%s\t%s\t%s", pref, rc ? rc : "", lc ? lc : "", clk, tz ? tz : "");
         if (n <= 0) return 0;
         return (uint64_t)n < cap ? (uint64_t)n : cap - 1;
     }

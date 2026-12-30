@@ -58,11 +58,7 @@ priv fn plugin_root_spawn(
         trigger: trigger.clone(),
         plugin: plugin.Info { slug: slug.clone(), version: version.clone() },
         selection: .None,
-        env: plugin.Env {
-            platform: plugin_abi_platform(st.platform),
-            theme: plugin_abi_theme(st),
-            reduced_motion: st.panel.reduced_motion,
-        },
+        env: plugin_abi_env(st),
         now_ms: turn.now_ms,
         mono_ms: turn.mono_ms,
         last_trap: .None,
@@ -95,6 +91,7 @@ priv fn plugin_root_drain_outcome(
 ) -> (bool, bool, bool) needs { AppServices, std.sys.Clock } {
     let follow_ups: Vec<plugin.Event> = []
     let want_hide = false
+    let open_failed = false
     let want_yield = false
     for eff in outcome.effects {
         match eff {
@@ -142,7 +139,12 @@ priv fn plugin_root_drain_outcome(
                 if done is .Some(ev) { follow_ups.push(ev) }
             }
             .Toast { message } => plugin_root_toast(mut st, host, ctx.title, ctx.slug, message, now_ns)
-            .OpenUrl { url } => { let _ = Extensions.open_url(url) }
+            .OpenUrl { url } => {
+                if !Extensions.open_url(url) {
+                    open_failed = true
+                    plugin_root_toast(mut st, host, ctx.title, ctx.slug, "Couldn't open link", now_ns)
+                }
+            }
             .ClosePanel => {
                 if st.visible { want_hide = true }
             }
@@ -162,13 +164,13 @@ priv fn plugin_root_drain_outcome(
                     let (ok, sub_hide, sub_yield) = plugin_root_drain_outcome(mut st, host, ctx, mut inst, mut req_map, next_out, now_ns, depth + 1)
                     if sub_hide { want_hide = true }
                     if sub_yield { want_yield = true }
-                    if !ok { return (false, want_hide, want_yield) }
+                    if !ok { return (false, want_hide && !open_failed, want_yield) }
                 }
-                .Err(_) => return (false, want_hide, want_yield)
+                .Err(_) => return (false, want_hide && !open_failed, want_yield)
             }
         }
     }
-    (true, want_hide, want_yield)
+    (true, want_hide && !open_failed, want_yield)
 }
 
 priv fn plugin_root_close_inline_entry(mut st: LauncherState, host: HostHandle, mut p: InlineProvider) needs { Http, Store } {
