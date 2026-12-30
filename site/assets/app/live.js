@@ -144,7 +144,7 @@ export async function boot({ adapter, pressed, lost }) {
     quiet: () => quiet,
     touch: () => touch.matches,
     settings: {
-      motion: { get: () => quiet, set(on) { quiet = on; wasm.settle(on); act() } },
+      motion: { get: () => quiet, set(on) { quiet = on; if (!dead) { wasm.settle(on); act() } } },
       ink: { get: () => !document.documentElement.hasAttribute('data-dry'), set: on => document.documentElement.toggleAttribute('data-dry', !on) },
     },
     stats: () => ({ bytes: wasm.bytes, ms: spent / Math.max(1, turns), busy: spent, frames: wasm.frames }),
@@ -337,7 +337,7 @@ export async function boot({ adapter, pressed, lost }) {
     if (seen) { active = true; request() }
   }, { rootMargin: '80px' }).observe(shots)
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { active = true; request() } })
-  still.addEventListener('change', () => { quiet = still.matches; wasm.settle(quiet); act() })
+  still.addEventListener('change', () => { quiet = still.matches; if (!dead) { wasm.settle(quiet); act() } })
 
   root.append(field, heard)
   shots.append(root)

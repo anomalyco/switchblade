@@ -59,7 +59,7 @@ if [ ! -f "$WGPU_PREFIX/lib/libwgpu_native.a" ]; then
 fi
 ln -sfn "$(realpath "$WGPU_PREFIX/lib/libwgpu_native.a")" "$host_libs/libwgpu_native.a"
 
-DB="$ROOT/.blood/store"
+DB="${BLOOD_DB:-$ROOT/.blood/store}"
 
 # GitHub Actions exports CI=true; gate CI packages on the full suite after libgui2linux.a is built.
 if [ -z "${SWITCHBLADE_RUN_TESTS:-}" ]; then
