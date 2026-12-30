@@ -75,7 +75,7 @@ void desktop_reassert_key(SwitchbladeDesktop *d, bool restore_status_level) {
         if (atomic_load(&g_ax_perm_prompt_active)) return;
         NSWindow *win = desktop_window(d);
         if (!win) return;
-        if (restore_status_level) win.level = NSStatusWindowLevel;
+        if (restore_status_level && !launcher_import_panel_active()) win.level = NSStatusWindowLevel;
         if (!atomic_load(&d->visible)) return;
         atomic_store(&d->last_show_ns, desktop_now_ns(d));
         (void)blood_ui_set_visible(d->host, 1uLL);
@@ -100,7 +100,7 @@ void desktop_position_panel_on_active_screen(SwitchbladeDesktop *d) {
     NSPoint mouse = [NSEvent mouseLocation];
     NSScreen *target = [NSScreen mainScreen];
     for (NSScreen *scr in [NSScreen screens]) {
-        if (NSPointInRect(mouse, scr.frame)) {
+        if (panel_screen_contains_mouse(mouse, scr.frame)) {
             target = scr;
             break;
         }
@@ -268,7 +268,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             atomic_store(&g_ax_perm_prompt_active, false);
             atomic_store(&d->last_show_ns, desktop_now_ns(d));
             if (win) {
-                win.level = NSStatusWindowLevel;
+                if (!launcher_import_panel_active()) win.level = NSStatusWindowLevel;
                 if (!was_vis || !win.isVisible) {
                     desktop_position_panel_on_active_screen(d);
                     desktop_begin_summon_lift(d, win);
@@ -455,7 +455,7 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
 uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || d->headless || !atomic_load(&d->visible)) return 0uLL;
-    if (atomic_load(&g_ax_perm_prompt_active)) return 0uLL;
+    if (atomic_load(&g_ax_perm_prompt_active) || launcher_import_panel_active()) return 0uLL;
     @autoreleasepool {
         NSWindow *win = desktop_window(d);
         if (!win) return 0uLL;
@@ -522,23 +522,25 @@ static NSInteger g_paste_written_cc  = -1;
 // - Short single-line text paste-back / snippet expansion checks pasteboard_has_lazy_promises(pb)
 //   up front and injects Unicode directly via CGEventKeyboardSetUnicodeString so promised Finder
 //   or design-tool clipboards remain completely untouched.
-// - When NSPasteboard must be used (images or multi-line blocks) and the existing pasteboard holds
-//   any promised or > 32 MiB UTI, g_paste_saved_skip_restore is latched and pasteboard_restore_if_unchanged
-//   skips destructive clearContents + partial writeObjects: so it never wipes the clipboard blank
-//   or writes back a corrupted item stripped of its promised/large representations.
+// - When NSPasteboard must be used (images or multi-line blocks) and the existing pasteboard cannot be
+//   read (nil pasteboardItems/types/data) or holds any promised or > 32 MiB UTI, g_paste_saved_skip_restore
+//   is latched and pasteboard_restore_if_unchanged skips destructive clearContents + partial writeObjects:
+//   so it never wipes the clipboard blank or writes back a corrupted item stripped of its representations.
 static NSArray<NSArray<NSArray *> *> *pasteboard_snapshot_items(NSPasteboard *pb) {
     g_paste_saved_skip_restore = false;
     NSArray<NSPasteboardItem *> *items = pb.pasteboardItems;
-    if (!items || items.count == 0) return @[];
-    if (pasteboard_has_lazy_promises(pb)) {
+    // AppKit returns nil on a retrieval error and @[] for a genuinely empty pasteboard.
+    if (!items || pasteboard_items_have_lazy_promises(items)) {
         g_paste_saved_skip_restore = true;
         return @[];
     }
+    if (items.count == 0) return @[];
     NSMutableArray<NSArray<NSArray *> *> *saved = [NSMutableArray arrayWithCapacity:items.count];
     size_t total_bytes = 0;
     for (NSPasteboardItem *item in items) {
         NSArray<NSPasteboardType> *types = item.types;
-        if (!types || types.count == 0) continue;
+        if (!types) { g_paste_saved_skip_restore = true; return @[]; }
+        if (types.count == 0) continue;
         NSMutableArray<NSArray *> *pairs = [NSMutableArray arrayWithCapacity:types.count];
         for (NSPasteboardType type in types) {
             NSData *data = [item dataForType:type];
@@ -760,7 +762,7 @@ bool desktop_paste_tx_write(SwitchbladeDesktop *d, bool restore_on_fail, NSInteg
     bool skip_restore = g_paste_saved_skip_restore;
     bool ok = write_pb(pb);
     if (!ok && !restore_on_fail) {
-        g_paste_saved_skip_restore = false;
+        if (!reuse_saved) g_paste_saved_skip_restore = false;
         pthread_mutex_unlock(&g_paste_tx_mu);
         if (out_written_cc) *out_written_cc = -1;
         return false;

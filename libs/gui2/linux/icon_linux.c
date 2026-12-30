@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "text_linux_atlas.h"
 #include "icon_linux_internal.h"
+#include "os_linux_desktop.h"
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -261,12 +262,18 @@ static bool find_desktop_icon(const char *desktop_path, char *out, size_t out_sz
     FILE *f = fopen(desktop_path, "r");
     if (!f) return false;
     char line[512], icon[256] = { 0 };
+    int icon_rank = 0;
     bool in_entry = false;
+    OsLinDesktopLocale loc;
+    os_lin_desktop_locale_from_env(&loc);
     while (fgets(line, sizeof(line), f)) {
         size_t ll = strlen(line);
         while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
         if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
-        if (in_entry && strncmp(line, "Icon=", 5) == 0 && !icon[0]) { snprintf(icon, sizeof(icon), "%s", line + 5); break; }
+        const char *key = NULL, *val = NULL;
+        if (in_entry && gui2_linux_desktop_split_kv(line, &key, &val)) {
+            (void)os_lin_desktop_pick_localized(key, "Icon", val, &loc, &icon_rank, icon, sizeof(icon));
+        }
     }
     fclose(f);
     if (!icon[0]) return false;

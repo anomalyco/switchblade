@@ -38,11 +38,11 @@ priv fn st_snapshot(query: str, accent: AccentPreset, ax: bool) -> SettingsSnaps
 
 test "settings list General, Search, Appearance, Hotkeys, Clipboard, Extensions, OpenCode, Permissions, Updates and Labs as tabs at rest and search every tab while a query filters them" {
     let rows = st_rows("")
-    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 51
+    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 55
     assert SettingRow.ClipRetention.title() == "Retention"
     assert rows == [
-        SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.DockIcon, SettingRow.MeetingNotifications, SettingRow.SnippetsAutoExpand, SettingRow.DefaultCurrency, SettingRow.WindowGaps, SettingRow.ScreenShare, SettingRow.ImportLauncher,
-        SettingRow.FilesInSearch, SettingRow.ClipInSearch, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost, SettingRow.Applications, SettingRow.Aliases, SettingRow.FallbackCommands,
+        SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.DockIcon, SettingRow.MeetingNotifications, SettingRow.SnippetsAutoExpand, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling, SettingRow.ScreenShare, SettingRow.ImportLauncher,
+        SettingRow.FilesInSearch, SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.ClipInSearch, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost, SettingRow.Applications, SettingRow.Aliases, SettingRow.FallbackCommands,
         SettingRow.Appearance, SettingRow.Glass, SettingRow.Accent, SettingRow.UiScale, SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.AppIcon,
         SettingRow.SummonHotkey, SettingRow.CmdTabSwitcher, SettingRow.Hyperkey, SettingRow.HotkeyToggleVisibility,
         SettingRow.ClipboardHistory, SettingRow.ClipEnterAction, SettingRow.LinkPreviews, SettingRow.ClipRetention, SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoredPatterns, SettingRow.ClipIgnoreSecrets,
@@ -50,12 +50,12 @@ test "settings list General, Search, Appearance, Hotkeys, Clipboard, Extensions,
         SettingRow.AiCommandsModel, SettingRow.OpenCodeUrl, SettingRow.OpenCodePassword, SettingRow.OpenCodeCliHint,
         SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts,
         SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback,
-        SettingRow.LabsExpandMotion, SettingRow.GlassKnobs, SettingRow.LabsGifMode,
+        SettingRow.LabsExpandMotion, SettingRow.GlassKnobs,
     ]
     let secs = settings_sections_for(Platform.MacOS)
     assert secs.len() == 10
     let want_titles: Vec<str> = ["General", "Search", "Appearance", "Hotkeys", "Clipboard", "Extensions", "OpenCode", "Permissions", "Updates", "Labs"]
-    let want_counts: Vec<u64> = [9, 7, 7, 4, 9, 1, 4, 4, 3, 3]
+    let want_counts: Vec<u64> = [12, 9, 7, 4, 9, 1, 4, 4, 3, 2]
     let first_row: u64 = 0
     for si: u64 in 0..secs.len() {
         let tab_rows = settings_active_rows(secs[si], "", Platform.MacOS)
@@ -95,20 +95,23 @@ test "settings list General, Search, Appearance, Hotkeys, Clipboard, Extensions,
     assert st_rows("return key")[0] == SettingRow.ClipEnterAction
     assert st_rows("ignored")[0] == SettingRow.ClipIgnoredApps && st_rows("ignored")[1] == SettingRow.ClipIgnoredPatterns
     assert st_rows("ignored patterns")[0] == SettingRow.ClipIgnoredPatterns
-    assert st_rows("wildcard")[0] == SettingRow.ClipIgnoredPatterns
+    assert st_rows("wildcard") == [SettingRow.FileIgnorePatterns, SettingRow.ClipIgnoredPatterns]
+    assert st_rows("included folders")[0] == SettingRow.FileIncludeFolders
+    assert settings_enter_label(SettingRow.FileIncludeFolders) == "Edit"
+    assert st_rows("file ignore")[0] == SettingRow.FileIgnorePatterns
+    assert settings_enter_label(SettingRow.FileIgnorePatterns) == "Edit"
     assert st_rows("api keys")[0] == SettingRow.ClipIgnoreSecrets
     assert st_rows("secrets")[0] == SettingRow.ClipIgnoreSecrets
     assert settings_enter_label(SettingRow.ClipIgnoreSecrets) == "Toggle"
     assert st_rows("server url")[0] == SettingRow.OpenCodeUrl
     assert st_rows("configure via cli")[0] == SettingRow.OpenCodeCliHint
     let labs = st_rows("labs")
-    assert labs.len() == 3 && labs[0] == SettingRow.LabsExpandMotion && labs[1] == SettingRow.GlassKnobs && labs[2] == SettingRow.LabsGifMode
+    assert labs.len() == 2 && labs[0] == SettingRow.LabsExpandMotion && labs[1] == SettingRow.GlassKnobs
     assert st_rows("focused")[0] == SettingRow.LabsFocusedSearch
     assert st_rows("spring")[0] == SettingRow.LabsExpandMotion
     assert st_rows("instant")[0] == SettingRow.LabsExpandMotion
     assert st_rows("noise")[0] == SettingRow.LabsHideRowTypes
     assert st_rows("ghost")[0] == SettingRow.LabsInlineGhost
-    assert st_rows("gif")[0] == SettingRow.LabsGifMode && st_rows("meme")[0] == SettingRow.LabsGifMode
     assert SettingRow.UiScale.cycles() && SettingRow.LabsFocusedSearch.cycles() && SettingRow.LabsExpandMotion.cycles()
     assert !SettingRow.OpenCodeUrl.cycles() && !SettingRow.SnippetsAutoExpand.cycles()
     assert settings_enter_label(SettingRow.UiScale) == "Next"
@@ -118,7 +121,7 @@ test "settings list General, Search, Appearance, Hotkeys, Clipboard, Extensions,
     assert settings_enter_label(SettingRow.OpenCodeCliHint) == "Copy"
     assert settings_enter_label(SettingRow.SnippetsAutoExpand) == "Toggle"
     assert settings_enter_label(SettingRow.LabsHideRowTypes) == "Toggle"
-    assert settings_enter_label(SettingRow.LabsInlineGhost) == "Toggle" && settings_enter_label(SettingRow.LabsGifMode) == "Toggle"
+    assert settings_enter_label(SettingRow.LabsInlineGhost) == "Toggle"
     assert st_rows("zzz").len() == 0
     let lv = settings_list_viewport(8)
     assert lv.count == 8 && lv.sections.len() == 0 && lv.top == SETTINGS_LIST_TOP && lv.row_y(0.0, 0) == SETTINGS_TAB_Y + SETTINGS_TAB_H + 8.0
@@ -182,6 +185,7 @@ test "accent swatches end on the right spine and each hit picks its own accent" 
     assert settings_enter_label(SettingRow.ClipRetention) == "Next" && settings_enter_label(SettingRow.ClipMaxBytes) == "Next" && settings_enter_label(SettingRow.ClipIgnoredApps) == "Edit" && settings_enter_label(SettingRow.ClipIgnoredPatterns) == "Edit"
     assert settings_ignored_label(0) == "None" && settings_ignored_label(1) == "1 app" && settings_ignored_label(3) == "3 apps"
     assert settings_ignored_patterns_label(0) == "None" && settings_ignored_patterns_label(1) == "1 pattern" && settings_ignored_patterns_label(3) == "3 patterns"
+    assert settings_included_folders_label(0) == "Default" && settings_included_folders_label(1) == "1 folder" && settings_included_folders_label(3) == "3 folders"
 }
 
 test "the Settings view draws each row's title, the glass preset, the permission status and the footer" {
@@ -512,14 +516,14 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             st.platform = Platform.Linux
             st.catalog.cmds = builtin_commands_for(Platform.Linux)
             let rows = settings_visible_rows_for("", Platform.Linux)
-            assert rows.len() == 33 && settings_state_rows(st).len() == 2
+            assert rows.len() == 38 && settings_state_rows(st).len() == 5
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.DefaultCurrency)
 
             for _: u64 in 0..rows.len() {
                 app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 100)
             }
-            assert st.selected == 1
-            assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.WindowGaps)
+            assert st.selected == 4
+            assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.WindowCycling)
 
             app_handle_key(mut st, mut vs, host, KEY_HOME, 0, 150)
             assert st.selected == 0
@@ -696,5 +700,54 @@ test "Toggle App Visibility setting lives in macOS Hotkeys, defaults off, and fl
         app_settings_activate(mut st, mut vs, host, 200)
         assert !st.overrides.hotkey_toggle_visibility && !settings_snapshot(st).hotkey_toggle_visibility
         assert st.overlay.toast == "App hotkey toggle visibility off"
+    }
+}
+
+test "Almost Maximize Size and Half-Window Cycling step with Return and arrows in General" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Settings, true)
+        app_settings_set_tab(mut st, mut vs, host, SettingsSection.General)
+        st.selected = 8
+        assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.AlmostMaximizeSize)
+        assert settings_snapshot(st).almost_maximize_size == "90%"
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+        assert st.overrides.almost_maximize_pct == 60 && settings_snapshot(st).almost_maximize_size == "60%"
+        app_settings_step(mut st, host, false, 110)
+        assert st.overrides.almost_maximize_pct == 90
+        app_settings_step(mut st, host, false, 120)
+        assert st.overrides.almost_maximize_pct == 80 && settings_snapshot(st).almost_maximize_size == "80%"
+
+        st.selected = 9
+        assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.WindowCycling)
+        assert settings_snapshot(st).window_cycling == "Cycle ½, ⅔, ⅓"
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 130)
+        assert st.overrides.window_cycling == WinHalfCycle.Displays && settings_snapshot(st).window_cycling == "Cycle Displays"
+        app_settings_step(mut st, host, true, 140)
+        assert st.overrides.window_cycling == WinHalfCycle.None && settings_snapshot(st).window_cycling == "None"
+        app_settings_step(mut st, host, true, 150)
+        assert st.overrides.window_cycling == WinHalfCycle.Sizes
+    }
+}
+
+test "Window Gaps row and confirmation toast share the same unit on Windows and macOS" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Settings, true)
+        st.platform = Platform.Windows
+        st.overrides.window_gaps_pt = 8
+        assert settings_snapshot(st).window_gaps == "8 px"
+        app_step_window_gaps(mut st, host, true, 100)
+        assert st.overrides.window_gaps_pt == 12
+        assert settings_snapshot(st).window_gaps == "12 px"
+        assert st.overlay.toast == "Window gaps: 12 px"
+
+        st.platform = Platform.MacOS
+        st.overrides.window_gaps_pt = 8
+        assert settings_snapshot(st).window_gaps == "8 pt"
+        app_step_window_gaps(mut st, host, true, 200)
+        assert settings_snapshot(st).window_gaps == "12 pt"
+        assert st.overlay.toast == "Window gaps: 12 pt"
     }
 }

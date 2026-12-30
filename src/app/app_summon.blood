@@ -10,11 +10,13 @@ priv fn app_summon(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
     st.release_cmd()
     st.live.strip_sel = Option<u64>.None
     app_chat_check_idle_reset(mut st, host, now_ns)
-    let reset = st.panel.reset_to_root_on_show || (st.mode is ViewMode.Chat && app_chat_is_empty(st))
+    let reset = st.panel.reset_to_root_on_show || st.panel.opened_via_hotkey || (st.mode is ViewMode.Chat && app_chat_is_empty(st))
+    st.panel.opened_via_hotkey = false
     let resume = summon_resume_mode(st.mode, reset, st.panel.last_hidden_ns, std.sys.Clock.now())
     if st.is_live() {
         st.live.ai.awaiting = .None
         st.live.translator.pending_open_seq = 0
+        st.live.translator.pending_open_direct = false
         st.input.context_sel = ""
         if st.platform.is_windows() && !st.visible { let _ = host_ai_capture_selection(host) }
         if !(resume is ViewMode.Chat) && !st.chat.ctx.from_clipboard { st.chat.ctx = ContextAttachment.empty() }
@@ -27,9 +29,16 @@ priv fn app_summon(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
         app_enter_mode(mut st, mut vs, host, ViewMode.Root)
     } else {
         if resume is ViewMode.MenuItems { app_menu_items_resume(mut st, host, now_epoch_s()) }
+        if resume is ViewMode.Windows && st.is_live() && !st.live.windows.cmd_tab_hold {
+            app_windows_resume(mut st, host, now_epoch_s())
+        }
+        if resume is ViewMode.Tabs && st.is_live() {
+            app_tabs_resume(mut st, host, now_epoch_s())
+        }
         st.input.query_sel_all = st.query.len() > 0
         app_sync_query_metrics(mut st, host)
         app_clear_toast(mut st)
+        if resume is ViewMode.Plugin { app_plugin_resume(mut st, host, now_ns) }
         st.dirty = true
     }
     st.panel.reset_to_root_on_show = false
@@ -124,10 +133,13 @@ priv fn app_post_summon_refresh(mut st: LauncherState, mut vs: LauncherViewState
     app_reload_user_config(mut st, host)
     app_reload_extensions(mut st, host)
     settings_restore_hotkey_selection(mut st, selected_key)
+    let bm_changed = app_bookmarks_refresh(mut st)
     if st.mode is ViewMode.Settings { app_refresh_permissions(mut st, host, now_ns) }
     if SummonFingerprint.capture(st) != before {
         app_refresh_catalog_targets(mut st, host, now_ns)
         if !(st.mode is ViewMode.Root) { app_rebuild_rows(mut st, host) }
+    } else if bm_changed && st.mode is ViewMode.Root && std.text.trim(st.query).len() >= 2 {
+        app_rebuild_rows(mut st, host)
     } else {
         st.dirty = was_dirty
     }

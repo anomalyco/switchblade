@@ -26,6 +26,7 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
 
 // Public ABI symbols under test.
 extern uint64_t switchblade_mac_scan_apps(const uint8_t *cache_path, uint64_t cache_len, uint8_t *buf, uint64_t cap);
+extern uint64_t switchblade_mac_running_apps(uint8_t *buf, uint64_t cap);
 extern uint64_t switchblade_mac_open_url(const uint8_t *url, uint64_t url_len);
 extern uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len);
 extern uint64_t switchblade_mac_open_file_with(const uint8_t *file_path, uint64_t file_len, const uint8_t *app_path, uint64_t app_len);
@@ -56,6 +57,16 @@ extern void     sb_apps_win_test_hidden_add(HWND h);
 extern bool     sb_apps_win_test_hidden_has(HWND h);
 extern bool     sb_apps_win_test_hidden_remove(HWND h);
 extern bool     sb_apps_win_test_assoc_key(const wchar_t *file, wchar_t *out, size_t cap, bool *is_dir);
+extern bool     sb_apps_win_test_resolve_app_paths_exe(const wchar_t *raw, wchar_t *out, size_t cap);
+typedef bool (*SbTestProcQueryFn)(DWORD pid, wchar_t *exe, size_t exe_cap,
+                                  wchar_t *aumid, size_t aumid_cap, void *ctx);
+extern long     sb_apps_win_test_proc_snapshot_calls(void);
+extern bool     sb_apps_win_test_query_proc_image(DWORD pid, wchar_t *exe, size_t exe_cap,
+                                                  wchar_t *aumid, size_t aumid_cap);
+extern size_t   sb_apps_win_test_running_from_pids(const DWORD *pids, size_t npids,
+                                                   const DWORD *cab_pids, size_t ncab,
+                                                   SbTestProcQueryFn query, void *ctx,
+                                                   wchar_t *out_tsv, size_t out_cap);
 
 // watch_win.c test hooks.
 extern size_t ww_test_apps_tsv_cap(void);
@@ -126,6 +137,17 @@ static void test_junk_and_squirrel(const wchar_t *tmp) {
     assert(sb_apps_win_test_link_is_junk(L"C:\\SM\\Repair Foo.lnk", L"C:\\App\\foo.exe", L""));
     assert(sb_apps_win_test_link_is_junk(L"C:\\SM\\Foo Updater.lnk", L"C:\\App\\foo.exe", L""));
     assert(sb_apps_win_test_link_is_junk(L"C:\\SM\\Guide.lnk", L"C:\\App\\guide.chm", L""));
+    // #804: keep web apps whose title is or ends with "Docs" while still dropping doc-file targets.
+    const wchar_t *proxy = L"C:\\Program Files\\Google\\Chrome\\Application\\chrome_proxy.exe";
+    const wchar_t *pwa_args = L"--profile-directory=Default --app-id=example";
+    assert(!sb_apps_win_test_link_is_junk(L"C:\\SM\\Docs.lnk", proxy, pwa_args));
+    assert(!sb_apps_win_test_link_is_junk(L"C:\\SM\\Google Docs.lnk", proxy, pwa_args));
+    assert(!sb_apps_win_test_link_is_junk(L"C:\\SM\\Sheets.lnk", proxy, pwa_args));
+    assert(!sb_apps_win_test_link_is_junk(L"C:\\SM\\Google Sheets.lnk", proxy, pwa_args));
+    assert(!sb_apps_win_test_link_is_junk(L"C:\\SM\\Slides.lnk", proxy, pwa_args));
+    assert(!sb_apps_win_test_link_is_junk(L"C:\\SM\\Google Slides.lnk", proxy, pwa_args));
+    assert(sb_apps_win_test_link_is_junk(L"C:\\SM\\Foo Docs.lnk", L"C:\\App\\docs.html", L""));
+    assert(sb_apps_win_test_link_is_junk(L"C:\\SM\\Foo Docs.lnk", L"C:\\App\\docs.chm", L""));
 
     // Squirrel extraction and traversal rejection.
     wchar_t exe[256];
@@ -518,6 +540,175 @@ static void test_watch_win(const wchar_t *tmp) {
     assert(switchblade_mac_watch_stop(1u) == 1u);
 }
 
+static void test_app_paths_resolve(const wchar_t *tmp) {
+    wchar_t notes_exe[MAX_PATH], notes_noext[MAX_PATH], notes_upper[MAX_PATH];
+    wchar_t vdir[MAX_PATH], vapp_exe[MAX_PATH], vapp_noext[MAX_PATH];
+    wchar_t plain[MAX_PATH], bat[MAX_PATH], bat_exe[MAX_PATH], bare_exe[MAX_PATH];
+    wchar_t only_dir[MAX_PATH], dir_exe[MAX_PATH], dir_noext[MAX_PATH];
+    wchar_t wa_dir[MAX_PATH], wa_exe[MAX_PATH], wa_noext[MAX_PATH];
+    wchar_t in[MAX_PATH + 32], out[MAX_PATH + 32];
+
+    swprintf(notes_exe, MAX_PATH, L"%ls\\Notes.exe", tmp);
+    swprintf(notes_noext, MAX_PATH, L"%ls\\Notes", tmp);
+    swprintf(notes_upper, MAX_PATH, L"%ls\\Notes.EXE", tmp);
+    swprintf(vdir, MAX_PATH, L"%ls\\v1.2", tmp);
+    swprintf(vapp_exe, MAX_PATH, L"%ls\\App.exe", vdir);
+    swprintf(vapp_noext, MAX_PATH, L"%ls\\App", vdir);
+    swprintf(plain, MAX_PATH, L"%ls\\PlainFile", tmp);
+    swprintf(bat, MAX_PATH, L"%ls\\Script.bat", tmp);
+    swprintf(bat_exe, MAX_PATH, L"%ls\\Script.bat.exe", tmp);
+    swprintf(bare_exe, MAX_PATH, L"%ls\\.exe", tmp);
+    swprintf(only_dir, MAX_PATH, L"%ls\\OnlyDir", tmp);
+    swprintf(dir_exe, MAX_PATH, L"%ls\\DirExe.exe", tmp);
+    swprintf(dir_noext, MAX_PATH, L"%ls\\DirExe", tmp);
+    swprintf(wa_dir, MAX_PATH, L"%ls\\WindowsApps", tmp);
+    swprintf(wa_exe, MAX_PATH, L"%ls\\PkgApp.exe", wa_dir);
+    swprintf(wa_noext, MAX_PATH, L"%ls\\PkgApp", wa_dir);
+
+    touch_file(notes_exe);
+    assert(CreateDirectoryW(vdir, NULL));
+    touch_file(vapp_exe);
+    touch_file(plain);
+    touch_file(bat);
+    touch_file(bat_exe);
+    touch_file(bare_exe);
+    assert(CreateDirectoryW(only_dir, NULL));
+    assert(CreateDirectoryW(dir_exe, NULL));
+    assert(CreateDirectoryW(wa_dir, NULL));
+    touch_file(wa_exe);
+
+    // Explicit .exe (any case) and omitted .exe resolve to the same executable.
+    assert(sb_apps_win_test_resolve_app_paths_exe(notes_exe, out, MAX_PATH + 32));
+    assert(_wcsicmp(out, notes_exe) == 0);
+    assert(sb_apps_win_test_resolve_app_paths_exe(notes_upper, out, MAX_PATH + 32));
+    assert(_wcsicmp(out, notes_exe) == 0);
+    assert(sb_apps_win_test_resolve_app_paths_exe(notes_noext, out, MAX_PATH + 32));
+    assert(_wcsicmp(out, notes_exe) == 0);
+
+    // Quoted, padded, forward-slash value omitting .exe.
+    swprintf(in, MAX_PATH + 32, L"  \"  %ls  \"  ", notes_noext);
+    for (wchar_t *p = in; *p; p++) if (*p == L'\\') *p = L'/';
+    assert(sb_apps_win_test_resolve_app_paths_exe(in, out, MAX_PATH + 32));
+    assert(_wcsicmp(out, notes_exe) == 0);
+
+    // Dot in a parent directory does not count as a filename extension.
+    assert(sb_apps_win_test_resolve_app_paths_exe(vapp_noext, out, MAX_PATH + 32));
+    assert(_wcsicmp(out, vapp_exe) == 0);
+
+    // Exact buffer boundary when appending ".exe" + NUL.
+    size_t need = wcslen(notes_noext) + 5u;
+    assert(!sb_apps_win_test_resolve_app_paths_exe(notes_noext, out, need - 1u) && out[0] == 0);
+    assert(sb_apps_win_test_resolve_app_paths_exe(notes_noext, out, need));
+    assert(_wcsicmp(out, notes_exe) == 0);
+
+    // Missing targets, extensionless non-.exe files, other extensions, trailing dot, bare ".exe".
+    swprintf(in, MAX_PATH + 32, L"%ls\\Missing", tmp);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(in, out, MAX_PATH + 32) && out[0] == 0);
+    swprintf(in, MAX_PATH + 32, L"%ls\\Missing.exe", tmp);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(in, out, MAX_PATH + 32) && out[0] == 0);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(plain, out, MAX_PATH + 32) && out[0] == 0);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(bat, out, MAX_PATH + 32) && out[0] == 0);
+    swprintf(in, MAX_PATH + 32, L"%ls\\Notes.", tmp);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(in, out, MAX_PATH + 32) && out[0] == 0);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(bare_exe, out, MAX_PATH + 32) && out[0] == 0);
+
+    // Directories and trailing separator are rejected.
+    assert(!sb_apps_win_test_resolve_app_paths_exe(only_dir, out, MAX_PATH + 32) && out[0] == 0);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(dir_exe, out, MAX_PATH + 32) && out[0] == 0);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(dir_noext, out, MAX_PATH + 32) && out[0] == 0);
+    swprintf(in, MAX_PATH + 32, L"%ls\\", tmp);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(in, out, MAX_PATH + 32) && out[0] == 0);
+
+    // Traversal, relative, UNC, ADS, and WindowsApps are rejected.
+    swprintf(in, MAX_PATH + 32, L"%ls\\..\\Notes", vdir);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(in, out, MAX_PATH + 32) && out[0] == 0);
+    swprintf(in, MAX_PATH + 32, L"%ls\\..\\Notes.exe", vdir);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(in, out, MAX_PATH + 32) && out[0] == 0);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(L"Notes", out, MAX_PATH + 32));
+    assert(!sb_apps_win_test_resolve_app_paths_exe(L"Notes.exe", out, MAX_PATH + 32));
+    assert(!sb_apps_win_test_resolve_app_paths_exe(L"\\\\server\\share\\Notes", out, MAX_PATH + 32));
+    swprintf(in, MAX_PATH + 32, L"%ls:stream", notes_noext);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(in, out, MAX_PATH + 32));
+    swprintf(in, MAX_PATH + 32, L"%ls:stream.exe", notes_exe);
+    assert(!sb_apps_win_test_resolve_app_paths_exe(in, out, MAX_PATH + 32));
+    assert(!sb_apps_win_test_resolve_app_paths_exe(wa_exe, out, MAX_PATH + 32));
+    assert(!sb_apps_win_test_resolve_app_paths_exe(wa_noext, out, MAX_PATH + 32));
+
+    DeleteFileW(wa_exe);
+    RemoveDirectoryW(wa_dir);
+    RemoveDirectoryW(dir_exe);
+    RemoveDirectoryW(only_dir);
+    DeleteFileW(bare_exe);
+    DeleteFileW(bat_exe);
+    DeleteFileW(bat);
+    DeleteFileW(plain);
+    DeleteFileW(vapp_exe);
+    RemoveDirectoryW(vdir);
+    DeleteFileW(notes_exe);
+}
+
+typedef struct {
+    DWORD seen[16];
+    size_t n;
+} MockProcLog;
+
+static bool mock_proc_query(DWORD pid, wchar_t *exe, size_t exe_cap,
+                            wchar_t *aumid, size_t aumid_cap, void *ctx) {
+    MockProcLog *log = (MockProcLog *)ctx;
+    assert(log->n < 16u);
+    log->seen[log->n++] = pid;
+    (void)exe_cap;
+    (void)aumid_cap;
+    switch (pid) {
+    case 100u:
+        wcscpy(exe, L"C:\\Program Files\\WindowsApps\\Calc\\CalculatorApp.exe");
+        wcscpy(aumid, L"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+        return true;
+    case 200u:
+        wcscpy(exe, L"C:\\Windows\\System32\\ApplicationFrameHost.exe");
+        return true;
+    case 300u:
+    case 400u:
+        wcscpy(exe, L"C:\\Windows\\explorer.exe");
+        return true;
+    default:
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return false;
+    }
+}
+
+static void test_running_apps_queries_only_windowed_pids(void) {
+    const DWORD pids[] = { 100u, 200u, 100u, 0u, 300u, 400u, 500u, 300u };
+    const DWORD cabs[] = { 400u };
+    MockProcLog log = {0};
+    wchar_t out[1024] = {0};
+    size_t n = sb_apps_win_test_running_from_pids(
+        pids, sizeof(pids) / sizeof(pids[0]),
+        cabs, sizeof(cabs) / sizeof(cabs[0]),
+        mock_proc_query, &log, out, 1024u);
+
+    // Each unique non-zero windowed PID is queried once; unrelated PIDs are never opened.
+    assert(log.n == 5u);
+    assert(log.seen[0] == 100u && log.seen[1] == 200u && log.seen[2] == 300u
+           && log.seen[3] == 400u && log.seen[4] == 500u);
+    assert(n == 2u);
+    const wchar_t *want =
+        L"c:\\program files\\windowsapps\\calc\\calculatorapp.exe\t"
+        L"microsoft.windowscalculator_8wekyb3d8bbwe!app\n"
+        L"c:\\windows\\explorer.exe\t\n";
+    assert(wcscmp(out, want) == 0);
+
+    wchar_t self_exe[MAX_PATH] = {0};
+    wchar_t self_aumid[256] = {0};
+    assert(sb_apps_win_test_query_proc_image(GetCurrentProcessId(), self_exe, MAX_PATH, self_aumid, 256u));
+    assert(self_exe[0] != 0);
+
+    long before = sb_apps_win_test_proc_snapshot_calls();
+    uint8_t buf[4096];
+    (void)switchblade_mac_running_apps(buf, sizeof(buf));
+    assert(sb_apps_win_test_proc_snapshot_calls() == before);
+}
+
 int main(void) {
     wchar_t base[MAX_PATH], tmp[MAX_PATH];
     DWORD bn = GetTempPathW(MAX_PATH, base);
@@ -530,7 +721,9 @@ int main(void) {
     test_bid_urls_alts_hosts();
     test_lifecycle_denylist_and_runas();
     test_uninstall_split(tmp);
+    test_app_paths_resolve(tmp);
     test_cpu_delta_and_hidden_and_assoc(tmp);
+    test_running_apps_queries_only_windowed_pids();
     test_scan_apps_contract(tmp);
     test_watch_win(tmp);
 

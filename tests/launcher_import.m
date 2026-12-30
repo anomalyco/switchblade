@@ -3,14 +3,143 @@
 #if !__has_feature(objc_arc)
 #error "tests/launcher_import.m requires -fobjc-arc"
 #endif
-#import <Foundation/Foundation.h>
+#import <Cocoa/Cocoa.h>
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "launcher_import.h"
+
+// Minimal stubs to exercise import_review.h without creating real windows or calling runModal.
+@interface FakeImportWindow : NSObject
+@property (nonatomic) NSWindowLevel level;
+@property (nonatomic, getter=isVisible) BOOL visible;
+@property (nonatomic) NSWindowCollectionBehavior collectionBehavior;
+@property (nonatomic) BOOL hidesOnDeactivate;
+@property (nonatomic) BOOL orderedFront;
+@end
+@implementation FakeImportWindow
+- (void)orderFrontRegardless { self.orderedFront = YES; }
+@end
+
+typedef struct {
+    bool headless;
+    _Atomic bool visible;
+} SwitchbladeDesktop;
+
+static SwitchbladeDesktop g_fake_desktop;
+static FakeImportWindow *g_fake_panel = nil;
+static NSModalResponse g_fake_choice = NSAlertFirstButtonReturn;
+static NSWindowLevel g_seen_panel_level = -1;
+static NSWindowLevel g_seen_alert_level_before_reset = -1;
+static NSWindowLevel g_seen_alert_level_during_modal = -1;
+static NSWindowCollectionBehavior g_seen_alert_behavior = 0;
+static BOOL g_seen_alert_hides = YES;
+static BOOL g_seen_alert_ordered_front = NO;
+static BOOL g_seen_layout_before_modal = NO;
+static bool g_seen_guard_active = false;
+static int g_reassert_calls = 0;
+static bool g_guard_active_on_reassert = true;
+
+static SwitchbladeDesktop *desktop_for(uint64_t host) { return host == 1u ? &g_fake_desktop : NULL; }
+static SwitchbladeDesktop *desktop_current(void) { return &g_fake_desktop; }
+static NSWindow *desktop_window(SwitchbladeDesktop *d) {
+    (void)d;
+    return (NSWindow *)g_fake_panel;
+}
+static uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
+    (void)host;
+    g_reassert_calls++;
+    g_guard_active_on_reassert = launcher_import_panel_active();
+    if (g_fake_panel && !g_guard_active_on_reassert) g_fake_panel.level = NSStatusWindowLevel;
+    return 1u;
+}
+
+@interface FakeImportAlert : NSObject
+@property (nonatomic, copy) NSString *messageText;
+@property (nonatomic, copy) NSString *informativeText;
+@property (nonatomic, strong) NSView *accessoryView;
+@property (nonatomic, strong) FakeImportWindow *fakeWindow;
+@property (nonatomic) BOOL laidOut;
+@end
+@implementation FakeImportAlert
+- (instancetype)init {
+    self = [super init];
+    if (self) _fakeWindow = [[FakeImportWindow alloc] init];
+    return self;
+}
+- (NSWindow *)window { return (NSWindow *)self.fakeWindow; }
+- (NSButton *)addButtonWithTitle:(NSString *)title {
+    NSButton *b = [[NSButton alloc] initWithFrame:NSZeroRect];
+    b.title = title;
+    return b;
+}
+- (void)layout {
+    self.laidOut = YES;
+    self.fakeWindow.level = NSModalPanelWindowLevel;
+}
+- (NSModalResponse)runModal {
+    g_seen_layout_before_modal = self.laidOut;
+    g_seen_guard_active = launcher_import_panel_active();
+    g_seen_panel_level = g_fake_panel ? g_fake_panel.level : -1;
+    g_seen_alert_level_before_reset = self.fakeWindow.level;
+    g_seen_alert_behavior = self.fakeWindow.collectionBehavior;
+    g_seen_alert_hides = self.fakeWindow.hidesOnDeactivate;
+    g_seen_alert_ordered_front = self.fakeWindow.orderedFront;
+    // Simulate AppKit resetting the alert window to NSModalPanelWindowLevel inside runModal.
+    self.fakeWindow.level = NSModalPanelWindowLevel;
+    g_seen_alert_level_during_modal = self.fakeWindow.level;
+    return g_fake_choice;
+}
+@end
+
+#define NSAlert FakeImportAlert
+#include "import_review.h"
+#undef NSAlert
+
+static void test_import_review_window_level(void) {
+    @autoreleasepool {
+        g_fake_desktop.headless = false;
+        atomic_store(&g_fake_desktop.visible, true);
+        g_fake_panel = [[FakeImportWindow alloc] init];
+        g_fake_panel.level = NSStatusWindowLevel;
+        g_fake_panel.visible = YES;
+        g_fake_choice = NSAlertSecondButtonReturn;
+        g_reassert_calls = 0;
+
+        const uint8_t plan[] = "+ ;hi -> Hello";
+        uint64_t accepted = launcher_import_review(1u, plan, sizeof(plan) - 1u, 1u, 0u, 0u);
+        assert(accepted == 1u);
+        assert(g_seen_layout_before_modal);
+        assert(g_seen_guard_active);
+        assert(g_seen_alert_ordered_front);
+        assert(g_seen_panel_level == NSNormalWindowLevel);
+        assert(g_seen_alert_level_before_reset > NSStatusWindowLevel);
+        assert(g_seen_alert_level_during_modal > g_seen_panel_level);
+        NSWindowCollectionBehavior want_beh = NSWindowCollectionBehaviorMoveToActiveSpace |
+                                              NSWindowCollectionBehaviorFullScreenAuxiliary;
+        assert((g_seen_alert_behavior & want_beh) == want_beh);
+        assert(!g_seen_alert_hides);
+        assert(!launcher_import_panel_active());
+        assert(g_reassert_calls == 1 && !g_guard_active_on_reassert);
+        assert(g_fake_panel.level == NSStatusWindowLevel);
+
+        // Cancel returns 0 and still restores the panel level.
+        g_fake_choice = NSAlertFirstButtonReturn;
+        assert(launcher_import_review(1u, plan, sizeof(plan) - 1u, 1u, 0u, 0u) == 0u);
+        assert(g_fake_panel.level == NSStatusWindowLevel);
+
+        // Re-entrant call while another import modal is active fails without lowering the panel.
+        assert(launcher_import_begin());
+        assert(launcher_import_review(1u, plan, sizeof(plan) - 1u, 1u, 0u, 0u) == 0u);
+        assert(g_fake_panel.level == NSStatusWindowLevel);
+        launcher_import_end();
+        g_fake_panel = nil;
+    }
+}
 
 static void test_guard_state(void) {
     assert(!launcher_import_panel_active());
@@ -60,7 +189,38 @@ static void test_file_paths(uint8_t *buf, size_t cap) {
     assert(mkfifo(fifoPath.fileSystemRepresentation, 0600) == 0);
 
     assert_prefixed(jsonPath.fileSystemRepresentation, 'J', payload, plen, buf, cap);
-    assert_prefixed(rayPath.fileSystemRepresentation, 'J', payload, plen, buf, cap);
+    assert_prefixed(rayPath.fileSystemRepresentation, 'R', payload, plen, buf, cap);
+
+    // Binary .rayconfig bytes (including NUL and 0xff) are preserved verbatim under "R\n".
+    NSString *rayBinPath = [base stringByAppendingPathComponent:@"Backup.RAYCONFIG"];
+    const uint8_t rayBin[] = { 'R', 'A', 'Y', 'C', 'F', 'G', '3', '\n', 0x02u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u };
+    assert([[NSData dataWithBytes:rayBin length:sizeof(rayBin)] writeToFile:rayBinPath atomically:YES]);
+    assert_prefixed(rayBinPath.fileSystemRepresentation, 'R', rayBin, sizeof(rayBin), buf, cap);
+    unlink(rayBinPath.fileSystemRepresentation);
+
+    // .rayconfig allows up to LAUNCHER_IMPORT_MAX_INPUT_BYTES (8 MiB) and returns a distinct error above it.
+    size_t rayCap = (size_t)LAUNCHER_IMPORT_MAX_INPUT_BYTES + LAUNCHER_IMPORT_PREFIX_BYTES + 16u;
+    uint8_t *rayBuf = (uint8_t *)malloc(rayCap);
+    uint8_t *rayData = (uint8_t *)malloc((size_t)LAUNCHER_IMPORT_MAX_INPUT_BYTES + 1u);
+    assert(rayBuf != NULL && rayData != NULL);
+    memset(rayData, 0x42, (size_t)LAUNCHER_IMPORT_MAX_INPUT_BYTES + 1u);
+    NSString *midRay = [base stringByAppendingPathComponent:@"mid.rayconfig"];
+    NSString *exactRay = [base stringByAppendingPathComponent:@"exact.rayconfig"];
+    NSString *overRay = [base stringByAppendingPathComponent:@"over.rayconfig"];
+    size_t midLen = (size_t)LAUNCHER_IMPORT_MAX_OUT_BYTES + 16u;
+    assert([[NSData dataWithBytesNoCopy:rayData length:midLen freeWhenDone:NO] writeToFile:midRay atomically:YES]);
+    assert([[NSData dataWithBytesNoCopy:rayData length:LAUNCHER_IMPORT_MAX_INPUT_BYTES freeWhenDone:NO] writeToFile:exactRay atomically:YES]);
+    assert([[NSData dataWithBytesNoCopy:rayData length:(size_t)LAUNCHER_IMPORT_MAX_INPUT_BYTES + 1u freeWhenDone:NO] writeToFile:overRay atomically:YES]);
+    assert_prefixed(midRay.fileSystemRepresentation, 'R', rayData, midLen, rayBuf, rayCap);
+    assert_prefixed(exactRay.fileSystemRepresentation, 'R', rayData, LAUNCHER_IMPORT_MAX_INPUT_BYTES, rayBuf, rayCap);
+    assert(launcher_import_read_path(overRay.fileSystemRepresentation, rayBuf, rayCap) == LAUNCHER_IMPORT_ERR_RAYCONFIG_TOO_LARGE);
+    // Caller buffer smaller than the format cap still reports -1.
+    assert(launcher_import_read_path(midRay.fileSystemRepresentation, buf, cap) == -1);
+    unlink(midRay.fileSystemRepresentation);
+    unlink(exactRay.fileSystemRepresentation);
+    unlink(overRay.fileSystemRepresentation);
+    free(rayData);
+    free(rayBuf);
     assert_prefixed(alfPath.fileSystemRepresentation, 'A', bin, sizeof(bin), buf, cap);
     assert_prefixed(zipPath.fileSystemRepresentation, 'A', bin, sizeof(bin), buf, cap);
 
@@ -154,6 +314,7 @@ int main(void) {
     uint8_t *buf = (uint8_t *)malloc(cap);
     assert(buf != NULL);
     test_guard_state();
+    test_import_review_window_level();
     test_file_paths(buf, cap);
     free(buf);
     printf("launcher_import tests passed\n");

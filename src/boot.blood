@@ -2,14 +2,13 @@
 namespace switchblade
 
 priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: CliOptions, pref: SummonHotkey, spotlight_active: bool) -> (SummonHotkey, str) needs { Input } {
-    if platform.is_linux() { return (SummonHotkey.OptSpace, "Compositor (bind switchblade --show)") }
-    let windows = platform.is_windows()
+    let pc = !platform.is_macos()
     let preferred = startup_summon_pref(platform, pref)
     let chosen = if !(opts.cli_hotkey is SummonHotkey.Auto) { opts.cli_hotkey } else { preferred }
     if chosen is SummonHotkey.CtrlSpace | SummonHotkey.Custom { .. } {
         let (kc, mods) = summon_hotkey_chord(chosen)
         let lbl = summon_hotkey_boot_label(platform, chosen)
-        if host_register_summon_hotkey(host, kc.to_u64(), mods) {
+        if !hotkey_os_reserved(platform, kc, mods) && host_register_summon_hotkey(host, kc.to_u64(), mods) {
             return (chosen, lbl)
         }
         let fb = summon_resolve_target(platform, SummonHotkey.Auto, spotlight_active)
@@ -20,7 +19,7 @@ priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: Cl
         if fb is SummonHotkey.CmdSpace && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_ALT) {
             return (SummonHotkey.OptSpace, "Opt+Space ($lbl taken)")
         }
-        if windows && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) {
+        if pc && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) {
             return (SummonHotkey.CmdSpace, "Ctrl+Space ($lbl taken)")
         }
         return (SummonHotkey.OptSpace, "Hotkey unavailable")
@@ -28,20 +27,20 @@ priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: Cl
     let want_cmd = startup_wants_cmd_space(opts.cli_hotkey, preferred, spotlight_active)
     if want_cmd {
         if host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) {
-            (SummonHotkey.CmdSpace, if windows { "Ctrl+Space" } else { "Cmd+Space" })
+            (SummonHotkey.CmdSpace, if pc { "Ctrl+Space" } else { "Cmd+Space" })
         } else if host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_ALT) {
-            (SummonHotkey.OptSpace, if windows { "Alt+Space (Ctrl+Space taken)" } else { "Opt+Space (Cmd+Space taken)" })
+            (SummonHotkey.OptSpace, if pc { "Alt+Space (Ctrl+Space taken)" } else { "Opt+Space (Cmd+Space taken)" })
         } else {
             (SummonHotkey.OptSpace, "Hotkey unavailable")
         }
     } else if host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_ALT) {
-        let note = if windows { "Alt+Space" } else if spotlight_active && !(pref is SummonHotkey.OptSpace) && !(opts.cli_hotkey is SummonHotkey.OptSpace) {
+        let note = if pc { "Alt+Space" } else if spotlight_active && !(pref is SummonHotkey.OptSpace) && !(opts.cli_hotkey is SummonHotkey.OptSpace) {
             "Opt+Space (Spotlight holds Cmd+Space)"
         } else {
             "Opt+Space"
         }
         (SummonHotkey.OptSpace, note)
-    } else if windows && (pref is SummonHotkey.Auto) && (opts.cli_hotkey is SummonHotkey.Auto) && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) {
+    } else if pc && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) {
         (SummonHotkey.CmdSpace, "Ctrl+Space (Alt+Space taken)")
     } else {
         (SummonHotkey.OptSpace, "Hotkey unavailable")
@@ -53,6 +52,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let platform = Platform.detect()
     let offscreen = options.demo || options.headless
     let user_home = get_home_dir()
+    let xdg_config_home = std.os.env("XDG_CONFIG_HOME") ?? ""
+    let moz_legacy_home = (std.os.env("MOZ_LEGACY_HOME") ?? "") == "1"
     let home = get_store_home_dir()
     let is_dev_bin = args.len() > 0 && (args[0].ends_with("switchblade-dev") || args[0].ends_with("switchblade-dev.exe"))
     let shader_dir = if options.shader_dir.len() > 0 { options.shader_dir.clone() } else { std.os.env("SWITCHBLADE_SHADER_SRC_DIR") ?? "" }
@@ -112,7 +113,6 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             appearance: options.proof_appearance,
             app_icon: if options.proof_icon.len() > 0 { options.proof_icon.clone() } else { DEFAULT_APP_ICON },
             app_icon_blood: options.proof_blood,
-            labs_gif_mode: options.proof_lab_gif || options.initial_mode is ViewMode.Gif,
             ..base_ov
         }
         if options.proof_fallbacks.len() > 0 { OverrideStore.set_fallback_keys(mut proof_ov, fallback_parse_list(options.proof_fallbacks)) }
@@ -146,7 +146,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     } else if offscreen {
         SearchIndex.from_entries(demo_file_entries())
     } else {
-        index_files_soa_with_env(user_home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env)
+        index_files_soa_configured(user_home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter.from_overrides(overrides, platform), overrides.file_include_folders)
     }
     let t_files1 = std.sys.Clock.now()
     let files_ms = (t_files1 - t_files0) / 1_000_000
@@ -159,8 +159,21 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         app_log(mut boot_logs, "switchblade: catalog ${cat.apps.len()} apps, indexed ${format_u64_commas(idx.entries.len())} files in ${idx_ms}ms (apps ${apps_ms}ms, files ${files_ms}ms)")
     }
     let spotlight_owns_cmd_space = if !platform.is_macos() { false } else if offscreen || early_quit { true } else { host_spotlight_cmd_space_active() }
+    let summon_hyprland = !offscreen && summon_is_hyprland_wayland(
+        platform,
+        std.os.env("WAYLAND_DISPLAY") ?? "",
+        std.os.env("HYPRLAND_INSTANCE_SIGNATURE") ?? "",
+        std.os.env("XDG_CURRENT_DESKTOP") ?? "",
+    )
     let (active_summon_hotkey, hk_note) = if early_quit { (SummonHotkey.OptSpace, "Skipped (exiting)") } else if options.headless { (SummonHotkey.OptSpace, "Headless (none)") } else if options.demo { (SummonHotkey.OptSpace, "Demo (none)") } else { register_preferred_hotkey(host, platform, options, overrides.summon_hotkey, spotlight_owns_cmd_space) }
-    app_log(mut boot_logs, "switchblade: hotkey = $hk_note")
+    let hk_log = if !early_quit && summon_hyprland && hk_note != "Hotkey unavailable" {
+        "Registered via portal, not bound (bind switchblade --toggle or switchblade:sb-1 in Hyprland)"
+    } else if platform.is_linux() && hk_note == "Hotkey unavailable" {
+        "Hotkey unavailable (bind switchblade --toggle in your compositor)"
+    } else {
+        hk_note.clone()
+    }
+    app_log(mut boot_logs, "switchblade: hotkey = $hk_log")
     let proof_widgets = offscreen && options.proof_widgets.len() > 0
     let widgets_cfg = if proof_widgets {
         WidgetConfig.from_slug_list(options.proof_widgets)
@@ -201,6 +214,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let knobs_open = if options.start_knobs && !options.headless { host_toggle_knobs(host, 1) } else { false }
     let upd_mode = if options.demo { UpdateRunMode.Demo } else if options.headless { UpdateRunMode.Headless } else { UpdateRunMode.Live }
     let updater = if dev_mode { UpdateState.new_off() } else { app_init_updater(home, overrides, upd_mode, now_epoch_s(), std.sys.Clock.now()) }
+    let whats_new_from = if dev_mode { "" } else { app_init_whats_new(home, SWITCHBLADE_VERSION, upd_mode, first_run) }
     let dev_sess_mode = if !dev_mode { DevSessionMode.Off } else if options.headless && !options.headless_daemon { DevSessionMode.HeadlessOneshot } else { DevSessionMode.InteractiveDev }
     let dev_sess_path = resolve_dev_session_path(options.dev_session_path, home, dev_sess_mode)
     let dev_rt = DevSessionRuntime { path: dev_sess_path, shader_dir }
@@ -231,6 +245,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         calc_history,
         rt: HostRuntimeState {
             user_home: user_home.clone(),
+            xdg_config_home,
+            moz_legacy_home,
             custom_roots,
             win_env,
             tz_offset_s: host_tz_offset_s(),
@@ -241,6 +257,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             synthetic_catalog: options.synthetic_catalog,
             dev_session: dev_rt,
             updater,
+            whats_new_from,
         },
         panel: PanelSessionState {
             reduced_motion: if options.headless { false } else { host_should_reduce_motion() },
@@ -248,7 +265,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             glass_slots, system_dark,
             knobs_open,
             active_summon_hotkey,
-            active_hotkey_registered: offscreen || hk_note != "Hotkey unavailable",
+            active_hotkey_registered: offscreen || (!summon_hyprland && hk_note != "Hotkey unavailable"),
+            summon_hyprland,
             spotlight_owns_cmd_space,
             app_icon_paths: host_app_icon_paths(),
         },
@@ -354,6 +372,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         app_sync_menu_bar_meeting(mut st, host, now_epoch_s())
         if st.overrides.screen_share_private { host_set_screen_share_private(host, true) }
         if !(st.mode is ViewMode.Onboarding) { app_prefetch_live_widgets(mut st, host) }
+        let _ = app_bookmarks_refresh(mut st)
         let _ = host_dict_lookup(" ")
         app_probe_hotkey_apps(mut st)
         for key in app_sync_custom_hotkeys(st, host) {

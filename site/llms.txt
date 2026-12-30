@@ -6,10 +6,11 @@
 
 - [Switchblade website](https://anoma.ly/switchblade/): Try the launcher with demo data, explore Storage and download the app.
 - [Full documentation for agents](https://anoma.ly/switchblade/llms-full.txt): Requirements, features, CLI commands, extensions and privacy details.
+- [Agent skill](https://anoma.ly/switchblade/skill.md): Concise reference for `switchblade ctl`, `switchblade mcp`, `config`, `ext`, `gif` and `--toggle`.
 - [Source code](https://github.com/anomalyco/switchblade): MIT-licensed repository and docs.
 - [Blood](https://blood-lang.org): The language Switchblade is written in.
 
-## Downloads (v0.1.9)
+## Downloads (v0.1.16)
 
 - [macOS Apple Silicon DMG](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg): macOS 15 or later, signed, notarized and auto-updating.
 - [macOS Apple Silicon Zip](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64): macOS 15 or later archive.

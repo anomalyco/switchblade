@@ -220,6 +220,12 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 open_url(rurl)
                 st.panel.reset_to_root_on_show = true
                 app_hide(mut st, host)
+            } else if rkind is DisplayRowKind.Bookmark {
+                if rurl.len() > 0 && bookmark_url_allowed(rurl) {
+                    let ruri = st.rows[row_idx].uri_key.clone()
+                    app_record_and_hide(mut st, host, ruri, false)
+                    if live_io { open_url(rurl) }
+                }
             } else if rkind is DisplayRowKind.Pane {
                 let ruri = st.rows[row_idx].uri_key.clone()
                 if st.rows[row_idx].setting_row is .Some(srow) {
@@ -266,6 +272,14 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 app_set_toast(mut st, "Copied $rtitle", now_ns)
             }
         }
+        RowActionKind.PasteFile => if rkind is DisplayRowKind.Entry {
+            let rtitle = st.rows[row_idx].title.clone()
+            let path = root_entry_path(st.idx, st.rows[row_idx])
+            if !app_paste_back_file(mut st, host, path, rtitle, now_ns) {
+                host_log(mut st.logs, "switchblade: failed to paste file $rtitle ($path)")
+                app_set_toast(mut st, "Couldn't paste $rtitle", now_ns)
+            }
+        }
         RowActionKind.CopyPath => {
             let raw = st.rows[row_idx].copy_text.clone()
             let v = if st.platform.is_windows() { win_normalize_copy_path(raw) } else { raw }
@@ -286,7 +300,9 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         RowActionKind.CopyRgb => { let v = st.rows[row_idx].color_rgb.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
         RowActionKind.CopyHsl => { let v = st.rows[row_idx].color_hsl.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
         RowActionKind.CopyOklch => { let v = st.rows[row_idx].color_oklch.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
-        RowActionKind.RefreshQuote => if st.rows[row_idx].is_crypto_quote() {
+        RowActionKind.RefreshQuote => if rkind is DisplayRowKind.Stock {
+            app_rebuild_rows(mut st, host)
+        } else if st.rows[row_idx].is_crypto_quote() {
             if !live_io {
                 app_set_toast(mut st, "Demo prices are fixed", now_ns)
             } else if !st.live.rates.crypto_in_flight {
@@ -301,8 +317,8 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             app_record_calc_history_row(mut st, st.rows[row_idx].clone(), now_epoch_s())
             let rcopy = st.rows[row_idx].copy_text.clone()
             if rkind is DisplayRowKind.Emoji {
-                let remoji = st.rows[row_idx].emoji_glyph.clone()
-                UsageStore.record_launch(mut st.catalog.usage, emoji_usage_key(remoji), st.query, now_epoch_s())
+                let ukey = if st.rows[row_idx].uri_key.len() > 0 { st.rows[row_idx].uri_key.clone() } else { emoji_usage_key(st.rows[row_idx].emoji_glyph) }
+                UsageStore.record_launch(mut st.catalog.usage, ukey, st.query, now_epoch_s())
                 save_usage_store(st.home, st.catalog.usage)
                 host_haptic(host, HapticKind.Alignment)
                 app_paste_back_text(mut st, host, rcopy, rcopy, true, now_ns)
@@ -339,6 +355,11 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             let prompt = st.rows[row_idx].ask_prompt.clone()
             app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
             app_chat_submit(mut st, host, prompt, now_ns)
+        } else if rkind is DisplayRowKind.Command && st.rows[row_idx].files_query.len() > 0 {
+            let fq = st.rows[row_idx].files_query.clone()
+            app_enter_search_files(mut st, mut vs, host, fq)
+        } else if rkind is DisplayRowKind.Command && st.rows[row_idx].uri_key == WHATS_NEW_NOTICE_URI_KEY {
+            app_whats_new_open(mut st, mut vs, host, now_ns)
         } else if rkind is DisplayRowKind.Command && st.rows[row_idx].uri_key == DIRECT_PATH_URI_KEY {
             let path = st.rows[row_idx].copy_text.clone()
             if !open_path_ok(path, false) {
@@ -397,7 +418,9 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                     root_pin_reflow(mut st, mut vs, ruri, snap, now_ns)
                     app_set_toast(mut st, if now_pin { "Pinned $rtitle" } else { "Unpinned $rtitle" }, now_ns)
                 }
-                RowActionKind.HideItem => if ruri.len() > 0 && OverrideStore.hide(mut st.overrides, ruri) {
+                RowActionKind.HideItem => if ruri == WHATS_NEW_NOTICE_URI_KEY {
+                    app_whats_new_dismiss(mut st, host)
+                } else if ruri.len() > 0 && OverrideStore.hide(mut st.overrides, ruri) {
                     save_override_store(st.home, st.overrides)
                     app_refresh_results(mut st, mut vs, host)
                     app_set_toast(mut st, "Hidden $rtitle", now_ns)
@@ -405,6 +428,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 _ => ()
             }
         }
+        RowActionKind.DismissWhatsNew => app_whats_new_dismiss(mut st, host)
         RowActionKind.AudioSetBoth => if rkind is DisplayRowKind.Command {
             if audio_parse_cmd_slug(st.rows[row_idx].uri_key) is .Some(target) {
                 app_audio_switch_both_target(mut st, host, target, now_ns)
@@ -423,7 +447,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 app_clear_alias(mut st, mut vs, host, ruri, rtitle, now_ns)
                 return ()
             }
-            if !row_takes_hotkey(row) && !(row.ask_prompt.len() > 0 && OverrideStore.get_hotkey(st.overrides, ruri) is Option.Some) { return () }
+            if !row_takes_hotkey(row) && !(row_shares_owner_hotkey(row) && OverrideStore.get_hotkey(st.overrides, ruri) is Option.Some) { return () }
             if action is RowActionKind.ConfigureHotkey {
                 app_open_hotkey_recorder(mut st, host, ruri, rtitle)
             } else {
@@ -608,7 +632,7 @@ priv fn app_build_root_query_ctx(
                 if cached.status is StockStatus.Ready && (now_s - cached.fetched_s) < STOCK_CACHE_TTL_S {
                     cached.clone()
                 } else {
-                    StockQuote { status: StockStatus.Loading, symbol: sym.clone(), range: rng, fetched_s: now_s }
+                    StockQuote { status: StockStatus.Idle, symbol: sym.clone(), range: rng, fetched_s: now_s }
                 }
             }
         }
@@ -650,7 +674,7 @@ priv fn app_exec_ctl_root_row(
     let prev_audio = app_audio_selection(st)
     let prev_uri = root_selected_uri(st)
     let prev_scroll_y = st.scroll_y
-    if row.kind is DisplayRowKind.Command && row.ask_prompt.len() == 0 && row.uri_key != DIRECT_PATH_URI_KEY {
+    if row.kind is DisplayRowKind.Command && !row_is_cmd_fallback(row) && row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY {
         let cmd_act = cmd_at(st.catalog.cmds, row.cmd_id).action
         if cmd_requires_confirm(cmd_act) && !app_is_confirm_armed(st, cmd_act, now_ns) {
             app_show_confirm_command(mut st, mut vs, host, cmd_act, row.uri_key.clone(), row.title.clone(), now_ns)

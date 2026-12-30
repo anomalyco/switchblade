@@ -15,13 +15,21 @@ static bool pasteboard_type_is_lazy_promise(NSPasteboardType type) {
            [type rangeOfString:@"filepromise" options:NSCaseInsensitiveSearch].location != NSNotFound;
 }
 
-bool pasteboard_has_lazy_promises(NSPasteboard *pb) {
-    for (NSPasteboardItem *item in pb.pasteboardItems) {
-        for (NSPasteboardType type in item.types) {
+bool pasteboard_items_have_lazy_promises(NSArray<NSPasteboardItem *> *items) {
+    // Fail closed when AppKit returns nil for a pasteboard item or type list.
+    if (!items) return true;
+    for (NSPasteboardItem *item in items) {
+        NSArray<NSPasteboardType> *types = item.types;
+        if (!types) return true;
+        for (NSPasteboardType type in types) {
             if (pasteboard_type_is_lazy_promise(type)) return true;
         }
     }
     return false;
+}
+
+bool pasteboard_has_lazy_promises(NSPasteboard *pb) {
+    return pasteboard_items_have_lazy_promises(pb.pasteboardItems);
 }
 
 static void pasteboard_capture_source_app(SwitchbladeDesktop *d, NSRunningApplication *front) {
@@ -177,10 +185,24 @@ void switchblade_clip_on_console(bool on_console) {
     clip_watch_sync_timer(d);
 }
 
+// Track a changeCount whose text read was superseded mid-flight (so the immediate fallback
+// clipboard_poll_image call cannot mark it seen before clipboard_poll reads it) and a
+// changeCount already verified to have no usable text while offering an image.
+static bool g_pb_defer_img_valid = false;
+static NSInteger g_pb_defer_img_cc = 0;
+static bool g_pb_text_empty_valid = false;
+static NSInteger g_pb_text_empty_cc = 0;
+
+static void clip_poll_reset_pending(void) {
+    g_pb_defer_img_valid = false;
+    g_pb_text_empty_valid = false;
+}
+
 void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d) {
     if (!d) return;
     d->pb_watch_enabled = false;
     d->pb_watch_notified_valid = false;
+    clip_poll_reset_pending();
     clip_watch_stop_timer(d);
 }
 
@@ -190,6 +212,7 @@ uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
     @autoreleasepool {
         d->pb_last_change_count = [NSPasteboard generalPasteboard].changeCount;
         d->pb_watch_notified_valid = false;
+        clip_poll_reset_pending();
         return 1uLL;
     }
 }
@@ -213,20 +236,40 @@ uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *pat
     return ok;
 }
 
+static NSURL *desktop_existing_file_url(const uint8_t *path, uint64_t path_len) {
+    NSString *pstr = g2_ns_from_utf8(path, path_len);
+    if (!pstr || pstr.length == 0) return nil;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:pstr]) return nil;
+    return [NSURL fileURLWithPath:pstr];
+}
+
+static bool desktop_write_file_pb(NSPasteboard *pb, NSURL *url) {
+    [pb clearContents];
+    return [pb writeObjects:@[url]] ? true : false;
+}
+
 uint64_t switchblade_mac_write_clipboard_file(uint64_t host, const uint8_t *path, uint64_t path_len) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || !path || path_len == 0 || d->headless) return 0uLL;
     @autoreleasepool {
-        NSString *pstr = g2_ns_from_utf8(path, path_len);
-        if (!pstr || pstr.length == 0) return 0uLL;
-        if (![[NSFileManager defaultManager] fileExistsAtPath:pstr]) return 0uLL;
-        NSURL *url = [NSURL fileURLWithPath:pstr];
+        NSURL *url = desktop_existing_file_url(path, path_len);
         if (!url) return 0uLL;
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        [pb clearContents];
-        BOOL ok = [pb writeObjects:@[url]];
+        bool ok = desktop_write_file_pb(pb, url);
         if (ok) d->pb_last_change_count = pb.changeCount;
         return ok ? 1uLL : 0uLL;
+    }
+}
+
+uint64_t switchblade_mac_ax_paste_back_file(uint64_t host, const uint8_t *path, uint64_t path_len) {
+    SwitchbladeDesktop *d = desktop_for(host);
+    if (!d || !path || path_len == 0 || d->headless) return 0uLL;
+    @autoreleasepool {
+        NSURL *url = desktop_existing_file_url(path, path_len);
+        if (!url) return 0uLL;
+        return desktop_run_paste_back_tx(host, d, true, 0uLL, ^bool(NSPasteboard *pb) {
+            return desktop_write_file_pb(pb, url);
+        });
     }
 }
 
@@ -238,27 +281,44 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         NSInteger cc = pb.changeCount;
         if (cc == d->pb_last_change_count) return 0;
+        clip_poll_reset_pending();
         NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
         if (pb_is_blocked(pb, front)) {
             d->pb_last_change_count = cc;
             return 0;
         }
         NSString *str = [pb stringForType:NSPasteboardTypeString];
-        if (pb.changeCount != cc) {
-            d->pb_last_change_count = pb.changeCount;
+        NSInteger cc_after = pb.changeCount;
+        if (cc_after != cc) {
+            // Leave the newer changeCount unseen and defer the immediate image fallback so
+            // the next tick reads the newer copy as text first and re-checks block markers.
+            g_pb_defer_img_cc = cc_after;
+            g_pb_defer_img_valid = true;
             return 0;
         }
         if (!str || str.length == 0) {
-            if ([pb availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]] == nil) {
+            bool has_image = [pb availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]] != nil;
+            cc_after = pb.changeCount;
+            if (cc_after != cc) {
+                g_pb_defer_img_cc = cc_after;
+                g_pb_defer_img_valid = true;
+                return 0;
+            }
+            if (has_image) {
+                g_pb_text_empty_cc = cc;
+                g_pb_text_empty_valid = true;
+            } else {
                 d->pb_last_change_count = cc;
             }
             return 0;
         }
         d->pb_last_change_count = cc;
-        uint64_t n = g2_copy_utf8_out(str, buf, cap, false);
-        if (n == 0) return 0;
+        NSData *utf8 = [str dataUsingEncoding:NSUTF8StringEncoding];
+        // Never emit a UTF-8-floored prefix as a complete clip when the copy exceeds cap.
+        if (!utf8 || utf8.length == 0 || (uint64_t)utf8.length > cap) return 0;
+        memcpy(buf, utf8.bytes, utf8.length);
         pasteboard_capture_source_app(d, front);
-        return n;
+        return (uint64_t)utf8.length;
     }
 }
 
@@ -270,13 +330,29 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir,
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         NSInteger cc = pb.changeCount;
         if (cc == d->pb_last_change_count) return 0;
+        if (g_pb_defer_img_valid && cc == g_pb_defer_img_cc) return 0;
         NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
         if (pb_is_blocked(pb, front)) {
             d->pb_last_change_count = cc;
+            clip_poll_reset_pending();
+            return 0;
+        }
+        // Do not consume a newer copy that offers text before clipboard_poll has inspected it.
+        bool text_verified_empty = g_pb_text_empty_valid && cc == g_pb_text_empty_cc;
+        if (!text_verified_empty) {
+            bool has_text = [pb availableTypeFromArray:@[NSPasteboardTypeString]] != nil;
+            if (has_text || pb.changeCount != cc) return 0;
+        } else if (pb.changeCount != cc) {
+            clip_poll_reset_pending();
             return 0;
         }
         uint64_t n = gui2_sys_save_pasteboard_image(pb, dir, dir_len, out_buf, out_cap);
-        d->pb_last_change_count = pb.changeCount;
+        if (pb.changeCount != cc) {
+            clip_poll_reset_pending();
+            return 0;
+        }
+        d->pb_last_change_count = cc;
+        clip_poll_reset_pending();
         if (n > 0) pasteboard_capture_source_app(d, front);
         return n;
     }
