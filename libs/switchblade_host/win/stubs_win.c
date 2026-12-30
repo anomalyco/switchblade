@@ -29,6 +29,11 @@ uint64_t switchblade_mac_import_review(uint64_t host, const uint8_t *text, uint6
     return 0u;
 }
 
+int64_t switchblade_mac_import_password(uint64_t host, uint64_t retry, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)retry; (void)buf; (void)cap;
+    return 0;
+}
+
 uint64_t switchblade_mac_open_dialog_status(uint64_t host) {
     (void)host;
     return 0u;

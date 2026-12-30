@@ -17,7 +17,7 @@ pub struct CtlLogsArgs { pub limit: u32 = 50, pub clear: bool = false }
 @derive(std.Json) pub struct CtlKeywordArgs { pub keyword: str }
 @derive(std.Json) pub struct CtlSaveTabArgs { pub keyword: str = "", pub name: str = "" }
 @derive(std.Json) pub struct CtlSnippetAddArgs { pub name: str, pub content: str, pub keyword: str = "" }
-@derive(std.Json) pub struct CtlImportArgs { pub path: str, @std.Json(omit_empty: true) pub format: str = "auto", pub dry_run: bool = false }
+@derive(std.Json) pub struct CtlImportArgs { pub path: str, @std.Json(omit_empty: true) pub format: str = "auto", pub dry_run: bool = false, pub clipboard_only: bool = false, @std.Json(omit_empty: true) pub password: str = "" }
 @derive(std.Json) pub struct CtlConfigGetArgs { pub key: str }
 @derive(std.Json) pub struct CtlConfigResetArgs { @std.Json(omit_empty: true) pub key: str = "", pub all: bool = false }
 @derive(std.Json) pub struct CtlPinArgs { pub mode: str }
@@ -105,7 +105,7 @@ priv fn mcp_shape_schema(shape: McpArgShape) -> str {
         McpArgShape.Keyword => "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"}},\"required\":[\"keyword\"],\"additionalProperties\":false}"
         McpArgShape.SaveTab => "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"additionalProperties\":false}"
         McpArgShape.SnippetAdd => "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"keyword\":{\"type\":\"string\"}},\"required\":[\"name\",\"content\"],\"additionalProperties\":false}"
-        McpArgShape.Import => "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"raycast\",\"alfred\",\"espanso\",\"csv\",\"macos-plist\",\"textexpander\",\"json\"]},\"dry_run\":{\"type\":\"boolean\"}},\"required\":[\"path\"],\"additionalProperties\":false}"
+        McpArgShape.Import => "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"raycast\",\"alfred\",\"espanso\",\"csv\",\"macos-plist\",\"textexpander\",\"json\"]},\"dry_run\":{\"type\":\"boolean\"},\"clipboard_only\":{\"type\":\"boolean\"}},\"required\":[\"path\"],\"additionalProperties\":false}"
         McpArgShape.ConfigGet => "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"],\"additionalProperties\":false}"
         McpArgShape.ConfigSet => "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"value\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"boolean\"},{\"type\":\"integer\"},{\"type\":\"array\",\"items\":{\"type\":\"string\"}}]}},\"required\":[\"key\",\"value\"],\"additionalProperties\":false}"
         McpArgShape.ConfigReset => "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"all\":{\"type\":\"boolean\"}},\"additionalProperties\":false}"
@@ -146,7 +146,7 @@ priv fn mcp_shape_allows_key(shape: McpArgShape, key: str) -> bool {
         McpArgShape.Keyword => key == "keyword"
         McpArgShape.SaveTab => key == "keyword" || key == "name"
         McpArgShape.SnippetAdd => key == "name" || key == "content" || key == "keyword"
-        McpArgShape.Import => key == "path" || key == "format" || key == "dry_run"
+        McpArgShape.Import => key == "path" || key == "format" || key == "dry_run" || key == "clipboard_only"
         McpArgShape.ConfigGet => key == "key"
         McpArgShape.ConfigSet => key == "key" || key == "value"
         McpArgShape.ConfigReset => key == "key" || key == "all"

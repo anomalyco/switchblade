@@ -168,19 +168,53 @@ pub layer Shell.Live: Shell needs { switchblade_host.DesktopHost, std.sys.Fs, st
             switchblade_host.DesktopHost.pick_import(host.raw, mut dst)
         }
         if n == 0 {
-            ""
+            return ""
         } else if n == LAUNCHER_IMPORT_ERR_RAYCONFIG_TOO_LARGE {
-            "$LAUNCHER_IMPORT_ERR_TAG$RAYCONFIG_TOO_LARGE_ISSUE"
+            return "$LAUNCHER_IMPORT_ERR_TAG$RAYCONFIG_TOO_LARGE_ISSUE"
         } else if n < 0 {
-            "ERROR"
-        } else {
-            let len = n.to_u64()
-            if len > cap {
-                "ERROR"
-            } else {
-                launcher_import_decode_framed(buf.view_range(0, len))
+            return "ERROR"
+        }
+        let len = n.to_u64()
+        if len > cap { return "ERROR" }
+        let framed = buf.view_range(0, len)
+        let first = launcher_import_decode_framed(framed)
+        let need_pw = "$LAUNCHER_IMPORT_ERR_TAG$RAYCONFIG_PASSWORD_REQUIRED_ISSUE"
+        if first != need_pw || len <= LAUNCHER_IMPORT_PREFIX_BYTES || framed[0] != 'R' {
+            return first
+        }
+        let payload = framed[LAUNCHER_IMPORT_PREFIX_BYTES..len]
+        let pw_cap: u64 = 1024
+        let pw_buf = std.bytes.Bytes.zeroed(pw_cap)
+        defer rc_wipe_bytes(mut pw_buf)
+        let retry: u64 = 0
+        for _attempt: u64 in 0..5 {
+            rc_wipe_bytes(mut pw_buf)
+            let pn = {
+                let dst: [u8] = pw_buf.slice_mut(0, pw_cap)
+                switchblade_host.DesktopHost.import_password(host.raw, retry, mut dst)
+            }
+            if pn == 0 { return "" }
+            if pn == -2 {
+                retry = 1
+                continue
+            }
+            if pn < 0 || pn.to_u64() > pw_cap {
+                return "${LAUNCHER_IMPORT_ERR_TAG}Couldn't read passphrase."
+            }
+            let res = import_rayconfig_unwrap_with_password(payload, .Some(pw_buf.view_range(0, pn.to_u64())))
+            rc_wipe_bytes(mut pw_buf)
+            match res {
+                .Ok(text) => return "$LAUNCHER_IMPORT_RAY_TAG$text"
+                .Err(issue) => {
+                    if issue == RAYCONFIG_WRONG_PASSWORD_ISSUE {
+                        retry = 1
+                    } else {
+                        return "$LAUNCHER_IMPORT_ERR_TAG$issue"
+                    }
+                }
             }
         }
+        "$LAUNCHER_IMPORT_ERR_TAG$RAYCONFIG_WRONG_PASSWORD_ISSUE"
     }
 
     fn review_import(host: HostHandle, plan: ImportPlan, expanding: bool) -> bool {
