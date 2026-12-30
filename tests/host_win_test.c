@@ -214,6 +214,8 @@ static void test_wic_image_to_png(void) {
     switchblade_win_http_shutdown(88u);
 }
 
+extern char sb_test_win_weather_unit_pref(wchar_t imeasure, const char *region);
+
 static void test_host_and_stubs(void) {
     assert(setenv("SB_WIN_TEST_VAR", "hello", 1) == 0);
     char val[64] = {0};
@@ -230,6 +232,13 @@ static void test_host_and_stubs(void) {
     uint8_t loc[32] = {0};
     uint64_t ln = switchblade_mac_weather_locale(loc, sizeof(loc));
     assert(ln >= 2u && (loc[0] == 'C' || loc[0] == 'F' || loc[0] == '-') && loc[1] == '\t');
+    assert(sb_test_win_weather_unit_pref(L'0', "US") == 'C');
+    assert(sb_test_win_weather_unit_pref(L'1', "US") == 'F');
+    assert(sb_test_win_weather_unit_pref(L'1', "ES") == 'F');
+    assert(sb_test_win_weather_unit_pref(L'0', "ES") == 'C');
+    assert(sb_test_win_weather_unit_pref(L'\0', "US") == 'F');
+    assert(sb_test_win_weather_unit_pref(L'\0', "ES") == '-');
+    assert(sb_test_win_weather_unit_pref(L'\0', "") == '-');
 
     uint64_t dark = switchblade_mac_system_is_dark();
     assert(dark == 0u || dark == 1u);

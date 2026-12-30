@@ -564,7 +564,7 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
     let counts = Counts { passed: 0, skipped: 0 }
 
     run_win_suite(cc, mut counts, "host_win_test (http_win + host_win + stubs_win + apps_win + scripts_win)", "host_win_test", [
-        "-DHTTP_WIN_TEST_HOOKS", "-DAPPS_WIN_TEST_HOOKS", "-DSCRIPTS_WIN_TEST_HOOKS", "-DSB_APPS_OWNS_LAUNCHERS",
+        "-DHTTP_WIN_TEST_HOOKS", "-DHOST_WIN_TEST_HOOKS", "-DAPPS_WIN_TEST_HOOKS", "-DSCRIPTS_WIN_TEST_HOOKS", "-DSB_APPS_OWNS_LAUNCHERS",
         "tests/host_win_test.c", "libs/switchblade_host/win/http_win.c", "libs/switchblade_host/win/host_win.c",
         "libs/switchblade_host/win/stubs_win.c", "libs/switchblade_host/win/apps_win.c", "libs/switchblade_host/win/scripts_win.c",
     ], [

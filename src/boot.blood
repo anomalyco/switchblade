@@ -217,7 +217,10 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         load_weather_prefs(home, mut weather, locale_raw)
         if weather.prefs_read_failed { app_log(mut boot_logs, "switchblade: could not read weather.tsv; leaving file untouched") }
         let cached_wx = load_weather_cache_tsv(home)
-        if cached_wx.len() > 0 { WeatherState.restore_cache(mut weather, cached_wx) }
+        if cached_wx.len() > 0 {
+            WeatherState.restore_cache(mut weather, cached_wx)
+            WeatherState.relabel_for_now(mut weather, now_epoch_s())
+        }
         let loc_env = LocaleEnv {
             lc_all: std.os.env("LC_ALL") ?? "",
             lc_time: std.os.env("LC_TIME") ?? "",
