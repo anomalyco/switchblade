@@ -457,10 +457,10 @@ priv fn clip_referenced_paths(items: Vec<ClipEntry>) -> Map<str, bool> {
     live
 }
 
-/// True when every non-empty TSV row decoded cleanly, so sweeping unreferenced PNGs cannot erase skipped clips.
+/// True when `clipboard.tsv` loaded cleanly and every non-empty row decoded, so sweeping unreferenced PNGs cannot erase existing clips.
 @budget(max_heap_allocs: 0)
 priv fn clip_sweep_allowed(h: ClipboardHistory) -> bool {
-    h.skipped_rows == 0
+    !h.read_failed && h.skipped_rows == 0
 }
 
 /// Removes cached PNG files in clip-images and link-previews that no remaining clip references.

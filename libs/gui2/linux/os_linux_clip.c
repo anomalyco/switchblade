@@ -480,6 +480,46 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
     return n;
 }
 
+uint64_t switchblade_mac_read_clipboard_image(uint64_t host, const uint8_t *d, uint64_t dl, uint8_t *o, uint64_t oc) {
+    if (!d || dl == 0 || !o || oc == 0 || gui2_linux_shell_is_headless(host)) return 0;
+    ClipBackend be = pick_clip_read_backend();
+    if (be != CLIP_BACKEND_WL && be != CLIP_BACKEND_XCLIP) return 0;
+    g_clip_snap.until_ns = 0;
+    ClipTypesSnap snap = linux_clipboard_inspect(be);
+    if (!snap.valid || snap.empty || snap.concealed || !snap.has_png) return 0;
+    size_t n = 0;
+    bool oversize = false, timed_out = false;
+    uint8_t *img = linux_read_clipboard_png(be, &n, &oversize, &timed_out);
+    if (oversize) {
+        static const char kTag[] = "!too_large";
+        size_t tlen = sizeof(kTag) - 1u;
+        if (oc <= tlen) return 0;
+        memcpy(o, kTag, tlen);
+        return (uint64_t)tlen;
+    }
+    if (timed_out || !img) return 0;
+    g_clip_snap.until_ns = 0;
+    ClipTypesSnap after = linux_clipboard_inspect(be);
+    if (!after.valid || after.concealed) { free(img); return 0; }
+    static uint64_t s_paste_seq = 1uLL;
+    uint64_t seq = s_paste_seq++;
+    char dir[512]; os_lin_cstr_from_slice(dir, sizeof(dir), d, dl);
+    char out_path[768];
+    int pw = snprintf(out_path, sizeof(out_path), "%s/paste-%llu.png", dir, (unsigned long long)seq);
+    if (pw <= 0 || (size_t)pw >= sizeof(out_path) || (uint64_t)pw >= oc || !gui2_linux_write_private_bytes(out_path, img, n)) {
+        free(img);
+        return 0;
+    }
+    free(img);
+    memcpy(o, out_path, (size_t)pw);
+    return (uint64_t)pw;
+}
+
+uint64_t switchblade_mac_drop_read(uint64_t host, uint8_t *out_buf, uint64_t out_cap) {
+    (void)host; (void)out_buf; (void)out_cap;
+    return 0;
+}
+
 uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *d, uint64_t dl, uint8_t *o, uint64_t oc) {
     if (!d || dl == 0 || !o || oc == 0) return 0;
     ClipBackend be = pick_clip_read_backend();

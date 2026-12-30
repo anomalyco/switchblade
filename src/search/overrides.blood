@@ -156,8 +156,9 @@ pub struct OverrideStore {
     pub clip_in_search_set: bool = false
     /// Include files and folders in Root search (`FS` row). Search Files always shows them.
     pub files_in_search: bool = true
-    /// The fiat code money converts to when a query names no target (`DC` row once changed from USD).
+    /// The fiat code money converts to when a query names no target (`DC` row once explicitly chosen).
     pub default_currency: str = DEFAULT_CURRENCY
+    pub default_currency_set: bool = false
     /// Default Fitzpatrick skin tone for emoji that support one (`ET` row once changed from Default).
     pub emoji_skin_tone: EmojiSkinTone = EmojiSkinTone.Default
     /// Whether selecting a link in Clipboard fetches remote preview metadata (`LP` row; defaults to true).
