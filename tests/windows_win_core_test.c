@@ -161,11 +161,53 @@ static void test_action_target_resolution(void) {
     assert(wm_resolve_action_target(SWITCHBLADE_WIN_OP_CLOSE, win_a, 0u, 1, 0u, win_b) == 0u);
 }
 
+static void test_monitor_overlay_bounds(void) {
+    int32_t ox = 0, oy = 0;
+    uint32_t w = 0u, h = 0u;
+
+    // A: 2560x1440 at 150%, right of 1920x1080 at 100% — origin stays physical (1920, 0).
+    wm_monitor_overlay_bounds((WmWorkRect){ 1920, 0, 4480, 1440 }, 1.5f, &ox, &oy, &w, &h);
+    assert(ox == 1920 && oy == 0 && w == 1707u && h == 960u);
+
+    // B: 2560x1440 at 150%, left of primary — negative physical origin is not divided by scale.
+    wm_monitor_overlay_bounds((WmWorkRect){ -2560, 0, 0, 1440 }, 1.5f, &ox, &oy, &w, &h);
+    assert(ox == -2560 && oy == 0 && w == 1707u && h == 960u);
+
+    // C: 3840x2160 at 200%, right of 2560x1440 at 100%.
+    wm_monitor_overlay_bounds((WmWorkRect){ 2560, 0, 6400, 2160 }, 2.0f, &ox, &oy, &w, &h);
+    assert(ox == 2560 && oy == 0 && w == 1920u && h == 1080u);
+
+    // D: 3840x2160 at 200%, right of 3840x2160 at 200% (must not land in the [1920, 3840) gap).
+    wm_monitor_overlay_bounds((WmWorkRect){ 3840, 0, 7680, 2160 }, 2.0f, &ox, &oy, &w, &h);
+    assert(ox == 3840 && oy == 0 && w == 1920u && h == 1080u);
+
+    // Vertically stacked scaled displays above and below primary keep physical top.
+    wm_monitor_overlay_bounds((WmWorkRect){ 0, -1440, 2560, 0 }, 1.5f, &ox, &oy, &w, &h);
+    assert(ox == 0 && oy == -1440 && w == 1707u && h == 960u);
+    wm_monitor_overlay_bounds((WmWorkRect){ 0, 2160, 3840, 4320 }, 2.0f, &ox, &oy, &w, &h);
+    assert(ox == 0 && oy == 2160 && w == 1920u && h == 1080u);
+
+    // Controls: 100% secondary and 150% primary at (0, 0).
+    wm_monitor_overlay_bounds((WmWorkRect){ 2560, 0, 4480, 1080 }, 1.0f, &ox, &oy, &w, &h);
+    assert(ox == 2560 && oy == 0 && w == 1920u && h == 1080u);
+    wm_monitor_overlay_bounds((WmWorkRect){ 0, 0, 2560, 1440 }, 1.5f, &ox, &oy, &w, &h);
+    assert(ox == 0 && oy == 0 && w == 1707u && h == 960u);
+
+    // Degenerate rects clamp to 16x16 pt; non-positive or NaN scale falls back to 1.0.
+    wm_monitor_overlay_bounds((WmWorkRect){ 100, 200, 100, 150 }, 1.5f, &ox, &oy, &w, &h);
+    assert(ox == 100 && oy == 200 && w == 16u && h == 16u);
+    wm_monitor_overlay_bounds((WmWorkRect){ 100, 200, 900, 800 }, 0.0f, &ox, &oy, &w, &h);
+    assert(ox == 100 && oy == 200 && w == 800u && h == 600u);
+    wm_monitor_overlay_bounds((WmWorkRect){ 100, 200, 900, 800 }, 0.0f / 0.0f, &ox, &oy, &w, &h);
+    assert(ox == 100 && oy == 200 && w == 800u && h == 600u);
+}
+
 int main(void) {
     test_right_and_bottom_overflow();
     test_negative_origin_and_oversized();
     test_oversized_cross_monitor_anchor();
     test_action_target_resolution();
+    test_monitor_overlay_bounds();
     printf("windows_win_core_test: ok\n");
     return 0;
 }
