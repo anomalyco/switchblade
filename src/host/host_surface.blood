@@ -120,9 +120,9 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
         HostReadOp.MenuItemsRequest { .. } => 2048
         HostReadOp.MenuItemsRead => MENU_ITEMS_READ_BUF_CAP
         HostReadOp.HyperkeyMapping => HYPERKEY_READ_BUF_CAP
-        HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste => 262144
+        HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste => 262144
         HostReadOp.ScanApps | HostReadOp.WatchDrainApps => 1_048_576
-        HostReadOp.StorageRead | HostReadOp.ScheduleRead | HostReadOp.CtlCall => 524288
+        HostReadOp.ListProcesses | HostReadOp.StorageRead | HostReadOp.ScheduleRead | HostReadOp.CtlCall => 524288
         HostReadOp.ContactsRead => CONTACTS_READ_BUF_CAP
         HostReadOp.SysmonRead => SYSMON_READ_CAP
     }
