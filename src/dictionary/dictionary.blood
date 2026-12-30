@@ -15,6 +15,7 @@ pub enum DictStatus {
     Loading,
     Ready,
     Miss,
+    Error,
 }
 
 pub struct DictSense {
@@ -224,7 +225,13 @@ priv fn dict_parse_tsv(raw: str) -> DictEntry {
         if f.len() == 0 { continue }
         let tag = f[0]
         if tag == "DICT_V1" && f.len() >= 2 {
-            out.status = if f[1] == "OK" { DictStatus.Ready } else { DictStatus.Miss }
+            out.status = if f[1] == "OK" {
+                DictStatus.Ready
+            } else if f[1] == "ERR" {
+                DictStatus.Error
+            } else {
+                DictStatus.Miss
+            }
             if f.len() >= 3 { out.source = f[2].clone() }
         } else if tag == "HEAD" && f.len() >= 4 {
             out.headword = f[1].clone()
@@ -478,6 +485,8 @@ priv fn dict_build_root_row(trig: DictTrigger, e: DictEntry, loading: bool) -> D
         "Looking up $hw…"
     } else if e.status is DictStatus.Idle {
         "Press $enter to look up '$hw'"
+    } else if e.status is DictStatus.Error {
+        "Couldn't reach dictionary for '$hw'. Press $enter to retry"
     } else if !(e.status is DictStatus.Ready) {
         "No entry found for '$hw' — press $enter to search"
     } else {

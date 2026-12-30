@@ -621,8 +621,7 @@ priv fn app_build_root_query_ctx(
     let (dict_entry, dict_loading) = match dict_parse_root_trigger(query) {
         .None => (DictEntry {}, false)
         .Some(trig) => {
-            let wl = std.text.lower(trig.word)
-            if st.dict.root_query == wl && (st.dict.root_entry.status is DictStatus.Ready || st.dict.root_entry.status is DictStatus.Miss || st.dict.root_loading) {
+            if st.dict.root_query == trig.word && (st.dict.root_entry.status is DictStatus.Ready || st.dict.root_entry.status is DictStatus.Miss || st.dict.root_entry.status is DictStatus.Error || st.dict.root_loading) {
                 (st.dict.root_entry.clone(), st.dict.root_loading)
             } else if !st.is_live() {
                 (dict_demo_lookup(trig.word), false)

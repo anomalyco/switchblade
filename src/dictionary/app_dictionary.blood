@@ -70,7 +70,7 @@ priv fn app_dict_lookup(mut st: LauncherState, host: HostHandle, raw_word: str, 
         st.dirty = true
         return ()
     }
-    let same_root = st.dict.root_loading && std.text.lower(w) == st.dict.root_query
+    let same_root = st.dict.root_loading && w == st.dict.root_query
     let sync_tsv = host_dict_lookup(w)
     if sync_tsv.len() > 0 {
         st.dict.entry = dict_parse_tsv(sync_tsv)
@@ -118,11 +118,10 @@ priv fn app_dict_lookup(mut st: LauncherState, host: HostHandle, raw_word: str, 
 priv fn app_dict_prepare_root(mut st: LauncherState, host: HostHandle) needs { Lookup } {
     if !(st.mode is ViewMode.Root) || !(st.scope is SearchScope.Root) { return () }
     if dict_parse_root_trigger(st.query) is .Some(trig) {
-        let wl = std.text.lower(trig.word)
-        if st.dict.root_query == wl && (st.dict.root_entry.status is DictStatus.Ready || st.dict.root_entry.status is DictStatus.Miss || st.dict.root_loading) {
+        if st.dict.root_query == trig.word && (st.dict.root_entry.status is DictStatus.Ready || st.dict.root_entry.status is DictStatus.Miss || st.dict.root_entry.status is DictStatus.Error || st.dict.root_loading) {
             return ()
         }
-        st.dict.root_query = wl
+        st.dict.root_query = trig.word.clone()
         if !st.is_live() {
             st.dict.root_entry = dict_demo_lookup(trig.word)
             st.dict.root_loading = false
