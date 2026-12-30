@@ -14,7 +14,7 @@ priv fn plugin_root_make_turn(
         ""
     }
     plugin.host.TurnInput {
-        now_ms: now_epoch_s() * 1000,
+        now_ms: now_epoch_ms(),
         mono_ms: now_ns / 1_000_000,
         clipboard_text: clip_text,
         clipboard_html: "",
@@ -399,7 +399,7 @@ priv fn app_plugin_inline_query_one(
         .Err(_) => ok = false
     }
     let rendered: Option<plugin.View> = if ok {
-        let now_ms: i64 = now_epoch_s() * 1000
+        let now_ms: i64 = now_epoch_ms()
         match inst.render_view(plugin.SLOT_MAIN, now_ms) {
             .Ok(v) => .Some(v)
             .Err(_) => { ok = false; .None }
@@ -431,7 +431,7 @@ priv fn app_plugin_inline_tick_providers(mut st: LauncherState, host: HostHandle
             st.live.plugin_root.inline_providers[i].next_timer_ms = next
             let .Some((id, dt_ms)) = popped else { break () }
             fired += 1
-            app_plugin_inline_send_event(mut st, host, i, .Tick { id, now_ms: now_epoch_s() * 1000, mono_ms, dt_ms }, now_ns, false)
+            app_plugin_inline_send_event(mut st, host, i, .Tick { id, now_ms: now_epoch_ms(), mono_ms, dt_ms }, now_ns, false)
         }
     }
 }
@@ -495,7 +495,7 @@ priv fn app_plugin_inline_send_event(
         .Err(_) => ok = false
     }
     let rendered: Option<plugin.View> = if ok && (rerender || dirty) {
-        let now_ms: i64 = now_epoch_s() * 1000
+        let now_ms: i64 = now_epoch_ms()
         match inst.render_view(plugin.SLOT_MAIN, now_ms) {
             .Ok(v) => .Some(v)
             .Err(_) => { ok = false; .None }
@@ -625,7 +625,7 @@ priv fn app_plugin_widget_finish_turn(
     let card_opt: Option<plugin.WidgetCard> = .None
     let clear_card = false
     if still_there && turn_ok {
-        let now_ms: i64 = now_epoch_s() * 1000
+        let now_ms: i64 = now_epoch_ms()
         match inst.render_view(plugin.SLOT_MAIN, now_ms) {
             .Ok(.Widget(card)) => card_opt = .Some(card)
             .Ok(.None) => clear_card = true
@@ -643,6 +643,7 @@ priv fn app_plugin_widget_finish_turn(
         }
         return false
     }
+    st.live.plugin_root.plugin_widgets[idx].trapped = false
     let changed = if card_opt is .Some(card) {
         st.live.plugin_root.plugin_widgets[idx].card = .Some(card)
         true
@@ -687,7 +688,7 @@ priv fn app_plugin_refresh_widgets(
             }
             continue
         }
-        if e.trapped || e.inst is .Some { continue }
+        if e.inst is .Some { continue }
         if !widget_due(e.last_fetch_s.to_i64(), now_s, e.refresh_s.to_i64()) { continue }
         let slug = e.slug.clone()
         let name = e.name.clone()
@@ -696,6 +697,7 @@ priv fn app_plugin_refresh_widgets(
         let wasm_path = e.wasm_path.clone()
         let grants = e.grants.clone()
         st.live.plugin_root.plugin_widgets[i].last_fetch_s = if now_s > 0 { now_s.to_u64() } else { 0 }
+        st.live.plugin_root.plugin_widgets[i].trapped = false
         let instance_id = plugin_alloc_instance_id(mut st.live.plugin_root)
         st.live.plugin_root.plugin_widgets[i].instance_id = instance_id
         let spawned = plugin_root_spawn(st, host, slug, version, wasm_path, grants, .Widget { name }, now_ns)
