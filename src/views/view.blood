@@ -671,6 +671,10 @@ priv fn render_launcher(
             render_translator_view(mut vs, st.live.translator, st.query, st.input.query_cursor, st.input.query_anchor, st.overlay.actions.open, st.overlay.toast, full_clip)
             false
         }
+        ViewMode.Scratchpad => {
+            render_scratchpad_view(mut vs, st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor, st.overlay.actions.open, st.overlay.toast, full_clip)
+            false
+        }
         ViewMode.Uninstall => {
             render_uninstall_view(mut vs, st, sy, full_clip)
             false

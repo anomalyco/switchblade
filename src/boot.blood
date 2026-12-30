@@ -320,12 +320,16 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     if !reuse_host && st.visible && panel_launch(options, platform).start_hidden {
         st.panel.pending_show = true
     } else if st.visible { FocusRetry.arm(mut st.panel.focus_retry, st.is_live() && focus_retry_supported(st.platform), std.sys.Clock.now()) }
+    let missed_toast: str = ""
     if !offscreen {
         st.live.http.wx.env_location = std.os.env("SWITCHBLADE_WEATHER_LOCATION") ?? ""
         if widgets_follow_stock(st.live.widgets_cfg) { st.live.price = load_price_cache(home, st.live.widgets_cfg.price_symbol) }
         host_clipboard_sync(host)
-        app_clip_apply_limits(mut st, host, now_epoch_s())
-        st.live.timers = timers_load_from_disk(st.home, now_epoch_s())
+        let boot_now_s = now_epoch_s()
+        app_clip_apply_limits(mut st, host, boot_now_s)
+        st.live.timers = timers_load_from_disk(st.home, boot_now_s)
+        missed_toast = timers_notify_missed(mut st.live.timers, host, st.run_mode(), boot_now_s, st.rt.tz_offset_s)
+        if missed_toast.len() > 0 { timers_save_to_disk(st.home, st.live.timers) }
         app_tr_load_prefs(mut st)
         ClipboardHistory.set_recording(mut st.clipboard, st.overrides.clip_enabled)
         host_clipboard_watch(host, st.clipboard.recording)
@@ -351,6 +355,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     app_audio_reload(mut st)
     st.dict.tab = options.initial_dict_tab
     app_enter_mode(mut st, mut vs, host, start_mode)
+    if missed_toast.len() > 0 { app_set_toast(mut st, missed_toast, std.sys.Clock.now()) }
     if !offscreen && platform.is_windows() && hk_note == "Ctrl+Space (Alt+Space taken)" {
         app_set_toast(mut st, "Alt+Space is taken — using Ctrl+Space", std.sys.Clock.now())
     }

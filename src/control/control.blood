@@ -53,7 +53,7 @@ priv fn ctl_mode_name(m: ViewMode) -> str {
         ViewMode.Dictionary => "dictionary", ViewMode.Timers => "timers", ViewMode.Tabs => "tabs", ViewMode.Storage => "storage", ViewMode.Windows => "windows", ViewMode.MenuItems => "menu_items",
         ViewMode.Bluetooth => "bluetooth",
         ViewMode.CalcHistory => "calc-history",
-        ViewMode.Schedule => "schedule", ViewMode.Chat => "chat", ViewMode.Widgets => "widgets", ViewMode.Contacts => "contacts", ViewMode.SystemMonitor => "monitor", ViewMode.Translate => "translate",
+        ViewMode.Schedule => "schedule", ViewMode.Chat => "chat", ViewMode.Widgets => "widgets", ViewMode.Contacts => "contacts", ViewMode.SystemMonitor => "monitor", ViewMode.Translate => "translate", ViewMode.Scratchpad => "scratchpad",
         ViewMode.Audio => "audio", ViewMode.Snippets => "snippets", ViewMode.Quicklinks => "quicklinks",
         ViewMode.Settings => "settings", ViewMode.AppIcon => "studio3d", ViewMode.Onboarding => "onboarding",
         ViewMode.Plugin => "plugin",
@@ -73,6 +73,7 @@ pub fn ViewMode.parse(raw: str) -> Option<ViewMode> {
         "windows" | "window" | "win" | "switcher" => .Some(ViewMode.Windows),"menu_items" | "menu-items" | "menuitems" | "menus" | "menu" => .Some(ViewMode.MenuItems),
         "calc-history" | "calc_history" | "calchistory" => .Some(ViewMode.CalcHistory),
         "schedule" | "calendar" | "cal" => .Some(ViewMode.Schedule), "contacts" | "contact" | "people" | "addressbook" => .Some(ViewMode.Contacts), "monitor" | "system-monitor" | "system_monitor" | "sysmon" => .Some(ViewMode.SystemMonitor), "translate" | "translator" | "translation" => .Some(ViewMode.Translate), "chat" | "opencode" | "ask" => .Some(ViewMode.Chat),
+        "scratchpad" | "note" | "notes" | "quick-note" | "quick_note" => .Some(ViewMode.Scratchpad),
         "storage" | "disk" => .Some(ViewMode.Storage),
         "widgets" | "widget" => .Some(ViewMode.Widgets), "audio" | "sound" | "volume" => .Some(ViewMode.Audio),
         "bluetooth" | "bt" => .Some(ViewMode.Bluetooth),
@@ -425,7 +426,7 @@ priv fn ctl_dispatch_live(
         ControlOp.Screenshot => {
             let path = json_trimmed(req, "path")
             if path.len() == 0 { return ctl_err_json("path is required") }
-            let private_mode = st.mode is ViewMode.Clipboard || st.mode is ViewMode.Contacts || st.mode is ViewMode.Translate || st.mode is ViewMode.Snippets || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage
+            let private_mode = st.mode is ViewMode.Clipboard || st.mode is ViewMode.Contacts || st.mode is ViewMode.Translate || st.mode is ViewMode.Scratchpad || st.mode is ViewMode.Snippets || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage
             if st.redacts_private() && (private_mode || root_has_contact(st) || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st) || st.overlay.paste_deck.open || template_form_open(st) || script_output_open(st) || root_has_staged_create_event(st) || st.overlay.dev_inspect.open) {
                 return ctl_err_json("privacy_gate: pass --allow-private or use --demo")
             }
