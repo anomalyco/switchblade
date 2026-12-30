@@ -25,6 +25,7 @@
 #include <wchar.h>
 
 #include "switchblade_abi.h"
+#include "windows_win_seq.h"
 
 // libs/ui/win/shell_win.c (the Windows WindowHost): queues a HostEvent for the Blood event loop.
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
@@ -724,8 +725,9 @@ uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t host, uint64_t enabled) {
 // the SCR frame/visible rects are emitted in the same bottom-left (AppKit) orientation as macOS so
 // win_geometry_parse_tsv is the reusable parser on every platform.
 //
-// Frame changes post with ShowWindowAsync/SWP_ASYNCWINDOWPOS from the UI thread: commands stay in
-// order without a worker thread, and never block on the target's input queue.
+// Frame changes post with ShowWindowAsync/SWP_ASYNCWINDOWPOS without blocking on the target's input
+// queue. Maximized/minimized restores run on a worker gated by a per-window sequence number so a
+// delayed restore cannot override a newer command for the same window.
 //
 // Keep only the target we were summoned over, not a system-wide foreground history. The target is
 // HWND plus process, thread and class, never its user-mutable title.
@@ -1169,6 +1171,7 @@ typedef struct {
     int32_t    w;
     int32_t    h;
     uint64_t   op;
+    uint64_t   seq;
 } WmFrameJob;
 
 static int wm_set_restored_frame(const WmFrameJob *job, int hung) {
@@ -1193,6 +1196,12 @@ static int wm_set_restored_frame(const WmFrameJob *job, int hung) {
                         flags) != 0;
 }
 
+// Serializes per-window frame sequence checks with non-blocking SetWindowPos/ShowWindowAsync posts
+// so a delayed restore worker cannot place a stale frame after a newer command for the same HWND.
+// Never held across synchronous ShowWindow(SW_RESTORE).
+static SRWLOCK    g_wm_frame_lock = SRWLOCK_INIT;
+static WmSeqTable g_wm_seq;
+
 // Run cross-process ShowWindow(SW_RESTORE) off the UI thread so a target stalled for <5s (before
 // IsHungAppWindow flips) or hanging inside WM_SIZE cannot freeze Switchblade. Once restored,
 // re-query DWMWA_EXTENDED_FRAME_BOUNDS so the restored resize-border inset is applied.
@@ -1200,16 +1209,28 @@ static DWORD WINAPI wm_restore_and_place_thread(LPVOID param) {
     WmFrameJob *job = (WmFrameJob *)param;
     if (!job) return 0u;
     HWND hwnd = job->id.hwnd;
-    if (IsWindow(hwnd) && wm_ident_alive(&job->id)) {
+    uint64_t key = (uint64_t)(uintptr_t)hwnd;
+    AcquireSRWLockShared(&g_wm_frame_lock);
+    int current = wm_seq_is_current(&g_wm_seq, key, job->seq);
+    ReleaseSRWLockShared(&g_wm_frame_lock);
+    if (current && IsWindow(hwnd) && wm_ident_alive(&job->id)) {
         int hung = IsHungAppWindow(hwnd) ? 1 : 0;
         if (hung) {
             (void)ShowWindowAsync(hwnd, SW_RESTORE);
         } else {
             (void)ShowWindow(hwnd, SW_RESTORE);
         }
-        if (IsWindow(hwnd) && wm_ident_alive(&job->id)) {
+        AcquireSRWLockExclusive(&g_wm_frame_lock);
+        if (wm_seq_is_current(&g_wm_seq, key, job->seq) &&
+            IsWindow(hwnd) && wm_ident_alive(&job->id)) {
             (void)wm_set_restored_frame(job, hung || IsHungAppWindow(hwnd));
         }
+        wm_seq_release(&g_wm_seq, key, job->seq);
+        ReleaseSRWLockExclusive(&g_wm_frame_lock);
+    } else {
+        AcquireSRWLockExclusive(&g_wm_frame_lock);
+        wm_seq_release(&g_wm_seq, key, job->seq);
+        ReleaseSRWLockExclusive(&g_wm_frame_lock);
     }
     free(job);
     return 0u;
@@ -1221,30 +1242,53 @@ static DWORD WINAPI wm_restore_and_place_thread(LPVOID param) {
 static int wm_frame_apply(const WmFrameJob *job) {
     if (!job || !wm_ident_alive(&job->id)) return 0;
     HWND hwnd = job->id.hwnd;
+    uint64_t key = (uint64_t)(uintptr_t)hwnd;
     if (job->op == 0u) {
         int hung = IsHungAppWindow(hwnd) ? 1 : 0;
         if (IsIconic(hwnd) || IsZoomed(hwnd)) {
             if (hung) {
+                AcquireSRWLockExclusive(&g_wm_frame_lock);
+                uint64_t seq = wm_seq_next(&g_wm_seq, key);
                 (void)ShowWindowAsync(hwnd, SW_RESTORE);
-                return wm_set_restored_frame(job, 1);
+                int ok = wm_set_restored_frame(job, 1);
+                wm_seq_release(&g_wm_seq, key, seq);
+                ReleaseSRWLockExclusive(&g_wm_frame_lock);
+                return ok;
             }
             WmFrameJob *copy = (WmFrameJob *)malloc(sizeof(*copy));
             if (!copy) return 0;
             *copy = *job;
+            AcquireSRWLockExclusive(&g_wm_frame_lock);
+            copy->seq = wm_seq_next(&g_wm_seq, key);
+            ReleaseSRWLockExclusive(&g_wm_frame_lock);
             HANDLE th = CreateThread(NULL, 0u, wm_restore_and_place_thread, copy, 0u, NULL);
             if (!th) {
+                AcquireSRWLockExclusive(&g_wm_frame_lock);
+                wm_seq_release(&g_wm_seq, key, copy->seq);
+                ReleaseSRWLockExclusive(&g_wm_frame_lock);
                 free(copy);
                 return 0;
             }
             CloseHandle(th);
             return 1;
         }
-        return wm_set_restored_frame(job, hung);
+        AcquireSRWLockExclusive(&g_wm_frame_lock);
+        uint64_t seq = wm_seq_next(&g_wm_seq, key);
+        int ok = wm_set_restored_frame(job, hung);
+        wm_seq_release(&g_wm_seq, key, seq);
+        ReleaseSRWLockExclusive(&g_wm_frame_lock);
+        return ok;
     }
+    AcquireSRWLockExclusive(&g_wm_frame_lock);
+    uint64_t seq = wm_seq_next(&g_wm_seq, key);
     int zoomed = IsZoomed(hwnd) ? 1 : 0;
     int enter = job->op == 3u ? !zoomed : (job->op == 2u ? 1 : 0);
-    if (enter == zoomed) return 1;  // already in the requested state; keep the command idempotent
-    return ShowWindowAsync(hwnd, enter ? SW_MAXIMIZE : SW_RESTORE) != 0;
+    // Already in the requested state: keep the command idempotent (while still superseding any
+    // in-flight restore worker for this window).
+    int ok = (enter == zoomed) ? 1 : (ShowWindowAsync(hwnd, enter ? SW_MAXIMIZE : SW_RESTORE) != 0);
+    wm_seq_release(&g_wm_seq, key, seq);
+    ReleaseSRWLockExclusive(&g_wm_frame_lock);
+    return ok;
 }
 
 uint64_t switchblade_mac_window_set_frame(uint64_t host, uint64_t wid, uint64_t pid_u,

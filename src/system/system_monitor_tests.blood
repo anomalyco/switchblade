@@ -37,7 +37,23 @@ test "network rates sum counted interfaces matched by name and ignore loopback, 
     let (rx, tx) = sysmon_net_rates(prev, cur, 1_000_000_000)
     assert rx == 2_000 && tx == 1_000
     assert sysmon_net_counted("en0") && sysmon_net_counted("wlan0") && sysmon_net_counted("eth0")
-    assert !sysmon_net_counted("lo") && !sysmon_net_counted("lo0") && !sysmon_net_counted("utun3") && !sysmon_net_counted("docker0") && !sysmon_net_counted("")
+    assert sysmon_net_counted("lobby") && sysmon_net_counted("local") && sysmon_net_counted("local area connection") && sysmon_net_counted("Local Area Connection")
+    assert sysmon_net_counted("lo-lan") && sysmon_net_counted("lo2-desk")
+    assert !sysmon_net_counted("lo") && !sysmon_net_counted("lo0") && !sysmon_net_counted("lo12") && !sysmon_net_counted("lo:0") && !sysmon_net_counted("lo0:1")
+    assert !sysmon_net_counted("utun3") && !sysmon_net_counted("docker0") && !sysmon_net_counted("")
+}
+
+test "SYSMON_V1 counts an adapter alias starting with lo identically to Ethernet while excluding loopback" {
+    let lobby = SysMonState {}
+    SysMonState.apply(mut lobby, parse_sysmon_sample("SYSMON_V1\t1000000000\nNET\tlobby\t10000\t4000\nNET\tlo0\t0\t0\n") ?? SysMonSample {})
+    SysMonState.apply(mut lobby, parse_sysmon_sample("SYSMON_V1\t2000000000\nNET\tlobby\t1010000\t254000\nNET\tlo0\t9000000\t9000000\n") ?? SysMonSample {})
+    let eth = SysMonState {}
+    SysMonState.apply(mut eth, parse_sysmon_sample("SYSMON_V1\t1000000000\nNET\tEthernet\t10000\t4000\n") ?? SysMonSample {})
+    SysMonState.apply(mut eth, parse_sysmon_sample("SYSMON_V1\t2000000000\nNET\tEthernet\t1010000\t254000\n") ?? SysMonSample {})
+    assert lobby.rx_bps == 1_000_000 && lobby.tx_bps == 250_000
+    assert lobby.rx_bps == eth.rx_bps && lobby.tx_bps == eth.tx_bps
+    assert lobby.rx_hist == eth.rx_hist && lobby.tx_hist == eth.tx_hist
+    assert sysmon_summary(lobby).contains("Network: ↓ 1.0 MB/s ↑ 250 KB/s")
 }
 
 test "histories keep the newest samples up to their cap, oldest first" {
