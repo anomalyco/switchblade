@@ -636,7 +636,7 @@ priv fn render_launcher(
             false
         }
         ViewMode.Timers => {
-            render_timers_view(mut vs, st.panel.glass, st.live.timers, st.query, st.input.query_w, now_s, t_ns, st.rt.tz_offset_s, sy, options, st.overlay.actions, st.overlay.toast, full_clip)
+            render_timers_view(mut vs, st.panel.glass, st.live.timers, st.query, st.input.query_w, now_s, t_ns, st.rt.tz_offset_s, sy, options, st.overlay.actions, st.overlay.toast, st.rt.locale, full_clip)
             false
         }
         ViewMode.Gif => {

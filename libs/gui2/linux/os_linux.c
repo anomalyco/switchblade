@@ -613,6 +613,43 @@ uint64_t switchblade_mac_stdin_readline(uint8_t *b, uint64_t c) {
 }
 
 // The locale the weather defaults to: LC_ALL, then LC_MEASUREMENT, then LANG (no temperature setting).
+static void os_lin_read_tz(char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    char raw[PATH_MAX];
+    const char *src = getenv("TZ");
+    if (src && src[0] == ':') src++;
+    if (!src || !src[0]) {
+        ssize_t rl = readlink("/etc/localtime", raw, sizeof(raw) - 1u);
+        if (rl > 0) {
+            raw[rl] = '\0';
+            const char *zi = strstr(raw, "zoneinfo/");
+            src = zi ? zi + 9 : NULL;
+        }
+    }
+    if (!src || !src[0]) {
+        FILE *fp = fopen("/etc/timezone", "r");
+        if (fp) {
+            if (fgets(raw, (int)sizeof(raw), fp)) {
+                size_t len = strlen(raw);
+                while (len > 0 && (raw[len - 1u] == '\n' || raw[len - 1u] == '\r' || raw[len - 1u] == ' ')) raw[--len] = '\0';
+                src = raw;
+            }
+            fclose(fp);
+        }
+    }
+    if (!src || !src[0]) return;
+    const char *zi = strstr(src, "zoneinfo/");
+    if (zi) src = zi + 9;
+    size_t i = 0;
+    for (; src[i] && i + 1u < cap; i++) {
+        unsigned char ch = (unsigned char)src[i];
+        if (ch < 0x20u || ch > 0x7eu) { out[0] = '\0'; return; }
+        out[i] = (char)ch;
+    }
+    out[i] = '\0';
+}
+
 uint64_t switchblade_mac_weather_locale(uint8_t *b, uint64_t c) {
     if (!b || c == 0) return 0;
     const char *names[3] = { "LC_ALL", "LC_MEASUREMENT", "LANG" };
@@ -621,7 +658,9 @@ uint64_t switchblade_mac_weather_locale(uint8_t *b, uint64_t c) {
         const char *v = getenv(names[i]);
         if (v && v[0] != 0) { loc = v; break; }
     }
-    int n = snprintf((char *)b, (size_t)c, "-\t%s", loc);
+    char tz[128];
+    os_lin_read_tz(tz, sizeof(tz));
+    int n = snprintf((char *)b, (size_t)c, "-\t%s\t\t\t%s", loc, tz);
     if (n <= 0) return 0;
     return (uint64_t)n < c ? (uint64_t)n : c - 1u;
 }

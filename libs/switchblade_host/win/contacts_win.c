@@ -55,22 +55,12 @@ static char *sb_utf8_from_wide(const wchar_t *w) {
 // File reading (UTF-8, UTF-16 BOM, or the active ANSI code page as a fallback)
 // ---------------------------------------------------------------------------------------------
 
-static char *sb_read_text_file(const wchar_t *path, size_t *out_len) {
+#define SB_CONTACTS_READ_ALL_MAX (8 * 1024 * 1024)
+
+static char *sb_read_text_handle(HANDLE f, size_t n, size_t *out_len) {
     if (out_len) *out_len = 0u;
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) return NULL;
-    LARGE_INTEGER size;
-    if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0 || size.QuadPart > (8 * 1024 * 1024)) {
-        CloseHandle(f);
-        return NULL;
-    }
-    size_t n = (size_t)size.QuadPart;
     char *raw = (char *)malloc(n + 2u);
-    if (!raw) {
-        CloseHandle(f);
-        return NULL;
-    }
+    if (!raw) return NULL;
     size_t got = 0u;
     while (got < n) {
         DWORD chunk = 0;
@@ -78,7 +68,6 @@ static char *sb_read_text_file(const wchar_t *path, size_t *out_len) {
         if (!ReadFile(f, raw + got, want, &chunk, NULL) || chunk == 0u) break;
         got += chunk;
     }
-    CloseHandle(f);
     raw[got] = 0;
     raw[got + 1u] = 0;
 
@@ -138,6 +127,51 @@ static char *sb_read_text_file(const wchar_t *path, size_t *out_len) {
     }
     if (out_len) *out_len = strlen(text);
     return text;
+}
+
+static char *sb_read_text_file(const wchar_t *path, size_t *out_len) {
+    if (out_len) *out_len = 0u;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0 || size.QuadPart > SB_CONTACTS_READ_ALL_MAX) {
+        CloseHandle(f);
+        return NULL;
+    }
+    char *text = sb_read_text_handle(f, (size_t)size.QuadPart, out_len);
+    CloseHandle(f);
+    return text;
+}
+
+static size_t sb_win_read_cb(void *ctx, char *buf, size_t cap) {
+    HANDLE f = (HANDLE)ctx;
+    DWORD want = (DWORD)(cap > 0x40000000u ? 0x40000000u : cap);
+    DWORD got = 0u;
+    if (!ReadFile(f, buf, want, &got, NULL)) return 0u;
+    return (size_t)got;
+}
+
+static void sb_parse_vcard_file(const wchar_t *path, const char *open_path, SbOut *out) {
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0) {
+        CloseHandle(f);
+        return;
+    }
+    if (size.QuadPart <= SB_CONTACTS_READ_ALL_MAX) {
+        size_t text_len = 0u;
+        char *text = sb_read_text_handle(f, (size_t)size.QuadPart, &text_len);
+        CloseHandle(f);
+        if (text && text_len > 0u) sb_vcard_parse(text, open_path, out);
+        free(text);
+        return;
+    }
+    // Stream large vCard exports (such as multi-card files with embedded photos) in bounded chunks.
+    sb_vcard_parse_stream(sb_win_read_cb, f, open_path, out);
+    CloseHandle(f);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -297,19 +331,17 @@ static unsigned __stdcall sb_contacts_thread(void *arg) {
         if (!denied && !out.overflow && out.n == 0u) {
             sb_out_cstr(&out, "STATUS\tok\n");
             for (size_t i = 0u; i < paths.n && !out.overflow; i++) {
-                size_t text_len = 0u;
-                char *text = sb_read_text_file(paths.paths[i], &text_len);
-                if (!text || text_len == 0u) {
-                    free(text);
-                    continue;
-                }
                 char *open_path = sb_utf8_from_wide(paths.paths[i]);
-                if (open_path) {
-                    if (sb_is_contact_path(paths.paths[i])) sb_contact_from_xml(text, open_path, &out);
-                    else sb_vcard_parse(text, open_path, &out);
-                    free(open_path);
+                if (!open_path) continue;
+                if (sb_is_contact_path(paths.paths[i])) {
+                    size_t text_len = 0u;
+                    char *text = sb_read_text_file(paths.paths[i], &text_len);
+                    if (text && text_len > 0u) sb_contact_from_xml(text, open_path, &out);
+                    free(text);
+                } else {
+                    sb_parse_vcard_file(paths.paths[i], open_path, &out);
                 }
-                free(text);
+                free(open_path);
             }
         }
         if (denied) {

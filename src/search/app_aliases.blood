@@ -265,33 +265,24 @@ priv fn app_alias_editor_key(mut st: LauncherState, mut vs: LauncherViewState, h
         let pasted = std.text.trim(host_read_paste_line(host))
         if pasted.len() > 0 { alias_insert(mut st.overlay.actions.alias_ed, pasted) }
     } else {
-        alias_edit_key(mut st.overlay.actions.alias_ed, key, m)
+        let draft = st.overlay.actions.alias_ed.draft.clone()
+        let caret = st.overlay.actions.alias_ed.cursor
+        let anchor = st.overlay.actions.alias_ed.anchor
+        match ti_field_key(mut st, host, draft, caret, anchor, ALIAS_DRAFT_MAX, key, m, now_ns) {
+            TiKeyResult.Moved { caret: nc, anchor: na } => {
+                st.overlay.actions.alias_ed.cursor = nc
+                st.overlay.actions.alias_ed.anchor = na
+            }
+            TiKeyResult.Edited { text, caret: nc, anchor: na } => {
+                st.overlay.actions.alias_ed.draft = text
+                st.overlay.actions.alias_ed.cursor = nc
+                st.overlay.actions.alias_ed.anchor = na
+                st.overlay.actions.alias_ed.note = ""
+            }
+            TiKeyResult.Ignored | TiKeyResult.Handled => ()
+        }
     }
     true
-}
-
-priv fn alias_edit_key(mut ed: AliasEditorState, key: u32, m: KeyMods) {
-    let (lo, hi) = ti_sel_range(ed.draft, ed.cursor, ed.anchor)
-    if m.cmd && key == 'a' {
-        ed.anchor = 0
-        ed.cursor = ed.draft.len()
-    } else if key == KEY_LEFT || key == KEY_RIGHT {
-        let left = key == KEY_LEFT
-        let target = if m.cmd { if left { 0 } else { ed.draft.len() } }
-            else if lo != hi && !m.shift { if left { lo } else { hi } }
-            else if left { ti_prev_char(ed.draft, ed.cursor) }
-            else { ti_next_char(ed.draft, ed.cursor) }
-        ed.cursor = target
-        if !m.shift { ed.anchor = target }
-    } else if key == KEY_BACKSPACE || key == KEY_DELETE {
-        if key == KEY_BACKSPACE && m.cmd {
-            ed.anchor = 0
-            ed.cursor = ed.draft.len()
-        } else if lo == hi {
-            ed.anchor = if key == KEY_BACKSPACE { ti_prev_char(ed.draft, lo) } else { ti_next_char(ed.draft, hi) }
-        }
-        alias_insert(mut ed, "")
-    }
 }
 
 priv fn app_alias_editor_text(mut st: LauncherState, ch: i32) -> bool {

@@ -734,10 +734,15 @@ uint64_t switchblade_mac_storage_trash(uint64_t host, const uint8_t *bytes, uint
     uint64_t seq = storage_next_seq();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
+            NSMutableArray<NSString *> *dests = [NSMutableArray array];
             NSString *result = storage_recycle(records, NSHomeDirectory(), ^BOOL(NSURL *url) {
-                return [NSFileManager.defaultManager trashItemAtURL:url resultingItemURL:nil error:nil];
+                NSURL *dest = nil;
+                BOOL ok = [NSFileManager.defaultManager trashItemAtURL:url resultingItemURL:&dest error:nil];
+                if (ok && dest.path.length) [dests addObject:dest.path];
+                return ok;
             });
             storage_cache_invalidate_trash(records, result);
+            for (NSString *dest in dests) storage_cache_invalidate_path(dest);
             storage_publish(target, seq, [NSString stringWithFormat:@"%llu\ttrash\t%@\n", seq, result]);
         }
     });

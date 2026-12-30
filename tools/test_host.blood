@@ -484,9 +484,14 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     run_mac_suite(cc, mut counts, "eject_mac_test", cc.cflags,
         ["Cocoa", "ApplicationServices", "IOKit", "CoreAudio", "AudioToolbox", "ServiceManagement"], ["-Wl,-dead_strip", "tests/eject_mac_test.m"])?
     run_mac_suite(cc, mut counts, "keys_mac_test", cc.cflags, ["Cocoa", "Carbon"], ["tests/keys_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "menu_items_mac_test", cc.cflags,
+        ["Cocoa", "Carbon", "ApplicationServices"], ["-Wl,-dead_strip", "tests/menu_items_mac_test.m"])?
     run_mac_suite(cc, mut counts, "open_dialog", objc, ["Foundation", "ApplicationServices"], ["tests/open_dialog.m"])?
     run_mac_suite(cc, mut counts, "open_file_with_mac_test", cc.cflags,
         ["Cocoa", "Carbon", "ApplicationServices", "QuartzCore", "CoreGraphics"], ["tests/open_file_with_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "shell_mac_test", cc.cflags,
+        ["Cocoa", "Metal", "QuartzCore", "CoreText", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"],
+        ["-Ilibs/ui", "libs/ui/mac/metal_mac.m", "libs/ui/mac/a11y_mac.m", "tests/shell_mac_test.m"])?
     run_mac_suite(cc, mut counts, "snippets_mac_test", cc.cflags, ["Cocoa", "Carbon", "ApplicationServices"], ["tests/snippets_mac_test.m"])?
     run_mac_suite(cc, mut counts, "storage_dataless_mac_test", cc.cflags, ["Cocoa"], ["tests/storage_dataless_mac_test.m"])?
     run_mac_suite(cc, mut counts, "thumb_mac_test", cc.cflags,
@@ -570,7 +575,7 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
     let counts = Counts { passed: 0, skipped: 0 }
 
     run_win_suite(cc, mut counts, "host_win_test (http_win + host_win + stubs_win + apps_win + scripts_win)", "host_win_test", [
-        "-DHTTP_WIN_TEST_HOOKS", "-DAPPS_WIN_TEST_HOOKS", "-DSCRIPTS_WIN_TEST_HOOKS", "-DSB_APPS_OWNS_LAUNCHERS",
+        "-DHTTP_WIN_TEST_HOOKS", "-DHOST_WIN_TEST_HOOKS", "-DAPPS_WIN_TEST_HOOKS", "-DSCRIPTS_WIN_TEST_HOOKS", "-DSB_APPS_OWNS_LAUNCHERS",
         "tests/host_win_test.c", "libs/switchblade_host/win/http_win.c", "libs/switchblade_host/win/host_win.c",
         "libs/switchblade_host/win/stubs_win.c", "libs/switchblade_host/win/apps_win.c", "libs/switchblade_host/win/scripts_win.c",
     ], [

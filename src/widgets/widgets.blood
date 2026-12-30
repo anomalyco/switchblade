@@ -440,7 +440,7 @@ priv fn build_active_root_widgets(
             }
             WidgetKind.Timer => {
                 if TimersState.primary_index(live.timers) is .Some(ti) {
-                    out.push(timer_build_active_widget(live.timers.items[ti], now_s, tz_offset_s))
+                    out.push(timer_build_active_widget(live.timers.items[ti], now_s, tz_offset_s, live.schedule.locale))
                 }
             }
             WidgetKind.Price => out.push(price_widget(live, now_s))

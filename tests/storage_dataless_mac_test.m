@@ -400,6 +400,35 @@ int main(void) {
         assert(atomic_load(&hook_cloud_openat_calls) == 0);
         atomic_store(&hook_active, false);
         close(sp_fd);
+
+        // Moving a file into .Trash invalidates a cached .Trash subtree so a
+        // subsequent non-refresh ancestor scan keeps the moved bytes in the total.
+        storage_cache_invalidate_path(@"/");
+        NSString *tr_disk = [base stringByAppendingPathComponent:@"tr_disk"];
+        NSString *tr_home = [tr_disk stringByAppendingPathComponent:@"Users/fixture"];
+        NSString *tr_trash = [tr_home stringByAppendingPathComponent:@".Trash"];
+        NSString *tr_dl = [tr_home stringByAppendingPathComponent:@"Downloads"];
+        assert([fm createDirectoryAtPath:tr_trash withIntermediateDirectories:YES attributes:nil error:nil]);
+        assert([fm createDirectoryAtPath:tr_dl withIntermediateDirectories:YES attributes:nil error:nil]);
+        assert([[NSMutableData dataWithLength:16384] writeToFile:[tr_trash stringByAppendingPathComponent:@"old.bin"] atomically:NO]);
+        NSString *tr_movie = [tr_dl stringByAppendingPathComponent:@"movie.bin"];
+        assert([[NSMutableData dataWithLength:262144] writeToFile:tr_movie atomically:NO]);
+        seq = storage_next_seq();
+        storage_walk(1, seq, tr_disk, true);
+        NSString *before_total = [wait_result(seq) componentsSeparatedByString:@"\t"][2];
+        seq = storage_next_seq();
+        storage_walk(1, seq, tr_trash, false);
+        (void)wait_result(seq);
+        struct stat st_mv;
+        assert(lstat(tr_movie.fileSystemRepresentation, &st_mv) == 0);
+        NSString *mv_rec = [NSString stringWithFormat:@"%d\t%llu\t0\t%@", st_mv.st_dev, (unsigned long long)st_mv.st_ino, tr_movie];
+        assert([fm moveItemAtPath:tr_movie toPath:[tr_trash stringByAppendingPathComponent:@"movie.bin"] error:nil]);
+        storage_cache_invalidate_trash(@[mv_rec], @"1");
+        seq = storage_next_seq();
+        storage_walk(1, seq, tr_disk, false);
+        NSString *after_total = [wait_result(seq) componentsSeparatedByString:@"\t"][2];
+        assert([after_total isEqualToString:before_total]);
+
         storage_cache_invalidate_path(@"/");
         assert([fm removeItemAtPath:base error:nil]);
         puts("storage_dataless_mac_test: ok");

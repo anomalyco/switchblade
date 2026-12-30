@@ -376,7 +376,7 @@ priv fn app_storage_action(mut st: LauncherState, mut vs: LauncherViewState, hos
     } else if action is RowActionKind.StorageRefresh {
         LauncherViewState.clear_pointer(mut vs)
         let path = st.storage.page.path.clone()
-        st.storage.cache_remove(path)
+        st.storage.cache_invalidate_path(path)
         app_storage_request(mut st, host, now_epoch_s(), true)
     } else if action is RowActionKind.StorageHome | RowActionKind.StorageDisk {
         app_storage_switch_root(mut st, mut vs, host, action is RowActionKind.StorageDisk, now_epoch_s())

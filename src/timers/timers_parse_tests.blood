@@ -92,3 +92,13 @@ test "timers: labels starting with a number stay in the label and round-trip thr
     let bare = timer_parse_bare_spec("10m 2 eggs")
     assert timers_test_secs(bare) == 600 && timers_test_label(bare) == "2 eggs"
 }
+
+test "timers: calendar-scale units are rejected instead of falling back to minutes" {
+    for bad in ["timer 2 days laundry", "timer 1 day", "timer 2 weeks", "timer 3 months", "timer 1 year", "timer 1.5 weeks"] {
+        assert timer_parse_query(bad) is .None
+    }
+    assert timer_parse_bare_spec("2 days laundry") is .None
+    // Hyphenated or unrelated words starting with a unit still read as labels.
+    let trip = timer_parse_query("timer 5 day-trip")
+    assert timers_test_secs(trip) == 300 && timers_test_label(trip) == "day-trip"
+}
