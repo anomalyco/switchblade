@@ -74,6 +74,12 @@ static uint32_t app_dir_mask(void) {
            IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW;
 }
 
+// Root applications/ directories may be symlinks (e.g. into a dotfiles repo), matching
+// os_linux_apps.c which follows them with stat(); subdirectories keep IN_DONT_FOLLOW.
+static uint32_t app_root_mask(void) {
+    return app_dir_mask() & ~(uint32_t)IN_DONT_FOLLOW;
+}
+
 static uint32_t app_ancestor_mask(void) {
     return IN_CREATE | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW;
 }
@@ -151,18 +157,21 @@ static int watch_add(
         return -1;
     }
     if (err_out) *err_out = 0;
+    bool follow = (mask & (uint32_t)IN_DONT_FOLLOW) == 0u;
+    uint32_t ev_mask = mask & ~(uint32_t)IN_DONT_FOLLOW;
     struct stat st;
-    bool have_st = (lstat(path, &st) == 0 && S_ISDIR(st.st_mode));
+    bool have_st = ((follow ? stat(path, &st) : lstat(path, &st)) == 0 && S_ISDIR(st.st_mode));
     if (wd < WL_WD_MAP_CAP && w->wd_map[wd] >= 0) {
         // Same inode (and therefore the same wd) can be wanted by several roles: an app ancestor
         // watch vs. the $HOME file walk, or an app dir that also sits inside the walk root. Merge
-        // the masks instead of letting the later role silently replace the earlier one.
+        // the masks instead of letting the later role silently replace the earlier one, keeping
+        // IN_DONT_FOLLOW strictly per-call so merging through a symlinked app root still succeeds.
         WatchEnt *e = &w->ents[w->wd_map[wd]];
-        uint32_t merged = e->mask | mask;
-        if (merged != e->mask) {
-            (void)inotify_add_watch(w->ino_fd, path, merged);
-            e->mask = merged;
+        uint32_t merged = e->mask | ev_mask;
+        if (merged != ev_mask) {
+            (void)inotify_add_watch(w->ino_fd, path, merged | (mask & (uint32_t)IN_DONT_FOLLOW));
         }
+        e->mask = merged;
         int old_kind = e->kind;
         if (kind == WATCH_APP_ANCESTOR) {
             e->app_anc_for |= (uint32_t)1u << (uint32_t)app_index;
@@ -188,9 +197,9 @@ static int watch_add(
         }
         if (kind == e->kind || old_kind == WATCH_APP_ANCESTOR) {
             e->depth = depth;
+            snprintf(e->path, sizeof(e->path), "%s", path);
         }
         if (have_st) { e->dev = st.st_dev; e->ino = st.st_ino; }
-        snprintf(e->path, sizeof(e->path), "%s", path);
         return wd;
     }
     int ix = watch_slot(w);
@@ -204,7 +213,7 @@ static int watch_add(
     e->kind = kind;
     e->app_index = app_index;
     e->app_anc_for = (kind == WATCH_APP_ANCESTOR) ? ((uint32_t)1u << (uint32_t)app_index) : 0u;
-    e->mask = mask;
+    e->mask = ev_mask;
     e->depth = depth;
     e->dev = have_st ? st.st_dev : 0;
     e->ino = have_st ? st.st_ino : 0;
@@ -269,7 +278,7 @@ void sb_watch_app_attach(LinuxWatch *w, int i) {
     for (int attempt = 0; attempt < 4; attempt++) {
         int err = 0;
         bool added = false;
-        int wd = watch_add(w, w->app_dir[i], WATCH_APP_DIR, i, 0, app_dir_mask(), &err, &added);
+        int wd = watch_add(w, w->app_dir[i], WATCH_APP_DIR, i, 0, app_root_mask(), &err, &added);
         (void)added;
         if (wd >= 0) {
             w->app_wd[i] = wd;
@@ -298,7 +307,7 @@ void sb_watch_app_attach(LinuxWatch *w, int i) {
             break;
         }
         struct stat dst;
-        if (stat(w->app_dir[i], &dst) != 0) return; // still missing: the ancestor watch reports it
+        if (stat(w->app_dir[i], &dst) != 0 || !S_ISDIR(dst.st_mode)) return; // still missing: the ancestor watch reports it
     }
 }
 

@@ -155,6 +155,7 @@ static void test_color_picker(const char *root) {
              "#!/bin/sh\nprintf 'hp:%%s\\n' \"$*\" >> '%s'\n"
              "if [ -n \"$SB_HP_OK\" ]; then echo '#112233'; exit 0; fi\n"
              "if [ -n \"$SB_HP_CANCEL\" ]; then exit 0; fi\n"
+             "if [ -n \"$SB_HP_CANCEL_2\" ]; then exit 2; fi\n"
              "exit 1\n", logp);
     write_script(bin, "hyprpicker", script);
     snprintf(script, sizeof(script),
@@ -169,6 +170,7 @@ static void test_color_picker(const char *root) {
     unsetenv("XDG_CURRENT_DESKTOP");
     unsetenv("SB_HP_OK");
     unsetenv("SB_HP_CANCEL");
+    unsetenv("SB_HP_CANCEL_2");
     unsetenv("SB_ZN_CANCEL");
 
     int32_t menu = 0, val = 0;
@@ -219,7 +221,7 @@ static void test_color_picker(const char *root) {
     CHECK(read_file_str(logp, logbuf, sizeof(logbuf)) > 0 && strcmp(logbuf, "hp:\n") == 0);
     unsetenv("SB_HP_OK");
 
-    // Hyprland user cancel (exit 0, empty stdout): does NOT fall through to zenity.
+    // Hyprland user cancel (exit 0, empty stdout, hyprpicker <= 0.4.5): does NOT fall through to zenity.
     setenv("SB_HP_CANCEL", "1", 1);
     unlink(logp);
     prev = g_color_events;
@@ -228,6 +230,16 @@ static void test_color_picker(const char *root) {
     CHECK(menu == GUI2_MENU_COLOR_CANCELLED);
     CHECK(read_file_str(logp, logbuf, sizeof(logbuf)) > 0 && strcmp(logbuf, "hp:\n") == 0);
     unsetenv("SB_HP_CANCEL");
+
+    // #809: Hyprland user cancel (exit 2, hyprpicker >= 0.4.6): does NOT fall through to zenity.
+    setenv("SB_HP_CANCEL_2", "1", 1);
+    unlink(logp);
+    prev = g_color_events;
+    CHECK(switchblade_mac_pick_color(1) == 1u);
+    wait_color_event(prev, &menu, &val);
+    CHECK(menu == GUI2_MENU_COLOR_CANCELLED);
+    CHECK(read_file_str(logp, logbuf, sizeof(logbuf)) > 0 && strcmp(logbuf, "hp:\n") == 0);
+    unsetenv("SB_HP_CANCEL_2");
 
     // Dialog cancel (zenity exit 1): stops and does not launch gpick.
     close(sfd);
