@@ -3499,7 +3499,15 @@ static uint64_t blood_ui_poll_impl(
                                 .a = (int32_t)lround(e.scrollingDeltaX * unit), .b = (int32_t)lround(e.scrollingDeltaY * unit), .t_ns = ts });
                         }
                     } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
-                        bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
+                        NSView *hit_v = (overlay_active || has_sibling) ? shell_hit_view(dst, e.locationInWindow) : nil;
+                        bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
+                        bool hit_sibling = !over_overlay && has_sibling && hosted_sibling_for_view(dst, hit_v);
+                        if (t == NSEventTypeRightMouseDown && !hit_sibling && dst->metal_view) {
+                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+                            if (over_overlay || NSPointInRect(pt, dst->metal_view.bounds)) {
+                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags) | UI_MOD_RIGHT_BUTTON, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                            }
+                        }
                         if (!over_overlay) {
                             end_shell_borrow(dst);
                             dst = NULL;

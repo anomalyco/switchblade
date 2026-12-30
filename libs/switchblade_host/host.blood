@@ -147,6 +147,8 @@ pub extern service DesktopHost {
     fn reassert_panel_key(host: u64) -> u64 = "switchblade_mac_reassert_panel_key"
     /// Starts a native window drag from the current mouse-down event when clicking a drag band.
     fn start_drag(host: u64) -> u64 = "switchblade_mac_start_drag"
+    /// Starts a native file-URL drag session for an existing file, folder, or app path.
+    fn start_file_drag(host: u64, path: [u8]) -> u64 = "switchblade_mac_start_file_drag"
     /// Clears any dragged panel offset and re-centers the panel at its default position on the active display.
     fn reset_panel_position(host: u64) -> u64 = "switchblade_mac_reset_panel_position"
     /// Enqueues the next headless CLI script event via `blood_mac_post_event`; 0 in live mode.
@@ -351,6 +353,8 @@ pub extern service DesktopHost {
     fn snippets_apply(host: u64, text: [u8], cursor_back: u64) -> u64 = "switchblade_mac_snippets_apply"
     /// Holds keys typed right after the summon hotkey (`key_code` + exactly `mods`) until the panel takes them; `key_code` >= 128 disarms. 1 while the event tap is live.
     fn set_summon_keys(host: u64, key_code: u64, mods: u64) -> u64 = "switchblade_mac_set_summon_keys"
+    /// Bind `hotkey_id` to a single double-tap modifier bit (`mods`), or unbind when `mods == 0`; 1 on success.
+    fn set_double_tap_hotkey(host: u64, hotkey_id: u64, mods: u64) -> u64 = "switchblade_mac_set_double_tap_hotkey"
     /// Deliver shortcut input directly to the panel while the recorder owns it.
     fn set_hotkey_recorder(host: u64, enabled: u64) -> u64 = "switchblade_mac_set_hotkey_recorder"
     /// Desktop-assigned summon hotkey label (e.g. Wayland GlobalShortcuts trigger_description); bytes written, 0 when none.

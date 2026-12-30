@@ -267,6 +267,7 @@ priv fn app_refresh_results(mut st: LauncherState, mut vs: LauncherViewState, ho
     vs.hover_row = .None
     vs.row_flip = RootRowFlip {}
     vs.pin_drag = PinDrag {}
+    vs.file_drag = .None
 }
 
 priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, next_mode: ViewMode) needs { AppServices, std.sys.Clock } {

@@ -266,6 +266,7 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host);
 // Orders a shown panel front and key again without activating the app; 1 when it is the key window after.
 uint64_t switchblade_mac_reassert_panel_key(uint64_t host);
 uint64_t switchblade_mac_start_drag(uint64_t host);
+uint64_t switchblade_mac_start_file_drag(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_reset_panel_position(uint64_t host);
 uint64_t switchblade_mac_headless_step(uint64_t host);
 uint64_t switchblade_mac_sync_frame(uint64_t host);
@@ -453,6 +454,8 @@ uint64_t switchblade_mac_snippets_apply(uint64_t host, const uint8_t *text, uint
 // Holds keys typed right after the summon hotkey (`key_code` + exactly `mods`, UI_MOD_* bits) until
 // the panel takes them; key_code >= 128 disarms. 1 while the event tap is live.
 uint64_t switchblade_mac_set_summon_keys(uint64_t host, uint64_t key_code, uint64_t mods);
+// Bind `hotkey_id` to a single double-tap modifier bit (`mods`), or unbind when `mods == 0`.
+uint64_t switchblade_mac_set_double_tap_hotkey(uint64_t host, uint64_t hotkey_id, uint64_t mods);
 uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled);
 // Desktop-assigned summon hotkey label (e.g. Wayland GlobalShortcuts trigger_description); bytes written, 0 when none.
 uint64_t switchblade_mac_read_summon_hotkey(uint64_t host, uint8_t *buf, uint64_t cap);

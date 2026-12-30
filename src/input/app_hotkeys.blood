@@ -66,7 +66,8 @@ priv fn app_sync_custom_hotkeys(st: LauncherState, host: HostHandle) -> Vec<str>
     for i: u64 in 0..st.overrides.hotkeys.len() {
         let hk = st.overrides.hotkeys[i]
         if !app_hotkey_enabled(st, hk.key) { continue }
-        if i >= HOTKEY_CUSTOM_MAX || hotkey_os_reserved(st.platform, hk.mac_keycode, hk.mods) || !host_register_hotkey(host, hk.mac_keycode.to_u64(), hk.mods, HOTKEY_CUSTOM_BASE + i) {
+        let bad_dt = hk.mac_keycode == SUMMON_KEY_DOUBLE_TAP.to_u32() && !summon_double_tap_supported(st.platform, hk.mods)
+        if i >= HOTKEY_CUSTOM_MAX || bad_dt || hotkey_os_reserved(st.platform, hk.mac_keycode, hk.mods) || !host_register_hotkey(host, hk.mac_keycode.to_u64(), hk.mods, HOTKEY_CUSTOM_BASE + i) {
             failed.push(hk.key.clone())
         }
     }
@@ -370,6 +371,14 @@ priv fn app_recorder_mods(mut st: LauncherState, mods: u32) {
     }
 }
 
+priv fn app_recorder_mods_event(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    app_recorder_mods(mut st, mods)
+    let dt_mod = RecorderDoubleTap.on_mods(mut st.overlay.actions.rec.dt, st.platform, mods, now_ns)
+    if dt_mod != 0 {
+        app_recorder_bind(mut st, mut vs, host, SUMMON_KEY_DOUBLE_TAP.to_u32(), dt_mod, summon_double_tap_raw_label(dt_mod), false, now_ns)
+    }
+}
+
 priv fn app_recorder_offer(mut st: LauncherState, owner: UserHotkey) {
     let (title, _, _) = hotkey_row_label(st, owner.key)
     let group = if hotkey_kind_label(st.catalog.exts, owner.key) == AI_COMMANDS_TITLE { " · $AI_COMMANDS_TITLE" } else { "" }
@@ -377,7 +386,7 @@ priv fn app_recorder_offer(mut st: LauncherState, owner: UserHotkey) {
     let canon = normalize_hotkey_label(owner.label)
     let shown = app_hotkey_label(st, canon)
     app_set_recorder_note(mut st, "Used by $title$group$suffix")
-    st.overlay.actions.rec.release_mask = owner.mods
+    st.overlay.actions.rec.release_mask = if owner.mac_keycode == SUMMON_KEY_DOUBLE_TAP.to_u32() { 0 } else { owner.mods }
     st.overlay.actions.rec.before = st.overrides.hotkeys.clone()
     st.overlay.actions.rec.pending = .Some(UserHotkey { label: canon, ..owner.clone() })
     st.overlay.actions.rec.pending_label = shown
@@ -558,7 +567,9 @@ priv fn app_recorder_bind(mut st: LauncherState, mut vs: LauncherViewState, host
 
 priv fn app_recorder_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mac_keycode: u32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     // Ignore held-key auto-repeats so holding a chord or Return cannot confirm a warning or conflict.
-    if !st.overlay.actions.recording() || (mods & MOD_REPEAT) != 0 { return () }
+    if !st.overlay.actions.recording() { return () }
+    RecorderDoubleTap.cancel(mut st.overlay.actions.rec.dt)
+    if (mods & MOD_REPEAT) != 0 { return () }
     let bare = (mods & (MOD_HYPER | MOD_SHIFT)) == 0
     if st.platform.is_macos() && st.overrides.hyperkey.enabled && (key == KEY_F18 || mac_keycode == 79) { return () }
     if key == KEY_ESCAPE && bare {
@@ -612,6 +623,7 @@ priv fn app_recorder_key(mut st: LauncherState, mut vs: LauncherViewState, host:
 }
 
 priv fn app_recorder_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    RecorderDoubleTap.cancel(mut st.overlay.actions.rec.dt)
     let hint = hit_test_footer_hint(vs, px, py) ?? ""
     if hint == "Cancel" {
         app_recorder_back(mut st, host)

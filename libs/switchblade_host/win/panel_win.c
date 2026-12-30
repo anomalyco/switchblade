@@ -582,6 +582,13 @@ uint64_t switchblade_mac_start_drag(uint64_t host) {
     return 1u;
 }
 
+uint64_t switchblade_mac_start_file_drag(uint64_t host, const uint8_t *path, uint64_t path_len) {
+    (void)host;
+    (void)path;
+    (void)path_len;
+    return 0u;
+}
+
 // Re-center the panel at its default optical anchor on the active monitor (cursor, then window).
 uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
     if (host == 0u) return 0u;

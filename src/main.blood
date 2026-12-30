@@ -256,6 +256,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         HostEventKind.Down | HostEventKind.Scroll | HostEventKind.Move) { return () }
     if !st.rt.stale_actions_in_batch && (kind is HostEventKind.Down | HostEventKind.Blur | HostEventKind.Key | HostEventKind.Text | HostEventKind.Commit) {
         vs.audio_scrub = .None
+        vs.file_drag = .None
         let sb_cancelled = app_scrollbar_drag_cancel(mut st, mut vs, latest_t)
         let td_cancelled = app_text_drag_end(mut vs)
         if (sb_cancelled || td_cancelled) && (kind is HostEventKind.Key) && ev.a == KEY_ESCAPE.to_i32() {
@@ -324,6 +325,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             }
         }
         HostEventKind.Blur => {
+            if st.overlay.actions.recording() { RecorderDoubleTap.reset(mut st.overlay.actions.rec.dt) }
             app_pin_drag_cancel(mut st, mut vs, latest_t)
             app_apply_blur(mut st, host, host_should_suppress_blur(host))
         }
@@ -346,6 +348,8 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                     vs.ptr_y = py
                     vs.ptr_in = inside
                     app_handle_paste_deck_move(mut st, host, px, py)
+                } else if app_file_drag_move(mut st, mut vs, host, px, py, latest_t) {
+                    vs.ptr_in = false
                 } else if app_pin_drag_move(mut st, mut vs, host, py, latest_t) {
                     vs.ptr_in = false
                 } else if !inside {
@@ -406,6 +410,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         }
         HostEventKind.Down => if st.visible { app_handle_mouse_down(mut st, mut vs, host, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, ev.mods, latest_t) }
         HostEventKind.Scroll => if st.visible {
+            vs.file_drag = .None
             app_handle_host_scroll(mut st, mut vs, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, latest_t)
             if st.mode is ViewMode.Schedule { app_maybe_extend_schedule(mut st, host) }
         }
@@ -455,6 +460,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             }
         }
         HostEventKind.Focus => {
+            if st.overlay.actions.recording() { RecorderDoubleTap.reset(mut st.overlay.actions.rec.dt) }
             app_refresh_reduced_motion(mut st)
             st.panel.blur_deferred = false
             app_check_ax_primer(mut st, host, latest_t)
@@ -480,7 +486,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             } else if !held && st.panel.cmd_held {
                 st.release_cmd()
             }
-            if st.overlay.actions.recording() { app_recorder_mods(mut st, ev.mods) }
+            if st.overlay.actions.recording() { app_recorder_mods_event(mut st, mut vs, host, ev.mods, latest_t) }
         }
         HostEventKind.Up => if st.visible {
             let px = ev.a.to_f32() / 16.0
@@ -488,6 +494,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if !app_scrollbar_drag_up(mut st, mut vs, px, py, latest_t) && !app_text_drag_end(mut vs) {
                 if st.mode is ViewMode.Weather { weather_scene_move(mut st, px, py, true) }
                 app_pin_drag_up(mut st, mut vs, host, px, py, latest_t)
+                app_file_drag_up(mut st, mut vs, host, px, py, latest_t)
                 if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
                     app_audio_scrub(mut st, mut vs, host, px, py, true, latest_t)
                 } else if st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open && st.overlay.paste_deck.dragging {

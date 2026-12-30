@@ -2710,7 +2710,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (GetCapture() == hwnd) ReleaseCapture();
             return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
 
-        // Primary button only until the host event wire carries button identity (matches macOS/X11/Wayland).
+        // Primary button sends EV_DOWN/EV_UP; secondary press sends EV_DOWN with UI_MOD_RIGHT_BUTTON.
         case WM_LBUTTONDOWN: {
             if (!win_shell_non_activating(s)) {
                 win_ensure_shell_focus(s);
@@ -2740,6 +2740,24 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             (void)push_event_shell(s, (HostEvent){
                 .kind = EV_UP,
                 .mods = win_current_mods(),
+                .a = clamp_fp16(x_pt),
+                .b = clamp_fp16(y_pt),
+                .t_ns = mono_ns(),
+            });
+            return 0;
+        }
+
+        case WM_RBUTTONDOWN: {
+            if (!win_shell_non_activating(s)) {
+                win_ensure_shell_focus(s);
+                if (!win_shell_alive(s)) return 0;
+            }
+            float es = effective_scale(s);
+            double x_pt = (double)win_lparam_x(lp) / (double)es;
+            double y_pt = (double)win_lparam_y(lp) / (double)es;
+            (void)push_event_shell(s, (HostEvent){
+                .kind = EV_DOWN,
+                .mods = win_current_mods() | UI_MOD_RIGHT_BUTTON,
                 .a = clamp_fp16(x_pt),
                 .b = clamp_fp16(y_pt),
                 .t_ns = mono_ns(),
