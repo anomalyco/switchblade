@@ -198,7 +198,11 @@ static size_t dict_read_cache(const char *slug, char *out, size_t cap) {
     if (n >= cap) n = cap - 1u;
     n = dict_utf8_floor(out, n, cap - 1u);
     out[n] = 0;
-    if (n < 8u || strncmp(out, "DICT_V1\t", 8u) != 0) return 0;
+    // Ignore stale empty/partial entries written without a real definition (mirrors dict_linux.c).
+    if (n < 11u || strncmp(out, "DICT_V1\tOK\t", 11u) != 0 || strstr(out, "\nDEF\t") == NULL) {
+        out[0] = 0;
+        return 0;
+    }
     return n;
 }
 
@@ -827,6 +831,18 @@ typedef struct {
     char     slug[DICT_SLUG_CAP];
 } DictJob;
 
+// Only cache complete lookups that received all three replies and a real definition,
+// so a transient outage on any service cannot pin a partial entry for 30 days.
+static bool dict_should_cache(bool ok, const char *tsv, size_t tsv_len,
+                              const char *def_json, const char *syn_json,
+                              const char *wik_json) {
+    return ok && tsv && tsv_len > 0 &&
+           def_json && def_json[0] &&
+           syn_json && syn_json[0] &&
+           wik_json && wik_json[0] &&
+           strstr(tsv, "\nDEF\t") != NULL;
+}
+
 static DWORD WINAPI dict_worker(LPVOID param) {
     DictJob *j = (DictJob *)param;
     if (!j) return 0;
@@ -852,6 +868,7 @@ static DWORD WINAPI dict_worker(LPVOID param) {
     char out[DICT_TSV_CAP];
     size_t out_len = 0;
     bool ok = dict_build_ok(j->word, def_json, syn_json, wik_json, out, sizeof(out), &out_len);
+    bool cache = dict_should_cache(ok, out, out_len, def_json, syn_json, wik_json);
     if (!ok) {
         size_t sug_len = 0;
         char *sug_json = dict_http_get(u_sug, DICT_HTTP_MAX_SUG, &sug_len);
@@ -864,7 +881,7 @@ static DWORD WINAPI dict_worker(LPVOID param) {
     free(syn_json);
     free(wik_json);
 
-    if (ok && out_len > 0) {
+    if (cache) {
         dict_write_cache(j->slug, out, out_len);
         dict_mem_put(j->word, out, out_len);
     }
