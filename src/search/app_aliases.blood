@@ -75,7 +75,8 @@ priv fn push_list_bindings(mut out: Vec<RowAction>, st: LauncherState, b: ItemBi
     let aliases = st.mode is ViewMode.Settings && st.panel.settings.page is SettingsPage.Aliases { .. }
     let hotkeys = st.mode is ViewMode.Settings && !aliases
     let start = out.len()
-    let has_hotkey = b.hotkey is Option.Some && !(st.mode is ViewMode.Quicklinks)
+    let has_hotkey = b.hotkey is Option.Some
+    let can_add_hotkey = st.mode is ViewMode.Quicklinks && b.key.len() > 0
     if !hotkeys && b.alias.len() > 0 {
         out.push(RowAction { shortcut: if aliases { "↵" } else { "" }, ..act_set_alias(true) })
     }
@@ -84,6 +85,9 @@ priv fn push_list_bindings(mut out: Vec<RowAction>, st: LauncherState, b: ItemBi
         out.push(RowAction { shortcut: if hotkeys { "↵" } else { "" }, ..actions[0].clone() })
         if hotkeys && b.alias.len() > 0 { out.push(act_set_alias(true)) }
         out.push(RowAction { shortcut: if hotkeys { "⌘⌫" } else { "" }, ..actions[1].clone() })
+    } else if can_add_hotkey {
+        let actions = build_hotkey_actions(.None)
+        out.push(RowAction { shortcut: "", ..actions[0].clone() })
     }
     if b.alias.len() > 0 { out.push(RowAction { divider_before: !has_hotkey, ..act_delete_alias() }) }
     act_mark_group(mut out, start)
