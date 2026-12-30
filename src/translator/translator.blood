@@ -221,7 +221,7 @@ priv fn tr_clean_answer(raw: str) -> str {
     ai_clean_answer(t)
 }
 
-/// A fresh OpenCode session per translation, kept out of Root's session list like an AI command run.
+/// A fresh local pending handle per translation; replaced by the server-minted session ID once created.
 priv fn tr_run_sid(now_s: u64, seq: u64) -> str {
     "ses_switchblade_quick_tr${now_s}_$seq"
 }
