@@ -179,13 +179,15 @@ priv fn timer_scan_run(s: str, at: u64) -> Option<(i64, u64, i64, bool)> {
     let num_end: u64 = int_end
     let frac_num: i64 = 0
     let frac_den: i64 = 1
-    if num_end < s.len() && s.byte(num_end) == '.' {
+    let dec_comma = num_end + 1 < s.len() && s.byte(num_end) == ',' && std.text.is_ascii_digit(s.byte(num_end + 1))
+    if num_end < s.len() && (s.byte(num_end) == '.' || dec_comma) {
         let (fn_val, f_end) = timer_read_digits(s, num_end + 1) ?? return .None
         frac_num = fn_val
         for _ in 0..(f_end - (num_end + 1)) { frac_den = frac_den * 10 }
         num_end = f_end
     }
-    if num_end < s.len() && (s.byte(num_end) == '.' || s.byte(num_end) == ':') {
+    let more_comma = num_end + 1 < s.len() && s.byte(num_end) == ',' && std.text.is_ascii_digit(s.byte(num_end + 1))
+    if num_end < s.len() && (s.byte(num_end) == '.' || s.byte(num_end) == ':' || more_comma) {
         return .None
     }
     let u_start: u64 = skip_spaces(s, num_end)

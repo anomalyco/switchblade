@@ -234,7 +234,7 @@ test "dataless directory is kept as a leaf without descending during full walk o
             "$home/Documents/Local/visible.txt",
         ])
         let idx = provide { FakeCloudDirGuard } {
-            idx_files_soa_impl(home, [], 7, 40000, WinEnv {}, FileIgnoreFilter {}, [])
+            idx_files_soa_impl(home, [], 7, 40000, WinEnv {}, FileIgnoreFilter {}, [], XdgDirsEnv {})
         }
         assert idx.paths.contains("$home/Documents/Offloaded")
         assert !idx.paths.contains("$home/Documents/Offloaded/secret.txt")

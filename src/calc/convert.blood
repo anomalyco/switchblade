@@ -640,7 +640,7 @@ priv fn eval_convert_in(query: str, rates: RateTable, default_currency: str, fmt
         let rate_day: i64 = if has_crypto && rates.crypto_fetched_s > 0 {
             dt_floor_div(rates.crypto_fetched_s, DT_DAY_S)
         } else {
-            rates.fiat_day
+            rates_fiat_pair_day(rates, from_code, to_code)
         }
         let note: str = if rate_day > 0 { "Rate · ${dt_ymd(rate_day)}" } else { "Reference rate" }
         let subtitle: str = if parts.from.kind is ConvKind.Money {

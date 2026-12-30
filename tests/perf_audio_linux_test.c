@@ -777,6 +777,7 @@ int main(void) {
     test_fc_face_index();
     test_clip_gen_gate(root);
     test_wl_data_device_offer_poll(root);
+    test_clip_watch_hidden_wake(root);
     test_audio_read(root);
     test_reduced_motion(root);
     char cmd[256];

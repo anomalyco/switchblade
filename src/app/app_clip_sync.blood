@@ -77,10 +77,12 @@ priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, n
     if now_ns < st.live.link_sel_since_ns + LINK_SETTLE_NS { return () }
     let meta_status = st.clipboard.items[idx].link_meta.status
     let fetched_s = st.clipboard.items[idx].link_meta.fetched_at_s
+    let failed_s = st.clipboard.items[idx].link_meta.refresh_failed_at_s
     let need = match meta_status {
         LinkPreviewStatus.LocalOnly => true,
         LinkPreviewStatus.Pending => false,
-        LinkPreviewStatus.Ready => fetched_s > 0 && now_s > fetched_s + LINK_TTL_S,
+        LinkPreviewStatus.Ready => fetched_s > 0 && now_s > fetched_s + LINK_TTL_S
+            && (failed_s == 0 || now_s > failed_s + LINK_NEG_TTL_S),
         LinkPreviewStatus.Failed => fetched_s > 0 && now_s > fetched_s + LINK_NEG_TTL_S,
     }
     if !need { return () }
@@ -96,7 +98,10 @@ priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, n
     let key_hex = link_cache_key_hex(url)
     let queued = lp_net_fetch(mut st.live.http, host, url, cache_dir, key_hex, now_ns, now_s)
     if queued {
-        st.clipboard.items[idx].link_meta.status = LinkPreviewStatus.Pending
+        // Keep a Ready preview marked Ready while refreshing so saves and failed refreshes preserve it.
+        if !(meta_status is LinkPreviewStatus.Ready) {
+            st.clipboard.items[idx].link_meta.status = LinkPreviewStatus.Pending
+        }
         st.live.link_in_flight_url = url
         st.live.link_budget_used = st.live.link_budget_used + 1
         st.dirty = true

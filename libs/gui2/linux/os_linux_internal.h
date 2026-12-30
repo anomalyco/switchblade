@@ -55,6 +55,8 @@ size_t   os_lin_sysmon_net_from(const char *proc_net_dev, const char *sys_net_ro
 uint32_t os_lin_proc_cpu_x10_from(const char *proc_root, uint64_t pid, uint64_t now_ns);
 uint32_t os_lin_proc_cpu_x10(uint64_t pid, uint64_t now_ns);
 bool     os_lin_active_app(char *id_out, size_t id_sz, char *name_out, size_t name_sz);
+int      os_lin_clip_watch_prepare(int *io_timeout_ms);
+bool     os_lin_clip_watch_finish(short revents);
 void     switchblade_http_shutdown(uint64_t host);
 
 // Shared .desktop Exec= parsing and /proc running-app + listening-port helpers (os_linux_apps.c / os_linux_procs.c).

@@ -54,7 +54,9 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let user_home = get_home_dir()
     let xdg_config_home = std.os.env("XDG_CONFIG_HOME") ?? ""
     let xdg_state_home = std.os.env("XDG_STATE_HOME") ?? ""
+    let xdg_desktop_dir = std.os.env("XDG_DESKTOP_DIR") ?? ""
     let xdg_download_dir = std.os.env("XDG_DOWNLOAD_DIR") ?? ""
+    let xdg_documents_dir = std.os.env("XDG_DOCUMENTS_DIR") ?? ""
     let moz_legacy_home = (std.os.env("MOZ_LEGACY_HOME") ?? "") == "1"
     let home = get_store_home_dir()
     let is_dev_bin = args.len() > 0 && (args[0].ends_with("switchblade-dev") || args[0].ends_with("switchblade-dev.exe"))
@@ -161,7 +163,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     } else if offscreen {
         SearchIndex.from_entries(demo_file_entries())
     } else {
-        index_files_soa_live(user_home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter.from_overrides(overrides, platform), overrides.file_include_folders)
+        let xdg_env = XdgDirsEnv { config_home: xdg_config_home.clone(), desktop_dir: xdg_desktop_dir.clone(), download_dir: xdg_download_dir.clone(), documents_dir: xdg_documents_dir.clone() }
+        index_files_soa_live(user_home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter.from_overrides(overrides, platform), overrides.file_include_folders, xdg_env)
     }
     let t_files1 = std.sys.Clock.now()
     let files_ms = (t_files1 - t_files0) / 1_000_000
@@ -298,7 +301,9 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             user_home: user_home.clone(),
             xdg_config_home,
             xdg_state_home,
+            xdg_desktop_dir,
             xdg_download_dir,
+            xdg_documents_dir,
             moz_legacy_home,
             custom_roots,
             win_env,
@@ -367,7 +372,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if st.live.timers.read_failed { app_log(mut st.logs, "switchblade: could not read timers.tsv; leaving file untouched") }
         timers_sync_due_tz(mut st.live.timers, boot_now_s, st.rt.tz_offset_s)
         missed_toast = timers_notify_missed(mut st.live.timers, host, st.run_mode(), boot_now_s, st.rt.tz_offset_s, st.rt.locale)
-        if missed_toast.len() > 0 { timers_save_to_disk(st.home, st.live.timers) }
+        if missed_toast.len() > 0 { let _ = timers_save_to_disk(st.home, st.live.timers) }
         app_tr_load_prefs(mut st)
         ClipboardHistory.set_recording(mut st.clipboard, st.overrides.clip_enabled)
         host_clipboard_watch(host, st.clipboard.recording)

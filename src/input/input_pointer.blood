@@ -139,6 +139,7 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
         }
         ViewMode.CalcHistory => if label == "Paste" { (KEY_RETURN, MOD_CMD) } else { (KEY_RETURN, 0) }
         ViewMode.Emoji => if label == "Remove" { (KEY_BACKSPACE, 0) } else { (KEY_RETURN, 0) }
+        ViewMode.Gif => if label == "Cancel" { (KEY_ESCAPE, 0) } else { (KEY_RETURN, 0) }
         ViewMode.Plugin => if label == "Back" || label == "Cancel" { (KEY_ESCAPE, 0) } else { (KEY_RETURN, 0) }
         _ => (KEY_RETURN, 0)
     }
@@ -440,8 +441,8 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             ViewMode.Contacts => app_contacts_handle_click(mut st, host, px, py)
             ViewMode.Plugin => app_plugin_handle_click(mut st, vs, host, px, py, now_ns)
             ViewMode.SystemMonitor => ()
-            ViewMode.Translate => app_tr_handle_click(mut st, host, px, py, mods, now_ns)
-            ViewMode.Scratchpad => app_scratchpad_handle_click(mut st, px, py, mods)
+            ViewMode.Translate => app_tr_handle_click(mut st, mut vs, host, px, py, mods, now_ns)
+            ViewMode.Scratchpad => app_scratchpad_handle_click(mut st, mut vs, px, py, mods, now_ns)
             ViewMode.Weather => {
                 if hit_test_weather_unit_pill(px, py) {
                     let ur = weather_unit_pill_rect()

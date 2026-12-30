@@ -373,7 +373,8 @@ priv fn eval_cron(trimmed: str) -> Option<DevToolAnswer> {
 priv fn eval_cidr(trimmed: str) -> Option<DevToolAnswer> {
     let c = cidr_calc(trimmed) ?? return .None
     let range = "${fmt_ipv4(c.first)} - ${fmt_ipv4(c.last)}"
-    let title = "$range · ${format_u64_commas(c.usable)} hosts"
+    let host_word = if c.usable == 1 { "1 host" } else { "${format_u64_commas(c.usable)} hosts" }
+    let title = "$range · $host_word"
     let sub = "Mask ${fmt_ipv4(c.mask)} · Net ${fmt_ipv4(c.net)} · Bcast ${fmt_ipv4(c.bcast)}"
     .Some(DevToolAnswer { title, subtitle: sub, copy_text: range, category: "CIDR", symbol: "network" })
 }

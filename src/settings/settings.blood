@@ -354,6 +354,7 @@ pub struct SettingsSnapshot {
     pub screen_share_private: bool
     pub auto_updates: bool = true
     pub update_pill: str = ""
+    pub update_off_reason: str = ""
     pub update_ready: bool = false
     pub ax_trusted: bool
     pub cam_perm: PermState = PermState.NotAsked
@@ -446,8 +447,9 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         opencode_password_set: st.panel.oc_password_set,
         ai_model_label: ai_model_display_label_for(st.overrides.ai_model, st.live.http.oc.status),
         screen_share_private: st.overrides.screen_share_private,
-        auto_updates: st.rt.updater.automatic,
-        update_pill: st.rt.updater.status.pill_label(st.rt.updater.version),
+        auto_updates: st.rt.updater.automatic && st.rt.updater.off_reason.len() == 0,
+        update_pill: st.rt.updater.pill_label(),
+        update_off_reason: st.rt.updater.off_reason.clone(),
         update_ready: st.rt.updater.status.installable() is Option.Some,
         ax_trusted: st.panel.ax_trusted,
         cam_perm: perm_state_from_bits(st.panel.perm_bits, 2),

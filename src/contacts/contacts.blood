@@ -121,9 +121,19 @@ priv fn contact_row_subtitle(c: ContactEntry) -> str {
 
 /// "June 3, 1992" for a real year, "June 3" for a yearless birthday, empty without a date.
 priv fn contact_birthday_label(b: ContactBirthday) -> str {
+    contact_birthday_label_in(b, LocaleFormat {})
+}
+
+/// Format a birthday with `fmt.date_order` ("June 3, 1992", "3 June 1992", "1992 June 3"),
+/// omitting the year when `b.year <= 0` ("June 3" or "3 June"). Empty without a date.
+priv fn contact_birthday_label_in(b: ContactBirthday, fmt: LocaleFormat) -> str {
     if !b.has_date() { return "" }
+    if b.year > 0 { return locale_month_day_year(b.year, b.month, b.day, fmt) }
     let mo = month_long_name(b.month)
-    if b.year > 0 { "${mo} ${b.day}, ${b.year}" } else { "${mo} ${b.day}" }
+    match fmt.date_order {
+        DateOrder.Dmy => "${b.day} ${mo}"
+        DateOrder.Mdy | DateOrder.Ymd => "${mo} ${b.day}"
+    }
 }
 
 /// Format a contact field label for display, title-casing all-lowercase ASCII labels

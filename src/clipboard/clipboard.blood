@@ -565,6 +565,11 @@ pub fn ClipboardHistory.set_link_preview(mut h: ClipboardHistory, url: str, meta
     let updated = false
     for i: u64 in 0..h.items.len() {
         if (h.items[i].kind is ClipKind.Link) && lp_normalize_fetch_url(h.items[i].text) == target {
+            if (meta.status is LinkPreviewStatus.Failed) && (h.items[i].link_meta.status is LinkPreviewStatus.Ready) {
+                // Preserve the saved title, picture, search blob, and fetch time when a refresh fails.
+                h.items[i].link_meta.refresh_failed_at_s = meta.fetched_at_s
+                continue
+            }
             h.items[i].link_meta = meta.clone()
             h.items[i].lower = clip_link_lower(h.items[i].text, h.items[i].link_meta)
             updated = true

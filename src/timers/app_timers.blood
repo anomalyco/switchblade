@@ -12,11 +12,17 @@ priv fn timers_load_from_disk(home: str, now_s: i64) -> TimersState needs { std.
     }
 }
 
+priv const TIMERS_UNREADABLE_TOAST: str = "Timers file unreadable · changes won't be saved"
+priv const TIMERS_SAVE_FAILED_TOAST: str = "Could not save timers · changes lost on restart"
+
+priv fn timers_save_error_toast(timers: TimersState) -> str {
+    if timers.read_failed { TIMERS_UNREADABLE_TOAST } else { TIMERS_SAVE_FAILED_TOAST }
+}
+
 /// Write the timers atomically with 0600 permissions to `~/.local/share/switchblade/timers.tsv`.
 /// Refuses to overwrite an existing `timers.tsv` that failed to read.
-priv fn timers_save_to_disk(home: str, timers: TimersState) needs { Store } {
-    if timers.read_failed { return () }
-    let _ = host_write_private_data(home, "timers.tsv", TimersState.encode_tsv(timers))
+priv fn timers_save_to_disk(home: str, timers: TimersState) -> bool needs { Store } {
+    !timers.read_failed && host_write_private_data(home, "timers.tsv", TimersState.encode_tsv(timers))
 }
 /// What one timer row offers in the ⌘K popover. Phase 2 maps each kind onto a `RowActionKind`.
 @derive(Eq, Copy)
@@ -186,7 +192,29 @@ priv fn timers_notify_finished(host: HostHandle, run_mode: RunMode, fired: Vec<(
             _ => "$first finished"
         }
     } else {
-        "${n} timers finished"
+        let alarms: u64 = 0
+        let reminders: u64 = 0
+        for (kind, _) in fired {
+            match kind {
+                TimerKind.Alarm => { alarms = alarms + 1 }
+                TimerKind.Reminder => { reminders = reminders + 1 }
+                _ => ()
+            }
+        }
+        if alarms == 0 && reminders == 0 {
+            return "${n} timers finished"
+        }
+        let show = std.num.min(n, 3)
+        let buf = std.bytes.Bytes.with_capacity(96)
+        for i: u64 in 0..show {
+            if i > 0 { buf.push_str(", ") }
+            let (_, label) = fired[i]
+            buf.push_str(label)
+        }
+        if n > show { buf.push_str(" +${n - show} more") }
+        let list = bytes_into_str(buf)
+        let noun = if reminders == n { "reminders" } else if alarms == n { "alarms" } else { "alerts" }
+        "$n $noun · $list"
     }
 }
 

@@ -551,9 +551,9 @@ test "opencode client delete, unrestrict, graduate, prompt, permission reply, an
         assert oct_has_launch(g4, gsid) && (oct_find_send(g4, "") is .None)
 
         // Permission reply validation, lookup, and busy emit.
-        assert oc_net_reply_permission(mut s, "ses_ok", "per_1", "maybe", env).len() == 0
-        assert oc_net_reply_permission(mut s, "ses_ok", "bad_1", "once", env).len() == 0
-        let pm0 = oc_net_reply_permission(mut s, "ses_ok", "", "always", env)
+        assert oc_net_reply_permission(mut s, OcPermReply { sid: "ses_ok", req_id: "per_1", decision: "maybe" }, env).len() == 0
+        assert oc_net_reply_permission(mut s, OcPermReply { sid: "ses_ok", req_id: "bad_1", decision: "once" }, env).len() == 0
+        let pm0 = oc_net_reply_permission(mut s, OcPermReply { sid: "ses_ok", decision: "always" }, env)
         let (pm_op, _, _) = oct_send(pm0, "/permission")
         let pm1 = oc_net_on_http(mut s, pm_op, oct_resp(pm_op, 200, "[{\"id\":\"perm_22\"}]", ""), env, 6_000_000_000)
         let (pr_op, _, pr_b) = oct_send(pm1, "/permission/perm_22/reply")
