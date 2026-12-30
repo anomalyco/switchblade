@@ -372,7 +372,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if st.live.timers.read_failed { app_log(mut st.logs, "switchblade: could not read timers.tsv; leaving file untouched") }
         timers_sync_due_tz(mut st.live.timers, boot_now_s, st.rt.tz_offset_s)
         missed_toast = timers_notify_missed(mut st.live.timers, host, st.run_mode(), boot_now_s, st.rt.tz_offset_s, st.rt.locale)
-        if missed_toast.len() > 0 { timers_save_to_disk(st.home, st.live.timers) }
+        if missed_toast.len() > 0 { let _ = timers_save_to_disk(st.home, st.live.timers) }
         app_tr_load_prefs(mut st)
         ClipboardHistory.set_recording(mut st.clipboard, st.overrides.clip_enabled)
         host_clipboard_watch(host, st.clipboard.recording)

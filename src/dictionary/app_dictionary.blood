@@ -2,11 +2,12 @@
 /// mode entry, live/demo lookup, Root instant preview resolution, keyboard & pointer interaction, and ⌘K actions.
 namespace switchblade
 
-priv fn build_dict_root_actions() -> Vec<RowAction> {
-    [
-        act_make(RowActionKind.Open, "Open Dictionary", "book.closed.fill", "↵"),
-        act_make(RowActionKind.CopyResult, "Copy Answer", "doc.on.doc", "⌘C"),
-    ]
+priv fn build_dict_root_actions(has_answer: bool) -> Vec<RowAction> {
+    let out: Vec<RowAction> = [act_make(RowActionKind.Open, "Open Dictionary", "book.closed.fill", "↵")]
+    if has_answer {
+        out.push(act_make(RowActionKind.CopyResult, "Copy Answer", "doc.on.doc", "⌘C"))
+    }
+    out
 }
 
 priv fn dict_can_open(st: DictState) -> bool {
@@ -20,9 +21,11 @@ priv fn build_dict_actions_inner(st: DictState, open_lbl: str) -> Vec<RowAction>
             out.push(act_make(RowActionKind.DictLookupSynonym, "Look Up Selected Word", "magnifyingglass", "↵"))
             out.push(act_make(RowActionKind.DictCopySynonym, "Copy Selected Synonym", "doc.on.doc", "⌘C"))
         }
-        out.push(act_make(RowActionKind.DictCopyDefinition, "Copy Definition", "doc.text", "⌘C"))
+        let def_sc = if st.tab is DictTab.Definitions { "⌘C" } else { "" }
+        out.push(act_make(RowActionKind.DictCopyDefinition, "Copy Definition", "doc.text", def_sc))
         if st.entry.etym_text.len() > 0 {
-            out.push(act_make(RowActionKind.DictCopyEtymology, "Copy Etymology", "clock", "⌘⇧Y"))
+            let etym_sc = if st.tab is DictTab.Etymology { "⌘C" } else { "⌘⇧Y" }
+            out.push(act_make(RowActionKind.DictCopyEtymology, "Copy Etymology", "clock", etym_sc))
         }
         out.push(act_make(RowActionKind.DictCopyWord, "Copy Headword", "textformat", ""))
     }

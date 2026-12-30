@@ -182,6 +182,9 @@ static void test_http_ssrf_and_drain_grow(void) {
     uint64_t got = switchblade_mac_http_drain(77u, buf, sizeof(buf));
     assert(got == need);
     assert(buf[0] == 'E');
+    uint32_t meta_len = (uint32_t)buf[12] | ((uint32_t)buf[13] << 8) | ((uint32_t)buf[14] << 16) | ((uint32_t)buf[15] << 24);
+    uint32_t body_len = (uint32_t)buf[16] | ((uint32_t)buf[17] << 8) | ((uint32_t)buf[18] << 16) | ((uint32_t)buf[19] << 24);
+    assert(meta_len == 12u && body_len == 0u);
     assert(memcmp(buf + 20, "ssrf_blocked", 12u) == 0);
     assert(switchblade_mac_http_drain(77u, buf, sizeof(buf)) == 0u);
     assert(switchblade_mac_http_send(0u, 1u, (const uint8_t *)spec, strlen(spec), NULL, 0u) == 0u);

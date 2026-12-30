@@ -282,7 +282,7 @@ static bool http_crack_url_checked(
 
 static void http_push_err(const SbHttpJob *j, const char *code) {
     (void)http_push_raw(j->host, j->req_id, (int)j->slot_idx, 'E', 0u, 0u,
-                        NULL, 0u, (const uint8_t *)code, strlen(code));
+                        (const uint8_t *)code, strlen(code), NULL, 0u);
 }
 
 static void http_slot_set_req(uint32_t idx, HINTERNET hreq) {

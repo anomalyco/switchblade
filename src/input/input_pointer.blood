@@ -139,6 +139,7 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
         }
         ViewMode.CalcHistory => if label == "Paste" { (KEY_RETURN, MOD_CMD) } else { (KEY_RETURN, 0) }
         ViewMode.Emoji => if label == "Remove" { (KEY_BACKSPACE, 0) } else { (KEY_RETURN, 0) }
+        ViewMode.Gif => if label == "Cancel" { (KEY_ESCAPE, 0) } else { (KEY_RETURN, 0) }
         ViewMode.Plugin => if label == "Back" || label == "Cancel" { (KEY_ESCAPE, 0) } else { (KEY_RETURN, 0) }
         _ => (KEY_RETURN, 0)
     }

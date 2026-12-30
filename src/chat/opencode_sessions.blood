@@ -12,7 +12,6 @@ pub enum OcStatus {
 }
 
 /// Compatibility bridges while `DisplayRow.oc_status` (`u8`) and `app_root_actions` cross parallel PRs.
-priv const OC_STATUS_IDLE: OcStatus = OcStatus.Idle
 priv const OC_STATUS_BUSY: u8 = 1
 priv const OC_STATUS_PERMISSION: u8 = 2
 
@@ -347,6 +346,19 @@ priv fn oc_sessions_apply_event(mut sessions: Vec<OpenCodeSession>, ev: OcEvent)
                 let before = sessions.len()
                 sessions.retain(|s: OpenCodeSession| -> bool { s.id != sid })
                 if sessions.len() < before { changed = true }
+            }
+        }
+        OcEvent.ServerStatus { status } => {
+            if status.conn is OcConnState.OfflineInstalled || status.conn is OcConnState.OfflineMissing {
+                for i in 0..sessions.len() {
+                    if !(sessions[i].status is OcStatus.Idle) {
+                        sessions[i].status = OcStatus.Idle
+                        changed = true
+                    }
+                    if oc_perm_clear(mut sessions[i].perm_id, mut sessions[i].perm_action, mut sessions[i].queued_perms) {
+                        changed = true
+                    }
+                }
             }
         }
         _ => ()

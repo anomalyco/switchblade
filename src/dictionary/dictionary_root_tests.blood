@@ -197,6 +197,85 @@ test "Root keeps an ERR reply without re-requesting and treats case changes as d
     }
 }
 
+test "Dictionary Root row copies nothing and omits Copy Answer without a loaded answer" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, false)
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        st.visible = true
+        let trig = DictTrigger { word: "ephemeral", tab: DictTab.Definitions }
+        let empty_cases: Vec<(DictEntry, bool)> = [
+            (DictEntry {}, true),
+            (DictEntry {}, false),
+            (DictEntry { status: DictStatus.Miss }, false),
+            (DictEntry { status: DictStatus.Error }, false),
+            (DictEntry { status: DictStatus.Ready, headword: "ephemeral" }, false),
+        ]
+        for (entry, loading) in empty_cases {
+            let row = dict_build_root_row(trig, entry, loading)
+            assert row.copy_text == ""
+            st.rows = [row]
+            st.selected = 0
+            st.overlay.toast = ""
+            assert app_copy_shortcut_action(st, false) is .None
+            app_handle_key(mut st, mut vs, host, 'c', MOD_CMD, 1_000_000_000)
+            assert !st.overlay.toast.starts_with("Copied")
+            app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 1_000_000_010)
+            assert actions_find_shortcut(st.overlay.actions, "⌘C") is .None
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 1_000_000_020)
+        }
+
+        // A loaded definition still copies and offers Copy Answer.
+        let ready = dict_build_root_row(trig, dict_demo_lookup("ephemeral"), false)
+        assert ready.copy_text.len() > 0
+        st.rows = [ready]
+        st.selected = 0
+        st.overlay.toast = ""
+        assert app_copy_shortcut_action(st, false) is .Some(RowActionKind.CopyResult)
+        app_handle_key(mut st, mut vs, host, 'c', MOD_CMD, 1_000_000_030)
+        assert st.overlay.toast.starts_with("Copied ")
+    }
+}
+
+test "Dictionary Actions menu shows Cmd+C only on the row that Cmd+C copies for each tab" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        for (tab, want_title) in [
+            (DictTab.Definitions, "Copy Definition"),
+            (DictTab.Thesaurus, "Copy Selected Synonym"),
+            (DictTab.Etymology, "Copy Etymology"),
+        ] {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.MacOS
+            st.visible = true
+            app_enter_mode(mut st, mut vs, host, ViewMode.Dictionary)
+            app_set_query_plain(mut st, "serendipity")
+            app_dict_lookup(mut st, host, "serendipity", DictLookupOptions { search: true })
+            st.dict.tab = tab
+            app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 10)
+            let cmd_c_count: u64 = 0
+            let cmd_c_row: u64 = 0
+            let cmd_c_title = ""
+            for i in 0..st.overlay.actions.filtered.len() {
+                let a = st.overlay.actions.filtered[i]
+                if a.shortcut == "⌘C" {
+                    cmd_c_count = cmd_c_count + 1
+                    cmd_c_row = i
+                    cmd_c_title = a.title.clone()
+                }
+            }
+            assert cmd_c_count == 1 && cmd_c_title == want_title
+            app_handle_key(mut st, mut vs, host, 'c', MOD_CMD, 20)
+            let by_key = st.overlay.toast.clone()
+            app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 30)
+            st.overlay.actions.selected = cmd_c_row
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 40)
+            assert by_key == st.overlay.toast
+        }
+    }
+}
+
 test "Dictionary Root row uses singular for one synonym" {
     let trig = DictTrigger { tab: DictTab.Definitions, word: "test" }
     let zero = DictEntry { status: DictStatus.Ready, headword: "test" }

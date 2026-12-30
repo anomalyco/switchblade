@@ -400,8 +400,6 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
         DevInspectState.close(mut st.overlay.dev_inspect)
         vs.hover_row = .None
         st.dirty = true
-    } else if st.mode is ViewMode.Processes && st.live.proc_from_monitor {
-        app_enter_mode(mut st, mut vs, host, ViewMode.SystemMonitor)
     } else if root_has_staged_create_event(st) {
         app_set_query_plain(mut st, "")
         let _ = app_pop_root_pill(mut st, mut vs, host)
@@ -451,6 +449,8 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
         ()
     } else if st.mode is ViewMode.Plugin && plugin_is_form(st.live.plugin) {
         app_plugin_form_backspace(mut st, host, m, now_ns)
+    } else if st.mode is ViewMode.Chat && st.query.len() == 0 && is_repeat {
+        ()
     } else if st.mode is ViewMode.Chat && st.query.len() == 0 && st.chat.attachments.len() > 0 {
         let _ = ChatState.pop_attachment(mut st.chat)
         st.dirty = true

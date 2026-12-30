@@ -70,9 +70,9 @@ priv fn app_copy_shortcut_action(st: LauncherState, shift: bool) -> Option<RowAc
                     DisplayRowKind.SshHost => .Some(if shift { RowActionKind.CopyName } else { RowActionKind.CopyResult })
                     DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.Pane => act_when(shift, RowActionKind.CopyUrl)
                     DisplayRowKind.Process => act_when(shift, RowActionKind.CopyPid)
-                    DisplayRowKind.Stock => if st.rows[st.selected].copy_text.len() == 0 { .None } else { .Some(RowActionKind.CopyResult) }
+                    DisplayRowKind.Stock | DisplayRowKind.Dictionary => if st.rows[st.selected].copy_text.len() == 0 { .None } else { .Some(RowActionKind.CopyResult) }
                     DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Color
-                        | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer
+                        | DisplayRowKind.DateTime | DisplayRowKind.Timer
                         | DisplayRowKind.BrowserTab | DisplayRowKind.Clipboard | DisplayRowKind.Transform
                         | DisplayRowKind.CalendarCreate => .Some(RowActionKind.CopyResult)
                     DisplayRowKind.PluginInline => {
@@ -193,6 +193,8 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
     } else if !win && mods.ctrl && !mods.cmd && !mods.alt && !mods.shift && key == KEY_BACKSPACE && st.overlay.actions.query.len() == 0 && actions_find_shortcut(st.overlay.actions, "⌃⌫") is .Some(act) {
         if !is_repeat { actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns) }
     } else if mods.cmd && mods.shift && !mods.alt && !mods.ctrl && (key == KEY_UP || key == KEY_DOWN) && actions_find_shortcut(st.overlay.actions, if key == KEY_UP { "⌘⇧↑" } else { "⌘⇧↓" }) is .Some(act) {
+        actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
+    } else if !mods.shift && !mods.alt && !mods.ctrl && (key == KEY_LEFT || key == KEY_RIGHT) && actions_find_shortcut(st.overlay.actions, if mods.cmd { if key == KEY_LEFT { "⌘←" } else { "⌘→" } } else if key == KEY_LEFT { "←" } else { "→" }) is .Some(act) {
         actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
     } else if shortcut.len() > 0 {
         if actions_find_shortcut(st.overlay.actions, shortcut) is .Some(act) {

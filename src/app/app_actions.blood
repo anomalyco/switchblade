@@ -337,6 +337,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ViewMode.Timers => {
             if !st.is_live() && st.live.timers.items.len() == 0 { st.live.timers = TimersState.demo(now_epoch_s()) }
             if st.live.timers.items.len() == 0 || st.live.timers.selected >= st.live.timers.items.len() { st.live.timers.selected = 0 }
+            if st.is_live() && st.live.timers.read_failed { app_set_toast(mut st, TIMERS_UNREADABLE_TOAST, std.sys.Clock.now()) }
         }
         ViewMode.Tabs => tabs_refresh(mut st.live.tabs, host, st.run_mode(), st.query, now_epoch_s())
         ViewMode.Windows => {
@@ -558,7 +559,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
         ViewMode.CalcHistory => build_calc_history_view_actions(st.calc_history, st.selected)
         ViewMode.Schedule => build_schedule_actions(st.live.schedule, st.selected, st.platform)
         ViewMode.Chat => build_chat_actions(st.chat)
-        ViewMode.Audio => build_audio_actions(st.live.audio, st.overrides, st.selected)
+        ViewMode.Audio => build_audio_actions(st.live.audio, st.overrides, st.selected, st.query)
         ViewMode.Bluetooth => build_bluetooth_actions(st.live.bt, st.selected, st.platform)
         ViewMode.Snippets => build_snippet_actions(st.selected < st.catalog.snippet_indices.len())
         ViewMode.Quicklinks => build_quicklinks_actions(st.selected < st.catalog.quicklink_indices.len(), st.overlay.ql_editor, st.platform)

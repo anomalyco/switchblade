@@ -51,12 +51,21 @@ priv fn trunc_f64(x: f64) -> f64 {
     std.f64.from_bits(u & (~((1 << (1075 - exp)) - 1)))
 }
 
-/// Floating-point remainder matching Rust f64 % f64 (sign of dividend, never traps).
+/// Floating-point remainder matching Rust f64 % f64 (sign of dividend, never traps), snapping
+/// fractional-operand IEEE 754 noise near 0 or the divisor to 0.
 @budget(max_heap_allocs: 0)
 priv fn rem_f64(a: f64, b: f64) -> Option<f64> {
     if !is_finite_f64(a) || !is_finite_f64(b) || b == 0.0 { return .None }
     let r: f64 = a % b
-    if is_finite_f64(r) { .Some(r) } else { .None }
+    if !is_finite_f64(r) { return .None }
+    let aa = a.abs()
+    let ab = b.abs()
+    if aa >= ab && (a != trunc_f64(a) || b != trunc_f64(b)) {
+        let tol = aa * CALC_ZERO_EPS
+        let ar = r.abs()
+        if tol < ab && (ar <= tol || ab - ar <= tol) { return .Some(0.0) }
+    }
+    .Some(r)
 }
 
 /// Exact binary exponentiation for integer powers so `2^53` never drifts by 1 ULP via `exp(y * ln(x))`.
