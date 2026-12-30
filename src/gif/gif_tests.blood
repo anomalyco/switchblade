@@ -156,7 +156,12 @@ test "GIF encodes use the two-pass palette filtergraph, trim arguments and a quo
     let no_font = gif_filter_graph(gif_level(0), "/tmp/w/caption.txt", 7, "")
     assert no_font.contains(",drawtext=textfile='/tmp/w/caption.txt':expansion=none:fontcolor=white:")
     assert gif_test_before(c, "drawtext", "split[a][b]")
-    assert gif_ff_quote("it's") == "'it'\\''s'"
+    assert gif_ff_quote("it's") == "'it\\'\\''s'"
+    assert gif_ff_quote("C:/Windows/Fonts/impact.ttf") == "'C\\:/Windows/Fonts/impact.ttf'"
+    assert gif_ff_quote("C:\\Users\\o'brien\\caption.txt") == "'C\\:\\\\Users\\\\o\\'\\''brien\\\\caption.txt'"
+    assert gif_ff_quote("/tmp/a,b;c[d]/caption.txt") == "'/tmp/a,b;c[d]/caption.txt'"
+    let win = gif_filter_graph(gif_level(0), "C:\\Users\\o'brien\\cache\\gif-work\\job-1/caption.txt", 5, "C:/Windows/Fonts/impact.ttf")
+    assert win.contains(",drawtext=textfile='C\\:\\\\Users\\\\o\\'\\''brien\\\\cache\\\\gif-work\\\\job-1/caption.txt':expansion=none:fontfile='C\\:/Windows/Fonts/impact.ttf':fontcolor=white:")
     assert gif_seconds_arg(0) == "0" && gif_seconds_arg(1500) == "1.5" && gif_seconds_arg(2005) == "2.005" && gif_seconds_arg(2050) == "2.05" && gif_seconds_arg(30000) == "30"
     assert gif_caption_fonts(Platform.MacOS)[0].contains("Impact") && gif_caption_fonts(Platform.Linux).len() > 2
 }

@@ -683,3 +683,18 @@ test "refused Root and Dictionary lookups become Miss and ignore stale replies" 
         }
     }
 }
+
+test "dict_parse_tsv strips outer phonetic slashes and brackets so cached entries never double them" {
+    let slashed = dict_parse_tsv("DICT_V1\tOK\tWiktionary · Datamuse\nHEAD\tephemeral\t\t/əˈfɛ.mə.ɹəl/\t\nPOS\tadjective\t\nDEF\t1\t0\t\tShort-lived.\t\t\n")
+    assert slashed.pronunciation == "əˈfɛ.mə.ɹəl"
+    let row = dict_build_root_row(DictTrigger { tab: DictTab.Definitions, word: "ephemeral" }, slashed, false)
+    assert row.subtitle == "/əˈfɛ.mə.ɹəl/"
+
+    let bracketed = dict_parse_tsv("DICT_V1\tOK\tWiktionary · Datamuse\nHEAD\trun\t\t[ɹʌn]\t\n")
+    assert bracketed.pronunciation == "ɹʌn"
+    let bare = dict_parse_tsv("DICT_V1\tOK\tOxford American\nHEAD\tephemeral\t\təˈfem(ə)rəl\t\n")
+    assert bare.pronunciation == "əˈfem(ə)rəl"
+    assert dict_strip_phonetic("/") == "/"
+    assert dict_strip_phonetic("/unmatched") == "/unmatched"
+    assert dict_strip_phonetic("//") == ""
+}

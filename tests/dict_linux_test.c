@@ -160,10 +160,10 @@ static void test_dictionary(void) {
         "case \"$last\" in\n"
         "  *dictionaryapi.dev*/ephemeral)\n"
         "    [ -f '%s' ] && exit 22\n"
-        "    printf '[{\"word\":\"ephemeral\",\"phonetic\":\"/x/\",\"meanings\":[{\"partOfSpeech\":\"adjective\",\"definitions\":[{\"definition\":\"Lasting for a very short time.\"}]}]}]'\n"
+        "    printf '%%s' '[{\"word\":\"ephemeral\",\"phonetic\":\"/əˈfɛ.mə.ɹəl/\",\"meanings\":[{\"partOfSpeech\":\"adjective\",\"definitions\":[{\"definition\":\"Lasting for a very short time.\"}]}]}]'\n"
         "    ;;\n"
         "  *dictionaryapi.dev*/run)\n"
-        "    printf '[{\"word\":\"run\",\"meanings\":[{\"partOfSpeech\":\"verb\",\"definitions\":[{\"definition\":\"To move swiftly.\"}]}]}]'\n"
+        "    printf '%%s' '[{\"word\":\"run\",\"phonetic\":\"[ɹʌn]\",\"meanings\":[{\"partOfSpeech\":\"verb\",\"definitions\":[{\"definition\":\"To move swiftly.\"}]}]}]'\n"
         "    ;;\n"
         "  *dictionaryapi.dev*/na%%C3%%AFve)\n"
         "    printf '[{\"word\":\"na\\u00efve\",\"meanings\":[{\"partOfSpeech\":\"noun\",\"definitions\":[{\"definition\":\"A naive person; a greenhorn.\"}]}]}]'\n"
@@ -233,11 +233,14 @@ static void test_dictionary(void) {
     CHECK(unlink(mode_p) == 0);
     dict_req_and_read("ephemeral", out, sizeof(out));
     CHECK(strncmp(out, "DICT_V1\tOK\t", 11) == 0);
+    // #778: outer phonetic slashes are stripped so the UI never renders //…//.
+    CHECK(strstr(out, "HEAD\tephemeral\t\təˈfɛ.mə.ɹəl\t\n") != NULL);
     CHECK(strstr(out, "Lasting for a very short time.") != NULL);
     CHECK(strstr(out, "ETYM\t\tFrom New Latin ephemerus, from Ancient Greek.\n") != NULL);
     CHECK(strstr(out, "ETYM\t\tEtymology\n") == NULL);
     CHECK(strstr(out, "IPA here") == NULL);
     CHECK(switchblade_mac_dict_lookup((const uint8_t *)"ephemeral", 9, (uint8_t *)cached, sizeof(cached)) > 0);
+    CHECK(strstr(cached, "HEAD\tephemeral\t\təˈfɛ.mə.ɹəl\t\n") != NULL);
 
     // #155: poisoned legacy cache file without DEF is ignored on read.
     char bad_cache[768];
@@ -247,6 +250,7 @@ static void test_dictionary(void) {
 
     // #154: "run" skips Translingual etymology and returns the English Etymology 1 body.
     dict_req_and_read("run", out, sizeof(out));
+    CHECK(strstr(out, "HEAD\trun\t\tɹʌn\t\n") != NULL);
     CHECK(strstr(out, "ETYM\t\tFrom Middle English ronnen.\n") != NULL);
     CHECK(strstr(out, "Kirundi") == NULL);
     CHECK(strstr(out, "Borrowed from English") == NULL);

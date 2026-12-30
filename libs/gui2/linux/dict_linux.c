@@ -40,6 +40,18 @@ static void dict_trim_clean(char *s) {
     s[o] = 0;
 }
 
+static void dict_clean_phonetic(char *s) {
+    if (!s) return;
+    dict_trim_clean(s);
+    size_t n = strlen(s);
+    if (n >= 2u && ((s[0] == '/' && s[n - 1u] == '/') ||
+                    (s[0] == '[' && s[n - 1u] == ']'))) {
+        memmove(s, s + 1, n - 2u);
+        s[n - 2u] = 0;
+        dict_trim_clean(s);
+    }
+}
+
 static const char *dict_json_find_key(const char *json, const char *key) {
     if (!json || !key) return NULL;
     char pat[128];
@@ -439,7 +451,9 @@ static void *ldict_thread(void *arg) {
 
     if (j_def || j_syn || j_wik) {
         char phon[96] = {0};
-        if (j_def) dict_json_str(j_def, "phonetic", phon, sizeof(phon));
+        if (j_def && dict_json_str(j_def, "phonetic", phon, sizeof(phon))) {
+            dict_clean_phonetic(phon);
+        }
         pos = ldict_append(out, sizeof(out), pos, "DICT_V1\tOK\tWiktionary · Datamuse\n");
         char hline[320];
         snprintf(hline, sizeof(hline), "HEAD\t%s\t\t%s\t\n", j->word, phon);

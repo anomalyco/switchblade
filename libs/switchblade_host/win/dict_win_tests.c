@@ -143,6 +143,64 @@ static void test_tsv(void) {
     CHECK(strcmp(body, "From Latin.") == 0);
 }
 
+static void test_etymology_long_and_english(void) {
+    // Truncating JSON decode preserves UTF-8 boundaries; strict dict_json_str still rejects overflow.
+    char small[5];
+    CHECK(!dict_json_str("{\"x\":\"caf\xC3\xA9\"}", "x", small, sizeof(small)));
+    CHECK(dict_json_str_ex("{\"x\":\"caf\xC3\xA9\"}", "x", small, sizeof(small), true));
+    CHECK(strcmp(small, "caf") == 0);
+    CHECK(dict_json_str_ex("{\"x\":\"caf\\u00e9\"}", "x", small, sizeof(small), true));
+    CHECK(strcmp(small, "caf") == 0);
+
+    // Wiktionary pages over 8 KB (and even over DICT_HTTP_MAX_WIK) keep their English etymology.
+    const char *def = "[{\"partOfSpeech\":\"noun\",\"definition\":\"A canine.\"}]";
+    const char *prefix =
+        "{\"query\":{\"pages\":{\"1\":{\"extract\":"
+        "\"== English ==\\n=== Etymology 1 ===\\n\\n"
+        "Inherited from Middle English dogge, from Old English docga.\\n"
+        "=== Noun ===\\n";
+    const char *suffix = "\"}}}}";
+    size_t sizes[2] = { 16384u, DICT_HTTP_MAX_WIK + 4096u };
+    for (size_t i = 0; i < 2u; i++) {
+        size_t pad = sizes[i];
+        size_t plen = strlen(prefix), slen = strlen(suffix);
+        char *wik = (char *)malloc(plen + pad + slen + 1u);
+        CHECK(wik != NULL);
+        if (!wik) return;
+        memcpy(wik, prefix, plen);
+        memset(wik + plen, 'a', pad);
+        memcpy(wik + plen + pad, suffix, slen + 1u);
+        char tsv[DICT_TSV_CAP];
+        size_t len = 0;
+        CHECK(dict_build_ok("dog", def, NULL, wik, tsv, sizeof(tsv), &len));
+        CHECK(strstr(tsv, "ETYM\t\tInherited from Middle English dogge, from Old English docga.\n") != NULL);
+        free(wik);
+    }
+
+    // Skip Translingual and later non-English sections (e.g. "run", "cat", "zap").
+    const char *run_ext =
+        "== Translingual ==\n=== Etymology ===\nAbbreviation of English Kirundi.\n"
+        "== English ==\n=== Etymology 1 ===\nFrom Middle English runnen.\n"
+        "==== Verb ====\nTo move swiftly.\n"
+        "== French ==\n=== Etymology ===\nBorrowed from English.\n";
+    char body[256];
+    CHECK(dict_find_etymology(run_ext, body, sizeof(body)));
+    CHECK(strcmp(body, "From Middle English runnen.") == 0);
+
+    // Non-English-only page yields no etymology.
+    CHECK(!dict_find_etymology("== French ==\n=== Etymology ===\nFrom Latin.\n", body, sizeof(body)));
+
+    // CRLF line endings in headings are handled cleanly.
+    const char *crlf = "== English ==\r\n=== Etymology ===\r\nFrom Old English.\r\n=== Noun ===\r\n";
+    CHECK(dict_find_etymology(crlf, body, sizeof(body)));
+    CHECK(strcmp(body, "From Old English.") == 0);
+
+    // Long etymology body truncates on a UTF-8 boundary.
+    char tiny[5];
+    CHECK(dict_find_etymology("== English ==\n=== Etymology ===\ncaf\xC3\xA9\n", tiny, sizeof(tiny)));
+    CHECK(strcmp(tiny, "caf") == 0);
+}
+
 static void dict_test_clear_mem(void) {
     AcquireSRWLockExclusive(&g_dict_mu);
     for (int i = 0; i < DICT_MEM_RING; i++) {
@@ -261,6 +319,7 @@ int main(int argc, char **argv) {
     test_words();
     test_json();
     test_tsv();
+    test_etymology_long_and_english();
     test_cache();
     if (argc > 1 && strcmp(argv[1], "--live") == 0) test_live();
     if (g_failures) {
