@@ -266,11 +266,11 @@ uint64_t switchblade_mac_open_url(const uint8_t *url, uint64_t url_len) {
     if (os_lin_debug_on()) fprintf(stderr, "[switchblade] open_url: %s\n", u);
     if (os_lin_has_cmd("xdg-open")) {
         char *argv[] = { (char *)"xdg-open", u, NULL };
-        return linux_spawn_detached_watched(argv, NULL, 350) ? 1u : 0u;
+        return linux_spawn_detached_watched(NULL, argv, NULL, 350) ? 1u : 0u;
     }
     if (os_lin_has_cmd("gio")) {
         char *argv[] = { (char *)"gio", (char *)"open", u, NULL };
-        return linux_spawn_detached_watched(argv, NULL, 350) ? 1u : 0u;
+        return linux_spawn_detached_watched(NULL, argv, NULL, 350) ? 1u : 0u;
     }
     return 0u;
 }
