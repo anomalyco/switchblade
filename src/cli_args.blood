@@ -178,7 +178,7 @@ diagnostics (print and exit):
                                pin_reorder, pin_drag, storage_scan
   --bench, --bench-summon      benchmarks
   --bench-json                 deterministic benchmark metrics as JSON
-  --bench-screens              per-screen interaction benchmark across all 29 views (--bench-screens-json)
+  --bench-screens              per-screen interaction benchmark across all 31 views (--bench-screens-json)
   --perf                       log frame timings
   -V, --version                print version and channel
   -h, --help                   this help
