@@ -626,6 +626,7 @@ priv fn ctl_offline_search_rows(home: str, req: std.json.Value, platform: Platfo
         now_s,
         tz_offset_s,
         dt_target_tz_offset_s: dt_query_target_offset_s(q, now_s, tz_offset_s),
+        cal_end_dst_shift_min: if platform is Platform.MacOS { calendar_query_end_dst_shift_min(q, now_s, tz_offset_s) } else { 0 },
         locale,
         platform,
         limit: ctl_search_limit(req),

@@ -336,6 +336,7 @@ priv fn sched_event_same(a: ScheduleEvent, b: ScheduleEvent) -> bool {
         && a.tz_offset_s == b.tz_offset_s
         && a.end_tz_offset_s == b.end_tz_offset_s
         && a.is_birthday == b.is_birthday
+        && a.from_birthday_cal == b.from_birthday_cal
         && a.cal_name == b.cal_name
         && a.title == b.title
         && a.video_provider == b.video_provider

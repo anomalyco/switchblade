@@ -235,8 +235,8 @@ test "datetime, schedule, and calendar draft formatting follow date order and 12
     assert locale_day_header(days_from_civil(2027, 1, 1), today_z, jp) == "2027 Jan 1, Fri"
 
     let draft = CalendarDraft { title: "Lunch", year: 2026, month: 11, day: 30, hour: 13, minute: 0, duration_min: 60 }
-    assert CalendarDraft.summary(draft, today_z, us) == "Mon, Nov 30 · 1:00 PM – 2:00 PM (1h)"
-    assert CalendarDraft.summary(draft, today_z, gb) == "Mon, 30 Nov · 13:00 – 14:00 (1h)"
+    assert CalendarDraft.summary(draft, today_z, us, 0) == "Mon, Nov 30 · 1:00 PM – 2:00 PM (1h)"
+    assert CalendarDraft.summary(draft, today_z, gb, 0) == "Mon, 30 Nov · 13:00 – 14:00 (1h)"
     assert locale_full_date(days_from_civil(2026, 11, 25), 2026, 11, 25, gb) == "Wednesday, 25 November 2026"
     assert locale_full_date(days_from_civil(2026, 11, 25), 2026, 11, 25, jp) == "2026 November 25, Wednesday"
 }

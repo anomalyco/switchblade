@@ -107,6 +107,7 @@ pub struct RootQueryContext {
     pub now_s: i64 = 0
     pub tz_offset_s: i64 = 0
     pub dt_target_tz_offset_s: Option<i64> = .None
+    pub cal_end_dst_shift_min: i64 = 0
     pub locale: LocaleFormat = LocaleFormat {}
     pub platform: Platform = Platform.MacOS
     pub limit: u64 = 48
@@ -310,7 +311,7 @@ priv fn res_collect_inline_answers(
     }
     if ctx.platform is Platform.MacOS {
         if parse_calendar_root_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(draft) {
-            pinned_inline.push(calendar_draft_row_in(draft, ctx.now_s, ctx.tz_offset_s, false, ctx.locale))
+            pinned_inline.push(calendar_draft_row_in(draft, ctx.now_s, ctx.tz_offset_s, false, ctx.locale, ctx.cal_end_dst_shift_min))
         } else if cal_trigger_len(q_low) > 0 {
             pinned_inline.push(row_inline(DisplayRowKind.CalendarCreate, "Edit Event Draft", "New Event", cal_strip_trigger(query), subtitle: "Check the title, date and time", uri_key: "calendar:create", sf_symbol: "calendar.badge.plus", prior_cb: 9825))
         }

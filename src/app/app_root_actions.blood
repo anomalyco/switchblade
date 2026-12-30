@@ -654,6 +654,7 @@ priv fn app_build_root_query_ctx(
         now_s,
         tz_offset_s,
         dt_target_tz_offset_s: dt_query_target_offset_s(query, now_s, tz_offset_s),
+        cal_end_dst_shift_min: if platform is Platform.MacOS { calendar_query_end_dst_shift_min(query, now_s, tz_offset_s) } else { 0 },
         locale: st.rt.locale,
         platform,
         limit,
