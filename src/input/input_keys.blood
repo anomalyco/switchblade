@@ -156,7 +156,7 @@ priv fn app_refresh_processes(mut st: LauncherState, mut vs: LauncherViewState, 
 priv fn app_reset_adopted_chat(mut st: LauncherState) {
     let gen = st.chat.gen
     let ctx = st.chat.ctx.clone()
-    st.chat = ChatState.new(gen)
+    st.chat = app_chat_reset_state(st, gen)
     st.chat.ctx = ctx
     st.dirty = true
 }

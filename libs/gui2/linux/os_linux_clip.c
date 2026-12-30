@@ -226,15 +226,6 @@ static uint64_t linux_read_clipboard_text(uint8_t *buf, uint64_t cap,
     return (uint64_t)n;
 }
 
-uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t cap) {
-    (void)host;
-    return linux_read_clipboard_text(buf, cap, NULL, NULL);
-}
-
-uint64_t switchblade_mac_read_clipboard_for_paste(uint64_t host, uint8_t *buf, uint64_t cap) {
-    return switchblade_mac_read_clipboard(host, buf, cap);
-}
-
 // Matches macOS CLIP_IMG_MAX_COMPRESSED_BYTES and the write-side PNG limit.
 #define OS_LIN_CLIP_IMG_MAX_BYTES   (16u * 1024u * 1024u)
 #define OS_LIN_CLIP_IMG_TIMEOUT_MS  1500
@@ -366,6 +357,23 @@ static uint64_t linux_finish_polled_png(uint64_t host, uint8_t *img, size_t n,
 
 #define SB_WL_CLIP_OFFER_POLL
 #include "wl_clip_offer.h"
+#include "wl_clip_offer_read.h"
+
+uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host;
+    if (!buf || cap < 2u) return 0;
+    ClipBackend be = pick_clip_read_backend();
+    uint64_t n = 0;
+    if (be != CLIP_BACKEND_WL && linux_clip_offer_active(true) &&
+        linux_clip_offer_read_explicit_text(buf, cap, &n)) {
+        return n;
+    }
+    return linux_read_clipboard_text(buf, cap, NULL, NULL);
+}
+
+uint64_t switchblade_mac_read_clipboard_for_paste(uint64_t host, uint8_t *buf, uint64_t cap) {
+    return switchblade_mac_read_clipboard(host, buf, cap);
+}
 
 uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
     ClipBackend be = pick_clip_read_backend();
@@ -478,13 +486,18 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
 uint64_t switchblade_mac_read_clipboard_image(uint64_t host, const uint8_t *d, uint64_t dl, uint8_t *o, uint64_t oc) {
     if (!d || dl == 0 || !o || oc == 0 || gui2_linux_shell_is_headless(host)) return 0;
     ClipBackend be = pick_clip_read_backend();
-    if (be != CLIP_BACKEND_WL && be != CLIP_BACKEND_XCLIP) return 0;
-    g_clip_snap.until_ns = 0;
-    ClipTypesSnap snap = linux_clipboard_inspect(be);
-    if (!snap.valid || snap.empty || snap.concealed || !snap.has_png) return 0;
     size_t n = 0;
     bool oversize = false, timed_out = false;
-    uint8_t *img = linux_read_clipboard_png(be, snap.png_type, &n, &oversize, &timed_out);
+    uint8_t *img = NULL;
+    bool via_offer = (be != CLIP_BACKEND_WL && linux_clip_offer_active(true) &&
+                      linux_clip_offer_read_explicit_png(&img, &n, &oversize, &timed_out));
+    if (!via_offer) {
+        if (be != CLIP_BACKEND_WL && be != CLIP_BACKEND_XCLIP) return 0;
+        g_clip_snap.until_ns = 0;
+        ClipTypesSnap snap = linux_clipboard_inspect(be);
+        if (!snap.valid || snap.empty || snap.concealed || !snap.has_png) return 0;
+        img = linux_read_clipboard_png(be, snap.png_type, &n, &oversize, &timed_out);
+    }
     if (oversize) {
         static const char kTag[] = "!too_large";
         size_t tlen = sizeof(kTag) - 1u;
@@ -493,9 +506,11 @@ uint64_t switchblade_mac_read_clipboard_image(uint64_t host, const uint8_t *d, u
         return (uint64_t)tlen;
     }
     if (timed_out || !img) return 0;
-    g_clip_snap.until_ns = 0;
-    ClipTypesSnap after = linux_clipboard_inspect(be);
-    if (!after.valid || after.concealed) { free(img); return 0; }
+    if (!via_offer) {
+        g_clip_snap.until_ns = 0;
+        ClipTypesSnap after = linux_clipboard_inspect(be);
+        if (!after.valid || after.concealed) { free(img); return 0; }
+    }
     static uint64_t s_paste_seq = 1uLL;
     uint64_t seq = s_paste_seq++;
     char dir[512]; os_lin_cstr_from_slice(dir, sizeof(dir), d, dl);
