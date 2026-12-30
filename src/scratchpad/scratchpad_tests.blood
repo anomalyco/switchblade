@@ -362,3 +362,63 @@ test "scratchpad UI snapshot audits cleanly and redacts private live text" {
         assert !std.text.contains(ui_snapshot_json(snap_priv), "top secret note")
     }
 }
+
+test "scratchpad reloads external edits on re-summon when clean and preserves unsaved edits" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let host = HostHandle { raw: 0 }
+            let tmp = "${std.sys.temp_dir()}/sb-scratchpad-reload-${std.sys.Process.pid()}-${std.perf.now_ns()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            std.sys.Fs.make_dir_all(tmp)?
+            let home = resolve_store_home("/Users/demo", tmp)
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            sp_test_type(mut st, mut vs, host, "buy milk", 1000)
+
+            // Cmd+E saves the note, opens it in the external editor, and hides the panel.
+            app_handle_key(mut st, mut vs, host, 'e', MOD_CMD, 1100)
+            assert !st.visible && !st.live.scratchpad.dirty
+            assert std.sys.Fs.read_text(note_path)? == "buy milk"
+
+            // External editor appends a line (with CRLF) while the panel is hidden.
+            std.sys.Fs.write(note_path, std.bytes.of_str("buy milk\r\nadded in the editor\r\n"))?
+
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.mode is ViewMode.Scratchpad && !st.input.query_sel_all
+            assert st.query == "buy milk\nadded in the editor\n"
+            assert st.input.query_cursor == st.query.len()
+
+            // Typing afterward appends to the reloaded text instead of overwriting the external edit.
+            app_handle_text(mut st, mut vs, host, '!', 2000)
+            app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+            assert std.sys.Fs.read_text(note_path)? == "buy milk\nadded in the editor\n!"
+
+            // Unsaved text (e.g. a failed flush before hiding) is kept on re-summon.
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            app_hide(mut st, host)
+            st.live.scratchpad.text = "unsaved local draft"
+            st.live.scratchpad.cursor = st.live.scratchpad.text.len()
+            st.live.scratchpad.dirty = true
+            st.live.scratchpad.save_failed = true
+            std.sys.Fs.write(note_path, std.bytes.of_str("older disk copy"))?
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.mode is ViewMode.Scratchpad
+            assert st.query == "unsaved local draft"
+            assert st.live.scratchpad.dirty && st.live.scratchpad.save_failed
+
+            // If the file becomes unreadable while hidden and clean, re-summon warns and stays read-only.
+            st.live.scratchpad.dirty = false
+            st.live.scratchpad.save_failed = false
+            app_hide(mut st, host)
+            let bad: Vec<u8> = [0xff, 0xfe, 0x00, 0x41]
+            std.sys.Fs.write(note_path, bad)?
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.live.scratchpad.read_failed
+            assert std.text.contains(st.overlay.toast, "unreadable")
+        }
+    }
+}
