@@ -11,6 +11,8 @@ pub struct HostRuntimeState {
     pub custom_roots: Vec<str> = []
     pub win_env: WinEnv = WinEnv {}
     pub tz_offset_s: i64 = 0
+    pub locale: LocaleFormat = LocaleFormat {}
+    pub locale_currency: str = DEFAULT_CURRENCY
     pub headless_daemon: bool = false
     pub allow_private: bool = false
     pub dev_mode: bool = false
