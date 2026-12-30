@@ -608,7 +608,7 @@ priv fn render_launcher(
             } else if st.overlay.paste_deck.open {
                 render_paste_deck_view(mut vs, st.overlay.paste_deck, st.clipboard, st.catalog.cat, options, st.overlay.toast, now_s, t_ns, full_clip)
             } else {
-                render_clipboard_view(mut vs, st.clipboard, st.catalog.cat, st.input.clip_indices, options, st.query, st.input.query_w, st.selected, sy, st.panel.glass, st.overlay.actions, st.overlay.toast, now_s, t_ns, full_clip)
+                render_clipboard_view(mut vs, st.clipboard, st.catalog.cat, st.input.clip_indices, options, clip_favicon_allowed(st, options.headless), st.query, st.input.query_w, st.selected, sy, st.panel.glass, st.overlay.actions, st.overlay.toast, now_s, t_ns, full_clip)
             }
         }
         ViewMode.Processes => {

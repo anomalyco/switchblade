@@ -434,6 +434,18 @@ priv fn lp_should_fetch_gh_token(http: HttpRouter, now_s: i64) -> bool {
         || (now_s >= http.lp.gh_failed_at_s && now_s - http.lp.gh_failed_at_s >= LP_GH_COOLDOWN_S)
 }
 
+/// Cancel and drop all in-flight link-preview HTTP jobs when Link Previews is disabled.
+priv fn lp_net_cancel_all(mut http: HttpRouter, host: HostHandle) needs { Http } {
+    let jobs = std.mem.take(mut http.lp.jobs)
+    for j in jobs {
+        if j.req_id != 0 {
+            HttpRouter.remove(mut http, j.req_id)
+            let _ = host_http_cancel(host, j.req_id)
+        }
+    }
+    http.lp.pending_errs.clear()
+}
+
 /// Take and clear queued `ERR\t...` wire records accumulated by evictions.
 priv fn lp_net_drain_pending_errs(mut http: HttpRouter) -> Vec<str> {
     if http.lp.pending_errs.len() == 0 { return [] }

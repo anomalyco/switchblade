@@ -60,6 +60,25 @@ priv fn link_preview_fetch_allowed(st: LauncherState) -> bool {
     st.overrides.link_previews && st.visible && (st.mode is ViewMode.Clipboard) && st.clipboard.recording && st.is_live()
 }
 
+/// Pure gate deciding whether Clipboard History may emit `ICON_FAVICON` runs for copied links.
+/// On a cache miss the macOS icon loader queries third-party favicon services, so keep this
+/// behind the Link Previews switch and off in demo or headless frames.
+@budget(max_heap_allocs: 0)
+priv fn clip_favicon_allowed(st: LauncherState, headless: bool) -> bool {
+    st.overrides.link_previews && !headless && st.is_live()
+}
+
+/// Cancel in-flight link-preview HTTP jobs and reset pending entries when Link Previews is turned off.
+priv fn app_cancel_link_previews(mut st: LauncherState, host: HostHandle) needs { Http } {
+    st.live.link_in_flight_url = ""
+    lp_net_cancel_all(mut st.live.http, host)
+    for i: u64 in 0..st.clipboard.items.len() {
+        if st.clipboard.items[i].link_meta.status is LinkPreviewStatus.Pending {
+            st.clipboard.items[i].link_meta.status = LinkPreviewStatus.LocalOnly
+        }
+    }
+}
+
 /// Lazy, debounced (250 ms) rich link preview trigger strictly for the selected Clipboard link row.
 priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, now_ns: u64, now_s: i64) needs { AppServices, std.sys.Clock } {
     if !link_preview_fetch_allowed(st) { return () }
