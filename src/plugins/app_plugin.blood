@@ -275,11 +275,7 @@ priv fn app_plugin_spawn_bytes(
         trigger: .Command { name: meta.command.clone(), arg: meta.arg.clone() },
         plugin: plugin.Info { slug: meta.slug.clone(), version: meta.version.clone() },
         selection: sel,
-        env: plugin.Env {
-            platform: plugin_abi_platform(st.platform),
-            theme: plugin_abi_theme(st),
-            reduced_motion: st.panel.reduced_motion,
-        },
+        env: plugin_abi_env(st),
         now_ms: turn.now_ms,
         mono_ms: turn.mono_ms,
         last_trap: prev_trap,
@@ -363,6 +359,8 @@ priv fn app_plugin_apply_outcome(
     if store_dirty { app_plugin_persist_store(mut st, false) }
     if secrets_dirty { app_plugin_persist_store(mut st, true) }
     let follow_ups: Vec<plugin.Event> = []
+    let open_failed = false
+    let want_close = false
     for eff in outcome.effects {
         match eff {
             .HttpSend(h) => {
@@ -409,13 +407,19 @@ priv fn app_plugin_apply_outcome(
                 if done is .Some(ev) { follow_ups.push(ev) }
             }
             .Toast { message } => app_plugin_toast(mut st, host, message, now_ns)
-            .OpenUrl { url } => { let _ = Extensions.open_url(url) }
-            .ClosePanel => {
-                if st.visible && !st.live.plugin.suspended { app_hide(mut st, host) }
+            .OpenUrl { url } => {
+                if !Extensions.open_url(url) {
+                    open_failed = true
+                    app_plugin_toast(mut st, host, "Couldn't open link", now_ns)
+                }
             }
+            .ClosePanel => want_close = true
             .StoreDirty | .SecretsDirty => ()
             .YieldRequested => st.live.plugin.yield_pending = true
         }
+    }
+    if want_close && !open_failed && st.visible && !st.live.plugin.suspended {
+        app_hide(mut st, host)
     }
     for ev in outcome.pending_events {
         follow_ups.push(ev.clone())
@@ -557,7 +561,7 @@ priv fn plugin_http_event_to_abi(plugin_req_id: u64, ev: HttpEvent) -> plugin.Ev
         }
         HttpEventKind.Error => .HttpDone {
             id,
-            result: .Err(plugin.Error { kind: .Network, detail: "HTTP request failed" }),
+            result: .Err(plugin_http_error(ev.meta)),
         }
     }
 }

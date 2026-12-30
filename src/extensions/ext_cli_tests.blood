@@ -382,3 +382,75 @@ test "ext install refuses in-place, symlinked, nested, and parent sources withou
         }
     }
 }
+
+test "ext_list_text includes widget-only and hook-only packs without changing command lines" {
+    assert ext_list_text(ExtRegistry {}) == "0 extensions discovered\n"
+
+    let widget_only = ExtRegistry {
+        packs: [
+            ExtPackSummary {
+                slug: "clock",
+                title: "Clock",
+                title_lower: "clock",
+                source: ExtSourceKind.UserExt,
+                manifest_path: "/x/clock/switchblade.toml",
+                app_bundle_id: "",
+                app_path: "",
+                cmd_count: 0,
+                wasm_path: "/x/clock/plugin.wasm",
+                widgets: [ExtWidgetSpec { name: "now", title: "Now" }],
+            },
+            ExtPackSummary {
+                slug: "watcher",
+                title: "Watcher",
+                title_lower: "watcher",
+                source: ExtSourceKind.UserExt,
+                manifest_path: "/x/watcher/switchblade.toml",
+                app_bundle_id: "",
+                app_path: "",
+                cmd_count: 0,
+                wasm_path: "/x/watcher/plugin.wasm",
+                hooks: ExtHooks { on_show: true },
+            },
+            ExtPackSummary {
+                slug: "both",
+                title: "Both",
+                title_lower: "both",
+                source: ExtSourceKind.UserExt,
+                manifest_path: "/x/both/switchblade.toml",
+                app_bundle_id: "",
+                app_path: "",
+                cmd_count: 0,
+                wasm_path: "/x/both/plugin.wasm",
+                widgets: [ExtWidgetSpec { name: "w", title: "W" }],
+                hooks: ExtHooks { on_hide: true },
+            },
+        ],
+    }
+    assert ext_list_text(widget_only) == "ext:clock\tClock\tuser\twidget\next:watcher\tWatcher\tuser\thook\next:both\tBoth\tuser\twidget,hook\n"
+
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Extensions.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-ext-list-${std.sys.Process.pid()}"
+            defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
+            let home = resolve_store_home("", tmp)
+            let root = host_extensions_dir(home)
+            let head = "schema = 2\nabi = 1\nversion = \"0.1.0\"\nwasm = \"plugin.wasm\"\n"
+            for (slug, title, tail) in [
+                ("with-cmd", "With Cmd", "[[commands]]\nname = \"run\"\ntitle = \"Run It\"\n"),
+                ("clock-only", "Clock Only", "[[widgets]]\nname = \"now\"\ntitle = \"Now\"\n"),
+                ("hook-only", "Hook Only", "[hooks]\non_show = true\n"),
+            ] {
+                std.sys.Fs.make_dir_all("$root/$slug")?
+                std.sys.Fs.write("$root/$slug/switchblade.toml", std.bytes.of_str("${head}slug = \"$slug\"\ntitle = \"$title\"\n$tail"))?
+                std.sys.Fs.write("$root/$slug/plugin.wasm", std.bytes.of_str("x"))?
+            }
+            let reg = ExtRegistry.load_for(home, CatalogIndex.new(), Platform.Linux)
+            let out = ext_list_text(reg)
+            assert out.contains("ext:with-cmd/run\tRun It\tuser\twasm\n")
+            assert !out.contains("ext:with-cmd\t")
+            assert out.contains("ext:clock-only\tClock Only\tuser\twidget\n")
+            assert out.contains("ext:hook-only\tHook Only\tuser\thook\n")
+        }
+    }
+}

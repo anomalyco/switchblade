@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
+#include "app_localized_mac.h"
 
 int64_t switchblade_mac_tz_offset_s(void) {
     time_t now = time(NULL);
@@ -432,9 +433,10 @@ static void running_apps_sets(NSSet<NSString *> **out_paths, NSSet<NSString *> *
 static uint64_t app_bundle_fingerprint(
     const struct stat *st,
     const struct stat *pst, bool has_plist,
-    const struct stat *rst, bool has_res
+    const struct stat *rst, bool has_res,
+    uint64_t lang_fp
 ) {
-    const uint64_t fields[9] = {
+    const uint64_t fields[10] = {
         (uint64_t)st->st_ino,
         (uint64_t)st->st_mtimespec.tv_sec,
         (uint64_t)st->st_mtimespec.tv_nsec,
@@ -444,6 +446,7 @@ static uint64_t app_bundle_fingerprint(
         has_plist ? (uint64_t)pst->st_mtimespec.tv_nsec : 0u,
         has_res ? (uint64_t)rst->st_mtimespec.tv_sec : 0u,
         has_res ? (uint64_t)rst->st_mtimespec.tv_nsec : 0u,
+        lang_fp,
     };
     return g2_fnv1a64_nonzero(fields, sizeof(fields));
 }
@@ -479,6 +482,8 @@ static void collect_app_bundles(
     Gui2AppPathCb changed,
     void *changedCtx
 ) {
+    NSArray<NSString *> *prefLangs = NSLocale.preferredLanguages;
+    uint64_t langFp = sb_app_lang_fingerprint(prefLangs);
     for (NSString *nm in names) {
         NSString *full = [dirPath stringByAppendingPathComponent:nm];
         struct stat st;
@@ -497,7 +502,7 @@ static void collect_app_bundles(
         struct stat rst;
         bool hasRes = (stat([canon stringByAppendingPathComponent:@"Contents/Resources"].fileSystemRepresentation, &rst) == 0);
         char fpHex[17];
-        snprintf(fpHex, sizeof(fpHex), "%016llx", (unsigned long long)app_bundle_fingerprint(&st, &pst, hasPlist, &rst, hasRes));
+        snprintf(fpHex, sizeof(fpHex), "%016llx", (unsigned long long)app_bundle_fingerprint(&st, &pst, hasPlist, &rst, hasRes, langFp));
         NSString *fp = [NSString stringWithUTF8String:fpHex];
         NSString *stem = [nm substringToIndex:nm.length - 4];
 
@@ -529,29 +534,7 @@ static void collect_app_bundles(
                     if ([info[@"CFBundleIdentifier"] isKindOfClass:[NSString class]]) {
                         bid = g2_tsv_field_ns(info[@"CFBundleIdentifier"], 160);
                     }
-                    NSMutableArray<NSString *> *alts = [NSMutableArray array];
-                    for (NSString *k in @[@"CFBundleDisplayName", @"CFBundleName"]) {
-                        id v = info[k];
-                        if ([v isKindOfClass:[NSString class]]) {
-                            NSString *sv = g2_tsv_field_ns((NSString *)v, 100);
-                            if (sv.length > 0 && [sv caseInsensitiveCompare:stem] != NSOrderedSame && ![alts containsObject:sv]) {
-                                [alts addObject:sv];
-                            }
-                        }
-                    }
-                    id altVal = info[@"CFBundleAlternateNames"];
-                    if ([altVal isKindOfClass:[NSArray class]]) {
-                        for (id x in (NSArray *)altVal) {
-                            if ([x isKindOfClass:[NSString class]]) {
-                                NSString *sv = g2_tsv_field_ns((NSString *)x, 100);
-                                if (sv.length > 0 && ![alts containsObject:sv]) [alts addObject:sv];
-                            }
-                        }
-                    } else if ([altVal isKindOfClass:[NSString class]]) {
-                        NSString *sv = g2_tsv_field_ns((NSString *)altVal, 100);
-                        if (sv.length > 0 && ![alts containsObject:sv]) [alts addObject:sv];
-                    }
-                    altsStr = [[alts componentsJoinedByString:@"|"] stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+                    altsStr = sb_app_collect_alts(canon, info, stem, prefLangs);
 
                     NSMutableArray<NSString *> *kws = [NSMutableArray array];
                     id kwVal = info[@"MDItemKeywords"];
@@ -767,7 +750,7 @@ uint64_t switchblade_mac_should_reduce_motion(void) {
     return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion ? 1uLL : 0uLL;
 }
 
-// Language & Region: temperature pref ("F"/"C"/"-"), region, locale identifier, and clock ("24"/"12"/"-").
+// Language & Region: temperature pref ("F"/"C"/"-"), region, locale identifier, clock ("24"/"12"/"-"), and IANA tz.
 uint64_t switchblade_mac_weather_locale(uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0) return 0;
     @autoreleasepool {
@@ -783,7 +766,9 @@ uint64_t switchblade_mac_weather_locale(uint8_t *buf, uint64_t cap) {
         const char *clk = "-";
         if (jfmt && ([jfmt rangeOfString:@"H"].location != NSNotFound || [jfmt rangeOfString:@"k"].location != NSNotFound)) clk = "24";
         else if (jfmt && ([jfmt rangeOfString:@"h"].location != NSNotFound || [jfmt rangeOfString:@"K"].location != NSNotFound)) clk = "12";
-        int n = snprintf((char *)buf, (size_t)cap, "%s\t%s\t%s\t%s", pref, rc ? rc : "", lc ? lc : "", clk);
+        NSString *tzn = [NSTimeZone localTimeZone].name;
+        const char *tz = tzn ? [tzn UTF8String] : "";
+        int n = snprintf((char *)buf, (size_t)cap, "%s\t%s\t%s\t%s\t%s", pref, rc ? rc : "", lc ? lc : "", clk, tz ? tz : "");
         if (n <= 0) return 0;
         return (uint64_t)n < cap ? (uint64_t)n : cap - 1;
     }

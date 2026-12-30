@@ -298,7 +298,7 @@ priv fn clip_link_lower(url: str, m: LinkPreview) -> str {
         LinkCardKind.Video => "video youtube watch",
         LinkCardKind.Article => "link url web",
     }
-    std.text.lower("$url\n${m.domain} ${m.site_name} ${m.title} ${m.subtitle} ${m.body} ${m.author} ${m.handle} ${m.item_ref} ${m.badge_label} $extra")
+    idx_lower("$url\n${m.domain} ${m.site_name} ${m.title} ${m.subtitle} ${m.body} ${m.author} ${m.handle} ${m.item_ref} ${m.badge_label} $extra")
 }
 
 /// Short right-hand kind chip for Clipboard list rows.
