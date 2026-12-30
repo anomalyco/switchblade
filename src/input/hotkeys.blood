@@ -257,6 +257,20 @@ priv fn windows_key_label(key: str) -> str {
     }
 }
 
+/// The Linux shell maps physical Ctrl to MOD_CMD and Super to MOD_CTRL.
+/// Keep stored chords portable; only translate when displaying a shortcut.
+priv fn linux_key_label(key: str) -> str {
+    match key {
+        "⌘" => "Ctrl"
+        "⌥" => "Alt"
+        "⌃" => "Super"
+        "⇧" => "Shift"
+        "✦" => "Super+Ctrl+Alt"
+        "⎋" => "Esc"
+        _ => key.clone()
+    }
+}
+
 priv fn shortcut_text(platform: Platform, label: str) -> str {
     if platform.is_macos() { return label.clone() }
     let super_name = if platform.is_linux() { "Super" } else { "Win" }
