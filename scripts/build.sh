@@ -114,6 +114,7 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 
 if [ "$FAST_MODE" != "1" ] && [ "$SWITCHBLADE_RUN_TESTS" = "1" ]; then
   "$ROOT/scripts/test.sh"
+  "$ROOT/scripts/test-mac-host.sh"
 fi
 
 APP="$ROOT/.build/$APP_BUNDLE_DIR"

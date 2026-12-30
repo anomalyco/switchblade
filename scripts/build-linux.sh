@@ -80,8 +80,9 @@ if [ "$SWITCHBLADE_RUN_TESTS" = "1" ]; then
   while IFS= read -r f; do
     TESTS+=("$f")
   done < <(find src -name '*_tests.blood' -type f | sort)
-  TESTS+=(libs/ui{,_*}/*_tests.blood)
+  TESTS+=(libs/ui{,_*}/*_tests.blood libs/plugin{,-*}/*_tests.blood)
   "$BLOOD" --db "$DB" test "${TESTS[@]}"
+  "$ROOT/scripts/test-linux-host.sh"
 fi
 
 mkdir -p "$(dirname "$OUT")"
