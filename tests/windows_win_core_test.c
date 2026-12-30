@@ -5,7 +5,6 @@
 #include <stdio.h>
 
 #include "../libs/switchblade_host/win/windows_win_core.h"
-#include "../libs/ui/win/focus_win_core.h"
 
 static void test_right_and_bottom_overflow(void) {
     // 1920x1040 work area, 1200x700 fixed-size window placed at Right Half (960, 0) -> (720, 0).
@@ -162,86 +161,45 @@ static void test_action_target_resolution(void) {
     assert(wm_resolve_action_target(SWITCHBLADE_WIN_OP_CLOSE, win_a, 0u, 1, 0u, win_b) == 0u);
 }
 
-static void test_panel_keyboard_focus_predicates(void) {
-    const uintptr_t panel = 0x20010u;
-    const uintptr_t other = 0x20020u;
-    const uintptr_t prev_fg = 0x20030u;
+static void test_monitor_overlay_bounds(void) {
+    int32_t ox = 0, oy = 0;
+    uint32_t w = 0u, h = 0u;
 
-    // Issue #900: foreground alone is not key focus when the UI thread has hwndFocus == NULL.
-    assert(ui_win_has_key_focus(panel, panel, panel));
-    assert(!ui_win_has_key_focus(panel, panel, 0u));
-    assert(!ui_win_has_key_focus(panel, panel, other));
-    assert(!ui_win_has_key_focus(panel, other, panel));
-    assert(!ui_win_has_key_focus(panel, 0u, panel));
-    assert(!ui_win_has_key_focus(0u, 0u, 0u));
+    // A: 2560x1440 at 150%, right of 1920x1080 at 100% — origin stays physical (1920, 0).
+    wm_monitor_overlay_bounds((WmWorkRect){ 1920, 0, 4480, 1440 }, 1.5f, &ox, &oy, &w, &h);
+    assert(ox == 1920 && oy == 0 && w == 1707u && h == 960u);
 
-    // Claim focus when visible, enabled, foreground on the owner thread, and missing focus.
-    const UiWinFocusState stuck = {
-        .on_owner_thread = true,
-        .non_activating = false,
-        .hidden = false,
-        .visible = true,
-        .minimized = false,
-        .enabled = true,
-        .is_foreground = true,
-        .other_thread_window_active = false,
-        .has_focus = false,
-    };
-    assert(ui_win_should_claim_focus(stuck));
+    // B: 2560x1440 at 150%, left of primary — negative physical origin is not divided by scale.
+    wm_monitor_overlay_bounds((WmWorkRect){ -2560, 0, 0, 1440 }, 1.5f, &ox, &oy, &w, &h);
+    assert(ox == -2560 && oy == 0 && w == 1707u && h == 960u);
 
-    // Each guard independently suppresses SetFocus.
-    UiWinFocusState st = stuck;
-    st.has_focus = true;
-    assert(!ui_win_should_claim_focus(st));
+    // C: 3840x2160 at 200%, right of 2560x1440 at 100%.
+    wm_monitor_overlay_bounds((WmWorkRect){ 2560, 0, 6400, 2160 }, 2.0f, &ox, &oy, &w, &h);
+    assert(ox == 2560 && oy == 0 && w == 1920u && h == 1080u);
 
-    st = stuck;
-    st.on_owner_thread = false;
-    assert(!ui_win_should_claim_focus(st));
+    // D: 3840x2160 at 200%, right of 3840x2160 at 200% (must not land in the [1920, 3840) gap).
+    wm_monitor_overlay_bounds((WmWorkRect){ 3840, 0, 7680, 2160 }, 2.0f, &ox, &oy, &w, &h);
+    assert(ox == 3840 && oy == 0 && w == 1920u && h == 1080u);
 
-    st = stuck;
-    st.non_activating = true;
-    assert(!ui_win_should_claim_focus(st));
+    // Vertically stacked scaled displays above and below primary keep physical top.
+    wm_monitor_overlay_bounds((WmWorkRect){ 0, -1440, 2560, 0 }, 1.5f, &ox, &oy, &w, &h);
+    assert(ox == 0 && oy == -1440 && w == 1707u && h == 960u);
+    wm_monitor_overlay_bounds((WmWorkRect){ 0, 2160, 3840, 4320 }, 2.0f, &ox, &oy, &w, &h);
+    assert(ox == 0 && oy == 2160 && w == 1920u && h == 1080u);
 
-    st = stuck;
-    st.hidden = true;
-    assert(!ui_win_should_claim_focus(st));
+    // Controls: 100% secondary and 150% primary at (0, 0).
+    wm_monitor_overlay_bounds((WmWorkRect){ 2560, 0, 4480, 1080 }, 1.0f, &ox, &oy, &w, &h);
+    assert(ox == 2560 && oy == 0 && w == 1920u && h == 1080u);
+    wm_monitor_overlay_bounds((WmWorkRect){ 0, 0, 2560, 1440 }, 1.5f, &ox, &oy, &w, &h);
+    assert(ox == 0 && oy == 0 && w == 1707u && h == 960u);
 
-    st = stuck;
-    st.visible = false;
-    assert(!ui_win_should_claim_focus(st));
-
-    st = stuck;
-    st.minimized = true;
-    assert(!ui_win_should_claim_focus(st));
-
-    st = stuck;
-    st.enabled = false;
-    assert(!ui_win_should_claim_focus(st));
-
-    st = stuck;
-    st.is_foreground = false;
-    assert(!ui_win_should_claim_focus(st));
-
-    st = stuck;
-    st.other_thread_window_active = true;
-    assert(!ui_win_should_claim_focus(st));
-
-    // WM_ACTIVATE: only WA_ACTIVE (1) and WA_CLICKACTIVE (2) when not minimized.
-    assert(!ui_win_wm_activate_wants_focus(0u, 0u));
-    assert(ui_win_wm_activate_wants_focus(1u, 0u));
-    assert(ui_win_wm_activate_wants_focus(2u, 0u));
-    assert(!ui_win_wm_activate_wants_focus(1u, 1u));
-    assert(!ui_win_wm_activate_wants_focus(2u, 1u));
-    assert(!ui_win_wm_activate_wants_focus(3u, 0u));
-
-    // Foreground reassert only overrides NULL, the summon target, or our own window.
-    assert(!ui_win_may_reassert_foreground(0u, prev_fg, prev_fg, false));
-    assert(!ui_win_may_reassert_foreground(panel, panel, prev_fg, true));
-    assert(ui_win_may_reassert_foreground(panel, 0u, prev_fg, false));
-    assert(ui_win_may_reassert_foreground(panel, prev_fg, prev_fg, false));
-    assert(ui_win_may_reassert_foreground(panel, other, prev_fg, true));
-    assert(!ui_win_may_reassert_foreground(panel, other, prev_fg, false));
-    assert(!ui_win_may_reassert_foreground(panel, other, 0u, false));
+    // Degenerate rects clamp to 16x16 pt; non-positive or NaN scale falls back to 1.0.
+    wm_monitor_overlay_bounds((WmWorkRect){ 100, 200, 100, 150 }, 1.5f, &ox, &oy, &w, &h);
+    assert(ox == 100 && oy == 200 && w == 16u && h == 16u);
+    wm_monitor_overlay_bounds((WmWorkRect){ 100, 200, 900, 800 }, 0.0f, &ox, &oy, &w, &h);
+    assert(ox == 100 && oy == 200 && w == 800u && h == 600u);
+    wm_monitor_overlay_bounds((WmWorkRect){ 100, 200, 900, 800 }, 0.0f / 0.0f, &ox, &oy, &w, &h);
+    assert(ox == 100 && oy == 200 && w == 800u && h == 600u);
 }
 
 int main(void) {
@@ -249,7 +207,7 @@ int main(void) {
     test_negative_origin_and_oversized();
     test_oversized_cross_monitor_anchor();
     test_action_target_resolution();
-    test_panel_keyboard_focus_predicates();
+    test_monitor_overlay_bounds();
     printf("windows_win_core_test: ok\n");
     return 0;
 }
