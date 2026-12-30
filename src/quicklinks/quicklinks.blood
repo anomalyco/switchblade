@@ -47,7 +47,7 @@ priv fn quicklink_make(raw: u32, input: QuicklinkInput) -> Quicklink {
         keyword: input.keyword.clone(),
         keyword_lower: std.text.lower(input.keyword),
         name: input.name.clone(),
-        name_lower: std.text.lower(input.name),
+        name_lower: idx_lower(input.name),
         url: input.url.clone(),
         symbol: input.symbol.clone(),
         app: input.app.clone(),
@@ -506,20 +506,23 @@ priv fn demo_quicklinks() -> Vec<Quicklink> {
 
 /// Filter `links` for the Quicklinks view: exact keyword match first, then keyword/name/url matches.
 priv fn quicklinks_filter(links: Vec<Quicklink>, query: str) -> Vec<u64> {
-    let q = std.text.lower(std.text.trim(query))
+    let q = idx_lower(std.text.trim(query))
     let exact: Vec<u64> = []
     let rest: Vec<u64> = []
     for i: u64 in 0..links.len() {
         let link = links[i]
         if q.len() == 0 {
             rest.push(i)
-        } else if link.keyword_lower == q {
-            exact.push(i)
-        } else if std.text.contains(link.keyword_lower, q)
-            || std.text.contains(link.name_lower, q)
-            || std.text.contains(std.text.lower(link.url), q)
-        {
-            rest.push(i)
+        } else {
+            let kw = idx_lower(link.keyword_lower)
+            if kw == q {
+                exact.push(i)
+            } else if std.text.contains(kw, q)
+                || std.text.contains(link.name_lower, q)
+                || std.text.contains(idx_lower(link.url), q)
+            {
+                rest.push(i)
+            }
         }
     }
     exact.append_move(move rest)

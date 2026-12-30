@@ -480,7 +480,7 @@ priv fn build_root_rows_borrowed(
                 let tot: i64 = 0
                 let hl: u64 = 0
                 let ok: bool = true
-                let ws = compute_word_starts(ql.name)
+                let ws = if ql.name.len() == ql.name_lower.len() { compute_word_starts(ql.name) } else { compute_word_starts(ql.name_lower) }
                 for t in terms {
                     let m = match_sw_full(ql.name, ql.name_lower, ws, t, false)
                     if m.lexical_cb <= 0 { ok = false; break () }
