@@ -108,11 +108,21 @@ priv fn app_snip_editor_key(mut st: LauncherState, host: HostHandle, key: u32, m
     } else if key == KEY_TAB || key == KEY_UP || key == KEY_DOWN {
         SnippetEditorState.step_field(mut st.overlay.snip_ed, if key == KEY_TAB { m.shift } else { key == KEY_UP })
     } else if key == KEY_BACKSPACE {
-        SnippetEditorState.backspace(mut st.overlay.snip_ed, m)
+        SnippetEditorState.backspace(mut st.overlay.snip_ed, m, st.platform)
+    } else if key == KEY_DELETE {
+        SnippetEditorState.delete_forward(mut st.overlay.snip_ed, m, st.platform)
+    } else if (key == KEY_HOME || key == KEY_END) && !m.cmd && !m.alt && !m.ctrl {
+        SnippetEditorState.move_line_edge(mut st.overlay.snip_ed, key == KEY_END, m)
     } else if key == KEY_LEFT || key == KEY_RIGHT {
-        SnippetEditorState.move_cursor(mut st.overlay.snip_ed, key == KEY_RIGHT, m)
+        SnippetEditorState.move_cursor(mut st.overlay.snip_ed, key == KEY_RIGHT, m, st.platform)
     } else if m.cmd && key == 'a' {
         SnippetEditorState.select_all(mut st.overlay.snip_ed)
+    } else if m.only_cmd() && key == 'x' {
+        let txt = SnippetEditorState.cut_selection(mut st.overlay.snip_ed)
+        if txt.len() > 0 {
+            host_write_clipboard(host, txt)
+            app_set_toast(mut st, "Cut", now_ns)
+        }
     } else if m.cmd && key == 'c' {
         let txt = SnippetEditorState.selected_text(st.overlay.snip_ed)
         if txt.len() > 0 { host_write_clipboard(host, txt) }

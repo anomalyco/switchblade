@@ -352,7 +352,7 @@ test "QuicklinkEditorState handles inline field cycling, typing, backspace, and 
     assert ed.keyword == "lin"
     QuicklinkEditorState.step_field(mut ed, false)
     assert ed.active_field == QuicklinkField.Name
-    QuicklinkEditorState.backspace(mut ed, KeyMods {})
+    QuicklinkEditorState.backspace(mut ed, KeyMods {}, Platform.MacOS)
     assert ed.name == "Issue"
     QuicklinkEditorState.step_field(mut ed, false)
     assert ed.active_field == QuicklinkField.Url

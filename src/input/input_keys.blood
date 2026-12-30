@@ -184,6 +184,25 @@ priv fn root_selected_running_app(st: LauncherState) -> Option<u64> {
     .None
 }
 
+/// Selected Root row and its `⌘⌫` action when it is a macOS screenshot or a quicklink.
+priv fn root_selected_delete_action(st: LauncherState) -> Option<(u64, RowActionKind)> {
+    if st.mode is ViewMode.Root
+        && !st.overlay.actions.open
+        && !st.overlay.dev_inspect.open
+        && (st.live.strip_sel is .None)
+        && (st.input.active_arg is .None)
+        && st.selected < root_visible_count(st) {
+        let r = st.rows[st.selected]
+        if (r.kind is DisplayRowKind.Entry) && r.entry_id.raw == SCREENSHOT_ENTRY_SENTINEL && st.platform.is_macos() {
+            return .Some((st.selected, RowActionKind.MoveToTrash))
+        }
+        if r.kind is DisplayRowKind.Quicklink {
+            return .Some((st.selected, RowActionKind.DeleteQuicklink))
+        }
+    }
+    .None
+}
+
 @budget(max_heap_allocs: 0)
 priv fn global_mode_chord(key: u32, mods: KeyMods, cur: ViewMode) -> Option<ViewMode> {
     if mods.alt || mods.ctrl { return .None }
@@ -413,6 +432,8 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
     if st.query.len() == 0 && !is_repeat && m.cmd && !m.shift && !m.ctrl && root_selected_running_app(st) is .Some(row_i) {
         let act = if m.alt { RowActionKind.ForceQuitApp } else { RowActionKind.QuitApp }
         app_exec_root_action(mut st, mut vs, host, row_i, act, now_ns)
+    } else if st.query.len() == 0 && m.only_cmd() && root_selected_delete_action(st) is .Some((row_i, act)) {
+        if !is_repeat { app_exec_root_action(mut st, mut vs, host, row_i, act, now_ns) }
     } else if !win && m.ctrl && !m.cmd && !m.alt && !m.shift && root_can_hide_chord(st) {
         if !is_repeat {
             let row_i = st.selected
