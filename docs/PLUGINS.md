@@ -116,6 +116,10 @@ keywords = ["hn", "news"]
 name = "top-story"          # unique [a-z0-9][a-z0-9_-]*
 title = "Hacker News"       # optional (defaults to pretty-printed name)
 refresh_s = 300             # seconds between refreshes, minimum 60 (default 300)
+
+[hooks]                     # optional; opt-in panel lifecycle hooks (hook-only manifests allowed)
+on_show = false             # receive Event.PanelShow { mode } once when the panel opens
+on_hide = false             # receive Event.PanelHide { mode } once before the panel hides
 ```
 
 ### Inline Root search (`mode = "inline"`) and widgets (`[[widgets]]`)
@@ -134,6 +138,32 @@ refresh_s = 300             # seconds between refreshes, minimum 60 (default 300
   as no HTTP requests remain in flight, and appends cached cards to the empty Root widget strip up to
   the 3-card strip limit. Activating a card with a non-empty `command` launches
   `ext:<slug>/<command>` with `arg`.
+
+### Panel lifecycle hooks (`[hooks]`)
+
+A `schema = 2` plugin can opt in to panel visibility events even when its own view is not open.
+Both flags default to `false`, and `switchblade ext install` lists opted-in hooks in the permission
+summary. Disabled packs are skipped (and pruned immediately when switched off while visible).
+
+- **`on_show = true`:** Spawns the plugin with `Trigger.Lifecycle` and sends
+  `Event.PanelShow { mode }` once when the panel opens, where `mode` is the active view name
+  (such as `"root"` or `"clipboard"`). Navigating inside the panel does not start another pair.
+  An `on_show`-only plugin closes immediately once it has no pending HTTP requests, timers, or
+  yields.
+- **`on_hide = true`:** Sends `Event.PanelHide { mode }` once right before the panel hides
+  (Escape, closing command, hotkey toggle, or focus loss). When `on_show` is also enabled, the
+  same instance stays alive while the panel is visible so in-memory state, timers, and in-flight
+  HTTP requests carry across the pair; after `PanelHide`, the host cancels remaining HTTP requests,
+  flushes logs, and closes and zeros the instance. Outbound HTTP requests started during `on_hide`
+  are ignored because the instance closes immediately.
+- **Budgets and isolation:** Each hook turn is capped at 500,000 fuel (vs. 5,000,000 for
+  interactive commands), up to 8 hook plugins per transition, with a 10 ms total wall-clock budget
+  across plugins. When no pack declares `[hooks]`, show and hide take a zero-allocation fast path.
+  Traps and fuel exhaustion are logged and never prevent the panel from opening or closing.
+- **Privacy and sandbox:** Lifecycle hooks are not user gestures and never receive the search query,
+  selected text, or clipboard contents. Even if declared in `[capabilities]`, `clipboard`,
+  `selection`, and `open` are withheld during hook turns, and `Shell.close()` is ignored. Hooks
+  stay strictly inside the WASM sandbox (no shell execution and no OS input-source APIs).
 
 ### Detail panes and metadata
 
