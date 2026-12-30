@@ -162,7 +162,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 // The system switched between Dark and Light Mode: b is 1 for Dark, 0 for Light.
 #define SWITCHBLADE_MENU_APPEARANCE_CHANGED 334
 #define SWITCHBLADE_MENU_AUDIO_READY        335
-// Async summon-hotkey bind result (e.g. Wayland GlobalShortcuts portal): b is 1 if bound, 0 if refused.
+// Async hotkey bind result (e.g. Wayland GlobalShortcuts portal): b is 1/0 for summon (id 1), or +id/-id for id >= 2.
 #define SWITCHBLADE_MENU_HOTKEY_STATUS      336
 // Async Eject All Disks finished with failures: b is the count of disks that could not be ejected.
 #define SWITCHBLADE_MENU_EJECT_FAILED       337
@@ -455,6 +455,8 @@ uint64_t switchblade_mac_set_summon_keys(uint64_t host, uint64_t key_code, uint6
 uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled);
 // Desktop-assigned summon hotkey label (e.g. Wayland GlobalShortcuts trigger_description); bytes written, 0 when none.
 uint64_t switchblade_mac_read_summon_hotkey(uint64_t host, uint8_t *buf, uint64_t cap);
+// Desktop-assigned hotkey label for `id` (1 = summon, >= 100 = custom); bytes written, 0 when none.
+uint64_t switchblade_mac_read_hotkey_trigger(uint64_t host, uint64_t id, uint8_t *buf, uint64_t cap);
 // Opt-in Cmd+Tab / Cmd+` window switcher interception on the same HID tap; 0 disables, 1 enables.
 uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t host, uint64_t enabled);
 // Submit a macOS remap asynchronously. Empty documents request a baseline or

@@ -13,7 +13,10 @@
 #define OS_LIN_PASTE_ARGV_CAP       16u
 #define OS_LIN_ARROW_DELAY_NS       50000000L
 #define OS_LIN_FOCUS_RETRY_NS       20000000L
-#define OS_LIN_FOCUS_RETRY_MAX      4
+#define OS_LIN_FOCUS_RETRY_MAX        4
+#define OS_LIN_COSMIC_FOCUS_POLL_NS   15000000L
+#define OS_LIN_COSMIC_FOCUS_SETTLE_NS 30000000L
+#define OS_LIN_COSMIC_FOCUS_WAIT_NS   450000000L
 // Keep writer wait + paste helper timeout under the queue's 3-second lost-event timeout.
 #ifndef OS_LIN_CLIP_WAIT_TIMEOUT_MS
 #define OS_LIN_CLIP_WAIT_TIMEOUT_MS 800
@@ -44,6 +47,7 @@ typedef struct {
     pid_t     writer_pid;   // > 1 when a clipboard writer child must exit 0 before pasting
     uint8_t  *primary_text; // owned plain-text copy mirrored to PRIMARY only for Shift+Insert terminals
     size_t    primary_len;
+    bool      is_image;     // true for image paste-back (stays on Ctrl+V in terminals, #1207)
 } LinuxPasteJob;
 
 static inline void os_lin_sleep_ns(long ns) {
@@ -267,22 +271,57 @@ static inline bool os_lin_is_primary_paste_terminal(const char *app_id) {
     return false;
 }
 
-static inline PasteChord os_lin_active_app_paste_chord(void) {
+static inline PasteChord os_lin_paste_chord_for_app(const char *id, const char *name, bool is_image) {
+    // Images stay on Ctrl+V in terminals so TUI programs can read image/png from CLIPBOARD (#1207).
+    if (is_image) return PASTE_CHORD_CTRL_V;
+    if (os_lin_is_primary_paste_terminal(id) || os_lin_is_primary_paste_terminal(name)) {
+        return PASTE_CHORD_SHIFT_INSERT;
+    }
+    if (os_lin_is_terminal_app(id) || os_lin_is_terminal_app(name)) {
+        return PASTE_CHORD_CTRL_SHIFT_V;
+    }
+    return PASTE_CHORD_CTRL_V;
+}
+
+static inline PasteChord os_lin_active_app_paste_chord_for(bool is_image) {
     // Retry briefly if the compositor has not yet moved focus off Switchblade after hide.
     for (int attempt = 0; attempt < OS_LIN_FOCUS_RETRY_MAX; attempt++) {
         char id[128] = { 0 };
         char name[128] = { 0 };
         if (!os_lin_active_app(id, sizeof(id), name, sizeof(name))) return PASTE_CHORD_CTRL_V;
         if (!os_lin_is_self_app(id) && !os_lin_is_self_app(name)) {
-            if (os_lin_is_primary_paste_terminal(id) || os_lin_is_primary_paste_terminal(name)) {
-                return PASTE_CHORD_SHIFT_INSERT;
-            }
-            if (os_lin_is_terminal_app(id) || os_lin_is_terminal_app(name)) {
-                return PASTE_CHORD_CTRL_SHIFT_V;
-            }
-            return PASTE_CHORD_CTRL_V;
+            return os_lin_paste_chord_for_app(id, name, is_image);
         }
         if (attempt + 1 < OS_LIN_FOCUS_RETRY_MAX) os_lin_sleep_ns(OS_LIN_FOCUS_RETRY_NS);
+    }
+    return PASTE_CHORD_CTRL_V;
+}
+
+static inline PasteChord os_lin_active_app_paste_chord(void) {
+    return os_lin_active_app_paste_chord_for(false);
+}
+
+// On COSMIC, no toplevel reports activated while the launcher panel is open, and focus return can
+// occasionally exceed 220 ms (#1207). Poll until a non-self toplevel activates (then settle 30 ms),
+// bounded by OS_LIN_COSMIC_FOCUS_WAIT_NS and write_deadline_ns so paste can never hang.
+static inline PasteChord os_lin_wait_cosmic_focus_chord(uint64_t host, uint64_t start_ns,
+                                                        uint64_t write_deadline_ns, bool is_image) {
+    uint64_t deadline_ns = start_ns + (uint64_t)OS_LIN_COSMIC_FOCUS_WAIT_NS;
+    if (deadline_ns > write_deadline_ns) deadline_ns = write_deadline_ns;
+    for (;;) {
+        if (gui2_linux_shell_is_headless(host)) return PASTE_CHORD_CTRL_V;
+        char id[128] = { 0 };
+        char name[128] = { 0 };
+        if (os_lin_active_app(id, sizeof(id), name, sizeof(name)) &&
+            !os_lin_is_self_app(id) && !os_lin_is_self_app(name)) {
+            os_lin_sleep_ns(OS_LIN_COSMIC_FOCUS_SETTLE_NS);
+            return os_lin_paste_chord_for_app(id, name, is_image);
+        }
+        uint64_t now = os_lin_mono_ns();
+        if (now >= deadline_ns) break;
+        uint64_t rem = deadline_ns - now;
+        long step = rem < (uint64_t)OS_LIN_COSMIC_FOCUS_POLL_NS ? (long)rem : OS_LIN_COSMIC_FOCUS_POLL_NS;
+        os_lin_sleep_ns(step);
     }
     return PASTE_CHORD_CTRL_V;
 }
@@ -384,29 +423,6 @@ static inline bool os_lin_run_paste_cmd(char *const argv[]) {
     return code == 0;
 }
 
-static inline bool os_lin_desktop_has_cosmic(const char *list) {
-    if (!list || !list[0]) return false;
-    const char *p = list;
-    for (;;) {
-        const char *colon = strchr(p, ':');
-        const char *s = p;
-        const char *e = colon ? colon : p + strlen(p);
-        while (s < e && (*s == ' ' || *s == '\t')) s++;
-        while (e > s && (e[-1] == ' ' || e[-1] == '\t')) e--;
-        if ((size_t)(e - s) == 6u && strncasecmp(s, "cosmic", 6u) == 0) return true;
-        if (!colon) break;
-        p = colon + 1;
-    }
-    return false;
-}
-
-// Match COSMIC from XDG_CURRENT_DESKTOP, falling back to XDG_SESSION_DESKTOP only when
-// XDG_CURRENT_DESKTOP is unset or empty so a nested compositor keeps its own identity.
-static inline bool os_lin_is_cosmic_desktop(void) {
-    const char *cur = getenv("XDG_CURRENT_DESKTOP");
-    if (cur && cur[0] != '\0') return os_lin_desktop_has_cosmic(cur);
-    return os_lin_desktop_has_cosmic(getenv("XDG_SESSION_DESKTOP"));
-}
 
 // Resolve the daemon socket path using ydotool 1.x's precedence (YDOTOOL_SOCKET, then
 // $XDG_RUNTIME_DIR/.ydotool_socket, then /tmp/.ydotool_socket). A set-but-empty variable
@@ -532,13 +548,19 @@ static inline void *paste_dispatch_thread(void *arg) {
         return NULL;
     }
 
-    uint64_t now_ns = os_lin_mono_ns();
-    if (now_ns < min_paste_ns) {
-        os_lin_sleep_ns((long)(min_paste_ns - now_ns));
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    PasteChord chord = PASTE_CHORD_CTRL_V;
+    if (wl && wl[0] && os_lin_is_cosmic_desktop()) {
+        chord = os_lin_wait_cosmic_focus_chord(job.host, start_ns, write_deadline_ns, job.is_image);
+        if (gui2_linux_shell_is_headless(job.host)) { free(job.primary_text); return NULL; }
+    } else {
+        uint64_t now_ns = os_lin_mono_ns();
+        if (now_ns < min_paste_ns) {
+            os_lin_sleep_ns((long)(min_paste_ns - now_ns));
+        }
+        if (gui2_linux_shell_is_headless(job.host)) { free(job.primary_text); return NULL; }
+        chord = os_lin_active_app_paste_chord_for(job.is_image);
     }
-    if (gui2_linux_shell_is_headless(job.host)) { free(job.primary_text); return NULL; }
-
-    PasteChord chord = os_lin_active_app_paste_chord();
     if (chord == PASTE_CHORD_SHIFT_INSERT &&
         !os_lin_write_primary_text(job.primary_text, job.primary_len, write_deadline_ns)) {
         free(job.primary_text);
@@ -569,9 +591,9 @@ static inline void *paste_dispatch_thread(void *arg) {
 // worker pastes, waits for the paste to land, then steps the caret back with Left presses.
 // Pass `primary_text` only for non-secret plain text so Shift+Insert terminals (XTerm/urxvt)
 // receive a mirrored PRIMARY selection without ever exposing secrets or altering PRIMARY elsewhere.
-static inline uint64_t spawn_delayed_paste(uint64_t host, PasteTool tool, uint64_t cursor_back,
-                                           pid_t writer_pid, const uint8_t *primary_text,
-                                           size_t primary_len) {
+static inline uint64_t spawn_delayed_paste_ex(uint64_t host, PasteTool tool, uint64_t cursor_back,
+                                              pid_t writer_pid, const uint8_t *primary_text,
+                                              size_t primary_len, bool is_image) {
     if (host == 0uLL || tool == PASTE_TOOL_NONE) {
         os_lin_kill_reap_child(writer_pid);
         return 0uLL;
@@ -589,6 +611,7 @@ static inline uint64_t spawn_delayed_paste(uint64_t host, PasteTool tool, uint64
     job->writer_pid = writer_pid;
     job->primary_text = NULL;
     job->primary_len = 0u;
+    job->is_image = is_image;
     if (primary_text && primary_len > 0u) {
         uint8_t *copy = (uint8_t *)malloc(primary_len);
         if (copy) {
@@ -608,7 +631,17 @@ static inline uint64_t spawn_delayed_paste(uint64_t host, PasteTool tool, uint64
     return (uint64_t)ticket;
 }
 
+static inline uint64_t spawn_delayed_paste(uint64_t host, PasteTool tool, uint64_t cursor_back,
+                                           pid_t writer_pid, const uint8_t *primary_text,
+                                           size_t primary_len) {
+    return spawn_delayed_paste_ex(host, tool, cursor_back, writer_pid, primary_text, primary_len, false);
+}
+
 static inline uint64_t spawn_delayed_ctrl_v(uint64_t host, PasteTool tool, uint64_t cursor_back,
                                             pid_t writer_pid) {
-    return spawn_delayed_paste(host, tool, cursor_back, writer_pid, NULL, 0u);
+    return spawn_delayed_paste_ex(host, tool, cursor_back, writer_pid, NULL, 0u, false);
+}
+
+static inline uint64_t spawn_delayed_image_paste(uint64_t host, PasteTool tool, pid_t writer_pid) {
+    return spawn_delayed_paste_ex(host, tool, 0uLL, writer_pid, NULL, 0u, true);
 }

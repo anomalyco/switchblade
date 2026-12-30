@@ -667,7 +667,7 @@ uint64_t switchblade_mac_ax_paste_back_image(uint64_t h, const uint8_t *p, uint6
     if (tool == PASTE_TOOL_NONE) return 0;
     pid_t writer_pid = -1;
     if (!linux_write_clipboard_image(p, pl, &writer_pid)) return 0;
-    return spawn_delayed_ctrl_v(h, tool, 0uLL, writer_pid);
+    return spawn_delayed_image_paste(h, tool, writer_pid);
 }
 
 uint64_t switchblade_mac_ax_paste_back_file(uint64_t h, const uint8_t *p, uint64_t pl) {

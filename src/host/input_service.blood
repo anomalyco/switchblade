@@ -9,6 +9,7 @@ pub service Input {
     fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool
     fn unregister_summon_hotkey(host: HostHandle)
     fn read_summon_hotkey(host: HostHandle) -> str
+    fn read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str
     fn hotkey_recorder(host: HostHandle, enabled: bool)
     fn hyperkey_read_mapping(host: HostHandle) -> str
     fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus
@@ -68,6 +69,11 @@ pub layer Input.Live: Input needs { ui.WindowHost, switchblade_host.DesktopHost 
     fn read_summon_hotkey(host: HostHandle) -> str {
         if host.raw == 0 { return "" }
         HostReadOp.SummonHotkeyTrigger.read(host.raw)
+    }
+
+    fn read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str {
+        if host.raw == 0 || hotkey_id == 0 { return "" }
+        HostReadOp.HotkeyTrigger { id: hotkey_id }.read(host.raw)
     }
 
     fn hotkey_recorder(host: HostHandle, enabled: bool) {
@@ -185,6 +191,7 @@ pub layer Input.Demo: Input {
     fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool { let _ = host; let _ = keycode; let _ = mods; true }
     fn unregister_summon_hotkey(host: HostHandle) { let _ = host }
     fn read_summon_hotkey(host: HostHandle) -> str { let _ = host; "" }
+    fn read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str { let _ = host; let _ = hotkey_id; "" }
     fn hotkey_recorder(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn hyperkey_read_mapping(host: HostHandle) -> str { let _ = host; "" }
     fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus { let _ = host; let _ = c; let _ = remap; let _ = marker; let _ = poll; HyperkeyStatus.Off }

@@ -626,6 +626,11 @@ uint64_t switchblade_mac_read_summon_hotkey(uint64_t host, uint8_t *buf, uint64_
     return 0uLL;
 }
 
+uint64_t switchblade_mac_read_hotkey_trigger(uint64_t host, uint64_t id, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)id; (void)buf; (void)cap;
+    return 0uLL;
+}
+
 uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t host, uint64_t enabled) {
     if (host) atomic_store(&g_sk_host, host);
     bool on = enabled != 0uLL;

@@ -225,15 +225,15 @@ priv fn hotkey_item_icon(st: LauncherState, key: str) -> (str, str) {
 /// current selection's actions (Esc goes back to them). Every view opens the same sub-view; the
 /// user's hotkeys stay unregistered while it listens.
 priv fn app_open_hotkey_recorder(mut st: LauncherState, host: HostHandle, key: str, title: str) needs { AppServices, std.sys.Clock } {
-    let existing = match OverrideStore.get_hotkey(st.overrides, key) {
-        .Some(hk) => hk.label.clone()
-        .None => ""
+    let (existing, shown_existing) = match OverrideStore.get_hotkey(st.overrides, key) {
+        .Some(hk) => (hk.label.clone(), app_custom_hotkey_display_label(st, hk))
+        .None => ("", "")
     }
     let (icon_path, symbol) = hotkey_item_icon(st, key)
     app_open_actions(mut st, host)
     if !st.overlay.actions.open { ActionsMenuState.open_with(mut st.overlay.actions, []) }
     st.overlay.actions.rec = HotkeyRecorderState.for_item(HotkeyRecorderTarget { key: key.clone(), title: title.clone(), existing: existing.clone(), icon_path: icon_path.clone(), symbol: symbol.clone() })
-    st.overlay.actions.rec.existing = app_hotkey_label(st, existing)
+    st.overlay.actions.rec.existing = shown_existing
     app_suspend_custom_hotkeys(host)
     host_hotkey_recorder(host, true)
     st.dirty = true
