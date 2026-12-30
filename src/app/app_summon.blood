@@ -18,7 +18,7 @@ priv fn app_summon(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
         st.live.translator.pending_open_seq = 0
         st.live.translator.pending_open_direct = false
         st.input.context_sel = ""
-        if st.platform.is_windows() && !st.visible { let _ = host_ai_capture_selection(host) }
+        if (st.platform.is_windows() || st.platform.is_linux()) && !st.visible { let _ = host_ai_capture_selection(host) }
         if !(resume is ViewMode.Chat) && !st.chat.ctx.from_clipboard { st.chat.ctx = ContextAttachment.empty() }
     }
     st.panel.blur_deferred = false
