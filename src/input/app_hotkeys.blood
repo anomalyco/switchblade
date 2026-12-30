@@ -552,7 +552,8 @@ priv fn app_recorder_bind(mut st: LauncherState, mut vs: LauncherViewState, host
 }
 
 priv fn app_recorder_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mac_keycode: u32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
-    if !st.overlay.actions.recording() { return () }
+    // Ignore held-key auto-repeats so holding a chord or Return cannot confirm a warning or conflict.
+    if !st.overlay.actions.recording() || (mods & MOD_REPEAT) != 0 { return () }
     let bare = (mods & (MOD_HYPER | MOD_SHIFT)) == 0
     if st.platform.is_macos() && st.overrides.hyperkey.enabled && (key == KEY_F18 || mac_keycode == 79) { return () }
     if key == KEY_ESCAPE && bare {
