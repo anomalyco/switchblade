@@ -127,11 +127,25 @@ priv fn summon_hotkey_linux_label(hk: SummonHotkey) -> str {
     if win.starts_with("Win+") { "Super+${win[4..win.len()]}" } else { win }
 }
 
+/// True on a Linux Wayland session under Hyprland, whose GlobalShortcuts portal registers shortcuts
+/// without assigning a key from `preferred_trigger` (#917).
+priv fn summon_is_hyprland_wayland(platform: Platform, wayland_display: str, hypr_sig: str, current_desktop: str) -> bool {
+    if !platform.is_linux() || wayland_display.len() == 0 { return false }
+    if hypr_sig.len() > 0 { return true }
+    let parts: Vec<str> = std.text.split(current_desktop, ":")
+    for p in parts {
+        if std.text.lower(std.text.trim(p)) == "hyprland" { return true }
+    }
+    false
+}
+
 /// Plain fallback note shown beneath Settings › Hotkeys on Linux.
 @budget(max_heap_allocs: 0)
-priv fn summon_hotkey_linux_note(registered: bool) -> str {
+priv fn summon_hotkey_linux_note(registered: bool, hyprland: bool) -> str {
     if registered {
         "Uses X11 or the GlobalShortcuts portal. Otherwise bind switchblade --toggle."
+    } else if hyprland {
+        "Not bound. Hyprland requires a config bind for switchblade --toggle."
     } else {
         "Not bound. On compositors without GlobalShortcuts, bind switchblade --toggle."
     }
@@ -452,10 +466,13 @@ priv fn app_apply_summon_hotkey(mut st: LauncherState, host: HostHandle, next: S
             return .Err(if restored { "$next_lbl is already in use" } else { "No summon shortcut available" })
         }
         st.panel.active_summon_hotkey = target
-        st.panel.active_hotkey_registered = true
+        st.panel.active_hotkey_registered = !st.panel.summon_hyprland
         st.panel.assigned_summon_trigger = ""
         st.overrides.summon_hotkey = next
         app_sync_hotkey_cmds(mut st)
+        if st.panel.summon_hyprland {
+            return .Ok("Saved $next_lbl — bind switchblade --toggle in Hyprland")
+        }
         return .Ok(if next is SummonHotkey.Auto { "Summon hotkey reset to $next_lbl" } else { "Summon hotkey set to $next_lbl" })
     }
     let want_cmd = target is SummonHotkey.CmdSpace
@@ -490,6 +507,7 @@ priv fn app_apply_summon_hotkey(mut st: LauncherState, host: HostHandle, next: S
 /// (e.g. Wayland GlobalShortcuts portal `BindShortcuts` response or `ShortcutsChanged`).
 priv fn app_on_summon_hotkey_status(mut st: LauncherState, bound: bool, trigger: str) {
     let next_trig = if bound { std.text.trim(trigger) } else { "" }
+    let eff_bound = bound && (!st.panel.summon_hyprland || next_trig.len() > 0)
     let next_hk = if next_trig.len() > 0 {
         match parse_summon_hotkey(next_trig, st.platform) {
             .Some(hk) => if hk is SummonHotkey.Auto { st.panel.active_summon_hotkey } else { hk }
@@ -498,12 +516,12 @@ priv fn app_on_summon_hotkey_status(mut st: LauncherState, bound: bool, trigger:
     } else {
         st.panel.active_summon_hotkey
     }
-    if st.panel.active_hotkey_registered == bound
+    if st.panel.active_hotkey_registered == eff_bound
         && st.panel.assigned_summon_trigger == next_trig
         && st.panel.active_summon_hotkey == next_hk {
         return ()
     }
-    st.panel.active_hotkey_registered = bound
+    st.panel.active_hotkey_registered = eff_bound
     st.panel.assigned_summon_trigger = next_trig
     st.panel.active_summon_hotkey = next_hk
     app_sync_hotkey_cmds(mut st)
@@ -520,7 +538,7 @@ priv fn app_rollback_summon_hotkey(mut st: LauncherState, host: HostHandle, prev
         host_unregister_summon_hotkey(host)
         if prev_reg {
             let (kc, mods) = summon_hotkey_chord(prev_active)
-            st.panel.active_hotkey_registered = host_register_summon_hotkey(host, kc.to_u64(), mods)
+            st.panel.active_hotkey_registered = host_register_summon_hotkey(host, kc.to_u64(), mods) && !st.panel.summon_hyprland
         } else {
             st.panel.active_hotkey_registered = false
         }
