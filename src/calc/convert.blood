@@ -629,6 +629,13 @@ priv fn eval_convert_with(query: str, rates: RateTable, default_currency: str) -
     let parts = conv_parse_query(text, lower, rates, default_currency) ?? return Option<ConvertAnswer>.None
     let result: f64 = if parts.from.kind is ConvKind.Temp && parts.to.kind is ConvKind.Temp {
         conv_temp(parts.value, parts.from.label, parts.to.label)
+    } else if parts.from.kind is ConvKind.Time && parts.to.kind is ConvKind.Time
+        && parts.from.label == "yr" && parts.to.label == "mo" {
+        // Calendar years and months are exact 12:1; other time units keep 365-day / 30-day scales.
+        parts.value * 12.0
+    } else if parts.from.kind is ConvKind.Time && parts.to.kind is ConvKind.Time
+        && parts.from.label == "mo" && parts.to.label == "yr" {
+        parts.value / 12.0
     } else {
         let base: f64 = parts.value * parts.from.scale + parts.from.shift
         (base - parts.to.shift) / parts.to.scale

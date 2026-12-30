@@ -132,3 +132,26 @@ test "every displayed physical, CSS, and data unit symbol parses back in both di
         assert std.text.ends_with(rev.title, " $label")
     }
 }
+
+test "months and years convert at an exact 12:1 ratio while keeping day scales" {
+    let y1 = conv_unit_ans("1 year in months")
+    assert y1.title == "12 mo" && y1.subtitle == "1 yr" && y1.copy_text == "12"
+    let m12 = conv_unit_ans("12 months in years")
+    assert m12.title == "1 yr" && m12.subtitle == "12 mo" && m12.copy_text == "1"
+    let m24 = conv_unit_ans("24 months to years")
+    assert m24.title == "2 yr" && m24.subtitle == "24 mo" && m24.copy_text == "2"
+    let m18 = conv_unit_ans("18 months in years")
+    assert m18.title == "1.5 yr" && m18.subtitle == "18 mo" && m18.copy_text == "1.5"
+
+    assert conv_unit_ans("2.5 yr to mo").title == "30 mo"
+    assert conv_unit_ans("0.5 year in months").copy_text == "6"
+    assert conv_unit_ans("0 years in months").title == "0 mo"
+    assert conv_unit_ans("-12 months in years").title == "-1 yr"
+    assert conv_unit_ans("1 YR -> MO").title == "12 mo"
+    assert conv_unit_ans("1 yr to yr").title == "1 yr"
+    assert conv_unit_ans("1 mo to mo").title == "1 mo"
+
+    // Conversions through other time units keep the 365-day year and 30-day month scales.
+    assert conv_unit_ans("1 year to days").title == "365 d"
+    assert conv_unit_ans("2 months to days").title == "60 d"
+}
