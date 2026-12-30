@@ -25,6 +25,7 @@
 #include <wchar.h>
 
 #include "switchblade_abi.h"
+#include "windows_win_core.h"
 
 // libs/ui/win/shell_win.c (the Windows WindowHost): queues a HostEvent for the Blood event loop.
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
@@ -1071,7 +1072,7 @@ static void wm_target_app(DWORD pid, HWND hwnd, char *out, size_t cap) {
 // monitors/targets and verify the exact wire coordinates without a real desktop.
 static size_t wm_encode_metrics(const WmMonitors *mons, DWORD pid, uint64_t wid,
                                 const RECT *target_frame, int fullscreen, int minimized,
-                                const char *app, char *out, size_t cap) {
+                                int resizable, const char *app, char *out, size_t cap) {
     if (!mons || mons->n <= 0 || !out || cap < 32u) return 0u;
     int primary = mons->primary_ix >= 0 ? mons->primary_ix : 0;
     if (primary >= mons->n) primary = 0;
@@ -1101,7 +1102,7 @@ static size_t wm_encode_metrics(const WmMonitors *mons, DWORD pid, uint64_t wid,
         double w = (double)(target_frame->right - target_frame->left);
         double h = (double)(target_frame->bottom - target_frame->top);
         if (w >= 1.0 && h >= 1.0) {
-            wm_put(&o, "TARGET\t%u\t%llu\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%d\t%s\n",
+            wm_put(&o, "TARGET\t%u\t%llu\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%d\t%s\t%d\n",
                    (unsigned)pid,
                    (unsigned long long)wid,
                    (double)target_frame->left,
@@ -1110,7 +1111,8 @@ static size_t wm_encode_metrics(const WmMonitors *mons, DWORD pid, uint64_t wid,
                    h,
                    fullscreen ? 1 : 0,
                    minimized ? 1 : 0,
-                   app ? app : "");
+                   app ? app : "",
+                   resizable ? 1 : 0);
         }
     }
     if (!o.ok || o.len == 0u) return 0u;
@@ -1140,12 +1142,13 @@ uint64_t switchblade_mac_window_metrics_read(uint64_t host, uint64_t scan, uint8
     }
 
     char out[WM_METRICS_MAX];
+    int resizable = have_target ? ((GetWindowLongPtrW(target, GWL_STYLE) & WS_THICKFRAME) != 0 ? 1 : 0) : 1;
     size_t len = wm_encode_metrics(
         &mons, pid, (uint64_t)(uintptr_t)target,
         have_target ? &fr : NULL,
         have_target ? wm_window_fullscreen(target) : 0,
         have_target ? (IsIconic(target) ? 1 : 0) : 0,
-        app, out, sizeof(out));
+        resizable, app, out, sizeof(out));
     if (len == 0u || len > (size_t)cap) return 0u;
     memcpy(buf, out, len);
     return (uint64_t)len;
@@ -1174,20 +1177,51 @@ typedef struct {
 static int wm_set_restored_frame(const WmFrameJob *job, int hung) {
     if (!job || !IsWindow(job->id.hwnd) || !wm_ident_alive(&job->id)) return 0;
     HWND hwnd = job->id.hwnd;
+    RECT target_vis = { (LONG)job->x, (LONG)job->y, (LONG)job->x + (LONG)job->w, (LONG)job->y + (LONG)job->h };
+    HMONITOR dst_mon = MonitorFromRect(&target_vis, MONITOR_DEFAULTTONEAREST);
+    RECT cur_vis = { 0, 0, 0, 0 };
+    int have_cur_vis = 0;
     RECT inset = { 0, 0, 0, 0 };
     if (!hung && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
-        (void)wm_query_visible_frame(hwnd, NULL, &inset);
+        have_cur_vis = wm_query_visible_frame(hwnd, &cur_vis, &inset);
         HMONITOR src_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        RECT target_vis = { (LONG)job->x, (LONG)job->y, (LONG)job->x + (LONG)job->w, (LONG)job->y + (LONG)job->h };
-        HMONITOR dst_mon = MonitorFromRect(&target_vis, MONITOR_DEFAULTTONEAREST);
         if (src_mon && dst_mon && src_mon != dst_mon) {
             inset = wm_scale_inset(inset, wm_monitor_scale(src_mon), wm_monitor_scale(dst_mon));
         }
     }
     LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     UINT flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-    if ((style & WS_THICKFRAME) == 0) flags |= SWP_NOSIZE;
-    RECT outer = wm_expand_by_inset(job->x, job->y, job->w, job->h, inset);
+    int32_t x = job->x;
+    int32_t y = job->y;
+    int32_t w = job->w;
+    int32_t h = job->h;
+    if ((style & WS_THICKFRAME) == 0) {
+        flags |= SWP_NOSIZE;
+        if (!have_cur_vis && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
+            RECT wr;
+            if (GetWindowRect(hwnd, &wr) && wr.right > wr.left && wr.bottom > wr.top) {
+                cur_vis = wr;
+                have_cur_vis = 1;
+            }
+        }
+        if (have_cur_vis && dst_mon) {
+            MONITORINFO mi;
+            memset(&mi, 0, sizeof(mi));
+            mi.cbSize = sizeof(mi);
+            if (GetMonitorInfoW(dst_mon, &mi)) {
+                RECT work = mi.rcWork;
+                if (work.right <= work.left || work.bottom <= work.top) work = mi.rcMonitor;
+                int32_t cur_w = (int32_t)(cur_vis.right - cur_vis.left);
+                int32_t cur_h = (int32_t)(cur_vis.bottom - cur_vis.top);
+                wm_clamp_fixed_origin(&x, &y, cur_w, cur_h,
+                                      (int32_t)work.left, (int32_t)work.top,
+                                      (int32_t)work.right, (int32_t)work.bottom);
+                w = cur_w;
+                h = cur_h;
+            }
+        }
+    }
+    RECT outer = wm_expand_by_inset(x, y, w, h, inset);
     return SetWindowPos(hwnd, NULL, (int)outer.left, (int)outer.top,
                         (int)(outer.right - outer.left), (int)(outer.bottom - outer.top),
                         flags) != 0;
