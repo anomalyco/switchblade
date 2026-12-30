@@ -117,3 +117,28 @@ static inline uint64_t wm_resolve_action_target(uint64_t op, uint64_t wid, uint3
     if (wm_action_allows_pid_fallback(op)) return fallback_wid;
     return 0u;
 }
+
+// Compute a full-monitor overlay's panel-origin coordinates and logical size (pt) for
+// blood_ui_set_panel_origin / ui_win_resolve_panel_origin: each monitor is anchored at its
+// physical rcMonitor.left/top and only its extents are scaled by 1/scale.
+static inline void wm_monitor_overlay_bounds(
+    WmWorkRect mon, float scale,
+    int32_t *origin_x, int32_t *origin_y,
+    uint32_t *w_pt, uint32_t *h_pt
+) {
+    double sc = (scale > 0.0f && scale < 100.0f) ? (double)scale : 1.0;
+    int64_t pw = (int64_t)mon.right - (int64_t)mon.left;
+    int64_t ph = (int64_t)mon.bottom - (int64_t)mon.top;
+    if (pw < 0) pw = 0;
+    if (ph < 0) ph = 0;
+    double dw = (double)pw / sc + 0.5;
+    double dh = (double)ph / sc + 0.5;
+    uint32_t w = dw >= (double)UINT32_MAX ? UINT32_MAX : (uint32_t)dw;
+    uint32_t h = dh >= (double)UINT32_MAX ? UINT32_MAX : (uint32_t)dh;
+    if (w < 16u) w = 16u;
+    if (h < 16u) h = 16u;
+    if (origin_x) *origin_x = mon.left;
+    if (origin_y) *origin_y = mon.top;
+    if (w_pt) *w_pt = w;
+    if (h_pt) *h_pt = h;
+}

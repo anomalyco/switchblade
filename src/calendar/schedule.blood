@@ -635,6 +635,7 @@ pub fn ScheduleState.rebuild_rows(mut sc: ScheduleState, query: str, now_s: i64,
     for i: u64 in 0..sc.events.len() {
         let ev = sc.events[i]
         if !ev.all_day && ev.end_s < now_s - 600 { continue }
+        if ev.all_day && sched_local_day(ev.end_s - 1, ev.end_tz(tz_offset_s)) < today_z { continue }
         let ok = if terms.len() == 0 {
             true
         } else {

@@ -70,7 +70,7 @@ static const struct wl_keyboard_listener kbd_l = {
 };
 
 static void wl_ptr_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
-    (void)p;(void)s; LinuxShell *sh = (LinuxShell *)d;
+    LinuxShell *sh = (LinuxShell *)d; if (sf) sb_sh_wl_cursor_set_default(sh, p, s);
     sh->wl_ptr_surf = sf;
     if (sf != sh->wl_surf) return;
     sh->ptr_x = wl_fixed_to_double(x); sh->ptr_y = wl_fixed_to_double(y);
@@ -137,7 +137,6 @@ static const struct wl_pointer_listener ptr_l = {
 #endif
 };
 
-
 static void wl_seat_caps(void *d, struct wl_seat *st, uint32_t caps) {
     LinuxShell *s = (LinuxShell *)d;
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !s->wl_kbd) {
@@ -153,6 +152,7 @@ static void wl_seat_caps(void *d, struct wl_seat *st, uint32_t caps) {
         s->wl_ptr = wl_seat_get_pointer(st);
         wl_pointer_add_listener(s->wl_ptr, &ptr_l, s);
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && s->wl_ptr) {
+        sb_sh_wl_cursor_release_ptr(s);
         if (wl_pointer_get_version(s->wl_ptr) >= WL_POINTER_RELEASE_SINCE_VERSION) wl_pointer_release(s->wl_ptr);
         else wl_pointer_destroy(s->wl_ptr);
         s->wl_ptr = NULL;
@@ -302,6 +302,7 @@ static void wayland_cleanup(LinuxShell *s) {
     sb_sh_wl_destroy_surface_exts(s);
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
     if (s->wl_kbd) { wl_keyboard_destroy(s->wl_kbd); s->wl_kbd = NULL; }
+    sb_sh_wl_cursor_release_ptr(s);
     if (s->wl_ptr) { wl_pointer_destroy(s->wl_ptr); s->wl_ptr = NULL; }
     sb_sh_wl_ime_destroy(s);
     if (s->wl_seat) { wl_seat_destroy(s->wl_seat); s->wl_seat = NULL; }

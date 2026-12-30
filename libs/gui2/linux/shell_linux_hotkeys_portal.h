@@ -100,6 +100,7 @@ typedef struct {
 } SbHkPortalEntry;
 
 typedef void (*SbHkPortalFireFn)(void *ctx, uint32_t id);
+typedef void (*SbHkPortalStatusFn)(void *ctx, uint32_t id, bool bound);
 
 typedef struct SbHkPortal {
     SbDBusApi        api;
@@ -117,8 +118,10 @@ typedef struct SbHkPortal {
     uint64_t         dirty_at_ns;
     uint32_t         n_desired;
     SbHkPortalEntry  desired[SB_HK_MAX_SLOTS];
-    SbHkPortalFireFn on_fire;
-    void            *on_fire_ctx;
+    SbHkPortalFireFn   on_fire;
+    void              *on_fire_ctx;
+    SbHkPortalStatusFn on_status;
+    void              *on_status_ctx;
 } SbHkPortal;
 
 static inline uint64_t sb_hk_portal_mono_ns(void) {
@@ -253,6 +256,9 @@ static inline void sb_hk_portal_close_session(const SbDBusApi *a, SbDBusConn *co
     *session_bound = false;
 }
 
+static inline bool sb_hk_portal_parse_shortcut_id(const char *sid, uint32_t *out_id);
+#include "shell_linux_hotkeys_portal_resp.h"
+
 static inline bool sb_hk_portal_create_session(const SbDBusApi *a, SbDBusConn *conn,
                                                uint32_t seq, char *req_path_out, size_t req_cap) {
     req_path_out[0] = '\0';
@@ -279,16 +285,7 @@ static inline bool sb_hk_portal_create_session(const SbDBusApi *a, SbDBusConn *c
         a->error_free(&err);
         return false;
     }
-    SbDBusMessageIter rit;
-    ok = false;
-    if (a->iter_init(rep, &rit) && a->iter_get_arg_type(&rit) == SB_DBUS_TYPE_OBJECT_PATH) {
-        const char *rp = NULL;
-        a->iter_get_basic(&rit, &rp);
-        if (rp && rp[0] && strlen(rp) < req_cap) {
-            snprintf(req_path_out, req_cap, "%s", rp);
-            ok = true;
-        }
-    }
+    ok = sb_hk_dbus_read_obj_path(a, rep, req_path_out, req_cap);
     a->msg_unref(rep);
     a->error_free(&err);
     return ok;
@@ -296,7 +293,9 @@ static inline bool sb_hk_portal_create_session(const SbDBusApi *a, SbDBusConn *c
 
 static inline bool sb_hk_portal_bind_shortcuts(const SbDBusApi *a, SbDBusConn *conn,
                                                const char *session_path, uint32_t seq,
-                                               const SbHkPortalEntry *entries, uint32_t count) {
+                                               const SbHkPortalEntry *entries, uint32_t count,
+                                               char *req_path_out, size_t req_cap) {
+    req_path_out[0] = '\0';
     SbDBusMsg *m = a->msg_new_method_call(
         SB_PORTAL_BUS_NAME, SB_PORTAL_OBJ_PATH, SB_PORTAL_GS_IFACE, "BindShortcuts");
     if (!m) return false;
@@ -338,7 +337,7 @@ static inline bool sb_hk_portal_bind_shortcuts(const SbDBusApi *a, SbDBusConn *c
     a->error_init(&err);
     SbDBusMsg *rep = a->conn_send_with_reply_and_block(conn, m, 2000, &err);
     a->msg_unref(m);
-    ok = (rep != NULL && !a->error_is_set(&err));
+    ok = (rep != NULL && !a->error_is_set(&err) && sb_hk_dbus_read_obj_path(a, rep, req_path_out, req_cap));
     if (rep) a->msg_unref(rep);
     a->error_free(&err);
     return ok;
@@ -354,15 +353,26 @@ static inline bool sb_hk_portal_parse_shortcut_id(const char *sid, uint32_t *out
 }
 
 static inline void sb_hk_portal_handle_msg(SbHkPortal *p, SbDBusMsg *msg,
-                                           char *pending_req, uint64_t *pending_deadline,
+                                           SbHkPortalPending *pend,
                                            char *session_path, size_t ses_cap,
-                                           bool *create_failed) {
+                                           bool *create_failed, bool *bind_failed) {
     const SbDBusApi *a = &p->api;
-    if (pending_req[0] && a->msg_is_signal(msg, SB_PORTAL_REQ_IFACE, "Response")) {
+    if (pend->bind_req[0] && a->msg_is_signal(msg, SB_PORTAL_REQ_IFACE, "Response")) {
         const char *path = a->msg_get_path(msg);
-        if (!path || strcmp(path, pending_req) != 0) return;
-        pending_req[0] = '\0';
-        *pending_deadline = 0u;
+        if (path && strcmp(path, pend->bind_req) == 0) {
+            pend->bind_req[0] = '\0';
+            uint32_t code = 2u;
+            bool summon_ok = sb_hk_portal_bind_resp_ok(a, msg, 1u, &code);
+            if (code != 0u) *bind_failed = true;
+            if (pend->bind_has_summon) sb_hk_portal_emit_status(p, pend->bind_gen, 1u, summon_ok);
+            return;
+        }
+    }
+    if (pend->create_req[0] && a->msg_is_signal(msg, SB_PORTAL_REQ_IFACE, "Response")) {
+        const char *path = a->msg_get_path(msg);
+        if (!path || strcmp(path, pend->create_req) != 0) return;
+        pend->create_req[0] = '\0';
+        pend->create_deadline = 0u;
         SbDBusMessageIter it, dict, entry, var;
         if (!a->iter_init(msg, &it) || a->iter_get_arg_type(&it) != SB_DBUS_TYPE_UINT32) {
             *create_failed = true;
@@ -424,12 +434,11 @@ static inline void sb_hk_portal_handle_msg(SbHkPortal *p, SbDBusMsg *msg,
 }
 
 static inline void sb_hk_portal_drain(SbHkPortal *p, SbDBusConn *conn,
-                                      char *pending_req, uint64_t *pending_deadline,
-                                      char *session_path, size_t ses_cap, bool *create_failed) {
+                                      SbHkPortalPending *pend, char *session_path, size_t ses_cap,
+                                      bool *create_failed, bool *bind_failed) {
     SbDBusMsg *msg = NULL;
     while ((msg = p->api.conn_pop_message(conn)) != NULL) {
-        sb_hk_portal_handle_msg(p, msg, pending_req, pending_deadline,
-                                session_path, ses_cap, create_failed);
+        sb_hk_portal_handle_msg(p, msg, pend, session_path, ses_cap, create_failed, bind_failed);
         p->api.msg_unref(msg);
     }
 }
@@ -476,16 +485,15 @@ static inline void *sb_hk_portal_thread(void *arg) {
     }
 
     char session_path[256] = { 0 };
-    char pending_req[256] = { 0 };
-    uint64_t pending_deadline = 0u;
+    SbHkPortalPending pend = { 0 };
     bool session_bound = false;
     uint64_t bound_gen = 0u;
     uint32_t seq = 1u;
 
     for (;;) {
-        bool create_failed = false;
-        sb_hk_portal_drain(p, conn, pending_req, &pending_deadline,
-                           session_path, sizeof(session_path), &create_failed);
+        bool create_failed = false, bind_failed = false;
+        sb_hk_portal_drain(p, conn, &pend, session_path, sizeof(session_path), &create_failed, &bind_failed);
+        if (bind_failed) sb_hk_portal_close_session(a, conn, session_path, &session_bound);
 
         SbHkPortalEntry snap[SB_HK_MAX_SLOTS];
         uint32_t snap_n = 0u;
@@ -504,46 +512,59 @@ static inline void *sb_hk_portal_thread(void *arg) {
         if (stop) break;
 
         uint64_t now = sb_hk_portal_mono_ns();
-        if (pending_req[0] && pending_deadline > 0u && now >= pending_deadline) {
-            pending_req[0] = '\0';
-            pending_deadline = 0u;
+        if (pend.create_req[0] && pend.create_deadline > 0u && now >= pend.create_deadline) {
+            pend.create_req[0] = '\0';
+            pend.create_deadline = 0u;
             create_failed = true;
         }
-        if (create_failed) {
+        if (create_failed && pend.create_gen == snap_gen) {
             bound_gen = snap_gen;
+            if (pend.create_has_summon) sb_hk_portal_emit_status(p, snap_gen, 1u, false);
         }
 
         int timeout_ms = -1;
-        if (snap_gen != bound_gen && !pending_req[0]) {
+        if (snap_gen != bound_gen && !pend.create_req[0]) {
             uint64_t ready_at = dirty_at + SB_HK_PORTAL_DEBOUNCE_NS;
             if (now < ready_at) {
                 timeout_ms = (int)((ready_at - now + 999999uLL) / 1000000uLL);
             } else if (snap_n == 0u) {
+                pend.bind_req[0] = '\0';
                 sb_hk_portal_close_session(a, conn, session_path, &session_bound);
                 bound_gen = snap_gen;
             } else {
+                bool has_summon = sb_hk_portal_has_summon(snap, snap_n);
                 // Several portal backends allow BindShortcuts once per session; recreate on rebind.
                 if (session_bound) {
+                    pend.bind_req[0] = '\0';
                     sb_hk_portal_close_session(a, conn, session_path, &session_bound);
                 }
                 if (!session_path[0]) {
-                    if (sb_hk_portal_create_session(a, conn, seq++, pending_req, sizeof(pending_req))) {
-                        pending_deadline = sb_hk_portal_mono_ns() + SB_HK_PORTAL_CREATE_TTL_NS;
+                    if (sb_hk_portal_create_session(a, conn, seq++, pend.create_req, sizeof(pend.create_req))) {
+                        pend.create_deadline = sb_hk_portal_mono_ns() + SB_HK_PORTAL_CREATE_TTL_NS;
+                        pend.create_gen = snap_gen;
+                        pend.create_has_summon = has_summon;
                         continue; // Drain any Response queued during the blocking call.
                     }
                     bound_gen = snap_gen;
+                    if (has_summon) sb_hk_portal_emit_status(p, snap_gen, 1u, false);
                 } else {
-                    if (sb_hk_portal_bind_shortcuts(a, conn, session_path, seq++, snap, snap_n)) {
+                    if (sb_hk_portal_bind_shortcuts(a, conn, session_path, seq++, snap, snap_n,
+                                                    pend.bind_req, sizeof(pend.bind_req))) {
                         session_bound = true;
+                        pend.bind_gen = snap_gen;
+                        pend.bind_has_summon = has_summon;
+                    } else {
+                        sb_hk_portal_close_session(a, conn, session_path, &session_bound);
+                        if (has_summon) sb_hk_portal_emit_status(p, snap_gen, 1u, false);
                     }
                     bound_gen = snap_gen;
                     continue;
                 }
             }
         }
-        if (pending_req[0] && pending_deadline > 0u) {
+        if (pend.create_req[0] && pend.create_deadline > 0u) {
             now = sb_hk_portal_mono_ns();
-            int rem = now < pending_deadline ? (int)((pending_deadline - now + 999999uLL) / 1000000uLL) : 0;
+            int rem = now < pend.create_deadline ? (int)((pend.create_deadline - now + 999999uLL) / 1000000uLL) : 0;
             if (timeout_ms < 0 || rem < timeout_ms) timeout_ms = rem;
         }
 
@@ -599,7 +620,8 @@ static inline void sb_hk_portal_destroy(SbHkPortal *p) {
 
 // Lazily create and probe the GlobalShortcuts portal. Returns true iff the portal is available.
 static inline bool sb_hk_portal_ensure(SbHotkeyMgr *mgr, const char *soname,
-                                       SbHkPortalFireFn on_fire, void *on_fire_ctx) {
+                                       SbHkPortalFireFn on_fire, void *on_fire_ctx,
+                                       SbHkPortalStatusFn on_status, void *on_status_ctx) {
     if (!mgr) return false;
     if (!mgr->portal) {
         if (!sb_hk_portal_has_bus_env()) return false;
@@ -609,6 +631,8 @@ static inline bool sb_hk_portal_ensure(SbHotkeyMgr *mgr, const char *soname,
         p->wake_w = -1;
         p->on_fire = on_fire;
         p->on_fire_ctx = on_fire_ctx;
+        p->on_status = on_status;
+        p->on_status_ctx = on_status_ctx;
         p->recording = mgr->recording;
         pthread_mutex_init(&p->mu, NULL);
         pthread_condattr_t ca;
@@ -675,14 +699,15 @@ static inline void sb_hk_portal_sync(SbHotkeyMgr *mgr) {
     sb_hk_portal_wake(p);
 }
 
-static inline bool sb_hk_portal_register(SbHotkeyMgr *mgr, const char *soname,
-                                         SbHkPortalFireFn on_fire, void *on_fire_ctx,
-                                         uint64_t id, uint64_t mac_kc, uint64_t mods_raw) {
+static inline bool sb_hk_portal_register_ex(SbHotkeyMgr *mgr, const char *soname,
+                                            SbHkPortalFireFn on_fire, void *on_fire_ctx,
+                                            SbHkPortalStatusFn on_status, void *on_status_ctx,
+                                            uint64_t id, uint64_t mac_kc, uint64_t mods_raw) {
     if (!mgr || id == 0u || id > UINT32_MAX) return false;
     uint32_t mods = (uint32_t)(mods_raw & SB_HK_MOD_MASK);
     char trig[96];
     if (!sb_hk_format_xdg_trigger(mac_kc, mods, trig, sizeof(trig))) return false;
-    if (!sb_hk_portal_ensure(mgr, soname, on_fire, on_fire_ctx)) return false;
+    if (!sb_hk_portal_ensure(mgr, soname, on_fire, on_fire_ctx, on_status, on_status_ctx)) return false;
 
     int slot_i = sb_hk_find_slot(mgr, (uint32_t)id);
     if (slot_i < 0) slot_i = sb_hk_free_slot(mgr);
@@ -695,6 +720,12 @@ static inline bool sb_hk_portal_register(SbHotkeyMgr *mgr, const char *soname,
     sl->mods = mods;
     sb_hk_portal_sync(mgr);
     return true;
+}
+
+static inline bool sb_hk_portal_register(SbHotkeyMgr *mgr, const char *soname,
+                                         SbHkPortalFireFn on_fire, void *on_fire_ctx,
+                                         uint64_t id, uint64_t mac_kc, uint64_t mods_raw) {
+    return sb_hk_portal_register_ex(mgr, soname, on_fire, on_fire_ctx, NULL, NULL, id, mac_kc, mods_raw);
 }
 
 static inline bool sb_hk_portal_unregister(SbHotkeyMgr *mgr, uint64_t id) {

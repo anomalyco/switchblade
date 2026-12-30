@@ -495,12 +495,42 @@ static bool sched_extract_meeting_url(const char *text, size_t len, char *dst, s
     return false;
 }
 
+static uint64_t sched_hash_byte(uint64_t h, uint8_t b) {
+    h ^= (uint64_t)b;
+    return h * 1099511628211ull;
+}
+
 static uint64_t sched_hash_add(uint64_t h, const char *s) {
     if (!s) return h;
     for (size_t i = 0u; s[i] != 0; i++) {
-        h ^= (uint64_t)(unsigned char)s[i];
-        h *= 1099511628211ull;
+        h = sched_hash_byte(h, (uint8_t)s[i]);
     }
+    return h;
+}
+
+// Mirrors switchblade_schedule_dedupe_key on macOS: collapse identical copies while keeping
+// simultaneous same-title meetings with distinct links, rooms, notes, or all-day flags.
+// URL, location, and notes stay case-sensitive for link tokens; NUL separates every field.
+static uint64_t sched_dedupe_hash(int64_t start_s, int64_t end_s, bool all_day,
+                                  const char *title, const char *url,
+                                  const char *location, const char *notes) {
+    uint64_t h = 1469598103934665603ull;
+    h ^= (uint64_t)start_s;
+    h *= 1099511628211ull;
+    h ^= (uint64_t)end_s;
+    h *= 1099511628211ull;
+    h = sched_hash_byte(h, all_day ? 1u : 0u);
+    if (title) {
+        for (size_t i = 0u; title[i] != 0; i++) {
+            h = sched_hash_byte(h, sched_ascii_lower((uint8_t)title[i]));
+        }
+    }
+    h = sched_hash_byte(h, 0u);
+    h = sched_hash_add(h, url);
+    h = sched_hash_byte(h, 0u);
+    h = sched_hash_add(h, location);
+    h = sched_hash_byte(h, 0u);
+    h = sched_hash_add(h, notes);
     return h;
 }
 
@@ -729,6 +759,14 @@ static char *sched_fetch_outlook(uint64_t days, bool allow_launch, size_t *out_l
     time_t now_t = time(NULL);
     int64_t now = (int64_t)now_t;
     int64_t horizon = now + (int64_t)clamped_days * 86400ll;
+    SYSTEMTIME today_st;
+    GetLocalTime(&today_st);
+    today_st.wHour = 0;
+    today_st.wMinute = 0;
+    today_st.wSecond = 0;
+    today_st.wMilliseconds = 0;
+    int64_t today_tz = 0;
+    int64_t today_start_s = sched_local_epoch(&today_st, &today_tz);
     uint64_t seen[SCHED_MAX_EVENTS];
     size_t seen_count = 0u;
     uint64_t count = 0u;
@@ -776,7 +814,8 @@ static char *sched_fetch_outlook(uint64_t days, bool allow_launch, size_t *out_l
                 end_tz = start_tz;
             }
         }
-        if (!keep || end_s < now - 86400ll) {
+        if (!keep || end_s < now - 86400ll ||
+            (all_day && today_start_s >= 0 && end_s <= today_start_s)) {
             sched_release(item);
             item = next;
             continue;
@@ -829,12 +868,7 @@ static char *sched_fetch_outlook(uint64_t days, bool allow_launch, size_t *out_l
             memcpy(title, "(Untitled)", 11u);
         }
 
-        uint64_t hash = 1469598103934665603ull;
-        hash ^= (uint64_t)start_s;
-        hash *= 1099511628211ull;
-        hash ^= (uint64_t)end_s;
-        hash *= 1099511628211ull;
-        hash = sched_hash_add(hash, title);
+        uint64_t hash = sched_dedupe_hash(start_s, end_s, all_day, title, url, location, notes);
         bool duplicate = false;
         for (size_t i = 0u; i < seen_count; i++) {
             if (seen[i] == hash) {
