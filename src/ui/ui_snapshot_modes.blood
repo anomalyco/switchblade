@@ -314,14 +314,16 @@ priv fn ui_emit_mode_elements(
         }
         ViewMode.Audio => {
             let a = st.live.audio
-            let hit = audio_volume_hit_rect()
-            els.push(UiElement {
-                ref_id: "audio:volume_track", role: UiRole.Slider, label: "Volume",
-                value: if a.has_volume { "${a.volume_pct}%" } else { "Fixed" },
-                subtitle: if a.muted { "Muted" } else { "" },
-                rect: hit, hovered: a.has_volume && view_hovered(vs, hit),
-                disabled: !a.has_volume, interactive_override: .Some(a.has_volume),
-            })
+            if a.loaded && a.error.len() == 0 {
+                let hit = audio_volume_hit_rect()
+                els.push(UiElement {
+                    ref_id: "audio:volume_track", role: UiRole.Slider, label: "Volume",
+                    value: if a.has_volume { "${a.volume_pct}%" } else { "Fixed" },
+                    subtitle: if a.muted { "Muted" } else { "" },
+                    rect: hit, hovered: a.has_volume && view_hovered(vs, hit),
+                    disabled: !a.has_volume, interactive_override: .Some(a.has_volume),
+                })
+            }
             let lv = audio_viewport(st.live.audio, st.query)
             ui_emit_sections(lv, st.scroll_y, mut els)
             for i: u64 in 0..st.live.audio.filtered.len() {

@@ -654,6 +654,20 @@ static void test_audio_read(const char *root) {
     CHECK(count_lines(logp) == 2);
     unsetenv("SB_SRC_HANG");
 
+    // #1453: missing pactl reports an explicit ERROR row (not empty/loading) and rejects writes.
+    char nobin[256];
+    snprintf(nobin, sizeof(nobin), "%s/anobin", root);
+    CHECK(mkdir(nobin, 0700) == 0);
+    setenv("PATH", nobin, 1);
+    n = switchblade_mac_audio_read(buf, sizeof(buf));
+    CHECK(n > 0 && n < sizeof(buf));
+    buf[n] = 0;
+    CHECK(strcmp((char *)buf, "ERROR\tInstall pactl to control audio\n") == 0);
+    CHECK(switchblade_mac_audio_set_volume(50) == 0u);
+    CHECK(switchblade_mac_audio_set_mute(1) == 0u);
+    CHECK(switchblade_mac_audio_set_default(1, 0) == 0u);
+    setenv("PATH", bin, 1);
+
     printf("PASS test_audio_read\n");
 }
 

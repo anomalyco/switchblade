@@ -494,7 +494,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                 }
             }
             ViewMode.Audio => {
-                if st.live.audio.has_volume && hit_test_rect(audio_volume_hit_rect(), 0.0, px, py) {
+                if st.live.audio.loaded && st.live.audio.has_volume && hit_test_rect(audio_volume_hit_rect(), 0.0, px, py) {
                     let f = audio_volume_fraction(px)
                     vs.audio_scrub = .Some(AudioScrub { fraction: f })
                     app_audio_set_volume(mut st, host, audio_scrub_pct(f), now_ns)
