@@ -411,6 +411,7 @@ static inline void sb_sh_wl_setup_surface_scale(LinuxShell *s, int32_t *out_lw, 
 static inline void sb_sh_wl_destroy_surface_exts(LinuxShell *s) {
     sb_sh_wl_ime_on_hide(s);
     if (s->wl_ptr_surf && s->wl_ptr_surf == s->wl_surf) s->wl_ptr_surf = NULL;
+    s->wl_ptr_down = false;
     if (s->wl_layer_surf) { sb_zwlr_layer_surface_v1_destroy(s->wl_layer_surf); s->wl_layer_surf = NULL; }
     if (s->wl_frac_scale) { sb_wp_fractional_scale_v1_destroy(s->wl_frac_scale); s->wl_frac_scale = NULL; }
     if (s->wl_viewport) { sb_wp_viewport_destroy(s->wl_viewport); s->wl_viewport = NULL; }

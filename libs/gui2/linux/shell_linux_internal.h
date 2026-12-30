@@ -133,6 +133,7 @@ typedef struct LinuxShell {
     struct xkb_state         *xkb_st;
     struct xkb_compose_state *xkb_compose_st;
     double                ptr_x, ptr_y;
+    bool                  wl_ptr_down;
     SbWlScrollFrame       wl_scroll;
     int32_t               wl_out_scale;
     int32_t               wl_bounds_w, wl_bounds_h;
@@ -154,6 +155,8 @@ typedef struct LinuxShell {
     uint8_t           xcb_randr_event_base;
     uint8_t           xcb_xkb_group;
     SbXcbKeyRepeat    xcb_rep;
+    SbXcbKeyRepeat    xcb_hk_rep;
+    uint8_t           xcb_hk_grab_kc;
     uint16_t          xcb_xkb_rules_len;
     char              xcb_xkb_rules_cache[512];
 
