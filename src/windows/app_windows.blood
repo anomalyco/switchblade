@@ -42,6 +42,23 @@ priv fn windows_selected_win(w: WindowsState) -> Option<OpenWindow> {
     Option<OpenWindow>.None
 }
 
+/// True when live Close and Quit wait for a fresh `WINS_V1` snapshot from the native worker.
+priv fn windows_confirms_async(st: LauncherState) -> bool {
+    st.is_live() && (st.platform.is_windows() || st.platform.is_macos())
+}
+
+/// Refresh a resumed live Switch Window view so windows closed while hidden are dropped promptly.
+priv fn app_windows_resume(mut st: LauncherState, host: HostHandle, now_s: i64) needs { AppServices } {
+    let prev_sel = windows_selected_win(st.live.windows)
+    windows_refresh(mut st.live.windows, host, st.run_mode(), st.query, now_s)
+    if st.overlay.actions.open
+        && !windows_same_action_target(prev_sel, windows_selected_win(st.live.windows), st.platform.is_macos()) {
+        app_close_stale_actions(mut st, host)
+    }
+    st.selected = st.live.windows.selected
+    st.scroll_y = windows_list_viewport(st.live.windows.filtered.len()).reveal(st.scroll_y, st.selected)
+}
+
 /// Apply a finished `MENU_WINDOWS_READY` pass; honours deferred Cmd+Tab steps and ultra-fast
 /// tap-and-release commits that arrived before the first enumeration completed.
 priv fn app_windows_on_ready(mut st: LauncherState, host: HostHandle, now_s: i64) needs { AppServices, std.sys.Clock } {
@@ -53,9 +70,10 @@ priv fn app_windows_on_ready(mut st: LauncherState, host: HostHandle, now_s: i64
         st.live.windows.pending_action = PendingWindowAction.None
         return ()
     }
-    let prev_sel_wid: u64 = match windows_selected_win(st.live.windows) {
-        .Some(win) => win.wid
-        .None => 0
+    let prev_sel = windows_selected_win(st.live.windows)
+    let (prev_sel_wid, prev_sel_pid): (u64, u64) = match prev_sel {
+        .Some(win) => (win.wid, win.pid)
+        .None => (0, 0)
     }
     let parsed = windows_parse_tsv(raw)
     st.live.windows.items = parsed
@@ -73,7 +91,8 @@ priv fn app_windows_on_ready(mut st: LauncherState, host: HostHandle, now_s: i64
     } else if prev_sel_wid != 0 && cnt > 0 {
         // Keep the user's highlighted window selected across background refresh if still present.
         let kept = for i: u64 in 0..cnt {
-            if st.live.windows.items[st.live.windows.filtered[i]].wid == prev_sel_wid { break Option<u64>.Some(i) }
+            let it = st.live.windows.items[st.live.windows.filtered[i]]
+            if it.wid == prev_sel_wid && it.pid == prev_sel_pid { break Option<u64>.Some(i) }
         } else { Option<u64>.None }
         st.live.windows.selected = match kept {
             .Some(i) => i
@@ -85,6 +104,10 @@ priv fn app_windows_on_ready(mut st: LauncherState, host: HostHandle, now_s: i64
     let pending = st.live.windows.pending_action.clone()
     st.live.windows.pending_action = PendingWindowAction.None
     if st.mode is ViewMode.Windows {
+        if st.overlay.actions.open
+            && !windows_same_action_target(prev_sel, windows_selected_win(st.live.windows), st.platform.is_macos()) {
+            app_close_stale_actions(mut st, host)
+        }
         if windows_pending_action_toast(pending, st.live.windows.items) is .Some(msg) {
             app_set_toast(mut st, msg, std.sys.Clock.now())
         }
@@ -235,13 +258,14 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
             }
             RowActionKind.WinPairCurrent => app_windows_pair_with_current(mut st, host, win, now_ns)
             RowActionKind.WinClose => {
+                let async_confirm = windows_confirms_async(st)
                 if !host_window_close(host, win.wid, win.pid) {
                     app_set_toast(mut st, "Couldn't close window", now_ns)
-                    if st.is_live() && st.platform.is_windows() {
+                    if async_confirm {
                         let _ = host_windows_request(host)
                     }
-                } else if st.is_live() && st.platform.is_windows() {
-                    // WM_CLOSE is asynchronous and may be declined; wait for the worker's snapshot.
+                } else if async_confirm {
+                    // Close is asynchronous and may be declined; wait for the worker's snapshot.
                     st.live.windows.pending_action = PendingWindowAction.Close { wid: win.wid, pid: win.pid }
                     app_set_toast(mut st, "Closing window…", now_ns)
                 } else {
@@ -257,7 +281,7 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
             RowActionKind.WinMinimize => {
                 if !host_window_minimize(host, win.wid, win.pid) {
                     app_set_toast(mut st, "Couldn't update window", now_ns)
-                    if st.is_live() && st.platform.is_windows() {
+                    if windows_confirms_async(st) {
                         let _ = host_windows_request(host)
                     }
                 } else {
@@ -268,8 +292,8 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
             RowActionKind.WinQuitApp => {
                 if !host_window_quit_app(host, win.pid) {
                     app_set_toast(mut st, "Couldn't quit ${win.app}", now_ns)
-                } else if st.is_live() && st.platform.is_windows() {
-                    // WM_CLOSE is asynchronous and may be declined; wait for the worker's snapshot.
+                } else if windows_confirms_async(st) {
+                    // Quit is asynchronous and may be declined; wait for the worker's snapshot.
                     st.live.windows.pending_action = PendingWindowAction.Quit { pid: win.pid, app: win.app.clone() }
                     app_set_toast(mut st, "Quitting ${win.app}…", now_ns)
                 } else {
