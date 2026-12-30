@@ -272,6 +272,8 @@ pub struct ChatCodeFence {
 
 pub struct ChatState {
     pub gen: u64 = 1
+    /// True when an existing `chat-gen.txt` could not be read (blocks overwriting it).
+    pub gen_read_failed: bool = false
     pub session_created: bool = false
     pub adopted_sid: str = ""
     pub adopted_title: str = ""

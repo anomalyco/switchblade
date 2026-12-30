@@ -134,23 +134,107 @@ test "default ignored password managers pre-seed, omit I rows until edited, and 
     assert OverrideStore.encode_tsv(empty_back) == empty_tsv
 }
 
-test "Windows clipboard defaults use executable source stems, not macOS bundle IDs" {
+test "default ignored password managers match each platform's source identifiers and stay under cap" {
+    let win = default_clip_ignored_apps_for(Platform.Windows)
+    let lin = default_clip_ignored_apps_for(Platform.Linux)
+    let mac = default_clip_ignored_apps_for(Platform.MacOS)
+    for list in [win.clone(), lin.clone(), mac.clone()] {
+        assert list.len() >= 8 && list.len() < 64
+        let seen: Map<str, bool> = Map.new()
+        for raw in list {
+            let low = std.text.lower(raw)
+            assert !seen.contains(low)
+            seen.insert(low, true)
+        }
+    }
+
+    for id in ["1password", "keepassxc", "bitwarden", "deadbolt", "stickypassword", "sticky_password", "protonpass", "nordpass", "buttercup", "pass"] {
+        assert win.contains(id)
+    }
+    assert !win.contains("com.1password.1password")
+
+    for id in [
+        "1password", "bitwarden", "com.bitwarden.desktop", "keepassxc", "org.keepassxc.keepassxc",
+        "deadbolt", "anomaly.deadbolt", "ly.anoma.deadbolt", "com.anomaly.deadbolt", "com.kitlangton.deadbolt",
+        "protonpass", "proton-pass", "me.proton.pass", "enpass", "dashlane", "lastpass",
+        "nordpass", "keeper", "keepersecurity", "roboform", "stickypassword", "sticky_password",
+        "passwords", "buttercup", "pass", "org.gnome.world.secrets", "seahorse", "kwalletmanager",
+    ] {
+        assert lin.contains(id)
+    }
+    assert !lin.contains("com.apple.Passwords") && !lin.contains("com.apple.keychainaccess")
+
+    for id in [
+        "com.1password.1password", "com.agilebits.onepassword7",
+        "anomaly.deadbolt", "ly.anoma.deadbolt", "com.anomaly.deadbolt", "com.kitlangton.deadbolt",
+        "com.apple.Passwords", "com.apple.keychainaccess",
+        "com.bitwarden.desktop", "org.keepassxc.keepassxc",
+        "me.proton.pass.electron", "in.sinew.Enpass-Desktop.App",
+        "com.dashlane.Dashlane", "com.lastpass.lastpassmacdesktop",
+        "com.keepersecurity.passwordmanager", "com.nordsec.nordpass",
+        "com.SiberSystems.RoboForm", "pw.buttercup.desktop",
+    ] {
+        assert mac.contains(id)
+    }
+
+    let o = OverrideStore.new()
     if std.os.windows() {
-        assert default_clip_ignored_apps().contains("1password")
-        assert default_clip_ignored_apps().contains("keepassxc")
-        assert default_clip_ignored_apps().contains("bitwarden")
-        assert default_clip_ignored_apps().contains("deadbolt")
-        assert default_clip_ignored_apps().contains("stickypassword")
-        assert default_clip_ignored_apps().contains("sticky_password")
-        assert !default_clip_ignored_apps().contains("com.1password.1password")
-        let o = OverrideStore.new()
         assert clip_should_skip_source(o, "C:\\Program Files\\1Password\\1Password.exe", "1password")
         assert clip_should_skip_source(o, "", "Bitwarden")
         assert clip_should_skip_source(o, "deadbolt.exe", "deadbolt")
         assert clip_should_skip_source(o, "sticky_password.exe", "sticky_password")
+    } else if std.os.linux() {
+        assert clip_should_skip_source(o, "org.keepassxc.KeePassXC", "KeePassXC")
+        assert clip_should_skip_source(o, "anomaly.deadbolt", "Deadbolt")
+        assert clip_should_skip_source(o, "ly.anoma.deadbolt", "Deadbolt")
+        assert clip_should_skip_source(o, "pass", "pass")
+        assert !clip_should_skip_source(o, "compass", "Compass")
+        assert !clip_should_skip_source(o, "passport", "Passport")
     } else {
-        assert default_clip_ignored_apps().contains("com.1password.1password")
-        assert default_clip_ignored_apps().contains("org.keepassxc.keepassxc")
+        assert clip_should_skip_source(o, "anomaly.deadbolt", "Deadbolt")
+        assert clip_should_skip_source(o, "ly.anoma.deadbolt", "Deadbolt")
+        assert clip_should_skip_source(o, "com.1password.1password", "1Password")
+    }
+}
+
+test "native password-manager deny lists stay aligned across macOS, Linux, and Windows" {
+    provide { std.sys.Host } {
+        let mac_ax: str = std.sys.Fs.read_text("libs/switchblade_host/mac/desktop_ax_mac.m")?
+        assert mac_ax.contains("return g2_is_password_manager_app_id(bid);")
+        let mac_util: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_mac_util.h")?
+        for needle in [
+            "\"anomaly.deadbolt\"", "\"ly.anoma.deadbolt\"",
+            "\"com.anomaly.deadbolt\"", "\"com.kitlangton.deadbolt\"",
+            "\"com.1password.\"", "\"com.agilebits.\"", "\"com.bitwarden.\"", "\"org.keepassxc.\"",
+            "\"com.apple.Passwords\"", "\"com.apple.keychainaccess\"",
+            "\"me.proton.pass\"", "\"in.sinew.Enpass\"", "\"com.dashlane.\"", "\"com.lastpass.\"",
+            "\"com.keepersecurity.\"", "\"com.nordpass.\"", "\"com.nordsec.nordpass\"",
+            "\"com.SiberSystems.RoboForm\"", "\"pw.buttercup.desktop\"",
+        ] {
+            assert mac_util.contains(needle)
+        }
+
+        let lin_sel: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_selection.h")?
+        for needle in [
+            "\"anomaly.deadbolt\"", "\"anomaly.deadbolt.\"",
+            "\"ly.anoma.deadbolt\"", "\"ly.anoma.deadbolt.\"",
+            "\"com.anomaly.deadbolt\"", "\"com.kitlangton.deadbolt\"",
+            "\"deadbolt\"", "\"1password\"", "\"bitwarden\"", "\"keepassxc\"",
+            "\"protonpass\"", "\"enpass\"", "\"dashlane\"", "\"lastpass\"",
+            "\"nordpass\"", "\"com.nordsec.nordpass\"", "\"keeper\"", "\"keepersecurity\"",
+            "\"roboform\"", "\"stickypassword\"", "\"sticky_password\"",
+            "\"passwords\"", "\"buttercup\"", "\"pass\"",
+        ] {
+            assert lin_sel.contains(needle)
+        }
+
+        let win_clip: str = std.sys.Fs.read_text("libs/switchblade_host/win/clip_win.c")?
+        let win_snip: str = std.sys.Fs.read_text("libs/switchblade_host/win/snippets_win_core.h")?
+        for stem in default_clip_ignored_apps_for(Platform.Windows) {
+            let exe = "\"$stem.exe\""
+            assert win_clip.contains(exe)
+            assert win_snip.contains(exe)
+        }
     }
 }
 

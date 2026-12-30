@@ -269,12 +269,12 @@ test "calculator history persists 0600 in an isolated home and reloads identical
         defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
         let iso_home = resolve_store_home("/Users/demo", tmp)
         let h = CalcHistory.demo(1_795_608_000)
-        provide { switchblade_host.DesktopHost, Store.Live } { save_calc_history_tsv(iso_home, CalcHistory.encode_tsv(h)) }
+        provide { switchblade_host.DesktopHost, Store.Live } { assert save_calc_history(iso_home, h) }
         let path = host_data_path(iso_home, "calc-history.tsv")
         let stat = std.sys.Fs.lstat(path)?
         assert stat.kind is std.sys.FileKind.File
         if !std.os.windows() { assert (stat.mode & 511u16) == 384u16 }
-        let loaded = CalcHistory.decode_tsv(load_calc_history_tsv(iso_home))
+        let loaded = load_calc_history(iso_home)
         assert loaded.items.len() == 6 && loaded.items[0].copy_text == "45567.13"
     }
 }

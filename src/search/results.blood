@@ -20,6 +20,8 @@ pub enum DisplayRowKind {
     Timer,
     BrowserTab,
     Bookmark,
+    SshHost,
+    RecentProject,
     Quicklink,
     Process,
     Command,
@@ -641,7 +643,7 @@ priv fn row_can_pin(row: DisplayRow) -> bool {
         DisplayRowKind.App => row.app_lifecycle is .None
         DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY
         DisplayRowKind.Entry | DisplayRowKind.Quicklink | DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Pane => true
-        DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
+        DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.SshHost | DisplayRowKind.RecentProject | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
     }
 }
 
@@ -681,6 +683,8 @@ priv fn build_actions_for_row(
         DisplayRowKind.Timer => build_timer_root_actions(row.answer_from)
         DisplayRowKind.BrowserTab => build_tab_root_actions()
         DisplayRowKind.Bookmark => build_bookmark_actions()
+        DisplayRowKind.SshHost => build_ssh_host_actions()
+        DisplayRowKind.RecentProject => build_recent_project_actions(row.run_label)
         DisplayRowKind.Quicklink => build_quicklink_actions(row.quicklink_takes_arg)
         DisplayRowKind.Process => build_process_port_actions(row.proc_port)
         DisplayRowKind.Emoji => build_emoji_actions()
@@ -744,7 +748,8 @@ priv fn row_primary_label(row: DisplayRow) -> str {
         DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Color | DisplayRowKind.DateTime => "Copy"
         DisplayRowKind.Dictionary => if row.answer_from.len() == 0 { "Define" } else { "Open" }
         DisplayRowKind.Timer => if row.answer_from == "Alarm" || row.answer_from == "Reminder" { "Set" } else { "Start" }
-        DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark => "Open"
+        DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.RecentProject => "Open"
+        DisplayRowKind.SshHost => "Connect"
         DisplayRowKind.Emoji => "Paste"
         DisplayRowKind.Quicklink => if row.quicklink_takes_arg { "Focus" } else { "Open" }
         DisplayRowKind.Process => "Quit"

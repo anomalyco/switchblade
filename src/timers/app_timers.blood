@@ -5,13 +5,17 @@ namespace switchblade
 /// Read `~/.local/share/switchblade/timers.tsv`. A timer that expired while Switchblade was closed comes back
 /// Done and already notified, so reopening never fires stale alerts.
 priv fn timers_load_from_disk(home: str, now_s: i64) -> TimersState needs { std.sys.Fs } {
-    if home.len() == 0 { return TimersState.new() }
-    let raw: str = std.sys.Fs.read_text(host_data_path(home, "timers.tsv")) ?? ""
-    if raw.len() == 0 { TimersState.new() } else { TimersState.decode_tsv(raw, now_s) }
+    match host_read_data(home, "timers.tsv") {
+        ConfigRead.Missing => TimersState.new()
+        ConfigRead.Text { text } => if text.len() == 0 { TimersState.new() } else { TimersState.decode_tsv(text, now_s) }
+        ConfigRead.Failed => TimersState { read_failed: true }
+    }
 }
 
 /// Write the timers atomically with 0600 permissions to `~/.local/share/switchblade/timers.tsv`.
+/// Refuses to overwrite an existing `timers.tsv` that failed to read.
 priv fn timers_save_to_disk(home: str, timers: TimersState) needs { Store } {
+    if timers.read_failed { return () }
     let _ = host_write_private_data(home, "timers.tsv", TimersState.encode_tsv(timers))
 }
 /// What one timer row offers in the ⌘K popover. Phase 2 maps each kind onto a `RowActionKind`.

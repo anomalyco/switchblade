@@ -9,7 +9,8 @@ priv fn primary_action_for_row(row: DisplayRow, cmd_mod: bool) -> RowActionKind 
         DisplayRowKind.Calc | DisplayRowKind.Convert => if cmd_mod { RowActionKind.PasteClip } else { RowActionKind.CopyResult }
         DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Emoji => RowActionKind.CopyResult
         DisplayRowKind.Stock => if cmd_mod { RowActionKind.OpenUrl } else if row.copy_text.len() == 0 { RowActionKind.RefreshQuote } else { RowActionKind.CopyResult }
-        DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Contact => RowActionKind.Open
+        DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.SshHost | DisplayRowKind.Contact => RowActionKind.Open
+        DisplayRowKind.RecentProject => if cmd_mod { RowActionKind.RevealInFinder } else { RowActionKind.Open }
         DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.Pane => RowActionKind.OpenUrl
         DisplayRowKind.Process => if cmd_mod { RowActionKind.KillForce } else { RowActionKind.KillTerm }
         DisplayRowKind.Command => RowActionKind.RunCommand
@@ -541,7 +542,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
 
 priv fn app_apply_glass_preset(mut st: LauncherState, host: HostHandle, g: GlassConfig) needs { AppServices } {
     st.panel.glass = g
-    save_glass_config(st.home, st.panel.glass)
+    let _ = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
     host_sync_glass(host, st.panel.glass, st.panel.glass_slots)
     app_clear_toast(mut st)
     st.dirty = true
@@ -560,10 +561,10 @@ priv fn app_sync_appearance(mut st: LauncherState, host: HostHandle) needs { Pan
 }
 
 priv fn app_persist_glass_slot(mut st: LauncherState, host: HostHandle, slot_num: u64, now_ns: u64) needs { AppServices } {
-    save_glass_slot(st.home, slot_num, st.panel.glass)
-    save_glass_config(st.home, st.panel.glass)
+    let slot_ok = save_glass_slot(st.home, st.panel.glass_slots, slot_num, st.panel.glass)
+    let cfg_ok = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
     host_sync_glass(host, st.panel.glass, st.panel.glass_slots)
-    app_set_toast(mut st, "Saved to Custom $slot_num", now_ns)
+    app_set_toast(mut st, if slot_ok && cfg_ok { "Saved to Custom $slot_num" } else { "Couldn't save Custom $slot_num" }, now_ns)
 }
 
 priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
@@ -684,6 +685,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
         HostMenuEvent.DictReady => app_dict_on_ready(mut st, mut vs, host)
         HostMenuEvent.HttpReady => app_http_on_ready(mut st, mut vs, host, now_ns)
         HostMenuEvent.FilesDropped => app_chat_handle_dropped_files(mut st, mut vs, host, Clipboard.read_dropped_files(host), now_ns)
+        HostMenuEvent.ScreenCaptureReady => app_chat_finish_screen_capture(mut st, mut vs, host, host_screen_capture_read(host), now_ns)
         HostMenuEvent.TabsReady => {
             app_apply_tabs_ready(mut st, host, host_tabs_read(host), now_epoch_s())
         }

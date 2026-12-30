@@ -225,7 +225,7 @@ priv fn ctl_config_mutate_one_live(mut st: LauncherState, host: HostHandle, idx:
             let next_json = config_value_json(id, after_snap)
             let changed = next_json != prev_json
             if changed {
-                if st.is_live() && !host_write_config_text(st.home, "glass.tsv", GlassConfig.encode_tsv(next_g)) {
+                if st.is_live() && !save_glass_config(st.home, st.panel.glass_slots, next_g) {
                     return ctl_err_json("failed to persist glass config")
                 }
                 st.panel.glass = next_g
@@ -296,7 +296,7 @@ priv fn ctl_config_mutate_one_live(mut st: LauncherState, host: HostHandle, idx:
                 }
             }
             if st.is_live() && next_tsv != prev_tsv {
-                if !host_write_config_text(st.home, "overrides.tsv", next_tsv) {
+                if !try_save_override_store(st.home, next_ov) {
                     if summon_applied {
                         app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
                     }
@@ -335,14 +335,14 @@ priv fn ctl_config_reset_all_live(mut st: LauncherState, host: HostHandle, now_n
         }
     }
     let wrote_ov = st.is_live() && next_ov_tsv != prev_ov_tsv
-    if wrote_ov && !host_write_config_text(st.home, "overrides.tsv", next_ov_tsv) {
+    if wrote_ov && !try_save_override_store(st.home, next_ov) {
         if summon_changed {
             app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
         }
         return ctl_err_json("failed to persist overrides")
     }
     if st.is_live() && glass_changed {
-        if !host_write_config_text(st.home, "glass.tsv", GlassConfig.encode_tsv(next_g)) {
+        if !save_glass_config(st.home, st.panel.glass_slots, next_g) {
             if wrote_ov {
                 let _ = host_write_config_text(st.home, "overrides.tsv", prev_ov_tsv)
             }
@@ -592,6 +592,9 @@ priv fn ctl_config_reset_all_offline(home: str, platform: Platform) -> str needs
         return ctl_err_json("failed to persist overrides (file changed or unreadable)")
     }
     if glass_changed && !save_config_if_unchanged(home, "glass.tsv", g_expected, GlassConfig.encode_tsv(next_g)) {
+        if ov_need_write && ov_expected is .Some(prev_raw) {
+            let _ = save_config_if_unchanged(home, "overrides.tsv", .Some(next_ov_tsv), prev_raw)
+        }
         return ctl_err_json("failed to persist glass config (file changed or unreadable)")
     }
     let names: Vec<str> = []

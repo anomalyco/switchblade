@@ -38,7 +38,7 @@ test "a flat GIF library loads, imports with unique names and never gets an inde
 }
 
 test "a repo-style GIF library reads gifs.tsv tags and appends a row for each import" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, switchblade_host.DesktopHost, Store.Live } {
         let tmp = "${std.sys.temp_dir()}/sb-gif-repo-${std.sys.Process.pid()}"
         defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
         let home = resolve_store_home("/Users/demo", tmp)
@@ -358,7 +358,7 @@ test "Reload Library keeps the selected GIF in range after files are removed" {
 }
 
 test "GIF CLI accepts existing relative video paths and keeps bare panel queries as searches" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Store.None } {
         let pid = std.sys.Process.pid()
         let bare = ".sb-gif-rel-$pid.mp4"
         let spaced = ".sb-gif rel $pid.mp4"
