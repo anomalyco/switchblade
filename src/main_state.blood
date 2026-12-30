@@ -7,6 +7,7 @@ pub struct HostRuntimeState {
     pub pending_paste: PendingPaste = PendingPaste {}
     pub user_home: str = ""
     pub xdg_config_home: str = ""
+    pub xdg_state_home: str = ""
     pub moz_legacy_home: bool = false
     pub custom_roots: Vec<str> = []
     pub win_env: WinEnv = WinEnv {}
@@ -35,6 +36,7 @@ pub struct PanelSessionState {
     pub glass: GlassConfig = GlassConfig {}
     pub system_dark: bool = true
     pub glass_slots: GlassSlots = GlassSlots.new()
+    pub custom_theme: CustomTheme = CustomTheme {}
     pub knobs_open: bool = false
     pub cmd_held: bool = false
     /// When ⌘ alone went down (0 while released); the ⌘1..⌘9 badges wait CMD_BADGE_DELAY_NS past it.

@@ -542,7 +542,7 @@ priv fn app_sync_appearance(mut st: LauncherState, host: HostHandle) needs { Pan
     if st.panel.glass_slots.theme == theme { return () }
     st.panel.glass_slots.theme = theme
     st.panel.glass = glass_refresh_builtin(st.panel.glass, theme)
-    host_sync_glass(host, st.panel.glass, st.panel.glass_slots)
+    host_sync_glass(host, st.panel.custom_theme.apply_glass(st.panel.glass), st.panel.glass_slots)
     st.dirty = true
 }
 
