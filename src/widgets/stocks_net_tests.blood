@@ -83,6 +83,32 @@ test "stock_parse_chart_json keeps DAY RANGE unchanged across multi-day historic
     assert !rendered.contains("$240.00 – $265.00")
 }
 
+test "stock card and root row label GBp quotes in pence while keeping GBP in pounds" {
+    let vod_json = "{\"chart\":{\"result\":[{\"meta\":{\"symbol\":\"VOD.L\",\"shortName\":\"VODAFONE GRP\",\"currency\":\"GBp\",\"exchangeName\":\"LSE\",\"regularMarketPrice\":125.95,\"chartPreviousClose\":127.05,\"regularMarketDayLow\":125.02,\"regularMarketDayHigh\":127.25,\"fiftyTwoWeekLow\":96.92,\"fiftyTwoWeekHigh\":132.07,\"regularMarketVolume\":1000000},\"indicators\":{\"quote\":[{\"close\":[127.05,125.02,125.95]}]}}]}}"
+    let vod_rec = stock_parse_chart_json(vod_json, "VOD.L", 0) ?? ""
+    let vod = stock_parse_tsv(vod_rec, 1000) ?? StockQuote {}
+    let vod_row = stock_build_root_row(vod, "VOD.L")
+    assert vod_row.title == "125.95p" && vod_row.copy_text == "125.95p"
+    assert vod_row.subtitle == "▼ -1.10p (-0.87%)"
+
+    let sv = LauncherViewState.new()
+    provide { TextMeasure.Proportional } {
+        view_emit_stock_card(mut sv, GlassConfig {}, vod_row, vod, StockRange.D1, vt_full())
+    }
+    let rendered = bytes_into_str(sv.text)
+    assert rendered.contains("125.95p")
+    assert rendered.contains("125.02p – 127.25p")
+    assert rendered.contains("127.05p")
+    assert rendered.contains("96.92p – 132.07p")
+    assert !rendered.contains("£")
+
+    let vusa_json = "{\"chart\":{\"result\":[{\"meta\":{\"symbol\":\"VUSA.L\",\"shortName\":\"VANGUARD S&P\",\"currency\":\"GBP\",\"exchangeName\":\"LSE\",\"regularMarketPrice\":109.887,\"chartPreviousClose\":109.60}}]}}"
+    let vusa_rec = stock_parse_chart_json(vusa_json, "VUSA.L", 0) ?? ""
+    let vusa = stock_parse_tsv(vusa_rec, 1000) ?? StockQuote {}
+    let vusa_row = stock_build_root_row(vusa, "VUSA.L")
+    assert vusa_row.title == "£109.89" && vusa_row.copy_text == "£109.89"
+}
+
 test "stock_parse_chart_json handles fallback fields, rounding, bounds, and errors" {
     // Non-object roots and invalid JSON return None to trigger query2 fallback.
     assert stock_parse_chart_json("{bad json", "AAPL", 0) is .None

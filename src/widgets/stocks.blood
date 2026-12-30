@@ -142,18 +142,28 @@ priv fn stock_parse_query(query: str) -> Option<str> {
     Option<str>.Some(std.text.upper(t[1..t.len()]))
 }
 
+/// Whether `ccy` is a pence-sterling minor-unit code (1 GBP = 100 GBp/GBX).
+priv fn stock_is_pence(ccy: str) -> bool {
+    ccy == "GBp" || ccy == "GBX"
+}
+
 /// Currency symbol prefix for common market currencies.
 priv fn stock_currency_prefix(ccy: str) -> str {
     if ccy == "USD" || ccy == "CAD" || ccy == "AUD" || ccy == "HKD" || ccy.len() == 0 { "$" }
     else if ccy == "EUR" { "€" }
-    else if ccy == "GBP" || ccy == "GBp" { "£" }
+    else if ccy == "GBP" { "£" }
     else if ccy == "JPY" || ccy == "CNY" { "¥" }
     else { "$ccy " }
 }
 
 /// Format an integer cent value (`26247` -> `"$262.47"`, `1234567` -> `"$12,345.67"`).
+/// Pence-quoted London listings (`GBp`/`GBX`) keep sub-penny precision with a `p` suffix
+/// (`12595` -> `"125.95p"`) instead of a pound sign.
 priv fn stock_fmt_price(cents: i64, ccy: str) -> str {
     let sign = if cents < 0 { "-" } else { "" }
+    if stock_is_pence(ccy) {
+        return "${sign}${stock_fmt_amount(cents)}p"
+    }
     "${sign}${stock_currency_prefix(ccy)}${stock_fmt_amount(cents)}"
 }
 
