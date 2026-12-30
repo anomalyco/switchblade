@@ -554,12 +554,13 @@ test "oc_macos terminal launch script resolves CLI, quotes paths, cleans up, and
         // Existing HOME is used as cwd, even when the terminal runs the .command file via a relative path.
         let home = "$tmp/home"
         let _ = (try std.sys.Fs.make_dir_all(home)).ok()
+        let home_real = (try std.sys.Fs.resolve(home)).ok() ?? home.clone()
         assert ocmt_run_sh(script, "$env_base OPEN_REL=1", "ses_home_2")
-        assert std.text.trim((try std.sys.Fs.read_text(runlog)).ok() ?? "") == "$home|--session ses_home_2"
+        assert std.text.trim((try std.sys.Fs.read_text(runlog)).ok() ?? "") == "$home_real|--session ses_home_2"
         assert (try std.sys.Fs.list(work)) is .Ok(entries) && entries.len() == 0
         // Default open fails, -a Terminal fallback succeeds.
         assert ocmt_run_sh(script, "$env_base OPEN_MODE=term", "ses_term_9")
-        assert std.text.trim((try std.sys.Fs.read_text(runlog)).ok() ?? "") == "$home|--session ses_term_9"
+        assert std.text.trim((try std.sys.Fs.read_text(runlog)).ok() ?? "") == "$home_real|--session ses_term_9"
         // Both open calls fail -> false and temp dir is cleaned up.
         assert !ocmt_run_sh(script, "$env_base OPEN_MODE=fail", "ses_fail_1")
         assert (try std.sys.Fs.list(work)) is .Ok(entries) && entries.len() == 0
