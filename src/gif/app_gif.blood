@@ -249,6 +249,7 @@ priv fn app_gif_on_enter(mut st: LauncherState) {
         st.live.gif.loaded = true
     }
     if st.live.gif.job.stage is GifStage.Failed | GifStage.Done { st.live.gif.job = GifJob {} }
+    gif_online_clear_error(mut st.live.gif.online)
 }
 
 /// Demo/headless proofs: `gif-empty` and `gif-long` libraries, and a conversion caught
