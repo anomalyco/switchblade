@@ -3,7 +3,11 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
+
+#define OS_LIN_DESKTOP_EXEC_MAX_ARGS  4096u
+#define OS_LIN_DESKTOP_EXEC_MAX_BYTES 131072u
 
 // True when ';'-separated desktop list contains `item` (length `item_len`).
 static inline bool os_lin_desktop_list_has(const char *list, const char *item, size_t item_len) {
@@ -73,4 +77,288 @@ static inline bool os_lin_desktop_path_dbus_id(const char *path, char *out, size
     memcpy(out, base, id_len);
     out[id_len] = '\0';
     return true;
+}
+
+// Undo the Freedesktop Desktop Entry 1.5 section 4 general string-value escapes
+// (\s, \n, \t, \r, \\). Unknown \x sequences are kept verbatim so non-conforming
+// single-escaped Exec lines still parse.
+static inline size_t os_lin_desktop_unescape_string(const char *src, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0u) return 0u;
+    if (!src) { dst[0] = '\0'; return 0u; }
+    size_t o = 0u;
+    for (size_t i = 0u; src[i] && o + 1u < dst_sz; ) {
+        if (src[i] == '\\' && src[i + 1u]) {
+            char n = src[i + 1u];
+            char rep = 0;
+            if (n == 's') rep = ' ';
+            else if (n == 'n') rep = '\n';
+            else if (n == 't') rep = '\t';
+            else if (n == 'r') rep = '\r';
+            else if (n == '\\') rep = '\\';
+            if (rep != 0) {
+                dst[o++] = rep;
+                i += 2u;
+                continue;
+            }
+        }
+        dst[o++] = src[i++];
+    }
+    dst[o] = '\0';
+    return o;
+}
+
+// Advance *idx past `env` options and leading NAME=VALUE operands to the wrapped command
+// (POSIX / GNU env(1), no shell). Returns false on unknown flags (including -S) or missing
+// option operands so callers fail closed.
+static inline bool os_lin_skip_env_args(char *const *argv, size_t argc, size_t *idx) {
+    if (!argv || !idx || *idx >= argc) return false;
+    size_t i = *idx + 1u;
+    while (i < argc && argv[i]) {
+        const char *a = argv[i];
+        if (strcmp(a, "--") == 0 || strcmp(a, "-") == 0) { i++; break; }
+        if (strcmp(a, "-i") == 0 || strcmp(a, "--ignore-environment") == 0 ||
+            strcmp(a, "-0") == 0 || strcmp(a, "--null") == 0 ||
+            strcmp(a, "-v") == 0 || strcmp(a, "--debug") == 0 ||
+            strncmp(a, "--unset=", 8u) == 0 || strncmp(a, "--chdir=", 8u) == 0) {
+            i++;
+        } else if (strcmp(a, "-u") == 0 || strcmp(a, "--unset") == 0 ||
+                   strcmp(a, "-C") == 0 || strcmp(a, "--chdir") == 0) {
+            if (i + 1u >= argc || !argv[i + 1u]) return false;
+            i += 2u;
+        } else if (a[0] == '-' && (a[1] == 'u' || a[1] == 'C') && a[2] != '\0') {
+            i++;
+        } else if (a[0] != '-' && a[0] != '=' && strchr(a, '=') != NULL) {
+            i++;
+        } else if (a[0] == '-') {
+            return false;
+        } else {
+            break;
+        }
+    }
+    while (i < argc && argv[i] && argv[i][0] != '=' && strchr(argv[i], '=') != NULL) {
+        i++;
+    }
+    *idx = i;
+    return true;
+}
+
+typedef struct {
+    char  *pool;
+    size_t pool_len;
+    char **argv;
+    size_t argc;
+} OsLinExecArgv;
+
+static inline void os_lin_exec_argv_free(OsLinExecArgv *a) {
+    if (!a) return;
+    free(a->argv);
+    free(a->pool);
+    a->argv = NULL;
+    a->pool = NULL;
+    a->pool_len = 0u;
+    a->argc = 0u;
+}
+
+typedef struct {
+    char   *pool;
+    size_t  pool_len;
+    size_t  pool_cap;
+    size_t *offs;
+    size_t  argc;
+    size_t  argv_cap;
+} OsLinExecBuf;
+
+static inline bool os_lin_exec_buf_reserve_pool(OsLinExecBuf *b, size_t extra) {
+    if (extra > OS_LIN_DESKTOP_EXEC_MAX_BYTES - b->pool_len) return false;
+    size_t need = b->pool_len + extra;
+    if (need <= b->pool_cap) return true;
+    size_t cap = b->pool_cap ? b->pool_cap : 256u;
+    while (cap < need) {
+        cap = (cap > OS_LIN_DESKTOP_EXEC_MAX_BYTES / 2u) ? OS_LIN_DESKTOP_EXEC_MAX_BYTES : cap * 2u;
+    }
+    char *np = (char *)realloc(b->pool, cap);
+    if (!np) return false;
+    b->pool = np;
+    b->pool_cap = cap;
+    return true;
+}
+
+static inline bool os_lin_exec_buf_putc(OsLinExecBuf *b, char c) {
+    if (!os_lin_exec_buf_reserve_pool(b, 1u)) return false;
+    b->pool[b->pool_len++] = c;
+    return true;
+}
+
+static inline bool os_lin_exec_buf_puts(OsLinExecBuf *b, const char *s, size_t n) {
+    if (n == 0u) return true;
+    if (!os_lin_exec_buf_reserve_pool(b, n)) return false;
+    memcpy(b->pool + b->pool_len, s, n);
+    b->pool_len += n;
+    return true;
+}
+
+static inline bool os_lin_exec_buf_push_arg(OsLinExecBuf *b, size_t off) {
+    if (b->argc >= OS_LIN_DESKTOP_EXEC_MAX_ARGS) return false;
+    if (b->argc == b->argv_cap) {
+        size_t cap = b->argv_cap ? b->argv_cap * 2u : 32u;
+        if (cap > OS_LIN_DESKTOP_EXEC_MAX_ARGS) cap = OS_LIN_DESKTOP_EXEC_MAX_ARGS;
+        size_t *no = (size_t *)realloc(b->offs, cap * sizeof(size_t));
+        if (!no) return false;
+        b->offs = no;
+        b->argv_cap = cap;
+    }
+    b->offs[b->argc++] = off;
+    return true;
+}
+
+static inline bool os_lin_desktop_is_drop_field_code(char c) {
+    return c == 'f' || c == 'F' || c == 'u' || c == 'U' ||
+           c == 'd' || c == 'D' || c == 'n' || c == 'N' ||
+           c == 'v' || c == 'm';
+}
+
+// Parse a raw Freedesktop Desktop Entry Exec= value directly into a dynamically grown
+// NULL-terminated argv[] (no Bourne shell). Applies general string-value unescaping first,
+// then Exec quoting and field codes. Fails closed (returns false) instead of silently
+// dropping arguments or truncating tokens when exceeding the safety bounds or on OOM.
+static inline bool os_lin_parse_desktop_exec_argv_alloc(
+    const char *exec_line, const char *name, const char *icon, const char *desktop_path,
+    OsLinExecArgv *out
+) {
+    if (!out) return false;
+    out->pool = NULL;
+    out->pool_len = 0u;
+    out->argv = NULL;
+    out->argc = 0u;
+    if (!exec_line) return false;
+
+    size_t raw_len = strlen(exec_line);
+    if (raw_len > OS_LIN_DESKTOP_EXEC_MAX_BYTES) return false;
+    char stack_buf[2048];
+    char *heap_buf = NULL;
+    char *line = stack_buf;
+    size_t line_sz = sizeof(stack_buf);
+    if (raw_len + 1u > sizeof(stack_buf)) {
+        heap_buf = (char *)malloc(raw_len + 1u);
+        if (!heap_buf) return false;
+        line = heap_buf;
+        line_sz = raw_len + 1u;
+    }
+    (void)os_lin_desktop_unescape_string(exec_line, line, line_sz);
+
+    OsLinExecBuf b = { 0 };
+    size_t i = 0u;
+    while (line[i]) {
+        while (line[i] == ' ' || line[i] == '\t') i++;
+        if (!line[i]) break;
+        size_t tok_start = b.pool_len;
+        char quote = 0;
+        bool drop_tok = false;
+        bool has_literal = false;
+        bool emit_icon = false;
+        while (line[i]) {
+            char c = line[i];
+            if (quote) {
+                if (quote == '"' && c == '\\' && line[i + 1u]) {
+                    char next = line[i + 1u];
+                    if (next == '"' || next == '`' || next == '$' || next == '\\') {
+                        if (!os_lin_exec_buf_putc(&b, next)) goto fail;
+                        has_literal = true;
+                        i += 2u;
+                        continue;
+                    }
+                }
+                if (c == quote) { quote = 0; i++; continue; }
+            } else {
+                if (c == ' ' || c == '\t') break;
+                if (c == '"' || c == '\'') { quote = c; i++; continue; }
+                if (c == '\\' && line[i + 1u]) {
+                    if (!os_lin_exec_buf_putc(&b, line[i + 1u])) goto fail;
+                    has_literal = true;
+                    i += 2u;
+                    continue;
+                }
+            }
+            if (c == '%' && line[i + 1u]) {
+                char fc = line[i + 1u];
+                if (fc == '%') {
+                    if (!os_lin_exec_buf_putc(&b, '%')) goto fail;
+                    has_literal = true;
+                    i += 2u;
+                    continue;
+                }
+                if (fc == 'i') {
+                    char after = line[i + 2u];
+                    if (icon && icon[0] && !quote && !has_literal &&
+                        (after == '\0' || after == ' ' || after == '\t')) {
+                        emit_icon = true;
+                    } else {
+                        drop_tok = true;
+                    }
+                    i += 2u;
+                    continue;
+                }
+                if (fc == 'c') {
+                    if (name && name[0]) {
+                        if (!os_lin_exec_buf_puts(&b, name, strlen(name))) goto fail;
+                        has_literal = true;
+                    } else {
+                        drop_tok = true;
+                    }
+                    i += 2u;
+                    continue;
+                }
+                if (fc == 'k') {
+                    if (desktop_path && desktop_path[0]) {
+                        if (!os_lin_exec_buf_puts(&b, desktop_path, strlen(desktop_path))) goto fail;
+                        has_literal = true;
+                    } else {
+                        drop_tok = true;
+                    }
+                    i += 2u;
+                    continue;
+                }
+                if (os_lin_desktop_is_drop_field_code(fc)) {
+                    drop_tok = true;
+                    i += 2u;
+                    continue;
+                }
+            }
+            if (!os_lin_exec_buf_putc(&b, c)) goto fail;
+            has_literal = true;
+            i++;
+        }
+        if (emit_icon) {
+            b.pool_len = tok_start;
+            size_t ilen = strlen(icon);
+            size_t o1 = b.pool_len;
+            if (!os_lin_exec_buf_puts(&b, "--icon", 7u) || !os_lin_exec_buf_push_arg(&b, o1)) goto fail;
+            size_t o2 = b.pool_len;
+            if (!os_lin_exec_buf_puts(&b, icon, ilen + 1u) || !os_lin_exec_buf_push_arg(&b, o2)) goto fail;
+            continue;
+        }
+        if (drop_tok) {
+            b.pool_len = tok_start;
+            continue;
+        }
+        if (!os_lin_exec_buf_putc(&b, '\0') || !os_lin_exec_buf_push_arg(&b, tok_start)) goto fail;
+    }
+
+    char **argv = (char **)malloc((b.argc + 1u) * sizeof(char *));
+    if (!argv) goto fail;
+    for (size_t k = 0u; k < b.argc; k++) argv[k] = b.pool + b.offs[k];
+    argv[b.argc] = NULL;
+    free(b.offs);
+    free(heap_buf);
+    out->pool = b.pool;
+    out->pool_len = b.pool_len;
+    out->argv = argv;
+    out->argc = b.argc;
+    return true;
+
+fail:
+    free(b.offs);
+    free(b.pool);
+    free(heap_buf);
+    return false;
 }

@@ -2,6 +2,7 @@
 // with listening TCP port resolution via /proc/net/tcp{,6} socket inodes.
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
+#include "os_linux_desktop.h"
 
 #define OS_LIN_MAX_RUNNING_PROCS 512u
 #define OS_LIN_COMM_MAX          15u   // Linux TASK_COMM_LEN - 1
@@ -96,22 +97,6 @@ static bool copy_snap_pkg(const char *tok, char *out, size_t out_sz) {
     return true;
 }
 
-static bool skip_env_args(char *const *argv, size_t argc, size_t *idx) {
-    size_t i = *idx + 1u;
-    while (i < argc && argv[i]) {
-        const char *a = argv[i];
-        if (strcmp(a, "--") == 0) { i++; break; }
-        if (strcmp(a, "-i") == 0 || strcmp(a, "--ignore-environment") == 0 ||
-            strcmp(a, "-0") == 0 || strcmp(a, "--null") == 0 ||
-            strncmp(a, "--unset=", 8) == 0 || strncmp(a, "--chdir=", 8) == 0) i++;
-        else if ((strcmp(a, "-u") == 0 || strcmp(a, "-C") == 0) && i + 1u < argc) i += 2u;
-        else if (a[0] != '-' && a[0] != '=' && strchr(a, '=') != NULL) i++;
-        else if (a[0] == '-') return false;
-        else break;
-    }
-    *idx = i;
-    return true;
-}
 
 static bool parse_snap_run_pkg(char *const *argv, size_t argc, size_t i, char *out, size_t out_sz) {
     if (i >= argc || !argv[i] || strcmp(argv[i], "run") != 0) return false;
@@ -132,22 +117,12 @@ static bool parse_snap_run_pkg(char *const *argv, size_t argc, size_t i, char *o
 // Unwrap transparent prefix wrappers (env, nohup, nice, setsid, dbus-launch, systemd-run, etc.),
 // identify flatpak run <app-id> and snap run <pkg> / /snap/bin/<pkg>, and fail closed on generic
 // interpreters/wrappers so Quit/Restart never signals unrelated wrapper processes.
-void os_lin_parse_exec_target(const char *exec_line, const char *wm_class, OsLinAppTarget *out) {
-    if (!out) return;
-    memset(out, 0, sizeof(*out));
-    if (wm_class && wm_class[0]) {
-        if (is_self_bin(wm_class)) { out->is_self = true; return; }
-        if (!os_lin_is_generic_bin(wm_class)) snprintf(out->wm_class, sizeof(out->wm_class), "%s", wm_class);
-    }
-    if (!exec_line || !exec_line[0]) return;
-    char pool[2048];
-    char *argv[64];
-    size_t argc = os_lin_parse_desktop_exec_argv(exec_line, pool, sizeof(pool), argv, 64u);
+static void parse_exec_target_argv(char *const *argv, size_t argc, OsLinAppTarget *out) {
     size_t i = 0;
     while (i < argc && argv[i] && argv[i][0]) {
         const char *b = path_base(argv[i]);
         if (strcmp(b, "env") == 0) {
-            if (!skip_env_args(argv, argc, &i)) return;
+            if (!os_lin_skip_env_args(argv, argc, &i)) return;
         } else if (strcmp(b, "nohup") == 0 || strcmp(b, "gamemoderun") == 0 ||
                    strcmp(b, "prime-run") == 0 || strcmp(b, "mangohud") == 0) {
             i++;
@@ -226,6 +201,20 @@ void os_lin_parse_exec_target(const char *exec_line, const char *wm_class, OsLin
         out->kind = OS_LIN_TARGET_BIN;
         snprintf(out->value, sizeof(out->value), "%s", base);
     }
+}
+
+void os_lin_parse_exec_target(const char *exec_line, const char *wm_class, OsLinAppTarget *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (wm_class && wm_class[0]) {
+        if (is_self_bin(wm_class)) { out->is_self = true; return; }
+        if (!os_lin_is_generic_bin(wm_class)) snprintf(out->wm_class, sizeof(out->wm_class), "%s", wm_class);
+    }
+    if (!exec_line || !exec_line[0]) return;
+    OsLinExecArgv parsed = { 0 };
+    if (!os_lin_parse_desktop_exec_argv_alloc(exec_line, NULL, NULL, NULL, &parsed)) return;
+    parse_exec_target_argv(parsed.argv, parsed.argc, out);
+    os_lin_exec_argv_free(&parsed);
 }
 
 void os_lin_exec_line_basename(const char *exec_line, char *out, size_t out_sz) {
@@ -361,7 +350,7 @@ static void resolve_proc_cmd_base(char *const *argv, size_t argc, const char *co
     if (accept_cmd_base(argv[0], comm, out, out_sz)) return;
     size_t i = 0;
     while (i < argc && strcmp(path_base(argv[i]), "env") == 0) {
-        if (!skip_env_args(argv, argc, &i)) return;
+        if (!os_lin_skip_env_args(argv, argc, &i)) return;
     }
     if (i >= argc) return;
     if (i > 0 && accept_cmd_base(argv[i], comm, out, out_sz)) return;
