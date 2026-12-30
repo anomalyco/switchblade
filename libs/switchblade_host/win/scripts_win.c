@@ -1601,9 +1601,10 @@ static void wb_push_not_found(const char *tag, uint64_t mode, const wchar_t *nam
 // ---------------------------------------------------------------------------
 #define WB_SPEED_HOST          L"speed.cloudflare.com"
 #define WB_SPEED_ENDPOINT      "speed.cloudflare.com"
-#define WB_SPEED_CHUNK_BYTES   65536u
-#define WB_SPEED_UP_BYTES      5000000u
-#define WB_SPEED_MIN_BYTES     262144u
+#define WB_SPEED_CHUNK_BYTES    65536u
+#define WB_SPEED_UP_SMALL_BYTES 500000u
+#define WB_SPEED_UP_BYTES       5000000u
+#define WB_SPEED_MIN_BYTES      262144u
 #define WB_SPEED_PING_COUNT    5
 #define WB_SPEED_PHASE_S       15.0
 #define WB_SPEED_TOTAL_S       45.0
@@ -1722,8 +1723,12 @@ static bool wb_speed_download(HINTERNET hconn, const wchar_t *path, uint8_t *buf
     return *out_mbps > 0.0;
 }
 
-static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, double inv_freq,
-                            double deadline_s, double *out_mbps, bool *out_timeout) {
+static bool wb_speed_upload_once(HINTERNET hconn, const uint8_t *chunk, DWORD total_bytes,
+                                 bool allow_partial, LONG gen, double inv_freq, double deadline_s,
+                                 double *out_mbps, double *out_elapsed_s, bool *out_completed_ok,
+                                 bool *out_timeout) {
+    if (out_elapsed_s) *out_elapsed_s = 0.0;
+    if (out_completed_ok) *out_completed_ok = false;
     HINTERNET hreq = wb_speed_open_req(hconn, L"POST", L"/__up");
     if (!hreq) return false;
     static const wchar_t hdr[] = L"Content-Type: application/octet-stream\r\n";
@@ -1731,18 +1736,23 @@ static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, dou
     double phase_end = t_start + WB_SPEED_PHASE_S;
     if (deadline_s < phase_end) phase_end = deadline_s;
     if (!WinHttpSendRequest(hreq, hdr, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0u,
-                            WB_SPEED_UP_BYTES, 0u)) {
+                            total_bytes, 0u)) {
         if (GetLastError() == ERROR_WINHTTP_TIMEOUT) *out_timeout = true;
         WinHttpCloseHandle(hreq);
         return false;
     }
     DWORD sent_total = 0u;
-    while (sent_total < WB_SPEED_UP_BYTES) {
-        if (wb_speed_cancelled(gen) || wb_speed_now_s(inv_freq) >= phase_end) {
+    bool hit_deadline = false;
+    while (sent_total < total_bytes) {
+        if (wb_speed_cancelled(gen)) {
             WinHttpCloseHandle(hreq);
             return false;
         }
-        DWORD rem = WB_SPEED_UP_BYTES - sent_total;
+        if (wb_speed_now_s(inv_freq) >= phase_end) {
+            hit_deadline = true;
+            break;
+        }
+        DWORD rem = total_bytes - sent_total;
         DWORD want = rem > WB_SPEED_CHUNK_BYTES ? WB_SPEED_CHUNK_BYTES : rem;
         DWORD wrote = 0u;
         if (!WinHttpWriteData(hreq, chunk, want, &wrote) || wrote == 0u) {
@@ -1752,6 +1762,13 @@ static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, dou
         }
         sent_total += wrote;
     }
+    if (hit_deadline) {
+        double elapsed = wb_speed_now_s(inv_freq) - t_start;
+        WinHttpCloseHandle(hreq);
+        if (out_elapsed_s) *out_elapsed_s = elapsed;
+        return wb_speed_upload_mbps((uint64_t)sent_total, elapsed, WB_SPEED_MIN_BYTES,
+                                    false, false, allow_partial, wb_speed_cancelled(gen), out_mbps);
+    }
     BOOL recvd = WinHttpReceiveResponse(hreq, NULL);
     double t_end = wb_speed_now_s(inv_freq);
     if (!recvd) {
@@ -1760,11 +1777,37 @@ static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, dou
         return false;
     }
     bool good = wb_speed_status_ok(hreq);
+    uint8_t drain[256];
+    DWORD got = 0u;
+    while (good && WinHttpReadData(hreq, drain, sizeof(drain), &got) && got > 0u) {}
     WinHttpCloseHandle(hreq);
     double elapsed = t_end - t_start;
-    if (!good || wb_speed_cancelled(gen) || !(elapsed > 0.005)) return false;
-    *out_mbps = ((double)sent_total * 8.0) / (elapsed * 1000000.0);
-    return *out_mbps > 0.0;
+    if (out_elapsed_s) *out_elapsed_s = elapsed;
+    if (out_completed_ok) *out_completed_ok = good && !wb_speed_cancelled(gen);
+    return wb_speed_upload_mbps((uint64_t)sent_total, elapsed, WB_SPEED_MIN_BYTES,
+                                true, good, false, wb_speed_cancelled(gen), out_mbps);
+}
+
+// Start with a 500 KB upload so slow uplinks (e.g. 1 Mbps) finish and get an HTTP 2xx
+// inside the 15 s phase window, then step up to 5 MB on faster lines (#1341).
+static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, double inv_freq,
+                            double deadline_s, double *out_mbps, bool *out_timeout) {
+    double u1 = 0.0, e1 = 0.0;
+    bool ok1_done = false;
+    bool have = wb_speed_upload_once(hconn, chunk, WB_SPEED_UP_SMALL_BYTES, true, gen, inv_freq,
+                                     deadline_s, &u1, &e1, &ok1_done, out_timeout);
+    double best = have ? u1 : 0.0;
+    double rem_s = deadline_s - wb_speed_now_s(inv_freq);
+    if (!wb_speed_cancelled(gen) && wb_speed_should_step_up_upload(ok1_done, e1, rem_s)) {
+        double u2 = 0.0;
+        if (wb_speed_upload_once(hconn, chunk, WB_SPEED_UP_BYTES, false, gen, inv_freq,
+                                 deadline_s, &u2, NULL, NULL, out_timeout) && u2 > best) {
+            best = u2;
+            have = true;
+        }
+    }
+    if (have) *out_mbps = best;
+    return have;
 }
 
 static char *wb_speed_format_json(const char *event_type, double latency_ms, double down_mbps, double up_mbps) {
@@ -2856,13 +2899,23 @@ static bool wb_eject_volume(wchar_t letter, UINT drive_type, bool is_usb) {
     return ejected;
 }
 
+#ifdef SCRIPTS_WIN_TEST_HOOKS
+static uint64_t wb_active_host(void) { return 0u; }
+#else
+// Defined by panel_win.c; plain strong extern so COFF/lld-link never resolves a weak-extern NULL.
+extern uint64_t switchblade_win_active_host(void);
+static uint64_t wb_active_host(void) { return switchblade_win_active_host(); }
+#endif
+
 // Count and eject every removable volume plus external USB fixed disks, never the system drive.
+// Reports refused (e.g. in-use) drives via SWITCHBLADE_MENU_EJECT_FAILED, matching macOS (#1342).
 static uint64_t wb_eject_all_disks(void) {
     DWORD mask = GetLogicalDrives();
     wchar_t windir[MAX_PATH];
     wchar_t system_letter = 0;
     if (GetWindowsDirectoryW(windir, MAX_PATH) > 0u) system_letter = (wchar_t)towupper(windir[0]);
-    uint64_t count = 0u;
+    uint64_t ejected = 0u;
+    uint64_t failed = 0u;
     for (wchar_t letter = L'A'; letter <= L'Z'; letter++) {
         if ((mask & (1u << (unsigned)(letter - L'A'))) == 0u) continue;
         if (letter == system_letter) continue;
@@ -2871,9 +2924,16 @@ static uint64_t wb_eject_all_disks(void) {
         bool is_usb = (type == DRIVE_REMOVABLE || type == DRIVE_FIXED) ? wb_volume_is_usb(letter) : false;
         bool candidate = type == DRIVE_REMOVABLE || type == DRIVE_CDROM || (type == DRIVE_FIXED && is_usb);
         if (!candidate) continue;
-        if (wb_eject_volume(letter, type, is_usb)) count++;
+        if (wb_eject_volume(letter, type, is_usb)) ejected++;
+        else failed++;
     }
-    return count == 0u ? 0u : count + 1u;
+    int32_t failed_ev = 0;
+    uint64_t rc = wb_eject_summary(ejected, failed, &failed_ev);
+    if (failed_ev > 0) {
+        uint64_t live = wb_active_host();
+        if (live != 0u) (void)wb_post_menu(live, SWITCHBLADE_MENU_EJECT_FAILED, failed_ev);
+    }
+    return rc;
 }
 
 static uint64_t wb_empty_recycle_bin(void) {
