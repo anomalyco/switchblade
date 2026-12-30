@@ -229,6 +229,17 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_BT_OP_CONNECT      1u
 #define SWITCHBLADE_BT_OP_DISCONNECT   2u
 
+// OS secret store operations for switchblade_mac_secret_op.
+#define SWITCHBLADE_SECRET_OP_GET      1u
+#define SWITCHBLADE_SECRET_OP_SET      2u
+
+// In-memory encrypted clipboard image cache operations for switchblade_mac_clip_blob_op.
+#define SWITCHBLADE_BLOB_OP_SET_CAPTURE 1u
+#define SWITCHBLADE_BLOB_OP_PUT         2u
+#define SWITCHBLADE_BLOB_OP_GET         3u
+#define SWITCHBLADE_BLOB_OP_REMOVE      4u
+#define SWITCHBLADE_BLOB_OP_CLEAR       5u
+
 // Hyperkey config bits for switchblade_mac_hyperkey_set; bits 2-3 are the quick press (SkQuick).
 #define SWITCHBLADE_HYPERKEY_ON           1u
 #define SWITCHBLADE_HYPERKEY_SHIFT        2u
@@ -339,6 +350,8 @@ uint64_t switchblade_mac_media_command(uint64_t host, uint64_t cmd);
 // Filesystem, timezone, Quick Look, color picker.
 uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_len, const uint8_t *data, uint64_t data_len);
 uint64_t switchblade_mac_unlink_file(const uint8_t *path, uint64_t path_len);
+int64_t  switchblade_mac_secret_op(uint64_t op, const uint8_t *service, uint64_t service_len, const uint8_t *account, uint64_t account_len, const uint8_t *val, uint64_t val_len, uint8_t *out, uint64_t out_cap);
+int64_t  switchblade_mac_clip_blob_op(uint64_t op, const uint8_t *path, uint64_t path_len, const uint8_t *data, uint64_t data_len, uint8_t *out, uint64_t out_cap);
 int64_t  switchblade_mac_tz_offset_s(void);
 uint64_t switchblade_mac_quicklook(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_pick_color(uint64_t host);

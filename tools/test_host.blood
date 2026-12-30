@@ -307,7 +307,7 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
         skip_suite(mut counts, "bookmarks_sqlite_test", "libsqlite3.so.0 not found")
     }
     run_suite_parts(cc, mut counts, "clip_paste_linux_test",
-        ["tests/clip_paste_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_clip.c"], fl.wl_xcb, ["-lpthread"])?
+        ["tests/clip_paste_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_clip.c", "libs/switchblade_host/mac/clip_blob_mem.c"], fl.wl_xcb, ["-lpthread"])?
     run_suite_parts(cc, mut counts, "daemon_linux_test",
         ["tests/daemon_linux_test.c", "libs/gui2/linux/shell_linux_daemon.c"], fl.xcb_cflags, [])?
     run_suite(cc, mut counts, "desktop_launch_linux_test", [
@@ -340,7 +340,7 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
         skip_suite(mut counts, "hotkeys_portal_linux_test", "requires dbus-1 dev headers and dbus-run-session")
     }
     run_suite_parts(cc, mut counts, "image_linux_test",
-        ["tests/image_linux_test.c", "libs/gui2/linux/image_linux.c"], fl.cairo, ["-lpthread", "-ldl", "-lm"])?
+        ["tests/image_linux_test.c", "libs/gui2/linux/image_linux.c", "libs/switchblade_host/mac/clip_blob_mem.c"], fl.cairo, ["-lpthread", "-ldl", "-lm"])?
     if env.has_wgpu {
         let img_args: Vec<str> = ["-DSB_TEST_WGPU"]
         push_all(mut img_args, fl.cairo_cflags)
@@ -367,7 +367,7 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
     ], fl.cairo, ["-lpthread", "-lm"])?
     run_suite_parts(cc, mut counts, "os_linux_test", [
         "-DSB_UPD_OPT_PREFIX=\"/tmp/sb-opt-test/\"",
-        "tests/os_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_clip.c",
+        "tests/os_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_clip.c", "libs/switchblade_host/mac/clip_blob_mem.c",
         "libs/gui2/linux/os_linux_apps.c", "libs/gui2/linux/os_linux_wm.c", "libs/gui2/linux/notify_linux.c",
         "libs/gui2/linux/os_linux_scripts_tools.c", "libs/gui2/linux/os_linux_updater_verify.c",
     ], fl.wl_xcb, ["-lpthread"])?
@@ -376,7 +376,7 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
     push_all(mut perf_mid, fl.wl_xcb)
     run_suite_parts(cc, mut counts, "perf_audio_linux_test", [
         "-DSB_CLIP_WATCH_TEST_HOOK", "tests/perf_audio_linux_test.c", "libs/gui2/linux/os_linux.c",
-        "libs/gui2/linux/os_linux_clip.c", "libs/gui2/linux/os_linux_scripts_tools.c",
+        "libs/gui2/linux/os_linux_clip.c", "libs/switchblade_host/mac/clip_blob_mem.c", "libs/gui2/linux/os_linux_scripts_tools.c",
         "libs/gui2/linux/text_linux.c", "libs/gui2/linux/text_linux_fallback.c", "libs/gui2/linux/icon_linux.c",
     ], perf_mid, ["-lpthread", "-lm"])?
     run_suite(cc, mut counts, "proc_desktop_linux_test", [
@@ -390,7 +390,7 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
     run_suite(cc, mut counts, "scripts_trunc_linux_test",
         ["tests/scripts_trunc_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_scripts.c", "-lpthread"])?
     run_suite_parts(cc, mut counts, "selection_linux_test",
-        ["tests/selection_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_clip.c"], fl.wl_xcb, ["-lpthread"])?
+        ["tests/selection_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_clip.c", "libs/switchblade_host/mac/clip_blob_mem.c"], fl.wl_xcb, ["-lpthread"])?
     run_suite_parts(cc, mut counts, "sys_linux_test", [
         "tests/sys_linux_test.c", "libs/gui2/linux/os_linux_apps.c", "libs/gui2/linux/os_linux_procs.c",
         "libs/gui2/linux/os_linux_sysmon.c", "libs/gui2/linux/os_linux_wm.c", "libs/gui2/linux/watch_linux_scan.c",
@@ -597,7 +597,7 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
     run_win_core(cc, mut counts, "icons_win_core_test")?
     run_win_core(cc, mut counts, "update_win_core_test")?
     run_win_suite(cc, mut counts, "icons_win_test", "icons_win_test",
-        ["-DICONS_WIN_TEST_HOOKS", "tests/icons_win_test.c", "libs/switchblade_host/win/icons_win.c"],
+        ["-DICONS_WIN_TEST_HOOKS", "tests/icons_win_test.c", "libs/switchblade_host/win/icons_win.c", "libs/switchblade_host/mac/clip_blob_mem.c"],
         ["-lshell32", "-lole32", "-loleaut32", "-luuid", "-lwindowscodecs", "-luser32", "-lgdi32", "-ld2d1", "-ldwrite", "-ladvapi32", "-lshlwapi"])?
     run_win_suite(cc, mut counts, "dict_win_tests (offline fixtures)", "dict_win_tests",
         ["libs/switchblade_host/win/dict_win_tests.c"], ["-lwinhttp"])?

@@ -43,7 +43,7 @@ priv fn app_unlink_evicted_clip_files(mut st: LauncherState) needs { Store } {
     app_unlink_clip_paths(st, evicted)
 }
 
-priv fn app_after_clip_recorded(mut st: LauncherState, keep: Option<ClipId>) needs { Store, std.sys.Clock } {
+priv fn app_after_clip_recorded(mut st: LauncherState, keep: Option<ClipId>) needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
     if app_save_clipboard(st) {
         app_unlink_evicted_clip_files(mut st)
     }
@@ -94,6 +94,7 @@ priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, n
         st.live.link_budget_used = 0
     }
     if st.live.link_budget_used >= 20 { return () }
+    st.live.http.lp.skip_media = clip_encrypt_active(st)
     let cache_dir = app_link_preview_cache_dir(st.home)
     let key_hex = link_cache_key_hex(url)
     let queued = lp_net_fetch(mut st.live.http, host, url, cache_dir, key_hex, now_ns, now_s)
@@ -154,15 +155,24 @@ priv fn app_poll_clipboard(mut st: LauncherState, host: HostHandle, mut clip_buf
             }
         } else {
             let (pre_bid, pre_name) = app_known_frontmost_source(st, host)
+            let enc = clip_encrypt_active(st)
+            if enc && (st.clipboard.read_failed || st.rt.clip_enc_key.len() != CLIP_ENC_KEY_LEN) {
+                host_clipboard_sync(host)
+                return ()
+            }
             if !clip_image_preflight_allowed(st.overrides, pre_bid, pre_name) {
                 host_clipboard_sync(host)
                 return ()
             }
+            if enc { KeyStore.blob_set_capture(true) }
             if host_poll_clipboard_image_raw(host, st.home) is .Some(raw) {
                 let (sb, sn) = host_clipboard_source(host)
                 let cols: Vec<str> = std.text.split(raw, "\t")
                 if !clip_should_skip_source(st.overrides, sb, sn) {
                     if cols.len() >= 3 {
+                        if enc && !app_clip_persist_captured_image(st, cols[0]) {
+                            return ()
+                        }
                         let w = (std.num.parse_u64(cols[1]) ?? 0).to_u32()
                         let h = (std.num.parse_u64(cols[2]) ?? 0).to_u32()
                         // Charge the saved PNG now so a restart doesn't suddenly shrink history.
@@ -170,13 +180,17 @@ priv fn app_poll_clipboard(mut st: LauncherState, host: HostHandle, mut clip_buf
                         if ClipboardHistory.record_image_sized(mut st.clipboard, cols[0], w, h, image_bytes, now_epoch_s()) {
                             clip_set_top_source(mut st.clipboard, sb, sn)
                             app_after_clip_recorded(mut st, keep)
-                            if st.clipboard.items.len() == 0 || !st.clipboard.items[0].ocr_done {
+                            // Skip path-based OCR while encrypted so no plaintext temp file is written.
+                            if !enc && (st.clipboard.items.len() == 0 || !st.clipboard.items[0].ocr_done) {
                                 let _ = host_ocr_image(host, cols[0])
                             }
                         }
                     }
-                } else if cols.len() >= 1 && clip_should_unlink_skipped_image(st.clipboard.items, cols[0], host_data_path(st.home, "clip-images")) {
-                    host_unlink_file(cols[0])
+                } else if cols.len() >= 1 {
+                    if enc { KeyStore.blob_remove(cols[0]) }
+                    if clip_should_unlink_skipped_image(st.clipboard.items, cols[0], host_data_path(st.home, "clip-images")) {
+                        host_unlink_file(cols[0])
+                    }
                 }
             }
         }

@@ -36,6 +36,8 @@ pub struct HostRuntimeState {
     pub updater: UpdateState = UpdateState.new_off()
     /// Previous version when a one-time What's New upgrade notice is pending (empty otherwise).
     pub whats_new_from: str = ""
+    /// Cached 32-byte AES-256-GCM key for encrypted clipboard history (wiped on disable/shutdown).
+    pub clip_enc_key: Vec<u8> = []
 }
 
 /// Panel chrome, summon/blur focus lifecycle, delayed ⌘1..⌘9 hold, global hotkey, and TCC permissions.

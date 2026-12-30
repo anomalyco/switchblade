@@ -6,6 +6,7 @@
 #include "os_linux_clip_watch.h"
 #include "os_linux_paste.h"
 #include "wl_clip_offer.h"
+#include "clip_blob_mem.h"
 
 // ============================================================================
 // Clipboard (wl-clipboard -> xclip -> xsel) + PNG image clipboard + auto paste-back
@@ -268,7 +269,11 @@ static uint64_t linux_finish_polled_png(uint64_t host, uint8_t *img, size_t n,
     char dir[512]; os_lin_cstr_from_slice(dir, sizeof(dir), d, dl);
     char out_path[768];
     snprintf(out_path, sizeof(out_path), "%s/clip-%016llx.png", dir, (unsigned long long)h);
-    if (!gui2_linux_write_private_bytes(out_path, img, n)) {
+    size_t out_plen = strlen(out_path);
+    bool saved = (sb_clip_blob_capture_enabled() && sb_clip_blob_is_clip_image_path(out_path, out_plen))
+        ? sb_clip_blob_put(out_path, out_plen, img, n)
+        : gui2_linux_write_private_bytes(out_path, img, n);
+    if (!saved) {
         free(img);
         return 0;
     }
@@ -526,29 +531,32 @@ static uint64_t linux_write_clipboard_image(const uint8_t *p, uint64_t pl, pid_t
     ClipBackend be = pick_clip_write_backend();
     if (be != CLIP_BACKEND_WL && be != CLIP_BACKEND_XCLIP) return 0;
     char path[1024]; os_lin_cstr_from_slice(path, sizeof(path), p, pl);
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return 0;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
-        (uint64_t)st.st_size > OS_LIN_CLIP_IMG_MAX_BYTES) {
-        close(fd);
-        return 0;
-    }
-    size_t want = (size_t)st.st_size;
-    uint8_t *buf = (uint8_t *)malloc(want);
-    if (!buf) { close(fd); return 0; }
     size_t got = 0;
-    while (got < want) {
-        ssize_t r = read(fd, buf + got, want - got);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            break;
+    uint8_t *buf = sb_clip_blob_copy(path, strlen(path), &got);
+    if (!buf) {
+        int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) return 0;
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+            (uint64_t)st.st_size > OS_LIN_CLIP_IMG_MAX_BYTES) {
+            close(fd);
+            return 0;
         }
-        if (r == 0) break;
-        got += (size_t)r;
+        size_t want = (size_t)st.st_size;
+        buf = (uint8_t *)malloc(want);
+        if (!buf) { close(fd); return 0; }
+        while (got < want) {
+            ssize_t r = read(fd, buf + got, want - got);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (r == 0) break;
+            got += (size_t)r;
+        }
+        close(fd);
+        if (got != want) { free(buf); return 0; }
     }
-    close(fd);
-    if (got != want) { free(buf); return 0; }
     char *argv_wl[] = { (char *)"wl-copy", (char *)"--type", (char *)"image/png", NULL };
     char *argv_xc[] = { (char *)"xclip", (char *)"-i", (char *)"-selection", (char *)"clipboard", (char *)"-t", (char *)"image/png", NULL };
     char *const *argv = (be == CLIP_BACKEND_WL) ? argv_wl : argv_xc;

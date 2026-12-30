@@ -545,7 +545,7 @@ test "lp_net enforces single 5.5s deadline, crates.io 1 MiB cap, drain cap, and 
     if cr_hop is LpAction.Send { spec } { assert spec.max_bytes == 1_048_576 && spec.timeout_ms == 4_500 } else { assert false }
 
     // Eviction ERR clears Pending status on the matching clipboard clip.
-    provide { std.sys.Host, Http.None, Store.None } {
+    provide { std.sys.Host, Http.None, Store.None, KeyStore.None, CryptoDisabled } {
         let st = test_launcher(ViewMode.Clipboard, true)
         ClipboardHistory.set_recording(mut st.clipboard, true)
         let url = "https://github.com/a/evicted"

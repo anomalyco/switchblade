@@ -1,0 +1,418 @@
+/// Atomic enable/disable migration, rollback, and encrypted-aware import helpers for clipboard
+/// encryption at rest (companion to `clip_crypto.blood`).
+namespace switchblade
+
+priv fn clip_list_pngs(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if dir.len() == 0 { return out }
+    for e in (std.sys.Fs.list(dir) ?? []) {
+        if (e.kind is std.sys.FileKind.File) && std.text.ends_with(e.name, ".png") {
+            out.push("$dir/${e.name}")
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Encrypt one plaintext image file in place (with verify-open before atomic `0600` rename).
+/// Returns `.Ok(true)` if converted, `.Ok(false)` if already encrypted, `.Err` on failure.
+priv fn clip_enc_image_file(path: str, key: [u8]) -> Result<bool, str> needs { Store, KeyStore, crypto.Crypto, std.sys.Fs } {
+    let raw = match store_read_private_bytes_checked(path) {
+        BytesRead.Data { bytes } => bytes
+        BytesRead.Missing => return .Ok(false)
+        BytesRead.Failed => return .Err("Couldn't read a cached clipboard image to encrypt.")
+    }
+    let name = clip_enc_basename(path)
+    if clip_has_encrypted_magic(raw.view_of()) {
+        // Confirm it already decrypts under this key so we never mix keys.
+        let check = match clip_enc_open(key, CLIP_ENC_KIND_IMAGE, name, raw.view_of()) {
+            .Ok(c) => c
+            .Err(_) => return .Err("A cached clipboard image is encrypted with a different key or damaged.")
+        }
+        std.crypto.Wipe.wipe_in_place(mut check)
+        return .Ok(false)
+    }
+    let sealed = match clip_enc_seal(key, CLIP_ENC_KIND_IMAGE, name, raw.view_of()) {
+        .Ok(s) => s
+        .Err(_) => return .Err("Couldn't encrypt a cached clipboard image.")
+    }
+    let check = match clip_enc_open(key, CLIP_ENC_KIND_IMAGE, name, sealed.view_of()) {
+        .Ok(c) => c
+        .Err(_) => return .Err("Failed to verify encrypted clipboard image.")
+    }
+    let same = check == raw
+    std.crypto.Wipe.wipe_in_place(mut check)
+    std.crypto.Wipe.wipe_in_place(mut raw)
+    if !same { return .Err("Failed to verify encrypted clipboard image.") }
+    if !Store.write_private_bytes(path, sealed.view_of()) {
+        return .Err("Couldn't write encrypted clipboard image.")
+    }
+    .Ok(true)
+}
+
+/// Decrypt one encrypted image file back to plaintext in place (atomic `0600` rename).
+priv fn clip_dec_image_file(path: str, key: [u8]) -> Result<bool, str> needs { Store, crypto.Crypto, std.sys.Fs } {
+    let raw = match store_read_private_bytes_checked(path) {
+        BytesRead.Data { bytes } => bytes
+        BytesRead.Missing => return .Ok(false)
+        BytesRead.Failed => return .Err("Couldn't read an encrypted clipboard image.")
+    }
+    if !clip_has_encrypted_magic(raw.view_of()) { return .Ok(false) }
+    let name = clip_enc_basename(path)
+    let plain = match clip_enc_open(key, CLIP_ENC_KIND_IMAGE, name, raw.view_of()) {
+        .Ok(p) => p
+        .Err(_) => return .Err("Couldn't decrypt a cached clipboard image.")
+    }
+    let ok = Store.write_private_bytes(path, plain.view_of())
+    std.crypto.Wipe.wipe_in_place(mut plain)
+    if !ok { return .Err("Couldn't write decrypted clipboard image.") }
+    .Ok(true)
+}
+
+priv fn clip_rollback_encrypted_images(paths: Vec<str>, key: [u8]) needs { Store, crypto.Crypto, std.sys.Fs } {
+    for p in paths {
+        let _ = clip_dec_image_file(p, key)
+    }
+}
+
+priv fn clip_rollback_decrypted_images(paths: Vec<str>, key: [u8]) needs { Store, KeyStore, crypto.Crypto, std.sys.Fs } {
+    for p in paths {
+        let _ = clip_enc_image_file(p, key)
+    }
+}
+
+priv fn clip_clear_link_preview_paths(mut h: ClipboardHistory) {
+    for i: u64 in 0..h.items.len() {
+        h.items[i].link_meta.thumb_path = ""
+        h.items[i].link_meta.avatar_path = ""
+    }
+}
+
+priv fn clip_purge_link_preview_pngs(home: str) needs { Store, std.sys.Fs } {
+    let lp_dir = app_link_preview_cache_dir(home)
+    if lp_dir.len() == 0 { return () }
+    for p in clip_list_pngs(lp_dir) {
+        if preview_unlink_ok(p, lp_dir) { host_unlink_file(p) }
+    }
+}
+
+/// Enable encryption on disk for `home` given the currently loaded, unlocked `history`.
+/// Returns `(key, next_history, converted_images, had_prev_tsv, prev_tsv_bytes)` for rollback if
+/// saving `overrides.tsv` subsequently fails.
+priv fn clip_migrate_enable_disk(
+    home: str,
+    history: ClipboardHistory,
+) -> Result<(Vec<u8>, ClipboardHistory, Vec<str>, Option<Vec<u8>>), str> needs { Store, KeyStore, crypto.Crypto, std.sys.Fs } {
+    if history.read_failed {
+        let msg = if history.locked_reason.len() > 0 { history.locked_reason.clone() } else { "Clipboard history is unreadable; cannot enable encryption." }
+        return .Err(msg)
+    }
+    let tsv_path = host_data_path(home, "clipboard.tsv")
+    let prev_tsv: Option<Vec<u8>> = match store_read_private_bytes_checked(tsv_path) {
+        BytesRead.Data { bytes } => .Some(bytes)
+        BytesRead.Missing => .None
+        BytesRead.Failed => return .Err("Couldn't read clipboard.tsv; cannot enable encryption.")
+    }
+    let key = clip_enc_load_or_create_key(home)?
+    let img_dir = host_data_path(home, "clip-images")
+    let converted: Vec<str> = []
+    for p in clip_list_pngs(img_dir) {
+        match clip_enc_image_file(p, key.view_of()) {
+            .Ok(true) => converted.push(p.clone())
+            .Ok(false) => ()
+            .Err(msg) => {
+                clip_rollback_encrypted_images(converted, key.view_of())
+                std.crypto.Wipe.wipe_in_place(mut key)
+                return .Err(msg.clone())
+            }
+        }
+    }
+    let next_h = history.clone()
+    clip_clear_link_preview_paths(mut next_h)
+    let encoded = ClipboardHistory.encode_tsv(next_h)
+    if !clip_enc_write_history(home, key.view_of(), encoded, true) {
+        clip_rollback_encrypted_images(converted, key.view_of())
+        std.crypto.Wipe.wipe_in_place(mut key)
+        return .Err("Couldn't write encrypted clipboard history.")
+    }
+    next_h.encrypted_on_disk = true
+    .Ok((key, next_h, converted, prev_tsv))
+}
+
+priv fn clip_restore_prev_tsv(home: str, prev: Option<Vec<u8>>) needs { Store } {
+    let path = host_data_path(home, "clipboard.tsv")
+    match prev {
+        .Some(bytes) => { let _ = Store.write_private_bytes(path, bytes.view_of()) }
+        .None => Store.unlink(path)
+    }
+}
+
+/// Disable encryption on disk for `home` given the currently loaded, unlocked `history` and `key`.
+/// Verifies every encrypted image decrypts before rewriting any file to plaintext.
+/// The key is intentionally kept in the OS secret store so older encrypted backups on the same
+/// machine remain readable and re-enabling reuses it.
+priv fn clip_migrate_disable_disk(
+    home: str,
+    history: ClipboardHistory,
+    cached_key: [u8],
+) -> Result<(Vec<u8>, Vec<str>, Option<Vec<u8>>), str> needs { Store, KeyStore, crypto.Crypto, std.sys.Fs } {
+    if history.read_failed {
+        let msg = if history.locked_reason.len() > 0 { history.locked_reason.clone() } else { "Clipboard history is locked or unreadable; cannot disable encryption." }
+        return .Err(msg)
+    }
+    let key = if cached_key.len() == CLIP_ENC_KEY_LEN {
+        cached_key.to_vec()
+    } else {
+        match clip_enc_load_key(home) {
+            SecretRead.Found { bytes } => bytes
+            SecretRead.Missing => return .Err("Encryption key is missing; cannot decrypt clipboard history.")
+            SecretRead.Unavailable => return .Err("OS secret store is locked or unavailable; cannot decrypt clipboard history.")
+        }
+    }
+    let tsv_path = host_data_path(home, "clipboard.tsv")
+    let prev_tsv: Option<Vec<u8>> = match store_read_private_bytes_checked(tsv_path) {
+        BytesRead.Data { bytes } => {
+            if clip_has_encrypted_magic(bytes.view_of()) {
+                match clip_enc_open(key.view_of(), CLIP_ENC_KIND_HISTORY, "clipboard.tsv", bytes.view_of()) {
+                    .Ok(chk) => { std.crypto.Wipe.wipe_in_place(mut chk) }
+                    .Err(_) => {
+                        std.crypto.Wipe.wipe_in_place(mut key)
+                        return .Err("Couldn't decrypt clipboard.tsv; leaving encrypted files untouched.")
+                    }
+                }
+            }
+            .Some(bytes)
+        }
+        BytesRead.Missing => .None
+        BytesRead.Failed => {
+            std.crypto.Wipe.wipe_in_place(mut key)
+            return .Err("Couldn't read clipboard.tsv; leaving encrypted files untouched.")
+        }
+    }
+    // Pass 1: verify every encrypted image opens cleanly before touching any file on disk.
+    let img_paths = clip_list_pngs(host_data_path(home, "clip-images"))
+    for p in img_paths {
+        match store_read_private_bytes_checked(p) {
+            BytesRead.Data { bytes } => if clip_has_encrypted_magic(bytes.view_of()) {
+                match clip_enc_open(key.view_of(), CLIP_ENC_KIND_IMAGE, clip_enc_basename(p), bytes.view_of()) {
+                    .Ok(chk) => { std.crypto.Wipe.wipe_in_place(mut chk) }
+                    .Err(_) => {
+                        std.crypto.Wipe.wipe_in_place(mut key)
+                        return .Err("Couldn't decrypt a cached clipboard image; leaving encrypted files untouched.")
+                    }
+                }
+            }
+            BytesRead.Missing => ()
+            BytesRead.Failed => {
+                std.crypto.Wipe.wipe_in_place(mut key)
+                return .Err("Couldn't read a cached clipboard image; leaving encrypted files untouched.")
+            }
+        }
+    }
+    // Pass 2: atomically rewrite images and clipboard.tsv to plaintext, rolling back on any failure.
+    let converted: Vec<str> = []
+    for p in img_paths {
+        match clip_dec_image_file(p, key.view_of()) {
+            .Ok(true) => converted.push(p.clone())
+            .Ok(false) => ()
+            .Err(msg) => {
+                clip_rollback_decrypted_images(converted, key.view_of())
+                std.crypto.Wipe.wipe_in_place(mut key)
+                return .Err(msg.clone())
+            }
+        }
+    }
+    let encoded = ClipboardHistory.encode_tsv(history)
+    if !save_clipboard_tsv_raw(home, encoded) {
+        clip_rollback_decrypted_images(converted, key.view_of())
+        std.crypto.Wipe.wipe_in_place(mut key)
+        return .Err("Couldn't write decrypted clipboard history.")
+    }
+    .Ok((key, converted, prev_tsv))
+}
+
+/// Toggle clipboard encryption at rest on a running `LauncherState`, migrating files atomically
+/// before persisting `overrides.tsv` and rolling back on any failure. Demo/headless runs flip the
+/// flag in memory only and never touch the OS secret store or disk.
+priv fn app_set_clip_encrypt(mut st: LauncherState, want: bool) -> Result<bool, str> needs { Store, KeyStore, crypto.Crypto, std.sys.Fs } {
+    if st.overrides.clip_encrypt == want && (!want || st.clipboard.encrypted_on_disk || !st.is_live()) {
+        return .Ok(false)
+    }
+    if !st.is_live() {
+        st.overrides.clip_encrypt = want
+        st.live.http.lp.skip_media = want
+        st.dirty = true
+        return .Ok(true)
+    }
+    if st.home.len() == 0 { return .Err("No storage directory configured.") }
+    if want {
+        let (key, next_h, converted, prev_tsv) = clip_migrate_enable_disk(st.home, st.clipboard)?
+        let next_ov = st.overrides.clone()
+        next_ov.clip_encrypt = true
+        if !try_save_override_store(st.home, next_ov) {
+            clip_restore_prev_tsv(st.home, prev_tsv)
+            clip_rollback_encrypted_images(converted, key.view_of())
+            std.crypto.Wipe.wipe_in_place(mut key)
+            return .Err("Couldn't save settings; clipboard encryption was rolled back.")
+        }
+        // Only purge disposable plaintext link-preview thumbnails once encrypted writes and config succeed.
+        clip_purge_link_preview_pngs(st.home)
+        if st.rt.clip_enc_key.len() > 0 { std.crypto.Wipe.wipe_in_place(mut st.rt.clip_enc_key) }
+        st.rt.clip_enc_key = key
+        st.clipboard = next_h
+        st.overrides = next_ov
+        st.live.http.lp.skip_media = true
+        // Invalidate any plaintext clipboard-import undo snapshot across an encryption boundary.
+        if st.catalog.last_import.file == "clipboard.tsv" {
+            app_flush_import_undo_unlinks(mut st)
+            st.catalog.last_import = ImportUndo {}
+        }
+        KeyStore.blob_set_capture(true)
+        st.dirty = true
+        .Ok(true)
+    } else {
+        let (key, converted, prev_tsv) = clip_migrate_disable_disk(st.home, st.clipboard, st.rt.clip_enc_key.view_of())?
+        let next_ov = st.overrides.clone()
+        next_ov.clip_encrypt = false
+        if !try_save_override_store(st.home, next_ov) {
+            clip_restore_prev_tsv(st.home, prev_tsv)
+            clip_rollback_decrypted_images(converted, key.view_of())
+            std.crypto.Wipe.wipe_in_place(mut key)
+            return .Err("Couldn't save settings; clipboard remained encrypted.")
+        }
+        std.crypto.Wipe.wipe_in_place(mut key)
+        st.overrides = next_ov
+        st.clipboard.encrypted_on_disk = false
+        st.live.http.lp.skip_media = false
+        if st.catalog.last_import.file == "clipboard.tsv" {
+            app_flush_import_undo_unlinks(mut st)
+            st.catalog.last_import = ImportUndo {}
+        }
+        KeyStore.blob_set_capture(false)
+        app_clip_crypto_clear(mut st)
+        st.dirty = true
+        .Ok(true)
+    }
+}
+
+/// Offline `ctl config set/reset clipboard.encrypt` migration under the caller's `overrides.tsv` lock.
+priv fn clip_set_encrypt_offline(home: str, expected_ov: Option<str>, ov: OverrideStore, want: bool) -> Result<bool, str> needs { Store, KeyStore, crypto.Crypto, std.sys.Fs } {
+    if ov.clip_encrypt == want { return .Ok(false) }
+    let fd = try { ctl_lock_offline_config(home, "clipboard.tsv")? } catch {
+        std.sys.IoError { .. } => return .Err("failed to lock clipboard history")
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let (history, loaded_key) = load_clipboard_history_with_key(home, ov.clip_encrypt)
+    let next_ov = ov.clone()
+    next_ov.clip_encrypt = want
+    let next_tsv = OverrideStore.encode_tsv(next_ov)
+    if want {
+        std.crypto.Wipe.wipe_in_place(mut loaded_key)
+        let (key, _, converted, prev_tsv) = clip_migrate_enable_disk(home, history)?
+        if !save_config_if_unchanged(home, "overrides.tsv", expected_ov, next_tsv) {
+            clip_restore_prev_tsv(home, prev_tsv)
+            clip_rollback_encrypted_images(converted, key.view_of())
+            std.crypto.Wipe.wipe_in_place(mut key)
+            return .Err("failed to persist overrides (file changed or unreadable)")
+        }
+        clip_purge_link_preview_pngs(home)
+        std.crypto.Wipe.wipe_in_place(mut key)
+        .Ok(true)
+    } else {
+        let res = clip_migrate_disable_disk(home, history, loaded_key.view_of())
+        std.crypto.Wipe.wipe_in_place(mut loaded_key)
+        let (key, converted, prev_tsv) = res?
+        if !save_config_if_unchanged(home, "overrides.tsv", expected_ov, next_tsv) {
+            clip_restore_prev_tsv(home, prev_tsv)
+            clip_rollback_decrypted_images(converted, key.view_of())
+            std.crypto.Wipe.wipe_in_place(mut key)
+            return .Err("failed to persist overrides (file changed or unreadable)")
+        }
+        std.crypto.Wipe.wipe_in_place(mut key)
+        .Ok(true)
+    }
+}
+
+/// Read `clipboard.tsv` for import, returning `(raw_disk_bytes, decoded_tsv, is_encrypted, key)`.
+/// Fails closed if the file is unreadable, locked, or tampered, or if `expect_encrypted` is true
+/// and no valid key is available.
+priv fn clip_read_for_import(home: str, expect_encrypted: bool, cached_key: [u8]) -> Result<(Option<Vec<u8>>, str, bool, Vec<u8>), str> needs { std.sys.Fs, KeyStore, crypto.Crypto } {
+    let path = host_data_path(home, "clipboard.tsv")
+    let raw_opt: Option<Vec<u8>> = match store_read_private_bytes_checked(path) {
+        BytesRead.Data { bytes } => .Some(bytes)
+        BytesRead.Missing => .None
+        BytesRead.Failed => return .Err("Could not read clipboard history")
+    }
+    let disk_enc = match raw_opt {
+        .Some(b) => clip_has_encrypted_magic(b.view_of())
+        .None => false
+    }
+    let need_enc = expect_encrypted || disk_enc
+    let key: Vec<u8> = if need_enc {
+        if cached_key.len() == CLIP_ENC_KEY_LEN {
+            cached_key.to_vec()
+        } else {
+            match clip_enc_load_key(home) {
+                SecretRead.Found { bytes } => bytes
+                SecretRead.Missing | SecretRead.Unavailable => return .Err("Clipboard history is encrypted and the key is unavailable")
+            }
+        }
+    } else {
+        []
+    }
+    let tsv = match raw_opt {
+        .None => ""
+        .Some(b) => if disk_enc {
+            let plain = match clip_enc_open(key.view_of(), CLIP_ENC_KIND_HISTORY, "clipboard.tsv", b.view_of()) {
+                .Ok(p) => p
+                .Err(_) => {
+                    std.crypto.Wipe.wipe_in_place(mut key)
+                    return .Err("Could not decrypt clipboard history")
+                }
+            }
+            let s = match try std.text.from_utf8_slice(plain.view_of()) {
+                .Ok(v) => v
+                .Err(_) => {
+                    std.crypto.Wipe.wipe_in_place(mut plain)
+                    std.crypto.Wipe.wipe_in_place(mut key)
+                    return .Err("Could not decrypt clipboard history")
+                }
+            }
+            std.crypto.Wipe.wipe_in_place(mut plain)
+            s
+        } else {
+            if b.len() > STORE_PRIVATE_MAX_BYTES {
+                std.crypto.Wipe.wipe_in_place(mut key)
+                return .Err("Could not read clipboard history")
+            }
+            match try std.text.from_utf8_slice(b.view_of()) {
+                .Ok(v) => v
+                .Err(_) => {
+                    std.crypto.Wipe.wipe_in_place(mut key)
+                    return .Err("Could not read clipboard history")
+                }
+            }
+        }
+    }
+    .Ok((raw_opt, tsv, need_enc, key))
+}
+
+/// Atomically write `after_tsv` to `clipboard.tsv` (encrypted when `encrypt` is true) only if the
+/// raw bytes on disk still equal `expected_raw`.
+priv fn clip_save_for_import_if_unchanged(
+    home: str,
+    expected_raw: Option<Vec<u8>>,
+    after_tsv: str,
+    encrypt: bool,
+    key: [u8],
+) -> bool needs { Store, KeyStore, crypto.Crypto, std.sys.Fs } {
+    if home.len() == 0 { return false }
+    let path = host_data_path(home, "clipboard.tsv")
+    let cur: Option<Vec<u8>> = match store_read_private_bytes_checked(path) {
+        BytesRead.Data { bytes } => .Some(bytes)
+        BytesRead.Missing => .None
+        BytesRead.Failed => return false
+    }
+    if cur != expected_raw { return false }
+    save_clipboard_tsv(home, after_tsv, encrypt, key)
+}

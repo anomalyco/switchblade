@@ -1,6 +1,7 @@
 // Synthetic cards + in-memory image slots only. Never instantiate CNContactStore.
 // clang -fobjc-arc -Wall -Wextra -Werror -Ilibs/ui/mac -framework Cocoa -framework Contacts -framework ImageIO tests/contacts_mac.m -o .build/test-contacts && .build/test-contacts
 #import "../libs/switchblade_host/mac/contacts_mac.m"
+#include "../libs/switchblade_host/mac/clip_blob_mem.c"
 #import "../libs/switchblade_host/mac/thumb_mac.m"
 #include <assert.h>
 

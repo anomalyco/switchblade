@@ -7,7 +7,7 @@ priv fn ctl_config_change_reply(key: str, value_json: str, prev_json: str, chang
 }
 
 priv fn ctl_config_reset_all_reply(changed_keys: Vec<str>, changed: bool) -> str {
-    let preserved: Vec<str> = ["pins", "aliases", "hotkeys", "hidden", "launch_at_login", "opencode.password_set", "gif.klipy_key", "gif.giphy_key"]
+    let preserved: Vec<str> = ["pins", "aliases", "hotkeys", "hidden", "launch_at_login", "clipboard.encrypt", "opencode.password_set", "gif.klipy_key", "gif.giphy_key"]
     ctl_ok_json("{\"reset\":\"all\",\"changed\":${jbool(changed)},\"changed_keys\":${std.json.encode<Vec<str>>(changed_keys)},\"preserved\":${std.json.encode<Vec<str>>(preserved)}}")
 }
 
@@ -162,7 +162,7 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         }
         ConfigKey.SummonHotkey | ConfigKey.HotkeyToggleVisibility | ConfigKey.LaunchAtLogin | ConfigKey.WindowGaps | ConfigKey.AlmostMaximizeSize | ConfigKey.WindowCycling
             | ConfigKey.Accent | ConfigKey.SearchHideRowTypes | ConfigKey.SearchInlineAutocomplete
-            | ConfigKey.SearchFallbacks | ConfigKey.ClipIgnoreSecrets | ConfigKey.OpenCodePasswordSet
+            | ConfigKey.SearchFallbacks | ConfigKey.ClipIgnoreSecrets | ConfigKey.ClipEncrypt | ConfigKey.OpenCodePasswordSet
             | ConfigKey.LabsExpandMotion => ()
         ConfigKey.GifProvider | ConfigKey.GifKlipyKey | ConfigKey.GifGiphyKey => {
             app_gif_online_reset(mut st, host)
@@ -271,6 +271,17 @@ priv fn ctl_config_mutate_one_live(mut st: LauncherState, host: HostHandle, idx:
             ctl_config_change_reply(key, next_json, prev_json, changed)
         }
         ConfigStoreKind.Overrides => {
+            if id is ConfigKey.ClipEncrypt {
+                let prev = st.overrides.clip_encrypt
+                let want = match val {
+                    .Some(v) => match cfg_parse_bool(key, v) { .Ok(b) => b, .Err(e) => return ctl_err_json(e) }
+                    .None => false
+                }
+                return match app_set_clip_encrypt(mut st, want) {
+                    .Ok(changed) => ctl_config_change_reply(key, jbool(st.overrides.clip_encrypt), jbool(prev), changed)
+                    .Err(msg) => ctl_err_json(msg)
+                }
+            }
             let before = ctl_config_live_snapshot(st)
             let prev_json = config_value_json(id, before)
             let prev_tsv = OverrideStore.encode_tsv(st.overrides)
@@ -498,7 +509,7 @@ priv fn ctl_config_offline_snapshot(home: str, platform: Platform) -> Result<Con
     })
 }
 
-priv fn ctl_config_mutate_overrides_offline(home: str, idx: u64, val: Option<std.json.Value>, platform: Platform) -> str needs { Store, System, std.sys.Fs } {
+priv fn ctl_config_mutate_overrides_offline(home: str, idx: u64, val: Option<std.json.Value>, platform: Platform) -> str needs { Store, KeyStore, crypto.Crypto, System, std.sys.Fs } {
     if home.len() == 0 { return ctl_err_json("no config home directory configured") }
     let fd = try { ctl_lock_offline_config(home, "overrides.tsv")? } catch {
         std.sys.IoError { .. } => return ctl_err_json("failed to lock overrides")
@@ -512,6 +523,17 @@ priv fn ctl_config_mutate_overrides_offline(home: str, idx: u64, val: Option<std
     locale_apply_default_currency(mut ov, loc_ccy)
     let spec = CONFIG_SPECS[idx]
     let id = spec.id
+    if id is ConfigKey.ClipEncrypt {
+        let prev = ov.clip_encrypt
+        let want = match val {
+            .Some(v) => match cfg_parse_bool(spec.key, v) { .Ok(b) => b, .Err(e) => return ctl_err_json(e) }
+            .None => false
+        }
+        return match clip_set_encrypt_offline(home, expected, ov, want) {
+            .Ok(changed) => ctl_config_change_reply(spec.key, jbool(want), jbool(prev), changed)
+            .Err(msg) => ctl_err_json(msg)
+        }
+    }
     let before = ConfigSnapshot { ov: ov.clone(), glass: GlassConfig {}, platform, login_item: false, oc_password_set: false }
     let prev_json = config_value_json(id, before)
     let prev_tsv = OverrideStore.encode_tsv(ov)
@@ -607,7 +629,7 @@ priv fn ctl_config_mutate_gif_offline(home: str, idx: u64, val: Option<std.json.
     ctl_config_change_reply(spec.key, next_json, prev_json, changed)
 }
 
-priv fn ctl_config_mutate_one_offline(home: str, idx: u64, val: Option<std.json.Value>, platform: Platform) -> str needs { Store, System, std.sys.Fs } {
+priv fn ctl_config_mutate_one_offline(home: str, idx: u64, val: Option<std.json.Value>, platform: Platform) -> str needs { Store, KeyStore, crypto.Crypto, System, std.sys.Fs } {
     let spec = CONFIG_SPECS[idx]
     match spec.store {
         ConfigStoreKind.ReadOnly => ctl_config_readonly_err(spec.key)
@@ -698,7 +720,7 @@ priv fn ctl_config_reset_all_offline(home: str, platform: Platform) -> str needs
 
 /// Offline `config.list|get|set|reset` handler using advisory locks and `save_config_if_unchanged`.
 /// Fails closed if `overrides.tsv`, `glass.tsv`, or `gif.tsv` exists and cannot be read.
-priv fn ctl_config_dispatch_offline(home: str, op: ControlOp, req: std.json.Value) -> str needs { Store, System, std.sys.Fs } {
+priv fn ctl_config_dispatch_offline(home: str, op: ControlOp, req: std.json.Value) -> str needs { Store, KeyStore, crypto.Crypto, System, std.sys.Fs } {
     let platform = Platform.detect()
     match op {
         ControlOp.ConfigList => match ctl_config_offline_snapshot(home, platform) {

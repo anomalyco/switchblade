@@ -11,9 +11,9 @@ priv fn sn_has(rows: Vec<SettingRow>, want: SettingRow) -> bool {
 
 test "nested Settings keeps 7 tabs, every tab at or below the 9-row fold, and every leaf row reachable" {
     let cases: Vec<(Platform, Vec<u64>, u64, u64, u64, u64)> = [
-        (Platform.MacOS, [9, 6, 8, 4, 7, 1, 3], 38, 24, 55, 62),
-        (Platform.Windows, [9, 6, 8, 3, 7, 1, 3], 37, 20, 50, 57),
-        (Platform.Linux, [3, 6, 6, 1, 7, 1, 3], 27, 17, 38, 44),
+        (Platform.MacOS, [9, 6, 8, 4, 7, 1, 3], 38, 25, 56, 63),
+        (Platform.Windows, [9, 6, 8, 3, 7, 1, 3], 37, 21, 51, 58),
+        (Platform.Linux, [3, 6, 6, 1, 7, 1, 3], 27, 18, 39, 45),
     ]
     for (p, want_counts, want_top, want_nested, want_leaf, want_total) in cases {
         let tabs = settings_sections_for(p)

@@ -692,7 +692,7 @@ priv fn app_oc_reply_permission(mut st: LauncherState, host: HostHandle, req: Oc
 }
 
 /// Apply queued link-preview wire records (e.g. eviction `ERR\t...`) without `LauncherViewState`.
-priv fn app_apply_lp_errs_at(mut st: LauncherState, recs: Vec<str>, now_s: i64) needs { Store, std.sys.Clock } {
+priv fn app_apply_lp_errs_at(mut st: LauncherState, recs: Vec<str>, now_s: i64) needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
     let any_updated = false
     for rec in recs {
         if link_parse_wire_record(rec, now_s) is .Some((url, meta)) {

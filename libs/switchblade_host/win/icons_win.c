@@ -52,6 +52,7 @@
 #include "icons_win_dwrite.h"
 #include "icons_win_art.h"
 #include "app_icons_embed_win.h"
+#include "clip_blob_mem.h"
 
 #define SBW_ATLAS_DIM          GUI2_LINUX_ICON_ATLAS_DIM
 #define SBW_MAP_CAP            2048u
@@ -416,22 +417,30 @@ static UINT sbw_wic_pick_frame(IWICBitmapDecoder *dec, uint32_t target_dim) {
     return best_ge != UINT_MAX ? best_ge : best_lt;
 }
 
-static uint8_t *sbw_wic_decode_wide(const wchar_t *path, uint32_t max_dim, uint32_t *ow, uint32_t *oh) {
-    if (!path || !path[0] || !ow || !oh) return NULL;
-    // Never hydrate OneDrive / cloud-only placeholder files.
-    DWORD attrs = GetFileAttributesW(path);
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u ||
-        sbw_is_cloud_only_attrs(attrs)) {
+static uint8_t *sbw_wic_decode_source(const wchar_t *path, uint8_t *mem, size_t mem_len,
+                                      uint32_t max_dim, uint32_t *ow, uint32_t *oh) {
+    if (!ow || !oh) return NULL;
+    HANDLE fh = INVALID_HANDLE_VALUE;
+    if (!mem) {
+        if (!path || !path[0]) return NULL;
+        // Never hydrate OneDrive / cloud-only placeholder files.
+        DWORD attrs = GetFileAttributesW(path);
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u ||
+            sbw_is_cloud_only_attrs(attrs)) {
+            return NULL;
+        }
+        fh = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_NO_RECALL, NULL);
+        if (fh == INVALID_HANDLE_VALUE) return NULL;
+    } else if (mem_len == 0u || mem_len > SB_CLIP_BLOB_MAX_ITEM_BYTES) {
         return NULL;
     }
-    HANDLE fh = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            NULL, OPEN_EXISTING,
-                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_NO_RECALL, NULL);
-    if (fh == INVALID_HANDLE_VALUE) return NULL;
 
     SbwCom com = sbw_com_enter();
     IWICImagingFactory *fac = sbw_wic_factory();
-    if (!fac) { CloseHandle(fh); sbw_com_leave(com); return NULL; }
+    if (!fac) { if (fh != INVALID_HANDLE_VALUE) CloseHandle(fh); sbw_com_leave(com); return NULL; }
+    IWICStream *mstream = NULL;
     IWICBitmapDecoder *dec = NULL;
     IWICBitmapFrameDecode *frame = NULL;
     IWICFormatConverter *conv = NULL;
@@ -445,8 +454,15 @@ static uint8_t *sbw_wic_decode_wide(const wchar_t *path, uint32_t max_dim, uint3
     if (limit < 16u) limit = 16u;
     if (limit > 4096u) limit = 4096u;
 
-    if (FAILED(IWICImagingFactory_CreateDecoderFromFileHandle(fac, (ULONG_PTR)fh, NULL,
+    if (mem) {
+        if (FAILED(IWICImagingFactory_CreateStream(fac, &mstream))) goto done;
+        if (FAILED(IWICStream_InitializeFromMemory(mstream, (BYTE *)mem, (DWORD)mem_len))) goto done;
+        if (FAILED(IWICImagingFactory_CreateDecoderFromStream(fac, (IStream *)mstream, NULL,
                                                               WICDecodeMetadataCacheOnDemand, &dec))) goto done;
+    } else {
+        if (FAILED(IWICImagingFactory_CreateDecoderFromFileHandle(fac, (ULONG_PTR)fh, NULL,
+                                                                  WICDecodeMetadataCacheOnDemand, &dec))) goto done;
+    }
     UINT fix = sbw_wic_pick_frame(dec, limit);
     if (FAILED(IWICBitmapDecoder_GetFrame(dec, fix, &frame))) goto done;
     if (FAILED(IWICBitmapFrameDecode_GetSize(frame, &sw, &sh)) ||
@@ -510,10 +526,15 @@ done:
     if (conv) IWICFormatConverter_Release(conv);
     if (frame) IWICBitmapFrameDecode_Release(frame);
     if (dec) IWICBitmapDecoder_Release(dec);
+    if (mstream) IWICStream_Release(mstream);
     IWICImagingFactory_Release(fac);
-    CloseHandle(fh);
+    if (fh != INVALID_HANDLE_VALUE) CloseHandle(fh);
     sbw_com_leave(com);
     return rgba;
+}
+
+static uint8_t *sbw_wic_decode_wide(const wchar_t *path, uint32_t max_dim, uint32_t *ow, uint32_t *oh) {
+    return sbw_wic_decode_source(path, NULL, 0u, max_dim, ow, oh);
 }
 
 // ----------------------------------------------------------------------------
@@ -1751,13 +1772,21 @@ static bool sbw_decode_thumb(uint64_t kind, const uint8_t *spec, uint32_t spec_l
                    : 128u;
     bool is_img = sbw_wide_is_image(w);
     if (is_img) {
-        // Match thumb_mac.m: missing image/GIF paths yield no thumbnail so callers draw their
-        // placeholder instead of an upscaled SHGFI_USEFILEATTRIBUTES shell association icon.
-        if (GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) {
-            free(w);
-            return false;
+        size_t mem_len = 0u;
+        uint8_t *mem = sb_clip_blob_copy((const char *)spec, (size_t)spec_len, &mem_len);
+        if (mem) {
+            src = sbw_wic_decode_source(NULL, mem, mem_len, limit, &sw, &sh);
+            sb_clip_blob_wipe(mem, mem_len);
+            free(mem);
+        } else {
+            // Match thumb_mac.m: missing image/GIF paths yield no thumbnail so callers draw their
+            // placeholder instead of an upscaled SHGFI_USEFILEATTRIBUTES shell association icon.
+            if (GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) {
+                free(w);
+                return false;
+            }
+            src = sbw_wic_decode_wide(w, limit, &sw, &sh);
         }
-        src = sbw_wic_decode_wide(w, limit, &sw, &sh);
     }
     if (!src) {
         uint32_t want = (kind == SWITCHBLADE_THUMB_PREVIEW) ? 1024u : (mx > 512u ? 512u : mx);

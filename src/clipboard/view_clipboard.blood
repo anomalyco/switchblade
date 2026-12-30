@@ -127,7 +127,7 @@ priv fn vm_emit_syntax_line(
     }
 }
 
-priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, headless: bool, now_s: i64, full_clip: ui.Rect) needs { TextMeasure } {
+priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, headless: bool, encrypted: bool, now_s: i64, full_clip: ui.Rect) needs { TextMeasure } {
     let is_img = clip.kind is ClipKind.Image
     let card_r = clip_preview_card_rect(is_img)
     let px = card_r.x
@@ -193,7 +193,7 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, he
             vm_emit_clip_meta_row(mut vs, next_y, "Status", "Pinned", full_clip)
             next_y = next_y + step_y
         }
-        if !clip.ocr_done && next_y + 17.0 <= LIST_BOTTOM {
+        if !clip.ocr_done && !encrypted && next_y + 17.0 <= LIST_BOTTOM {
             vm_emit_clip_meta_row(mut vs, next_y, "Text", "Scanning…", full_clip)
         } else if clip.ocr_text.len() > 0 && next_y + 17.0 <= LIST_BOTTOM {
             let ocr_lines = clip_preview_lines_w(clip.ocr_text, 3, 46, SPLIT_DETAIL_W, TYPE_MICRO, 0)
@@ -388,7 +388,9 @@ priv fn render_clipboard_view(
     view_ink_text(mut vs, ui.Rect { x: PANEL_W - SPINE_X - 140.0, y: CLIP_CHIP_Y + 2.0, w: 140.0, h: 18.0 }, full_clip, cnt_lbl, TYPE_MICRO, 0, 2, Ink.Faint, State.Rest)
 
     if cnt == 0 {
-        let es = if query.len() > 0 {
+        let es = if history.locked_reason.len() > 0 {
+            EmptyState { symbol: "lock.fill", headline: "Clipboard History is locked", message: history.locked_reason.clone() }
+        } else if query.len() > 0 {
             clip_query_empty_state(query)
         } else if clip_filter != ClipFilter.All {
             EmptyState { symbol: "doc.on.clipboard", headline: "No clips in this filter", message: "Copy text, links, code, or images to build history" }
@@ -411,7 +413,7 @@ priv fn render_clipboard_view(
             )
         }
         if selected < cnt {
-            vm_emit_clip_preview_pane(mut vs, history.items[clip_indices[selected]], options.headless, now_s, full_clip)
+            vm_emit_clip_preview_pane(mut vs, history.items[clip_indices[selected]], options.headless, history.encrypted_on_disk, now_s, full_clip)
         }
     }
     let sel_is_img = selected < cnt && (history.items[clip_indices[selected]].kind is ClipKind.Image)

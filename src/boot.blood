@@ -202,14 +202,16 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if loaded.read_failed { app_log(mut boot_logs, "switchblade: could not read widgets.tsv; leaving file untouched") }
         loaded
     }
-    let clipboard = if offscreen {
-        ClipboardHistory.demo(now_epoch_s())
+    let (clipboard, boot_clip_key) = if offscreen {
+        (ClipboardHistory.demo(now_epoch_s()), Vec.new<u8>())
     } else {
-        let loaded = load_clipboard_history(home)
-        if loaded.read_failed {
+        let (loaded, key) = load_clipboard_history_with_key(home, overrides.clip_encrypt)
+        if loaded.locked_reason.len() > 0 {
+            app_log(mut boot_logs, "switchblade: clipboard.tsv is locked: ${loaded.locked_reason}")
+        } else if loaded.read_failed {
             app_log(mut boot_logs, "switchblade: could not read clipboard.tsv; leaving file and cached images untouched")
         }
-        loaded
+        (loaded, key)
     }
     let weather = WeatherState.new()
     let (locale, locale_currency, locale_tag, tz_name) = if offscreen {
@@ -299,6 +301,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         calc_history,
         rt: HostRuntimeState {
             user_home: user_home.clone(),
+            clip_enc_key: boot_clip_key,
             xdg_config_home,
             xdg_state_home,
             xdg_desktop_dir,
@@ -374,10 +377,15 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         missed_toast = timers_notify_missed(mut st.live.timers, host, st.run_mode(), boot_now_s, st.rt.tz_offset_s, st.rt.locale)
         if missed_toast.len() > 0 { let _ = timers_save_to_disk(st.home, st.live.timers) }
         app_tr_load_prefs(mut st)
+        let clip_enc = clip_encrypt_active(st)
+        st.live.http.lp.skip_media = clip_enc
+        KeyStore.blob_set_capture(clip_enc)
         ClipboardHistory.set_recording(mut st.clipboard, st.overrides.clip_enabled)
         host_clipboard_watch(host, st.clipboard.recording)
-        for p in ClipboardHistory.pending_ocr_paths(st.clipboard) {
-            let _ = host_ocr_image(host, p)
+        if !clip_enc {
+            for p in ClipboardHistory.pending_ocr_paths(st.clipboard) {
+                let _ = host_ocr_image(host, p)
+            }
         }
     }
     let vs = LauncherViewState.new()
@@ -398,6 +406,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     app_audio_reload(mut st)
     st.dict.tab = options.initial_dict_tab
     app_enter_mode(mut st, mut vs, host, start_mode)
+    if st.clipboard.locked_reason.len() > 0 { app_set_toast(mut st, st.clipboard.locked_reason.clone(), std.sys.Clock.now()) }
     if missed_toast.len() > 0 { app_set_toast(mut st, missed_toast, std.sys.Clock.now()) }
     if !offscreen && platform.is_windows() && hk_note == "Ctrl+Space (Alt+Space taken)" {
         app_set_toast(mut st, "Alt+Space is taken — using Ctrl+Space", std.sys.Clock.now())

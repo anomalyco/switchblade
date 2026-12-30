@@ -742,7 +742,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
 }
 
 /// Apply completed link-preview wire records (`OK\t...` / `ERR\t...`) to clipboard history.
-priv fn app_apply_link_preview_records(mut st: LauncherState, mut vs: LauncherViewState, recs: Vec<str>, now_s: i64) needs { Store, std.sys.Clock } {
+priv fn app_apply_link_preview_records(mut st: LauncherState, mut vs: LauncherViewState, recs: Vec<str>, now_s: i64) needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
     let _ = vs
     let any_updated = false
     for rec in recs {

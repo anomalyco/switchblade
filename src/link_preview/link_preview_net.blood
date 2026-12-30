@@ -63,6 +63,8 @@ pub struct LinkPreviewNetState {
     pub gh_failed_at_s: i64 = 0
     /// Optional GitHub bearer token strictly pinned to `https://api.github.com/` (never logged).
     pub gh_token: str = ""
+    /// True while clipboard encryption is active so plaintext preview PNGs are never written to disk.
+    pub skip_media: bool = false
 }
 
 /// Pure transition result produced by `lp_net_decide` and executed by `lp_net_on_event`.
@@ -669,12 +671,16 @@ priv fn lp_net_on_event(mut http: HttpRouter, host: HostHandle, job_id: u64, ev:
                 _ => .Some(lp_format_wire_err(job.url))
             }
         }
-        LpAction.StartMedia => lp_start_media(mut http, host, move job, true, now_ns)
-        LpAction.SaveThumbAndAdvance { dest } => {
+        LpAction.StartMedia => if http.lp.skip_media { .Some(lp_format_wire_ok(job.url, job.meta)) } else { lp_start_media(mut http, host, move job, true, now_ns) }
+        LpAction.SaveThumbAndAdvance { dest } => if http.lp.skip_media {
+            .Some(lp_format_wire_ok(job.url, job.meta))
+        } else {
             lp_start_decode(mut http, host, move job, ev.body.view_of(), LP_THUMB_MAX_W, LP_THUMB_MAX_H, dest, true, now_ns)
         }
-        LpAction.AdvanceMedia => lp_start_media(mut http, host, move job, false, now_ns)
-        LpAction.SaveAvatarAndFinish { dest } => {
+        LpAction.AdvanceMedia => if http.lp.skip_media { .Some(lp_format_wire_ok(job.url, job.meta)) } else { lp_start_media(mut http, host, move job, false, now_ns) }
+        LpAction.SaveAvatarAndFinish { dest } => if http.lp.skip_media {
+            .Some(lp_format_wire_ok(job.url, job.meta))
+        } else {
             lp_start_decode(mut http, host, move job, ev.body.view_of(), LP_AVATAR_MAX_W, LP_AVATAR_MAX_H, dest, false, now_ns)
         }
         LpAction.FinishOk => .Some(lp_format_wire_ok(job.url, job.meta))

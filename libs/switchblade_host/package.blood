@@ -53,7 +53,8 @@ Package {
                 "mac/confetti_mac.m",
                 "mac/http_mac.m",
                 "mac/ai_commands_mac.m",
-                "mac/launcher_import.m"
+                "mac/launcher_import.m",
+                "mac/secret_mac.m"
             ]
             include_dirs: ["mac"]
             c_flags: ["-std=c23", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror"]
@@ -118,7 +119,9 @@ Package {
                 "win/sysmon_win.c",
                 "win/tray_hotkey_win.c",
                 "win/watch_win.c",
-                "win/windows_win.c"
+                "win/windows_win.c",
+                "win/secret_win.c",
+                "mac/clip_blob_mem.c"
             ]
             include_dirs: ["win", "mac"]
             c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DSB_APPS_OWNS_LAUNCHERS"]

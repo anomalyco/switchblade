@@ -216,6 +216,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.ClipIgnoredApps => app_open_ignored_apps_page(mut st)
         SettingRow.ClipIgnoredPatterns => app_open_ignored_patterns_page(mut st)
         SettingRow.ClipIgnoreSecrets => app_toggle_ignore_secrets(mut st, host, now_ns)
+        SettingRow.ClipEncrypt => app_toggle_clip_encrypt(mut st, host, now_ns)
         SettingRow.LinkPreviews => app_toggle_link_previews(mut st, host, now_ns)
         SettingRow.ClipInSearch => app_toggle_clip_in_search(mut st, host, now_ns)
         SettingRow.FilesInSearch => app_toggle_files_in_search(mut st, host, now_ns)

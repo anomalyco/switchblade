@@ -94,7 +94,7 @@ priv fn app_close_settings_page(mut st: LauncherState) {
 
 /// Any mode change: flush deferred clipboard-limit pruning, close all sub-views, and forget where a
 /// drill-in would have returned to.
-priv fn app_settings_leave(mut st: LauncherState) needs { Store, std.sys.Clock } {
+priv fn app_settings_leave(mut st: LauncherState) needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
     app_settings_flush_clip_limits(mut st)
     app_reset_settings_page(mut st)
     st.panel.settings.return_row = .None

@@ -494,7 +494,7 @@ priv fn clip_would_drop(h: ClipboardHistory, retention: ClipRetention, max_items
 
 /// Apply the overrides' clipboard policy using already-loaded image byte sizes.
 /// Returns true when disk state matches memory so callers with `Fs` may sweep orphaned preview art.
-priv fn app_clip_apply_limits_loaded(mut st: LauncherState, now_s: i64, refreshed: u64) -> bool needs { Store, std.sys.Clock } {
+priv fn app_clip_apply_limits_loaded(mut st: LauncherState, now_s: i64, refreshed: u64) -> bool needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
     st.panel.settings.pending_clip_prune = false
     st.clipboard.retention = st.overrides.clip_retention
     st.clipboard.max_items = st.overrides.clip_max_items
@@ -518,7 +518,7 @@ priv fn app_clip_apply_limits_loaded(mut st: LauncherState, now_s: i64, refreshe
 
 /// Apply a stepped clipboard limit immediately when it keeps every clip; otherwise defer pruning
 /// until leaving Settings and return a warning toast naming how many clips will be removed.
-priv fn app_settings_stage_clip_limits(mut st: LauncherState, now_s: i64) -> str needs { Store, std.sys.Fs, std.sys.Clock } {
+priv fn app_settings_stage_clip_limits(mut st: LauncherState, now_s: i64) -> str needs { Store, KeyStore, crypto.Crypto, std.sys.Fs, std.sys.Clock } {
     let refreshed = ClipboardHistory.refresh_image_bytes(mut st.clipboard)
     let drop_n = clip_would_drop(st.clipboard, st.overrides.clip_retention, st.overrides.clip_max_items, st.overrides.clip_max_bytes, now_s)
     if drop_n > 0 {
@@ -533,14 +533,14 @@ priv fn app_settings_stage_clip_limits(mut st: LauncherState, now_s: i64) -> str
 }
 
 /// Flush a deferred clipboard-limit prune once the user leaves Settings or hides the panel.
-priv fn app_settings_flush_clip_limits(mut st: LauncherState) needs { Store, std.sys.Clock } {
+priv fn app_settings_flush_clip_limits(mut st: LauncherState) needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
     if !st.panel.settings.pending_clip_prune { return () }
     let _ = app_clip_apply_limits_loaded(mut st, now_epoch_s(), 0)
 }
 
 /// Sync the clipboard policy from the overrides, prune and evict to it, drop evicted files, save
 /// when anything went, and sweep orphaned preview art.
-priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i64) needs { Store, std.sys.Fs, std.sys.Clock } {
+priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i64) needs { Store, KeyStore, crypto.Crypto, std.sys.Fs, std.sys.Clock } {
     let _ = host
     let refreshed = ClipboardHistory.refresh_image_bytes(mut st.clipboard)
     if app_clip_apply_limits_loaded(mut st, now_s, refreshed) {
