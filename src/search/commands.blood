@@ -130,7 +130,7 @@ pub enum SystemAction {
 }
 
 priv const CMD_SLUG_QUIT_ALL_APPS: str = "cmd:quit-all-apps"
-/// GIF mode's command, offered only while Settings › Labs › GIF Mode is on.
+/// Search GIFs command slug.
 priv const CMD_SLUG_GIF: str = "cmd:gif"
 priv const CMD_SLUG_QUIT_ALL_OTHER_APPS: str = "cmd:quit-all-other-apps"
 
@@ -438,7 +438,7 @@ priv const BUILTIN_CMD_SPECS: [CmdSpec; 119] = [
     CmdSpec { action: SystemAction.OpenSystemMonitor, support: PlatformSupport.All, title: "System Monitor", subtitle: "CPU, memory, disk, battery & network", keywords: "system monitor activity stats usage cpu load memory ram pressure disk storage battery network bandwidth top processes htop", linux_subtitle: "", linux_keywords: "", symbol: "gauge.with.dots.needle.33percent" },
     CmdSpec { action: SystemAction.OpenTranslator, support: PlatformSupport.All, title: "Translate", subtitle: "Translate text side by side", keywords: "translate translator translation language languages interpret google spanish french german italian japanese chinese english", linux_subtitle: "", linux_keywords: "", symbol: "character.bubble" },
     CmdSpec { action: SystemAction.EditAiModel, support: PlatformSupport.All, title: "Set Default AI Command Model", subtitle: "Edit or reset the default in OpenCode settings", keywords: "ai model ai commands default change configure reset opencode provider variant llm settings", linux_subtitle: "", linux_keywords: "", symbol: "text.cursor" },
-    CmdSpec { action: SystemAction.OpenGif, support: PlatformSupport.All, title: "GIF", subtitle: "Search your GIFs or turn a link into one", keywords: "gif gifs meme reaction animated convert video x twitter tweet mp4 youtube library", linux_subtitle: "", linux_keywords: "", symbol: "play.rectangle.on.rectangle" },
+    CmdSpec { action: SystemAction.OpenGif, support: PlatformSupport.All, title: "Search GIFs", subtitle: "Search GIFs or turn a link into one", keywords: "gif gifs meme reaction animated online klipy giphy convert video x twitter tweet mp4 youtube library", linux_subtitle: "", linux_keywords: "", symbol: "play.rectangle.on.rectangle" },
     CmdSpec { action: SystemAction.SearchScreenshots, support: PlatformSupport.MacOnly, title: "Search Screenshots", subtitle: "Find screenshots on disk by name or text", keywords: "screenshots screenshot capture grab snap png finder spotlight images", linux_subtitle: "", linux_keywords: "", symbol: "photo.on.rectangle" },
 ]
 

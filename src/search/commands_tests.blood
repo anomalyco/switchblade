@@ -62,8 +62,8 @@ test "title prefix matches rank each view and system command first with title hi
     assert cmd_test_top_action(cmds, "app icon") is .Some(SystemAction.OpenAppIconStudio)
     assert cmd_test_top_action(cmds, "velvet") is .Some(SystemAction.OpenAppIconStudio)
     assert cmd_test_top_action(cmds, "emoji") is .Some(SystemAction.OpenEmoji)
-    // GIF is a Lab, off by default; `gif_tests` cover Root with the lab on.
-    assert !(cmd_test_top_action(cmds, "gif") is .Some(SystemAction.OpenGif))
+    assert cmd_test_top_action(cmds, "gif") is .Some(SystemAction.OpenGif)
+    assert cmd_test_top_action(cmds, "search gifs") is .Some(SystemAction.OpenGif)
     assert cmd_test_top_action(cmds, "camera") is .Some(SystemAction.OpenCamera)
     assert cmd_test_top_action(cmds, "weather") is .Some(SystemAction.OpenWeather)
     assert cmd_test_top_action(cmds, "sched") is .Some(SystemAction.OpenSchedule)

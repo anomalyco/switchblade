@@ -478,10 +478,10 @@ test "unbound built-in commands derive from the catalog, respect platform and La
     // Already-bound cmd:clipboard is not duplicated in unbound.
     assert hk_rows_contain(settings_hotkey_rows(st), "cmd:clipboard")
     assert !hk_rows_contain(unbound, "cmd:clipboard")
-    for want in ["cmd:emoji", "cmd:timers", "cmd:tabs", "cmd:windows", "cmd:snippets", "cmd:edit_quicklinks", "cmd:weather", "cmd:schedule", "cmd:translate", "cmd:storage", "cmd:system_monitor", "cmd:search_screenshots", "cmd:chat"] {
+    for want in ["cmd:emoji", CMD_SLUG_GIF, "cmd:timers", "cmd:tabs", "cmd:windows", "cmd:snippets", "cmd:edit_quicklinks", "cmd:weather", "cmd:schedule", "cmd:translate", "cmd:storage", "cmd:system_monitor", "cmd:search_screenshots", "cmd:chat"] {
         assert hk_rows_contain(unbound, want)
     }
-    for skip in ["cmd:quit-all-apps", "cmd:quit-all-other-apps", "cmd:update_install", "bt:connect:aabbccddeeff", CMD_SLUG_GIF] {
+    for skip in ["cmd:quit-all-apps", "cmd:quit-all-other-apps", "cmd:update_install", "bt:connect:aabbccddeeff"] {
         assert !hk_rows_contain(unbound, skip)
     }
     // Sorted alphabetically, all marked unbound with empty chord label.
@@ -489,9 +489,6 @@ test "unbound built-in commands derive from the catalog, respect platform and La
         assert unbound[i].unbound && unbound[i].label == "" && unbound[i].kind == "Command"
         if i > 0 { assert std.Ord.cmp(std.text.lower(unbound[i - 1].title), std.text.lower(unbound[i].title)) != std.Ordering.Greater }
     }
-    // Turning on Labs › GIF Mode surfaces cmd:gif automatically.
-    st.overrides.labs_gif_mode = true
-    assert hk_rows_contain(settings_unbound_hotkey_rows(st), CMD_SLUG_GIF)
 
     // Platform gating hides unsupported built-in commands even against a macOS catalog.
     st.platform = Platform.Linux

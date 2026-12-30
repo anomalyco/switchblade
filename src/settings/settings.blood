@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs }
 
-priv const SETTING_ROW_COUNT: u64 = 56
+priv const SETTING_ROW_COUNT: u64 = 55
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -77,7 +77,6 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .LabsExpandMotion => SettingMeta { row: SettingRow.LabsExpandMotion, support: PlatformSupport.All, slug: "labs_expand_motion", title: "Expand Motion", symbol: "arrow.up.and.down.circle", section: SettingsSection.Labs, keywords: "labs experiment animate height spring instant jump morph", linux_keywords: "", cycles: true }
         .LabsHideRowTypes => SettingMeta { row: SettingRow.LabsHideRowTypes, support: PlatformSupport.All, slug: "labs_hide_row_types", title: "Hide Row Types", symbol: "eye.slash.circle", section: SettingsSection.Search, keywords: "noise labels application command minimal search", linux_keywords: "", cycles: false }
         .LabsInlineGhost => SettingMeta { row: SettingRow.LabsInlineGhost, support: PlatformSupport.All, slug: "labs_inline_ghost", title: "Inline Autocomplete", symbol: "arrow.right.to.line", section: SettingsSection.Search, keywords: "ghost cursor tab completion preview autocomplete search", linux_keywords: "", cycles: false }
-        .LabsGifMode => SettingMeta { row: SettingRow.LabsGifMode, support: PlatformSupport.All, slug: "labs_gif_mode", title: "GIF Mode", symbol: "play.rectangle.on.rectangle", section: SettingsSection.Labs, keywords: "labs experiment gif gifs animated meme reaction convert video", linux_keywords: "", cycles: false }
     }
 }
 
@@ -97,7 +96,7 @@ pub fn SettingRow.from_ix(i: u64) -> SettingRow {
         40 => .ClipIgnoreSecrets, 41 => .ExtensionsFolder, 42 => .AiCommandsModel, 43 => .OpenCodeUrl
         44 => .OpenCodePassword, 45 => .OpenCodeCliHint, 46 => .Accessibility, 47 => .Camera
         48 => .Calendar, 49 => .Contacts, 50 => .AutoUpdates, 51 => .CheckUpdates
-        52 => .SendFeedback, 53 => .LabsExpandMotion, 54 => .GlassKnobs, _ => .LabsGifMode
+        52 => .SendFeedback, 53 => .LabsExpandMotion, _ => .GlassKnobs
     }
 }
 
@@ -359,7 +358,6 @@ pub struct SettingsSnapshot {
     pub labs_expand_spring: bool = false
     pub labs_hide_row_types: bool = true
     pub labs_inline_ghost: bool = true
-    pub labs_gif_mode: bool = false
     /// Settings › Extensions' pack and command rows, listed after `rows` (empty on every other tab).
     pub ext_rows: Vec<ExtToggleRow> = []
     /// Settings › Hotkeys' custom hotkey rows, listed after `rows` (empty on every other tab), and the
@@ -453,7 +451,6 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         labs_expand_spring: st.overrides.labs_expand_spring,
         labs_hide_row_types: st.overrides.labs_hide_row_types,
         labs_inline_ghost: st.overrides.labs_inline_ghost,
-        labs_gif_mode: st.overrides.labs_gif_mode,
         ext_rows: settings_ext_rows(st),
         hotkey_rows: settings_all_hotkey_rows(st),
         summon_conflict: settings_summon_conflict(st),
@@ -646,12 +643,6 @@ priv fn app_toggle_labs_inline_ghost(mut st: LauncherState, host: HostHandle, no
     app_commit_override_toggle(mut st, host, st.overrides.labs_inline_ghost, "Inline autocomplete on", "Inline autocomplete off", now_ns)
 }
 
-priv fn app_toggle_labs_gif_mode(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
-    st.overrides.labs_gif_mode = !st.overrides.labs_gif_mode
-    st.overrides.labs_gif_mode_set = true
-    app_commit_override_toggle(mut st, host, st.overrides.labs_gif_mode, "GIF Mode on: search GIF in Root", "GIF Mode off", now_ns)
-}
-
 priv fn app_settings_request_perm(mut st: LauncherState, host: HostHandle, kind: PermissionKind, now_ns: u64) needs { AppServices } {
     host_request_permission(host, kind)
     if st.is_live() {
@@ -752,7 +743,6 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         }
         SettingRow.LabsHideRowTypes => app_toggle_labs_hide_row_types(mut st, host, now_ns)
         SettingRow.LabsInlineGhost => app_toggle_labs_inline_ghost(mut st, host, now_ns)
-        SettingRow.LabsGifMode => app_toggle_labs_gif_mode(mut st, host, now_ns)
     }
 }
 

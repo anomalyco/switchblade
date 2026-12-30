@@ -356,7 +356,7 @@ test "SettingRow metadata table and Calendar vs Camera permission snapshots stay
         let r = SettingRow.from_ix(i)
         assert r.slug().len() > 0 && r.title().len() > 0 && r.symbol().len() > 0 && r.section().title().len() > 0
     }
-    assert SettingRow.from_ix(999) == SettingRow.LabsGifMode
+    assert SettingRow.from_ix(999) == SettingRow.GlassKnobs
 
     let st = LauncherState {
         headless: true, demo: true, idx: SearchIndex.from_entries([]), mode: ViewMode.Settings,

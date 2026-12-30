@@ -90,6 +90,8 @@ priv fn app_handle_tab(mut st: LauncherState, mut vs: LauncherViewState, host: H
     } else if st.mode is ViewMode.Clipboard {
         st.input.clip_filter = if shift { clip_filter_prev(st.input.clip_filter) } else { clip_filter_next(st.input.clip_filter) }
         app_refresh_results(mut st, mut vs, host)
+    } else if st.mode is ViewMode.Gif {
+        app_gif_set_filter(mut st, host, st.live.gif.filter.step(!shift))
     } else if st.mode is ViewMode.Dictionary {
         app_dict_handle_key(mut st, host, KEY_TAB, KeyMods { shift }, now_ns)
     } else if st.mode is ViewMode.Settings {
@@ -354,6 +356,8 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
     } else if root_has_staged_create_event(st) {
         app_set_query_plain(mut st, "")
         let _ = app_pop_root_pill(mut st, mut vs, host)
+    } else if st.mode is ViewMode.Gif && app_gif_cancel_pending_action(mut st, host) {
+        app_set_toast(mut st, "Cancelled download", now_ns)
     } else if app_cancel_emoji_draft(mut st, mut vs, host) {
         ()
     } else if st.mode is ViewMode.Plugin && st.live.plugin.pending_confirm is .Some && app_plugin_on_escape(mut st, host, now_ns) {

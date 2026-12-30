@@ -98,7 +98,7 @@ priv fn app_copy_shortcut_action(st: LauncherState, shift: bool) -> Option<RowAc
         ViewMode.Weather => act_when(shift, RowActionKind.WeatherCopySummary)
         ViewMode.Translate => act_when(!shift, RowActionKind.TranslateCopy)
         ViewMode.Dictionary => .Some(if st.dict.tab is DictTab.Thesaurus { RowActionKind.DictCopySynonym } else if st.dict.tab is DictTab.Etymology { RowActionKind.DictCopyEtymology } else { RowActionKind.DictCopyDefinition })
-        ViewMode.Gif => act_when(st.live.gif.request is .None && st.selected < st.live.gif.hits.len(), if shift { RowActionKind.CopyPath } else { RowActionKind.CopyFile })
+        ViewMode.Gif => gif_copy_shortcut_action(st, shift)
         ViewMode.Tabs => .Some(RowActionKind.TabCopyUrl)
         ViewMode.Uninstall | ViewMode.Windows | ViewMode.MenuItems | ViewMode.Plugin => .None
         ViewMode.Storage => act_when(st.selected < st.storage.page.visible.len(), RowActionKind.CopyPath)

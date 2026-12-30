@@ -154,7 +154,7 @@ priv fn cmd_is_unbound_hotkey_candidate(c: SystemCmd, platform: Platform, overri
     if !c.slug.starts_with("cmd:") || c.bt_target is .Some || c.quit_scope is .Some { return false }
     if c.action is SystemAction.InstallUpdate { return false }
     let available = if platform.is_windows() { windows_command_available(c.action, c.support) } else { c.support.supports(platform) }
-    available && !OverrideStore.lab_off(overrides, c.slug) && OverrideStore.get_hotkey(overrides, c.slug) is .None
+    available && OverrideStore.get_hotkey(overrides, c.slug) is .None
 }
 
 /// The line a conflicting row shows next to its chord.
