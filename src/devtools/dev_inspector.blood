@@ -33,6 +33,7 @@ pub struct DevInspectModel {
 
 pub struct DevInspectBody {
     pub valid: bool = false
+    pub measured: bool = false
     pub cols: u64 = 0
     pub is_code: bool = false
     pub code_lines: Vec<SyntaxLine> = []

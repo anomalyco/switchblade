@@ -194,21 +194,22 @@ priv fn chat_title_case(s: str) -> str {
 }
 
 /// `["bash", "websearch", "web_search"]` -> `1 Execute, 2 Web Search`: counted human labels in
-/// first-seen order, permission notices skipped, "" when nothing ran.
+/// first-seen order, permission notices skipped when their tool call is listed, "" when nothing ran.
 priv fn chat_format_tool_summary(names: Vec<str>) -> str {
     let labels: Vec<str> = []
     let counts: Vec<u64> = []
+    let perms: Vec<u64> = []
     for name in names {
         let lbl: str = chat_tool_label(name)
-        if lbl.len() > 0 {
-            let found = for i: u64 in 0..labels.len() {
-                if labels[i] == lbl { counts[i] = counts[i] + 1; break true }
-            } else { false }
-            if !found { labels.push(lbl); counts.push(1) }
-        }
+        if lbl.len() == 0 { continue }
+        let is_perm = std.text.starts_with(std.text.trim(name), "Needs approval")
+        let found = for i: u64 in 0..labels.len() {
+            if labels[i] == lbl { if is_perm { perms[i] += 1 } else { counts[i] += 1 }; break true }
+        } else { false }
+        if !found { labels.push(lbl); counts.push(if is_perm { 0 } else { 1 }); perms.push(if is_perm { 1 } else { 0 }) }
     }
     let parts: Vec<str> = []
-    for i: u64 in 0..labels.len() { parts.push("${counts[i]} ${labels[i]}") }
+    for i: u64 in 0..labels.len() { let n = if counts[i] > 0 { counts[i] } else { perms[i] }; parts.push("$n ${labels[i]}") }
     std.text.join(parts, ", ")
 }
 
