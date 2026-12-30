@@ -392,15 +392,14 @@ int gui2_linux_collect_app_dirs(const char *home_override, bool existing_only,
     return nd;
 }
 
-// One TSV field: tabs/CR/LF become spaces (the wire format is line oriented), and Keywords=';'
-// separators become spaces so the catalog can split on whitespace.
-static void linux_tsv_field(char *dst, size_t cap, const char *src, bool keywords) {
+// One TSV field: tabs/CR/LF become spaces (the wire format is line oriented).
+// Keywords list separators are already turned into spaces while unescaping so literal '\;' stays ';'.
+static void linux_tsv_field(char *dst, size_t cap, const char *src) {
     if (!dst || cap == 0) return;
     size_t o = 0;
     if (!src) src = "";
     for (size_t i = 0; src[i] && o + 1u < cap; i++) {
         char ch = src[i];
-        if (keywords && ch == ';') ch = ' ';
         if (ch == '\t' || ch == '\n' || ch == '\r') ch = ' ';
         dst[o++] = ch;
     }
@@ -415,9 +414,9 @@ static size_t linux_apps_append(
 ) {
     if (off >= cap) return off;
     char f_name[512], f_generic[512], f_kws[1024];
-    linux_tsv_field(f_name, sizeof(f_name), name, false);
-    linux_tsv_field(f_generic, sizeof(f_generic), generic, false);
-    linux_tsv_field(f_kws, sizeof(f_kws), keywords, true);
+    linux_tsv_field(f_name, sizeof(f_name), name);
+    linux_tsv_field(f_generic, sizeof(f_generic), generic);
+    linux_tsv_field(f_kws, sizeof(f_kws), keywords);
     int w = snprintf(
         (char *)buf + off, cap - off, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%lld\n",
         full, canon, parent, desktop_id, f_name, f_generic, f_kws, prio,
@@ -529,8 +528,8 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
         if (!gui2_linux_desktop_split_kv(line, &key, &val)) continue;
         if (os_lin_desktop_pick_localized(key, "Name", val, &c->locale, &name_rank, name, sizeof(name))) {}
         else if (os_lin_desktop_pick_localized(key, "GenericName", val, &c->locale, &generic_rank, generic, sizeof(generic))) {}
-        else if (os_lin_desktop_pick_localized(key, "Keywords", val, &c->locale, &keywords_rank, keywords, sizeof(keywords))) {}
-        else if (strcmp(key, "Icon") == 0 && !icon[0]) snprintf(icon, sizeof(icon), "%s", val);
+        else if (os_lin_desktop_pick_localized_list(key, "Keywords", val, &c->locale, &keywords_rank, keywords, sizeof(keywords), ' ')) {}
+        else if (strcmp(key, "Icon") == 0 && !icon[0]) (void)os_lin_unescape_desktop_string(val, icon, sizeof(icon));
         else if (strcmp(key, "Exec") == 0 && val[0]) {
             has_exec = true;
             if (!exec_line[0]) snprintf(exec_line, sizeof(exec_line), "%s", val);

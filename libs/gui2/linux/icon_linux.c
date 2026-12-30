@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "text_linux_atlas.h"
 #include "icon_linux_internal.h"
+#include "os_linux_desktop.h"
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -268,7 +269,7 @@ static bool find_desktop_icon(const char *desktop_path, char *out, size_t out_sz
         if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
         const char *key = NULL, *val = NULL;
         if (in_entry && !icon[0] && gui2_linux_desktop_split_kv(line, &key, &val) && strcmp(key, "Icon") == 0) {
-            snprintf(icon, sizeof(icon), "%s", val);
+            (void)os_lin_desktop_unescape_string(val, icon, sizeof(icon));
             break;
         }
     }

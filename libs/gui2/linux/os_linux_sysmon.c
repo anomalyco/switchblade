@@ -277,6 +277,11 @@ static void sysmon_lin_battery_from(SysmonLinOut *o, const char *root) {
                 sysmon_lin_read_line(path, val, sizeof(val)) && strcmp(val, "Device") == 0) {
                 continue;
             }
+            pn = snprintf(path, sizeof(path), "%s/%s/present", root, de->d_name);
+            if (pn > 0 && (size_t)pn < sizeof(path) &&
+                sysmon_lin_read_line(path, val, sizeof(val)) && strcmp(val, "0") == 0) {
+                continue;
+            }
             int bn = snprintf(bat_dir, sizeof(bat_dir), "%s/%s", root, de->d_name);
             if (bn <= 0 || (size_t)bn >= sizeof(bat_dir)) bat_dir[0] = '\0';
         }

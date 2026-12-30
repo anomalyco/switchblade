@@ -143,10 +143,14 @@ static inline bool os_lin_desktop_path_dbus_id(const char *path, char *out, size
     return true;
 }
 
-// Undo the Freedesktop Desktop Entry 1.5 section 4 general string-value escapes
-// (\s, \n, \t, \r, \\). Unknown \x sequences are kept verbatim so non-conforming
-// single-escaped Exec lines still parse.
-static inline size_t os_lin_desktop_unescape_string(const char *src, char *dst, size_t dst_sz) {
+// Undo the Freedesktop Desktop Entry 1.5 section 4 string-value escapes
+// (\s, \n, \t, \r, \\). When `is_list` is true, unescaped ';' becomes `list_sep`
+// and '\;' becomes a literal ';' in the same pass so "\\;" remains a literal
+// backslash followed by a separator. Unknown \x sequences are kept verbatim so
+// non-conforming single-escaped Exec lines still parse.
+static inline size_t os_lin_desktop_unescape_value(
+    const char *src, char *dst, size_t dst_sz, bool is_list, char list_sep
+) {
     if (!dst || dst_sz == 0u) return 0u;
     if (!src) { dst[0] = '\0'; return 0u; }
     size_t o = 0u;
@@ -159,16 +163,31 @@ static inline size_t os_lin_desktop_unescape_string(const char *src, char *dst, 
             else if (n == 't') rep = '\t';
             else if (n == 'r') rep = '\r';
             else if (n == '\\') rep = '\\';
+            else if (is_list && n == ';') rep = ';';
             if (rep != 0) {
                 dst[o++] = rep;
                 i += 2u;
                 continue;
             }
+        } else if (is_list && src[i] == ';') {
+            dst[o++] = list_sep;
+            i++;
+            continue;
         }
         dst[o++] = src[i++];
     }
     dst[o] = '\0';
     return o;
+}
+
+static inline size_t os_lin_desktop_unescape_string(const char *src, char *dst, size_t dst_sz) {
+    return os_lin_desktop_unescape_value(src, dst, dst_sz, false, 0);
+}
+
+static inline size_t os_lin_desktop_unescape_list(
+    const char *src, char *dst, size_t dst_sz, char list_sep
+) {
+    return os_lin_desktop_unescape_value(src, dst, dst_sz, true, list_sep);
 }
 
 typedef struct {
@@ -272,19 +291,34 @@ static inline int os_lin_desktop_locale_key_rank(const char *key, const char *ba
 // Update `dst` (unescaped) when `key` matches `base` or `base[LOCALE]` with strictly
 // higher precedence than `*best_rank` and a non-empty value. Returns true whenever `key`
 // is `base` or starts with `base[`.
-static inline bool os_lin_desktop_pick_localized(
+static inline bool os_lin_desktop_pick_localized_value(
     const char *key, const char *base, const char *val,
-    const OsLinDesktopLocale *loc, int *best_rank, char *dst, size_t dst_sz
+    const OsLinDesktopLocale *loc, int *best_rank, char *dst, size_t dst_sz,
+    bool is_list, char list_sep
 ) {
     if (!key || !base) return false;
     size_t blen = strlen(base);
     if (strncmp(key, base, blen) != 0 || (key[blen] != '\0' && key[blen] != '[')) return false;
     int rank = os_lin_desktop_locale_key_rank(key, base, loc);
     if (rank > 0 && best_rank && rank > *best_rank && val && val[0]) {
-        (void)os_lin_desktop_unescape_string(val, dst, dst_sz);
+        (void)os_lin_desktop_unescape_value(val, dst, dst_sz, is_list, list_sep);
         *best_rank = rank;
     }
     return true;
+}
+
+static inline bool os_lin_desktop_pick_localized(
+    const char *key, const char *base, const char *val,
+    const OsLinDesktopLocale *loc, int *best_rank, char *dst, size_t dst_sz
+) {
+    return os_lin_desktop_pick_localized_value(key, base, val, loc, best_rank, dst, dst_sz, false, 0);
+}
+
+static inline bool os_lin_desktop_pick_localized_list(
+    const char *key, const char *base, const char *val,
+    const OsLinDesktopLocale *loc, int *best_rank, char *dst, size_t dst_sz, char list_sep
+) {
+    return os_lin_desktop_pick_localized_value(key, base, val, loc, best_rank, dst, dst_sz, true, list_sep);
 }
 
 // Advance *idx past `env` options and leading NAME=VALUE operands to the wrapped command

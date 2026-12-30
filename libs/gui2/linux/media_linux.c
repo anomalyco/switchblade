@@ -382,15 +382,21 @@ static bool media_bus_string_scan(const char *p, char *out, size_t cap, const ch
     if (!p || !out || cap == 0u) return false;
     out[0] = '\0';
     p = media_skip_spaces(p);
+    bool is_array = (*p == 'a');
     while (*p >= 'a' && *p <= 'z') p++;
     p = media_skip_spaces(p);
-    long count = 0;
+    bool has_count = false, nonzero = false;
     while (*p >= '0' && *p <= '9') {
-        count = count * 10 + (*p - '0');
+        has_count = true;
+        if (*p != '0') nonzero = true;
         p++;
     }
+    if ((is_array || has_count) && !nonzero) {
+        if (end_out) *end_out = p;
+        return false;
+    }
     p = media_skip_spaces(p);
-    if (*p != '"' || count < 0) return false;
+    if (*p != '"') return false;
     p++;
     size_t i = 0u;
     while (*p && *p != '"') {

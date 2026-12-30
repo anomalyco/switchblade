@@ -497,11 +497,92 @@ static void test_playerctl_multi_instance(void) {
     rmdir(tmp);
 }
 
+static void test_empty_artist_array(void) {
+    // #720: an empty busctl string array ("as 0") must not consume the next metadata key.
+    const char *meta_empty =
+        "a{sv} 3 \"mpris:trackid\" o \"/track/1\" \"xesam:artist\" as 0 \"xesam:title\" s \"Morning\"";
+    char out[64];
+    const char *end = NULL;
+    const char *after_artist = media_bus_after_key(meta_empty, "xesam:artist");
+    CHECK(after_artist != NULL);
+    CHECK(!media_bus_string_scan(after_artist, out, sizeof(out), &end));
+    CHECK_STR(out, "");
+    CHECK(end != NULL && strncmp(end, " \"xesam:title\"", 14u) == 0);
+    CHECK(media_bus_string(media_bus_after_key(meta_empty, "xesam:title"), out, sizeof(out)));
+    CHECK_STR(out, "Morning");
+
+    // Empty/malformed array counts return false; non-empty arrays and scalar "0" still decode.
+    CHECK(!media_bus_string("as 0", out, sizeof(out)));
+    CHECK_STR(out, "");
+    CHECK(!media_bus_string("as 00 \"xesam:title\"", out, sizeof(out)));
+    CHECK_STR(out, "");
+    CHECK(!media_bus_string("as \"xesam:title\"", out, sizeof(out)));
+    CHECK_STR(out, "");
+    CHECK(media_bus_string("as 1 \"Duo\" \"xesam:title\" s \"Morning\"", out, sizeof(out)));
+    CHECK_STR(out, "Duo");
+    CHECK(media_bus_string("as 2 \"First\" \"Second\"", out, sizeof(out)));
+    CHECK_STR(out, "First");
+    CHECK(media_bus_string("as 99999999999999999999999 \"Big\"", out, sizeof(out)));
+    CHECK_STR(out, "Big");
+    CHECK(media_bus_string("s \"0\"", out, sizeof(out)));
+    CHECK_STR(out, "0");
+
+    // End-to-end media_bus_row with a fake busctl: "as 0" leaves artist empty, "as 1" sets it.
+    char tmp[] = "/tmp/sb-media-empty-XXXXXX";
+    CHECK(mkdtemp(tmp) != NULL);
+    char script[512], meta_file[512];
+    snprintf(script, sizeof(script), "%s/busctl", tmp);
+    snprintf(meta_file, sizeof(meta_file), "%s/meta", tmp);
+    char body[1024];
+    snprintf(body, sizeof(body),
+        "#!/bin/sh\n"
+        "if [ \"$2\" = \"list\" ]; then\n"
+        "  printf 'org.mpris.MediaPlayer2.mpv 1 mpv u :1.1\\n'\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [ \"$2\" = \"get-property\" ]; then\n"
+        "  case \"$6\" in\n"
+        "    PlaybackStatus) printf 's \"Playing\"\\n' ;;\n"
+        "    Position) printf 'x 0\\n' ;;\n"
+        "    Metadata) /bin/cat '%s' ;;\n"
+        "  esac\n"
+        "fi\n", meta_file);
+    write_exec_file(script, body);
+    write_exec_file(meta_file,
+        "a{sv} 3 \"mpris:trackid\" o \"/track/1\" \"xesam:artist\" as 0 \"xesam:title\" s \"Morning\"\n");
+
+    const char *p = getenv("PATH");
+    char *orig_path = strdup(p ? p : "/usr/bin:/bin");
+    CHECK(orig_path != NULL);
+    CHECK(setenv("PATH", tmp, 1) == 0);
+
+    char row[2048], bus[MEDIA_NAME_MAX] = { 0 };
+    char *f[12];
+    CHECK(media_bus_row("", row, sizeof(row), bus, sizeof(bus)));
+    CHECK(split_tsv_row(row, f, 12u) == 11u);
+    CHECK_STR(f[4], "Morning");
+    CHECK_STR(f[5], "");
+
+    write_exec_file(meta_file,
+        "a{sv} 3 \"mpris:trackid\" o \"/track/1\" \"xesam:artist\" as 1 \"Duo\" \"xesam:title\" s \"Morning\"\n");
+    CHECK(media_bus_row("", row, sizeof(row), bus, sizeof(bus)));
+    CHECK(split_tsv_row(row, f, 12u) == 11u);
+    CHECK_STR(f[4], "Morning");
+    CHECK_STR(f[5], "Duo");
+
+    CHECK(setenv("PATH", orig_path, 1) == 0);
+    free(orig_path);
+    unlink(meta_file);
+    unlink(script);
+    rmdir(tmp);
+}
+
 int main(void) {
     test_octal_utf8();
     test_c_escapes_and_literals();
     test_invalid_utf8_and_truncation();
     test_tsv_safety_and_bus_row();
+    test_empty_artist_array();
     test_playback_rate();
     test_playerctl_multi_instance();
     printf("media_linux_test: PASS\n");
