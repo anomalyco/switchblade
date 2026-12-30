@@ -390,7 +390,7 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
         ()
     } else if st.mode is ViewMode.Plugin && st.live.plugin.pending_confirm is .Some && app_plugin_on_escape(mut st, host, now_ns) {
         ()
-    } else if st.query.len() > 0 {
+    } else if st.query.len() > 0 && (!(st.mode is ViewMode.Plugin) || plugin_has_search(st.live.plugin)) {
         if st.mode is ViewMode.Weather { weather_suggest_reset(mut st, host) }
         app_commit_query_edit(mut st, mut vs, host, ("", 0, 0))
     } else if st.panel.opened_via_hotkey && st.mode is ViewMode.Root && st.scope is SearchScope.Files && (st.input.active_arg is .None) {
