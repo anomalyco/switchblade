@@ -174,7 +174,7 @@ priv fn GifJob.step(mut j: GifJob, tool: GifTool, argv: Vec<str>) -> Option<GifS
 priv fn GifJob.download(mut j: GifJob, url: str) -> Option<GifStep> {
     j.stage = .Downloading
     j.input = "${j.work_dir}/source.media"
-    GifJob.step(mut j, GifTool.Curl, ["curl", "-fsSL", "--max-time", "240", "--max-filesize", "209715200", "-A", "Switchblade", "-o", j.input.clone(), url.clone()])
+    GifJob.step(mut j, GifTool.Curl, ["curl", "-fsSL", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-redirs", "5", "--max-time", "240", "--max-filesize", "209715200", "-A", "Switchblade", "-o", j.input.clone(), url.clone()])
 }
 
 priv fn GifJob.encode(mut j: GifJob) -> Option<GifStep> {

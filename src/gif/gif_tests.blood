@@ -228,7 +228,7 @@ test "the GIF step machine fetches an X post, downloads its video, then shrinks 
     assert j.status() == "Finding the video in @vishalvinjapuri · video 2’s post…"
     let s2 = gif_test_argv(GifJob.advance(mut j, 0, "", GIF_FX_TWO, 0, Platform.Linux))
     assert j.stage is GifStage.Downloading && j.note == "video 2 of 2" && j.status() == "Downloading video 2 of 2…"
-    assert s2 == "curl -fsSL --max-time 240 --max-filesize 209715200 -A Switchblade -o /w/source.media https://video.twimg.com/ext_tw_video/B.mp4"
+    assert s2 == "curl -fsSL --proto =https,http --proto-redir =https,http --max-redirs 5 --max-time 240 --max-filesize 209715200 -A Switchblade -o /w/source.media https://video.twimg.com/ext_tw_video/B.mp4"
     let s3 = GifJob.advance(mut j, 0, "", "", 0, Platform.Linux) ?? return ()
     assert j.stage is GifStage.Encoding && s3.tool is GifTool.Ffmpeg && j.status() == "Encoding 480px · 15 fps…"
     assert std.text.join(s3.argv, " ").starts_with("ffmpeg -hide_banner -loglevel error -nostdin -y -t 30 -i /w/source.media -an -filter_complex fps=15,")

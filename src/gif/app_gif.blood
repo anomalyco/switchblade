@@ -173,12 +173,26 @@ priv fn gif_request_for(query: str, user_home: str) -> Option<GifRequest> needs 
 /// Fresh private scratch space for one conversion, with the caption written out for drawtext.
 /// Returns the work folder, the caption file (empty without a caption) and the font to use.
 priv fn gif_prepare_work(home: str, platform: Platform, req: GifRequest, stamp: u64) -> (str, str, str) needs { std.sys.Fs } {
-    let work = "${host_cache_dir(home, "gif-work")}/job-$stamp"
+    let root = host_cache_dir(home, "gif-work")
+    if !gif_cache_ensure_dir(root) { return ("", "", "") }
+    let work = "$root/job-$stamp"
     let _ = (try std.sys.Fs.remove_tree(work)).ok()
-    if !(try std.sys.Fs.make_dir_all(work)).is_ok() { return ("", "", "") }
+    if !(try std.sys.Fs.create_dir_mode(work, GIF_CACHE_DIR_MODE)).is_ok() { return ("", "", "") }
     if req.caption.len() == 0 { return (work, "", "") }
     let cap = "$work/caption.txt"
-    if !(try std.sys.Fs.write(cap, std.bytes.of_str(req.caption))).is_ok() { return (work, "", "") }
+    let bytes = std.bytes.of_str(req.caption)
+    let wrote = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(cap), std.sys.OpenHow.CreateNew, GIF_CACHE_FILE_MODE)?
+        let wr = try { std.sys.Fs.write_all(fd, bytes.view_of())?; true } catch { std.sys.IoError { .. } => false }
+        let cl = (try std.sys.Fs.close(move fd)).is_ok()
+        wr && cl
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote {
+        let _ = (try std.sys.Fs.remove(cap)).ok()
+        return (work, "", "")
+    }
     let font = for f in gif_caption_fonts(platform) { if gif_file_size(f) > 0 { break f.clone() } } else { "" }
     (work, cap, font)
 }

@@ -146,11 +146,19 @@ static void test_http_spec_and_redirects(void) {
     assert(strcmp(out, "https://cdn.example.com/x") == 0);
     assert(sb_http_win_test_resolve_redirect("https://example.com/a", "https://other.example/b", out, sizeof(out)));
     assert(strcmp(out, "https://other.example/b") == 0);
+    assert(sb_http_win_test_resolve_redirect("https://example.com/a/b?x=1", "?y=2", out, sizeof(out)));
+    assert(strcmp(out, "https://example.com/a/b?y=2") == 0);
+    assert(sb_http_win_test_resolve_redirect("https://example.com/a/b?x=1#old", "?y=2", out, sizeof(out)));
+    assert(strcmp(out, "https://example.com/a/b?y=2") == 0);
+    assert(sb_http_win_test_resolve_redirect("https://example.com/a/b?x=1#old", "#frag", out, sizeof(out)));
+    assert(strcmp(out, "https://example.com/a/b?x=1#frag") == 0);
+    assert(sb_http_win_test_resolve_redirect("https://example.com/a/b?x=1", "#frag", out, sizeof(out)));
+    assert(strcmp(out, "https://example.com/a/b?x=1#frag") == 0);
 }
 
 static void test_http_ssrf_and_drain_grow(void) {
     // PUBLIC_ONLY against 127.0.0.1 must fail closed with "ssrf_blocked" without connecting.
-    const char *spec = "GET\thttp://127.0.0.1:1/secret\t8\t1000\t1024\n";
+    const char *spec = "GET\thttps://127.0.0.1:1/secret\t8\t1000\t1024\n";
     assert(switchblade_mac_http_send(77u, 42u, (const uint8_t *)spec, strlen(spec), NULL, 0u) == 1u);
     uint8_t tiny[4] = {0};
     uint64_t need = 0u;
@@ -675,13 +683,14 @@ static DWORD WINAPI push_wait_worker(LPVOID param) {
 }
 
 static void test_http_userinfo_redirect_and_backpressure(void) {
-    // Reject both username and password-only userinfo for PUBLIC_ONLY requests.
+    // Require https:// and reject both username and password-only userinfo for PUBLIC_ONLY requests.
     assert(sb_http_win_test_url_allowed("https://example.com/path?a=1", true));
-    assert(sb_http_win_test_url_allowed("http://example.com/", true));
-    assert(!sb_http_win_test_url_allowed("http://user@example.com/", true));
-    assert(!sb_http_win_test_url_allowed("http://:pass@example.com/", true));
+    assert(!sb_http_win_test_url_allowed("http://example.com/", true));
+    assert(sb_http_win_test_url_allowed("http://example.com/", false));
+    assert(!sb_http_win_test_url_allowed("https://user@example.com/", true));
+    assert(!sb_http_win_test_url_allowed("https://:pass@example.com/", true));
     assert(!sb_http_win_test_url_allowed("https://user:pass@example.com/", true));
-    assert(!sb_http_win_test_url_allowed("http://:secret@1.1.1.1/", true));
+    assert(!sb_http_win_test_url_allowed("https://:secret@1.1.1.1/", true));
     assert(sb_http_win_test_url_allowed("http://:pass@example.com/", false));
 
     // 301/302/303 body drop switches method to GET and strips Content-Length / Content-Type only.

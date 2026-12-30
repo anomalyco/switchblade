@@ -134,6 +134,22 @@ static void test_clip_mime_and_recopy(const char *root) {
     sleep_ms(140);
     CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
 
+    // Truncated TARGETS (>= 4096 bytes) fails closed so a trailing concealment marker is never missed.
+    {
+        char big_types[4300];
+        size_t pos = (size_t)snprintf(big_types, sizeof(big_types), "text/plain\n");
+        while (pos + 40u < 4160u) {
+            pos += (size_t)snprintf(big_types + pos, sizeof(big_types) - pos, "application/x-pad-target-0123456789\n");
+        }
+        snprintf(big_types + pos, sizeof(big_types) - pos, "x-kde-passwordManagerHint\n");
+        setenv("SB_TYPES", big_types, 1);
+        setenv("SB_TEXT", "hidden-secret", 1);
+        unlink(logp);
+        sleep_ms(140);
+        CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
+        CHECK(read_file_str(logp, logbuf, sizeof(logbuf)) == 0u);
+    }
+
     unsetenv("SB_TYPES");
     unsetenv("SB_TEXT");
     unsetenv("SB_PNG");

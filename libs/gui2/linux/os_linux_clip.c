@@ -120,7 +120,8 @@ static ClipTypesSnap linux_clipboard_inspect(ClipBackend be) {
         g_clip_snap = snap;
         return snap;
     }
-    if (ln == 0 || (code != 0 && ln + 1u < sizeof(lbuf))) {
+    // Fail closed when TARGETS fills lbuf so a trailing concealment marker is never missed.
+    if (ln == 0 || code != 0 || ln + 1u >= sizeof(lbuf)) {
         // wl-paste and xclip exit 0/1 with empty stdout when nothing is copied.
         if (ln == 0 && (code == 0 || code == 1)) snap.empty = true;
         snap.until_ns = now + 120000000uLL;
@@ -465,6 +466,10 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
             g_last_clip_hash = 0;
             g_last_clip_oversize = false;
             os_lin_clip_gate_done(&g_clip_gate, gen, true, false);
+        } else if (g_clip_snap.valid && g_clip_snap.concealed) {
+            os_lin_clip_gate_done(&g_clip_gate, gen, true, true);
+        } else {
+            g_clip_snap = (ClipTypesSnap){ .until_ns = os_lin_mono_ns() + 1000000000uLL };
         }
         return 0;
     }

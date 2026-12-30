@@ -402,6 +402,12 @@ test "GIF caption files keep literal percent signs and finished encodes report t
         let (work, cap, _) = gif_prepare_work(home, Platform.Linux, req, 1)
         assert work.len() > 0 && cap.len() > 0
         assert std.sys.Fs.read_text(cap)? == "50% OFF"
+        if !std.os.windows() {
+            let wm = std.sys.Fs.lstat(work)?
+            let cm = std.sys.Fs.lstat(cap)?
+            if wm.mode != 0 { assert (wm.mode & 511) == 448 }
+            if cm.mode != 0 { assert (cm.mode & 511) == 384 }
+        }
 
         // Write a minimal 160x90 GIF89a header as the finished encode output.
         let header: Vec<u8> = ['G', 'I', 'F', '8', '9', 'a', 0xa0, 0x00, 0x5a, 0x00, 0x00, 0x00, 0x00, ';']
