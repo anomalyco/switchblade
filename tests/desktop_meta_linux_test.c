@@ -1,7 +1,7 @@
 // Focused regression tests for Linux empty battery slot skipping (#721),
 // escaped semicolons in .desktop Keywords lists (#728), escaped spaces in
-// .desktop Icon paths (#731), and TryExec rejecting directories (#758)
-// (no display required):
+// .desktop Icon paths (#731), TryExec rejecting directories (#758), and
+// localized .desktop Icon keys (#760) (no display required):
 //   clang-23 -std=c11 -O2 -Wall -Wextra -Werror \
 //     -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac \
 //     $(pkg-config --cflags freetype2 harfbuzz fontconfig cairo) \
@@ -18,6 +18,7 @@
 #include "os_linux_desktop.h"
 #include "icon_linux_internal.h"
 #include <assert.h>
+#include <time.h>
 
 // Minimal link stubs for unrelated shell, clipboard, and icon-render modules.
 uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
@@ -164,7 +165,7 @@ static void test_sysmon_battery_skips_empty_slot(void) {
     rm_rf(base);
 }
 
-static bool find_tsv_keywords(const char *tsv, const char *want_id, char *kw_out, size_t kw_cap) {
+static bool find_tsv_col(const char *tsv, const char *want_id, int col, char *out, size_t cap) {
     const char *line = tsv;
     while (*line) {
         const char *nl = strchr(line, '\n');
@@ -184,8 +185,8 @@ static bool find_tsv_keywords(const char *tsv, const char *want_id, char *kw_out
                 *tab = '\0';
                 p = tab + 1;
             }
-            if (ncols == 11 && strcmp(cols[3], want_id) == 0) {
-                snprintf(kw_out, kw_cap, "%s", cols[6]);
+            if (ncols == 11 && col >= 0 && col < ncols && strcmp(cols[3], want_id) == 0) {
+                snprintf(out, cap, "%s", cols[col]);
                 return true;
             }
         }
@@ -193,6 +194,10 @@ static bool find_tsv_keywords(const char *tsv, const char *want_id, char *kw_out
         line = nl + 1;
     }
     return false;
+}
+
+static bool find_tsv_keywords(const char *tsv, const char *want_id, char *kw_out, size_t kw_cap) {
+    return find_tsv_col(tsv, want_id, 6, kw_out, kw_cap);
 }
 
 static void test_desktop_keywords_escaped_semicolon(void) {
@@ -431,11 +436,187 @@ static void test_desktop_tryexec_requires_regular_exec(void) {
     rm_rf(base);
 }
 
+static void launch_and_read_args(const char *desk, const char *args_out, char *buf, size_t cap) {
+    unlink(args_out);
+    assert(switchblade_mac_open_app_url((const uint8_t *)desk, strlen(desk)) == 1u);
+    const struct timespec step = { .tv_sec = 0, .tv_nsec = 5 * 1000 * 1000 };
+    int fd = -1;
+    for (int i = 0; i < 1000; i++) {
+        fd = open(args_out, O_RDONLY);
+        if (fd >= 0) break;
+        nanosleep(&step, NULL);
+    }
+    assert(fd >= 0);
+    ssize_t n = read(fd, buf, cap - 1u);
+    assert(n >= 0);
+    buf[n] = '\0';
+    assert(close(fd) == 0);
+}
+
+static void assert_launch_icon(const char *desk, const char *args_out, const char *want_icon) {
+    char got[1024], want[1024];
+    launch_and_read_args(desk, args_out, got, sizeof(got));
+    if (want_icon) snprintf(want, sizeof(want), "--icon\n%s\n", want_icon);
+    else want[0] = '\0';
+    assert(strcmp(got, want) == 0);
+}
+
+static void test_desktop_icon_localized(void) {
+    // #760: resolve localized Icon[locale] in icon lookup, catalog scan, and Exec %i.
+    static const uint8_t png_sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    char base[] = "/tmp/sb-licon-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+
+    char apps[512], empty_dirs[512], rec[512], args_out[512];
+    char png_def[512], png_fr[512], png_fr_fr[512], png_fr_sp[512];
+    char desk[640], desk_only[640], desk_empty[640], body[2048], out[512];
+    snprintf(apps, sizeof(apps), "%s/applications", base);
+    snprintf(empty_dirs, sizeof(empty_dirs), "%s/empty", base);
+    snprintf(rec, sizeof(rec), "%s/record.sh", base);
+    snprintf(args_out, sizeof(args_out), "%s/args.out", base);
+    snprintf(png_def, sizeof(png_def), "%s/default.png", base);
+    snprintf(png_fr, sizeof(png_fr), "%s/french.png", base);
+    snprintf(png_fr_fr, sizeof(png_fr_fr), "%s/french-fr.png", base);
+    snprintf(png_fr_sp, sizeof(png_fr_sp), "%s/Icone Francaise.png", base);
+    snprintf(desk, sizeof(desk), "%s/org.example.LocIcon.desktop", apps);
+    snprintf(desk_only, sizeof(desk_only), "%s/org.example.LocOnly.desktop", apps);
+    snprintf(desk_empty, sizeof(desk_empty), "%s/org.example.LocEmpty.desktop", apps);
+    assert(mkdir(apps, 0700) == 0 && mkdir(empty_dirs, 0700) == 0);
+    write_bytes(png_def, png_sig, sizeof(png_sig));
+    write_bytes(png_fr, png_sig, sizeof(png_sig));
+    write_bytes(png_fr_fr, png_sig, sizeof(png_sig));
+    write_bytes(png_fr_sp, png_sig, sizeof(png_sig));
+    write_file(rec, "#!/bin/sh\nout=\"$1\"\nshift\ntmp=\"${out}.tmp.$$\"\n: > \"$tmp\"\n"
+                    "for a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$tmp\"; done\n"
+                    "mv \"$tmp\" \"$out\"\n");
+    assert(chmod(rec, 0700) == 0);
+
+    const char *env_names[5] = { "XDG_DATA_HOME", "XDG_DATA_DIRS", "LC_ALL", "LC_MESSAGES", "LANG" };
+    char *saved[5];
+    for (int i = 0; i < 5; i++) saved[i] = getenv(env_names[i]) ? strdup(getenv(env_names[i])) : NULL;
+    set_or_unset("XDG_DATA_HOME", base);
+    set_or_unset("XDG_DATA_DIRS", empty_dirs);
+    set_or_unset("LC_ALL", "fr_FR.UTF-8");
+    set_or_unset("LC_MESSAGES", NULL);
+    set_or_unset("LANG", NULL);
+
+    // Icon[fr] after Icon= must win (no early break on unlocalized Icon=).
+    snprintf(body, sizeof(body),
+             "[Desktop Entry]\nType=Application\nName=Probe\nExec=%s %s %%i\n"
+             "Icon=%s\nIcon[fr]=%s\n",
+             rec, args_out, png_def, png_fr);
+    write_file(desk, body);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png_fr) == 0);
+    assert_launch_icon(desk, args_out, png_fr);
+
+    // C and POSIX fall back to the unlocalized Icon=.
+    set_or_unset("LC_ALL", "C");
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png_def) == 0);
+    assert_launch_icon(desk, args_out, png_def);
+    set_or_unset("LC_ALL", "POSIX");
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png_def) == 0);
+    assert_launch_icon(desk, args_out, png_def);
+
+    // LC_MESSAGES takes precedence over LANG when LC_ALL is unset; Icon[fr] before Icon=.
+    set_or_unset("LC_ALL", NULL);
+    set_or_unset("LC_MESSAGES", "fr_FR.UTF-8");
+    set_or_unset("LANG", "C");
+    snprintf(body, sizeof(body),
+             "[Desktop Entry]\nType=Application\nName=Probe\nExec=%s %s %%i\n"
+             "Icon[fr]=%s\nIcon=%s\n",
+             rec, args_out, png_fr, png_def);
+    write_file(desk, body);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png_fr) == 0);
+    assert_launch_icon(desk, args_out, png_fr);
+
+    // More specific Icon[fr_FR] beats Icon[fr], and Icon[fr_FR] in another group is ignored.
+    snprintf(body, sizeof(body),
+             "[Desktop Entry]\nType=Application\nName=Probe\nExec=%s %s %%i\n"
+             "Icon=%s\nIcon[fr]=%s\nIcon[fr_FR]=%s\n",
+             rec, args_out, png_def, png_fr, png_fr_fr);
+    write_file(desk, body);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png_fr_fr) == 0);
+    assert_launch_icon(desk, args_out, png_fr_fr);
+
+    snprintf(body, sizeof(body),
+             "[Desktop Entry]\nType=Application\nName=Probe\nExec=%s %s %%i\n"
+             "Icon=%s\n[Desktop Action Alt]\nIcon[fr_FR]=%s\n",
+             rec, args_out, png_def, png_fr_fr);
+    write_file(desk, body);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png_def) == 0);
+    assert_launch_icon(desk, args_out, png_def);
+
+    // Empty Icon[fr]= keeps the default Icon= regardless of key order.
+    snprintf(body, sizeof(body),
+             "[Desktop Entry]\nType=Application\nName=Probe\nExec=%s %s %%i\n"
+             "Icon=%s\nIcon[fr]=\n",
+             rec, args_out, png_def);
+    write_file(desk, body);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png_def) == 0);
+    assert_launch_icon(desk, args_out, png_def);
+
+    snprintf(body, sizeof(body),
+             "[Desktop Entry]\nType=Application\nName=Probe\nExec=%s %s %%i\n"
+             "Icon[fr]=\nIcon=%s\n",
+             rec, args_out, png_def);
+    write_file(desk, body);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png_def) == 0);
+    assert_launch_icon(desk, args_out, png_def);
+
+    // Escaped \s in localized Icon[fr] unescapes for both lookup and Exec %i.
+    snprintf(body, sizeof(body),
+             "[Desktop Entry]\nType=Application\nName=Probe\nExec=%s %s %%i\n"
+             "Icon=%s\nIcon[fr]=%s/Icone\\sFrancaise.png\n",
+             rec, args_out, png_def, base);
+    write_file(desk, body);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png_fr_sp) == 0);
+    assert_launch_icon(desk, args_out, png_fr_sp);
+
+    // Catalog scan (column 8 = has_icon) and Exec %i when only Icon[fr] is present.
+    snprintf(body, sizeof(body),
+             "[Desktop Entry]\nType=Application\nName=OnlyFr\nExec=%s %s %%i\n"
+             "Icon[fr]=%s\n",
+             rec, args_out, png_fr);
+    write_file(desk_only, body);
+    snprintf(body, sizeof(body),
+             "[Desktop Entry]\nType=Application\nName=EmptyFr\nExec=/bin/true\n"
+             "Icon=%s\nIcon[fr]=\n",
+             png_def);
+    write_file(desk_empty, body);
+
+    const size_t cap = 131072u;
+    uint8_t *scan = (uint8_t *)calloc(1u, cap);
+    assert(scan != NULL);
+    char has_icon[16];
+    uint64_t n = gui2_linux_scan_apps_buf(scan, cap);
+    scan[n < cap ? n : cap - 1u] = '\0';
+    assert(find_tsv_col((const char *)scan, "org.example.LocOnly", 8, has_icon, sizeof(has_icon)));
+    assert(strcmp(has_icon, "1") == 0);
+    assert(find_tsv_col((const char *)scan, "org.example.LocEmpty", 8, has_icon, sizeof(has_icon)));
+    assert(strcmp(has_icon, "1") == 0);
+    assert(gui2_linux_find_desktop_icon(desk_only, out, sizeof(out)) && strcmp(out, png_fr) == 0);
+    assert_launch_icon(desk_only, args_out, png_fr);
+
+    set_or_unset("LC_ALL", "C");
+    memset(scan, 0, cap);
+    n = gui2_linux_scan_apps_buf(scan, cap);
+    scan[n < cap ? n : cap - 1u] = '\0';
+    assert(find_tsv_col((const char *)scan, "org.example.LocOnly", 8, has_icon, sizeof(has_icon)));
+    assert(strcmp(has_icon, "0") == 0);
+    assert(!gui2_linux_find_desktop_icon(desk_only, out, sizeof(out)));
+    assert_launch_icon(desk_only, args_out, NULL);
+
+    free(scan);
+    for (int i = 0; i < 5; i++) { set_or_unset(env_names[i], saved[i]); free(saved[i]); }
+    rm_rf(base);
+}
+
 int main(void) {
     test_sysmon_battery_skips_empty_slot();
     test_desktop_keywords_escaped_semicolon();
     test_desktop_icon_escaped_space();
     test_desktop_tryexec_requires_regular_exec();
+    test_desktop_icon_localized();
     printf("desktop_meta_linux_test: ok\n");
     return 0;
 }

@@ -231,6 +231,7 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
     char app_name[256] = { 0 };
     int app_name_rank = 0;
     char app_icon[256] = { 0 };
+    int app_icon_rank = 0;
     bool in_terminal = false;
     bool dbus_activatable = false;
     size_t plen = strlen(p);
@@ -259,8 +260,8 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
                 (void)os_lin_unescape_desktop_string(val, work_dir, sizeof(work_dir));
             } else if (os_lin_desktop_pick_localized(key, "Name", val, &loc, &app_name_rank, app_name, sizeof(app_name))) {
                 // Handled by locale precedence.
-            } else if (strcmp(key, "Icon") == 0 && !app_icon[0]) {
-                (void)os_lin_unescape_desktop_string(val, app_icon, sizeof(app_icon));
+            } else if (os_lin_desktop_pick_localized(key, "Icon", val, &loc, &app_icon_rank, app_icon, sizeof(app_icon))) {
+                // Handled by locale precedence.
             } else if (strcmp(key, "Terminal") == 0 && strcmp(val, "true") == 0) {
                 in_terminal = true;
             } else if (strcmp(key, "DBusActivatable") == 0 && strcmp(val, "true") == 0) {
@@ -516,7 +517,7 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
     if (!f) return true;
     char line[1024];
     char name[256] = { 0 }, generic[256] = { 0 }, keywords[1024] = { 0 }, icon[256] = { 0 }, try_exec[512] = { 0 };
-    int name_rank = 0, generic_rank = 0, keywords_rank = 0;
+    int name_rank = 0, generic_rank = 0, keywords_rank = 0, icon_rank = 0;
     char only_in[256] = { 0 }, not_in[256] = { 0 }, exec_line[512] = { 0 }, wm_class[128] = { 0 };
     bool nodisp = false, has_exec = false, dbus_act = false, has_only_in = false, bad_type = false, in_entry = false;
     while (fgets(line, sizeof(line), f)) {
@@ -529,7 +530,7 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
         if (os_lin_desktop_pick_localized(key, "Name", val, &c->locale, &name_rank, name, sizeof(name))) {}
         else if (os_lin_desktop_pick_localized(key, "GenericName", val, &c->locale, &generic_rank, generic, sizeof(generic))) {}
         else if (os_lin_desktop_pick_localized_list(key, "Keywords", val, &c->locale, &keywords_rank, keywords, sizeof(keywords), ' ')) {}
-        else if (strcmp(key, "Icon") == 0 && !icon[0]) (void)os_lin_unescape_desktop_string(val, icon, sizeof(icon));
+        else if (os_lin_desktop_pick_localized(key, "Icon", val, &c->locale, &icon_rank, icon, sizeof(icon))) {}
         else if (strcmp(key, "Exec") == 0 && val[0]) {
             has_exec = true;
             if (!exec_line[0]) snprintf(exec_line, sizeof(exec_line), "%s", val);
