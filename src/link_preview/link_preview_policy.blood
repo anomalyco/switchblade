@@ -43,6 +43,19 @@ priv fn lp_authority_bounds(u: str) -> (u64, u64) {
     (start, end)
 }
 
+/// Strip an optional `:port` from a `host[:port]` slice while keeping RFC 3986 bracketed IPv6
+/// literals (such as `[::1]`) intact. Empty, unclosed, or malformed `[...` literals return `""`.
+priv fn url_strip_port(hostport: str) -> str {
+    if hostport.len() > 0 && hostport.byte(0) == '[' {
+        let close = lp_find_byte_from(hostport, ']', 1) ?? return ""
+        if close == 1 { return "" }
+        if close + 1 < hostport.len() && hostport.byte(close + 1) != ':' { return "" }
+        return hostport[0..(close + 1)].clone()
+    }
+    let colon = lp_find_byte_from(hostport, ':', 0) ?? hostport.len()
+    hostport[0..colon].clone()
+}
+
 /// Extract clean lowercased hostname from a URL (strips scheme and optional :port).
 priv fn link_extract_host(url: str) -> str {
     let u = std.text.trim(url)
@@ -50,8 +63,7 @@ priv fn link_extract_host(url: str) -> str {
     if e <= s { return "" }
     let auth = u[s..e].clone()
     if std.text.contains(auth, "@") { return "" }
-    let colon = lp_find_byte_from(auth, ':', 0) ?? auth.len()
-    std.text.lower(auth[0..colon])
+    std.text.lower(url_strip_port(auth))
 }
 
 priv fn link_clean_domain(url: str) -> str {
