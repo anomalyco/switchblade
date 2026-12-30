@@ -103,9 +103,10 @@ pub fn ContextAttachment.parse_wire(raw: str) -> ContextAttachment {
 pub fn ContextAttachment.chip_label(ctx: ContextAttachment) -> str {
     let n: u64 = std.text.char_count(ctx.selected_text)
     if ctx.attached && ctx.selected_text.len() > 0 {
-        if ctx.from_clipboard { "Clipboard · $n chars" }
-        else if ctx.app_name.len() > 0 { "Selection · ${ctx.app_name} · $n chars" }
-        else { "Selection · $n chars" }
+        let count = if n == 1 { "1 char" } else { "$n chars" }
+        if ctx.from_clipboard { "Clipboard · $count" }
+        else if ctx.app_name.len() > 0 { "Selection · ${ctx.app_name} · $count" }
+        else { "Selection · $count" }
     } else if ctx.status == AxStatus.ExcludedSecure { "Secure field excluded" }
     else { "" }
 }

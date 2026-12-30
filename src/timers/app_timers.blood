@@ -180,7 +180,29 @@ priv fn timers_notify_finished(host: HostHandle, run_mode: RunMode, fired: Vec<(
             _ => "$first finished"
         }
     } else {
-        "${n} timers finished"
+        let alarms: u64 = 0
+        let reminders: u64 = 0
+        for (kind, _) in fired {
+            match kind {
+                TimerKind.Alarm => { alarms = alarms + 1 }
+                TimerKind.Reminder => { reminders = reminders + 1 }
+                _ => ()
+            }
+        }
+        if alarms == 0 && reminders == 0 {
+            return "${n} timers finished"
+        }
+        let show = std.num.min(n, 3)
+        let buf = std.bytes.Bytes.with_capacity(96)
+        for i: u64 in 0..show {
+            if i > 0 { buf.push_str(", ") }
+            let (_, label) = fired[i]
+            buf.push_str(label)
+        }
+        if n > show { buf.push_str(" +${n - show} more") }
+        let list = bytes_into_str(buf)
+        let noun = if reminders == n { "reminders" } else if alarms == n { "alarms" } else { "alerts" }
+        "$n $noun · $list"
     }
 }
 

@@ -171,6 +171,8 @@ test "UUID, password, base64, URL and CIDR evaluators answer at zero latency" {
         assert eval_devtools("${esc_hdr}.${bad_pay}.sig", 1700000000) is .None
         let c = eval_devtools("10.0.0.0/24", 1700000000)
         assert c is .Some(DevToolAnswer { copy_text: "10.0.0.1 - 10.0.0.254", .. })
+        assert eval_cidr("10.0.0.5/32") is .Some(DevToolAnswer { title: "10.0.0.5 - 10.0.0.5 · 1 host", .. })
+        assert eval_cidr("10.0.0.0/30") is .Some(DevToolAnswer { title: "10.0.0.1 - 10.0.0.2 · 2 hosts", .. })
     }
 }
 

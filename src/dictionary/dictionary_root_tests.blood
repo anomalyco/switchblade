@@ -124,3 +124,13 @@ test "Refused Dictionary lookup clears Root loading for a different word" {
         }
     }
 }
+
+test "Dictionary Root row uses singular for one synonym" {
+    let trig = DictTrigger { tab: DictTab.Definitions, word: "test" }
+    let zero = DictEntry { status: DictStatus.Ready, headword: "test" }
+    assert dict_build_root_row(trig, zero, false).subtitle == ""
+    let one = DictEntry { status: DictStatus.Ready, headword: "test", thes_groups: [DictSynGroup { syns: [DictSynItem { word: "trial" }] }] }
+    assert dict_build_root_row(trig, one, false).subtitle == "1 synonym"
+    let two = DictEntry { status: DictStatus.Ready, headword: "test", thes_groups: [DictSynGroup { syns: [DictSynItem { word: "trial" }, DictSynItem { word: "check" }] }] }
+    assert dict_build_root_row(trig, two, false).subtitle == "2 synonyms"
+}

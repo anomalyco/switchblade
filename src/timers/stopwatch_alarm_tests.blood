@@ -527,3 +527,40 @@ test "timers and alarms: 24-hour clock and date order follow LocaleFormat" {
     assert timer_format_wall_clock_in(0, 0, dmy24) == "00:00"
     assert timer_format_wall_clock_in(16 * 3600 + 43 * 60, 0, dmy24) == "16:43"
 }
+
+test "alarms: multiple items due together are labeled by kind and name" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+
+        let rem = TimersState.new()
+        let _ = TimersState.start_alarm(mut rem, TimerKind.Reminder, 2000, "Pay rent", 1000)
+        let _ = TimersState.start_alarm(mut rem, TimerKind.Reminder, 2000, "Call Sam", 1000)
+        assert timers_tick_and_notify(mut rem, host, RunMode.Synthetic, 2000) == "2 reminders · Pay rent, Call Sam"
+
+        let al = TimersState.new()
+        let _ = TimersState.start_alarm(mut al, TimerKind.Alarm, 2000, "Wake up", 1000)
+        let _ = TimersState.start_alarm(mut al, TimerKind.Alarm, 2000, "Medication", 1000)
+        assert timers_tick_and_notify(mut al, host, RunMode.Synthetic, 2000) == "2 alarms · Wake up, Medication"
+
+        let mix = TimersState.new()
+        let _ = TimersState.start_alarm(mut mix, TimerKind.Alarm, 2000, "Wake up", 1000)
+        let _ = TimersState.start_alarm(mut mix, TimerKind.Reminder, 2000, "Pay rent", 1000)
+        assert timers_tick_and_notify(mut mix, host, RunMode.Synthetic, 2000) == "2 alerts · Wake up, Pay rent"
+
+        let mix_cd = TimersState.new()
+        let _ = TimersState.start(mut mix_cd, 1000, "Tea", 1000)
+        let _ = TimersState.start_alarm(mut mix_cd, TimerKind.Reminder, 2000, "Pay rent", 1000)
+        assert timers_tick_and_notify(mut mix_cd, host, RunMode.Synthetic, 2000) == "2 alerts · Tea, Pay rent"
+
+        let many = TimersState.new()
+        for label in ["A", "B", "C", "D"] {
+            let _ = TimersState.start_alarm(mut many, TimerKind.Reminder, 2000, label, 1000)
+        }
+        assert timers_tick_and_notify(mut many, host, RunMode.Synthetic, 2000) == "4 reminders · A, B, C +1 more"
+
+        let cds = TimersState.new()
+        let _ = TimersState.start(mut cds, 1000, "Tea", 1000)
+        let _ = TimersState.start(mut cds, 1000, "Eggs", 1000)
+        assert timers_tick_and_notify(mut cds, host, RunMode.Synthetic, 2000) == "2 timers finished"
+    }
+}
