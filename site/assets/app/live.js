@@ -1,7 +1,7 @@
 // The launcher on this page is the desktop app, compiled to WebAssembly and running on demo data.
 // This feeds it input, keeps the tabs in step with it and opens the windows it asks for.
-import { session, KEY, MOD, maxInput } from './session.js?v=2'
-import { painter, measure, width, height } from './paint.js?v=4'
+import { session, KEY, MOD, maxInput } from './session.js?v=5'
+import { painter, measure, width, height } from './paint.js?v=5'
 import { desk } from './windows.js?v=4'
 
 const app = document.querySelector('#app'), shots = app.querySelector('.shots')
@@ -27,7 +27,7 @@ export async function boot({ adapter, pressed, lost }) {
   const root = document.createElement('div')
   root.className = 'live'
   const [source] = await Promise.all([
-    fetch(here('switchblade.wasm?v=4')).then(r => {
+    fetch(here('switchblade.wasm?v=5')).then(r => {
       if (!r.ok) throw Error(`Couldn’t load the launcher (${r.status})`)
       return r.arrayBuffer()
     }),
