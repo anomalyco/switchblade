@@ -246,6 +246,10 @@ test "Storage trash invalidates affected cached entries and keeps unrelated sibl
     s.cache_put(storage_cache_fixture("/Users/fixture/Downloads/Old/Sub", "Sub", 50), true, t0)
     s.cache_put(storage_cache_fixture("/Users/fixture/Downloads/Old2", "Old2", 40), true, t0)
     s.cache_put(storage_cache_fixture("/Users/fixture/Movies", "Movies", 300), true, t0)
+    s.cache_put(storage_cache_fixture("/Users/fixture/.Trash", ".Trash", 10), true, t0)
+    s.cache_put(storage_cache_fixture("/Users/fixture/.Trash/sub", "sub", 5), true, t0)
+    s.cache_put(storage_cache_fixture("/Users/fixture/.Trash2", ".Trash2", 7), true, t0)
+    s.cache_put(storage_cache_fixture("/Volumes/Ext/.Trashes/501", "501", 12), true, t0)
 
     let item = StoragePart { name: "Old", bytes: 100, folder: true, device: 11, inode: 99 }
     assert s.cleanup.toggle("/Users/fixture/Downloads/Old", item) == ""
@@ -253,7 +257,7 @@ test "Storage trash invalidates affected cached entries and keeps unrelated sibl
     s.cleanup.moving = true
     // A failed move keeps every cached entry intact.
     assert s.finish_trash("3\ttrash\t0\n") == Option<u64>.Some(0)
-    assert s.cache.len() == 7
+    assert s.cache.len() == 11
 
     s.request = 4
     s.cleanup.moving = true
@@ -264,6 +268,10 @@ test "Storage trash invalidates affected cached entries and keeps unrelated sibl
     assert s.cache_get("/Users/fixture/Downloads", true, t0) is .None
     assert s.cache_get("/Users/fixture/Downloads/Old", true, t0) is .None
     assert s.cache_get("/Users/fixture/Downloads/Old/Sub", true, t0) is .None
+    assert s.cache_get("/Users/fixture/.Trash", true, t0) is .None
+    assert s.cache_get("/Users/fixture/.Trash/sub", true, t0) is .None
+    assert s.cache_get("/Volumes/Ext/.Trashes/501", true, t0) is .None
+    assert s.cache_get("/Users/fixture/.Trash2", true, t0) is .Some
     assert s.cache_get("/Users/fixture/Downloads/Old2", true, t0) is .Some
     assert s.cache_get("/Users/fixture/Movies", true, t0) is .Some
 }
@@ -377,9 +385,9 @@ test "Storage cache normalizes Data volume firmlink aliases while preserving req
     assert s.cache_get("$STORAGE_DISK/usr", true, t0 + 4) is .None
     assert s.cache_get("$STORAGE_DISK/Users2", true, t0 + 4) is .None
 
-    // Removing via either spelling evicts the shared entry.
-    s.cache_remove(alias)
-    assert s.cache_get(home, true, t0 + 5) is .None && s.cache.len() == 4
+    // Invalidating via either spelling evicts the shared entry and the Data volume root.
+    s.cache_invalidate_path(alias)
+    assert s.cache_get(home, true, t0 + 5) is .None && s.cache_get(STORAGE_DISK, true, t0 + 5) is .None && s.cache.len() == 3
 }
 
 test "Storage switching to a cached root keeps an in-flight scan alive and aligns root actions" {
@@ -508,6 +516,53 @@ test "Storage Back promotes a reranked parked scan, restores selection by name, 
             app_storage_back(mut st, mut vs, host)
             assert st.storage.request == 61 && st.storage.background is .None
             assert st.selected == 0 && !st.storage.page.track_selection && st.scroll_y == 0.0
+        }
+    }
+}
+
+test "Storage Rescan evicts cached descendants and ancestors while keeping outside folders" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Storage, false)
+            st.headless = false
+            let now = now_epoch_s()
+
+            // Scan Home, drill into Downloads and scan it, then return to Home.
+            st.storage.page = StoragePage { path: "/Users/fixture", title: "Home" }
+            st.storage.request = 1
+            app_storage_update_at(mut st, mut vs, "1\tdone\t500\t5\t0\t68000000000\t1\nrow\t500\t1\tDownloads\t11\t20\n", now)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+            st.storage.request = 2
+            app_storage_update_at(mut st, mut vs, "2\tdone\t500\t5\t0\t68000000000\t1\nrow\t500\t1\tmovies\t11\t21\n", now)
+            app_storage_back(mut st, mut vs, host)
+
+            // Also cache Disk (ancestor) and two folders outside /Users/fixture.
+            st.storage.cache_put(storage_cache_fixture(STORAGE_DISK, "Data volume", 900), true, now)
+            st.storage.cache_put(storage_cache_fixture("/Users/other", "other", 123), true, now)
+            st.storage.cache_put(storage_cache_fixture("/Users/fixture2", "fixture2", 456), true, now)
+
+            // Downloads grows to 9000 bytes and the user presses Cmd+R on Home.
+            app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 200)
+            let after = now_epoch_s()
+            assert st.storage.cache_get("/Users/fixture", true, after) is .None
+            assert st.storage.cache_get("/Users/fixture/Downloads", true, after) is .None
+            assert st.storage.cache_get(STORAGE_DISK, true, after) is .None
+            assert st.storage.cache_get("/Users/other", true, after) is .Some
+            assert st.storage.cache_get("/Users/fixture2", true, after) is .Some
+
+            st.storage.request = 3
+            app_storage_update_at(mut st, mut vs, "3\tdone\t9000\t6\t0\t68000000000\t1\nrow\t9000\t1\tDownloads\t11\t20\n", after)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 300)
+            assert st.storage.page.status != StorageStatus.Ready && st.storage.page.total != 500
+
+            // Rescanning Disk evicts cached Home and subfolder pages too.
+            st.storage.cache_put(storage_cache_fixture("/Users/fixture/Downloads", "Downloads", 9000), true, after)
+            st.storage.page = StoragePage { path: STORAGE_DISK, title: "Data volume" }
+            app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 400)
+            assert st.storage.cache_get("/Users/fixture", true, after) is .None
+            assert st.storage.cache_get("/Users/fixture/Downloads", true, after) is .None
         }
     }
 }

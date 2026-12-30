@@ -92,6 +92,8 @@ priv fn app_storage_receipt(mut st: LauncherState, mut vs: LauncherViewState, ho
     st.selected = 0
     st.scroll_y = 0.0
     if moved > 0 {
+        let home = storage_home(st)
+        if home.len() > 0 { st.storage.cache_invalidate_path("$home/.Trash") }
         vs.storage = StorageMotion {}
         if st.storage.page.path.len() == 0 {
             st.storage.page = StoragePage { path: storage_home(st), title: "Home" }

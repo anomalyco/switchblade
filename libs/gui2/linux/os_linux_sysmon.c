@@ -650,9 +650,15 @@ static bool is_opencode_port(uint16_t port) {
     return port == OS_LIN_OPENCODE_PORT_V1 || port == OS_LIN_OPENCODE_PORT_V2;
 }
 
-uint16_t os_lin_find_pid_listen_port(const char *proc_root, uint64_t pid, const char *comm,
-                                     const OsLinListenSock *socks, size_t nsocks) {
-    if (!proc_root || !socks || nsocks == 0) return 0;
+static bool listen_port_before(uint16_t a, uint16_t b, bool is_oc) {
+    if (is_oc && is_opencode_port(a) != is_opencode_port(b)) return is_opencode_port(a);
+    return a < b;
+}
+
+size_t os_lin_find_pid_listen_ports(const char *proc_root, uint64_t pid, const char *comm,
+                                    const OsLinListenSock *socks, size_t nsocks,
+                                    uint16_t *out, size_t out_cap) {
+    if (!proc_root || !socks || nsocks == 0 || !out || out_cap == 0) return 0;
     char fd_path[1024];
     int n = snprintf(fd_path, sizeof(fd_path), "%s/%llu/fd", proc_root, (unsigned long long)pid);
     if (n <= 0 || (size_t)n >= sizeof(fd_path)) return 0;
@@ -660,7 +666,7 @@ uint16_t os_lin_find_pid_listen_port(const char *proc_root, uint64_t pid, const 
     if (!d) return 0;
     int dfd = dirfd(d);
     bool is_oc = comm && strncasecmp(comm, "opencode", 8) == 0;
-    uint16_t best = 0;
+    size_t count = 0;
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
@@ -674,14 +680,22 @@ uint16_t os_lin_find_pid_listen_port(const char *proc_root, uint64_t pid, const 
         if (inode == 0uLL || !end || end[0] != ']' || end[1] != '\0') continue;
         uint16_t port = lookup_listen_port(socks, nsocks, inode);
         if (port == 0) continue;
-        if (is_oc && is_opencode_port(port)) {
-            if (!is_opencode_port(best) || port < best) best = port;
-        } else if (best == 0 || (!(is_oc && is_opencode_port(best)) && port < best)) {
-            best = port;
-        }
+        size_t pos = 0;
+        while (pos < count && listen_port_before(out[pos], port, is_oc)) pos++;
+        if (pos < count && out[pos] == port) continue;
+        if (pos >= out_cap) continue;
+        if (count < out_cap) count++;
+        for (size_t i = count - 1u; i > pos; i--) out[i] = out[i - 1u];
+        out[pos] = port;
     }
     closedir(d);
-    return best;
+    return count;
+}
+
+uint16_t os_lin_find_pid_listen_port(const char *proc_root, uint64_t pid, const char *comm,
+                                     const OsLinListenSock *socks, size_t nsocks) {
+    uint16_t best = 0;
+    return os_lin_find_pid_listen_ports(proc_root, pid, comm, socks, nsocks, &best, 1u) > 0 ? best : 0u;
 }
 
 uint64_t switchblade_mac_list_processes(uint64_t host, uint8_t *buf, uint64_t cap) {
@@ -729,9 +743,17 @@ uint64_t switchblade_mac_list_processes(uint64_t host, uint8_t *buf, uint64_t ca
         ssize_t el = readlink(epath, exe, sizeof(exe) - 1);
         if (el > 0) { exe[el] = 0; sysmon_sanitize_tsv(exe); }
         uint32_t cpu_x10 = os_lin_proc_cpu_x10(pid, now_ns);
-        uint16_t port = (nsocks > 0) ? os_lin_find_pid_listen_port("/proc", pid, comm, socks, nsocks) : 0u;
-        int w = snprintf((char *)buf + off, (size_t)cap - off, "%llu\t%u\t%llu\t%u\t%s\t%s\n",
-                         (unsigned long long)pid, cpu_x10, (unsigned long long)mem_mb, (unsigned)port, comm, exe);
+        uint16_t ports[32];
+        size_t nports = (nsocks > 0) ? os_lin_find_pid_listen_ports("/proc", pid, comm, socks, nsocks, ports, 32u) : 0u;
+        char ports_buf[32 * 6 + 1] = "0";
+        size_t poff = 0;
+        for (size_t pi = 0; pi < nports && poff + 1u < sizeof(ports_buf); pi++) {
+            int pw = snprintf(ports_buf + poff, sizeof(ports_buf) - poff, pi == 0 ? "%u" : ",%u", (unsigned)ports[pi]);
+            if (pw <= 0 || poff + (size_t)pw >= sizeof(ports_buf)) { ports_buf[poff] = '\0'; break; }
+            poff += (size_t)pw;
+        }
+        int w = snprintf((char *)buf + off, (size_t)cap - off, "%llu\t%u\t%llu\t%s\t%s\t%s\n",
+                         (unsigned long long)pid, cpu_x10, (unsigned long long)mem_mb, ports_buf, comm, exe);
         if (w > 0 && off + (size_t)w < cap) off += (size_t)w;
         else break;
     }

@@ -156,29 +156,40 @@ pub fn StorageState.cache_get(mut s: StorageState, path: str, live: bool, now_s:
     .Some(out)
 }
 
-pub fn StorageState.cache_remove(mut s: StorageState, path: str) {
-    let key = storage_cache_key(path)
-    let idx = s.cache.find_index(|p: StoragePage| -> bool { storage_cache_key(p.path) == key }) ?? return ()
-    let _ = (try s.cache.remove(idx)).ok()
+priv fn storage_path_is_trash(path: str) -> bool {
+    for part in std.text.split(path, "/") {
+        if part == ".Trash" || part == ".Trashes" { return true }
+    }
+    false
 }
 
-/// Remove cached pages affected by trashing `path`: the item itself, any
-/// cached descendant, and any cached ancestor whose totals included it.
+/// Remove cached pages affected by rescanning or trashing `path`: the item
+/// itself, any cached descendant, and any cached ancestor whose totals included it.
 pub fn StorageState.cache_invalidate_path(mut s: StorageState, path: str) {
-    let target = storage_local_path(path)
+    let target = storage_local_path(storage_cache_key(path))
     if target.len() == 0 { return }
+    let all = target == STORAGE_DISK || target == "/"
     let i = s.cache.len()
     while i > 0 {
         i -= 1
-        let cached = storage_local_path(s.cache[i].path)
-        let is_disk_root = s.cache[i].path == STORAGE_DISK && target.starts_with("/")
+        let cached = storage_local_path(storage_cache_key(s.cache[i].path))
+        let is_disk_root = cached == STORAGE_DISK && target.starts_with("/")
         let is_same = cached == target
         let is_desc = cached.starts_with("$target/")
         let is_anc = cached == "/" || target.starts_with("$cached/")
-        if is_disk_root || is_same || is_desc || is_anc {
+        if all || is_disk_root || is_same || is_desc || is_anc {
             let _ = (try s.cache.remove(i)).ok()
         }
     }
+}
+
+/// Remove cached Trash folders and their ancestors after a successful Move to Trash.
+pub fn StorageState.cache_invalidate_trash(mut s: StorageState) {
+    let paths: Vec<str> = []
+    for entry in s.cache {
+        if storage_path_is_trash(entry.path) { paths.push(entry.path.clone()) }
+    }
+    for p in paths { s.cache_invalidate_path(p) }
 }
 
 pub fn StoragePage.filter(mut p: StoragePage, query: str) {
