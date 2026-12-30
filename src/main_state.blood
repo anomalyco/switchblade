@@ -227,6 +227,7 @@ pub struct LiveWidgetsState {
     /// AI command runs: the background paste run and the Ask AI thread a result view set aside.
     pub ai: AiRunState = AiRunState {}
     pub chat_ctx_dismissed: bool = false
+    pub chat_capture: ChatCaptureKind = ChatCaptureKind.None
     pub last_clock_s: i64 = 0
     pub widget_checked_s: i64 = 0
     pub media_attempt_s: i64 = 0

@@ -68,3 +68,13 @@ uint64_t switchblade_mac_storage_trash(uint64_t host, const uint8_t *bytes, uint
     (void)host; (void)bytes; (void)len;
     return 0u;
 }
+
+uint64_t switchblade_mac_screen_capture(uint64_t host, uint64_t mode, const uint8_t *dir, uint64_t dir_len) {
+    (void)host; (void)mode; (void)dir; (void)dir_len;
+    return 0u;
+}
+
+uint64_t switchblade_mac_screen_capture_read(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)buf; (void)cap;
+    return 0u;
+}

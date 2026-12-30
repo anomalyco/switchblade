@@ -583,6 +583,8 @@ priv fn app_exec_chat_action(mut st: LauncherState, host: HostHandle, act_kind: 
         RowActionKind.ChatCopyAnswer => app_chat_copy_or_attach(mut st, host, now_ns)
         RowActionKind.ChatOpenInOpenCode | RowActionKind.OcOpenInOpenCode => app_chat_graduate(mut st, host)
         RowActionKind.ChatSwitchModel => app_chat_picker_open(mut st)
+        RowActionKind.ChatAttachScreenRegion => app_chat_start_screen_capture(mut st, host, ChatCaptureKind.Region, now_ns)
+        RowActionKind.ChatAttachActiveWindow => app_chat_start_screen_capture(mut st, host, ChatCaptureKind.Window, now_ns)
         RowActionKind.ChatClearAttachments => {
             let n = ChatState.clear_attachments(mut st.chat)
             if n > 0 {
