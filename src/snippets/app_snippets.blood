@@ -370,7 +370,7 @@ priv fn app_launch_script_req(mut st: LauncherState, mut vs: LauncherViewState, 
     let is_path_cmd = sc.is_path_cmd
     let cwd = script_expand_cwd(sc.cwd, st_user_home(st))
     let sel = app_script_selection(st)
-    let launch_query = st.query.clone()
+    let launch_query = if root_has_staged_script(st) { "" } else { st.query.clone() }
     let first_arg = if args.len() == 1 { args[0].clone() } else { "" }
     if root_has_staged_script(st) {
         app_clear_staged_root_args(mut st)
