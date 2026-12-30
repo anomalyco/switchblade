@@ -35,6 +35,10 @@ pub enum OcEvent {
     Error { code: u64, msg: str },
     Graduated { sid: str, title: str, dir_base: str },
     GraduateFailed { sid: str, msg: str },
+    PermReplied { sid: str, perm_id: str, approve: bool, label: str },
+    PermReplyFailed { sid: str, msg: str },
+    Interrupted { sid: str, label: str },
+    InterruptFailed { sid: str, msg: str },
     ServerStatus { status: OcServerStatus },
     GenerateResult { seq: u64, outcome: OcGenerateOutcome },
 }
@@ -276,6 +280,10 @@ priv fn oc_event_is_shared(ev: OcEvent) -> bool {
         | OcEvent.ModelSelected { .. }
         | OcEvent.Graduated { .. }
         | OcEvent.GraduateFailed { .. }
+        | OcEvent.PermReplied { .. }
+        | OcEvent.PermReplyFailed { .. }
+        | OcEvent.Interrupted { .. }
+        | OcEvent.InterruptFailed { .. }
         | OcEvent.ServerStatus { .. }
         | OcEvent.GenerateResult { .. } => true
         _ => false
@@ -488,6 +496,7 @@ pub struct OcListRow {
     pub status: u8 = 0
     pub perm_id: str = ""
     pub perm_action: str = ""
+    pub queued_perms: Vec<OcPendingPerm> = []
     pub model: str = ""
 }
 
@@ -512,18 +521,26 @@ priv fn oc_parse_json_items(raw: str) -> Option<Vec<std.json.Value>> {
     }
 }
 
-/// Extract the first valid `(perm_id, action)` pair from a `/permission` JSON response.
-priv fn oc_parse_first_perm(raw: str) -> Option<(str, str)> {
-    let items = oc_parse_json_items(raw) ?? return .None
+/// Extract all distinct valid pending permissions from a `/permission` JSON response, in list order.
+priv fn oc_parse_perms(raw: str) -> Vec<OcPendingPerm> {
+    let out: Vec<OcPendingPerm> = []
+    let items = oc_parse_json_items(raw) ?? return out
     for i in 0..items.len() {
         let r = items[i]
         if !(r is std.json.Value.Object { .. }) { continue }
         let rid = json_str(r, "id")
-        if oc_strict_perm_id_is_valid(rid) {
-            return .Some((oc_tsv_sanitize(rid, 127), oc_tsv_sanitize(json_str(r, "action"), 63)))
-        }
+        if !oc_strict_perm_id_is_valid(rid) { continue }
+        let id = oc_tsv_sanitize(rid, 127)
+        if out.any(|p: OcPendingPerm| -> bool { p.id == id }) { continue }
+        out.push(OcPendingPerm { id, action: oc_tsv_sanitize(json_str(r, "action"), 63) })
     }
-    .None
+    out
+}
+
+/// Extract the first valid `(perm_id, action)` pair from a `/permission` JSON response.
+priv fn oc_parse_first_perm(raw: str) -> Option<(str, str)> {
+    let perms = oc_parse_perms(raw)
+    if perms.len() == 0 { .None } else { .Some((perms[0].id.clone(), perms[0].action.clone())) }
 }
 
 priv fn ocs_grad_contains(items: Vec<str>, sid: str) -> bool {
@@ -624,6 +641,12 @@ priv fn oc_list_rows_to_sessions(mut rows: Vec<OcListRow>) -> Vec<OpenCodeSessio
     let out: Vec<OpenCodeSession> = []
     for r in rows {
         let pid = if oc_perm_id_is_valid(r.perm_id) { r.perm_id.clone() } else { "" }
+        let queued: Vec<OcPendingPerm> = []
+        if pid.len() > 0 {
+            for qp in r.queued_perms {
+                if oc_perm_id_is_valid(qp.id) && qp.id != pid { queued.push(qp.clone()) }
+            }
+        }
         let st = if pid.len() > 0 { OcStatus.Permission } else { OcStatus.from_code(r.status) }
         out.push(OpenCodeSession {
             id: r.sid.clone(),
@@ -633,6 +656,7 @@ priv fn oc_list_rows_to_sessions(mut rows: Vec<OcListRow>) -> Vec<OpenCodeSessio
             status: st,
             perm_id: pid,
             perm_action: r.perm_action.clone(),
+            queued_perms: queued,
             model: r.model.clone(),
         })
     }

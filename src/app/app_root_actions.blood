@@ -495,10 +495,8 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                             }
                             app_record_and_hide(mut st, host, ruri, true)
                         } else if action is RowActionKind.OcInterruptSession {
-                            if live_io { app_oc_interrupt(mut st, host, sid) }
-                            let _ = oc_sessions_set_status(mut st.live.oc_sessions, sid, OC_STATUS_IDLE)
-                            app_rebuild_rows(mut st, host)
-                            app_set_toast(mut st, "Interrupted $rtitle", now_ns)
+                            app_interrupt_oc_session(mut st, host, sid, rtitle, now_ns)
+                            if !live_io { app_rebuild_rows(mut st, host) }
                         } else {
                             app_reply_oc_permission(mut st, host, sid, rtitle, action is RowActionKind.OcApprovePermission, now_ns)
                             app_rebuild_rows(mut st, host)
