@@ -49,6 +49,34 @@ test "extract_video_link rejects bare provider homepages and prefers promoted fu
     assert !ScheduleState.join_ambiguous(same, same.events[0], now)
 }
 
+test "schedule extracts meeting links when text touches the URL" {
+    let now: i64 = 1805068800
+    let teams = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_EXAMPLE%40thread.v2/0"
+    let zoom = "https://zoom.us/j/123456789"
+    let cases = [
+        ("", "Join the meeting now <$teams>", teams.clone()),
+        ("", "Join the meeting now<$teams>", teams.clone()),
+        ("", "Join the meeting now<$teams>Meeting", teams.clone()),
+        ("now<$teams", "", teams.clone()),
+        ("", "Join:$zoom", zoom.clone()),
+        ("", "[Join]($zoom)", zoom.clone()),
+        ("", "href=\"$zoom\"", zoom.clone()),
+        ("", "Join:zoom.us/j/123456789", zoom.clone()),
+        ("", "Join:us02web.zoom.us/j/123456789", "https://us02web.zoom.us/j/123456789"),
+        ("", "Dial in: zoom.us/j/123456789", zoom.clone()),
+        ("", "Open<msteams://teams.microsoft.com/l/meetup-join/xyz>", "msteams://teams.microsoft.com/l/meetup-join/xyz"),
+    ]
+    for (url, notes, want) in cases {
+        let sc = ScheduleState.new()
+        ScheduleState.parse_tsv(mut sc, "STATUS\tok\nEV\t${now + 600}\t${now + 2400}\t0\t96\t165\t250\tWork\tSync\t\t$url\t$notes\n", now)
+        assert sc.events.len() == 1
+        assert sc.events[0].video_url == want
+        let notices = sc.plan_meeting_notices(now, 0)
+        assert notices.len() == 1
+        assert notices[0].url == want
+    }
+}
+
 test "schedule TSV parses permission status, events, relative badges, and day filtering" {
     let sc = ScheduleState.new()
     let now = 1795626000
