@@ -107,6 +107,32 @@ test "the macOS snapshot parser reads cores, memory pressure, disk, battery and 
     assert parse_sysmon_sample("SYSMON_V1\tnope\n") is .None
 }
 
+test "SYSMON_V1 battery keeps unknown percentage distinct from measured 0% in stat and summary" {
+    let unk = parse_sysmon_sample("SYSMON_V1\t1\nBAT\t2\t-1\t-1\t-1\t-1\n") ?? SysMonSample {}
+    assert unk.bat.state is BatState.Charging && unk.bat.pct == -1 && unk.bat.time_min == -1
+    let unk_stat = sysmon_battery(unk.bat)
+    assert unk_stat.value == "—" && unk_stat.note == "Charging" && unk_stat.level is .None
+    let s_unk = SysMonState { ready: true, bat: unk.bat }
+    assert sysmon_summary(s_unk).contains("Battery: Charging\n")
+
+    let zero = parse_sysmon_sample("SYSMON_V1\t2\nBAT\t2\t0\t-1\t-1\t-1\n") ?? SysMonSample {}
+    assert zero.bat.state is BatState.Charging && zero.bat.pct == 0
+    let zero_stat = sysmon_battery(zero.bat)
+    assert zero_stat.value == "0%" && zero_stat.level == Option<u32>.Some(0)
+    let s_zero = SysMonState { ready: true, bat: zero.bat }
+    assert sysmon_summary(s_zero).contains("Battery: 0% Charging\n")
+
+    let dis_unk = parse_sysmon_sample("SYSMON_V1\t3\nBAT\t1\t-1\t-1\t-1\t-1\n") ?? SysMonSample {}
+    let dis_unk_stat = sysmon_battery(dis_unk.bat)
+    assert dis_unk_stat.value == "—" && dis_unk_stat.ink is Ink.Ok && dis_unk_stat.level is .None
+
+    let dis_54 = parse_sysmon_sample("SYSMON_V1\t4\nBAT\t1\t54\t-1\t-1\t60\n") ?? SysMonSample {}
+    let dis_54_stat = sysmon_battery(dis_54.bat)
+    assert dis_54_stat.value == "54%" && dis_54_stat.note == "1h 0m left" && dis_54_stat.level == Option<u32>.Some(540)
+    let s_54 = SysMonState { ready: true, bat: dis_54.bat }
+    assert sysmon_summary(s_54).contains("Battery: 54% On battery\n")
+}
+
 test "Linux /proc/stat lines count I/O wait as idle and IRQ, softirq and steal as busy, skipping the aggregate line" {
     let c = sysmon_parse_proc_stat_line("cpu0 100 20 30 800 50 5 5 10 0 0") ?? CoreTicks {}
     assert c.busy == 170 && c.total == 1020

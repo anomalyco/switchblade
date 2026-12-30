@@ -125,3 +125,49 @@ test "Windows fullscreen and minimized target flags reach Toggle Fullscreen" {
     let empty = win_frame_geom("")
     assert win_plan_command(mut WindowLayoutState {}, WinCommand.ToggleFullscreen, empty, 0.0, 1) is WinPlan.NoTarget
 }
+
+test "Windows fixed-size target stays inside the work area and records its preserved expected frame" {
+    let head = "WINFRAME_V1\nPRIMARY\t1080.00\nSCR\t0\t0.00\t0.00\t1920.00\t1080.00\t0.00\t40.00\t1920.00\t1040.00\t1.00\n"
+    let fixed_geom = win_geometry_parse_tsv("${head}TARGET\t4242\t66052\t100.00\t100.00\t1200.00\t700.00\t0\t0\tDialog\t0\n") ?? WinGeometry.demo()
+    match fixed_geom.target {
+        .Some(t) => assert !t.resizable
+        .None => assert false
+    }
+    let layout = WindowLayoutState {}
+    match win_plan_command_units(mut layout, WinCommand.RightHalf, fixed_geom, 0.0, 1, true) {
+        WinPlan.SetFrame { rect, .. } => {
+            assert rect.x == 720.0 && rect.y == 0.0 && rect.w == 1200.0 && rect.h == 700.0
+            assert rect.right() == 1920.0 && rect.bottom() <= 1040.0
+            assert layout.last_expected == rect
+        }
+        _ => assert false
+    }
+    match win_plan_command_units(mut WindowLayoutState {}, WinCommand.BottomHalf, fixed_geom, 0.0, 1, true) {
+        WinPlan.SetFrame { rect, .. } => {
+            assert rect.x == 0.0 && rect.y == 340.0 && rect.w == 1200.0 && rect.h == 700.0
+            assert rect.bottom() == 1040.0
+        }
+        _ => assert false
+    }
+    // Bottom-Right Quarter with a 960x800 fixed-size window fits horizontally and clamps vertically.
+    let tall_geom = win_geometry_parse_tsv("${head}TARGET\t4242\t66052\t100.00\t100.00\t960.00\t800.00\t0\t0\tDialog\t0\n") ?? WinGeometry.demo()
+    let tall_layout = WindowLayoutState {}
+    match win_plan_command_units(mut tall_layout, WinCommand.BottomRightQuarter, tall_geom, 0.0, 1, true) {
+        WinPlan.SetFrame { rect, .. } => {
+            assert rect.x == 960.0 && rect.y == 240.0 && rect.w == 960.0 && rect.h == 800.0
+            assert rect.right() == 1920.0 && rect.bottom() == 1040.0
+            assert tall_layout.last_expected == rect
+        }
+        _ => assert false
+    }
+    // Control: a resizable window with the same starting geometry still fills the right half.
+    let res_geom = win_geometry_parse_tsv("${head}TARGET\t4242\t66052\t100.00\t100.00\t1200.00\t700.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+    let res_layout = WindowLayoutState {}
+    match win_plan_command_units(mut res_layout, WinCommand.RightHalf, res_geom, 0.0, 1, true) {
+        WinPlan.SetFrame { rect, .. } => {
+            assert rect.x == 960.0 && rect.y == 0.0 && rect.w == 960.0 && rect.h == 1040.0
+            assert res_layout.last_expected == rect
+        }
+        _ => assert false
+    }
+}
