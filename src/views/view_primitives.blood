@@ -85,6 +85,8 @@ pub struct LauncherViewState {
     pub footer_hits: Vec<FooterHit> = []
     /// Rendered overflowing scrollbar tracks for the current frame (last-emitted-first z-order).
     pub scrollbar_hits: Vec<ScrollbarHit> = []
+    /// The plugin detail pane as last drawn: its typeset document, viewport and links.
+    pub plugin_pane: PluginPane = PluginPane {}
     /// Settings tab geometry for this frame, shared by drawing, clicks and inspection.
     pub settings_tabs: Vec<SettingsTab> = []
     /// Cached Dictionary max-scroll for the active (headword, tab, counts) to avoid double layout per frame.
