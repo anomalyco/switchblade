@@ -439,10 +439,12 @@ pub fn OverrideStore.get_hotkey(o: OverrideStore, key: str) -> Option<UserHotkey
     }
 }
 
-/// The item bound to the chord (`mac_keycode`, `mods`), if any.
-pub fn OverrideStore.find_hotkey_key(o: OverrideStore, mac_keycode: u32, mods: u32) -> Option<str> {
+/// The item bound to a chord that matches (`mac_keycode`, `mods`) on `platform`, if any.
+pub fn OverrideStore.find_hotkey_key(o: OverrideStore, platform: Platform, mac_keycode: u32, mods: u32) -> Option<str> {
     for hk in o.hotkeys {
-        if hk.mac_keycode == mac_keycode && hk.mods == mods { break Option<str>.Some(hk.key.clone()) }
+        if hotkey_chords_match(platform, hk.mac_keycode, hk.mods, mac_keycode, mods) {
+            break Option<str>.Some(hk.key.clone())
+        }
     } else {
         Option<str>.None
     }

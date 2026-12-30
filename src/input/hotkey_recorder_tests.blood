@@ -375,8 +375,8 @@ test "physical Hyper with either Shift setting records, releases, cancels and tr
                     assert st.overrides.hyperkey.key == source && st.overrides.hyperkey.shift == shift
                     assert st.overrides.hotkeys.len() == 1 && st.overrides.hotkeys[0].key == "cmd:clipboard"
                     assert st.overrides.hotkeys[0].label == "${stored_caps}O" && st.overrides.hotkeys[0].mods == mods
-                    assert OverrideStore.find_hotkey_key(st.overrides, 31, mods) is .Some(k) && k == "cmd:clipboard"
-                    assert OverrideStore.find_hotkey_key(st.overrides, 9, MOD_CMD | MOD_SHIFT) is .None
+                    assert OverrideStore.find_hotkey_key(st.overrides, st.platform, 31, mods) is .Some(k) && k == "cmd:clipboard"
+                    assert OverrideStore.find_hotkey_key(st.overrides, st.platform, 9, MOD_CMD | MOD_SHIFT) is .None
                     st.visible = false
                     app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 11, mods: 0, a: HOTKEY_CUSTOM_BASE.to_i32(), b: 0, t_ns: 50 }, 50)
                     assert st.visible && st.mode is ViewMode.Clipboard
@@ -493,7 +493,7 @@ test "soft-reserved Cmd chords warn first, confirm on repeat press, Return, or B
             assert st.overlay.actions.rec.pending_warn()
             rec_key(mut st, mut vs, host, 'p', 35, MOD_CMD, 43)
             assert !st.overlay.actions.open && !st.overlay.actions.rec.suspended
-            assert OverrideStore.find_hotkey_key(st.overrides, 35, MOD_CMD) is .Some(k) && k == "cmd:windows"
+            assert OverrideStore.find_hotkey_key(st.overrides, st.platform, 35, MOD_CMD) is .Some(k) && k == "cmd:windows"
 
             // Return confirms a soft-reserved chord; if another item owns it, it asks to Replace instead of stealing.
             app_open_hotkey_recorder(mut st, host, "cmd:clipboard", "Clipboard")
@@ -508,7 +508,7 @@ test "soft-reserved Cmd chords warn first, confirm on repeat press, Return, or B
             let bind_r = rec_hint_rect(vs, "Bind")
             app_handle_mouse_down(mut st, mut vs, host, bind_r.x + bind_r.w * 0.5, bind_r.y + bind_r.h * 0.5, 0, 53)
             assert !st.overlay.actions.open
-            assert OverrideStore.find_hotkey_key(st.overrides, 15, MOD_CMD) is .Some(kr) && kr == "cmd:clipboard"
+            assert OverrideStore.find_hotkey_key(st.overrides, st.platform, 15, MOD_CMD) is .Some(kr) && kr == "cmd:clipboard"
 
             // Hard-blocked ⌘Q clears a pending warning and never binds even on repeat press.
             app_open_hotkey_recorder(mut st, host, "cmd:emoji", "Emoji")

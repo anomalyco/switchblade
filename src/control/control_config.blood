@@ -240,8 +240,8 @@ priv fn cfg_glass_preset_slug(p: GlassPreset) -> str {
     }
 }
 
-priv fn cfg_summon_slug(s: SummonHotkey) -> str {
-    summon_hotkey_slug(s)
+priv fn cfg_summon_slug(s: SummonHotkey, platform: Platform) -> str {
+    summon_hotkey_slug_for(s, platform)
 }
 
 priv fn cfg_retention_slug(r: ClipRetention) -> str {
@@ -314,7 +314,7 @@ priv fn config_value_json(id: ConfigKey, snap: ConfigSnapshot) -> str {
         ConfigKey.SearchHideRowTypes => jbool(ov.labs_hide_row_types)
         ConfigKey.SearchInlineAutocomplete => jbool(ov.labs_inline_ghost)
         ConfigKey.SearchFallbacks => std.json.encode<Vec<str>>(OverrideStore.fallback_keys(ov))
-        ConfigKey.SummonHotkey => jstr(cfg_summon_slug(ov.summon_hotkey))
+        ConfigKey.SummonHotkey => jstr(cfg_summon_slug(ov.summon_hotkey, snap.platform))
         ConfigKey.CmdTabSwitcher => jbool(ov.cmd_tab_switcher)
         ConfigKey.HyperkeyEnabled => jbool(ov.hyperkey.enabled)
         ConfigKey.HyperkeyKey => jstr(ov.hyperkey.key.slug())
