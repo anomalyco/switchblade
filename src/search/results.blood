@@ -482,7 +482,8 @@ priv fn build_root_rows_borrowed(
                     tot = tot + m.lexical_cb
                     hl = hl | m.hl_mask64
                 }
-                if ok && tot >= min_lex { MatchReceipt { class: MatchClass.Prefix, lexical_cb: tot, hl_mask64: hl } } else { MatchReceipt {} }
+                let raw_mr = if ok { res_promote_exact_title(ql.name, ql.name_lower, ws, terms, MatchReceipt { class: MatchClass.Prefix, lexical_cb: tot, hl_mask64: hl }) } else { MatchReceipt {} }
+                if raw_mr.lexical_cb >= min_lex { raw_mr } else { MatchReceipt {} }
             }
             let has_aliases = overrides.aliases.len() > 0
             if mr.lexical_cb == 0 && !has_aliases { continue }
