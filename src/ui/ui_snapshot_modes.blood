@@ -504,16 +504,18 @@ priv fn ui_emit_mode_elements(
             }
         }
         ViewMode.Camera => {
+            let is_live = st.live.cam.status is CameraStatus.Live
+            let has_scan = is_live && CameraState.has_scan(st.live.cam)
             if camera_shows_primer(st.live.cam.status) {
                 els.push(UiElement { ref_id: "perm:allow_btn", role: UiRole.Button, label: "Allow Camera", rect: perm_primer_btn_rect() })
-            } else if st.live.cam.status is CameraStatus.Live && !st.overlay.actions.open {
-                if CameraState.has_scan(st.live.cam) {
+            } else if is_live && !st.overlay.actions.open {
+                if has_scan {
                     els.push(UiElement { ref_id: "camera:scan_pill", role: UiRole.Pill, label: "${st.live.cam.scan_kind}: ${camera_scan_preview(st.live.cam.scan_payload, 48)}", rect: cam_scan_pill_rect() })
                 }
-                els.push(UiElement { ref_id: "camera:snap_btn", role: UiRole.Button, label: "Snap", rect: cam_snap_rect() })
+                els.push(UiElement { ref_id: "camera:snap_btn", role: UiRole.Button, label: "Snap", rect: cam_snap_rect(has_scan, st.platform) })
             }
             let dev_lbl = cam_device_label(st.live.cam, st.overlay.toast)
-            let dev_r = cam_device_pill_rect(dev_lbl.len())
+            let dev_r = cam_device_pill_rect(dev_lbl, is_live, has_scan, st.platform)
             els.push(UiElement { ref_id: "camera:device_pill", role: UiRole.Pill, label: dev_lbl, rect: dev_r })
         }
         ViewMode.Chat => {

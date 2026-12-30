@@ -289,7 +289,7 @@ test "Windows live camera view advertises no unavailable QR scanner" {
     let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
     let cam = CameraState { status: CameraStatus.Live, ..CameraState.new() }
     let vs = LauncherViewState.new()
-    render_camera_view(mut vs, cam, ActionsMenuState {}, "", full, Platform.Windows)
+    provide { TextMeasure.Fixed } { render_camera_view(mut vs, cam, ActionsMenuState {}, "", full, Platform.Windows) }
     let text = bytes_into_str(vs.text)
     assert !text.contains("QR") && !text.contains("Scan") && !text.contains("scan")
     assert text.contains("Snap")
@@ -303,13 +303,13 @@ test "Windows live camera view advertises no unavailable QR scanner" {
 test "Windows camera view uses Ctrl+K and native idle copy" {
     let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
     let vs = LauncherViewState.new()
-    render_camera_view(mut vs, CameraState { status: CameraStatus.Idle, ..CameraState.new() }, ActionsMenuState {}, "", full, Platform.Windows)
+    provide { TextMeasure.Fixed } { render_camera_view(mut vs, CameraState { status: CameraStatus.Idle, ..CameraState.new() }, ActionsMenuState {}, "", full, Platform.Windows) }
     let idle_text = bytes_into_str(vs.text)
     assert idle_text.contains("Press Enter to start the camera")
     assert !idle_text.contains("Press ↩ to start the camera")
 
     let live_vs = LauncherViewState.new()
-    render_camera_view(mut live_vs, CameraState { status: CameraStatus.Live, ..CameraState.new() }, ActionsMenuState {}, "", full, Platform.Windows)
+    provide { TextMeasure.Fixed } { render_camera_view(mut live_vs, CameraState { status: CameraStatus.Live, ..CameraState.new() }, ActionsMenuState {}, "", full, Platform.Windows) }
     let live_text = bytes_into_str(live_vs.text)
     assert live_text.contains("Ctrl") && live_text.contains("K")
 }
@@ -365,7 +365,7 @@ test "live camera feed ImageInst clips to the panel corner radius (22 pt default
     let cam = CameraState { status: CameraStatus.Live, ..CameraState.new() }
 
     let vs = LauncherViewState.new()
-    render_camera_view(mut vs, cam, ActionsMenuState {}, "", full, Platform.Windows)
+    provide { TextMeasure.Fixed } { render_camera_view(mut vs, cam, ActionsMenuState {}, "", full, Platform.Windows) }
     provide { switchblade_host.DesktopHost } {
         materialize_host_media(0, mut vs.buffers, mut vs.icons, mut vs.text)
     }
@@ -378,7 +378,7 @@ test "live camera feed ImageInst clips to the panel corner radius (22 pt default
     let dwm_vs = LauncherViewState.new()
     let g = GlassConfig { preset: GlassPreset.Obsidian, backdrop: GlassBackdrop.Mica }
     view_emit_glass_card(mut dwm_vs, g, false, panel_corner_radius(Platform.Windows, g.backdrop), full)
-    render_camera_view(mut dwm_vs, cam, ActionsMenuState {}, "", full, Platform.Windows)
+    provide { TextMeasure.Fixed } { render_camera_view(mut dwm_vs, cam, ActionsMenuState {}, "", full, Platform.Windows) }
     provide { switchblade_host.DesktopHost } {
         materialize_host_media(0, mut dwm_vs.buffers, mut dwm_vs.icons, mut dwm_vs.text)
     }
@@ -387,4 +387,112 @@ test "live camera feed ImageInst clips to the panel corner radius (22 pt default
     assert (dim.flags & ui.IMAGE_CLIP_INDEX) != 0u32
     let dr = std.simd.f32x4.to_array(dwm_vs.buffers.clips[(dim.flags >> 16u32).to_u64()].radii)
     assert dr[0] == PANEL_RADIUS_DWM && dr[3] == PANEL_RADIUS_DWM
+}
+
+test "camera bottom-right action pill keeps balanced padding across live, scan, and platform states" {
+    provide { TextMeasure.Proportional } {
+        for platform in [Platform.MacOS, Platform.Linux, Platform.Windows] {
+            for has_scan in [false, true] {
+                let live = cam_action_pill_in(PANEL_W, PANEL_H, true, has_scan, platform)
+                assert live.pill.right() == PANEL_W - CAM_PILL_INSET
+                assert live.pill.y == PANEL_H - CAM_PILL_INSET - CAM_PILL_H && live.pill.h == CAM_PILL_H
+                assert live.snap_label.x - live.pill.x == CAM_PILL_PAD_L
+                assert live.snap_key.x - live.snap_label.right() == CAM_PILL_LABEL_GAP
+                assert live.divider.x - live.snap_key.right() == CAM_PILL_DIV_GAP
+                assert live.divider.w == CAM_PILL_DIV_W && live.divider.y == live.pill.y + 8.0 && live.divider.h == 14.0
+                assert live.actions_label.x - live.divider.right() == CAM_PILL_DIV_GAP
+                assert live.mod_key.x - live.actions_label.right() == CAM_PILL_LABEL_GAP
+                assert live.k_key.x - live.mod_key.right() == CAM_PILL_KEY_GAP
+                assert live.pill.right() - live.k_key.right() == CAM_PILL_PAD_R
+                assert live.snap.x == live.pill.x && live.snap.right() == live.divider.x
+                assert live.actions.x == live.divider.x && live.actions.right() == live.pill.right()
+                assert live.snap_key.y == live.pill.y + 5.5 && live.snap_key.h == 19.0
+                assert live.mod_key.y == live.pill.y + 5.5 && live.k_key.y == live.pill.y + 5.5
+                assert live.snap_label.y == live.pill.y + 5.0 && live.snap_label.h == 20.0
+                assert live.actions_label.y == live.pill.y + 5.0 && live.actions_label.h == 20.0
+                assert live.snap_label.w >= view_text_w("Snap", TYPE_UI, 1)
+                assert live.actions_label.w >= view_text_w("Actions", TYPE_UI, 1)
+                assert live.snap == cam_snap_rect(has_scan, platform)
+                assert live.actions == cam_actions_rect(true, platform)
+
+                let idle = cam_action_pill_in(PANEL_W, PANEL_H, false, has_scan, platform)
+                assert idle.pill == idle.actions && idle.snap.w == 0.0 && idle.divider.w == 0.0
+                assert idle.pill.right() == PANEL_W - CAM_PILL_INSET
+                assert idle.actions_label.x - idle.pill.x == CAM_PILL_PAD_L
+                assert idle.mod_key.x - idle.actions_label.right() == CAM_PILL_LABEL_GAP
+                assert idle.k_key.x - idle.mod_key.right() == CAM_PILL_KEY_GAP
+                assert idle.pill.right() - idle.k_key.right() == CAM_PILL_PAD_R
+                assert idle.actions_label == live.actions_label
+                assert idle.actions == cam_actions_rect(false, platform)
+            }
+        }
+        let mac = cam_action_pill_in(PANEL_W, PANEL_H, true, false, Platform.MacOS)
+        let lin = cam_action_pill_in(PANEL_W, PANEL_H, true, false, Platform.Linux)
+        let win = cam_action_pill_in(PANEL_W, PANEL_H, true, false, Platform.Windows)
+        let win_scan = cam_action_pill_in(PANEL_W, PANEL_H, true, true, Platform.Windows)
+        assert mac.snap_key.w == 20.0 && mac.mod_key.w == 20.0
+        assert lin.snap_key.w == 20.0 && lin.mod_key.w > mac.mod_key.w
+        assert win.snap_key.w > lin.snap_key.w && win.mod_key.w == lin.mod_key.w
+        assert win.pill.w > lin.pill.w && lin.pill.w > mac.pill.w
+        assert win_scan.snap_key.w >= view_text_w("Space", TYPE_MICRO, 1) + 10.0
+        assert cam_snap_key_label(false, Platform.MacOS) == "↵" && cam_snap_key_label(true, Platform.MacOS) == "␣"
+        assert cam_snap_key_label(false, Platform.Windows) == "Enter" && cam_snap_key_label(true, Platform.Windows) == "Space"
+    }
+}
+
+test "camera device pill sizes smoothly from label text and never overlaps the action pill" {
+    provide { TextMeasure.Proportional } {
+        let short_r = cam_device_pill_rect("Cam", true, false, Platform.MacOS)
+        let studio_lbl = "Studio Display Camera (2)"
+        let studio_r = cam_device_pill_rect(studio_lbl, true, false, Platform.MacOS)
+        let studio_tw = view_text_w(studio_lbl, TYPE_UI, 1)
+        assert short_r.w == CAM_DEV_MIN_W && short_r.x == CAM_PILL_INSET
+        assert studio_r.w == CAM_DEV_TEXT_PAD + cam_ceil_half_pt(studio_tw)
+        assert studio_r.w - CAM_DEV_TEXT_PAD >= studio_tw
+        assert studio_r.w < 236.0
+        assert CAM_DEV_TEXT_X == 31.0 && CAM_DEV_TEXT_PAD == 43.0
+
+        let huge = "Ultra Wide External Conference Room Broadcast Camera Module With Very Long Name (99)"
+        for platform in [Platform.MacOS, Platform.Linux, Platform.Windows] {
+            for is_live in [false, true] {
+                for has_scan in [false, true] {
+                    for (pw, ph) in [(PANEL_W, PANEL_H), (520.0, 360.0), (420.0, 300.0)] {
+                        let ap = cam_action_pill_in(pw, ph, is_live, has_scan, platform)
+                        let dev_r = cam_device_pill_rect_in(pw, ph, huge, is_live, has_scan, platform)
+                        assert dev_r.y == ap.pill.y && dev_r.h == CAM_PILL_H
+                        assert dev_r.right() + CAM_PILL_MIN_GAP <= ap.pill.x
+                        if is_live { assert dev_r.right() < ap.snap.x }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "camera bottom-right pill emits left-aligned Snap and Actions labels inside measured rects" {
+    provide { TextMeasure.Proportional } {
+        let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+        let cam = CameraState { status: CameraStatus.Live, device_name: "Studio Display Camera (2)", ..CameraState.new() }
+        let vs = LauncherViewState.new()
+        render_camera_view(mut vs, cam, ActionsMenuState {}, "", full, Platform.MacOS)
+        let ap = cam_action_pill_in(PANEL_W, PANEL_H, true, false, Platform.MacOS)
+        let saw_snap = false
+        let saw_actions = false
+        let raw = vs.text.view_of()
+        for tr in vs.buffers.runs {
+            let rr = std.simd.f32x4.to_array(tr.rect)
+            let start = tr.byte_off.to_u64()
+            let s = std.bytes.to_str(raw[start..(start + tr.byte_len.to_u64())]) ?? ""
+            if s == "Snap" {
+                saw_snap = true
+                assert (tr.align & 3u8) == 0u8
+                assert rr[0] == ap.snap_label.x && rr[1] == ap.snap_label.y && rr[2] == ap.snap_label.w
+            } else if s == "Actions" {
+                saw_actions = true
+                assert (tr.align & 3u8) == 0u8
+                assert rr[0] == ap.actions_label.x && rr[1] == ap.actions_label.y && rr[2] == ap.actions_label.w
+            }
+        }
+        assert saw_snap && saw_actions
+    }
 }

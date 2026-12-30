@@ -36,14 +36,15 @@ priv fn in_panel_drag_band(px: f32, py: f32) -> bool {
 }
 
 /// True when a control inside the header/footer drag band owns (`px`, `py`).
-priv fn drag_band_hit_control(st: LauncherState, vs: LauncherViewState, px: f32, py: f32) -> bool {
+priv fn drag_band_hit_control(st: LauncherState, vs: LauncherViewState, px: f32, py: f32) -> bool needs { TextMeasure } {
     if (hit_test_footer_hint(vs, px, py) is .Some) || view_hover_sig(vs, px, py, true) != 0 {
         return true
     }
     if st.mode is ViewMode.Root {
         hit_test_scope_pill(vs, px, py) || (screenshots_is_active(st) && (hit_test_screenshots_view_toggle(px, py) is .Some)) || (st.panel.knobs_open && (hit_test_footer_knobs(px, py) || (hit_test_footer_glass(px, py, st.panel.glass, st.panel.glass_slots) is Option.Some)))
     } else if st.mode is ViewMode.Camera {
-        hit_test_camera_device_pill(px, py, cam_device_label(st.live.cam, st.overlay.toast).len())
+        let is_live = st.live.cam.status is CameraStatus.Live
+        hit_test_camera_device_pill(px, py, cam_device_label(st.live.cam, st.overlay.toast), is_live, is_live && CameraState.has_scan(st.live.cam), st.platform)
     } else if st.mode is ViewMode.Dictionary {
         hit_test_dict_back_pill(px, py, st.dict.history.len() > 0)
     } else {
@@ -419,13 +420,14 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             ViewMode.Emoji => app_emoji_click(mut st, mut vs, host, px, py, mods, now_ns)
             ViewMode.Camera => {
                 let is_live = st.live.cam.status is CameraStatus.Live
+                let has_scan = is_live && CameraState.has_scan(st.live.cam)
                 if camera_shows_primer(st.live.cam.status) && hit_test_perm_primer_btn(px, py) {
                     let _ = app_camera_perm_action(mut st, host)
-                } else if is_live && CameraState.has_scan(st.live.cam) && hit_test_camera_scan_pill(px, py) {
+                } else if has_scan && hit_test_camera_scan_pill(px, py) {
                     app_camera_activate_scan(mut st, host, now_ns)
-                } else if is_live && hit_test_camera_snap_btn(px, py) {
+                } else if is_live && hit_test_camera_snap_btn(px, py, has_scan, st.platform) {
                     app_snap_camera(mut st, host, CameraSnapMode.CopyOnly, now_ns)
-                } else if hit_test_camera_actions_btn(px, py, is_live) || hit_test_camera_device_pill(px, py, cam_device_label(st.live.cam, st.overlay.toast).len()) {
+                } else if hit_test_camera_actions_btn(px, py, is_live, st.platform) || hit_test_camera_device_pill(px, py, cam_device_label(st.live.cam, st.overlay.toast), is_live, has_scan, st.platform) {
                     app_open_actions(mut st, host)
                 }
             }
