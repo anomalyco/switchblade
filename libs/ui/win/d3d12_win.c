@@ -4260,10 +4260,11 @@ uint64_t ui_gpu_render(
     g->icon_run_prefix = 0u;
     if (ic_prefix > run_count) ic_prefix = run_count;
     uint64_t t_enter = now_us();
+    bool use_offscreen = g->headless || ((flags & UI_PRESENT_OFFSCREEN) != 0u);
+    if (!use_offscreen || g->headless) g->last_stats.valid = false;
     if (!check_device_ok(g) || !configure_targets(g)) return 0uLL;
     uint64_t t_shape0 = now_us();
     bool theme_light = g->theme_light;
-    bool use_offscreen = g->headless || ((flags & UI_PRESENT_OFFSCREEN) != 0u);
     UiLastFrame *lf = &g->last_frame;
     lf->valid = false;
     lf->theme_light = theme_light;

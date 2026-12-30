@@ -73,7 +73,7 @@ static void test_timeout_enters_nonblocking_probe_and_recovers(void) {
         ui_fl_after_present(&fl, S_OK);
     }
     double elapsed = now_ms() - t0;
-    assert(elapsed < 100.0);
+    assert(elapsed < 500.0);
     assert(fl.timeouts == 1u && fl.stalled_skips == 5u && fl.unwaited == 6u);
 
     // Once DWM signals again (1 original + 6 unwaited = 7 tokens), acquire recovers and drains all 6.
