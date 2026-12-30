@@ -709,20 +709,20 @@ priv fn app_plugin_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) ne
     if st.live.plugin.yield_pending {
         st.live.plugin.yield_pending = false
         app_plugin_send_event(mut st, host, .Continue, now_ns)
-        if st.live.plugin.inst is .None { return () }
+        if st.live.plugin.inst is .None || st.live.plugin.suspended { return () }
     }
     let mono_ms = now_ns / 1_000_000
     if st.live.plugin.next_timer_ms is .Some(next_ms) && mono_ms >= next_ms {
-        let taken = std.mem.replace(mut st.live.plugin.inst, Option<plugin.host.PluginInstance>.None)
-        if taken is .Some(inst) {
-            let due = inst.drain_due_timers(mono_ms)
-            st.live.plugin.next_timer_ms = inst.next_timer_ms()
-            st.live.plugin.inst = .Some(move inst)
-            let now_ms: i64 = now_epoch_s() * 1000
-            for (id, dt_ms) in due {
-                if st.live.plugin.inst is .None { break () }
-                app_plugin_send_event(mut st, host, .Tick { id, now_ms, mono_ms, dt_ms }, now_ns)
-            }
+        let now_ms: i64 = now_epoch_s() * 1000
+        let fired: u64 = 0
+        while fired < plugin.host.MAX_ACTIVE_TIMERS && st.live.plugin.inst is .Some && !st.live.plugin.suspended {
+            let .Some(due_ms) = st.live.plugin.next_timer_ms else { break () }
+            if mono_ms < due_ms { break () }
+            let (popped, next) = plugin_pop_due_timer(mut st.live.plugin.inst, mono_ms)
+            st.live.plugin.next_timer_ms = next
+            let .Some((id, dt_ms)) = popped else { break () }
+            fired += 1
+            app_plugin_send_event(mut st, host, .Tick { id, now_ms, mono_ms, dt_ms }, now_ns)
         }
     }
     if st.live.plugin.inst is .Some && app_plugin_no_view_idle(st) {
