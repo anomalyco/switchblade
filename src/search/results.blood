@@ -290,7 +290,7 @@ priv fn res_collect_inline_answers(
         pinned_inline.push(dict_build_root_row(trig, ctx.dict_entry, ctx.dict_loading))
     }
     if stock_parse_query(query) is .Some(sym) {
-        pinned_inline.push(stock_build_root_row(ctx.stock_quote, sym))
+        pinned_inline.push(stock_build_root_row_in(ctx.stock_quote, sym, ctx.locale))
     }
     if timer_parse_entry_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(raw_entry) {
         if timer_entry_with_target_tz(raw_entry, ctx.now_s, ctx.tz_offset_s, ctx.timer_target_tz_offset_s) is .Some(entry) {
@@ -319,7 +319,7 @@ priv fn res_collect_inline_answers(
             pinned_inline.push(row_inline(DisplayRowKind.CalendarCreate, "Edit Event Draft", "New Event", cal_strip_trigger(query), subtitle: "Check the title, date and time", uri_key: "calendar:create", sf_symbol: "calendar.badge.plus", prior_cb: 9825))
         }
     }
-    match eval_calc(query) {
+    match eval_calc_in(query, ctx.locale) {
         .Some(ans) => {
             let title = calc_display_in(ans.formatted, ctx.locale)
             pinned_inline.push(row_inline(DisplayRowKind.Calc, title, "Calculator", ans.formatted, answer_from: ans.expr, sf_symbol: "equal"))

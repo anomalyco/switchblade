@@ -239,10 +239,10 @@ priv fn parse_primary(mut p: CalcParser) -> Option<CalcVal> {
     .None
 }
 
-priv fn calc_eval_sub(s: str, allow_bare: bool) -> Option<CalcVal> {
+priv fn calc_eval_sub(s: str, allow_bare: bool, style: NumberStyle) -> Option<CalcVal> {
     let sub = std.text.trim(s)
     if sub.len() == 0 || calc_looks_like_date(sub) { return .None }
-    let tokens = tokenize(sub) ?? return .None
+    let tokens = tokenize_in(sub, style) ?? return .None
     if !allow_bare && is_bare_tokens(tokens) { return .None }
     let parser = CalcParser { tokens, pos: 0, depth: 0 }
     let cv = parse_expr_val(mut parser) ?? return .None
@@ -354,22 +354,22 @@ priv fn calc_chg_pct_pfx_len(sq: str) -> u64 {
     if verb_len > 0 { pw + 1 + verb_len } else { 0 }
 }
 
-priv fn calc_eval_special(trimmed: str) -> Option<CalcAnswer> {
+priv fn calc_eval_special(trimmed: str, style: NumberStyle) -> Option<CalcAnswer> {
     if calc_match_radix_tail(trimmed) is .Some((lhs_end, radix)) {
         let lhs = trimmed[0..lhs_end]
-        if calc_parse_exact_int(lhs) is .Some((neg, mag)) {
+        if calc_parse_exact_int(lhs, style) is .Some((neg, mag)) {
             let fmt = calc_format_radix_u64(neg, mag, radix)
             let raw = if neg { -mag.to_f64() } else { mag.to_f64() }
             return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: raw })
         }
-        let cv = calc_eval_sub(lhs, true) ?? return .None
+        let cv = calc_eval_sub(lhs, true, style) ?? return .None
         let fmt = calc_format_radix(cv.value, radix) ?? return .None
         return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: cv.value })
     }
     let sq = dt_squash(trimmed)
     if calc_find_what_pct_sep(sq) is .Some((pos, rhs_start)) {
-        let a = calc_eval_sub(sq[0..pos], true) ?? return .None
-        let b = calc_eval_sub(sq[rhs_start..sq.len()], true) ?? return .None
+        let a = calc_eval_sub(sq[0..pos], true, style) ?? return .None
+        let b = calc_eval_sub(sq[rhs_start..sq.len()], true, style) ?? return .None
         if b.value == 0.0 { return .None }
         let pct = (a.value / b.value) * 100.0
         if !is_finite_f64(pct) { return .None }
@@ -379,8 +379,8 @@ priv fn calc_eval_special(trimmed: str) -> Option<CalcAnswer> {
     if chg_len > 0 {
         let rest = sq[chg_len..sq.len()]
         if std.text.find_sub_in(rest, 0, rest.len(), " to ") is .Some(pos) {
-            let a = calc_eval_sub(rest[0..pos], true) ?? return .None
-            let b = calc_eval_sub(rest[(pos + 4)..rest.len()], true) ?? return .None
+            let a = calc_eval_sub(rest[0..pos], true, style) ?? return .None
+            let b = calc_eval_sub(rest[(pos + 4)..rest.len()], true, style) ?? return .None
             if a.value == 0.0 { return .None }
             let pct = ((b.value - a.value) / a.value.abs()) * 100.0
             if !is_finite_f64(pct) { return .None }
@@ -393,8 +393,8 @@ priv fn calc_eval_special(trimmed: str) -> Option<CalcAnswer> {
     if is_inc || is_dec {
         let rest = sq[9..sq.len()]
         if std.text.find_sub_in(rest, 0, rest.len(), " by ") is .Some(pos) {
-            let a = calc_eval_sub(rest[0..pos], true) ?? return .None
-            let b = calc_eval_sub(rest[(pos + 4)..rest.len()], true) ?? return .None
+            let a = calc_eval_sub(rest[0..pos], true, style) ?? return .None
+            let b = calc_eval_sub(rest[(pos + 4)..rest.len()], true, style) ?? return .None
             let delta = if b.from_pct && !a.from_pct { a.value * b.value } else { b.value }
             let v = if is_inc { a.value + delta } else { a.value - delta }
             if !is_finite_f64(v) { return .None }
@@ -459,13 +459,19 @@ priv fn calc_display_in(formatted: str, fmt: LocaleFormat) -> str {
     }
 }
 
-/// Evaluate an inline calculator query; returns None for bare numbers or invalid input.
+/// Evaluate an inline calculator query using default US number conventions.
 priv fn eval_calc(query: str) -> Option<CalcAnswer> {
+    eval_calc_in(query, LocaleFormat {})
+}
+
+/// Evaluate an inline calculator query reading numbers in `fmt.numbers`; returns None for bare
+/// numbers or invalid input.
+priv fn eval_calc_in(query: str, fmt: LocaleFormat) -> Option<CalcAnswer> {
     if !has_calc_op(query) { return .None }
     let trimmed: str = std.text.trim(query)
     if calc_looks_like_date(trimmed) { return .None }
-    if calc_eval_special(trimmed) is .Some(ans) { return .Some(ans) }
+    if calc_eval_special(trimmed, fmt.numbers) is .Some(ans) { return .Some(ans) }
     if parse_f64(trimmed) is .Some(_) { return .None }
-    let cv = calc_eval_sub(trimmed, false) ?? return .None
+    let cv = calc_eval_sub(trimmed, false, fmt.numbers) ?? return .None
     .Some(CalcAnswer { expr: trimmed, formatted: format_calc_number(cv.value), raw_value: cv.value })
 }
