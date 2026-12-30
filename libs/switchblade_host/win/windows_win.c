@@ -531,10 +531,7 @@ typedef struct {
     uint64_t host;
 } WinRequest;
 
-static DWORD WINAPI win_enum_thread(LPVOID param) {
-    WinRequest *req = (WinRequest *)param;
-    uint64_t host = req ? req->host : 0u;
-    free(req);
+static void win_publish_snapshot(uint64_t host) {
     WinEntry *rows = (WinEntry *)calloc(WINS_MAX_ROWS, sizeof(WinEntry));
     char *out = (char *)malloc(WINS_MAX_BYTES);
     if (rows && out) {
@@ -548,6 +545,13 @@ static DWORD WINAPI win_enum_thread(LPVOID param) {
         (void)blood_ui_post_event(host, (uint64_t)SWITCHBLADE_EV_MENU, 0u,
                                   (int64_t)SWITCHBLADE_MENU_WINDOWS_READY, 0);
     }
+}
+
+static DWORD WINAPI win_enum_thread(LPVOID param) {
+    WinRequest *req = (WinRequest *)param;
+    uint64_t host = req ? req->host : 0u;
+    free(req);
+    win_publish_snapshot(host);
     return 0u;
 }
 
@@ -585,7 +589,11 @@ uint64_t switchblade_mac_windows_read(uint64_t host, uint8_t *buf, uint64_t cap)
 // Window actions (focus / close / minimize toggle / quit app), on a worker thread.
 // ---------------------------------------------------------------------------------------------
 
+#define WIN_CLOSE_POLL_MS    25u
+#define WIN_CLOSE_POLL_STEPS 20u
+
 typedef struct {
+    uint64_t host;
     uint64_t wid;
     uint64_t pid;
     uint64_t op;
@@ -632,42 +640,97 @@ static BOOL CALLBACK win_find_cb(HWND hwnd, LPARAM lp) {
     return FALSE;
 }
 
-// Prefer the enumerated HWND, but survive a stale handle by falling back to the process's first
-// visible top-level window.
-static HWND win_find_window(DWORD pid, uint64_t wid) {
+// Resolve a Switch Window target for `op`. Close and Minimize require the exact live (wid, pid)
+// handle; only Focus may fall back to the process's first visible top-level window.
+static HWND win_find_window_for_op(DWORD pid, uint64_t wid, uint64_t op) {
     HWND hwnd = (HWND)(uintptr_t)wid;
-    if (hwnd && IsWindow(hwnd) && win_effective_pid(hwnd) == pid) return hwnd;
+    int alive = (hwnd && IsWindow(hwnd)) ? 1 : 0;
+    DWORD live_pid = alive ? win_effective_pid(hwnd) : 0u;
+    uint64_t exact = wm_resolve_action_target(op, wid, (uint32_t)pid, alive, (uint32_t)live_pid, 0u);
+    if (exact != 0u) return (HWND)(uintptr_t)exact;
+    if (!wm_action_allows_pid_fallback(op)) return NULL;
     WinFindCtx f;
     memset(&f, 0, sizeof(f));
     f.pid = pid;
     EnumWindows(win_find_cb, (LPARAM)&f);
-    return f.found;
+    uint64_t picked = wm_resolve_action_target(op, wid, (uint32_t)pid, alive, (uint32_t)live_pid,
+                                               (uint64_t)(uintptr_t)f.found);
+    return (HWND)(uintptr_t)picked;
 }
 
-static BOOL CALLBACK win_quit_cb(HWND hwnd, LPARAM lp) {
-    DWORD pid = (DWORD)lp;
-    if (!IsWindowVisible(hwnd)) return TRUE;
-    if (win_effective_pid(hwnd) != pid) return TRUE;
+static int win_is_quit_target(HWND hwnd, DWORD pid) {
+    if (!IsWindowVisible(hwnd)) return 0;
+    if (win_effective_pid(hwnd) != pid) return 0;
     wchar_t cls[64];
     cls[0] = 0;
     GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0])));
-    if (win_skip_class(cls)) return TRUE;
-    (void)PostMessageW(hwnd, WM_CLOSE, 0u, 0);
+    return !win_skip_class(cls);
+}
+
+typedef struct {
+    DWORD pid;
+    int   count;
+} WinQuitCtx;
+
+static BOOL CALLBACK win_quit_cb(HWND hwnd, LPARAM lp) {
+    WinQuitCtx *q = (WinQuitCtx *)lp;
+    if (!win_is_quit_target(hwnd, q->pid)) return TRUE;
+    if (PostMessageW(hwnd, WM_CLOSE, 0u, 0)) q->count++;
     return TRUE;
+}
+
+static BOOL CALLBACK win_pid_open_cb(HWND hwnd, LPARAM lp) {
+    WinQuitCtx *q = (WinQuitCtx *)lp;
+    if (!win_is_quit_target(hwnd, q->pid)) return TRUE;
+    q->count++;
+    return FALSE;
+}
+
+static int win_window_still_open(HWND hwnd, DWORD pid) {
+    return hwnd && IsWindow(hwnd) && IsWindowVisible(hwnd) && win_effective_pid(hwnd) == pid;
+}
+
+static int win_pid_has_open_window(DWORD pid) {
+    WinQuitCtx q = { pid, 0 };
+    EnumWindows(win_pid_open_cb, (LPARAM)&q);
+    return q.count > 0;
+}
+
+static void win_wait_window_gone(HWND hwnd, DWORD pid) {
+    for (uint32_t i = 0u; i < WIN_CLOSE_POLL_STEPS; i++) {
+        if (!win_window_still_open(hwnd, pid)) return;
+        Sleep(WIN_CLOSE_POLL_MS);
+    }
+}
+
+static void win_wait_pid_gone(DWORD pid) {
+    for (uint32_t i = 0u; i < WIN_CLOSE_POLL_STEPS; i++) {
+        if (!win_pid_has_open_window(pid)) return;
+        Sleep(WIN_CLOSE_POLL_MS);
+    }
 }
 
 static void win_action_run(WinAction *a) {
     DWORD pid = (DWORD)a->pid;
     if (a->op == SWITCHBLADE_WIN_OP_QUIT) {
-        EnumWindows(win_quit_cb, (LPARAM)pid);
+        WinQuitCtx q = { pid, 0 };
+        EnumWindows(win_quit_cb, (LPARAM)&q);
+        if (q.count > 0) win_wait_pid_gone(pid);
+        win_publish_snapshot(a->host);
         return;
     }
-    HWND hwnd = win_find_window(pid, a->wid);
-    if (!hwnd) return;
+    HWND hwnd = win_find_window_for_op(pid, a->wid, a->op);
+    if (!hwnd) {
+        if (a->op == SWITCHBLADE_WIN_OP_CLOSE || a->op == SWITCHBLADE_WIN_OP_MINIMIZE) {
+            win_publish_snapshot(a->host);
+        }
+        return;
+    }
     if (a->op == SWITCHBLADE_WIN_OP_FOCUS) {
         (void)win_apply_focus(hwnd);
     } else if (a->op == SWITCHBLADE_WIN_OP_CLOSE) {
-        (void)PostMessageW(hwnd, WM_CLOSE, 0u, 0);
+        if (PostMessageW(hwnd, WM_CLOSE, 0u, 0)) win_wait_window_gone(hwnd, pid);
+        win_publish_snapshot(a->host);
     } else if (a->op == SWITCHBLADE_WIN_OP_MINIMIZE) {
         ShowWindowAsync(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_MINIMIZE);
     }
@@ -683,20 +746,24 @@ static DWORD WINAPI win_action_thread(LPVOID param) {
 }
 
 uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pid, uint64_t op) {
-    (void)host;
     if (pid == 0u || pid > 0xFFFFFFFFULL) return 0u;
     if (op < SWITCHBLADE_WIN_OP_FOCUS || op > SWITCHBLADE_WIN_OP_QUIT) return 0u;
     if (pid == (uint64_t)GetCurrentProcessId()) return 0u;
     if (op == SWITCHBLADE_WIN_OP_FOCUS) {
         // Suppress panel focus restore and transfer foreground now, while Switchblade still owns
         // it and before app_hide runs ShowWindow(SW_HIDE) + on_set_visible(0).
-        HWND hwnd = win_find_window((DWORD)pid, wid);
+        HWND hwnd = win_find_window_for_op((DWORD)pid, wid, op);
         if (!hwnd || IsHungAppWindow(hwnd)) return 0u;
         switchblade_win_suppress_focus_restore();
         return win_apply_focus(hwnd) ? 1u : 0u;
     }
+    if ((op == SWITCHBLADE_WIN_OP_CLOSE || op == SWITCHBLADE_WIN_OP_MINIMIZE) &&
+        !win_find_window_for_op((DWORD)pid, wid, op)) {
+        return 0u;
+    }
     WinAction *a = (WinAction *)malloc(sizeof(WinAction));
     if (!a) return 0u;
+    a->host = host;
     a->wid = wid;
     a->pid = pid;
     a->op = op;

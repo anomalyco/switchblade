@@ -240,3 +240,98 @@ test "Windows tall fixed-size window moves to upper display and restores to prim
         _ => assert false
     }
 }
+
+test "Windows edge moves, Center, and Restore preserve windows spanning two monitors" {
+    // Two 1920x1080 monitors side by side at 100% scale, 40 px bottom taskbar on each.
+    let dual = std.text.join([
+        "WINFRAME_V1\nPRIMARY\t1080.00\n",
+        "SCR\t0\t0.00\t0.00\t1920.00\t1080.00\t0.00\t40.00\t1920.00\t1040.00\t1.00\n",
+        "SCR\t1\t1920.00\t0.00\t1920.00\t1080.00\t1920.00\t40.00\t1920.00\t1040.00\t1.00\n",
+    ], "")
+    let orig = ui.Rect.new(320.0, 100.0, 2400.0, 700.0)
+    let geom = win_geometry_parse_tsv("${dual}TARGET\t4242\t66052\t320.00\t100.00\t2400.00\t700.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+
+    // Move to Top Edge keeps width 2400 and x = 320; Restore recovers all four coordinates.
+    let edge_layout = WindowLayoutState {}
+    match win_plan_command_units(mut edge_layout, WinCommand.MoveToTopEdge, geom, 0.0, 1, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == ui.Rect.new(320.0, 0.0, 2400.0, 700.0)
+        _ => assert false
+    }
+    let at_top = win_geometry_parse_tsv("${dual}TARGET\t4242\t66052\t320.00\t0.00\t2400.00\t700.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+    match win_plan_command_units(mut edge_layout, WinCommand.Restore, at_top, 0.0, 2_000_000_000, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == orig
+        _ => assert false
+    }
+
+    // Center keeps the 2400x700 size without pushing off the left edge; Restore recovers orig.
+    let center_layout = WindowLayoutState {}
+    match win_plan_command_units(mut center_layout, WinCommand.Center, geom, 0.0, 1, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == ui.Rect.new(0.0, 170.0, 2400.0, 700.0)
+        _ => assert false
+    }
+    let centered = win_geometry_parse_tsv("${dual}TARGET\t4242\t66052\t0.00\t170.00\t2400.00\t700.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+    match win_plan_command_units(mut center_layout, WinCommand.Restore, centered, 0.0, 2_000_000_000, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == orig
+        _ => assert false
+    }
+
+    // Mostly on the right monitor: Center keeps 2400x700 inside [0, 3840].
+    let right_geom = win_geometry_parse_tsv("${dual}TARGET\t4242\t66052\t1200.00\t100.00\t2400.00\t700.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+    match win_plan_command_units(mut WindowLayoutState {}, WinCommand.Center, right_geom, 0.0, 1, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == ui.Rect.new(1440.0, 170.0, 2400.0, 700.0)
+        _ => assert false
+    }
+
+    // Control: a 1200x700 window at the same origin still moves to (320, 0) and restores to (320, 100).
+    let ctrl = win_geometry_parse_tsv("${dual}TARGET\t4242\t66052\t320.00\t100.00\t1200.00\t700.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+    let ctrl_layout = WindowLayoutState {}
+    match win_plan_command_units(mut ctrl_layout, WinCommand.MoveToTopEdge, ctrl, 0.0, 1, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == ui.Rect.new(320.0, 0.0, 1200.0, 700.0)
+        _ => assert false
+    }
+    let ctrl_top = win_geometry_parse_tsv("${dual}TARGET\t4242\t66052\t320.00\t0.00\t1200.00\t700.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+    match win_plan_command_units(mut ctrl_layout, WinCommand.Restore, ctrl_top, 0.0, 2_000_000_000, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == ui.Rect.new(320.0, 100.0, 1200.0, 700.0)
+        _ => assert false
+    }
+
+    // Disconnecting the second monitor still clamps Restore onto the remaining display.
+    let drop_layout = WindowLayoutState {}
+    let _ = win_plan_command_units(mut drop_layout, WinCommand.MoveToTopEdge, geom, 0.0, 1, true)
+    let single = "WINFRAME_V1\nPRIMARY\t1080.00\nSCR\t0\t0.00\t0.00\t1920.00\t1080.00\t0.00\t40.00\t1920.00\t1040.00\t1.00\n"
+    let single_geom = win_geometry_parse_tsv("${single}TARGET\t4242\t66052\t320.00\t0.00\t2400.00\t700.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+    match win_plan_command_units(mut drop_layout, WinCommand.Restore, single_geom, 0.0, 2_000_000_000, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == ui.Rect.new(0.0, 100.0, 1920.0, 700.0)
+        _ => assert false
+    }
+
+    // Stacked monitors: a tall window spanning across the seam keeps its height and y on Move to Left Edge.
+    let stacked = std.text.join([
+        "WINFRAME_V1\nPRIMARY\t1080.00\n",
+        "SCR\t0\t0.00\t0.00\t1920.00\t1080.00\t0.00\t40.00\t1920.00\t1040.00\t1.00\n",
+        "SCR\t1\t0.00\t-1080.00\t1920.00\t1080.00\t0.00\t-1040.00\t1920.00\t1040.00\t1.00\n",
+    ], "")
+    let tall = win_geometry_parse_tsv("${stacked}TARGET\t4242\t66052\t100.00\t200.00\t800.00\t1400.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+    let tall_layout = WindowLayoutState {}
+    match win_plan_command_units(mut tall_layout, WinCommand.MoveToLeftEdge, tall, 0.0, 1, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == ui.Rect.new(0.0, 200.0, 800.0, 1400.0)
+        _ => assert false
+    }
+    let tall_left = win_geometry_parse_tsv("${stacked}TARGET\t4242\t66052\t0.00\t200.00\t800.00\t1400.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+    match win_plan_command_units(mut tall_layout, WinCommand.Restore, tall_left, 0.0, 2_000_000_000, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == ui.Rect.new(100.0, 200.0, 800.0, 1400.0)
+        _ => assert false
+    }
+
+    // A diagonal monitor with no vertical overlap must not expand the horizontal span into empty space.
+    let diag = std.text.join([
+        "WINFRAME_V1\nPRIMARY\t1080.00\n",
+        "SCR\t0\t0.00\t0.00\t1920.00\t1080.00\t0.00\t40.00\t1920.00\t1040.00\t1.00\n",
+        "SCR\t1\t1920.00\t1080.00\t1920.00\t1080.00\t1920.00\t1120.00\t1920.00\t1040.00\t1.00\n",
+    ], "")
+    let diag_geom = win_geometry_parse_tsv("${diag}TARGET\t4242\t66052\t320.00\t100.00\t2400.00\t700.00\t0\t0\tEditor\t1\n") ?? WinGeometry.demo()
+    match win_plan_command_units(mut WindowLayoutState {}, WinCommand.MoveToTopEdge, diag_geom, 0.0, 1, true) {
+        WinPlan.SetFrame { rect, .. } => assert rect == ui.Rect.new(0.0, 0.0, 1920.0, 700.0)
+        _ => assert false
+    }
+}

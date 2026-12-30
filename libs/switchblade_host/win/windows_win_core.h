@@ -1,8 +1,10 @@
-// Pure geometry helpers for Windows window placement (windows_win.c).
+// Pure geometry and target-resolution helpers for Windows window management (windows_win.c).
 // No Win32 headers, so tests/windows_win_core_test.c can compile and run on any host.
 #pragma once
 
 #include <stdint.h>
+
+#include "../mac/switchblade_abi.h"
 
 typedef struct {
     int32_t left;
@@ -80,4 +82,22 @@ static inline void wm_clamp_fixed_origin_best(int32_t *x, int32_t *y, int32_t w,
         *x = rx;
         *y = ry;
     }
+}
+
+// Only Focus may fall back to another visible window of the same process when the selected handle
+// is stale. Close and Minimize must target the exact (wid, pid) window so a closed selection never
+// redirects to a sibling window.
+static inline int wm_action_allows_pid_fallback(uint64_t op) {
+    return op == (uint64_t)SWITCHBLADE_WIN_OP_FOCUS ? 1 : 0;
+}
+
+// Resolve a Switch Window action's target handle from the liveness/owner of the requested `wid`
+// and an optional same-process `fallback_wid`. Returns 0 when no valid target may be acted on.
+static inline uint64_t wm_resolve_action_target(uint64_t op, uint64_t wid, uint32_t expected_pid,
+                                                int wid_alive, uint32_t wid_pid,
+                                                uint64_t fallback_wid) {
+    if (expected_pid == 0u) return 0u;
+    if (wid != 0u && wid_alive && wid_pid == expected_pid) return wid;
+    if (wm_action_allows_pid_fallback(op)) return fallback_wid;
+    return 0u;
 }

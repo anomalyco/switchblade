@@ -585,10 +585,11 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
         match win_restore_pop(mut layout, target_pid, target_wid) {
             .Some(prev) => {
                 let di = win_display_index_for(geom.displays, prev)
+                let bounds = win_span_bounds(geom.displays, di, prev)
                 let rect = if target_resizable {
-                    win_clamp_into(prev, geom.displays[di].visible)
+                    win_clamp_into(prev, bounds)
                 } else {
-                    win_clamp_fixed(prev, cur_frame.w, cur_frame.h, geom.displays[di].visible)
+                    win_clamp_fixed(prev, cur_frame.w, cur_frame.h, bounds)
                 }
                 layout.last_cmd = Option<WinCommand>.None
                 layout.cycle_stage = 0
@@ -693,10 +694,17 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
                 win_pt_as_units(gap, win_units_scale(geom.displays[target_idx], physical)))
         WinCommand.Restore | WinCommand.ToggleFullscreen => vis.inset(gap_eff)
     }
-    let clamped = if target_resizable {
-        win_clamp_into(rect, geom.displays[target_idx].visible)
+    let keeps_span = cmd is WinCommand.Center | WinCommand.MoveToLeftEdge | WinCommand.MoveToRightEdge
+        | WinCommand.MoveToTopEdge | WinCommand.MoveToBottomEdge
+    let clamp_bounds = if keeps_span {
+        win_span_bounds(geom.displays, target_idx, rect)
     } else {
-        win_clamp_fixed(rect, cur_frame.w, cur_frame.h, geom.displays[target_idx].visible)
+        geom.displays[target_idx].visible
+    }
+    let clamped = if target_resizable {
+        win_clamp_into(rect, clamp_bounds)
+    } else {
+        win_clamp_fixed(rect, cur_frame.w, cur_frame.h, clamp_bounds)
     }
     if !win_rects_close(cur_frame, clamped, 1.0) {
         win_groups_drop_member(mut layout, WinId { pid: target_pid, wid: target_wid })
