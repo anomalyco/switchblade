@@ -358,6 +358,8 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         } else if rkind is DisplayRowKind.Command && st.rows[row_idx].files_query.len() > 0 {
             let fq = st.rows[row_idx].files_query.clone()
             app_enter_search_files(mut st, mut vs, host, fq)
+        } else if rkind is DisplayRowKind.Command && st.rows[row_idx].uri_key == WHATS_NEW_NOTICE_URI_KEY {
+            app_whats_new_open(mut st, mut vs, host, now_ns)
         } else if rkind is DisplayRowKind.Command && st.rows[row_idx].uri_key == DIRECT_PATH_URI_KEY {
             let path = st.rows[row_idx].copy_text.clone()
             if !open_path_ok(path, false) {
@@ -416,7 +418,9 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                     root_pin_reflow(mut st, mut vs, ruri, snap, now_ns)
                     app_set_toast(mut st, if now_pin { "Pinned $rtitle" } else { "Unpinned $rtitle" }, now_ns)
                 }
-                RowActionKind.HideItem => if ruri.len() > 0 && OverrideStore.hide(mut st.overrides, ruri) {
+                RowActionKind.HideItem => if ruri == WHATS_NEW_NOTICE_URI_KEY {
+                    app_whats_new_dismiss(mut st, host)
+                } else if ruri.len() > 0 && OverrideStore.hide(mut st.overrides, ruri) {
                     save_override_store(st.home, st.overrides)
                     app_refresh_results(mut st, mut vs, host)
                     app_set_toast(mut st, "Hidden $rtitle", now_ns)
@@ -424,6 +428,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 _ => ()
             }
         }
+        RowActionKind.DismissWhatsNew => app_whats_new_dismiss(mut st, host)
         RowActionKind.AudioSetBoth => if rkind is DisplayRowKind.Command {
             if audio_parse_cmd_slug(st.rows[row_idx].uri_key) is .Some(target) {
                 app_audio_switch_both_target(mut st, host, target, now_ns)
@@ -669,7 +674,7 @@ priv fn app_exec_ctl_root_row(
     let prev_audio = app_audio_selection(st)
     let prev_uri = root_selected_uri(st)
     let prev_scroll_y = st.scroll_y
-    if row.kind is DisplayRowKind.Command && !row_is_cmd_fallback(row) && row.uri_key != DIRECT_PATH_URI_KEY {
+    if row.kind is DisplayRowKind.Command && !row_is_cmd_fallback(row) && row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY {
         let cmd_act = cmd_at(st.catalog.cmds, row.cmd_id).action
         if cmd_requires_confirm(cmd_act) && !app_is_confirm_armed(st, cmd_act, now_ns) {
             app_show_confirm_command(mut st, mut vs, host, cmd_act, row.uri_key.clone(), row.title.clone(), now_ns)

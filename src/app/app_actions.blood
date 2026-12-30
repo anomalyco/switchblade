@@ -205,6 +205,7 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
                     inject_root_bookmark_hits(mut st.rows, st.live.bookmarks, st.catalog.usage, st.query, now_s, MAX_RESULTS)
                     app_plugin_inline_prepare(mut st, now_ns)
                     app_plugin_merge_inline_rows(mut st)
+                    inject_root_whats_new_row(mut st.rows, st.rt.whats_new_from, st.rt.updater.version, st.query)
                 }
             }
             app_sync_live_widgets(mut st, now_s)
@@ -289,6 +290,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
     app_snip_editor_reset(mut st)
     app_template_form_reset(mut st)
     app_script_output_reset(mut st)
+    app_whats_new_reset(mut st)
     app_win_layout_editor_reset(mut st)
     if st.mode is ViewMode.Uninstall && !(st.live.uninstall.status is UninstallStatus.Working) {
         st.live.uninstall = UninstallState {}
@@ -406,6 +408,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     if st.overlay.snip_ed.from_clip { app_snip_editor_reset(mut st) }
     app_template_form_reset(mut st)
     app_script_output_reset(mut st)
+    app_whats_new_reset(mut st)
     app_win_layout_editor_reset(mut st)
     app_clear_query_preedit(mut st)
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
@@ -676,6 +679,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.OpenSettings => app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
         SystemAction.OpenAppIconStudio => app_enter_mode(mut st, mut vs, host, ViewMode.AppIcon)
         SystemAction.OpenOnboarding => app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding)
+        SystemAction.OpenWhatsNew => app_whats_new_open(mut st, mut vs, host, now_ns)
         SystemAction.CheckUpdates => app_check_updates(mut st, host, now_ns)
         SystemAction.InstallUpdate => app_install_update(mut st, host, now_ns)
         SystemAction.SendFeedback => app_send_feedback(mut st, host, now_ns)

@@ -281,7 +281,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             ActionsMenuState.close(mut st.overlay.actions)
         }
         st.dirty = true
-    } else if app_template_form_click(mut st, mut vs, host, px, py, now_ns) || app_script_output_click(mut st, mut vs, host, px, py, now_ns) || app_emoji_combo_editor_click(mut st, vs, host, px, py, now_ns) || app_snip_editor_click(mut st, vs, host, px, py, now_ns) || app_win_layout_editor_click(mut st, vs, px, py, now_ns) {
+    } else if app_template_form_click(mut st, mut vs, host, px, py, now_ns) || app_script_output_click(mut st, mut vs, host, px, py, now_ns) || app_whats_new_click(mut st, mut vs, host, px, py, now_ns) || app_emoji_combo_editor_click(mut st, vs, host, px, py, now_ns) || app_snip_editor_click(mut st, vs, host, px, py, now_ns) || app_win_layout_editor_click(mut st, vs, px, py, now_ns) {
         ()
     } else if st.mode is ViewMode.Onboarding {
         if !app_onboarding_click(mut st, mut vs, host, px, py, now_ns) {
