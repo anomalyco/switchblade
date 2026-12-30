@@ -53,6 +53,7 @@
 #define OL_APPOINTMENT_ITEM 1
 #define OL_APPOINTMENT_CLASS 26
 #define OL_MEETING_CANCELED 5
+#define OL_MEETING_RECEIVED_AND_CANCELED 7
 #define OL_RECUR_DAILY 0
 #define OL_RECUR_WEEKLY 1
 #define OL_RECUR_MONTHLY 2
@@ -395,7 +396,23 @@ static int64_t sched_local_epoch(const SYSTEMTIME *local, int64_t *offset_s) {
     return wall + (int64_t)bias * 60ll;
 }
 
-static bool sched_make_restrict(wchar_t *out, size_t cap) {
+static bool sched_format_local_bound(uint64_t ticks, wchar_t *date, int date_cap,
+                                     wchar_t *clock, int clock_cap) {
+    ULARGE_INTEGER u;
+    u.QuadPart = ticks;
+    FILETIME ft;
+    ft.dwLowDateTime = u.LowPart;
+    ft.dwHighDateTime = u.HighPart;
+    SYSTEMTIME st;
+    if (!FileTimeToSystemTime(&ft, &st)) return false;
+    if (!GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &st, NULL, date, date_cap)) {
+        return false;
+    }
+    return GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &st, NULL, clock, clock_cap) != 0;
+}
+
+static bool sched_make_restrict(uint64_t days, wchar_t *out, size_t cap) {
+    static const uint64_t k_day_ticks = 864000000000ull;
     SYSTEMTIME st;
     GetLocalTime(&st);
     st.wHour = 0;
@@ -407,24 +424,28 @@ static bool sched_make_restrict(wchar_t *out, size_t cap) {
     ULARGE_INTEGER u;
     u.LowPart = ft.dwLowDateTime;
     u.HighPart = ft.dwHighDateTime;
-    // Include events that started yesterday so a meeting already in progress is not dropped.
-    if (u.QuadPart >= 864000000000ull) u.QuadPart -= 864000000000ull;
-    FILETIME back;
-    back.dwLowDateTime = u.LowPart;
-    back.dwHighDateTime = u.HighPart;
-    SYSTEMTIME from;
-    if (!FileTimeToSystemTime(&back, &from)) return false;
-    wchar_t date[80];
-    wchar_t clock[40];
-    if (!GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &from, NULL, date, 80)) return false;
-    if (!GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &from, NULL, clock, 40)) return false;
-    int n = swprintf(out, cap, L"[Start] >= '%ls %ls'", date, clock);
+    // Match any appointment overlapping the window so multi-day events started before yesterday
+    // stay visible while in progress, and bound [Start] so open-ended recurrences terminate.
+    uint64_t from_ticks = u.QuadPart >= k_day_ticks ? u.QuadPart - k_day_ticks : 0u;
+    uint64_t span_days = (days > SCHED_MAX_DAYS ? SCHED_MAX_DAYS : days) + 2u;
+    uint64_t add_ticks = span_days * k_day_ticks;
+    if (UINT64_MAX - u.QuadPart < add_ticks) return false;
+    uint64_t to_ticks = u.QuadPart + add_ticks;
+    wchar_t from_date[80];
+    wchar_t from_clock[40];
+    wchar_t to_date[80];
+    wchar_t to_clock[40];
+    if (!sched_format_local_bound(from_ticks, from_date, 80, from_clock, 40)) return false;
+    if (!sched_format_local_bound(to_ticks, to_date, 80, to_clock, 40)) return false;
+    int n = swprintf(out, cap, L"[Start] <= '%ls %ls' AND [End] >= '%ls %ls'",
+                     to_date, to_clock, from_date, from_clock);
     return n > 0 && (size_t)n < cap;
 }
 
-static IDispatch *sched_items_in_range(IDispatch *items, bool *sorted) {
+static IDispatch *sched_items_in_range(IDispatch *items, uint64_t days, bool *sorted) {
     *sorted = false;
-    (void)sched_put_bool(items, L"IncludeRecurrences", true);
+    // Outlook requires sorting ascending by [Start] before enabling IncludeRecurrences and calling
+    // Restrict so recurring appointments expand reliably.
     VARIANT sort_arg;
     VariantInit(&sort_arg);
     sort_arg.vt = VT_BSTR;
@@ -433,8 +454,9 @@ static IDispatch *sched_items_in_range(IDispatch *items, bool *sorted) {
         *sorted = SUCCEEDED(sched_invoke(items, L"Sort", DISPATCH_METHOD, &sort_arg, 1u, NULL));
         VariantClear(&sort_arg);
     }
-    wchar_t filter[160];
-    if (!sched_make_restrict(filter, 160u)) {
+    (void)sched_put_bool(items, L"IncludeRecurrences", true);
+    wchar_t filter[320];
+    if (!sched_make_restrict(days, filter, 320u)) {
         // Without a Restrict the collection may not expand recurrences; scan it rather than
         // assuming the horizon break is safe.
         *sorted = false;
@@ -555,11 +577,12 @@ static char *sched_fetch_outlook(uint64_t days, bool allow_launch, size_t *out_l
 
     (void)sched_out_put(&out, "STATUS\tok\n");
 
+    uint64_t clamped_days = days > SCHED_MAX_DAYS ? SCHED_MAX_DAYS : days;
     bool sorted = false;
-    IDispatch *range = sched_items_in_range(items, &sorted);
+    IDispatch *range = sched_items_in_range(items, clamped_days, &sorted);
     time_t now_t = time(NULL);
     int64_t now = (int64_t)now_t;
-    int64_t horizon = now + (int64_t)(days > SCHED_MAX_DAYS ? SCHED_MAX_DAYS : days) * 86400ll;
+    int64_t horizon = now + (int64_t)clamped_days * 86400ll;
     uint64_t seen[SCHED_MAX_EVENTS];
     size_t seen_count = 0u;
     uint64_t count = 0u;
@@ -572,7 +595,8 @@ static char *sched_fetch_outlook(uint64_t days, bool allow_launch, size_t *out_l
         if (keep) {
             long meeting_status = 0;
             if (sched_get_long(item, L"MeetingStatus", &meeting_status) &&
-                meeting_status == OL_MEETING_CANCELED) {
+                (meeting_status == OL_MEETING_CANCELED ||
+                 meeting_status == OL_MEETING_RECEIVED_AND_CANCELED)) {
                 keep = false;
             }
         }
