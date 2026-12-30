@@ -32,6 +32,7 @@ priv fn app_summon(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
         st.input.query_sel_all = st.query.len() > 0
         app_sync_query_metrics(mut st, host)
         app_clear_toast(mut st)
+        if resume is ViewMode.Plugin { app_plugin_resume(mut st, host, now_ns) }
         st.dirty = true
     }
     st.panel.reset_to_root_on_show = false

@@ -284,3 +284,95 @@ test "inline plugins receive Continue and Tick, wake the loop, and rebuild Root 
         assert st.live.plugin_root.inline_providers[0].next_timer_ms is .None
     }
 }
+
+/// Build a view plugin that schedules `TimerEvery(1000)` in `init` and logs every `update`.
+priv fn ptt_repeating_wasm() -> Vec<u8> {
+    let data: Vec<u8> = []
+    let init_body: Vec<u8> = []
+    ptt_push_call(mut init_body, mut data, .TimerEvery { ms: 1000 })
+    init_body.push(0x42)
+    init_body.push(0x01)
+
+    let update_body: Vec<u8> = []
+    ptt_push_call(mut update_body, mut data, .LogWrite { level: .Info, message: "ev" })
+    ptt_push_i32(mut update_body, 0)
+
+    let view_bytes = plugin.encode_view(.List(plugin.ListView { placeholder: "", sections: [] }))
+    let (vp, vl) = ptt_append_data(mut data, view_bytes)
+    let view_body: Vec<u8> = []
+    ptt_push_write(mut view_body, vp, vl)
+    ptt_push_i32(mut view_body, 0)
+
+    ptt_build_wasm(init_body, update_body, view_body, data)
+}
+
+test "open plugin timers and pending yield pause on hide and resume on summon" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        let vs = LauncherViewState.new()
+        let meta = PluginLaunchMeta { slug: "tick-demo", title: "Tick Demo", version: "0.1.0", command: "count" }
+
+        let wasm = ptt_repeating_wasm()
+        app_plugin_spawn_bytes(mut st, mut vs, host, meta, wasm.view_of(), 1_000_000)
+        assert st.mode is ViewMode.Plugin
+        assert st.live.plugin.next_timer_ms == .Some(1001)
+        assert ptt_log_count(st.live.plugin.inst) == 0
+
+        // First tick fires normally while visible.
+        app_plugin_tick(mut st, host, 1_001_000_000)
+        assert ptt_log_count(st.live.plugin.inst) == 1
+        assert st.live.plugin.next_timer_ms == .Some(2001)
+
+        // Hiding suspends the plugin (sending Suspend) and pauses timers and wakeups.
+        app_hide(mut st, host)
+        assert !st.visible && st.live.plugin.suspended
+        assert ptt_log_count(st.live.plugin.inst) == 2
+        assert app_plugin_next_wait_ms(st, 5_000_000_000) is .None
+        app_plugin_tick(mut st, host, 5_000_000_000)
+        assert ptt_log_count(st.live.plugin.inst) == 2
+        assert st.live.plugin.next_timer_ms == .Some(2001)
+
+        // Reopening within the grace window sends Resume, restores wakeups, and ticks without a burst.
+        app_summon(mut st, mut vs, host, 5_000_000_000)
+        assert st.visible && st.mode is ViewMode.Plugin && !st.live.plugin.suspended
+        assert ptt_log_count(st.live.plugin.inst) == 3
+        assert app_plugin_next_wait_ms(st, 5_000_000_000) == .Some(1)
+
+        app_plugin_tick(mut st, host, 5_000_000_000)
+        assert ptt_log_count(st.live.plugin.inst) == 4
+        assert st.live.plugin.next_timer_ms == .Some(6000)
+        assert app_plugin_next_wait_ms(st, 5_000_000_000) == .Some(1000)
+
+        app_plugin_tick(mut st, host, 6_000_000_000)
+        assert ptt_log_count(st.live.plugin.inst) == 5
+        assert st.live.plugin.next_timer_ms == .Some(7000)
+
+        // A pending Budget.yield_now() survives hide, stays paused while hidden, and drains after reopen.
+        st.live.plugin.yield_pending = true
+        app_hide(mut st, host)
+        assert st.live.plugin.suspended && st.live.plugin.yield_pending
+        assert ptt_log_count(st.live.plugin.inst) == 6
+        assert app_plugin_next_wait_ms(st, 6_100_000_000) is .None
+        app_plugin_tick(mut st, host, 6_100_000_000)
+        assert st.live.plugin.yield_pending && ptt_log_count(st.live.plugin.inst) == 6
+
+        app_summon(mut st, mut vs, host, 6_100_000_000)
+        assert !st.live.plugin.suspended && ptt_log_count(st.live.plugin.inst) == 7
+        assert app_plugin_next_wait_ms(st, 6_100_000_000) == .Some(1)
+        app_plugin_tick(mut st, host, 6_100_000_000)
+        assert !st.live.plugin.yield_pending && ptt_log_count(st.live.plugin.inst) == 8
+
+        // Reopening to Root instead of the plugin view leaves the plugin suspended without Resume.
+        app_hide(mut st, host)
+        assert ptt_log_count(st.live.plugin.inst) == 9
+        st.panel.reset_to_root_on_show = true
+        app_summon(mut st, mut vs, host, 8_000_000_000)
+        assert st.mode is ViewMode.Root && st.live.plugin.suspended
+        assert ptt_log_count(st.live.plugin.inst) == 9
+        assert app_plugin_next_wait_ms(st, 8_000_000_000) is .None
+
+        app_plugin_close(mut st, host)
+    }
+}
