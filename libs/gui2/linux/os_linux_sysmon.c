@@ -50,19 +50,90 @@ static bool sysmon_lin_read_line(const char *path, char *out, size_t cap) {
     return ok && out[0];
 }
 
-static void sysmon_lin_stat(SysmonLinOut *o) {
-    FILE *f = fopen("/proc/stat", "r");
+// Parse the first 8 numeric tick columns (user, nice, system, idle, iowait, irq, softirq, steal)
+// of a chomped `/proc/stat` `cpuN ...` line, matching sysmon_parse_proc_stat_line in Blood.
+static bool sysmon_lin_parse_cpu_cols(const char *line, uint64_t out[8]) {
+    if (strncmp(line, "cpu", 3) != 0 || line[3] < '0' || line[3] > '9') return false;
+    const char *p = line + 4;
+    while (*p >= '0' && *p <= '9') p++;
+    if (*p != ' ' && *p != '\t') return false;
+    uint64_t cols[8] = { 0 };
+    size_t n = 0;
+    while (n < 8u) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0') break;
+        if (*p < '0' || *p > '9') return false;
+        const char *end = NULL;
+        uint64_t v = gui2_parse_u64(p, &end);
+        if (end == p || (*end != '\0' && *end != ' ' && *end != '\t')) return false;
+        cols[n++] = v;
+        p = end;
+    }
+    if (n < 4u) return false;
+    memcpy(out, cols, sizeof(cols));
+    return true;
+}
+
+// Emit up to SYSMON_LIN_MAX_CORES `STAT` rows (matching SYSMON_MAX_CORES in
+// src/system/system_monitor.blood and sysmon_win.c). Beyond the cap, fold every
+// remaining `cpuN` row into the final row so total CPU usage covers all CPUs
+// without overflowing the 32 KiB snapshot buffer.
+static void sysmon_lin_stat_file(SysmonLinOut *o, const char *path) {
+    FILE *f = fopen(path, "r");
     if (!f) return;
     char line[512];
+    char tail_line[512] = { 0 };
+    uint64_t tail[8] = { 0 };
+    bool have_tail = false;
+    bool have_tail_vals = false;
+    bool folded = false;
     int cores = 0;
     while (fgets(line, sizeof(line), f)) {
+        if (strchr(line, '\n') == NULL && !feof(f)) {
+            int ch;
+            while ((ch = fgetc(f)) != EOF && ch != '\n') {}
+        }
         if (strncmp(line, "cpu", 3) != 0) break;
         if (line[3] < '0' || line[3] > '9') continue;
-        if (++cores > SYSMON_LIN_MAX_CORES) break;
         sysmon_lin_chomp(line);
-        sysmon_lin_put(o, "STAT\t%s\n", line);
+        cores++;
+        if (cores < SYSMON_LIN_MAX_CORES) {
+            sysmon_lin_put(o, "STAT\t%s\n", line);
+        } else if (cores == SYSMON_LIN_MAX_CORES) {
+            snprintf(tail_line, sizeof(tail_line), "%s", line);
+            have_tail = true;
+            have_tail_vals = sysmon_lin_parse_cpu_cols(line, tail);
+        } else {
+            uint64_t cols[8];
+            if (sysmon_lin_parse_cpu_cols(line, cols)) {
+                for (size_t i = 0; i < 8u; i++) tail[i] += cols[i];
+                have_tail_vals = true;
+                folded = true;
+            }
+        }
     }
     fclose(f);
+    if (folded && have_tail_vals) {
+        sysmon_lin_put(o, "STAT\tcpu%d %llu %llu %llu %llu %llu %llu %llu %llu\n",
+                       SYSMON_LIN_MAX_CORES - 1,
+                       (unsigned long long)tail[0], (unsigned long long)tail[1],
+                       (unsigned long long)tail[2], (unsigned long long)tail[3],
+                       (unsigned long long)tail[4], (unsigned long long)tail[5],
+                       (unsigned long long)tail[6], (unsigned long long)tail[7]);
+    } else if (have_tail) {
+        sysmon_lin_put(o, "STAT\t%s\n", tail_line);
+    }
+}
+
+static void sysmon_lin_stat(SysmonLinOut *o) {
+    sysmon_lin_stat_file(o, "/proc/stat");
+}
+
+size_t os_lin_sysmon_stat_from(const char *path, char *buf, size_t cap) {
+    if (!path || !buf || cap == 0) return 0;
+    SysmonLinOut o = { buf, cap, 0, false };
+    sysmon_lin_stat_file(&o, path);
+    return o.len;
 }
 
 static void sysmon_lin_meminfo(SysmonLinOut *o) {
