@@ -102,6 +102,46 @@ test "GIF names come from the caption, the post, the link or the file, as safe s
     assert gif_file_stem("./clip.mp4") == "clip" && gif_file_stem("clip.mp4") == "clip"
 }
 
+test "GIF names and labels split backslashes only on Windows" {
+    let .Some(r) = gif_parse_request_on("C:\\Users\\me\\Videos\\standup.mp4 2-8", true) else { assert false; return () }
+    assert gif_base_name_on(r, true) == "standup"
+    assert r.source.label_on(true) == "standup.mp4"
+
+    let .Some(long_r) = gif_parse_request_on("\"C:\\Users\\firstname.lastname\\OneDrive - Contoso\\Recordings\\2026\\retro.mp4\"", true) else { assert false; return () }
+    assert gif_base_name_on(long_r, true) == "retro"
+    assert long_r.source.label_on(true) == "retro.mp4"
+
+    let .Some(unc) = gif_parse_request_on("\\\\nas\\media\\standup.mp4", true) else { assert false; return () }
+    assert gif_base_name_on(unc, true) == "standup" && unc.source.label_on(true) == "standup.mp4"
+
+    let rel = GifRequest { source: GifSource.Local { path: ".\\Videos\\standup.mp4" } }
+    assert gif_base_name_on(rel, true) == "standup" && rel.source.label_on(true) == "standup.mp4"
+
+    let .Some(fwd) = gif_parse_request_on("C:/Videos/standup.mp4 2-8", true) else { assert false; return () }
+    assert gif_base_name_on(fwd, true) == "standup" && fwd.source.label_on(true) == "standup.mp4"
+    assert gif_file_leaf_on("C:\\", true) == "" && gif_file_leaf_on("/", false) == ""
+
+    // On POSIX, a literal backslash (including a trailing one) stays part of the file name.
+    assert gif_file_leaf_on("/tmp/a\\b.mp4", false) == "a\\b.mp4"
+    assert gif_file_leaf_on("/tmp/trail\\", false) == "trail\\"
+    let posix_bs = GifRequest { source: GifSource.Local { path: "/tmp/a\\b.mp4" } }
+    assert posix_bs.source.label_on(false) == "a\\b.mp4" && gif_base_name_on(posix_bs, false) == "a-b"
+}
+
+test "GIF file:// URLs strip the leading slash before a Windows drive letter on Windows" {
+    let .Some(r) = gif_parse_request_on("file:///D:/Videos/standup.mp4 2-8", true) else { assert false; return () }
+    assert r.source == GifSource.Local { path: "D:/Videos/standup.mp4" }
+    assert r.start_ms == 2000 && r.end_ms == 8000
+
+    let .Some(sp) = gif_parse_request_on("file:///D:/My%20Videos/standup.mp4", true) else { assert false; return () }
+    assert sp.source == GifSource.Local { path: "D:/My Videos/standup.mp4" }
+
+    assert gif_parse_source_on("file:///d%3A/Videos/clip.mp4", true) == Option<GifSource>.Some(GifSource.Local { path: "d:/Videos/clip.mp4" })
+    assert gif_parse_source_on("D:/Videos/standup.mp4", true) == Option<GifSource>.Some(GifSource.Local { path: "D:/Videos/standup.mp4" })
+    assert gif_parse_source_on("file:///tmp/my%20clip.mp4", false) == Option<GifSource>.Some(GifSource.Local { path: "/tmp/my clip.mp4" })
+    assert gif_parse_source_on("file:///D:/Videos/standup.mp4", false) == Option<GifSource>.Some(GifSource.Local { path: "/D:/Videos/standup.mp4" })
+}
+
 priv const GIF_FX_TWO: str = "{\"code\":200,\"message\":\"OK\",\"tweet\":{\"id\":\"2132360215660220769\",\"media\":{\"all\":[{\"type\":\"photo\",\"url\":\"https://pbs.twimg.com/media/a.jpg\"},{\"type\":\"gif\",\"url\":\"https://video.twimg.com/tweet_video/A.mp4\",\"width\":544},{\"type\":\"video\",\"url\":\"https://video.twimg.com/ext_tw_video/B.mp4\"}],\"videos\":[]}}}"
 
 test "fxtwitter answers resolve to the chosen video or explain why not" {
