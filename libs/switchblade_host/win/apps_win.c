@@ -470,10 +470,41 @@ static size_t sb_proc_snapshot(SbProc **out, bool with_aumid) {
 
 // HWNDs hidden by Switchblade's own Hide action so Unhide restores only those windows and never
 // surfaces invisible IME/GDI+/DDE helper windows, while hidden apps still count as running.
+// Each hidden window is also tagged with a USER32 window property so a restarted Switchblade can
+// still recognize and unhide it after an update (ExitProcess) or crash (#1050), and clean exit
+// restores windows hidden by this process so quitting never strands them off the taskbar.
+#define SB_HIDDEN_PROP     L"Switchblade.HiddenByApp"
+#define SB_HIDDEN_PROP_VAL ((HANDLE)(uintptr_t)1u)
+// SW_SHOWNA keeps a window's current maximized/minimized/normal state without activating it;
+// SW_SHOWNOACTIVATE behaves like SW_SHOWNORMAL and unmaximizes/unminimizes windows (#1049).
+#define SB_UNHIDE_SHOW_CMD SW_SHOWNA
+
 static HWND *g_hidden_hwnds = NULL;
 static size_t g_hidden_n = 0u;
 static size_t g_hidden_cap = 0u;
+static bool g_hidden_atexit = false;
 static SRWLOCK g_hidden_lock = SRWLOCK_INIT;
+
+static void sb_hidden_restore_on_exit(void) {
+    AcquireSRWLockExclusive(&g_hidden_lock);
+    HWND *list = g_hidden_hwnds;
+    size_t n = g_hidden_n;
+    g_hidden_hwnds = NULL;
+    g_hidden_n = 0u;
+    g_hidden_cap = 0u;
+    ReleaseSRWLockExclusive(&g_hidden_lock);
+    for (size_t i = 0; i < n; i++) {
+        HWND h = list[i];
+        if (!h || !IsWindow(h)) continue;
+        if (GetPropW(h, SB_HIDDEN_PROP) == SB_HIDDEN_PROP_VAL) {
+            (void)RemovePropW(h, SB_HIDDEN_PROP);
+        }
+        if (!IsWindowVisible(h)) {
+            (void)ShowWindowAsync(h, SB_UNHIDE_SHOW_CMD);
+        }
+    }
+    free(list);
+}
 
 static bool sb_hidden_has(HWND hwnd) {
     if (!hwnd) return false;
@@ -483,11 +514,14 @@ static bool sb_hidden_has(HWND hwnd) {
         if (g_hidden_hwnds[i] == hwnd) { hit = true; break; }
     }
     ReleaseSRWLockShared(&g_hidden_lock);
-    return hit;
+    if (hit) return true;
+    return GetPropW(hwnd, SB_HIDDEN_PROP) == SB_HIDDEN_PROP_VAL;
 }
 
 static void sb_hidden_add(HWND hwnd) {
     if (!hwnd) return;
+    (void)SetPropW(hwnd, SB_HIDDEN_PROP, SB_HIDDEN_PROP_VAL);
+    bool reg_atexit = false;
     AcquireSRWLockExclusive(&g_hidden_lock);
     size_t w = 0u;
     bool exists = false;
@@ -505,7 +539,12 @@ static void sb_hidden_add(HWND hwnd) {
         }
         if (g_hidden_n < g_hidden_cap) g_hidden_hwnds[g_hidden_n++] = hwnd;
     }
+    if (!g_hidden_atexit) {
+        g_hidden_atexit = true;
+        reg_atexit = true;
+    }
     ReleaseSRWLockExclusive(&g_hidden_lock);
+    if (reg_atexit) (void)atexit(sb_hidden_restore_on_exit);
 }
 
 static bool sb_hidden_remove(HWND hwnd) {
@@ -520,6 +559,10 @@ static bool sb_hidden_remove(HWND hwnd) {
     }
     g_hidden_n = w;
     ReleaseSRWLockExclusive(&g_hidden_lock);
+    if (GetPropW(hwnd, SB_HIDDEN_PROP) == SB_HIDDEN_PROP_VAL &&
+        RemovePropW(hwnd, SB_HIDDEN_PROP) != NULL) {
+        removed = true;
+    }
     return removed;
 }
 
@@ -2357,9 +2400,13 @@ static BOOL CALLBACK sb_hide_win_cb(HWND hwnd, LPARAM lp) {
     SbWinAct *a = (SbWinAct *)lp;
     if (!sb_window_owned_by(hwnd, a->pid) || !sb_is_app_window(hwnd)) return TRUE;
     if (a->cabinet_only && !sb_is_cabinet_window(hwnd)) return TRUE;
-    if (IsWindowVisible(hwnd) && ShowWindowAsync(hwnd, SW_HIDE)) {
+    if (IsWindowVisible(hwnd)) {
         sb_hidden_add(hwnd);
-        a->acted++;
+        if (ShowWindowAsync(hwnd, SW_HIDE)) {
+            a->acted++;
+        } else {
+            (void)sb_hidden_remove(hwnd);
+        }
     }
     return TRUE;
 }
@@ -2370,7 +2417,7 @@ static BOOL CALLBACK sb_show_win_cb(HWND hwnd, LPARAM lp) {
     if (a->cabinet_only && !sb_is_cabinet_window(hwnd)) return TRUE;
     if (!sb_hidden_remove(hwnd)) return TRUE;
     if (!IsWindowVisible(hwnd)) {
-        ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
+        ShowWindowAsync(hwnd, SB_UNHIDE_SHOW_CMD);
         a->acted++;
     }
     return TRUE;
@@ -4376,6 +4423,15 @@ size_t sb_apps_win_test_cpu_count(void) {
 void sb_apps_win_test_hidden_add(HWND h) { sb_hidden_add(h); }
 bool sb_apps_win_test_hidden_has(HWND h) { return sb_hidden_has(h); }
 bool sb_apps_win_test_hidden_remove(HWND h) { return sb_hidden_remove(h); }
+void sb_apps_win_test_hidden_clear_mem(void) {
+    AcquireSRWLockExclusive(&g_hidden_lock);
+    free(g_hidden_hwnds);
+    g_hidden_hwnds = NULL;
+    g_hidden_n = 0u;
+    g_hidden_cap = 0u;
+    ReleaseSRWLockExclusive(&g_hidden_lock);
+}
+int sb_apps_win_test_unhide_show_cmd(void) { return SB_UNHIDE_SHOW_CMD; }
 bool sb_apps_win_test_assoc_key(const wchar_t *file, wchar_t *out, size_t cap, bool *is_dir) {
     return sb_assoc_key_w(file, out, cap, is_dir);
 }

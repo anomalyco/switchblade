@@ -537,6 +537,7 @@ void switchblade_win_tray_shutdown(void) {
     g_app_icon_path[0] = L'\0';
     g_app_big_sz = 0;
     g_app_sm_sz = 0;
+    g_tray_host = 0u;
     g_tray_visible = false;
     tray_notify_clear(&g_pending_balloons);
     ReleaseSRWLockExclusive(&g_tray_mu);
@@ -1191,7 +1192,7 @@ uint64_t switchblade_mac_ai_toast(uint64_t host, const uint8_t *text, uint64_t l
     (void)ttl_ms; // Windows owns the balloon timeout.
     if (!host || len > 160 || (len && !text)) return 0;
     AcquireSRWLockShared(&g_tray_mu);
-    bool active = g_tray_host == host && g_tray_visible;
+    bool active = tray_toast_allowed(g_tray_host, host);
     ReleaseSRWLockShared(&g_tray_mu);
     if (!active) return 0;
     wchar_t body[161] = {0};

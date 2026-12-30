@@ -56,6 +56,8 @@ extern size_t   sb_apps_win_test_cpu_count(void);
 extern void     sb_apps_win_test_hidden_add(HWND h);
 extern bool     sb_apps_win_test_hidden_has(HWND h);
 extern bool     sb_apps_win_test_hidden_remove(HWND h);
+extern void     sb_apps_win_test_hidden_clear_mem(void);
+extern int      sb_apps_win_test_unhide_show_cmd(void);
 extern bool     sb_apps_win_test_assoc_key(const wchar_t *file, wchar_t *out, size_t cap, bool *is_dir);
 extern bool     sb_apps_win_test_resolve_app_paths_exe(const wchar_t *raw, wchar_t *out, size_t cap);
 typedef bool (*SbTestProcQueryFn)(DWORD pid, wchar_t *exe, size_t exe_cap,
@@ -370,7 +372,23 @@ static void test_cpu_delta_and_hidden_and_assoc(const wchar_t *tmp) {
     assert(sb_apps_win_test_hidden_has(msg));
     assert(sb_apps_win_test_hidden_remove(msg));
     assert(!sb_apps_win_test_hidden_has(msg));
+
+    // #1050: the window property tag survives losing the in-memory list (update or crash),
+    // while untagged windows stay untracked.
+    HWND other = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, GetModuleHandleW(NULL), NULL);
+    assert(other != NULL);
+    sb_apps_win_test_hidden_add(msg);
+    sb_apps_win_test_hidden_clear_mem();
+    assert(sb_apps_win_test_hidden_has(msg));
+    assert(!sb_apps_win_test_hidden_has(other));
+    assert(sb_apps_win_test_hidden_remove(msg));
+    assert(!sb_apps_win_test_hidden_has(msg));
+    assert(!sb_apps_win_test_hidden_remove(msg));
+    DestroyWindow(other);
     DestroyWindow(msg);
+
+    // #1049: unhide must preserve maximized/minimized state without activating.
+    assert(sb_apps_win_test_unhide_show_cmd() == SW_SHOWNA);
 
     // Association keys: directory, dotfile, extensionless, normal extension.
     wchar_t key[64];
