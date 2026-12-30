@@ -159,6 +159,41 @@ priv fn res_score_keywords(
     }
 }
 
+/// True when `title_lower` equals the multi-word query `terms` in order, separated by ASCII spaces.
+@budget(max_heap_allocs: 0)
+priv fn res_is_exact_multi_title(title_lower: str, terms: Vec<str>) -> bool {
+    if terms.len() < 2 { return false }
+    let pos: u64 = 0
+    let n = title_lower.len()
+    for i: u64 in 0..terms.len() {
+        if i > 0 {
+            if pos >= n || title_lower.byte(pos) != ' ' { return false }
+            while pos < n && title_lower.byte(pos) == ' ' { pos = pos + 1 }
+        }
+        let t = terms[i]
+        let tl = t.len()
+        if pos + tl > n { return false }
+        for j: u64 in 0..tl {
+            if title_lower.byte(pos + j) != t.byte(j) { return false }
+        }
+        pos = pos + tl
+    }
+    pos == n
+}
+
+/// Promote a multi-term match to `MatchClass.Exact` when the whole title equals the query words
+/// in order, so "YAML to JSON" beats "JSON to YAML" instead of tying on summed word scores.
+@budget(max_heap_allocs: 0)
+priv fn res_promote_exact_title(title: str, title_lower: str, ws_mask: u64, terms: Vec<str>, mr: MatchReceipt) -> MatchReceipt {
+    if mr.lexical_cb <= 0 || !res_is_exact_multi_title(title_lower, terms) { return mr }
+    let exact = match_contiguous(title, title_lower, ws_mask, title_lower)
+    if exact.lexical_cb > mr.lexical_cb {
+        exact
+    } else {
+        MatchReceipt { class: MatchClass.Exact, lexical_cb: mr.lexical_cb + 220, hl_mask64: exact.hl_mask64 }
+    }
+}
+
 /// Shared title + 62%-weighted keyword multi-term scorer for Commands, Scripts, and Settings Panes.
 priv fn res_score_titled_keywords(
     title: str,
@@ -183,7 +218,7 @@ priv fn res_score_titled_keywords(
         hl = hl | best_hl
         best_cls = t_cls
     }
-    if ok { MatchReceipt { class: best_cls, lexical_cb: tot, hl_mask64: hl } } else { MatchReceipt {} }
+    if ok { res_promote_exact_title(title, title_lower, ws_mask, terms, MatchReceipt { class: best_cls, lexical_cb: tot, hl_mask64: hl }) } else { MatchReceipt {} }
 }
 
 /// Prior for a built-in command. A bare "settings" (or its prefix from "set") means the app's own
@@ -238,7 +273,7 @@ priv fn res_score_app(a: AppRecord, terms: Vec<str>, explicit_file: bool) -> Mat
         best_cls = t_cls
     }
     let out_cls = if has_loose { MatchClass.LooseFuzzy } else { best_cls }
-    if ok { MatchReceipt { class: out_cls, lexical_cb: tot, hl_mask64: hl } } else { MatchReceipt {} }
+    if ok { res_promote_exact_title(a.title, a.title_lower, a.ws_mask, terms, MatchReceipt { class: out_cls, lexical_cb: tot, hl_mask64: hl }) } else { MatchReceipt {} }
 }
 
 priv struct FileRecentGroup {

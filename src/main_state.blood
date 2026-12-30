@@ -25,6 +25,8 @@ pub struct HostRuntimeState {
     pub reindex_feedback: Option<u64> = .None
     pub apps_reload_toast: bool = false
     pub updater: UpdateState = UpdateState.new_off()
+    /// Previous version when a one-time What's New upgrade notice is pending (empty otherwise).
+    pub whats_new_from: str = ""
 }
 
 /// Panel chrome, summon/blur focus lifecycle, delayed ⌘1..⌘9 hold, global hotkey, and TCC permissions.
@@ -95,6 +97,8 @@ pub struct OverlayState {
     pub tpl_form: TemplateFormState = TemplateFormState {}
     /// Scrollable monospaced output overlay for finished `fullOutput` Script Commands.
     pub script_out: ScriptOutputState = ScriptOutputState {}
+    /// Scrollable Markdown What's New overlay for release notes.
+    pub whats_new: WhatsNewOverlay = WhatsNewOverlay {}
     pub paste_deck: PasteDeckState = PasteDeckState {}
     pub dev_inspect: DevInspectState = DevInspectState {}
     pub feedback: ToastFeedback = ToastFeedback {}
