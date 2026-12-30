@@ -27,6 +27,9 @@ priv fn app_import_clipboard(
     clips: Vec<MigrationClip>,
     now_ns: u64,
 ) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    if st.clipboard.read_failed {
+        return app_set_toast(mut st, "Couldn't read clipboard.tsv", std.sys.Clock.now())
+    }
     let expected = match host_read_data(st.home, "clipboard.tsv") {
         ConfigRead.Text { text } => Option<str>.Some(text)
         ConfigRead.Missing => Option<str>.None

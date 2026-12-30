@@ -154,8 +154,10 @@ priv fn app_paste_back_file(mut st: LauncherState, host: HostHandle, path: str, 
 }
 
 /// Persist clipboard history in live runs; demo and headless runs stay in memory.
+/// Refuses to overwrite an existing `clipboard.tsv` that failed to read at startup.
 priv fn app_save_clipboard(st: LauncherState) -> bool needs { Store } {
-    !st.is_live() || save_clipboard_tsv_raw(st.home, ClipboardHistory.encode_tsv(st.clipboard))
+    if !st.is_live() { return true }
+    !st.clipboard.read_failed && save_clipboard_tsv_raw(st.home, ClipboardHistory.encode_tsv(st.clipboard))
 }
 
 /// Rebuild the active mode's filtered rows while preserving and clamping `selected` / `scroll_y`.
@@ -416,6 +418,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     if st.live.plugin.inst is .Some || st.live.plugin.form_secrets.len() > 0 {
         app_plugin_suspend(mut st, host, std.sys.Clock.now())
     }
+    app_plugin_hooks_on_hide(mut st, host, std.sys.Clock.now())
     app_plugin_root_on_hide(mut st, host)
     app_gif_leave(mut st, host)
     // A completed map can resume when the user returns from Finder.

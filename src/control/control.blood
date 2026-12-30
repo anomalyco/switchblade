@@ -617,10 +617,12 @@ priv fn ctl_offline_search_rows(home: str, req: std.json.Value, platform: Platfo
     let rates = rates_decode_cache_tsv(load_rates_cache_tsv(home)).table
     let now_s = now_epoch_s()
     let tz_offset_s = host_tz_offset_s()
+    let (locale, loc_ccy) = locale_from_host(host_weather_locale())
     let ctx = RootQueryContext {
         now_s,
         tz_offset_s,
         dt_target_tz_offset_s: dt_query_target_offset_s(q, now_s, tz_offset_s),
+        locale,
         platform,
         limit: ctl_search_limit(req),
         dt_memo: memo,
@@ -630,6 +632,8 @@ priv fn ctl_offline_search_rows(home: str, req: std.json.Value, platform: Platfo
     ov.fallbacks = saved_ov.fallbacks
     ov.fallbacks_set = saved_ov.fallbacks_set
     ov.default_currency = saved_ov.default_currency.clone()
+    ov.default_currency_set = saved_ov.default_currency_set
+    locale_apply_default_currency(mut ov, loc_ccy)
     build_root_rows_borrowed(
         CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands_for(platform), [],
         links, snips.items, [], [], [], [], [], rates, UsageStore.new(), ov, q, SearchScope.Root, ctx,

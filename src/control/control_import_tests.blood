@@ -248,7 +248,8 @@ test "ctl import supports --clipboard-only, --password-stdin, encrypted RAYCFG3,
                 let meta = std.sys.Fs.lstat(clip_path)?
                 assert (meta.mode & 0o777) == 0o600
             }
-            let saved = ClipboardHistory.decode_tsv(load_clipboard_tsv_raw(home))
+            let saved = load_clipboard_history(home)
+            assert !saved.read_failed
             assert saved.items.len() == 2
             assert ClipboardHistory.filter_by(saved, "", ClipFilter.Pinned).len() == 1
 
