@@ -107,6 +107,7 @@ pub struct RootQueryContext {
     pub now_s: i64 = 0
     pub tz_offset_s: i64 = 0
     pub dt_target_tz_offset_s: Option<i64> = .None
+    pub locale: LocaleFormat = LocaleFormat {}
     pub platform: Platform = Platform.MacOS
     pub limit: u64 = 48
     pub panes: Vec<SettingsPane> = []
@@ -289,9 +290,8 @@ priv fn res_collect_inline_answers(
     if stock_parse_query(query) is .Some(sym) {
         pinned_inline.push(stock_build_root_row(ctx.stock_quote, sym))
     }
-    if timer_parse_query(query) is .Some(spec) {
-        let prev = timer_build_root_row(spec)
-        pinned_inline.push(row_inline(DisplayRowKind.Timer, prev.title, "Timer", prev.copy_text, subtitle: prev.subtitle, answer_from: "Timer", uri_key: "timer:inline", sf_symbol: "timer", prior_cb: 9850))
+    if timer_parse_entry_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(entry) {
+        pinned_inline.push(timer_entry_display_row(entry, ctx.now_s, ctx.tz_offset_s))
     }
     if PlatformSupport.MacAndWindows.supports(ctx.platform) && tabs_parse_root_trigger(query) is .Some(tq) {
         let title = if tq.len() > 0 { "Search browser tabs for '$tq'" } else { "Browse open browser tabs" }
@@ -301,7 +301,7 @@ priv fn res_collect_inline_answers(
         .Some(col) => pinned_inline.push(row_from_color(col)),
         .None => ()
     }
-    match eval_datetime_with_target(query, ctx.now_s, ctx.tz_offset_s, ctx.dt_target_tz_offset_s) {
+    match eval_datetime_in(query, ctx.now_s, ctx.tz_offset_s, ctx.dt_target_tz_offset_s, ctx.locale) {
         .Some(dt) => {
             let sym = if dt.category == "Date" { "calendar" } else { "clock" }
             pinned_inline.push(row_inline(DisplayRowKind.DateTime, dt.title, dt.category, dt.copy_text, subtitle: dt.subtitle, sf_symbol: sym))
@@ -310,7 +310,7 @@ priv fn res_collect_inline_answers(
     }
     if ctx.platform is Platform.MacOS {
         if parse_calendar_root_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(draft) {
-            pinned_inline.push(calendar_draft_row(draft, ctx.now_s, ctx.tz_offset_s, false))
+            pinned_inline.push(calendar_draft_row_in(draft, ctx.now_s, ctx.tz_offset_s, false, ctx.locale))
         } else if cal_trigger_len(q_low) > 0 {
             pinned_inline.push(row_inline(DisplayRowKind.CalendarCreate, "Edit Event Draft", "New Event", cal_strip_trigger(query), subtitle: "Check the title, date and time", uri_key: "calendar:create", sf_symbol: "calendar.badge.plus", prior_cb: 9825))
         }
@@ -322,9 +322,9 @@ priv fn res_collect_inline_answers(
         }
         .None => ()
     }
-    match eval_convert_with(query, rates, default_currency) {
+    match eval_convert_in(query, rates, default_currency, ctx.locale) {
         .Some(cv) => pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text, subtitle: cv.note, answer_from: cv.subtitle, sf_symbol: "arrow.left.arrow.right")),
-        .None => if eval_convert_crypto_status(query, rates, ctx.crypto_in_flight, default_currency) is .Some((cv, code)) {
+        .None => if eval_convert_crypto_status_in(query, rates, ctx.crypto_in_flight, default_currency, ctx.locale) is .Some((cv, code)) {
             pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text, subtitle: cv.note, answer_from: cv.subtitle, uri_key: "crypto:$code", sf_symbol: "arrow.left.arrow.right"))
         }
     }
@@ -409,7 +409,7 @@ priv fn build_root_rows_borrowed(
 
     if scope is SearchScope.Root {
         if rates_cashtag(q_trim) is .Some(coin) {
-            let cv = crypto_quote(coin, rates, ctx.now_s, ctx.crypto_in_flight)
+            let cv = crypto_quote_in(coin, rates, ctx.now_s, ctx.crypto_in_flight, ctx.locale)
             pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text,
                 subtitle: cv.note, answer_from: cv.subtitle, uri_key: "crypto:${rates_crypto_code(coin)}", sf_symbol: "chart.line.uptrend.xyaxis"))
         }
@@ -680,7 +680,7 @@ priv fn build_actions_for_row(
         DisplayRowKind.Color => build_color_actions(row.color_contrast)
         DisplayRowKind.DateTime => build_copy_actions()
         DisplayRowKind.Dictionary => build_dict_root_actions()
-        DisplayRowKind.Timer => build_timer_root_actions()
+        DisplayRowKind.Timer => build_timer_root_actions(row.answer_from)
         DisplayRowKind.BrowserTab => build_tab_root_actions()
         DisplayRowKind.Bookmark => build_bookmark_actions()
         DisplayRowKind.SshHost => build_ssh_host_actions()
@@ -747,7 +747,7 @@ priv fn row_primary_label(row: DisplayRow) -> str {
         DisplayRowKind.Stock => if row.copy_text.len() == 0 { "Fetch" } else { "Copy" }
         DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Color | DisplayRowKind.DateTime => "Copy"
         DisplayRowKind.Dictionary => if row.answer_from.len() == 0 { "Define" } else { "Open" }
-        DisplayRowKind.Timer => "Start"
+        DisplayRowKind.Timer => if row.answer_from == "Alarm" || row.answer_from == "Reminder" { "Set" } else { "Start" }
         DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.RecentProject => "Open"
         DisplayRowKind.SshHost => "Connect"
         DisplayRowKind.Emoji => "Paste"

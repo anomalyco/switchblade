@@ -82,14 +82,22 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                     app_record_and_hide(mut st, host, ruri, true)
                 }
             }
-            DisplayRowKind.Timer => if timer_parse_query(st.query) is .Some(spec) {
-                app_start_timer_spec(mut st, host, spec, now_epoch_s(), now_ns)
-                host_haptic(host, HapticKind.Alignment)
-                app_set_query_plain(mut st, "")
-                app_sync_query_metrics(mut st, host)
-                app_refresh_results(mut st, mut vs, host)
-            } else {
-                app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+            DisplayRowKind.Timer => {
+                let now_s = now_epoch_s()
+                if timer_parse_entry_query(st.query, now_s, st.rt.tz_offset_s) is .Some(entry) {
+                    let is_sw = entry.kind == TimerKind.Stopwatch
+                    app_start_timer_entry(mut st, host, entry, now_s, now_ns)
+                    host_haptic(host, HapticKind.Alignment)
+                    if is_sw {
+                        app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+                    } else {
+                        app_set_query_plain(mut st, "")
+                        app_sync_query_metrics(mut st, host)
+                        app_refresh_results(mut st, mut vs, host)
+                    }
+                } else {
+                    app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+                }
             }
             DisplayRowKind.BrowserTab => {
                 let tq = tabs_parse_root_trigger(st.query) ?? ""
@@ -646,6 +654,7 @@ priv fn app_build_root_query_ctx(
         now_s,
         tz_offset_s,
         dt_target_tz_offset_s: dt_query_target_offset_s(query, now_s, tz_offset_s),
+        locale: st.rt.locale,
         platform,
         limit,
         dict_entry,

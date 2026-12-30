@@ -75,6 +75,8 @@ pub struct ClipboardHistory {
     pub enter_action: ClipEnterAction = ClipEnterAction.Paste
     /// Non-header, non-empty rows rejected or omitted past the decode cap (blocks orphan cache sweep).
     pub skipped_rows: u64 = 0
+    /// True when an existing `clipboard.tsv` could not be read (blocks saves and orphan cache sweep).
+    pub read_failed: bool = false
 }
 
 priv fn clip_kind_label(k: ClipKind) -> str {

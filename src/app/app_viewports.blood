@@ -48,7 +48,7 @@ priv fn app_mode_list_info(st: LauncherState) -> Option<ModeListInfo> {
             let n = plugin_row_count(st.live.plugin)
             if n > 0 { mode_list(plugin_list_viewport(st.live.plugin), n) } else { .None }
         }
-        ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Camera | ViewMode.Weather | ViewMode.Chat | ViewMode.Dictionary | ViewMode.Timers | ViewMode.AppIcon | ViewMode.Translate | ViewMode.Onboarding => .None
+        ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Camera | ViewMode.Weather | ViewMode.Chat | ViewMode.Dictionary | ViewMode.Timers | ViewMode.AppIcon | ViewMode.Translate | ViewMode.Scratchpad | ViewMode.Onboarding => .None
     }
 }
 
