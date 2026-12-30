@@ -746,3 +746,28 @@ test "Hyprland Wayland stays unbound without a portal trigger and directs users 
         }
     }
 }
+
+test "clicking Reset in the Summon Hotkey recorder sits inside the popover and resets (#1014)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = hk_launcher()
+        st.overrides.summon_hotkey = SummonHotkey.CtrlSpace
+        st.panel.active_summon_hotkey = SummonHotkey.CtrlSpace
+        app_open_summon_recorder(mut st, host)
+        let _ = rec_snapshot(mut vs, st)
+        let pop = actions_popover_rect(st.overlay.actions)
+        let r = rec_hint_rect(vs, "Reset")
+        let c = rec_hint_rect(vs, "Cancel")
+        assert r.x >= pop.x && r.right() < c.x && c.right() <= pop.right()
+        app_handle_mouse_down(mut st, mut vs, host, r.x + r.w * 0.5, r.y + r.h * 0.5, 0, 200)
+        assert !st.overlay.actions.open
+        assert st.overrides.summon_hotkey is SummonHotkey.Auto
+
+        // Delete for a command hotkey stays anchored at the same left edge.
+        app_open_hotkey_recorder(mut st, host, "cmd:clipboard", "Clipboard")
+        let _ = rec_snapshot(mut vs, st)
+        let d = rec_hint_rect(vs, "Delete")
+        assert d.x == r.x
+    }
+}

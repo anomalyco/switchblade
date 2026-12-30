@@ -319,7 +319,7 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         st.input.query_sel_all = true
         app_sync_query_metrics(mut st, host)
         st.dirty = true
-    } else if m.only_cmd() && key == 'v' && !st.demo && !(st.mode is ViewMode.SystemMonitor | ViewMode.Speedtest) {
+    } else if m.only_cmd() && key == 'v' && !st.demo && !(st.mode is ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall) {
         st.live.strip_sel = .None
         let pasted = host_read_paste_line(host)
         if pasted.len() > 0 {
