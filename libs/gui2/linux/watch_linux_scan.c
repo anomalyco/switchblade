@@ -475,7 +475,7 @@ static void watch_and_queue_tree(LinuxWatch *w, const char *path, int depth, int
         struct stat cst;
         if (lstat(child, &cst) != 0 || S_ISLNK(cst.st_mode)) continue;
         bool cdir = S_ISDIR(cst.st_mode);
-        if (cdir && (is_excluded_dir(nm) || is_bundle_name(nm))) continue;
+        if (cdir && is_excluded_dir(nm)) continue;
         if (!cdir && !S_ISREG(cst.st_mode)) continue;
         if (*queued_budget > 0) {
             queue_path(w, child);
@@ -483,7 +483,7 @@ static void watch_and_queue_tree(LinuxWatch *w, const char *path, int depth, int
         } else {
             latch_files_full(w);
         }
-        if (cdir && depth < WL_WATCH_DEPTH) {
+        if (cdir && !is_bundle_name(nm) && depth < WL_WATCH_DEPTH) {
             watch_and_queue_tree(w, child, depth + 1, queued_budget);
         }
     }
@@ -508,7 +508,7 @@ static bool child_ignored(const char *name, bool is_dir) {
     if (name[0] == '.') return true;
     if (!name_is_plain(name)) return true;
     if (name_has_suffix_ci(name, ".app")) return true;
-    if (is_dir && (is_excluded_dir(name) || is_bundle_name(name))) return true;
+    if (is_dir && is_excluded_dir(name)) return true;
     return false;
 }
 
@@ -604,7 +604,8 @@ static void handle_event(LinuxWatch *w, const struct inotify_event *ev) {
             watch_drop_subtree(w, path, WATCH_FILE_DIR);
         }
         queue_path(w, path);
-        if ((ev->mask & (IN_CREATE | IN_MOVED_TO)) && parent_depth < WL_WATCH_DEPTH) {
+        if ((ev->mask & (IN_CREATE | IN_MOVED_TO)) && parent_depth < WL_WATCH_DEPTH &&
+            !is_bundle_name(ev->name)) {
             int budget = WL_NEW_DIR_CHILDREN;
             watch_and_queue_tree(w, path, parent_depth + 1, &budget);
         }
