@@ -229,6 +229,7 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
     char try_exec[512] = { 0 };
     char work_dir[1024] = { 0 };
     char app_name[256] = { 0 };
+    int app_name_rank = 0;
     char app_icon[256] = { 0 };
     bool in_terminal = false;
     bool dbus_activatable = false;
@@ -240,6 +241,8 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
         size_t line_cap = 0u;
         ssize_t nread;
         bool in_entry = false;
+        OsLinDesktopLocale loc;
+        os_lin_desktop_locale_from_env(&loc);
         while ((nread = getline(&line, &line_cap, f)) >= 0) {
             size_t ll = (size_t)nread;
             while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
@@ -254,8 +257,8 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
                 (void)os_lin_unescape_desktop_string(val, try_exec, sizeof(try_exec));
             } else if (strcmp(key, "Path") == 0 && !work_dir[0]) {
                 (void)os_lin_unescape_desktop_string(val, work_dir, sizeof(work_dir));
-            } else if (strcmp(key, "Name") == 0 && !app_name[0]) {
-                (void)os_lin_unescape_desktop_string(val, app_name, sizeof(app_name));
+            } else if (os_lin_desktop_pick_localized(key, "Name", val, &loc, &app_name_rank, app_name, sizeof(app_name))) {
+                // Handled by locale precedence.
             } else if (strcmp(key, "Icon") == 0 && !app_icon[0]) {
                 (void)os_lin_unescape_desktop_string(val, app_icon, sizeof(app_icon));
             } else if (strcmp(key, "Terminal") == 0 && strcmp(val, "true") == 0) {
@@ -497,6 +500,7 @@ typedef struct {
     const char          *root_dir;
     int                  prio;
     const char          *cur_desktop;
+    OsLinDesktopLocale   locale;
     const OsLinProcName *procs;
     size_t               nprocs;
     OsLinDesktopIdSet    seen_ids;
@@ -513,6 +517,7 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
     if (!f) return true;
     char line[1024];
     char name[256] = { 0 }, generic[256] = { 0 }, keywords[1024] = { 0 }, icon[256] = { 0 }, try_exec[512] = { 0 };
+    int name_rank = 0;
     char only_in[256] = { 0 }, not_in[256] = { 0 }, exec_line[512] = { 0 }, wm_class[128] = { 0 };
     bool nodisp = false, has_exec = false, dbus_act = false, has_only_in = false, bad_type = false, in_entry = false;
     while (fgets(line, sizeof(line), f)) {
@@ -522,7 +527,7 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
         if (!in_entry) continue;
         const char *key = NULL, *val = NULL;
         if (!gui2_linux_desktop_split_kv(line, &key, &val)) continue;
-        if (strcmp(key, "Name") == 0 && !name[0]) (void)os_lin_desktop_unescape_string(val, name, sizeof(name));
+        if (os_lin_desktop_pick_localized(key, "Name", val, &c->locale, &name_rank, name, sizeof(name))) {}
         else if (strcmp(key, "GenericName") == 0 && !generic[0]) (void)os_lin_desktop_unescape_string(val, generic, sizeof(generic));
         else if (strcmp(key, "Keywords") == 0 && !keywords[0]) (void)os_lin_desktop_unescape_string(val, keywords, sizeof(keywords));
         else if (strcmp(key, "Icon") == 0 && !icon[0]) snprintf(icon, sizeof(icon), "%s", val);
@@ -583,6 +588,7 @@ uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
         .buf = buf, .cap = (size_t)cap, .cur_desktop = getenv("XDG_CURRENT_DESKTOP"),
         .procs = procs, .nprocs = nprocs,
     };
+    os_lin_desktop_locale_from_env(&ctx.locale);
     for (int di = 0; di < nd; di++) {
         ctx.root_dir = dirs[di].dir;
         ctx.prio = dirs[di].prio;

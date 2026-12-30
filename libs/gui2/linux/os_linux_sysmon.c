@@ -186,16 +186,47 @@ static void sysmon_lin_disk(SysmonLinOut *o) {
     sysmon_lin_put(o, "DISK\t%llu\t%llu\n", (unsigned long long)free_b, (unsigned long long)total_b);
 }
 
-static void sysmon_lin_net(SysmonLinOut *o) {
-    FILE *f = fopen("/proc/net/dev", "r");
+// True when `iface` is a Linux bonding master (has `<sys_net_root>/<iface>/bonding`).
+// The bonding driver folds member counters into the master, so skipping the master
+// avoids counting bonded traffic twice regardless of how the bond is named.
+static bool sysmon_lin_is_bond_master(const char *sys_net_root, const char *iface, size_t len) {
+    if (!sys_net_root || !sys_net_root[0] || !iface || len == 0u || len >= 64u) return false;
+    if (memchr(iface, '/', len) != NULL) return false;
+    if ((len == 1u && iface[0] == '.') || (len == 2u && iface[0] == '.' && iface[1] == '.')) return false;
+    char path[640];
+    int pn = snprintf(path, sizeof(path), "%s/%.*s/bonding", sys_net_root, (int)len, iface);
+    if (pn <= 0 || (size_t)pn >= sizeof(path)) return false;
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static void sysmon_lin_net_from(SysmonLinOut *o, const char *proc_net_dev, const char *sys_net_root) {
+    FILE *f = fopen(proc_net_dev, "r");
     if (!f) return;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
-        if (!strchr(line, ':') || strchr(line, '|')) continue;
+        const char *colon = strchr(line, ':');
+        if (!colon || strchr(line, '|')) continue;
+        const char *name = line;
+        while (name < colon && (*name == ' ' || *name == '\t')) name++;
+        const char *end = colon;
+        while (end > name && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if (sysmon_lin_is_bond_master(sys_net_root, name, (size_t)(end - name))) continue;
         sysmon_lin_chomp(line);
         sysmon_lin_put(o, "NETDEV\t%s\n", line);
     }
     fclose(f);
+}
+
+static void sysmon_lin_net(SysmonLinOut *o) {
+    sysmon_lin_net_from(o, "/proc/net/dev", "/sys/class/net");
+}
+
+size_t os_lin_sysmon_net_from(const char *proc_net_dev, const char *sys_net_root, char *buf, size_t cap) {
+    if (!proc_net_dev || !buf || cap == 0u) return 0u;
+    SysmonLinOut o = { buf, cap, 0u, false };
+    sysmon_lin_net_from(&o, proc_net_dev, sys_net_root);
+    return o.len;
 }
 
 static bool sysmon_lin_parse_u64(const char *s, uint64_t *out) {
