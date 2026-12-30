@@ -577,6 +577,8 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
     if st.mode is ViewMode.Quicklinks | ViewMode.Snippets {
         push_list_bindings(mut acts, st, bindings)
         import_actions(st, mut acts)
+    } else if st.mode is ViewMode.Clipboard {
+        import_actions(st, mut acts)
     }
     ActionsMenuState.open_with(mut st.overlay.actions, acts)
     st.overlay.actions.bindings = bindings
