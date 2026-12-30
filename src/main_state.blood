@@ -44,6 +44,8 @@ pub struct PanelSessionState {
     pub active_summon_hotkey: SummonHotkey = SummonHotkey.CmdSpace
     /// False when registering the summon hotkey (and any fallback) failed, so no chord is active.
     pub active_hotkey_registered: bool = true
+    /// Desktop-assigned summon hotkey label (e.g. Wayland GlobalShortcuts trigger_description), or "" when none.
+    pub assigned_summon_trigger: str = ""
     pub spotlight_owns_cmd_space: bool = false
     /// Accessibility trust and packed Camera/Calendar TCC bits as Settings last read them.
     pub ax_trusted: bool = false

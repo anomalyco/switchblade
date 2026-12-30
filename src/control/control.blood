@@ -244,6 +244,7 @@ priv struct CtlQuicklinkMutation {
     next: Vec<Quicklink> = []
     select_kw: str = ""
     toast_kw: str = ""
+    removed_kw: str = ""
     renamed: Option<(str, str)> = Option<(str, str)>.None
 }
 
@@ -264,6 +265,7 @@ priv fn ctl_mutate_quicklinks(
     mode: RunMode,
 ) -> CtlQuicklinkMutation needs { AppServices, std.sys.Fs } {
     let renamed: Option<(str, str)> = .None
+    let removed_kw: str = ""
     let (next, select_kw, toast_kw, reply) = match op {
         ControlOp.QuicklinksAdd => {
             let kw = json_str(req, "keyword")
@@ -290,6 +292,7 @@ priv fn ctl_mutate_quicklinks(
             if ctl_find_quicklink(links, kw) is .None {
                 return CtlQuicklinkMutation { reply: ctl_err_json("quicklink not found: $kw") }
             }
+            removed_kw = kw.clone()
             (quicklinks_delete(links, kw), "", "", ctl_ok_json("{\"removed\":${jstr(kw)}}"))
         }
         ControlOp.QuicklinksSaveTab => {
@@ -309,7 +312,7 @@ priv fn ctl_mutate_quicklinks(
     if persist && !save_quicklink_change(home, links, next) {
         return CtlQuicklinkMutation { reply: ctl_err_json("failed to persist quicklinks") }
     }
-    CtlQuicklinkMutation { ok: true, reply, next, select_kw, toast_kw, renamed }
+    CtlQuicklinkMutation { ok: true, reply, next, select_kw, toast_kw, removed_kw, renamed }
 }
 
 /// Switch to `raw_mode` (any `ViewMode` alias or onboarding step), returning its canonical mode name.
@@ -407,7 +410,7 @@ priv fn ctl_dispatch_live(
     match parsed_op {
         ControlOp.Status => {
             let mode = ctl_mode_name(st.mode)
-            let summon = summon_hotkey_slug_for(st.panel.active_summon_hotkey, st.platform)
+            let summon = summon_hotkey_status_slug(st)
             ctl_ok_json("{\"running\":true,\"version\":${jstr(SWITCHBLADE_VERSION)},\"channel\":${jstr(SWITCHBLADE_BUILD_CHANNEL)},\"socket\":${jstr(st.rt.ctl_sock)},\"demo\":${jbool(st.demo)},\"headless\":${jbool(st.headless)},\"visible\":${jbool(st.visible)},\"pinned\":${jbool(st.rt.pin_dev)},\"shader_reload_gen\":${st.rt.dev_session.ui_watch.reload_gen},\"mode\":${jstr(mode)},\"summon_hotkey\":${jstr(summon)},\"summon_hotkey_bound\":${jbool(st.panel.active_hotkey_registered)},\"quicklinks\":${st.catalog.quicklinks.len()},\"snippets\":${st.catalog.snippets.items.len()},\"apps\":${st.catalog.cat.apps.len()},\"files\":${SearchIndex.len(st.idx)},\"clipboard_count\":${st.clipboard.items.len()}}")
         }
         ControlOp.Inspect => {
@@ -535,8 +538,11 @@ priv fn ctl_dispatch_live(
         ControlOp.QuicklinksAdd | ControlOp.QuicklinksRemove | ControlOp.QuicklinksSaveTab => {
             let m = ctl_mutate_quicklinks(st.catalog.quicklinks, parsed_op, req, st.home, st.is_live(), host, st.run_mode())
             if m.ok {
+                let before_hk = active_quicklink_hotkeys(st)
                 st.catalog.quicklinks = m.next
                 if m.renamed is .Some(pair) { app_migrate_quicklink_key(mut st, host, move pair) }
+                if m.removed_kw.len() > 0 { app_remove_quicklink_hotkey(mut st, host, m.removed_kw) }
+                else if !st.overlay.actions.recording() && before_hk != active_quicklink_hotkeys(st) { let _ = app_sync_custom_hotkeys(st, host) }
                 app_refresh_catalog_targets(mut st, host, now_ns)
                 if st.mode is ViewMode.Quicklinks { app_refilter_quicklinks(mut st, m.select_kw) }
                 if m.toast_kw.len() > 0 && st.visible { app_set_toast(mut st, "Saved quicklink \"${m.toast_kw}\"", now_ns) }
@@ -647,13 +653,13 @@ priv fn ctl_lock_offline_config(home: str, name: str) -> std.os.Fd needs { std.s
 }
 
 priv fn ctl_migrate_quicklink_key_offline(home: str, move pair: (str, str)) needs { Store, std.sys.Fs } {
-    let pairs: Vec<(str, str)> = [pair]
     if (try ctl_lock_offline_config(home, "overrides.tsv")) is .Ok(ov_fd) {
         defer std.sys.Fs.close_quiet(move ov_fd)
         if ctl_config_read_overrides(home) is .Ok((_, ov)) {
-            if OverrideStore.migrate_legacy_keys(mut ov, pairs) { save_override_store(home, ov) }
+            if quicklink_migrate_overrides(mut ov, pair) { save_override_store(home, ov) }
         }
     }
+    let pairs: Vec<(str, str)> = [pair]
     let us = load_usage_store(home)
     if UsageStore.migrate_legacy_keys(mut us, pairs) { save_usage_store(home, us) }
 }
@@ -678,6 +684,7 @@ priv fn ctl_offline_mutate_quicklinks(home: str, op: ControlOp, req: std.json.Va
     let m = ctl_mutate_quicklinks(links, op, req, home, true, HostHandle { raw: 0 }, RunMode.Live)
     if m.ok {
         if m.renamed is .Some(pair) { ctl_migrate_quicklink_key_offline(home, move pair) }
+        if m.removed_kw.len() > 0 { ctl_remove_quicklink_hotkey_offline(home, m.removed_kw) }
     }
     m.reply
 }
