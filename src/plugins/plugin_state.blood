@@ -48,6 +48,7 @@ pub struct PluginState {
     pub menu_actions: Vec<(str, str)> = []
     pub last_arg: str = ""
     pub last_query: str = ""
+    pub images: PluginImageState = PluginImageState {}
 }
 
 /// Metadata supplied when launching or spawning a WASM plugin.
