@@ -286,6 +286,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         live: LiveWidgetsState {
             widgets_cfg,
             contacts: if offscreen && contacts_platform_supported(platform) { ContactsState.demo(now_epoch_s(), host_tz_offset_s()) } else { ContactsState.new() },
+            ssh_hosts: if options.demo { SshHostsState.demo() } else { SshHostsState {} },
+            projects: if options.demo { RecentProjectsState.demo(platform) } else { RecentProjectsState {} },
             oc_sessions: if options.demo { oc_demo_sessions(now_epoch_s()) } else { [] },
             rates: rates_state,
         },
@@ -373,6 +375,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if st.overrides.screen_share_private { host_set_screen_share_private(host, true) }
         if !(st.mode is ViewMode.Onboarding) { app_prefetch_live_widgets(mut st, host) }
         let _ = app_bookmarks_refresh(mut st)
+        let _ = app_ssh_hosts_refresh(mut st)
+        let _ = app_projects_refresh(mut st)
         let _ = host_dict_lookup(" ")
         app_probe_hotkey_apps(mut st)
         for key in app_sync_custom_hotkeys(st, host) {
