@@ -329,6 +329,25 @@ static void test_spawn_env_terminal_and_url(const char *root) {
     CHECK(access(pwn, F_OK) != 0);
     unsetenv("TERMINAL");
 
+    // #874: xfce4-terminal uses -x so multi-word argv is not rejected as unknown options.
+    write_script(bin, "xfce4-terminal", script);
+    char *xargv[] = { (char *)"tool", (char *)"--tree", NULL };
+    setenv("TERMINAL", "xfce4-terminal", 1);
+    unlink(outp);
+    CHECK(os_lin_spawn_detached_exec(NULL, xargv, NULL, true, 2u));
+    CHECK(wait_for_file(outp, 2000));
+    CHECK(read_file_str(outp, buf, sizeof(buf)) > 0);
+    CHECK(strcmp(buf, "[-x][tool][--tree]") == 0);
+    char xfce_full[384];
+    snprintf(xfce_full, sizeof(xfce_full), "%s/xfce4-terminal --disable-server", bin);
+    setenv("TERMINAL", xfce_full, 1);
+    unlink(outp);
+    CHECK(os_lin_spawn_detached_exec(NULL, xargv, NULL, true, 2u));
+    CHECK(wait_for_file(outp, 2000));
+    CHECK(read_file_str(outp, buf, sizeof(buf)) > 0);
+    CHECK(strcmp(buf, "[--disable-server][-x][tool][--tree]") == 0);
+    unsetenv("TERMINAL");
+
     // #144: switchblade_mac_open_url passes URLs up to 4095 bytes intact and rejects >=4096 / NUL.
     snprintf(script, sizeof(script), "#!/bin/sh\nprintf '%%s' \"$1\" > '%s'\n", outp);
     write_script(bin, "xdg-open", script);
@@ -358,6 +377,26 @@ static void test_spawn_env_terminal_and_url(const char *root) {
     CHECK(switchblade_mac_open_url((const uint8_t *)"", 0u) == 0u);
     sleep_ms(50);
     CHECK(access(outp, F_OK) != 0);
+
+    // #880: switchblade_mac_open_url reports immediate non-zero xdg-open / gio exits as 0,
+    // while keeping a long-running opener (e.g. a browser that stays open) as 1.
+    write_script(bin, "xdg-open", "#!/bin/sh\nexit 4\n");
+    CHECK(switchblade_mac_open_url((const uint8_t *)"foo://x", 7u) == 0u);
+    write_script(bin, "xdg-open", "#!/bin/sh\nexit 3\n");
+    CHECK(switchblade_mac_open_url((const uint8_t *)"foo://x", 7u) == 0u);
+    snprintf(script, sizeof(script), "#!/bin/sh\nprintf '%%s' \"$1\" > '%s'\n/bin/sleep 0.6\nexit 0\n", outp);
+    write_script(bin, "xdg-open", script);
+    unlink(outp);
+    CHECK(switchblade_mac_open_url((const uint8_t *)"https://example.com", 19u) == 1u);
+    CHECK(wait_for_file(outp, 2000));
+    CHECK(read_file_str(outp, buf, sizeof(buf)) == 19u && strcmp(buf, "https://example.com") == 0);
+    char xdg_path[384];
+    snprintf(xdg_path, sizeof(xdg_path), "%s/xdg-open", bin);
+    unlink(xdg_path);
+    write_script(bin, "gio", "#!/bin/sh\nexit 4\n");
+    CHECK(switchblade_mac_open_url((const uint8_t *)"foo://x", 7u) == 0u);
+    write_script(bin, "gio", "#!/bin/sh\nexit 0\n");
+    CHECK(switchblade_mac_open_url((const uint8_t *)"https://example.com", 19u) == 1u);
 
     printf("PASS test_spawn_env_terminal_and_url\n");
 }
