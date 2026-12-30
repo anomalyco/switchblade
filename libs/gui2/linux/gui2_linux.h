@@ -279,6 +279,10 @@ typedef struct {
     const char    *env_arg;
     const char    *env_sel;
     int            timeout_ms;
+    /// On timeout, send SIGTERM and wait up to this many ms before SIGKILL (0 = SIGKILL at once).
+    int            term_grace_ms;
+    /// Optional flag set true only when the child hit timeout_ms (not when it exited 124 itself).
+    bool          *out_timed_out;
     bool           merge_stderr;
     bool           drain_to_eof;
     /// Run the child with LC_ALL=C so tools that localize their output stay parseable.

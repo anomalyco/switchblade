@@ -348,6 +348,40 @@ static void test_spawn_env_terminal_and_url(const char *root) {
     CHECK(strcmp(buf, "[--disable-server][-x][tool][--tree]") == 0);
     unsetenv("TERMINAL");
 
+    // #1057: mate-terminal and terminator also take -x for multi-word argv.
+    const char *xterms[2] = { "mate-terminal", "terminator" };
+    for (int i = 0; i < 2; i++) {
+        write_script(bin, xterms[i], script);
+        setenv("TERMINAL", xterms[i], 1);
+        unlink(outp);
+        CHECK(os_lin_spawn_detached_exec(NULL, xargv, NULL, true, 2u));
+        CHECK(wait_for_file(outp, 2000));
+        CHECK(read_file_str(outp, buf, sizeof(buf)) > 0);
+        CHECK(strcmp(buf, "[-x][tool][--tree]") == 0);
+    }
+    unsetenv("TERMINAL");
+
+    // #1056: ptyxis is discovered when it is the only terminal on PATH and uses -- before argv.
+    char pbin[256];
+    snprintf(pbin, sizeof(pbin), "%s/pbin", root);
+    CHECK(mkdir(pbin, 0700) == 0);
+    write_script(pbin, "ptyxis", script);
+    setenv("PATH", pbin, 1);
+    CHECK(os_lin_has_terminal());
+    unlink(outp);
+    CHECK(os_lin_spawn_detached_exec(NULL, xargv, NULL, true, 2u));
+    CHECK(wait_for_file(outp, 2000));
+    CHECK(read_file_str(outp, buf, sizeof(buf)) > 0);
+    CHECK(strcmp(buf, "[--][tool][--tree]") == 0);
+    setenv("TERMINAL", "ptyxis --new-window", 1);
+    unlink(outp);
+    CHECK(os_lin_spawn_detached_exec(NULL, xargv, NULL, true, 2u));
+    CHECK(wait_for_file(outp, 2000));
+    CHECK(read_file_str(outp, buf, sizeof(buf)) > 0);
+    CHECK(strcmp(buf, "[--new-window][--][tool][--tree]") == 0);
+    unsetenv("TERMINAL");
+    setenv("PATH", bin, 1);
+
     // #144: switchblade_mac_open_url passes URLs up to 4095 bytes intact and rejects >=4096 / NUL.
     snprintf(script, sizeof(script), "#!/bin/sh\nprintf '%%s' \"$1\" > '%s'\n", outp);
     write_script(bin, "xdg-open", script);
