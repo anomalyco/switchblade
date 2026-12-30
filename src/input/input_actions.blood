@@ -105,7 +105,8 @@ priv fn app_copy_shortcut_action(st: LauncherState, shift: bool) -> Option<RowAc
         ViewMode.Storage => act_when(st.selected < st.storage.page.visible.len(), RowActionKind.CopyPath)
         ViewMode.Schedule => act_when(shift, RowActionKind.ScheduleCopyLink)
         ViewMode.Chat => if !shift && ChatState.is_adopted(st.chat) { .Some(RowActionKind.OcCopySessionId) } else { act_when(shift, RowActionKind.ChatCopyAnswer) }
-        ViewMode.Timers | ViewMode.Widgets | ViewMode.Audio | ViewMode.Bluetooth | ViewMode.Settings | ViewMode.AppIcon | ViewMode.Onboarding => .None
+        ViewMode.Timers => timers_copy_shortcut_action(st.live.timers, shift)
+        ViewMode.Widgets | ViewMode.Audio | ViewMode.Bluetooth | ViewMode.Settings | ViewMode.AppIcon | ViewMode.Onboarding => .None
         ViewMode.CalcHistory => act_when(st.selected < st.calc_history.filtered.len(), if shift { RowActionKind.CopyName } else { RowActionKind.CopyResult })
         ViewMode.Snippets => act_when(st.selected < st.catalog.snippet_indices.len(), RowActionKind.CopySnippet)
         ViewMode.Quicklinks => act_when(!st.overlay.ql_editor.editing && st.selected < st.catalog.quicklink_indices.len(), RowActionKind.CopyUrl)

@@ -316,12 +316,12 @@ priv fn ui_emit_mode_elements(
         }
         ViewMode.Timers => {
             let count = st.live.timers.items.len()
-            let preview_opt = timer_parse_bare_spec(st.query)
-            if preview_opt is .Some(spec) {
-                let plbl = if spec.label.len() > 0 { spec.label.clone() } else { "New Timer" }
-                els.push(UiElement { ref_id: "timer:create_preview", role: UiRole.Row, label: plbl, value: timer_format_duration(spec.secs), rect: TIMERS_CREATE_RECT, selected: true })
+            let preview_opt = timer_parse_view_entry(st.query, st.live.last_clock_s, st.rt.tz_offset_s)
+            if preview_opt is .Some(entry) {
+                let (plbl, _, pval) = timer_entry_preview_parts(entry, st.live.last_clock_s, st.rt.tz_offset_s)
+                els.push(UiElement { ref_id: "timer:create_preview", role: UiRole.Row, label: plbl, value: pval, rect: TIMERS_CREATE_RECT, selected: true })
             } else {
-                let hero_pills = timer_hero_pills(st.live.timers, st.query)
+                let hero_pills = timer_hero_pills(st.live.timers, st.query, st.live.last_clock_s, st.rt.tz_offset_s)
                 for hi: u64 in 0..hero_pills.len() {
                     let hp = hero_pills[hi]
                     let hlbl = if hp.label.len() > 0 { hp.label.clone() } else { hp.symbol.clone() }
@@ -333,7 +333,7 @@ priv fn ui_emit_mode_elements(
             }
             for i: u64 in 0..count {
                 let it = st.live.timers.items[i]
-                let lbl = if it.label.len() > 0 { it.label.clone() } else { "Timer" }
+                let lbl = timer_item_name(it)
                 let sel = !(preview_opt is .Some) && st.live.timers.selected == i
                 els.push(UiElement.list_row(i, lbl, timer_row_rect(i, st.scroll_y), crisp_vp, sel, vs.hover_row, ref_id: "timer:$i", value: timer_format_duration(it.total_s)))
             }
