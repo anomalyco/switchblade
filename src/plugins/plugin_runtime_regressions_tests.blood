@@ -300,3 +300,230 @@ test "app_plugin_hooks_prune drops live hook sessions on version or effective gr
         assert st.live.plugin_root.hook_plugins.is_empty()
     }
 }
+
+test "global hotkey opens a plugin view while hidden and keeps no-view plugins hidden" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Extensions.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-phh-${std.sys.Process.pid()}"
+            defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
+            std.sys.Fs.make_dir_all("$tmp/demo")?
+            let wasm = pur_seq_wasm([plugin.list(items: [plugin.item("a", "Row")])])
+            std.sys.Fs.write("$tmp/demo/plugin.wasm", wasm)?
+
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Root, true)
+            let vs = LauncherViewState.new()
+            st.platform = Platform.MacOS
+            let manifest = "schema = 2\nabi = 1\nslug = \"demo\"\ntitle = \"Demo\"\nversion = \"0.1.0\"\nwasm = \"plugin.wasm\"\n\n[[commands]]\nname = \"open\"\ntitle = \"Open Demo\"\nmode = \"view\"\n\n[[commands]]\nname = \"bg\"\ntitle = \"Run Demo\"\nmode = \"no-view\"\n"
+            let parsed = parse_ext_manifest(manifest, true)
+            assert parsed.ok
+            let seen: Map<str, bool> = Map.new()
+            assert ExtRegistry.register_manifest(mut st.catalog.exts, mut seen, parsed.manifest, ExtSourceKind.UserExt, "$tmp/demo/switchblade.toml", "", "")
+            OverrideStore.set_hotkey(mut st.overrides, "ext:demo/open", 2, MOD_CMD | MOD_SHIFT, "⌘⇧D")
+            OverrideStore.set_hotkey(mut st.overrides, "ext:demo/bg", 11, MOD_CMD | MOD_SHIFT, "⌘⇧B")
+
+            // View command summons the panel and marks it standalone.
+            st.visible = false
+            app_run_custom_hotkey(mut st, mut vs, host, 0, 1_000_000_000)
+            assert st.visible
+            assert st.mode is ViewMode.Plugin
+            assert st.live.plugin.inst is .Some
+            assert st.panel.opened_via_hotkey
+
+            // No-view command runs without showing the panel.
+            app_hide(mut st, host)
+            assert !st.visible
+            app_run_custom_hotkey(mut st, mut vs, host, 1, 2_000_000_000)
+            assert !st.visible
+            assert st.live.plugin.inst is .None
+        }
+    }
+}
+
+priv fn prr_setup_inline_row(mut st: LauncherState, host: HostHandle, actions: Vec<plugin.Action>) -> bool needs { AppServices, std.sys.Clock } {
+    st.visible = true
+    st.query = "zzz"
+    st.live.plugin_root.inline_pending_query = "zzz"
+    let wasm = pur_seq_wasm([plugin.inline([plugin.item("r1", "Server one", actions: actions.clone())])])
+    let .Some(inst) = prt_spawn_wasm("srv", wasm) else { return false }
+    let id = plugin_alloc_instance_id(mut st.live.plugin_root)
+    st.live.plugin_root.inline_providers = [InlineProvider {
+        uri_key: "ext:srv/inline",
+        slug: "srv",
+        pack_title: "Srv",
+        command: "inline",
+        instance_id: id,
+        inst: .Some(move inst),
+    }]
+    app_plugin_inline_query_one(mut st, host, 0, "zzz", 10_000_000)
+    app_plugin_root_rebuild_preserving_sel(mut st, host)
+    for i: u64 in 0..st.rows.len() {
+        if st.rows[i].kind is DisplayRowKind.PluginInline {
+            st.selected = i
+            return true
+        }
+    }
+    false
+}
+
+test "inline Root actions with confirm or destructive require a second press" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, true)
+        let vs = LauncherViewState.new()
+        assert prr_setup_inline_row(mut st, host, [
+            plugin.action("restart", "Restart", confirm: "Restart the server?"),
+            plugin.action("del", "Delete", shortcut: "alt+d", destructive: true),
+            plugin.action("open", "Open"),
+        ])
+        let n0 = ptt_log_count(st.live.plugin_root.inline_providers[0].inst)
+
+        // First Return arms the primary action's confirm prompt without firing.
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 1_000_000_000)
+        assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == n0
+        assert st.overlay.confirm_plugin == .Some(PendingInlinePluginConfirm { uri_key: "ext:srv/inline", action_id: "restart", item_id: "r1" })
+        assert st.overlay.toast == "Restart the server? Press ↵ again to confirm"
+
+        // Escape cancels the confirmation without clearing the query or hiding the panel.
+        app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 1_100_000_000)
+        assert st.visible && st.query == "zzz"
+        assert st.overlay.confirm_plugin is .None && st.overlay.toast == ""
+        assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == n0
+
+        // Picking a destructive action from the actions menu arms it instead of firing.
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 2_000_000_000)
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 2_100_000_000)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 2_200_000_000)
+        assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == n0
+        assert st.overlay.confirm_plugin == .Some(PendingInlinePluginConfirm { uri_key: "ext:srv/inline", action_id: "del", item_id: "r1" })
+        assert st.overlay.toast == "Press ↵ again to run Delete"
+
+        // Second Return confirms the armed destructive action and clears the arm.
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 2_300_000_000)
+        assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == n0 + 1
+        assert st.overlay.confirm_plugin is .None && st.overlay.confirm_until_ns == 0
+
+        // Triggering a destructive action via shortcut also arms first; after TTL expiry it does not fire.
+        let t_arm: u64 = 3_000_000_000
+        app_handle_key(mut st, mut vs, host, 'd', MOD_ALT, t_arm)
+        assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == n0 + 1
+        assert st.overlay.confirm_plugin == .Some(PendingInlinePluginConfirm { uri_key: "ext:srv/inline", action_id: "del", item_id: "r1" })
+        let t_exp = t_arm + CONFIRM_ARM_TTL_NS + 1
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t_exp)
+        assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == n0 + 1
+        assert st.overlay.confirm_plugin == .Some(PendingInlinePluginConfirm { uri_key: "ext:srv/inline", action_id: "restart", item_id: "r1" })
+
+        // Hiding clears any armed inline confirmation.
+        app_hide(mut st, host)
+        assert st.overlay.confirm_plugin is .None && st.overlay.confirm_until_ns == 0
+
+        // A plain inline action without confirm or destructive runs on the first Return.
+        let st_safe = test_launcher(ViewMode.Root, true)
+        assert prr_setup_inline_row(mut st_safe, host, [plugin.action("open", "Open")])
+        let s0 = ptt_log_count(st_safe.live.plugin_root.inline_providers[0].inst)
+        app_handle_key(mut st_safe, mut vs, host, KEY_RETURN, 0, 1_000_000_000)
+        assert ptt_log_count(st_safe.live.plugin_root.inline_providers[0].inst) == s0 + 1
+        assert st_safe.overlay.confirm_plugin is .None
+    }
+}
+
+test "no-view plugin keeps pending image copy and timer when the panel closes" {
+    provide { std.sys.Host, HttpSimStore, ClipboardSimStore, AppTest } {
+        provide { Http.Sim, Clipboard.Sim, PluginImgShellOk } {
+            let tmp = "${std.sys.temp_dir()}/sb-pnc-${std.sys.Process.pid()}"
+            defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
+            let host = HostHandle { raw: 1 }
+            let vs = LauncherViewState.new()
+            let meta = PluginLaunchMeta {
+                slug: "img",
+                title: "Img",
+                version: "0.1.0",
+                command: "copy",
+                grants: plugin.Grants { http: ["cdn.example.com"], clipboard: .Write },
+                no_view: true,
+            }
+            let copy: plugin.HostCall = .ClipWrite { clip: plugin.Clip { image_url: "https://cdn.example.com/a.png" }, ttl_ms: 0 }
+
+            for how in ["open", "self-close", "user-hide"] {
+                let st = test_launcher(ViewMode.Root, false)
+                st.home = resolve_store_home(tmp, "$tmp/home-$how")
+                st.visible = true
+                let calls: Vec<plugin.HostCall> = [copy.clone()]
+                if how == "self-close" { calls.push(.ShellClosePanel) }
+                let before = HttpSimControl.requests().len()
+                app_plugin_spawn_bytes(mut st, mut vs, host, meta, pst_init_calls_wasm(calls).view_of(), 1_000_000)
+                app_plugin_images_tick(mut st, host, 2_000_000)
+                let sent = HttpSimControl.requests().len() - before
+                if how == "user-hide" { app_hide(mut st, host) }
+                assert sent == 1
+                assert st.live.plugin.images.pending_clip is .Some
+                assert st.live.plugin.inst is .Some
+                app_plugin_close(mut st, host)
+            }
+
+            // A timer set before Shell.close() stays alive, schedules a wakeup, fires, and closes once idle.
+            let st_t = test_launcher(ViewMode.Root, false)
+            st_t.visible = true
+            let t_calls: Vec<plugin.HostCall> = [.TimerAfter { ms: 100 }, .ShellClosePanel]
+            app_plugin_spawn_bytes(mut st_t, mut vs, host, meta, pst_init_calls_wasm(t_calls).view_of(), 1_000_000)
+            assert !st_t.visible
+            assert st_t.live.plugin.inst is .Some
+            assert app_plugin_next_wait_ms(st_t, 1_000_000) == .Some(100)
+            app_plugin_tick(mut st_t, host, 50_000_000)
+            assert st_t.live.plugin.inst is .Some
+            app_plugin_tick(mut st_t, host, 101_000_000)
+            assert st_t.live.plugin.inst is .None
+
+            // An idle no-view plugin still closes when the panel closes.
+            let st_idle = test_launcher(ViewMode.Root, false)
+            st_idle.visible = true
+            let idle_calls: Vec<plugin.HostCall> = [.ShellClosePanel]
+            app_plugin_spawn_bytes(mut st_idle, mut vs, host, meta, pst_init_calls_wasm(idle_calls).view_of(), 1_000_000)
+            assert !st_idle.visible
+            assert st_idle.live.plugin.inst is .None
+        }
+    }
+}
+
+test "inline Root action shortcuts run with the actions menu closed and open" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } {
+        provide { Clipboard.Sim } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Root, true)
+            let vs = LauncherViewState.new()
+            assert prr_setup_inline_row(mut st, host, [
+                plugin.action("open", "Open"),
+                plugin.action("restart", "Restart", shortcut: "primary+c"),
+                plugin.action("logs", "Show Logs", shortcut: "alt+x"),
+                plugin.action("web", "Open Web", shortcut: "primary+o"),
+            ])
+            let start = ptt_log_count(st.live.plugin_root.inline_providers[0].inst)
+            let now: u64 = 1_000_000_000
+            let c_key: u32 = 'c'
+            let x_key: u32 = 'x'
+            let o_key: u32 = 'o'
+            for (key, mods) in [(c_key, MOD_CMD), (x_key, MOD_ALT), (o_key, MOD_CMD)] {
+                for in_menu in [false, true] {
+                    now += 1_000_000_000
+                    if in_menu {
+                        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, now)
+                        assert st.overlay.actions.open
+                    }
+                    let before = ptt_log_count(st.live.plugin_root.inline_providers[0].inst)
+                    app_handle_key(mut st, mut vs, host, key, mods, now + 1_000_000)
+                    assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == before + 1
+                    assert !st.overlay.actions.open
+                }
+            }
+            assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == start + 6
+
+            // When an inline row does not bind Cmd+C, Cmd+C still copies the row.
+            let st_plain = test_launcher(ViewMode.Root, true)
+            assert prr_setup_inline_row(mut st_plain, host, [plugin.action("open", "Open")])
+            let p0 = ptt_log_count(st_plain.live.plugin_root.inline_providers[0].inst)
+            app_handle_key(mut st_plain, mut vs, host, 'c', MOD_CMD, 1_000_000_000)
+            assert ptt_log_count(st_plain.live.plugin_root.inline_providers[0].inst) == p0
+            assert st_plain.overlay.toast == "Copied Server one"
+        }
+    }
+}

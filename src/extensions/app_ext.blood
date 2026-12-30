@@ -233,7 +233,11 @@ priv fn app_run_ext_hotkey(mut st: LauncherState, mut vs: LauncherViewState, hos
             app_run_speedtest(mut st, mut vs, host, now_ns)
             return ()
         }
-        if cmd.has_arg && !cmd.arg_optional && !st.visible {
+        let opens_plugin_view = match cmd.exec {
+            ExtExec.Wasm { no_view, inline, .. } => !no_view && !inline
+            _ => false
+        }
+        if !st.visible && ((cmd.has_arg && !cmd.arg_optional) || opens_plugin_view) {
             app_summon(mut st, mut vs, host, now_ns)
         }
         app_run_ext_cmd(mut st, mut vs, host, cmd.id, false, now_ns)
