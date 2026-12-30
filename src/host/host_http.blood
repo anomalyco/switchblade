@@ -762,8 +762,8 @@ priv fn app_http_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host
                     }
                 }
                 HttpOwner.Translate { seq } => {
-                    if translate_net_on_event(mut st.live.http, seq, events[i]) is .Some(rec) {
-                        app_tr_apply_google(mut st, rec)
+                    if translate_net_on_event(mut st.live.http, seq, events[i]) is .Some(reply) {
+                        app_tr_apply_google(mut st, reply, now_ns)
                     }
                 }
                 HttpOwner.GifSearch { seq } => app_gif_on_search_http(mut st, host, seq, events[i], now_ns)
