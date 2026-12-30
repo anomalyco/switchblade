@@ -635,6 +635,112 @@ static void test_vcard_stream_large_and_chunked(void) {
     free(ot.p);
 }
 
+static int count_contact_rows(const char *tsv) {
+    int count = 0;
+    for (const char *p = tsv; p && (p = strstr(p, "\nC\t")) != NULL; p += 3) count++;
+    return count;
+}
+
+static char *make_sample_vcards(int total) {
+    size_t cap = (size_t)total * 400u + 1u;
+    char *vcf = (char *)malloc(cap);
+    assert(vcf != NULL);
+    char *w = vcf;
+    for (int i = 1; i <= total; i++) {
+        int n = snprintf(
+            w, cap - (size_t)(w - vcf),
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Example%04d;Jordan;;;\r\nFN:Jordan Example%04d\r\n"
+            "ORG:Example Company\r\nTITLE:Account Manager\r\n"
+            "TEL;TYPE=CELL:+1 555 555 %04d\r\nTEL;TYPE=WORK:+1 555 556 %04d\r\n"
+            "EMAIL;TYPE=WORK:jordan.example%04d@example.com\r\n"
+            "ADR;TYPE=WORK:;;100 Example Street;Springfield;IL;62701;United States\r\n"
+            "END:VCARD\r\n",
+            i, i, i, i, i);
+        assert(n > 0);
+        w += n;
+    }
+    return vcf;
+}
+
+static void test_vcard_large_address_book_fits(void) {
+    // 8,000 full cards (~2.5 MB TSV) previously stopped silently at 3,276 under the 1 MiB cap.
+    const int total = 8000;
+    char *vcf = make_sample_vcards(total);
+    SbOut out;
+    sb_out_init(&out);
+    sb_out_cstr(&out, "STATUS\tok\n");
+    sb_vcard_parse(vcf, "C:\\Users\\jordan\\Contacts\\contacts.vcf", &out);
+    sb_out_mark_truncated(&out);
+    assert(!out.overflow && !out.truncated);
+    assert(out.n > 2u * 1024u * 1024u && out.n < SB_CONTACTS_MAX_BYTES);
+    assert(count_contact_rows(out.p) == total);
+    assert(strstr(out.p, "\tJordan Example8000\t") != NULL);
+    assert(strstr(out.p, "TRUNCATED\t") == NULL);
+    free(vcf);
+    free(out.p);
+}
+
+static void test_contacts_truncation_rollback_and_marker(void) {
+    const char *path = "C:\\Users\\jordan\\Contacts\\contacts.vcf";
+    char *two = make_sample_vcards(2);
+    SbOut ref;
+    sb_out_init(&ref);
+    sb_out_cstr(&ref, "STATUS\tok\n");
+    sb_vcard_parse(two, path, &ref);
+    assert(!ref.overflow && !ref.truncated && count_contact_rows(ref.p) == 2);
+
+    // Exact fit for 2 cards (including marker reserve and trailing NUL) does not mark truncated.
+    SbOut exact;
+    sb_out_init(&exact);
+    exact.max_bytes = ref.n + SB_CONTACTS_TRUNC_RESERVE + 1u;
+    sb_out_cstr(&exact, "STATUS\tok\n");
+    sb_vcard_parse(two, path, &exact);
+    sb_out_mark_truncated(&exact);
+    assert(!exact.overflow && !exact.truncated);
+    assert_eq(exact.p, ref.p, "exact-fit 2-card output stays untagged");
+    free(exact.p);
+    free(two);
+
+    // Mid-card overflow on card 3 rolls back cleanly to the exact 2-card payload and tags line 2.
+    char *five = make_sample_vcards(5);
+    SbOut capped;
+    sb_out_init(&capped);
+    capped.max_bytes = ref.n + 80u;
+    sb_out_cstr(&capped, "STATUS\tok\n");
+    sb_vcard_parse(five, path, &capped);
+    assert(capped.overflow && capped.truncated);
+    assert_eq(capped.p, ref.p, "overflowing third card rolls back without partial rows");
+    sb_out_mark_truncated(&capped);
+    sb_out_mark_truncated(&capped); // idempotent
+    assert(capped.n < capped.max_bytes);
+    assert(strncmp(capped.p, "STATUS\tok\nTRUNCATED\t1\nC\t", 24u) == 0);
+    assert(count_contact_rows(capped.p) == 2);
+    assert(strstr(capped.p, "Example0003") == NULL);
+    assert(strstr(capped.p + 22u, "TRUNCATED\t") == NULL);
+    free(capped.p);
+    free(five);
+
+    // A single oversized card (or .contact XML card) rolls back to STATUS + TRUNCATED.
+    SbOut tiny;
+    sb_out_init(&tiny);
+    tiny.max_bytes = 64u;
+    sb_out_cstr(&tiny, "STATUS\tok\n");
+    sb_contact_from_xml(
+        "<c:contact><c:NameCollection><c:Name><c:FormattedName>Oversized Person</c:FormattedName></c:Name></c:NameCollection></c:contact>",
+        "C:\\Users\\jordan\\Contacts\\big.contact", &tiny);
+    assert(tiny.overflow && tiny.truncated);
+    sb_out_mark_truncated(&tiny);
+    assert_eq(tiny.p, "STATUS\tok\nTRUNCATED\t1\n", "oversized XML card rolls back cleanly");
+    free(tiny.p);
+
+    // File-count truncation marks an otherwise non-overflowing buffer.
+    ref.truncated = true;
+    sb_out_mark_truncated(&ref);
+    assert(strncmp(ref.p, "STATUS\tok\nTRUNCATED\t1\nC\t", 24u) == 0);
+    assert(count_contact_rows(ref.p) == 2);
+    free(ref.p);
+}
+
 int main(void) {
     test_contact_xml_schema_fields();
     test_contact_xml_anniversary_org_and_modifiers();
@@ -651,6 +757,8 @@ int main(void) {
     test_vcard_40_tel_uri();
     test_vcard_quoted_param_delimiters();
     test_vcard_stream_large_and_chunked();
+    test_vcard_large_address_book_fits();
+    test_contacts_truncation_rollback_and_marker();
     puts("contacts_win_core_test: ok");
     return 0;
 }

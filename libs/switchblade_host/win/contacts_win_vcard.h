@@ -573,7 +573,7 @@ static inline void sb_vcard_parse_reader(SbVcardReader *r, const char *open_path
     bool in_card = false;
     int cards = 0;
     size_t n_groups = 0u;
-    while (!out->overflow && out->n <= SB_CONTACTS_MAX_BYTES - 8192u && sb_vcard_next_line(r, &line)) {
+    while (!out->overflow && !out->truncated && sb_vcard_next_line(r, &line)) {
         if (line.overflow) continue;
         char *s = line.p;
         if (!s) continue;
@@ -670,7 +670,7 @@ static inline void sb_vcard_parse_reader(SbVcardReader *r, const char *open_path
             if (omit_year > 0 && c->year == omit_year) c->year = 0;
         }
     }
-    if (in_card) sb_vcard_emit_card(out, c, groups, n_groups, open_path, cards);
+    if (in_card && !out->overflow && !out->truncated) sb_vcard_emit_card(out, c, groups, n_groups, open_path, cards);
     free(line.p);
     free(groups);
     sb_card_free(c);

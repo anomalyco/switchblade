@@ -248,7 +248,8 @@ static bool sb_contacts_dir(wchar_t *out, size_t cap) {
     return false;
 }
 
-static bool sb_enum_contacts(const wchar_t *dir, SbPaths *paths) {
+static bool sb_enum_contacts(const wchar_t *dir, SbPaths *paths, bool *truncated) {
+    if (truncated) *truncated = false;
     wchar_t pattern[SB_CONTACTS_PATH_MAX];
     if (swprintf(pattern, SB_CONTACTS_PATH_MAX, L"%ls\\*", dir) < 0) return false;
     WIN32_FIND_DATAW fd;
@@ -258,10 +259,16 @@ static bool sb_enum_contacts(const wchar_t *dir, SbPaths *paths) {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
         if (!sb_is_vcard_path(fd.cFileName) && !sb_is_contact_path(fd.cFileName)) continue;
+        if (paths->n >= SB_CONTACTS_MAX_FILES) {
+            if (truncated) *truncated = true;
+            break;
+        }
         wchar_t full[SB_CONTACTS_PATH_MAX];
         if (swprintf(full, SB_CONTACTS_PATH_MAX, L"%ls\\%ls", dir, fd.cFileName) < 0) continue;
-        if (!sb_paths_push(paths, full)) break;
-        if (paths->n >= SB_CONTACTS_MAX_FILES) break;
+        if (!sb_paths_push(paths, full)) {
+            if (truncated) *truncated = true;
+            break;
+        }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     if (paths->n > 1u) qsort(paths->paths, paths->n, sizeof(wchar_t *), sb_path_cmp);
@@ -273,7 +280,7 @@ static bool sb_enum_contacts(const wchar_t *dir, SbPaths *paths) {
 // ---------------------------------------------------------------------------------------------
 
 static SRWLOCK g_contacts_lock = SRWLOCK_INIT;
-static char    g_contacts_buf[SB_CONTACTS_MAX_BYTES];
+static char   *g_contacts_buf = NULL;
 static size_t  g_contacts_len = 0u;
 static volatile LONG g_contacts_busy = 0;
 
@@ -295,12 +302,17 @@ static size_t sb_utf8_floor_rows(const char *bytes, size_t len, size_t max_len) 
 }
 
 static void sb_contacts_store(const char *payload, size_t len) {
-    if (!payload || len == 0u || len >= sizeof(g_contacts_buf)) return;
+    if (!payload || len == 0u || len >= SB_CONTACTS_MAX_BYTES) return;
+    char *copy = (char *)malloc(len + 1u);
+    if (!copy) return;
+    memcpy(copy, payload, len);
+    copy[len] = 0;
     AcquireSRWLockExclusive(&g_contacts_lock);
-    memcpy(g_contacts_buf, payload, len);
-    g_contacts_buf[len] = 0;
+    char *old = g_contacts_buf;
+    g_contacts_buf = copy;
     g_contacts_len = len;
     ReleaseSRWLockExclusive(&g_contacts_lock);
+    free(old);
 }
 
 static unsigned __stdcall sb_contacts_thread(void *arg) {
@@ -322,7 +334,8 @@ static unsigned __stdcall sb_contacts_thread(void *arg) {
         sb_out_cstr(&out, "STATUS\tunsupported\n");
     } else {
         SbPaths paths = {0};
-        if (!sb_enum_contacts(dir, &paths)) {
+        bool files_truncated = false;
+        if (!sb_enum_contacts(dir, &paths, &files_truncated)) {
             denied = (GetLastError() == ERROR_ACCESS_DENIED);
             if (!denied) {
                 sb_out_cstr(&out, "STATUS\tunsupported\n");
@@ -330,7 +343,7 @@ static unsigned __stdcall sb_contacts_thread(void *arg) {
         }
         if (!denied && !out.overflow && out.n == 0u) {
             sb_out_cstr(&out, "STATUS\tok\n");
-            for (size_t i = 0u; i < paths.n && !out.overflow; i++) {
+            for (size_t i = 0u; i < paths.n && !out.overflow && !out.truncated; i++) {
                 char *open_path = sb_utf8_from_wide(paths.paths[i]);
                 if (!open_path) continue;
                 if (sb_is_contact_path(paths.paths[i])) {
@@ -343,11 +356,14 @@ static unsigned __stdcall sb_contacts_thread(void *arg) {
                 }
                 free(open_path);
             }
+            if (files_truncated) out.truncated = true;
+            sb_out_mark_truncated(&out);
         }
         if (denied) {
             out.n = 0u;
             if (out.p) out.p[0] = 0;
             out.overflow = false;
+            out.truncated = false;
             sb_out_cstr(&out, "STATUS\tdenied\n");
         }
         sb_paths_free(&paths);
@@ -378,10 +394,12 @@ uint64_t switchblade_mac_contacts_read(uint64_t host, uint8_t *buf, uint64_t cap
     if (!buf || cap == 0u) return 0u;
     uint64_t got = 0u;
     AcquireSRWLockShared(&g_contacts_lock);
-    size_t n = sb_utf8_floor_rows(g_contacts_buf, g_contacts_len, (size_t)cap);
-    if (n > 0u) {
-        memcpy(buf, g_contacts_buf, n);
-        got = (uint64_t)n;
+    if (g_contacts_buf && g_contacts_len > 0u) {
+        size_t n = sb_utf8_floor_rows(g_contacts_buf, g_contacts_len, (size_t)cap);
+        if (n > 0u) {
+            memcpy(buf, g_contacts_buf, n);
+            got = (uint64_t)n;
+        }
     }
     ReleaseSRWLockShared(&g_contacts_lock);
     return got;
