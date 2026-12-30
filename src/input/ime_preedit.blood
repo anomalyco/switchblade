@@ -226,6 +226,7 @@ priv fn app_ime_cursor_for(st: LauncherState) -> ui.ImeCursor needs { TextMeasur
             QuicklinkField.Name => ime_field_cursor(r, QL_FORM_PAD_X, ed.name, ed.name_cursor, ed.name_anchor, TYPE_LABEL)
             QuicklinkField.Url => ime_field_cursor(r, QL_FORM_PAD_X, ed.url, ed.url_cursor, ed.url_anchor, TYPE_LABEL)
             QuicklinkField.App => ui.ImeCursor.inactive()
+            QuicklinkField.Label => ime_field_cursor(r, QL_FORM_PAD_X, ed.label, ed.label_cursor, ed.label_anchor, TYPE_LABEL)
         }
     }
     if st.mode is ViewMode.Onboarding {

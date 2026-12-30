@@ -215,7 +215,7 @@ priv fn ui_emit_chrome(
         els.push(UiElement { ref_id: "chrome:back", role: UiRole.Button, label: "Back", shortcut: "Escape", rect: BACK_BTN_RECT })
         let is_live = st.live.cam.status is CameraStatus.Live
         if !st.overlay.actions.open {
-            els.push(UiElement { ref_id: "chrome:actions_btn", role: UiRole.Button, label: "Actions", shortcut: if st.platform.is_macos() { "Cmd+K" } else { "Ctrl+K" }, rect: cam_actions_rect(is_live) })
+            els.push(UiElement { ref_id: "chrome:actions_btn", role: UiRole.Button, label: "Actions", shortcut: if st.platform.is_macos() { "Cmd+K" } else { "Ctrl+K" }, rect: cam_actions_rect(is_live, st.platform) })
         }
         return ()
     }

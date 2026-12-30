@@ -2,7 +2,7 @@
 namespace switchblade
 
 @derive(std.Json) priv struct CtlReadinessWire { ready: bool, socket: str, pid: u32, mode: str, demo: bool, headless: bool, viewport: Vec<u32> }
-@derive(std.Json) priv struct CtlQuicklinkWire { keyword: str, name: str, url: str, symbol: str, app: str, takes_query: bool, builtin: bool }
+@derive(std.Json) priv struct CtlQuicklinkWire { keyword: str, name: str, url: str, symbol: str, app: str, @std.Json(omit_empty: true) label: str = "", takes_query: bool, builtin: bool }
 @derive(std.Json) priv struct CtlSnippetWire { keyword: str, name: str, content: str, symbol: str }
 @derive(std.Json) priv struct CtlRowWire { kind: str, title: str, subtitle: str, url: str, copy_text: str, key: str }
 @derive(std.Json) priv struct CtlActiveTabWire { found: bool, url: str, title: str, browser: str }
@@ -131,7 +131,7 @@ priv fn control_parse_op(op: str) -> ControlOp {
 priv fn ctl_quicklink_wire(link: Quicklink) -> CtlQuicklinkWire {
     CtlQuicklinkWire {
         keyword: link.keyword.clone(), name: link.name.clone(), url: link.url.clone(),
-        symbol: link.symbol.clone(), app: link.app.clone(), takes_query: quicklink_takes_query(link), builtin: quicklink_is_builtin(link.keyword_lower),
+        symbol: link.symbol.clone(), app: link.app.clone(), label: link.label.clone(), takes_query: quicklink_takes_query(link), builtin: quicklink_is_builtin(link.keyword_lower),
     }
 }
 
@@ -278,16 +278,17 @@ priv fn ctl_mutate_quicklinks(
             let kw = json_str(req, "keyword")
             let orig = json_str(req, "orig_keyword")
             let prev = if std.text.trim(orig).len() > 0 { ctl_find_quicklink(links, orig) } else { Option<Quicklink>.None }
-            let (nm_in, sym_in, app_in) = match prev {
+            let (nm_in, sym_in, app_in, lbl_in) = match prev {
                 .Some(old) => (
                     ctl_opt_str(req, "name", old.name),
                     ctl_opt_str(req, "symbol", old.symbol),
                     ctl_opt_str(req, "app", old.app),
+                    ctl_opt_str(req, "label", old.label),
                 )
-                .None => (json_str(req, "name"), json_str(req, "symbol"), json_str(req, "app"))
+                .None => (json_str(req, "name"), json_str(req, "symbol"), json_str(req, "app"), json_str(req, "label"))
             }
             let nm = if std.text.trim(nm_in).len() > 0 { nm_in } else { kw.clone() }
-            let (nx, err) = quicklinks_upsert(links, orig, QuicklinkInput { keyword: kw.clone(), name: nm.clone(), url: json_str(req, "url"), symbol: sym_in, app: app_in })
+            let (nx, err) = quicklinks_upsert(links, orig, QuicklinkInput { keyword: kw.clone(), name: nm.clone(), url: json_str(req, "url"), symbol: sym_in, app: app_in, label: lbl_in })
             if err.len() > 0 { return CtlQuicklinkMutation { reply: ctl_err_json(err) } }
             if prev is .Some { renamed = quicklink_rename_pair(orig, kw) }
             let rep = ctl_ok_saved_quicklink(nx, kw)

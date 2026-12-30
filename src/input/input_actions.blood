@@ -33,6 +33,7 @@ priv fn root_chord_action(key: u32, mods: KeyMods, mode: ViewMode, row_kind: Opt
     else if mods.ctrl && !mods.cmd && !mods.alt && key == 'x' { .Some(RowActionKind.ResetItemRanking) }
     else if mods.only_cmd() && key == 'p' { .Some(RowActionKind.ToggleFavorite) }
     else if mods.cmd && mods.shift && !mods.alt && !mods.ctrl && key == 'h' { .Some(RowActionKind.ConfigureHotkey) }
+    else if mods.cmd && mods.shift && !mods.alt && !mods.ctrl && key == 'v' && (row_kind is .Some(DisplayRowKind.Entry)) { .Some(RowActionKind.PasteFile) }
     else { .None }
 }
 

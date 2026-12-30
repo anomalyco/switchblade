@@ -12,6 +12,7 @@ pub layer Panel.None: Panel {
     fn has_key_focus(host: HostHandle) -> bool { let _ = host; true }
     fn reassert_key(host: HostHandle) -> bool { let _ = host; true }
     fn start_drag(host: HostHandle) -> bool { let _ = host; false }
+    fn start_file_drag(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
     fn reset_position(host: HostHandle) -> bool { let _ = host; false }
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64) {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = flags
@@ -60,6 +61,7 @@ pub layer Input.Untrusted: Input {
     fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool { let _ = host; let _ = keycode; let _ = mods; false }
     fn unregister_summon_hotkey(host: HostHandle) { let _ = host }
     fn read_summon_hotkey(host: HostHandle) -> str { let _ = host; "" }
+    fn read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str { let _ = host; let _ = hotkey_id; "" }
     fn hotkey_recorder(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn hyperkey_read_mapping(host: HostHandle) -> str { let _ = host; "" }
     fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus { let _ = host; let _ = c; let _ = remap; let _ = marker; let _ = poll; HyperkeyStatus.Off }
@@ -143,6 +145,7 @@ pub layer Input.Stub(cfg: InputStubConfig): Input {
         if cfg.summon is InputSummonPolicy.ForbidAll { assert false }
     }
     fn read_summon_hotkey(host: HostHandle) -> str { let _ = host; "" }
+    fn read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str { let _ = host; let _ = hotkey_id; "" }
     fn hotkey_recorder(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn hyperkey_read_mapping(host: HostHandle) -> str { let _ = host; "" }
     fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus { let _ = host; let _ = c; let _ = remap; let _ = marker; let _ = poll; HyperkeyStatus.Off }

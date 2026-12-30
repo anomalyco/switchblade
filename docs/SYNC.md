@@ -140,6 +140,7 @@ directory — and all of it is off-limits:
 | `translator.tsv` | The Translator's last source and target languages, plus optional OpenCode-only flag |
 | `hyperkey-restore.json` | The undo for a live Caps Lock remap, replayed after a crash; on another machine it would restore the wrong thing |
 | `chat-gen.txt` | Local Chat session generation counter |
+| `chat-quick-sids.txt` | Local list of un-graduated server-minted quick OpenCode session IDs |
 | `scratchpad.md` | Persistent quick-note scratchpad text (private `0600` user note) |
 | `last-seen-version` | Last launched Switchblade version, used to decide whether to show the What's New notice on upgrade |
 | `rollout-seed` | Per-install `0..99` auto-update rollout bucket |

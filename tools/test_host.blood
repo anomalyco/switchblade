@@ -394,7 +394,7 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
     run_suite_parts(cc, mut counts, "sys_linux_test", [
         "tests/sys_linux_test.c", "libs/gui2/linux/os_linux_apps.c", "libs/gui2/linux/os_linux_procs.c",
         "libs/gui2/linux/os_linux_sysmon.c", "libs/gui2/linux/os_linux_wm.c", "libs/gui2/linux/watch_linux_scan.c",
-    ], fl.xcb, ["-lpthread", "-lm"])?
+    ], fl.wl_xcb, ["-lpthread", "-lm"])?
     run_suite_parts(cc, mut counts, "text_linux_test",
         ["tests/text_linux_test.c", "libs/gui2/linux/text_linux.c", "libs/gui2/linux/text_linux_fallback.c"], fl.text, ["-lm"])?
     run_suite(cc, mut counts, "theme_linux_test", ["tests/theme_linux_test.c", "-lpthread"])?
@@ -409,7 +409,7 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
     run_suite_parts(cc, mut counts, "wayland_svg_linux_test",
         ["tests/wayland_svg_linux_test.c", "libs/gui2/linux/icon_linux_render.c", env.svg_obj], svg_mid, ["-ldl", "-lpthread", "-lm"])?
     run_suite_parts(cc, mut counts, "wm_linux_test",
-        ["tests/wm_linux_test.c", "libs/gui2/linux/os_linux_wm.c"], fl.xcb, ["-lpthread", "-lm"])?
+        ["tests/wm_linux_test.c", "libs/gui2/linux/os_linux_wm.c"], fl.wl_xcb, ["-lpthread", "-lm"])?
 
     if counts.skipped > 0 {
         println("$LINUX_TAG: ${counts.passed} suites passed, ${counts.skipped} skipped")
@@ -481,6 +481,7 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     run_mac_suite(cc, mut counts, "ctl_mac_test", cc.cflags, ["Cocoa", "ApplicationServices", "CoreGraphics"], ["tests/ctl_mac_test.m"])?
     run_mac_suite(cc, mut counts, "cursor_rects_mac_test", objc, ["Cocoa"], ["libs/ui/mac/a11y_mac.m", "tests/cursor_rects_mac_test.m"])?
     run_mac_suite(cc, mut counts, "dict_mac_test", cc.cflags, ["Cocoa", "CoreServices"], ["-Wl,-dead_strip", "tests/dict_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "drag_mac_test", cc.cflags, ["Cocoa", "UniformTypeIdentifiers"], ["tests/drag_mac_test.m"])?
     run_mac_suite(cc, mut counts, "eject_mac_test", cc.cflags,
         ["Cocoa", "ApplicationServices", "IOKit", "CoreAudio", "AudioToolbox", "ServiceManagement"], ["-Wl,-dead_strip", "tests/eject_mac_test.m"])?
     run_mac_suite(cc, mut counts, "keys_mac_test", cc.cflags, ["Cocoa", "Carbon"], ["tests/keys_mac_test.m"])?
@@ -611,6 +612,7 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
     run_win_core(cc, mut counts, "windows_win_seq_test")?
     run_win_core(cc, mut counts, "tray_notify_win_core_test")?
     run_win_core(cc, mut counts, "focus_win_core_test")?
+    run_win_core(cc, mut counts, "panel_win_core_test")?
     run_win_core(cc, mut counts, "watch_win_core_test")?
     run_win_core(cc, mut counts, "bluetooth_win_core_test")?
     run_win_core(cc, mut counts, "accessibility_win_core_test")?

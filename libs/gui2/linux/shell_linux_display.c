@@ -104,10 +104,10 @@ static void wl_ptr_btn(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, ui
     if (sh->wl_ptr_surf != sh->wl_surf) return;
     uint32_t mods = sb_sh_normalize_mods(sb_sh_xkb_mods(sh->xkb_st));
     double inv_ui = (sh->ui_scale > 0.0f) ? (1.0 / (double)sh->ui_scale) : 1.0;
-    if (btn == 272u) {
-        sh->wl_ptr_down = (st == WL_POINTER_BUTTON_STATE_PRESSED);
-        sb_sh_push_ev(sh, (HostEvent){ .kind = (sh->wl_ptr_down ? GUI2_EV_DOWN : GUI2_EV_UP),
-                                       .mods = mods, .a = (int32_t)lround(sh->ptr_x * inv_ui * 16.0), .b = (int32_t)lround(sh->ptr_y * inv_ui * 16.0), .t_ns = sb_sh_mono_ns() });
+    if (btn == 272u || (btn == 273u && st == WL_POINTER_BUTTON_STATE_PRESSED)) {
+        if (btn == 272u) sh->wl_ptr_down = (st == WL_POINTER_BUTTON_STATE_PRESSED);
+        sb_sh_push_ev(sh, (HostEvent){ .kind = (btn == 273u || sh->wl_ptr_down ? GUI2_EV_DOWN : GUI2_EV_UP),
+                                       .mods = mods | (btn == 273u ? UI_MOD_RIGHT_BUTTON : 0u), .a = (int32_t)lround(sh->ptr_x * inv_ui * 16.0), .b = (int32_t)lround(sh->ptr_y * inv_ui * 16.0), .t_ns = sb_sh_mono_ns() });
     }
 }
 static void wl_ptr_flush_scroll(LinuxShell *sh) {
@@ -627,9 +627,9 @@ static void pump_xcb_events(LinuxShell *s) {
                 sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_MOVE, .a = -16, .b = -16, .t_ns = sb_sh_mono_ns() });
         } else if (rt == XCB_BUTTON_PRESS || rt == XCB_BUTTON_RELEASE) {
             xcb_button_press_event_t *bp = (xcb_button_press_event_t *)ev;
-            if (bp->detail == 1) {
+            if (bp->detail == 1 || (bp->detail == 3 && rt == XCB_BUTTON_PRESS)) {
                 sb_sh_push_ev(s, (HostEvent){ .kind = (rt == XCB_BUTTON_PRESS ? GUI2_EV_DOWN : GUI2_EV_UP),
-                                              .mods = sb_sh_normalize_mods(sb_hk_xcb_state_to_mods(bp->state)),
+                                              .mods = sb_sh_normalize_mods(sb_hk_xcb_state_to_mods(bp->state)) | (bp->detail == 3 ? UI_MOD_RIGHT_BUTTON : 0u),
                                               .a = (int32_t)((float)bp->event_x / s->scale * 16.0f),
                                               .b = (int32_t)((float)bp->event_y / s->scale * 16.0f), .t_ns = sb_sh_mono_ns() });
             } else if (rt == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {

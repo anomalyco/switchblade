@@ -58,6 +58,8 @@ pub struct ClipEntry {
     pub rtf: str = ""
     /// HTML copied with the text, "" when there was none or it was over `CLIP_RICH_MAX_BYTES`.
     pub html: str = ""
+    /// Session-only resolved local image path for a plain-text clip; never persisted or evicted.
+    pub preview_image_path: str = ""
 }
 
 /// Opt-in clipboard ring kept newest first; display filters float pinned entries to the top.
