@@ -290,7 +290,7 @@ priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, h
     true
 }
 
-priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, m: KeyMods, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, m: KeyMods, is_repeat: bool, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if !m.cmd || m.alt || m.ctrl { return false }
     if st.mode is ViewMode.Timers && key == KEY_BACKSPACE && m.shift {
         if !m.alt && !m.ctrl && timers_done_count(st.live.timers) > 0 {
@@ -331,7 +331,7 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
             }
         } else {
             let target = (key - '1').to_u64()
-            if target < root_visible_count(st) { app_activate_root_row(mut st, mut vs, host, target, false, now_ns) }
+            if !is_repeat && target < root_visible_count(st) { app_activate_root_row(mut st, mut vs, host, target, false, now_ns) }
         }
     } else if m.only_cmd() && key == 'a' && st.query.len() > 0 {
         st.input.query_sel_all = true
@@ -378,7 +378,7 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         app_exec_root_action(mut st, mut vs, host, st.selected, RowActionKind.RefreshQuote, now_ns)
     } else if m.only_cmd() && key == 'g' && screenshots_is_active(st) { app_set_screenshots_grid(mut st, mut vs, host, !st.overrides.screenshots_grid)
     } else if m.only_cmd() && key == 'r' && screenshots_is_active(st) { app_refresh_screenshots(mut st, mut vs, host, now_ns)
-    } else if m.only_cmd() && key == 'r' && app_plugin_inline_try_shortcut(mut st, host, key, m, now_ns) {
+    } else if m.only_cmd() && key == 'r' && app_plugin_inline_try_shortcut(mut st, host, key, m, is_repeat, now_ns) {
         ()
     } else if m.only_cmd() && key == 'r' && st.mode is ViewMode.Root {
         app_reindex(mut st, mut vs, host, now_ns)
@@ -478,6 +478,17 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
     }
 }
 
+/// True when a two-step destructive confirmation is waiting for a fresh press.
+@budget(max_heap_allocs: 0)
+priv fn app_has_pending_confirm(st: LauncherState, now_ns: u64) -> bool {
+    (st.overlay.confirm_action is .Some)
+        || (st.overlay.confirm_kill is .Some)
+        || (st.overlay.confirm_script is .Some)
+        || (st.overlay.confirm_plugin is .Some)
+        || (st.overlay.reset_all_armed_ns > 0 && now_ns <= st.overlay.reset_all_armed_ns)
+        || (st.mode is ViewMode.Plugin && st.live.plugin.pending_confirm is .Some)
+}
+
 priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     vs.text_click = .None
     let m = KeyMods.from_bits(mods)
@@ -485,6 +496,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
     // On Windows MOD_CTRL is the physical Windows key; never fire macOS/Emacs ctrl bindings for it.
     if st.platform.is_windows() && m.ctrl && !m.cmd { return () }
     if app_pin_drag_key(mut st, mut vs, key, now_ns) { return () }
+    if is_repeat && key == KEY_RETURN && app_has_pending_confirm(st, now_ns) { return () }
     let mac_close = st.platform.is_macos() && m.only_cmd() && key == 'w'
     if st.mode is ViewMode.Onboarding && !st.overlay.actions.open && !mac_close && app_onboarding_key(mut st, mut vs, host, key, mods, now_ns) {
         return ()
@@ -495,7 +507,9 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
     }
     if st.mode is ViewMode.Storage && !st.overlay.actions.open {
         if st.storage.cleanup.reviewing {
-            app_storage_review_key(mut st, mut vs, host, key, m, now_ns)
+            if !(is_repeat && key == KEY_RETURN) {
+                app_storage_review_key(mut st, mut vs, host, key, m, now_ns)
+            }
             return ()
         }
         if m.only_cmd() && (key == 'd' || key == 'l') {
@@ -519,7 +533,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
     } else if m.only_cmd() && key == 'd' && st.mode is ViewMode.Clipboard {
         app_open_paste_deck(mut st, mut vs, host, false, now_ns)
     } else if st.mode is ViewMode.Uninstall {
-        if key == KEY_ESCAPE { app_escape_to_root(mut st, mut vs, host) } else { app_handle_mode_nav(mut st, mut vs, host, key, m, now_ns) }
+        if key == KEY_ESCAPE { app_escape_to_root(mut st, mut vs, host) } else if !(is_repeat && key == KEY_RETURN) { app_handle_mode_nav(mut st, mut vs, host, key, m, is_repeat, now_ns) }
     } else if st.mode is ViewMode.Translate && app_tr_editor_key(mut st, mut vs, host, key, m) {
         ()
     } else if st.mode is ViewMode.Scratchpad && app_scratchpad_editor_key(mut st, mut vs, host, key, m, now_ns) {
@@ -549,14 +563,14 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         } else {
             app_handle_tab(mut st, mut vs, host, m.shift, now_ns)
         }
-    } else if app_try_cmd_chord(mut st, mut vs, host, key, m, now_ns) {
+    } else if app_try_cmd_chord(mut st, mut vs, host, key, m, is_repeat, now_ns) {
         ()
     } else if key == KEY_ESCAPE {
         app_handle_escape(mut st, mut vs, host, now_ns)
     } else if key == KEY_BACKSPACE && !(m.cmd && st.mode is ViewMode.Timers && st.query.len() == 0 && !is_repeat) {
         app_handle_backspace(mut st, mut vs, host, m, is_repeat, now_ns)
     } else {
-        app_handle_mode_nav(mut st, mut vs, host, key, m, now_ns)
+        app_handle_mode_nav(mut st, mut vs, host, key, m, is_repeat, now_ns)
     }
 }
 

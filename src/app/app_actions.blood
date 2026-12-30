@@ -309,6 +309,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
     let was_onboarding = st.mode is ViewMode.Onboarding
     st.mode = next_mode
     if was_onboarding || (next_mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
+    if was_onboarding && !(next_mode is ViewMode.Onboarding) && st.is_live() { app_watch_start(mut st, host) }
     st.panel.labs_root_expanded = false
     st.panel.reset_to_root_on_show = false
     if to_root { st.panel.opened_via_hotkey = false }
