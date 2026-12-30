@@ -4,7 +4,7 @@
 
 ## Requirements and download
 
-Current stable release: 0.1.12.
+Current stable release: 0.1.13.
 
 - macOS 15 or later on Apple Silicon. Signed, notarized and updated in the background. About 12 MB installed.
   - [Disk image, 8.4 MB](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg)
@@ -15,7 +15,7 @@ Current stable release: 0.1.12.
   - [Zip, 7.3 MB](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-zip)
   - [Portable executable, 13.7 MB](https://anoma.ly/release/switchblade/desktop/stable/windows-x64)
 - Linux x64 on Wayland or X11. The standalone executable replaces itself atomically when it updates, if it's in a writable directory on `PATH`.
-  - [AppImage, 10.3 MB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage)
+  - [AppImage, 10.4 MB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage)
   - [DEB, 7.0 MB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb)
   - [RPM, 9.5 MB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm)
   - [AUR (`switchblade-bin`)](https://aur.archlinux.org/packages/switchblade-bin): `yay -S switchblade-bin`
