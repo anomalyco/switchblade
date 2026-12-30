@@ -31,6 +31,8 @@ pub struct WidgetSlot {
 pub struct WidgetConfig {
     pub slots: Vec<WidgetSlot>
     pub price_symbol: str = "AAPL"
+    /// True when an existing `widgets.tsv` could not be read (blocks saves until reloaded).
+    pub read_failed: bool = false
 }
 
 /// Leading label on every OpenCode card, so the strip never shows a bare "4 working" status.

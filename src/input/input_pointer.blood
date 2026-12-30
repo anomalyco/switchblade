@@ -541,7 +541,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
 
 priv fn app_apply_glass_preset(mut st: LauncherState, host: HostHandle, g: GlassConfig) needs { AppServices } {
     st.panel.glass = g
-    save_glass_config(st.home, st.panel.glass)
+    let _ = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
     host_sync_glass(host, st.panel.glass, st.panel.glass_slots)
     app_clear_toast(mut st)
     st.dirty = true
@@ -560,10 +560,10 @@ priv fn app_sync_appearance(mut st: LauncherState, host: HostHandle) needs { Pan
 }
 
 priv fn app_persist_glass_slot(mut st: LauncherState, host: HostHandle, slot_num: u64, now_ns: u64) needs { AppServices } {
-    save_glass_slot(st.home, slot_num, st.panel.glass)
-    save_glass_config(st.home, st.panel.glass)
+    let slot_ok = save_glass_slot(st.home, st.panel.glass_slots, slot_num, st.panel.glass)
+    let cfg_ok = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
     host_sync_glass(host, st.panel.glass, st.panel.glass_slots)
-    app_set_toast(mut st, "Saved to Custom $slot_num", now_ns)
+    app_set_toast(mut st, if slot_ok && cfg_ok { "Saved to Custom $slot_num" } else { "Couldn't save Custom $slot_num" }, now_ns)
 }
 
 priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {

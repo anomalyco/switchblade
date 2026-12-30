@@ -318,7 +318,7 @@ test "online GIF zero-network default, debounce, stale-seq cancel, filters, and 
 }
 
 test "online GIF download-then-copy, cancel on Esc, Copy Link, and Save to Library" {
-    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim, switchblade_host.DesktopHost, Store.Live } {
         let tmp = "${std.sys.temp_dir()}/sb-gif-act-${std.sys.Process.pid()}"
         let _ = (try std.sys.Fs.remove_tree(tmp)).ok()
         defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }

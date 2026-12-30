@@ -29,6 +29,8 @@ pub struct TimersState {
     pub last_timer: u64 = 0
     /// Alarms/reminders that expired while Switchblade was closed (populated by `decode_tsv`).
     pub missed: Vec<TimerMissed> = []
+    /// True when an existing `timers.tsv` could not be read (blocks saves until reloaded).
+    pub read_failed: bool = false
 }
 
 pub struct TimerSpec {

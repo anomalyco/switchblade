@@ -208,6 +208,8 @@ pub struct OverrideStore {
     /// Settings › Search › Fallback Commands, in order (`FB` rows once changed from the default).
     pub fallbacks: Vec<str> = []
     pub fallbacks_set: bool = false
+    /// True when an existing `overrides.tsv` could not be read (blocks saves until reloaded).
+    pub read_failed: bool = false
 }
 
 pub fn OverrideStore.new_unseeded() -> OverrideStore {

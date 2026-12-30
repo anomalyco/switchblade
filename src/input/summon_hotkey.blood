@@ -679,9 +679,17 @@ priv fn app_set_summon_hotkey(mut st: LauncherState, host: HostHandle, next: Sum
         app_set_toast(mut st, "$chord is already assigned to $title", now_ns)
         return ()
     }
+    let prev_pref = st.overrides.summon_hotkey
+    let prev_active = st.panel.active_summon_hotkey
+    let prev_reg = st.panel.active_hotkey_registered
+    let prev_sp = st.panel.spotlight_owns_cmd_space
     match app_apply_summon_hotkey(mut st, host, next, true) {
         .Ok(msg) => {
-            if st.is_live() { save_override_store(st.home, st.overrides) }
+            if st.is_live() && !try_save_override_store(st.home, st.overrides) {
+                app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
+                app_set_toast(mut st, "Couldn’t save shortcuts", now_ns)
+                return ()
+            }
             app_set_toast(mut st, msg, now_ns)
         }
         .Err(err) => app_set_toast(mut st, err, now_ns)
