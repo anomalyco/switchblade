@@ -83,9 +83,13 @@ priv fn gif_trim_zeros(s: str) -> str {
     s[0..end].clone()
 }
 
-/// Quote a filter option value for ffmpeg's filtergraph parser.
+/// Escape and quote a filter option value for both layers of ffmpeg's filtergraph parser:
+/// first `\`, `:` and `'` for the option parser, then single quotes for the graph parser.
 priv fn gif_ff_quote(s: str) -> str {
-    "'${std.text.replace(s, "'", "'\\''")}'"
+    let esc = std.text.replace(s, "\\", "\\\\")
+    esc = std.text.replace(esc, ":", "\\:")
+    esc = std.text.replace(esc, "'", "\\'")
+    "'${std.text.replace(esc, "'", "'\\''")}'"
 }
 
 /// The two-pass palette filtergraph at `level`, with the caption burned in when `caption_file` is set.
@@ -258,15 +262,6 @@ pub fn GifJob.status(j: GifJob) -> str {
         GifStage.Failed => j.error.clone()
         GifStage.Idle => ""
     }
-}
-
-/// Logical screen width from a GIF87a/GIF89a header (bytes 6..8, little-endian), or 0 if invalid.
-@budget(max_heap_allocs: 0)
-priv fn gif_header_width(head: [u8]) -> u64 {
-    if head.len() < 10 { return 0 }
-    if head[0] != 'G' || head[1] != 'I' || head[2] != 'F' || head[3] != '8' { return 0 }
-    if (head[4] != '7' && head[4] != '9') || head[5] != 'a' { return 0 }
-    head[6].to_u64() + head[7].to_u64() * 256
 }
 
 /// `1.4 MB · 480px · 15 fps · 256 colors`, plus a warning when even the smallest setting is over target.

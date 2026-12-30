@@ -1,6 +1,7 @@
 // Core Linux process/spawn utilities, thread-safe string rings, private file I/O, and macOS stubs.
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
+#include "os_linux_desktop.h"
 #include "os_linux_motion.h"
 #include "os_linux_theme.h"
 
@@ -420,12 +421,14 @@ static size_t os_lin_split_term_argv(const char *s, char *buf, size_t buf_sz, ch
 
 static void exec_term_prefix(char *const *prefix, size_t npref, const char *flag1, const char *flag2,
                              char *const *cmd_argv, size_t cmd_argc) {
-    char *targv[96];
+    enum { TERM_ARGV_CAP = OS_LIN_DESKTOP_EXEC_MAX_ARGS + 32u };
+    if (npref > 28u || cmd_argc > OS_LIN_DESKTOP_EXEC_MAX_ARGS) { errno = E2BIG; return; }
+    char *targv[TERM_ARGV_CAP];
     size_t n = 0;
-    for (size_t i = 0; i < npref && n + 1u < 96u; i++) targv[n++] = prefix[i];
-    if (flag1 && n + 1u < 96u) targv[n++] = (char *)flag1;
-    if (flag2 && n + 1u < 96u) targv[n++] = (char *)flag2;
-    for (size_t i = 0; i < cmd_argc && n + 1u < 96u; i++) targv[n++] = cmd_argv[i];
+    for (size_t i = 0; i < npref; i++) targv[n++] = prefix[i];
+    if (flag1) targv[n++] = (char *)flag1;
+    if (flag2) targv[n++] = (char *)flag2;
+    for (size_t i = 0; i < cmd_argc; i++) targv[n++] = cmd_argv[i];
     targv[n] = NULL;
     execvp(prefix[0], targv);
 }
@@ -446,6 +449,7 @@ static void exec_in_terminal(char *const *cmd_argv, size_t cmd_argc) {
         if (strcmp(base, "xdg-terminal-exec") == 0 || strcmp(base, "foot") == 0) f1 = NULL;
         else if (strcmp(base, "wezterm") == 0) { f1 = "start"; f2 = "--"; }
         else if (strcmp(base, "gnome-terminal") == 0) f1 = "--";
+        else if (strcmp(base, "xfce4-terminal") == 0) f1 = "-x";
         exec_term_prefix(tparts, nt, f1, f2, cmd_argv, cmd_argc);
     }
     if (os_lin_has_cmd("xdg-terminal-exec")) exec_term_with_argv("xdg-terminal-exec", NULL, NULL, cmd_argv, cmd_argc);
@@ -723,8 +727,8 @@ uint64_t switchblade_mac_camera_size(uint64_t h) { (void)h; return 0; }
 int64_t switchblade_mac_camera_scan_read(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
 uint64_t switchblade_mac_camera_request_permission(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_open_camera_settings(void) { return 0; }
-uint64_t switchblade_mac_ax_read_context(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
-uint64_t switchblade_mac_ai_capture_selection(uint64_t h) { (void)h; return 0; }
+uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_ai_capture_selection(uint64_t host);
 uint64_t switchblade_mac_ai_toast(uint64_t h, const uint8_t *t, uint64_t tl, uint64_t ttl) { (void)h;(void)t;(void)tl;(void)ttl; return 0; }
 uint64_t switchblade_mac_ai_pin_target(uint64_t h) { (void)h; return 1; }
 uint64_t switchblade_mac_ai_paste_back(uint64_t h, const uint8_t *t, uint64_t tl) { return switchblade_mac_ax_paste_back(h, t, tl, 0); }
@@ -735,6 +739,7 @@ uint64_t switchblade_mac_snippets_pending(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_snippets_take(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
 uint64_t switchblade_mac_snippets_apply(uint64_t h, const uint8_t *t, uint64_t tl, uint64_t cb) { (void)h;(void)t;(void)tl;(void)cb; return 0; }
 uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled);
+uint64_t switchblade_mac_read_summon_hotkey(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_set_summon_keys(uint64_t h, uint64_t k, uint64_t m) { (void)h;(void)k;(void)m; return 0; }
 uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t h, uint64_t e) { (void)h;(void)e; return 0; }
 uint64_t switchblade_mac_windows_request(uint64_t h) { (void)h; return 0; }

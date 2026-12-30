@@ -38,7 +38,7 @@ Options:
 "
 }
 
-priv fn ctl_parse_import_cli(args: Vec<str>) -> Result<str, str> {
+priv fn ctl_parse_import_cli(args: Vec<str>, flavor: std.path.PathFlavor, cwd: str, user_home: str) -> Result<str, str> {
     let path = ""
     let format = "auto"
     let dry_run = false
@@ -68,11 +68,12 @@ priv fn ctl_parse_import_cli(args: Vec<str>) -> Result<str, str> {
             return .Err(CTL_IMPORT_USAGE)
         }
     }
-    if path.len() == 0 { return .Err(CTL_IMPORT_USAGE) }
+    let resolved = ctl_resolve_cli_path_in(flavor, path, cwd, user_home)
+    if resolved.len() == 0 { return .Err(CTL_IMPORT_USAGE) }
     if ImportFormat.parse(format) is .None {
         return .Err("switchblade: unknown import format '$format'\n$CTL_IMPORT_USAGE")
     }
-    .Ok(ctl_req_json("import", CtlImportArgs { path, format, dry_run }))
+    .Ok(ctl_req_json("import", CtlImportArgs { path: resolved, format, dry_run }))
 }
 
 /// Read a regular, non-symlink file up to `LAUNCHER_IMPORT_MAX_INPUT_BYTES`, rejecting files that
@@ -99,7 +100,11 @@ priv fn ctl_read_import_file(path: str) -> Result<std.bytes.Bytes, str> needs { 
     }
     if meta.len == 0 { return .Err("import file is empty") }
     if meta.len > LAUNCHER_IMPORT_MAX_INPUT_BYTES {
-        return .Err("import file exceeds 8 MiB limit")
+        return if import_path_ext(path) == "rayconfig" {
+            .Err(RAYCONFIG_TOO_LARGE_ISSUE)
+        } else {
+            .Err("import file exceeds 8 MiB limit")
+        }
     }
     let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
         std.sys.IoError { .. } => return .Err("could not open import file: $path")
@@ -154,8 +159,8 @@ priv fn ctl_import_load(req: std.json.Value) -> Result<(ImportFormat, MigrationB
     let (resolved, batch) = import_decode_bytes(raw.view_of(), path, fmt)
     if batch.issue.len() > 0 { return .Err(batch.issue) }
     if batch.items.len() == 0 && batch.rejected == 0 && (resolved is ImportFormat.Json | ImportFormat.Raycast | ImportFormat.Alfred) {
-        let is_zip = import_is_zip_magic(raw.view_of())
-        if !is_zip {
+        let is_container = import_is_zip_magic(raw.view_of()) || import_is_rayconfig_container(raw.view_of())
+        if !is_container {
             let text = (try std.bytes.to_str(raw.view_of())).ok() ?? ""
             let trimmed = std.text.trim(mig_strip_bom(text))
             if !mig_raw_container_ok(trimmed) || json_parse(trimmed) is .None {
@@ -335,7 +340,7 @@ priv fn ctl_import_live(
     }
     if !dry_run && (link_plan.ready > 0 || snip_plan.ready > 0) {
         if link_plan.ready > 0 {
-            st.catalog.quicklinks = merge_quicklinks_tsv(link_plan.after)
+            app_replace_quicklinks(mut st, host, merge_quicklinks_tsv(link_plan.after))
             if st.mode is ViewMode.Quicklinks { app_refilter_quicklinks(mut st, "") }
         }
         if snip_plan.ready > 0 {

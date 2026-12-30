@@ -89,6 +89,7 @@ settings to follow you, but read the diff before you commit, and know which rows
 | `H` | Global hotkeys: `mods`, **macOS virtual keycode**, label | macOS-specific, and `app:` paths inside are absolute |
 | `O` | Custom OpenCode server URL | Often private (a Tailscale host, for example) |
 | `I`, `J` | Clipboard-ignored app identifiers and text patterns | Machine-specific |
+| `FI` | Extra folders indexed for file search alongside home (`~/` or absolute, not disk roots) | Partly — `~/` paths are portable; absolute paths differ per machine |
 | `FG` | File-search ignore glob patterns (separate from Clipboard `J` rows) | Yes (unless anchored to an absolute path) |
 
 Notes:

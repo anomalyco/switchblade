@@ -239,8 +239,20 @@ test "other recurrence forms and pack_recur bit layout" {
 
     let draft = CalendarDraft { title: "x", year: 2027, month: 3, day: 15, hour: 9, minute: 0, duration_min: 60, recurrence: CalendarRecurrence.Weekly, weekday_mask: 0x3e }
     assert CalendarDraft.pack_recur(draft) == 2u64 | (0x3eu64 << 8)
-    let allday = CalendarDraft { title: "x", year: 2027, month: 3, day: 15, hour: 0, minute: 0, duration_min: 60, all_day: true }
+    let allday = CalendarDraft { title: "x", year: 2027, month: 3, day: 15, hour: 0, minute: 0, duration_min: 60, all_day: true, wall_clock_end: true }
     assert CalendarDraft.pack_recur(allday) == (1u64 << 16)
+
+    let range = cal_draft("Shift 2027-03-28 01:30-03:30")
+    assert range.wall_clock_end && range.duration_min == 120
+    assert CalendarDraft.pack_recur(range) == (1u64 << 17)
+    let weekly_range = cal_draft("Shift 2027-03-28 01:30-03:30 weekly")
+    assert weekly_range.wall_clock_end
+    assert CalendarDraft.pack_recur(weekly_range) == (2u64 | (1u64 << 8) | (1u64 << 17))
+    let fixed = cal_draft("Shift 2027-03-28 01:30 for 2h")
+    assert !fixed.wall_clock_end && fixed.duration_min == 120
+    assert CalendarDraft.pack_recur(fixed) == 0
+    let def = cal_draft("Shift 2027-03-28 01:30")
+    assert !def.wall_clock_end && CalendarDraft.pack_recur(def) == 0
 }
 
 test "weekday lists take commas and conjunctions but leave a trailing conjunction in the title" {
@@ -422,4 +434,32 @@ test "calendar root query strips only the leading trigger and keeps trigger-like
     let spans = CalSpans {}
     assert cal_parse_input(staged, now, 0, mut spans) is .Some(sd) && sd.title == "New Event Planning"
     assert staged[spans.title.start..spans.title.end] == "New Event Planning"
+}
+
+test "dotted a.m. and p.m. parse identically to am and pm" {
+    let now = cal_test_now()
+    let pairs = [
+        ("Meeting tomorrow at 3:00 p.m.", "Meeting tomorrow at 3:00 pm"),
+        ("Meeting tomorrow 3:00-5:00 p.m.", "Meeting tomorrow 3:00-5:00 pm"),
+        ("Meeting tomorrow 3:00 p.m. to 4:00 p.m.", "Meeting tomorrow 3:00 pm to 4:00 pm"),
+        ("Meeting tomorrow 3 to 5 p.m.", "Meeting tomorrow 3 to 5 pm"),
+        ("Meeting tomorrow 3:00 to 5:00 p.m.", "Meeting tomorrow 3:00 to 5:00 pm"),
+        ("Dinner tomorrow 7:30 P.M. for 2h", "Dinner tomorrow 7:30 PM for 2h"),
+        ("Meeting tomorrow 3 p.m.", "Meeting tomorrow 3 pm"),
+        ("Meeting tomorrow 3:00p.m.", "Meeting tomorrow 3:00pm"),
+        ("Meeting tomorrow at 12:15 a.m.", "Meeting tomorrow at 12:15 am"),
+        ("Standup tomorrow at 9:00 A.M.", "Standup tomorrow at 9:00 AM"),
+    ]
+    for (dotted, plain) in pairs {
+        let a = cal_draft(dotted)
+        let b = cal_draft(plain)
+        assert a.title == b.title && a.hour == b.hour && a.minute == b.minute && a.duration_min == b.duration_min
+    }
+    let raw = "Meeting tomorrow at 3:00 p.m."
+    let spans = CalSpans {}
+    assert cal_parse_input(raw, now, 0, mut spans) is .Some(d) && d.title == "Meeting" && d.hour == 15 && d.minute == 0
+    assert raw[spans.time.start..spans.time.end] == "3:00 p.m."
+
+    let h24 = cal_draft("Meeting tomorrow at 3:00")
+    assert h24.title == "Meeting" && h24.hour == 3 && h24.minute == 0
 }

@@ -41,12 +41,16 @@
 #include "compat/ui_inbox.h"
 #include "compat/ui_clips.h"
 #include "ui_win.h"
+#include "focus_win_core.h"
 #include "frame_pacing_win.h"
 
 // Optional desktop-host hooks (resolved via /alternatename so standalone libs/ui binaries link cleanly).
 uint32_t ui_win_icon_provider_present_default(void) { return 0u; }
 UiWinIconAtlas *ui_win_icon_atlas_create_default(void) { return NULL; }
 void ui_win_icon_atlas_destroy_default(UiWinIconAtlas *a) { (void)a; }
+void ui_win_icon_atlas_set_async_default(UiWinIconAtlas *a, uint64_t host, bool enabled) {
+    (void)a; (void)host; (void)enabled;
+}
 void ui_win_icon_atlas_begin_frame_default(UiWinIconAtlas *a) { (void)a; }
 bool ui_win_icon_atlas_lookup_default(
     UiWinIconAtlas *a, uint8_t base_kind, uint8_t weight,
@@ -62,6 +66,25 @@ const uint8_t *ui_win_icon_atlas_take_dirty_default(UiWinIconAtlas *a, bool forc
     (void)a; (void)force_all; (void)out_dim;
     return NULL;
 }
+const uint8_t *ui_win_icon_atlas_take_dirty_rect_default(
+    UiWinIconAtlas *a, bool force_all, uint32_t *out_dim,
+    uint32_t *out_x, uint32_t *out_y, uint32_t *out_w, uint32_t *out_h,
+    bool *out_full
+) {
+    if (out_x) *out_x = 0u;
+    if (out_y) *out_y = 0u;
+    if (out_w) *out_w = 0u;
+    if (out_h) *out_h = 0u;
+    if (out_full) *out_full = false;
+    uint32_t dim = 0u;
+    const uint8_t *px = blood_win_icon_atlas_take_dirty(a, force_all, &dim);
+    if (out_dim) *out_dim = dim;
+    if (!px || dim == 0u) return NULL;
+    if (out_w) *out_w = dim;
+    if (out_h) *out_h = dim;
+    if (out_full) *out_full = true;
+    return px;
+}
 void ui_win_icon_atlas_evict_default(UiWinIconAtlas *a, const uint8_t *key, uint32_t key_len) {
     (void)a; (void)key; (void)key_len;
 }
@@ -70,9 +93,11 @@ void ui_win_on_appearance_change_default(uint64_t host) { (void)host; }
 #pragma comment(linker, "/alternatename:blood_win_icon_provider_present=ui_win_icon_provider_present_default")
 #pragma comment(linker, "/alternatename:blood_win_icon_atlas_create=ui_win_icon_atlas_create_default")
 #pragma comment(linker, "/alternatename:blood_win_icon_atlas_destroy=ui_win_icon_atlas_destroy_default")
+#pragma comment(linker, "/alternatename:blood_win_icon_atlas_set_async=ui_win_icon_atlas_set_async_default")
 #pragma comment(linker, "/alternatename:blood_win_icon_atlas_begin_frame=ui_win_icon_atlas_begin_frame_default")
 #pragma comment(linker, "/alternatename:blood_win_icon_atlas_lookup=ui_win_icon_atlas_lookup_default")
 #pragma comment(linker, "/alternatename:blood_win_icon_atlas_take_dirty=ui_win_icon_atlas_take_dirty_default")
+#pragma comment(linker, "/alternatename:blood_win_icon_atlas_take_dirty_rect=ui_win_icon_atlas_take_dirty_rect_default")
 #pragma comment(linker, "/alternatename:blood_win_icon_atlas_evict=ui_win_icon_atlas_evict_default")
 #pragma comment(linker, "/alternatename:blood_win_on_appearance_change=ui_win_on_appearance_change_default")
 
@@ -1889,6 +1914,45 @@ static inline bool win_shell_alive(WinShell *s) {
         && (s->headless || s->hwnd != NULL);
 }
 
+static_assert(WA_INACTIVE == 0 && WA_ACTIVE == 1 && WA_CLICKACTIVE == 2,
+              "Win32 WA_* values must match focus_win_core.h");
+
+static HWND win_shell_thread_focus(const WinShell *s) {
+    if (!s || !s->hwnd || s->owner_tid == 0u) return NULL;
+    if (s->owner_tid == GetCurrentThreadId()) return GetFocus();
+    GUITHREADINFO gti;
+    memset(&gti, 0, sizeof(gti));
+    gti.cbSize = (DWORD)sizeof(gti);
+    return GetGUIThreadInfo(s->owner_tid, &gti) ? gti.hwndFocus : NULL;
+}
+
+static void win_ensure_hwnd_focus(HWND hwnd, DWORD owner_tid, bool non_activating, bool hidden) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    if (owner_tid == 0u || owner_tid != GetCurrentThreadId()) return;
+    HWND active = GetActiveWindow();
+    UiWinFocusState st = {
+        .on_owner_thread = true,
+        .non_activating = non_activating,
+        .hidden = hidden,
+        .visible = IsWindowVisible(hwnd) != FALSE,
+        .minimized = IsIconic(hwnd) != FALSE,
+        .enabled = IsWindowEnabled(hwnd) != FALSE,
+        .is_foreground = (GetForegroundWindow() == hwnd),
+        .other_thread_window_active = (active != NULL && active != hwnd),
+        .has_focus = (GetFocus() == hwnd),
+    };
+    if (!ui_win_should_claim_focus(st)) return;
+    if (active == NULL) (void)SetActiveWindow(hwnd);
+    if (IsWindow(hwnd) && GetForegroundWindow() == hwnd && GetFocus() != hwnd) {
+        (void)SetFocus(hwnd);
+    }
+}
+
+static void win_ensure_shell_focus(WinShell *s) {
+    if (!win_shell_alive(s) || s->headless) return;
+    win_ensure_hwnd_focus(s->hwnd, s->owner_tid, win_shell_non_activating(s), s->hidden);
+}
+
 static void win_fullscreen_toggle_cleanup(WinShell **sp) {
     if (!sp || !*sp) return;
     WinShell *s = *sp;
@@ -2491,6 +2555,10 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
 
         case WM_ACTIVATE: {
+            bool want_focus = false;
+            DWORD owner_tid = s->owner_tid;
+            bool non_act = win_shell_non_activating(s);
+            bool hidden = s->hidden;
             if (LOWORD(wp) == WA_INACTIVE) {
                 win_set_active_state(s, false, true);
                 HWND other = (HWND)lp;
@@ -2511,7 +2579,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                         }
                     }
                 }
-                if (!same_pid && !is_ime && (s->focused || (s->is_panel && !s->hidden && !win_shell_non_activating(s)))) {
+                if (!same_pid && !is_ime && (s->focused || (s->is_panel && !s->hidden && !non_act))) {
                     uint64_t ts = mono_ns();
                     s->focused = false;
                     maybe_push_mods(s, 0u, ts);
@@ -2522,8 +2590,23 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 // followed by thread-local WM_ACTIVATE(WA_ACTIVE) while another window is foreground.
                 bool active = (GetForegroundWindow() == hwnd) || s->win_active;
                 win_set_active_state(s, active, true);
+                want_focus = ui_win_wm_activate_wants_focus((uint16_t)LOWORD(wp), (uint16_t)HIWORD(wp));
             }
-            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
+            LRESULT r = def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
+            if (want_focus) win_ensure_hwnd_focus(hwnd, owner_tid, non_act, hidden);
+            return r;
+        }
+
+        case WM_ACTIVATEAPP: {
+            bool want_focus = (wp != FALSE);
+            DWORD owner_tid = s->owner_tid;
+            bool non_act = win_shell_non_activating(s);
+            bool hidden = s->hidden;
+            LRESULT r = def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
+            // Promoting an already thread-active window to foreground sends WM_ACTIVATEAPP without
+            // resending WM_ACTIVATE, so DefWindowProcW does not call SetFocus again.
+            if (want_focus) win_ensure_hwnd_focus(hwnd, owner_tid, non_act, hidden);
+            return r;
         }
 
         case WM_SETFOCUS:
@@ -2591,6 +2674,10 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
         // Primary button only until the host event wire carries button identity (matches macOS/X11/Wayland).
         case WM_LBUTTONDOWN: {
+            if (!win_shell_non_activating(s)) {
+                win_ensure_shell_focus(s);
+                if (!win_shell_alive(s)) return 0;
+            }
             s->lbutton_down = true;
             SetCapture(hwnd);
             float es = effective_scale(s);
@@ -4121,6 +4208,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
         UpdateWindow(pub_s->hwnd);
         if (!win_shell_alive(pub_s)) return 0uLL;
         if (pub_s->cloaked && !non_act) pub_s->pending_activate = true;
+        else if (!non_act) win_ensure_shell_focus(pub_s);
     }
 
     return handle;
@@ -4343,6 +4431,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
             s->pending_activate = true;
         } else {
             (void)SetForegroundWindow(s->hwnd);
+            win_ensure_shell_focus(s);
         }
     }
     return 1uLL;
@@ -5142,6 +5231,7 @@ static void win_lower_icons_atlas(
         s->icon_atlas_uploaded = false;
         if (!s->icon_atlas) return;
     }
+    blood_win_icon_atlas_set_async(s->icon_atlas, s->self_handle, !s->headless && s->self_handle != 0uLL);
     blood_win_icon_atlas_begin_frame(s->icon_atlas);
     float sc = effective_scale(s);
     if (!(sc > 0.25f && isfinite(sc))) sc = 1.0f;
@@ -5241,17 +5331,29 @@ static void win_lower_icons_atlas(
         };
     }
 
-    uint64_t dev_gen = ui_gpu_device_removed_count(s->gpu);
-    bool force_upload = !s->icon_atlas_uploaded || (dev_gen != s->icon_atlas_dev_gen);
-    uint32_t dim = 0u;
-    const uint8_t *px = blood_win_icon_atlas_take_dirty(s->icon_atlas, force_upload && img_out > 0u, &dim);
-    if (px && dim > 0u) {
-        if (ui_gpu_upload_external_pixels(
-                s->gpu, UI_WIN_ICON_ATLAS_SLOT, px,
-                (uint64_t)dim * (uint64_t)dim * 4uLL,
-                dim, dim, dim * 4u, PixelOrder_Rgba8)) {
-            s->icon_atlas_uploaded = true;
-            s->icon_atlas_dev_gen = dev_gen;
+    if (img_out > 0u) {
+        uint64_t dev_gen = ui_gpu_device_removed_count(s->gpu);
+        bool force_upload = !s->icon_atlas_uploaded || (dev_gen != s->icon_atlas_dev_gen);
+        uint32_t dim = 0u, dx = 0u, dy = 0u, dw = 0u, dh = 0u;
+        bool full = false;
+        const uint8_t *px = blood_win_icon_atlas_take_dirty_rect(
+            s->icon_atlas, force_upload, &dim, &dx, &dy, &dw, &dh, &full);
+        if (px && dim > 0u && dw > 0u && dh > 0u) {
+            uint32_t rx = (force_upload || full) ? 0u : dx;
+            uint32_t ry = (force_upload || full) ? 0u : dy;
+            uint32_t rw = (force_upload || full) ? dim : dw;
+            uint32_t rh = (force_upload || full) ? dim : dh;
+            if (ui_gpu_upload_external_pixels_rect(
+                    s->gpu, UI_WIN_ICON_ATLAS_SLOT, px,
+                    (uint64_t)dim * (uint64_t)dim * 4uLL,
+                    dim, dim, dim * 4u, PixelOrder_Rgba8,
+                    rx, ry, rw, rh)) {
+                s->icon_atlas_uploaded = true;
+                s->icon_atlas_dev_gen = dev_gen;
+            } else {
+                // Force a full re-upload on the next frame so the consumed dirty rect is not lost.
+                s->icon_atlas_uploaded = false;
+            }
         }
     }
 
@@ -5956,7 +6058,8 @@ uint64_t blood_ui_present_frame(
                 s->pending_activate = false;
                 if (!win_shell_non_activating(s) && win_shell_alive(s)) {
                     (void)SetForegroundWindow(s->hwnd);
-                    if (s->unified_toolbar && !s->win_active && win_shell_alive(s)) {
+                    win_ensure_shell_focus(s);
+                    if (win_shell_alive(s) && s->unified_toolbar && !s->win_active) {
                         win_redraw_caption(s);
                     }
                 }
@@ -6141,6 +6244,14 @@ static ptrdiff_t reserve_hotkey_slot(WinShell *s) {
 uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) {
     BORROW_SHELL(s, host);
     if (!s || id == 0uLL || id > 0xBFFFuLL || key_code >= 128uLL || vk_for_keycode[key_code] == 0u) return 0uLL;
+    UINT fs = MOD_NOREPEAT;
+    if ((mods & UI_MOD_CMD) != 0uLL)   fs |= MOD_CONTROL;
+    if ((mods & UI_MOD_SHIFT) != 0uLL) fs |= MOD_SHIFT;
+    if ((mods & UI_MOD_OPT) != 0uLL)   fs |= MOD_ALT;
+    if ((mods & UI_MOD_CTRL) != 0uLL)  fs |= MOD_WIN;
+    UINT vk = (UINT)vk_for_keycode[key_code];
+    // Windows reserves bare F12 for the debugger at all times; refuse before unregistering the prior slot.
+    if (vk == VK_F12 && fs == MOD_NOREPEAT) return 0uLL;
     bool had_prev = false;
     UINT prev_fs = 0u;
     UINT prev_vk = 0u;
@@ -6155,12 +6266,6 @@ uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code,
     (void)unregister_hotkey_locked_slot(s, (uint32_t)id);
     ptrdiff_t free_i = reserve_hotkey_slot(s);
     if (free_i < 0) return 0uLL;
-    UINT fs = MOD_NOREPEAT;
-    if ((mods & UI_MOD_CMD) != 0uLL)   fs |= MOD_CONTROL;
-    if ((mods & UI_MOD_SHIFT) != 0uLL) fs |= MOD_SHIFT;
-    if ((mods & UI_MOD_OPT) != 0uLL)   fs |= MOD_ALT;
-    if ((mods & UI_MOD_CTRL) != 0uLL)  fs |= MOD_WIN;
-    UINT vk = (UINT)vk_for_keycode[key_code];
     if (!s->headless && s->hwnd) {
         if (!RegisterHotKey(s->hwnd, (int)id, fs, vk)) {
             if (had_prev && prev_vk != 0u && RegisterHotKey(s->hwnd, (int)id, prev_fs, prev_vk)) {
@@ -6287,7 +6392,9 @@ uint64_t blood_ui_panel_has_key_focus(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s) return 0uLL;
     if (s->headless || !s->is_panel || s->hidden || !s->hwnd) return 1uLL;
-    return (GetForegroundWindow() == s->hwnd) ? 1uLL : 0uLL;
+    HWND fg = GetForegroundWindow();
+    HWND focus = win_shell_thread_focus(s);
+    return ui_win_has_key_focus((uintptr_t)s->hwnd, (uintptr_t)fg, (uintptr_t)focus) ? 1uLL : 0uLL;
 }
 
 // 33. blood_ui_panel_origin

@@ -297,6 +297,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_CONTACTS_READY", code: MENU_CONTACTS_READY },
             AbiCode { name: "SWITCHBLADE_MENU_APPEARANCE_CHANGED", code: MENU_APPEARANCE_CHANGED },
             AbiCode { name: "SWITCHBLADE_MENU_AUDIO_READY", code: MENU_AUDIO_READY },
+            AbiCode { name: "SWITCHBLADE_MENU_HOTKEY_STATUS", code: MENU_HOTKEY_STATUS },
             AbiCode { name: "SWITCHBLADE_MENU_STORAGE_READY", code: MENU_STORAGE_READY },
             AbiCode { name: "SWITCHBLADE_MENU_PASTE_DISPATCHED", code: MENU_PASTE_DISPATCHED },
             AbiCode { name: "SWITCHBLADE_MENU_PASTE_PARTIAL", code: MENU_PASTE_PARTIAL },
@@ -354,7 +355,7 @@ test "switchblade_abi.h declares every switchblade_mac symbol the DesktopHost se
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert ops.len() == 177
+        assert ops.len() == 179
         for op in ops { assert abi.contains(" ${op.symbol}(") }
     }
 }
@@ -370,7 +371,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let desktop_m: str = abi_read_host_mac("desktop", true)?
         let c_ops: Vec<AbiSignature> = abi_c_signatures(abi, "switchblade_mac_")
         let blood_ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert blood_ops.len() == 177
+        assert blood_ops.len() == 179
         assert std.text.count(host, "= \"switchblade_mac_") == blood_ops.len()
         assert c_ops.len() == blood_ops.len()
         for i in 0..blood_ops.len() {
@@ -403,6 +404,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_snippets_apply",
             "switchblade_mac_set_summon_keys",
             "switchblade_mac_set_hotkey_recorder",
+            "switchblade_mac_read_summon_hotkey",
             "switchblade_mac_set_cmd_tab_switcher",
             "switchblade_mac_windows_request",
             "switchblade_mac_windows_read",
@@ -464,6 +466,9 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let win_clip: str = std.sys.Fs.read_text("libs/switchblade_host/win/clip_win.c")?
         assert lin_clip.contains(" switchblade_mac_read_clipboard_for_paste(") && lin_clip.contains(" switchblade_mac_ax_paste_back_file(")
         assert win_clip.contains(" switchblade_mac_read_clipboard_for_paste(") && win_clip.contains(" switchblade_mac_ax_paste_back_file(")
+        let lin_bm: str = std.sys.Fs.read_text("libs/gui2/linux/bookmarks_linux.c")?
+        let win_bm: str = std.sys.Fs.read_text("libs/switchblade_host/win/bookmarks_win.c")?
+        assert lin_bm.contains(" switchblade_mac_firefox_bookmarks_read(") && win_bm.contains(" switchblade_mac_firefox_bookmarks_read(")
         for ui_sym in [
             "blood_ui_present_frame",
             "blood_ui_poll",
@@ -539,6 +544,7 @@ test "every Menu event code maps to its HostMenuEvent" {
     assert host_menu_event(ui.HostEvent { a: MENU_CONTACTS_READY, ..ev }) == HostMenuEvent.ContactsReady
     assert host_menu_event(ui.HostEvent { a: MENU_STORAGE_READY, ..ev }) == HostMenuEvent.StorageReady
     assert host_menu_event(ui.HostEvent { a: MENU_AUDIO_READY, ..ev }) == HostMenuEvent.AudioReady
+    assert host_menu_event(ui.HostEvent { a: MENU_HOTKEY_STATUS, ..ev }) == HostMenuEvent.HotkeyStatus
     assert host_menu_event(ui.HostEvent { a: MENU_MEDIA_READY, ..ev }) == HostMenuEvent.MediaReady
     assert host_menu_event(ui.HostEvent { a: MENU_APPS_READY, ..ev }) == HostMenuEvent.AppsReady
     assert host_menu_event(ui.HostEvent { a: MENU_SYSTEM_WAKE, ..ev }) == HostMenuEvent.SystemWake
@@ -653,15 +659,15 @@ test "Linux shell emits the AppKit/ui key codes that ui_helpers.blood decodes" {
         for needle in [
             "if (sym == XKB_KEY_BackSpace) return 127;",
             "if (sym == XKB_KEY_space) return 32;",
-            "if (sym == XKB_KEY_Up) return 0xF700;",
-            "if (sym == XKB_KEY_Down) return 0xF701;",
-            "if (sym == XKB_KEY_Left) return 0xF702;",
-            "if (sym == XKB_KEY_Right) return 0xF703;",
-            "if (sym == XKB_KEY_Delete) return 0xF728;",
-            "if (sym == XKB_KEY_Home) return 0xF729;",
-            "if (sym == XKB_KEY_End) return 0xF72B;",
-            "if (sym == XKB_KEY_Page_Up) return 0xF72C;",
-            "if (sym == XKB_KEY_Page_Down) return 0xF72D;",
+            "if (sym == XKB_KEY_Up || sym == XKB_KEY_KP_Up) return 0xF700;",
+            "if (sym == XKB_KEY_Down || sym == XKB_KEY_KP_Down) return 0xF701;",
+            "if (sym == XKB_KEY_Left || sym == XKB_KEY_KP_Left) return 0xF702;",
+            "if (sym == XKB_KEY_Right || sym == XKB_KEY_KP_Right) return 0xF703;",
+            "if (sym == XKB_KEY_Delete || sym == XKB_KEY_KP_Delete) return 0xF728;",
+            "if (sym == XKB_KEY_Home || sym == XKB_KEY_KP_Home) return 0xF729;",
+            "if (sym == XKB_KEY_End || sym == XKB_KEY_KP_End) return 0xF72B;",
+            "if (sym == XKB_KEY_Page_Up || sym == XKB_KEY_KP_Page_Up) return 0xF72C;",
+            "if (sym == XKB_KEY_Page_Down || sym == XKB_KEY_KP_Page_Down) return 0xF72D;",
             "sym >= XKB_KEY_F1 && sym <= XKB_KEY_F20)",
             ".kind = GUI2_EV_KEY",
         ] {

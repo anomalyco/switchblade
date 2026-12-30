@@ -58,9 +58,9 @@ keywords can expand automatically. You can still find every snippet by name.
 | Search Screenshots | Built in (macOS; includes **Move to Trash**, `⌘⌫`) | Nothing to migrate |
 | Emoji picker | Built in: `⌘⇧E` | Nothing to migrate |
 | Calculator / conversions | Built into Root search | Nothing to migrate |
-| Window management | Built in (macOS; Linux on X11, Hyprland or sway) | Rebind its hotkeys |
+| Window management | Built in (macOS, Windows; Linux on X11, Hyprland or sway) | Rebind its hotkeys |
 | Reset window position | **Reset Switchblade Window Position** | Nothing to migrate |
-| Translate, System Monitor, Contacts, Search Menu Items, Bluetooth | Built in (the last three on macOS) | Nothing to migrate |
+| Translate, System Monitor, Contacts, Search Menu Items, Bluetooth | Built in (the last three on macOS, Windows; on Windows, Bluetooth shows paired devices and battery only, with no connect or disconnect) | Nothing to migrate |
 | Cloud Sync | Dotfiles | See [SYNC.md](SYNC.md) |
 | Store extensions | No equivalent | Rebuild as a Script Command, extension pack, or WebAssembly plugin, or keep Raycast for it |
 
@@ -315,9 +315,9 @@ Scanner rules, so flatten accordingly:
 | `@raycast.mode compact` | Default; toasts the first output line |
 | `@raycast.mode inline` | Same as `compact` |
 | `@raycast.mode silent` | Speaks only on failure |
-| `@raycast.mode fullOutput` | Copies all stdout to the clipboard |
-| `@raycast.argument1` | Prompts for one argument, passed as `$1` and `$SWITCHBLADE_ARG` (JSON `{"placeholder":"…"}` or plain text) |
-| `@raycast.argument2`, `argument3`, dropdowns | Ignored — flag multi-argument scripts |
+| `@raycast.mode fullOutput` | Opens a scrollable monospaced output view (copy with `⌘C` / `Ctrl+C`, close with `Esc`); does not overwrite the clipboard |
+| `@raycast.argument1`..`argument3` | Prompts for up to three `text` or masked `password` arguments (supports `placeholder`, `optional`, `percentEncoded`, or plain text), passed directly as `$1`..`$3` (`$1` also in `$SWITCHBLADE_ARG`) |
+| Dropdown arguments | Ignored |
 | `@raycast.icon` / `@switchblade.icon` (and `iconDark`) | SF Symbol name or local image file path (relative to the script, `~`, or absolute): `png`, `jpg`, `jpeg`, `webp`, `gif`, plus `ico` on macOS/Windows and `icns` on macOS. Remote URLs are rejected; emoji and `.svg` fall back to `terminal.fill` |
 
 Switchblade adds two headers of its own:
@@ -431,8 +431,9 @@ A	sig	snip:;sig
   **Hyperkey** with Shift to keep pressing them with one key.
 - Hotkeys target `app:`, `cmd:`, `snip:`, `script:` and `ext:` only. Not quicklinks, panes or files.
   A hotkey on a command of a pack switched off in Settings › Extensions stays unregistered.
-- macOS: up to 64 custom chords. On Linux, the built-in Summon Hotkey uses X11 or the Wayland
-  `GlobalShortcuts` portal (`Alt+Space` by default); when the portal is unavailable, bind a
+- macOS: up to 64 custom chords. On Linux, the built-in Summon Hotkey uses X11 or a Wayland
+  `GlobalShortcuts` portal that assigns keys (`Alt+Space` by default); on Hyprland (whose portal
+  does not assign keys) or when the portal is unavailable, bind a
   compositor shortcut to `switchblade --toggle` (summon), or bind custom chords to
   `switchblade ctl run "<target>"` when the target is a built-in
   command (`cmd:clipboard`, `cmd:processes`, or its title, "Clipboard"), an extension command

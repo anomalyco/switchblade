@@ -21,6 +21,8 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.Hyperkey => (UiRole.Row, snap.hyperkey.clone(), Option<bool>.None),
         SettingRow.HotkeyToggleVisibility => (UiRole.Switch, "", Option<bool>.Some(snap.hotkey_toggle_visibility)),
         SettingRow.WindowGaps => (UiRole.Row, snap.window_gaps.clone(), Option<bool>.None),
+        SettingRow.AlmostMaximizeSize => (UiRole.Row, snap.almost_maximize_size.clone(), Option<bool>.None),
+        SettingRow.WindowCycling => (UiRole.Row, snap.window_cycling.clone(), Option<bool>.None),
         SettingRow.Applications => (UiRole.Row, apps_hidden_label(snap.hidden_apps_n), Option<bool>.None),
         SettingRow.Aliases => (UiRole.Row, aliases_count_label(snap.aliases_n), Option<bool>.None),
         SettingRow.FallbackCommands => (UiRole.Row, snap.fallbacks_label.clone(), Option<bool>.None),
@@ -41,8 +43,10 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.LinkPreviews => (UiRole.Switch, "", Option<bool>.Some(snap.link_previews)),
         SettingRow.ClipInSearch => (UiRole.Switch, "", Option<bool>.Some(snap.clip_in_search)),
         SettingRow.FilesInSearch => (UiRole.Switch, "", Option<bool>.Some(snap.files_in_search)),
+        SettingRow.FileIncludeFolders => (UiRole.Row, settings_included_folders_label(snap.file_include_folders_n), Option<bool>.None),
         SettingRow.FileIgnorePatterns => (UiRole.Row, settings_ignored_patterns_label(snap.file_ignore_patterns_n), Option<bool>.None),
         SettingRow.DefaultCurrency => (UiRole.Row, snap.default_currency.clone(), Option<bool>.None),
+        SettingRow.EmojiSkinTone => (UiRole.Row, snap.emoji_skin_tone.label(), Option<bool>.None),
         SettingRow.ExtensionsFolder => (UiRole.Row, EXTENSIONS_FOLDER_LABEL, Option<bool>.None),
         SettingRow.OpenCodeUrl => (UiRole.Row, snap.opencode_url_label.clone(), Option<bool>.None),
         SettingRow.OpenCodePassword => (UiRole.Row, oc_password_state_label(snap.opencode_password_set), Option<bool>.None),
@@ -59,7 +63,6 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.LabsExpandMotion => (UiRole.Row, if snap.labs_expand_spring { "Spring" } else { "Instant" }, Option<bool>.None),
         SettingRow.LabsHideRowTypes => (UiRole.Switch, "", Option<bool>.Some(snap.labs_hide_row_types)),
         SettingRow.LabsInlineGhost => (UiRole.Switch, "", Option<bool>.Some(snap.labs_inline_ghost)),
-        SettingRow.LabsGifMode => (UiRole.Switch, "", Option<bool>.Some(snap.labs_gif_mode)),
     }
 }
 
@@ -68,9 +71,10 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
 priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool, hover: Option<u64>, mut els: Vec<UiElement>) {
     match page {
         SettingsPage.None => ()
-        SettingsPage.IgnoredApps { draft, note, items, scroll, .. } | SettingsPage.IgnoredPatterns { draft, note, items, scroll, .. } | SettingsPage.FileIgnorePatterns { draft, note, items, scroll, .. } => {
+        SettingsPage.IgnoredApps { draft, note, items, scroll, .. } | SettingsPage.IgnoredPatterns { draft, note, items, scroll, .. } | SettingsPage.FileIncludeFolders { draft, note, items, scroll, .. } | SettingsPage.FileIgnorePatterns { draft, note, items, scroll, .. } => {
             let (start, shown) = slot_list_window(ignored_list_viewport(items.len()), scroll)
-            els.push(UiElement { ref_id: "settings:ignored:input", role: UiRole.SearchBox, label: if page is SettingsPage.IgnoredApps { .. } { "Bundle ID" } else { "Pattern" }, subtitle: note.clone(), value: draft.clone(), rect: settings_page_input_rect() })
+            let input_label = if page is SettingsPage.IgnoredApps { .. } { "Bundle ID" } else if page is SettingsPage.FileIncludeFolders { .. } { "Folder path" } else { "Pattern" }
+            els.push(UiElement { ref_id: "settings:ignored:input", role: UiRole.SearchBox, label: input_label, subtitle: note.clone(), value: draft.clone(), rect: settings_page_input_rect() })
             for ii: u64 in 0..shown {
                 els.push(UiElement { ref_id: "settings:ignored:remove:$ii", role: UiRole.Button, label: items[start + ii].clone(), rect: settings_ignored_remove_rect(ii) })
             }
@@ -162,7 +166,13 @@ priv fn ui_lv_row_rect(lv: ListViewport, scroll_y: f32, idx: u64, w: f32) -> ui.
 
 
 priv fn ui_mode_scroll_metrics(st: LauncherState) -> (f32, f32, ui.Rect, ui.Rect) needs { TextMeasure } {
-    if weather_scene_enabled(st) {
+    if script_output_open(st) {
+        let r = ui.Rect.new(0.0, SCRIPT_OUT_TOP, PANEL_W, script_output_viewport_h())
+        (st.overlay.script_out.scroll_y, script_output_max_scroll(st.overlay.script_out), r, r)
+    } else if whats_new_open(st) {
+        let r = whats_new_pane_rect()
+        (st.overlay.whats_new.scroll_y, whats_new_max_scroll(st.overlay.whats_new), r, r)
+    } else if weather_scene_enabled(st) {
         let r = ui.Rect.new(0.0, HEADER_H, PANEL_W, PANEL_H - HEADER_H - FOOTER_H)
         (0.0, 0.0, r, r)
     } else if st.mode is ViewMode.Timers {
@@ -242,17 +252,16 @@ priv fn ui_emit_mode_elements(
                     return ()
                 }
             }
-            let wn = st.live.root_widgets.len()
+            let wn = if focused_compact(st) { 0 } else { st.live.root_widgets.len() }
             let wide_first = root_widgets_wide_first(st.live.root_widgets)
             for wi: u64 in 0..wn {
                 let aw = st.live.root_widgets[wi]
-                let slug = widget_kind_slug(aw.kind)
                 let card_r = root_widget_card_rect(wi, wn, wide_first, root_widget_y(st.scroll_y))
                 let redact_w = redact_clip && (aw.kind is WidgetKind.Clipboard || aw.kind is WidgetKind.Schedule || aw.kind is WidgetKind.OpenCode)
                 let wref = "widget:$wi"
                 els.push(UiElement {
                     ref_id: wref.clone(),
-                    uri_key: "widget:$slug",
+                    uri_key: widget_active_uri(aw),
                     role: UiRole.Widget,
                     label: if redact_w { REDACTED_CLIP } else { aw.title.clone() },
                     subtitle: if redact_w { REDACTED_CLIP } else { aw.detail.clone() },
@@ -276,13 +285,17 @@ priv fn ui_emit_mode_elements(
                     })
                 }
             }
+            if screenshots_is_grid(st) {
+                ui_emit_screenshot_tiles(st, crisp_vp, vs.hover_row, mut els)
+                return ()
+            }
             let lv = root_viewport(st)
             ui_emit_sections(lv, st.scroll_y, mut els)
             let row_n = std.num.min(lv.count, st.rows.len())
             for i: u64 in 0..row_n {
                 let r = st.rows[i]
                 let rect = ui_lv_row_rect(lv, st.scroll_y, i, ROW_PILL_W)
-                let redact_r = redact_clip && (r.kind is DisplayRowKind.Clipboard || r.kind is DisplayRowKind.Contact || r.kind is DisplayRowKind.Snippet || r.kind is DisplayRowKind.OpenCodeSession || (r.sensitive && !(r.kind is DisplayRowKind.Extension)) || row_transform_pastes(r))
+                let redact_r = redact_clip && (r.kind is DisplayRowKind.Clipboard || r.kind is DisplayRowKind.Contact || r.kind is DisplayRowKind.Bookmark || r.kind is DisplayRowKind.Snippet || r.kind is DisplayRowKind.OpenCodeSession || (r.sensitive && !(r.kind is DisplayRowKind.Extension)) || row_transform_pastes(r))
                 let mask = if r.kind is DisplayRowKind.Contact { REDACTED_CONTACT } else { REDACTED_CLIP }
                 let lbl = if redact_r { mask } else { r.title.clone() }
                 let sub = if redact_r {
@@ -742,10 +755,10 @@ priv fn ui_emit_mode_elements(
             let lv = widgets_list_viewport(count)
             for i: u64 in 0..count {
                 let slot = widget_display_row(st, i)
-                let rect = ui_lv_row_rect(lv, 0.0, i, ROW_PILL_W)
+                let rect = ui_lv_row_rect(lv, st.scroll_y, i, ROW_PILL_W)
                 let draft = st.query.len() > 0
                 els.push(UiElement.list_row(i, slot.title, rect, crisp_vp, i == st.selected, vs.hover_row,
-                    uri_key: if draft { "widget:follow" } else { "widget:${widget_kind_slug(slot.kind)}" },
+                    uri_key: slot.uri_key,
                     role: if draft { UiRole.Row } else { UiRole.Switch }, subtitle: slot.desc,
                     checked: if draft { Option<bool>.None } else { Option<bool>.Some(slot.enabled) }))
             }

@@ -1580,6 +1580,12 @@ static void shell_push_pointer_move(MacShell *s, NSPoint win_pt, uint64_t ts) {
     (void)point;
     return NSNotFound;
 }
+
+- (NSInteger)windowLevel {
+    // InputMethodKit defaults candidate panels to NSFloatingWindowLevel unless a client in a
+    // higher window (such as the NSStatusWindowLevel launcher panel) reports its own level.
+    return self.window ? self.window.level : NSNormalWindowLevel;
+}
 @end
 
 static void fan_out_quit(void) {
@@ -2994,6 +3000,7 @@ static uint64_t blood_ui_poll_impl(
                         tl_live_poll.in_appkit_send = false;
                     } else if (t == NSEventTypeKeyDown) {
                         uint32_t mods = translate_mods(e.modifierFlags);
+                        uint32_t ev_mods = ui_key_event_mods(e);
                         int32_t named = named_key_code(e.keyCode);
                         int32_t hw_kc = (int32_t)e.keyCode;
                         // A Cmd chord the menu bar owns (Quit, Enter Full Screen) runs there and nowhere else.
@@ -3042,7 +3049,7 @@ static uint64_t blood_ui_poll_impl(
                             // closed during dispatch, or handled by its menu item or NSTextInputClient IME
                             handled_key = true;
                         } else if (named != 0) {
-                            inbox_push(dst, (HostEvent){ .kind = 7u, .mods = mods, .a = named, .b = hw_kc, .t_ns = ts });
+                            inbox_push(dst, (HostEvent){ .kind = 7u, .mods = ev_mods, .a = named, .b = hw_kc, .t_ns = ts });
                             handled_key = true;
                         } else if ((mods & (1u | 4u | 8u)) != 0) {
                             // Cmd, Option, or Ctrl chords name the unshifted base key, lowercase, so
@@ -3057,7 +3064,7 @@ static uint64_t blood_ui_poll_impl(
                             uint32_t ch = first_scalar(base.length ? base : e.charactersIgnoringModifiers);
                             ch = ui_resolve_shortcut_scalar_current(ch, mods, e.keyCode);
                             if (ch >= 32u && ch < 0xF700u) {
-                                inbox_push(dst, (HostEvent){ .kind = 7u, .mods = mods, .a = (int32_t)ch, .b = hw_kc, .t_ns = ts });
+                                inbox_push(dst, (HostEvent){ .kind = 7u, .mods = ev_mods, .a = (int32_t)ch, .b = hw_kc, .t_ns = ts });
                                 handled_key = true;
                             }
                         } else {
@@ -3072,7 +3079,7 @@ static uint64_t blood_ui_poll_impl(
                                 uint32_t raw = first_scalar(e.charactersIgnoringModifiers);
                                 if (raw >= 'A' && raw <= 'Z') raw += 32u;
                                 if (raw >= 32u && raw != 127u && raw < 0xF700u) {
-                                    inbox_push(dst, (HostEvent){ .kind = 7u, .mods = mods, .a = (int32_t)raw, .b = hw_kc, .t_ns = ts });
+                                    inbox_push(dst, (HostEvent){ .kind = 7u, .mods = ev_mods, .a = (int32_t)raw, .b = hw_kc, .t_ns = ts });
                                     handled_key = true;
                                 }
                             }
@@ -3611,7 +3618,7 @@ uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, uint6
         NSScreen *target = nil;
         NSArray<NSScreen *> *screens = [NSScreen screens];
         for (NSScreen *scr in screens) {
-            if (NSPointInRect(mouse, scr.frame)) {
+            if (NSMouseInRect(mouse, scr.frame, NO)) {
                 target = scr;
                 break;
             }
@@ -3796,7 +3803,7 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
             NSPoint mouse = [NSEvent mouseLocation];
             NSScreen *target = s->window.screen ?: [NSScreen mainScreen];
             for (NSScreen *scr in [NSScreen screens]) {
-                if (NSPointInRect(mouse, scr.frame)) {
+                if (NSMouseInRect(mouse, scr.frame, NO)) {
                     target = scr;
                     break;
                 }
@@ -3963,8 +3970,12 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
     if (!s || !cursor || count == 0u) return 0u;
     UiImeCursor next = cursor[0];
     bool deactivated = false;
+    bool moved_while_marked = false;
     pthread_mutex_lock(&s->mu);
     deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
+    moved_while_marked = (next.active != 0u && s->ime_preedit_len > 0u &&
+        (s->ime_cursor.x != next.x || s->ime_cursor.y != next.y ||
+         s->ime_cursor.w != next.w || s->ime_cursor.h != next.h));
     s->ime_cursor = next;
     if (next.active == 0u) {
         s->ime_preedit_len = 0u;
@@ -3974,9 +3985,10 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
         s->ime_had_preedit = false;
     }
     pthread_mutex_unlock(&s->mu);
-    if (deactivated && !s->headless && s->metal_view) {
+    if (!s->headless && s->metal_view && (deactivated || moved_while_marked)) {
         @autoreleasepool {
-            [s->metal_view.inputContext discardMarkedText];
+            if (deactivated) [s->metal_view.inputContext discardMarkedText];
+            else [s->metal_view.inputContext invalidateCharacterCoordinates];
         }
     }
     return 1u;

@@ -147,6 +147,23 @@ priv fn cfg_set_ignored_patterns(mut ov: OverrideStore, val: std.json.Value) -> 
     .Ok(())
 }
 
+priv fn cfg_set_file_include_folders(mut ov: OverrideStore, val: std.json.Value, platform: Platform) -> Result<(), str> {
+    let raw = cfg_parse_list_items("search.file_include_folders", val)?
+    let next: Vec<str> = []
+    for item in raw {
+        let s = normalize_include_folder_on(item, platform) ?? return .Err("invalid value for search.file_include_folders: each entry must be an absolute or ~/ folder path (1..$FILE_INCLUDE_FOLDER_MAX_BYTES bytes, no control characters, not a disk root)")
+        let seen = for cur in next { if include_folders_equal(cur, s, platform) { break true } } else { false }
+        if !seen {
+            if next.len() >= FILE_INCLUDE_FOLDERS_MAX {
+                return .Err("invalid value for search.file_include_folders: at most $FILE_INCLUDE_FOLDERS_MAX entries are allowed")
+            }
+            next.push(s)
+        }
+    }
+    ov.file_include_folders = next
+    .Ok(())
+}
+
 priv fn cfg_set_file_ignore_patterns(mut ov: OverrideStore, val: std.json.Value) -> Result<(), str> {
     let raw = cfg_parse_list_items("search.file_ignore_patterns", val)?
     let next: Vec<str> = []
@@ -172,22 +189,15 @@ priv fn cfg_set_fallbacks(mut ov: OverrideStore, val: std.json.Value) -> Result<
         return .Ok(())
     }
     let raw = cfg_parse_list_items("search.fallbacks", val)?
-    let ask = fallback_ask_ai_key()
     let next: Vec<str> = []
     for item in raw {
         let p = std.text.lower(std.text.trim(item))
         if p.len() == 0 || cfg_has_ascii_space(p) {
-            return .Err("invalid value for search.fallbacks: expected quicklink keywords (ql:<keyword>) or 'ai' without spaces")
+            return .Err("invalid value for search.fallbacks: expected 'files', 'define', 'ai', or quicklink keywords (ql:<keyword>) without spaces")
         }
-        let k = if p == "ai" || p == "ask" {
-            ask.clone()
-        } else if p.contains(":") {
-            p
-        } else {
-            "ql:$p"
-        }
-        if k != ask && !(k.starts_with("ql:") && k.len() > 3) {
-            return .Err("invalid value for search.fallbacks: '$item' must be 'ai', '$ask', or 'ql:<keyword>'")
+        let k = fallback_normalize_token(p)
+        if !fallback_is_valid_key(k) {
+            return .Err("invalid value for search.fallbacks: '$item' must be 'files', 'define', 'ai', a built-in fallback key, or 'ql:<keyword>'")
         }
         if !fallback_has(next, k) { next.push(k) }
     }
@@ -259,7 +269,19 @@ priv fn config_set_on_overrides(mut ov: OverrideStore, idx: u64, val: std.json.V
             let raw = json_as_str(val) ?? return .Err("invalid value for default_currency: expected a 3-letter ISO fiat currency code")
             ov.default_currency = rates_normalize_fiat_code(raw) ?? return .Err("invalid value for default_currency: expected a 3-letter ISO fiat currency code (for example USD, EUR, PLN)")
         }
+        ConfigKey.EmojiSkinTone => {
+            let s = cfg_parse_enum_str(key, id, val, platform, false)?
+            ov.emoji_skin_tone = EmojiSkinTone.from_slug(s) ?? EmojiSkinTone.Default
+        }
         ConfigKey.WindowGaps => ov.window_gaps_pt = cfg_parse_u64_range(key, val, WIN_GAP_MAX_PT)?
+        ConfigKey.AlmostMaximizeSize => {
+            let s = cfg_parse_enum_str(key, id, val, platform, true)?
+            ov.almost_maximize_pct = win_almost_max_normalize(std.num.parse_u64(s) ?? WIN_ALMOST_MAX_DEFAULT_PCT)
+        }
+        ConfigKey.WindowCycling => {
+            let s = cfg_parse_enum_str(key, id, val, platform, false)?
+            ov.window_cycling = WinHalfCycle.from_slug(s)
+        }
         ConfigKey.ScreenSharePrivate => ov.screen_share_private = cfg_parse_bool(key, val)?
         ConfigKey.AutoUpdates => { ov.auto_updates = cfg_parse_bool(key, val)?; ov.auto_updates_set = true }
         ConfigKey.Appearance => {
@@ -284,6 +306,7 @@ priv fn config_set_on_overrides(mut ov: OverrideStore, idx: u64, val: std.json.V
         ConfigKey.AppIcon => ov.app_icon = cfg_parse_enum_str(key, id, val, platform, false)?
         ConfigKey.AppIconThread => ov.app_icon_blood = cfg_parse_bool(key, val)?
         ConfigKey.SearchFiles => ov.files_in_search = cfg_parse_bool(key, val)?
+        ConfigKey.SearchFileIncludeFolders => cfg_set_file_include_folders(mut ov, val, platform)?
         ConfigKey.SearchFileIgnorePatterns => cfg_set_file_ignore_patterns(mut ov, val)?
         ConfigKey.SearchClipboard => { ov.clip_in_search = cfg_parse_bool(key, val)?; ov.clip_in_search_set = true }
         ConfigKey.SearchHideRowTypes => { ov.labs_hide_row_types = cfg_parse_bool(key, val)?; ov.labs_hide_row_types_set = true }
@@ -380,8 +403,8 @@ priv fn config_set_on_overrides(mut ov: OverrideStore, idx: u64, val: std.json.V
             ov.labs_expand_spring = s == "spring"
             ov.labs_expand_spring_set = true
         }
-        ConfigKey.LabsGifMode => { ov.labs_gif_mode = cfg_parse_bool(key, val)?; ov.labs_gif_mode_set = true }
-        ConfigKey.LaunchAtLogin | ConfigKey.GlassPreset | ConfigKey.GlassBackdrop | ConfigKey.OpenCodePasswordSet => {
+        ConfigKey.LaunchAtLogin | ConfigKey.GlassPreset | ConfigKey.GlassBackdrop | ConfigKey.OpenCodePasswordSet
+            | ConfigKey.GifProvider | ConfigKey.GifKlipyKey | ConfigKey.GifGiphyKey => {
             return .Err("unsupported overrides config key: $key")
         }
     }
@@ -395,7 +418,10 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         ConfigKey.DockIcon => { ov.show_dock_icon = false; ov.show_dock_icon_set = false }
         ConfigKey.MeetingNotifications => { ov.meeting_notifications = false; ov.meeting_notifications_set = false }
         ConfigKey.DefaultCurrency => ov.default_currency = DEFAULT_CURRENCY
+        ConfigKey.EmojiSkinTone => ov.emoji_skin_tone = EmojiSkinTone.Default
         ConfigKey.WindowGaps => ov.window_gaps_pt = 0
+        ConfigKey.AlmostMaximizeSize => ov.almost_maximize_pct = WIN_ALMOST_MAX_DEFAULT_PCT
+        ConfigKey.WindowCycling => ov.window_cycling = WinHalfCycle.Sizes
         ConfigKey.ScreenSharePrivate => ov.screen_share_private = false
         ConfigKey.AutoUpdates => { ov.auto_updates = true; ov.auto_updates_set = false }
         ConfigKey.Appearance => ov.appearance = AppearanceMode.System
@@ -405,6 +431,7 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         ConfigKey.AppIcon => ov.app_icon = DEFAULT_APP_ICON
         ConfigKey.AppIconThread => ov.app_icon_blood = false
         ConfigKey.SearchFiles => ov.files_in_search = true
+        ConfigKey.SearchFileIncludeFolders => ov.file_include_folders = []
         ConfigKey.SearchFileIgnorePatterns => ov.file_ignore_patterns = []
         ConfigKey.SearchClipboard => { ov.clip_in_search = true; ov.clip_in_search_set = false }
         ConfigKey.SearchHideRowTypes => { ov.labs_hide_row_types = true; ov.labs_hide_row_types_set = false }
@@ -441,8 +468,37 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         ConfigKey.OpenCodeUrl => ov.opencode_url = ""
         ConfigKey.OpenCodeAiModel => ov.ai_model = ""
         ConfigKey.LabsExpandMotion => { ov.labs_expand_spring = false; ov.labs_expand_spring_set = false }
-        ConfigKey.LabsGifMode => { ov.labs_gif_mode = false; ov.labs_gif_mode_set = false }
-        ConfigKey.LaunchAtLogin | ConfigKey.GlassPreset | ConfigKey.GlassBackdrop | ConfigKey.OpenCodePasswordSet => ()
+        ConfigKey.LaunchAtLogin | ConfigKey.GlassPreset | ConfigKey.GlassBackdrop | ConfigKey.OpenCodePasswordSet
+            | ConfigKey.GifProvider | ConfigKey.GifKlipyKey | ConfigKey.GifGiphyKey => ()
+    }
+}
+
+/// Validate and apply one `Gif`-backed key (`gif.tsv`). Never echoes API key values in errors.
+priv fn config_set_on_gif(mut cfg: GifConfig, id: ConfigKey, key: str, val: std.json.Value, platform: Platform) -> Result<(), str> {
+    match id {
+        ConfigKey.GifProvider => {
+            let s = cfg_parse_enum_str(key, id, val, platform, false)?
+            cfg.provider = GifProvider.parse(s) ?? return .Err("invalid value for gif.provider")
+            .Ok(())
+        }
+        ConfigKey.GifKlipyKey | ConfigKey.GifGiphyKey => {
+            let raw = std.text.trim(json_as_str(val) ?? return .Err("invalid value for $key: expected a string"))
+            if raw.len() > 0 && !gif_api_key_valid(raw) {
+                return .Err("invalid value for $key: must be printable ASCII without spaces (max $GIF_ONLINE_MAX_KEY_LEN chars)")
+            }
+            if id is ConfigKey.GifKlipyKey { cfg.klipy_key = raw } else { cfg.giphy_key = raw }
+            .Ok(())
+        }
+        _ => .Err("unsupported gif config key: $key")
+    }
+}
+
+priv fn config_reset_on_gif(mut cfg: GifConfig, id: ConfigKey) {
+    match id {
+        ConfigKey.GifProvider => cfg.provider = GifProvider.Off
+        ConfigKey.GifKlipyKey => cfg.klipy_key = ""
+        ConfigKey.GifGiphyKey => cfg.giphy_key = ""
+        _ => ()
     }
 }
 

@@ -30,7 +30,9 @@ switchblade ext install github:owner/repo@v0.1.0   # pinned release tag
 `ext install` strictly validates `switchblade.toml`, compiles the `.wasm` module under the host's
 memory and engine limits without executing it, prints a permission summary (flagging any `http://`
 host as `plaintext/LAN`), and prompts for confirmation in an interactive terminal. Pass `--yes`
-(or `-y`) to approve non-interactively.
+(or `-y`) to approve non-interactively. On macOS, if `switchblade` is not on your `PATH` (for
+example after installing from the disk image or zip), run
+`/Applications/Switchblade.app/Contents/MacOS/switchblade` instead.
 
 Building a plugin requires `wasm-ld` (from LLVM/LLD) alongside the pinned Blood toolchain
 (`scripts/toolchain.sh`). Pass `-o <output.wasm>` to change the output path or `--dev` for a debug
@@ -56,6 +58,21 @@ Included examples under `plugins/`:
 | `plugins/hackernews` | `top` (`view`), widget `top-story` | Live `plugin.Http` search with cancel, `std.json`, split-pane list, Root widget card |
 | `plugins/github` | `prs` (`view`) | Host-injected `Authorization` secret header, masked `FormField.Secret`, `Back` |
 
+## Community plugins
+
+Community plugins are maintained by third parties and are not reviewed or audited by Anomaly.
+Review a plugin's repository and the permission summary printed by `ext install` before approving
+it (see [Current limits](#current-limits)).
+
+| Plugin | Description | Install |
+| --- | --- | --- |
+| [No as a Service](https://github.com/matholamew/switchblade-no-as-a-service) | Get a random reason to say no. | `switchblade ext install github:matholamew/switchblade-no-as-a-service` |
+
+Browse more on GitHub under the [`switchblade-plugin`](https://github.com/topics/switchblade-plugin)
+topic. To share a plugin, tag your repository with `switchblade-plugin`, or
+[open an issue](https://github.com/anomalyco/switchblade/issues) with the repository link and a
+one-line description to list it here.
+
 ## Writing a plugin
 
 Plugins depend only on `plugin` (`libs/plugin/`; no `ffi` block and no `@export` boilerplate). Time, randomness,
@@ -69,7 +86,7 @@ three shapes:
 
 - **Instant command:** `pub fn run()` (or `pub fn run(ctx: plugin.InitContext)`)
 - **Stateless search:** `pub fn search(query: str) -> plugin.View` (optional `pub fn on_action(id: str, item_id: str)`)
-- **Stateful plugin:** `pub struct State`, `pub fn on(mut s: State, ev: plugin.Event)`, and `pub fn draw(s: State) -> plugin.View` (optional `pub fn init(ctx: plugin.InitContext) -> State`)
+- **Stateful plugin:** `pub struct State`, `pub fn on(mut s: State, ev: plugin.Event)`, and `pub fn draw(s: State) -> plugin.View` (optional `pub fn init(ctx: plugin.InitContext) -> State`; when `init` is defined, it replaces the initial `Event.Launch` call to `on`, so read `trigger`, `selection`, and `now_ms` from `ctx` and run startup work inside `init`)
 
 ```blood
 namespace coin_flip
@@ -134,6 +151,30 @@ refresh_s = 300             # seconds between refreshes, minimum 60 (default 300
   as no HTTP requests remain in flight, and appends cached cards to the empty Root widget strip up to
   the 3-card strip limit. Activating a card with a non-empty `command` launches
   `ext:<slug>/<command>` with `arg`.
+
+### Detail panes and metadata
+
+`detail` on a list item, and the body of `plugin.detail`, are Markdown: headings, bold, italic, inline
+and fenced code, lists, quotes, rules, `[label](url)` and bare links. Put facts in `metadata` instead of
+a bullet list. Rows appear under the body in a split pane, or beside it in a full `Detail` view.
+
+```blood
+plugin.item(story.id, story.title,
+    subtitle: "example.com",
+    accessory: "744",
+    accessory_icon: "bubble.left",
+    metadata: [
+        plugin.meta("Author", story.author, icon: "person.crop.circle.fill"),
+        plugin.meta_link("Discussion", "", story.url),   // empty text shows the URL without its scheme
+        plugin.meta_sep(),
+        plugin.meta_tags("Topics", ["wasm", "macos"]),
+    ])
+```
+
+- The pane already shows the item's title, so skip a leading `# title` (a repeated one is dropped).
+- Links are clickable only for `http://` and `https://` URLs whose scheme `open` lists. Others read as text.
+- The host keeps 32 rows and 12 tags per row, and shortens long titles, values and tags.
+- Rebuild a plugin to use the new rows. Plugins built earlier keep working as they are.
 
 ## Sandbox & ABI (`plugin_abi = 1`)
 
