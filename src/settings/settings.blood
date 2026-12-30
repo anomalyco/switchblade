@@ -666,7 +666,7 @@ priv fn app_settings_step(mut st: LauncherState, host: HostHandle, forward: bool
     if row == SettingRow.Appearance {
         app_settings_step_appearance(mut st, host, forward, now_ns)
     } else if row == SettingRow.Accent {
-        app_settings_set_accent(mut st, host, accent_step(st.overrides.accent, forward))
+        app_settings_set_accent(mut st, host, accent_step(st.overrides.accent, forward), now_ns)
     } else if row == SettingRow.UiScale {
         app_step_ui_scale(mut st, host, forward, now_ns)
     } else if row == SettingRow.LabsFocusedSearch {
