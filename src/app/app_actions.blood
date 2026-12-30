@@ -240,7 +240,8 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
         ViewMode.Translate => app_tr_sync(mut st, host, now_ns)
         ViewMode.Plugin => app_plugin_on_query(mut st, host, now_ns)
         ViewMode.Weather => weather_suggest_tick(mut st, host, now_ns)
-        ViewMode.Uninstall | ViewMode.Speedtest | ViewMode.Camera | ViewMode.Chat | ViewMode.Settings | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Timers | ViewMode.Onboarding => ()
+        ViewMode.Chat => app_chat_file_picker_sync(mut st)
+        ViewMode.Uninstall | ViewMode.Speedtest | ViewMode.Camera | ViewMode.Settings | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Timers | ViewMode.Onboarding => ()
     }
     if st.query.len() > 0 || !(st.mode is ViewMode.Root) || !(st.scope is SearchScope.Root) || (st.input.active_arg is .Some) {
         st.live.strip_sel = Option<u64>.None
@@ -371,6 +372,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ViewMode.Chat => {
             st.chat.configured_model = st.overrides.ai_model.clone()
             st.chat.picker = OcModelPicker {}
+            st.chat.file_picker = ChatFilePicker {}
             if st.is_live() { st.live.http.oc_pending_probe = true }
             if !st.demo && st.chat.turns.len() > 0 { ChatState.follow(mut st.chat, chat_viewport_h(st.chat)) }
         }

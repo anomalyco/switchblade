@@ -98,7 +98,7 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
             "Paste" => (KEY_RETURN, MOD_CMD)
             "Open in OpenCode" => ('j', MOD_CMD)
             "Open Settings" => (',', MOD_CMD)
-            "Stop" => (KEY_ESCAPE, 0)
+            "Stop" | "Dismiss" => (KEY_ESCAPE, 0)
             "Copy" => ('c', MOD_CMD | MOD_SHIFT)
             "Continue in Chat" => (KEY_TAB, 0)
             _ => (KEY_RETURN, 0)
@@ -299,6 +299,8 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
         app_exit_paste_deck(mut st, mut vs, host, false)
     } else if emoji_draft_active(st) && hit_test_mode_back(px, py) {
         let _ = app_cancel_emoji_draft(mut st, mut vs, host)
+    } else if st.mode is ViewMode.Chat && hit_test_footer_hint(vs, px, py) is .None && app_chat_file_picker_click(mut st, host, px, py, now_ns) {
+        ()
     } else if st.mode is ViewMode.Weather && hit_test_footer_hint(vs, px, py) is .None && weather_suggest_pointer_down(mut st, host, px, py) {
         ()
     } else if weather_scene_enabled(st) && !hit_test_weather_unit_pill(px, py) && py < PANEL_H - FOOTER_H {

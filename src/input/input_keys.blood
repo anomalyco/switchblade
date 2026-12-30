@@ -482,6 +482,8 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         }
     } else if st.mode is ViewMode.Storage && st.query.len() == 0 && key == KEY_RIGHT {
         app_storage_action(mut st, mut vs, host, .Open, now_ns)
+    } else if st.mode is ViewMode.Chat && app_chat_file_picker_key(mut st, host, key, m, now_ns) {
+        ()
     } else if st.mode is ViewMode.Weather && weather_suggest_key(mut st, host, key, m) {
         ()
     } else if st.mode is ViewMode.Weather && weather_scene_key(mut st, key, m) {

@@ -389,6 +389,7 @@ priv fn app_commit_query_move(mut st: LauncherState, host: HostHandle, target: u
     st.input.query_anchor = na
     st.input.query_sel_all = ti_spans_all(st.query.len(), nc, na)
     app_sync_query_metrics(mut st, host)
+    if st.mode is ViewMode.Chat { app_chat_file_picker_sync(mut st) }
     st.dirty = true
     true
 }
