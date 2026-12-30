@@ -575,7 +575,7 @@ test "timers hero stays bound to the last focused timer while a preset pill is s
         TimersState.pause_toggle(mut st.live.timers, second, now)
         assert st.live.timers.selected == 1 && st.live.timers.last_timer == 1
 
-        app_timers_handle_key(mut st, host, KEY_DOWN, false, 100)
+        app_timers_handle_key(mut st, host, KEY_DOWN, KeyMods {}, 100)
         assert st.live.timers.selected == 2
         assert TimersState.hero_index(st.live.timers) == 1
         let pills = timer_hero_pills(st.live.timers, "", 0, 0)

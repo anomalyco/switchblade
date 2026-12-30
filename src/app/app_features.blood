@@ -227,7 +227,8 @@ priv fn app_exec_tab_action(mut st: LauncherState, host: HostHandle, act: RowAct
     }
 }
 
-priv fn app_timers_handle_key(mut st: LauncherState, host: HostHandle, key: u32, cmd: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
+priv fn app_timers_handle_key(mut st: LauncherState, host: HostHandle, key: u32, mods: KeyMods, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let cmd = mods.cmd
     let now_s = now_epoch_s()
     let n_items = st.live.timers.items.len()
     let presets = timer_presets()
@@ -266,13 +267,10 @@ priv fn app_timers_handle_key(mut st: LauncherState, host: HostHandle, key: u32,
         app_exec_timer_action(mut st, host, RowActionKind.TimerReset, 0, now_ns)
     } else if cmd && key == KEY_BACKSPACE {
         app_exec_timer_action(mut st, host, RowActionKind.TimerRemove, 0, now_ns)
-    } else if (key == KEY_DOWN || key == KEY_UP) && total > 0 {
+    } else if total > 0 && NavStep.for_key_on(key, mods, st.platform) is .Some(step) {
+        let page = std.num.max((TIMERS_LIST_VISIBLE_H / TIMERS_ROW_H).to_u64(), 1)
         if st.live.timers.selected < n_items { st.live.timers.last_timer = st.live.timers.selected }
-        st.live.timers.selected = if key == KEY_DOWN {
-            if st.live.timers.selected + 1 < total { st.live.timers.selected + 1 } else { 0 }
-        } else {
-            if st.live.timers.selected > 0 { st.live.timers.selected - 1 } else { total - 1 }
-        }
+        st.live.timers.selected = step_wrapping_list(st.live.timers.selected, total, page, step)
         if st.live.timers.selected < n_items { st.live.timers.last_timer = st.live.timers.selected }
         st.selected = st.live.timers.selected
         st.scroll_y = timers_reveal_scroll(st.scroll_y, n_items, st.live.timers.selected)
