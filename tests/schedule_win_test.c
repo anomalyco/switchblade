@@ -486,6 +486,11 @@ static void test_fetch_skips_canceled_and_keeps_ongoing(void) {
     const MockApptSpec specs[] = {
         // #662: multi-day ongoing event started 2 days ago, control, past, and beyond horizon.
         { L"EndedEarly", 0, midnight - 3.5, midnight - 1.5, false, NULL, NULL },
+        // #843: all-day events ending at or before today's midnight are dropped; today's stay.
+        { L"EndedOffsite", 0, midnight - 3.0, midnight, true, NULL, NULL },
+        { L"OngoingOffsite", 0, midnight - 2.0, midnight + 1.0, true, NULL, NULL },
+        { L"YesterdayAllDay", 0, midnight - 1.0, midnight, true, NULL, NULL },
+        { L"TodayAllDay", 0, midnight, midnight + 1.0, true, NULL, NULL },
         { L"Workshop", 0, midnight - 1.5, midnight + 2.5, false, NULL, NULL },
         { L"Control", 0, midnight - 0.5, midnight + 1.5, false, NULL, NULL },
         // #659: every OlMeetingStatus value (0, 1, 3 kept; 5 and 7 skipped).
@@ -527,6 +532,10 @@ static void test_fetch_skips_canceled_and_keeps_ongoing(void) {
     assert(strstr(tsv, "\tWorkshop\t") != NULL);
     assert(strstr(tsv, "\tControl\t") != NULL);
     assert(strstr(tsv, "\tEndedEarly\t") == NULL);
+    assert(strstr(tsv, "\tEndedOffsite\t") == NULL);
+    assert(strstr(tsv, "\tYesterdayAllDay\t") == NULL);
+    assert(strstr(tsv, "\tOngoingOffsite\t") != NULL);
+    assert(strstr(tsv, "\tTodayAllDay\t") != NULL);
     assert(strstr(tsv, "\tBeyondHorizon\t") == NULL);
 
     assert(strstr(tsv, "\tSolo\t") != NULL);
@@ -653,6 +662,41 @@ static void test_fetch_extracts_long_meeting_links(void) {
     assert_row_url(tsv, "LinkHuge", long_url);
     assert_row_url(tsv, "LinkNone", "");
 
+    free(tsv);
+    for (size_t i = 0u; i < g_appt_count; i++) {
+        assert(g_appts[i].refs == 1u);
+        g_appts[i].appt = NULL;
+    }
+
+    // #808: keep simultaneous same-title meetings with distinct links (including past the 383-byte
+    // notes preview), rooms, or notes, while collapsing exact duplicates (case-insensitive title).
+    wchar_t after_b[1024];
+    assert(swprintf(after_b, 1024u, L"%ls%lshttps://meet.google.com/bbb-bbbb-bbb\r\n", k_bg, k_agenda) > 0);
+    const MockApptSpec dup_specs[] = {
+        { L"Standup", 0, s, e, false, NULL, L"https://meet.google.com/aaa-aaaa-aaa" },
+        { L"Standup", 0, s, e, false, NULL, L"https://meet.google.com/bbb-bbbb-bbb" },
+        { L"standup", 0, s, e, false, NULL, L"https://meet.google.com/aaa-aaaa-aaa" },
+        { L"Standup", 0, s, e, false, L"Room A", L"In person" },
+        { L"Standup", 0, s, e, false, L"Room B", L"In person" },
+        { L"DeepSync", 0, s, e, false, NULL, after_body },
+        { L"DeepSync", 0, s, e, false, NULL, after_b },
+    };
+    g_appt_count = sizeof(dup_specs) / sizeof(dup_specs[0]);
+    for (size_t i = 0u; i < g_appt_count; i++) {
+        g_appts[i] = (MockDisp){ { &g_mock_vtbl }, MOCK_APPT, 1u, &dup_specs[i] };
+    }
+    mock_active_app = (IUnknown *)&g_app.disp;
+    tsv = sched_fetch_outlook(30u, false, &len);
+    mock_active_app = NULL;
+    assert(tsv && len == strlen(tsv));
+    size_t rows = 0u;
+    for (const char *p = tsv; (p = strstr(p, "\nEV\t")) != NULL; p += 4) rows++;
+    assert(rows == 6u);
+    assert(strstr(tsv, "https://meet.google.com/aaa-aaaa-aaa") != NULL);
+    assert(strstr(tsv, "https://meet.google.com/bbb-bbbb-bbb") != NULL);
+    assert(strstr(tsv, "\tstandup\t") == NULL);
+    assert(strstr(tsv, "\tRoom A\t") != NULL && strstr(tsv, "\tRoom B\t") != NULL);
+    assert(strstr(tsv, k_zoom) != NULL);
     free(tsv);
     for (size_t i = 0u; i < g_appt_count; i++) {
         assert(g_appts[i].refs == 1u);
