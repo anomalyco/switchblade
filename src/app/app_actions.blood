@@ -337,6 +337,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ViewMode.Timers => {
             if !st.is_live() && st.live.timers.items.len() == 0 { st.live.timers = TimersState.demo(now_epoch_s()) }
             if st.live.timers.items.len() == 0 || st.live.timers.selected >= st.live.timers.items.len() { st.live.timers.selected = 0 }
+            if st.is_live() && st.live.timers.read_failed { app_set_toast(mut st, TIMERS_UNREADABLE_TOAST, std.sys.Clock.now()) }
         }
         ViewMode.Tabs => tabs_refresh(mut st.live.tabs, host, st.run_mode(), st.query, now_epoch_s())
         ViewMode.Windows => {
