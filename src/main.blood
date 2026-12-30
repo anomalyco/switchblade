@@ -523,7 +523,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     app_resume_hotkeys_after_recorder(mut st, host)
 }
 
-priv fn app_run(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState) needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
+priv fn app_run(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState) needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
     // Drain any OS URL event queued during launch before frame 0 shows the panel.
     app_drain_control_requests(mut st, mut vs, host, std.sys.Clock.now(), true)
     app_present(host, mut st, mut vs, std.sys.Clock.now())
@@ -548,7 +548,7 @@ priv fn app_next_wait_ms(st: LauncherState, vs: LauncherViewState) -> u64 needs 
 }
 
 /// Keep one owner of scan scheduling across the normal and resident dev loops.
-pub fn app_step_frame(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, wait_ms: u64, mut ev_buf: [ui.HostEvent], mut clip_buf: [u8]) needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
+pub fn app_step_frame(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, wait_ms: u64, mut ev_buf: [ui.HostEvent], mut clip_buf: [u8]) needs { AppServices, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
     app_pump_frame(host, mut st, mut vs, wait_ms, mut ev_buf, mut clip_buf)
     if app_file_scan_due(st) {
         app_run_file_scan(host, mut st, mut vs, mut ev_buf, mut clip_buf)
@@ -654,7 +654,7 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
     if close_host { host_close(host) }
 }
 
-priv fn app_boot_and_run(host: HostHandle, args: Vec<str>, options: CliOptions) -> u8 needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
+priv fn app_boot_and_run(host: HostHandle, args: Vec<str>, options: CliOptions) -> u8 needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
     let (st, vs) = app_boot(host, args, options, false)
     if st.should_quit {
         let code: u8 = if options.headless_daemon { 1 } else { 0 }
@@ -665,7 +665,7 @@ priv fn app_boot_and_run(host: HostHandle, args: Vec<str>, options: CliOptions) 
     0
 }
 
-priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env, std.sys.Stdio } {
+priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env, std.sys.Stdio } {
     let sub_home = get_store_home_dir()
     if cli_try_opencode_url_subcommand(args, sub_home) is .Some(code) {
         return code
@@ -750,7 +750,7 @@ pub fn main() -> u8 {
             // inside the host layer that provides `Env`.
             provide { std.os.Argv } {
                 let args: Vec<str> = std.os.args()
-                provide { ui.WindowHost, switchblade_host.DesktopHost, AppLive, std.tasks.PoolTasks } {
+                provide { ui.WindowHost, switchblade_host.DesktopHost, DarwinIoPolicy, AppLive, std.tasks.PoolTasks } {
                     app_main(args)
                 }
             }

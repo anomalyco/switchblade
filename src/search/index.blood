@@ -249,6 +249,8 @@ priv fn idx_is_bundle(name_lower: str) -> bool {
         || name_lower.ends_with(".bundle")
         || name_lower.ends_with(".pkg")
         || name_lower.ends_with(".photoslibrary")
+        || name_lower.ends_with(".screenstudio")
+        || name_lower.ends_with(".mindnode")
 }
 
 @budget(max_heap_allocs: 0)
