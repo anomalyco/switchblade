@@ -249,7 +249,11 @@ priv fn app_plugin_inline_sync_providers(mut st: LauncherState, host: HostHandle
         if pack.wasm_path.len() == 0 { continue }
         let reused: Option<InlineProvider> = .None
         for i: u64 in 0..old.len() {
-            if old[i].uri_key == cmd.uri_key && old[i].wasm_path == pack.wasm_path && old[i].version == pack.version {
+            if old[i].uri_key == cmd.uri_key
+                && old[i].wasm_path == pack.wasm_path
+                && old[i].version == pack.version
+                && old[i].grants == pack.wasm_grants
+            {
                 reused = .Some(std.mem.replace(mut old[i], InlineProvider {}))
                 break ()
             }
@@ -562,13 +566,16 @@ priv fn app_plugin_sync_widgets(mut st: LauncherState, host: HostHandle) needs {
             let key = "${pack.slug}/${w.name}"
             let reused: Option<PluginWidgetEntry> = .None
             for i: u64 in 0..old.len() {
-                if old[i].key == key && old[i].wasm_path == pack.wasm_path && old[i].version == pack.version {
+                if old[i].key == key
+                    && old[i].wasm_path == pack.wasm_path
+                    && old[i].version == pack.version
+                    && old[i].grants == pack.wasm_grants
+                {
                     let existing = std.mem.replace(mut old[i], PluginWidgetEntry {})
                     existing.title = w.title.clone()
                     existing.pack_title = pack.title.clone()
                     existing.symbol = pack.symbol.clone()
                     existing.tint = pack.tint
-                    existing.grants = pack.wasm_grants.clone()
                     existing.refresh_s = if w.refresh_s < 60 { 60 } else { w.refresh_s }
                     reused = .Some(move existing)
                     break ()
