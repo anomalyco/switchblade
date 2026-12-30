@@ -185,8 +185,11 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let clipboard = if offscreen {
         ClipboardHistory.demo(now_epoch_s())
     } else {
-        let raw = load_clipboard_tsv_raw(home)
-        if raw.len() > 0 { ClipboardHistory.decode_tsv(raw) } else { ClipboardHistory.new() }
+        let loaded = load_clipboard_history(home)
+        if loaded.read_failed {
+            app_log(mut boot_logs, "switchblade: could not read clipboard.tsv; leaving file and cached images untouched")
+        }
+        loaded
     }
     let weather = WeatherState.new()
     if offscreen {

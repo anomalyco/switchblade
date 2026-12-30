@@ -154,8 +154,10 @@ priv fn app_paste_back_file(mut st: LauncherState, host: HostHandle, path: str, 
 }
 
 /// Persist clipboard history in live runs; demo and headless runs stay in memory.
+/// Refuses to overwrite an existing `clipboard.tsv` that failed to read at startup.
 priv fn app_save_clipboard(st: LauncherState) -> bool needs { Store } {
-    !st.is_live() || save_clipboard_tsv_raw(st.home, ClipboardHistory.encode_tsv(st.clipboard))
+    if !st.is_live() { return true }
+    !st.clipboard.read_failed && save_clipboard_tsv_raw(st.home, ClipboardHistory.encode_tsv(st.clipboard))
 }
 
 /// Rebuild the active mode's filtered rows while preserving and clamping `selected` / `scroll_y`.

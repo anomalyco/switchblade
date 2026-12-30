@@ -574,3 +574,81 @@ test "explicit Cmd+V uses the paste read path while history polling and context 
         assert svc.contains("HostReadOp.ReadClipboard.read(host.raw)")
     } }
 }
+
+test "load_clipboard_history distinguishes missing from unreadable clipboard.tsv and guards sweep and saves" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-clip-read-err-${std.sys.Process.pid()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+
+            let home = resolve_store_home("/fixture", tmp)
+            let tsv_path = host_data_path(home, "clipboard.tsv")
+            let img_dir = host_data_path(home, "clip-images")
+            let lp_dir = app_link_preview_cache_dir(home)
+            let img_path = "$img_dir/kept.png"
+            let lp_path = "$lp_dir/kept-thumb.png"
+            std.sys.Fs.make_dir_all(img_dir)?
+            std.sys.Fs.make_dir_all(lp_dir)?
+            let host = HostHandle { raw: 0 }
+
+            // Missing clipboard.tsv is a normal fresh install: orphan PNGs sweep and saves succeed.
+            std.sys.Fs.write(img_path, std.bytes.of_str("synthetic-img"))?
+            std.sys.Fs.write(lp_path, std.bytes.of_str("synthetic-thumb"))?
+            let st = test_launcher(ViewMode.Root, false)
+            st.home = home.clone()
+            st.clipboard = load_clipboard_history(home)
+            assert !st.clipboard.read_failed && st.clipboard.skipped_rows == 0 && st.clipboard.items.len() == 0
+            assert clip_sweep_allowed(st.clipboard)
+            app_clip_apply_limits(mut st, host, 100)
+            assert !std.sys.Fs.exists(img_path)?
+            assert !std.sys.Fs.exists(lp_path)?
+            assert app_save_clipboard(st)
+            assert std.sys.Fs.exists(tsv_path)?
+
+            // Invalid UTF-8 sets read_failed, preserves cached PNGs, and refuses to overwrite on boot or pruning.
+            let bad_utf8: Vec<u8> = [0xff, 0xfe, 0x01]
+            std.sys.Fs.write(tsv_path, bad_utf8)?
+            std.sys.Fs.write(img_path, std.bytes.of_str("synthetic-img"))?
+            std.sys.Fs.write(lp_path, std.bytes.of_str("synthetic-thumb"))?
+            st.clipboard = load_clipboard_history(home)
+            assert st.clipboard.read_failed && st.clipboard.items.len() == 0 && !clip_sweep_allowed(st.clipboard)
+            app_clip_apply_limits(mut st, host, 100)
+            assert std.sys.Fs.exists(img_path)?
+            assert std.sys.Fs.exists(lp_path)?
+            assert std.sys.Fs.read(tsv_path)? == bad_utf8
+            ClipboardHistory.set_recording(mut st.clipboard, true)
+            assert ClipboardHistory.record(mut st.clipboard, "ephemeral", 10)
+            st.overrides.clip_retention = ClipRetention.Week
+            app_clip_apply_limits(mut st, host, 10 + ClipRetention.Week.secs() + 1)
+            assert !app_save_clipboard(st)
+            assert std.sys.Fs.read(tsv_path)? == bad_utf8
+            assert std.sys.Fs.exists(img_path)?
+            assert std.sys.Fs.exists(lp_path)?
+
+            // Non-regular file (directory) at clipboard.tsv also sets read_failed on POSIX and Windows.
+            std.sys.Fs.remove_tree(tsv_path)?
+            std.sys.Fs.make_dir_all(tsv_path)?
+            st.clipboard = load_clipboard_history(home)
+            assert st.clipboard.read_failed && !clip_sweep_allowed(st.clipboard)
+            app_clip_apply_limits(mut st, host, 200)
+            assert !app_save_clipboard(st)
+            assert std.sys.Fs.stat(tsv_path)?.kind is std.sys.FileKind.Dir
+            assert std.sys.Fs.exists(img_path)?
+            assert std.sys.Fs.exists(lp_path)?
+
+            // File over STORE_PRIVATE_MAX_BYTES also sets read_failed and stays untouched.
+            std.sys.Fs.remove_tree(tsv_path)?
+            let oversized_len = STORE_PRIVATE_MAX_BYTES + 1
+            let oversized: Vec<u8> = Vec.filled(oversized_len, 'a')
+            std.sys.Fs.write(tsv_path, oversized)?
+            st.clipboard = load_clipboard_history(home)
+            assert st.clipboard.read_failed && !clip_sweep_allowed(st.clipboard)
+            app_clip_apply_limits(mut st, host, 300)
+            assert !app_save_clipboard(st)
+            assert std.sys.Fs.stat(tsv_path)?.len == oversized_len
+            assert std.sys.Fs.exists(img_path)?
+            assert std.sys.Fs.exists(lp_path)?
+        }
+    }
+}
