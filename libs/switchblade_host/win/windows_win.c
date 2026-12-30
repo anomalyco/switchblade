@@ -1177,6 +1177,22 @@ typedef struct {
     uint64_t   seq;
 } WmFrameJob;
 
+static int wm_monitor_work_rect(HMONITOR mon, WmWorkRect *out) {
+    if (!mon || !out) return 0;
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return 0;
+    RECT work = mi.rcWork;
+    if (work.right <= work.left || work.bottom <= work.top) work = mi.rcMonitor;
+    if (work.right <= work.left || work.bottom <= work.top) return 0;
+    out->left = (int32_t)work.left;
+    out->top = (int32_t)work.top;
+    out->right = (int32_t)work.right;
+    out->bottom = (int32_t)work.bottom;
+    return 1;
+}
+
 static int wm_set_restored_frame(const WmFrameJob *job, int hung) {
     if (!job || !IsWindow(job->id.hwnd) || !wm_ident_alive(&job->id)) return 0;
     HWND hwnd = job->id.hwnd;
@@ -1207,18 +1223,19 @@ static int wm_set_restored_frame(const WmFrameJob *job, int hung) {
                 have_cur_vis = 1;
             }
         }
-        if (have_cur_vis && dst_mon) {
-            MONITORINFO mi;
-            memset(&mi, 0, sizeof(mi));
-            mi.cbSize = sizeof(mi);
-            if (GetMonitorInfoW(dst_mon, &mi)) {
-                RECT work = mi.rcWork;
-                if (work.right <= work.left || work.bottom <= work.top) work = mi.rcMonitor;
+        if (have_cur_vis) {
+            POINT origin = { (LONG)job->x, (LONG)job->y };
+            HMONITOR origin_mon = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
+            WmWorkRect rect_work = { 0, 0, 0, 0 };
+            WmWorkRect origin_work = { 0, 0, 0, 0 };
+            int have_rect = wm_monitor_work_rect(dst_mon, &rect_work);
+            int have_origin = (origin_mon && origin_mon != dst_mon)
+                ? wm_monitor_work_rect(origin_mon, &origin_work)
+                : 0;
+            if (have_rect || have_origin) {
                 int32_t cur_w = (int32_t)(cur_vis.right - cur_vis.left);
                 int32_t cur_h = (int32_t)(cur_vis.bottom - cur_vis.top);
-                wm_clamp_fixed_origin(&x, &y, cur_w, cur_h,
-                                      (int32_t)work.left, (int32_t)work.top,
-                                      (int32_t)work.right, (int32_t)work.bottom);
+                wm_clamp_fixed_origin_best(&x, &y, cur_w, cur_h, origin_work, rect_work);
                 w = cur_w;
                 h = cur_h;
             }

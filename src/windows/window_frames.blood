@@ -676,8 +676,12 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
             let h = std.num.min(vis.h * WIN_REASONABLE_H_FRAC, win_pt_as_units(WIN_REASONABLE_MAX_H, cur_scale))
             ui.Rect { x: (vis.x + (vis.w - w) * 0.5).round(), y: (vis.y + (vis.h - h) * 0.5).round(), w: w.round(), h: h.round() }
         }
-        WinCommand.MakeLarger => win_resize(cur_frame, vis, win_pt_as_units(WIN_RESIZE_STEP_PT, cur_scale))
-        WinCommand.MakeSmaller => win_resize(cur_frame, vis, -win_pt_as_units(WIN_RESIZE_STEP_PT, cur_scale))
+        WinCommand.MakeLarger | WinCommand.MakeSmaller => if target_resizable {
+            let step = win_pt_as_units(WIN_RESIZE_STEP_PT, cur_scale)
+            win_resize(cur_frame, vis, if cmd is WinCommand.MakeLarger { step } else { -step })
+        } else {
+            cur_frame
+        }
         WinCommand.MoveUp => win_nudge(cur_frame, vis, 0.0, -win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale))
         WinCommand.MoveDown => win_nudge(cur_frame, vis, 0.0, win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale))
         WinCommand.MoveLeft => win_nudge(cur_frame, vis, -win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale), 0.0)
