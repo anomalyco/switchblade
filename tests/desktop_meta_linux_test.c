@@ -1,10 +1,12 @@
 // Focused regression tests for Linux empty battery slot skipping (#721),
-// escaped semicolons in .desktop Keywords lists (#728), and escaped spaces in
-// .desktop Icon paths (#731) (no display required):
+// escaped semicolons in .desktop Keywords lists (#728), escaped spaces in
+// .desktop Icon paths (#731), and TryExec rejecting directories (#758)
+// (no display required):
 //   clang-23 -std=c11 -O2 -Wall -Wextra -Werror \
 //     -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac \
 //     $(pkg-config --cflags freetype2 harfbuzz fontconfig cairo) \
 //     tests/desktop_meta_linux_test.c \
+//     libs/gui2/linux/os_linux.c \
 //     libs/gui2/linux/os_linux_sysmon.c \
 //     libs/gui2/linux/os_linux_apps.c \
 //     libs/gui2/linux/os_linux_procs.c \
@@ -17,25 +19,15 @@
 #include "icon_linux_internal.h"
 #include <assert.h>
 
-// Minimal link stubs for unrelated host and icon-render modules.
-bool gui2_linux_has_cmd(const char *cmd) {
-    if (!cmd || !cmd[0]) return false;
-    if (strcmp(cmd, "/bin/true") == 0) return true;
-    return cmd[0] == '/' && os_lin_file_is_regular_exec(cmd);
+// Minimal link stubs for unrelated shell, clipboard, and icon-render modules.
+uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
+    (void)host; (void)h_pt; (void)sync_tx; return 1uLL;
 }
-bool gui2_linux_spawn_detached(char *const argv[]) { (void)argv; return false; }
-void os_lin_detach_stdio(void) {}
-void os_lin_write_all_fd(int fd, const void *buf, size_t len) { (void)fd; (void)buf; (void)len; }
-int  os_lin_move_fd_above_stdio_cloexec(int fd) { return fd; }
-bool os_lin_has_terminal(void) { return true; }
-bool os_lin_spawn_detached_exec(const char *p, char *const argv[], const char *wd, bool term, size_t argc) {
-    (void)p; (void)argv; (void)wd; (void)term; (void)argc; return false;
+void gui2_linux_shell_post_menu(uint64_t host, int32_t menu_id, int32_t val) {
+    (void)host; (void)menu_id; (void)val;
 }
-size_t gui2_linux_run_child(char *const argv[], const Gui2LinuxChildOpts *opts,
-                            char *out, size_t cap, int *out_exit_code) {
-    (void)argv; (void)opts; (void)out; (void)cap;
-    if (out_exit_code) *out_exit_code = -1;
-    return 0u;
+uint64_t switchblade_mac_ax_paste_back(uint64_t h, const uint8_t *b, uint64_t l, uint64_t cb) {
+    (void)h; (void)b; (void)l; (void)cb; return 0u;
 }
 void sb_icon_cairo_rrect(cairo_t *cr, double x, double y, double w, double h, double r) {
     (void)cr; (void)x; (void)y; (void)w; (void)h; (void)r;
@@ -355,10 +347,95 @@ static void test_desktop_icon_escaped_space(void) {
     rm_rf(base);
 }
 
+static void check_tryexec_case(const char *entry, const char *try_exec, uint8_t *scan, size_t cap, bool want_ok) {
+    char body[1024], kw[64];
+    snprintf(body, sizeof(body),
+             "[Desktop Entry]\nType=Application\nName=TryExec Probe\nExec=/bin/true\nTryExec=%s\n",
+             try_exec);
+    write_file(entry, body);
+    memset(scan, 0, cap);
+    uint64_t n = gui2_linux_scan_apps_buf(scan, cap);
+    scan[n < cap ? n : cap - 1u] = '\0';
+    assert(find_tsv_keywords((const char *)scan, "org.example.TryExecProbe", kw, sizeof(kw)) == want_ok);
+    assert(switchblade_mac_open_app_url((const uint8_t *)entry, strlen(entry)) == (want_ok ? 1u : 0u));
+}
+
+static void test_desktop_tryexec_requires_regular_exec(void) {
+    // #758: catalog scan and launcher share os_lin_has_cmd so TryExec rejects directories.
+    char base[] = "/tmp/sb-tryexec-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+
+    char apps[512], empty_dirs[512], entry[640];
+    char dir[512], dir_link[512], nonexec[512], dangling[512], missing[512], real_exec[512], exec_link[512];
+    char path1[512], path2[512], p1_dir[640], p1_dlink[640], p2_exec[640], p2_elink[640], both_path[1100];
+    snprintf(apps, sizeof(apps), "%s/applications", base);
+    snprintf(empty_dirs, sizeof(empty_dirs), "%s/empty", base);
+    snprintf(entry, sizeof(entry), "%s/org.example.TryExecProbe.desktop", apps);
+    snprintf(dir, sizeof(dir), "%s/dir", base);
+    snprintf(dir_link, sizeof(dir_link), "%s/dir_link", base);
+    snprintf(nonexec, sizeof(nonexec), "%s/nonexec", base);
+    snprintf(dangling, sizeof(dangling), "%s/dangling", base);
+    snprintf(missing, sizeof(missing), "%s/does_not_exist", base);
+    snprintf(real_exec, sizeof(real_exec), "%s/real_exec", base);
+    snprintf(exec_link, sizeof(exec_link), "%s/exec_link", base);
+    snprintf(path1, sizeof(path1), "%s/path1", base);
+    snprintf(path2, sizeof(path2), "%s/path2", base);
+    snprintf(p1_dir, sizeof(p1_dir), "%s/sbprobe", path1);
+    snprintf(p1_dlink, sizeof(p1_dlink), "%s/sbprobe_link", path1);
+    snprintf(p2_exec, sizeof(p2_exec), "%s/sbprobe", path2);
+    snprintf(p2_elink, sizeof(p2_elink), "%s/sbprobe_link", path2);
+    snprintf(both_path, sizeof(both_path), "%s:%s", path1, path2);
+
+    assert(mkdir(apps, 0700) == 0 && mkdir(empty_dirs, 0700) == 0 && mkdir(dir, 0700) == 0);
+    assert(mkdir(path1, 0700) == 0 && mkdir(path2, 0700) == 0 && mkdir(p1_dir, 0700) == 0);
+    write_file(nonexec, "#!/bin/sh\nexit 0\n");
+    write_file(real_exec, "#!/bin/sh\nexit 0\n");
+    assert(chmod(real_exec, 0700) == 0);
+    write_file(p2_exec, "#!/bin/sh\nexit 0\n");
+    assert(chmod(p2_exec, 0700) == 0);
+    assert(symlink(dir, dir_link) == 0);
+    assert(symlink(missing, dangling) == 0);
+    assert(symlink(real_exec, exec_link) == 0);
+    assert(symlink(dir, p1_dlink) == 0);
+    assert(symlink(p2_exec, p2_elink) == 0);
+
+    const char *env_names[3] = { "XDG_DATA_HOME", "XDG_DATA_DIRS", "PATH" };
+    char *saved[3];
+    for (int i = 0; i < 3; i++) saved[i] = getenv(env_names[i]) ? strdup(getenv(env_names[i])) : NULL;
+    set_or_unset("XDG_DATA_HOME", base);
+    set_or_unset("XDG_DATA_DIRS", empty_dirs);
+
+    const size_t cap = 131072u;
+    uint8_t *scan = (uint8_t *)calloc(1u, cap);
+    assert(scan != NULL);
+
+    // Absolute paths: reject searchable dirs, symlinks to dirs, non-exec files, and broken links.
+    check_tryexec_case(entry, "/tmp", scan, cap, false);
+    check_tryexec_case(entry, dir, scan, cap, false);
+    check_tryexec_case(entry, dir_link, scan, cap, false);
+    check_tryexec_case(entry, nonexec, scan, cap, false);
+    check_tryexec_case(entry, dangling, scan, cap, false);
+    check_tryexec_case(entry, real_exec, scan, cap, true);
+    check_tryexec_case(entry, exec_link, scan, cap, true);
+
+    // PATH lookup: reject a dir-only match, and skip an earlier dir to find a later executable.
+    set_or_unset("PATH", path1);
+    check_tryexec_case(entry, "sbprobe", scan, cap, false);
+    check_tryexec_case(entry, "sbprobe_link", scan, cap, false);
+    set_or_unset("PATH", both_path);
+    check_tryexec_case(entry, "sbprobe", scan, cap, true);
+    check_tryexec_case(entry, "sbprobe_link", scan, cap, true);
+
+    free(scan);
+    for (int i = 0; i < 3; i++) { set_or_unset(env_names[i], saved[i]); free(saved[i]); }
+    rm_rf(base);
+}
+
 int main(void) {
     test_sysmon_battery_skips_empty_slot();
     test_desktop_keywords_escaped_semicolon();
     test_desktop_icon_escaped_space();
+    test_desktop_tryexec_requires_regular_exec();
     printf("desktop_meta_linux_test: ok\n");
     return 0;
 }

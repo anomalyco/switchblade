@@ -546,7 +546,7 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
     bool dbus_ok = dbus_act && file_id_len > 8u && os_lin_is_valid_dbus_name(file_id, file_id_len - 8u);
     if (nodisp || bad_type || !name[0] || (!has_exec && !dbus_ok)) return true;
     if (!os_lin_desktop_should_show(has_only_in, only_in, not_in, c->cur_desktop)) return true;
-    if (try_exec[0] && !(try_exec[0] == '/' ? access(try_exec, X_OK) == 0 : os_lin_has_cmd(try_exec))) return true;
+    if (try_exec[0] && !os_lin_has_cmd(try_exec)) return true;
 
     char desktop_id[256];
     size_t dl = file_id_len - 8u;
