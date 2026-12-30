@@ -257,7 +257,7 @@ priv fn ui_emit_mode_elements(
             for wi: u64 in 0..wn {
                 let aw = st.live.root_widgets[wi]
                 let card_r = root_widget_card_rect(wi, wn, wide_first, root_widget_y(st.scroll_y))
-                let redact_w = redact_clip && (aw.kind is WidgetKind.Clipboard || aw.kind is WidgetKind.Schedule || aw.kind is WidgetKind.OpenCode)
+                let redact_w = redact_clip && ui_widget_redacts(aw.kind)
                 let wref = "widget:$wi"
                 els.push(UiElement {
                     ref_id: wref.clone(),
@@ -265,7 +265,7 @@ priv fn ui_emit_mode_elements(
                     role: UiRole.Widget,
                     label: if redact_w { REDACTED_CLIP } else { aw.title.clone() },
                     subtitle: if redact_w { REDACTED_CLIP } else { aw.detail.clone() },
-                    value: if aw.kind is WidgetKind.Price { aw.trail.clone() } else { "" },
+                    value: if aw.kind is WidgetKind.Price && !redact_w { aw.trail.clone() } else { "" },
                     rect: card_r,
                     scrollable: true,
                     offscreen: ui_rect_offscreen(card_r, crisp_vp),
@@ -319,7 +319,7 @@ priv fn ui_emit_mode_elements(
             let preview_opt = timer_parse_view_entry(st.query, st.live.last_clock_s, st.rt.tz_offset_s)
             if preview_opt is .Some(entry) {
                 let (plbl, _, pval) = timer_entry_preview_parts(entry, st.live.last_clock_s, st.rt.tz_offset_s)
-                els.push(UiElement { ref_id: "timer:create_preview", role: UiRole.Row, label: plbl, value: pval, rect: TIMERS_CREATE_RECT, selected: true })
+                els.push(UiElement { ref_id: "timer:create_preview", role: UiRole.Row, label: if redact_clip { REDACTED_CLIP } else { plbl }, value: pval, rect: TIMERS_CREATE_RECT, selected: true })
             } else {
                 let hero_pills = timer_hero_pills(st.live.timers, st.query, st.live.last_clock_s, st.rt.tz_offset_s)
                 for hi: u64 in 0..hero_pills.len() {
@@ -333,7 +333,7 @@ priv fn ui_emit_mode_elements(
             }
             for i: u64 in 0..count {
                 let it = st.live.timers.items[i]
-                let lbl = timer_item_name(it)
+                let lbl = if redact_clip { REDACTED_CLIP } else { timer_item_name(it) }
                 let sel = !(preview_opt is .Some) && st.live.timers.selected == i
                 els.push(UiElement.list_row(i, lbl, timer_row_rect(i, st.scroll_y), crisp_vp, sel, vs.hover_row, ref_id: "timer:$i", value: timer_format_duration(it.total_s)))
             }
@@ -602,7 +602,7 @@ priv fn ui_emit_mode_elements(
             for i: u64 in 0..st.calc_history.filtered.len() {
                 let it = st.calc_history.items[st.calc_history.filtered[i]]
                 let rect = ui_lv_row_rect(lv, st.scroll_y, i, ROW_PILL_W)
-                els.push(UiElement.list_row(i, it.title.clone(), rect, crisp_vp, i == st.selected, vs.hover_row, subtitle: it.expr.clone(), value: it.category.clone()))
+                els.push(UiElement.list_row(i, ui_redact_text(redact_clip, it.title), rect, crisp_vp, i == st.selected, vs.hover_row, subtitle: ui_redact_text(redact_clip, it.expr), value: it.category.clone()))
             }
         }
         ViewMode.Weather => {
@@ -628,8 +628,8 @@ priv fn ui_emit_mode_elements(
                         ref_id: "weather:suggest:$i",
                         parent_ref: "popover:weather_suggest",
                         role: UiRole.Row,
-                        label: p.name.clone(),
-                        subtitle: p.detail(),
+                        label: ui_redact_text(redact_clip, p.name),
+                        subtitle: if redact_clip { REDACTED_CLIP } else { p.detail() },
                         rect: rr,
                         layer: 1,
                         selected: i == st.suggest.selected,
@@ -747,8 +747,8 @@ priv fn ui_emit_mode_elements(
                 let aw = st.live.root_widgets[i]
                 if aw.kind is WidgetKind.Price {
                     let r = root_widget_card_rect(i, n, root_widgets_wide_first(st.live.root_widgets), WIDGET_PREVIEW_Y)
-                    els.push(UiElement { ref_id: "preview:price", role: UiRole.Widget, label: aw.title.clone(),
-                        subtitle: aw.detail.clone(), value: aw.trail.clone(), rect: r,
+                    els.push(UiElement { ref_id: "preview:price", role: UiRole.Widget, label: ui_redact_text(redact_clip, aw.title),
+                        subtitle: ui_redact_text(redact_clip, aw.detail), value: if redact_clip { "" } else { aw.trail.clone() }, rect: r,
                         interactive_override: .Some(false) })
                 }
             }
