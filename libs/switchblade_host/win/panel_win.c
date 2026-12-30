@@ -464,6 +464,12 @@ uint64_t switchblade_mac_set_panel_height(uint64_t host, uint64_t h_pt, uint64_t
     return 1u;
 }
 
+uint64_t switchblade_mac_set_panel_resizable(uint64_t host, uint64_t enabled) {
+    (void)host;
+    (void)enabled;
+    return 0u;
+}
+
 uint64_t switchblade_mac_detach_panel(uint64_t host) {
     switchblade_win_camera_shutdown(host);
     switchblade_win_preview_destroy();

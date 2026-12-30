@@ -155,7 +155,7 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
     host_weather_sync(host, mut st, t_ns)
     app_encode_frame(mut st, mut vs, t_ns)
     let want_h = vs.panel_h.round().to_u64()
-    if want_h != vs.host_panel_h {
+    if want_h != vs.host_panel_h && (!(st.mode is ViewMode.Camera) || !st.platform.is_macos() || st.headless) {
         host_set_panel_height(host, want_h, true)
         vs.host_panel_h = want_h
     }
@@ -248,6 +248,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     let was_translate = st.mode is ViewMode.Translate
     let was_scratchpad = st.mode is ViewMode.Scratchpad
     let was_onboarding = st.mode is ViewMode.Onboarding
+    let was_camera = st.mode is ViewMode.Camera
     let was_actions = st.overlay.actions.open
     let was_card_none = st.overlay.card is PanelCard.None
     let kind = host_event_kind(ev)
@@ -330,7 +331,8 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if st.visible {
                 let px = ev.a.to_f32() / 16.0
                 let py = ev.b.to_f32() / 16.0
-                let inside = px >= 0.0 && px <= PANEL_W && py >= 0.0 && py <= PANEL_H
+                let (pw, ph) = app_panel_size(st)
+                let inside = px >= 0.0 && px <= pw && py >= 0.0 && py <= ph
                 if app_scrollbar_drag_move(mut st, mut vs, py, latest_t) {
                     if st.mode is ViewMode.Schedule { app_maybe_extend_schedule(mut st, host) }
                 } else if app_text_drag_move(mut st, mut vs, host, px, py) {
@@ -366,7 +368,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                             vs.hover_sig = sig
                             st.dirty = true
                         }
-                        if hit_test_actions_popover(px, py, st.overlay.actions) is .Some(ai) {
+                        if hit_test_actions_popover_in(px, py, st.overlay.actions, pw, ph) is .Some(ai) {
                             if ai != st.overlay.actions.selected {
                                 st.overlay.actions.selected = ai
                                 st.dirty = true
@@ -443,8 +445,14 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             }
         }
         HostEventKind.Resize => {
-            let ev_h = if ev.b > 0 { (ev.b.to_f32() / 16.0).round().to_u64() } else { 0 }
-            if st.visible && (st.platform.is_windows() || vs.host_panel_h == 0 || ev_h != vs.host_panel_h) { st.dirty = true }
+            let ev_w = if ev.a > 0 { ev.a.to_f32() / 16.0 } else { 0.0 }
+            let ev_h_f = if ev.b > 0 { ev.b.to_f32() / 16.0 } else { 0.0 }
+            if st.mode is ViewMode.Camera && st.platform.is_macos() {
+                if CameraState.set_view_size(mut st.live.cam, ev_w, ev_h_f) || st.visible { st.dirty = true }
+            } else {
+                let ev_h = ev_h_f.round().to_u64()
+                if st.visible && (st.platform.is_windows() || vs.host_panel_h == 0 || ev_h != vs.host_panel_h) { st.dirty = true }
+            }
         }
         HostEventKind.Focus => {
             app_refresh_reduced_motion(mut st)
@@ -506,6 +514,14 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     if was_scratchpad && !(st.mode is ViewMode.Scratchpad) { app_scratchpad_leave(mut st, host) }
     if !app_query_ime_target(st) { app_discard_query_preedit(mut st, host) }
     if was_onboarding != (st.mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
+    if was_camera != (st.mode is ViewMode.Camera) {
+        if was_camera {
+            st.live.cam.view_w = PANEL_W
+            st.live.cam.view_h = PANEL_H
+            vs.host_panel_h = PANEL_H.to_u64()
+        }
+        app_sync_panel_resizable(st, host)
+    }
     app_resume_hotkeys_after_recorder(mut st, host)
 }
 
