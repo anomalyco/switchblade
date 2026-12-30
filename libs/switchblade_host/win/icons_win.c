@@ -1607,9 +1607,7 @@ typedef struct {
     uint64_t host;
     uint64_t lru_clock;
     SbwSlot slots[SBW_SLOT_CAP];
-    uint64_t failed_keys[SBW_INFLIGHT_CAP];
-    uint32_t failed_count;
-    uint32_t failed_next;
+    SbwIconFailedSet failed;
     uint64_t inflight_keys[SBW_INFLIGHT_CAP];
     uint64_t inflight_phashes[SBW_INFLIGHT_CAP];
     uint32_t inflight_count;
@@ -1651,25 +1649,6 @@ static uint64_t sbw_thumb_key(uint64_t kind, uint32_t pw, uint32_t ph, uint32_t 
     return h ? h : 1uLL;
 }
 
-static void sbw_mark_failed_locked(SbwThumbCache *tc, uint64_t key) {
-    for (uint32_t i = 0; i < tc->failed_count; i++) {
-        if (tc->failed_keys[i] == key) return;
-    }
-    if (tc->failed_count < SBW_INFLIGHT_CAP) {
-        tc->failed_keys[tc->failed_count++] = key;
-    } else {
-        tc->failed_keys[tc->failed_next] = key;
-        tc->failed_next = (tc->failed_next + 1u) % SBW_INFLIGHT_CAP;
-    }
-}
-
-static bool sbw_is_failed_locked(const SbwThumbCache *tc, uint64_t key) {
-    for (uint32_t i = 0; i < tc->failed_count; i++) {
-        if (tc->failed_keys[i] == key) return true;
-    }
-    return false;
-}
-
 static bool sbw_mark_inflight_locked(SbwThumbCache *tc, uint64_t key, uint64_t phash) {
     for (uint32_t i = 0; i < tc->inflight_count; i++) {
         if (tc->inflight_keys[i] == key) return false;
@@ -1681,15 +1660,16 @@ static bool sbw_mark_inflight_locked(SbwThumbCache *tc, uint64_t key, uint64_t p
     return true;
 }
 
-static void sbw_clear_inflight_locked(SbwThumbCache *tc, uint64_t key) {
+static bool sbw_clear_inflight_locked(SbwThumbCache *tc, uint64_t key) {
     for (uint32_t i = 0; i < tc->inflight_count; i++) {
         if (tc->inflight_keys[i] == key) {
             tc->inflight_count--;
             tc->inflight_keys[i] = tc->inflight_keys[tc->inflight_count];
             tc->inflight_phashes[i] = tc->inflight_phashes[tc->inflight_count];
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 static uint32_t sbw_alloc_slot_locked(SbwThumbCache *tc) {
@@ -1886,7 +1866,7 @@ static DWORD WINAPI sbw_thumb_worker(LPVOID param) {
         bool ok = sbw_decode_job(&job, &rgba, &out_w, &out_h);
 
         AcquireSRWLockExclusive(&tc->lock);
-        sbw_clear_inflight_locked(tc, job.key);
+        bool was_inflight = sbw_clear_inflight_locked(tc, job.key);
         bool wake = false;
         if (!tc->shutdown && ok && rgba && tc->ready_count < SBW_READY_CAP) {
             tc->ready[tc->ready_count].key = job.key;
@@ -1898,8 +1878,8 @@ static DWORD WINAPI sbw_thumb_worker(LPVOID param) {
             tc->ready_count++;
             rgba = NULL;
             wake = true;
-        } else if (!ok && !tc->shutdown) {
-            sbw_mark_failed_locked(tc, job.key);
+        } else if (!ok && !tc->shutdown && was_inflight) {
+            sbw_icon_failed_add(&tc->failed, job.key, job.path_hash);
         }
         ReleaseSRWLockExclusive(&tc->lock);
         free(rgba);
@@ -1918,8 +1898,7 @@ static void sbw_thumbs_make_host(SbwThumbCache *tc, uint64_t host) {
     if (tc->host != host) {
         for (uint32_t i = 0; i < SBW_SLOT_CAP; i++) tc->slots[i] = (SbwSlot){ 0 };
         tc->host = host;
-        tc->failed_count = 0u;
-        tc->failed_next = 0u;
+        sbw_icon_failed_clear(&tc->failed);
         tc->inflight_count = 0u;
     }
     ReleaseSRWLockExclusive(&tc->lock);
@@ -1992,7 +1971,7 @@ uint64_t switchblade_mac_resolve_thumb(
             return packed;
         }
     }
-    if (sbw_is_failed_locked(tc, key)) { ReleaseSRWLockExclusive(&tc->lock); return 0u; }
+    if (sbw_icon_failed_contains(&tc->failed, key)) { ReleaseSRWLockExclusive(&tc->lock); return 0u; }
     bool queued = sbw_mark_inflight_locked(tc, key, phash);
     ReleaseSRWLockExclusive(&tc->lock);
     if (!queued) return 0u;
@@ -2011,7 +1990,7 @@ uint64_t switchblade_mac_resolve_thumb(
     job.spec = (uint8_t *)malloc((size_t)spec_len);
     if (!job.spec) {
         AcquireSRWLockExclusive(&tc->lock);
-        sbw_clear_inflight_locked(tc, key);
+        (void)sbw_clear_inflight_locked(tc, key);
         ReleaseSRWLockExclusive(&tc->lock);
         return 0u;
     }
@@ -2019,7 +1998,7 @@ uint64_t switchblade_mac_resolve_thumb(
     if (!sbw_enqueue(tc, &job)) {
         free(job.spec);
         AcquireSRWLockExclusive(&tc->lock);
-        sbw_clear_inflight_locked(tc, key);
+        (void)sbw_clear_inflight_locked(tc, key);
         ReleaseSRWLockExclusive(&tc->lock);
         return 0u;
     }
@@ -2059,7 +2038,8 @@ uint64_t switchblade_mac_evict_thumb(uint64_t host, const uint8_t *path, uint64_
             i++;
         }
     }
-    if (all) { tc->failed_count = 0u; tc->failed_next = 0u; }
+    if (all) sbw_icon_failed_clear(&tc->failed);
+    else sbw_icon_failed_evict_hash(&tc->failed, phash, phash);
     uint64_t host_now = tc->host;
     ReleaseSRWLockExclusive(&tc->lock);
     if (host_now != 0u) {
@@ -2206,6 +2186,24 @@ uint32_t sbw_test_icon_source_dim(uint32_t dim) {
 void sbw_test_blit_app_icon(const uint8_t *src, uint32_t sw, uint32_t sh,
                             uint8_t *dst, uint32_t dw, uint32_t dh) {
     sbw_blit(src, sw, sh, dst, dw, dh, SBW_FIT_APP_ICON, 0.0, false);
+}
+void sbw_test_thumb_mark_failed(uint64_t kind, uint32_t pw, uint32_t ph, uint32_t rad,
+                                const uint8_t *path, uint64_t len) {
+    SbwThumbCache *tc = sbw_thumbs();
+    uint64_t phash = sbw_fnv1a_path(path, len);
+    uint64_t key = sbw_thumb_key(kind, pw, ph, rad, path, len);
+    AcquireSRWLockExclusive(&tc->lock);
+    sbw_icon_failed_add(&tc->failed, key, phash);
+    ReleaseSRWLockExclusive(&tc->lock);
+}
+bool sbw_test_thumb_is_failed(uint64_t kind, uint32_t pw, uint32_t ph, uint32_t rad,
+                              const uint8_t *path, uint64_t len) {
+    SbwThumbCache *tc = sbw_thumbs();
+    uint64_t key = sbw_thumb_key(kind, pw, ph, rad, path, len);
+    AcquireSRWLockExclusive(&tc->lock);
+    bool failed = sbw_icon_failed_contains(&tc->failed, key);
+    ReleaseSRWLockExclusive(&tc->lock);
+    return failed;
 }
 #endif
 
