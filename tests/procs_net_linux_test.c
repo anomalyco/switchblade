@@ -273,6 +273,12 @@ static void test_sysmon_net_skips_bridges_and_vlans(void) {
         "eth0.10",
         "bond0", "bond0/bonding",
         "agg0",
+        "office",
+        "nordlynx",
+        "tailscale0",
+        "zt0",
+        "xfrm0",
+        "wwan0", "wwan0/device",
         "config",
     };
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
@@ -289,6 +295,30 @@ static void test_sysmon_net_skips_bridges_and_vlans(void) {
     write_file(p, "DEVTYPE=vlan\nINTERFACE=eth0.10\nIFINDEX=5\n");
     snprintf(p, sizeof(p), "%s/agg0/uevent", sys_net);
     write_file(p, "DEVTYPE=bond\nINTERFACE=agg0\nIFINDEX=6\n");
+    snprintf(p, sizeof(p), "%s/eth0/type", sys_net);
+    write_file(p, "1\n");
+    snprintf(p, sizeof(p), "%s/eth1/type", sys_net);
+    write_file(p, "1\n");
+    // #1069: WireGuard (arbitrary name), TUN/TAP (tailscale0, zt0), and virtual ARPHRD_NONE (xfrm0).
+    snprintf(p, sizeof(p), "%s/office/uevent", sys_net);
+    write_file(p, "DEVTYPE=wireguard\nINTERFACE=office\nIFINDEX=7\n");
+    snprintf(p, sizeof(p), "%s/nordlynx/uevent", sys_net);
+    write_file(p, "DEVTYPE=wireguard\nINTERFACE=nordlynx\nIFINDEX=8\n");
+    snprintf(p, sizeof(p), "%s/tailscale0/uevent", sys_net);
+    write_file(p, "INTERFACE=tailscale0\nIFINDEX=9\n");
+    snprintf(p, sizeof(p), "%s/tailscale0/tun_flags", sys_net);
+    write_file(p, "0x1001\n");
+    snprintf(p, sizeof(p), "%s/tailscale0/type", sys_net);
+    write_file(p, "65534\n");
+    snprintf(p, sizeof(p), "%s/zt0/tun_flags", sys_net);
+    write_file(p, "0x1002\n");
+    snprintf(p, sizeof(p), "%s/zt0/type", sys_net);
+    write_file(p, "1\n");
+    snprintf(p, sizeof(p), "%s/xfrm0/type", sys_net);
+    write_file(p, "65534\n");
+    // Physical raw-IP WWAN modem exposes a parent device/ and must stay counted.
+    snprintf(p, sizeof(p), "%s/wwan0/type", sys_net);
+    write_file(p, "65534\n");
 
     // /proc/net/vlan/vlan20 (absent from sysfs, e.g. netns without remounted /sys) + config summary.
     snprintf(p, sizeof(p), "%s/config", proc_vlan);
@@ -310,6 +340,12 @@ static void test_sysmon_net_skips_bridges_and_vlans(void) {
         "vlan20: 1000 1 0 0 0 0 0 0 500 1 0 0 0 0 0 0\n"
         " bond0: 1000 1 0 0 0 0 0 0 500 1 0 0 0 0 0 0\n"
         "  agg0: 1000 1 0 0 0 0 0 0 500 1 0 0 0 0 0 0\n"
+        "office: 900 1 0 0 0 0 0 0 400 1 0 0 0 0 0 0\n"
+        "nordlynx: 900 1 0 0 0 0 0 0 400 1 0 0 0 0 0 0\n"
+        "tailscale0: 900 1 0 0 0 0 0 0 400 1 0 0 0 0 0 0\n"
+        "   zt0: 900 1 0 0 0 0 0 0 400 1 0 0 0 0 0 0\n"
+        " xfrm0: 900 1 0 0 0 0 0 0 400 1 0 0 0 0 0 0\n"
+        " wwan0: 700 1 0 0 0 0 0 0 250 1 0 0 0 0 0 0\n"
         "config: 10 1 0 0 0 0 0 0 10 1 0 0 0 0 0 0\n");
 
     size_t n = os_lin_sysmon_net_from(proc_dev, sys_net, out, sizeof(out) - 1u);
@@ -321,12 +357,18 @@ static void test_sysmon_net_skips_bridges_and_vlans(void) {
     assert(strstr(out, "vlan20:") == NULL);
     assert(strstr(out, "bond0:") == NULL);
     assert(strstr(out, "agg0:") == NULL);
+    assert(strstr(out, "office:") == NULL);
+    assert(strstr(out, "nordlynx:") == NULL);
+    assert(strstr(out, "tailscale0:") == NULL);
+    assert(strstr(out, "zt0:") == NULL);
+    assert(strstr(out, "xfrm0:") == NULL);
     assert(strstr(out, "NETDEV\t    lo: 5 ") != NULL);
     assert(strstr(out, "NETDEV\t  eth0: 1000 ") != NULL);
     assert(strstr(out, "NETDEV\t  eth1: 2000 ") != NULL);
     assert(strstr(out, "NETDEV\t wlan0: 300 ") != NULL);
+    assert(strstr(out, "NETDEV\t wwan0: 700 ") != NULL);
     assert(strstr(out, "NETDEV\tconfig: 10 ") != NULL);
-    assert(count_substr(out, "NETDEV\t") == 5);
+    assert(count_substr(out, "NETDEV\t") == 6);
 
     rm_rf(base);
 }
