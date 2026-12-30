@@ -48,7 +48,7 @@
 #define SCHED_MAX_DAYS 1460u
 #define SCHED_MAX_FIELD_CHARS 8192u
 
-// Outlook object model constants.
+// Outlook object model constants (OlRecurrenceType: 3 is olRecursMonthNth, 4 is unused).
 #define OL_FOLDER_CALENDAR 9
 #define OL_APPOINTMENT_ITEM 1
 #define OL_APPOINTMENT_CLASS 26
@@ -56,7 +56,7 @@
 #define OL_RECUR_DAILY 0
 #define OL_RECUR_WEEKLY 1
 #define OL_RECUR_MONTHLY 2
-#define OL_RECUR_YEARLY 3
+#define OL_RECUR_YEARLY 5
 
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 
@@ -870,11 +870,22 @@ static int sched_create_outlook(const SchedCreateJob *job) {
                           : recur_code == 3u ? OL_RECUR_MONTHLY
                                              : OL_RECUR_YEARLY;
                 recur_ok = SUCCEEDED(sched_put_long(rec, L"RecurrenceType", kind)) &&
-                           SUCCEEDED(sched_put_date(rec, L"PatternStartDate", (double)(long long)start_date)) &&
-                           SUCCEEDED(sched_put_long(rec, L"Interval", 1l)) &&
-                           SUCCEEDED(sched_put_bool(rec, L"NoEndDate", true));
+                           SUCCEEDED(sched_put_date(rec, L"PatternStartDate", (double)(long long)start_date));
+                // Classic Outlook stores olRecursYearly Interval in months (12) despite docs
+                // stating years, and initializes a new yearly pattern to every year; leave
+                // Interval at its default for yearly events.
+                if (recur_ok && recur_code != 4u) {
+                    recur_ok = SUCCEEDED(sched_put_long(rec, L"Interval", 1l));
+                }
+                if (recur_ok) {
+                    recur_ok = SUCCEEDED(sched_put_bool(rec, L"NoEndDate", true));
+                }
                 if (recur_ok && recur_code == 2u && weekday_mask != 0u) {
                     recur_ok = SUCCEEDED(sched_put_long(rec, L"DayOfWeekMask", (long)weekday_mask));
+                } else if (recur_ok && recur_code == 4u) {
+                    // Set MonthOfYear before DayOfMonth so 31st-of-month dates are accepted.
+                    recur_ok = SUCCEEDED(sched_put_long(rec, L"MonthOfYear", (long)job->month)) &&
+                               SUCCEEDED(sched_put_long(rec, L"DayOfMonth", (long)job->day));
                 }
                 sched_release(rec);
             }
