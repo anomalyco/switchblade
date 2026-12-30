@@ -414,7 +414,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         cmd_tab_switcher: st.overrides.cmd_tab_switcher,
         hyperkey: hyperkey_settings_summary(st),
         hotkey_toggle_visibility: st.overrides.hotkey_toggle_visibility,
-        window_gaps: if st.platform.is_windows() { "${st.overrides.window_gaps_pt} px" } else { win_gaps_label(st.overrides.window_gaps_pt) },
+        window_gaps: win_gaps_label(st.overrides.window_gaps_pt, st.platform),
         almost_maximize_size: win_almost_max_label(st.overrides.almost_maximize_pct),
         window_cycling: st.overrides.window_cycling.label(),
         hidden_apps_n: settings_hidden_apps(st),

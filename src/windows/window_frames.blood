@@ -121,11 +121,11 @@ priv fn win_gaps_step(cur_pt: u64, forward: bool) -> u64 {
     WIN_GAP_PRESETS[if forward { (ix + 1) % n } else { (ix + n - 1) % n }]
 }
 
-/// Human-readable Window Gaps label, e.g. "12 pt".
-priv fn win_gaps_label(pt: u64) -> str {
+/// Human-readable Window Gaps label, e.g. "12 pt" (or "12 px" on Windows).
+priv fn win_gaps_label(pt: u64, platform: Platform) -> str {
     let b = std.bytes.Bytes.with_capacity(8)
     b.push_u64(pt)
-    b.push_str(" pt")
+    b.push_str(if platform.is_windows() { " px" } else { " pt" })
     bytes_into_str(b)
 }
 

@@ -731,3 +731,24 @@ test "Almost Maximize Size and Half-Window Cycling step with Return and arrows i
         assert st.overrides.window_cycling == WinHalfCycle.Sizes
     }
 }
+
+test "Window Gaps row and confirmation toast share the same unit on Windows and macOS" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Settings, true)
+        st.platform = Platform.Windows
+        st.overrides.window_gaps_pt = 8
+        assert settings_snapshot(st).window_gaps == "8 px"
+        app_step_window_gaps(mut st, host, true, 100)
+        assert st.overrides.window_gaps_pt == 12
+        assert settings_snapshot(st).window_gaps == "12 px"
+        assert st.overlay.toast == "Window gaps: 12 px"
+
+        st.platform = Platform.MacOS
+        st.overrides.window_gaps_pt = 8
+        assert settings_snapshot(st).window_gaps == "8 pt"
+        app_step_window_gaps(mut st, host, true, 200)
+        assert settings_snapshot(st).window_gaps == "12 pt"
+        assert st.overlay.toast == "Window gaps: 12 pt"
+    }
+}
