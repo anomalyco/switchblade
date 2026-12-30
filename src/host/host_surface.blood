@@ -353,6 +353,9 @@ priv fn host_unregister_hotkey(host: HostHandle, hotkey_id: u64) needs { Input }
 
 /// Keycode that disarms summon key capture (`DesktopHost.set_summon_keys`).
 priv const SUMMON_KEYS_OFF: u64 = 0xFFFF
+/// Sentinel keycode for the Windows Copilot key (`Win+Shift+F23`), routed through
+/// `DesktopHost.set_summon_keys` because Windows reserves it from `RegisterHotKey` (error 1409).
+priv const SUMMON_KEY_COPILOT: u64 = 0xFFFE
 
 /// Registers the summon hotkey and arms summon key capture on the same chord, so keys typed before
 /// the panel takes focus reach it instead of the app the user came from.
