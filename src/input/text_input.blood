@@ -519,6 +519,7 @@ priv fn app_try_query_edit_key(
     }
 
     if word_ctrl && n > 0 && (key == 'a' || key == 'e' || key == 'b' || key == 'f') {
+        if st.mode is ViewMode.Emoji && !mods.shift && (key == 'b' || key == 'f') { return false }
         let target: u64 = if key == 'a' { 0 }
             else if key == 'e' { n }
             else if key == 'b' { ti_prev_char(st.query, st.input.query_cursor) }
@@ -682,6 +683,7 @@ priv fn app_text_fields(st: LauncherState, vs: LauncherViewState) -> Vec<TextFie
                 push_text_field(mut out, ql_editor_field_rect(QuicklinkField.Keyword), "Keyword")
                 push_text_field(mut out, ql_editor_field_rect(QuicklinkField.Name), "Name")
                 push_text_field(mut out, ql_editor_field_rect(QuicklinkField.Url), "Link")
+                push_text_field(mut out, ql_editor_field_rect(QuicklinkField.Label), "Action Label")
             } else {
                 push_opt_text_field(mut out, vs.mode_search, "Search")
             }

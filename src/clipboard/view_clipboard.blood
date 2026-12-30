@@ -129,16 +129,19 @@ priv fn vm_emit_syntax_line(
 
 priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, headless: bool, now_s: i64, full_clip: ui.Rect) needs { TextMeasure } {
     let is_img = clip.kind is ClipKind.Image
-    let card_r = clip_preview_card_rect(is_img)
+    let is_path_img = clip_has_path_image(clip)
+    let show_img = is_img || is_path_img
+    let card_r = clip_preview_card_rect(show_img)
     let px = card_r.x
     let pw = card_r.w
-    if is_img {
+    if show_img {
         let dark_w: u8 = if vs.th.mode is Theme.Dark { 1 } else { 0 }
-        view_emit_icon(mut vs, card_r, full_clip, clip.image_path, ICON_IMAGE_FILE, dark_w, RADIUS_INNER, IconTint.Native)
+        let img_src = if is_img { clip.image_path.clone() } else { clip.preview_image_path.clone() }
+        view_emit_icon(mut vs, card_r, full_clip, img_src, ICON_IMAGE_FILE, dark_w, RADIUS_INNER, IconTint.Native)
     } else {
         view_fill(mut vs, card_r, full_clip, RADIUS_INNER, view_glass_themed(vs.th, GlassTone.Card))
     }
-    if is_img {
+    if show_img {
         ()
     } else if clip.kind is ClipKind.Link {
         vm_emit_link_card(mut vs, clip, headless, card_r)
@@ -178,8 +181,8 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, he
         }
         view_emit_split_more_lines(mut vs, card_r, clip.text, lines.len(), 10, cols)
     }
-    let step_y: f32 = if is_img { 19.0 } else { 20.0 }
-    let next_y: f32 = card_r.bottom() + (if is_img { 12.0 } else { 14.0 })
+    let step_y: f32 = if show_img { 19.0 } else { 20.0 }
+    let next_y: f32 = card_r.bottom() + (if show_img { 12.0 } else { 14.0 })
     if clip.src_name.len() > 0 {
         vm_emit_clip_meta_row(mut vs, next_y, "From", clip.src_name, full_clip)
         next_y = next_y + step_y
@@ -219,11 +222,15 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, he
                 next_y = next_y + 20.0
             }
         } else {
-            let size_val = clip_size_label(clip.line_count, clip.char_count)
             vm_emit_clip_meta_row(mut vs, next_y, "Type", clip_type_label(clip), full_clip)
-            next_y = next_y + 20.0
-            vm_emit_clip_meta_row(mut vs, next_y, "Size", size_val, full_clip)
-            next_y = next_y + 20.0
+            next_y = next_y + step_y
+            if is_path_img {
+                let shown_path = view_fit_text(std.text.trim(clip.text), SPLIT_DETAIL_W - 108.0, TYPE_MICRO, 0)
+                vm_emit_clip_meta_row(mut vs, next_y, "Path", shown_path, full_clip)
+            } else {
+                vm_emit_clip_meta_row(mut vs, next_y, "Size", clip_size_label(clip.line_count, clip.char_count), full_clip)
+            }
+            next_y = next_y + step_y
         }
         vm_emit_clip_meta_row(mut vs, next_y, "Copied", clip_relative_time(clip.copied_at_s, now_s), full_clip)
         next_y = next_y + 20.0
@@ -256,9 +263,10 @@ priv fn vm_emit_clip_list_row(
         let sb = ((sw >> 8) & 255).to_u8()
         let sa = (sw & 255).to_u8()
         view_box(mut vs, icon_r, list_clip, RADIUS_ICON, RULE_W, color_from_srgb_u8(sr, sg, sb, sa.to_f32() / 255.0), view_glass_themed(vs.th, GlassTone.ControlLitRim))
-    } else if clip.kind is ClipKind.Image && clip.image_path.len() > 0 {
+    } else if (clip.kind is ClipKind.Image && clip.image_path.len() > 0) || clip_has_path_image(clip) {
+        let thumb_src = if clip.kind is ClipKind.Image { clip.image_path.clone() } else { clip.preview_image_path.clone() }
         view_fill(mut vs, icon_r, list_clip, RADIUS_ICON, view_glass_themed(vs.th, if is_sel { GlassTone.CardActive } else { GlassTone.Card }))
-        view_emit_icon(mut vs, icon_r, list_clip, clip.image_path, ICON_IMAGE_FILE, 0, RADIUS_ICON, IconTint.Native)
+        view_emit_icon(mut vs, icon_r, list_clip, thumb_src, ICON_IMAGE_FILE, 0, RADIUS_ICON, IconTint.Native)
     } else {
         let app_path = if !clip.pinned { clip_source_app_path(cat, clip.src_bundle) } else { "" }
         if app_path.len() > 0 {

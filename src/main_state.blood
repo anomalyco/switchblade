@@ -253,6 +253,7 @@ pub struct LiveWidgetsState {
     pub asked_notify: bool = false
     pub last_clip_poll_ns: u64 = 0
     pub link_sel_id: ClipId = ClipId { raw: 0 }
+    pub clip_img_sel_id: ClipId = ClipId { raw: 0 }
     pub link_sel_since_ns: u64 = 0
     pub link_in_flight_url: str = ""
     pub link_budget_window_ns: u64 = 0

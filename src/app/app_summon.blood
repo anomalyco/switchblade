@@ -89,6 +89,7 @@ priv fn summon_quicklinks_hash(links: Vec<Quicklink>) -> u64 {
         h = summon_hash_str(h, links[i].url)
         h = summon_hash_str(h, links[i].symbol)
         h = summon_hash_str(h, links[i].app)
+        h = summon_hash_str(h, links[i].label)
     }
     h
 }

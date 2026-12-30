@@ -246,11 +246,12 @@ priv fn ui_emit_mode_elements(
             if st.selected < st.input.clip_indices.len() {
                 let sel_item = st.clipboard.items[st.input.clip_indices[st.selected]]
                 let is_img = sel_item.kind is ClipKind.Image
+                let show_img = is_img || clip_has_path_image(sel_item)
                 els.push(UiElement {
                     ref_id: "clip:preview_card",
                     role: UiRole.Widget,
                     label: if redact_clip { REDACTED_CLIP } else { sel_item.preview.clone() },
-                    rect: clip_preview_card_rect(is_img),
+                    rect: clip_preview_card_rect(show_img),
                     interactive_override: Option<bool>.Some(is_img),
                 })
             }
@@ -276,6 +277,7 @@ priv fn ui_emit_mode_elements(
                 els.push(UiElement { ref_id: "ql:field:name", role: UiRole.SearchBox, label: "Name", value: st.overlay.ql_editor.name.clone(), rect: ql_editor_field_rect(QuicklinkField.Name), selected: !st.overlay.actions.open && st.overlay.ql_editor.active_field == QuicklinkField.Name })
                 els.push(UiElement { ref_id: "ql:field:url", role: UiRole.SearchBox, label: "Link", value: st.overlay.ql_editor.url.clone(), rect: ql_editor_field_rect(QuicklinkField.Url), selected: !st.overlay.actions.open && st.overlay.ql_editor.active_field == QuicklinkField.Url })
                 els.push(UiElement { ref_id: "ql:field:app", role: UiRole.Button, label: "Open With", value: ql_saved_app(st, st.overlay.ql_editor.app).name, shortcut: "Return", hovered: view_hovered(vs, ql_editor_field_rect(QuicklinkField.App)), rect: ql_editor_field_rect(QuicklinkField.App), selected: !st.overlay.actions.open && st.overlay.ql_editor.active_field == QuicklinkField.App })
+                els.push(UiElement { ref_id: "ql:field:label", role: UiRole.SearchBox, label: "Action Label", value: st.overlay.ql_editor.label.clone(), rect: ql_editor_field_rect(QuicklinkField.Label), selected: !st.overlay.actions.open && st.overlay.ql_editor.active_field == QuicklinkField.Label })
             } else {
                 let cnt = st.catalog.quicklink_indices.len()
                 let lv = ql_list_viewport(cnt)
