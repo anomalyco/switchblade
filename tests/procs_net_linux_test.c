@@ -168,7 +168,9 @@ static void test_watch_symlinked_app_root(void) {
     assert(w->app_wd[0] >= 0 && w->app_anchor_wd[0] < 0);
     assert(w->live_app_sub_watches == 1); // real subdir watched; symlinked subdir skipped
     sb_watch_walk_root(w);
-    WatchEnt *e = &w->ents[w->wd_map[w->app_wd[0]]];
+    int eix = sb_watch_wd_find(w, w->app_wd[0]);
+    assert(eix >= 0);
+    WatchEnt *e = &w->ents[eix];
     assert(e->kind == WATCH_APP_DIR);
     assert(strcmp(e->path, link_apps) == 0);
     assert((e->mask & IN_CLOSE_WRITE) != 0u);
@@ -215,7 +217,9 @@ static void test_watch_symlinked_app_root(void) {
     w2->app_dir_count = 1;
     sb_watch_app_attach(w2, 0);
     assert(w2->app_wd[0] >= 0 && w2->app_anchor_wd[0] < 0);
-    WatchEnt *e2 = &w2->ents[w2->wd_map[w2->app_wd[0]]];
+    int e2ix = sb_watch_wd_find(w2, w2->app_wd[0]);
+    assert(e2ix >= 0);
+    WatchEnt *e2 = &w2->ents[e2ix];
     assert(e2->kind == WATCH_APP_DIR);
     assert(strcmp(e2->path, link_apps) == 0);
     assert((e2->mask & IN_CLOSE_WRITE) != 0u);
