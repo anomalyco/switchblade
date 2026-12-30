@@ -235,7 +235,7 @@ static void check_errno(NSString *base, NSFileManager *fm) {
     test_bad_size = 2;
     errno = EACCES;
     assert(!storage_read_directory(dir_fd, ^bool(const StorageLeaf *l) { (void)l; return true; }) && errno == 0);
-    test_bad_size = 40000;
+    test_bad_size = STORAGE_BULK_BUF_SIZE + 1;
     errno = EACCES;
     assert(!storage_read_directory(dir_fd, ^bool(const StorageLeaf *l) { (void)l; return true; }) && errno == 0);
 
@@ -471,6 +471,120 @@ static void check_dataless(NSString *base, NSFileManager *fm) {
     assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, orig) == 0);
 }
 
+static void check_deep_and_realdev(NSString *base, NSFileManager *fm) {
+    // Escaping handles backslash, tab, CR and LF in one pass, plus UTF-8 names.
+    NSString *esc_root = [base stringByAppendingPathComponent:@"esc"];
+    assert([fm createDirectoryAtPath:esc_root withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *weird = [esc_root stringByAppendingPathComponent:@"a\\\ufeffb\tc\rd\ne-caf\u00e9"];
+    assert([fm createFileAtPath:weird contents:nil attributes:nil]);
+    const char *ep = esc_root.fileSystemRepresentation;
+    NSString *er = result(switchblade_mac_storage_scan(1, (const uint8_t *)ep, strlen(ep)));
+    assert([er containsString:@"row\t0\t0\ta\\\\\ufeffb\\tc\\rd\\ne-caf\u00e9\n"]);
+
+    // storage_open_root resolves the real device (matching AT_REALDEV on APFS volume groups).
+    const int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    struct stat st_open, st_real;
+    int rfd = storage_open_root("/", flags, &st_open);
+    assert(rfd >= 0);
+    close(rfd);
+    assert(fstatat(AT_FDCWD, "/", &st_real, AT_SYMLINK_NOFOLLOW | AT_REALDEV) == 0);
+    assert(st_open.st_dev == st_real.st_dev);
+    if (fstatat(AT_FDCWD, "/System/Volumes/Data", &st_real, AT_SYMLINK_NOFOLLOW | AT_REALDEV) == 0) {
+        int dfd = storage_open_root("/System/Volumes/Data", flags, &st_open);
+        assert(dfd >= 0);
+        close(dfd);
+        assert(st_open.st_dev == st_real.st_dev && st_open.st_ino == st_real.st_ino);
+    }
+
+    // Deep parallel tree exceeding PATH_MAX (1024) completes with zero EMFILE skips under RLIMIT_NOFILE=256.
+    // A two-way fork past PATH_MAX forces a queued job through chunked storage_open_rel.
+    NSString *deep = [base stringByAppendingPathComponent:@"deep"];
+    assert(mkdir(deep.fileSystemRepresentation, 0755) == 0);
+    int dfd = open(deep.fileSystemRepresentation, flags);
+    assert(dfd >= 0);
+    uint8_t buf[4096];
+    memset(buf, 'z', sizeof(buf));
+    uint64_t expected_bytes = 0;
+    const int branches = 6, levels = 90;
+    for (int b = 0; b < branches; b++) {
+        char bname[32];
+        snprintf(bname, sizeof(bname), "branch_%02d", b);
+        assert(mkdirat(dfd, bname, 0755) == 0);
+        int cur = openat(dfd, bname, flags);
+        assert(cur >= 0);
+        for (int lv = 0; lv < levels; lv++) {
+            char lname[32];
+            snprintf(lname, sizeof(lname), "level_dir_%03d", lv);
+            assert(mkdirat(cur, lname, 0755) == 0);
+            int next = openat(cur, lname, flags);
+            assert(next >= 0);
+            close(cur);
+            cur = next;
+        }
+        for (int k = 0; k < 2; k++) {
+            const char *fname = k == 0 ? "fork_a" : "fork_b";
+            assert(mkdirat(cur, fname, 0755) == 0);
+            int ffd = openat(cur, fname, flags);
+            assert(ffd >= 0);
+            int lfd = openat(ffd, "leaf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            assert(lfd >= 0 && write(lfd, buf, sizeof(buf)) == (ssize_t)sizeof(buf));
+            struct stat lst;
+            assert(fstat(lfd, &lst) == 0);
+            expected_bytes += (uint64_t)lst.st_blocks * 512;
+            close(lfd);
+            close(ffd);
+        }
+        close(cur);
+    }
+    close(dfd);
+
+    struct rlimit orig_rl;
+    assert(getrlimit(RLIMIT_NOFILE, &orig_rl) == 0);
+    if (orig_rl.rlim_cur > 256) {
+        struct rlimit low = { .rlim_cur = 256, .rlim_max = orig_rl.rlim_max };
+        assert(setrlimit(RLIMIT_NOFILE, &low) == 0);
+    }
+    const char *dp = deep.fileSystemRepresentation;
+    NSString *dr = result(switchblade_mac_storage_scan(1, (const uint8_t *)dp, strlen(dp)));
+    if (orig_rl.rlim_cur > 256) assert(setrlimit(RLIMIT_NOFILE, &orig_rl) == 0);
+    uint64_t expected_count = (uint64_t)branches * (1 + levels + 4);
+    NSString *want = [NSString stringWithFormat:@"\tdone\t%llu\t%llu\t0\t", expected_bytes, expected_count];
+    assert([dr containsString:want]);
+
+    // Remove the >PATH_MAX tree descriptor-relatively since NSFileManager stops at PATH_MAX.
+    dfd = open(dp, flags);
+    assert(dfd >= 0);
+    for (int b = 0; b < branches; b++) {
+        int stack[92];
+        char bname[32];
+        snprintf(bname, sizeof(bname), "branch_%02d", b);
+        stack[0] = openat(dfd, bname, flags);
+        assert(stack[0] >= 0);
+        for (int lv = 0; lv < levels; lv++) {
+            char lname[32];
+            snprintf(lname, sizeof(lname), "level_dir_%03d", lv);
+            stack[lv + 1] = openat(stack[lv], lname, flags);
+            assert(stack[lv + 1] >= 0);
+        }
+        for (int k = 0; k < 2; k++) {
+            const char *fname = k == 0 ? "fork_a" : "fork_b";
+            int ffd = openat(stack[levels], fname, flags);
+            assert(ffd >= 0 && unlinkat(ffd, "leaf", 0) == 0);
+            close(ffd);
+            assert(unlinkat(stack[levels], fname, AT_REMOVEDIR) == 0);
+        }
+        for (int lv = levels - 1; lv >= 0; lv--) {
+            close(stack[lv + 1]);
+            char lname[32];
+            snprintf(lname, sizeof(lname), "level_dir_%03d", lv);
+            assert(unlinkat(stack[lv], lname, AT_REMOVEDIR) == 0);
+        }
+        close(stack[0]);
+        assert(unlinkat(dfd, bname, AT_REMOVEDIR) == 0);
+    }
+    close(dfd);
+    assert(rmdir(dp) == 0);
+}
 int main(void) {
     @autoreleasepool {
         wake = dispatch_semaphore_create(0);
@@ -556,6 +670,7 @@ int main(void) {
         check_errno(base, fm);
         check_dataless(base, fm);
         check_cleanup(base, fm);
+        check_deep_and_realdev(base, fm);
         assert([fm removeItemAtPath:base error:nil]);
         puts("storage: allocated bytes, hard links, symlinks, escaped names, nested parallel totals, sparse files, size ranking, bounded rows and cancellation passed");
     }

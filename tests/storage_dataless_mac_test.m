@@ -35,6 +35,11 @@ static _Atomic int hook_cloud_openat_calls;
 static _Atomic int hook_policy_violations;
 static _Atomic int hook_bulk_calls;
 static _Atomic int hook_helper_calls;
+static _Atomic bool hook_wait_second_worker;
+static pthread_mutex_t hook_threads_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t hook_threads[16];
+static int hook_thread_count;
+static dispatch_semaphore_t hook_second_sem;
 static ino_t hook_root_ino;
 static ino_t hook_deadlk_list_ino;
 static pthread_t hook_main_thread;
@@ -83,11 +88,23 @@ static int hook_getattrlistbulk(int fd, void *req, void *buf, size_t cap, uint64
         atomic_fetch_add(&hook_bulk_calls, 1);
         if (!pthread_equal(pthread_self(), hook_main_thread))
             atomic_fetch_add(&hook_helper_calls, 1);
+        pthread_mutex_lock(&hook_threads_mu);
+        bool seen_t = false;
+        for (int i = 0; i < hook_thread_count; i++)
+            if (pthread_equal(hook_threads[i], pthread_self())) { seen_t = true; break; }
+        if (!seen_t && hook_thread_count < 16) hook_threads[hook_thread_count++] = pthread_self();
+        int nthreads = hook_thread_count;
+        pthread_mutex_unlock(&hook_threads_mu);
         struct stat st;
         if (fstat(fd, &st) == 0) {
             if (atomic_load(&hook_force_plain_root) && st.st_ino == hook_root_ino) {
                 errno = ENOTSUP;
                 return -1;
+            }
+            if (st.st_ino != hook_root_ino && hook_second_sem) {
+                if (nthreads >= 2) dispatch_semaphore_signal(hook_second_sem);
+                else if (atomic_exchange(&hook_wait_second_worker, false))
+                    (void)dispatch_semaphore_wait(hook_second_sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
             }
             if (hook_deadlk_list_ino && st.st_ino == hook_deadlk_list_ino) {
                 errno = EDEADLK;
@@ -167,7 +184,7 @@ int main(void) {
         atomic_store(&hook_root_open_calls, 0);
         atomic_store(&hook_root_dataless, true);
         atomic_store(&hook_active, true);
-        uint64_t seq = g2_tsv_slot_next_seq(&storage_slot);
+        uint64_t seq = storage_next_seq();
         storage_walk(1, seq, root);
         NSString *res = wait_result(seq);
         assert([res containsString:@"\terror\t"] && [res hasSuffix:@"\t0:1:0\n"]);
@@ -185,7 +202,12 @@ int main(void) {
         atomic_store(&hook_policy_violations, 0);
         atomic_store(&hook_bulk_calls, 0);
         atomic_store(&hook_helper_calls, 0);
-        seq = g2_tsv_slot_next_seq(&storage_slot);
+        hook_second_sem = dispatch_semaphore_create(0);
+        pthread_mutex_lock(&hook_threads_mu);
+        hook_thread_count = 0;
+        pthread_mutex_unlock(&hook_threads_mu);
+        atomic_store(&hook_wait_second_worker, true);
+        seq = storage_next_seq();
         storage_walk(1, seq, root);
         res = wait_result(seq);
         NSString *header = [res componentsSeparatedByString:@"\n"].firstObject;
@@ -194,6 +216,10 @@ int main(void) {
         assert(atomic_load(&hook_policy_violations) == 0);
         assert(atomic_load(&hook_bulk_calls) > 1);
         assert(atomic_load(&hook_helper_calls) > 0);
+        pthread_mutex_lock(&hook_threads_mu);
+        assert(hook_thread_count >= 2);
+        pthread_mutex_unlock(&hook_threads_mu);
+        hook_second_sem = nil;
         assert(![res containsString:@"\tcloud_dir\n"]);
         assert([res containsString:@"row\t0\t0\tcloud_file\n"]);
         assert([res containsString:@"\tsub0\n"]);
@@ -217,6 +243,23 @@ int main(void) {
         assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS) == proc_before);
 
         assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, orig_thread) == 0);
+        // 4. Sharded inode set handles inode 0, duplicates, and multi-shard resizing;
+        //    storage_open_rel rejects intermediate and final symlinks.
+        StorageInodeSet *set = storage_links_create();
+        assert(set != NULL);
+        assert(storage_links_insert(NULL, 1) == STORAGE_LINK_OOM);
+        assert(storage_links_insert(set, 0) == STORAGE_LINK_NEW && storage_links_insert(set, 0) == STORAGE_LINK_DUP);
+        for (uint64_t i = 1; i <= 10000; i++) assert(storage_links_insert(set, i * 17) == STORAGE_LINK_NEW);
+        for (uint64_t i = 1; i <= 10000; i++) assert(storage_links_insert(set, i * 17) == STORAGE_LINK_DUP);
+        storage_links_destroy(set);
+        NSString *sym = [clean stringByAppendingPathComponent:@"link"];
+        assert(symlink(root.fileSystemRepresentation, sym.fileSystemRepresentation) == 0);
+        int cfd = open(clean.fileSystemRepresentation, storage_open_flags);
+        assert(cfd >= 0);
+        assert(storage_open_rel(cfd, "link", 4) < 0 && (errno == ELOOP || errno == ENOTDIR));
+        assert(storage_open_rel(cfd, "link/sub0", 9) < 0 && (errno == ELOOP || errno == ENOTDIR));
+        close(cfd);
+
         assert([fm removeItemAtPath:base error:nil]);
         puts("storage_dataless_mac_test: ok");
     }
