@@ -6,8 +6,10 @@
 #import <Foundation/Foundation.h>
 #include "storage_directory.h"
 #include "storage_links.h"
+#include "storage_cache.h"
 #include "storage_cleanup.h"
 #include <limits.h>
+#include <math.h>
 #include <os/lock.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -100,8 +102,9 @@ static void storage_job_release(StorageJob *j) {
     dev_t device;
     int root_fd;
     NSString *directory;
-    _Atomic bool failed;
-    bool publishing, stopped, q_init;
+    _Atomic bool failed, splice_used;
+    bool publishing, stopped, q_init, has_splice;
+    StorageSplice splice;
     CFAbsoluteTime nextUpdate;
     os_unfair_lock merge_lock;
     NSMutableArray<SBStorageEntry *> *rows;
@@ -156,6 +159,7 @@ static void storage_rank(NSMutableArray<SBStorageEntry *> *rows, NSUInteger limi
 typedef struct { uint64_t bytes, inode; void *name; uint16_t parent; bool folder; } StorageSnapItem;
 typedef struct {
     uint64_t host, seq, available, total, count, skipped, denied, unreadable, deep, entries;
+    int64_t scanned_at_s;
     dev_t device;
     StorageSnapItem *items;
     size_t rows, children;
@@ -198,7 +202,10 @@ static void storage_snap_emit(StorageSnap *snap, NSString *directory, NSString *
             snap->seq, status, snap->total, snap->count, snap->skipped, snap->available];
         if (scanning) storage_append_field(result, measuring);
         else [result appendFormat:@"%llu", snap->entries];
-        if (snap->skipped) [result appendFormat:@"\t%llu:%llu:%llu", snap->denied, snap->unreadable, snap->deep];
+        if (snap->skipped || snap->scanned_at_s > 0)
+            [result appendFormat:@"\t%llu:%llu:%llu", snap->denied, snap->unreadable, snap->deep];
+        if (snap->scanned_at_s > 0)
+            [result appendFormat:@"\t%lld", (long long)snap->scanned_at_s];
         [result appendString:@"\n"];
         NSString *home = scanning ? nil : NSHomeDirectory();
         for (size_t i = 0; i < snap->rows + snap->children; i++) {
@@ -474,6 +481,15 @@ static bool storage_process_job(SBStorageScan *s, StorageWorker *w, StorageJob *
         if (leaf->folder) {
             if (storage_leaf_skip_dataless(leaf)) { storage_skip(&w->batch, STORAGE_SKIP_UNREADABLE); return true; }
             if (depth >= 256) { storage_skip(&w->batch, STORAGE_SKIP_DEEP); return true; }
+            if (s->has_splice && depth >= 1 && leaf->device == s->splice.device &&
+                (uint64_t)leaf->inode == s->splice.inode &&
+                !atomic_exchange_explicit(&s->splice_used, true, memory_order_relaxed)) {
+                StorageDelta d = { leaf->bytes + s->splice.total, 1 + s->splice.count,
+                    s->splice.skipped, s->splice.denied, s->splice.unreadable, s->splice.deep };
+                SBStorageEntry *sc = depth == 1 ? storage_entry_new(leaf->name, YES, 0, leaf->inode, false) : child;
+                (void)storage_merge(s, row, sc, d, 0, false, nil, 0, false);
+                return true;
+            }
             size_t nlen = strlen(leaf->name), rlen = rel_len ? rel_len + 1 + nlen : nlen;
             char *sub_rel = malloc(rlen + 1);
             if (!sub_rel) { storage_skip(&w->batch, STORAGE_SKIP_UNREADABLE); return true; }
@@ -491,6 +507,8 @@ static bool storage_process_job(SBStorageScan *s, StorageWorker *w, StorageJob *
             };
             return true;
         }
+        // Only st_nlink > 1 inodes are recorded; a post-scan link of a single-link file
+        // falls under the 900s snapshot-TTL contract (like mv/cp/rm) until expiry or Rescan.
         bool dup = false;
         if (leaf->linked) {
             int lr = storage_links_insert(s->links, (uint64_t)leaf->inode);
@@ -595,7 +613,7 @@ static unsigned storage_worker_limit(void) {
     return n;
 }
 
-static void storage_walk(uint64_t host, uint64_t seq, NSString *root) {
+static void storage_walk(uint64_t host, uint64_t seq, NSString *root, bool refresh) {
     if (!storage_current(seq)) return;
     SBStorageScan *s = [SBStorageScan new];
     s->host = host;
@@ -619,9 +637,22 @@ static void storage_walk(uint64_t host, uint64_t seq, NSString *root) {
     if (fstatfs(fd, &volume) == 0) s->available = (uint64_t)volume.f_bavail * volume.f_bsize;
     s->root_fd = fd;
     s->device = base.st_dev;
-    s->directory = [root hasPrefix:@"/System/Volumes/Data/"] ? [root substringFromIndex:@"/System/Volumes/Data".length] : root;
+    s->directory = storage_local_path_ns(root);
     s->rows = [NSMutableArray array];
     s->links = storage_links_create();
+    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
+    if (!refresh && s->links) {
+        StorageSplice sp = {0};
+        uint64_t *seed = NULL; size_t seed_n = 0; bool seed_z = false;
+        if (storage_cache_lookup(root, fd, s->device, started, &sp, &seed, &seed_n, &seed_z)) {
+            bool ok = !seed_z || storage_links_insert(s->links, 0) != STORAGE_LINK_OOM;
+            for (size_t i = 0; ok && i < seed_n; i++)
+                if (storage_links_insert(s->links, seed[i]) == STORAGE_LINK_OOM) ok = false;
+            free(seed);
+            if (ok) { s->splice = sp; s->has_splice = true; }
+            else { storage_links_destroy(s->links); s->links = storage_links_create(); }
+        }
+    }
     if (!s->links) {
         close(fd);
         s->root_fd = -1;
@@ -645,25 +676,46 @@ static void storage_walk(uint64_t host, uint64_t seq, NSString *root) {
     close(fd);
     s->root_fd = -1;
     if (storage_current(seq)) {
-        StorageSnap snap;
         bool failed = atomic_load_explicit(&s->failed, memory_order_relaxed);
+        if (!failed && s->has_splice && !atomic_load_explicit(&s->splice_used, memory_order_relaxed)) {
+            // The verified subtree vanished or was skipped before splicing, so pre-seeded
+            // inodes may have suppressed outside hard links. Retry once without splicing.
+            storage_dataless_leave(guard);
+            storage_walk(host, seq, root, true);
+            return;
+        }
+        CFAbsoluteTime oldest = (s->has_splice && s->splice.at < started) ? s->splice.at : started;
+        if (!failed && storage_cache_eligible(root)) {
+            uint64_t *inodes = NULL; size_t n = 0; bool z = false;
+            if (storage_links_export(s->links, STORAGE_SPLICE_MAX_INODES, &inodes, &n, &z)) {
+                CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                StorageSplice meta = { s->device, (uint64_t)base.st_ino, s->total, s->count,
+                    s->skipped, s->denied, s->unreadable, s->deep, oldest };
+                storage_cache_put(root, meta, inodes, n, z, now, ^bool{ return storage_current(seq); });
+            }
+        }
+        StorageSnap snap;
         if (!storage_snap_capture(s, false, &snap)) failed = true;
+        if (!failed && s->has_splice) {
+            double epoch = floor(oldest + kCFAbsoluteTimeIntervalSince1970);
+            if (epoch > 0.0 && epoch < (double)INT64_MAX) snap.scanned_at_s = (int64_t)epoch;
+        }
         storage_snap_emit(&snap, s->directory, failed ? @"error" : @"done", nil);
     }
     storage_dataless_leave(guard);
 }
 
-uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len) {
+uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len, uint64_t refresh) {
     uint64_t seq = storage_next_seq();
     if (!len || !path || len > 4096 || path[0] != '/' || memchr(path, 0, len)) return 0;
     uint64_t target = switchblade_desktop_live_host(host);
     NSString *root = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
     if (!root || !target) return 0;
-    static dispatch_queue_t queue;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ queue = g2_serial_queue("switchblade.storage", QOS_CLASS_USER_INITIATED); });
-    dispatch_async(queue, ^{
-        @autoreleasepool { storage_walk(target, seq, root); }
+    bool bypass = refresh != 0;
+    if (bypass) storage_cache_invalidate_path(root);
+    // Run each walk independently so a cancelled scan never stalls its replacement.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool { storage_walk(target, seq, root, bypass); }
     });
     return seq;
 }
@@ -685,6 +737,7 @@ uint64_t switchblade_mac_storage_trash(uint64_t host, const uint8_t *bytes, uint
             NSString *result = storage_recycle(records, NSHomeDirectory(), ^BOOL(NSURL *url) {
                 return [NSFileManager.defaultManager trashItemAtURL:url resultingItemURL:nil error:nil];
             });
+            storage_cache_invalidate_trash(records, result);
             storage_publish(target, seq, [NSString stringWithFormat:@"%llu\ttrash\t%@\n", seq, result]);
         }
     });

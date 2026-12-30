@@ -93,3 +93,20 @@ static inline int storage_links_insert(StorageInodeSet *set, uint64_t ino) {
     os_unfair_lock_unlock(&sh->lock);
     return res;
 }
+
+// Export all recorded inodes into a compact flat array (call only after workers join).
+static inline bool storage_links_export(const StorageInodeSet *set, size_t max_inodes,
+                                        uint64_t **out, size_t *count, bool *has_zero) {
+    if (!set) return false;
+    size_t n = 0;
+    bool z = false;
+    for (size_t i = 0; i < STORAGE_LINK_SHARDS; i++) { n += set->shards[i].len; z |= set->shards[i].has_zero; }
+    if (n > max_inodes) return false;
+    uint64_t *buf = n ? malloc(n * sizeof(uint64_t)) : NULL;
+    if (n && !buf) return false;
+    for (size_t i = 0, k = 0; i < STORAGE_LINK_SHARDS; i++)
+        for (size_t j = 0; j < set->shards[i].cap; j++)
+            if (set->shards[i].keys[j]) buf[k++] = set->shards[i].keys[j];
+    *out = buf; *count = n; *has_zero = z;
+    return true;
+}
