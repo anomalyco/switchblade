@@ -691,6 +691,14 @@ priv fn app_exec_ctl_root_row(
             LauncherViewState.settle_motion(mut vs)
             return ()
         }
+    } else if row.kind is DisplayRowKind.Script && row.script_id.raw.to_u64() < st.catalog.scripts.items.len() {
+        let sc = script_at(st.catalog.scripts, row.script_id)
+        if sc.needs_confirmation && !sc.takes_arg && !app_is_script_confirm_armed(st, sc.path, now_ns) {
+            app_show_confirm_script(mut st, mut vs, host, sc.uri_key, sc.title, now_ns)
+            app_run_script_cmd(mut st, mut vs, host, sc.id, now_ns)
+            LauncherViewState.settle_motion(mut vs)
+            return ()
+        }
     }
     // `ctl run` resolves `row` from an unstaged Root search, so hide any previously staged
     // argument chip while running it (otherwise a staged quicklink swallows the new keyword).

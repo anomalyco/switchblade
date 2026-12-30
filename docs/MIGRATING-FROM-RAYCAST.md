@@ -316,6 +316,7 @@ Scanner rules, so flatten accordingly:
 | `@raycast.mode inline` | Same as `compact` |
 | `@raycast.mode silent` | Speaks only on failure |
 | `@raycast.mode fullOutput` | Opens a scrollable monospaced output view (copy with `⌘C` / `Ctrl+C`, close with `Esc`); does not overwrite the clipboard |
+| `@raycast.needsConfirmation true` | Arms a two-step `Press ↵ again to run …` confirmation before running (same 5-second window as destructive system commands) |
 | `@raycast.argument1`..`argument3` | Prompts for up to three `text` or masked `password` arguments (supports `placeholder`, `optional`, `percentEncoded`, or plain text), passed directly as `$1`..`$3` (`$1` also in `$SWITCHBLADE_ARG`) |
 | Dropdown arguments | Ignored |
 | `@raycast.icon` / `@switchblade.icon` (and `iconDark`) | SF Symbol name or local image file path (relative to the script, `~`, or absolute): `png`, `jpg`, `jpeg`, `webp`, `gif`, plus `ico` on macOS/Windows and `icns` on macOS. Remote URLs are rejected; emoji and `.svg` fall back to `terminal.fill` |

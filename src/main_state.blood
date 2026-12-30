@@ -118,6 +118,8 @@ pub struct OverlayState {
     pub confirm_action: Option<SystemAction> = Option<SystemAction>.None
     /// A listening-port process kill waiting for its second press, sharing `confirm_until_ns`.
     pub confirm_kill: Option<PendingPortKill> = Option<PendingPortKill>.None
+    /// Path of a `needsConfirmation` script command waiting for its second press, sharing `confirm_until_ns`.
+    pub confirm_script: Option<str> = Option<str>.None
     pub confirm_until_ns: u64 = 0
 }
 
