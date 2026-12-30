@@ -164,7 +164,7 @@ test "both hosts give gif: steps a 10-minute budget instead of the 15 s default"
         let mac = std.sys.Fs.read_text("libs/switchblade_host/mac/ext_mac.m")?
         assert mac.contains("#define EXT_GIF_TIMEOUT_S   600.0\n") && mac.contains("[tag_str hasPrefix:@\"gif:\"] ? EXT_GIF_TIMEOUT_S")
         let linux = std.sys.Fs.read_text("libs/gui2/linux/os_linux_scripts.c")?
-        assert linux.contains(".timeout_ms = strncmp(j->tag, \"gif:\", 4) == 0 ? 600000 : 15000,")
+        assert linux.contains(".timeout_ms = strncmp(j->tag, \"gif:\", 4) == 0 ? 600000 : LINUX_SCRIPT_TIMEOUT_MS,")
     }
 }
 
