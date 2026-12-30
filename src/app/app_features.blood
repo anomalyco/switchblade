@@ -106,7 +106,7 @@ priv fn app_start_timer_entry(mut st: LauncherState, host: HostHandle, entry: Ti
         let dur = timer_format_duration(entry.secs)
         if entry.label.len() > 0 { "Started $dur timer · ${entry.label}" } else { "Started $dur timer" }
     } else {
-        timer_entry_start_toast(entry, now_s, st.rt.tz_offset_s)
+        timer_entry_start_toast(entry, now_s, st.rt.tz_offset_s, st.rt.locale)
     }
     app_set_toast(mut st, msg, now_ns)
 }
@@ -174,6 +174,7 @@ priv fn app_exec_timer_action(mut st: LauncherState, host: HostHandle, act: RowA
         _ => ()
     }
     if sel_id > 0 { timers_exec_action_haptic(st, host, act) }
+    timers_sync_due_tz(mut st.live.timers, now_s, st.rt.tz_offset_s)
     app_timers_commit(mut st, host, now_s)
     let max_s = timers_max_scroll(st.live.timers.items.len())
     if st.scroll_y > max_s { st.scroll_y = max_s }
@@ -285,7 +286,7 @@ priv fn app_timers_handle_click(mut st: LauncherState, host: HostHandle, px: f32
     if hit_test_timer_hero_action(px, py, st.live.timers, st.query, now_s, st.rt.tz_offset_s) is .Some(act) {
         match act {
             TimerHeroAction.StartGhost => {
-                if timer_parse_view_entry(st.query, now_s, st.rt.tz_offset_s) is .Some(entry) {
+                if timer_parse_view_entry_local(st.query, now_s, st.rt.tz_offset_s) is .Some(entry) {
                     app_start_timer_entry(mut st, host, entry, now_s, now_ns)
                     app_set_query_plain(mut st, "")
                     app_sync_query_metrics(mut st, host)

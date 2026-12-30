@@ -179,7 +179,7 @@ priv fn ui_emit_mode_elements(
             let count = st.live.timers.items.len()
             let preview_opt = timer_parse_view_entry(st.query, st.live.last_clock_s, st.rt.tz_offset_s)
             if preview_opt is .Some(entry) {
-                let (plbl, _, pval) = timer_entry_preview_parts(entry, st.live.last_clock_s, st.rt.tz_offset_s)
+                let (plbl, _, pval) = timer_entry_preview_parts(entry, st.live.last_clock_s, st.rt.tz_offset_s, st.rt.locale)
                 els.push(UiElement { ref_id: "timer:create_preview", role: UiRole.Row, label: if redact_clip { REDACTED_CLIP } else { plbl }, value: pval, rect: TIMERS_CREATE_RECT, selected: true })
             } else {
                 let hero_pills = timer_hero_pills(st.live.timers, st.query, st.live.last_clock_s, st.rt.tz_offset_s)

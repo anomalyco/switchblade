@@ -107,6 +107,7 @@ pub struct RootQueryContext {
     pub now_s: i64 = 0
     pub tz_offset_s: i64 = 0
     pub dt_target_tz_offset_s: Option<i64> = .None
+    pub timer_target_tz_offset_s: Option<i64> = .None
     pub cal_end_dst_shift_min: i64 = 0
     pub locale: LocaleFormat = LocaleFormat {}
     pub platform: Platform = Platform.MacOS
@@ -291,8 +292,10 @@ priv fn res_collect_inline_answers(
     if stock_parse_query(query) is .Some(sym) {
         pinned_inline.push(stock_build_root_row(ctx.stock_quote, sym))
     }
-    if timer_parse_entry_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(entry) {
-        pinned_inline.push(timer_entry_display_row(entry, ctx.now_s, ctx.tz_offset_s))
+    if timer_parse_entry_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(raw_entry) {
+        if timer_entry_with_target_tz(raw_entry, ctx.now_s, ctx.tz_offset_s, ctx.timer_target_tz_offset_s) is .Some(entry) {
+            pinned_inline.push(timer_entry_display_row_in(entry, ctx.now_s, ctx.tz_offset_s, ctx.locale))
+        }
     }
     if PlatformSupport.MacAndWindows.supports(ctx.platform) && tabs_parse_root_trigger(query) is .Some(tq) {
         let title = if tq.len() > 0 { "Search browser tabs for '$tq'" } else { "Browse open browser tabs" }

@@ -72,12 +72,63 @@ priv fn timers_build_actions(timers: TimersState) -> Vec<TimerAction> {
     }
     out
 }
+/// Resolve the local UTC offset in force at a parsed entry's target instant when the active `Clock`
+/// matches `fallback_s` at `now_s` (so callers/tests supplying a synthetic `tz_offset_s` stay honored).
+/// Wall-clock entries use a two-step lookup so alarms across a DST boundary keep their typed clock.
+priv fn timer_entry_target_offset_s(entry: TimerEntrySpec, now_s: i64, fallback_s: i64) -> Option<i64> needs { std.sys.Clock } {
+    if entry.kind == TimerKind.Stopwatch { return .None }
+    if dt_local_offset_at(now_s, fallback_s) != fallback_s { return .None }
+    if entry.wall_clock {
+        let wall_s = entry.ends_s + fallback_s
+        let off0 = dt_local_offset_at(wall_s - fallback_s, fallback_s)
+        let off = dt_local_offset_at(wall_s - off0, off0)
+        return .Some(off)
+    }
+    .Some(dt_local_offset_at(entry.ends_s, fallback_s))
+}
+
+priv fn timer_query_target_offset_s(query: str, now_s: i64, fallback_s: i64) -> Option<i64> needs { std.sys.Clock } {
+    let entry = timer_parse_entry_query(query, now_s, fallback_s) ?? return .None
+    timer_entry_target_offset_s(entry, now_s, fallback_s)
+}
+
+priv fn timer_parse_entry_query_local(query: str, now_s: i64, tz_offset_s: i64) -> Option<TimerEntrySpec> needs { std.sys.Clock } {
+    let entry = timer_parse_entry_query(query, now_s, tz_offset_s) ?? return .None
+    let target_tz = timer_entry_target_offset_s(entry, now_s, tz_offset_s)
+    timer_entry_with_target_tz(entry, now_s, tz_offset_s, target_tz)
+}
+
+priv fn timer_parse_view_entry_local(query: str, now_s: i64, tz_offset_s: i64) -> Option<TimerEntrySpec> needs { std.sys.Clock } {
+    let entry = timer_parse_view_entry(query, now_s, tz_offset_s) ?? return .None
+    let target_tz = timer_entry_target_offset_s(entry, now_s, tz_offset_s)
+    timer_entry_with_target_tz(entry, now_s, tz_offset_s, target_tz)
+}
+
+/// Populate `due_tz_s` on non-stopwatch items from `Clock` so rows and widgets display the target
+/// instant's local UTC offset across DST changes without adding `Clock` to render functions.
+priv fn timers_sync_due_tz(mut timers: TimersState, now_s: i64, fallback_s: i64) needs { std.sys.Clock } {
+    if timers.items.len() == 0 { return () }
+    if dt_local_offset_at(now_s, fallback_s) != fallback_s { return () }
+    for i: u64 in 0..timers.items.len() {
+        if timers.items[i].kind != TimerKind.Stopwatch {
+            timers.items[i].due_tz_s = .Some(dt_local_offset_at(timers.items[i].ends_s, fallback_s))
+        }
+    }
+}
+
 /// What Enter does in the Timers view: start the typed entry (countdown, alarm, reminder, or
 /// stopwatch), else dismiss/restart/pause/resume the selected item, else start the highlighted preset.
 priv fn timers_handle_enter(mut timers: TimersState, query: str, now_s: i64, tz_offset_s: i64) -> (bool, str) {
-    if timer_parse_view_entry(query, now_s, tz_offset_s) is .Some(entry) {
-        let _ = TimersState.start_entry(mut timers, entry, now_s)
-        return (true, timer_entry_start_toast(entry, now_s, tz_offset_s))
+    timers_handle_enter_in(mut timers, query, now_s, tz_offset_s, .None, LocaleFormat {})
+}
+
+priv fn timers_handle_enter_in(mut timers: TimersState, query: str, now_s: i64, tz_offset_s: i64, target_tz_s: Option<i64>, fmt: LocaleFormat) -> (bool, str) {
+    if timer_parse_view_entry(query, now_s, tz_offset_s) is .Some(raw_entry) {
+        if timer_entry_with_target_tz(raw_entry, now_s, tz_offset_s, target_tz_s) is .Some(entry) {
+            let _ = TimersState.start_entry(mut timers, entry, now_s)
+            return (true, timer_entry_start_toast(entry, now_s, tz_offset_s, fmt))
+        }
+        return (false, "")
     }
     if timers.selected < timers.items.len() {
         let idx: u64 = timers.selected
@@ -135,10 +186,15 @@ priv fn timers_notify_finished(host: HostHandle, run_mode: RunMode, fired: Vec<(
 
 /// Drain any alarms/reminders that came due while Switchblade was closed and post one combined
 /// notification (live runs only). Returns the toast string, empty when nothing was missed.
-priv fn timers_notify_missed(mut timers: TimersState, host: HostHandle, run_mode: RunMode, now_s: i64, tz_offset_s: i64) -> str needs { Notify } {
+priv fn timers_notify_missed(mut timers: TimersState, host: HostHandle, run_mode: RunMode, now_s: i64, tz_offset_s: i64, fmt: LocaleFormat) -> str needs { Notify, std.sys.Clock } {
     if timers.missed.len() == 0 { return "" }
     let missed = std.mem.replace(mut timers.missed, [])
-    let (title, body, toast) = timers_format_missed(missed, now_s, tz_offset_s)
+    let due_tz = if missed.len() == 1 && dt_local_offset_at(now_s, tz_offset_s) == tz_offset_s {
+        dt_local_offset_at(missed[0].ends_s, tz_offset_s)
+    } else {
+        tz_offset_s
+    }
+    let (title, body, toast) = timers_format_missed_in(missed, now_s, tz_offset_s, due_tz, fmt)
     if run_mode is RunMode.Live && title.len() > 0 {
         let _ = host_notify_timer(host, title, body)
     }
@@ -153,8 +209,13 @@ priv fn timer_action_has_haptic(act: RowActionKind) -> bool {
 }
 
 /// Run `timers_handle_enter` and fire a crisp Force Touch tick when an item starts, pauses, resumes, or resets.
-priv fn timers_handle_enter_live(mut st: LauncherState, host: HostHandle, now_s: i64) -> (bool, str) needs { Notify } {
-    let (acted, msg) = timers_handle_enter(mut st.live.timers, st.query, now_s, st.rt.tz_offset_s)
+priv fn timers_handle_enter_live(mut st: LauncherState, host: HostHandle, now_s: i64) -> (bool, str) needs { Notify, std.sys.Clock } {
+    let target_tz = if timer_parse_view_entry(st.query, now_s, st.rt.tz_offset_s) is .Some(e) {
+        timer_entry_target_offset_s(e, now_s, st.rt.tz_offset_s)
+    } else {
+        Option<i64>.None
+    }
+    let (acted, msg) = timers_handle_enter_in(mut st.live.timers, st.query, now_s, st.rt.tz_offset_s, target_tz, st.rt.locale)
     if acted { host_haptic(host, HapticKind.Alignment) }
     (acted, msg)
 }
