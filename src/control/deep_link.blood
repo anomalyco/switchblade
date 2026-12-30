@@ -225,7 +225,7 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         | SystemAction.WindowMaximize | SystemAction.WindowAlmostMaximize
         | SystemAction.WindowMaximizeWidth | SystemAction.WindowMaximizeHeight
         | SystemAction.WindowCenter | SystemAction.WindowReasonableSize | SystemAction.WindowRestore
-        | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay
+        | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay | SystemAction.WindowDisplayBelow
         | SystemAction.WindowMakeLarger | SystemAction.WindowMakeSmaller
         | SystemAction.WindowMoveUp | SystemAction.WindowMoveDown
         | SystemAction.WindowMoveLeft | SystemAction.WindowMoveRight

@@ -626,6 +626,13 @@ priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: V
                 app_set_toast(mut st, "Couldn't interrupt session: $msg", now_ns)
                 status_changed = true
             }
+            OcEvent.SessionLifecycle { .. } => {
+                if app_ai_owns_wire(st) { let _ = ChatState.apply_event(mut st.chat, ev, now_ns) }
+                if st.live.ai.stash is .Some(sc) {
+                    let next_sc = sc.clone()
+                    if ChatState.apply_event(mut next_sc, ev, now_ns) { st.live.ai.stash = .Some(next_sc) }
+                }
+            }
             OcEvent.GenerateResult { seq, outcome } => {
                 app_tr_apply_generate(mut st, host, seq, outcome, now_ns)
             }

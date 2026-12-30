@@ -451,3 +451,33 @@ priv fn save_chat_gen(home: str, gen: u64) needs { Store } {
     if Store.read_private_checked(host_data_path(home, "chat-gen.txt")) is ConfigRead.Failed { return () }
     let _ = host_write_private_data(home, "chat-gen.txt", "$gen\n")
 }
+
+/// Load `chat-quick-sids.txt` (one server-minted session ID per line), returning `(sids, read_failed)`
+/// so unreadable files stay untouched.
+priv fn load_quick_sids(home: str) -> (Vec<str>, bool) needs { std.sys.Fs } {
+    match host_read_data(home, "chat-quick-sids.txt") {
+        ConfigRead.Missing => ([], false)
+        ConfigRead.Text { text } => {
+            let out: Vec<str> = []
+            for raw in std.text.lines(text) {
+                let sid = std.text.trim(raw)
+                if oc_sid_is_valid(sid) && !sid.starts_with("ses_switchblade_") && !occ_has_str(out, sid) {
+                    out.push(sid)
+                }
+            }
+            if out.len() > OC_QUICK_SLOTS {
+                let drop = out.len() - OC_QUICK_SLOTS
+                out = out.slice(drop, out.len())
+            }
+            (out, false)
+        }
+        ConfigRead.Failed => ([], true)
+    }
+}
+
+priv fn save_quick_sids(home: str, sids: Vec<str>) needs { Store } {
+    if home.len() == 0 { return () }
+    if Store.read_private_checked(host_data_path(home, "chat-quick-sids.txt")) is ConfigRead.Failed { return () }
+    let body = if sids.len() == 0 { "" } else { "${std.text.join(sids, "\n")}\n" }
+    let _ = host_write_private_data(home, "chat-quick-sids.txt", body)
+}

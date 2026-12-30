@@ -259,6 +259,9 @@ priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, h
         if st.mode is ViewMode.Tabs | ViewMode.Windows { return false }
         app_hide(mut st, host)
     } else if global_mode_chord(key, m, st.mode) is .Some(target) {
+        if target is ViewMode.Clipboard && !st.overlay.dev_inspect.open && root_selected_kind(st) is .Some(DisplayRowKind.Entry) {
+            return false
+        }
         app_toggle_mode(mut st, mut vs, host, target)
     } else if m.shift && key == 'p' {
         if st.rt.dev_mode || st.rt.pin_dev {

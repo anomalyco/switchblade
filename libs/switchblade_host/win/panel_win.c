@@ -16,6 +16,7 @@
 
 #include "../../ui/ui_host_abi.h"
 #include "../../ui/win/focus_win_core.h"
+#include "panel_win_core.h"
 
 extern void *ui_win_hwnd_for_host(uint64_t host);
 extern uint64_t blood_win_present_diag(uint64_t host, uint8_t *buf, uint64_t cap);
@@ -201,27 +202,34 @@ static void center_panel_on_active_monitor(uint64_t host, HWND hwnd, HWND ref_fg
 static SwitchbladeGlassKnobs g_last_knobs;
 static uint64_t g_knobs_host = 0u;
 
+static_assert(SB_PANEL_BACKDROP_NONE == DWMSBT_NONE &&
+              SB_PANEL_BACKDROP_MAINWINDOW == DWMSBT_MAINWINDOW &&
+              SB_PANEL_BACKDROP_TRANSIENTWINDOW == DWMSBT_TRANSIENTWINDOW &&
+              SB_PANEL_BACKDROP_TABBEDWINDOW == DWMSBT_TABBEDWINDOW &&
+              SB_PANEL_CORNER_DONOTROUND == DWMWCP_DONOTROUND &&
+              SB_PANEL_CORNER_ROUND == DWMWCP_ROUND,
+              "panel_win_core.h DWM constants must match dwmapi.h");
+
 static uint64_t apply_glass_backdrop(HWND hwnd, const SwitchbladeGlassKnobs *knobs) {
     if (!hwnd || !knobs) return 1u;
     // Auto (0) uses transparent DComp (DWMSBT_NONE) so the 22 pt continuous-corner squircle
     // floats cleanly without DWM's 8 px corner box; explicit Mica/Acrylic/Tabbed opts into DWM.
-    uint32_t mode = (knobs->preset_id >> 14) & 7u;
     int backdrop = DWMSBT_NONE;
-    switch (mode) {
-        case 0u: backdrop = DWMSBT_NONE; break;
-        case 1u: backdrop = DWMSBT_MAINWINDOW; break;
-        case 2u: backdrop = DWMSBT_TRANSIENTWINDOW; break;
-        case 3u: backdrop = DWMSBT_TABBEDWINDOW; break;
-        case 4u: backdrop = DWMSBT_NONE; break;
-        default: return 1u;
-    }
-    int corner = (backdrop == DWMSBT_NONE) ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+    if (!sb_panel_decode_backdrop(knobs->preset_id, &backdrop)) return 1u;
+    // Apply DWMWA_SYSTEMBACKDROP_TYPE (Windows 11 22H2+) before extending the frame so
+    // E_INVALIDARG on Windows 10 or Windows 11 21H2 keeps margins at 0 and preserves the
+    // panel's own backing and rounded corners.
+    HRESULT hr = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
+    bool ok = SUCCEEDED(hr);
+    SbPanelBackdropFrame frame = sb_panel_backdrop_frame(backdrop, ok);
     COLORREF no_border = (COLORREF)DWMWA_COLOR_NONE;
-    (void)DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    // DWMWA_WINDOW_CORNER_PREFERENCE and DWMWA_BORDER_COLOR are Windows 11+; E_INVALIDARG on
+    // Windows 10 is harmless and intentionally ignored.
+    (void)DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &frame.corner, sizeof(frame.corner));
     (void)DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &no_border, sizeof(no_border));
-    MARGINS m = (backdrop == DWMSBT_NONE) ? (MARGINS){ 0, 0, 0, 0 } : (MARGINS){ -1, -1, -1, -1 };
+    MARGINS m = { frame.frame_margin, frame.frame_margin, frame.frame_margin, frame.frame_margin };
     (void)DwmExtendFrameIntoClientArea(hwnd, &m);
-    return SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop))) ? 1u : 0u;
+    return ok ? 1u : 0u;
 }
 
 // libs/ui/win/shell_win.c resets panel DWM backdrop/corner attributes on WM_SETTINGCHANGE
@@ -566,6 +574,13 @@ uint64_t switchblade_mac_start_drag(uint64_t host) {
     if (GetCapture() == hwnd) ReleaseCapture();
     (void)SendMessageW(hwnd, WM_NCLBUTTONDOWN, (WPARAM)HTCAPTION, MAKELPARAM(pt.x, pt.y));
     return 1u;
+}
+
+uint64_t switchblade_mac_start_file_drag(uint64_t host, const uint8_t *path, uint64_t path_len) {
+    (void)host;
+    (void)path;
+    (void)path_len;
+    return 0u;
 }
 
 // Re-center the panel at its default optical anchor on the active monitor (cursor, then window).

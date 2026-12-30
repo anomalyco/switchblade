@@ -266,7 +266,9 @@ pub fn OverrideStore.decode_tsv(raw: str) -> OverrideStore {
                 let k = ov_field(c1, escaped)
                 let mods = (std.num.parse_u64(cols[2]) ?? 0).to_u32()
                 let kc = std.num.parse_u64(cols[3]) ?? 999
-                if k.len() > 0 && kc < 128 && (mods != 0 || hotkey_keycode_allows_bare(kc.to_u32())) {
+                let valid_kc = (kc < 128 && (mods != 0 || hotkey_keycode_allows_bare(kc.to_u32())))
+                    || (kc == SUMMON_KEY_DOUBLE_TAP && hotkey_is_single_mod(mods))
+                if k.len() > 0 && valid_kc {
                     OverrideStore.set_hotkey(mut o, k, kc.to_u32(), mods, ov_field(cols[4], escaped))
                 }
             }

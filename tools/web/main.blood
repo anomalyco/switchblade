@@ -102,6 +102,7 @@ layer PagePanel: switchblade.Panel needs { Browser } {
     fn has_key_focus(_host: switchblade.HostHandle) -> bool { true }
     fn reassert_key(_host: switchblade.HostHandle) -> bool { true }
     fn start_drag(_host: switchblade.HostHandle) -> bool { false }
+    fn start_file_drag(_host: switchblade.HostHandle, _path: str) -> bool { false }
     fn reset_position(_host: switchblade.HostHandle) -> bool { false }
     // The page presents the completed display list in step, after adapting desktop feedback.
     fn present_icons(_host: switchblade.HostHandle, mut _fb: ui.FrameBuffers, mut _icons: Vec<ui.IconRun>, mut _text: std.bytes.Bytes, _flags: u64) {}

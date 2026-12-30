@@ -58,6 +58,8 @@ pub struct PanelSessionState {
     pub active_hotkey_registered: bool = true
     /// Desktop-assigned summon hotkey label (e.g. Wayland GlobalShortcuts trigger_description), or "" when none.
     pub assigned_summon_trigger: str = ""
+    /// Desktop-assigned custom hotkey labels (e.g. Wayland GlobalShortcuts trigger_description).
+    pub assigned_custom_triggers: Vec<AssignedHotkeyTrigger> = []
     /// True on a live Hyprland Wayland session, where GlobalShortcuts registers shortcuts without assigning a key (#917).
     pub summon_hyprland: bool = false
     pub spotlight_owns_cmd_space: bool = false
@@ -255,6 +257,7 @@ pub struct LiveWidgetsState {
     pub asked_notify: bool = false
     pub last_clip_poll_ns: u64 = 0
     pub link_sel_id: ClipId = ClipId { raw: 0 }
+    pub clip_img_sel_id: ClipId = ClipId { raw: 0 }
     pub link_sel_since_ns: u64 = 0
     pub link_in_flight_url: str = ""
     pub link_budget_window_ns: u64 = 0
