@@ -333,7 +333,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                 let inside = px >= 0.0 && px <= PANEL_W && py >= 0.0 && py <= PANEL_H
                 if app_scrollbar_drag_move(mut st, mut vs, py, latest_t) {
                     if st.mode is ViewMode.Schedule { app_maybe_extend_schedule(mut st, host) }
-                } else if app_text_drag_move(mut st, mut vs, host, px) {
+                } else if app_text_drag_move(mut st, mut vs, host, px, py) {
                     ()
                 } else if st.mode is ViewMode.Weather && !(st.scenery.drag is WeatherDrag.None) {
                     weather_scene_move(mut st, px, py, false)
@@ -344,16 +344,6 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                     vs.ptr_y = py
                     vs.ptr_in = inside
                     app_handle_paste_deck_move(mut st, host, px, py)
-                } else if st.mode is ViewMode.Translate && st.live.translator.dragging {
-                    vs.ptr_x = px
-                    vs.ptr_y = py
-                    vs.ptr_in = inside
-                    tr_place_pointer(mut st, px, py, true)
-                } else if st.mode is ViewMode.Scratchpad && st.live.scratchpad.dragging {
-                    vs.ptr_x = px
-                    vs.ptr_y = py
-                    vs.ptr_in = inside
-                    sp_place_pointer(mut st, px, py, true)
                 } else if app_pin_drag_move(mut st, mut vs, host, py, latest_t) {
                     vs.ptr_in = false
                 } else if !inside {
@@ -489,8 +479,6 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             let py = ev.b.to_f32() / 16.0
             if !app_scrollbar_drag_up(mut st, mut vs, px, py, latest_t) && !app_text_drag_end(mut vs) {
                 if st.mode is ViewMode.Weather { weather_scene_move(mut st, px, py, true) }
-                st.live.translator.dragging = false
-                st.live.scratchpad.dragging = false
                 app_pin_drag_up(mut st, mut vs, host, px, py, latest_t)
                 if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
                     app_audio_scrub(mut st, mut vs, host, px, py, true, latest_t)
@@ -504,8 +492,6 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     if !st.visible || st.overlay.actions.open != was_actions || (st.overlay.card is PanelCard.None) != was_card_none {
         st.scenery.drag = .None
         vs.pop_scroll_acc = 0.0
-        st.live.translator.dragging = false
-        st.live.scratchpad.dragging = false
         LauncherViewState.clear_pointer(mut vs)
     } else {
         if vs.sb_drag is .Some && !app_scrollbar_drag_valid(st, vs) {
