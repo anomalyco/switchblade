@@ -26,7 +26,7 @@ static void test_speedtest_capture(void) {
         [pipe.fileHandleForWriting closeFile];
         NSMutableData *buffer = [NSMutableData dataWithLength:SCRIPT_OUTPUT_MAX];
         bool loop_trunc = false;
-        SEC_CHECK(subtask_io_loop(pipe.fileHandleForReading.fileDescriptor, NULL, nil, subtask_now_s() + 1, tail != 0, buffer, nil, &loop_trunc));
+        SEC_CHECK(subtask_io_loop(pipe.fileHandleForReading.fileDescriptor, NULL, nil, subtask_now_s() + 1, tail != 0, buffer, nil, nil, NULL, &loop_trunc));
         SEC_CHECK(loop_trunc);
         SEC_CHECK(buffer.length == SCRIPT_OUTPUT_MAX);
         NSData *end = [buffer subdataWithRange:NSMakeRange(buffer.length - summary.length, summary.length)];
@@ -117,5 +117,55 @@ static void test_speedtest_capture(void) {
     char *st1 = strchr((char *)big_buf, '\t');
     SEC_CHECK(st1 != NULL && ((uint64_t)strtoull(st1 + 1, NULL, 10) & SCRIPT_TRUNCATED_BIT) == 0uLL);
 
+    // Direct child exit must not wait for pipe EOF when a background descendant holds
+    // stdout/stderr open (#823), and post-exit drain still reports overflow (#868).
+    {
+        NSPipe *open_pipe = [NSPipe pipe];
+        NSData *msg = [@"buffered before exit\n" dataUsingEncoding:NSUTF8StringEncoding];
+        [open_pipe.fileHandleForWriting writeData:msg];
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        dispatch_semaphore_signal(done);
+        NSMutableData *buf = [NSMutableData data];
+        bool saw_exit = false;
+        bool drain_trunc = true;
+        double t0 = subtask_now_s();
+        SEC_CHECK(subtask_io_loop(open_pipe.fileHandleForReading.fileDescriptor, NULL, nil,
+                                  t0 + 5.0, false, buf, nil, done, &saw_exit, &drain_trunc));
+        SEC_CHECK(saw_exit && !drain_trunc && (subtask_now_s() - t0) < 1.0);
+        SEC_CHECK([buf isEqualToData:msg]);
+
+        [open_pipe.fileHandleForWriting writeData:msg];
+        dispatch_semaphore_signal(done);
+        NSMutableData *full = [NSMutableData dataWithLength:SCRIPT_OUTPUT_MAX];
+        saw_exit = false;
+        drain_trunc = false;
+        SEC_CHECK(subtask_io_loop(open_pipe.fileHandleForReading.fileDescriptor, NULL, nil,
+                                  subtask_now_s() + 5.0, false, full, nil, done, &saw_exit, &drain_trunc));
+        SEC_CHECK(saw_exit && drain_trunc && full.length == SCRIPT_OUTPUT_MAX);
+        [open_pipe.fileHandleForWriting closeFile];
+        [open_pipe.fileHandleForReading closeFile];
+    }
+    int want_codes[2] = { 0, 7 };
+    for (int ci = 0; ci < 2; ci++) {
+        NSString *pid_file = [tmp_dir stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"bg-%d.pid", ci]];
+        NSString *cmd = [NSString stringWithFormat:
+            @"echo 'Keeping the display awake'; /bin/sleep 20 & echo $! > \"$1\"; exit %d", want_codes[ci]];
+        int bg_code = -1;
+        double t0 = subtask_now_s();
+        NSString *bg_out = gui2_subtask_run_blocking(@"/bin/sh", @[ @"-c", cmd, @"_", pid_file ],
+                                                     nil, nil, nil, nil, 5.0, &bg_code);
+        double elapsed = subtask_now_s() - t0;
+        SEC_CHECK(bg_code == want_codes[ci]);
+        SEC_CHECK(elapsed < 2.0);
+        SEC_CHECK([bg_out isEqualToString:@"Keeping the display awake\n"]);
+        NSString *pid_str = [NSString stringWithContentsOfFile:pid_file encoding:NSUTF8StringEncoding error:nil];
+        pid_t bg_pid = (pid_t)[pid_str intValue];
+        SEC_CHECK(bg_pid > 1);
+        if (bg_pid > 1) {
+            SEC_CHECK(kill(bg_pid, 0) == 0);
+            (void)kill(bg_pid, SIGTERM);
+        }
+    }
     [[NSFileManager defaultManager] removeItemAtPath:tmp_dir error:nil];
 }

@@ -671,7 +671,7 @@ priv fn build_actions_for_row(
             if row.is_crypto_quote() { act_push_refresh(mut out, RowActionKind.RefreshQuote, "Refresh Price") }
             out
         }
-        DisplayRowKind.Stock => build_stock_root_actions()
+        DisplayRowKind.Stock => build_stock_root_actions(row.copy_text.len() == 0)
         DisplayRowKind.Color => build_color_actions(row.color_contrast)
         DisplayRowKind.DateTime => build_copy_actions()
         DisplayRowKind.Dictionary => build_dict_root_actions()
@@ -737,7 +737,8 @@ priv fn row_primary_label(row: DisplayRow) -> str {
             .None => "Open"
         }
         DisplayRowKind.Entry => "Open"
-        DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime => "Copy"
+        DisplayRowKind.Stock => if row.copy_text.len() == 0 { "Fetch" } else { "Copy" }
+        DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Color | DisplayRowKind.DateTime => "Copy"
         DisplayRowKind.Dictionary => if row.answer_from.len() == 0 { "Define" } else { "Open" }
         DisplayRowKind.Timer => "Start"
         DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark => "Open"

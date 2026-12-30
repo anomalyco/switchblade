@@ -232,7 +232,38 @@ static bool subtask_spawn_detached(
     return true;
 }
 
-static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdin_data, double deadline, bool keep_tail, NSMutableData *out, Gui2Progress progress, bool *out_truncated) {
+static void subtask_append_output(NSMutableData *out, const uint8_t *chunk, ssize_t got,
+                                  bool keep_tail, bool track_lines,
+                                  NSUInteger *sent, NSUInteger *complete, bool *out_truncated) {
+    // Speedtest progress can fill the buffer before the final summary. Continue draining
+    // the pipe either way, retaining the usual prefix for other commands.
+    if (out.length + (NSUInteger)got > SCRIPT_OUTPUT_MAX) {
+        if (out_truncated) *out_truncated = true;
+        if (keep_tail) {
+            NSUInteger drop = out.length + (NSUInteger)got - SCRIPT_OUTPUT_MAX;
+            [out replaceBytesInRange:NSMakeRange(0, drop) withBytes:NULL length:0];
+            *sent = *sent > drop ? *sent - drop : 0;
+            *complete = *complete > drop ? *complete - drop : 0;
+        }
+    }
+    if (track_lines) {
+        for (ssize_t i = got; i > 0; i--) {
+            if (chunk[i - 1] == '\r' || chunk[i - 1] == '\n') {
+                *complete = out.length + (NSUInteger)i;
+                break;
+            }
+        }
+    }
+    if (out.length < SCRIPT_OUTPUT_MAX) {
+        NSUInteger room = SCRIPT_OUTPUT_MAX - out.length;
+        [out appendBytes:chunk length:(NSUInteger)got < room ? (NSUInteger)got : room];
+    }
+}
+
+static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdin_data,
+                            double deadline, bool keep_tail, NSMutableData *out,
+                            Gui2Progress progress, dispatch_semaphore_t exited, bool *saw_exit,
+                            bool *out_truncated) {
     if (out_truncated) *out_truncated = false;
     NSUInteger sent = 0, complete = 0;
     double next_update = 0;
@@ -240,6 +271,8 @@ static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdi
     NSUInteger in_off = 0;
     NSUInteger in_total = stdin_data ? stdin_data.length : 0;
     const uint8_t *in_bytes = stdin_data ? (const uint8_t *)stdin_data.bytes : NULL;
+    int rfl = fcntl(out_fd, F_GETFL, 0);
+    if (rfl >= 0) (void)fcntl(out_fd, F_SETFL, rfl | O_NONBLOCK);
     NSFileHandle *in_write = in_write_io ? *in_write_io : nil;
     if (in_write) {
         int wfd = in_write.fileDescriptor;
@@ -253,6 +286,24 @@ static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdi
         }
     }
     for (;;) {
+        // Once the direct child exits, drain bytes already buffered and stop without waiting
+        // for EOF; a background descendant may keep stdout/stderr open.
+        if (exited && dispatch_semaphore_wait(exited, DISPATCH_TIME_NOW) == 0) {
+            if (saw_exit) *saw_exit = true;
+            size_t drained = 0;
+            const size_t drain_cap = (size_t)SCRIPT_OUTPUT_MAX * 4u;
+            while (drained < drain_cap) {
+                ssize_t got = read(out_fd, chunk, sizeof chunk);
+                if (got > 0) {
+                    drained += (size_t)got;
+                    subtask_append_output(out, chunk, got, keep_tail, progress != nil, &sent, &complete, out_truncated);
+                    continue;
+                }
+                if (got < 0 && errno == EINTR) continue;
+                break;
+            }
+            return true;
+        }
         double left = deadline - subtask_now_s();
         if (left <= 0.0) return false;
         // Report only complete CR redraws / LF lines, including across split UTF-8
@@ -273,7 +324,8 @@ static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdi
             pfds[1] = (struct pollfd){ .fd = in_write.fileDescriptor, .events = POLLOUT, .revents = 0 };
             nfds = 2;
         }
-        int wait_ms = left > 0.25 ? 250 : (int)(left * 1000.0) + 1;
+        double slice = exited ? 0.025 : 0.25;
+        int wait_ms = left > slice ? (int)(slice * 1000.0) : (int)(left * 1000.0) + 1;
         int r = poll(pfds, nfds, wait_ms);
         if (r < 0) {
             if (errno == EINTR) continue;
@@ -303,29 +355,7 @@ static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdi
                 if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
                 return true;
             }
-            // Speedtest progress can fill the buffer before the final summary. Continue draining
-            // the pipe either way, retaining the usual prefix for other commands.
-            if (out.length + (NSUInteger)got > SCRIPT_OUTPUT_MAX) {
-                if (out_truncated) *out_truncated = true;
-                if (keep_tail) {
-                    NSUInteger drop = out.length + (NSUInteger)got - SCRIPT_OUTPUT_MAX;
-                    [out replaceBytesInRange:NSMakeRange(0, drop) withBytes:NULL length:0];
-                    sent = sent > drop ? sent - drop : 0;
-                    complete = complete > drop ? complete - drop : 0;
-                }
-            }
-            if (progress) {
-                for (ssize_t i = got; i > 0; i--) {
-                    if (chunk[i - 1] == '\r' || chunk[i - 1] == '\n') {
-                        complete = out.length + (NSUInteger)i;
-                        break;
-                    }
-                }
-            }
-            if (out.length < SCRIPT_OUTPUT_MAX) {
-                NSUInteger room = SCRIPT_OUTPUT_MAX - out.length;
-                [out appendBytes:chunk length:(NSUInteger)got < room ? (NSUInteger)got : room];
-            }
+            subtask_append_output(out, chunk, got, keep_tail, progress != nil, &sent, &complete, out_truncated);
         }
     }
 }
@@ -405,12 +435,14 @@ static NSString *subtask_run_streaming_ex(
     double deadline = subtask_now_s() + timeout_s;
     NSMutableData *out = [NSMutableData data];
     bool keep_tail = progress || [exe_path.lastPathComponent isEqualToString:@"speedtest"];
-    bool timed_out = !subtask_io_loop(reader.fileDescriptor, &in_write, stdin_data, deadline, keep_tail, out, progress, out_truncated);
+    bool saw_exit = false;
+    bool timed_out = !subtask_io_loop(reader.fileDescriptor, &in_write, stdin_data, deadline,
+                                      keep_tail, out, progress, exited, &saw_exit, out_truncated);
     if (in_write) {
         [in_write closeFile];
         in_write = nil;
     }
-    if (!timed_out) {
+    if (!timed_out && !saw_exit) {
         double left = deadline - subtask_now_s();
         int64_t wait_ns = left > 0.0 ? (int64_t)(left * NSEC_PER_SEC) : 0;
         timed_out = dispatch_semaphore_wait(exited, dispatch_time(DISPATCH_TIME_NOW, wait_ns)) != 0;
