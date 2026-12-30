@@ -567,7 +567,10 @@ priv fn ctl_dispatch_live(
         ControlOp.SnippetsAdd | ControlOp.SnippetsRemove => {
             let m = ctl_mutate_snippets(st.catalog.snippets.clone(), parsed_op, req, st.home, st.is_live())
             if m.ok {
+                let before_hk = active_snippet_hotkeys(st)
                 st.catalog.snippets = m.next
+                if m.removed_key.len() > 0 { app_remove_snippet_bindings(mut st, host, m.removed_key) }
+                else if !st.overlay.actions.recording() && before_hk != active_snippet_hotkeys(st) { let _ = app_sync_custom_hotkeys(st, host) }
                 app_refresh_catalog_targets(mut st, host, now_ns)
                 app_sync_snippet_expander(st, host)
                 if st.mode is ViewMode.Snippets { app_refilter_snippets(mut st, m.select_id) }
@@ -714,7 +717,9 @@ priv fn ctl_offline_mutate_snippets(home: str, op: ControlOp, req: std.json.Valu
     defer std.sys.Fs.close_quiet(move lock_fd)
     let snips = load_snippet_store(home)
     if snips.read_failed { return ctl_err_json("Could not read snippets") }
-    ctl_mutate_snippets(move snips, op, req, home, true).reply
+    let m = ctl_mutate_snippets(move snips, op, req, home, true)
+    if m.ok && m.removed_key.len() > 0 { ctl_remove_snippet_bindings_offline(home, m.removed_key) }
+    m.reply
 }
 
 /// Offline control fallback when Switchblade.app is not running: config-backed quicklinks/snippets, OpenCode URL/password, active browser tab, and status.

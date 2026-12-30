@@ -483,6 +483,8 @@ priv fn ctl_config_read_glass(home: str, theme: Theme) -> Result<(Option<str>, G
 
 priv fn ctl_config_offline_snapshot(home: str, platform: Platform) -> Result<ConfigSnapshot, str> needs { System, std.sys.Fs } {
     let (_, ov) = ctl_config_read_overrides(home)?
+    let (_, loc_ccy) = locale_from_host(host_weather_locale())
+    locale_apply_default_currency(mut ov, loc_ccy)
     let theme = ov.appearance.theme(true)
     let (_, glass) = ctl_config_read_glass(home, theme)?
     let login_item = host_system_login_item_status() is LoginItemStatus.On
@@ -496,7 +498,7 @@ priv fn ctl_config_offline_snapshot(home: str, platform: Platform) -> Result<Con
     })
 }
 
-priv fn ctl_config_mutate_overrides_offline(home: str, idx: u64, val: Option<std.json.Value>, platform: Platform) -> str needs { Store, std.sys.Fs } {
+priv fn ctl_config_mutate_overrides_offline(home: str, idx: u64, val: Option<std.json.Value>, platform: Platform) -> str needs { Store, System, std.sys.Fs } {
     if home.len() == 0 { return ctl_err_json("no config home directory configured") }
     let fd = try { ctl_lock_offline_config(home, "overrides.tsv")? } catch {
         std.sys.IoError { .. } => return ctl_err_json("failed to lock overrides")
@@ -506,6 +508,8 @@ priv fn ctl_config_mutate_overrides_offline(home: str, idx: u64, val: Option<std
         .Ok(pair) => pair
         .Err(msg) => return ctl_err_json(msg)
     }
+    let (_, loc_ccy) = locale_from_host(host_weather_locale())
+    locale_apply_default_currency(mut ov, loc_ccy)
     let spec = CONFIG_SPECS[idx]
     let id = spec.id
     let before = ConfigSnapshot { ov: ov.clone(), glass: GlassConfig {}, platform, login_item: false, oc_password_set: false }
@@ -515,13 +519,18 @@ priv fn ctl_config_mutate_overrides_offline(home: str, idx: u64, val: Option<std
         .Some(v) => if config_set_on_overrides(mut ov, idx, v, platform) is .Err(e) {
             return ctl_err_json(e)
         }
-        .None => config_reset_on_overrides(mut ov, id, platform)
+        .None => {
+            config_reset_on_overrides(mut ov, id, platform)
+            if id is ConfigKey.DefaultCurrency {
+                locale_apply_default_currency(mut ov, loc_ccy)
+            }
+        }
     }
     let next_tsv = OverrideStore.encode_tsv(ov)
     let after = ConfigSnapshot { ov: ov.clone(), ..before }
     let next_json = config_value_json(id, after)
     let changed = next_json != prev_json
-    let need_write = changed || (expected is .Some && next_tsv != prev_tsv)
+    let need_write = changed || ((expected is .Some || val is .Some) && next_tsv != prev_tsv)
     if need_write && !save_config_if_unchanged(home, "overrides.tsv", expected, next_tsv) {
         return ctl_err_json("failed to persist overrides (file changed or unreadable)")
     }
