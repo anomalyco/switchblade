@@ -88,7 +88,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             }
             DisplayRowKind.Timer => {
                 let now_s = now_epoch_s()
-                if timer_parse_entry_query(st.query, now_s, st.rt.tz_offset_s) is .Some(entry) {
+                if timer_parse_entry_query_local(st.query, now_s, st.rt.tz_offset_s) is .Some(entry) {
                     let is_sw = entry.kind == TimerKind.Stopwatch
                     app_start_timer_entry(mut st, host, entry, now_s, now_ns)
                     host_haptic(host, HapticKind.Alignment)
@@ -660,6 +660,7 @@ priv fn app_build_root_query_ctx(
         now_s,
         tz_offset_s,
         dt_target_tz_offset_s: dt_query_target_offset_s(query, now_s, tz_offset_s),
+        timer_target_tz_offset_s: timer_query_target_offset_s(query, now_s, tz_offset_s),
         cal_end_dst_shift_min: if platform is Platform.MacOS { calendar_query_end_dst_shift_min(query, now_s, tz_offset_s) } else { 0 },
         locale: st.rt.locale,
         platform,

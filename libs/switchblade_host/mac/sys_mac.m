@@ -452,12 +452,13 @@ static void collect_app_bundles(
         [seenCanon addObject:canon];
 
         long long mtime = (long long)st.st_mtime;
-        NSString *plistPath = [canon stringByAppendingPathComponent:@"Contents/Info.plist"];
+        NSString *resPath = nil;
+        NSString *plistPath = sb_app_info_paths(canon, &resPath);
         struct stat pst;
         bool hasPlist = (stat(plistPath.fileSystemRepresentation, &pst) == 0);
         if (hasPlist && (long long)pst.st_mtime > mtime) mtime = (long long)pst.st_mtime;
         struct stat rst;
-        bool hasRes = (stat([canon stringByAppendingPathComponent:@"Contents/Resources"].fileSystemRepresentation, &rst) == 0);
+        bool hasRes = (stat(resPath.fileSystemRepresentation, &rst) == 0);
         char fpHex[17];
         snprintf(fpHex, sizeof(fpHex), "%016llx", (unsigned long long)app_bundle_fingerprint(&st, &pst, hasPlist, &rst, hasRes, langFp));
         NSString *fp = [NSString stringWithUTF8String:fpHex];

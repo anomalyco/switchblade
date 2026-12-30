@@ -208,6 +208,7 @@ pub fn ContactsState.parse_tsv(mut cs: ContactsState, raw: str, now_s: i64) {
     cs.fetched_s = now_s
 }
 
+priv const FULLWIDTH_HASH: u32 = 0xff03
 priv const FULLWIDTH_PLUS: u32 = 0xff0b
 priv const FULLWIDTH_COMMA: u32 = 0xff0c
 priv const FULLWIDTH_DIGIT_ZERO: u32 = 0xff10
@@ -258,19 +259,31 @@ priv fn contact_starts_phone_ext(raw: str, at: u64) -> bool {
     false
 }
 
+priv fn contact_is_rparen_at(raw: str, at: u64) -> bool {
+    if at >= raw.len() { return false }
+    if raw.byte(at) == ')' { return true }
+    // UTF-8 encoding of fullwidth right parenthesis U+FF09 is EF BC 89.
+    at + 2 < raw.len() && raw.byte(at) == 0xef && raw.byte(at + 1) == 0xbc && raw.byte(at + 2) == 0x89
+}
+
 /// Normalize a phone recipient to an optional leading '+' and ASCII digits, folding
-/// fullwidth digits and '+' and stopping at pause/wait separators (',' or ';', ASCII or
-/// fullwidth) or written extension markers (such as `x42` or `ext. 42`) so post-dial
-/// extension digits are not appended. Requires at least one digit.
+/// fullwidth digits and '+', dropping a single parenthesized domestic trunk `(0)` after
+/// a 1-to-3-digit country code, and stopping at pause/wait separators (',' or ';'), '#'
+/// (ASCII or fullwidth), or written extension markers (such as `x42`, `ext. 42`, or `#42`)
+/// so post-dial extension digits are not appended. Requires at least one digit.
 priv fn contact_normalize_phone(raw: str) -> str {
     let out = std.bytes.Bytes.with_capacity(raw.len())
     let emitted: u64 = 0
-    let saw_digit = false
+    let digit_count: u64 = 0
+    let has_plus = false
+    let dropped_trunk_zero = false
     let byte_pos: u64 = 0
     let prev_alpha = false
+    let prev_lparen = false
     for ch: u32 in raw.chars() {
         let ch_len: u64 = if ch < 0x80 { 1 } else if ch < 0x800 { 2 } else if ch < 0x10000 { 3 } else { 4 }
-        if ch == ';' || ch == ',' || ch == FULLWIDTH_SEMICOLON || ch == FULLWIDTH_COMMA {
+        if ch == ';' || ch == ',' || ch == '#'
+            || ch == FULLWIDTH_SEMICOLON || ch == FULLWIDTH_COMMA || ch == FULLWIDTH_HASH {
             break ()
         } else if !prev_alpha && (ch == 'x' || ch == 'X' || ch == 'e' || ch == 'E')
             && contact_starts_phone_ext(raw, byte_pos) {
@@ -278,22 +291,26 @@ priv fn contact_normalize_phone(raw: str) -> str {
         } else if !prev_alpha && (ch == FULLWIDTH_LOWER_X || ch == FULLWIDTH_UPPER_X)
             && contact_ext_has_digit_after(raw, byte_pos + ch_len) {
             break ()
-        } else if ch >= '0' && ch <= '9' {
-            out.push_byte(ch.to_u8())
-            emitted = emitted + 1
-            saw_digit = true
-        } else if ch >= FULLWIDTH_DIGIT_ZERO && ch <= FULLWIDTH_DIGIT_NINE {
-            out.push_byte('0' + (ch - FULLWIDTH_DIGIT_ZERO).to_u8())
-            emitted = emitted + 1
-            saw_digit = true
+        } else if (ch >= '0' && ch <= '9') || (ch >= FULLWIDTH_DIGIT_ZERO && ch <= FULLWIDTH_DIGIT_NINE) {
+            let d: u8 = if ch <= '9' { ch.to_u8() } else { '0' + (ch - FULLWIDTH_DIGIT_ZERO).to_u8() }
+            if d == '0' && has_plus && !dropped_trunk_zero && digit_count >= 1 && digit_count <= 3
+                && prev_lparen && contact_is_rparen_at(raw, byte_pos + ch_len) {
+                dropped_trunk_zero = true
+            } else {
+                out.push_byte(d)
+                emitted = emitted + 1
+                digit_count = digit_count + 1
+            }
         } else if (ch == '+' || ch == FULLWIDTH_PLUS) && emitted == 0 {
             out.push_byte('+')
             emitted = emitted + 1
+            has_plus = true
         }
         prev_alpha = ch < 0x80 && std.text.is_ascii_alpha(ch.to_u8())
+        prev_lparen = ch == '(' || ch == FULLWIDTH_LPAREN
         byte_pos = byte_pos + ch_len
     }
-    if !saw_digit { return "" }
+    if digit_count == 0 { return "" }
     bytes_into_str(out)
 }
 

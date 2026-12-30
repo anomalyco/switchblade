@@ -18,6 +18,17 @@ priv fn app_after_clip_used(mut st: LauncherState, cid: ClipId, toast: str, now_
 }
 
 /// Toggle pin on the selected Clipboard row and glide the list to its new order.
+priv fn app_clamp_clip_selection(mut st: LauncherState) {
+    let n = st.input.clip_indices.len()
+    if n == 0 {
+        st.selected = 0
+        st.scroll_y = 0.0
+    } else {
+        if st.selected >= n { st.selected = n - 1 }
+        app_reveal_clip_selection(mut st)
+    }
+}
+
 priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let ci = clip_selected_item_idx(st) ?? return ()
     let cid = st.clipboard.items[ci].id
@@ -140,7 +151,12 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
             }
             let now_pin = ClipboardHistory.is_pinned(st.clipboard, cid)
             host_haptic(host, HapticKind.Alignment)
-            app_refresh_clip_keep(mut st, .Some(cid))
+            if !now_pin && st.input.clip_filter == ClipFilter.Pinned {
+                app_refresh_clip_keep(mut st, .None)
+                app_clamp_clip_selection(mut st)
+            } else {
+                app_refresh_clip_keep(mut st, .Some(cid))
+            }
             app_set_toast(mut st, if now_pin { "Pinned" } else { "Unpinned" }, now_ns)
         }
         RowActionKind.DeleteClip => {
@@ -153,14 +169,7 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
             }
             app_unlink_evicted_clip_files(mut st)
             app_refresh_clip_keep(mut st, .None)
-            let n = st.input.clip_indices.len()
-            if n == 0 {
-                st.selected = 0
-                st.scroll_y = 0.0
-            } else {
-                if st.selected >= n { st.selected = n - 1 }
-                app_reveal_clip_selection(mut st)
-            }
+            app_clamp_clip_selection(mut st)
             app_set_toast(mut st, "Deleted", now_ns)
         }
         RowActionKind.SaveClipSnippet => app_clip_save_snippet(mut st, ci, now_ns)
