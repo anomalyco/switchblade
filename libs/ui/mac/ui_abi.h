@@ -20,6 +20,11 @@ extern "C" {
 #define UI_MOD_REPEAT        16u
 #endif
 
+// HostEvent.mods bit set on secondary (right-button) EV_DOWN (matches Linux and Windows).
+#ifndef UI_MOD_RIGHT_BUTTON
+#define UI_MOD_RIGHT_BUTTON  32u
+#endif
+
 // TextRun.align backdrop polarity bits (bits 4..5; 0 = auto).
 #ifndef UI_RUN_ON_LIGHT
 #define UI_RUN_ON_LIGHT      0x10u

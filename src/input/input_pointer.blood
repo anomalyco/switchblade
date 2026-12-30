@@ -275,6 +275,11 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
     app_pin_drag_cancel(mut st, mut vs, now_ns)
     vs.sb_drag = .None
     vs.text_drag = .None
+    if is_context_click(st.platform, mods) {
+        app_handle_context_click(mut st, mut vs, host, px, py, now_ns)
+        vs.text_click = .None
+        return ()
+    }
     if !(st.overlay.card is PanelCard.None) {
         app_handle_card_click(mut st, host, px, py, now_ns)
     } else if alias_editor_open(st) {
