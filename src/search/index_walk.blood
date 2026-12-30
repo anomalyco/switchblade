@@ -393,11 +393,62 @@ priv fn index_files_soa_filtered(home: str, custom_roots: Vec<str>, max_depth: u
     index_files_soa_configured(home, custom_roots, max_depth, max_entries, win_env, filter, [])
 }
 
+/// Promotes configured Linux XDG Desktop/Downloads/Documents directories under `base_home` ahead
+/// of the English fallback names and the rest of `home` so localized folders survive the entry cap.
+priv fn idx_promote_xdg_dirs(
+    base_home: str,
+    xdg_env: XdgDirsEnv,
+    max_depth: u32,
+    filter: FileIgnoreFilter,
+    mut prio: Vec<WalkNode>,
+    mut rest: Vec<WalkNode>,
+    mut skip_dirs: Vec<str>,
+) needs { std.sys.Fs } {
+    let xdg_dirs = xdg_priority_dirs(base_home, xdg_env)
+    if xdg_dirs.is_empty() { return () }
+    let has_filter = !filter.is_empty()
+    let front: Vec<WalkNode> = []
+    for xd in xdg_dirs {
+        let norm = idx_root_key(xd, false)
+        if !idx_root_covers(base_home, norm, false) { continue }
+        let rel = idx_rel_of_for(norm, base_home, false) ?? continue
+        let comps: Vec<str> = std.text.split(rel, "/")
+        let depth = comps.len().to_u32()
+        if depth == 0 || depth >= max_depth { continue }
+        let cur = base_home.clone()
+        let ok = for c in comps {
+            cur = path_join_child(cur, c)
+            if has_filter && filter.excludes_dir_subtree(cur) { break false }
+            let st = match (try std.sys.Fs.stat(cur)).ok() {
+                .Some(s) => s
+                .None => break false
+            }
+            if !(st.kind is std.sys.FileKind.Dir) { break false }
+        } else { true }
+        if !ok { continue }
+        let dup = for n in front { if n.dir == norm { break true } } else { false }
+        if dup { continue }
+        front.push(WalkNode { dir: norm.clone(), depth })
+        if depth > 1 { skip_dirs.push(norm.clone()) }
+        prio.retain(|n: WalkNode| -> bool { n.dir != norm })
+        rest.retain(|n: WalkNode| -> bool { n.dir != norm })
+    }
+    if !front.is_empty() {
+        for n in prio { front.push(n.clone()) }
+        prio = front
+    }
+}
+
 /// Files-only SoA indexer honoring user exclusions (`filter`) and additive `include_folders`.
 /// When `custom_roots` (CLI `--root`) is non-empty it replaces the default walk unchanged.
 /// Otherwise `include_folders` are walked right after Desktop/Downloads/Documents and before the
 /// rest of `home` so they survive the entry cap; exclusions always win.
 priv fn index_files_soa_configured(home: str, custom_roots: Vec<str>, max_depth: u32, max_entries: u64, win_env: WinEnv, filter: FileIgnoreFilter, include_folders: Vec<str>) -> SearchIndex needs { std.sys.Fs } {
+    index_files_soa_with_xdg(home, custom_roots, max_depth, max_entries, win_env, filter, include_folders, XdgDirsEnv {})
+}
+
+/// Files-only SoA indexer also accepting captured Linux XDG user-directory environment overrides.
+priv fn index_files_soa_with_xdg(home: str, custom_roots: Vec<str>, max_depth: u32, max_entries: u64, win_env: WinEnv, filter: FileIgnoreFilter, include_folders: Vec<str>, xdg_env: XdgDirsEnv) -> SearchIndex needs { std.sys.Fs } {
     // Reserve the normal walk and its watcher headroom once. Otherwise Vec
     // doubles at 32K and leaves the old entry buffer resident after indexing.
     let capacity = if max_entries >= INDEX_MAX_ENTRIES { INDEX_LIVE_CAP } else { max_entries }
@@ -435,6 +486,8 @@ priv fn index_files_soa_configured(home: str, custom_roots: Vec<str>, max_depth:
                         rest.retain(|n: WalkNode| -> bool { !path_eq_win_trimmed(n.dir, kd) })
                     }
                 }
+            } else if (std.os.linux() || walk_platform.is_linux()) && max_depth > 1 {
+                idx_promote_xdg_dirs(base_home, xdg_env, max_depth, filter, mut prio, mut rest, mut skip_dirs)
             }
         }
         let prio_dirs: Vec<str> = if extras.len() > 0 { [node.dir.clone() for node in prio] } else { [] }

@@ -779,4 +779,8 @@ uint64_t switchblade_mac_ax_paste_back_secret(uint64_t h, const uint8_t *b, uint
     return spawn_delayed_ctrl_v(h, tool, 0uLL, writer_pid);
 }
 
+uint64_t switchblade_mac_clipboard_watch(uint64_t host, uint64_t enabled) { return os_lin_clip_watch_set(host, enabled != 0u); }
+int os_lin_clip_watch_prepare(int *io_timeout_ms) { return os_lin_clip_watch_prepare_for(&g_clip_gate, io_timeout_ms); }
+bool os_lin_clip_watch_finish(short revents) { return os_lin_clip_watch_finish_for(&g_clip_gate, revents); }
+
 #include "os_linux_selection.h"
