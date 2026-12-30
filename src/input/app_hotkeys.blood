@@ -389,7 +389,7 @@ priv fn app_recorder_warn(mut st: LauncherState, kc: u32, mods: u32, label: str)
 }
 
 priv fn app_recorder_reserved(st: LauncherState, kc: u32, mods: u32) -> bool {
-    if st.platform.is_linux() || !st.panel.active_hotkey_registered { return false }
+    if !st.panel.active_hotkey_registered { return false }
     let summon = summon_user_hotkey(st.panel.active_summon_hotkey)
     hotkey_chords_match(st.platform, kc, mods, summon.mac_keycode, summon.mods)
 }
