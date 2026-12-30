@@ -35,7 +35,8 @@ static bool is_bundle_name(const char *name) {
     return name_has_suffix_ci(name, ".app") || name_has_suffix_ci(name, ".xcodeproj") ||
            name_has_suffix_ci(name, ".xcworkspace") || name_has_suffix_ci(name, ".framework") ||
            name_has_suffix_ci(name, ".bundle") || name_has_suffix_ci(name, ".pkg") ||
-           name_has_suffix_ci(name, ".photoslibrary");
+           name_has_suffix_ci(name, ".photoslibrary") || name_has_suffix_ci(name, ".screenstudio") ||
+           name_has_suffix_ci(name, ".mindnode");
 }
 
 static bool is_excluded_dir(const char *name) {

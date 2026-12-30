@@ -407,7 +407,9 @@ static uint64_t app_bundle_fingerprint(
 }
 
 static NSArray<NSString *> *app_dir_names(NSString *dirPath) {
-    DIR *d = opendir(dirPath.fileSystemRepresentation);
+    const char *fs = dirPath.fileSystemRepresentation;
+    if (!fs || g2_path_is_dataless(fs)) return @[];
+    DIR *d = opendir(fs);
     if (!d) return @[];
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     struct dirent *de;
@@ -479,7 +481,8 @@ static void collect_app_bundles(
                 const char *cpath = canon.fileSystemRepresentation;
                 if (cpath) changed(changedCtx, (const uint8_t *)cpath, (uint32_t)strlen(cpath));
             }
-            NSData *pdata = [NSData dataWithContentsOfFile:plistPath];
+            bool plistDataless = g2_flags_dataless(st.st_flags) || (hasPlist && g2_flags_dataless(pst.st_flags));
+            NSData *pdata = plistDataless ? nil : [NSData dataWithContentsOfFile:plistPath];
             if (pdata) {
                 id pl = [NSPropertyListSerialization propertyListWithData:pdata
                                                                   options:NSPropertyListImmutable
@@ -547,6 +550,7 @@ static uint64_t scan_app_roots(
     Gui2AppPathCb changed, void *changed_ctx
 ) {
     if (!buf || cap == 0) return 0;
+    G2DatalessGuard dl = g2_dataless_enter();
     @autoreleasepool {
         NSMutableDictionary<NSString *, NSArray<NSString *> *> *cacheMap = [NSMutableDictionary dictionary];
         NSString *cachePathStr = nil;
@@ -593,7 +597,8 @@ static uint64_t scan_app_roots(
                             &cacheDirty, ignore_cache != 0, changed, changed_ctx);
 
             // Depth-1 non-symlink, non-.app subdirectories (e.g. /Applications/Utilities)
-            DIR *d = opendir(root.fileSystemRepresentation);
+            const char *rootFs = root.fileSystemRepresentation;
+            DIR *d = (rootFs && !g2_path_is_dataless(rootFs)) ? opendir(rootFs) : NULL;
             if (!d) continue;
             NSMutableArray<NSString *> *subdirs = [NSMutableArray array];
             struct dirent *de;
@@ -603,7 +608,7 @@ static uint64_t scan_app_roots(
                 if (!nm || [nm.lowercaseString hasSuffix:@".app"]) continue;
                 NSString *sub = [root stringByAppendingPathComponent:nm];
                 struct stat lst;
-                if (lstat(sub.fileSystemRepresentation, &lst) == 0 && S_ISDIR(lst.st_mode)) {
+                if (lstat(sub.fileSystemRepresentation, &lst) == 0 && S_ISDIR(lst.st_mode) && !g2_flags_dataless(lst.st_flags)) {
                     [subdirs addObject:sub];
                 }
             }
@@ -655,7 +660,9 @@ static uint64_t scan_app_roots(
             }
         }
 
-        return g2_copy_utf8_out(outTsv, buf, cap, true);
+        uint64_t written = g2_copy_utf8_out(outTsv, buf, cap, true);
+        g2_dataless_leave(dl);
+        return written;
     }
 }
 

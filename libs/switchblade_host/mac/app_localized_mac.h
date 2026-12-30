@@ -110,8 +110,9 @@ static inline void sb_app_add_localized_names(NSString *app_path,
     if (preferred_langs.count == 0) return;
     NSString *res = nil;
     (void)sb_app_info_paths(app_path, &res);
+    if (!res || g2_path_is_dataless(res.fileSystemRepresentation)) return;
     NSString *lt_path = [res stringByAppendingPathComponent:@"InfoPlist.loctable"];
-    if (access(lt_path.fileSystemRepresentation, R_OK) == 0) {
+    if (!g2_path_is_dataless(lt_path.fileSystemRepresentation) && access(lt_path.fileSystemRepresentation, R_OK) == 0) {
         NSDictionary *lt = [NSDictionary dictionaryWithContentsOfFile:lt_path];
         if ([lt isKindOfClass:[NSDictionary class]]) {
             NSMutableArray<NSString *> *avail = [NSMutableArray arrayWithCapacity:lt.count];
@@ -143,7 +144,7 @@ static inline void sb_app_add_localized_names(NSString *app_path,
     for (NSString *loc in sb_app_pick_localizations(lprojs, preferred_langs)) {
         NSString *sp = [res stringByAppendingPathComponent:
             [NSString stringWithFormat:@"%@.lproj/InfoPlist.strings", loc]];
-        if (access(sp.fileSystemRepresentation, R_OK) != 0) continue;
+        if (g2_path_is_dataless(sp.fileSystemRepresentation) || access(sp.fileSystemRepresentation, R_OK) != 0) continue;
         sb_app_add_name_keys(alts, [NSDictionary dictionaryWithContentsOfFile:sp], stem);
     }
 }

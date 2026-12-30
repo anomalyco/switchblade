@@ -239,6 +239,7 @@ pub struct UpdateState {
     pub busy_since_s: i64 = 0
     pub last_idle_poll_s: i64 = 0
     pub asked: bool = false
+    pub install_after_stage: bool = false
 }
 
 pub fn UpdateState.new_off() -> UpdateState { UpdateState {} }
@@ -355,6 +356,7 @@ priv fn update_init_state(
 priv fn update_settle(mut st: UpdateState, toast_if_asked: str) -> str {
     let t = if st.asked { toast_if_asked.clone() } else { "" }
     st.asked = false
+    st.install_after_stage = false
     st.busy_since_s = 0
     t
 }
@@ -385,6 +387,7 @@ priv fn update_begin_check(mut st: UpdateState, asked: bool, now_s: i64) -> Upda
     }
     if st.status.is_busy() { return UpdateAction.None }
     st.asked = asked
+    st.install_after_stage = false
     st.status = UpdateStatus.Checking
     st.busy_since_s = now_s
     UpdateAction.Fetch {
@@ -410,6 +413,7 @@ priv fn update_start_stage(mut st: UpdateState, move url: str, version: str, tar
 priv fn update_begin_install(mut st: UpdateState, now_s: i64) -> UpdateAction {
     if !st.enabled || st.status.is_busy() { return UpdateAction.None }
     if st.staged is .Some(s) {
+        st.install_after_stage = false
         st.status = UpdateStatus.Installing { version: s.version.clone() }
         st.busy_since_s = now_s
         return UpdateAction.Install {
@@ -431,6 +435,7 @@ priv fn update_begin_install(mut st: UpdateState, now_s: i64) -> UpdateAction {
             st.status = UpdateStatus.Failed { message: "invalid download URL" }
             return UpdateAction.None
         }
+        st.install_after_stage = true
         return update_start_stage(mut st, url, ver, tgt, now_s)
     }
     UpdateAction.None
@@ -545,7 +550,14 @@ priv fn update_apply_wire_event(mut st: UpdateState, rec: str, now_s: i64) -> Up
         st.staged = Option<StagedUpdate>.Some(StagedUpdate { version: ver.clone(), sha256: sha, dir, app })
         st.failures = 0
         st.status = UpdateStatus.Ready { version: ver.clone() }
-        UpdateEventResult { discard_dir, toast: update_settle(mut st, "Switchblade $ver is ready to install") }
+        let install_now = st.install_after_stage
+        st.install_after_stage = false
+        if install_now && st.enabled {
+            let action = update_begin_install(mut st, now_s)
+            UpdateEventResult { action, discard_dir }
+        } else {
+            UpdateEventResult { discard_dir, toast: update_settle(mut st, "Switchblade $ver is ready to install") }
+        }
     } else if tag == "FETCH_ERR" || tag == "STAGE_ERR" {
         let msg = if cols.len() >= 2 { tsv_unescape(cols[1]) } else { "update check failed" }
         update_fail(mut st, msg, now_s)

@@ -51,6 +51,7 @@
 #include "icons_win_core.h"
 #include "icons_win_dwrite.h"
 #include "icons_win_art.h"
+#include "app_icons_embed_win.h"
 
 #define SBW_ATLAS_DIM          GUI2_LINUX_ICON_ATLAS_DIM
 #define SBW_MAP_CAP            2048u
@@ -3161,6 +3162,74 @@ static bool sbw_try_icon_in(const wchar_t *dir, const wchar_t *sub, const wchar_
     return sbw_wide_into_utf8(path, out, out_cap);
 }
 
+static bool sbw_materialize_embedded_icon(const wchar_t *icons_dir, const wchar_t *stem,
+                                          uint8_t *out, uint64_t out_cap) {
+    if (!icons_dir || !icons_dir[0] || !stem || !stem[0]) return false;
+    char ascii[96];
+    size_t slen = wcslen(stem);
+    if (slen == 0u || slen >= sizeof(ascii)) return false;
+    for (size_t i = 0u; i < slen; i++) {
+        if (stem[i] == 0 || stem[i] > 0x7f) return false;
+        ascii[i] = (char)stem[i];
+    }
+    ascii[slen] = '\0';
+    const SbwEmbeddedAppIcon *entry = sbw_lookup_embedded_app_icon(ascii);
+    if (!entry || !entry->data || entry->len == 0u) return false;
+
+    wchar_t path[1024];
+    path[0] = 0;
+    if (!sbw_wcat(path, sizeof(path) / sizeof(path[0]), icons_dir)) return false;
+    if (!sbw_wcat(path, sizeof(path) / sizeof(path[0]), L"\\")) return false;
+    if (!sbw_wcat(path, sizeof(path) / sizeof(path[0]), stem)) return false;
+    if (!sbw_wcat(path, sizeof(path) / sizeof(path[0]), L".png")) return false;
+
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (GetFileAttributesExW(path, GetFileExInfoStandard, &fad) &&
+        (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+        uint64_t sz = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
+        if (sz == (uint64_t)entry->len) {
+            return sbw_wide_into_utf8(path, out, out_cap);
+        }
+    }
+
+    (void)SHCreateDirectoryExW(NULL, icons_dir, NULL);
+    wchar_t suffix[48];
+    int sw = swprintf(suffix, sizeof(suffix) / sizeof(suffix[0]), L".%lu.%lu.tmp",
+                      (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId());
+    if (sw <= 0 || (size_t)sw >= sizeof(suffix) / sizeof(suffix[0])) return false;
+    wchar_t tmp[1088];
+    tmp[0] = 0;
+    if (!sbw_wcat(tmp, sizeof(tmp) / sizeof(tmp[0]), path)) return false;
+    if (!sbw_wcat(tmp, sizeof(tmp) / sizeof(tmp[0]), suffix)) return false;
+
+    HANDLE hf = CreateFileW(tmp, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    bool ok = true;
+    size_t off = 0u;
+    while (off < entry->len) {
+        DWORD chunk = (entry->len - off > 65536u) ? 65536u : (DWORD)(entry->len - off);
+        DWORD wrote = 0u;
+        if (!WriteFile(hf, entry->data + off, chunk, &wrote, NULL) || wrote == 0u) {
+            ok = false;
+            break;
+        }
+        off += (size_t)wrote;
+    }
+    CloseHandle(hf);
+    if (!ok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+        (void)DeleteFileW(tmp);
+        return false;
+    }
+    return sbw_wide_into_utf8(path, out, out_cap);
+}
+
+#ifdef ICONS_WIN_TEST_HOOKS
+bool sbw_test_materialize_embedded_icon(const wchar_t *icons_dir, const wchar_t *stem,
+                                        uint8_t *out, uint64_t out_cap) {
+    return sbw_materialize_embedded_icon(icons_dir, stem, out, out_cap);
+}
+#endif
+
 // Same bundle-ish search as find_bundled_icon_stem() in desktop_mac.m, adapted to Windows:
 // <exe>\icons, <exe>\Resources\icons, up to five parent dirs' assets\icons, cwd\assets\icons,
 // then %LOCALAPPDATA%\Switchblade\icons.
@@ -3198,7 +3267,16 @@ static bool sbw_find_bundled_icon(const wchar_t *stem, uint8_t *out, uint64_t ou
         bool ok = sbw_wcat(dir, sizeof(dir) / sizeof(dir[0]), appdata) &&
                   sbw_wcat(dir, sizeof(dir) / sizeof(dir[0]), L"\\Switchblade");
         CoTaskMemFree(appdata);
-        if (ok && sbw_try_icon_in(dir, L"\\icons\\", stem, out, out_cap)) return true;
+        if (ok) {
+            wchar_t icons_dir[1024];
+            icons_dir[0] = 0;
+            if (sbw_wcat(icons_dir, sizeof(icons_dir) / sizeof(icons_dir[0]), dir) &&
+                sbw_wcat(icons_dir, sizeof(icons_dir) / sizeof(icons_dir[0]), L"\\icons") &&
+                sbw_materialize_embedded_icon(icons_dir, stem, out, out_cap)) {
+                return true;
+            }
+            if (sbw_try_icon_in(dir, L"\\icons\\", stem, out, out_cap)) return true;
+        }
     }
     return false;
 }

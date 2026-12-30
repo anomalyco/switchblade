@@ -66,6 +66,8 @@ test "macOS updater relaunches silently in the background and probes display-sle
     provide { std.sys.FsSys, std.sys.SystemFs } {
         let m: str = std.sys.Fs.read_text("libs/switchblade_host/mac/update_mac.m")?
         assert std.text.contains(m, "exec \\\"$3\\\" -g -n \\\"$2\\\" --args --background")
+        assert std.text.contains(m, "ps -xww -o comm= | grep -Fx -- \\\"$6\\\"")
+        assert !std.text.contains(m, "ps -axo command=")
         assert std.text.contains(m, "POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT")
         assert std.text.contains(m, "switchblade_mac_ctl_stop(0)")
         assert std.text.contains(m, "UPD_HEALTHY_UPTIME_NS")
@@ -196,6 +198,47 @@ test "updater manual mode stops at Available and protocol rejects duplicate targ
     assert release_resolve_target_url("http://anoma.ly/release", "/release/switchblade/files/$sha/a.zip") is .None
     let dup = "{\"schema\":1,\"app\":\"switchblade\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":1,\"published_at\":\"2026-11-28T00:00:00Z\",\"release\":{\"version\":\"0.2.1\",\"rollout_percent\":100,\"targets\":{\"macos-arm64\":{\"url\":\"/release/switchblade/files/$sha/a.zip\",\"size\":10,\"sha256\":\"$sha\"},\"macos-arm64\":{\"url\":\"/release/switchblade/files/$sha/b.zip\",\"size\":10,\"sha256\":\"$sha\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
     assert release_parse_manifest(dup) is .None
+}
+
+test "manual install with automatic updates off installs immediately after staging" {
+    let st = upd_test_release_state(false)
+    let sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let manifest = upd_sample_manifest("0.9.0-dev.2", sha, 100)
+
+    // Check for Updates only discovers the release; it must not stage or install.
+    let _ = update_begin_check(mut st, true, 1000)
+    let found = update_apply_wire_event(mut st, "MANIFEST\t\"e\"\t$manifest", 1010)
+    assert st.status == UpdateStatus.Available { version: "0.9.0-dev.2" }
+    assert found.action == UpdateAction.None && !st.install_after_stage
+
+    // A failed manual download clears install_after_stage and keeps the release available.
+    st.asked = true
+    let first = update_begin_install(mut st, 1015)
+    assert first is UpdateAction.Stage && st.install_after_stage
+    let stage_err = update_apply_wire_event(mut st, "STAGE_ERR\tnetwork drop", 1018)
+    assert !st.install_after_stage && !st.asked
+    assert st.status == UpdateStatus.Available { version: "0.9.0-dev.2" }
+    assert stage_err.toast == "Couldn't update: network drop"
+
+    // Retrying Install Switchblade once stages and immediately starts the install on STAGED.
+    st.asked = true
+    let retry = update_begin_install(mut st, 1020)
+    assert retry is UpdateAction.Stage && st.install_after_stage
+    let staged = update_apply_wire_event(mut st, "STAGED\t0.9.0-dev.2\t$sha\t/w/s\t/w/s/Switchblade.app", 1025)
+    assert !st.install_after_stage && st.asked
+    assert st.status == UpdateStatus.Installing { version: "0.9.0-dev.2" }
+    assert staged.toast == ""
+    assert staged.action == UpdateAction.Install {
+        staged_app: "/w/s/Switchblade.app",
+        staged_dir: "/w/s",
+        dest_app: "/Applications/Switchblade.app",
+        version: "0.9.0-dev.2",
+        sha256: sha.clone(),
+    }
+
+    // Because asked stays set across staging, an install failure still reports a toast.
+    let inst_err = update_apply_wire_event(mut st, "INSTALL_ERR\t$sha\tswap busy", 1030)
+    assert inst_err.toast == "Couldn't update: swap busy" && !st.asked && !st.install_after_stage
 }
 
 test "CLI accepts --background and --version and overrides round-trip auto_updates" {
