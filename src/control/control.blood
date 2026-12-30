@@ -541,7 +541,7 @@ priv fn ctl_dispatch_live(
                 let before_hk = active_quicklink_hotkeys(st)
                 st.catalog.quicklinks = m.next
                 if m.renamed is .Some(pair) { app_migrate_quicklink_key(mut st, host, move pair) }
-                if m.removed_kw.len() > 0 { app_remove_quicklink_hotkey(mut st, host, m.removed_kw) }
+                if m.removed_kw.len() > 0 { app_remove_quicklink_bindings(mut st, host, m.removed_kw) }
                 else if !st.overlay.actions.recording() && before_hk != active_quicklink_hotkeys(st) { let _ = app_sync_custom_hotkeys(st, host) }
                 app_refresh_catalog_targets(mut st, host, now_ns)
                 if st.mode is ViewMode.Quicklinks { app_refilter_quicklinks(mut st, m.select_kw) }
@@ -684,7 +684,7 @@ priv fn ctl_offline_mutate_quicklinks(home: str, op: ControlOp, req: std.json.Va
     let m = ctl_mutate_quicklinks(links, op, req, home, true, HostHandle { raw: 0 }, RunMode.Live)
     if m.ok {
         if m.renamed is .Some(pair) { ctl_migrate_quicklink_key_offline(home, move pair) }
-        if m.removed_kw.len() > 0 { ctl_remove_quicklink_hotkey_offline(home, m.removed_kw) }
+        if m.removed_kw.len() > 0 { ctl_remove_quicklink_bindings_offline(home, m.removed_kw) }
     }
     m.reply
 }
