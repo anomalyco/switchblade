@@ -186,6 +186,10 @@ priv fn idx_normalize_roots(raw_roots: Vec<str>) -> Vec<str> {
 }
 
 priv fn idx_normalize_roots_for(raw_roots: Vec<str>, win: bool) -> Vec<str> {
+    idx_normalize_roots_impl(raw_roots, win, true)
+}
+
+priv fn idx_normalize_roots_impl(raw_roots: Vec<str>, win: bool, drop_covered: bool) -> Vec<str> {
     if raw_roots.len() == 0 { return [] }
     let keys: Vec<str> = []
     let kept: Vec<str> = []
@@ -201,7 +205,7 @@ priv fn idx_normalize_roots_for(raw_roots: Vec<str>, win: bool) -> Vec<str> {
             keys.push(key)
         }
     }
-    if kept.len() <= 1 { return kept }
+    if !drop_covered || kept.len() <= 1 { return kept }
     let out: Vec<str> = []
     for i: u64 in 0..kept.len() {
         let covered = for j: u64 in 0..kept.len() {
@@ -240,7 +244,9 @@ pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, cu
 pub fn SearchIndex.apply_delta_tsv_filtered(mut idx: SearchIndex, raw: str, home: str, custom_roots: Vec<str>, max_depth: u32, filter: FileIgnoreFilter) -> (bool, bool) needs { std.sys.Fs } {
     let changed = false
     let needs_full = false
-    let roots = idx_normalize_roots(custom_roots)
+    // Keep nested included roots (such as ~/Dropbox/Work or ~/pictures) so idx_match_root picks
+    // the most specific root and measures depth from it instead of from home.
+    let roots = idx_normalize_roots_impl(custom_roots, std.os.windows(), false)
     let cache = ParentDirCache {}
     let saw_upsert = false
     let has_filter = !filter.is_empty()
