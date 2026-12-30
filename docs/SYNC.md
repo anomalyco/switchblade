@@ -64,26 +64,30 @@ settings to follow you, but read the diff before you commit, and know which rows
 
 | Tag | Row | Portable? |
 | --- | --- | --- |
-| `K` | Summon chord: `cmd+space` or `opt+space` | Machine-specific (depends on Spotlight) |
+| `K` | Summon hotkey: chord slug (`cmd+space`, `opt+space`, `ctrl+space`, `cmd+shift+space`, `f13`, and so on), double-tap modifier (`double-cmd`, `double-opt`, `double-ctrl`, `double-shift`), `copilot`, or `custom` with mods and keycode | Machine-specific (depends on OS, layout, and Spotlight) |
 | `D`, `B` | Dock icon / menu bar icon | Yes |
 | `MN` | Meeting reminders | Yes |
 | `C`, `AP` | Accent preset index, appearance mode | Yes |
 | `N`, `Y` | App icon finish, Thread variant | Yes |
 | `Z` | UI scale | Yes |
+| `DC` | Default currency (ISO fiat code for conversions without a target) | Yes |
+| `ET` | Default emoji skin tone (`light`, `medium-light`, `medium`, `medium-dark`, `dark`) | Yes |
 | `Q`, `QW` | Snippet auto-expand (macOS, Windows) | Yes |
 | `CT` | `⌘Tab` window switcher | Yes |
-| `HK` | Hyperkey: on, which key, Shift, what a quick tap sends | Yes between Macs (macOS only) |
+| `HK` | Hyperkey: on, which key, Shift, what a quick tap sends | Yes (macOS and Windows) |
 | `HV` | Toggle app visibility when pressing its global hotkey again | Yes between Macs (macOS only) |
-| `WG` | Window gaps | Yes |
+| `WG`, `WA`, `WC` | Window gaps, Almost Maximize size (`60`, `70`, `80`; default `90` omitted), half-window cycling (`displays` or `none`; default `sizes` omitted) | Yes |
 | `AM` | Default AI Command Model (`provider/model[#variant]`) | Yes, if every machine's OpenCode has that provider |
 | `XE` | Switched-off extension packs and commands | Yes |
 | `FB` | Fallback commands, in order | Yes |
+| `FS` | Files and folders in Root search (`0` when off; Search Files still shows them) | Yes |
 | `S` | Screen-share privacy | Yes |
 | `U` | Auto-updates | Machine-specific (a shared Mac may want this on) |
-| `V`, `CS`, `LP`, `R`, `M`, `E` | Clipboard enabled, clipboard in Root search, link previews, retention, max items, Return action | Yes |
-| `F`, `L`, `T`, `G`, `GM` | Labs toggles (including GIF mode) | Yes |
+| `V`, `CS`, `IS`, `LP`, `R`, `M`, `MB`, `E` | Clipboard enabled, clipboard in Root search, ignore secrets (`0` when off), link previews, retention, max items, max storage size (preset index), Return action | Yes |
+| `F`, `L`, `T`, `G` | Panel startup and Labs toggles (compact panel, expand spring, hide row types, inline ghost; legacy `GM` is ignored on read and no longer written) | Yes |
 | `W` | Onboarding completed | Machine-specific (a fresh Mac should see the tour) |
 | `CO` | Contacts view opened once (no contact data is stored) | Machine-specific |
+| `SG` | Search Screenshots grid view (`1` for grid, omitted for list) | Yes between Macs (macOS only) |
 | `P` | Pinned items (`app:`, `cmd:`, `file:`, …) | Partly — paths differ per machine |
 | `A` | Aliases (1..16 lowercase bytes) | Partly — `app:` and `file:` keys hold paths |
 | `X` | Hidden apps and excluded file/folder paths (folders exclude descendants recursively) | Partly |

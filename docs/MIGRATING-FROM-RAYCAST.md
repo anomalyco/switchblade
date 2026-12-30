@@ -13,7 +13,8 @@ On macOS, search for **Import from Raycast or Alfred** in Switchblade. Choose a 
 Review the names, keywords and previews. Switchblade shows why it will skip a row, including
 keyword conflicts and unsupported placeholders. It suggests keywords for Quicklinks that have
 none and preserves named browsers such as Safari. The importer skips app paths and links
-outside HTTP and HTTPS. You can choose an installed app in the Quicklink editor.
+outside HTTP and HTTPS. You can add local paths and app-scheme links, or choose an installed app,
+in the Quicklink editor (or via Phase D).
 A snippet with a keyword that starts or ends in whitespace is skipped so it won't expand
 before you finish typing. Alfred snippets with automatic expansion turned off import without
 a keyword. Automatic snippet expansion, if enabled, applies to eligible imported keywords too.
@@ -279,18 +280,31 @@ the app).
 
 Conversion rules:
 
-- Only `http://` and `https://` URLs are allowed. File paths (`~/Downloads`), `raycast://`,
-  `shortcuts://`, `mailto:`, and custom app schemes are **skipped**. Suggest a three-line Script
-  Command instead.
+- `http://` and `https://` URLs, plain local file and folder paths, and safe app URL schemes are
+  all allowed when added with `switchblade ctl quicklinks add`, in `quicklinks.tsv`, or in the
+  Quicklink editor (only the file importer skips links outside HTTP and HTTPS).
+  - **Local paths:** `~`, `~/...`, and POSIX `/...` (not `//...`), plus `~\...`, `C:\...`, `C:/...`,
+    and `\\server\share` on Windows. Relative paths and `file://` URLs are rejected; rewrite a
+    `file://` URL as a plain path.
+  - **App URL schemes:** `mailto:`, `tel:`, `shortcuts://`, `raycast://`, and other custom RFC 3986
+    schemes (2 to 64 characters, non-empty body, no spaces or control characters, under 4,096
+    bytes).
+  - **Blocked schemes:** `file:`, script/code-execution and browser-internal schemes (such as
+    `javascript:`, `data:`, `vbscript:`, `applescript:`, `osascript:`, `cmd:`, `powershell:`,
+    `shell:`, `blob:`, `about:`, `jar:`, `jnlp:`, `chrome:`, `ms-*`, and `microsoft-edge*`),
+    remote-access and network-mount schemes (such as `ssh:`, `sftp:`, `ftp:`, `smb:`, `cifs:`,
+    `afp:`, `nfs:`, `dav:`, `vnc:`, `rdp:`, `telnet:`, and `ldap:`), and `switchblade:` /
+    `switchblade-runas:`. Skip those and suggest a Script Command instead.
 - Raycast's "open with" app becomes the fifth column (`--app` in `ctl`): an app name or path such as
   `Safari`, `Firefox` or `/Applications/Arc.app` (on Linux, a desktop file name). It cannot start
-  with `-`. A blank app opens the default browser.
+  with `-`. A blank app uses the default browser or app for the target.
 - A keyword is required, cannot contain spaces, and cannot start with `-` or `#`.
 - The keyword is what you type. A Raycast alias on a quicklink becomes its keyword, or an `A` row
   for `ql:<keyword>` (Phase F) when you want both.
 - Use `{query}` for Raycast's `{Query}` and anonymous `{argument}`. Keep named fields in the
-  path and query string. Switchblade percent-encodes each answer as it fills the URL.
-  If you combine them, enter the search query first, then fill in the named fields.
+  path and query string. Switchblade percent-encodes each answer for URLs and substitutes it
+  literally for local file paths. If you combine them, enter the search query first, then fill in
+  the named fields.
 - Search shortcuts you built in Raycast become ordinary quicklink rows here. Add or remove rows
   rather than looking for a separate settings screen.
 
@@ -575,7 +589,7 @@ Needs a human
   - <raycast item>: <what is ambiguous>
 ```
 
-Typical "needs a human" entries: Quicklinks with more than three named fields, non-HTTP Quicklinks, snippets with
+Typical "needs a human" entries: Quicklinks with more than three named fields, Quicklinks with blocked URL schemes or relative paths, snippets with
 `{uuid}` or `{clipboard offset=…}`, hotkeys on Tab, Escape or media keys, AI Commands with
 placeholders Switchblade lacks, and scripts that need an inherited secret.
 
