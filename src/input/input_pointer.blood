@@ -273,6 +273,7 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
 priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     // A press whose release never arrived.
     app_pin_drag_cancel(mut st, mut vs, now_ns)
+    vs.file_drag = .None
     vs.sb_drag = .None
     vs.text_drag = .None
     if !(st.overlay.card is PanelCard.None) {
@@ -387,7 +388,9 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                 } else if hit_test_list_row(root_viewport(st), px, py, st.scroll_y) is .Some(row_i) {
                     // A row that can be dragged waits for the release to act.
                     let cmd = (mods & MOD_CMD) != 0
-                    if !app_pin_drag_press(mut st, mut vs, row_i, py, cmd, now_ns) { app_activate_root_row(mut st, mut vs, host, row_i, cmd, now_ns) }
+                    let pin_held = app_pin_drag_press(mut st, mut vs, row_i, py, cmd, now_ns)
+                    let file_held = app_file_drag_press(st, mut vs, row_i, px, py, cmd, pin_held)
+                    if !pin_held && !file_held { app_activate_root_row(mut st, mut vs, host, row_i, cmd, now_ns) }
                 }
             }
             ViewMode.Clipboard => {

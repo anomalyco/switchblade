@@ -58,6 +58,7 @@ priv fn app_refresh_root_after_watch(mut st: LauncherState, mut vs: LauncherView
     if !(st.mode is ViewMode.Root) { return () }
     // A held favorite springs home when its list survives the update, and is let go when it doesn't.
     app_pin_drag_cancel(mut st, mut vs, std.sys.Clock.now())
+    vs.file_drag = .None
     let keys = if vs.row_flip.held { root_flip_keys(st.rows) } else { [] }
     app_rebuild_rows(mut st, host)
     if vs.row_flip.active && (keys.len() == 0 || keys != root_flip_keys(st.rows)) { vs.row_flip = RootRowFlip {} }

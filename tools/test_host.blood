@@ -481,6 +481,7 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     run_mac_suite(cc, mut counts, "ctl_mac_test", cc.cflags, ["Cocoa", "ApplicationServices", "CoreGraphics"], ["tests/ctl_mac_test.m"])?
     run_mac_suite(cc, mut counts, "cursor_rects_mac_test", objc, ["Cocoa"], ["libs/ui/mac/a11y_mac.m", "tests/cursor_rects_mac_test.m"])?
     run_mac_suite(cc, mut counts, "dict_mac_test", cc.cflags, ["Cocoa", "CoreServices"], ["-Wl,-dead_strip", "tests/dict_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "drag_mac_test", cc.cflags, ["Cocoa", "UniformTypeIdentifiers"], ["tests/drag_mac_test.m"])?
     run_mac_suite(cc, mut counts, "eject_mac_test", cc.cflags,
         ["Cocoa", "ApplicationServices", "IOKit", "CoreAudio", "AudioToolbox", "ServiceManagement"], ["-Wl,-dead_strip", "tests/eject_mac_test.m"])?
     run_mac_suite(cc, mut counts, "keys_mac_test", cc.cflags, ["Cocoa", "Carbon"], ["tests/keys_mac_test.m"])?

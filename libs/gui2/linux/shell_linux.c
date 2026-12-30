@@ -648,6 +648,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
 }
 uint64_t switchblade_mac_should_suppress_blur(uint64_t host) { (void)host; return 0; }
 uint64_t switchblade_mac_start_drag(uint64_t host) { (void)host; return 0; }
+uint64_t switchblade_mac_start_file_drag(uint64_t host, const uint8_t *path, uint64_t path_len) { (void)host; (void)path; (void)path_len; return 0; }
 uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s) return 0;
