@@ -814,10 +814,11 @@ static void test_image_size_cap_matches_write_limit(void) {
         memcpy(bi_png, &bih, hdr);
         memcpy(bi_png + hdr, kTinyPng, sizeof(kTinyPng));
         size_t png_len = 0u;
-        uint8_t *exact = clip_png_from_dib_bytes(bi_png, hdr + cap, &png_len);
+        uint8_t *exact = clip_png_from_dib_bytes(bi_png, hdr + cap, &png_len, NULL);
         CHECK(exact != NULL && png_len == cap);
         free(exact);
-        CHECK(clip_png_from_dib_bytes(bi_png, hdr + cap + 1u, &png_len) == NULL);
+        bool too_large = false;
+        CHECK(clip_png_from_dib_bytes(bi_png, hdr + cap + 1u, &png_len, &too_large) == NULL && too_large);
 
         reset_all();
         fake_put_bytes(png_fmt, bi_png + hdr, cap + 1u);
@@ -839,7 +840,7 @@ static void test_image_size_cap_matches_write_limit(void) {
     uint8_t *small_dib = make_rgb32_dib(16u, 16u, false, &small_len);
     CHECK(small_dib != NULL);
     if (small_dib) {
-        uint8_t *png = clip_png_from_dib_bytes(small_dib, small_len, &png_len);
+        uint8_t *png = clip_png_from_dib_bytes(small_dib, small_len, &png_len, NULL);
         CHECK(png != NULL && png_len > 0u && png_len <= cap);
         free(png);
         free(small_dib);
@@ -875,7 +876,7 @@ static void test_image_size_cap_matches_write_limit(void) {
         memcpy(raw, &bih, hdr);
         size_t bmp_len = 0u;
         CHECK(clip_bmp_from_dib(raw, sizeof(raw), &bmp_len) == NULL);
-        CHECK(clip_png_from_dib_bytes(raw, sizeof(raw), &png_len) == NULL);
+        CHECK(clip_png_from_dib_bytes(raw, sizeof(raw), &png_len, NULL) == NULL);
     }
 }
 

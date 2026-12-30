@@ -1268,7 +1268,7 @@ static uint8_t *clip_bmp_from_dib(const uint8_t *dib, size_t len, size_t *out_le
     return bmp;
 }
 
-static uint8_t *clip_png_from_dib_bytes_ex(const uint8_t *dib, size_t len, size_t *out_len, bool *out_too_large) {
+static uint8_t *clip_png_from_dib_bytes(const uint8_t *dib, size_t len, size_t *out_len, bool *out_too_large) {
     *out_len = 0u;
     if (out_too_large) *out_too_large = false;
     if (!dib || len < sizeof(BITMAPINFOHEADER)) return NULL;
@@ -1329,10 +1329,6 @@ static uint8_t *clip_png_from_dib_bytes_ex(const uint8_t *dib, size_t len, size_
     }
     *out_len = png_len;
     return png;
-}
-
-static inline uint8_t *clip_png_from_dib_bytes(const uint8_t *dib, size_t len, size_t *out_len) {
-    return clip_png_from_dib_bytes_ex(dib, len, out_len, NULL);
 }
 
 typedef enum {
@@ -1417,7 +1413,7 @@ static ClipImgResult clip_read_clipboard_png(uint8_t **out_png, size_t *out_len,
     }
     size_t png_len = 0u;
     bool dib_too_large = false;
-    uint8_t *png = clip_png_from_dib_bytes_ex(raw, raw_len, &png_len, &dib_too_large);
+    uint8_t *png = clip_png_from_dib_bytes(raw, raw_len, &png_len, &dib_too_large);
     free(raw);
     if (!png) return dib_too_large ? CLIP_IMG_TOO_LARGE : CLIP_IMG_NONE;
     if (png_len > CLIP_IMAGE_CAP) {
