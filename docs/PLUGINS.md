@@ -30,7 +30,9 @@ switchblade ext install github:owner/repo@v0.1.0   # pinned release tag
 `ext install` strictly validates `switchblade.toml`, compiles the `.wasm` module under the host's
 memory and engine limits without executing it, prints a permission summary (flagging any `http://`
 host as `plaintext/LAN`), and prompts for confirmation in an interactive terminal. Pass `--yes`
-(or `-y`) to approve non-interactively.
+(or `-y`) to approve non-interactively. On macOS, if `switchblade` is not on your `PATH` (for
+example after installing from the disk image or zip), run
+`/Applications/Switchblade.app/Contents/MacOS/switchblade` instead.
 
 Building a plugin requires `wasm-ld` (from LLVM/LLD) alongside the pinned Blood toolchain
 (`scripts/toolchain.sh`). Pass `-o <output.wasm>` to change the output path or `--dev` for a debug
@@ -55,6 +57,21 @@ Included examples under `plugins/`:
 | `plugins/uuid` | `paste` (`no-view`), `generate` (`view`), `inline` (`inline`) | `std.Uuid.v4()`, gesture-gated paste, host-filtered list, inline Root search, `plugin.Store` |
 | `plugins/hackernews` | `top` (`view`), widget `top-story` | Live `plugin.Http` search with cancel, `std.json`, split-pane list, Root widget card |
 | `plugins/github` | `prs` (`view`) | Host-injected `Authorization` secret header, masked `FormField.Secret`, `Back` |
+
+## Community plugins
+
+Community plugins are maintained by third parties and are not reviewed or audited by Anomaly.
+Review a plugin's repository and the permission summary printed by `ext install` before approving
+it (see [Current limits](#current-limits)).
+
+| Plugin | Description | Install |
+| --- | --- | --- |
+| [No as a Service](https://github.com/matholamew/switchblade-no-as-a-service) | Get a random reason to say no. | `switchblade ext install github:matholamew/switchblade-no-as-a-service` |
+
+Browse more on GitHub under the [`switchblade-plugin`](https://github.com/topics/switchblade-plugin)
+topic. To share a plugin, tag your repository with `switchblade-plugin`, or
+[open an issue](https://github.com/anomalyco/switchblade/issues) with the repository link and a
+one-line description to list it here.
 
 ## Writing a plugin
 
