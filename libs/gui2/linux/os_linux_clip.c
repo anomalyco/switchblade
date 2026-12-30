@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
 #include "os_linux_clip_secret.h"
+#include "os_linux_clip_file.h"
 #include "os_linux_clip_watch.h"
 #include "os_linux_paste.h"
 #include "wl_clip_offer.h"
@@ -650,7 +651,9 @@ static uint64_t linux_write_clipboard_file(const uint8_t *p, uint64_t pl, pid_t 
     if (out_pid) *out_pid = -1;
     if (!p || pl == 0 || pl >= 2048u) return 0;
     ClipBackend be = pick_clip_write_backend();
-    if (be != CLIP_BACKEND_WL && be != CLIP_BACKEND_XCLIP) return 0;
+    const char *x11 = getenv("DISPLAY");
+    bool can_x11 = (be != CLIP_BACKEND_WL && x11 && x11[0]);
+    if (be != CLIP_BACKEND_WL && !can_x11) return 0;
     char raw_path[2048];
     os_lin_cstr_from_slice(raw_path, sizeof(raw_path), p, pl);
     if (raw_path[0] == '\0') return 0;
@@ -663,34 +666,28 @@ static uint64_t linux_write_clipboard_file(const uint8_t *p, uint64_t pl, pid_t 
         src_path = abs_buf;
     }
 
-    static const char kHex[] = "0123456789ABCDEF";
-    char uri[6400];
-    memcpy(uri, "file://", 7u);
-    size_t ulen = 7u;
-    for (size_t i = 0; src_path[i] != '\0'; i++) {
-        uint8_t c = (uint8_t)src_path[i];
-        bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                          (c >= '0' && c <= '9') || c == '-' || c == '.' ||
-                          c == '_' || c == '~' || c == '/';
-        if (unreserved) {
-            if (ulen + 4u >= sizeof(uri)) return 0;
-            uri[ulen++] = (char)c;
-        } else {
-            if (ulen + 6u >= sizeof(uri)) return 0;
-            uri[ulen++] = '%';
-            uri[ulen++] = kHex[(c >> 4) & 0xFu];
-            uri[ulen++] = kHex[c & 0xFu];
+    char uri[OS_LIN_FILE_URI_CAP];
+    char copied[OS_LIN_FILE_COPIED_CAP];
+    size_t ulen = 0u, clen = 0u;
+    if (!os_lin_build_file_clip_payloads(src_path, uri, sizeof(uri), &ulen,
+                                         copied, sizeof(copied), &clen)) {
+        return 0;
+    }
+
+    bool ok = false;
+    if (be == CLIP_BACKEND_WL) {
+        char *argv_wl[] = { (char *)"wl-copy", (char *)"--type", (char *)"text/uri-list", NULL };
+        ok = linux_write_clipboard_argv(argv_wl, (const uint8_t *)uri, ulen, 250, out_pid);
+    } else {
+        // Serve text/uri-list plus GNOME/Nemo and MATE/Caja copied-files targets via libxcb.
+        ok = os_lin_x11_set_file(uri, ulen, copied, clen);
+        if (!ok && be == CLIP_BACKEND_XCLIP) {
+            char *argv_xc[] = { (char *)"xclip", (char *)"-selection", (char *)"clipboard",
+                                (char *)"-t", (char *)"text/uri-list", (char *)"-i", NULL };
+            ok = linux_write_clipboard_argv(argv_xc, (const uint8_t *)uri, ulen, 250, out_pid);
         }
     }
-    uri[ulen++] = '\r';
-    uri[ulen++] = '\n';
-    uri[ulen] = '\0';
-
-    char *argv_wl[] = { (char *)"wl-copy", (char *)"--type", (char *)"text/uri-list", NULL };
-    char *argv_xc[] = { (char *)"xclip", (char *)"-selection", (char *)"clipboard", (char *)"-t", (char *)"text/uri-list", (char *)"-i", NULL };
-    char *const *argv = (be == CLIP_BACKEND_WL) ? argv_wl : argv_xc;
-    bool ok = linux_write_clipboard_argv((char *const *)argv, (const uint8_t *)uri, ulen, 250, out_pid);
-    if (ok) { g_last_clip_hash = 0; g_last_img_hash = 0; }
+    if (ok) { g_clip_snap.until_ns = 0; g_last_clip_hash = 0; g_last_img_hash = 0; }
     return ok ? 1u : 0u;
 }
 
