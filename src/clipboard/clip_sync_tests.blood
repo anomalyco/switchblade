@@ -253,7 +253,7 @@ test "local image file path clips resolve safely and render a preview while keep
             let _ = render_clipboard_view(
                 mut vs, st.clipboard, CatalogIndex.new(), st.input.clip_indices,
                 FrameOptions { mode: ViewMode.Clipboard, headless: true, reduced_motion: true },
-                "", 0.0, 0, 0.0, GlassConfig {}, ActionsMenuState {}, "", 200, 0, full,
+                false, "", 0.0, 0, 0.0, GlassConfig {}, ActionsMenuState {}, "", 200, 0, full,
             )
         }
         let saw_mini = false
