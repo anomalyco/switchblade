@@ -80,7 +80,7 @@ test "Small Caps, Fullwidth, and Strikethrough preserve non-ASCII UTF-8 and punc
 }
 
 test "case, slug, camel, snake, URL, backtick, JSON, tracking-strip, and grapheme reverse transforms" {
-    assert st_apply(SelectionTransformKind.Uppercase, "Hello café!") == "HELLO CAFé!"
+    assert st_apply(SelectionTransformKind.Uppercase, "Hello café!") == "HELLO CAFÉ!"
     assert st_apply(SelectionTransformKind.Lowercase, "HELLO World") == "hello world"
     assert st_apply(SelectionTransformKind.TitleCase, "the quick brown fox") == "The Quick Brown Fox"
 
