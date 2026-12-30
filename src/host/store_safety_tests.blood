@@ -38,6 +38,33 @@ priv layer Store.FailGlassWrite: Store needs { std.sys.Fs, switchblade_host.Desk
     }
 }
 
+/// Test `Store` layer that writes real files except when the target ends with `gif.tsv`.
+priv layer Store.FailGifWrite: Store needs { std.sys.Fs, switchblade_host.DesktopHost } {
+    fn write_config(home: str, name: str, text: str) -> bool {
+        if name == GIF_CONFIG_FILE { return false }
+        if home.len() == 0 || (host_read_config(home, name) is ConfigRead.Failed) { return false }
+        let target = host_resolve_config_target(home, name) ?? return false
+        store_write_private_live(target, text)
+    }
+    fn read_private(path: str) -> str {
+        match store_read_private_checked(path) {
+            ConfigRead.Text { text } => text
+            ConfigRead.Missing | ConfigRead.Failed => ""
+        }
+    }
+    fn read_private_checked(path: str) -> ConfigRead { store_read_private_checked(path) }
+    fn write_private(path: str, text: str) -> bool {
+        if path.ends_with("/gif.tsv") || path.ends_with("\\gif.tsv") { return false }
+        store_write_private_live(path, text)
+    }
+    fn unlink(path: str) {
+        if path.len() > 0 {
+            let pb = std.bytes.of_str(path)
+            let _ = switchblade_host.DesktopHost.unlink_file(pb.view_of())
+        }
+    }
+}
+
 test "private data stores fail closed on unreadable files and preserve bytes until reload" {
     provide { std.sys.Host, AppTest } {
         provide { switchblade_host.DesktopHost, Store.Live } {
@@ -309,6 +336,56 @@ test "offline ctl config reset --all rolls back overrides.tsv when glass.tsv sav
             }
             assert std.sys.Fs.read_text(host_config_path(home, "overrides.tsv"))? == ov_init
             assert std.sys.Fs.read_text(host_config_path(home, "glass.tsv"))? == g_init
+        }
+    }
+}
+
+test "offline and live ctl config reset --all roll back overrides and glass when gif.tsv save fails" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-store-safety-gif-${std.sys.Process.pid()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            let home = resolve_store_home("/fixture", tmp)
+            let ov_init = "# switchblade-overrides v2\nZ\tlarge\n"
+            let g_init = GlassConfig.encode_tsv(GlassConfig.for_preset_in(GlassPreset.Obsidian, Theme.Dark))
+            let gif_init = "# keep\nprovider\tklipy\n"
+            assert host_write_config_text(home, "overrides.tsv", ov_init)
+            assert host_write_config_text(home, "glass.tsv", g_init)
+            assert host_write_private_config(home, GIF_CONFIG_FILE, gif_init)
+
+            provide { Store.FailGifWrite } {
+                let off = ctl_config_reset_all_offline(home, Platform.Linux)
+                assert !ctl_response_is_ok(off) && off.contains("failed to persist gif config")
+            }
+            assert std.sys.Fs.read_text(host_config_path(home, "overrides.tsv"))? == ov_init
+            assert std.sys.Fs.read_text(host_config_path(home, "glass.tsv"))? == g_init
+            assert std.sys.Fs.read_text(host_config_path(home, GIF_CONFIG_FILE))? == gif_init
+
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Root, false)
+            st.home = home.clone()
+            st.platform = Platform.Linux
+            st.panel.system_dark = true
+            let f9 = SummonHotkey.Custom { mac_keycode: 101, mods: 0 }
+            st.overrides = OverrideStore.decode_tsv("K\tf9\nZ\tlarge\n")
+            st.panel.active_summon_hotkey = f9
+            st.panel.active_hotkey_registered = true
+            st.panel.glass = GlassConfig.for_preset_in(GlassPreset.Obsidian, Theme.Dark)
+            st.live.gif.config = gif_config_parse(gif_init)
+            let ov_live = OverrideStore.encode_tsv(st.overrides)
+            assert host_write_config_text(home, "overrides.tsv", ov_live)
+
+            provide { Store.FailGifWrite } {
+                let live = ctl_config_reset_all_live(mut st, host, 10)
+                assert !ctl_response_is_ok(live) && live.contains("failed to persist gif config")
+            }
+            assert st.overrides.summon_hotkey == f9 && st.panel.active_summon_hotkey == f9
+            assert st.overrides.ui_scale == "large" && st.panel.glass.preset == GlassPreset.Obsidian
+            assert st.live.gif.config.provider is GifProvider.Klipy
+            assert std.sys.Fs.read_text(host_config_path(home, "overrides.tsv"))? == ov_live
+            assert std.sys.Fs.read_text(host_config_path(home, "glass.tsv"))? == g_init
+            assert std.sys.Fs.read_text(host_config_path(home, GIF_CONFIG_FILE))? == gif_init
         }
     }
 }
