@@ -286,8 +286,18 @@ static uint64_t system_eject_all_disks(void) {
     NSArray<NSURL *> *targets = [victims copy];
     dispatch_async(system_eject_queue(), ^{
         @autoreleasepool {
+            int32_t failed = 0;
             for (NSURL *url in targets) {
-                [[NSWorkspace sharedWorkspace] unmountAndEjectDeviceAtURL:url error:NULL];
+                NSError *err = nil;
+                if (![[NSWorkspace sharedWorkspace] unmountAndEjectDeviceAtURL:url error:&err]) {
+                    if (failed < INT32_MAX) failed++;
+                }
+            }
+            if (failed > 0) {
+                uint64_t live = switchblade_desktop_live_host(0uLL);
+                if (live != 0uLL) {
+                    (void)blood_ui_post_event(live, SWITCHBLADE_EV_MENU, 0u, SWITCHBLADE_MENU_EJECT_FAILED, failed);
+                }
             }
         }
     });

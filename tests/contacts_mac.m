@@ -29,7 +29,7 @@ static void finish_inflight_thumb(SwitchbladeThumbCache *tc, uint64_t key) {
     bool queued = mark_inflight_locked(tc, key, 0);
     pthread_mutex_unlock(&tc->mu);
     assert(queued);
-    commit_ready_thumb(tc, key, 0, 1, 1, calloc(1, 4));
+    commit_ready_thumb(tc, key, 0, 0, 1, 1, calloc(1, 4));
 }
 
 static void cards(void) {
