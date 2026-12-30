@@ -496,6 +496,8 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     run_mac_suite(cc, mut counts, "storage_dataless_mac_test", cc.cflags, ["Cocoa"], ["tests/storage_dataless_mac_test.m"])?
     run_mac_suite(cc, mut counts, "thumb_mac_test", cc.cflags,
         ["Cocoa", "ImageIO", "QuartzCore", "UniformTypeIdentifiers"], ["-Wl,-dead_strip", "tests/thumb_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "update_mac_test", cc.cflags,
+        ["Foundation", "Security", "CoreGraphics", "IOKit"], ["tests/update_mac_test.m"])?
     run_mac_suite(cc, mut counts, "window_actions_mac_test", cc.cflags, [], ["tests/window_actions_mac_test.m"])?
     run_mac_suite(cc, mut counts, "window_frame_write_test", cc.cflags, ["ApplicationServices", "CoreGraphics"], ["tests/window_frame_write_test.m"])?
     println("$MAC_TAG: all ${counts.passed} suites passed")
@@ -593,6 +595,7 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
         ["-DPREVIEW_WIN_TEST_HOOKS", "tests/preview_win_test.c", "libs/switchblade_host/win/preview_win.c"],
         ["-lole32", "-lwindowscodecs", "-luuid", "-lgdi32", "-luser32", "-ldwmapi", "-lshell32", "-ladvapi32"])?
     run_win_core(cc, mut counts, "icons_win_core_test")?
+    run_win_core(cc, mut counts, "update_win_core_test")?
     run_win_suite(cc, mut counts, "icons_win_test", "icons_win_test",
         ["-DICONS_WIN_TEST_HOOKS", "tests/icons_win_test.c", "libs/switchblade_host/win/icons_win.c"],
         ["-lshell32", "-lole32", "-loleaut32", "-luuid", "-lwindowscodecs", "-luser32", "-lgdi32", "-ld2d1", "-ldwrite", "-ladvapi32", "-lshlwapi"])?

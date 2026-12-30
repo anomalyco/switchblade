@@ -54,6 +54,7 @@ priv fn app_adopt_oc_session(
         }
     }
     ChatState.adopt(mut st.chat, sid, title, dir_name)
+    st.chat.last_activity_ns = now_ns
     st.chat.adopted_status = OcStatus.from_code(status_code)
     if oc_sessions_find(st.live.oc_sessions, sid) is .Some(cached) {
         if oc_perm_id_is_valid(cached.perm_id) {
@@ -561,10 +562,20 @@ priv fn app_chat_is_empty(st: LauncherState) -> bool {
         && !ChatState.is_adopted(st.chat)
 }
 
+/// True when the Chat composer holds unsent text or attachments.
+priv fn app_chat_has_draft(st: LauncherState) -> bool {
+    (st.mode is ViewMode.Chat && st.query.len() > 0) || st.chat.attachments.len() > 0
+}
+
 priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, Store } {
     let visibly_open: bool = st.visible && (st.mode is ViewMode.Chat)
+    let idle_since: u64 = if app_chat_has_draft(st) && st.panel.last_hidden_ns > st.chat.last_activity_ns {
+        st.panel.last_hidden_ns
+    } else {
+        st.chat.last_activity_ns
+    }
     if (st.chat.session_created || app_ai_result_open(st)) && !ChatState.is_live(st.chat) && !visibly_open && st.chat.last_activity_ns > 0
-        && now_ns > st.chat.last_activity_ns + CHAT_IDLE_RESET_NS {
+        && now_ns > idle_since && now_ns - idle_since > CHAT_IDLE_RESET_NS {
         if app_ai_result_open(st) {
             app_ai_dismiss_result(mut st, host, AiRunEnd.Dismissed)
             if st.mode is ViewMode.Chat { st.panel.reset_to_root_on_show = true }

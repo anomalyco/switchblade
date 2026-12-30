@@ -398,14 +398,22 @@ test "inline Root actions with confirm or destructive require a second press" {
         assert st.overlay.confirm_plugin == .Some(PendingInlinePluginConfirm { uri_key: "ext:srv/inline", action_id: "del", item_id: "r1" })
         assert st.overlay.toast == "Press ↵ again to run Delete"
 
+        // Holding Return (MOD_REPEAT) does not confirm the armed inline action (#1438).
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_REPEAT, 2_250_000_000)
+        assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == n0
+        assert st.overlay.confirm_plugin == .Some(PendingInlinePluginConfirm { uri_key: "ext:srv/inline", action_id: "del", item_id: "r1" })
+
         // Second Return confirms the armed destructive action and clears the arm.
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 2_300_000_000)
         assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == n0 + 1
         assert st.overlay.confirm_plugin is .None && st.overlay.confirm_until_ns == 0
 
-        // Triggering a destructive action via shortcut also arms first; after TTL expiry it does not fire.
+        // Triggering a destructive action via shortcut also arms first; repeats and expired arms do not fire.
         let t_arm: u64 = 3_000_000_000
         app_handle_key(mut st, mut vs, host, 'd', MOD_ALT, t_arm)
+        assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == n0 + 1
+        assert st.overlay.confirm_plugin == .Some(PendingInlinePluginConfirm { uri_key: "ext:srv/inline", action_id: "del", item_id: "r1" })
+        app_handle_key(mut st, mut vs, host, 'd', MOD_ALT | MOD_REPEAT, t_arm + 500_000_000)
         assert ptt_log_count(st.live.plugin_root.inline_providers[0].inst) == n0 + 1
         assert st.overlay.confirm_plugin == .Some(PendingInlinePluginConfirm { uri_key: "ext:srv/inline", action_id: "del", item_id: "r1" })
         let t_exp = t_arm + CONFIRM_ARM_TTL_NS + 1

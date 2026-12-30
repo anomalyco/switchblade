@@ -180,12 +180,9 @@ priv fn app_ai_model_key(mut st: LauncherState, host: HostHandle, move ed: AiMod
         app_close_settings_page(mut st)
         return ()
     }
-    if ed.items.len() > 0 && (key == KEY_DOWN || key == KEY_UP) {
-        if key == KEY_DOWN {
-            ed.sel = if ed.sel + 1 < ed.items.len() { ed.sel + 1 } else { 0 }
-        } else {
-            ed.sel = if ed.sel > 0 { ed.sel - 1 } else { ed.items.len() - 1 }
-        }
+    let text_home_end = (key == KEY_HOME || key == KEY_END) && !m.cmd && !m.alt && !m.ctrl && (ed.draft.len() > 0 || m.shift)
+    if ed.items.len() > 0 && !text_home_end && NavStep.for_key_on(key, m, st.platform) is .Some(step) {
+        ed.sel = step_wrapping_list(ed.sel, ed.items.len(), OC_MODEL_PICKER_ROWS, step)
         ed.scroll = slot_list_reveal(settings_model_viewport(ed.items.len()), ed.scroll, ed.sel)
         ed.browsing = true
         app_set_ai_model_editor(mut st, ed)
@@ -196,7 +193,7 @@ priv fn app_ai_model_key(mut st: LauncherState, host: HostHandle, move ed: AiMod
         if reset {
             ed.note = app_ai_model_save_choice(mut st, "", now_ns)
             if ed.note.len() == 0 { return () }
-        } else if ed.has_catalog && ed.items.len() > 0 && (ed.browsing || !ai_model_valid(ed.draft)) {
+        } else if ed.has_catalog && ed.items.len() > 0 && (ed.browsing || ed.filtered || !ai_model_valid(ed.draft)) {
             let picked = ed.items[std.num.min(ed.sel, ed.items.len() - 1)].ref_str.clone()
             ed.note = app_ai_model_save_choice(mut st, picked, now_ns)
             if ed.note.len() == 0 { return () }

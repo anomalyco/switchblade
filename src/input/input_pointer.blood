@@ -190,7 +190,7 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
                 "Snooze" => app_exec_timer_action(mut st, host, RowActionKind.TimerSnooze, 0, now_ns)
                 "Reset" | "Restart" => app_exec_timer_action(mut st, host, RowActionKind.TimerReset, 0, now_ns)
                 "Delete" | "Dismiss" => app_exec_timer_action(mut st, host, RowActionKind.TimerRemove, 0, now_ns)
-                "Start Timer" | "Set Alarm" | "Set Reminder" | "Start Stopwatch" | "Start Preset" => app_timers_handle_key(mut st, host, KEY_RETURN, false, now_ns)
+                "Start Timer" | "Set Alarm" | "Set Reminder" | "Start Stopwatch" | "Start Preset" => app_timers_handle_key(mut st, host, KEY_RETURN, KeyMods {}, now_ns)
                 _ => return false
             }
             return true

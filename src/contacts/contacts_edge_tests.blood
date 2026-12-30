@@ -105,3 +105,78 @@ test "yearless birthday TSV row renders without year or age" {
     assert sc.events.len() == 1
     assert !sc.events[0].title.contains("(")
 }
+
+test "contacts read buffer cap matches 8 MiB Windows host cap" {
+    assert CONTACTS_READ_BUF_CAP == 8_388_608
+    assert HostReadOp.ContactsRead.default_cap() == CONTACTS_READ_BUF_CAP
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(CONTACTS_READ_BUF_CAP, 0)
+        assert buf.len() == CONTACTS_READ_BUF_CAP
+    }
+}
+
+test "contacts TSV TRUNCATED marker parses, resets, and surfaces in the Windows view" {
+    let cs = ContactsState.new()
+    let raw = "STATUS\tok\nTRUNCATED\t1\nC\tc1\tJordan Example\tJordan\tExample\t\tExample Co\tManager\t0\t0\t0\tC:\\\\Contacts\\\\all.vcf\nE\twork\tjordan@example.com\nP\tmobile\t+1 555 0100\n"
+    ContactsState.parse_tsv(mut cs, raw, 1000)
+    assert cs.status is ContactsStatus.Ready && cs.truncated && !cs.limited
+    assert cs.items.len() == 1
+    assert contacts_filter_state(cs, "jordan").len() == 1
+    assert contacts_footer_label(cs) == "Contacts · Partial List"
+
+    // Limited + truncated, limited only, and clean payloads produce distinct labels.
+    let both = ContactsState { status: ContactsStatus.Ready, limited: true, truncated: true }
+    assert contacts_footer_label(both) == "Contacts · Limited, Partial"
+    let lim = ContactsState { status: ContactsStatus.Ready, limited: true }
+    assert contacts_footer_label(lim) == "Contacts · Limited Access"
+
+    // TRUNCATED\t0, a fresh ok payload, and non-ready statuses clear the flag.
+    ContactsState.parse_tsv(mut cs, "STATUS\tok\nTRUNCATED\t0\n", 1001)
+    assert cs.status is ContactsStatus.Ready && !cs.truncated
+    assert contacts_footer_label(cs) == "Contacts"
+    ContactsState.parse_tsv(mut cs, raw, 1002)
+    assert cs.truncated
+    ContactsState.parse_tsv(mut cs, "STATUS\tdenied\n", 1003)
+    assert cs.status is ContactsStatus.Denied && !cs.truncated
+    ContactsState.parse_tsv(mut cs, "TRUNCATED\t1\nSTATUS\terror\n", 1004)
+    assert cs.status is ContactsStatus.Error && !cs.truncated
+
+    // Rendered Windows view with both email and phone hints stays audit-clean and shows the notice.
+    let st = test_launcher(ViewMode.Contacts, true)
+    st.platform = Platform.Windows
+    ContactsState.parse_tsv(mut st.live.contacts, raw, 1005)
+    st.live.contacts.filtered = contacts_filter_state(st.live.contacts, "")
+    let vs = LauncherViewState.new()
+    LauncherViewState.settle_motion(mut vs)
+    provide { TextMeasure.Fixed } {
+        render_launcher(mut vs, st, FrameOptions { mode: ViewMode.Contacts, headless: true }, 1000, 1000)
+        let snap = build_ui_snapshot(st, vs)
+        assert snap.audit_warnings.len() == 0
+    }
+    assert vt_find_run(vs, "Contacts · Partial List") is .Some
+
+    // Empty search on a truncated list explains that some contacts were omitted.
+    st.query = "missing person"
+    st.live.contacts.filtered = contacts_filter_state(st.live.contacts, st.query)
+    let vs_miss = LauncherViewState.new()
+    LauncherViewState.settle_motion(mut vs_miss)
+    provide { TextMeasure.Fixed } {
+        render_launcher(mut vs_miss, st, FrameOptions { mode: ViewMode.Contacts, headless: true }, 1000, 1000)
+        let snap = build_ui_snapshot(st, vs_miss)
+        assert snap.audit_warnings.len() == 0
+    }
+    assert vt_find_run(vs_miss, "No matching contacts") is .Some
+    assert vt_find_run(vs_miss, "Some contacts were left out at the limit (1 loaded)") is .Some
+
+    // Zero loaded cards with TRUNCATED\t1 does not claim the folder is empty.
+    st.query = ""
+    ContactsState.parse_tsv(mut st.live.contacts, "STATUS\tok\nTRUNCATED\t1\n", 1006)
+    let vs_empty = LauncherViewState.new()
+    LauncherViewState.settle_motion(mut vs_empty)
+    provide { TextMeasure.Fixed } {
+        render_launcher(mut vs_empty, st, FrameOptions { mode: ViewMode.Contacts, headless: true }, 1000, 1000)
+        let snap = build_ui_snapshot(st, vs_empty)
+        assert snap.audit_warnings.len() == 0
+    }
+    assert vt_find_run(vs_empty, "No contacts loaded") is .Some
+}

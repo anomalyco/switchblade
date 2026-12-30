@@ -173,7 +173,7 @@ priv fn app_file_scan_due(st: LauncherState) -> bool {
 /// A single scoped worker owns the new index. The main thread keeps its old
 /// snapshot and pumps normal input, animation and control events until handoff.
 /// The scope also keeps dev reload and shutdown from unloading a running worker.
-priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, mut events: [ui.HostEvent], mut clip: [u8]) needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
+priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, mut events: [ui.HostEvent], mut clip: [u8]) needs { AppServices, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
     let home = st_user_home(st)
     let roots = st.rt.custom_roots.clone()
     if st.platform.is_windows() && st.is_live() { st.rt.win_env = WinEnv.from_env() }
@@ -187,7 +187,7 @@ priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: Launc
     let done = std.sync.WaitFlag.new()
     let result = scope {
         let job = fork {
-            let next = provide { std.sys.SystemFs } { index_files_soa_configured(home, roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, file_filter, include_folders) }
+            let next = provide { std.sys.SystemFs } { index_files_soa_live(home, roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, file_filter, include_folders) }
             done.notify_all()
             next
         }

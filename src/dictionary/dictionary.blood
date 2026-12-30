@@ -518,7 +518,9 @@ priv fn dict_build_root_row(trig: DictTrigger, e: DictEntry, loading: bool) -> D
         "/${e.pronunciation}/ · $sc syn"
     } else if e.pronunciation.len() > 0 {
         "/${e.pronunciation}/"
-    } else if sc > 0 {
+    } else if sc == 1 {
+        "1 synonym"
+    } else if sc > 1 {
         "$sc synonyms"
     } else {
         ""

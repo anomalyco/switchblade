@@ -213,7 +213,7 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
     } else if NavStep.for_key_on(key, mods, st.platform) is .Some(step) {
         ActionsMenuState.nav(mut st.overlay.actions, step)
         st.dirty = true
-    } else if key == KEY_RETURN {
+    } else if key == KEY_RETURN && !is_repeat {
         if mods.cmd || mods.shift || mods.alt || mods.ctrl {
             let chord_want = if mods.only_cmd() { "⌘↵" }
                 else if mods.cmd && mods.shift && !mods.alt && !mods.ctrl { "⌘⇧↵" }

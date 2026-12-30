@@ -311,16 +311,18 @@ static uint8_t *decode_thumb_straight_rgba(
     uint16_t *out_w,
     uint16_t *out_h
 ) {
+    if (kind != SWITCHBLADE_THUMB_CONTACT && g2_path_bytes_dataless(bytes, len)) return NULL;
+    G2DatalessGuard dl = g2_dataless_enter();
     CGImageSourceRef src;
     if (kind == SWITCHBLADE_THUMB_CONTACT) {
         src = contact_thumb_source(bytes, len);
     } else {
         CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, bytes, (CFIndex)len, false);
-        if (!url) return NULL;
+        if (!url) { g2_dataless_leave(dl); return NULL; }
         src = CGImageSourceCreateWithURL(url, (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageSourceShouldCache: @NO });
         CFRelease(url);
     }
-    if (!src) return NULL;
+    if (!src) { g2_dataless_leave(dl); return NULL; }
 
     NSInteger max_px = (kind == SWITCHBLADE_THUMB_PREVIEW) ? 1536 : ((kind == SWITCHBLADE_THUMB_CARD) ? 512 : 128);
     NSDictionary *opts = @{
@@ -337,6 +339,7 @@ static uint8_t *decode_thumb_straight_rgba(
     }
     CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, frame, (__bridge CFDictionaryRef)opts);
     CFRelease(src);
+    g2_dataless_leave(dl);
     if (!cg) return NULL;
 
     size_t sw = CGImageGetWidth(cg);

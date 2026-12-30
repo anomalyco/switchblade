@@ -77,8 +77,10 @@ priv fn app_close_settings_page(mut st: LauncherState) {
     st.dirty = true
 }
 
-/// Any mode change: close the sub-view and forget where a drill-in would have returned to.
-priv fn app_settings_leave(mut st: LauncherState) {
+/// Any mode change: flush deferred clipboard-limit pruning, close the sub-view, and forget where a
+/// drill-in would have returned to.
+priv fn app_settings_leave(mut st: LauncherState) needs { Store, std.sys.Clock } {
+    app_settings_flush_clip_limits(mut st)
     app_close_settings_page(mut st)
     st.panel.settings.return_row = .None
 }
@@ -472,7 +474,7 @@ priv fn app_settings_page_key(mut st: LauncherState, host: HostHandle, key: u32,
         SettingsPage.AiModel { editor } => app_ai_model_key(mut st, host, editor.clone(), key, KeyMods.from_bits(mods), now_ns)
         SettingsPage.OpenCodePassword { .. } => app_oc_password_key(mut st, host, key, (mods & MOD_CMD) != 0, now_ns)
         SettingsPage.Hyperkey { .. } => app_hyperkey_page_key(mut st, host, key, mods, now_ns)
-        SettingsPage.Aliases { .. } => app_aliases_page_key(mut st, key, now_ns)
+        SettingsPage.Aliases { .. } => app_aliases_page_key(mut st, key, mods, now_ns)
         SettingsPage.Fallbacks { .. } => app_fallbacks_page_key(mut st, key, mods, now_ns)
         SettingsPage.Applications { .. } => app_apps_page_key(mut st, host, key, KeyMods.from_bits(mods), now_ns)
         SettingsPage.Currency { query, sel, .. } => app_currency_page_key(mut st, host, query.clone(), sel, key, KeyMods.from_bits(mods), now_ns)

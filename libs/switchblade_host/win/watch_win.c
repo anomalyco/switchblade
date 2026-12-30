@@ -341,7 +341,8 @@ static bool ww_excluded_dir(const char *s, size_t n) {
 static bool ww_bundle_suffix(const char *s, size_t n) {
     return ww_ci_ends_with(s, n, ".xcodeproj", 10u) || ww_ci_ends_with(s, n, ".xcworkspace", 12u) ||
            ww_ci_ends_with(s, n, ".framework", 10u) || ww_ci_ends_with(s, n, ".bundle", 7u) ||
-           ww_ci_ends_with(s, n, ".pkg", 4u) || ww_ci_ends_with(s, n, ".photoslibrary", 14u);
+           ww_ci_ends_with(s, n, ".pkg", 4u) || ww_ci_ends_with(s, n, ".photoslibrary", 14u) ||
+           ww_ci_ends_with(s, n, ".screenstudio", 13u) || ww_ci_ends_with(s, n, ".mindnode", 9u);
 }
 
 static bool ww_attrs_hidden_system(DWORD attrs) {
