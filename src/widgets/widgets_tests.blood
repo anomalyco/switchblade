@@ -199,6 +199,27 @@ test "Calendar summon and visible checks share the attempt window and never prom
     assert !schedule_prefetch_due(sc, 1302)
 }
 
+test "app_refresh_widget_data prefetches calendar on macOS and Windows, not Linux" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let now_s: i64 = 1795626000
+            for (pf, want_asked) in [(Platform.MacOS, now_s), (Platform.Windows, now_s), (Platform.Linux, 0i64)] {
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = pf
+                st.visible = true
+                st.overrides.meeting_notifications_set = true
+                st.overrides.meeting_notifications = true
+                app_refresh_widget_data(mut st, host, now_s, true)
+                assert st.live.schedule.refresh_asked_s == want_asked
+                assert st.live.schedule.preserve_pos == (want_asked > 0)
+            }
+            // Background prefetch options never allow launching Outlook when it is closed.
+            assert !ScheduleRequestOptions {}.allow_launch && !ScheduleRequestOptions {}.ask_perm
+        }
+    }
+}
+
 test "media_refresh_due always refreshes on summon and throttles visible ticks to 30 seconds" {
     let on = WidgetConfig.from_slug_list("now_playing")
     let off = WidgetConfig.from_slug_list("clipboard")

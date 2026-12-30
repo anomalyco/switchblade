@@ -121,7 +121,8 @@ static bool sb_sched_token_is_meeting_url(const uint8_t *s, size_t n) {
     static const char *const kMarkers[] = {
         "meet.google.com/", "g.co/meet/",
         "zoom.us/j/", "zoom.us/w/", "zoom.us/my/",
-        "teams.microsoft.com/", "teams.live.com/",
+        "teams.microsoft.com/l/meetup-join/", "teams.microsoft.com/meet/",
+        "teams.live.com/l/meetup-join/", "teams.live.com/meet/",
         "facetime.apple.com/"
     };
     for (size_t i = 0; i < sizeof(kMarkers) / sizeof(kMarkers[0]); i++) {
