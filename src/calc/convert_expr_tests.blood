@@ -8,7 +8,7 @@ priv fn conv_expr_ans(query: str) -> ConvertAnswer {
 
 priv fn conv_expr_fx_table() -> RateTable {
     let rs = RatesState {}
-    let wire = "FIAT\t2026-12-11\tEUR=0.8\tGBP=0.75\tXOF=600\tBRL=5\tALL=90\tTRY=35\n"
+    let wire = "FIAT\t2026-12-11\tEUR=0.8\tGBP=0.75\tXOF=600\tBRL=5\tALL=90\tTRY=35\tBAR=0.5\n"
     let _ = rates_apply_wire_record(mut rs, wire, 1_000_000)
     let _ = rates_apply_wire_record(mut rs, "CRYPTO\tBTC=100000\n", 1_000_000)
     rs.table
@@ -205,7 +205,7 @@ test "incompatible, ambiguous, and malformed expression conversions are rejected
         "$50 + $20",
         "5 ft 11 in cm",
         "5 ft 11 to cm",
-        "(400 + 500) all to u",
+        "(400 + 500) bar to u",
         "2024-11 km to m",
     ] {
         assert eval_convert_with(bad, t, DEFAULT_CURRENCY) is .None
