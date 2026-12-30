@@ -414,7 +414,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     if st.panel.win_quicklook_open { let _ = app_quicklook_close(mut st, host) }
     if !(st.overlay.card is PanelCard.None) { app_close_card(mut st) }
     app_settings_flush_clip_limits(mut st)
-    app_close_settings_page(mut st)
+    app_reset_settings_page(mut st)
     app_emoji_combo_editor_reset(mut st)
     if st.overlay.snip_ed.from_clip { app_snip_editor_reset(mut st) }
     app_template_form_reset(mut st)

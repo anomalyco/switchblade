@@ -304,6 +304,11 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.LabsExpandMotion => view_emit_settings_value(mut vs, cy, if s.labs_expand_spring { "Spring" } else { "Instant" }, is_sel, clip)
         SettingRow.LabsHideRowTypes => view_emit_widget_switch(mut vs, cy, s.labs_hide_row_types, clip)
         SettingRow.LabsInlineGhost => view_emit_widget_switch(mut vs, cy, s.labs_inline_ghost, clip)
+        SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => {
+            if row.as_group() is .Some(group) {
+                view_emit_settings_drill(mut vs, cy, settings_group_summary(group, s), is_sel, clip)
+            }
+        }
     }
 }
 
@@ -321,7 +326,26 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.SummonHotkey => "Change"
         SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
         SettingRow.CheckUpdates => "Check"
-        SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts => "Open"
+        SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => "Open"
+    }
+}
+
+/// Platform- and state-aware ↵ footer label for `sel_row`, shared with nested group sub-pages.
+@budget(max_heap_allocs: 0)
+priv fn settings_row_enter_label(s: SettingsSnapshot, sel_row: SettingRow) -> str {
+    if sel_row is SettingRow.GlassKnobs && s.glass_backdrop.len() > 0 {
+        "Next"
+    } else if sel_row is SettingRow.AutoUpdates && s.update_off_reason.len() > 0 {
+        "Why Off?"
+    } else if sel_row is SettingRow.Contacts && s.platform.is_macos() {
+        match s.contacts_perm {
+            PermState.NotAsked => "Allow Contacts"
+            PermState.Restricted => "Why Restricted?"
+            PermState.Unavailable => "Check Access"
+            _ => "Open System Settings"
+        }
+    } else {
+        settings_enter_label(sel_row)
     }
 }
 
@@ -391,25 +415,13 @@ priv fn render_settings_view(
                 }
             }
         }
-        if !s.filtering && s.tab == SettingsSection.Updates && s.update_off_reason.len() > 0 {
-            let note_y = lv.row_y(scroll_y, lv.count)
-            let r = ui.Rect { x: ROW_TEXT_X, y: note_y + (ROW_H - 18.0) * 0.5, w: PANEL_W - SPINE_X - ROW_TEXT_X, h: 18.0 }
-            view_text(mut vs, r, list_clip, s.update_off_reason, size: TYPE_UI, ink: Ink.Faint)
-        }
         view_emit_list_scrollbar(mut vs, lv, mode_scrollbar_x(ViewMode.Settings), scroll_y, vs.sb_alpha, full_clip)
     }
     let sel_row = if selected < fixed { s.rows[selected] } else { SettingRow.Accent }
     let hints: Vec<FooterHint> = [FooterHint { label: "Section", keys: ["⇥"] }]
     if selected < fixed && sel_row.cycles_for(s.platform) { hints.push(FooterHint { label: "Change", keys: ["←", "→"] }) }
     if selected < fixed {
-        let enter = if sel_row is SettingRow.GlassKnobs && s.glass_backdrop.len() > 0 { "Next" } else if sel_row is SettingRow.AutoUpdates && s.update_off_reason.len() > 0 { "Why Off?" } else if sel_row is SettingRow.Contacts && s.platform.is_macos() {
-            match s.contacts_perm {
-                PermState.NotAsked => "Allow Contacts"
-                PermState.Restricted => "Why Restricted?"
-                PermState.Unavailable => "Check Access"
-                _ => "Open System Settings"
-            }
-        } else { settings_enter_label(sel_row) }
+        let enter = settings_row_enter_label(s, sel_row)
         hints.push(FooterHint { label: enter, keys: ["↵"], primary: true })
         if sel_row is SettingRow.SummonHotkey { hints.push(footer_actions_hint_for(s.platform)) }
     } else if selected < ext_end {

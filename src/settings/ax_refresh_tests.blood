@@ -145,8 +145,10 @@ test "AX watch caps wait_ms only on visible live macOS views showing or awaiting
     let set = ax_live_mac(ViewMode.Settings)
     set.panel.settings.tab = SettingsSection.Appearance
     assert !app_wants_ax_watch(set)
-    set.panel.settings.tab = SettingsSection.Permissions
+    app_open_settings_group_on_tab(mut set, SettingsGroup.Permissions, 0)
     assert app_wants_ax_watch(set) && app_wait_ms_for(set, WaitActivity {}, 1000, 1_000_000) == AX_WATCH_WAIT_MS
+    app_reset_settings_page(mut set)
+    assert app_wants_ax_watch(set)
     set.panel.settings.tab = SettingsSection.Hotkeys
     assert !app_wants_ax_watch(set)
     set.overrides.hyperkey = HyperkeyConfig { enabled: true }
@@ -214,7 +216,7 @@ test "Settings and AxPrimer refresh from cached AX on Tick, Focus, and request w
             let host = HostHandle { raw: 1 }
             let vs = LauncherViewState.new()
             let st = ax_live_mac(ViewMode.Settings)
-            st.panel.settings.tab = SettingsSection.Permissions
+            app_open_settings_group_on_tab(mut st, SettingsGroup.Permissions, 0)
             st.panel.perm_bits = 2 | (1 << 2) | (2 << 4) | (3 << 6)
             st.catalog.snippets = SnippetStore.decode_tsv("SWITCHBLADE_SNIPPETS_V1\n;hi\tHi\tdoc\thello\n")
 

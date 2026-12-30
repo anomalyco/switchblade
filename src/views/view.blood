@@ -716,7 +716,9 @@ priv fn render_launcher(
             false
         }
         ViewMode.Settings => {
-            if settings_has_page(st) {
+            if st.panel.settings.page is SettingsPage.Group { group, sel, scroll, .. } {
+                render_settings_group_page(mut vs, settings_snapshot(st), group, sel, scroll, st.overlay.toast, full_clip, st.panel.glass)
+            } else if settings_has_page(st) {
                 render_settings_page_view(mut vs, st.panel.settings.page, st.overlay.toast, full_clip, st.panel.glass)
             } else {
                 render_settings_view(mut vs, settings_snapshot(st), st.query, st.input.query_w, options, st.selected, sy, st.panel.glass, st.overlay.toast, full_clip)

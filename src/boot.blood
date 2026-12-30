@@ -490,8 +490,16 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if st.mode is ViewMode.Settings {
             if settings_section_from_slug(options.proof_settings_tab) is .Some(sec) {
                 st.panel.settings.tab = settings_effective_tab(sec, st.platform)
+            } else if settings_group_from_slug(options.proof_settings_tab) is .Some(grp) {
+                app_open_settings_group_on_tab(mut st, grp, 0)
             }
-            st.panel.settings.page = proof_settings_page(options.proof_settings_page)
+            if options.proof_settings_page.len() > 0 {
+                if settings_group_from_slug(options.proof_settings_page) is .Some(grp) {
+                    app_open_settings_group_on_tab(mut st, grp, 0)
+                } else {
+                    st.panel.settings.page = proof_settings_page(options.proof_settings_page)
+                }
+            }
             if st.panel.settings.page is SettingsPage.Hyperkey { config: cfg, sel, note, status, .. } {
                 let page = SettingsPage.Hyperkey { config: cfg, sel, note: note.clone(), platform: st.platform, status }
                 st.panel.settings.page = page

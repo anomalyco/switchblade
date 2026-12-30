@@ -667,7 +667,8 @@ priv fn app_wants_ax_watch(st: LauncherState) -> bool {
     if st.overlay.card is PanelCard.AxPrimer { .. } { return true }
     if st.mode is ViewMode.Onboarding { return st.onb_step() is OnbStep.Permissions }
     if st.mode is ViewMode.Settings {
-        return st.panel.settings.tab is SettingsSection.Permissions
+        return st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.Permissions, .. }
+            || (st.panel.settings.tab is SettingsSection.General && st.panel.settings.page is SettingsPage.None)
             || st.panel.settings.page is SettingsPage.Hyperkey { .. }
             || (st.panel.settings.tab is SettingsSection.Hotkeys && st.overrides.hyperkey.enabled)
             || st.query.len() > 0

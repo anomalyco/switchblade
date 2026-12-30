@@ -13,14 +13,8 @@ priv fn ssn_history(now_s: i64, n: u64, age_days: i64) -> ClipboardHistory {
     h
 }
 
-priv fn ssn_select_clip_row(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, row: SettingRow) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
-    app_settings_set_tab(mut st, mut vs, host, SettingsSection.Clipboard)
-    let i: u64 = 0
-    while i < 30 && settings_selected_row(st) != Option<SettingRow>.Some(row) {
-        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 1)
-        i = i + 1
-    }
+priv fn ssn_select_clip_row(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, row: SettingRow) needs { AppServices, std.sys.Clock } {
+    app_return_to_settings(mut st, mut vs, host, row)
     assert settings_selected_row(st) == Option<SettingRow>.Some(row)
 }
 

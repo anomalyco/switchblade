@@ -304,16 +304,16 @@ test "a blank Settings query lists the active tab and a filter lists every match
     let all = settings_visible_rows_for("", Platform.MacOS)
     assert all.len() == SETTING_ROW_COUNT && settings_visible_rows_for("   ", Platform.MacOS).len() == SETTING_ROW_COUNT
     assert settings_query_is_blank("") && settings_query_is_blank("   ") && !settings_query_is_blank(" glass ")
-    let labs = settings_active_rows(SettingsSection.Labs, "   ", Platform.MacOS)
-    assert labs.len() == 2 && labs[0] == SettingRow.LabsExpandMotion && labs[1] == SettingRow.GlassKnobs
+    let oc = settings_active_rows(SettingsSection.OpenCode, "   ", Platform.MacOS)
+    assert oc.len() == 3 && oc[0] == SettingRow.AiCommandsModel && oc[1] == SettingRow.OpenCodeUrl && oc[2] == SettingRow.OpenCodePassword
     let filt = settings_visible_rows_for("glass", Platform.MacOS)
-    let from_labs = settings_active_rows(SettingsSection.Labs, "glass", Platform.MacOS)
-    assert filt.len() == 2 && from_labs.len() == filt.len() && from_labs[0] == SettingRow.Glass && from_labs[1] == SettingRow.GlassKnobs
+    let from_oc = settings_active_rows(SettingsSection.OpenCode, "glass", Platform.MacOS)
+    assert filt.len() == 3 && from_oc.len() == filt.len() && from_oc[0] == SettingRow.Glass && from_oc[1] == SettingRow.GlassKnobs && from_oc[2] == SettingRow.GroupGlassMotion
     let st = test_launcher(ViewMode.Settings, true)
-    st.panel.settings.tab = SettingsSection.Labs
-    assert settings_state_viewport(st).count == 2 && settings_state_viewport(st).sections.len() == 0
+    st.panel.settings.tab = SettingsSection.OpenCode
+    assert settings_state_viewport(st).count == 3 && settings_state_viewport(st).sections.len() == 0
     st.query = "glass"
-    assert settings_state_viewport(st).count == 2
+    assert settings_state_viewport(st).count == 3
 }
 
 test "⌘ alone waits 300 ms before Root swaps row badges for ⌘1..⌘9, waking exactly once when they appear" {
