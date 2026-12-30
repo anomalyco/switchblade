@@ -35,10 +35,22 @@ pub service Input {
 /// `Input` on the native `ui.WindowHost` and `switchblade_host.DesktopHost` bridges.
 pub layer Input.Live: Input needs { ui.WindowHost, switchblade_host.DesktopHost } {
     fn register_hotkey(host: HostHandle, keycode: u64, mods: u32, hotkey_id: u64) -> bool {
+        if keycode == SUMMON_KEY_DOUBLE_TAP {
+            if host.raw == 0 || !summon_double_tap_supported(Platform.detect(), mods) { return false }
+            if switchblade_host.DesktopHost.set_double_tap_hotkey(host.raw, hotkey_id, mods.to_u64()) == 0 { return false }
+            let _ = ui.WindowHost.unregister_hotkey(host.raw, hotkey_id)
+            return true
+        }
+        if host.raw != 0 {
+            let _ = switchblade_host.DesktopHost.set_double_tap_hotkey(host.raw, hotkey_id, 0)
+        }
         ui.WindowHost.register_hotkey(host.raw, hotkey_id, keycode, mods.to_u64()) != 0
     }
 
     fn unregister_hotkey(host: HostHandle, hotkey_id: u64) {
+        if host.raw != 0 {
+            let _ = switchblade_host.DesktopHost.set_double_tap_hotkey(host.raw, hotkey_id, 0)
+        }
         let _ = ui.WindowHost.unregister_hotkey(host.raw, hotkey_id)
     }
 

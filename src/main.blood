@@ -323,6 +323,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             }
         }
         HostEventKind.Blur => {
+            if st.overlay.actions.recording() { RecorderDoubleTap.reset(mut st.overlay.actions.rec.dt) }
             app_pin_drag_cancel(mut st, mut vs, latest_t)
             app_apply_blur(mut st, host, host_should_suppress_blur(host))
         }
@@ -447,6 +448,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if st.visible && (st.platform.is_windows() || vs.host_panel_h == 0 || ev_h != vs.host_panel_h) { st.dirty = true }
         }
         HostEventKind.Focus => {
+            if st.overlay.actions.recording() { RecorderDoubleTap.reset(mut st.overlay.actions.rec.dt) }
             app_refresh_reduced_motion(mut st)
             st.panel.blur_deferred = false
             app_check_ax_primer(mut st, host, latest_t)
@@ -472,7 +474,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             } else if !held && st.panel.cmd_held {
                 st.release_cmd()
             }
-            if st.overlay.actions.recording() { app_recorder_mods(mut st, ev.mods) }
+            if st.overlay.actions.recording() { app_recorder_mods_event(mut st, mut vs, host, ev.mods, latest_t) }
         }
         HostEventKind.Up => if st.visible {
             let px = ev.a.to_f32() / 16.0

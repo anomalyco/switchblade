@@ -413,6 +413,92 @@ static void test_win_shortcut_scalar(void) {
     assert(ui_win_resolve_shortcut_scalar(0, ctrl, UI_WIN_VK_OEM_4, 0x1A, '[') == 0);
 }
 
+static void test_double_tap_map_and_bank(void) {
+    SbDoubleTapMap map = {0};
+    assert(sb_double_tap_map_mask(&map) == 0u);
+    assert(!sb_double_tap_map_bind(&map, 0u, SB_DT_MOD_CMD));
+    assert(!sb_double_tap_map_bind(&map, 1u, 0u));
+    assert(!sb_double_tap_map_bind(&map, 1u, SB_DT_MOD_CMD | SB_DT_MOD_SHIFT));
+    assert(!sb_double_tap_map_unbind(&map, 0u));
+    assert(!sb_double_tap_map_unbind(&map, 100u));
+
+    assert(sb_double_tap_map_bind(&map, SB_DT_SUMMON_ID, SB_DT_MOD_CMD));
+    assert(sb_double_tap_map_bind(&map, 100u, SB_DT_MOD_SHIFT));
+    assert(sb_double_tap_map_bind(&map, 101u, SB_DT_MOD_ALT));
+    assert(sb_double_tap_map_mask(&map) == (SB_DT_MOD_CMD | SB_DT_MOD_SHIFT | SB_DT_MOD_ALT));
+
+    // Conflict with summon or another custom id is rejected without mutating the map.
+    assert(!sb_double_tap_map_bind(&map, 102u, SB_DT_MOD_CMD));
+    assert(!sb_double_tap_map_bind(&map, 100u, SB_DT_MOD_ALT));
+    assert(!sb_double_tap_map_bind(&map, SB_DT_SUMMON_ID, SB_DT_MOD_SHIFT));
+    assert(map.ids[sb_double_tap_slot(SB_DT_MOD_CMD)] == SB_DT_SUMMON_ID);
+    assert(map.ids[sb_double_tap_slot(SB_DT_MOD_SHIFT)] == 100u);
+    assert(map.ids[sb_double_tap_slot(SB_DT_MOD_ALT)] == 101u);
+
+    // Rebinding the same id moves its slot cleanly.
+    assert(sb_double_tap_map_bind(&map, 101u, SB_DT_MOD_CTRL));
+    assert(map.ids[sb_double_tap_slot(SB_DT_MOD_ALT)] == 0u);
+    assert(map.ids[sb_double_tap_slot(SB_DT_MOD_CTRL)] == 101u);
+
+    // Bank fires the matching hotkey id and cancels an earlier modifier when switching.
+    SbDoubleTapBank bank = {0};
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_CMD, 100u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 150u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_SHIFT, 200u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 240u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_SHIFT, 300u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 340u) == 100u);
+
+    // Summon id 1 still fires independently, and Ctrl fires 101.
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_CMD, 500u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 540u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_CMD, 600u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 640u) == SB_DT_SUMMON_ID);
+
+    // Simultaneous chord cancels both slots until released.
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_CMD, 800u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_CMD | SB_DT_MOD_SHIFT, 830u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_SHIFT, 860u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 890u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_SHIFT, 930u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 960u) == 0u);
+
+    // Key counter cancels an active custom slot (not only slot 0).
+    uint32_t kc = 7u;
+    sb_double_tap_bank_reset(&bank);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_SHIFT, 1100u) == 0u);
+    sb_double_tap_bank_on_key_counter(&bank, &kc, 8u);
+    assert(kc == 8u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 1140u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_SHIFT, 1200u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 1240u) == 0u);
+
+    // Extra modifier (Fn) cancels held slots and resets released ones.
+    sb_double_tap_bank_reset(&bank);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_CTRL, 1400u) == 0u);
+    sb_double_tap_bank_on_extra_mod(&bank, SB_DT_MOD_CTRL);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 1440u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, SB_DT_MOD_CTRL, 1500u) == 0u);
+    assert(sb_double_tap_bank_on_mods(&bank, &map, 0u, 1540u) == 0u);
+
+    // Windows bank steps multiple slots and ignores Win (SB_WIN_MOD_CTRL) even if populated.
+    sb_double_tap_bank_reset(&bank);
+    assert(sb_win_double_tap_bank_step(&bank, &map, (SbWinDoubleTapEvent){ .vk = SB_WIN_VK_LSHIFT, .down = true, .now_ms = 2000u }) == 0u);
+    assert(sb_win_double_tap_bank_step(&bank, &map, (SbWinDoubleTapEvent){ .vk = SB_WIN_VK_LSHIFT, .down = false, .now_ms = 2040u }) == 0u);
+    assert(sb_win_double_tap_bank_step(&bank, &map, (SbWinDoubleTapEvent){ .vk = SB_WIN_VK_RSHIFT, .down = true, .now_ms = 2100u }) == 0u);
+    assert(sb_win_double_tap_bank_step(&bank, &map, (SbWinDoubleTapEvent){ .vk = SB_WIN_VK_RSHIFT, .down = false, .now_ms = 2140u }) == 100u);
+    assert(sb_win_double_tap_bank_step(&bank, &map, (SbWinDoubleTapEvent){ .vk = SB_WIN_VK_LWIN, .down = true, .now_ms = 2300u }) == 0u);
+    assert(sb_win_double_tap_bank_step(&bank, &map, (SbWinDoubleTapEvent){ .vk = SB_WIN_VK_LWIN, .down = false, .now_ms = 2340u }) == 0u);
+    assert(sb_win_double_tap_bank_step(&bank, &map, (SbWinDoubleTapEvent){ .vk = SB_WIN_VK_LWIN, .down = true, .now_ms = 2400u }) == 0u);
+    assert(sb_win_double_tap_bank_step(&bank, &map, (SbWinDoubleTapEvent){ .vk = SB_WIN_VK_LWIN, .down = false, .now_ms = 2440u }) == 0u);
+
+    // Unbinding summon leaves custom slots active.
+    assert(sb_double_tap_map_unbind(&map, SB_DT_SUMMON_ID));
+    assert(sb_double_tap_map_mask(&map) == (SB_DT_MOD_SHIFT | SB_DT_MOD_CTRL));
+    sb_double_tap_map_clear(&map);
+    assert(sb_double_tap_map_mask(&map) == 0u);
+}
+
 int main(void) {
     test_sentinel_and_hook_wanted();
     test_copilot_press_repeat_release();
@@ -421,6 +507,7 @@ int main(void) {
     test_double_tap_timing_and_repeats();
     test_double_tap_chords_and_key_counter();
     test_win_double_tap_step();
+    test_double_tap_map_and_bank();
     test_win_shortcut_scalar();
     printf("keys_win_core_test: ok\n");
     return 0;
