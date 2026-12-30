@@ -55,6 +55,8 @@ pub const MENU_PASTE_DISPATCHED: i32 = 412
 pub const MENU_PASTE_PARTIAL: i32 = 413
 /// Shared async HTTP queue ready wakeup (`SWITCHBLADE_MENU_HTTP_READY`).
 pub const MENU_HTTP_READY: i32 = 414
+/// File URLs dropped onto the panel (`SWITCHBLADE_MENU_FILES_DROPPED`).
+pub const MENU_FILES_DROPPED: i32 = 415
 
 /// Flags bitmask for `DesktopHost.http_send` (`SWITCHBLADE_HTTP_*` in `mac/switchblade_abi.h`).
 pub const HTTP_NO_REDIRECT: u64 = 1
@@ -179,6 +181,10 @@ pub extern service DesktopHost {
     fn clipboard_watch(host: u64, enabled: u64) -> u64 = "switchblade_mac_clipboard_watch"
     fn clipboard_poll(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_clipboard_poll"
     fn clipboard_poll_image(host: u64, dir: [u8], mut out_buf: [u8]) -> u64 = "switchblade_mac_clipboard_poll_image"
+    /// Read an image for an explicit user paste into a 0600 temp file under `dir` (returns path, `!too_large`, or 0).
+    fn read_clipboard_image(host: u64, dir: [u8], mut out_buf: [u8]) -> u64 = "switchblade_mac_read_clipboard_image"
+    /// Consume newline-separated file paths dropped onto the panel; 0 when none are queued.
+    fn drop_read(host: u64, mut out_buf: [u8]) -> u64 = "switchblade_mac_drop_read"
     fn clipboard_source(host: u64, mut out_buf: [u8]) -> u64 = "switchblade_mac_clipboard_source"
     fn write_clipboard_image(host: u64, path: [u8]) -> u64 = "switchblade_mac_write_clipboard_image"
     fn write_clipboard_file(host: u64, path: [u8]) -> u64 = "switchblade_mac_write_clipboard_file"

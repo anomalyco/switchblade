@@ -171,6 +171,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 // A negative ticket here means a prefix was sent before the inline paste stopped.
 #define SWITCHBLADE_MENU_PASTE_PARTIAL 413
 #define SWITCHBLADE_MENU_HTTP_READY 414
+// One or more file URLs were dropped onto the panel; drain via switchblade_mac_drop_read.
+#define SWITCHBLADE_MENU_FILES_DROPPED 415
 
 // HostEvent.a codes on a Tick event (SWITCHBLADE_EV_TICK == 1u).
 #define SWITCHBLADE_TICK_CAMERA_FRAME 2
@@ -287,6 +289,8 @@ uint64_t switchblade_mac_clipboard_sync(uint64_t host);
 uint64_t switchblade_mac_clipboard_watch(uint64_t host, uint64_t enabled);
 uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir, uint64_t dir_len, uint8_t *out_buf, uint64_t out_cap);
+uint64_t switchblade_mac_read_clipboard_image(uint64_t host, const uint8_t *dir, uint64_t dir_len, uint8_t *out_buf, uint64_t out_cap);
+uint64_t switchblade_mac_drop_read(uint64_t host, uint8_t *out_buf, uint64_t out_cap);
 uint64_t switchblade_mac_clipboard_source(uint64_t host, uint8_t *out_buf, uint64_t out_cap);
 uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_write_clipboard_file(uint64_t host, const uint8_t *path, uint64_t path_len);
