@@ -25,14 +25,16 @@ pub enum SummonHotkey {
     CmdSpace,
     OptSpace,
     CtrlSpace,
+    Copilot,
     Custom { mac_keycode: u32, mods: u32, key_ascii: u32 = 0 },
 }
 
 /// Windows and Linux have no Spotlight, so their normal default is Alt+Space; an explicit
-/// preference still wins. macOS keeps the `Auto` choice.
+/// preference still wins (except Windows-only `Copilot` on other platforms). macOS keeps `Auto`.
 @budget(max_heap_allocs: 0)
 priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHotkey {
-    if !platform.is_macos() && pref is SummonHotkey.Auto { SummonHotkey.OptSpace } else { pref }
+    let p = if !platform.is_windows() && pref is SummonHotkey.Copilot { SummonHotkey.Auto } else { pref }
+    if !platform.is_macos() && p is SummonHotkey.Auto { SummonHotkey.OptSpace } else { p }
 }
 
 /// True when startup should register `⌘Space` rather than `⌥Space`: never when `OptSpace` was
@@ -40,7 +42,7 @@ priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHot
 @budget(max_heap_allocs: 0)
 priv fn resolve_summon_hotkey(pref: SummonHotkey, spotlight_active: bool) -> bool {
     match pref {
-        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Custom { .. } => false
+        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Copilot | SummonHotkey.Custom { .. } => false
         SummonHotkey.Auto | SummonHotkey.CmdSpace => !spotlight_active
     }
 }
@@ -154,8 +156,9 @@ pub struct OverrideStore {
     pub clip_in_search_set: bool = false
     /// Include files and folders in Root search (`FS` row). Search Files always shows them.
     pub files_in_search: bool = true
-    /// The fiat code money converts to when a query names no target (`DC` row once changed from USD).
+    /// The fiat code money converts to when a query names no target (`DC` row once explicitly chosen).
     pub default_currency: str = DEFAULT_CURRENCY
+    pub default_currency_set: bool = false
     /// Default Fitzpatrick skin tone for emoji that support one (`ET` row once changed from Default).
     pub emoji_skin_tone: EmojiSkinTone = EmojiSkinTone.Default
     /// Whether selecting a link in Clipboard fetches remote preview metadata (`LP` row; defaults to true).
