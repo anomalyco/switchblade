@@ -175,17 +175,44 @@ uint64_t switchblade_mac_sysmon_read(uint64_t host, uint8_t *buf, uint64_t cap) 
 }
 
 // Per-process CPU share between two Processes reads, from /proc/<pid>/stat utime + stime.
-#define PROC_CPU_SLOTS 2048u
+// Open-addressed table with bounded linear probing and oldest-sample eviction so colliding
+// PIDs (e.g. differing by 2048) do not evict each other across scans; starttime (field 22)
+// guards against computing a delta across PID reuse.
+#define PROC_CPU_SLOTS 4096u
+#define PROC_CPU_PROBE 64u
 typedef struct {
     uint64_t pid;
+    uint64_t starttime;
     uint64_t cpu_ns;
     uint64_t wall_ns;
 } ProcCpuSlot;
 static ProcCpuSlot g_proc_cpu[PROC_CPU_SLOTS];
 
-uint32_t os_lin_proc_cpu_x10(uint64_t pid, uint64_t now_ns) {
-    char path[64], sbuf[640];
-    snprintf(path, sizeof(path), "/proc/%llu/stat", (unsigned long long)pid);
+static const char *proc_stat_skip_fields(const char *p, int count) {
+    for (int field = 0; field < count && *p; field++) {
+        while (*p == ' ') p++;
+        while (*p && *p != ' ') p++;
+    }
+    return p;
+}
+
+static ProcCpuSlot *proc_cpu_slot(uint64_t pid) {
+    uint64_t h = pid * 11400714819323198485uLL;
+    uint32_t base = (uint32_t)((h ^ (h >> 32)) & (PROC_CPU_SLOTS - 1u));
+    ProcCpuSlot *oldest = NULL;
+    for (uint32_t i = 0; i < PROC_CPU_PROBE; i++) {
+        ProcCpuSlot *c = &g_proc_cpu[(base + i) & (PROC_CPU_SLOTS - 1u)];
+        if (c->pid == pid || c->pid == 0) return c;
+        if (!oldest || c->wall_ns < oldest->wall_ns) oldest = c;
+    }
+    return oldest;
+}
+
+uint32_t os_lin_proc_cpu_x10_from(const char *proc_root, uint64_t pid, uint64_t now_ns) {
+    if (!proc_root || !proc_root[0] || pid == 0) return 0;
+    char path[1024], sbuf[640];
+    int pn = snprintf(path, sizeof(path), "%s/%llu/stat", proc_root, (unsigned long long)pid);
+    if (pn <= 0 || (size_t)pn >= sizeof(path)) return 0;
     FILE *f = fopen(path, "r");
     if (!f) return 0;
     size_t n = fread(sbuf, 1, sizeof(sbuf) - 1, f);
@@ -193,29 +220,32 @@ uint32_t os_lin_proc_cpu_x10(uint64_t pid, uint64_t now_ns) {
     sbuf[n] = 0;
     const char *p = strrchr(sbuf, ')');
     if (!p) return 0;
-    p++;
-    for (int field = 0; field < 11 && *p; field++) {
-        while (*p == ' ') p++;
-        while (*p && *p != ' ') p++;
-    }
+    p = proc_stat_skip_fields(p + 1, 11); // fields 3..13 -> field 14 (utime)
     const char *after = p;
     uint64_t utime = gui2_parse_u64(p, &after);
-    uint64_t stime = gui2_parse_u64(after, NULL);
+    uint64_t stime = gui2_parse_u64(after, &after);
+    p = proc_stat_skip_fields(after, 6);  // fields 16..21 -> field 22 (starttime)
+    uint64_t starttime = gui2_parse_u64(p, NULL);
     long tck = sysconf(_SC_CLK_TCK);
     if (tck <= 0) tck = 100;
     uint64_t cpu_ns = (utime + stime) * (1000000000uLL / (uint64_t)tck);
-    ProcCpuSlot *s = &g_proc_cpu[(pid * 2654435761uLL) & (PROC_CPU_SLOTS - 1u)];
+    ProcCpuSlot *s = proc_cpu_slot(pid);
     uint32_t out = 0;
-    if (s->pid == pid && now_ns > s->wall_ns && cpu_ns >= s->cpu_ns) {
+    if (s->pid == pid && s->starttime == starttime && now_ns > s->wall_ns && cpu_ns >= s->cpu_ns) {
         uint64_t dw = now_ns - s->wall_ns;
         if (dw < 50000000uLL) return 0;
         uint64_t pct = ((cpu_ns - s->cpu_ns) * 1000uLL) / dw;
         out = pct > 9999uLL ? 9999u : (uint32_t)pct;
     }
     s->pid = pid;
+    s->starttime = starttime;
     s->cpu_ns = cpu_ns;
     s->wall_ns = now_ns;
     return out;
+}
+
+uint32_t os_lin_proc_cpu_x10(uint64_t pid, uint64_t now_ns) {
+    return os_lin_proc_cpu_x10_from("/proc", pid, now_ns);
 }
 
 // ============================================================================

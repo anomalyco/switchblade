@@ -546,10 +546,12 @@ static bool read_desktop_target(const char *path, OsLinAppTarget *out, bool skip
         while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
         if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
         if (!in_entry) continue;
-        if (strncmp(line, "Exec=", 5) == 0 && !exec_line[0]) snprintf(exec_line, sizeof(exec_line), "%s", line + 5);
-        else if (strncmp(line, "StartupWMClass=", 15) == 0 && !wm_class[0]) snprintf(wm_class, sizeof(wm_class), "%s", line + 15);
-        else if (skip_hidden && strncmp(line, "Type=", 5) == 0 && strcmp(line + 5, "Application") != 0) bad_type = true;
-        else if (skip_hidden && (strcmp(line, "NoDisplay=true") == 0 || strcmp(line, "Hidden=true") == 0)) nodisp = true;
+        const char *key = NULL, *val = NULL;
+        if (!gui2_linux_desktop_split_kv(line, &key, &val)) continue;
+        if (strcmp(key, "Exec") == 0 && !exec_line[0]) snprintf(exec_line, sizeof(exec_line), "%s", val);
+        else if (strcmp(key, "StartupWMClass") == 0 && !wm_class[0]) snprintf(wm_class, sizeof(wm_class), "%s", val);
+        else if (skip_hidden && strcmp(key, "Type") == 0 && strcmp(val, "Application") != 0) bad_type = true;
+        else if (skip_hidden && (strcmp(key, "NoDisplay") == 0 || strcmp(key, "Hidden") == 0) && strcmp(val, "true") == 0) nodisp = true;
     }
     fclose(f);
     if (skip_hidden && (nodisp || bad_type || !exec_line[0])) return false;

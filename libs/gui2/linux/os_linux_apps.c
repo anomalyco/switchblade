@@ -379,17 +379,19 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
             while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
             if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
             if (!in_entry) continue;
-            if (strncmp(line, "Exec=", 5) == 0 && !exec_line[0]) {
-                snprintf(exec_line, sizeof(exec_line), "%s", line + 5);
-            } else if (strncmp(line, "TryExec=", 8) == 0 && !try_exec[0]) {
-                snprintf(try_exec, sizeof(try_exec), "%s", line + 8);
-            } else if (strncmp(line, "Path=", 5) == 0 && !work_dir[0]) {
-                snprintf(work_dir, sizeof(work_dir), "%s", line + 5);
-            } else if (strncmp(line, "Name=", 5) == 0 && !app_name[0]) {
-                (void)os_lin_unescape_desktop_string(line + 5, app_name, sizeof(app_name));
-            } else if (strncmp(line, "Icon=", 5) == 0 && !app_icon[0]) {
-                (void)os_lin_unescape_desktop_string(line + 5, app_icon, sizeof(app_icon));
-            } else if (strcmp(line, "Terminal=true") == 0) {
+            const char *key = NULL, *val = NULL;
+            if (!gui2_linux_desktop_split_kv(line, &key, &val)) continue;
+            if (strcmp(key, "Exec") == 0 && !exec_line[0]) {
+                snprintf(exec_line, sizeof(exec_line), "%s", val);
+            } else if (strcmp(key, "TryExec") == 0 && !try_exec[0]) {
+                snprintf(try_exec, sizeof(try_exec), "%s", val);
+            } else if (strcmp(key, "Path") == 0 && !work_dir[0]) {
+                snprintf(work_dir, sizeof(work_dir), "%s", val);
+            } else if (strcmp(key, "Name") == 0 && !app_name[0]) {
+                (void)os_lin_unescape_desktop_string(val, app_name, sizeof(app_name));
+            } else if (strcmp(key, "Icon") == 0 && !app_icon[0]) {
+                (void)os_lin_unescape_desktop_string(val, app_icon, sizeof(app_icon));
+            } else if (strcmp(key, "Terminal") == 0 && strcmp(val, "true") == 0) {
                 in_terminal = true;
             }
         }
@@ -645,20 +647,22 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
         while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
         if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
         if (!in_entry) continue;
-        if (strncmp(line, "Name=", 5) == 0 && !name[0]) snprintf(name, sizeof(name), "%s", line + 5);
-        else if (strncmp(line, "GenericName=", 12) == 0 && !generic[0]) snprintf(generic, sizeof(generic), "%s", line + 12);
-        else if (strncmp(line, "Keywords=", 9) == 0 && !keywords[0]) snprintf(keywords, sizeof(keywords), "%s", line + 9);
-        else if (strncmp(line, "Icon=", 5) == 0 && !icon[0]) snprintf(icon, sizeof(icon), "%s", line + 5);
-        else if (strncmp(line, "Exec=", 5) == 0 && line[5]) {
+        const char *key = NULL, *val = NULL;
+        if (!gui2_linux_desktop_split_kv(line, &key, &val)) continue;
+        if (strcmp(key, "Name") == 0 && !name[0]) snprintf(name, sizeof(name), "%s", val);
+        else if (strcmp(key, "GenericName") == 0 && !generic[0]) snprintf(generic, sizeof(generic), "%s", val);
+        else if (strcmp(key, "Keywords") == 0 && !keywords[0]) snprintf(keywords, sizeof(keywords), "%s", val);
+        else if (strcmp(key, "Icon") == 0 && !icon[0]) snprintf(icon, sizeof(icon), "%s", val);
+        else if (strcmp(key, "Exec") == 0 && val[0]) {
             has_exec = true;
-            if (!exec_line[0]) snprintf(exec_line, sizeof(exec_line), "%s", line + 5);
+            if (!exec_line[0]) snprintf(exec_line, sizeof(exec_line), "%s", val);
         }
-        else if (strncmp(line, "StartupWMClass=", 15) == 0 && !wm_class[0]) snprintf(wm_class, sizeof(wm_class), "%s", line + 15);
-        else if (strncmp(line, "TryExec=", 8) == 0 && !try_exec[0]) snprintf(try_exec, sizeof(try_exec), "%s", line + 8);
-        else if (strncmp(line, "OnlyShowIn=", 11) == 0 && !only_in[0]) snprintf(only_in, sizeof(only_in), "%s", line + 11);
-        else if (strncmp(line, "NotShowIn=", 10) == 0 && !not_in[0]) snprintf(not_in, sizeof(not_in), "%s", line + 10);
-        else if (strncmp(line, "Type=", 5) == 0 && strcmp(line + 5, "Application") != 0) bad_type = true;
-        else if (strcmp(line, "NoDisplay=true") == 0 || strcmp(line, "Hidden=true") == 0) nodisp = true;
+        else if (strcmp(key, "StartupWMClass") == 0 && !wm_class[0]) snprintf(wm_class, sizeof(wm_class), "%s", val);
+        else if (strcmp(key, "TryExec") == 0 && !try_exec[0]) snprintf(try_exec, sizeof(try_exec), "%s", val);
+        else if (strcmp(key, "OnlyShowIn") == 0 && !only_in[0]) snprintf(only_in, sizeof(only_in), "%s", val);
+        else if (strcmp(key, "NotShowIn") == 0 && !not_in[0]) snprintf(not_in, sizeof(not_in), "%s", val);
+        else if (strcmp(key, "Type") == 0 && strcmp(val, "Application") != 0) bad_type = true;
+        else if ((strcmp(key, "NoDisplay") == 0 || strcmp(key, "Hidden") == 0) && strcmp(val, "true") == 0) nodisp = true;
     }
     fclose(f);
     if (nodisp || bad_type || !name[0] || !has_exec) return true;
