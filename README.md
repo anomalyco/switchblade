@@ -35,7 +35,7 @@ Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage 
 - **Storage and Uninstall** (macOS): see what fills your disk, and remove apps with the files they leave behind.
 - **Everyday tools:** emoji, snippets, Quicklinks, translation, weather and timers.
 - **Extensions:** add commands with a text file, or write sandboxed WebAssembly plugins in Blood.
-- **Command line:** script the launcher with `switchblade ctl`, or connect an agent with `switchblade mcp`.
+- **Command line:** script the launcher with `switchblade <command>`, or connect an agent with `switchblade mcp`.
 
 > [!WARNING]
 > Uninstall normally moves apps to the Trash, but Homebrew removals are permanent. The optional Deep Clean runs Homebrew’s `--zap`, which can also delete data that isn’t on the list you reviewed.

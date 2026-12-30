@@ -41,7 +41,7 @@ All paths below are under `~/.config/switchblade`.
 | `glass-custom-1.tsv` … `glass-custom-6.tsv` | Glass preset parameters | The six saved custom slots | At boot |
 | `theme.toml` | Flat TOML (also accepts `[colors]` and `[theme]` tables) | Optional runtime color overrides (and `follow_omarchy` on Linux) | On summon |
 | `window-layouts.tsv` | `SWITCHBLADE_WIN_LAYOUTS_V1` header then `L` and `S` rows (app identifiers and relative frames, no titles or PIDs) | Saved named Switch Window layouts (macOS) | Lazily on first use |
-| `scripts/` | Flat folder of executable files | Script Commands | At boot, or `switchblade ctl run cmd:reload_scripts` |
+| `scripts/` | Flat folder of executable files | Script Commands | At boot, or `switchblade run cmd:reload_scripts` |
 | `extensions/<slug>/switchblade.toml` | Extension manifest (legacy name `manifest.toml` also read) | Tier 0 (`schema = 1`) extensions including AI `prompt` commands, and `schema = 2` plugin manifests | On summon |
 | `extensions/<slug>/*.wasm` | WebAssembly 2.0 module (typically `plugin.wasm`) | `schema = 2` plugin code; sync or reinstall with `switchblade ext install` (see [PLUGINS.md](PLUGINS.md)) | On summon |
 | `providers.d/*.toml` | Extension provider manifests | Pack-provided commands | On summon |
@@ -103,7 +103,7 @@ Notes:
   between macOS and Linux. On Linux, bind chords in your compositor instead.
 - `XE` and `FB` rows name extension commands and quicklinks by key; a machine without that pack or
   quicklink keeps the row, and it has no effect there.
-- `O` rejects embedded `user:pass@` credentials; use `switchblade ctl opencode-password` for the
+- `O` rejects embedded `user:pass@` credentials; use `switchblade opencode-password` for the
   secret, which is stored separately and never synced.
 - A running app rewrites the whole file from memory whenever you toggle a setting, pin an item, or
   change a hotkey. **Never edit or pull `overrides.tsv` while Switchblade is running.**
@@ -119,7 +119,7 @@ Notes:
 | `~/.config/switchblade/gif.tsv` | GIF settings (`library`, `max_kb`, `provider`, `klipy_key`, `giphy_key`, tab-separated, written `0600`). Stores `klipy_key` and `giphy_key` API keys in plain text |
 | `gif.tsv.tmp.*` | Atomic-write staging file; may hold GIF API keys mid-write |
 
-Set the OpenCode password per machine through Settings or `switchblade ctl opencode-password <value>`
+Set the OpenCode password per machine through Settings or `switchblade opencode-password <value>`
 (use `--clear` to remove it). Configure `gif.tsv` per machine as well, and keep it gitignored even
 if you only set `library` and `max_kb` today so adding a Klipy or Giphy API key later cannot leak it.
 
@@ -227,8 +227,8 @@ with `ls -l` after applying.
 | What changed | What to do |
 | --- | --- |
 | `quicklinks.tsv`, `snippets.tsv`, `theme.toml`, `extensions/`, `providers.d/` | Nothing (reloaded on the next summon) |
-| `scripts/` | `switchblade ctl run cmd:reload_scripts` (or restart) |
-| `overrides.tsv`, `widgets.tsv`, `glass*.tsv`, `window-layouts.tsv`, `weather.tsv`, `emoji-combos.tsv`, `emoji-favorites.tsv` | `switchblade ctl quit` first, then pull, then relaunch |
+| `scripts/` | `switchblade run cmd:reload_scripts` (or restart) |
+| `overrides.tsv`, `widgets.tsv`, `glass*.tsv`, `window-layouts.tsv`, `weather.tsv`, `emoji-combos.tsv`, `emoji-favorites.tsv` | `switchblade quit` first, then pull, then relaunch |
 
 The boot-only files are held in memory from launch, so pulling them under a running app either does
 nothing or gets overwritten the next time the app saves. Quitting first avoids both.
@@ -238,13 +238,13 @@ nothing or gets overwritten the next time the app saves. Quitting first avoids b
 ```sh
 switchblade ext validate ~/.config/switchblade/extensions/<slug>/switchblade.toml --json
 switchblade ext list --json
-switchblade ctl status
-switchblade ctl quicklinks list
-switchblade ctl snippets list
+switchblade status
+switchblade quicklinks list
+switchblade snippets list
 ```
 
 `ext validate` reports parse diagnostics with line numbers; `ext list --json` shows every command
-the packs contributed; `ctl status` prints counts so a sync that silently dropped rows is visible.
+the packs contributed; `switchblade status` prints counts so a sync that silently dropped rows is visible.
 
 ## Checklist
 
