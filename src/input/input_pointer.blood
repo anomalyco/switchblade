@@ -160,9 +160,16 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
     }
     match st.mode {
         ViewMode.Camera => return false
-        ViewMode.Windows => if label == "Cancel" && st.live.windows.cmd_tab_hold {
-            app_cmd_tab_cancel(mut st, host)
-            return true
+        ViewMode.Windows => if st.live.windows.cmd_tab_hold {
+            if label == "Cancel" {
+                app_cmd_tab_cancel(mut st, host)
+                return true
+            }
+            if label == "Search" {
+                let mods = if st.platform.is_windows() { MOD_ALT } else { MOD_CMD }
+                app_handle_key(mut st, mut vs, host, 'f', mods, now_ns)
+                return true
+            }
         }
         ViewMode.Uninstall => if st.live.uninstall.can_commit() && label == uninstall_commit_label(st.live.uninstall) {
             app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_CMD, now_ns)
@@ -669,6 +676,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
         HostMenuEvent.WindowsReady => app_windows_on_ready(mut st, host, now_epoch_s())
         HostMenuEvent.BluetoothReady => app_bluetooth_on_ready(mut st, host, now_epoch_s())
         HostMenuEvent.AudioReady => app_audio_on_ready(mut st, host)
+        HostMenuEvent.HotkeyStatus => app_on_summon_hotkey_status(mut st, ev.b != 0)
         HostMenuEvent.MenuItemsReady => app_menu_items_on_ready(mut st, host, now_epoch_s())
         HostMenuEvent.ContactsReady => app_contacts_on_ready(mut st, host)
         HostMenuEvent.CmdTabNext => { app_clear_root_back(mut st); app_cmd_tab_step(mut st, mut vs, host, 1, false, now_ns) }

@@ -653,16 +653,11 @@ priv fn ctl_lock_offline_config(home: str, name: str) -> std.os.Fd needs { std.s
 }
 
 priv fn ctl_migrate_quicklink_key_offline(home: str, move pair: (str, str)) needs { Store, std.sys.Fs } {
-    match host_read_config(home, "overrides.tsv") {
-        ConfigRead.Text { text } => {
-            let ov = OverrideStore.decode_tsv(text)
+    if (try ctl_lock_offline_config(home, "overrides.tsv")) is .Ok(ov_fd) {
+        defer std.sys.Fs.close_quiet(move ov_fd)
+        if ctl_config_read_overrides(home) is .Ok((_, ov)) {
             if quicklink_migrate_overrides(mut ov, pair) { save_override_store(home, ov) }
         }
-        ConfigRead.Missing => {
-            let ov = OverrideStore.new()
-            if quicklink_migrate_overrides(mut ov, pair) { save_override_store(home, ov) }
-        }
-        ConfigRead.Failed => ()
     }
     let pairs: Vec<(str, str)> = [pair]
     let us = load_usage_store(home)
@@ -746,19 +741,8 @@ priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppService
         ControlOp.ConfigList | ControlOp.ConfigGet | ControlOp.ConfigSet | ControlOp.ConfigReset => {
             ctl_config_dispatch_offline(home, parsed_op, req)
         }
-        ControlOp.AiModel => {
-            let ov = match host_read_config(home, "overrides.tsv") {
-                ConfigRead.Text { text } => OverrideStore.decode_tsv(text)
-                ConfigRead.Missing => OverrideStore.new()
-                ConfigRead.Failed => return ctl_err_json("Could not read overrides")
-            }
-            ctl_apply_ai_model(mut ov, req, home)
-        }
-        ControlOp.OpenCodeUrl => {
-            let ov = load_override_store(home)
-            let (_, _, reply) = ctl_apply_opencode_url(mut ov, req, home)
-            reply
-        }
+        ControlOp.AiModel => ctl_ai_model_offline(home, req),
+        ControlOp.OpenCodeUrl => ctl_opencode_url_offline(home, req),
         ControlOp.OpenCodePassword => {
             let (_, _, _, reply) = ctl_apply_opencode_password(home, req, true)
             reply

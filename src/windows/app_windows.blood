@@ -312,6 +312,8 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
 }
 
 priv fn app_windows_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: KeyMods, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let win_hold = st.platform.is_windows() && st.live.windows.cmd_tab_hold
+    let only_alt = mods.alt && !mods.cmd && !mods.ctrl && !mods.shift
     let pin_mod = if st.platform.is_windows() { mods.alt && !mods.cmd && !mods.ctrl } else { mods.cmd }
     if pin_mod && (key == 'f' || key == '/') && st.live.windows.cmd_tab_hold {
         // Pin the Cmd+Tab / Alt+Tab switcher open so the user can release the modifier and type to search.
@@ -319,7 +321,7 @@ priv fn app_windows_handle_key(mut st: LauncherState, mut vs: LauncherViewState,
         st.dirty = true
     } else if mods.only_cmd() && key == 'r' {
         app_exec_window_action(mut st, host, RowActionKind.WinRefresh, now_ns)
-    } else if mods.only_cmd() && key == 'w' {
+    } else if (mods.only_cmd() || (win_hold && only_alt)) && key == 'w' {
         app_exec_window_action(mut st, host, RowActionKind.WinClose, now_ns)
     } else if mods.only_cmd() && key == 'm' {
         app_exec_window_action(mut st, host, RowActionKind.WinMinimize, now_ns)
