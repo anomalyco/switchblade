@@ -260,7 +260,7 @@ priv fn timer_format_due(ends_s: i64, now_s: i64, tz_offset_s: i64) -> str {
     } else if due_z == today_z + 1 {
         "Tomorrow $clk"
     } else {
-        "${dt_short_date(due_z)}, $clk"
+        "${dt_short_date_in(due_z, LocaleFormat {})}, $clk"
     }
 }
 
@@ -276,7 +276,7 @@ priv fn timer_format_due_short(ends_s: i64, now_s: i64, tz_offset_s: i64) -> str
     } else if due_z > today_z + 1 && due_z <= today_z + 6 {
         "${weekday_name(due_z)} $clk"
     } else {
-        dt_short_date(due_z)
+        dt_short_date_in(due_z, LocaleFormat {})
     }
 }
 
