@@ -545,21 +545,19 @@ static bool linux_clip_offer_read_text(
         g_wl_offer_ops, g_wl_offer_ctx, gen, mime, raw, max_out,
         OS_LIN_WL_OFFER_TEXT_TIMEOUT_MS, &got, &oversize, &timed_out);
     if (!linux_clip_offer_still_valid(gen, out_changed)) { free(raw); return false; }
-    if (oversize) {
-        free(raw);
-        *out_truncated = true;
-        return true;
-    }
-    if (!ok || timed_out) { free(raw); return false; }
+    if (oversize) got = max_out + 1u;
+    else if (!ok || timed_out) { free(raw); return false; }
 
-    bool truncated = false;
+    bool truncated = oversize;
     size_t n = 0;
     if (strcmp(mime, "STRING") == 0) {
-        n = clip_latin1_to_utf8(raw, got, buf, max_out, &truncated);
+        bool conv_trunc = false;
+        n = clip_latin1_to_utf8(raw, got, buf, max_out, &conv_trunc);
+        truncated = oversize || conv_trunc;
     } else {
         n = gui2_linux_utf8_floor(raw, got, max_out);
         if (n > 0) memcpy(buf, raw, n);
-        truncated = (n < got);
+        truncated = oversize || (n < got);
     }
     buf[n] = '\0';
     free(raw);
