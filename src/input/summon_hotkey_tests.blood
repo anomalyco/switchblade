@@ -2,7 +2,7 @@
 namespace switchblade
 
 /// Test-only `Input` layer that accepts only `MOD_CMD` + Space (`⌘Space` / `Ctrl+Space`).
-priv layer Input.SummonCmdOnly: Input {
+pub layer Input.SummonCmdOnly: Input {
     fn register_hotkey(host: HostHandle, keycode: u64, mods: u32, hotkey_id: u64) -> bool { let _ = host; let _ = keycode; let _ = mods; let _ = hotkey_id; true }
     fn unregister_hotkey(host: HostHandle, hotkey_id: u64) { let _ = host; let _ = hotkey_id }
     fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool { let _ = host; keycode == KEYCODE_SPACE && mods == MOD_CMD }

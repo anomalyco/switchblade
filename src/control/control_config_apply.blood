@@ -282,13 +282,21 @@ priv fn ctl_config_mutate_one_live(mut st: LauncherState, host: HostHandle, idx:
             let after_snap = ConfigSnapshot { ov: next_ov.clone(), ..before }
             let next_json = config_value_json(id, after_snap)
             let changed = next_json != prev_json
-            if id is ConfigKey.SummonHotkey && changed {
+            let prev_pref = st.overrides.summon_hotkey
+            let prev_active = st.panel.active_summon_hotkey
+            let prev_reg = st.panel.active_hotkey_registered
+            let prev_sp = st.panel.spotlight_owns_cmd_space
+            let summon_applied = id is ConfigKey.SummonHotkey && changed
+            if summon_applied {
                 if ctl_config_apply_summon_live(mut st, host, next_ov.summon_hotkey) is .Err(e) {
                     return ctl_err_json(e)
                 }
             }
             if st.is_live() && next_tsv != prev_tsv {
                 if !host_write_config_text(st.home, "overrides.tsv", next_tsv) {
+                    if summon_applied {
+                        app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
+                    }
                     return ctl_err_json("failed to persist overrides")
                 }
             }
@@ -313,20 +321,36 @@ priv fn ctl_config_reset_all_live(mut st: LauncherState, host: HostHandle, now_n
     let glass_bd_changed = prev_backdrop != "auto"
     let glass_changed = glass_preset_changed || glass_bd_changed
 
-    if st.is_live() && next_ov_tsv != prev_ov_tsv {
-        if !host_write_config_text(st.home, "overrides.tsv", next_ov_tsv) {
-            return ctl_err_json("failed to persist overrides")
+    let summon_changed = st.overrides.summon_hotkey != SummonHotkey.Auto
+    let prev_pref = st.overrides.summon_hotkey
+    let prev_active = st.panel.active_summon_hotkey
+    let prev_reg = st.panel.active_hotkey_registered
+    let prev_sp = st.panel.spotlight_owns_cmd_space
+    if summon_changed {
+        if ctl_config_apply_summon_live(mut st, host, SummonHotkey.Auto) is .Err(e) {
+            return ctl_err_json(e)
         }
+    }
+    let wrote_ov = st.is_live() && next_ov_tsv != prev_ov_tsv
+    if wrote_ov && !host_write_config_text(st.home, "overrides.tsv", next_ov_tsv) {
+        if summon_changed {
+            app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
+        }
+        return ctl_err_json("failed to persist overrides")
     }
     if st.is_live() && glass_changed {
         if !host_write_config_text(st.home, "glass.tsv", GlassConfig.encode_tsv(next_g)) {
+            if wrote_ov {
+                let _ = host_write_config_text(st.home, "overrides.tsv", prev_ov_tsv)
+            }
+            if summon_changed {
+                app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
+            }
             return ctl_err_json("failed to persist glass config")
         }
     }
-    let summon_changed = st.overrides.summon_hotkey != SummonHotkey.Auto
     st.overrides = next_ov
     if glass_changed { st.panel.glass = next_g }
-    if summon_changed { let _ = ctl_config_apply_summon_live(mut st, host, SummonHotkey.Auto) }
 
     let names: Vec<str> = []
     for ix in changed_ix {
