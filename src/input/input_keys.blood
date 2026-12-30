@@ -503,9 +503,9 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ()
     } else if st.mode is ViewMode.Scratchpad && app_scratchpad_editor_key(mut st, mut vs, host, key, m, now_ns) {
         ()
-    } else if st.input.preedit.marked.len() > 0 && !m.cmd && !m.ctrl {
-        // Active IME composition owns editing and navigation keys; clear only if Escape fell through.
-        if key == KEY_ESCAPE { app_discard_query_preedit(mut st, host) }
+    } else if st.input.preedit.marked.len() > 0 && !m.cmd {
+        // Active IME composition owns editing, navigation, and Control keys; clear only if bare Escape fell through.
+        if !m.ctrl && key == KEY_ESCAPE { app_discard_query_preedit(mut st, host) }
     } else if st.mode is ViewMode.Storage && st.query.len() == 0 && (key == KEY_LEFT || key == KEY_BACKSPACE || key == KEY_ESCAPE) {
         if key == KEY_ESCAPE && !st.storage.cleanup.reviewing && st.storage.parents.len() == 0 {
             app_escape_to_root(mut st, mut vs, host)
