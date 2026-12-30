@@ -569,6 +569,9 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
         && now_ns < layout.last_applied_ns + WIN_ASYNC_SETTLE_NS
         && layout.last_expected.w > 0.0 {
         layout.last_expected
+    } else if target_fullscreen {
+        let di = win_display_index_for(geom.displays, target_frame)
+        win_clamp_into(target_frame, geom.displays[di].visible)
     } else {
         target_frame
     }

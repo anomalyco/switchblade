@@ -84,6 +84,22 @@ static inline void wm_clamp_fixed_origin_best(int32_t *x, int32_t *y, int32_t w,
     }
 }
 
+// Clip a maximized window's raw GetWindowRect (which overhangs its monitor by the invisible resize
+// border on all four sides, e.g. 8 px at 100% DPI) to its monitor's work area so the reported
+// visible frame never spills onto an adjacent monitor or under the taskbar. Returns `frame`
+// unchanged when `work` is degenerate or does not overlap `frame`.
+static inline WmWorkRect wm_clip_maximized_frame(WmWorkRect frame, WmWorkRect work) {
+    if (work.right <= work.left || work.bottom <= work.top) return frame;
+    WmWorkRect out = {
+        frame.left > work.left ? frame.left : work.left,
+        frame.top > work.top ? frame.top : work.top,
+        frame.right < work.right ? frame.right : work.right,
+        frame.bottom < work.bottom ? frame.bottom : work.bottom,
+    };
+    if (out.right <= out.left || out.bottom <= out.top) return frame;
+    return out;
+}
+
 // Only Focus may fall back to another visible window of the same process when the selected handle
 // is stale. Close and Minimize must target the exact (wid, pid) window so a closed selection never
 // redirects to a sibling window.
