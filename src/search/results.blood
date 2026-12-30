@@ -683,7 +683,7 @@ priv fn build_actions_for_row(
         DisplayRowKind.Stock => build_stock_root_actions(row.copy_text.len() == 0)
         DisplayRowKind.Color => build_color_actions(row.color_contrast)
         DisplayRowKind.DateTime => build_copy_actions()
-        DisplayRowKind.Dictionary => build_dict_root_actions()
+        DisplayRowKind.Dictionary => build_dict_root_actions(row.copy_text.len() > 0)
         DisplayRowKind.Timer => build_timer_root_actions(row.answer_from)
         DisplayRowKind.BrowserTab => build_tab_root_actions()
         DisplayRowKind.Bookmark => build_bookmark_actions()

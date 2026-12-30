@@ -400,8 +400,6 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
         DevInspectState.close(mut st.overlay.dev_inspect)
         vs.hover_row = .None
         st.dirty = true
-    } else if st.mode is ViewMode.Processes && st.live.proc_from_monitor {
-        app_enter_mode(mut st, mut vs, host, ViewMode.SystemMonitor)
     } else if root_has_staged_create_event(st) {
         app_set_query_plain(mut st, "")
         let _ = app_pop_root_pill(mut st, mut vs, host)

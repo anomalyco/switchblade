@@ -373,6 +373,7 @@ priv fn app_gif_set_filter(mut st: LauncherState, host: HostHandle, next: GifFil
     if st.live.gif.filter == next { return () }
     let _ = app_gif_cancel_pending_action(mut st, host)
     st.live.gif.filter = next
+    gif_online_clear_error(mut st.live.gif.online)
     app_gif_rebuild_hits(mut st.live.gif, st.query)
     st.selected = 0
     st.scroll_y = 0.0

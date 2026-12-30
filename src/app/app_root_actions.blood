@@ -331,7 +331,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 }
             }
         }
-        RowActionKind.CopyResult => if !st.rows[row_idx].is_quote_status() {
+        RowActionKind.CopyResult => if !st.rows[row_idx].is_quote_status() && !(rkind is DisplayRowKind.Dictionary && st.rows[row_idx].copy_text.len() == 0) {
             app_record_calc_history_row(mut st, st.rows[row_idx].clone(), now_epoch_s())
             let rcopy = st.rows[row_idx].copy_text.clone()
             if rkind is DisplayRowKind.Emoji {
