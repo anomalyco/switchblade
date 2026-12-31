@@ -186,6 +186,8 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
     } else if mods.only_cmd() && key == 'o' && st.mode is ViewMode.Clipboard && !st.overlay.paste_deck.open {
         ActionsMenuState.close(mut st.overlay.actions)
         app_exec_clip_action(mut st, host, RowActionKind.OpenUrl, now_ns)
+    } else if clip_can_clear_unpinned_shortcut(st) && is_clip_clear_unpinned_chord(st.platform, key, mods) {
+        if !is_repeat { actions_close_dispatch(mut st, mut vs, host, RowActionKind.ClearClips, 0, now_ns) }
     } else if mods.cmd && mods.shift && !mods.alt && !mods.ctrl && key == KEY_BACKSPACE && actions_find_shortcut(st.overlay.actions, "⌘⇧⌫") is .Some(act) {
         if !is_repeat { actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns) }
     } else if mods.cmd && !mods.shift && !mods.ctrl && key == KEY_BACKSPACE && st.overlay.actions.query.len() == 0 && actions_find_shortcut(st.overlay.actions, if mods.alt { "⌥⌘⌫" } else { "⌘⌫" }) is .Some(act) {
