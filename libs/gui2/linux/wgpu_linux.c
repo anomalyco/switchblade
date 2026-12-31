@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include "wgpu_linux_internal.h"
 #include "shaders_wgsl.h"
 #include <math.h>

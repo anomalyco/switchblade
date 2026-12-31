@@ -10,6 +10,7 @@
 //     $(pkg-config --cflags --libs freetype2 harfbuzz fontconfig cairo) -lm \
 //     -o .build/text_linux_test && .build/text_linux_test
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include "text_linux_atlas.h"
 #include "emoji_linux.h"
 #include <fontconfig/fontconfig.h>

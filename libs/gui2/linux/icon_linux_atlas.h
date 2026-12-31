@@ -365,6 +365,12 @@ static IconEntry *atlas_get_or_raster(
     bool ok = src && stride >= (int)(px_w * 4u) && icon_atlas_reserve(ic, px_w, px_h, &px, &py, &shelf);
     if (ok) {
         (void)icon_find(ic, key, &e); // compaction may have rebuilt the map
+        if (!e) {
+            ok = false;
+            ic->reset_pending = true;
+        }
+    }
+    if (ok) {
         for (uint32_t r = 0; r < px_h; r++) {
             memcpy(
                 ic->atlas + ((size_t)(py + r) * ic->atlas_w + px) * 4u,
