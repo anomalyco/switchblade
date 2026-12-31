@@ -220,7 +220,7 @@ test "link preview eviction keeps per-clip DST offsets for today search" {
         assert ClipboardHistory.record(mut st.clipboard, "previous evening", 1_710_045_000)
         let url = "https://example.com/report"
         assert ClipboardHistory.record(mut st.clipboard, url, 1_710_086_390)
-        st.clipboard.items[0].link_meta.status = LinkPreviewStatus.Pending
+        clip_set_link_status(mut st.clipboard.items[0], LinkPreviewStatus.Pending)
         let host = HostHandle { raw: 0 }
         app_refresh_clip_keep_local(mut st, .None, now_s)
         assert st.input.clip_indices.len() == 1
@@ -232,7 +232,7 @@ test "link preview eviction keeps per-clip DST offsets for today search" {
         assert lp_net_evict_oldest(mut st.live.http, host) == Option<str>.Some(url.clone())
         let errs = lp_net_drain_pending_errs(mut st.live.http)
         app_apply_lp_errs_at(mut st, errs, now_s)
-        assert st.clipboard.items[0].link_meta.status == LinkPreviewStatus.Failed
+        assert st.clipboard.items[0].link_meta().status == LinkPreviewStatus.Failed
         assert st.input.clip_indices.len() == 1
         assert st.clipboard.items[st.input.clip_indices[0]].text == url
     }

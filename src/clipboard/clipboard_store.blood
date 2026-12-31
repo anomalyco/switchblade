@@ -54,7 +54,7 @@ priv fn clip_is_kind_field(s: str) -> bool {
     s == "0" || s == "1" || s == "2" || s == "3" || s == "4"
 }
 
-priv fn clip_row_fields_ok(f: Vec<str>) -> bool {
+priv fn clip_row_fields_ok(f: Vec<view str>) -> bool {
     let pin_ok: bool = f[0] == "0" || f[0] == "1"
     let dims_ok: bool = clip_is_u64_field(f[3], 10) && clip_is_u64_field(f[4], 10)
     pin_ok && clip_is_i64_field(f[1]) && clip_is_kind_field(f[2]) && dims_ok
@@ -62,12 +62,14 @@ priv fn clip_row_fields_ok(f: Vec<str>) -> bool {
 
 /// The rich flavor in escaped column `f`, or "" when it is missing or too long.
 priv fn clip_decode_rich(f: str) -> str {
-    if f.len() == 0 || f.len() > 2 * CLIP_RICH_MAX_BYTES { "" } else { clip_rich_capped(tsv_unescape(f)) }
+    if f.len() == 0 || f.len() > 2 * CLIP_RICH_MAX_BYTES { return "" }
+    let data = clip_tsv_unescape(f)
+    if data.len() > CLIP_RICH_MAX_BYTES || clip_is_blank(data) { "" } else { data }
 }
 
 /// Parse and append one TSV row into `h`, ignoring unknown trailing columns (>= 12) for rollback safety.
 priv fn clip_decode_row_into(mut h: ClipboardHistory, line: str) {
-    let f: Vec<str> = std.text.split(line, "\t")
+    let f = std.text.split_views(line, "\t")
     let nf: u64 = f.len()
     let img_bytes_ok: bool = nf >= CLIP_TSV_IMAGE_BYTES_FIELDS && (f[9].len() == 0 || clip_is_u64_field(f[9], 12))
     let cols_ok: bool = nf == CLIP_TSV_FIELDS || nf == CLIP_TSV_SOURCE_FIELDS || img_bytes_ok
@@ -76,8 +78,8 @@ priv fn clip_decode_row_into(mut h: ClipboardHistory, line: str) {
         return ()
     }
     let has_src: bool = nf >= CLIP_TSV_SOURCE_FIELDS
-    let src_b: str = if has_src && f[7].len() <= 256 { tsv_unescape(f[7]) } else { "" }
-    let src_n: str = if has_src && f[8].len() <= 256 { tsv_unescape(f[8]) } else { "" }
+    let src_b: str = if has_src && f[7].len() <= 256 { clip_tsv_unescape(f[7]) } else { "" }
+    let src_n: str = if has_src && f[8].len() <= 256 { clip_tsv_unescape(f[8]) } else { "" }
     let saved_img_bytes: u64 = if nf >= CLIP_TSV_IMAGE_BYTES_FIELDS && f[9].len() > 0 { std.num.parse_u64(f[9]) ?? 0 } else { 0 }
     let pinned: bool = f[0] == "1"
     let at: i64 = std.num.parse_i64(f[1]) ?? 0
@@ -88,7 +90,7 @@ priv fn clip_decode_row_into(mut h: ClipboardHistory, line: str) {
     if w64 > cap || h64 > cap { h.skipped_rows = h.skipped_rows + 1; return () }
     if (kind == ClipKind.Image) {
         if w64 == 0 || h64 == 0 || f[5].len() == 0 || f[5].len() > 2 * CLIP_MAX_BYTES { h.skipped_rows = h.skipped_rows + 1; return () }
-        let path: str = tsv_unescape(f[5])
+        let path: str = clip_tsv_unescape(f[5])
         if path.len() == 0 || path.len() > CLIP_MAX_BYTES { h.skipped_rows = h.skipped_rows + 1; return () }
         if clip_find_image(h.items, path) is .None {
             let id: ClipId = clip_next_id(mut h)
@@ -97,7 +99,7 @@ priv fn clip_decode_row_into(mut h: ClipboardHistory, line: str) {
             e.src_bundle = src_b
             e.src_name = src_n
             if f[6].len() <= 2 * CLIP_MAX_BYTES + "OCR1:".len() && std.text.starts_with(f[6], "OCR1:") {
-                let txt: str = tsv_unescape(f[6]["OCR1:".len()..f[6].len()].clone())
+                let txt: str = clip_tsv_unescape(f[6]["OCR1:".len()..f[6].len()])
                 if txt.len() <= CLIP_MAX_BYTES {
                     e.ocr_done = true
                     e.ocr_text = txt
@@ -108,11 +110,11 @@ priv fn clip_decode_row_into(mut h: ClipboardHistory, line: str) {
         }
     } else {
         if f[6].len() == 0 || f[6].len() > 2 * CLIP_MAX_BYTES { h.skipped_rows = h.skipped_rows + 1; return () }
-        let text: str = tsv_unescape(f[6])
+        let text: str = clip_tsv_unescape(f[6])
         if text.len() > CLIP_MAX_BYTES || clip_is_blank(text) { h.skipped_rows = h.skipped_rows + 1; return () }
         if clip_find_text(h.items, text) is .None {
             let id: ClipId = clip_next_id(mut h)
-            let e: ClipEntry = clip_make_entry(id, text, at)
+            let e: ClipEntry = clip_make_owned_entry(id, move text, at)
             e.kind = kind
             e.pinned = pinned
             e.src_bundle = src_b
@@ -122,10 +124,9 @@ priv fn clip_decode_row_into(mut h: ClipboardHistory, line: str) {
                 e.html = clip_decode_rich(f[11])
             }
             if (kind is ClipKind.Link) && f[5].len() > 4 && f[5].len() <= 8192 {
-                let raw_lp: str = tsv_unescape(f[5])
-                if link_decode_lp1(raw_lp, text) is .Some(lm) {
-                    e.link_meta = lm
-                    e.lower = clip_link_lower(text, e.link_meta)
+                let raw_lp: str = clip_tsv_unescape(f[5])
+                if link_decode_lp1(raw_lp, e.text) is .Some(lm) {
+                    clip_attach_link_meta(mut e, lm)
                 }
             }
             h.items.push(e)
@@ -151,8 +152,8 @@ pub fn ClipboardHistory.encode_tsv(h: ClipboardHistory) -> str {
         buf.push_byte('\t')
         buf.push_u64(e.img_h.to_u64())
         buf.push_byte('\t')
-        if (e.kind is ClipKind.Link) && (e.link_meta.status is LinkPreviewStatus.Ready) {
-            tsv_push_escaped(mut buf, link_encode_lp1(e.link_meta))
+        if (e.kind is ClipKind.Link) && (clip_link_status(e) is LinkPreviewStatus.Ready) {
+            tsv_push_escaped(mut buf, link_encode_lp1(clip_link_meta_or(e, CLIP_NO_LINK_META)))
         } else {
             tsv_push_escaped(mut buf, e.image_path)
         }
@@ -196,10 +197,14 @@ pub fn ClipboardHistory.encode_tsv(h: ClipboardHistory) -> str {
 /// `app_clip_apply_limits` at startup) so non-default caps survive reload.
 pub fn ClipboardHistory.decode_tsv(raw: str) -> ClipboardHistory {
     let h: ClipboardHistory = ClipboardHistory.new()
+    h.items.reserve(clip_tsv_row_estimate(raw))
     let first_line: bool = true
     let unpinned_loaded: u64 = 0
-    for line in std.text.split(raw, "\n") {
-        let row: str = strip_cr(line)
+    let at: u64 = 0
+    while at < raw.len() {
+        let start = at
+        let end = std.bytes.next_line(raw, mut at)
+        let row: str = raw[start..end]
         if first_line {
             first_line = false
             if row == CLIP_TSV_HEADER || row.len() == 0 { continue }

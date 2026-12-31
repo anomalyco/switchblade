@@ -69,7 +69,7 @@ test "preview_policy, tier-0 parsing, and cache keys accept mixed-case HTTPS sch
     assert preview_policy("HTTPS://github.com/anomalyco/switchblade") is PreviewPolicy.Fetchable
     assert preview_policy("http://github.com/anomalyco/switchblade") is PreviewPolicy.NoFetch
     assert preview_policy("HTTP://github.com/anomalyco/switchblade") is PreviewPolicy.NoFetch
-    assert upper.link_meta.title == lower.link_meta.title
+    assert upper.link_meta().title == lower.link_meta().title
     assert link_cache_key_hex(upper.text) == link_cache_key_hex(lower.text)
     assert lp_normalize_fetch_url("  Https://example.com/Path?A=1\n") == "https://example.com/Path?A=1"
 }
@@ -253,12 +253,12 @@ test "turning off Link Previews cancels in-flight link-preview jobs and resets p
         app_maybe_fetch_selected_link(mut st, host, 2_000_000_000, 101)
         assert st.live.http.lp.jobs.len() == 1
         assert st.live.link_in_flight_url == url
-        assert st.clipboard.items[0].link_meta.status is LinkPreviewStatus.Pending
+        assert st.clipboard.items[0].link_meta().status is LinkPreviewStatus.Pending
 
         app_toggle_link_previews(mut st, host, 3_000_000_000)
         assert !st.overrides.link_previews
         assert st.live.link_in_flight_url == ""
         assert st.live.http.lp.jobs.len() == 0
-        assert st.clipboard.items[0].link_meta.status is LinkPreviewStatus.LocalOnly
+        assert st.clipboard.items[0].link_meta().status is LinkPreviewStatus.LocalOnly
     } }
 }

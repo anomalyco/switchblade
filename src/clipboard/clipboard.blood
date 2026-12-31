@@ -39,7 +39,8 @@ pub struct ClipEntry {
     pub id: ClipId
     pub text: str
     pub preview: str
-    pub lower: str
+    /// Folded search text, or "" when searching `text` ignoring ASCII case gives the same matches.
+    pub lower: str = ""
     pub copied_at_s: i64
     pub pinned: bool = false
     pub char_count: u64
@@ -53,7 +54,8 @@ pub struct ClipEntry {
     pub ocr_done: bool = false
     pub src_bundle: str = ""
     pub src_name: str = ""
-    pub link_meta: LinkPreview = LinkPreview {}
+    /// Zero or one `LinkPreview`, kept off the entry so plain clips don't carry an empty one.
+    pub link_slot: Vec<LinkPreview> = []
     /// RTF copied with the text, "" when there was none or it was over `CLIP_RICH_MAX_BYTES`.
     pub rtf: str = ""
     /// HTML copied with the text, "" when there was none or it was over `CLIP_RICH_MAX_BYTES`.
@@ -218,7 +220,7 @@ priv fn clip_looks_like_code(t: str) -> bool {
 
 /// Link, then color, then code, else plain text, judged on the trimmed clip.
 priv fn classify_clip_text(text: str) -> ClipKind {
-    let t = std.text.trim(text)
+    let t = std.text.trim_view(text)
     if clip_looks_like_link(t) { ClipKind.Link }
     else if clip_looks_like_color(t) { ClipKind.Color }
     else if clip_looks_like_code(t) { ClipKind.Code }
@@ -241,21 +243,22 @@ priv fn clip_char_and_line_count(text: str) -> (u64, u64) {
 }
 
 priv fn clip_make_entry(id: ClipId, text: str, now_s: i64) -> ClipEntry {
+    clip_make_owned_entry(id, clip_copy(text), now_s)
+}
+
+/// [[clip_make_entry]] taking ownership of `text`.
+priv fn clip_make_owned_entry(id: ClipId, move text: str, now_s: i64) -> ClipEntry {
     let (char_count, line_count) = clip_char_and_line_count(text)
     let kind = classify_clip_text(text)
-    let link_meta = if kind is ClipKind.Link { link_parse_tier0(text) } else { LinkPreview {} }
-    let lower = if kind is ClipKind.Link { clip_link_lower(text, link_meta) } else { idx_lower(text) }
-    ClipEntry {
-        id,
-        text: text.clone(),
-        preview: clip_make_preview(text),
-        lower,
-        copied_at_s: now_s,
-        char_count,
-        line_count,
-        kind,
-        link_meta,
+    let preview = clip_make_preview(text)
+    let e = ClipEntry { id, text, preview, copied_at_s: now_s, char_count, line_count, kind }
+    if kind is ClipKind.Link {
+        let meta = link_parse_tier0(e.text)
+        clip_attach_link_meta(mut e, move meta)
+    } else {
+        e.lower = clip_text_lower(e.text)
     }
+    e
 }
 
 priv fn clip_image_lower(img_w: u32, img_h: u32, ocr_text: str) -> str {
@@ -341,11 +344,11 @@ priv fn clip_queue_entry_files(mut evicted: Vec<str>, e: ClipEntry) {
     if (e.kind is ClipKind.Image) && e.image_path.len() > 0 {
         evicted.push(e.image_path.clone())
     }
-    if e.link_meta.thumb_path.len() > 0 {
-        evicted.push(e.link_meta.thumb_path.clone())
+    if clip_link_thumb(e).len() > 0 {
+        evicted.push(clip_link_thumb(e).to_owned())
     }
-    if e.link_meta.avatar_path.len() > 0 {
-        evicted.push(e.link_meta.avatar_path.clone())
+    if clip_link_avatar(e).len() > 0 {
+        evicted.push(clip_link_avatar(e).to_owned())
     }
 }
 
@@ -368,8 +371,8 @@ priv fn clip_entry_bytes(e: ClipEntry) -> u64 {
     let total = clip_sat_add(e.text.len(), e.ocr_text.len())
     total = clip_sat_add(total, e.image_path.len())
     total = clip_sat_add(total, e.image_bytes)
-    total = clip_sat_add(total, e.link_meta.thumb_path.len())
-    total = clip_sat_add(total, e.link_meta.avatar_path.len())
+    total = clip_sat_add(total, clip_link_thumb(e).len())
+    total = clip_sat_add(total, clip_link_avatar(e).len())
     total = clip_sat_add(total, e.rtf.len())
     clip_sat_add(total, e.html.len())
 }
@@ -573,13 +576,12 @@ pub fn ClipboardHistory.set_link_preview(mut h: ClipboardHistory, url: str, meta
     let updated = false
     for i: u64 in 0..h.items.len() {
         if (h.items[i].kind is ClipKind.Link) && lp_normalize_fetch_url(h.items[i].text) == target {
-            if (meta.status is LinkPreviewStatus.Failed) && (h.items[i].link_meta.status is LinkPreviewStatus.Ready) {
+            if (meta.status is LinkPreviewStatus.Failed) && (clip_link_status(h.items[i]) is LinkPreviewStatus.Ready) {
                 // Preserve the saved title, picture, search blob, and fetch time when a refresh fails.
-                h.items[i].link_meta.refresh_failed_at_s = meta.fetched_at_s
+                clip_mark_link_refresh_failed(mut h.items[i], meta.fetched_at_s)
                 continue
             }
-            h.items[i].link_meta = meta.clone()
-            h.items[i].lower = clip_link_lower(h.items[i].text, h.items[i].link_meta)
+            clip_attach_link_meta(mut h.items[i], meta.clone())
             updated = true
         }
     }

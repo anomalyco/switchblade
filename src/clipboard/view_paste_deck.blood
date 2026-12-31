@@ -108,16 +108,17 @@ priv fn deck_emit_card_body(
         view_ink_text(mut vs, ui.Rect { x: body_x, y: ty, w: body_w, h: 20.0 }, card_clip, view_fit_text(col.hex, body_w, TYPE_ROW, 2), TYPE_ROW, 2, ov, Ink.Title, State.Selected)
         let meta_line = "${col.rgb_str} · ${col.oklch_str}"
         view_ink_text(mut vs, ui.Rect { x: body_x, y: ty + 22.0, w: body_w, h: 18.0 }, card_clip, view_fit_text(meta_line, body_w, TYPE_MICRO, 0), TYPE_MICRO, 4, ov, Ink.Quiet, State.Rest)
-    } else if clip_entry.kind is ClipKind.Link && clip_entry.link_meta.title.len() > 0 {
-        let host_str = if clip_entry.link_meta.domain.len() > 0 { clip_entry.link_meta.domain.clone() } else { "Link" }
+    } else if clip_entry.kind is ClipKind.Link && clip_link_title(clip_entry).len() > 0 {
+        let link = clip_link_meta_or(clip_entry, CLIP_NO_LINK_META)
+        let host_str = if link.domain.len() > 0 { link.domain.clone() } else { "Link" }
         view_ink_text(mut vs, ui.Rect { x: body_x, y: body_y, w: body_w, h: 17.0 }, card_clip, view_fit_text(host_str, body_w, TYPE_MICRO, 2), TYPE_MICRO, 2, ov, Ink.AccentSoft, State.Rest)
-        let lines = clip_preview_lines(clip_entry.link_meta.title, 2, 42)
+        let lines = clip_preview_lines(link.title, 2, 42)
         let ly = body_y + 20.0
         for ln in lines {
             view_ink_text(mut vs, ui.Rect { x: body_x, y: ly, w: body_w, h: 20.0 }, card_clip, view_fit_text(ln, body_w, TYPE_TITLE_SM, 2), TYPE_TITLE_SM, 2, ov, Ink.Title, State.Selected)
             ly = ly + 20.0
         }
-        let sub_src = if clip_entry.link_meta.body.len() > 0 { clip_entry.link_meta.body.clone() } else { clip_entry.text.clone() }
+        let sub_src = if link.body.len() > 0 { link.body.clone() } else { clip_entry.text.clone() }
         let sub_lines = clip_preview_lines(sub_src, 2, 48)
         for sl in sub_lines {
             if ly + 17.0 <= card_r.bottom() - 8.0 {

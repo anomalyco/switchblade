@@ -342,18 +342,18 @@ test "wire and LP1 round-trips preserve backslashes in titles, bodies, and Markd
     assert ClipboardHistory.set_link_preview(mut h, url, p)
     let h2 = ClipboardHistory.decode_tsv(ClipboardHistory.encode_tsv(h))
     assert h2.items.len() == 1
-    assert h2.items[0].link_meta.title == "Search for C:\\Users\\dana finds nothing"
-    assert h2.items[0].link_meta.body == "See C:\\new\\test\\"
+    assert h2.items[0].link_meta().title == "Search for C:\\Users\\dana finds nothing"
+    assert h2.items[0].link_meta().body == "See C:\\new\\test\\"
 }
 
 test "copied link tier-0 titles percent-decode path slugs cleanly" {
-    assert clip_make_entry(ClipId { raw: 1 }, "https://fr.wikipedia.org/wiki/Caf%C3%A9_au_lait", 100).link_meta.title == "Caf\u{00e9} au lait"
-    assert clip_make_entry(ClipId { raw: 2 }, "https://example.com/files/Annual%20Report.pdf", 100).link_meta.title == "Annual Report.pdf"
-    assert clip_make_entry(ClipId { raw: 3 }, "https://en.wikipedia.org/wiki/C%2B%2B", 100).link_meta.title == "C++"
-    assert clip_make_entry(ClipId { raw: 4 }, "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC", 100).link_meta.title == "\u{6771}\u{4eac}"
-    assert clip_make_entry(ClipId { raw: 5 }, "https://example.com/a%0Ab%20%20c", 100).link_meta.title == "a b c"
-    assert clip_make_entry(ClipId { raw: 6 }, "https://example.com/bad%ZZ", 100).link_meta.title == "bad%ZZ"
-    assert clip_make_entry(ClipId { raw: 7 }, "https://fr.wikipedia.org/wiki/Tour_Eiffel", 100).link_meta.title == "Tour Eiffel"
+    assert clip_make_entry(ClipId { raw: 1 }, "https://fr.wikipedia.org/wiki/Caf%C3%A9_au_lait", 100).link_meta().title == "Caf\u{00e9} au lait"
+    assert clip_make_entry(ClipId { raw: 2 }, "https://example.com/files/Annual%20Report.pdf", 100).link_meta().title == "Annual Report.pdf"
+    assert clip_make_entry(ClipId { raw: 3 }, "https://en.wikipedia.org/wiki/C%2B%2B", 100).link_meta().title == "C++"
+    assert clip_make_entry(ClipId { raw: 4 }, "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC", 100).link_meta().title == "\u{6771}\u{4eac}"
+    assert clip_make_entry(ClipId { raw: 5 }, "https://example.com/a%0Ab%20%20c", 100).link_meta().title == "a b c"
+    assert clip_make_entry(ClipId { raw: 6 }, "https://example.com/bad%ZZ", 100).link_meta().title == "bad%ZZ"
+    assert clip_make_entry(ClipId { raw: 7 }, "https://fr.wikipedia.org/wiki/Tour_Eiffel", 100).link_meta().title == "Tour Eiffel"
 }
 
 test "X non-profile routes do not get an @handle account name" {
@@ -367,12 +367,12 @@ test "X non-profile routes do not get an @handle account name" {
         "https://x.com/intent/post?text=hi",
         "https://twitter.com/I/spaces/1eaKbrPAqbwKX",
     ] {
-        let m = clip_make_entry(ClipId { raw: 1 }, url, 100).link_meta
+        let m = clip_make_entry(ClipId { raw: 1 }, url, 100).link_meta()
         assert m.handle == ""
         assert !m.title.starts_with("@")
     }
-    assert clip_make_entry(ClipId { raw: 2 }, "https://x.com/i/spaces/1eaKbrPAqbwKX", 100).link_meta.title == "X Space"
-    assert clip_make_entry(ClipId { raw: 3 }, "https://x.com/i/lists/1234567890", 100).link_meta.title == "X List"
-    assert clip_make_entry(ClipId { raw: 4 }, "https://x.com/search?q=blood", 100).link_meta.title == "X Search"
-    assert clip_make_entry(ClipId { raw: 5 }, "https://x.com/nasa", 100).link_meta.handle == "@nasa"
+    assert clip_make_entry(ClipId { raw: 2 }, "https://x.com/i/spaces/1eaKbrPAqbwKX", 100).link_meta().title == "X Space"
+    assert clip_make_entry(ClipId { raw: 3 }, "https://x.com/i/lists/1234567890", 100).link_meta().title == "X List"
+    assert clip_make_entry(ClipId { raw: 4 }, "https://x.com/search?q=blood", 100).link_meta().title == "X Search"
+    assert clip_make_entry(ClipId { raw: 5 }, "https://x.com/nasa", 100).link_meta().handle == "@nasa"
 }

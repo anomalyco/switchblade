@@ -29,7 +29,7 @@ priv fn build_clipboard_actions(entry: ClipEntry) -> Vec<RowAction> {
     } else if entry.kind is ClipKind.Link {
         out.push(act_make(RowActionKind.OpenUrl, "Open in Browser", "globe", "⌘O"))
         out.push(act_make(RowActionKind.CopyMarkdownLink, "Copy Markdown Link", "link", "⌘⇧M"))
-        if entry.link_meta.body.len() > 0 || entry.link_meta.title.len() > 0 {
+        if clip_has_link_body(entry) {
             out.push(act_make(RowActionKind.CopyLinkBody, "Copy Body Text", "doc.text", "⌘⇧C"))
         }
     }

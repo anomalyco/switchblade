@@ -119,12 +119,12 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
         RowActionKind.CopyMarkdownLink => if ckind is ClipKind.Link {
             let clip = st.clipboard.items[ci]
             let clean_u = clip_strip_tracking_url(clip.text) ?? std.text.trim(clip.text)
-            let md = link_format_markdown(clean_u, clip.link_meta)
+            let md = link_format_markdown(clean_u, clip_link_meta_or(clip, CLIP_NO_LINK_META))
             app_copy_to_clipboard(mut st, host, md, "Copied Markdown link", now_ns)
             host_haptic(host, HapticKind.Alignment)
         }
         RowActionKind.CopyLinkBody => if ckind is ClipKind.Link {
-            let meta = st.clipboard.items[ci].link_meta
+            let meta = clip_link_meta_or(st.clipboard.items[ci], CLIP_NO_LINK_META)
             let txt = if meta.body.len() > 0 { meta.body.clone() } else { meta.title.clone() }
             if txt.len() > 0 {
                 app_copy_to_clipboard(mut st, host, txt, "Copied preview text", now_ns)

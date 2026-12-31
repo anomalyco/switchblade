@@ -199,8 +199,7 @@ priv fn clip_restore_prev_tsv(home: str, prev: Option<Vec<u8>>) -> bool needs { 
 
 priv fn clip_clear_link_preview_paths(mut h: ClipboardHistory) {
     for i: u64 in 0..h.items.len() {
-        h.items[i].link_meta.thumb_path = ""
-        h.items[i].link_meta.avatar_path = ""
+        clip_clear_link_art(mut h.items[i])
     }
 }
 

@@ -217,8 +217,8 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, al
         }
     } else {
         if clip.kind is ClipKind.Link {
-            if clip.link_meta.domain.len() > 0 {
-                vm_emit_clip_meta_row(mut vs, next_y, "Host", clip.link_meta.domain, full_clip)
+            if clip_link_domain(clip).len() > 0 {
+                vm_emit_clip_meta_row(mut vs, next_y, "Host", clip_link_domain(clip), full_clip)
                 next_y = next_y + 20.0
             }
         } else {
@@ -251,7 +251,7 @@ priv fn vm_emit_clip_list_row(
     list_clip: ui.Rect,
 ) needs { TextMeasure } {
     let spos = clip_stack_pos(history, clip.id)
-    if clip.kind is ClipKind.Link && clip.link_meta.title.len() > 0 {
+    if clip.kind is ClipKind.Link && clip_link_title(clip).len() > 0 {
         vm_emit_clip_link_row(mut vs, clip, ClipLinkRowOptions { ry, selected: is_sel, stack_pos: spos, allow_favicon: allow_favicons }, list_clip)
         return ()
     }
