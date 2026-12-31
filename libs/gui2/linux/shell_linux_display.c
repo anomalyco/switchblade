@@ -217,6 +217,7 @@ static void wayland_destroy_window(LinuxShell *s) {
     sb_sh_wl_repeat_stop(&s->wl_rep);
     sb_sh_focus_reset(&s->focus);
     sb_sh_wl_scroll_reset(&s->wl_scroll);
+    sb_sh_wl_ime_on_hide(s);
     if (s->gpu) gui2_linux_gpu_rebind_surface(s->gpu, NULL, s->w_pt, s->h_pt, s->scale);
     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
     s->wl_bounds_w = 0; s->wl_bounds_h = 0;
@@ -296,6 +297,7 @@ static bool wayland_create_window(LinuxShell *s, bool want_backdrop) {
 static void wayland_cleanup(LinuxShell *s) {
     sb_sh_wl_repeat_stop(&s->wl_rep);
     sb_sh_focus_reset(&s->focus);
+    sb_sh_wl_ime_on_hide(s);
     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
     s->wl_bounds_w = 0; s->wl_bounds_h = 0;
     if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
