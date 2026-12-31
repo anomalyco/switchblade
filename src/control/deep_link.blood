@@ -689,9 +689,9 @@ pub fn app_dispatch_deep_link(
                     reason: st.platform.unavailable(),
                 })
             }
-            if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
             if !(st.overlay.card is PanelCard.None) { app_close_card(mut st) }
-            app_enter_mode(mut st, mut vs, host, mode)
+            if !st.visible { app_summon_mode(mut st, mut vs, host, mode, now_ns) }
+            else { app_enter_mode(mut st, mut vs, host, mode) }
             app_clear_root_back(mut st)
             if mode is ViewMode.Settings {
                 if settings_group is .Some(grp) {

@@ -334,14 +334,14 @@ priv fn ctl_enter_named_mode(
 ) -> Option<str> needs { AppServices, std.sys.Clock, std.sys.Random } {
     let low = std.text.lower(std.text.trim(raw_mode))
     if onb_parse_mode_step(low) is .Some(step) {
-        if reveal && !st.visible { app_summon(mut st, mut vs, host, now_ns) }
-        app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding)
+        if reveal && !st.visible { app_summon_mode(mut st, mut vs, host, ViewMode.Onboarding, now_ns) }
+        else { app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding) }
         app_onboarding_go(mut st, step)
         .Some("onboarding")
     } else {
         let m = ViewMode.parse(raw_mode) ?? return .None
-        if reveal && !st.visible { app_summon(mut st, mut vs, host, now_ns) }
-        app_enter_mode(mut st, mut vs, host, m)
+        if reveal && !st.visible { app_summon_mode(mut st, mut vs, host, m, now_ns) }
+        else { app_enter_mode(mut st, mut vs, host, m) }
         .Some(ctl_mode_name(st.mode))
     }
 }
