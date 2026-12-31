@@ -147,6 +147,12 @@ test "store_read_private_checked refuses symlinks, dangling symlinks, and direct
             assert Store.read_private_checked("$tmp/dangling.tsv") is ConfigRead.Failed
             assert Store.read_private_checked("$tmp/dir") is ConfigRead.Failed
             assert Store.read_private("$tmp/link.tsv") == ""
+
+            assert Store.read_private_bytes("$tmp/missing.tsv") is BytesRead.Missing
+            assert Store.read_private_bytes(real) == BytesRead.Data { bytes: ['o', 'k', '\n'] }
+            assert Store.read_private_bytes("$tmp/link.tsv") is BytesRead.Failed
+            assert Store.read_private_bytes("$tmp/dangling.tsv") is BytesRead.Failed
+            assert Store.read_private_bytes("$tmp/dir") is BytesRead.Failed
         }
     }
 }
