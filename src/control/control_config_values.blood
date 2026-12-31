@@ -283,6 +283,7 @@ priv fn config_set_on_overrides_with_sys(mut ov: OverrideStore, idx: u64, val: s
         }
         ConfigKey.MenuBarMeetingHideTitles => ov.menu_bar_meeting.hide_titles = cfg_parse_bool(key, val)?
         ConfigKey.MenuBarMeetingLinksOnly => ov.menu_bar_meeting.links_only = cfg_parse_bool(key, val)?
+        ConfigKey.CalcHistory => ov.record_calc_history = cfg_parse_bool(key, val)?
         ConfigKey.DefaultCurrency => {
             let raw = json_as_str(val) ?? return .Err("invalid value for default_currency: expected a 3-letter ISO fiat currency code")
             ov.default_currency = rates_normalize_fiat_code(raw) ?? return .Err("invalid value for default_currency: expected a 3-letter ISO fiat currency code (for example USD, EUR, PLN)")
@@ -446,6 +447,7 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         ConfigKey.MenuBarMeetingHideAfter => ov.menu_bar_meeting.hide_after = MeetingHideAfter.UntilEnd
         ConfigKey.MenuBarMeetingHideTitles => ov.menu_bar_meeting.hide_titles = false
         ConfigKey.MenuBarMeetingLinksOnly => ov.menu_bar_meeting.links_only = false
+        ConfigKey.CalcHistory => ov.record_calc_history = true
         ConfigKey.DefaultCurrency => { ov.default_currency = DEFAULT_CURRENCY; ov.default_currency_set = false }
         ConfigKey.EmojiSkinTone => ov.emoji_skin_tone = EmojiSkinTone.Default
         ConfigKey.WindowGaps => ov.window_gaps_pt = 0
