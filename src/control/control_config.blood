@@ -219,7 +219,7 @@ priv fn config_allowed(id: ConfigKey, platform: Platform) -> Vec<str> {
             ["none", "escape", "caps", "summon"]
         }
         ConfigKey.ClipEnterAction => ["paste", "copy"]
-        ConfigKey.ClipRetention => ["7d", "30d", "3m", "1y", "forever"]
+        ConfigKey.ClipRetention => ["1h", "1d", "7d", "30d", "3m", "1y", "forever"]
         ConfigKey.ClipMaxItems => ["500", "2000", "5000", "unlimited"]
         ConfigKey.ClipMaxBytes => ["512mb", "2gb", "5gb", "unlimited"]
         ConfigKey.GifProvider => ["off", "klipy", "giphy"]
@@ -255,6 +255,7 @@ priv fn cfg_summon_slug(s: SummonHotkey, platform: Platform) -> str {
 
 priv fn cfg_retention_slug(r: ClipRetention) -> str {
     match r {
+        ClipRetention.Hour => "1h", ClipRetention.Day => "1d",
         ClipRetention.Week => "7d", ClipRetention.Month => "30d", ClipRetention.Quarter => "3m",
         ClipRetention.Year => "1y", ClipRetention.Forever => "forever",
     }
