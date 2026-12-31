@@ -174,8 +174,10 @@ uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) {
 @property (nonatomic, assign) SwitchbladeDesktop *desktop;
 - (void)onStatusItemClick:(id)sender;
 - (void)onJoinNextMeeting:(id)sender;
+- (void)onDismissMeeting:(id)sender;
 - (void)onTurnOffKeepAwake:(id)sender;
 - (void)onOpenSwitchblade:(id)sender;
+- (void)onOpenSchedule:(id)sender;
 - (void)onOpenSettings:(id)sender;
 - (void)onHideMenuBarIcon:(id)sender;
 - (void)onQuitSwitchblade:(id)sender;
@@ -199,8 +201,10 @@ uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) {
     if (!d->status_item || !d->status_item.button) return;
     SwitchbladeStatusMenuActions actions = {
         .join_meeting = @selector(onJoinNextMeeting:),
+        .dismiss_meeting = @selector(onDismissMeeting:),
         .turn_off_keep_awake = @selector(onTurnOffKeepAwake:),
         .open_app = @selector(onOpenSwitchblade:),
+        .open_schedule = @selector(onOpenSchedule:),
         .open_settings = @selector(onOpenSettings:),
         .hide_icon = @selector(onHideMenuBarIcon:),
         .quit_app = @selector(onQuitSwitchblade:),
@@ -216,6 +220,18 @@ uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) {
     (void)sender;
     SwitchbladeDesktop *d = self.desktop;
     if (d && desktop_current() == d) desktop_post_menu(d, SWITCHBLADE_MENU_STATUS_JOIN_MEETING, 0);
+}
+
+- (void)onDismissMeeting:(id)sender {
+    (void)sender;
+    SwitchbladeDesktop *d = self.desktop;
+    if (d && desktop_current() == d && !d->headless) desktop_post_menu(d, SWITCHBLADE_MENU_STATUS_DISMISS_MEETING, 0);
+}
+
+- (void)onOpenSchedule:(id)sender {
+    (void)sender;
+    SwitchbladeDesktop *d = self.desktop;
+    if (d && desktop_current() == d && !d->headless) desktop_post_menu(d, SWITCHBLADE_MENU_STATUS_OPEN_SCHEDULE, 0);
 }
 
 - (void)onTurnOffKeepAwake:(id)sender {

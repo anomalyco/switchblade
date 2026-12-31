@@ -266,6 +266,8 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_TOGGLE_MENUBAR", code: MENU_TOGGLE_MENUBAR },
             AbiCode { name: "SWITCHBLADE_MENU_STATUS_JOIN_MEETING", code: MENU_STATUS_JOIN_MEETING },
             AbiCode { name: "SWITCHBLADE_MENU_STATUS_KEEP_AWAKE_OFF", code: MENU_STATUS_KEEP_AWAKE_OFF },
+            AbiCode { name: "SWITCHBLADE_MENU_STATUS_OPEN_SCHEDULE", code: MENU_STATUS_OPEN_SCHEDULE },
+            AbiCode { name: "SWITCHBLADE_MENU_STATUS_DISMISS_MEETING", code: MENU_STATUS_DISMISS_MEETING },
             AbiCode { name: "SWITCHBLADE_MENU_COLOR_PICKED", code: MENU_COLOR_PICKED },
             AbiCode { name: "SWITCHBLADE_MENU_COLOR_CANCELLED", code: MENU_COLOR_CANCELLED },
             AbiCode { name: "SWITCHBLADE_MENU_SCHEDULE_READY", code: MENU_SCHEDULE_READY },

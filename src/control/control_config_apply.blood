@@ -101,6 +101,8 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
                 }
             }
         }
+        ConfigKey.MenuBarMeeting => app_apply_menu_bar_meeting_change(mut st, host, st.overrides.menu_bar_meeting.enabled)
+        ConfigKey.MenuBarMeetingLead | ConfigKey.MenuBarMeetingHideAfter | ConfigKey.MenuBarMeetingHideTitles | ConfigKey.MenuBarMeetingLinksOnly => app_apply_menu_bar_meeting_change(mut st, host, false)
         ConfigKey.ScreenSharePrivate => host_set_screen_share_private(host, st.overrides.screen_share_private)
         ConfigKey.AutoUpdates => st.rt.updater.automatic = st.overrides.auto_updates
         ConfigKey.Appearance => app_sync_appearance(mut st, host)

@@ -302,10 +302,130 @@ static void test_indicator_menu_and_sync(void) {
     atomic_store(&g_desktop, NULL);
 }
 
+static void test_menu_bar_meeting_and_coexistence(void) {
+    SwitchbladeDesktop d = { .host = 101uLL };
+    atomic_store(&g_desktop, &d);
+    int created_start = g_status_items_created;
+
+    // Hidden status item: setting meeting title/payload must not force-create an NSStatusItem.
+    const char *meeting_title = "Team Meeting · in 2m";
+    const char *meeting_payload = "Team Meeting · 10:00 AM\tD";
+    assert(switchblade_mac_set_menu_bar_title(d.host, (const uint8_t *)meeting_title, strlen(meeting_title)) == 1uLL);
+    assert(switchblade_mac_set_menu_bar_meeting(d.host, (const uint8_t *)meeting_payload, strlen(meeting_payload)) == 1uLL);
+    assert(g_status_items_created == created_start);
+    assert(d.status_item == nil);
+
+    // Showing the status item applies the stored meeting title on the single NSStatusItem.
+    assert(switchblade_mac_set_menu_bar_visible(d.host, 1uLL) == 1uLL);
+    assert(g_status_items_created == created_start + 1);
+    FakeStatusButton *btn = d.status_item.button;
+    assert([btn.title isEqualToString:@" Team Meeting · in 2m"]);
+    assert(btn.imagePosition == NSImageLeading);
+    assert(d.status_item.length == NSVariableStatusItemLength);
+    // Tooltip and accessibility label never expose event titles.
+    assert([btn.toolTip isEqualToString:@"Switchblade"]);
+    assert([btn.accessibilityLabel isEqualToString:@"Switchblade"]);
+
+    // Multi-byte UTF-8 meeting titles (beyond the old 64-byte buffer) fit cleanly.
+    const char *cjk = "一二三四五六七八九十一二三四五六七八九十一二… · in 15m";
+    assert(strlen(cjk) > 64 && strlen(cjk) < sizeof(d.status_title));
+    assert(switchblade_mac_set_menu_bar_title(d.host, (const uint8_t *)cjk, strlen(cjk)) == 1uLL);
+    NSString *expected_cjk = [NSString stringWithFormat:@" %@", [NSString stringWithUTF8String:cjk]];
+    assert([btn.title isEqualToString:expected_cjk]);
+
+    // Timer replacement and restoration reuse the same NSStatusItem and preserve Keep Awake badge.
+    assert(switchblade_mac_system_command(SWITCHBLADE_SYS_OP_KEEP_AWAKE_TOGGLE) == 2uLL);
+    const char *timer = "04:59";
+    assert(switchblade_mac_set_menu_bar_title(d.host, (const uint8_t *)timer, strlen(timer)) == 1uLL);
+    assert([btn.title isEqualToString:@" 04:59"]);
+    assert([btn.toolTip isEqualToString:@"Switchblade · Keep Awake On"]);
+    assert(switchblade_mac_set_menu_bar_title(d.host, (const uint8_t *)meeting_title, strlen(meeting_title)) == 1uLL);
+    assert([btn.title isEqualToString:@" Team Meeting · in 2m"]);
+    assert(g_status_items_created == created_start + 1);
+    uint8_t cur_px[40 * 40 * 4];
+    render_2x_rgba(btn.image, cur_px);
+    assert(alpha_at_bottom_up(cur_px, 32, 8) == 255);
+
+    SwitchbladeStatusItemTarget *target = (SwitchbladeStatusItemTarget *)d.status_target;
+    SwitchbladeStatusMenuActions actions = {
+        .join_meeting = @selector(onJoinNextMeeting:),
+        .dismiss_meeting = @selector(onDismissMeeting:),
+        .turn_off_keep_awake = @selector(onTurnOffKeepAwake:),
+        .open_app = @selector(onOpenSwitchblade:),
+        .open_schedule = @selector(onOpenSchedule:),
+        .open_settings = @selector(onOpenSettings:),
+        .hide_icon = @selector(onHideMenuBarIcon:),
+        .quit_app = @selector(onQuitSwitchblade:),
+    };
+
+    // Displayed joinable meeting + Keep Awake: Join, Dismiss This Event, Turn Off Keep Awake, separator, Open Switchblade, Open Schedule.
+    NSMenu *menu = switchblade_build_status_bar_menu(target, d.status_meeting, desktop_keep_awake_status(), actions);
+    assert(find_item(menu, @"Team Meeting · 10:00 AM") != nil);
+    NSMenuItem *dismiss = find_item(menu, @"Dismiss This Event");
+    assert(dismiss != nil && dismiss.target == target && dismiss.action == @selector(onDismissMeeting:));
+    assert(find_item(menu, @"Turn Off Keep Awake") != nil);
+    assert(menu.itemArray[3].isSeparatorItem);
+    NSMenuItem *sched = find_item(menu, @"Open Schedule");
+    assert(sched != nil && sched.target == target && sched.action == @selector(onOpenSchedule:));
+
+    // Linkless displayed meeting ("\tD"): no Join row, still shows Dismiss This Event.
+    NSMenu *linkless = switchblade_build_status_bar_menu(target, "\tD", false, actions);
+    assert([linkless.itemArray[0].title isEqualToString:@"Dismiss This Event"]);
+    assert(linkless.itemArray[1].isSeparatorItem);
+    assert([linkless.itemArray[2].title isEqualToString:@"Open Switchblade"]);
+    assert([linkless.itemArray[3].title isEqualToString:@"Open Schedule"]);
+
+    // Hide Event Titles payload: neutral title/menu item, tooltip/a11y stay neutral.
+    const char *redacted_title = "Meeting · in 2m";
+    assert(switchblade_mac_set_menu_bar_title(d.host, (const uint8_t *)redacted_title, strlen(redacted_title)) == 1uLL);
+    NSMenu *redacted = switchblade_build_status_bar_menu(target, "Join Meeting\tD", false, actions);
+    assert(find_item(redacted, @"Join Meeting") != nil);
+    assert(find_item(redacted, @"Dismiss This Event") != nil);
+    assert([btn.title isEqualToString:@" Meeting · in 2m"]);
+    assert([btn.toolTip rangeOfString:@"Team"].location == NSNotFound);
+    assert([btn.accessibilityLabel rangeOfString:@"Team"].location == NSNotFound);
+
+    // Legacy payload without "\tD" omits Dismiss This Event while keeping Open Schedule.
+    NSMenu *legacy = switchblade_build_status_bar_menu(target, "Team Meeting · 10:00 AM", false, actions);
+    assert(find_item(legacy, @"Team Meeting · 10:00 AM") != nil);
+    assert(find_item(legacy, @"Dismiss This Event") == nil);
+    assert(find_item(legacy, @"Open Schedule") != nil);
+
+    // Menu actions post the expected ABI status codes.
+    g_post_count = 0;
+    [target onOpenSchedule:nil];
+    assert(g_post_count == 1 && g_last_ev_kind == SWITCHBLADE_EV_MENU && g_last_ev_a == SWITCHBLADE_MENU_STATUS_OPEN_SCHEDULE);
+    [target onDismissMeeting:nil];
+    assert(g_post_count == 2 && g_last_ev_kind == SWITCHBLADE_EV_MENU && g_last_ev_a == SWITCHBLADE_MENU_STATUS_DISMISS_MEETING);
+
+    // Clearing the title restores square icon-only layout.
+    assert(switchblade_mac_set_menu_bar_title(d.host, (const uint8_t *)"", 0) == 1uLL);
+    assert([btn.title isEqualToString:@""]);
+    assert(btn.imagePosition == NSImageOnly);
+    assert(d.status_item.length == NSSquareStatusItemLength);
+
+    // Turn off Keep Awake and clean up.
+    assert(switchblade_mac_system_command(SWITCHBLADE_SYS_OP_KEEP_AWAKE_TOGGLE) == 1uLL);
+    assert(switchblade_mac_set_menu_bar_visible(d.host, 0uLL) == 1uLL);
+
+    // Headless mode ignores Open Schedule / Dismiss callbacks and never creates a status item.
+    d.headless = true;
+    int posts_before = g_post_count;
+    int items_before = g_status_items_created;
+    assert(switchblade_mac_set_menu_bar_title(d.host, (const uint8_t *)meeting_title, strlen(meeting_title)) == 1uLL);
+    assert(g_status_items_created == items_before);
+    [target onOpenSchedule:nil];
+    [target onDismissMeeting:nil];
+    assert(g_post_count == posts_before);
+
+    atomic_store(&g_desktop, NULL);
+}
+
 int main(void) {
     @autoreleasepool {
         test_template_image_2x();
         test_indicator_menu_and_sync();
+        test_menu_bar_meeting_and_coexistence();
         printf("keep_awake_mac_test: ok\n");
     }
     return 0;

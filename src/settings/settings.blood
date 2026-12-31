@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Commands, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, MenuBarMeeting, MenuBarMeetingLead, MenuBarMeetingHideAfter, MenuBarMeetingHideTitles, MenuBarMeetingLinksOnly, SnippetsAutoExpand, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Commands, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupMeetings, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
 
-priv const SETTING_ROW_COUNT: u64 = 66
+priv const SETTING_ROW_COUNT: u64 = 72
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -34,6 +34,11 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .DockIcon => SettingMeta { row: SettingRow.DockIcon, support: PlatformSupport.MacOnly, slug: "dock_icon", title: "Show Dock Icon", symbol: "dock.rectangle", section: SettingsSection.General, keywords: "dock icon app switcher general", linux_keywords: "", cycles: false }
         .MenuBarIcon => SettingMeta { row: SettingRow.MenuBarIcon, support: PlatformSupport.MacAndWindows, slug: "menu_bar_icon", title: "Show Menu Bar Icon", symbol: "menubar.rectangle", section: SettingsSection.General, keywords: "menu bar menubar status item tray icon general", linux_keywords: "", cycles: false }
         .MeetingNotifications => SettingMeta { row: SettingRow.MeetingNotifications, support: PlatformSupport.MacAndWindows, slug: "meeting_notifications", title: "Meeting Reminders", symbol: "bell.badge", section: SettingsSection.General, keywords: "notifications reminders meetings calendar schedule banners alerts general", linux_keywords: "", cycles: false }
+        .MenuBarMeeting => SettingMeta { row: SettingRow.MenuBarMeeting, support: PlatformSupport.MacOnly, slug: "menu_bar_meeting", title: "Show Next Meeting", symbol: "menubar.rectangle", section: SettingsSection.General, keywords: "menu bar menubar next meeting event countdown agenda calendar schedule status item general", linux_keywords: "", cycles: false }
+        .MenuBarMeetingLead => SettingMeta { row: SettingRow.MenuBarMeetingLead, support: PlatformSupport.MacOnly, slug: "menu_bar_meeting_lead", title: "Lead Time", symbol: "clock", section: SettingsSection.General, keywords: "menu bar meeting event countdown lead time minutes before start calendar schedule general", linux_keywords: "", cycles: true }
+        .MenuBarMeetingHideAfter => SettingMeta { row: SettingRow.MenuBarMeetingHideAfter, support: PlatformSupport.MacOnly, slug: "menu_bar_meeting_hide_after", title: "Hide After Start", symbol: "clock.arrow.circlepath", section: SettingsSection.General, keywords: "menu bar meeting event countdown hide after start end duration minutes calendar schedule general", linux_keywords: "", cycles: true }
+        .MenuBarMeetingHideTitles => SettingMeta { row: SettingRow.MenuBarMeetingHideTitles, support: PlatformSupport.MacOnly, slug: "menu_bar_meeting_hide_titles", title: "Hide Event Titles", symbol: "eye.slash", section: SettingsSection.General, keywords: "menu bar meeting event title titles hide redact screen share sharing calendar schedule general", linux_keywords: "", cycles: false }
+        .MenuBarMeetingLinksOnly => SettingMeta { row: SettingRow.MenuBarMeetingLinksOnly, support: PlatformSupport.MacOnly, slug: "menu_bar_meeting_links_only", title: "Only Events with Call Links", symbol: "link", section: SettingsSection.General, keywords: "menu bar meeting event call link links video zoom meet teams facetime filter calendar schedule general", linux_keywords: "", cycles: false }
         .SnippetsAutoExpand => SettingMeta { row: SettingRow.SnippetsAutoExpand, support: PlatformSupport.MacAndWindows, slug: "snippets_auto_expand", title: "Auto-Expand Snippets", symbol: "text.quote", section: SettingsSection.General, keywords: "snippets auto expand autocomplete trigger global typing text expansion editor opt in", linux_keywords: "", cycles: false }
         .ScreenShare => SettingMeta { row: SettingRow.ScreenShare, support: PlatformSupport.MacAndWindows, slug: "screen_share", title: "Hide from Screen Share", symbol: "eye.slash", section: SettingsSection.General, keywords: "privacy recording zoom capture screenshot general", linux_keywords: "", cycles: false }
         .CmdTabSwitcher => SettingMeta { row: SettingRow.CmdTabSwitcher, support: PlatformSupport.MacAndWindows, slug: "cmd_tab_switcher", title: "Replace ⌘Tab Switcher", symbol: "macwindow.on.rectangle", section: SettingsSection.Hotkeys, keywords: "cmd tab command window switcher contexts alt tab replace hotkeys", linux_keywords: "", cycles: false }
@@ -81,6 +86,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .LabsExpandMotion => SettingMeta { row: SettingRow.LabsExpandMotion, support: PlatformSupport.All, slug: "labs_expand_motion", title: "Expand Motion", symbol: "arrow.up.and.down.circle", section: SettingsSection.Appearance, keywords: "labs experiment animate height spring instant jump morph", linux_keywords: "", cycles: true }
         .LabsHideRowTypes => SettingMeta { row: SettingRow.LabsHideRowTypes, support: PlatformSupport.All, slug: "labs_hide_row_types", title: "Hide Row Types", symbol: "eye.slash.circle", section: SettingsSection.Search, keywords: "noise labels application command minimal search", linux_keywords: "", cycles: false }
         .LabsInlineGhost => SettingMeta { row: SettingRow.LabsInlineGhost, support: PlatformSupport.All, slug: "labs_inline_ghost", title: "Inline Autocomplete", symbol: "arrow.right.to.line", section: SettingsSection.Search, keywords: "ghost cursor tab completion preview autocomplete search", linux_keywords: "", cycles: false }
+        .GroupMeetings => SettingMeta { row: SettingRow.GroupMeetings, support: PlatformSupport.MacOnly, slug: "meetings", title: "Meetings", symbol: "calendar", section: SettingsSection.General, keywords: "", linux_keywords: "", cycles: false }
         .GroupWindowManagement => SettingMeta { row: SettingRow.GroupWindowManagement, support: PlatformSupport.All, slug: "window_management", title: "Window Management", symbol: "rectangle.split.2x1", section: SettingsSection.General, keywords: "", linux_keywords: "", cycles: false }
         .GroupPermissions => SettingMeta { row: SettingRow.GroupPermissions, support: PlatformSupport.MacAndWindows, slug: "permissions", title: "Permissions", symbol: "hand.raised", section: SettingsSection.General, keywords: "", linux_keywords: "", cycles: false }
         .GroupUpdates => SettingMeta { row: SettingRow.GroupUpdates, support: PlatformSupport.All, slug: "updates_feedback", title: "Updates & Feedback", symbol: "arrow.triangle.2.circlepath", section: SettingsSection.General, keywords: "", linux_keywords: "", cycles: false }
@@ -92,8 +98,10 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
 }
 
 /// Every row in list order: grouped by tab, and within a tab the everyday choices first.
-priv const SETTING_ROWS: [SettingRow; 66] = [
-    SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.MeetingNotifications, SettingRow.SnippetsAutoExpand,
+priv const SETTING_ROWS: [SettingRow; 72] = [
+    SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.GroupMeetings, SettingRow.MeetingNotifications,
+    SettingRow.MenuBarMeeting, SettingRow.MenuBarMeetingLead, SettingRow.MenuBarMeetingHideAfter,
+    SettingRow.MenuBarMeetingHideTitles, SettingRow.MenuBarMeetingLinksOnly, SettingRow.SnippetsAutoExpand,
     SettingRow.ScreenShare, SettingRow.GroupWindowManagement, SettingRow.GroupPermissions, SettingRow.GroupUpdates,
     SettingRow.GroupMore, SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling,
     SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts, SettingRow.NowPlaying,
@@ -218,7 +226,7 @@ priv fn settings_active_rows(tab: SettingsSection, query: str, platform: Platfor
     let at = settings_effective_tab(tab, platform)
     let out: Vec<SettingRow> = []
     for r in all {
-        if r.section() == at && r.is_top_level() { out.push(r) }
+        if r.section() == at && r.is_top_level_for(platform) { out.push(r) }
     }
     out
 }
@@ -341,6 +349,11 @@ pub struct SettingsSnapshot {
     pub dock_icon: bool
     pub menu_bar_icon: bool = false
     pub meeting_notifications: bool = false
+    pub menu_bar_meeting: bool = false
+    pub menu_bar_meeting_lead: str = "30 min"
+    pub menu_bar_meeting_hide_after: str = "Until end"
+    pub menu_bar_meeting_hide_titles: bool = false
+    pub menu_bar_meeting_links_only: bool = false
     pub cmd_tab_switcher: bool = false
     pub hyperkey: str = "Off"
     pub hotkey_toggle_visibility: bool = false
@@ -441,6 +454,11 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         dock_icon: st.overrides.show_dock_icon,
         menu_bar_icon: st.overrides.show_menu_bar_icon,
         meeting_notifications: st.overrides.meeting_notifications_on(st.platform),
+        menu_bar_meeting: st.overrides.menu_bar_meeting.enabled,
+        menu_bar_meeting_lead: menu_meeting_lead_label(st.overrides.menu_bar_meeting.lead_min),
+        menu_bar_meeting_hide_after: st.overrides.menu_bar_meeting.hide_after.label(),
+        menu_bar_meeting_hide_titles: st.overrides.menu_bar_meeting.hide_titles,
+        menu_bar_meeting_links_only: st.overrides.menu_bar_meeting.links_only,
         cmd_tab_switcher: st.overrides.cmd_tab_switcher,
         hyperkey: hyperkey_settings_summary(st),
         hotkey_toggle_visibility: st.overrides.hotkey_toggle_visibility,

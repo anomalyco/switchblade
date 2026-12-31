@@ -61,7 +61,7 @@ priv fn app_enter_mode_from_settings(mut st: LauncherState, mut vs: LauncherView
 /// Back to Settings on `row`'s tab (and nested group or Server URL sub-page, if nested) with `row` selected.
 priv fn app_return_to_settings(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, row: SettingRow) needs { AppServices, std.sys.Clock } {
     app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
-    if row.parent_group() is .Some(group) {
+    if row.parent_group_for(st.platform) is .Some(group) {
         let grows = settings_group_rows(group, st.platform)
         let gsel: u64 = for i: u64 in 0..grows.len() { if grows[i] == row { break i } } else { 0 }
         app_open_settings_group_on_tab(mut st, group, gsel)

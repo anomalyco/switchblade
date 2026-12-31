@@ -257,6 +257,11 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.DockIcon => view_emit_widget_switch(mut vs, cy, s.dock_icon, clip)
         SettingRow.MenuBarIcon => view_emit_widget_switch(mut vs, cy, s.menu_bar_icon, clip)
         SettingRow.MeetingNotifications => view_emit_widget_switch(mut vs, cy, s.meeting_notifications, clip)
+        SettingRow.MenuBarMeeting => view_emit_widget_switch(mut vs, cy, s.menu_bar_meeting, clip)
+        SettingRow.MenuBarMeetingLead => view_emit_settings_value(mut vs, cy, s.menu_bar_meeting_lead, is_sel, clip)
+        SettingRow.MenuBarMeetingHideAfter => view_emit_settings_value(mut vs, cy, s.menu_bar_meeting_hide_after, is_sel, clip)
+        SettingRow.MenuBarMeetingHideTitles => view_emit_widget_switch(mut vs, cy, s.menu_bar_meeting_hide_titles, clip)
+        SettingRow.MenuBarMeetingLinksOnly => view_emit_widget_switch(mut vs, cy, s.menu_bar_meeting_links_only, clip)
         SettingRow.SnippetsAutoExpand => view_emit_widget_switch(mut vs, cy, s.snippets_auto_expand, clip)
         SettingRow.ClipboardHistory => view_emit_widget_switch(mut vs, cy, s.clip_recording, clip)
         SettingRow.ClipRetention => view_emit_settings_value(mut vs, cy, s.clip_retention, is_sel, clip)
@@ -308,7 +313,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.LabsExpandMotion => view_emit_settings_value(mut vs, cy, if s.labs_expand_spring { "Spring" } else { "Instant" }, is_sel, clip)
         SettingRow.LabsHideRowTypes => view_emit_widget_switch(mut vs, cy, s.labs_hide_row_types, clip)
         SettingRow.LabsInlineGhost => view_emit_widget_switch(mut vs, cy, s.labs_inline_ghost, clip)
-        SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => {
+        SettingRow.GroupMeetings | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => {
             if row.as_group() is .Some(group) {
                 view_emit_settings_drill(mut vs, cy, settings_group_summary(group, s), is_sel, clip)
             }
@@ -320,7 +325,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
 @budget(max_heap_allocs: 0)
 priv fn settings_enter_label(row: SettingRow) -> str {
     match row {
-        SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling => "Next"
+        SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling | SettingRow.MenuBarMeetingLead | SettingRow.MenuBarMeetingHideAfter => "Next"
         SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns | SettingRow.FileIncludeFolders | SettingRow.FileIgnorePatterns => "Edit"
         SettingRow.OpenCodeUrl => "Edit"
         SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Applications | SettingRow.Commands | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
@@ -328,9 +333,9 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.AiCommandsModel => "Edit"
         SettingRow.SummonHotkey => "Change"
-        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.ClipEncrypt | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScriptsScanPath | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
+        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.MenuBarMeeting | SettingRow.MenuBarMeetingHideTitles | SettingRow.MenuBarMeetingLinksOnly | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.ClipEncrypt | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScriptsScanPath | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
         SettingRow.CheckUpdates => "Check"
-        SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts | SettingRow.NowPlaying | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => "Open"
+        SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts | SettingRow.NowPlaying | SettingRow.GroupMeetings | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => "Open"
     }
 }
 

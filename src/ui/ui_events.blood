@@ -62,6 +62,8 @@ priv const MENU_STATUS_SETTINGS: i32 = 106
 priv const MENU_TOGGLE_MENUBAR: i32 = 107
 priv const MENU_STATUS_JOIN_MEETING: i32 = 108
 priv const MENU_STATUS_KEEP_AWAKE_OFF: i32 = 109
+priv const MENU_STATUS_OPEN_SCHEDULE: i32 = 110
+priv const MENU_STATUS_DISMISS_MEETING: i32 = 111
 priv const MENU_COLOR_PICKED: i32 = 200
 priv const MENU_COLOR_CANCELLED: i32 = 201
 priv const MENU_SCHEDULE_READY: i32 = 302
@@ -136,20 +138,22 @@ pub fn host_event_zero() -> ui.HostEvent {
 @derive(Eq, Copy)
 pub enum HostMenuEvent {
     GlassChanged, GlassSave, GlassCopy, GlassPreset, KnobsClosed,
-    StatusOpen, StatusSettings, ToggleMenuBar, StatusJoinMeeting, StatusKeepAwakeOff, ScheduleCreateDone,
+    StatusOpen, StatusSettings, ToggleMenuBar, StatusJoinMeeting, StatusKeepAwakeOff, StatusOpenSchedule, StatusDismissMeeting, ScheduleCreateDone,
     ColorPicked, ColorCancelled, ScheduleReady, ClipOcrReady,
     ScreenOcrReady, ScriptDone, UpdateReady, ControlReq,
     DictReady, TabsReady, AppearanceChanged, AudioReady, HotkeyStatus, EjectFailed, StorageReady, WindowsReady, CmdTabNext, CmdTabPrev, CmdTabApp, CmdTabAppPrev, CmdTabCommit, CmdTabCancel, UninstallScanReady, UninstallDone, ContactsReady, FocusCheck, MediaReady, AppsReady, FilesChanged, BluetoothReady, MenuItemsReady,
     ContextReady, EmojiSemanticReady, PasteDispatched, PastePartial, HttpReady, FilesDropped, ScreenCaptureReady, RunningAppsChanged, SystemWake, Unknown,
 }
 
-priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 51] = [
+priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 53] = [
     (MENU_GLASS_CHANGED, HostMenuEvent.GlassChanged), (MENU_GLASS_SAVE, HostMenuEvent.GlassSave),
     (MENU_GLASS_COPY, HostMenuEvent.GlassCopy), (MENU_GLASS_PRESET, HostMenuEvent.GlassPreset),
     (MENU_KNOBS_CLOSED, HostMenuEvent.KnobsClosed), (MENU_STATUS_OPEN, HostMenuEvent.StatusOpen),
     (MENU_STATUS_SETTINGS, HostMenuEvent.StatusSettings), (MENU_TOGGLE_MENUBAR, HostMenuEvent.ToggleMenuBar),
     (MENU_STATUS_JOIN_MEETING, HostMenuEvent.StatusJoinMeeting),
     (MENU_STATUS_KEEP_AWAKE_OFF, HostMenuEvent.StatusKeepAwakeOff),
+    (MENU_STATUS_OPEN_SCHEDULE, HostMenuEvent.StatusOpenSchedule),
+    (MENU_STATUS_DISMISS_MEETING, HostMenuEvent.StatusDismissMeeting),
     (MENU_COLOR_PICKED, HostMenuEvent.ColorPicked), (MENU_COLOR_CANCELLED, HostMenuEvent.ColorCancelled),
     (MENU_SCHEDULE_READY, HostMenuEvent.ScheduleReady),
     (MENU_CLIP_OCR_READY, HostMenuEvent.ClipOcrReady), (MENU_SCREEN_OCR_READY, HostMenuEvent.ScreenOcrReady),

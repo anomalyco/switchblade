@@ -438,7 +438,7 @@ test "macOS command and settings catalogs preserve every macOS feature unchanged
     let (mac_lock_prog, _) = cmd_program_for(SystemAction.LockScreen, Platform.MacOS)
     assert mac_lock_prog == "/usr/bin/osascript"
     let mac_rows = settings_visible_rows_for("", Platform.MacOS)
-    assert mac_rows.len() == 65 && !has_setting_row(mac_rows, SettingRow.ScriptsScanPath)
+    assert mac_rows.len() == 71 && !has_setting_row(mac_rows, SettingRow.ScriptsScanPath)
     assert settings_sections_for(Platform.MacOS).len() == 7
 }
 

@@ -124,6 +124,8 @@ pub struct OverrideStore {
     /// Meeting reminders: opt-in on Windows, on by default on macOS; an explicit setting wins.
     pub meeting_notifications: bool = false
     pub meeting_notifications_set: bool = false
+    /// Optional macOS menu bar next-meeting countdown and its timing/privacy knobs.
+    pub menu_bar_meeting: MenuBarMeetingConfig = MenuBarMeetingConfig {}
     pub accent: AccentPreset = AccentPreset.Sapphire
     /// Follow the system's Dark or Light Mode, or hold one (`AP` row; System writes none).
     pub appearance: AppearanceMode = AppearanceMode.System

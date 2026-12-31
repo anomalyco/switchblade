@@ -72,7 +72,7 @@ typedef struct SwitchbladeDesktop {
 
     NSStatusItem      *status_item;
     id                 status_target;
-    char               status_title[64];
+    char               status_title[160];
     char               status_meeting[160];
 
     void              *camera_ctrl;

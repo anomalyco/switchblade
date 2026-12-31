@@ -11,7 +11,7 @@ priv fn sn_has(rows: Vec<SettingRow>, want: SettingRow) -> bool {
 
 test "nested Settings keeps 7 tabs, every tab at or below the 9-row fold, and every leaf row reachable" {
     let cases: Vec<(Platform, Vec<u64>, u64, u64, u64, u64)> = [
-        (Platform.MacOS, [9, 7, 8, 4, 7, 1, 3], 39, 26, 58, 65),
+        (Platform.MacOS, [9, 7, 8, 4, 7, 1, 3], 39, 32, 63, 71),
         (Platform.Windows, [9, 7, 8, 3, 7, 1, 3], 38, 21, 52, 59),
         (Platform.Linux, [3, 7, 6, 1, 7, 1, 3], 28, 19, 41, 47),
     ]
@@ -80,7 +80,7 @@ test "every nested group sub-page opens on Return or click, audits clean, steps 
             let vs = LauncherViewState.new()
             vs.linux_keys = !p.is_macos()
             let st = tabs_state(p)
-            for g in [SettingsGroup.WindowManagement, SettingsGroup.Permissions, SettingsGroup.Updates, SettingsGroup.More, SettingsGroup.Indexing, SettingsGroup.Limits, SettingsGroup.GlassMotion] {
+            for g in [SettingsGroup.Meetings, SettingsGroup.WindowManagement, SettingsGroup.Permissions, SettingsGroup.Updates, SettingsGroup.More, SettingsGroup.Indexing, SettingsGroup.Limits, SettingsGroup.GlassMotion] {
                 if !g.support().supports(p) { continue }
                 app_settings_set_tab(mut st, mut vs, host, g.section())
                 let rows = settings_state_rows(st)
@@ -245,7 +245,7 @@ test "Now Playing permission row is macOS-only, tracks bits 9..10, and hints in 
         let host = HostHandle { raw: 0 }
         assert SettingRow.NowPlaying.support() == PlatformSupport.MacOnly
         assert SettingRow.NowPlaying.parent_group() == Option<SettingsGroup>.Some(SettingsGroup.Permissions)
-        assert !SettingRow.NowPlaying.is_top_level()
+        assert !SettingRow.NowPlaying.is_top_level_for(Platform.MacOS)
         assert sn_has(settings_group_rows(SettingsGroup.Permissions, Platform.MacOS), SettingRow.NowPlaying)
         assert !sn_has(settings_group_rows(SettingsGroup.Permissions, Platform.Windows), SettingRow.NowPlaying)
         assert !sn_has(settings_visible_rows_for("", Platform.Windows), SettingRow.NowPlaying)

@@ -31,6 +31,11 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.DockIcon => (UiRole.Switch, "", Option<bool>.Some(snap.dock_icon)),
         SettingRow.MenuBarIcon => (UiRole.Switch, "", Option<bool>.Some(snap.menu_bar_icon)),
         SettingRow.MeetingNotifications => (UiRole.Switch, "", Option<bool>.Some(snap.meeting_notifications)),
+        SettingRow.MenuBarMeeting => (UiRole.Switch, "", Option<bool>.Some(snap.menu_bar_meeting)),
+        SettingRow.MenuBarMeetingLead => (UiRole.Row, snap.menu_bar_meeting_lead.clone(), Option<bool>.None),
+        SettingRow.MenuBarMeetingHideAfter => (UiRole.Row, snap.menu_bar_meeting_hide_after.clone(), Option<bool>.None),
+        SettingRow.MenuBarMeetingHideTitles => (UiRole.Switch, "", Option<bool>.Some(snap.menu_bar_meeting_hide_titles)),
+        SettingRow.MenuBarMeetingLinksOnly => (UiRole.Switch, "", Option<bool>.Some(snap.menu_bar_meeting_links_only)),
         SettingRow.SnippetsAutoExpand => (UiRole.Switch, "", Option<bool>.Some(snap.snippets_auto_expand)),
         SettingRow.ClipboardHistory => (UiRole.Switch, "", Option<bool>.Some(snap.clip_recording)),
         SettingRow.ClipRetention => (UiRole.Row, snap.clip_retention.clone(), Option<bool>.None),
@@ -70,7 +75,7 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.LabsExpandMotion => (UiRole.Row, if snap.labs_expand_spring { "Spring" } else { "Instant" }, Option<bool>.None),
         SettingRow.LabsHideRowTypes => (UiRole.Switch, "", Option<bool>.Some(snap.labs_hide_row_types)),
         SettingRow.LabsInlineGhost => (UiRole.Switch, "", Option<bool>.Some(snap.labs_inline_ghost)),
-        SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => {
+        SettingRow.GroupMeetings | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => {
             let lbl = if row.as_group() is .Some(group) { settings_group_summary(group, snap) } else { "" }
             (UiRole.Row, lbl, Option<bool>.None)
         },

@@ -3,6 +3,7 @@
 #pragma once
 #import <Cocoa/Cocoa.h>
 #include <stdbool.h>
+#include <string.h>
 #include "../../ui/switchblade_mark.h"
 
 static inline NSString *switchblade_status_bar_label(bool keep_awake) {
@@ -47,8 +48,10 @@ static inline void switchblade_apply_status_bar_icon(NSStatusBarButton *btn, boo
 
 typedef struct {
     SEL join_meeting;
+    SEL dismiss_meeting;
     SEL turn_off_keep_awake;
     SEL open_app;
+    SEL open_schedule;
     SEL open_settings;
     SEL hide_icon;
     SEL quit_app;
@@ -63,14 +66,32 @@ static inline NSMenu *switchblade_build_status_bar_menu(
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Switchblade"];
     bool has_top = false;
 
+    bool can_dismiss = false;
     if (meeting_utf8 && meeting_utf8[0] != '\0') {
-        NSString *title = [NSString stringWithUTF8String:meeting_utf8];
+        NSString *title = nil;
+        const char *tab = strchr(meeting_utf8, '\t');
+        if (tab) {
+            can_dismiss = (tab[1] == 'D' && tab[2] == '\0');
+            size_t len = (size_t)(tab - meeting_utf8);
+            if (len > 0) {
+                title = [[NSString alloc] initWithBytes:meeting_utf8 length:len encoding:NSUTF8StringEncoding];
+            }
+        } else {
+            title = [NSString stringWithUTF8String:meeting_utf8];
+        }
         if (title.length > 0) {
             NSMenuItem *meetingItem = [[NSMenuItem alloc] initWithTitle:title action:actions.join_meeting keyEquivalent:@""];
             meetingItem.target = target;
             [menu addItem:meetingItem];
             has_top = true;
         }
+    }
+
+    if (can_dismiss && actions.dismiss_meeting) {
+        NSMenuItem *dismissItem = [[NSMenuItem alloc] initWithTitle:@"Dismiss This Event" action:actions.dismiss_meeting keyEquivalent:@""];
+        dismissItem.target = target;
+        [menu addItem:dismissItem];
+        has_top = true;
     }
 
     if (keep_awake) {
@@ -85,6 +106,12 @@ static inline NSMenu *switchblade_build_status_bar_menu(
     NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"Open Switchblade" action:actions.open_app keyEquivalent:@""];
     openItem.target = target;
     [menu addItem:openItem];
+
+    if (actions.open_schedule) {
+        NSMenuItem *schedItem = [[NSMenuItem alloc] initWithTitle:@"Open Schedule" action:actions.open_schedule keyEquivalent:@""];
+        schedItem.target = target;
+        [menu addItem:schedItem];
+    }
 
     NSMenuItem *settingsItem = [[NSMenuItem alloc] initWithTitle:@"Settings" action:actions.open_settings keyEquivalent:@","];
     settingsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
