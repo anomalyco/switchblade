@@ -741,6 +741,10 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
                 if st.mode is ViewMode.Root || st.mode is ViewMode.Widgets { app_sync_live_widgets(mut st, now_s) }
                 st.dirty = true
             }
+            if st.platform.is_macos() && st.is_live() && (st.mode is ViewMode.Settings || st.mode is ViewMode.Widgets) {
+                app_refresh_permissions(mut st, host, now_ns)
+                st.dirty = true
+            }
         }
         HostMenuEvent.RunningAppsChanged => app_on_running_apps_changed(mut st, mut vs, host)
         HostMenuEvent.AppsReady => app_on_apps_ready(mut st, mut vs, host, now_ns)

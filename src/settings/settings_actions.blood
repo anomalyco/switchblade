@@ -191,6 +191,9 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
     let row = settings_selected_row(st) ?? return ()
     if row.as_group() is .Some(group) {
         app_open_settings_group(mut st, group, 0)
+        if group is SettingsGroup.Permissions && st.platform.is_macos() {
+            media_request_refresh(host, st.home, st.run_mode())
+        }
         return ()
     }
     match row {
@@ -247,6 +250,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
                 app_set_toast(mut st, "Can’t verify access. Check Privacy & Security › Contacts.", now_ns)
             }
         }
+        SettingRow.NowPlaying => app_request_now_playing_perm(mut st, host, now_ns)
         SettingRow.LabsHideRowTypes => app_toggle_labs_hide_row_types(mut st, host, now_ns)
         SettingRow.LabsInlineGhost => app_toggle_labs_inline_ghost(mut st, host, now_ns)
         SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => ()

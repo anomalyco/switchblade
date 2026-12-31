@@ -569,6 +569,8 @@ priv fn app_toggle_widget(mut st: LauncherState, idx: u64, now_ns: u64) needs { 
     let name = widget_slot_title(st, slot_i)
     let msg = if !now_on {
         "Hidden $name widget"
+    } else if st.live.widgets_cfg.slots[slot_i].kind is WidgetKind.NowPlaying && now_playing_needs_perm_hint(st) {
+        "Enabled $name · Allow in Settings › Permissions"
     } else if widget_slot_overflowed(st, slot_i) {
         "Enabled $name · Move up to show"
     } else {

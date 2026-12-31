@@ -38,7 +38,7 @@ priv fn st_snapshot(query: str, accent: AccentPreset, ax: bool) -> SettingsSnaps
 
 test "settings list seven nested tabs at rest and search every tab while a query filters them" {
     let rows = st_rows("")
-    assert rows.len() == 63 && SETTING_ROW_COUNT == 64
+    assert rows.len() == 64 && SETTING_ROW_COUNT == 65
     assert SettingRow.ClipRetention.title() == "Retention"
     let secs = settings_sections_for(Platform.MacOS)
     assert secs.len() == 7
@@ -53,9 +53,9 @@ test "settings list seven nested tabs at rest and search every tab while a query
     }
     assert top_total == 38
     let privacy = st_rows("privacy")
-    assert privacy.len() == 6 && privacy[0] == SettingRow.ScreenShare && privacy[3] == SettingRow.Calendar && privacy[4] == SettingRow.Contacts && privacy[5] == SettingRow.ClipEncrypt
+    assert privacy.len() == 7 && privacy[0] == SettingRow.ScreenShare && privacy[3] == SettingRow.Calendar && privacy[4] == SettingRow.Contacts && privacy[5] == SettingRow.NowPlaying && privacy[6] == SettingRow.ClipEncrypt
     let privacy_from_oc = settings_active_rows(SettingsSection.OpenCode, "privacy", Platform.MacOS)
-    assert privacy_from_oc.len() == 6 && privacy_from_oc[0] == SettingRow.ScreenShare
+    assert privacy_from_oc.len() == 7 && privacy_from_oc[0] == SettingRow.ScreenShare
     assert st_rows("widgets").len() == 1 && st_rows("widgets")[0] == SettingRow.Widgets
     assert st_rows("meeting reminders") == [SettingRow.MeetingNotifications]
     assert settings_enter_label(SettingRow.MeetingNotifications) == "Toggle"
@@ -202,7 +202,7 @@ test "the Settings view draws each row's title, the glass preset, the permission
         assert st_has_run(clip_tab, "2,000 items, 512 MB")
         let perms = LauncherViewState.new()
         render_settings_view(mut perms, st_snapshot("privacy", AccentPreset.Sapphire, false), "privacy", 49.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
-        assert st_has_run(perms, "Required") && st_has_run(perms, "Allow") && !st_has_run(perms, "Granted") && st_has_run(perms, "6 matches")
+        assert st_has_run(perms, "Required") && st_has_run(perms, "Allow") && !st_has_run(perms, "Granted") && st_has_run(perms, "7 matches")
         assert perm_state_from_bits(1 | (0 << 2) | (2 << 4), 0) == PermState.Granted
         assert perm_state_from_bits(1 | (0 << 2) | (2 << 4), 2) == PermState.NotAsked
         assert perm_state_from_bits(1 | (0 << 2) | (2 << 4), 4) == PermState.Denied

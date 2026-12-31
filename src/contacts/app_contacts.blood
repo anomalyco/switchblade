@@ -297,7 +297,7 @@ priv fn app_contacts_proof(mut st: LauncherState, fixture: str) {
         "contacts-error" => (ContactsStatus.Error, 5)
         _ => return ()
     }
-    st.panel.perm_bits = (st.panel.perm_bits & 63) | (bits << 6)
+    st.panel.perm_bits = (st.panel.perm_bits - (st.panel.perm_bits & (7 << 6))) | (bits << 6)
     if status is ContactsStatus.Ready {
         st.live.contacts.limited = true
     } else {

@@ -80,7 +80,7 @@ pub fn SettingRow.as_group(r: SettingRow) -> Option<SettingsGroup> {
 pub fn SettingRow.parent_group(r: SettingRow) -> Option<SettingsGroup> {
     match r {
         .WindowGaps | .AlmostMaximizeSize | .WindowCycling => .Some(.WindowManagement)
-        .Accessibility | .Camera | .Calendar | .Contacts => .Some(.Permissions)
+        .Accessibility | .Camera | .Calendar | .Contacts | .NowPlaying => .Some(.Permissions)
         .AutoUpdates | .CheckUpdates | .SendFeedback => .Some(.Updates)
         .DockIcon | .DefaultCurrency | .EmojiSkinTone | .ImportLauncher => .Some(.More)
         .FileIncludeFolders | .FileIgnorePatterns | .ScriptsScanPath | .LabsHideRowTypes | .LabsInlineGhost => .Some(.Indexing)
@@ -100,7 +100,7 @@ pub fn SettingRow.is_top_level(r: SettingRow) -> bool {
 priv fn settings_group_rows(group: SettingsGroup, platform: Platform) -> Vec<SettingRow> {
     let all: Vec<SettingRow> = match group {
         .WindowManagement => [SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling]
-        .Permissions => [SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts]
+        .Permissions => [SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts, SettingRow.NowPlaying]
         .Updates => [SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback]
         .More => [SettingRow.DockIcon, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.ImportLauncher]
         .Indexing => [SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.ScriptsScanPath, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost]
@@ -136,6 +136,10 @@ priv fn settings_group_summary(group: SettingsGroup, s: SettingsSnapshot) -> str
             if SettingRow.Contacts.support().supports(s.platform) {
                 total = total + 1
                 if s.contacts_perm is PermState.Granted { granted = granted + 1 }
+            }
+            if SettingRow.NowPlaying.support().supports(s.platform) {
+                total = total + 1
+                if s.now_playing_perm is PermState.Granted { granted = granted + 1 }
             }
             "$granted of $total granted"
         }

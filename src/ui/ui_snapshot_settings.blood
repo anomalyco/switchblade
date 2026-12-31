@@ -65,6 +65,7 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.Camera => (UiRole.Row, snap.cam_perm.label(), Option<bool>.None),
         SettingRow.Calendar => (UiRole.Row, snap.cal_perm.label(), Option<bool>.None),
         SettingRow.Contacts => (UiRole.Row, contacts_perm_label(snap.contacts_perm, snap.platform), Option<bool>.None),
+        SettingRow.NowPlaying => (UiRole.Row, now_playing_perm_label(snap.now_playing_perm), Option<bool>.None),
         SettingRow.LabsExpandMotion => (UiRole.Row, if snap.labs_expand_spring { "Spring" } else { "Instant" }, Option<bool>.None),
         SettingRow.LabsHideRowTypes => (UiRole.Switch, "", Option<bool>.Some(snap.labs_hide_row_types)),
         SettingRow.LabsInlineGhost => (UiRole.Switch, "", Option<bool>.Some(snap.labs_inline_ghost)),

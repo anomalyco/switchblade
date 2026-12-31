@@ -379,6 +379,10 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         }
         ViewMode.Widgets => {
             app_plugin_sync_widgets(mut st, host)
+            if st.platform.is_macos() && st.is_live() {
+                app_refresh_permissions(mut st, host, std.sys.Clock.now())
+                media_request_refresh(host, st.home, st.run_mode())
+            }
             if st.demo {
                 if !st.weather.has_forecast { st.weather = WeatherState.demo_in(st.weather.units) }
                 if !(st.live.schedule.status is ScheduleStatus.Ready) { st.live.schedule = app_demo_schedule(st, now_epoch_s()) }
@@ -387,7 +391,10 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ViewMode.Audio => app_audio_reload(mut st)
         ViewMode.Bluetooth => app_bluetooth_refresh(mut st, host, false)
         ViewMode.Snippets => app_snippets_refresh_clip(mut st, host)
-        ViewMode.Settings => app_refresh_permissions(mut st, host, std.sys.Clock.now())
+        ViewMode.Settings => {
+            app_refresh_permissions(mut st, host, std.sys.Clock.now())
+            if st.platform.is_macos() && st.is_live() { media_request_refresh(host, st.home, st.run_mode()) }
+        }
         ViewMode.AppIcon => ()
         ViewMode.Onboarding => app_onboarding_enter(mut st)
         ViewMode.Chat => {

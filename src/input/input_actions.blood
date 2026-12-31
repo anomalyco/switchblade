@@ -264,6 +264,10 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
         app_edit_price(mut st, mut vs, host)
         return ()
     }
+    if act_kind is RowActionKind.AllowNowPlaying {
+        app_request_now_playing_perm(mut st, host, now_ns)
+        return ()
+    }
     if act_kind is RowActionKind.ToggleScreenshotsView {
         app_set_screenshots_grid(mut st, mut vs, host, !st.overrides.screenshots_grid)
         return ()

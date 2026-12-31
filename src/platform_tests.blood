@@ -223,7 +223,7 @@ test "Linux Settings rows, sections, snapshot labels, and rendered text runs hav
     for hidden in [
         SettingRow.AppIcon, SettingRow.Glass, SettingRow.GlassKnobs, SettingRow.HotkeyToggleVisibility,
         SettingRow.LoginItem, SettingRow.DockIcon, SettingRow.MenuBarIcon, SettingRow.SnippetsAutoExpand, SettingRow.ImportLauncher,
-        SettingRow.ScreenShare, SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts,
+        SettingRow.ScreenShare, SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts, SettingRow.NowPlaying,
     ] {
         assert !has_setting_row(rows, hidden)
     }
@@ -438,7 +438,7 @@ test "macOS command and settings catalogs preserve every macOS feature unchanged
     let (mac_lock_prog, _) = cmd_program_for(SystemAction.LockScreen, Platform.MacOS)
     assert mac_lock_prog == "/usr/bin/osascript"
     let mac_rows = settings_visible_rows_for("", Platform.MacOS)
-    assert mac_rows.len() == 63 && !has_setting_row(mac_rows, SettingRow.ScriptsScanPath)
+    assert mac_rows.len() == 64 && !has_setting_row(mac_rows, SettingRow.ScriptsScanPath)
     assert settings_sections_for(Platform.MacOS).len() == 7
 }
 
@@ -470,6 +470,7 @@ test "Windows calendar commands and local contact settings" {
     }
     let rows = settings_visible_rows_for("", p)
     assert has_setting_row(rows, SettingRow.Contacts)
+    assert !has_setting_row(rows, SettingRow.NowPlaying)
     assert has_setting_row(rows, SettingRow.SnippetsAutoExpand)
     assert SettingRow.SnippetsAutoExpand.support() == PlatformSupport.MacAndWindows
     assert settings_visible_rows_for("auto-expand", p) == [SettingRow.SnippetsAutoExpand]

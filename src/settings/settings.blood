@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
 
-priv const SETTING_ROW_COUNT: u64 = 64
+priv const SETTING_ROW_COUNT: u64 = 65
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -73,6 +73,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .Camera => SettingMeta { row: SettingRow.Camera, support: PlatformSupport.MacAndWindows, slug: "camera", title: "Camera", symbol: "camera", section: SettingsSection.General, keywords: "permission privacy mirror webcam windows", linux_keywords: "", cycles: false }
         .Calendar => SettingMeta { row: SettingRow.Calendar, support: PlatformSupport.MacOnly, slug: "calendar", title: "Calendar", symbol: "calendar", section: SettingsSection.General, keywords: "permission privacy schedule events", linux_keywords: "", cycles: false }
         .Contacts => SettingMeta { row: SettingRow.Contacts, support: PlatformSupport.MacAndWindows, slug: "contacts", title: "Contacts", symbol: "person.crop.circle", section: SettingsSection.General, keywords: "permission privacy contacts people address book vcard vcf folder birthdays", linux_keywords: "", cycles: false }
+        .NowPlaying => SettingMeta { row: SettingRow.NowPlaying, support: PlatformSupport.MacOnly, slug: "now_playing", title: "Now Playing", symbol: "music.note", section: SettingsSection.General, keywords: "permission privacy automation apple events music spotify browser now playing media", linux_keywords: "", cycles: false }
         .AutoUpdates => SettingMeta { row: SettingRow.AutoUpdates, support: PlatformSupport.All, slug: "auto_updates", title: "Automatic Updates", symbol: "arrow.triangle.2.circlepath", section: SettingsSection.General, keywords: "updates automatic download install release version", linux_keywords: "", cycles: false }
         .CheckUpdates => SettingMeta { row: SettingRow.CheckUpdates, support: PlatformSupport.All, slug: "check_updates", title: "Check for Updates", symbol: "arrow.down.circle", section: SettingsSection.General, keywords: "updates upgrade check version release install", linux_keywords: "", cycles: false }
         .SendFeedback => SettingMeta { row: SettingRow.SendFeedback, support: PlatformSupport.All, slug: "send_feedback", title: "Send Feedback", symbol: "bubble.left.and.text.bubble.right", section: SettingsSection.General, keywords: "feedback bug report issue github support updates", linux_keywords: "", cycles: false }
@@ -90,11 +91,11 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
 }
 
 /// Every row in list order: grouped by tab, and within a tab the everyday choices first.
-priv const SETTING_ROWS: [SettingRow; 64] = [
+priv const SETTING_ROWS: [SettingRow; 65] = [
     SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.MeetingNotifications, SettingRow.SnippetsAutoExpand,
     SettingRow.ScreenShare, SettingRow.GroupWindowManagement, SettingRow.GroupPermissions, SettingRow.GroupUpdates,
     SettingRow.GroupMore, SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling,
-    SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts,
+    SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts, SettingRow.NowPlaying,
     SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback, SettingRow.DockIcon,
     SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.ImportLauncher,
     SettingRow.FilesInSearch, SettingRow.ClipInSearch, SettingRow.Applications, SettingRow.Aliases,
@@ -295,7 +296,7 @@ priv fn app_refresh_permissions(mut st: LauncherState, host: HostHandle, now_ns:
     }
     if !st.is_live() {
         st.panel.ax_trusted = true
-        st.panel.perm_bits = 1 | (1 << 2) | (1 << 4)
+        st.panel.perm_bits = 1 | (1 << 2) | (1 << 4) | (1 << 9)
     } else {
         let bits = host_permissions_status()
         let trusted = host_ax_is_trusted()
@@ -381,6 +382,7 @@ pub struct SettingsSnapshot {
     pub cam_perm: PermState = PermState.NotAsked
     pub cal_perm: PermState = PermState.NotAsked
     pub contacts_perm: PermState = PermState.NotAsked
+    pub now_playing_perm: PermState = PermState.NotAsked
     pub labs_focused_search: bool = false
     pub labs_expand_spring: bool = false
     pub labs_hide_row_types: bool = true
@@ -478,6 +480,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         cam_perm: perm_state_from_bits(st.panel.perm_bits, 2),
         cal_perm: perm_state_from_bits(st.panel.perm_bits, 4),
         contacts_perm: settings_contacts_perm(st),
+        now_playing_perm: settings_now_playing_perm(st),
         labs_focused_search: st.overrides.labs_focused_search,
         labs_expand_spring: st.overrides.labs_expand_spring,
         labs_hide_row_types: st.overrides.labs_hide_row_types,

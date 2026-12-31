@@ -303,6 +303,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.Camera => view_emit_perm_state(mut vs, cy, s.cam_perm, "Denied", is_sel, clip)
         SettingRow.Calendar => view_emit_perm_state(mut vs, cy, s.cal_perm, "Denied", is_sel, clip)
         SettingRow.Contacts => if s.platform.is_windows() { view_emit_settings_value(mut vs, cy, contacts_perm_label(s.contacts_perm, s.platform), is_sel, clip) } else { view_emit_perm_state(mut vs, cy, s.contacts_perm, "Denied", is_sel, clip) }
+        SettingRow.NowPlaying => if s.now_playing_perm is PermState.Unavailable { view_emit_settings_value(mut vs, cy, now_playing_perm_label(s.now_playing_perm), is_sel, clip) } else { view_emit_perm_state(mut vs, cy, s.now_playing_perm, "Denied", is_sel, clip) }
         SettingRow.LabsExpandMotion => view_emit_settings_value(mut vs, cy, if s.labs_expand_spring { "Spring" } else { "Instant" }, is_sel, clip)
         SettingRow.LabsHideRowTypes => view_emit_widget_switch(mut vs, cy, s.labs_hide_row_types, clip)
         SettingRow.LabsInlineGhost => view_emit_widget_switch(mut vs, cy, s.labs_inline_ghost, clip)
@@ -328,7 +329,7 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.SummonHotkey => "Change"
         SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.ClipEncrypt | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScriptsScanPath | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
         SettingRow.CheckUpdates => "Check"
-        SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => "Open"
+        SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts | SettingRow.NowPlaying | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => "Open"
     }
 }
 
@@ -343,6 +344,12 @@ priv fn settings_row_enter_label(s: SettingsSnapshot, sel_row: SettingRow) -> st
         match s.contacts_perm {
             PermState.NotAsked => "Allow Contacts"
             PermState.Restricted => "Why Restricted?"
+            PermState.Unavailable => "Check Access"
+            _ => "Open System Settings"
+        }
+    } else if sel_row is SettingRow.NowPlaying && s.platform.is_macos() {
+        match s.now_playing_perm {
+            PermState.NotAsked => "Allow Access"
             PermState.Unavailable => "Check Access"
             _ => "Open System Settings"
         }

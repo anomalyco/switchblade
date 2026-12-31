@@ -497,10 +497,9 @@ void on_async_data_ready(void *ctx, int32_t menu_a) {
     SwitchbladeDesktop *d = (SwitchbladeDesktop *)ctx;
     if (!d || desktop_current() != d) return;
     desktop_post_menu(d, menu_a, 0);
-    if (menu_a == SWITCHBLADE_MENU_SCHEDULE_READY && gui2_sys_schedule_perm_take_refocus()) {
-        desktop_reassert_key(d, false);
-    }
-    if (menu_a == SWITCHBLADE_MENU_CONTACTS_READY && gui2_contacts_perm_take_refocus()) {
+    if ((menu_a == SWITCHBLADE_MENU_SCHEDULE_READY && gui2_sys_schedule_perm_take_refocus()) ||
+        (menu_a == SWITCHBLADE_MENU_CONTACTS_READY && gui2_contacts_perm_take_refocus()) ||
+        (menu_a == SWITCHBLADE_MENU_MEDIA_READY && gui2_media_perm_take_refocus())) {
         desktop_reassert_key(d, false);
     }
 }
