@@ -138,11 +138,8 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
 
     // Single-instance instant summon: if Switchblade daemon is already running, toggle it in <1ms and exit!
     if (s->single_instance && !s->headless) {
-        if (sb_sh_resolve_daemon_sock_path(s->sock_path, sizeof(s->sock_path), true)) {
-            if (sb_sh_send_daemon_cmd(s->sock_path, s->start_hidden ? "ping\n" : "toggle\n")) {
-                _exit(0);
-            }
-            s->daemon_fd = sb_sh_bind_daemon_socket(s->sock_path);
+        if (!sb_sh_claim_daemon_socket(s)) {
+            _exit(0);
         }
     }
 

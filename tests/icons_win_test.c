@@ -10,6 +10,8 @@
 #define COBJMACROS
 #endif
 #include <windows.h>
+#include <shobjidl.h>
+#include <shlguid.h>
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -42,8 +44,12 @@ bool switchblade_win_icon_extract_rgba(const uint8_t *spec, uint64_t spec_len,
                                        uint8_t **out_rgba, uint32_t *out_w, uint32_t *out_h);
 void switchblade_win_icon_free(void *p);
 void switchblade_win_icons_shutdown(void);
+bool switchblade_win_icon_write_png(const char *path_utf8, const uint8_t *rgba, uint32_t w, uint32_t h);
 bool sbw_test_url_icon_wide(const wchar_t *path, uint32_t want,
                             uint8_t **out, uint32_t *ow, uint32_t *oh, bool *out_unsafe);
+bool sbw_test_lnk_icon_wide(const wchar_t *path, uint32_t want, bool explicit_only,
+                            uint8_t **out, uint32_t *ow, uint32_t *oh,
+                            bool *out_unsafe, bool *out_avoid_io);
 bool sbw_test_decode_thumb(uint64_t kind, const uint8_t *spec, uint32_t spec_len,
                            uint16_t req_pw, uint16_t req_ph,
                            uint8_t **out_rgba, uint16_t *out_w, uint16_t *out_h);
@@ -78,6 +84,70 @@ const uint8_t *blood_win_icon_atlas_take_dirty_rect(
     UiWinIconAtlas *a, bool force_all, uint32_t *out_dim,
     uint32_t *out_x, uint32_t *out_y, uint32_t *out_w, uint32_t *out_h,
     bool *out_full);
+
+static void write_solid_png_ico_256(const wchar_t *ico_path, const wchar_t *tmp_png_path,
+                                    uint8_t r, uint8_t g, uint8_t b) {
+    const uint32_t dim = 256u;
+    size_t n = (size_t)dim * dim;
+    uint8_t *px = (uint8_t *)malloc(n * 4u);
+    assert(px != NULL);
+    for (size_t i = 0u; i < n; i++) {
+        px[i * 4u + 0u] = r;
+        px[i * 4u + 1u] = g;
+        px[i * 4u + 2u] = b;
+        px[i * 4u + 3u] = 255u;
+    }
+    char png_u8[1024];
+    int pn = WideCharToMultiByte(CP_UTF8, 0, tmp_png_path, -1, png_u8, (int)sizeof(png_u8), NULL, NULL);
+    assert(pn > 1);
+    assert(switchblade_win_icon_write_png(png_u8, px, dim, dim));
+    free(px);
+
+    HANDLE pfh = CreateFileW(tmp_png_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(pfh != INVALID_HANDLE_VALUE);
+    LARGE_INTEGER fsz;
+    assert(GetFileSizeEx(pfh, &fsz) && fsz.QuadPart > 0 && fsz.QuadPart < 4 * 1024 * 1024);
+    uint32_t png_len = (uint32_t)fsz.QuadPart;
+    uint8_t *png = (uint8_t *)malloc(png_len);
+    assert(png != NULL);
+    DWORD got = 0u;
+    assert(ReadFile(pfh, png, png_len, &got, NULL) && got == png_len);
+    CloseHandle(pfh);
+    (void)DeleteFileW(tmp_png_path);
+
+    // 6-byte ICONDIR + 16-byte ICONDIRENTRY (0x00 width/height encodes 256px).
+    uint8_t hdr[22] = {
+        0u, 0u, 1u, 0u, 1u, 0u,
+        0u, 0u, 0u, 0u, 1u, 0u, 32u, 0u,
+        (uint8_t)(png_len & 0xffu),
+        (uint8_t)((png_len >> 8) & 0xffu),
+        (uint8_t)((png_len >> 16) & 0xffu),
+        (uint8_t)((png_len >> 24) & 0xffu),
+        22u, 0u, 0u, 0u,
+    };
+    HANDLE ifh = CreateFileW(ico_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(ifh != INVALID_HANDLE_VALUE);
+    DWORD wrote = 0u;
+    assert(WriteFile(ifh, hdr, (DWORD)sizeof(hdr), &wrote, NULL) && wrote == (DWORD)sizeof(hdr));
+    assert(WriteFile(ifh, png, png_len, &wrote, NULL) && wrote == png_len);
+    CloseHandle(ifh);
+    free(png);
+}
+
+static void write_test_lnk(const wchar_t *lnk_path, const wchar_t *target, const wchar_t *args,
+                           const wchar_t *icon_loc, int icon_idx) {
+    IShellLinkW *link = NULL;
+    IPersistFile *pf = NULL;
+    assert(SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                      &IID_IShellLinkW, (void **)&link)) && link != NULL);
+    assert(SUCCEEDED(IShellLinkW_SetPath(link, target)));
+    if (args) assert(SUCCEEDED(IShellLinkW_SetArguments(link, args)));
+    if (icon_loc) assert(SUCCEEDED(IShellLinkW_SetIconLocation(link, icon_loc, icon_idx)));
+    assert(SUCCEEDED(IShellLinkW_QueryInterface(link, &IID_IPersistFile, (void **)&pf)) && pf != NULL);
+    assert(SUCCEEDED(IPersistFile_Save(pf, lnk_path, TRUE)));
+    IPersistFile_Release(pf);
+    IShellLinkW_Release(link);
+}
 
 static size_t count_visible(const uint8_t *rgba, uint32_t w, uint32_t h) {
     size_t c = 0u;
@@ -624,6 +694,153 @@ int main(void) {
         (void)switchblade_mac_evict_thumb(1u, NULL, 0u);
         assert(!sbw_test_thumb_is_failed(3u, 120u, 80u, 128u, (const uint8_t *)pb, strlen(pb)));
         printf("  failed thumbnail per-path eviction ok\n");
+    }
+
+    // 16. #1539: .lnk shortcuts prefer explicit local .ico (including 256x256 PNG-compressed),
+    // keep distinct atlas keys for two profiles sharing one target exe, defer to shell when no
+    // explicit icon location is set, and block UNC/device/ADS/relative icon locations.
+    {
+        HRESULT com_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        assert(SUCCEEDED(com_hr) || com_hr == RPC_E_CHANGED_MODE);
+
+        wchar_t tmp[MAX_PATH];
+        DWORD tn = GetTempPathW(MAX_PATH, tmp);
+        assert(tn > 0u && tn < MAX_PATH);
+        unsigned long pid = (unsigned long)GetCurrentProcessId();
+        wchar_t tmp_png[MAX_PATH + 64], ico_a[MAX_PATH + 64], ico_b[MAX_PATH + 64];
+        wchar_t lnk_a[MAX_PATH + 64], lnk_b[MAX_PATH + 64], lnk_misc[MAX_PATH + 64];
+        assert(swprintf(tmp_png, MAX_PATH + 64, L"%lssb-lnk-tmp-%lu.png", tmp, pid) > 0);
+        assert(swprintf(ico_a, MAX_PATH + 64, L"%lssb-lnk-a-%lu.ico", tmp, pid) > 0);
+        assert(swprintf(ico_b, MAX_PATH + 64, L"%lssb-lnk-b-%lu.ico", tmp, pid) > 0);
+        assert(swprintf(lnk_a, MAX_PATH + 64, L"%lssb-lnk-a-%lu.lnk", tmp, pid) > 0);
+        assert(swprintf(lnk_b, MAX_PATH + 64, L"%lssb-lnk-b-%lu.lnk", tmp, pid) > 0);
+        assert(swprintf(lnk_misc, MAX_PATH + 64, L"%lssb-lnk-misc-%lu.lnk", tmp, pid) > 0);
+
+        write_solid_png_ico_256(ico_a, tmp_png, 220u, 30u, 30u);
+        write_solid_png_ico_256(ico_b, tmp_png, 20u, 70u, 230u);
+
+        const wchar_t *shared_exe = L"C:\\Windows\\explorer.exe";
+        write_test_lnk(lnk_a, shared_exe, L"--profile-directory=\"Profile 1\"", ico_a, 0);
+        write_test_lnk(lnk_b, shared_exe, L"--profile-directory=\"Profile 2\"", ico_b, 0);
+
+        // Full 256x256 PNG-compressed .ico frame is extracted directly.
+        {
+            uint8_t *raw = NULL;
+            uint32_t rw = 0u, rh = 0u;
+            bool unsafe = false, avoid_io = false;
+            assert(sbw_test_lnk_icon_wide(lnk_a, 256u, true, &raw, &rw, &rh, &unsafe, &avoid_io));
+            assert(!unsafe && !avoid_io && raw != NULL && rw == 256u && rh == 256u);
+            switchblade_win_icon_free(raw);
+        }
+
+        char u8_a[1024], u8_b[1024], u8_misc[1024];
+        int na = WideCharToMultiByte(CP_UTF8, 0, lnk_a, -1, u8_a, (int)sizeof(u8_a), NULL, NULL);
+        int nb = WideCharToMultiByte(CP_UTF8, 0, lnk_b, -1, u8_b, (int)sizeof(u8_b), NULL, NULL);
+        int nm = WideCharToMultiByte(CP_UTF8, 0, lnk_misc, -1, u8_misc, (int)sizeof(u8_misc), NULL, NULL);
+        assert(na > 1 && nb > 1 && nm > 1);
+        // Match file-search path_join_child mixed separator ("C:\...\Temp/name.lnk").
+        char *last_sep = strrchr(u8_a, '\\');
+        if (last_sep) *last_sep = '/';
+
+        uint8_t *pa = NULL, *pb = NULL, *pgen = NULL;
+        uint32_t aw = 0u, ah = 0u, bw = 0u, bh = 0u, gw = 0u, gh = 0u;
+        assert(switchblade_win_icon_extract_rgba((const uint8_t *)u8_a, (uint64_t)(na - 1),
+                                                 48u, 48u, true, &pa, &aw, &ah));
+        assert(switchblade_win_icon_extract_rgba((const uint8_t *)u8_b, (uint64_t)(nb - 1),
+                                                 48u, 48u, true, &pb, &bw, &bh));
+        assert(switchblade_win_icon_extract_rgba((const uint8_t *)"lnk", 3u,
+                                                 48u, 48u, true, &pgen, &gw, &gh));
+        assert(aw == 48u && ah == 48u && bw == 48u && bh == 48u && gw == 48u && gh == 48u);
+        const uint8_t *ca = pa + (24u * 48u + 24u) * 4u;
+        const uint8_t *cb = pb + (24u * 48u + 24u) * 4u;
+        assert(ca[0] > 180u && ca[1] < 60u && ca[2] < 60u && ca[3] > 200u);
+        assert(cb[2] > 180u && cb[0] < 60u && cb[1] < 100u && cb[3] > 200u);
+        assert(memcmp(pa, pb, 48u * 48u * 4u) != 0);
+        assert(memcmp(pa, pgen, 48u * 48u * 4u) != 0);
+        assert(memcmp(pb, pgen, 48u * 48u * 4u) != 0);
+        switchblade_win_icon_free(pa);
+        switchblade_win_icon_free(pb);
+        switchblade_win_icon_free(pgen);
+
+        // Distinct atlas cache entries even though both shortcuts target the same exe.
+        UiWinIconAtlas *atlas = blood_win_icon_atlas_create();
+        assert(atlas != NULL);
+        UiWinIconTile ta = {0}, tb = {0};
+        assert(blood_win_icon_atlas_lookup(atlas, GUI2_ICON_FILE_PATH, 0,
+                                           (const uint8_t *)u8_a, (uint32_t)(na - 1),
+                                           32u, 32u, 0, 1.0f, &ta));
+        assert(blood_win_icon_atlas_lookup(atlas, GUI2_ICON_FILE_PATH, 0,
+                                           (const uint8_t *)u8_b, (uint32_t)(nb - 1),
+                                           32u, 32u, 0, 1.0f, &tb));
+        assert(ta.u0 != tb.u0 || ta.v0 != tb.v0);
+        blood_win_icon_atlas_destroy(atlas);
+
+        // Environment-variable icon location expands and succeeds.
+        {
+            write_test_lnk(lnk_misc, shared_exe, NULL, L"%SystemRoot%\\explorer.exe", 0);
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false, avoid_io = false;
+            assert(sbw_test_lnk_icon_wide(lnk_misc, 32u, true, &rgba, &w, &h, &unsafe, &avoid_io));
+            assert(!unsafe && !avoid_io && rgba != NULL && w > 0u && h > 0u);
+            switchblade_win_icon_free(rgba);
+        }
+
+        // Shortcut without an explicit icon location defers to shell first and still extracts.
+        {
+            write_test_lnk(lnk_misc, shared_exe, NULL, NULL, 0);
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false, avoid_io = false;
+            assert(!sbw_test_lnk_icon_wide(lnk_misc, 32u, true, &rgba, &w, &h, &unsafe, &avoid_io));
+            assert(!unsafe && !avoid_io && rgba == NULL);
+            assert(switchblade_win_icon_extract_rgba((const uint8_t *)u8_misc, (uint64_t)(nm - 1),
+                                                     32u, 32u, true, &rgba, &w, &h));
+            assert(rgba != NULL && count_visible(rgba, w, h) > 0u);
+            switchblade_win_icon_free(rgba);
+        }
+
+        // Unsafe GetIconLocation paths are rejected without network access.
+        static const wchar_t *const bad_locs[] = {
+            L"\\\\192.0.2.1\\share\\x.ico",
+            L"//192.0.2.1/share/x.ico",
+            L"\\\\?\\UNC\\192.0.2.1\\share\\x.ico",
+            L"\\\\.\\pipe\\sb-nonexistent.ico",
+            L"C:\\Windows\\explorer.exe:stream",
+            L"relative\\icon.ico",
+        };
+        for (size_t i = 0u; i < sizeof(bad_locs) / sizeof(bad_locs[0]); i++) {
+            write_test_lnk(lnk_misc, shared_exe, NULL, bad_locs[i], 0);
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false, avoid_io = false;
+            ULONGLONG t0 = GetTickCount64();
+            bool ok = sbw_test_lnk_icon_wide(lnk_misc, 32u, true, &rgba, &w, &h, &unsafe, &avoid_io);
+            ULONGLONG dt = GetTickCount64() - t0;
+            assert(!ok && rgba == NULL && unsafe && !avoid_io);
+            assert(dt < 1000u);
+        }
+
+        // A UNC .lnk path itself is rejected without touching the network.
+        {
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false, avoid_io = false;
+            ULONGLONG t0 = GetTickCount64();
+            bool ok = sbw_test_lnk_icon_wide(L"\\\\192.0.2.1\\share\\profile.lnk", 32u, true,
+                                             &rgba, &w, &h, &unsafe, &avoid_io);
+            ULONGLONG dt = GetTickCount64() - t0;
+            assert(!ok && rgba == NULL && unsafe && avoid_io);
+            assert(dt < 1000u);
+        }
+
+        (void)DeleteFileW(lnk_a);
+        (void)DeleteFileW(lnk_b);
+        (void)DeleteFileW(lnk_misc);
+        (void)DeleteFileW(ico_a);
+        (void)DeleteFileW(ico_b);
+        if (SUCCEEDED(com_hr)) CoUninitialize();
+        printf("  .lnk custom profile .ico & safety ok\n");
     }
 
     switchblade_win_icons_shutdown();

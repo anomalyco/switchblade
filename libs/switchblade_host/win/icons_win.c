@@ -1175,6 +1175,20 @@ static bool sbw_shell_assoc_wide(const wchar_t *path, uint32_t want_w, uint32_t 
     return ok;
 }
 
+static bool sbw_wide_is_local_drive(const wchar_t *path) {
+    if (!path || !path[0]) return false;
+    const wchar_t *p = path;
+    if ((p[0] == L'\\' || p[0] == L'/') && (p[1] == L'\\' || p[1] == L'/') &&
+        p[2] == L'?' && (p[3] == L'\\' || p[3] == L'/')) {
+        p += 4;
+    }
+    bool drive = (p[0] >= L'A' && p[0] <= L'Z') || (p[0] >= L'a' && p[0] <= L'z');
+    if (!drive || p[1] != L':' || (p[2] != L'\\' && p[2] != L'/')) return false;
+    if (wcschr(p + 2, L':') != NULL) return false; // reject NTFS ADS too
+    wchar_t root[4] = { p[0], L':', L'\\', 0 };
+    return sbw_drive_type_is_local((uint32_t)GetDriveTypeW(root));
+}
+
 static bool sbw_expand_local_icon_path(const wchar_t *file_raw, wchar_t *expanded, size_t cap) {
     if (!file_raw || !file_raw[0] || !expanded || cap < 4u) return false;
     DWORD en = ExpandEnvironmentStringsW(file_raw, expanded, (DWORD)cap);
@@ -1183,7 +1197,8 @@ static bool sbw_expand_local_icon_path(const wchar_t *file_raw, wchar_t *expande
                  (expanded[0] >= L'a' && expanded[0] <= L'z');
     if (!drive || expanded[1] != L':' || (expanded[2] != L'\\' && expanded[2] != L'/')) return false;
     if (wcschr(expanded + 2, L':') != NULL) return false; // reject NTFS ADS too
-    return true;
+    wchar_t root[4] = { expanded[0], L':', L'\\', 0 };
+    return sbw_drive_type_is_local((uint32_t)GetDriveTypeW(root));
 }
 
 static bool sbw_extract_icon_location(const wchar_t *file_raw, int index, uint32_t want,
@@ -1237,9 +1252,18 @@ bool sbw_test_url_icon_wide(const wchar_t *path, uint32_t want,
 }
 #endif
 
-static bool sbw_lnk_icon_wide(const wchar_t *path, uint32_t want,
-                              uint8_t **out, uint32_t *ow, uint32_t *oh) {
-    if (!sbw_ends_ci(path, L".lnk") || sbw_is_cloud_only_wide(path)) return false;
+static bool sbw_lnk_icon_wide(const wchar_t *path, uint32_t want, bool explicit_only,
+                              uint8_t **out, uint32_t *ow, uint32_t *oh,
+                              bool *out_unsafe, bool *out_avoid_io) {
+    if (out_unsafe) *out_unsafe = false;
+    if (out_avoid_io) *out_avoid_io = false;
+    if (!path || !sbw_ends_ci(path, L".lnk")) return false;
+    if (!sbw_wide_is_local_drive(path)) {
+        if (out_unsafe) *out_unsafe = true;
+        if (out_avoid_io) *out_avoid_io = true;
+        return false;
+    }
+    if (sbw_is_cloud_only_wide(path)) return false;
     SbwCom com = sbw_com_enter();
     IShellLinkW *link = NULL;
     IPersistFile *pf = NULL;
@@ -1251,16 +1275,32 @@ static bool sbw_lnk_icon_wide(const wchar_t *path, uint32_t want,
         wchar_t loc[1024];
         loc[0] = 0;
         int idx = 0;
-        if (SUCCEEDED(IShellLinkW_GetIconLocation(link, loc, (int)(sizeof(loc) / sizeof(loc[0])), &idx)) && loc[0]) {
+        bool has_loc = SUCCEEDED(IShellLinkW_GetIconLocation(
+                           link, loc, (int)(sizeof(loc) / sizeof(loc[0])), &idx)) && loc[0] != 0;
+        wchar_t expanded[1024];
+        bool loc_local = has_loc &&
+            sbw_expand_local_icon_path(loc, expanded, sizeof(expanded) / sizeof(expanded[0]));
+
+        wchar_t target[1024];
+        target[0] = 0;
+        bool has_target = (IShellLinkW_GetPath(
+                               link, target, (int)(sizeof(target) / sizeof(target[0])),
+                               NULL, SLGP_RAWPATH) == S_OK) && target[0] != 0;
+        bool target_local = has_target &&
+            sbw_expand_local_icon_path(target, expanded, sizeof(expanded) / sizeof(expanded[0]));
+
+        SbwLnkIconAction act = sbw_lnk_icon_action(
+            true, has_loc, loc_local, has_target, target_local, explicit_only);
+        if (act == SBW_LNK_ICON_SKIP_UNSAFE) {
+            if (out_unsafe) *out_unsafe = true;
+        } else if (act == SBW_LNK_ICON_USE_EXPLICIT) {
             ok = sbw_extract_icon_location(loc, idx, want, out, ow, oh);
-        }
-        if (!ok) {
-            wchar_t target[1024];
-            target[0] = 0;
-            if (SUCCEEDED(IShellLinkW_GetPath(link, target, (int)(sizeof(target) / sizeof(target[0])), NULL, SLGP_RAWPATH)) &&
-                target[0]) {
-                ok = sbw_extract_icon_location(target, 0, want, out, ow, oh);
+            if (!ok && sbw_lnk_icon_action(true, false, false, has_target, target_local, true) ==
+                           SBW_LNK_ICON_SKIP_UNSAFE) {
+                if (out_unsafe) *out_unsafe = true;
             }
+        } else if (act == SBW_LNK_ICON_USE_TARGET) {
+            ok = sbw_extract_icon_location(target, 0, want, out, ow, oh);
         }
     }
     if (pf) IPersistFile_Release(pf);
@@ -1268,6 +1308,14 @@ static bool sbw_lnk_icon_wide(const wchar_t *path, uint32_t want,
     sbw_com_leave(com);
     return ok;
 }
+
+#ifdef ICONS_WIN_TEST_HOOKS
+bool sbw_test_lnk_icon_wide(const wchar_t *path, uint32_t want, bool explicit_only,
+                            uint8_t **out, uint32_t *ow, uint32_t *oh,
+                            bool *out_unsafe, bool *out_avoid_io) {
+    return sbw_lnk_icon_wide(path, want, explicit_only, out, ow, oh, out_unsafe, out_avoid_io);
+}
+#endif
 
 static bool sbw_bare_token_icon_rgba(const wchar_t *w, uint32_t want_w, uint32_t want_h,
                                      uint8_t **out, uint32_t *ow, uint32_t *oh) {
@@ -1510,11 +1558,21 @@ static bool sbw_extract_icon_raw(const uint8_t *spec, uint64_t spec_len,
     if (!src && icon_only && sbw_ends_ci(w, L".cpl")) {
         ok = sbw_extract_icon_location(w, 0, fmx, &src, &sw, &sh);
     }
+    // Prefer an explicit local .lnk icon location (e.g. browser profile .ico) before
+    // IShellItemImageFactory, and block shell lookup for non-local/UNC shortcut icons or targets.
+    // Shortcuts without an explicit icon location still defer to the shell first.
+    if (!src && icon_only && sbw_ends_ci(w, L".lnk")) {
+        bool lnk_unsafe = false;
+        bool lnk_avoid_io = false;
+        ok = sbw_lnk_icon_wide(w, fmx, true, &src, &sw, &sh, &lnk_unsafe, &lnk_avoid_io);
+        if (lnk_unsafe || lnk_avoid_io) skip_shell = true;
+        if (lnk_avoid_io) avoid_io = true;
+    }
     if (!src && !skip_shell && !sbw_missing_app_bundle(w)) {
         ok = sbw_shell_image_wide(w, icon_only, fw, fh, &src, &sw, &sh);
     }
-    if (!src && icon_only && sbw_ends_ci(w, L".lnk")) {
-        ok = sbw_lnk_icon_wide(w, fmx, &src, &sw, &sh);
+    if (!src && !skip_shell && icon_only && sbw_ends_ci(w, L".lnk")) {
+        ok = sbw_lnk_icon_wide(w, fmx, false, &src, &sw, &sh, NULL, NULL);
     }
     if (!src && avoid_io) {
         ok = sbw_shell_assoc_wide(w, fw, fh, &src, &sw, &sh);
