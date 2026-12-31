@@ -465,7 +465,7 @@ priv fn index_files_soa(home: str, custom_roots: Vec<str>, max_depth: u32, max_e
 /// Files-only SoA indexer accepting a captured `WinEnv` so callers with `std.sys.Env` honor
 /// redirected `SWITCHBLADE_KNOWN_*` and `OneDrive*` roots on Windows.
 priv fn index_files_soa_with_env(home: str, custom_roots: Vec<str>, max_depth: u32, max_entries: u64, win_env: WinEnv) -> SearchIndex needs { std.sys.Fs } {
-    index_files_soa_filtered(home, custom_roots, max_depth, max_entries, win_env, FileIgnoreFilter {})
+    index_files_soa_filtered(home, custom_roots, max_depth, max_entries, win_env, FileIgnoreFilter { platform: Platform.detect() })
 }
 
 /// Files-only SoA indexer skipping user-excluded folders and file ignore globs so they do not
@@ -563,8 +563,8 @@ priv fn idx_files_soa_impl(home: str, custom_roots: Vec<str>, max_depth: u32, ma
         }
         idx_drain_walk(mut idx, mut queue, home, max_depth, max_entries, [], filter)
     } else if home.len() > 0 || include_folders.len() > 0 {
-        let walk_platform = if std.os.windows() { Platform.Windows } else { filter.platform }
-        let base_home = if home.len() == 0 { "" } else { home[0..path_trimmed_len_on(home, walk_platform.is_windows())].clone() }
+        let walk_platform = filter.platform
+        let base_home = if home.len() == 0 { "" } else { home[0..path_trimmed_len_on(home, home_win)].clone() }
         let walk_home = base_home.len() > 0 && (filter.is_empty() || !filter.excludes_dir_subtree(base_home))
         let sys_drive = if walk_platform.is_windows() { win_system_drive_letter(win_env) } else { 0 }
         let extras = resolve_include_folders_with_sys(include_folders, base_home, walk_platform, sys_drive)
@@ -575,7 +575,7 @@ priv fn idx_files_soa_impl(home: str, custom_roots: Vec<str>, max_depth: u32, ma
             idx_scan_dir_files_only(base_home, 0, base_home, max_depth, max_entries, true, filter, mut idx, mut queue)
             prio = [node.clone() for node in queue if idx_priority_dir(node.dir)]
             rest = [node.clone() for node in queue if !idx_priority_dir(node.dir)]
-            if std.os.windows() && max_depth > 1 {
+            if walk_platform.is_windows() && max_depth > 1 {
                 for kd in win_known_priority_dirs(base_home, win_env) {
                     let in_prio = for n in prio { if path_eq_win_trimmed(n.dir, kd) { break true } } else { false }
                     if !in_prio {
@@ -584,7 +584,7 @@ priv fn idx_files_soa_impl(home: str, custom_roots: Vec<str>, max_depth: u32, ma
                         rest.retain(|n: WalkNode| -> bool { !path_eq_win_trimmed(n.dir, kd) })
                     }
                 }
-            } else if (std.os.linux() || walk_platform.is_linux()) && max_depth > 1 {
+            } else if walk_platform.is_linux() && max_depth > 1 {
                 idx_promote_xdg_dirs(base_home, xdg_env, max_depth, filter, mut prio, mut rest, mut skip_dirs)
             }
         }

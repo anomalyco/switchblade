@@ -507,27 +507,13 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                         else if a.kind is RowActionKind.RevealInFinder { !is_packaged }
                         else { true }
                     })
-                    for i: u64 in 0..out.len() {
-                        if out[i].kind is RowActionKind.RevealInFinder {
-                            out[i].title = "Show in File Explorer"
-                            out[i].title_lower = "show in file explorer"
-                        } else if out[i].kind is RowActionKind.QuickLook {
-                            out[i].title = "Preview"
-                            out[i].title_lower = "preview"
-                        }
-                    }
                 }
                 if st.platform.is_linux() {
                     out.retain(|a: RowAction| -> bool {
                         !(a.kind is RowActionKind.OpenWith | RowActionKind.QuickLook | RowActionKind.UninstallApp)
                     })
-                    for i: u64 in 0..out.len() {
-                        if out[i].kind is RowActionKind.RevealInFinder {
-                            out[i].title = "Show in Folder"
-                            out[i].title_lower = "show in folder"
-                        }
-                    }
                 }
+                act_apply_platform_labels(mut out, st.platform)
                 if row.kind is DisplayRowKind.Command && audio_is_cmd_slug(row.uri_key) {
                     if audio_parse_cmd_slug(row.uri_key) is .Some(target) {
                         if audio_target_resolve(st.live.audio.devices, target) is .Some(idx) {
