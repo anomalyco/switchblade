@@ -388,8 +388,9 @@ priv fn clip_unpinned_stats(items: Vec<ClipEntry>) -> (u64, u64) {
     (n, total)
 }
 
-/// Evicts the oldest unpinned clips until the configured item and total-bytes caps hold.
-/// Pinned clips never count toward either cap, are never candidates, and the newest row stays.
+/// Evicts the oldest unpinned clips until the configured item and total-bytes caps hold, then
+/// until `clipboard.tsv` fits its budget. Pinned clips never count toward either configured cap,
+/// are never candidates, and the newest row stays.
 pub fn ClipboardHistory.enforce_limits(mut h: ClipboardHistory) -> u64 {
     let cap = h.max_items.cap()
     let byte_cap = h.max_bytes.cap()
@@ -410,6 +411,7 @@ pub fn ClipboardHistory.enforce_limits(mut h: ClipboardHistory) -> u64 {
         clip_queue_entry_files(mut h.evicted_image_paths, entry)
         evicted = evicted + 1
     }
+    evicted += clip_enforce_file_budget(mut h)
     clip_reconcile_paste_stack(mut h)
     evicted
 }

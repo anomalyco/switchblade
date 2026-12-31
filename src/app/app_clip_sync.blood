@@ -44,6 +44,11 @@ priv fn app_unlink_evicted_clip_files(mut st: LauncherState) needs { Store } {
 }
 
 priv fn app_after_clip_recorded(mut st: LauncherState, keep: Option<ClipId>) needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
+    // Source, OCR and link-preview text arrive after `record` enforced the limits.
+    if clip_enforce_file_budget(mut st.clipboard) > 0 {
+        clip_reconcile_paste_stack(mut st.clipboard)
+        paste_deck_sync_total(mut st.overlay.paste_deck, st.clipboard.paste_stack.len())
+    }
     if app_save_clipboard(st) {
         app_unlink_evicted_clip_files(mut st)
     }

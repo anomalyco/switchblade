@@ -1,0 +1,293 @@
+/// Regression tests for the `clipboard.tsv` size budget: exact row sizing, eviction, recovery of
+/// oversized plaintext and encrypted files, and the hard read/write ceiling.
+namespace switchblade
+
+priv fn cfb_sparse_file(path: str, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let empty: Vec<u8> = []
+    std.sys.Fs.write(path, empty)?
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, len)?
+}
+
+/// Append a clip at the old end without enforcing limits.
+priv fn cfb_push(mut h: ClipboardHistory, text: str, at: i64, pinned: bool) -> u64 {
+    let id = clip_next_id(mut h)
+    let e = clip_make_entry(id, text, at)
+    e.pinned = pinned
+    h.items.push(e)
+    h.items.len() - 1
+}
+
+priv fn cfb_push_image(mut h: ClipboardHistory, path: str, bytes: u64, at: i64) -> u64 {
+    let id = clip_next_id(mut h)
+    h.items.push(clip_make_image_entry(id, path, 640, 480, bytes, at))
+    h.items.len() - 1
+}
+
+/// `n` clips of about 750 KB each, newest first; the oldest is pinned.
+priv fn cfb_large_history(n: u64) -> ClipboardHistory {
+    let h = ClipboardHistory.new()
+    let body = clip_test_repeat_ascii(250_000)
+    for i: u64 in 0..n {
+        let at = cfb_push(mut h, "clip $i $body", 10_000 - i.to_i64(), i + 1 == n)
+        h.items[at].rtf = body.clone()
+        h.items[at].html = body.clone()
+    }
+    h
+}
+
+priv fn cfb_encoded_len(h: ClipboardHistory) -> u64 {
+    ClipboardHistory.encode_tsv(h).len()
+}
+
+priv fn cfb_measured_len(h: ClipboardHistory) -> u64 {
+    let n = clip_file_header_len()
+    for e in h.items {
+        let row = clip_row_len(e)
+        assert row <= clip_row_len_bound(e)
+        n += row
+    }
+    n
+}
+
+test "clip_row_len matches the encoded size of every row shape" {
+    let h = ClipboardHistory.demo(1_700_000_000)
+    let _ = cfb_push(mut h, "tab\there\r\nback\\slash é", -1234, true)
+    let src = cfb_push(mut h, "sourced", 0, false)
+    h.items[src].src_name = "App\tName"
+    let rich = cfb_push(mut h, "rich", 99, false)
+    h.items[rich].html = "<p>\n</p>"
+    h.items[rich].src_bundle = "com.example.app"
+    let _ = cfb_push_image(mut h, "C:\\clips\\a.png", 0, 5)
+    let ocr = cfb_push_image(mut h, "/fixture/b.png", 123_456, 6)
+    h.items[ocr].ocr_done = true
+    h.items[ocr].ocr_text = "line one\nline two"
+    let blank_ocr = cfb_push_image(mut h, "/fixture/c.png", 0, 7)
+    h.items[ocr].src_bundle = "com.example.shot"
+    h.items[blank_ocr].ocr_done = true
+    let _ = cfb_push(mut h, "https://example.com/plain", 8, false)
+    let fill = std.text.repeat("\\", 600)
+    let _ = cfb_push(mut h, "https://example.org/full", 9, false)
+    let meta = LinkPreview {
+        status: LinkPreviewStatus.Ready,
+        site_name: fill.clone(), title: fill.clone(), subtitle: fill.clone(), body: fill.clone(),
+        author: fill.clone(), handle: fill.clone(), item_ref: fill.clone(), badge_label: fill.clone(),
+        stat_a: fill.clone(), stat_b: fill.clone(), stat_c: fill.clone(), date_label: fill.clone(),
+        thumb_path: fill.clone(), avatar_path: fill.clone(), fetched_at_s: 1_700_000_000,
+    }
+    assert ClipboardHistory.set_link_preview(mut h, "https://example.org/full", meta)
+    assert cfb_measured_len(h) == cfb_encoded_len(h)
+}
+
+test "file budget evicts oldest unpinned clips by escaped size and keeps pinned ones" {
+    let h = ClipboardHistory.new()
+    let body = std.text.repeat("a\n", 100)
+    for i: u64 in 0..8 {
+        let _ = cfb_push(mut h, "$i$body", 100 - i.to_i64(), i == 5 || i == 7)
+    }
+    let _ = cfb_push_image(mut h, "/fixture/old.png", 400_000_000, 50)
+    let row = clip_row_len(h.items[0])
+    assert row > 300
+    let full = cfb_encoded_len(h)
+    assert clip_trim_to_file_budget(mut h, full, full * 4) == 0
+    assert h.items.len() == 9
+
+    // Raw text would fit this budget; escaped text does not.
+    let budget = clip_file_header_len() + 5 * row
+    assert clip_trim_to_file_budget(mut h, budget, full * 4) == 4
+    assert cfb_encoded_len(h) <= budget
+    let kept: Vec<i64> = []
+    for e in h.items { kept.push(e.copied_at_s) }
+    assert kept == [100, 99, 98, 95, 93]
+    assert ClipboardHistory.drain_evicted_images(mut h) == ["/fixture/old.png"]
+}
+
+test "file budget counts rich text and OCR but not PNG bytes" {
+    let h = clip_test_history()
+    h.max_bytes = ClipMaxBytes.Unlimited
+    for i: u64 in 0..20 {
+        assert ClipboardHistory.record_image_sized(mut h, "/fixture/$i.png", 10, 10, 100_000_000, i.to_i64())
+    }
+    assert h.items.len() == 20 && ClipboardHistory.enforce_limits(mut h) == 0
+
+    let base = cfb_encoded_len(h)
+    assert ClipboardHistory.set_image_ocr(mut h, "/fixture/19.png", clip_test_repeat_ascii(400))
+    assert clip_trim_to_file_budget(mut h, base + 200, base * 10) > 0
+    assert cfb_encoded_len(h) <= base + 200
+
+    let r = ClipboardHistory.new()
+    for i: u64 in 0..6 {
+        let at = cfb_push(mut r, "note $i", 10, false)
+        r.items[at].rtf = std.text.repeat("\\", 200)
+        r.items[at].html = clip_test_repeat_ascii(200)
+    }
+    let row = clip_row_len(r.items[0])
+    assert clip_trim_to_file_budget(mut r, clip_file_header_len() + 3 * row, 100_000) == 3
+    assert r.items.len() == 3
+}
+
+test "pinned clips over the file budget all survive beside a small unpinned reserve" {
+    let h = ClipboardHistory.new()
+    let body = clip_test_repeat_ascii(100)
+    for i: u64 in 0..40 {
+        let _ = cfb_push(mut h, "$i $body", 100 - i.to_i64(), i >= 20)
+    }
+    let row = clip_row_len(h.items[30])
+    let budget = 8 * row
+    let evicted = clip_trim_to_file_budget(mut h, budget, 100 * row)
+    assert evicted == 18 && h.items.len() == 22
+    assert h.items[0].copied_at_s == 100 && h.items[1].copied_at_s == 99
+
+    // Near the ceiling the reserve goes away, but the newest row and every pin stay.
+    assert clip_trim_to_file_budget(mut h, budget, 10 * row) == 1
+    assert h.items.len() == 21 && !h.items[0].pinned
+    for i: u64 in 1..21 { assert h.items[i].pinned }
+}
+
+test "recording and late OCR keep clipboard.tsv within its budget" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        st.clipboard = cfb_large_history(22)
+        st.clipboard.max_bytes = ClipMaxBytes.Unlimited
+        st.clipboard.max_items = ClipMaxItems.Unlimited
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+        assert cfb_measured_len(st.clipboard) <= CLIP_FILE_BUDGET_BYTES
+        let old = st.clipboard.items[20].id
+        let _ = clip_stack_push(mut st.clipboard, old)
+
+        let body = clip_test_repeat_ascii(250_000)
+        assert ClipboardHistory.record(mut st.clipboard, "fresh", 20_000)
+        assert ClipboardHistory.set_top_rich(mut st.clipboard, body, body)
+        assert st.clipboard.items.len() == 22 && st.clipboard.items[21].pinned
+        assert st.clipboard.paste_stack.len() == 0
+
+        // Fill what is left so only the OCR text crosses the budget.
+        assert ClipboardHistory.record(mut st.clipboard, "filler $body", 20_001)
+        assert ClipboardHistory.record_image_sized(mut st.clipboard, "/fixture/shot.png", 10, 10, 10, 20_002)
+        let before = st.clipboard.items.len()
+        assert before == 24
+        assert ClipboardHistory.set_image_ocr(mut st.clipboard, "/fixture/shot.png", std.text.repeat("\n", 250_000))
+        app_after_clip_recorded(mut st, .None)
+        assert st.clipboard.items.len() == before - 1
+        assert cfb_measured_len(st.clipboard) <= CLIP_FILE_BUDGET_BYTES
+    }
+}
+
+test "an oversized plaintext clipboard.tsv loads, trims at startup and saves again" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let td = std.r#test.TempDir.with_prefix("sb-clip-budget")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/unused", td.path().clone())
+            let path = host_data_path(home, "clipboard.tsv")
+            let big = cfb_large_history(24)
+            let _ = cfb_push_image(mut big, "${host_data_path(home, "clip-images")}/old.png", 3, 1)
+            let img = big.items[24].image_path.clone()
+            assert Store.write_private(img, "png")
+            assert save_clipboard_tsv_raw(home, ClipboardHistory.encode_tsv(big))
+            assert std.sys.Fs.stat(path)?.len > STORE_PRIVATE_MAX_BYTES
+
+            // Other private files keep the 16 MiB limit.
+            assert store_read_private_bytes_checked(path) is BytesRead.Failed
+            assert store_read_private_checked(path) is ConfigRead.Failed
+            std.sys.Fs.rename(path, host_data_path(home, "usage.tsv"))?
+            assert load_usage_store(home).read_failed
+            std.sys.Fs.rename(host_data_path(home, "usage.tsv"), path)?
+
+            // Import and undo read it too.
+            let (_, disk, _, _) = match clip_read_for_import(home, false, []) {
+                .Ok(v) => v
+                .Err(_) => { assert false; (Option<Vec<u8>>.None, "", false, Vec.new<u8>()) }
+            }
+            assert save_data_if_unchanged(home, "clipboard.tsv", .Some(disk.clone()), disk)
+
+            let st = test_launcher(ViewMode.Root, false)
+            st.home = home.clone()
+            let (loaded, _, _) = clip_boot_load_and_recover(home, mut st.overrides)
+            assert !loaded.read_failed && loaded.items.len() == 25
+            st.clipboard = loaded
+            app_clip_apply_limits(mut st, HostHandle { raw: 0 }, 10_000)
+            assert st.clipboard.items.len() == 22
+            assert std.sys.Fs.stat(path)?.len <= CLIP_FILE_BUDGET_BYTES
+            assert !std.sys.Fs.exists(img)?
+            let again = load_clipboard_history(home)
+            assert !again.read_failed && again.items.len() == 22
+            assert again.items[0].copied_at_s == 10_000 && again.items[21].pinned
+            assert app_save_clipboard(st)
+        }
+    }
+}
+
+test "an oversized encrypted clipboard.tsv loads, migrates and trims" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, switchblade_crypto.Live, MemKeyCtlLive(true), MemKeyStore } {
+            let td = std.r#test.TempDir.with_prefix("sb-clip-budget-enc")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/unused", td.path().clone())
+            let path = host_data_path(home, "clipboard.tsv")
+            let key = match clip_enc_load_or_create_key(home) {
+                .Ok(k) => k
+                .Err(_) => { assert false; Vec.new<u8>() }
+            }
+            assert save_clipboard_tsv(home, ClipboardHistory.encode_tsv(cfb_large_history(24)), true, key.view_of())
+            assert std.sys.Fs.stat(path)?.len > STORE_PRIVATE_ENC_MAX_BYTES
+            assert load_clipboard_history(home).locked_reason.len() > 0
+
+            let st = test_launcher(ViewMode.Root, false)
+            st.home = home.clone()
+            st.overrides.clip_encrypt = true
+            let (loaded, k) = load_clipboard_history_with_key(home, true)
+            assert !loaded.read_failed && loaded.encrypted_on_disk && loaded.items.len() == 24
+            st.clipboard = loaded
+            st.rt.clip_enc_key = k
+
+            // Toggling encryption rewrites the oversized file losslessly in both directions.
+            assert app_set_clip_encrypt(mut st, false) is .Ok(true)
+            assert clip_file_is_encrypted(path) is .Ok(.Some(false))
+            assert app_set_clip_encrypt(mut st, true) is .Ok(true)
+            assert clip_file_is_encrypted(path) is .Ok(.Some(true))
+
+            let (raw, disk, enc, _) = match clip_read_for_import(home, true, key.view_of()) {
+                .Ok(v) => v
+                .Err(_) => { assert false; (Option<Vec<u8>>.None, "", false, Vec.new<u8>()) }
+            }
+            assert enc && disk.len() > CLIP_FILE_BUDGET_BYTES
+            assert clip_save_for_import_if_unchanged(home, raw, disk, true, key.view_of())
+
+            app_clip_apply_limits(mut st, HostHandle { raw: 0 }, 10_000)
+            assert st.clipboard.items.len() == 22
+            assert std.sys.Fs.stat(path)?.len <= CLIP_FILE_BUDGET_BYTES + CLIP_ENC_OVERHEAD
+            let (again, _) = load_clipboard_history_with_key(home, true)
+            assert again.encrypted_on_disk && again.items.len() == 22 && again.items[21].pinned
+        }
+    }
+}
+
+test "clipboard.tsv past the hard ceiling is neither read nor written" {
+    assert clip_file_fits(CLIP_FILE_MAX_BYTES) && !clip_file_fits(CLIP_FILE_MAX_BYTES + 1)
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, switchblade_crypto.Live, MemKeyCtlLive(true), MemKeyStore } {
+            let td = std.r#test.TempDir.with_prefix("sb-clip-ceiling")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/unused", td.path().clone())
+            let path = host_data_path(home, "clipboard.tsv")
+            let key: [u8; 32] = [0x42; 32]
+            let saved = "SWITCHBLADE_CLIP_V2\n1\t10\t0\t0\t0\t\tkept\n"
+            assert save_clipboard_tsv_raw(home, saved)
+
+            let huge: Vec<u8> = Vec.filled(CLIP_FILE_MAX_BYTES + 1, 'a')
+            assert !clip_enc_write_history_bytes(home, key, huge.view_of(), false)
+            let huge_text = std.text.from_utf8(huge) ?? ""
+            assert huge_text.len() == CLIP_FILE_MAX_BYTES + 1
+            assert !save_clipboard_tsv(home, huge_text, false, [])
+            assert !save_data_if_unchanged(home, "clipboard.tsv", .Some(saved.clone()), huge_text)
+            assert host_read_data_text(home, "clipboard.tsv") == saved
+
+            cfb_sparse_file(path, CLIP_FILE_MAX_BYTES + CLIP_ENC_OVERHEAD + 1)?
+            let (h, _) = load_clipboard_history_with_key(home, false)
+            assert h.read_failed
+            assert clip_read_for_import(home, false, []) is .Err(_)
+        }
+    }
+}

@@ -1,0 +1,142 @@
+/// Size budget for `clipboard.tsv`: measures each clip as `ClipboardHistory.encode_tsv` writes it,
+/// evicts the oldest unpinned clips past the budget, and bounds every read and write of the file.
+/// PNG bytes live outside the file and stay under `ClipMaxBytes`.
+namespace switchblade
+
+/// Serialized size `clip_enforce_file_budget` trims history to. The whole file stays in memory at
+/// several times its size, and builds before this budget refuse to read more than 16 MiB.
+priv const CLIP_FILE_BUDGET_BYTES: u64 = 16_777_216
+/// Largest `clipboard.tsv` (before encryption) that is read or written. The gap above the budget
+/// holds pinned clips that outgrow it and lets oversized files from older builds load and be trimmed.
+priv const CLIP_FILE_MAX_BYTES: u64 = 134_217_728
+/// Room left under `CLIP_FILE_MAX_BYTES` for one more clip with every flavor fully escaped.
+priv const CLIP_FILE_HEADROOM_BYTES: u64 = 2_097_152
+/// Upper bound on a row's separators, numeric columns and `OCR1:` marker.
+priv const CLIP_ROW_FIXED_BOUND: u64 = 96
+/// Upper bound on an escaped `link_encode_lp1` column (about 2,400 bytes before escaping).
+priv const CLIP_ROW_LINK_BOUND: u64 = 4_800
+
+/// Length of `s` after `tsv_push_escaped`.
+@budget(max_heap_allocs: 0)
+priv fn clip_escaped_len(s: str) -> u64 {
+    if s.len() == 0 { return 0 }
+    s.len() + std.text.count(s, "\\") + std.text.count(s, "\t") + std.text.count(s, "\n") + std.text.count(s, "\r")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clip_u64_len(v: u64) -> u64 {
+    let n: u64 = 1
+    let rest = v / 10
+    while rest > 0 {
+        n += 1
+        rest = rest / 10
+    }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clip_i64_len(v: i64) -> u64 {
+    if v >= 0 { clip_u64_len(v.to_u64()) } else { 1 + clip_u64_len((0 - (v + 1)).to_u64() + 1) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clip_file_header_len() -> u64 {
+    CLIP_TSV_HEADER.len() + 1
+}
+
+/// Upper bound on `clip_row_len` from field lengths alone, without scanning any content.
+@budget(max_heap_allocs: 0)
+priv fn clip_row_len_bound(e: ClipEntry) -> u64 {
+    let body = if e.kind is ClipKind.Image { e.ocr_text.len() } else { e.text.len() + e.rtf.len() + e.html.len() }
+    let link: u64 = if e.kind is ClipKind.Link { CLIP_ROW_LINK_BOUND } else { 0 }
+    CLIP_ROW_FIXED_BOUND + link + 2 * (body + e.image_path.len() + e.src_bundle.len() + e.src_name.len())
+}
+
+/// Exact length of the row `ClipboardHistory.encode_tsv` writes for `e`, newline included.
+priv fn clip_row_len(e: ClipEntry) -> u64 {
+    if e.kind is ClipKind.Link {
+        // Link rows are short and carry encoded preview metadata, so measure the real encoding.
+        let one = ClipboardHistory { items: [e.clone()] }
+        return ClipboardHistory.encode_tsv(one).len() - clip_file_header_len()
+    }
+    // Six tabs, the newline, and the one-byte pinned and kind columns.
+    let n: u64 = 9 + clip_i64_len(e.copied_at_s) + clip_u64_len(e.img_w.to_u64()) + clip_u64_len(e.img_h.to_u64())
+    n += clip_escaped_len(e.image_path)
+    let is_image = e.kind is ClipKind.Image
+    if !is_image {
+        n += clip_escaped_len(e.text)
+    } else if e.ocr_done {
+        n += "OCR1:".len() + clip_escaped_len(e.ocr_text)
+    }
+    let write_img_bytes = is_image && e.image_bytes > 0
+    let write_rich = clip_has_rich(e)
+    if write_img_bytes || write_rich || e.src_bundle.len() > 0 || e.src_name.len() > 0 {
+        n += 2 + clip_escaped_len(e.src_bundle) + clip_escaped_len(e.src_name)
+        if write_img_bytes || write_rich { n += 1 }
+        if write_img_bytes { n += clip_u64_len(e.image_bytes) }
+        if write_rich { n += 2 + clip_escaped_len(e.rtf) + clip_escaped_len(e.html) }
+    }
+    n
+}
+
+/// Evict the oldest unpinned clips until the encoded history fits `budget`. Pinned clips count
+/// toward the size but are never evicted; when they crowd the budget, unpinned clips keep a
+/// quarter of it on top of them, as long as the total stays under `ceiling`. The newest row stays.
+priv fn clip_trim_to_file_budget(mut h: ClipboardHistory, budget: u64, ceiling: u64) -> u64 {
+    let count = h.items.len()
+    if count <= 1 { return 0 }
+    let bound = clip_file_header_len()
+    for e in h.items {
+        bound += clip_row_len_bound(e)
+        if bound > budget { break }
+    }
+    if bound <= budget { return 0 }
+
+    let sizes: Vec<u64> = Vec.with_capacity(count)
+    let pinned = clip_file_header_len()
+    let total = pinned
+    for e in h.items {
+        let n = clip_row_len(e)
+        sizes.push(n)
+        total += n
+        if e.pinned { pinned += n }
+    }
+    let limit = std.num.min(std.num.max(budget, pinned + budget / 4), ceiling)
+
+    let cutoff = count
+    let evicted: u64 = 0
+    while cutoff > 1 && total > limit {
+        cutoff -= 1
+        if !h.items[cutoff].pinned {
+            total -= sizes[cutoff]
+            clip_queue_entry_files(mut h.evicted_image_paths, h.items[cutoff])
+            evicted += 1
+        }
+    }
+    if evicted == 0 { return 0 }
+    let kept = cutoff
+    for i: u64 in cutoff..count {
+        if h.items[i].pinned {
+            if kept != i { h.items.swap(kept, i) }
+            kept += 1
+        }
+    }
+    h.items.truncate(kept)
+    evicted
+}
+
+/// Trim `h` to the `clipboard.tsv` budget; returns how many clips were evicted.
+priv fn clip_enforce_file_budget(mut h: ClipboardHistory) -> u64 {
+    clip_trim_to_file_budget(mut h, CLIP_FILE_BUDGET_BYTES, CLIP_FILE_MAX_BYTES - CLIP_FILE_HEADROOM_BYTES)
+}
+
+/// True when `len` bytes of history can be written and read back.
+@budget(max_heap_allocs: 0)
+priv fn clip_file_fits(len: u64) -> bool {
+    len <= CLIP_FILE_MAX_BYTES
+}
+
+/// Read `clipboard.tsv` raw, with room for the encryption envelope.
+priv fn clip_read_file_bytes(path: str) -> BytesRead needs { std.sys.Fs } {
+    store_read_private_bytes_capped(path, CLIP_FILE_MAX_BYTES + CLIP_ENC_OVERHEAD)
+}

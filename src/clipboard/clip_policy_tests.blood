@@ -740,11 +740,10 @@ test "load_clipboard_history distinguishes missing from unreadable clipboard.tsv
             assert std.sys.Fs.exists(img_path)?
             assert std.sys.Fs.exists(lp_path)?
 
-            // File over STORE_PRIVATE_MAX_BYTES also sets read_failed and stays untouched.
+            // File over CLIP_FILE_MAX_BYTES also sets read_failed and stays untouched.
             std.sys.Fs.remove_tree(tsv_path)?
-            let oversized_len = STORE_PRIVATE_MAX_BYTES + 1
-            let oversized: Vec<u8> = Vec.filled(oversized_len, 'a')
-            std.sys.Fs.write(tsv_path, oversized)?
+            let oversized_len = CLIP_FILE_MAX_BYTES + 1
+            cfb_sparse_file(tsv_path, oversized_len)?
             st.clipboard = load_clipboard_history(home)
             assert st.clipboard.read_failed && !clip_sweep_allowed(st.clipboard)
             app_clip_apply_limits(mut st, host, 300)

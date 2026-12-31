@@ -230,7 +230,7 @@ priv fn clip_lock_after_rollback_failure(mut st: LauncherState, reason: str) nee
 }
 
 priv fn clip_validate_plain_tsv(bytes: [u8]) -> bool {
-    if bytes.len() > STORE_PRIVATE_MAX_BYTES { return false }
+    if !clip_file_fits(bytes.len()) { return false }
     (try std.text.from_utf8_slice(bytes)) is .Ok(_)
 }
 
@@ -248,7 +248,7 @@ priv fn clip_migrate_enable_disk(
         return .Err(clip_mig_err(msg))
     }
     let tsv_path = host_data_path(home, "clipboard.tsv")
-    let prev_tsv: Option<Vec<u8>> = match store_read_private_bytes_checked(tsv_path) {
+    let prev_tsv: Option<Vec<u8>> = match clip_read_file_bytes(tsv_path) {
         BytesRead.Data { bytes } => .Some(bytes)
         BytesRead.Missing => .None
         BytesRead.Failed => return .Err(clip_mig_err("Couldn't read clipboard.tsv; cannot enable encryption."))
@@ -364,7 +364,7 @@ priv fn clip_migrate_disable_disk(
         return .Err(clip_mig_err(msg))
     }
     let tsv_path = host_data_path(home, "clipboard.tsv")
-    let prev_tsv: Option<Vec<u8>> = match store_read_private_bytes_checked(tsv_path) {
+    let prev_tsv: Option<Vec<u8>> = match clip_read_file_bytes(tsv_path) {
         BytesRead.Data { bytes } => .Some(bytes)
         BytesRead.Missing => .None
         BytesRead.Failed => return .Err(clip_mig_err("Couldn't read clipboard.tsv; leaving encrypted files untouched."))

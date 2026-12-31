@@ -481,6 +481,9 @@ priv fn import_clipboard_plan(clips: Vec<MigrationClip>, base: ClipboardHistory,
     if added_pinned + added_unpinned > 0 {
         rc_sort_clips_newest_first(mut h.items)
         would_evict = ClipboardHistory.enforce_limits(mut h)
+    } else if pinned_existing > 0 {
+        would_evict = clip_enforce_file_budget(mut h)
+        clip_reconcile_paste_stack(mut h)
     }
 
     let warnings: Vec<str> = []
