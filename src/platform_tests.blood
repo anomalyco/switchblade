@@ -161,7 +161,7 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
         SystemAction.OpenTabs, SystemAction.OpenWindows, SystemAction.OpenStorage, SystemAction.OpenMenuItems, SystemAction.SaveCurrentPage, SystemAction.OpenSchedule,
         SystemAction.EjectAllDisks, SystemAction.KeepAwake, SystemAction.ToggleHiddenFiles,
         SystemAction.ShowDesktop, SystemAction.HideOtherApps, SystemAction.UnhideAllApps,
-        SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
+        SystemAction.QuitFrontmostApp, SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
         SystemAction.Confetti,
         SystemAction.JoinNextMeeting, SystemAction.CreateEvent,
     ] {
@@ -188,7 +188,7 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
                 SystemAction.StartScreenSaver, SystemAction.SleepDisplays, SystemAction.Confetti,
                 SystemAction.EjectAllDisks, SystemAction.KeepAwake, SystemAction.ToggleHiddenFiles,
                 SystemAction.ShowDesktop, SystemAction.HideOtherApps, SystemAction.UnhideAllApps,
-                SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
+                SystemAction.QuitFrontmostApp, SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
                 SystemAction.JoinNextMeeting, SystemAction.CreateEvent,
                 SystemAction.WindowLeftHalf, SystemAction.WindowRightHalf, SystemAction.WindowTopHalf, SystemAction.WindowBottomHalf, SystemAction.WindowFirstThird, SystemAction.WindowCenterThird, SystemAction.WindowLastThird, SystemAction.WindowFirstTwoThirds, SystemAction.WindowLastTwoThirds, SystemAction.WindowTopLeftQuarter, SystemAction.WindowTopRightQuarter, SystemAction.WindowBottomLeftQuarter, SystemAction.WindowBottomRightQuarter, SystemAction.WindowMaximize, SystemAction.WindowAlmostMaximize, SystemAction.WindowMaximizeWidth, SystemAction.WindowMaximizeHeight, SystemAction.WindowCenter, SystemAction.WindowReasonableSize, SystemAction.WindowRestore, SystemAction.WindowNextDisplay, SystemAction.WindowPreviousDisplay, SystemAction.WindowDisplayBelow, SystemAction.WindowMakeLarger, SystemAction.WindowMakeSmaller, SystemAction.WindowMoveUp, SystemAction.WindowMoveDown, SystemAction.WindowMoveLeft, SystemAction.WindowMoveRight, SystemAction.WindowCenterHalf, SystemAction.WindowFirstThreeFourths, SystemAction.WindowCenterThreeFourths, SystemAction.WindowLastThreeFourths, SystemAction.WindowTopCenterSixth, SystemAction.WindowMoveToLeftEdge, SystemAction.WindowMoveToRightEdge, SystemAction.WindowMoveToTopEdge, SystemAction.WindowMoveToBottomEdge, SystemAction.WindowToggleFullscreen,
             ] {
@@ -408,7 +408,7 @@ test "Linux built-in and loaded extensions exclude macOS-only packs and AppleScr
 test "macOS command and settings catalogs preserve every macOS feature unchanged" {
     let mac_cmds = builtin_commands_for(Platform.MacOS)
     let def_cmds = builtin_commands()
-    assert mac_cmds.len() == 126 && def_cmds.len() == 126
+    assert mac_cmds.len() == 127 && def_cmds.len() == 127
     let has_quit_all = for c in mac_cmds { if c.slug == CMD_SLUG_QUIT_ALL_APPS { break true } } else { false }
     let has_quit_other = for c in mac_cmds { if c.slug == CMD_SLUG_QUIT_ALL_OTHER_APPS { break true } } else { false }
     assert has_quit_all && has_quit_other
@@ -429,7 +429,7 @@ test "macOS command and settings catalogs preserve every macOS feature unchanged
         SystemAction.Restart, SystemAction.ShutDown, SystemAction.LogOut, SystemAction.Sleep,
         SystemAction.EjectAllDisks, SystemAction.ToggleMicMute, SystemAction.KeepAwake,
         SystemAction.ToggleHiddenFiles, SystemAction.ShowDesktop, SystemAction.HideOtherApps,
-        SystemAction.UnhideAllApps, SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
+        SystemAction.UnhideAllApps, SystemAction.QuitFrontmostApp, SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
         SystemAction.OpenTrash, SystemAction.OpenBluetooth, SystemAction.Confetti, SystemAction.OpenGif,
         SystemAction.JoinNextMeeting, SystemAction.CreateEvent,
     ] {
@@ -506,7 +506,7 @@ test "Windows offers native session, app and window commands while omitting unsu
         SystemAction.SleepDisplays, SystemAction.StartScreenSaver,
         SystemAction.ToggleDarkMode, SystemAction.ShowDesktop,
         SystemAction.HideOtherApps, SystemAction.UnhideAllApps,
-        SystemAction.RestartFrontmostApp, SystemAction.EjectAllDisks,
+        SystemAction.QuitFrontmostApp, SystemAction.RestartFrontmostApp, SystemAction.EjectAllDisks,
     ] {
         assert has_cmd_action(cmds, act)
         let (prog, args) = cmd_program_for(act, p)

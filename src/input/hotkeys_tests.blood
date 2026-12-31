@@ -623,3 +623,35 @@ test "hotkey-opened Camera, Storage, SystemMonitor drill-in, Translate, and File
         }
     }
 }
+
+test "Quit Frontmost App global hotkey quits the live frontmost app without opening the launcher" {
+    provide { std.sys.Host, std.os.Libc, AppsSimStore, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.MacOS
+        st.visible = false
+        st.rt.synthetic_catalog = true
+        st.catalog.cat = alt_fixture_catalog()
+        st.catalog.cmds = builtin_commands_for(Platform.MacOS)
+        // Stale cached context must be overridden by the live frontmost snapshot.
+        st.chat.ctx = ContextAttachment.parse_wire("9\t10\tSlack\tcom.tinyspeck.slackmacgap\t\t\t0\n")
+        assert system_action_view(SystemAction.QuitFrontmostApp) is .None
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:quit_frontmost_app", 12, MOD_CTRL | MOD_ALT | MOD_CMD, "⌃⌥⌘Q")
+
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "9\t42\tSafari\tcom.apple.Safari\t\t\t0\n" }) } {
+            hk_fire_custom(mut st, mut vs, host, 0)
+            assert !st.visible && !st.panel.pending_show
+            assert st.overlay.toast == "Safari quit"
+            assert AppsSimControl.ops() == ["quit:/Applications/Safari.app"]
+        }
+
+        // Protected frontmost app (Finder) is a no-op and stays hidden.
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "9\t99\tFinder\tcom.apple.finder\t\t\t0\n" }) } {
+            hk_fire_custom(mut st, mut vs, host, 0)
+            assert !st.visible && !st.panel.pending_show
+            assert st.overlay.toast == "No frontmost app detected"
+            assert AppsSimControl.ops() == ["quit:/Applications/Safari.app"]
+        }
+    }
+}
