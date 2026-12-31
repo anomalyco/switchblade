@@ -554,7 +554,9 @@ priv fn app_run(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewSta
 
 priv fn app_next_wait_ms(st: LauncherState, vs: LauncherViewState) -> u64 needs { std.sys.Clock } {
     let has_toast = st.overlay.toast_until_ns > 0 && st.overlay.toast.len() > 0
-    app_wait_ms_for(st, WaitActivity { any_active: vs.any_active, has_toast }, now_epoch_s(), std.sys.Clock.now())
+    let wall_ns = std.sys.Clock.wall().ns
+    let activity = WaitActivity { any_active: vs.any_active, has_toast, wall_subsec_ms: wall_subsec_ms(wall_ns) }
+    app_wait_ms_for(st, activity, wall_ns / 1_000_000_000, std.sys.Clock.now())
 }
 
 /// Keep one owner of scan scheduling across the normal and resident dev loops.
