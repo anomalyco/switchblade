@@ -256,8 +256,10 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
     if st.query.len() > 0 || !(st.mode is ViewMode.Root) || !(st.scope is SearchScope.Root) || (st.input.active_arg is .Some) {
         st.live.strip_sel = Option<u64>.None
     }
-    let cnt = if app_mode_list_info(st) is .Some(info) { info.count } else { 0 }
-    if cnt == 0 { st.selected = 0; st.scroll_y = 0.0 } else if st.selected >= cnt { st.selected = cnt - 1 }
+    if app_mode_list_info(st) is .Some(info) && info.count > 0 {
+        if st.selected >= info.count { st.selected = info.count - 1 }
+        if st.mode is ViewMode.Root { st.scroll_y = info.viewport.clamp(st.scroll_y) }
+    } else { st.selected = 0; st.scroll_y = 0.0 }
     if st.mode is ViewMode.Tabs { st.live.tabs.selected = st.selected }
     else if st.mode is ViewMode.Windows { st.live.windows.selected = st.selected }
     app_dev_inspect_sync(mut st, now_s)
