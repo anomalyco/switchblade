@@ -5,7 +5,7 @@ namespace switchblade
 priv const CTL_CONFIG_USAGE: str = "usage: switchblade [ctl] config <list [--json] | get <key> [--json] | set <key> <value> | reset <key | --all>>"
 priv const CFG_LIST_MAX: u64 = 64
 priv const CFG_ITEM_MAX: u64 = 128
-priv const CFG_PASSWORD_HINT: str = "use 'switchblade ctl opencode-password' to set or clear the OpenCode server password"
+priv const CFG_PASSWORD_HINT: str = "use 'switchblade opencode-password' to set or clear the OpenCode server password"
 
 priv fn ctl_config_cli_help() -> str {
     "$CTL_CONFIG_USAGE
@@ -195,7 +195,7 @@ priv fn config_lookup_idx(raw: str) -> Result<u64, str> {
     }
     match config_find_idx(key) {
         .Some(i) => .Ok(i)
-        .None => .Err("unknown config key: $key (run 'switchblade ctl config list' to see valid keys)")
+        .None => .Err("unknown config key: $key (run 'switchblade config list' to see valid keys)")
     }
 }
 

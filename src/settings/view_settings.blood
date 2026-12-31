@@ -284,7 +284,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
             }
         }
         SettingRow.OpenCodePassword => view_emit_settings_drill(mut vs, cy, oc_password_state_label(s.opencode_password_set), is_sel, clip)
-        SettingRow.OpenCodeCliHint => view_emit_settings_value(mut vs, cy, "switchblade ctl opencode-url <url>", is_sel, clip)
+        SettingRow.OpenCodeCliHint => view_emit_settings_value(mut vs, cy, "switchblade opencode-url <url>", is_sel, clip)
         SettingRow.AiCommandsModel => view_emit_settings_drill(mut vs, cy, view_fit_text(s.ai_model_label, 280.0, TYPE_LABEL, 0), is_sel, clip)
         SettingRow.ScreenShare => view_emit_widget_switch(mut vs, cy, s.screen_share_private, clip)
         SettingRow.AutoUpdates => if s.update_off_reason.len() > 0 { view_emit_settings_value(mut vs, cy, "Off", is_sel, clip) } else { view_emit_widget_switch(mut vs, cy, s.auto_updates, clip) }

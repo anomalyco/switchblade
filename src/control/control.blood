@@ -435,28 +435,32 @@ priv fn ctl_dispatch_live(
         ControlOp.Screenshot => {
             let path = json_trimmed(req, "path")
             if path.len() == 0 { return ctl_err_json("path is required") }
-            let private_mode = st.mode is ViewMode.Clipboard || st.mode is ViewMode.Contacts || st.mode is ViewMode.Translate || st.mode is ViewMode.Scratchpad || st.mode is ViewMode.Snippets || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage
-            if st.redacts_private() && (private_mode || root_has_contact(st) || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st) || st.overlay.paste_deck.open || template_form_open(st) || script_output_open(st) || root_has_staged_create_event(st) || st.overlay.dev_inspect.open) {
+            let redact = st.redacts_private()
+            if redact && (ui_mode_redacts(st) || root_has_private_row(st) || st.overlay.paste_deck.open || template_form_open(st) || script_output_open(st) || root_has_staged_create_event(st) || st.overlay.dev_inspect.open) {
                 return ctl_err_json("privacy_gate: pass --allow-private or use --demo")
             }
-            let masked_root_clip = st.redacts_private() && (st.mode is ViewMode.Root || st.mode is ViewMode.Widgets)
+            let masked_root_clip = redact && (st.mode is ViewMode.Root || st.mode is ViewMode.Widgets)
             let saved_widgets: Vec<ActiveWidget> = if masked_root_clip { st.live.root_widgets.clone() } else { [] }
             if masked_root_clip {
                 for wi in 0..st.live.root_widgets.len() {
                     let wk = st.live.root_widgets[wi].kind
-                    if wk is WidgetKind.Clipboard || wk is WidgetKind.Schedule || wk is WidgetKind.OpenCode {
+                    if ui_widget_redacts(wk) {
                         st.live.root_widgets[wi].title = REDACTED_CLIP
                         st.live.root_widgets[wi].detail = REDACTED_CLIP
+                        st.live.root_widgets[wi].trail = ""
                         st.live.root_widgets[wi].icon_kind = ICON_SF_SYMBOL
                         st.live.root_widgets[wi].symbol = widget_kind_symbol(wk)
                     }
                 }
             }
+            let saved_toast = if redact && st.overlay.toast.len() > 0 { st.overlay.toast.clone() } else { "" }
+            if saved_toast.len() > 0 { st.overlay.toast = REDACTED_CLIP }
             host_weather_sync(host, mut st, now_ns)
             app_encode_frame(mut st, mut vs, now_ns)
             let snap = build_ui_snapshot(st, vs)
             let ok = host_render_screenshot(host, mut vs.buffers, mut vs.icons, mut vs.text, path)
             if masked_root_clip { st.live.root_widgets = saved_widgets }
+            if saved_toast.len() > 0 { st.overlay.toast = saved_toast }
             st.dirty = true
             if !ok {
                 ctl_err_json("failed to save screenshot: $path")

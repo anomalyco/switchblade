@@ -228,7 +228,7 @@ priv fn render_settings_oc_url_page(mut vs: LauncherViewState, ed: OcUrlEditor, 
     let icon_r = ui.Rect { x: cli_r.x + 8.0, y: cli_cy - ROW_ICON_SIZE * 0.5, w: ROW_ICON_SIZE, h: ROW_ICON_SIZE }
     view_emit_row_symbol_tile(mut vs, icon_r, RowSymbolTile { symbol: SettingRow.OpenCodeCliHint.symbol(), selected: cli_hov }, clip, LAYER_BASE)
     view_ink_text(mut vs, ui.Rect { x: icon_r.right() + 10.0, y: cli_cy - 10.5, w: 200.0, h: 21.0 }, clip, SettingRow.OpenCodeCliHint.title(), TYPE_ROW, 0, 0, if cli_hov { Ink.Title } else { Ink.Text }, if cli_hov { State.Selected } else { State.Rest })
-    view_ink_text(mut vs, ui.Rect { x: cli_r.right() - 12.0 - 290.0, y: cli_cy - 10.0, w: 290.0, h: 20.0 }, clip, "switchblade ctl opencode-url <url>", TYPE_LABEL, 0, 2, if cli_hov { Ink.Title } else { Ink.Quiet }, if cli_hov { State.Selected } else { State.Rest })
+    view_ink_text(mut vs, ui.Rect { x: cli_r.right() - 12.0 - 290.0, y: cli_cy - 10.0, w: 290.0, h: 20.0 }, clip, "switchblade opencode-url <url>", TYPE_LABEL, 0, 2, if cli_hov { Ink.Title } else { Ink.Quiet }, if cli_hov { State.Selected } else { State.Rest })
     let hints: Vec<FooterHint> = []
     if configured { hints.push(FooterHint { label: "Reset", keys: ["⌘", "R"] }) }
     hints.push(FooterHint { label: "Cancel", keys: ["⎋"] })

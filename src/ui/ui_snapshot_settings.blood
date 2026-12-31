@@ -49,7 +49,7 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.ExtensionsFolder => (UiRole.Row, EXTENSIONS_FOLDER_LABEL, Option<bool>.None),
         SettingRow.OpenCodeUrl => (UiRole.Row, snap.opencode_url_label.clone(), Option<bool>.None),
         SettingRow.OpenCodePassword => (UiRole.Row, oc_password_state_label(snap.opencode_password_set), Option<bool>.None),
-        SettingRow.OpenCodeCliHint => (UiRole.Row, "switchblade ctl opencode-url <url>", Option<bool>.None),
+        SettingRow.OpenCodeCliHint => (UiRole.Row, "switchblade opencode-url <url>", Option<bool>.None),
         SettingRow.AiCommandsModel => (UiRole.Row, snap.ai_model_label.clone(), Option<bool>.None),
         SettingRow.ScreenShare => (UiRole.Switch, "", Option<bool>.Some(snap.screen_share_private)),
         SettingRow.AutoUpdates => if snap.update_off_reason.len() > 0 {
@@ -88,7 +88,7 @@ priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool,
         }
         SettingsPage.OpenCodeUrl { editor } => {
             els.push(UiElement { ref_id: "settings:opencode-url:input", role: UiRole.SearchBox, label: "Server URL", subtitle: editor.note.clone(), value: editor.draft.clone(), rect: settings_page_input_rect() })
-            els.push(UiElement { ref_id: "setting:opencode_cli", role: UiRole.Button, label: SettingRow.OpenCodeCliHint.title(), value: "switchblade ctl opencode-url <url>", rect: settings_oc_url_cli_rect() })
+            els.push(UiElement { ref_id: "setting:opencode_cli", role: UiRole.Button, label: SettingRow.OpenCodeCliHint.title(), value: "switchblade opencode-url <url>", rect: settings_oc_url_cli_rect() })
         }
         SettingsPage.AiModel { editor } => {
             els.push(UiElement { ref_id: "settings:ai-model:input", role: UiRole.SearchBox, label: SettingRow.AiCommandsModel.title(), subtitle: editor.note.clone(), value: editor.draft.clone(), rect: settings_page_input_rect() })
