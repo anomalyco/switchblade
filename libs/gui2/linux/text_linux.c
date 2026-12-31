@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include "text_linux_atlas.h"
 #include "emoji_linux.h"
 #include <math.h>
@@ -100,6 +101,7 @@ struct Gui2LinuxText {
     uint8_t        *atlas;
     uint32_t        atlas_dim;
     uint32_t        pen_x, pen_y, shelf_h;
+    SbAtlasDirty    upload;
     bool            dirty;
     bool            reset_pending;
     hb_buffer_t    *hb_buf;
@@ -210,14 +212,40 @@ Gui2LinuxText *gui2_linux_text_create(void) {
     return t;
 }
 
+// The GPU copy keeps stale texels until each reused slot is uploaded with its gutter.
 static void text_atlas_reset(Gui2LinuxText *t) {
-    if (t->atlas && t->atlas_dim > 0u) memset(t->atlas, 0, (size_t)t->atlas_dim * t->atlas_dim);
+    if (t->atlas && t->atlas_dim > 0u) {
+        memset(t->atlas, 0, (size_t)t->atlas_dim * sb_atlas_used_rows(t->pen_y, t->shelf_h, t->atlas_dim));
+    }
+    t->upload.count = 0u;
     memset(t->glyphs, 0, sizeof(t->glyphs));
     t->pen_x = 1u;
     t->pen_y = 1u;
     t->shelf_h = 0u;
     t->dirty = true;
     t->reset_pending = false;
+}
+
+static bool text_atlas_reserve(Gui2LinuxText *t, uint32_t gw, uint32_t gh, uint32_t *px, uint32_t *py, uint32_t *sh) {
+    bool grew = false, full = false;
+    bool ok = sb_r8_atlas_reserve(&t->atlas, &t->atlas_dim, GUI2_LINUX_GLYPH_ATLAS_DIM,
+                                  t->pen_x, t->pen_y, t->shelf_h, gw, gh, px, py, sh, &grew, &full);
+    if (grew) t->dirty = true;
+    // Defer full-atlas clear to the next frame start so glyphs already emitted keep valid UVs.
+    if (full) t->reset_pending = true;
+    return ok;
+}
+
+static void text_atlas_commit(Gui2LinuxText *t, uint32_t px, uint32_t py, uint32_t sh,
+                              uint32_t gw, uint32_t gh, const uint8_t *src, size_t pitch) {
+    for (uint32_t r = 0; r < gh; r++) {
+        memcpy(t->atlas + (size_t)(py + r) * t->atlas_dim + px, src + (size_t)r * pitch, gw);
+    }
+    t->pen_x = px + gw + 2u;
+    t->pen_y = py;
+    t->shelf_h = gh > sh ? gh : sh;
+    t->dirty = true;
+    sb_atlas_dirty_add(&t->upload, px, py, gw, gh);
 }
 
 void gui2_linux_text_destroy(Gui2LinuxText *t) {
@@ -369,22 +397,11 @@ static GlyphEntry *raster_builtin_glyph(Gui2LinuxText *t, FontSlot *fs, uint32_t
             uint32_t gw = (uint32_t)fmaxf(6.0f, sb_text_builtin_symbol_advance(cp, em_px));
             uint32_t gh = (uint32_t)fmaxf(6.0f, roundf(em_px * 0.90f));
             uint32_t px = 0, py = 0, sh = 0;
-            bool grew = false, full = false;
-            if (!sb_r8_atlas_reserve(&t->atlas, &t->atlas_dim, GUI2_LINUX_GLYPH_ATLAS_DIM,
-                                     t->pen_x, t->pen_y, t->shelf_h, gw, gh, &px, &py, &sh, &grew, &full)) {
-                if (grew) t->dirty = true;
-                if (full) t->reset_pending = true;
-                return NULL;
-            }
-            if (grew) t->dirty = true;
+            if (!text_atlas_reserve(t, gw, gh, &px, &py, &sh)) return NULL;
             uint8_t *tmp = (uint8_t *)calloc((size_t)gw * gh, 1);
             if (!tmp) return NULL;
             bool ok = sb_text_raster_builtin_symbol(cp, gw, gh, tmp);
-            if (ok) {
-                for (uint32_t r = 0; r < gh; r++) {
-                    memcpy(t->atlas + (size_t)(py + r) * t->atlas_dim + px, tmp + (size_t)r * gw, gw);
-                }
-            }
+            if (ok) text_atlas_commit(t, px, py, sh, gw, gh, tmp, gw);
             free(tmp);
             if (!ok) return NULL;
             GlyphEntry *e = &t->glyphs[ix];
@@ -395,9 +412,6 @@ static GlyphEntry *raster_builtin_glyph(Gui2LinuxText *t, FontSlot *fs, uint32_t
             // Vertically center on the font's cap-height (matching keycap centering).
             float mid = (fs->cap_px > 0.0f ? fs->cap_px : (fs->ascent_px - fs->descent_px)) * 0.5f;
             e->bearing_y = (int16_t)lroundf(mid + (float)gh * 0.5f);
-            t->pen_x = px + gw + 2u; t->pen_y = py;
-            t->shelf_h = gh > sh ? gh : sh;
-            t->dirty = true;
             return e;
         }
     }
@@ -423,25 +437,16 @@ static GlyphEntry *raster_glyph(Gui2LinuxText *t, FontSlot *fs, uint32_t gid, ui
                     return NULL;
                 }
                 uint32_t px = 0, py = 0, sh = 0;
-                bool grew = false, full = false;
-                if (!sb_r8_atlas_reserve(&t->atlas, &t->atlas_dim, GUI2_LINUX_GLYPH_ATLAS_DIM,
-                                         t->pen_x, t->pen_y, t->shelf_h, gw, gh, &px, &py, &sh, &grew, &full)) {
+                if (!text_atlas_reserve(t, gw, gh, &px, &py, &sh)) {
                     free(r8);
-                    if (grew) t->dirty = true;
-                    if (full) t->reset_pending = true;
                     return NULL;
                 }
-                for (uint32_t r = 0; r < gh; r++) {
-                    memcpy(t->atlas + (size_t)(py + r) * t->atlas_dim + px, r8 + (size_t)r * gw, gw);
-                }
+                text_atlas_commit(t, px, py, sh, gw, gh, r8, gw);
                 free(r8);
                 GlyphEntry *e = &t->glyphs[ix];
                 *e = (GlyphEntry){ .key = key, .u0 = (uint16_t)px, .v0 = (uint16_t)py,
                                    .w = (uint16_t)gw, .h = (uint16_t)gh,
                                    .bearing_x = bx, .bearing_y = by, .used = true };
-                t->pen_x = px + gw + 2u; t->pen_y = py;
-                t->shelf_h = gh > sh ? gh : sh;
-                t->dirty = true;
                 return e;
             }
             FT_Vector delta = { (FT_Pos)(subbin * 16), 0 };
@@ -462,28 +467,14 @@ static GlyphEntry *raster_glyph(Gui2LinuxText *t, FontSlot *fs, uint32_t gid, ui
                 return e;
             }
             uint32_t px = 0, py = 0, sh = 0;
-            bool grew = false, full = false;
-            if (!sb_r8_atlas_reserve(&t->atlas, &t->atlas_dim, GUI2_LINUX_GLYPH_ATLAS_DIM,
-                                     t->pen_x, t->pen_y, t->shelf_h, gw, gh, &px, &py, &sh, &grew, &full)) {
-                if (grew) t->dirty = true;
-                // Defer full-atlas clear to the next frame start so glyphs already emitted keep valid UVs.
-                if (full) t->reset_pending = true;
-                return NULL;
-            }
+            if (!text_atlas_reserve(t, gw, gh, &px, &py, &sh)) return NULL;
             e->key = key; e->used = true;
             e->w = (uint16_t)gw; e->h = (uint16_t)gh;
             e->bearing_x = (int16_t)fs->ft_face->glyph->bitmap_left;
             e->bearing_y = (int16_t)fs->ft_face->glyph->bitmap_top;
             e->u0 = (uint16_t)px;
             e->v0 = (uint16_t)py;
-            for (uint32_t r = 0; r < gh; r++) {
-                memcpy(t->atlas + (size_t)(py + r) * t->atlas_dim + px,
-                       bm->buffer + (size_t)r * (size_t)bm->pitch, gw);
-            }
-            t->pen_x = px + gw + 2u;
-            t->pen_y = py;
-            t->shelf_h = gh > sh ? gh : sh;
-            t->dirty = true;
+            text_atlas_commit(t, px, py, sh, gw, gh, bm->buffer, (size_t)bm->pitch);
             return e;
         }
     }
@@ -783,4 +774,10 @@ const uint8_t *gui2_linux_text_atlas_pixels(const Gui2LinuxText *t) {
 
 uint32_t sb_text_atlas_dim(const Gui2LinuxText *t) {
     return t ? t->atlas_dim : 0u;
+}
+
+uint32_t sb_text_atlas_take_dirty(Gui2LinuxText *t, bool full, SbAtlasRect out[SB_ATLAS_DIRTY_MAX]) {
+    if (!t || !t->atlas) return 0u;
+    return sb_atlas_dirty_take(&t->upload, full, t->atlas_dim,
+                               sb_atlas_used_rows(t->pen_y, t->shelf_h, t->atlas_dim), out);
 }

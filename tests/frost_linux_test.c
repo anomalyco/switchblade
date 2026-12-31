@@ -305,6 +305,8 @@ static void test_panel_backing_corners_1x(void) {
     gui2_linux_gpu_destroy(g);
 }
 
+#include "atlas_wgpu_test_cases.h"
+
 int main(void) {
     Gui2LinuxSurfaceDesc hd = { .kind = GUI2_LINUX_SURFACE_HEADLESS };
     Gui2LinuxGpu *g = gui2_linux_gpu_create(&hd, PANEL_W, PANEL_H, (float)SCALE, true);
@@ -322,6 +324,7 @@ int main(void) {
     free(bgra);
     gui2_linux_gpu_destroy(g);
     test_panel_backing_corners_1x();
+    test_atlas_partial_upload();
     printf("frost_linux_test: ok\n");
     return 0;
 }

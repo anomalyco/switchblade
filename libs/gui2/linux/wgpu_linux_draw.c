@@ -318,6 +318,34 @@ static QuadInst sb_wgpu_make_panel_backing(uint32_t width_pt, uint32_t height_pt
     return q;
 }
 
+// Upload dirty atlas rectangles, clipped to the overlap of the CPU atlas and the GPU texture.
+// Each call costs wgpu a staging buffer of just that rectangle.
+static void upload_atlas_dirty(WGPUQueue queue, WGPUTexture tex, const uint8_t *pixels,
+                               uint32_t src_w, uint32_t lim_w, uint32_t lim_h, uint32_t bpp,
+                               const SbAtlasRect *rects, uint32_t count) {
+    if (!tex || !pixels) return;
+    for (uint32_t i = 0; i < count; i++) {
+        SbAtlasRect r = rects[i];
+        if (r.x1 > lim_w) r.x1 = lim_w;
+        if (r.y1 > lim_h) r.y1 = lim_h;
+        if (r.x0 >= r.x1 || r.y0 >= r.y1) continue;
+        uint32_t w = r.x1 - r.x0, h = r.y1 - r.y0;
+        if (r.x0 == 0u && r.y0 == 0u) {
+            upload_atlas_rect(queue, tex, pixels, src_w, w, h, bpp);
+            continue;
+        }
+        WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        dst.texture = tex;
+        dst.origin = (WGPUOrigin3D){ r.x0, r.y0, 0 };
+        WGPUTexelCopyBufferLayout lay = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        lay.bytesPerRow = src_w * bpp;
+        lay.rowsPerImage = h;
+        WGPUExtent3D ext = { w, h, 1 };
+        size_t data_sz = (size_t)lay.bytesPerRow * (h - 1u) + (size_t)w * bpp;
+        wgpuQueueWriteTexture(queue, &dst, pixels + ((size_t)r.y0 * src_w + r.x0) * bpp, data_sz, &lay, &ext);
+    }
+}
+
 uint64_t gui2_linux_gpu_render(
     Gui2LinuxGpu *g,
     const QuadInst *quads, uint32_t quad_count,
@@ -431,25 +459,20 @@ uint64_t gui2_linux_gpu_render(
     }
 
     uint32_t clip_n = frame_clips;
-    bool glyph_dirty = false, icon_dirty = false;
     uint32_t base_i_count = 0, ov_i_start = 0, ov_i_count = 0;
     if (icon_count > 0u && icons) {
         if (!g->icon) g->icon = gui2_linux_icon_create();
         if (g->icon) {
-            base_i_count = gui2_linux_icon_shape_runs(g->icon, icons, icon_count, text_bytes, text_len, false, g->scale, g->icon_scratch, 0, MAX_ICONS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, &icon_dirty);
-            bool icon_dirty2 = false;
+            base_i_count = gui2_linux_icon_shape_runs(g->icon, icons, icon_count, text_bytes, text_len, false, g->scale, g->icon_scratch, 0, MAX_ICONS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, NULL);
             ov_i_start = base_i_count;
-            ov_i_count = gui2_linux_icon_shape_runs(g->icon, icons, icon_count, text_bytes, text_len, true, g->scale, g->icon_scratch, ov_i_start, MAX_ICONS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, &icon_dirty2);
-            icon_dirty = icon_dirty || icon_dirty2;
+            ov_i_count = gui2_linux_icon_shape_runs(g->icon, icons, icon_count, text_bytes, text_len, true, g->scale, g->icon_scratch, ov_i_start, MAX_ICONS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, NULL);
         }
     }
 
-    uint32_t base_g_count = gui2_linux_text_shape_runs(g->text, runs, run_count, text_bytes, text_len, false, g->scale, g->glyph_scratch, 0, MAX_GLYPHS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, &glyph_dirty);
+    uint32_t base_g_count = gui2_linux_text_shape_runs(g->text, runs, run_count, text_bytes, text_len, false, g->scale, g->glyph_scratch, 0, MAX_GLYPHS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, NULL);
     uint32_t base_g_dim = sb_text_atlas_dim(g->text);
-    bool glyph_dirty2 = false;
     uint32_t ov_g_start = base_g_count;
-    uint32_t ov_g_count = gui2_linux_text_shape_runs(g->text, runs, run_count, text_bytes, text_len, true, g->scale, g->glyph_scratch, ov_g_start, MAX_GLYPHS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, &glyph_dirty2);
-    glyph_dirty = glyph_dirty || glyph_dirty2;
+    uint32_t ov_g_count = gui2_linux_text_shape_runs(g->text, runs, run_count, text_bytes, text_len, true, g->scale, g->glyph_scratch, ov_g_start, MAX_GLYPHS, g->clip_scratch, &clip_n, MAX_CLIPS, frame_clips, NULL);
     uint32_t g_dim = sb_text_atlas_dim(g->text);
     if (base_g_dim > 0u && g_dim != base_g_dim) {
         float r = (float)base_g_dim / (float)g_dim;
@@ -463,6 +486,9 @@ uint64_t gui2_linux_gpu_render(
     if (g->icon) sb_icon_atlas_size(g->icon, &cpu_iw, &cpu_ih);
     uint32_t need_iw = g->icon_tex_w, need_ih = g->icon_tex_h;
     if (total_i > 0u && cpu_iw > 0u && cpu_ih > 0u) {
+        // Follow a CPU atlas that shrank after a reset or compaction.
+        if (need_iw > cpu_iw) need_iw = cpu_iw;
+        if (need_ih > cpu_ih) need_ih = cpu_ih;
         uint32_t max_x = 0u, max_y = 0u;
         for (uint32_t i = 0; i < total_i; i++) {
             float u1 = ((float)g->icon_scratch[i].uv_pos[0] + (float)g->icon_scratch[i].uv_size[0]) * (float)GUI2_LINUX_ICON_ATLAS_DIM;
@@ -478,19 +504,24 @@ uint64_t gui2_linux_gpu_render(
         if (h > need_ih) need_ih = h;
     }
 
+    // Only changed rectangles are uploaded; a new texture gets every populated row. Rectangles
+    // outside a smaller texture are dropped, since reaching them later creates a new texture.
     bool glyph_new = false, icon_new = false;
-    if (!sb_wgpu_ensure_atlases(g, g_dim, need_iw, need_ih, &glyph_new, &icon_new)) return 0;
-
-    if (g_dim > 0u && (glyph_dirty || glyph_new)) {
-        upload_atlas_rect(g->queue, g->glyph_tex, gui2_linux_text_atlas_pixels(g->text), g_dim, g_dim, g_dim, 1u);
+    if (!sb_wgpu_ensure_atlases(g, g_dim, need_iw, need_ih, &glyph_new, &icon_new)) {
+        g->icon_upload_pending = true; // a texture may have been replaced without being filled
+        return 0;
     }
-    if (icon_dirty) g->icon_upload_pending = true;
-    if (g->icon && cpu_iw > 0u && cpu_ih > 0u && g->icon_tex_w > 1u && (g->icon_upload_pending || icon_new)) {
+    bool refill = g->icon_upload_pending;
+    g->icon_upload_pending = false;
+
+    SbAtlasRect up[SB_ATLAS_DIRTY_MAX];
+    uint32_t up_n = sb_text_atlas_take_dirty(g->text, glyph_new || refill, up);
+    upload_atlas_dirty(g->queue, g->glyph_tex, gui2_linux_text_atlas_pixels(g->text), g_dim, g_dim, g_dim, 1u, up, up_n);
+    if (g->icon && cpu_iw > 0u && cpu_ih > 0u && g->icon_tex_w > 1u) {
         uint32_t up_w = g->icon_tex_w < cpu_iw ? g->icon_tex_w : cpu_iw;
         uint32_t up_h = g->icon_tex_h < cpu_ih ? g->icon_tex_h : cpu_ih;
-        upload_atlas_rect(g->queue, g->icon_tex, gui2_linux_icon_atlas_pixels(g->icon),
-                          cpu_iw, up_w, up_h, 4u);
-        g->icon_upload_pending = false;
+        up_n = sb_icon_atlas_take_dirty(g->icon, icon_new || refill, up);
+        upload_atlas_dirty(g->queue, g->icon_tex, gui2_linux_icon_atlas_pixels(g->icon), cpu_iw, up_w, up_h, 4u, up, up_n);
     }
     if (total_i > 0u && (g->icon_tex_w < GUI2_LINUX_ICON_ATLAS_DIM || g->icon_tex_h < GUI2_LINUX_ICON_ATLAS_DIM)) {
         sb_atlas_rescale_uvs(g->icon_scratch, 0u, total_i,

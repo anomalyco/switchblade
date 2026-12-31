@@ -376,6 +376,7 @@ void gui2_linux_gpu_release_hidden(Gui2LinuxGpu *g) {
     }
     release_target_resources(g, true);
     release_atlas_resources(g, true);
+    sb_icon_atlas_trim(g->icon);
     sb_wgpu_release_hidden_images(g);
     if (g->device) wgpuDevicePoll(g->device, true, NULL);
 }
