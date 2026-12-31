@@ -44,6 +44,7 @@ static inline uint32_t ui_win_sanitize_caller_face(uint32_t face) {
 // QuadInst.flags, ImageInst.flags, TriInst.meta[1], and StrokeInst.meta[2] overlay bit.
 #define UI_FLAG_OVERLAY      4u
 #define UI_ATLAS_DIM         2048u
+#define UI_ATLAS_INIT_H      256u
 #ifndef UI_NO_CLIP
 #define UI_NO_CLIP           0xFFFFFFFFu
 #endif
@@ -118,7 +119,7 @@ static inline float ui_win_srgb_to_lin(uint8_t c) {
 }
 
 // -----------------------------------------------------------------------------
-// DirectWrite R8 2048x2048 grayscale 1x1 subpixel glyph atlas (text_win.c)
+// DirectWrite R8 2048xH (256..2048, grow-on-demand) grayscale 1x1 subpixel glyph atlas (text_win.c)
 // -----------------------------------------------------------------------------
 typedef struct UiText UiText;
 
@@ -131,6 +132,8 @@ bool           ui_text_has_icon_face(const UiText *t);
 bool           ui_text_has_icon_glyph(const UiText *t, uint32_t codepoint);
 // Returns DWRITE_FONT_STYLE (0 normal, 1 oblique, 2 italic) for a registered slot, or UINT32_MAX if unset.
 uint32_t       ui_text_face_style(const UiText *t, uint32_t face);
+// When start > 0, out[0..start) must hold earlier GlyphInsts emitted in the same frame so
+// mid-frame atlas height growth can rescale their vertical UVs in place.
 uint32_t       ui_text_shape(
     UiText *t,
     const TextRun *runs, uint32_t run_count,
@@ -149,11 +152,13 @@ uint32_t       ui_text_shape_band(
 );
 bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
 const uint8_t *ui_text_atlas(const UiText *t);
+// Returns the current shared height (in [UI_ATLAS_INIT_H, UI_ATLAS_DIM]) of the R8 and RGBA8 atlases.
+uint32_t       ui_text_atlas_height(const UiText *t);
 // Forces the entire atlas dirty (e.g., after D3D12 device-removed recovery rebuilds the GPU atlas).
 void           ui_text_mark_all_dirty(UiText *t);
 // Restores a dirty row span [y0, y1) when an atlas upload command list aborts before submission.
 void           ui_text_mark_dirty_range(UiText *t, uint32_t y0, uint32_t y1);
-// Enables or disables the lazily allocated 2048x2048 RGBA8 ClearType 3x1 companion atlas.
+// Enables or disables the lazily allocated 2048xH RGBA8 ClearType 3x1 companion atlas.
 // Toggling invalidates cached glyphs so no entry is left with an empty companion slot.
 void           ui_text_set_cleartype(UiText *t, bool enabled);
 // Returns the RGBA8 companion atlas, or NULL (0 bytes allocated) until ClearType is enabled and

@@ -615,6 +615,7 @@ typedef struct WinShell {
     bool              custom_headless;
     bool              prefer_warp;
     bool              hidden;
+    bool              hidden_trim_pending;
     bool              has_presented;
     bool              cloaked;
     bool              cloak_disabled_transitions;
@@ -2222,8 +2223,11 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                         s->nc_hover = 0;
                         s->nc_pressed = 0;
                         s->nc_mouse_tracked = false;
-                    } else if (s->cloaked && s->has_presented) {
-                        set_shell_cloaked(s, false);
+                    } else {
+                        s->hidden_trim_pending = false;
+                        if (s->cloaked && s->has_presented) {
+                            set_shell_cloaked(s, false);
+                        }
                     }
                 }
             }
@@ -4455,6 +4459,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
         // to true before calling blood_ui_set_visible(1) and therefore reveal immediately.
         if (s->is_panel) s->has_presented = false;
         if (s->cloaked) set_shell_cloaked(s, false);
+        s->hidden_trim_pending = false;
         if (s->gpu && !s->in_present) ui_gpu_trim(s->gpu);
         return 1uLL;
     }
@@ -4462,6 +4467,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     bool was_hidden = s->hidden;
     bool non_act = win_shell_non_activating(s);
     s->hidden = false;
+    s->hidden_trim_pending = false;
     if (was_hidden && !s->has_presented) set_shell_cloaked(s, true);
     else if (s->cloaked && s->has_presented) set_shell_cloaked(s, false);
     HWND show_hwnd = s->hwnd;
@@ -4696,6 +4702,13 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
     bool frame_ready_woke = false;
     bool sibling_pending = empty && !explicit_wake && any_live_inbox_pending();
     if (empty && !explicit_wake && !sibling_pending && !ui_shell_core_is_closing(&s->core)) {
+        // Trim once after a frame presented while hidden (e.g. start_hidden frame 0) only after
+        // returning to an idle poll, so a pre-show present followed by blood_ui_set_visible(1)
+        // clears hidden_trim_pending without dropping its targets.
+        if (s->hidden_trim_pending && !s->in_present) {
+            s->hidden_trim_pending = false;
+            if (s->hidden && s->gpu) ui_gpu_trim(s->gpu);
+        }
         // Honor longer idle waits (e.g. 10 s / 60 s while hidden) instead of waking every 2 s;
         // hotkeys, messages, cross-thread events and close all signal MsgWaitForMultipleObjectsEx.
         DWORD timeout = wait_ms > 60000uLL ? 60000u : (DWORD)wait_ms;
@@ -6093,6 +6106,7 @@ uint64_t blood_ui_present_frame(
         bool reveal_ready = false;
         if (us > 0uLL) {
             s->reveal_fail_count = 0u;
+            if (s->hidden) s->hidden_trim_pending = true;
             if (caller_non_empty) {
                 s->has_presented = true;
                 reveal_ready = true;
