@@ -482,6 +482,10 @@ priv fn host_read_glass(host: HostHandle, fallback: GlassConfig) -> GlassConfig 
     Panel.read_glass(host, fallback)
 }
 
+priv fn host_read_glass_preset_name(host: HostHandle) -> str needs { Panel } {
+    Panel.read_glass_preset_name(host)
+}
+
 priv fn host_toggle_knobs(host: HostHandle, mode: u64) -> bool needs { Panel } {
     Panel.toggle_knobs(host, mode)
 }

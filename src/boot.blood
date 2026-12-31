@@ -263,13 +263,24 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let system_dark = offscreen || host_system_is_dark()
     glass_slots.theme = overrides.appearance.theme(system_dark)
     let glass = load_glass_config(home, options.glass_preset, mut glass_slots, offscreen)
+    if glass_slots.presets_read_failed {
+        app_log(mut boot_logs, "switchblade: could not read glass presets; leaving files untouched")
+    } else if !offscreen && glass_slots.migrated_legacy {
+        if save_glass_presets(home, glass_slots) {
+            glass_slots.has_presets_file = true
+            glass_slots.migrated_legacy = false
+        }
+    }
     if glass_slots.config_read_failed {
         app_log(mut boot_logs, "switchblade: could not read glass.tsv; leaving file untouched")
     }
-    if !offscreen && glass.preset is GlassPreset.Custom && !GlassSlots.has_slot(glass_slots, 1) && !GlassSlots.slot_read_failed(glass_slots, 1) && !glass_slots.config_read_failed {
-        glass = GlassSlots.put_slot(mut glass_slots, 1, glass)
-        let _ = save_glass_slot(home, glass_slots, 1, glass)
+    if !offscreen && glass.preset is GlassPreset.Custom && !glass_slots.has_presets_file && glass_slots.presets.is_empty() && !glass_slots.presets_read_failed && !glass_slots.config_read_failed {
+        glass = glass_slots_put_legacy(mut glass_slots, 1, glass)
+        if save_glass_presets(home, glass_slots) { glass_slots.has_presets_file = true }
         let _ = save_glass_config(home, glass_slots, glass)
+    }
+    if glass.preset is GlassPreset.Saved { id } && GlassSlots.has_id(glass_slots, id.to_u64()) {
+        glass_slots.editing_id = id.to_u64()
     }
     let custom_theme = if offscreen {
         CustomTheme {}

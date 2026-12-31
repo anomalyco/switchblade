@@ -557,74 +557,12 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
     if vs.text_drag is .None { vs.text_click = .None }
 }
 
-/// Sync the active glass to the native window with `theme.toml` overrides applied, without mutating saved state.
-priv fn app_sync_glass(mut st: LauncherState, host: HostHandle) needs { Panel } {
-    st.panel.glass_backdrop_applied = host_sync_glass(host, st.panel.custom_theme.apply_glass(st.panel.glass), st.panel.glass_slots)
-}
-
-priv fn app_apply_glass_preset(mut st: LauncherState, host: HostHandle, g: GlassConfig) needs { AppServices } {
-    st.panel.glass = g
-    let _ = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
-    app_sync_glass(mut st, host)
-    app_clear_toast(mut st)
-    st.dirty = true
-}
-
-/// Bring the glass in line with the appearance after the setting or the system changed: a built-in
-/// preset takes its form in the new theme, and a Custom glass stays as it was saved. Nothing is
-/// written: `glass.tsv` names the preset, and a launch resolves it against the appearance again.
-priv fn app_sync_appearance(mut st: LauncherState, host: HostHandle) needs { Panel } {
-    let theme = st.overrides.appearance.theme(st.panel.system_dark)
-    if st.panel.glass_slots.theme == theme { return () }
-    st.panel.glass_slots.theme = theme
-    st.panel.glass = glass_refresh_builtin(st.panel.glass, theme)
-    app_sync_glass(mut st, host)
-    st.dirty = true
-}
-
-priv fn app_persist_glass_slot(mut st: LauncherState, host: HostHandle, slot_num: u64, now_ns: u64) needs { AppServices } {
-    let slot_ok = save_glass_slot(st.home, st.panel.glass_slots, slot_num, st.panel.glass)
-    let cfg_ok = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
-    app_sync_glass(mut st, host)
-    app_set_toast(mut st, if slot_ok && cfg_ok { "Saved to Custom $slot_num" } else { "Couldn't save Custom $slot_num" }, now_ns)
-}
-
 priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    match host_menu_event(ev) {
-        HostMenuEvent.GlassChanged => {
-            st.panel.glass = host_read_glass(host, st.panel.glass)
-            app_clear_toast(mut st)
-            st.dirty = true
-        }
-        HostMenuEvent.GlassSave => {
-            let cur = host_read_glass(host, st.panel.glass)
-            match GlassSlots.save_current(mut st.panel.glass_slots, cur) {
-                .Some((slot_num, tagged)) => {
-                    st.panel.glass = tagged
-                    app_persist_glass_slot(mut st, host, slot_num, now_ns)
-                }
-                .None => app_set_toast(mut st, "No free custom slots", now_ns)
-            }
-        }
-        HostMenuEvent.GlassCopy => {
-            st.panel.glass = host_read_glass(host, st.panel.glass)
-            let summary = GlassConfig.copy_summary(st.panel.glass)
-            app_copy_to_clipboard(mut st, host, summary, "Copied glass values", now_ns)
-        }
-        HostMenuEvent.GlassPreset => {
-            let pid = ev.b.to_u64()
-            match GlassSlots.select(st.panel.glass_slots, pid) {
-                .Some(g) => app_apply_glass_preset(mut st, host, g)
-                .None => {
-                    let slot_num = glass_custom_slot_num(glass_preset_from_id(pid))
-                    if slot_num >= 1 {
-                        let cur = host_read_glass(host, st.panel.glass)
-                        st.panel.glass = GlassSlots.put_slot(mut st.panel.glass_slots, slot_num, cur)
-                        app_persist_glass_slot(mut st, host, slot_num, now_ns)
-                    }
-                }
-            }
-        }
+    let menu = host_menu_event(ev)
+    match menu {
+        HostMenuEvent.GlassChanged | HostMenuEvent.GlassSave | HostMenuEvent.GlassCopy
+        | HostMenuEvent.GlassPreset | HostMenuEvent.GlassNew | HostMenuEvent.GlassRename
+        | HostMenuEvent.GlassDelete => app_handle_glass_menu(mut st, host, menu, ev.b, now_ns)
         HostMenuEvent.KnobsClosed => {
             st.panel.knobs_open = false
             st.dirty = true

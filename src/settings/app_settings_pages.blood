@@ -597,7 +597,7 @@ priv fn app_settings_click(mut st: LauncherState, mut vs: LauncherViewState, hos
         }
     }
     if row_i < rows.len() && rows[row_i] == SettingRow.Glass {
-        if hit_test_glass_chip(ry, px, py, GlassSlots.chips(st.panel.glass_slots)) is .Some(id) && GlassSlots.select(st.panel.glass_slots, id) is .Some(g) {
+        if hit_test_glass_chip(ry, px, py, GlassSlots.chips(st.panel.glass_slots), glass_preset_id(st.panel.glass.preset)) is .Some(id) && GlassSlots.select(st.panel.glass_slots, id) is .Some(g) {
             app_apply_glass_preset(mut st, host, g)
             host_haptic(host, HapticKind.Alignment)
             return ()

@@ -69,6 +69,8 @@ typedef struct SwitchbladeDesktop {
     void              *knobs_ctrl;
     bool               knobs_want_open;
     SwitchbladeGlassKnobs    knobs;
+    uint8_t           *knobs_presets_tsv;
+    size_t             knobs_presets_len;
 
     NSStatusItem      *status_item;
     id                 status_target;

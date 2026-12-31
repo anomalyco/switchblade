@@ -253,8 +253,11 @@ priv fn cfg_glass_preset_slug(p: GlassPreset) -> str {
     match p {
         GlassPreset.Mist => "mist", GlassPreset.Dusk => "dusk", GlassPreset.Obsidian => "obsidian",
         GlassPreset.Carbon => "carbon", GlassPreset.Solid => "solid",
-        GlassPreset.Custom1 => "custom1", GlassPreset.Custom2 => "custom2", GlassPreset.Custom3 => "custom3",
-        GlassPreset.Custom4 => "custom4", GlassPreset.Custom5 => "custom5", GlassPreset.Custom6 => "custom6",
+        GlassPreset.Saved { id } => if id.to_u64() >= GLASS_CUSTOM_ID_BASE && id.to_u64() < GLASS_CUSTOM_ID_BASE + GLASS_LEGACY_SLOTS {
+            "custom${id.to_u64() - GLASS_CUSTOM_ID_BASE + 1}"
+        } else {
+            "preset-$id"
+        },
         GlassPreset.Custom => "custom",
     }
 }

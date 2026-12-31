@@ -444,7 +444,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         ui_scale_factor: ui_scale_factor(scale_slug),
         glass_chips: GlassSlots.chips(st.panel.glass_slots),
         glass_id: glass_preset_id(st.panel.glass.preset),
-        glass: glass_preset_name(st.panel.glass.preset),
+        glass: st.panel.glass_slots.preset_name(st.panel.glass.preset),
         glass_backdrop: if st.platform.is_windows() { glass_backdrop_name(st.panel.glass.backdrop) } else { "" },
         knobs_open: st.panel.knobs_open,
         summon_hotkey: summon_hotkey_settings_label(st),

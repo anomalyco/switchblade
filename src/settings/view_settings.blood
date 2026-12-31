@@ -173,6 +173,27 @@ priv fn settings_included_folders_label(n: u64) -> str {
 /// Glass theme chips: 16 pt discs 8 pt apart, aligned with the accent swatches. Each is a theme's
 /// background tint wearing its own rim; the active one wears the accent row's ring.
 priv const GLASS_CHIP_GAP: f32 = 8.0
+/// Maximum chips drawn inline on the Settings > Glass row so many saved presets never collide with
+/// the row title (all presets remain reachable via stepping and Glass Studio).
+priv const GLASS_CHIP_VISIBLE_MAX: u64 = 11
+
+priv fn glass_visible_chips(chips: Vec<GlassChip>, active_id: u64) -> Vec<GlassChip> {
+    if chips.len() <= GLASS_CHIP_VISIBLE_MAX { return chips.clone() }
+    let out: Vec<GlassChip> = []
+    let active_idx: Option<u64> = .None
+    for i in 0..chips.len() {
+        if chips[i].id == active_id { active_idx = .Some(i); break () }
+    }
+    let keep = GLASS_CHIP_VISIBLE_MAX
+    let include_tail = match active_idx {
+        .Some(idx) => idx >= keep,
+        .None => false,
+    }
+    let prefix = if include_tail { keep - 1 } else { keep }
+    for i in 0..prefix { out.push(chips[i]) }
+    if include_tail && active_idx is .Some(idx) { out.push(chips[idx]) }
+    out
+}
 
 /// Chip `i` of `n` in the row at `ry`.
 @budget(max_heap_allocs: 0)
@@ -182,10 +203,11 @@ priv fn glass_chip_rect(ry: f32, i: u64, n: u64) -> ui.Rect {
 }
 
 /// The preset ID of the theme chip (with half the gap as slop) under (`px`, `py`) in the row at `ry`.
-priv fn hit_test_glass_chip(ry: f32, px: f32, py: f32, chips: Vec<GlassChip>) -> Option<u64> {
+priv fn hit_test_glass_chip(ry: f32, px: f32, py: f32, chips: Vec<GlassChip>, active_id: u64) -> Option<u64> {
+    let vis = glass_visible_chips(chips, active_id)
     let hit: Option<u64> = Option<u64>.None
-    for i: u64 in 0..chips.len() {
-        if hit_test_rect(glass_chip_rect(ry, i, chips.len()), GLASS_CHIP_GAP * 0.5, px, py) { hit = Option<u64>.Some(chips[i].id) }
+    for i: u64 in 0..vis.len() {
+        if hit_test_rect(glass_chip_rect(ry, i, vis.len()), GLASS_CHIP_GAP * 0.5, px, py) { hit = Option<u64>.Some(vis[i].id) }
     }
     hit
 }
@@ -195,11 +217,12 @@ priv fn glass_chip_color(rgb: u32, alpha: f32) -> ui.Color {
     color_from_srgb_u8(((rgb >> 16) & 255).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8(), alpha)
 }
 
-/// The Glass row's control: the active theme's name, then every theme as a chip to click.
+/// The Glass row's control: the active theme's name, then visible theme chips to click.
 priv fn view_emit_glass_chips(mut vs: LauncherViewState, ry: f32, s: SettingsSnapshot, is_sel: bool, clip: ui.Rect) {
-    let n = s.glass_chips.len()
+    let vis = glass_visible_chips(s.glass_chips, s.glass_id)
+    let n = vis.len()
     for i: u64 in 0..n {
-        let chip = s.glass_chips[i]
+        let chip = vis[i]
         let r = glass_chip_rect(ry, i, n)
         // Show the same strip of light through each built-in. The more
         // opaque the preset, the less of that backdrop comes through.

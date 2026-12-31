@@ -152,6 +152,34 @@ uint64_t switchblade_mac_read_glass_knobs(uint64_t host, SwitchbladeGlassKnobs *
     return 1uLL;
 }
 
+uint64_t switchblade_mac_set_glass_presets(uint64_t host, const uint8_t *tsv, uint64_t tsv_len) {
+    if (tsv_len > 0 && !tsv) return 0;
+    if (tsv_len > 65536uLL) return 0;
+    NSData *copy = tsv_len > 0 ? [NSData dataWithBytes:tsv length:(NSUInteger)tsv_len] : [NSData data];
+    void (^apply)(void) = ^{
+        SwitchbladeDesktop *d = desktop_for(host);
+        if (!d) return;
+        uint8_t *buf = copy.length > 0 ? (uint8_t *)malloc(copy.length) : NULL;
+        if (copy.length > 0 && !buf) return;
+        if (buf) memcpy(buf, copy.bytes, copy.length);
+        free(d->knobs_presets_tsv);
+        d->knobs_presets_tsv = buf;
+        d->knobs_presets_len = copy.length;
+        if (!d->headless && d->knobs_ctrl) {
+            @autoreleasepool { gui2_knobs_sync_presets(d->knobs_ctrl, buf, copy.length); }
+        }
+    };
+    if ([NSThread isMainThread]) { if (!desktop_for(host)) return 0; apply(); }
+    else { dispatch_async(dispatch_get_main_queue(), apply); }
+    return 1uLL;
+}
+
+uint64_t switchblade_mac_read_glass_preset_name(uint64_t host, uint8_t *buf, uint64_t cap) {
+    SwitchbladeDesktop *d = desktop_for(host);
+    if (!d || !d->knobs_ctrl || !buf || cap == 0) return 0;
+    return gui2_knobs_take_pending_name(d->knobs_ctrl, buf, cap);
+}
+
 uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d) return 0;
@@ -161,6 +189,7 @@ uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) {
     @autoreleasepool {
         if (next && !d->knobs_ctrl) {
             d->knobs_ctrl = gui2_knobs_create(on_knobs_event, d);
+            gui2_knobs_sync_presets(d->knobs_ctrl, d->knobs_presets_tsv, d->knobs_presets_len);
             gui2_knobs_sync(d->knobs_ctrl, &d->knobs);
         }
         if (d->knobs_ctrl) {

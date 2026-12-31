@@ -64,6 +64,9 @@ priv const MENU_STATUS_JOIN_MEETING: i32 = 108
 priv const MENU_STATUS_KEEP_AWAKE_OFF: i32 = 109
 priv const MENU_STATUS_OPEN_SCHEDULE: i32 = 110
 priv const MENU_STATUS_DISMISS_MEETING: i32 = 111
+priv const MENU_GLASS_NEW: i32 = 112
+priv const MENU_GLASS_RENAME: i32 = 113
+priv const MENU_GLASS_DELETE: i32 = 114
 priv const MENU_COLOR_PICKED: i32 = 200
 priv const MENU_COLOR_CANCELLED: i32 = 201
 priv const MENU_SCHEDULE_READY: i32 = 302
@@ -137,7 +140,7 @@ pub fn host_event_zero() -> ui.HostEvent {
 
 @derive(Eq, Copy)
 pub enum HostMenuEvent {
-    GlassChanged, GlassSave, GlassCopy, GlassPreset, KnobsClosed,
+    GlassChanged, GlassSave, GlassCopy, GlassPreset, GlassNew, GlassRename, GlassDelete, KnobsClosed,
     StatusOpen, StatusSettings, ToggleMenuBar, StatusJoinMeeting, StatusKeepAwakeOff, StatusOpenSchedule, StatusDismissMeeting, ScheduleCreateDone,
     ColorPicked, ColorCancelled, ScheduleReady, ClipOcrReady,
     ScreenOcrReady, ScriptDone, UpdateReady, ControlReq,
@@ -145,9 +148,11 @@ pub enum HostMenuEvent {
     ContextReady, EmojiSemanticReady, PasteDispatched, PastePartial, HttpReady, FilesDropped, ScreenCaptureReady, RunningAppsChanged, SystemWake, Unknown,
 }
 
-priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 53] = [
+priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 56] = [
     (MENU_GLASS_CHANGED, HostMenuEvent.GlassChanged), (MENU_GLASS_SAVE, HostMenuEvent.GlassSave),
     (MENU_GLASS_COPY, HostMenuEvent.GlassCopy), (MENU_GLASS_PRESET, HostMenuEvent.GlassPreset),
+    (MENU_GLASS_NEW, HostMenuEvent.GlassNew), (MENU_GLASS_RENAME, HostMenuEvent.GlassRename),
+    (MENU_GLASS_DELETE, HostMenuEvent.GlassDelete),
     (MENU_KNOBS_CLOSED, HostMenuEvent.KnobsClosed), (MENU_STATUS_OPEN, HostMenuEvent.StatusOpen),
     (MENU_STATUS_SETTINGS, HostMenuEvent.StatusSettings), (MENU_TOGGLE_MENUBAR, HostMenuEvent.ToggleMenuBar),
     (MENU_STATUS_JOIN_MEETING, HostMenuEvent.StatusJoinMeeting),

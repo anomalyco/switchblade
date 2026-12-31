@@ -170,6 +170,10 @@ pub extern service DesktopHost {
     fn present_diag(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_present_diag"
     fn set_glass_knobs(host: u64, knobs: [SwitchbladeGlassKnobs]) -> u64 = "switchblade_mac_set_glass_knobs"
     fn read_glass_knobs(host: u64, mut knobs: [SwitchbladeGlassKnobs]) -> u64 = "switchblade_mac_read_glass_knobs"
+    /// Syncs the saved Glass Studio preset list (`<id>\t<name>\n` UTF-8 rows) to the native panel.
+    fn set_glass_presets(host: u64, tsv: [u8]) -> u64 = "switchblade_mac_set_glass_presets"
+    /// Consumes the pending UTF-8 preset name from the last Glass Studio New/Rename prompt; 0 if none.
+    fn read_glass_preset_name(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_read_glass_preset_name"
     fn toggle_knobs(host: u64, mode: u64) -> u64 = "switchblade_mac_toggle_knobs"
     /// Shows (1) or removes (0) Switchblade's monochrome template NSStatusItem in the macOS menu bar.
     fn set_menu_bar_visible(host: u64, visible: u64) -> u64 = "switchblade_mac_set_menu_bar_visible"
