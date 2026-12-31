@@ -52,6 +52,7 @@ pub struct DisplayRow {
     pub receipt: RankReceipt = RankReceipt {}
     pub app_idx: u32 = 0
     pub is_running: bool = false
+    pub can_run_as_admin: bool = false
     pub app_lifecycle: Option<AppLifecycleVerb> = .None
     /// Target Switchblade Settings row for `DisplayRowKind.Pane` deep links; `None` for OS panes.
     pub setting_row: Option<SettingRow> = .None
@@ -636,7 +637,8 @@ pub fn DisplayRow.is_quote_status(row: DisplayRow) -> bool {
 /// True when `row` is a plain Windows application row eligible for `Run as Administrator`.
 @budget(max_heap_allocs: 0)
 priv fn row_can_run_as_admin(row: DisplayRow, platform: Platform) -> bool {
-    platform.is_windows() && row.kind is DisplayRowKind.App && row.app_lifecycle is .None && is_win_runas_target(row.copy_text)
+    platform.is_windows() && row.kind is DisplayRowKind.App && row.app_lifecycle is .None
+        && (is_win_runas_target(row.copy_text) || (row.can_run_as_admin && is_win_appsfolder_runas_spec(row.copy_text)))
 }
 
 /// Whether ⌘P can pin `row`: an app, file or command Root can find again, not an answer or a live result.
