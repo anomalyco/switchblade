@@ -119,7 +119,7 @@ priv const CONFIG_SPECS: [ConfigSpec; 52] = [
     ConfigSpec { id: ConfigKey.GlassBackdrop, key: "glass.backdrop", kind: ConfigType.Enum, store: ConfigStoreKind.Glass, platform: "windows", desc: "Windows DWM system backdrop behind the panel." },
 
     ConfigSpec { id: ConfigKey.SearchFiles, key: "search.files", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "", desc: "Include files and folders in Root search." },
-    ConfigSpec { id: ConfigKey.SearchFileIncludeFolders, key: "search.file_include_folders", kind: ConfigType.List, store: ConfigStoreKind.Overrides, platform: "", desc: "Extra folders indexed for file search alongside home (absolute or ~/ paths, not disk roots; max 64)." },
+    ConfigSpec { id: ConfigKey.SearchFileIncludeFolders, key: "search.file_include_folders", kind: ConfigType.List, store: ConfigStoreKind.Overrides, platform: "", desc: "Extra folders indexed for file search alongside home (absolute or ~/ paths, not / or the system drive root like C:\\; max 64)." },
     ConfigSpec { id: ConfigKey.SearchFileIgnorePatterns, key: "search.file_ignore_patterns", kind: ConfigType.List, store: ConfigStoreKind.Overrides, platform: "", desc: "Glob patterns excluded from file search, separate from clipboard.ignored_patterns (max 64)." },
     ConfigSpec { id: ConfigKey.SearchClipboard, key: "search.clipboard", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "", desc: "Include retained clipboard items in Root search." },
     ConfigSpec { id: ConfigKey.SearchHideRowTypes, key: "search.hide_row_types", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "", desc: "Hide trailing row type labels in Root search." },

@@ -141,7 +141,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     } else if overrides_raw.len() == 0 {
         OverrideStore.new()
     } else {
-        OverrideStore.decode_tsv(overrides_raw)
+        let sys_drive = if platform.is_windows() { win_system_drive_letter(win_env) } else { 0 }
+        OverrideStore.decode_tsv_on(overrides_raw, platform, sys_drive)
     }
     let first_run = onboarding_first_run(FirstRunCheck {
         offscreen,

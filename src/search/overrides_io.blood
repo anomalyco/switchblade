@@ -235,6 +235,12 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
 }
 
 pub fn OverrideStore.decode_tsv(raw: str) -> OverrideStore {
+    OverrideStore.decode_tsv_on(raw, Platform.detect(), 0)
+}
+
+/// Decode `overrides.tsv` using explicit `platform` rules and optional Windows `sys_drive` letter
+/// (such as `'e'` when `SystemDrive=E:`) for validating `FI` included-folder rows.
+pub fn OverrideStore.decode_tsv_on(raw: str, platform: Platform, sys_drive: u8) -> OverrideStore {
     let o = OverrideStore.new_unseeded()
     let escaped = true
     let has_edition = false
@@ -307,7 +313,7 @@ pub fn OverrideStore.decode_tsv(raw: str) -> OverrideStore {
                 if val.len() > 0 { let _ = OverrideStore.ignore_clip_source(mut o, val) }
             }
             "J" => { let _ = OverrideStore.ignore_clip_pattern(mut o, ov_field(c1, escaped)) }
-            "FI" => { let _ = OverrideStore.add_include_folder(mut o, ov_field(c1, escaped)) }
+            "FI" => { let _ = OverrideStore.add_include_folder_with_sys(mut o, ov_field(c1, escaped), platform, sys_drive) }
             "FG" => { let _ = OverrideStore.ignore_file_pattern(mut o, ov_field(c1, escaped)) }
             "XE" => { let _ = OverrideStore.set_ext_on(mut o, ov_field(c1, escaped), false) }
             "FB" => OverrideStore.add_fallback_row(mut o, ov_field(c1, escaped))
