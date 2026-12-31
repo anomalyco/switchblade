@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wgpu_linux_internal.h"
+#include "wgpu_linux_backend.h"
 #include "shaders_wgsl.h"
 #include <math.h>
 #include <png.h>
@@ -9,14 +10,6 @@
 
 static WGPUStringView sv(const char *s) {
     return (WGPUStringView){ .data = s, .length = s ? strlen(s) : 0 };
-}
-
-typedef struct { WGPUAdapter adapter; bool done; } AdapterWait;
-static void on_adapter(WGPURequestAdapterStatus st, WGPUAdapter a, WGPUStringView msg, void *u1, void *u2) {
-    (void)u2; AdapterWait *w = (AdapterWait *)u1;
-    if (st == WGPURequestAdapterStatus_Success) w->adapter = a;
-    else fprintf(stderr, "wgpu adapter err (%d): %.*s\n", (int)st, (int)msg.length, msg.data ? msg.data : "");
-    w->done = true;
 }
 
 typedef struct { WGPUDevice device; bool done; } DeviceWait;
@@ -67,26 +60,6 @@ WGPURenderPipeline sb_wgpu_make_pso(
     desc.multisample.mask = 0xFFFFFFFFu;
     desc.fragment = &frag;
     return wgpuDeviceCreateRenderPipeline(dev, &desc);
-}
-
-static WGPUSurface create_surface(WGPUInstance inst, const Gui2LinuxSurfaceDesc *sd) {
-    if (!sd || sd->kind == GUI2_LINUX_SURFACE_HEADLESS) return NULL;
-    WGPUSurfaceDescriptor sdesc = WGPU_SURFACE_DESCRIPTOR_INIT;
-    WGPUSurfaceSourceWaylandSurface wl = WGPU_SURFACE_SOURCE_WAYLAND_SURFACE_INIT;
-    WGPUSurfaceSourceXCBWindow xcb = WGPU_SURFACE_SOURCE_XCB_WINDOW_INIT;
-    if (sd->kind == GUI2_LINUX_SURFACE_WAYLAND) {
-        wl.display = sd->display_or_conn;
-        wl.surface = sd->wl_surface;
-        sdesc.nextInChain = &wl.chain;
-        return wgpuInstanceCreateSurface(inst, &sdesc);
-    }
-    if (sd->kind == GUI2_LINUX_SURFACE_XCB) {
-        xcb.connection = sd->display_or_conn;
-        xcb.window = sd->xcb_window;
-        sdesc.nextInChain = &xcb.chain;
-        return wgpuInstanceCreateSurface(inst, &sdesc);
-    }
-    return NULL;
 }
 
 static void surface_pick_caps(
@@ -285,24 +258,59 @@ fail:
     return false;
 }
 
+static void ensure_buf(WGPUDevice dev, WGPUBuffer *buf, WGPUBufferUsage usage, uint64_t size) {
+    if (*buf) return;
+    WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
+    bd.usage = usage | WGPUBufferUsage_CopyDst;
+    bd.size = size;
+    *buf = wgpuDeviceCreateBuffer(dev, &bd);
+}
+
+static void drop_buf(WGPUBuffer *buf) {
+    if (!*buf) return;
+    wgpuBufferDestroy(*buf);
+    wgpuBufferRelease(*buf);
+    *buf = NULL;
+}
+
+// Every frame rewrites what it reads, so these hold nothing worth keeping while hidden. Even the
+// small uniform buffers go: one live allocation pins a whole block of wgpu's memory pool.
+static void release_draw_buffers(Gui2LinuxGpu *g) {
+    if (g->main_bg) { wgpuBindGroupRelease(g->main_bg); g->main_bg = NULL; }
+    WGPUBuffer *bufs[] = {
+        &g->uni_buf, &g->blur_buf, &g->frost_buf,
+        &g->quad_buf, &g->glyph_buf, &g->icon_buf, &g->stroke_buf, &g->clip_buf,
+    };
+    for (size_t i = 0; i < sizeof(bufs) / sizeof(bufs[0]); i++) drop_buf(bufs[i]);
+    free(g->quad_scratch);   g->quad_scratch = NULL;
+    free(g->glyph_scratch);  g->glyph_scratch = NULL;
+    free(g->icon_scratch);   g->icon_scratch = NULL;
+    free(g->clip_scratch);   g->clip_scratch = NULL;
+    free(g->stroke_scratch); g->stroke_scratch = NULL;
+}
+
 bool sb_wgpu_ensure_draw_buffers(Gui2LinuxGpu *g) {
-    if (g->quad_buf && g->glyph_buf && g->icon_buf && g->stroke_buf && g->clip_buf &&
+    if (g->uni_buf && g->blur_buf && g->frost_buf &&
+        g->quad_buf && g->glyph_buf && g->icon_buf && g->stroke_buf && g->clip_buf &&
         g->quad_scratch && g->glyph_scratch && g->icon_scratch && g->clip_scratch && g->stroke_scratch) {
         return true;
     }
-    WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
-    bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
-    if (!g->quad_buf)   { bd.size = (uint64_t)MAX_QUADS * sizeof(QuadInst);     g->quad_buf   = wgpuDeviceCreateBuffer(g->device, &bd); }
-    if (!g->glyph_buf)  { bd.size = (uint64_t)MAX_GLYPHS * sizeof(GlyphInst);   g->glyph_buf  = wgpuDeviceCreateBuffer(g->device, &bd); }
-    if (!g->icon_buf)   { bd.size = (uint64_t)MAX_ICONS * sizeof(GlyphInst);    g->icon_buf   = wgpuDeviceCreateBuffer(g->device, &bd); }
-    if (!g->stroke_buf) { bd.size = (uint64_t)MAX_STROKES * sizeof(StrokeInst); g->stroke_buf = wgpuDeviceCreateBuffer(g->device, &bd); }
-    if (!g->clip_buf)   { bd.size = (uint64_t)MAX_CLIPS * sizeof(ClipRect);     g->clip_buf   = wgpuDeviceCreateBuffer(g->device, &bd); }
+    const WGPUBufferUsage uni = WGPUBufferUsage_Uniform, sto = WGPUBufferUsage_Storage;
+    ensure_buf(g->device, &g->uni_buf,    uni, sizeof(FrameUniforms));
+    ensure_buf(g->device, &g->blur_buf,   uni, sizeof(BlurUni));
+    ensure_buf(g->device, &g->frost_buf,  uni, sizeof(FrostUniforms));
+    ensure_buf(g->device, &g->quad_buf,   sto, (uint64_t)MAX_QUADS * sizeof(QuadInst));
+    ensure_buf(g->device, &g->glyph_buf,  sto, (uint64_t)MAX_GLYPHS * sizeof(GlyphInst));
+    ensure_buf(g->device, &g->icon_buf,   sto, (uint64_t)MAX_ICONS * sizeof(GlyphInst));
+    ensure_buf(g->device, &g->stroke_buf, sto, (uint64_t)MAX_STROKES * sizeof(StrokeInst));
+    ensure_buf(g->device, &g->clip_buf,   sto, (uint64_t)MAX_CLIPS * sizeof(ClipRect));
     if (!g->quad_scratch)   g->quad_scratch   = (QuadInst *)calloc(MAX_QUADS, sizeof(QuadInst));
     if (!g->glyph_scratch)  g->glyph_scratch  = (GlyphInst *)calloc(MAX_GLYPHS, sizeof(GlyphInst));
     if (!g->icon_scratch)   g->icon_scratch   = (GlyphInst *)calloc(MAX_ICONS, sizeof(GlyphInst));
     if (!g->clip_scratch)   g->clip_scratch   = (ClipRect *)calloc(MAX_CLIPS, sizeof(ClipRect));
     if (!g->stroke_scratch) g->stroke_scratch = (StrokeInst *)calloc(MAX_STROKES, sizeof(StrokeInst));
-    return g->quad_buf && g->glyph_buf && g->icon_buf && g->stroke_buf && g->clip_buf &&
+    return g->uni_buf && g->blur_buf && g->frost_buf &&
+           g->quad_buf && g->glyph_buf && g->icon_buf && g->stroke_buf && g->clip_buf &&
            g->quad_scratch && g->glyph_scratch && g->icon_scratch && g->clip_scratch && g->stroke_scratch;
 }
 
@@ -369,12 +377,15 @@ bool sb_wgpu_ensure_atlases(Gui2LinuxGpu *g, uint32_t glyph_dim, uint32_t icon_w
 
 void gui2_linux_gpu_release_hidden(Gui2LinuxGpu *g) {
     if (!g) return;
+    // Uploads queued since the last frame pin their textures until a submit flushes them.
+    if (g->queue) wgpuQueueSubmit(g->queue, 0, NULL);
     if (g->device) wgpuDevicePoll(g->device, true, NULL);
     if (!g->headless && g->surface && g->surface_configured) {
         wgpuSurfaceUnconfigure(g->surface);
         g->surface_configured = false;
     }
     release_target_resources(g, true);
+    release_draw_buffers(g);
     release_atlas_resources(g, true);
     sb_wgpu_release_hidden_images(g);
     if (g->device) wgpuDevicePoll(g->device, true, NULL);
@@ -392,44 +403,7 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     g->light_bg = light_bg;
     g->target_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
 
-    // Allow Vulkan drivers reporting conformance major version 0 (e.g. development Mesa /
-    // Asahi builds) so wgpu does not hide the hardware GPU; WGPU_* env vars still override.
-    WGPUInstanceExtras iextras = { 0 };
-    iextras.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
-    iextras.backends = WGPUInstanceBackend_All;
-    iextras.flags = WGPUInstanceFlag_Default |
-                    WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter |
-                    WGPUInstanceFlag_WithEnv;
-    WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
-    idesc.nextInChain = &iextras.chain;
-    g->instance = wgpuCreateInstance(&idesc);
-    if (!g->instance) { free(g); return NULL; }
-
-    if (!g->headless) {
-        g->surface = create_surface(g->instance, surf);
-        if (!g->surface) { gui2_linux_gpu_destroy(g); return NULL; }
-    }
-
-    WGPURequestAdapterOptions aopts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-    aopts.backendType = WGPUBackendType_Vulkan;
-    aopts.compatibleSurface = g->surface;
-    AdapterWait aw = { 0 };
-    WGPURequestAdapterCallbackInfo aci = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-    aci.mode = WGPUCallbackMode_AllowSpontaneous;
-    aci.callback = on_adapter; aci.userdata1 = &aw;
-    wgpuInstanceRequestAdapter(g->instance, &aopts, aci);
-    if (!aw.adapter) {
-        // Fall back to any available backend (e.g. OpenGL ES) on systems without a Vulkan ICD.
-        aopts.backendType = WGPUBackendType_Undefined;
-        aw = (AdapterWait){ 0 };
-        wgpuInstanceRequestAdapter(g->instance, &aopts, aci);
-    }
-    if (!aw.adapter) {
-        fprintf(stderr, "switchblade: no Vulkan or OpenGL adapter found; install a Vulkan driver (e.g. mesa-vulkan-drivers)\n");
-        gui2_linux_gpu_destroy(g);
-        return NULL;
-    }
-    g->adapter = aw.adapter;
+    if (!open_backend(g, surf)) { gui2_linux_gpu_destroy(g); return NULL; }
     if (!g->headless && g->surface) surface_pick_caps(g->surface, g->adapter, &g->target_fmt, NULL);
 
     WGPUDeviceDescriptor ddesc = WGPU_DEVICE_DESCRIPTOR_INIT;
@@ -499,12 +473,6 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
         gui2_linux_gpu_destroy(g); return NULL;
     }
 
-    WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
-    bd.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
-    bd.size = sizeof(FrameUniforms); g->uni_buf   = wgpuDeviceCreateBuffer(g->device, &bd);
-    bd.size = sizeof(BlurUni);       g->blur_buf  = wgpuDeviceCreateBuffer(g->device, &bd);
-    bd.size = sizeof(FrostUniforms); g->frost_buf = wgpuDeviceCreateBuffer(g->device, &bd);
-
     WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
     sd.magFilter = WGPUFilterMode_Nearest; sd.minFilter = WGPUFilterMode_Nearest;
     sd.addressModeU = WGPUAddressMode_ClampToEdge; sd.addressModeV = WGPUAddressMode_ClampToEdge;
@@ -514,7 +482,7 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     g->icon_samp = wgpuDeviceCreateSampler(g->device, &sd);
     g->linear_samp = wgpuDeviceCreateSampler(g->device, &sd);
 
-    // Defer render targets, swapchain, storage/scratch buffers, GPU atlases, and icon cache until
+    // Defer render targets, swapchain, draw buffers, GPU atlases, and icon cache until
     // the first draw so --background startup and hidden panels hold zero transient textures.
     g->text = gui2_linux_text_create();
     if (!g->text) { gui2_linux_gpu_destroy(g); return NULL; }
@@ -685,7 +653,7 @@ static bool readback(Gui2LinuxGpu *g, const char *path, uint8_t *pixels) {
         }
     }
     wgpuBufferUnmap(rb);
-    wgpuBufferRelease(rb);
+    drop_buf(&rb);
     return ok;
 }
 
@@ -709,22 +677,13 @@ void gui2_linux_gpu_destroy(Gui2LinuxGpu *g) {
     if (!g) return;
     if (g->text) gui2_linux_text_destroy(g->text);
     if (g->icon) gui2_linux_icon_destroy(g->icon);
-    free(g->stroke_scratch);
-    free(g->quad_scratch); free(g->glyph_scratch); free(g->icon_scratch); free(g->clip_scratch);
     sb_wgpu_destroy_images(g);
     release_target_resources(g, false);
     release_atlas_resources(g, false);
+    release_draw_buffers(g);
     if (g->linear_samp) wgpuSamplerRelease(g->linear_samp);
     if (g->icon_samp)   wgpuSamplerRelease(g->icon_samp);
     if (g->glyph_samp)  wgpuSamplerRelease(g->glyph_samp);
-    if (g->frost_buf)   wgpuBufferRelease(g->frost_buf);
-    if (g->blur_buf)    wgpuBufferRelease(g->blur_buf);
-    if (g->stroke_buf)  wgpuBufferRelease(g->stroke_buf);
-    if (g->clip_buf)    wgpuBufferRelease(g->clip_buf);
-    if (g->icon_buf)    wgpuBufferRelease(g->icon_buf);
-    if (g->glyph_buf)   wgpuBufferRelease(g->glyph_buf);
-    if (g->quad_buf)    wgpuBufferRelease(g->quad_buf);
-    if (g->uni_buf)     wgpuBufferRelease(g->uni_buf);
     if (g->frost_pso)   wgpuRenderPipelineRelease(g->frost_pso);
     if (g->scroll_pso)  wgpuRenderPipelineRelease(g->scroll_pso);
     if (g->blur_pso)    wgpuRenderPipelineRelease(g->blur_pso);

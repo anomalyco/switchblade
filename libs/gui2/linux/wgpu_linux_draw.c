@@ -84,6 +84,21 @@ static void release_image_slot(SbWgpuImageSlot *sl, bool destroy_now) {
     sl->h = 0u;
 }
 
+static void write_image(WGPUQueue queue, WGPUTexture tex, const uint8_t *rgba, uint32_t w, uint32_t h) {
+    WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    dst.texture = tex;
+    WGPUTexelCopyBufferLayout lay = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    lay.bytesPerRow = w * 4u;
+    lay.rowsPerImage = h;
+    WGPUExtent3D ext = { w, h, 1u };
+    wgpuQueueWriteTexture(queue, &dst, rgba, (size_t)w * h * 4u, &lay, &ext);
+}
+
+// Let wgpu free destroyed textures whose last frame has finished, without waiting for the GPU.
+static void reclaim_released(Gui2LinuxGpu *g) {
+    if (g->device) wgpuDevicePoll(g->device, false, NULL);
+}
+
 uint32_t gui2_linux_gpu_upload_image(
     Gui2LinuxGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h
 ) {
@@ -105,6 +120,15 @@ uint32_t gui2_linux_gpu_upload_image(
         return 0u;
     }
 
+    // Same-size re-uploads (GIF frames) overwrite in place and keep the view and bind group. This
+    // is safe: every frame is submitted before gui2_linux_gpu_render returns, and queue writes run
+    // after earlier submissions and before later ones.
+    SbWgpuImageSlot *sl = &g->images[slot];
+    if (sl->tex && sl->w == w && sl->h == h) {
+        write_image(g->queue, sl->tex, rgba, w, h);
+        return slot + 1u;
+    }
+
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
     td.dimension = WGPUTextureDimension_2D;
@@ -117,16 +141,18 @@ uint32_t gui2_linux_gpu_upload_image(
     WGPUTextureView view = wgpuTextureCreateView(tex, NULL);
     if (!view) { wgpuTextureRelease(tex); return 0u; }
 
-    // A fresh texture per upload ensures an in-flight frame reading the old slot is never overwritten.
-    upload_atlas_rect(g->queue, tex, rgba, w, w, h, 4u);
-    release_image_slot(&g->images[slot], false);
-    g->images[slot] = (SbWgpuImageSlot){ .tex = tex, .view = view, .bg = NULL, .w = w, .h = h };
+    write_image(g->queue, tex, rgba, w, h);
+    // Destroying is deferred by wgpu until submitted frames using the old texture finish.
+    release_image_slot(sl, true);
+    *sl = (SbWgpuImageSlot){ .tex = tex, .view = view, .bg = NULL, .w = w, .h = h };
     return slot + 1u;
 }
 
 void gui2_linux_gpu_release_image(Gui2LinuxGpu *g, uint32_t image) {
     if (!g || !g->images || image == 0u || image > GUI2_LINUX_MAX_IMAGES) return;
-    release_image_slot(&g->images[image - 1u], false);
+    if (!g->images[image - 1u].tex) return;
+    release_image_slot(&g->images[image - 1u], true);
+    reclaim_released(g);
 }
 
 static uint32_t thumb_op_upload(void *ctx, uint32_t slot, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
@@ -135,8 +161,9 @@ static uint32_t thumb_op_upload(void *ctx, uint32_t slot, const uint8_t *rgba, u
 
 static void thumb_op_release(void *ctx, uint32_t slot, bool destroy_now) {
     Gui2LinuxGpu *g = (Gui2LinuxGpu *)ctx;
+    (void)destroy_now;
     if (!g || !g->images || slot == 0u || slot > GUI2_LINUX_MAX_IMAGES) return;
-    release_image_slot(&g->images[slot - 1u], destroy_now);
+    release_image_slot(&g->images[slot - 1u], true);
 }
 
 static void thumb_op_wake(void *ctx) {
@@ -169,7 +196,9 @@ uint64_t gui2_linux_gpu_resolve_thumb(
 }
 
 uint64_t gui2_linux_gpu_evict_thumb(Gui2LinuxGpu *g, const uint8_t *path, uint64_t path_len) {
-    return (g && g->thumbs) ? sb_thumb_evict(g->thumbs, path, path_len) : 0u;
+    uint64_t evicted = (g && g->thumbs) ? sb_thumb_evict(g->thumbs, path, path_len) : 0u;
+    if (evicted > 0u) reclaim_released(g);
+    return evicted;
 }
 
 void sb_wgpu_release_hidden_images(Gui2LinuxGpu *g) {

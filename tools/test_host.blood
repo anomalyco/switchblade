@@ -323,6 +323,13 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
         "libs/gui2/linux/os_linux_sysmon.c", "libs/gui2/linux/os_linux_http_curl.c",
         "libs/gui2/linux/os_linux_http_parse.c", "-lpthread",
     ])?
+    if env.has_wgpu && is_file("$LINUX_HOST_BUILD/wgpu-include/webgpu/wgpu.h") {
+        let wraps = "-Wl,--wrap=wgpuCreateInstance,--wrap=wgpuInstanceRequestAdapter,--wrap=wgpuInstanceCreateSurface,--wrap=wgpuSurfaceRelease,--wrap=wgpuDeviceCreateTexture,--wrap=wgpuTextureDestroy,--wrap=wgpuDeviceCreateBindGroup"
+        run_suite_parts(cc, mut counts, "wgpu_mem_linux_test",
+            ["-I$LINUX_HOST_BUILD/wgpu-include", "tests/wgpu_mem_linux_test.c", lib_gui.clone(), lib_wgpu.clone()], fl.all_wgpu_libs, [wraps, "-lpthread", "-ldl", "-lm"])?
+    } else {
+        skip_suite(mut counts, "wgpu_mem_linux_test", wgpu_skip)
+    }
     if env.has_wgpu {
         run_suite_parts(cc, mut counts, "frost_linux_test",
             ["tests/frost_linux_test.c", lib_gui.clone(), lib_wgpu.clone()], fl.all_wgpu_libs, ["-lpthread", "-ldl", "-lm"])?
