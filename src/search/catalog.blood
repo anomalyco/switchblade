@@ -19,6 +19,7 @@ pub struct AppRecord {
     pub alts_ws: Vec<u64>
     pub kws_lower: Vec<str>
     pub kws_ws: Vec<u64>
+    pub pinyin: Vec<PinyinKey>
     pub root_prio: u8
     pub has_icon: bool
     pub is_running: bool
@@ -88,6 +89,15 @@ priv fn cat_make_app(input: CatAppInput, root_prio: u8, has_icon: bool, is_runni
             if kw.len() > 0 { kws_lower.push(kw.clone()); kws_ws.push(compute_word_starts(kw)) }
         }
     }
+    let pinyin: Vec<PinyinKey> = []
+    if pinyin_has_cjk(input.title) {
+        if pinyin_build_key(input.title, false) is .Some(pk) { pinyin.push(pk) }
+    }
+    for alt in alts {
+        if pinyin_has_cjk(alt) {
+            if pinyin_build_key(alt, true) is .Some(pk) { pinyin.push(pk) }
+        }
+    }
     let dir_display = if path_dir_is_system_apps(input.parent_dir) {
         ""
     } else {
@@ -110,6 +120,7 @@ priv fn cat_make_app(input: CatAppInput, root_prio: u8, has_icon: bool, is_runni
         alts_ws,
         kws_lower,
         kws_ws,
+        pinyin,
         root_prio,
         has_icon,
         is_running,
