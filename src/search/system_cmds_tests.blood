@@ -368,6 +368,7 @@ test "Empty Trash confirms on search, hotkey and ctl run routes before it runs" 
             assert st.overlay.confirm_action is .None && st.overlay.confirm_until_ns == 0
             assert !st.visible && st.panel.reset_to_root_on_show
             assert st.catalog.usage.stats.len() == 1
+            assert UsageStore.has_query_affinity(st.catalog.usage, "cmd:empty_trash", "empty trash", now_epoch_s())
 
             // Hotkey: Root opens with the command selected before the first press arms it.
             let hk_st = sys_test_launcher(sys_test_catalog())
