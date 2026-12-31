@@ -155,10 +155,10 @@ priv fn app_paste_back_file(mut st: LauncherState, host: HostHandle, path: str, 
 }
 
 /// Persist clipboard history in live runs; demo and headless runs stay in memory.
-/// Refuses to overwrite an existing `clipboard.tsv` that failed to read at startup.
+/// Refuses to overwrite an existing `clipboard.tsv` that failed to read or skipped rows at startup.
 priv fn app_save_clipboard(st: LauncherState) -> bool needs { Store, KeyStore, crypto.Crypto } {
     if !st.is_live() { return true }
-    if st.clipboard.read_failed { return false }
+    if st.clipboard.read_failed || st.clipboard.skipped_rows > 0 { return false }
     save_clipboard_tsv(st.home, ClipboardHistory.encode_tsv(st.clipboard), clip_encrypt_active(st), st.rt.clip_enc_key.view_of())
 }
 

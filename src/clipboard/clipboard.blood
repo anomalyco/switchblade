@@ -83,6 +83,8 @@ pub struct ClipboardHistory {
     pub locked_reason: str = ""
     /// True when `clipboard.tsv` on disk uses the `SBCE1\0` encrypted envelope.
     pub encrypted_on_disk: bool = false
+    /// True when `clipboard.tsv` was absent on disk at load (keeps encrypted orphan images intact).
+    pub index_missing: bool = false
 }
 
 priv fn clip_kind_label(k: ClipKind) -> str {

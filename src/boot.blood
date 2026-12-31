@@ -205,7 +205,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let (clipboard, boot_clip_key) = if offscreen {
         (ClipboardHistory.demo(now_epoch_s()), Vec.new<u8>())
     } else {
-        let (loaded, key) = load_clipboard_history_with_key(home, overrides.clip_encrypt)
+        let (loaded, key, recover_note) = clip_boot_load_and_recover(home, mut overrides)
+        if recover_note.len() > 0 { app_log(mut boot_logs, recover_note) }
         if loaded.locked_reason.len() > 0 {
             app_log(mut boot_logs, "switchblade: clipboard.tsv is locked: ${loaded.locked_reason}")
         } else if loaded.read_failed {

@@ -574,19 +574,28 @@ priv fn clip_sweep_allowed(h: ClipboardHistory) -> bool {
 /// Removes cached PNG files in clip-images and link-previews that no remaining clip references.
 priv fn app_clip_cache_sweep(st: LauncherState) needs { Store, std.sys.Fs } {
     if st.home.len() == 0 || !clip_sweep_allowed(st.clipboard) { return () }
+    if !(clip_migrate_marker_read(st.home) is ClipMigrateIntent.None) { return () }
     let live = clip_referenced_paths(st.clipboard.items)
     if st.catalog.last_import.file == "clipboard.tsv" {
         for p in st.catalog.last_import.deferred_unlinks {
             live.insert_str_view(p, true)
         }
     }
-    let dirs: Vec<str> = [host_data_path(st.home, "clip-images"), app_link_preview_cache_dir(st.home)]
+    let img_dir = host_data_path(st.home, "clip-images")
+    let guard_missing_idx = st.clipboard.index_missing
+    let dirs: Vec<str> = [img_dir.clone(), app_link_preview_cache_dir(st.home)]
     for dir in dirs {
         if dir.len() == 0 { continue }
+        let is_img_dir = dir == img_dir
+        // When clipboard.tsv was absent on load, keep recoverable encrypted images intact.
+        if is_img_dir && guard_missing_idx && clip_encrypt_active(st) { continue }
         for e in (std.sys.Fs.list(dir) ?? []) {
             if std.text.ends_with(e.name, ".png") {
                 let full = "$dir/${e.name}"
                 if !live.contains_str(full) && preview_unlink_ok(full, dir) {
+                    if is_img_dir && guard_missing_idx && !(clip_file_is_encrypted(full) is .Ok(.Some(false))) {
+                        continue
+                    }
                     host_unlink_file(full)
                 }
             }
