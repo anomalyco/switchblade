@@ -589,14 +589,27 @@ priv fn idx_files_soa_impl(home: str, custom_roots: Vec<str>, max_depth: u32, ma
             }
         }
         let prio_dirs: Vec<str> = if extras.len() > 0 { [node.dir.clone() for node in prio] } else { [] }
+        let prio_skip: Vec<str> = []
+        if extras.len() > 0 {
+            // Reset explicitly included priority roots to depth 0 in place, and defer nested
+            // included folders to extra_q so they are walked once from depth 0 to full max_depth.
+            for pi: u64 in 0..prio.len() {
+                let is_extra = for ex in extras { if include_folders_equal(prio[pi].dir, ex, walk_platform) { break true } } else { false }
+                if is_extra { prio[pi].depth = 0 }
+            }
+            for ex in extras {
+                let under_prio = for pd in prio_dirs { if include_rel_start(pd, ex, walk_platform) is .Some { break true } } else { false }
+                if under_prio { prio_skip.push(ex.clone()) }
+            }
+        }
         if walk_home {
-            idx_drain_walk(mut idx, mut prio, base_home, max_depth, max_entries, [], filter)
+            idx_drain_walk(mut idx, mut prio, base_home, max_depth, max_entries, prio_skip, filter)
         }
         if extras.len() > 0 {
             let extra_q: Vec<WalkNode> = []
             for ex in extras {
                 let in_prio = for pd in prio_dirs {
-                    if include_folders_equal(pd, ex, walk_platform) || include_root_covers(pd, ex, walk_platform, false) { break true }
+                    if include_folders_equal(pd, ex, walk_platform) { break true }
                 } else { false }
                 if in_prio { continue }
                 if idx_prepare_include_root(mut idx, ex, base_home, max_entries, filter, walk_platform) {

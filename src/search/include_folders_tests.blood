@@ -139,15 +139,15 @@ test "expand_include_folder_on, resolve_include_folders, and effective_watch_roo
     let bs = resolve_include_folders(["/mnt/work", "/mnt/work\\sub"], "/home/demo", Platform.Linux)
     assert bs == ["/mnt/work", "/mnt/work\\sub"]
 
-    // Watch roots: empty when unset or when every extra folder is already covered by home.
+    // Watch roots: empty when unset or when only home itself is listed; nested folders under home
+    // stay as explicit roots on every platform so depth is measured from the included folder.
     assert effective_watch_roots("/home/demo", [], [], Platform.Linux).len() == 0
-    assert effective_watch_roots("/home/demo", [], ["~/code", "~"], Platform.Linux).len() == 0
-    // Uncovered folders (outside home, or behind hardcoded skips like Pictures / .config) prepend home.
+    assert effective_watch_roots("/home/demo", [], ["~"], Platform.Linux).len() == 0
+    assert effective_watch_roots("/home/demo", [], ["~/code", "~"], Platform.Linux) == ["/home/demo", "/home/demo/code"]
     let wr = effective_watch_roots("/home/demo/", [], ["~/code", "~/Pictures", "~/.config/switchblade", "/mnt/work"], Platform.Linux)
-    assert wr == ["/home/demo", "/home/demo/Pictures", "/home/demo/.config/switchblade", "/mnt/work"]
-    // Windows treats AppData and profile-root scoop as uncovered by home.
+    assert wr == ["/home/demo", "/home/demo/code", "/home/demo/Pictures", "/home/demo/.config/switchblade", "/mnt/work"]
     let wwr = effective_watch_roots("C:\\Users\\demo", [], ["~/AppData", "~/scoop", "~/code"], Platform.Windows)
-    assert wwr == ["C:\\Users\\demo", "C:\\Users\\demo/AppData", "C:\\Users\\demo/scoop"]
+    assert wwr == ["C:\\Users\\demo", "C:\\Users\\demo/AppData", "C:\\Users\\demo/scoop", "C:\\Users\\demo/code"]
     // CLI --root wins unchanged.
     let cli = effective_watch_roots("/home/demo", ["/tmp/only"], ["/mnt/work"], Platform.Linux)
     assert cli == ["/tmp/only"]
@@ -503,5 +503,96 @@ test "Windows drive root path joining, system exclusions, TSV round-trip, and co
         assert !ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.file_include_folders", "[\"E:\\\\\"]"), 12))
         assert !ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.file_include_folders", "[\"C:\\\\\"]"), 13))
         assert st.overrides.file_include_folders == ["D:\\"]
+    }
+}
+
+priv fn inc_idx_count(idx: SearchIndex, want: str, platform: Platform) -> u64 {
+    let n: u64 = 0
+    for e in idxt_all(idx) {
+        if e.path.len() > 0 && include_folders_equal(e.path, want, platform) { n = n + 1 }
+    }
+    n
+}
+
+test "included folders inside Documents, Desktop, and Downloads walk to full depth without duplicates" {
+    provide { std.sys.Host } {
+        let plat = Platform.detect()
+        let base = inc_test_root("prio_depth")
+        provide { std.os.Libc } { idxt_reset(base) }
+        defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
+        let home = "$base/home"
+        let doc_deep = "$home/Documents/org/team/repo/a/b/c/leaf.txt"
+        let doc_shallow = "$home/Documents/org/team/repo/top.txt"
+        let desk_deep = "$home/Desktop/org/team/repo/a/b/c/note.txt"
+        let dl_deep = "$home/Downloads/org/team/repo/a/b/c/spec.txt"
+        let doc_root_edge = "$home/Documents/d1/d2/d3/d4/d5/d6/edge.txt"
+        idxt_write_files([
+            doc_deep.clone(),
+            doc_shallow.clone(),
+            desk_deep.clone(),
+            dl_deep.clone(),
+            doc_root_edge.clone(),
+        ])
+        let filter = FileIgnoreFilter { platform: plat }
+        let plain = index_files_soa_configured(home, [], INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, WinEnv {}, filter, [])
+        assert !inc_idx_has(plain, doc_deep, plat)
+        assert !inc_idx_has(plain, desk_deep, plat)
+        assert !inc_idx_has(plain, dl_deep, plat)
+        assert !inc_idx_has(plain, doc_root_edge, plat)
+
+        let includes: Vec<str> = ["~/Documents/org/team/repo", "~/Desktop/org/team/repo", "~/Downloads/org/team/repo"]
+        let with_inc = index_files_soa_configured(home, [], INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, WinEnv {}, filter, includes)
+        assert inc_idx_count(with_inc, doc_deep, plat) == 1
+        assert inc_idx_count(with_inc, doc_shallow, plat) == 1
+        assert inc_idx_count(with_inc, "$home/Documents/org/team/repo", plat) == 1
+        assert inc_idx_count(with_inc, desk_deep, plat) == 1
+        assert inc_idx_count(with_inc, dl_deep, plat) == 1
+        assert with_inc.entries.len() == with_inc.len()
+
+        // Explicitly including ~/Documents itself resets its walk depth to 0 without duplicating it.
+        let with_docs = index_files_soa_configured(home, [], INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, WinEnv {}, filter, ["~/Documents"])
+        assert inc_idx_count(with_docs, doc_root_edge, plat) == 1
+        assert inc_idx_count(with_docs, "$home/Documents", plat) == 1
+        assert with_docs.entries.len() == with_docs.len()
+    }
+}
+
+test "live watcher deltas index new files deep inside included folders under home" {
+    provide { std.sys.Host } {
+        let plat = Platform.detect()
+        let base = inc_test_root("live_depth")
+        provide { std.os.Libc } { idxt_reset(base) }
+        defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
+        let home = "$base/home"
+        let proj_dir = "$home/projects/org/app/l1/l2/l3/l4/l5"
+        let docs_dir = "$home/Documents/org/app/l1/l2/l3/l4/l5"
+        let pics_dir = "$home/Pictures/org/app/l1/l2/l3/l4/l5"
+        let initial = "$proj_dir/existing.txt"
+        idxt_write_files([initial.clone(), "$docs_dir/existing.txt", "$pics_dir/existing.txt"])
+
+        let filter = FileIgnoreFilter { platform: plat }
+        let includes: Vec<str> = ["~/projects/org/app", "~/Documents/org/app", "~/Pictures/org/app"]
+        let idx = index_files_soa_configured(home, [], INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, WinEnv {}, filter, includes)
+        assert inc_idx_has(idx, initial, plat)
+        assert inc_idx_has(idx, "$docs_dir/existing.txt", plat)
+        assert inc_idx_has(idx, "$pics_dir/existing.txt", plat)
+
+        let added_proj = "$proj_dir/created.txt"
+        let added_docs = "$docs_dir/created.txt"
+        let added_pics = "$pics_dir/created.txt"
+        let too_deep = "$home/projects/org/app/l1/l2/l3/l4/l5/l6/l7/beyond.txt"
+        idxt_write_files([added_proj.clone(), added_docs.clone(), added_pics.clone(), too_deep.clone()])
+
+        let roots = effective_delta_roots(home, [], includes, plat, WinEnv {}, filter)
+        assert roots.len() == 4
+        let tsv = "U\t$added_proj\nU\t$added_docs\nU\t$added_pics\nU\t$too_deep\nU\t$initial\n"
+        let (changed, full) = SearchIndex.apply_delta_tsv_filtered(mut idx, tsv, home, roots, INDEX_MAX_DEPTH, filter)
+        assert changed && !full
+        assert inc_idx_count(idx, initial, plat) == 1
+        assert inc_idx_count(idx, added_proj, plat) == 1
+        assert inc_idx_count(idx, added_docs, plat) == 1
+        assert inc_idx_count(idx, added_pics, plat) == 1
+        assert !inc_idx_has(idx, too_deep, plat)
+        assert idx.entries.len() == idx.len()
     }
 }

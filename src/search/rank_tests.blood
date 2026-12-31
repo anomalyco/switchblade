@@ -116,23 +116,26 @@ test "one-edit typo app and command survive file floods without displacing stron
     let now = 1795608000
     let ctx = RootQueryContext { now_s: now, tz_offset_s: 0, limit: 12 }
 
-    // Cold and warm floods of >= limit non-exact file matches keep the typo app in a reserved tail slot.
+    // Cold and warm floods of >= limit non-exact file matches keep the typo app ahead of the two
+    // built-in fallback rows (Search Files and Define) in reserved tail slots.
     let flood = rk_calender_index(15)
     let cold_rows = build_root_rows(cat, flood, cmds, [], [], [], [], [], usage, ov, "calender", SearchScope.Root, ctx)
     assert cold_rows.len() == 12
     assert cold_rows[0].kind is DisplayRowKind.Entry && cold_rows[0].title == "calender_notes_0.txt"
-    assert cold_rows[11].kind is DisplayRowKind.App && cold_rows[11].title == "Calendar"
-    assert cold_rows[11].receipt.class is MatchClass.TypoOsa1 && cold_rows[11].receipt.stratum == 2
+    assert cold_rows[9].kind is DisplayRowKind.App && cold_rows[9].title == "Calendar"
+    assert cold_rows[9].receipt.class is MatchClass.TypoOsa1 && cold_rows[9].receipt.stratum == 2
+    assert row_is_cmd_fallback(cold_rows[10]) && cold_rows[11].kind is DisplayRowKind.Dictionary
 
     let warm_usage = UsageStore.new()
     UsageStore.record_launch(mut warm_usage, "app:/Applications/Safari.app", "saf", now - 60)
     let warm_rows = build_root_rows(cat, flood, cmds, [], [], [], [], [], warm_usage, ov, "calender", SearchScope.Root, ctx)
     assert warm_rows.len() == 12
     assert warm_rows[0].kind is DisplayRowKind.Entry && warm_rows[0].title == "calender_notes_0.txt"
-    assert warm_rows[11].kind is DisplayRowKind.App && warm_rows[11].title == "Calendar"
-    assert warm_rows[11].receipt.class is MatchClass.TypoOsa1 && warm_rows[11].receipt.stratum == 2
+    assert warm_rows[9].kind is DisplayRowKind.App && warm_rows[9].title == "Calendar"
+    assert warm_rows[9].receipt.class is MatchClass.TypoOsa1 && warm_rows[9].receipt.stratum == 2
+    assert row_is_cmd_fallback(warm_rows[10]) && warm_rows[11].kind is DisplayRowKind.Dictionary
 
-    // A direct exact file stays #1 ahead of a path-only flood while Calendar still keeps the tail slot.
+    // A direct exact file stays #1 ahead of a path-only flood while Calendar still stays ahead of fallbacks.
     let mixed_entries: Vec<FileEntry> = [rk_file("calender", "/Users/alex/Documents", "/Users/alex", 2)]
     for i: u64 in 0..15 {
         mixed_entries.push(rk_file("item_${i}.txt", "/Users/alex/calender", "/Users/alex", 2))
@@ -141,7 +144,8 @@ test "one-edit typo app and command survive file floods without displacing stron
     assert mixed_rows.len() == 12
     assert mixed_rows[0].kind is DisplayRowKind.Entry && mixed_rows[0].title == "calender"
     assert mixed_rows[0].receipt.class is MatchClass.Exact
-    assert mixed_rows[11].kind is DisplayRowKind.App && mixed_rows[11].title == "Calendar"
+    assert mixed_rows[9].kind is DisplayRowKind.App && mixed_rows[9].title == "Calendar"
+    assert row_is_cmd_fallback(mixed_rows[10]) && mixed_rows[11].kind is DisplayRowKind.Dictionary
 
     // Exact filename matches fill the whole list instead of being dropped for a typo guess.
     let exact_entries: Vec<FileEntry> = []
@@ -167,8 +171,9 @@ test "one-edit typo app and command survive file floods without displacing stron
     let cmd_rows = build_root_rows(cat, SearchIndex.from_entries(cmd_entries), cmds, [], [], [], [], [], usage, ov, "confetty", SearchScope.Root, ctx)
     assert cmd_rows.len() == 12
     assert cmd_rows[0].kind is DisplayRowKind.Entry
-    assert cmd_rows[11].kind is DisplayRowKind.Command && cmd_rows[11].title == "Confetti"
-    assert cmd_rows[11].receipt.class is MatchClass.TypoOsa1 && cmd_rows[11].receipt.stratum == 2
+    assert cmd_rows[9].kind is DisplayRowKind.Command && cmd_rows[9].title == "Confetti"
+    assert cmd_rows[9].receipt.class is MatchClass.TypoOsa1 && cmd_rows[9].receipt.stratum == 2
+    assert row_is_cmd_fallback(cmd_rows[10]) && cmd_rows[11].kind is DisplayRowKind.Dictionary
 
     // Reservation caps at 2 (and at most limit / 2) and never overrides slot 0 when limit == 1.
     let multi_cat = CatalogIndex.parse_tsv(

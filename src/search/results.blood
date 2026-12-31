@@ -618,17 +618,8 @@ priv fn build_root_rows_borrowed(
     }
     pinned_inline.truncate(limit - out.len())
     out.append_move(move pinned_inline)
-    ranked.truncate(limit - out.len())
-    out.append_move(move ranked)
-    if scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2 && out.len() < limit {
-        if typed_url is .Some(tu) {
-            if !tu.explicit_scheme { out.push(typed_url_row(tu)) }
-        }
-        for fb in fallback_rows_for(quicklinks, cmds, overrides, query) {
-            let dup = fb.kind is DisplayRowKind.Quicklink && res_has_u32(emitted_qls, fb.quicklink_id.raw)
-            if !dup && out.len() < limit { out.push(fb.clone()) }
-        }
-    }
+    let want_fallbacks = scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2
+    res_append_root_tail(mut out, move ranked, limit, want_fallbacks, typed_url, quicklinks, cmds, overrides, emitted_qls, query)
     out
 }
 

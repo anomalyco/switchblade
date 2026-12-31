@@ -283,26 +283,20 @@ priv fn resolve_include_folders(raw_folders: Vec<str>, home: str, platform: Plat
 }
 
 /// Roots passed to the native multi-root filesystem watcher and live delta router.
-/// CLI `--root` (`custom_roots`) wins unchanged. When no uncovered included folders exist,
-/// returns `[]` so the watcher uses its default single-`home` path.
+/// CLI `--root` (`custom_roots`) wins unchanged. Keeps every resolved included folder (including
+/// ones under `home`) so watchers and `idx_match_root` measure depth from the included folder and
+/// follow symlinked ancestors on macOS. Returns `[]` when no extra folders remain so the watcher
+/// uses its default single-`home` path.
 priv fn effective_watch_roots_with_sys(home: str, custom_roots: Vec<str>, include_folders: Vec<str>, platform: Platform, sys_drive: u8) -> Vec<str> {
     if custom_roots.len() > 0 { return custom_roots.clone() }
     if include_folders.len() == 0 { return [] }
     let win = platform.is_windows()
     let base_home = if home.len() == 0 { "" } else { home[0..path_trimmed_len_on(home, win)].clone() }
     let extras = resolve_include_folders_with_sys(include_folders, base_home, platform, sys_drive)
-    let uncovered: Vec<str> = []
-    for ex in extras {
-        // On macOS, a folder spelled under home may cross a symlink (such as ~/Dropbox/Work) that
-        // neither the home walk nor FSEvents follows; keep it so the native watcher resolves it.
-        if platform.is_macos() || base_home.len() == 0 || !include_root_covers(base_home, ex, platform, true) {
-            uncovered.push(ex.clone())
-        }
-    }
-    if uncovered.len() == 0 { return [] }
+    if extras.len() == 0 { return [] }
     let out: Vec<str> = []
     if base_home.len() > 0 { out.push(base_home) }
-    for ex in uncovered { out.push(ex.clone()) }
+    for ex in extras { out.push(ex.clone()) }
     out
 }
 
