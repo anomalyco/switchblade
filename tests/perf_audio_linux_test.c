@@ -767,6 +767,7 @@ static void test_reduced_motion(const char *root) {
     printf("PASS test_reduced_motion\n");
 }
 
+#include "clip_sync_cap_test_cases.h"
 #include "wl_clip_offer_test_cases.h"
 
 int main(void) {
@@ -776,6 +777,7 @@ int main(void) {
     test_icon_atlas_grow();
     test_fc_face_index();
     test_clip_gen_gate(root);
+    test_clip_sync_cap(root);
     test_wl_data_device_offer_poll(root);
     test_clip_watch_hidden_wake(root);
     test_audio_read(root);
