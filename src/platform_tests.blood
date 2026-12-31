@@ -208,7 +208,7 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
 
 test "Linux Settings rows, sections, snapshot labels, and rendered text runs have zero macOS leaks" {
     let rows = settings_visible_rows_for("", Platform.Linux)
-    assert rows.len() == 45
+    assert rows.len() == 46
     for kept in [
         SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling, SettingRow.Accent, SettingRow.UiScale, SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.Applications, SettingRow.Aliases, SettingRow.FallbackCommands,
         SettingRow.ClipboardHistory, SettingRow.ClipRetention,
@@ -216,7 +216,7 @@ test "Linux Settings rows, sections, snapshot labels, and rendered text runs hav
         SettingRow.ExtensionsFolder, SettingRow.OpenCodeUrl, SettingRow.OpenCodePassword, SettingRow.OpenCodeCliHint, SettingRow.AiCommandsModel,
         SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback,
         SettingRow.LabsExpandMotion, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost,
-        SettingRow.Appearance, SettingRow.FilesInSearch, SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.SummonHotkey,
+        SettingRow.Appearance, SettingRow.FilesInSearch, SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.ScriptsScanPath, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.SummonHotkey,
     ] {
         assert has_setting_row(rows, kept)
     }
@@ -437,7 +437,8 @@ test "macOS command and settings catalogs preserve every macOS feature unchanged
     }
     let (mac_lock_prog, _) = cmd_program_for(SystemAction.LockScreen, Platform.MacOS)
     assert mac_lock_prog == "/usr/bin/osascript"
-    assert settings_visible_rows_for("", Platform.MacOS).len() == 63
+    let mac_rows = settings_visible_rows_for("", Platform.MacOS)
+    assert mac_rows.len() == 63 && !has_setting_row(mac_rows, SettingRow.ScriptsScanPath)
     assert settings_sections_for(Platform.MacOS).len() == 7
 }
 
@@ -473,6 +474,7 @@ test "Windows calendar commands and local contact settings" {
     assert SettingRow.SnippetsAutoExpand.support() == PlatformSupport.MacAndWindows
     assert settings_visible_rows_for("auto-expand", p) == [SettingRow.SnippetsAutoExpand]
     assert has_setting_row(rows, SettingRow.MeetingNotifications)
+    assert !has_setting_row(rows, SettingRow.ScriptsScanPath)
     let secs = settings_sections_for(p)
     assert secs.len() == 7 && has_setting_row(rows, SettingRow.GroupPermissions)
 }
