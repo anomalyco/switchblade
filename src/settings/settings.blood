@@ -572,7 +572,7 @@ priv fn app_toggle_link_previews(mut st: LauncherState, host: HostHandle, now_ns
     let next = !st.overrides.link_previews
     st.overrides.link_previews = next
     st.overrides.link_previews_set = true
-    if !next { st.live.link_in_flight_url = "" }
+    if !next { app_cancel_link_previews(mut st, host) }
     app_commit_override_toggle(mut st, host, next, "Link Previews on", "Link Previews off", now_ns)
 }
 

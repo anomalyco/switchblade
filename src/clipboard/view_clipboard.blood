@@ -127,7 +127,7 @@ priv fn vm_emit_syntax_line(
     }
 }
 
-priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, headless: bool, encrypted: bool, now_s: i64, full_clip: ui.Rect) needs { TextMeasure } {
+priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, allow_favicons: bool, encrypted: bool, now_s: i64, full_clip: ui.Rect) needs { TextMeasure } {
     let is_img = clip.kind is ClipKind.Image
     let is_path_img = clip_has_path_image(clip)
     let show_img = is_img || is_path_img
@@ -144,7 +144,7 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, he
     if show_img {
         ()
     } else if clip.kind is ClipKind.Link {
-        vm_emit_link_card(mut vs, clip, headless, card_r)
+        vm_emit_link_card(mut vs, clip, allow_favicons, card_r)
     } else if clip.kind is ClipKind.Color && eval_color(clip.text) is .Some(col) {
         let sw = card_r.inset_xy(14.0, 12.0).with_h(84.0)
         let text_r = card_r.inset_xy(14.0, 0.0)
@@ -247,12 +247,12 @@ priv fn vm_emit_clip_list_row(
     clip: ClipEntry,
     ry: f32,
     is_sel: bool,
-    headless: bool,
+    allow_favicons: bool,
     list_clip: ui.Rect,
 ) needs { TextMeasure } {
     let spos = clip_stack_pos(history, clip.id)
     if clip.kind is ClipKind.Link && clip.link_meta.title.len() > 0 {
-        vm_emit_clip_link_row(mut vs, clip, ClipLinkRowOptions { ry, selected: is_sel, stack_pos: spos, headless }, list_clip)
+        vm_emit_clip_link_row(mut vs, clip, ClipLinkRowOptions { ry, selected: is_sel, stack_pos: spos, allow_favicon: allow_favicons }, list_clip)
         return ()
     }
     let icon_r = row_icon_rect(ry)
@@ -315,7 +315,7 @@ priv fn vm_emit_clip_flip_frame(
     selected: u64,
     glass: GlassConfig,
     actions_open: bool,
-    headless: bool,
+    allow_favicons: bool,
     full_clip: ui.Rect,
 ) needs { TextMeasure } {
     view_emit_split_divider(mut vs, lv.top, full_clip)
@@ -330,7 +330,7 @@ priv fn vm_emit_clip_flip_frame(
         if row_i != hero && ry + ROW_H > list_clip.y && ry < list_clip.bottom() {
             let is_sel = row_i == selected
             view_emit_row_frame(mut vs, glass, ry, list_clip, row: row_i, selected: is_sel, actions_open: actions_open, w: SPLIT_ROW_W)
-            vm_emit_clip_list_row(mut vs, history, cat, history.items[clip_indices[row_i]], ry, is_sel, headless, list_clip)
+            vm_emit_clip_list_row(mut vs, history, cat, history.items[clip_indices[row_i]], ry, is_sel, allow_favicons, list_clip)
         }
     }
     if hero < cnt {
@@ -343,7 +343,7 @@ priv fn vm_emit_clip_flip_frame(
             let q0 = vs.buffers.quads.len()
             let r0 = vs.buffers.runs.len()
             let i0 = vs.icons.len()
-            vm_emit_clip_list_row(mut vs, history, cat, history.items[clip_indices[hero]], hy, hero_sel, headless, list_clip)
+            vm_emit_clip_list_row(mut vs, history, cat, history.items[clip_indices[hero]], hy, hero_sel, allow_favicons, list_clip)
             view_promote_overlay_since(mut vs, q0, r0, i0)
         }
     }
@@ -358,6 +358,7 @@ priv fn render_clipboard_view(
     cat: CatalogIndex,
     clip_indices: Vec<u64>,
     options: FrameOptions,
+    allow_favicons: bool,
     query: str,
     query_w_pt: f32,
     selected: u64,
@@ -410,18 +411,19 @@ priv fn render_clipboard_view(
         view_emit_empty_state(mut vs, es, full_clip)
     } else {
         let lv = clip_list_viewport(cnt)
+        let show_favicons = allow_favicons && !options.headless
         if flip_moving {
-            vm_emit_clip_flip_frame(mut vs, history, cat, clip_indices, lv, scroll_y, flip_f, selected, glass, actions.open, options.headless, full_clip)
+            vm_emit_clip_flip_frame(mut vs, history, cat, clip_indices, lv, scroll_y, flip_f, selected, glass, actions.open, show_favicons, full_clip)
         } else {
             view_emit_split_frame(
                 mut vs, lv, scroll_y, selected, glass, actions.open, full_clip,
                 |mut rvs: LauncherViewState, row_i: u64, ry: f32, is_sel: bool, list_clip: ui.Rect| -> () {
-                    vm_emit_clip_list_row(mut rvs, history, cat, history.items[clip_indices[row_i]], ry, is_sel, options.headless, list_clip)
+                    vm_emit_clip_list_row(mut rvs, history, cat, history.items[clip_indices[row_i]], ry, is_sel, show_favicons, list_clip)
                 },
             )
         }
         if selected < cnt {
-            vm_emit_clip_preview_pane(mut vs, history.items[clip_indices[selected]], options.headless, history.encrypted_on_disk, now_s, full_clip)
+            vm_emit_clip_preview_pane(mut vs, history.items[clip_indices[selected]], show_favicons, history.encrypted_on_disk, now_s, full_clip)
         }
     }
     let sel_is_img = selected < cnt && (history.items[clip_indices[selected]].kind is ClipKind.Image)
