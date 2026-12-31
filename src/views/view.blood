@@ -694,7 +694,7 @@ priv fn render_launcher(
             false
         }
         ViewMode.Plugin => {
-            render_plugin_view(mut vs, st.panel.glass, st.live.plugin, st.platform, st.query, st.input.query_w, st.selected, sy, options, st.overlay.actions, st.overlay.toast, full_clip)
+            render_plugin_view(mut vs, st.panel.glass, st.live.plugin, st.platform, st.query, st.input.query_w, st.selected, sy, options, st.overlay.actions, st.overlay.toast, st.overlay.feedback.phase, full_clip)
             false
         }
         ViewMode.Speedtest => {
