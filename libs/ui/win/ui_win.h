@@ -224,6 +224,10 @@ void     ui_gpu_destroy(UiGpu *g);
 // Sets the opaque background clear theme (false = dark, true = light), matching macOS content_bg.
 void     ui_gpu_set_theme(UiGpu *g, bool light);
 bool     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
+// Drains in-flight GPU work and releases transient offscreen targets, glyph-atlas upload staging
+// buffers, and retired staging resources while keeping the device, PSOs, swapchain, and warm glyph
+// atlas textures for instant re-summon. No-op when headless or device-lost.
+void     ui_gpu_trim(UiGpu *g);
 uint64_t ui_gpu_pending_fence(UiGpu *g, uint64_t token);
 // Renders one full frame (quads, vibrancy, tris, images, strokes, text) and returns encode+submit us.
 // Marks the leading `count` TextRuns of the next ui_gpu_render call as lowered icon runs:

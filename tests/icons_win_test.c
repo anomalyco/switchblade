@@ -174,6 +174,9 @@ static void check_extract(const char *spec, uint32_t sz, bool icon_only, bool re
 }
 
 int main(void) {
+    // 0. d2d1.dll must stay unloaded until color emoji rendering actually needs it.
+    assert(GetModuleHandleW(L"d2d1.dll") == NULL);
+
     // 1. Every sbw_symbol_map entry must exist in Segoe Fluent Icons (no legacy 0xE0xx/0xE1xx).
     {
         HDC dc = CreateCompatibleDC(NULL);
@@ -316,7 +319,8 @@ int main(void) {
         switchblade_win_icon_free(rgba);
     }
 
-    // 8. Atlas is 2048x2048 and path cache keys are case-insensitive & separator-normalized.
+    // 8. Atlas starts at 1024x1024 (grows to 2048x2048 on demand) and path cache keys are
+    //    case-insensitive & separator-normalized.
     {
         UiWinIconAtlas *a = blood_win_icon_atlas_create();
         assert(a != NULL);
@@ -330,7 +334,7 @@ int main(void) {
         assert(ts.tintable);
         uint32_t dim = 0u;
         const uint8_t *px = blood_win_icon_atlas_take_dirty(a, false, &dim);
-        assert(px != NULL && dim == 2048u);
+        assert(px != NULL && dim == 1024u);
         // Check 1px gutter ring of tintable symbol is (255,255,255,0).
         uint32_t sx = (uint32_t)(ts.u0 * (float)dim + 0.5f);
         uint32_t sy = (uint32_t)(ts.v0 * (float)dim + 0.5f);
@@ -344,7 +348,42 @@ int main(void) {
         UiWinIconTile ts2 = { 0 };
         assert(blood_win_icon_atlas_lookup(a, GUI2_ICON_SF_SYMBOL, 2, (const uint8_t *)"gear", 4u, 20, 20, 0, 1.0f, &ts2));
         assert(blood_win_icon_atlas_take_dirty_rect(a, false, &dim, &dx, &dy, &dw, &dh, &full) != NULL);
-        assert(!full && dim == 2048u && dw == 22u && dh == 22u);
+        assert(!full && dim == 1024u && dw == 22u && dh == 22u);
+
+        // Filling past 1024x1024 grows the atlas to 2048x2048 on the next begin_frame and
+        // preserves existing cached tile pixel coordinates and gutter rings.
+        {
+            UiWinIconAtlas *ga = blood_win_icon_atlas_create();
+            assert(ga != NULL);
+            UiWinIconTile first = { 0 };
+            assert(blood_win_icon_atlas_lookup(ga, GUI2_ICON_SF_SYMBOL, 2, (const uint8_t *)"gear", 4u, 24, 24, 0, 1.0f, &first));
+            uint32_t gdim = 0u;
+            assert(blood_win_icon_atlas_take_dirty(ga, false, &gdim) != NULL && gdim == 1024u);
+            uint32_t fx = (uint32_t)(first.u0 * (float)gdim + 0.5f);
+            uint32_t fy = (uint32_t)(first.v0 * (float)gdim + 0.5f);
+            bool overflowed = false;
+            for (uint32_t k = 0u; k < 20u; k++) {
+                UiWinIconTile big = { 0 };
+                uint16_t sm = (uint16_t)(1000u + k);
+                if (!blood_win_icon_atlas_lookup(ga, GUI2_ICON_SF_SYMBOL, 2, (const uint8_t *)"gear", 4u, 256, 256, sm, 1.0f, &big)) {
+                    overflowed = true;
+                    break;
+                }
+            }
+            assert(overflowed);
+            blood_win_icon_atlas_begin_frame(ga);
+            uint32_t gdx = 0u, gdy = 0u, gdw = 0u, gdh = 0u;
+            bool gfull = false;
+            const uint8_t *gpx = blood_win_icon_atlas_take_dirty_rect(ga, false, &gdim, &gdx, &gdy, &gdw, &gdh, &gfull);
+            assert(gpx != NULL && gfull && gdim == 2048u && gdw == 2048u && gdh == 2048u);
+            UiWinIconTile first_after = { 0 };
+            assert(blood_win_icon_atlas_lookup(ga, GUI2_ICON_SF_SYMBOL, 2, (const uint8_t *)"gear", 4u, 24, 24, 0, 1.0f, &first_after));
+            assert((uint32_t)(first_after.u0 * (float)gdim + 0.5f) == fx);
+            assert((uint32_t)(first_after.v0 * (float)gdim + 0.5f) == fy);
+            const uint8_t *gg = gpx + ((size_t)(fy - 1u) * gdim + fx) * 4u;
+            assert(gg[0] == 255u && gg[1] == 255u && gg[2] == 255u && gg[3] == 0u);
+            blood_win_icon_atlas_destroy(ga);
+        }
 
         // Async mode returns miss immediately for uncached file icons, wakes host, and drains on begin_frame.
         InterlockedExchange(&g_posted_events, 0);

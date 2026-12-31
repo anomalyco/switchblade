@@ -4455,6 +4455,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
         // to true before calling blood_ui_set_visible(1) and therefore reveal immediately.
         if (s->is_panel) s->has_presented = false;
         if (s->cloaked) set_shell_cloaked(s, false);
+        if (s->gpu && !s->in_present) ui_gpu_trim(s->gpu);
         return 1uLL;
     }
 
@@ -4687,7 +4688,7 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
     if (empty && !explicit_wake && s->wake_event) (void)ResetEvent(s->wake_event);
     ReleaseSRWLockExclusive(&s->mu);
 
-    bool drive_ticks = s->animating || (s->live_frame_limit > 0 && !s->live_quit_sent);
+    bool drive_ticks = (s->animating && !s->hidden) || (s->live_frame_limit > 0 && !s->live_quit_sent);
     if (drive_ticks) {
         if (s->next_tick_ns == 0uLL) s->next_tick_ns = now;
         if (s->frame_fallback_ns == 0uLL) s->frame_fallback_ns = now + UI_WIN_FRAME_LATENCY_POLL_CAP_NS;
@@ -4695,7 +4696,9 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
     bool frame_ready_woke = false;
     bool sibling_pending = empty && !explicit_wake && any_live_inbox_pending();
     if (empty && !explicit_wake && !sibling_pending && !ui_shell_core_is_closing(&s->core)) {
-        DWORD timeout = wait_ms > 2000uLL ? 2000u : (DWORD)wait_ms;
+        // Honor longer idle waits (e.g. 10 s / 60 s while hidden) instead of waking every 2 s;
+        // hotkeys, messages, cross-thread events and close all signal MsgWaitForMultipleObjectsEx.
+        DWORD timeout = wait_ms > 60000uLL ? 60000u : (DWORD)wait_ms;
         HANDLE frame_ev = NULL;
         if (drive_ticks) {
             if (!s->hidden && (!s->hwnd || !IsIconic(s->hwnd))) {
