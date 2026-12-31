@@ -29,13 +29,13 @@ static void test_sentinel_and_hook_wanted(void) {
     assert(!sb_win_is_copilot_summon(SB_WIN_SUMMON_KEY_COPILOT, win_shift | SB_WIN_MOD_CMD));
     assert(!sb_win_is_copilot_summon(SB_WIN_SUMMON_KEY_COPILOT, win_shift | SB_WIN_MOD_ALT));
 
-    assert(!sb_win_keys_hook_wanted(false, false, false, 0u, false));
-    assert(sb_win_keys_hook_wanted(true, false, false, 0u, false));
-    assert(sb_win_keys_hook_wanted(false, true, false, 0u, false));
-    assert(sb_win_keys_hook_wanted(false, false, true, 0u, false));
-    assert(sb_win_keys_hook_wanted(false, false, false, SB_WIN_MOD_CMD, false));
-    assert(sb_win_keys_hook_wanted(false, false, false, 0u, true));
-    assert(sb_win_keys_hook_wanted(true, true, true, SB_WIN_MOD_SHIFT, true));
+    assert(!sb_win_keys_hook_wanted(false, false, false, 0u, false, false));
+    assert(sb_win_keys_hook_wanted(true, false, false, 0u, false, false));
+    assert(sb_win_keys_hook_wanted(false, true, false, 0u, false, false));
+    assert(sb_win_keys_hook_wanted(false, false, true, 0u, false, false));
+    assert(sb_win_keys_hook_wanted(false, false, false, SB_WIN_MOD_CMD, false, false));
+    assert(sb_win_keys_hook_wanted(false, false, false, 0u, true, false));
+    assert(sb_win_keys_hook_wanted(true, true, true, SB_WIN_MOD_SHIFT, true, true));
 }
 
 static void test_copilot_press_repeat_release(void) {

@@ -327,7 +327,9 @@ priv fn config_set_on_overrides_with_sys(mut ov: OverrideStore, idx: u64, val: s
             if cfg_has_ctrl_ws(raw) {
                 return .Err("invalid value for $key: must not contain control whitespace")
             }
-            ov.summon_hotkey = parse_summon_hotkey(raw, platform) ?? return .Err("invalid value for $key: '$raw' (expected auto, cmd+space, opt+space, ctrl+space, or a valid chord like cmd+shift+space)")
+            let parsed = parse_summon_hotkey(raw, platform) ?? return .Err("invalid value for $key: '$raw' (expected auto, cmd+space, opt+space, ctrl+space, or a valid chord like cmd+shift+space)")
+            if parsed != ov.summon_hotkey { ov.summon_hotkey_override = false }
+            ov.summon_hotkey = parsed
         }
         ConfigKey.CmdTabSwitcher => { ov.cmd_tab_switcher = cfg_parse_bool(key, val)?; ov.cmd_tab_switcher_set = true }
         ConfigKey.HotkeyToggleVisibility => ov.hotkey_toggle_visibility = cfg_parse_bool(key, val)?
@@ -447,7 +449,7 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         ConfigKey.SearchHideRowTypes => { ov.labs_hide_row_types = true; ov.labs_hide_row_types_set = false }
         ConfigKey.SearchInlineAutocomplete => { ov.labs_inline_ghost = true; ov.labs_inline_ghost_set = false }
         ConfigKey.SearchFallbacks => { ov.fallbacks = []; ov.fallbacks_set = false }
-        ConfigKey.SummonHotkey => ov.summon_hotkey = SummonHotkey.Auto
+        ConfigKey.SummonHotkey => { ov.summon_hotkey = SummonHotkey.Auto; ov.summon_hotkey_override = false }
         ConfigKey.CmdTabSwitcher => { ov.cmd_tab_switcher = false; ov.cmd_tab_switcher_set = false }
         ConfigKey.HotkeyToggleVisibility => ov.hotkey_toggle_visibility = false
         ConfigKey.HyperkeyEnabled => ov.hyperkey.enabled = false

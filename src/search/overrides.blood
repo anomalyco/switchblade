@@ -15,6 +15,8 @@ pub struct UserHotkey {
     pub mac_keycode: u32
     pub mods: u32
     pub label: str
+    /// Explicit user opt-in on Windows to fall back to the low-level keyboard hook when taken (#1619).
+    pub force_override: bool = false
 }
 
 /// Preferred global summon chord (`overrides.tsv` `K\t<slug>`; `H\t` is already
@@ -113,6 +115,8 @@ pub struct OverrideStore {
     pub hidden_file_paths: Vec<str> = []
     pub hotkeys: Vec<UserHotkey> = []
     pub summon_hotkey: SummonHotkey = SummonHotkey.Auto
+    /// Explicit user opt-in on Windows to override a taken summon hotkey (`KO\t1` row when true).
+    pub summon_hotkey_override: bool = false
     pub show_dock_icon: bool = false
     pub show_dock_icon_set: bool = false
     pub show_menu_bar_icon: bool = false
@@ -492,9 +496,14 @@ pub fn OverrideStore.find_hotkey_key(o: OverrideStore, platform: Platform, mac_k
 
 /// Bind `key` to the chord, replacing its previous chord and taking the chord from any other item.
 pub fn OverrideStore.set_hotkey(mut o: OverrideStore, key: str, mac_keycode: u32, mods: u32, label: str) {
+    OverrideStore.set_hotkey_with_override(mut o, key, mac_keycode, mods, label, false)
+}
+
+/// Bind `key` to the chord with an explicit Windows override opt-in flag (#1619).
+pub fn OverrideStore.set_hotkey_with_override(mut o: OverrideStore, key: str, mac_keycode: u32, mods: u32, label: str, force_override: bool) {
     o.hotkeys.retain(|hk: UserHotkey| -> bool { hk.key != key && !(hk.mac_keycode == mac_keycode && hk.mods == mods) })
     if key.len() > 0 {
-        o.hotkeys.push(UserHotkey { key: key.clone(), mac_keycode, mods, label: normalize_hotkey_label(label) })
+        o.hotkeys.push(UserHotkey { key: key.clone(), mac_keycode, mods, label: normalize_hotkey_label(label), force_override })
     }
 }
 
@@ -588,7 +597,7 @@ pub fn OverrideStore.migrate_legacy_keys(mut o: OverrideStore, pairs: Vec<(str, 
                 changed = true
                 if !seen_hk_keys.contains(nk) {
                     seen_hk_keys.insert(nk.clone(), true)
-                    next_hks.push(UserHotkey { key: nk, mac_keycode: hk.mac_keycode, mods: hk.mods, label: hk.label.clone() })
+                    next_hks.push(UserHotkey { key: nk, mac_keycode: hk.mac_keycode, mods: hk.mods, label: hk.label.clone(), force_override: hk.force_override })
                 }
             }
             .None => next_hks.push(hk.clone())

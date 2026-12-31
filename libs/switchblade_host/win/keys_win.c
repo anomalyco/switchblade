@@ -60,6 +60,7 @@ extern uint64_t blood_win_post_recorder_key(uint64_t host, uint32_t vk, uint32_t
 #define SB_HK_MSG_SYNC_MOUSE (WM_APP + 25)
 #define SB_HK_MSG_RESET_RECORDER (WM_APP + 26)
 #define SB_HK_MSG_DEACTIVATE_RECORDER (WM_APP + 27)
+#define SB_HK_MSG_RESET_OVERRIDE (WM_APP + 28)
 #define SB_HK_HOTKEY_TOGGLE 1
 
 #define SB_HK_MOD_CTRL 1u
@@ -89,6 +90,7 @@ static bool g_hk_copilot_on;
 static bool g_hk_recorder_on;
 static HWND g_hk_recorder_hwnd;
 static SbDoubleTapMap g_hk_double_tap_map;
+static SbWinOverrideMap g_hk_overrides;
 static uint32_t g_hk_hyper_shift;
 static uint32_t g_hk_hyper_quick;
 static uint32_t g_hk_hyper_key;
@@ -103,6 +105,7 @@ static bool h_tab_down;
 static SbCopilotState h_copilot;
 static SbDoubleTapBank h_double_tap;
 static SbWinRecorderState h_recorder;
+static SbWinOverrideState h_override;
 
 typedef struct {
     bool on;
@@ -111,6 +114,7 @@ typedef struct {
     bool recorder;
     HWND recorder_hwnd;
     SbDoubleTapMap double_tap_map;
+    SbWinOverrideMap overrides;
     uint32_t shift;
     uint32_t quick;
     uint32_t key;
@@ -126,6 +130,7 @@ static HkConfig hk_config(void) {
     c.recorder = g_hk_recorder_on;
     c.recorder_hwnd = g_hk_recorder_hwnd;
     c.double_tap_map = g_hk_double_tap_map;
+    c.overrides = g_hk_overrides;
     c.shift = g_hk_hyper_shift;
     c.quick = g_hk_hyper_quick;
     c.key = g_hk_hyper_key;
@@ -304,6 +309,7 @@ static void hk_post(uint64_t host, int64_t menu) {
     if (host != 0u) (void)blood_ui_post_event(host, SWITCHBLADE_EV_MENU, 0u, menu, 0);
 }
 
+static bool hk_step_override(const HkConfig *c, const KBDLLHOOKSTRUCT *k, bool down);
 static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
     if (code < 0) return CallNextHookEx(g_hk_hook, code, wp, lp);
     if (wp != WM_KEYDOWN && wp != WM_KEYUP && wp != WM_SYSKEYDOWN && wp != WM_SYSKEYUP) {
@@ -387,6 +393,7 @@ static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
         }
         if (ract.swallow) return 1;
     }
+    if (hk_step_override(&c, k, down)) return 1;
 
     if (c.cmd_tab) {
         if (down && k->vkCode == VK_TAB) {
@@ -477,10 +484,8 @@ static bool hk_handle_msg(UINT msg) {
         hk_reset_recorder(true);
         return true;
     }
-    if (msg == SB_HK_MSG_DEACTIVATE_RECORDER) {
-        hk_reset_recorder(false);
-        return true;
-    }
+    if (msg == SB_HK_MSG_DEACTIVATE_RECORDER) { hk_reset_recorder(false); return true; }
+    if (msg == SB_HK_MSG_RESET_OVERRIDE) { sb_win_override_reset(&h_override); return true; }
     return false;
 }
 
@@ -502,6 +507,7 @@ static void CALLBACK hk_win_event_proc(HWINEVENTHOOK hook, DWORD event, HWND hwn
     (void)PostThreadMessageW(tid, SB_HK_MSG_RESET_COPILOT, 0u, 0u);
     (void)PostThreadMessageW(tid, SB_HK_MSG_RESET_DOUBLE_TAP, 0u, 0u);
     (void)PostThreadMessageW(tid, SB_HK_MSG_RESET_RECORDER, 0u, 0u);
+    (void)PostThreadMessageW(tid, SB_HK_MSG_RESET_OVERRIDE, 0u, 0u);
 }
 
 static DWORD WINAPI hk_thread_proc(LPVOID param) {
@@ -530,6 +536,7 @@ static DWORD WINAPI hk_thread_proc(LPVOID param) {
     hk_reset_copilot();
     hk_reset_double_tap();
     sb_win_recorder_reset(&h_recorder);
+    sb_win_override_reset(&h_override);
     return 0u;
 }
 
@@ -585,6 +592,7 @@ void switchblade_win_keys_shutdown(void) {
     g_hk_recorder_on = false;
     g_hk_recorder_hwnd = NULL;
     sb_double_tap_map_clear(&g_hk_double_tap_map);
+    sb_win_override_map_clear(&g_hk_overrides);
     ReleaseSRWLockExclusive(&g_hk_lock);
     AcquireSRWLockExclusive(&g_hk_lifecycle);
     hk_stop_locked();
@@ -596,7 +604,8 @@ static bool hk_refresh(void) {
     bool live = false;
     AcquireSRWLockShared(&g_hk_lock);
     want = sb_win_keys_hook_wanted(g_hk_hyper_on, g_hk_cmd_tab_on, g_hk_copilot_on,
-                                   sb_double_tap_map_mask(&g_hk_double_tap_map), g_hk_recorder_on);
+                                   sb_double_tap_map_mask(&g_hk_double_tap_map), g_hk_recorder_on,
+                                   g_hk_overrides.count != 0u);
     ReleaseSRWLockShared(&g_hk_lock);
     AcquireSRWLockExclusive(&g_hk_lifecycle);
     if (want) {
@@ -771,3 +780,5 @@ uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled) {
     }
     return 1u;
 }
+
+#include "keys_win_override.h"
