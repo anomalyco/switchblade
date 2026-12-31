@@ -382,6 +382,7 @@ priv fn ui_emit_overlays(st: LauncherState, vs: LauncherViewState, mut els: Vec<
                     else { shortcut_text(st.platform, act.shortcut) },
                 checked: match act.kind {
                     RowActionKind.AudioToggleMute => .Some(st.live.audio.muted),
+                    RowActionKind.AudioToggleShowIgnored => .Some(st.live.audio.show_ignored),
                     RowActionKind.CameraToggleMirror => .Some(st.live.cam.mirrored),
                     RowActionKind.StudioBlood => .Some(st.overrides.app_icon_blood),
                     _ => .None,

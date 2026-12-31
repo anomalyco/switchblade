@@ -381,6 +381,10 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         missed_toast = timers_notify_missed(mut st.live.timers, host, st.run_mode(), boot_now_s, st.rt.tz_offset_s, st.rt.locale)
         if missed_toast.len() > 0 { let _ = timers_save_to_disk(st.home, st.live.timers) }
         app_tr_load_prefs(mut st)
+        if !options.synthetic_catalog {
+            st.live.audio.ignored = load_audio_ignored_store(st.home)
+            if st.live.audio.ignored.read_failed { app_log(mut st.logs, "switchblade: could not read audio-ignored.tsv; leaving file untouched") }
+        }
         let clip_enc = clip_encrypt_active(st)
         st.live.http.lp.skip_media = clip_enc
         KeyStore.blob_set_capture(clip_enc)

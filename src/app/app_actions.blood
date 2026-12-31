@@ -388,7 +388,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
                 if !(st.live.schedule.status is ScheduleStatus.Ready) { st.live.schedule = app_demo_schedule(st, now_epoch_s()) }
             }
         }
-        ViewMode.Audio => app_audio_reload(mut st)
+        ViewMode.Audio => app_audio_enter(mut st)
         ViewMode.Bluetooth => app_bluetooth_refresh(mut st, host, false)
         ViewMode.Snippets => app_snippets_refresh_clip(mut st, host)
         ViewMode.Settings => {

@@ -646,6 +646,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
         }
         HostMenuEvent.ToggleMenuBar => app_toggle_menu_bar_icon(mut st, host, now_ns)
         HostMenuEvent.StatusJoinMeeting => app_join_next_meeting(mut st, mut vs, host, now_ns)
+        HostMenuEvent.StatusKeepAwakeOff => app_on_keep_awake_off(mut st, host, now_ns)
         HostMenuEvent.ColorPicked => {
             let packed = ev.b.to_u32()
             let r = ((packed >> 16) & 255).to_u8()
