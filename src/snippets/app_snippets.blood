@@ -183,7 +183,7 @@ priv fn active_snippet_hotkeys(st: LauncherState) -> Vec<str> {
 }
 
 /// Re-read the hand-edited quicklinks and snippets on summon, including external changes.
-priv fn app_reload_user_config(mut st: LauncherState, host: HostHandle) needs { Input, std.sys.Fs } {
+priv fn app_reload_user_config(mut st: LauncherState, host: HostHandle) needs { Input, Panel, std.sys.Fs } {
     app_reload_quicklinks(mut st, host)
     let before_hk = active_snippet_hotkeys(st)
     match host_read_config(st.home, "snippets.tsv") {
@@ -204,7 +204,11 @@ priv fn app_reload_user_config(mut st: LauncherState, host: HostHandle) needs { 
     if !st.overlay.actions.recording() && before_hk != active_snippet_hotkeys(st) {
         let _ = app_sync_custom_hotkeys(st, host)
     }
+    let prev_theme = st.panel.custom_theme
     app_reload_custom_theme(mut st)
+    if st.panel.custom_theme != prev_theme {
+        app_sync_glass(mut st, host)
+    }
     if st.mode is ViewMode.Snippets { app_refilter_snippets(mut st, Option<SnippetId>.None) }
     if st.mode is ViewMode.Quicklinks && !st.overlay.ql_editor.editing { app_refilter_quicklinks(mut st, "") }
 }

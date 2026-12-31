@@ -199,6 +199,14 @@ static inline bool sb_sh_inbox_push_locked(LinuxShell *s, HostEvent ev) {
     return true;
 }
 
+static inline void sb_sh_apply_glass_knobs(LinuxShell *s, const SwitchbladeGlassKnobs *k) {
+    s->knobs = *k;
+    s->has_knobs = true;
+    if (s->gpu) {
+        gui2_linux_gpu_set_panel_backing(s->gpu, gui2_linux_wants_panel_backing(s->headless, k->preset_id));
+    }
+}
+
 static inline uint64_t sb_sh_mono_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);

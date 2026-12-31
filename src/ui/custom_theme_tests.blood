@@ -449,3 +449,97 @@ test "changing the Glass preset keeps the theme.toml surface color on the window
         }
     }
 }
+
+test "explicit theme.toml surface alpha sets preset_id bit 11 and re-syncs on reload and preset change" {
+    let slots = GlassSlots.new()
+    let dusk = GlassConfig.for_preset_in(GlassPreset.Dusk, Theme.Dark)
+    let stale = GlassConfig { explicit_surface_alpha: true, ..dusk }
+
+    // #RRGGBBAA sets the flag for translucent, opaque, and transparent alpha bytes.
+    let half = parse_theme_toml("surface = \"#1a1b2680\"\n").apply_glass(dusk)
+    assert half.explicit_surface_alpha && (half.fill_alpha - (128.0 / 255.0)).abs() < 0.001
+    assert (GlassConfig.to_knobs_for(half, slots).preset_id & GLASS_KNOBS_SURFACE_ALPHA_BIT) != 0
+
+    let opaque = parse_theme_toml("surface = \"#1a1b26ff\"\n").apply_glass(dusk)
+    assert opaque.explicit_surface_alpha && (opaque.fill_alpha - 1.0).abs() < 0.001
+    assert (GlassConfig.to_knobs_for(opaque, slots).preset_id & GLASS_KNOBS_SURFACE_ALPHA_BIT) != 0
+
+    let clear = parse_theme_toml("surface = \"#1a1b2600\"\n").apply_glass(dusk)
+    assert clear.explicit_surface_alpha && clear.fill_alpha == 0.0
+    assert (GlassConfig.to_knobs_for(clear, slots).preset_id & GLASS_KNOBS_SURFACE_ALPHA_BIT) != 0
+
+    // #RRGGBB, alpha on a non-surface slot, and no theme all keep/clear the flag.
+    let rgb_only = parse_theme_toml("surface = \"#1a1b26\"\n").apply_glass(stale)
+    assert !rgb_only.explicit_surface_alpha && rgb_only.fill_alpha == dusk.fill_alpha
+    assert (GlassConfig.to_knobs_for(rgb_only, slots).preset_id & GLASS_KNOBS_SURFACE_ALPHA_BIT) == 0
+
+    let accent_alpha = parse_theme_toml("accent = \"#ff000080\"\n").apply_glass(stale)
+    assert !accent_alpha.explicit_surface_alpha
+    let empty = (CustomTheme {}).apply_glass(stale)
+    assert !empty.explicit_surface_alpha
+
+    // Live Linux view emits the panel card directly with alpha 128/255 (no extra backing quad).
+    let card_vs = LauncherViewState.new()
+    let clip = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+    view_emit_glass_card(mut card_vs, half, false, PANEL_RADIUS, clip)
+    assert card_vs.buffers.quads.len() == 1
+    let qa = std.simd.f16x4.to_array(card_vs.buffers.quads[0].fill)[3].to_f32()
+    assert (qa - (128.0 / 255.0)).abs() < 0.002
+
+    // Reloading theme.toml directly or on summon re-syncs the flag to the host; unchanged skips.
+    provide { std.sys.Host, Arena } {
+        provide { AppTest, GlassSyncLogStore() } {
+            provide { GlassSyncSpyPanel } {
+                let tmp = std.r#test.TempDir.with_prefix("sb-theme-alpha")?
+                let root = tmp.path().clone()
+                let store_home = resolve_store_home(root, "$root/sb")
+                let user_path = host_config_path(store_home, "theme.toml")
+                let host = HostHandle { raw: 0 }
+                let vs = LauncherViewState.new()
+                let clip_buf: [u8] = std.slice.new<u8>(256, 0)
+
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = Platform.Linux
+                st.home = store_home.clone()
+                st.rt.user_home = root.clone()
+                st.catalog.cmds = builtin_commands()
+                st.catalog.quicklinks = builtin_quicklinks()
+
+                assert ct_write_text(user_path, "surface = \"#1a1b2680\"\n")
+                app_reload_user_config(mut st, host)
+                let c1 = GlassSyncLog.take()
+                assert c1.len() == 1 && c1[0].explicit_surface_alpha
+                assert (GlassConfig.to_knobs_for(c1[0], st.panel.glass_slots).preset_id & GLASS_KNOBS_SURFACE_ALPHA_BIT) != 0
+
+                // Unchanged reload does not re-sync.
+                app_reload_user_config(mut st, host)
+                assert GlassSyncLog.take().len() == 0
+
+                // Stepping the Glass preset keeps the flag on the synced knobs without mutating saved glass.
+                app_settings_step_glass(mut st, host, true)
+                let c2 = GlassSyncLog.take()
+                assert c2.len() == 1 && c2[0].explicit_surface_alpha
+                assert !st.panel.glass.explicit_surface_alpha
+
+                // Dropping the alpha byte clears the flag on summon refresh (synced once, not twice).
+                assert ct_write_text(user_path, "surface = \"#1a1b26\"\n")
+                app_post_summon_refresh(mut st, mut vs, host, mut clip_buf, 1000000)
+                let c3 = GlassSyncLog.take()
+                assert c3.len() == 1 && !c3[0].explicit_surface_alpha
+
+                // Re-adding explicit 0xff sets the flag; removing theme.toml clears it.
+                assert ct_write_text(user_path, "surface = \"#1a1b26ff\"\n")
+                app_reload_user_config(mut st, host)
+                let c4 = GlassSyncLog.take()
+                assert c4.len() == 1 && c4[0].explicit_surface_alpha
+
+                assert (try std.sys.Fs.remove_tree(user_path)).is_ok()
+                app_reload_user_config(mut st, host)
+                let c5 = GlassSyncLog.take()
+                assert c5.len() == 1 && !c5[0].explicit_surface_alpha
+
+                tmp.close()?
+            }
+        }
+    }
+}

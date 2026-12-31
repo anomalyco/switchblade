@@ -382,6 +382,42 @@ test "Windows backdrop cycles, survives the glass TSV, and rides the unused pres
     assert std.text.contains(GlassConfig.copy_summary(g, glass_preset_name(g.preset)), "backdrop=Acrylic")
 }
 
+test "explicit surface alpha rides preset_id bit 11 disjoint from preset, light, and Windows backdrop bits" {
+    let backdrop_mask: u32 = 7 << 14
+    assert GLASS_KNOBS_SURFACE_ALPHA_BIT == 0x800
+    assert (GLASS_KNOBS_SURFACE_ALPHA_BIT & GLASS_KNOBS_PRESET_MASK) == 0
+    assert (GLASS_KNOBS_SURFACE_ALPHA_BIT & GLASS_KNOBS_LIGHT_BIT) == 0
+    assert (GLASS_KNOBS_SURFACE_ALPHA_BIT & backdrop_mask) == 0
+
+    let slots = GlassSlots.new()
+    slots.theme = Theme.Light
+    let plain = GlassConfig { preset: GlassPreset.Saved { id: 1023 }, backdrop: GlassBackdrop.Tabbed }
+    let k_plain = GlassConfig.to_knobs_for(plain, slots)
+    assert (k_plain.preset_id & GLASS_KNOBS_SURFACE_ALPHA_BIT) == 0
+    assert (k_plain.preset_id & GLASS_KNOBS_PRESET_MASK) == 1023
+    assert (k_plain.preset_id & GLASS_KNOBS_LIGHT_BIT) != 0
+    assert ((k_plain.preset_id >> 14) & 7) == glass_backdrop_id(GlassBackdrop.Tabbed)
+
+    let flagged = GlassConfig { explicit_surface_alpha: true, ..plain }
+    let k_flag = GlassConfig.to_knobs_for(flagged, slots)
+    assert (k_flag.preset_id & GLASS_KNOBS_SURFACE_ALPHA_BIT) != 0
+    assert (k_flag.preset_id & GLASS_KNOBS_PRESET_MASK) == 1023
+    assert (k_flag.preset_id & GLASS_KNOBS_LIGHT_BIT) != 0
+    assert ((k_flag.preset_id >> 14) & 7) == glass_backdrop_id(GlassBackdrop.Tabbed)
+
+    // Reading knobs back preserves preset and backdrop without baking transient theme.toml state.
+    let back = GlassConfig.from_knobs(k_flag)
+    assert glass_preset_id(back.preset) == 1023
+    assert back.backdrop is GlassBackdrop.Tabbed
+    assert !back.explicit_surface_alpha
+    assert GlassConfig.encode_tsv(flagged) == GlassConfig.encode_tsv(plain)
+
+    provide { std.sys.Host } {
+        let hdr: str = std.sys.Fs.read_text("libs/gui2/linux/gui2_linux.h")?
+        assert hdr.contains("#define GUI2_GLASS_KNOBS_SURFACE_ALPHA_BIT 0x800u")
+    }
+}
+
 test "the Glass Studio preset grid lists every built-in with the ID and the Dark and Light dots this build defines" {
     provide { std.sys.Host } {
         let tables: str = std.sys.Fs.read_text("libs/switchblade_host/mac/knobs_tables.h")?

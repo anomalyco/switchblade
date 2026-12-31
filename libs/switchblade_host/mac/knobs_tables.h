@@ -44,6 +44,7 @@ static const KnobRowSpec kKnobSpecs[KNOB_SLIDER_COUNT] = {
 
 // Low 10 bits of SwitchbladeGlassKnobs.preset_id carry the active preset ID (0..=1023).
 // Bit 10 says the launcher is drawing its Light theme (GLASS_KNOBS_LIGHT_BIT in src/ui/glass.blood).
+// Bit 11 is reserved for explicit theme.toml surface alpha on Linux (GLASS_KNOBS_SURFACE_ALPHA_BIT).
 // Bits 14..16 are reserved for the Windows DWM backdrop.
 #define KNOB_PRESET_ID_MASK        0x3FFu
 #define KNOB_LIGHT_APPEARANCE_BIT 0x400u

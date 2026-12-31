@@ -627,7 +627,7 @@ float switchblade_mac_measure_text_active(const uint8_t *text, uint64_t text_len
 uint64_t switchblade_mac_set_glass_knobs(uint64_t host, const SwitchbladeGlassKnobs *knobs, uint64_t count) {
     BORROW_SHELL(s, host);
     if (!s || !knobs || count == 0) return 0;
-    s->knobs = knobs[0]; s->has_knobs = true; return 1;
+    sb_sh_apply_glass_knobs(s, &knobs[0]); return 1;
 }
 uint64_t switchblade_mac_read_glass_knobs(uint64_t host, SwitchbladeGlassKnobs *knobs, uint64_t cap) {
     BORROW_SHELL(s, host);
