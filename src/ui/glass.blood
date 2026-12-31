@@ -434,12 +434,14 @@ priv fn glass_pack_rgb(r: u8, g: u8, b: u8) -> u32 {
     (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32()
 }
 
-/// Channel shift bytes up in a packed tint, or fallback when the tint is zero (the default).
+/// Channel `shift` bits up in a packed tint, or `fallback` when the word is zero (unset).
 @budget(max_heap_allocs: 0)
 priv fn glass_rgb_channel(packed: u32, shift: u32, fallback: u8) -> u8 {
     if packed == 0 { fallback } else { ((packed >> shift) & 255).to_u8() }
 }
 
+/// `SwitchbladeGlassKnobs.{fill_rgb,rim_rgb}` bit 24: distinguishes explicit `#000000` from unset `0`.
+priv const GLASS_KNOBS_RGB_SET_BIT: u32 = 0x0100_0000
 /// Low 10 bits of `SwitchbladeGlassKnobs.preset_id`: active preset ID (`0..=1023`).
 priv const GLASS_KNOBS_PRESET_MASK: u32 = 0x3FF
 /// `SwitchbladeGlassKnobs.preset_id` bit 10: the picker's theme is Light, so the Knobs panel
@@ -479,12 +481,12 @@ pub fn GlassConfig.to_knobs(g: GlassConfig) -> switchblade_host.SwitchbladeGlass
         pill_rim: g.pill_rim,
         // Bit 11 marks explicit theme.toml surface alpha (Linux); bits 14..16 carry the Windows DWM backdrop.
         preset_id: active | alpha_bit | ((glass_backdrop_id(g.backdrop) & 7) << 14),
-        fill_rgb: glass_pack_rgb(g.fill_r, g.fill_g, g.fill_b),
-        rim_rgb: glass_pack_rgb(g.rim_r, g.rim_g, g.rim_b),
+        fill_rgb: GLASS_KNOBS_RGB_SET_BIT | glass_pack_rgb(g.fill_r, g.fill_g, g.fill_b),
+        rim_rgb: GLASS_KNOBS_RGB_SET_BIT | glass_pack_rgb(g.rim_r, g.rim_g, g.rim_b),
     }
 }
 
-/// The config a `switchblade_host.SwitchbladeGlassKnobs` from the native Knobs panel describes; a zero RGB takes the default tint.
+/// The config a `switchblade_host.SwitchbladeGlassKnobs` from the native Knobs panel describes; an unset (0) RGB takes the default tint.
 @budget(max_heap_allocs: 0)
 pub fn GlassConfig.from_knobs(k: switchblade_host.SwitchbladeGlassKnobs) -> GlassConfig {
     let frgb = k.fill_rgb

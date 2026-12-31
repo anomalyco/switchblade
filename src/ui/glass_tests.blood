@@ -264,6 +264,29 @@ test "glass config maps losslessly through GlassKnobs across 10-bit preset IDs" 
     assert GlassConfig.encode_tsv(top_back) == GlassConfig.encode_tsv(solid)
 }
 
+test "pure black glass fill and rim round-trip through GlassKnobs while zero stays unset" {
+    let black = GlassConfig {
+        preset: GlassPreset.Custom,
+        fill_r: 0, fill_g: 0, fill_b: 0,
+        rim_r: 0, rim_g: 0, rim_b: 0,
+    }
+    let bk = GlassConfig.to_knobs(black)
+    assert bk.fill_rgb == GLASS_KNOBS_RGB_SET_BIT && bk.rim_rgb == GLASS_KNOBS_RGB_SET_BIT
+    let back = GlassConfig.from_knobs(bk)
+    assert back.fill_r == 0 && back.fill_g == 0 && back.fill_b == 0
+    assert back.rim_r == 0 && back.rim_g == 0 && back.rim_b == 0
+    assert to_ui_glass_knobs(bk, PANEL_RADIUS, false).tint_rgb == 0
+
+    let near = GlassConfig { preset: GlassPreset.Custom, fill_r: 1, fill_g: 1, fill_b: 1, rim_r: 1, rim_g: 1, rim_b: 1 }
+    let near_back = GlassConfig.from_knobs(GlassConfig.to_knobs(near))
+    assert near_back.fill_r == 1 && near_back.fill_g == 1 && near_back.fill_b == 1
+    assert near_back.rim_r == 1 && near_back.rim_g == 1 && near_back.rim_b == 1
+
+    let unset = GlassConfig.from_knobs(switchblade_host.SwitchbladeGlassKnobs.zero())
+    assert unset.fill_r == 14 && unset.fill_g == 14 && unset.fill_b == 14
+    assert unset.rim_r == 242 && unset.rim_g == 242 && unset.rim_b == 242
+}
+
 test "glass config tsv round-trips built-ins and custom slots and detects light custom fills" {
     for theme: Theme in GT_THEMES {
         for id: u64 in 1..GLASS_BUILTIN_ID_MAX + 1 {
