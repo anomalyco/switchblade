@@ -598,6 +598,10 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
     run_win_core(cc, mut counts, "keys_win_override_test")?
     run_win_suite(cc, mut counts, "keys_win_test", "keys_win_test", ["tests/keys_win.c"], ["-luser32"])?
     run_win_suite(cc, mut counts, "d3d12_adapter_win_test", "d3d12_adapter_win_test", ["-Ilibs/ui/win", "tests/d3d12_adapter_win_test.c"], [])?
+    run_win_suite(cc, mut counts, "d3d11_present_win_test (D3D12->D3D11 WARP)", "d3d11_present_win_test",
+        ["-Ilibs/ui/win", "-Ilibs/ui/mac", "-DCOBJMACROS", "-DUI_WIN_TEST",
+         "tests/d3d11_present_win_test.c", "libs/ui/win/d3d12_win.c", "libs/ui/win/text_win.c"],
+        ["-ld3d12", "-ldxgi", "-ldwrite", "-ldxguid", "-lole32", "-loleaut32", "-luuid", "-luser32", "-lgdi32"])?
     run_win_suite(cc, mut counts, "preview_win_test", "preview_win_test",
         ["-DPREVIEW_WIN_TEST_HOOKS", "tests/preview_win_test.c", "libs/switchblade_host/win/preview_win.c"],
         ["-lole32", "-lwindowscodecs", "-luuid", "-lgdi32", "-luser32", "-ldwmapi", "-lshell32", "-ladvapi32"])?
