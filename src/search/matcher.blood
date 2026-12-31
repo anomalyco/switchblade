@@ -76,6 +76,14 @@ priv fn compute_word_starts(raw: str) -> u64 {
     mask
 }
 
+/// Word-start bitmask aligned to `low`'s byte offsets: preserves camelCase boundaries from `raw`
+/// when folding keeps the same byte length, and falls back to `low` when folding changes it.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn compute_word_starts_for(raw: str, low: str) -> u64 {
+    if raw.len() == low.len() { compute_word_starts(raw) } else { compute_word_starts(low) }
+}
+
 @inline
 @budget(max_heap_allocs: 0)
 priv fn m_bit_set(mask: u64, pos: u64) -> bool {

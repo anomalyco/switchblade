@@ -388,16 +388,29 @@ pub fn OverrideStore.clip_ignored(o: OverrideStore, bundle: str, name: str) -> b
     (b.len() > 0 && o.clip_ignore_set.contains(b)) || (n.len() > 0 && o.clip_ignore_set.contains(n))
 }
 
+priv const CLIP_IGNORE_MAX: u64 = 64
+priv const IGNORE_LIST_FULL_NOTE: str = "Ignore list is full (64 max)"
+
 /// Ignore clips from a bundle ID or app name: trimmed, lowercased, unique, and capped at 64 entries.
 pub fn OverrideStore.ignore_clip_source(mut o: OverrideStore, raw: str) -> bool {
     let s = std.text.lower(std.text.trim(raw))
-    if s.len() < 1 || s.len() > 128 || o.clip_ignore.len() >= 64 || o.clip_ignore_set.contains(s) {
+    if s.len() < 1 || s.len() > 128 || o.clip_ignore.len() >= CLIP_IGNORE_MAX || o.clip_ignore_set.contains(s) {
         false
     } else {
         o.clip_ignore_set.insert(s.clone(), true)
         o.clip_ignore.push(s)
         o.ignored_apps_custom = true
         true
+    }
+}
+
+/// User-facing reason `ignore_clip_source` refused `raw` in the Settings editor.
+priv fn clip_source_refusal_note(o: OverrideStore, raw: str) -> str {
+    let s = std.text.lower(std.text.trim(raw))
+    if s.len() >= 1 && s.len() <= 128 && !o.clip_ignore_set.contains(s) && o.clip_ignore.len() >= CLIP_IGNORE_MAX {
+        IGNORE_LIST_FULL_NOTE
+    } else {
+        "Already ignored, or not a valid ID"
     }
 }
 
@@ -417,7 +430,7 @@ pub fn OverrideStore.unignore_clip_source(mut o: OverrideStore, raw: str) -> boo
 /// Add a clipboard ignore pattern: sanitized of `\t`/`\r`/`\n`, trimmed, unique, and capped at 64 entries.
 pub fn OverrideStore.ignore_clip_pattern(mut o: OverrideStore, raw: str) -> bool {
     let s = normalize_clip_pattern(raw)
-    if s.len() < 1 || s.len() > 128 || o.ignored_patterns.len() >= 64 || !clip_pattern_has_body(s) {
+    if s.len() < 1 || s.len() > 128 || o.ignored_patterns.len() >= CLIP_IGNORE_MAX || !clip_pattern_has_body(s) {
         return false
     }
     for existing in o.ignored_patterns {
@@ -425,6 +438,16 @@ pub fn OverrideStore.ignore_clip_pattern(mut o: OverrideStore, raw: str) -> bool
     }
     o.ignored_patterns.push(s)
     true
+}
+
+/// User-facing reason `ignore_clip_pattern` refused `raw` in the Settings editor.
+priv fn clip_pattern_refusal_note(o: OverrideStore, raw: str) -> str {
+    let s = normalize_clip_pattern(raw)
+    if s.len() >= 1 && s.len() <= 128 && clip_pattern_has_body(s) && !o.ignored_patterns.contains(s) && o.ignored_patterns.len() >= CLIP_IGNORE_MAX {
+        IGNORE_LIST_FULL_NOTE
+    } else {
+        "Already ignored, or empty pattern"
+    }
 }
 
 /// Drop one clipboard ignore pattern; false when it was not listed.

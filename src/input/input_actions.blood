@@ -20,11 +20,11 @@ priv fn act_when(on: bool, kind: RowActionKind) -> Option<RowActionKind> {
     if on { .Some(kind) } else { .None }
 }
 
-/// Shared Root row shortcut chords (`⌘Y` QuickLook works in every mode; `⌘T`, `⌘O`, `⌃⌥X`, `⌃X`, `⌘P`,
-/// and `⌘⇧H` apply in Root), used identically whether the `⌘K` actions menu is open or closed.
+/// Shared Root row shortcut chords (`⌘Y` QuickLook works in every mode except Plugin; `⌘T`, `⌘O`,
+/// `⌃⌥X`, `⌃X`, `⌘P`, and `⌘⇧H` apply in Root), used identically whether the `⌘K` actions menu is open or closed.
 @budget(max_heap_allocs: 0)
 priv fn root_chord_action(key: u32, mods: KeyMods, mode: ViewMode, row_kind: Option<DisplayRowKind>) -> Option<RowActionKind> {
-    if row_kind is .Some(DisplayRowKind.CalendarCreate | DisplayRowKind.PluginInline) { return .None }
+    if mode is ViewMode.Plugin || row_kind is .Some(DisplayRowKind.CalendarCreate | DisplayRowKind.PluginInline) { return .None }
     if mods.only_cmd() && key == 'y' { return .Some(RowActionKind.QuickLook) }
     if !(mode is ViewMode.Root) { return .None }
     if mods.only_cmd() && key == 't' { .Some(RowActionKind.OpenInTerminal) }

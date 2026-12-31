@@ -369,8 +369,9 @@ priv fn proc_filter_terms(procs: Vec<ProcessEntry>, query: str) -> Vec<u64> {
 priv fn filter_processes(procs: Vec<ProcessEntry>, query: str) -> Vec<u64> {
     let trimmed: str = std.text.trim(query)
     if trimmed.len() == 0 { return proc_all_indices(std.num.min(procs.len(), PROC_VIEW_MAX)) }
-    if parse_port_query(trimmed) is .Some(port) { return proc_filter_port(procs, port) }
-    if parse_any_colon_port(trimmed) is .Some(port) { return proc_filter_port(procs, port) }
+    let body = if parse_kill_query(trimmed) is .Some(term) { term } else { trimmed }
+    if parse_port_query(body) is .Some(port) { return proc_filter_port(procs, port) }
+    if parse_any_colon_port(body) is .Some(port) { return proc_filter_port(procs, port) }
     proc_filter_terms(procs, trimmed)
 }
 

@@ -68,7 +68,7 @@ priv struct CatAppInput { path: str, canon_path: str, parent_dir: str, bundle_id
 priv fn cat_make_app(input: CatAppInput, root_prio: u8, has_icon: bool, is_running: bool, mtime_s: i64, home: str) -> AppRecord {
     let title_lower = idx_lower(input.title)
     let (cm, bm) = ascii_masks(title_lower)
-    let ws = compute_word_starts(input.title)
+    let ws = compute_word_starts_for(input.title, title_lower)
     let alts: Vec<str> = []
     let alts_lower: Vec<str> = []
     let alts_ws: Vec<u64> = []
@@ -77,10 +77,11 @@ priv fn cat_make_app(input: CatAppInput, root_prio: u8, has_icon: bool, is_runni
             let p = std.text.trim(part)
             if p.len() > 0 {
                 let ps = p.clone()
-                let pl = std.text.lower(ps)
+                let pl = idx_lower(ps)
+                let pws = compute_word_starts_for(ps, pl)
                 alts.push(ps)
                 alts_lower.push(pl)
-                alts_ws.push(compute_word_starts(p))
+                alts_ws.push(pws)
             }
         }
     }

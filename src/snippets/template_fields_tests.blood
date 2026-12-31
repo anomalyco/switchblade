@@ -295,3 +295,54 @@ test "snippet and quicklink editors render discoverable argument hints with zero
         assert tf_has_text(vs_q, "{argument name=")
     }
 }
+
+test "fallback quicklink with a custom Action Label preserves the typed query in its form (#1758)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        for label in ["", "Translate this"] {
+            for copy_only in [false, true] {
+                let st = tf_launcher(ViewMode.Root)
+                let vs = LauncherViewState.new()
+                st.catalog.quicklinks = [quicklink_make(0, QuicklinkInput {
+                    keyword: "tr",
+                    name: "Translate",
+                    url: "https://example.org/{argument name=\"Language\"}?q={query}",
+                    symbol: "globe",
+                    label: label.clone(),
+                })]
+                OverrideStore.set_fallback_keys(mut st.overrides, ["ql:tr"])
+                app_set_query_plain(mut st, "good morning")
+                app_refresh_results(mut st, mut vs, host)
+                let idx = for i: u64 in 0..st.rows.len() {
+                    if st.rows[i].quicklink_key == "ql:tr" { break i }
+                } else { 999 }
+                assert idx < st.rows.len()
+                if label.len() > 0 { assert st.rows[idx].kind_label == "Quicklink" }
+                assert app_try_open_root_quicklink_template(mut st, idx, copy_only, 10)
+                assert template_form_open(st)
+                assert st.overlay.tpl_form.fields.len() == 1 && st.overlay.tpl_form.fields[0].name == "Language"
+                assert st.overlay.tpl_form.target is TemplateTarget.Quicklink { query: "good morning", .. }
+            }
+        }
+
+        // Opening the same quicklink by its name (not as a fallback) still asks for Search query.
+        let st_n = tf_launcher(ViewMode.Root)
+        let vs_n = LauncherViewState.new()
+        st_n.catalog.quicklinks = [quicklink_make(0, QuicklinkInput {
+            keyword: "tr",
+            name: "Translate",
+            url: "https://example.org/{argument name=\"Language\"}?q={query}",
+            symbol: "globe",
+            label: "Translate this",
+        })]
+        app_set_query_plain(mut st_n, "Translate")
+        app_refresh_results(mut st_n, mut vs_n, host)
+        let nidx = for i: u64 in 0..st_n.rows.len() {
+            if st_n.rows[i].uri_key == "ql:tr" { break i }
+        } else { 999 }
+        assert nidx < st_n.rows.len()
+        assert app_try_open_root_quicklink_template(mut st_n, nidx, false, 20)
+        assert st_n.overlay.tpl_form.fields.len() == 2
+        assert st_n.overlay.tpl_form.target is TemplateTarget.Quicklink { query: "", .. }
+    }
+}

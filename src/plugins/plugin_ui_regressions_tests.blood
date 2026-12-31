@@ -339,3 +339,103 @@ test "one Esc goes back from a plugin form opened after a search while list Esc 
         app_plugin_close(mut st, host)
     }
 }
+
+test "plugin action bound to Cmd+Y fires with the Actions menu open or closed (#1741)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        let vs = LauncherViewState.new()
+        let wasm = pur_seq_wasm([plugin.list(items: [plugin.item("a", "Row", actions: [
+            plugin.action("open", "Open"),
+            plugin.action("yank", "Yank", shortcut: "primary+y"),
+            plugin.action("up", "Upload", shortcut: "primary+u"),
+        ])])])
+        app_plugin_spawn_bytes(mut st, mut vs, host, pur_meta(), wasm.view_of(), 1_000_000)
+
+        app_handle_key(mut st, mut vs, host, 'y', MOD_CMD, 2_000_000)
+        assert ptt_log_count(st.live.plugin.inst) == 1
+
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 3_000_000)
+        assert st.overlay.actions.open
+        assert actions_find_shortcut(st.overlay.actions, "⌘Y") is .Some
+        app_handle_key(mut st, mut vs, host, 'y', MOD_CMD, 4_000_000)
+        assert !st.overlay.actions.open
+        assert ptt_log_count(st.live.plugin.inst) == 2
+
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 5_000_000)
+        app_handle_key(mut st, mut vs, host, 'u', MOD_CMD, 6_000_000)
+        assert !st.overlay.actions.open
+        assert ptt_log_count(st.live.plugin.inst) == 3
+
+        app_plugin_close(mut st, host)
+    }
+}
+
+priv fn pur_find_run_rect(vs: LauncherViewState, want: str) -> Option<(f32, f32, f32, f32)> {
+    let txt = bytes_into_str(vs.text)
+    for r in vs.buffers.runs {
+        let off = r.byte_off.to_u64()
+        if txt[off..(off + r.byte_len.to_u64())] == want {
+            return .Some((r.rect.lane(0), r.rect.lane(2), r.clip.lane(0), r.clip.lane(2)))
+        }
+    }
+    .None
+}
+
+test "focused plugin form text, text area, and secret fields scroll long values to the end (#1748)" {
+    provide { std.sys.Host, AppTest } {
+        let r0 = plugin_form_field_rect(0)
+        let inner_x = r0.x + 160.0 + 14.0 + 10.0
+        let inner_w = r0.w - 160.0 - 14.0 - 20.0
+        let clip = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: 480.0 }
+        let short = "Short title"
+        let long = std.text.repeat("abcdefghij", 12)
+        let long_area = std.text.repeat("klmnopqrst", 12)
+        let long_sec = std.text.repeat("z", 120)
+        let masked = plugin_mask_secret(long_sec)
+
+        let fv = plugin.FormView {
+            title: "Edit",
+            fields: [
+                .Text { id: "t", label: "Title", placeholder: "", value: short.clone(), error: "" },
+                .TextArea { id: "a", label: "Body", placeholder: "", value: long_area.clone(), error: "" },
+                .Secret { id: "s", label: "Token", placeholder: "", error: "" },
+            ],
+        }
+        let ps = PluginState {}
+        plugin_form_set_secret(mut ps, "s", long_sec)
+
+        // Short focused text starts at the left edge; unfocused long text area stays at the left edge.
+        let vs0 = LauncherViewState.new()
+        plugin_render_form(mut vs0, ps, fv, clip)
+        let (sx, _, scx, scw) = pur_find_run_rect(vs0, short) ?? (-9999.0, 0.0, 0.0, 0.0)
+        assert sx == inner_x && scx == inner_x && scw == inner_w
+        let (ux, _, _, _) = pur_find_run_rect(vs0, long_area) ?? (-9999.0, 0.0, 0.0, 0.0)
+        assert ux == inner_x
+
+        // Long focused Text scrolls so its tail fits inside the field clip without truncating.
+        plugin_form_set_value(mut ps, "t", .Text(long.clone()))
+        let vs1 = LauncherViewState.new()
+        plugin_render_form(mut vs1, ps, fv, clip)
+        let lw = view_text_w(long, TYPE_UI, 0)
+        let (lx, lrw, lcx, lcw) = pur_find_run_rect(vs1, long) ?? (-9999.0, 0.0, 0.0, 0.0)
+        assert lx < inner_x && lx + lw <= inner_x + inner_w && lrw >= lw
+        assert lcx == inner_x && lcw == inner_w
+
+        // Long focused TextArea and Secret also keep their tails inside the box.
+        ps.form_focus = 1
+        let vs2 = LauncherViewState.new()
+        plugin_render_form(mut vs2, ps, fv, clip)
+        let aw = view_text_w(long_area, TYPE_UI, 0)
+        let (ax, arw, _, _) = pur_find_run_rect(vs2, long_area) ?? (-9999.0, 0.0, 0.0, 0.0)
+        assert ax < inner_x && ax + aw <= inner_x + inner_w && arw >= aw
+
+        ps.form_focus = 2
+        let vs3 = LauncherViewState.new()
+        plugin_render_form(mut vs3, ps, fv, clip)
+        let mw = view_text_w(masked, TYPE_UI, 0)
+        let (mx, mrw, _, _) = pur_find_run_rect(vs3, masked) ?? (-9999.0, 0.0, 0.0, 0.0)
+        assert mx + mw <= inner_x + inner_w && mrw >= mw
+    }
+}
