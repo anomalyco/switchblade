@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "shell_linux_internal.h"
 #include "shell_linux_hotkeys_portal.h"
+#include "malloc_linux.h"
 #include "../../ui/ui_host_table.h"
 #include <fcntl.h>
 #include <math.h>
@@ -104,6 +105,7 @@ void gui2_linux_shell_post_menu(uint64_t host, int32_t a, int32_t b) {
 uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind) {
     (void)title; (void)title_len;
     signal(SIGPIPE, SIG_IGN);
+    (void)sb_malloc_tune();
     atomic_store(&g_last_activity_ns, sb_sh_mono_ns());
 
     LinuxShell *s = (LinuxShell *)calloc(1, sizeof(LinuxShell));
