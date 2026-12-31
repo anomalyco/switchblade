@@ -1,9 +1,11 @@
-/// Settings › Search › Commands' controller: every built-in command available on the current platform,
-/// hidden ones included, where ↵ or a click shows or hides one in search, ⌘E opens its alias editor, and
-/// ⌘⇧R restores all hidden commands. Protected commands stay visible so users cannot lock themselves out.
+/// Settings › Search › Commands' controller: every built-in command, Switchblade setting, and OS
+/// system pane available on the current platform, hidden ones included, where ↵ or a click shows or
+/// hides one in Root search, ⌘E opens a command's alias editor, and ⌘⇧R restores all hidden items
+/// managed here. Protected commands stay visible so users cannot lock themselves out.
 namespace switchblade
 
-/// One Settings › Commands row. `detail` is the subtitle, set only when another command shares its title.
+/// One Settings › Commands row. `detail` holds a kind tag for settings/panes, or a command's
+/// subtitle when another listed row shares its title.
 pub struct CmdListItem {
     pub key: str
     pub title: str
@@ -12,6 +14,13 @@ pub struct CmdListItem {
     pub alias: str = ""
     pub hidden: bool = false
     pub locked: bool = false
+    pub can_alias: bool = true
+}
+
+priv struct CmdListCand {
+    item: CmdListItem
+    title_lower: str
+    subtitle: str = ""
 }
 
 /// True when `c` is a built-in command listed in Settings › Search › Commands on `platform`.
@@ -23,20 +32,58 @@ priv fn settings_cmd_is_listed(c: SystemCmd, platform: Platform) -> bool {
     if platform.is_windows() { windows_command_available(c.action, c.support) } else { c.support.supports(platform) }
 }
 
-/// How many built-in commands on the current platform the user hid.
-priv fn settings_hidden_cmds(st: LauncherState) -> u64 {
+@budget(max_heap_allocs: 0)
+priv fn settings_pane_kind_label(platform: Platform) -> str {
+    if platform.is_windows() { "Windows Settings" } else { "System Settings" }
+}
+
+priv fn settings_hidden_panes_in(panes: Vec<SettingsPane>, overrides: OverrideStore) -> u64 {
     let n: u64 = 0
-    if st.overrides.hidden.len() == 0 { return n }
-    for c in st.catalog.cmds {
-        if settings_cmd_is_listed(c, st.platform) && OverrideStore.is_hidden(st.overrides, c.slug) { n += 1 }
+    for p in panes {
+        if OverrideStore.is_hidden(overrides, p.slug) { n += 1 }
     }
     n
 }
 
-/// Whether every search term matches the command's title, keywords, alias, or starts the word Hidden.
-priv fn settings_cmd_matches(c: SystemCmd, alias: str, hidden: bool, terms: Vec<str>) -> bool {
+priv fn settings_collect_hidden_panes_in(mut out: Vec<str>, panes: Vec<SettingsPane>, overrides: OverrideStore) {
+    for p in panes {
+        if OverrideStore.is_hidden(overrides, p.slug) { out.push(p.slug.clone()) }
+    }
+}
+
+/// How many built-in commands, Switchblade settings, and OS panes on the current platform the user hid.
+priv fn settings_hidden_cmds(st: LauncherState) -> u64 {
+    let n: u64 = 0
+    if st.overrides.hidden.len() == 0 { return n }
+    let has_setting = false
+    let has_pane = false
+    for k in st.overrides.hidden {
+        if k.starts_with("setting:") { has_setting = true }
+        else if k.starts_with("pane:") { has_pane = true }
+    }
+    for c in st.catalog.cmds {
+        if settings_cmd_is_listed(c, st.platform) && OverrideStore.is_hidden(st.overrides, c.slug) { n += 1 }
+    }
+    if has_setting {
+        for i: u64 in 0..SETTING_ROW_COUNT {
+            let r = SettingRow.from_ix(i)
+            if settings_row_is_root_searchable(r, st.platform) && OverrideStore.is_hidden(st.overrides, "setting:${r.slug()}") { n += 1 }
+        }
+    }
+    if has_pane {
+        if st.catalog.panes.len() > 0 {
+            n += settings_hidden_panes_in(st.catalog.panes, st.overrides)
+        } else {
+            n += settings_hidden_panes_in(settings_panes_for(st.platform), st.overrides)
+        }
+    }
+    n
+}
+
+/// Whether every search term matches the row's title, keywords, extra label (alias or kind), or starts Hidden.
+priv fn settings_cmd_text_matches(title_lower: str, keywords_lower: str, extra_lower: str, hidden: bool, terms: Vec<str>) -> bool {
     for t in terms {
-        if c.title_lower.contains(t) || c.keywords_lower.contains(t) || idx_lower(alias).contains(t) || (hidden && "hidden".starts_with(t)) {
+        if title_lower.contains(t) || keywords_lower.contains(t) || (extra_lower.len() > 0 && extra_lower.contains(t)) || (hidden && "hidden".starts_with(t)) {
             continue
         }
         return false
@@ -44,40 +91,91 @@ priv fn settings_cmd_matches(c: SystemCmd, alias: str, hidden: bool, terms: Vec<
     true
 }
 
-/// The built-in commands `query` keeps, sorted by title.
-priv fn settings_cmd_items(st: LauncherState, query: str) -> Vec<CmdListItem> {
-    let cmds = st.catalog.cmds
-    let terms = split_query_terms(std.text.lower(std.text.trim(query)))
-    let ix: Vec<u64> = []
-    for i: u64 in 0..cmds.len() {
-        let c = cmds[i]
-        if !settings_cmd_is_listed(c, st.platform) { continue }
-        let hidden = OverrideStore.is_hidden(st.overrides, c.slug)
-        if settings_cmd_matches(c, OverrideStore.get_alias(st.overrides, c.slug), hidden, terms) { ix.push(i) }
-    }
-    ix.sort_by(|x: u64, y: u64| -> std.Ordering {
-        let by_title = std.Ord.cmp(cmds[x].title_lower, cmds[y].title_lower)
-        if by_title == std.Ordering.Equal { std.Ord.cmp(cmds[x].slug, cmds[y].slug) } else { by_title }
-    })
-    let out: Vec<CmdListItem> = Vec.with_capacity(ix.len())
-    for k: u64 in 0..ix.len() {
-        let c = cmds[ix[k]]
-        let twin = (k > 0 && cmds[ix[k - 1]].title_lower == c.title_lower) || (k + 1 < ix.len() && cmds[ix[k + 1]].title_lower == c.title_lower)
-        let locked = cmd_key_is_protected_from_hide(c.slug)
-        out.push(CmdListItem {
-            key: c.slug.clone(),
-            title: c.title.clone(),
-            detail: if twin { c.subtitle.clone() } else { "" },
-            symbol: c.symbol.clone(),
-            alias: OverrideStore.get_alias(st.overrides, c.slug),
-            hidden: !locked && OverrideStore.is_hidden(st.overrides, c.slug),
-            locked,
+priv fn settings_push_pane_cands(mut cands: Vec<CmdListCand>, panes: Vec<SettingsPane>, overrides: OverrideStore, platform: Platform, terms: Vec<str>) {
+    let kind = settings_pane_kind_label(platform)
+    let kind_lower = if platform.is_windows() { "windows settings" } else { "system settings" }
+    for p in panes {
+        let hidden = OverrideStore.is_hidden(overrides, p.slug)
+        if !settings_cmd_text_matches(p.title_lower, p.keywords_lower, kind_lower, hidden, terms) { continue }
+        cands.push(CmdListCand {
+            item: CmdListItem {
+                key: p.slug.clone(),
+                title: p.title.clone(),
+                detail: kind.clone(),
+                symbol: p.symbol.clone(),
+                hidden,
+                can_alias: false,
+            },
+            title_lower: p.title_lower.clone(),
         })
+    }
+}
+
+/// The built-in commands, Switchblade settings, and OS panes `query` keeps, sorted by title.
+priv fn settings_cmd_items(st: LauncherState, query: str) -> Vec<CmdListItem> {
+    let terms = split_query_terms(std.text.lower(std.text.trim(query)))
+    let cands: Vec<CmdListCand> = []
+    for c in st.catalog.cmds {
+        if !settings_cmd_is_listed(c, st.platform) { continue }
+        let locked = cmd_key_is_protected_from_hide(c.slug)
+        let hidden = !locked && OverrideStore.is_hidden(st.overrides, c.slug)
+        let alias = OverrideStore.get_alias(st.overrides, c.slug)
+        let alias_lower = if alias.len() > 0 { idx_lower(alias) } else { "" }
+        if !settings_cmd_text_matches(c.title_lower, c.keywords_lower, alias_lower, hidden, terms) { continue }
+        cands.push(CmdListCand {
+            item: CmdListItem {
+                key: c.slug.clone(),
+                title: c.title.clone(),
+                symbol: c.symbol.clone(),
+                alias,
+                hidden,
+                locked,
+            },
+            title_lower: c.title_lower.clone(),
+            subtitle: c.subtitle.clone(),
+        })
+    }
+    for i: u64 in 0..SETTING_ROW_COUNT {
+        let r = SettingRow.from_ix(i)
+        if !settings_row_is_root_searchable(r, st.platform) { continue }
+        let m = r.meta()
+        let key = "setting:${m.slug}"
+        let title = m.title_on(st.platform)
+        let title_lower = std.text.lower(title)
+        let hidden = OverrideStore.is_hidden(st.overrides, key)
+        if !settings_cmd_text_matches(title_lower, m.keywords_on(st.platform), "app setting", hidden, terms) { continue }
+        cands.push(CmdListCand {
+            item: CmdListItem {
+                key,
+                title: title.clone(),
+                detail: "App Setting",
+                symbol: m.symbol.clone(),
+                hidden,
+                can_alias: false,
+            },
+            title_lower,
+        })
+    }
+    if st.catalog.panes.len() > 0 {
+        settings_push_pane_cands(mut cands, st.catalog.panes, st.overrides, st.platform, terms)
+    } else {
+        settings_push_pane_cands(mut cands, settings_panes_for(st.platform), st.overrides, st.platform, terms)
+    }
+    cands.sort_by(|x: CmdListCand, y: CmdListCand| -> std.Ordering {
+        let by_title = std.Ord.cmp(x.title_lower, y.title_lower)
+        if by_title == std.Ordering.Equal { std.Ord.cmp(x.item.key, y.item.key) } else { by_title }
+    })
+    let out: Vec<CmdListItem> = Vec.with_capacity(cands.len())
+    for k: u64 in 0..cands.len() {
+        let c = cands[k]
+        let twin = (k > 0 && cands[k - 1].title_lower == c.title_lower) || (k + 1 < cands.len() && cands[k + 1].title_lower == c.title_lower)
+        let detail = if c.item.detail.len() > 0 { c.item.detail.clone() } else if twin { c.subtitle.clone() } else { "" }
+        out.push(CmdListItem { detail, ..c.item.clone() })
     }
     out
 }
 
-/// Show the page filtered by `query` with command `key` selected, or row `sel` when `key` is "" or filtered out.
+/// Show the page filtered by `query` with item `key` selected, or row `sel` when `key` is "" or filtered out.
 priv fn app_cmds_page_show(mut st: LauncherState, query: str, sel: u64, key: str) {
     let items = settings_cmd_items(st, query)
     let n = items.len()
@@ -123,38 +221,63 @@ priv fn app_cmds_page_toggle(mut st: LauncherState, host: HostHandle, i: u64, no
     app_cmds_page_show(mut st, query, i, it.key)
 }
 
-/// Restore every hidden built-in command on the current platform without touching hidden apps or files.
+/// Restore every hidden built-in command, Switchblade setting, and OS pane on the current platform
+/// without touching hidden apps or files.
 priv fn app_cmds_page_restore_all(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     let (query, sel, keep): (str, u64, str) = match st.panel.settings.page {
         SettingsPage.Commands { query, items, sel, .. } => (query.clone(), sel, if sel < items.len() { items[sel].key.clone() } else { "" })
         _ => return ()
     }
-    let keys: Vec<str> = []
+    let cmd_keys: Vec<str> = []
     for c in st.catalog.cmds {
         if settings_cmd_is_listed(c, st.platform) && OverrideStore.is_hidden(st.overrides, c.slug) {
-            keys.push(c.slug.clone())
+            cmd_keys.push(c.slug.clone())
         }
     }
-    let cnt: u64 = 0
-    for k in keys {
-        if OverrideStore.unhide(mut st.overrides, k) { cnt += 1 }
+    let pane_keys: Vec<str> = []
+    for i: u64 in 0..SETTING_ROW_COUNT {
+        let r = SettingRow.from_ix(i)
+        if !settings_row_is_root_searchable(r, st.platform) { continue }
+        let uk = "setting:${r.slug()}"
+        if OverrideStore.is_hidden(st.overrides, uk) { pane_keys.push(uk) }
     }
-    if cnt == 0 { return () }
+    if st.catalog.panes.len() > 0 {
+        settings_collect_hidden_panes_in(mut pane_keys, st.catalog.panes, st.overrides)
+    } else {
+        settings_collect_hidden_panes_in(mut pane_keys, settings_panes_for(st.platform), st.overrides)
+    }
+    let cmd_cnt: u64 = 0
+    for k in cmd_keys {
+        if OverrideStore.unhide(mut st.overrides, k) { cmd_cnt += 1 }
+    }
+    let pane_cnt: u64 = 0
+    for k in pane_keys {
+        if OverrideStore.unhide(mut st.overrides, k) { pane_cnt += 1 }
+    }
+    let total = cmd_cnt + pane_cnt
+    if total == 0 { return () }
     host_haptic(host, HapticKind.Alignment)
-    let msg = if cnt == 1 { "Restored 1 hidden command" } else { "Restored $cnt hidden commands" }
+    let msg = if pane_cnt == 0 {
+        if cmd_cnt == 1 { "Restored 1 hidden command" } else { "Restored $cmd_cnt hidden commands" }
+    } else if cmd_cnt == 0 {
+        if pane_cnt == 1 { "Restored 1 hidden setting" } else { "Restored $pane_cnt hidden settings" }
+    } else {
+        "Restored $total hidden items"
+    }
     app_save_overrides_toast(mut st, msg, now_ns)
     app_cmds_page_show(mut st, query, sel, keep)
 }
 
-/// Open the alias editor for row `i` over the list.
+/// Open the alias editor for row `i` over the list when the row supports aliases.
 priv fn app_cmds_page_edit_alias(mut st: LauncherState, i: u64) {
     let (query, it) = cmds_page_row(st, i) ?? return ()
+    if !it.can_alias { return () }
     app_cmds_page_show(mut st, query, i, it.key)
     app_open_alias_editor(mut st, AliasTarget { key: it.key.clone(), title: it.title.clone(), icon_path: "", symbol: it.symbol.clone() })
 }
 
-/// Keys in Settings › Commands: arrows and paging move, ↵ hides or shows, ⌘E edits the alias, ⌘⇧R
-/// restores all hidden commands, typing searches, Esc returns to Settings.
+/// Keys in Settings › Commands: arrows and paging move, ↵ hides or shows, ⌘E edits a command alias,
+/// ⌘⇧R restores all hidden commands and settings, typing searches, Esc returns to Settings.
 priv fn app_cmds_page_key(mut st: LauncherState, host: HostHandle, key: u32, mods: KeyMods, now_ns: u64) needs { AppServices } {
     let (query, sel): (str, u64) = match st.panel.settings.page {
         SettingsPage.Commands { query, sel, .. } => (query.clone(), sel)
@@ -176,12 +299,12 @@ priv fn app_cmds_page_key(mut st: LauncherState, host: HostHandle, key: u32, mod
 }
 
 /// A click in Settings › Commands: a shown command's alias button opens the editor, anywhere else on a
-/// row hides or shows the command.
+/// row hides or shows the item.
 priv fn app_cmds_page_click(mut st: LauncherState, host: HostHandle, px: f32, py: f32, now_ns: u64) needs { AppServices } {
     let (lv, scroll) = settings_page_list(st.panel.settings.page) ?? return ()
     let i = hit_test_list_row(lv, px, py, scroll) ?? return ()
     let (_, it) = cmds_page_row(st, i) ?? return ()
-    if !it.hidden && !it.locked && hit_test_rect(app_row_alias_rect(lv.row_y(scroll, i)), 2.0, px, py) {
+    if it.can_alias && !it.hidden && !it.locked && hit_test_rect(app_row_alias_rect(lv.row_y(scroll, i)), 2.0, px, py) {
         app_cmds_page_edit_alias(mut st, i)
     } else {
         app_cmds_page_toggle(mut st, host, i, now_ns)

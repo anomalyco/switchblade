@@ -648,7 +648,7 @@ priv fn row_can_run_as_admin(row: DisplayRow, platform: Platform) -> bool {
         && (is_win_runas_target(row.copy_text) || (row.can_run_as_admin && is_win_appsfolder_runas_spec(row.copy_text)))
 }
 
-/// Whether ⌘K and ⌃⌫ can hide `row` from Root search (apps, files, and non-protected built-in commands).
+/// Whether ⌘K and ⌃⌫ can hide `row` from Root search (apps, files, settings, and non-protected built-in commands).
 @budget(max_heap_allocs: 0)
 priv fn row_can_hide(row: DisplayRow) -> bool {
     if row.uri_key.len() == 0 { return false }
@@ -656,6 +656,7 @@ priv fn row_can_hide(row: DisplayRow) -> bool {
         DisplayRowKind.App => row.app_lifecycle is .None
         DisplayRowKind.Entry => true
         DisplayRowKind.Command => cmd_key_is_builtin_manageable(row.uri_key) && !cmd_key_is_protected_from_hide(row.uri_key)
+        DisplayRowKind.Pane => pane_key_is_manageable(row.uri_key) && !cmd_key_is_protected_from_hide(row.uri_key)
         _ => false
     }
 }
@@ -741,7 +742,7 @@ priv fn build_actions_for_row(
         act_mark_group(mut base, g_org)
         if row_can_hide(row) {
             let g_hide = base.len()
-            let hide_lbl = if row.kind is DisplayRowKind.App { "Hide Application" } else if row.kind is DisplayRowKind.Command { "Hide Command" } else { "Exclude from Search" }
+            let hide_lbl = if row.kind is DisplayRowKind.App { "Hide Application" } else if row.kind is DisplayRowKind.Command { "Hide Command" } else if row.kind is DisplayRowKind.Pane { "Hide Setting" } else { "Exclude from Search" }
             base.push(act_make(RowActionKind.HideItem, hide_lbl, "eye.slash", "⌃⌫"))
             if platform.is_macos() && (row.kind is DisplayRowKind.App) && !app_path_is_protected_for_uninstall(row.copy_text, row.title) {
                 base.push(act_app_lifecycle_item(AppLifecycleVerb.Uninstall, false))

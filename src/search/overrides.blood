@@ -344,6 +344,12 @@ pub fn cmd_key_is_builtin_manageable(key: str) -> bool {
     std.text.starts_with(key, "cmd:") && key != "cmd:update_install"
 }
 
+/// True for persistent Switchblade setting and OS pane keys shown in Root search.
+@budget(max_heap_allocs: 0)
+pub fn pane_key_is_manageable(key: str) -> bool {
+    std.text.starts_with(key, "setting:") || std.text.starts_with(key, "pane:")
+}
+
 @budget(max_heap_allocs: 0)
 /// Root leaves `key` out when the user hid it.
 pub fn OverrideStore.is_hidden(o: OverrideStore, key: str) -> bool {
