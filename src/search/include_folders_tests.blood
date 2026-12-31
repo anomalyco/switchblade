@@ -165,7 +165,7 @@ priv fn inc_test_root(name: str) -> str needs { std.sys.Env, std.sys.Process } {
 /// to `\` while `path_join_child` joins children with `/`, so `idx.paths` keys may differ in
 /// separator style from mixed-separator fixture paths.
 priv fn inc_idx_has(idx: SearchIndex, want: str, platform: Platform) -> bool {
-    for e in idx.entries {
+    for e in idxt_all(idx) {
         if e.path.len() > 0 && include_folders_equal(e.path, want, platform) { return true }
     }
     false
@@ -248,7 +248,7 @@ test "index_files_soa_configured walks included folders additively, deduplicates
         assert !inc_idx_has(idx, "$base/excluded_root/item.txt", plat)
         assert !inc_idx_has(idx, "$base/unlisted/outside.txt", plat)
         // No duplicate slots in the SoA index despite overlapping roots.
-        assert idx.entries.len() == idx.paths.len()
+        assert idx.entries.len() == idx.len()
 
         // Excluding home itself still blocks ~/Pictures (exclusions win) while allowing external folders.
         let home_ex = FileIgnoreFilter { hidden_paths: [home.clone()], patterns: [], platform: plat }

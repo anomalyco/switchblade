@@ -163,13 +163,12 @@ priv fn res_build_empty_suggestions(
         for i: u64 in 0..n {
             if out.len() >= ctx.limit { break () }
             if (idx.name_masks[i] & APP_MASK_BIT) != 0 { continue }
-            let e = idx.entries[i]
-            let uk = "file:${e.path}"
-            if seen.contains_str(uk) || OverrideStore.is_file_excluded(overrides, e.path, e.kind is EntryKind.Dir, ctx.platform) { continue }
+            let uk = idx_usage_key(idx, i)
+            if seen.contains_str(uk) || OverrideStore.is_file_excluded(overrides, uk[5..uk.len()], idx.entries[i].kind is EntryKind.Dir, ctx.platform) { continue }
             seen.insert(uk.clone(), true)
             let post: i64 = 5000 - std.num.min(i, 5000).to_i64()
             let rk = pack_rank_key(3, post, 0, 0, 0)
-            res_insert_ranked(mut out, row_from_entry_rc(e, EntryId { raw: i.to_u32() }, move uk, false, RankReceipt { rank_key: rk, stratum: 3 }), ctx.limit)
+            res_insert_ranked(mut out, row_from_entry_rc(idx_row_entry(idx, EntryId { raw: i.to_u32() }), EntryId { raw: i.to_u32() }, move uk, false, RankReceipt { rank_key: rk, stratum: 3 }), ctx.limit)
         }
         return out
     }
@@ -563,14 +562,13 @@ priv fn build_root_rows_borrowed(
         if cold_file_state {
             for fh in fres.hits {
                 let slot = fh.id.raw.to_u64()
-                if has_scripts && res_scripts_has_path(scripts, idx.entries[slot].path) { continue }
-                let lpen = std.num.min(idx.entries[slot].name.len(), 40).to_i64()
+                if has_scripts && res_scripts_has_path(scripts, idx_path(idx, slot)) { continue }
+                let lpen = std.num.min(idx_name_len(idx, slot), 40).to_i64()
                 let lex = if fh.lexical_cb > 0 { fh.lexical_cb } else { 2000 }
                 let post = fh.prior_cb + lex - lpen
                 let rk = pack_rank_key(3, post, lex, 0, 0)
                 if !res_would_enter_entry(ranked, rk, fh.id, ctx.limit) { continue }
-                let e = idx.entries[slot]
-                let uk = "file:${e.path}"
+                let uk = idx_usage_key(idx, slot)
                 let is_pin = OverrideStore.is_pinned(overrides, uk)
                 let rc = RankReceipt {
                     rank_key: rk,
@@ -580,7 +578,7 @@ priv fn build_root_rows_borrowed(
                     hl_mask64: fh.hl_mask64,
                     class: fh.class,
                 }
-                res_insert_ranked(mut ranked, row_from_entry_rc(e, fh.id, move uk, is_pin, rc), limit)
+                res_insert_ranked(mut ranked, row_from_entry_rc(idx_row_entry(idx, fh.id), fh.id, move uk, is_pin, rc), limit)
             }
         } else {
             res_rank_file_hits(mut ranked, idx, fres, terms, in_files, file_cap, scripts, has_scripts, usage, overrides, q_low, ctx)

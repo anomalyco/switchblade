@@ -1,0 +1,228 @@
+/// Tests for the compact SearchIndex storage: round trips, sharing, lookup, and split-path matching.
+namespace switchblade
+
+priv fn idxt_has(idx: SearchIndex, path: str) -> bool {
+    idx_lookup(idx, path) is .Some
+}
+
+priv fn idxt_all(idx: SearchIndex) -> Vec<FileEntry> {
+    [idx_materialize(idx, i) for i in 0..idx.entries.len()]
+}
+
+/// Overwrites slot `i` in place, keeping its masks.
+priv fn idxt_replace(mut idx: SearchIndex, i: u64, e: FileEntry) {
+    idx_table_remove(mut idx, i)
+    idx_release(mut idx, i)
+    let packed = idx_encode(mut idx, e)
+    idx.entries[i] = packed
+    idx_table_insert(mut idx, e.path, i)
+}
+
+priv fn ist_entry(name: str, dir: str, home: str, is_dir: bool, depth: u32) -> FileEntry {
+    let disp = format_dir_display(dir, home)
+    new_entry_prelowered(name, idx_lower(name), IndexDir { path: dir.clone(), lower: idx_dir_lower(dir, disp), disp }, is_dir, depth)
+}
+
+priv fn ist_same(a: FileEntry, b: FileEntry) -> bool {
+    a.name == b.name && a.name_lower == b.name_lower && a.path == b.path && a.path_lower == b.path_lower
+        && a.dir_display == b.dir_display && a.ext == b.ext && a.kind_label == b.kind_label
+        && a.kind == b.kind && a.depth == b.depth
+}
+
+priv fn ist_put(mut idx: SearchIndex, e: FileEntry, cap: u64) -> bool {
+    idx_put_capped(mut idx, e, idx_masks_for(e, e.name_lower, 0, 0, 0), cap)
+}
+
+priv fn ist_live_folders(idx: SearchIndex) -> u64 {
+    let n: u64 = 0
+    for f in idx.store.folders { if f.refs > 0 { n = n + 1 } }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ist_scan(idx: SearchIndex, needle: str, path: str) -> u64 {
+    let memo = FolderMatch {}
+    let hits: u64 = 0
+    for i: u64 in 0..idx.entries.len() {
+        let found = idx_path_lower_contains(idx, i, needle)
+        if found != idx_path_lower_contains_memo(mut memo, idx, i, needle) { return 1000000 }
+        if found { hits = hits + idx_name(idx, i).len() + idx_ext(idx, i).len() + idx_dir_display(idx, i).len() }
+    }
+    if idx_lookup(idx, path) is .Some { hits + 1 } else { hits }
+}
+
+test "compact slots rebuild every field of walked, Windows, Unicode, app, and hand-built entries" {
+    let base = ist_entry("Report.PDF", "/Users/alex/Documents", "/Users/alex", false, 2)
+    let entries: Vec<FileEntry> = [
+        base.clone(),
+        ist_entry("notes", "/Users/alex", "/Users/alex", false, 1),
+        ist_entry("v1.2", "/Users/alex/code", "/Users/alex", true, 2),
+        ist_entry("root.txt", "/", "", false, 1),
+        ist_entry("bare.txt", "", "", false, 1),
+        ist_entry("Drive.txt", "C:\\", "C:\\Users\\alex", false, 1),
+        ist_entry("Budget.xlsx", "C:\\Users\\alex\\Work", "C:\\Users\\alex", false, 2),
+        ist_entry("share.md", "\\\\nas\\share", "C:\\Users\\alex", false, 1),
+        ist_entry("North\\South.txt", "/tmp", "", false, 1),
+        ist_entry("İstanbul.pdf", "/tmp/Ünïcode", "", false, 1),
+        ist_entry("cafe\u{301}.txt", "/tmp", "", false, 1),
+        ist_entry("ΟΔΟΣ.md", "/tmp", "", false, 1),
+        ist_entry("Safari.app", "/Applications", "", true, 0),
+        ist_entry(".app", "/tmp", "", false, 1),
+        ist_entry(std.text.repeat("a", 70000), "/tmp", "", false, 1),
+        FileEntry { path: "relative/odd", ..base.clone() },
+        FileEntry { ext: "", ..base.clone() },
+        FileEntry { kind_label: "Custom", ..base.clone() },
+        FileEntry { kind: EntryKind.Media, ..base.clone() },
+        FileEntry { path_lower: "elsewhere", ..base.clone() },
+    ]
+    let idx = SearchIndex.from_entries(entries)
+    for i: u64 in 0..entries.len() {
+        assert ist_same(idx_materialize(idx, i), entries[i])
+        assert idx_path(idx, i) == entries[i].path
+        assert idx_usage_key(idx, i) == "file:${entries[i].path}"
+        assert idx_name_len(idx, i) == entries[i].name.len()
+        assert idx_path_len(idx, i) == entries[i].path.len()
+        assert idx_ext(idx, i) == entries[i].ext
+        let row = idx_row_entry(idx, EntryId { raw: i.to_u32() })
+        assert row.name == entries[i].name && row.dir_display == entries[i].dir_display
+        assert idx_entry_kind_label(row) == idx_entry_kind_label(entries[i])
+    }
+    for i: u64 in 0..12 { assert idx.entries[i].form == IDX_FORM_SPLIT }
+    assert idx.entries[12].form == IDX_FORM_WHOLE
+    assert std.mem.size_of<IndexSlot>() <= 20
+}
+
+test "siblings share one folder and lowercase names are stored once" {
+    let idx = SearchIndex.from_entries([
+        ist_entry("alpha.txt", "/tmp/one", "", false, 1),
+        ist_entry("beta.txt", "/tmp/two", "", false, 1),
+        ist_entry("Gamma", "/tmp/one", "", false, 1),
+    ])
+    assert ist_live_folders(idx) == 2
+    assert idx.entries[0].link == idx.entries[2].link
+    assert idx.store.text == "alpha.txtbeta.txtGammagamma"
+
+    // The same folder under another display string is a separate folder.
+    let other = ist_entry("delta", "/tmp/one", "/tmp", false, 1)
+    assert ist_put(mut idx, other, 100)
+    assert ist_live_folders(idx) == 3
+    assert ist_same(idx_materialize(idx, 3), other)
+}
+
+test "emptied folders are released and reused" {
+    let idx = SearchIndex.from_entries([ist_entry("a.txt", "/tmp/one", "", false, 1)])
+    assert ist_put(mut idx, ist_entry("a.txt", "/tmp/one", "", false, 3), 100)
+    assert idx.store.folders[0].refs == 1
+    assert idx.entries[0].depth == 3
+    assert idx.remove_path("/tmp/one/a.txt")
+    assert ist_live_folders(idx) == 0
+    assert idx.store.folders[0].prefix == ""
+    assert idx.entries[0].depth == 3 && idx.entries[0].kind is EntryKind.Doc
+    assert ist_put(mut idx, ist_entry("b.txt", "/tmp/two", "", false, 1), 100)
+    assert idx.store.folders.len() == 1
+    assert idx_path(idx, 0) == "/tmp/two/b.txt"
+
+    // Evicting the only entry of a folder and inserting into that same folder.
+    let c = ist_entry("c.txt", "/tmp/two", "", false, 1)
+    assert ist_put(mut idx, c, 1)
+    assert ist_same(idx_materialize(idx, 0), c)
+    assert !idxt_has(idx, "/tmp/two/b.txt") && idxt_has(idx, "/tmp/two/c.txt")
+}
+
+test "path lookup survives growth, removal, and reinsertion" {
+    let idx = idx_new_index(0)
+    assert !idxt_has(idx, "/tmp/f0.txt")
+    for i: u64 in 0..2000 { assert ist_put(mut idx, ist_entry("f$i.txt", "/tmp/d${i % 13}", "", false, 1), 5000) }
+    assert idx.len() == 2000
+    for i: u64 in 0..2000 {
+        if i % 3 != 0 { assert idx.remove_path("/tmp/d${i % 13}/f$i.txt") }
+    }
+    for i: u64 in 0..2000 {
+        let found = idx_lookup(idx, "/tmp/d${i % 13}/f$i.txt")
+        if i % 3 == 0 { assert (found ?? 99999).to_u64() == i } else { assert found is .None }
+    }
+    for i: u64 in 0..2000 {
+        if i % 3 == 1 { assert ist_put(mut idx, ist_entry("f$i.txt", "/tmp/d${i % 13}", "", false, 1), 5000) }
+    }
+    for i: u64 in 0..2000 {
+        let path = "/tmp/d${i % 13}/f$i.txt"
+        if idx_lookup(idx, path) is .Some(slot) {
+            assert i % 3 != 2 && idx_path(idx, slot.to_u64()) == path
+        } else {
+            assert i % 3 == 2
+        }
+    }
+    assert idx.entries.len() == 2000
+    assert idx.len() == 2000 - idx.free_slots.len()
+}
+
+test "duplicate paths map to the last slot however they are stored" {
+    let a = ist_entry("a.txt", "/tmp", "", false, 1)
+    let odd = FileEntry { kind_label: "Custom", ..a.clone() }
+    let idx = SearchIndex.from_entries([a.clone(), odd])
+    assert idx.len() == 1
+    assert (idx_lookup(idx, "/tmp/a.txt") ?? 99) == 1
+    idx_clear_slot(mut idx, 0)
+    assert idx.len() == 0 && !idxt_has(idx, "/tmp/a.txt")
+}
+
+test "descendant removal matches prefixes ending inside a name" {
+    let idx = SearchIndex.from_entries([
+        ist_entry("a\\b.txt", "/tmp/x", "", false, 1),
+        ist_entry("a.txt", "/tmp/x", "", false, 1),
+        ist_entry("c.txt", "/tmp/x/a", "", false, 2),
+        ist_entry("d.txt", "/tmp/xy", "", false, 1),
+    ])
+    assert idx.remove_path("/tmp/x/a")
+    assert idx.free_slots.len() == 2 && idx.free_slots[0] == 0 && idx.free_slots[1] == 2
+    assert idxt_has(idx, "/tmp/x/a.txt") && idxt_has(idx, "/tmp/xy/d.txt")
+}
+
+test "split path matching equals substring search over the joined path" {
+    let entries: Vec<FileEntry> = [
+        ist_entry("ab.ba", "/x/aab", "", false, 1),
+        ist_entry("bab", "/x/aab", "", false, 1),
+        ist_entry("a", "/", "", false, 1),
+        ist_entry("aba", "", "", false, 1),
+        ist_entry("é.a", "/x/é", "", false, 1),
+        ist_entry("Ab.app", "/x/aab", "", false, 1),
+    ]
+    let idx = SearchIndex.from_entries(entries)
+    for e in entries {
+        let hay = e.path_lower
+        for lo: u64 in 0..hay.len() {
+            for hi: u64 in (lo + 1)..(hay.len() + 1) {
+                if !hay.is_char_boundary(lo) || !hay.is_char_boundary(hi) { continue }
+                let needle = hay[lo..hi]
+                let memo = FolderMatch {}
+                for i: u64 in 0..entries.len() {
+                    let want = srch_ref_find_sub(entries[i].path_lower, needle, 0) is .Some
+                    assert idx_path_lower_contains(idx, i, needle) == want
+                    assert idx_path_lower_contains_memo(mut memo, idx, i, needle) == want
+                }
+            }
+        }
+        for i: u64 in 0..entries.len() {
+            assert idx_path_starts_with(idx, i, e.path) == entries[i].path.starts_with(e.path)
+        }
+    }
+    assert idx_path_lower_contains(idx, 0, "")
+    assert ist_scan(idx, "aab/a", "/x/aab/bab") > 1
+}
+
+test "churn compacts dead names without changing live entries" {
+    let keep = ist_entry("Keep-Me.txt", "/tmp", "", false, 1)
+    let idx = SearchIndex.from_entries([keep.clone()])
+    let stem = std.text.repeat("n", 200)
+    for i: u64 in 0..1000 {
+        let e = ist_entry("$stem$i.txt", "/tmp/churn", "", false, 2)
+        assert ist_put(mut idx, e, 100)
+        assert idx.remove_path(e.path)
+    }
+    let last = ist_entry("Last.txt", "/tmp", "", false, 1)
+    assert ist_put(mut idx, last, 100)
+    assert idx.store.text.len() < 2 * IDX_COMPACT_MIN
+    assert ist_same(idx_materialize(idx, 0), keep)
+    assert ist_same(idx_materialize(idx, 1), last)
+    assert idxt_has(idx, keep.path) && idxt_has(idx, last.path)
+}

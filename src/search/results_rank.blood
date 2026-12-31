@@ -347,11 +347,11 @@ priv fn res_insert_file_hit(
     cap: u64,
 ) {
     let slot = fh.id.raw.to_u64()
-    let fe = idx.entries[slot]
-    if has_scripts && res_scripts_has_path(scripts, fe.path) { return () }
-    if OverrideStore.is_file_excluded(overrides, fe.path, fe.kind is EntryKind.Dir, platform) { return () }
-    let lpen = std.num.min(fe.name.len(), 40).to_i64()
-    let uk = "file:${fe.path}"
+    let uk = idx_usage_key(idx, slot)
+    let path = uk[5..uk.len()]
+    if has_scripts && res_scripts_has_path(scripts, path) { return () }
+    if OverrideStore.is_file_excluded(overrides, path, idx.entries[slot].kind is EntryKind.Dir, platform) { return () }
+    let lpen = std.num.min(idx_name_len(idx, slot), 40).to_i64()
     let cand = RankCandidate {
         mr: MatchReceipt { class: fh.class, lexical_cb: fh.lexical_cb, hl_mask64: fh.hl_mask64 },
         prior_cb: fh.prior_cb,
@@ -361,7 +361,7 @@ priv fn res_insert_file_hit(
     }
     if res_rank_candidate_cap(dst, usage, uk, q_low, cand, now_s, cap) is .Some(rc) {
         let is_pin = OverrideStore.is_pinned(overrides, uk)
-        res_insert_ranked(mut dst, row_from_entry_rc(fe, fh.id, move uk, is_pin, rc), cap)
+        res_insert_ranked(mut dst, row_from_entry_rc(idx_row_entry(idx, fh.id), fh.id, move uk, is_pin, rc), cap)
     }
 }
 
@@ -422,9 +422,8 @@ priv fn res_add_file_suggestion(mut out: Vec<DisplayRow>, idx: SearchIndex, over
         let slot = id.raw.to_u64()
         if (idx.name_masks[slot] & APP_MASK_BIT) != 0 { return () }
         if !res_would_enter_entry(out, rk, id, ctx.limit) { return () }
-        let e = idx.entries[slot]
-        if OverrideStore.is_file_excluded(overrides, e.path, e.kind is EntryKind.Dir, ctx.platform) { return () }
-        res_insert_ranked(mut out, row_from_entry_rc(e, id, uk.clone(), is_pin, RankReceipt { rank_key: rk, stratum }), ctx.limit)
+        if OverrideStore.is_file_excluded(overrides, uk[5..uk.len()], idx.entries[slot].kind is EntryKind.Dir, ctx.platform) { return () }
+        res_insert_ranked(mut out, row_from_entry_rc(idx_row_entry(idx, id), id, uk.clone(), is_pin, RankReceipt { rank_key: rk, stratum }), ctx.limit)
     }
 }
 

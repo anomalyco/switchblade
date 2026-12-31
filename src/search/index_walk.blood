@@ -202,9 +202,9 @@ priv fn idx_upsert_cached(mut idx: SearchIndex, abs_path: str, home: str, root: 
         added = idx_put(mut idx, entry, m)
     }
     if descend && (added || self_excluded) && entry_is_dir && depth < max_depth {
-        let before = idx.paths.len()
+        let before = SearchIndex.len(idx)
         idx_walk_new_dir(mut idx, abs_path, home, base, max_depth, filter, mut cache)
-        if idx.paths.len() != before { added = true }
+        if SearchIndex.len(idx) != before { added = true }
     }
     added
 }
