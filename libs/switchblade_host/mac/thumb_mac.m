@@ -13,8 +13,8 @@
 #include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
 
-#include "thumb_cache.h"
 #include "clip_blob_mem_mac.h"
+#include "thumb_cache.h"
 
 // Converts premultiplied RGBA8 (from CGBitmapContext kCGImageAlphaPremultipliedLast) to straight-alpha RGBA8.
 static void unpremultiply_rgba8(uint8_t *rgba, uint32_t w, uint32_t h) {
