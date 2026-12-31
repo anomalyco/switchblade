@@ -558,14 +558,14 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
 }
 
 /// Sync the active glass to the native window with `theme.toml` overrides applied, without mutating saved state.
-priv fn app_sync_glass(st: LauncherState, host: HostHandle) needs { Panel } {
-    host_sync_glass(host, st.panel.custom_theme.apply_glass(st.panel.glass), st.panel.glass_slots)
+priv fn app_sync_glass(mut st: LauncherState, host: HostHandle) needs { Panel } {
+    st.panel.glass_backdrop_applied = host_sync_glass(host, st.panel.custom_theme.apply_glass(st.panel.glass), st.panel.glass_slots)
 }
 
 priv fn app_apply_glass_preset(mut st: LauncherState, host: HostHandle, g: GlassConfig) needs { AppServices } {
     st.panel.glass = g
     let _ = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
-    app_sync_glass(st, host)
+    app_sync_glass(mut st, host)
     app_clear_toast(mut st)
     st.dirty = true
 }
@@ -578,14 +578,14 @@ priv fn app_sync_appearance(mut st: LauncherState, host: HostHandle) needs { Pan
     if st.panel.glass_slots.theme == theme { return () }
     st.panel.glass_slots.theme = theme
     st.panel.glass = glass_refresh_builtin(st.panel.glass, theme)
-    app_sync_glass(st, host)
+    app_sync_glass(mut st, host)
     st.dirty = true
 }
 
 priv fn app_persist_glass_slot(mut st: LauncherState, host: HostHandle, slot_num: u64, now_ns: u64) needs { AppServices } {
     let slot_ok = save_glass_slot(st.home, st.panel.glass_slots, slot_num, st.panel.glass)
     let cfg_ok = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
-    app_sync_glass(st, host)
+    app_sync_glass(mut st, host)
     app_set_toast(mut st, if slot_ok && cfg_ok { "Saved to Custom $slot_num" } else { "Couldn't save Custom $slot_num" }, now_ns)
 }
 

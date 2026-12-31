@@ -18,7 +18,7 @@ pub service Panel {
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64)
     fn present_diag(host: HostHandle) -> str
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool
-    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots)
+    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) -> bool
     fn read_glass(host: HostHandle, fallback: GlassConfig) -> GlassConfig
     fn toggle_knobs(host: HostHandle, mode: u64) -> bool
     fn origin(host: HostHandle) -> Option<(f32, f32)>
@@ -120,13 +120,13 @@ pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost 
         ui.WindowHost.screenshot(host.raw, pb.view_of()) != 0
     }
 
-    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) {
+    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) -> bool {
         let knobs: Vec<switchblade_host.SwitchbladeGlassKnobs> = [GlassConfig.to_knobs_for(g, slots)]
         // UI first: on Windows the host then applies the explicit DWM backdrop last, after the shell's
         // own Mica/Acrylic default; macOS only mirrors the knobs into its native HUD here.
         let ui_knobs: Vec<ui.GlassKnobs> = [to_ui_glass_knobs(knobs[0], PANEL_RADIUS, false)]
         let _ = ui.WindowHost.set_glass(host.raw, ui_knobs.view_of())
-        let _ = switchblade_host.DesktopHost.set_glass_knobs(host.raw, knobs.view_of())
+        switchblade_host.DesktopHost.set_glass_knobs(host.raw, knobs.view_of()) != 0
     }
 
     fn read_glass(host: HostHandle, fallback: GlassConfig) -> GlassConfig {

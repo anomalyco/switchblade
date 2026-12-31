@@ -33,6 +33,7 @@ static uint64_t g_active_host = 0u;
 // The window that was foreground when the panel was last shown: the one app the key retry may
 // activate over. NULL means the panel was launched visible (its summon target is unknown).
 static HWND g_show_foreground = NULL;
+static bool g_show_fg_is_shell_launcher = false;
 static ULONGLONG g_show_tick_ms = 0u;
 static ULONGLONG g_last_unsuppressed_blur_ms = 0u;
 static volatile LONG g_suppress_focus_restore = 0;
@@ -109,6 +110,33 @@ static bool is_shell_desktop_window(HWND hwnd) {
            _wcsicmp(cls, L"WorkerW") == 0 ||
            _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
            _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0;
+}
+
+static bool is_shell_launcher_window(HWND hwnd) {
+    if (!hwnd) return false;
+    DWORD pid = 0u;
+    (void)GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0u) return false;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return false;
+    wchar_t path[512];
+    DWORD len = (DWORD)(sizeof(path) / sizeof(path[0]));
+    BOOL ok = QueryFullProcessImageNameW(proc, 0u, path, &len);
+    CloseHandle(proc);
+    if (!ok || len == 0u) return false;
+    const wchar_t *base = path;
+    for (DWORD i = 0u; i < len; i++) {
+        if (path[i] == L'\\' || path[i] == L'/') base = path + i + 1u;
+    }
+    char ascii[64];
+    size_t n = 0u;
+    while (base[n] != 0) {
+        if (n + 1u >= sizeof(ascii) || base[n] > 0x7Fu) return false;
+        ascii[n] = (char)base[n];
+        n++;
+    }
+    ascii[n] = '\0';
+    return sb_panel_is_shell_launcher_exe(ascii);
 }
 
 static bool is_ime_window(HWND hwnd) {
@@ -419,9 +447,11 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
                 // A show over an already visible panel has no fresh summon target, so never retry.
                 if (!IsWindowVisible(hwnd)) {
                     g_show_foreground = GetForegroundWindow();
+                    g_show_fg_is_shell_launcher = is_shell_launcher_window(g_show_foreground);
                     center_panel_on_active_monitor(host, hwnd, g_show_foreground);
                 } else if (GetForegroundWindow() != hwnd) {
                     g_show_foreground = NULL;
+                    g_show_fg_is_shell_launcher = false;
                 }
                 g_show_tick_ms = GetTickCount64();
                 g_last_unsuppressed_blur_ms = 0u;
@@ -432,6 +462,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
         } else if (g_active_host == host) {
             LONG suppressed = InterlockedExchange(&g_suppress_focus_restore, 0);
             HWND prev = g_show_foreground;
+            bool prev_is_shell_launcher = g_show_fg_is_shell_launcher;
             HWND hwnd = ui_win_hwnd_for_host(host);
             ULONGLONG now = GetTickCount64();
             bool from_blur = g_last_unsuppressed_blur_ms != 0u &&
@@ -439,13 +470,23 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
                              (now - g_last_unsuppressed_blur_ms) <= 1000u;
             g_last_unsuppressed_blur_ms = 0u;
             g_show_foreground = NULL;
+            g_show_fg_is_shell_launcher = false;
             g_show_tick_ms = 0u;
             switchblade_win_tray_note_panel_visible(false, from_blur);
             switchblade_win_preview_close();
             switchblade_win_camera_shutdown(host);
             HWND cur_fg = GetForegroundWindow();
-            if (!suppressed && prev && IsWindow(prev) && !window_is_ours(prev) &&
-                (cur_fg == NULL || cur_fg == hwnd || window_is_ours(cur_fg))) {
+            SbPanelRestoreState restore = {
+                .suppressed = (suppressed != 0),
+                .prev_hwnd = (uintptr_t)prev,
+                .prev_is_valid = (prev != NULL && IsWindow(prev) != FALSE),
+                .prev_is_ours = window_is_ours(prev),
+                .prev_is_shell_launcher = prev_is_shell_launcher,
+                .cur_fg = (uintptr_t)cur_fg,
+                .panel_hwnd = (uintptr_t)hwnd,
+                .cur_fg_is_ours = window_is_ours(cur_fg),
+            };
+            if (sb_panel_should_restore_foreground(restore)) {
                 (void)SetForegroundWindow(prev);
             }
         }
@@ -483,6 +524,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
         switchblade_win_capture_target(NULL);
         g_active_host = 0u;
         g_show_foreground = NULL;
+        g_show_fg_is_shell_launcher = false;
         (void)InterlockedExchange(&g_suppress_focus_restore, 0);
     }
     return 1u;
@@ -544,25 +586,55 @@ static bool panel_ensure_keyboard_focus(HWND hwnd) {
 // without the foreground, so only activate while the foreground is still the window the panel was
 // summoned over (or one of our own windows): a user who moved to an unrelated app between the show
 // and this check keeps it, and the panel's own blur handling dismisses instead.
+static void panel_force_foreground(HWND hwnd, HWND fg, bool fg_is_shell_launcher) {
+    (void)SetForegroundWindow(hwnd);
+    if (GetForegroundWindow() == hwnd) return;
+
+    // A zero-flag mouse input moves nothing, clicks nothing, and avoids keyboard-hook or Alt-state
+    // side effects, while refreshing foreground-activation eligibility when the summon chord's
+    // key-up went to the previous window or a Start/Search flyout holds the foreground lock.
+    INPUT nudge = { 0 };
+    nudge.type = INPUT_MOUSE;
+    (void)SendInput(1u, &nudge, (int)sizeof(nudge));
+    (void)SetForegroundWindow(hwnd);
+    if (GetForegroundWindow() == hwnd) return;
+
+    DWORD fg_tid = (fg && !IsHungAppWindow(fg)) ? GetWindowThreadProcessId(fg, NULL) : 0u;
+    DWORD self_tid = GetCurrentThreadId();
+    if (fg_tid != 0u && fg_tid != self_tid && AttachThreadInput(self_tid, fg_tid, TRUE)) {
+        (void)BringWindowToTop(hwnd);
+        (void)SetForegroundWindow(hwnd);
+        (void)AttachThreadInput(self_tid, fg_tid, FALSE);
+    }
+    if (GetForegroundWindow() == hwnd) return;
+
+    // Start/Search flyouts can still refuse SetForegroundWindow from an attached queue; request a
+    // window switch without injecting Escape or Alt (which could combine with a held summon key).
+    if (fg_is_shell_launcher && !IsHungAppWindow(hwnd)) {
+        SwitchToThisWindow(hwnd, TRUE);
+        if (GetForegroundWindow() != hwnd) (void)SetForegroundWindow(hwnd);
+    }
+}
+
 uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     if (host == 0u) return 0u;
     HWND hwnd = ui_win_hwnd_for_host(host);
     if (!hwnd || !IsWindowVisible(hwnd)) return 0u;
     HWND fg = GetForegroundWindow();
     if (fg == hwnd) return panel_ensure_keyboard_focus(hwnd) ? 1u : 0u;
-    if (!ui_win_may_reassert_foreground((uintptr_t)hwnd, (uintptr_t)fg,
-                                        (uintptr_t)g_show_foreground, window_is_ours(fg))) {
-        return 0u;
-    }
-    (void)SetForegroundWindow(hwnd);
-    if (GetForegroundWindow() != hwnd) {
-        DWORD fg_tid = (fg && !IsHungAppWindow(fg)) ? GetWindowThreadProcessId(fg, NULL) : 0u;
-        DWORD self_tid = GetCurrentThreadId();
-        if (fg_tid != 0u && fg_tid != self_tid && AttachThreadInput(self_tid, fg_tid, TRUE)) {
-            (void)SetForegroundWindow(hwnd);
-            (void)AttachThreadInput(self_tid, fg_tid, FALSE);
-        }
-    }
+    bool fg_is_ours = window_is_ours(fg);
+    bool fg_is_shell_launcher = !fg_is_ours && is_shell_launcher_window(fg);
+    bool fg_is_shell_handoff = fg_is_shell_launcher || (!fg_is_ours && is_shell_desktop_window(fg));
+    SbPanelReassertState st = {
+        .hwnd = (uintptr_t)hwnd,
+        .fg_hwnd = (uintptr_t)fg,
+        .show_fg_hwnd = (uintptr_t)g_show_foreground,
+        .fg_is_ours = fg_is_ours,
+        .show_fg_is_shell_launcher = g_show_fg_is_shell_launcher,
+        .fg_is_shell_handoff = fg_is_shell_handoff,
+    };
+    if (!sb_panel_may_reassert_foreground(st)) return 0u;
+    panel_force_foreground(hwnd, fg, fg_is_shell_launcher);
     // Claim keyboard focus after detaching: AttachThreadInput detach can leave
     // GetForegroundWindow() == hwnd and hwndActive == hwnd with hwndFocus == NULL.
     return panel_ensure_keyboard_focus(hwnd) ? 1u : 0u;

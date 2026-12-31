@@ -42,6 +42,8 @@ pub struct HostRuntimeState {
 pub struct PanelSessionState {
     pub reduced_motion: bool = false
     pub glass: GlassConfig = GlassConfig {}
+    /// Whether the native host accepted the last Windows DWM backdrop (false on Windows 10 / pre-22H2).
+    pub glass_backdrop_applied: bool = true
     pub system_dark: bool = true
     pub glass_slots: GlassSlots = GlassSlots.new()
     pub custom_theme: CustomTheme = CustomTheme {}

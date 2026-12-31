@@ -570,8 +570,9 @@ priv fn render_launcher(
     let sb_dragging = app_scrollbar_drag_valid(st, vs)
     if !sb_dragging && vs.sb_drag is .Some { vs.sb_drag = .None }
     vs.sb_alpha = scrollbar_alpha(ScrollbarState { scroll_last_ns: st.input.scroll_last_ns, hover: vs.hover_scrollbar, dragging: sb_dragging, headless: options.headless }, t_ns)
-    let backed = options.headless || (st.platform.is_windows() && (st.panel.glass.backdrop is GlassBackdrop.Auto | GlassBackdrop.None))
-    view_emit_glass_card(mut vs, eff_glass, backed, panel_corner_radius(st.platform, st.panel.glass.backdrop), full_clip)
+    let active_backdrop = panel_effective_backdrop(st.platform, st.panel.glass.backdrop, st.panel.glass_backdrop_applied)
+    let backed = options.headless || (st.platform.is_windows() && (active_backdrop is GlassBackdrop.Auto | GlassBackdrop.None))
+    view_emit_glass_card(mut vs, eff_glass, backed, panel_corner_radius(st.platform, active_backdrop), full_clip)
     let (mode_a, _, mode_moving) = view_drive_mode_fade(mut vs, vs.frame_snap, t_s)
     if focused_compact(st) {
         if vs.widget_motion.ready { vs.widget_motion = WidgetMotion {} }

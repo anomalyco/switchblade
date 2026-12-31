@@ -722,3 +722,30 @@ test "outer panel corner radius aligns with Windows DWM 8 pt rounding only for e
         }
     }
 }
+
+test "rejected Windows DWM backdrop falls back to backed 22 pt panel surface" {
+    for b in [GlassBackdrop.Mica, GlassBackdrop.Acrylic, GlassBackdrop.Tabbed] {
+        assert panel_effective_backdrop(Platform.Windows, b, true) == b
+        assert panel_effective_backdrop(Platform.Windows, b, false) is GlassBackdrop.None
+        assert panel_effective_backdrop(Platform.MacOS, b, false) == b
+        assert panel_effective_backdrop(Platform.Linux, b, false) == b
+    }
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        st.platform = Platform.Windows
+        st.panel.glass.backdrop = GlassBackdrop.Acrylic
+        st.panel.glass_backdrop_applied = true
+        let opts = FrameOptions { mode: ViewMode.Root, headless: false }
+        let vs_ok = LauncherViewState.new()
+        render_launcher(mut vs_ok, st, opts, 0, 0)
+        assert vs_ok.buffers.quads.len() > 0
+        assert std.simd.f16x4.to_array(vs_ok.buffers.quads[0].radii)[0].to_f32() == PANEL_RADIUS_DWM
+
+        st.panel.glass_backdrop_applied = false
+        let vs_fb = LauncherViewState.new()
+        render_launcher(mut vs_fb, st, opts, 0, 0)
+        // Backed fallback inserts the opaque base quad and restores the 22 pt corner radius.
+        assert vs_fb.buffers.quads.len() == vs_ok.buffers.quads.len() + 1
+        assert std.simd.f16x4.to_array(vs_fb.buffers.quads[0].radii)[0].to_f32() == PANEL_RADIUS
+    }
+}

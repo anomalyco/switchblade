@@ -470,7 +470,7 @@ pub fn host_close(host: HostHandle) needs { ui.WindowHost, switchblade_host.Desk
 
 /// Push the 64-byte Switchblade glass knobs to the Knobs HUD and the derived 28-byte `ui.GlassKnobs` to
 /// the window's native glass.
-priv fn host_sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) needs { Panel } {
+priv fn host_sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) -> bool needs { Panel } {
     Panel.sync_glass(host, g, slots)
 }
 

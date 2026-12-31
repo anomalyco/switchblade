@@ -109,7 +109,7 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         ConfigKey.AppIcon | ConfigKey.AppIconThread => {
             let _ = host_apply_app_icon(st.overrides.app_icon, st.overrides.app_icon_blood)
         }
-        ConfigKey.GlassPreset | ConfigKey.GlassBackdrop => app_sync_glass(st, host)
+        ConfigKey.GlassPreset | ConfigKey.GlassBackdrop => app_sync_glass(mut st, host)
         ConfigKey.SearchFiles => if !st.overrides.files_in_search {
             st.rows.retain(|r: DisplayRow| -> bool { !(r.kind is DisplayRowKind.Entry) })
         }

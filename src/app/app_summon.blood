@@ -196,7 +196,7 @@ priv fn app_post_summon_refresh(mut st: LauncherState, mut vs: LauncherViewState
     app_reload_user_config(mut st, host)
     let theme_changed = st.panel.custom_theme != prev_theme
     if theme_changed {
-        app_sync_glass(st, host)
+        app_sync_glass(mut st, host)
     }
     app_reload_extensions(mut st, host)
     settings_restore_hotkey_selection(mut st, selected_key)

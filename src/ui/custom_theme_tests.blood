@@ -374,9 +374,10 @@ priv layer GlassSyncSpyPanel: Panel needs { GlassSyncLog } {
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = path; false
     }
-    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) {
-        let _ = host; let _ = slots.saved.len()
+    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) -> bool {
+        let _ = slots.saved.len()
         GlassSyncLog.record(g)
+        host.raw == 0
     }
     fn read_glass(host: HostHandle, fallback: GlassConfig) -> GlassConfig { let _ = host; fallback }
     fn toggle_knobs(host: HostHandle, mode: u64) -> bool { let _ = host; let _ = mode; false }
@@ -435,6 +436,15 @@ test "changing the Glass preset keeps the theme.toml surface color on the window
             let plain = GlassSyncLog.take()
             assert plain.len() == 1
             assert plain[0].fill_r == obsidian.fill_r && plain[0].fill_g == obsidian.fill_g && plain[0].fill_b == obsidian.fill_b
+
+            // Windows tracks whether the host accepted the DWM backdrop without changing the saved choice.
+            st.platform = Platform.Windows
+            st.panel.glass.backdrop = GlassBackdrop.Mica
+            app_sync_glass(mut st, HostHandle { raw: 1 })
+            assert !st.panel.glass_backdrop_applied
+            assert st.panel.glass.backdrop is GlassBackdrop.Mica
+            app_sync_glass(mut st, host)
+            assert st.panel.glass_backdrop_applied
         }
     }
 }
