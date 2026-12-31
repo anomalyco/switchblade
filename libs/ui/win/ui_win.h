@@ -341,6 +341,14 @@ void     blood_win_wake_ui(void);
 void    *blood_win_hwnd_for_host(uint64_t host);
 // Copies the latest D3D12 present-stage timing summary for host into buf; returns byte length or 0.
 uint64_t blood_win_present_diag(uint64_t host, uint8_t *buf, uint64_t cap);
+// Enables or disables hotkey-recorder Win-key synthesis on host's live window (owner thread).
+// Disabling clears any synthesized Win-held bit and pushes an updated UI_EV_MODS if it changed.
+uint64_t blood_win_set_recorder_active(uint64_t host, uint64_t enabled);
+// Posts a swallowed VK_LWIN/VK_RWIN held-state change from the WH_KEYBOARD_LL hook thread.
+uint64_t blood_win_post_recorder_win(uint64_t host, uint32_t held);
+// Posts a swallowed Win+<key> transition (with portable UI_MOD_* bits) from the hook thread.
+uint64_t blood_win_post_recorder_key(uint64_t host, uint32_t vk, uint32_t scan, uint32_t extended,
+                                     uint32_t mods, uint32_t down, uint32_t repeat);
 // Sets whole-window opacity in [0.0f, 1.0f] for the live Blood UI window owning hwnd (opaque HWND)
 // via DirectComposition (IDCompositionEffectGroup) or layered-window alpha on the HWND fallback.
 // Must be called on the window's owner thread. Clamps finite/infinite alpha; rejects NULL or NaN.
