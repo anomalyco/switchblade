@@ -478,5 +478,47 @@ int main(void) {
            && g_hk_recorder_hwnd == NULL && sb_double_tap_map_mask(&g_hk_double_tap_map) == 0u
            && g_hk_overrides.count == 0u);
 
+    // 14. Right Shift (key 3) works as Hyperkey while Left Shift stays a normal Shift key.
+    assert(switchblade_mac_hyperkey_set(1u, 3u << SB_HK_KEY_OFFSET, NULL, 0u, NULL, 0u, NULL, 0u) == 0u);
+    assert(g_hk_hyper_key == 3u && hk_hyper_vk(g_hk_hyper_key) == VK_RSHIFT && !g_hk_hyper_on);
+    g_hk_hyper_on = true;
+    g_hk_hyper_quick = SB_HK_QUICK_ESCAPE;
+    g_hk_hyper_shift = 0u;
+    reset_sent();
+    assert(!press(VK_LSHIFT, WM_KEYDOWN, 0) && held == 0 && sent_n == 0);
+    assert(!press(VK_LSHIFT, WM_KEYUP, 0) && held == 0 && sent_n == 0);
+    // Orphan Right Shift key-up (held before enabling) passes through so Shift cannot stick.
+    assert(!press(VK_RSHIFT, WM_KEYUP, 0) && held == 0 && sent_n == 0);
+    // Quick tap swallows Right Shift and sends Escape without injecting Hyper modifiers.
+    assert(press(VK_RSHIFT, WM_KEYDOWN, 0) && held == 0 && sent_n == 0);
+    assert(press(VK_RSHIFT, WM_KEYUP, 0) && held == 0);
+    assert_no_hyper_mods();
+    assert(count_sent(VK_ESCAPE, false) == 1 && count_sent(VK_ESCAPE, true) == 1);
+    // Chord with shift = 0 injects Ctrl+Alt+Win only (no Shift).
+    reset_sent();
+    assert(press(VK_RSHIFT, WM_KEYDOWN, 0) && held == 0);
+    assert(!press('T', WM_KEYDOWN, 0) && held == 3);
+    assert(count_sent(VK_LSHIFT, false) == 0);
+    assert(press(VK_RSHIFT, WM_KEYUP, 0) && held == 0);
+    assert(count_sent(VK_LSHIFT, true) == 0);
+    // Chord with shift = 1 injects and releases VK_LSHIFT alongside Ctrl+Alt+Win.
+    g_hk_hyper_shift = 1u;
+    reset_sent();
+    assert(press(VK_RSHIFT, WM_KEYDOWN, 0) && held == 0);
+    assert(!press('T', WM_KEYDOWN, 0) && held == 4);
+    assert(press(VK_RSHIFT, WM_KEYUP, 0) && held == 0);
+    assert(count_sent(VK_LSHIFT, false) == 1 && count_sent(VK_LSHIFT, true) == 1);
+    // Physically held Left Shift is neither duplicated nor released when Right Shift lifts.
+    fake_down[VK_LSHIFT] = true;
+    reset_sent();
+    assert(press(VK_RSHIFT, WM_KEYDOWN, 0) && held == 0);
+    assert(!press('T', WM_KEYDOWN, 0) && held == 3);
+    assert(press(VK_RSHIFT, WM_KEYUP, 0) && held == 0);
+    assert(count_sent(VK_LSHIFT, false) == 0 && count_sent(VK_LSHIFT, true) == 0);
+    fake_down[VK_LSHIFT] = false;
+    assert_all_tagged();
+    g_hk_hyper_on = false;
+    g_hk_hyper_key = 0u;
+
     puts("PASS: Hyperkey deferred tap, chords, extended keys, mask key, Alt+Tab, Copilot key, double-tap, recorder, desktop-switch reset, and shutdown");
 }

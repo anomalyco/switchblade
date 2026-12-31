@@ -88,6 +88,7 @@ priv fn app_handle_tab(mut st: LauncherState, mut vs: LauncherViewState, host: H
         let to_disk = !storage_is_disk_path(st.storage.page.path)
         app_storage_switch_root(mut st, mut vs, host, to_disk, now_epoch_s())
     } else if st.mode is ViewMode.Clipboard {
+        let _ = app_clear_system_confirm(mut st)
         st.input.clip_filter = if shift { clip_filter_prev(st.input.clip_filter) } else { clip_filter_next(st.input.clip_filter) }
         app_refresh_results(mut st, mut vs, host)
     } else if st.mode is ViewMode.Gif {
@@ -488,6 +489,7 @@ priv fn app_has_pending_confirm(st: LauncherState, now_ns: u64) -> bool {
         || (st.overlay.confirm_kill is .Some)
         || (st.overlay.confirm_script is .Some)
         || (st.overlay.confirm_plugin is .Some)
+        || (st.overlay.confirm_clear_clips is .Some)
         || (st.overlay.reset_all_armed_ns > 0 && now_ns <= st.overlay.reset_all_armed_ns)
         || (st.mode is ViewMode.Plugin && st.live.plugin.pending_confirm is .Some)
 }

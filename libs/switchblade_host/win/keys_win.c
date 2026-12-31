@@ -1,7 +1,7 @@
 // Windows shortcut hooks: Hyperkey, Alt+Tab switcher, Copilot key, double-tap summon, and recorder.
 //
 // One WH_KEYBOARD_LL hook serves all five features and exists only while at least one is on:
-// - Hyperkey turns Caps Lock (or Right Ctrl / Right Alt) into Ctrl+Alt+Win (optionally +Shift).
+// - Hyperkey turns Caps Lock (or Right Ctrl / Right Alt / Right Shift) into Ctrl+Alt+Win (optionally +Shift).
 //   Its own key is swallowed; pressing it injects the missing modifiers so the chord
 //   reaches the focused app, and releasing the Hyper key lifts them again. A quick tap can send
 //   Escape or toggle Caps Lock. Nothing is logged.
@@ -31,7 +31,7 @@
 #include "switchblade_abi.h"
 
 _Static_assert(SB_WIN_VK_SHIFT == VK_SHIFT && SB_WIN_VK_CONTROL == VK_CONTROL
-               && SB_WIN_VK_MENU == VK_MENU && SB_WIN_VK_ESCAPE == VK_ESCAPE
+               && SB_WIN_VK_MENU == VK_MENU && SB_WIN_VK_CAPITAL == VK_CAPITAL && SB_WIN_VK_ESCAPE == VK_ESCAPE
                && SB_WIN_VK_L == 'L' && SB_WIN_VK_LWIN == VK_LWIN
                && SB_WIN_VK_RWIN == VK_RWIN && SB_WIN_VK_F23 == VK_F23
                && SB_WIN_VK_LSHIFT == VK_LSHIFT && SB_WIN_VK_RSHIFT == VK_RSHIFT
@@ -290,9 +290,7 @@ static void hk_sync_mouse_hook(void) {
 }
 
 static WORD hk_hyper_vk(uint32_t key) {
-    if (key == 1u) return VK_RCONTROL;
-    if (key == 2u) return VK_RMENU;
-    return VK_CAPITAL;
+    return (WORD)sb_win_hyper_vk(key);
 }
 
 static void hk_quick_action(uint32_t quick) {
@@ -646,7 +644,6 @@ uint64_t switchblade_mac_hyperkey_set(uint64_t host, uint64_t config, const uint
     uint32_t quick = (uint32_t)((config >> 2) & SB_HK_KEY_MASK);
     uint32_t key = (uint32_t)((config >> SB_HK_KEY_OFFSET) & SB_HK_KEY_MASK);
     if (quick > SB_HK_QUICK_CAPS) quick = 0u;
-    if (key > 2u) key = 0u;
     AcquireSRWLockExclusive(&g_hk_lock);
     g_hk_hyper_on = on;
     g_hk_hyper_shift = shift;

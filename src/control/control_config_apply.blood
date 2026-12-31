@@ -165,7 +165,7 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         }
         ConfigKey.SummonHotkey | ConfigKey.HotkeyToggleVisibility | ConfigKey.LaunchAtLogin | ConfigKey.WindowGaps | ConfigKey.AlmostMaximizeSize | ConfigKey.WindowCycling
             | ConfigKey.Accent | ConfigKey.SearchHideRowTypes | ConfigKey.SearchInlineAutocomplete
-            | ConfigKey.SearchFallbacks | ConfigKey.ClipIgnoreSecrets | ConfigKey.ClipEncrypt | ConfigKey.OpenCodePasswordSet
+            | ConfigKey.SearchFallbacks | ConfigKey.CalcHistory | ConfigKey.ClipIgnoreSecrets | ConfigKey.ClipEncrypt | ConfigKey.OpenCodePasswordSet
             | ConfigKey.LabsExpandMotion => ()
         ConfigKey.GifProvider | ConfigKey.GifKlipyKey | ConfigKey.GifGiphyKey => {
             app_gif_online_reset(mut st, host)

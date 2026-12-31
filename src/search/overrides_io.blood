@@ -71,6 +71,10 @@ priv fn OverrideStore.decode_flag(mut o: OverrideStore, tag: str, raw: str) -> b
             o.files_in_search = v
             true
         }
+        "CH" => {
+            o.record_calc_history = v
+            true
+        }
         "SP" => {
             o.scripts_scan_path = v
             true
@@ -207,6 +211,7 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
     ov_put_flag(mut buf, "SP", o.scripts_scan_path, false, false)
     ov_put_flag(mut buf, "IS", o.ignore_secrets, false, true)
     ov_put_flag(mut buf, "CE", o.clip_encrypt, false, false)
+    ov_put_flag(mut buf, "CH", o.record_calc_history, false, true)
     if o.default_currency_set { buf.push_str("DC\t${o.default_currency}\n") }
     if o.emoji_skin_tone != EmojiSkinTone.Default { buf.push_str("ET\t${o.emoji_skin_tone.slug()}\n") }
     ov_put_flag(mut buf, "LP", o.link_previews, o.link_previews_set, true)

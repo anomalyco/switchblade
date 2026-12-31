@@ -2,6 +2,7 @@
 // (libs/switchblade_host/mac/desktop_chrome_mac.m).
 #include "desktop_internal.h"
 #include "panel_placement.h"
+#include "drag_snap_mac.h"
 #include <crt_externs.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -87,11 +88,14 @@ uint64_t switchblade_mac_start_drag(uint64_t host) {
         NSEvent *cur = [NSApp currentEvent];
         if (!win || !cur) return 0;
         if (cur.type == NSEventTypeLeftMouseDown || cur.type == NSEventTypeLeftMouseDragged) {
-            [win performWindowDragWithEvent:cur];
-            return 1uLL;
+            return sb_drag_snap_run(d, win, cur) ? 1uLL : 0uLL;
         }
     }
     return 0uLL;
+}
+
+void desktop_drag_snap_cancel(void) {
+    sb_drag_snap_cancel();
 }
 
 uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
@@ -102,6 +106,7 @@ uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
         if (!cur) return;
         panel_placement_reset(&cur->automatic_frame);
         if (cur->headless) return;
+        sb_drag_snap_cancel();
         @autoreleasepool {
             NSWindow *win = desktop_window(cur);
             if (!win) return;
@@ -729,6 +734,8 @@ uint64_t switchblade_mac_request_permission(uint64_t host, uint64_t kind) {
 static NSString * const kSwitchbladeSummonLiftKey = @"switchblade.summon.lift";
 
 void desktop_cancel_summon_motion(NSWindow *win, bool reset_alpha) {
+    SwitchbladeDesktop *d = desktop_current();
+    if (d && !atomic_load(&d->visible)) sb_drag_snap_cancel();
     if (!win) return;
     CALayer *layer = win.contentView ? win.contentView.layer : nil;
     if (layer) {

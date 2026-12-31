@@ -235,6 +235,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.FileIncludeFolders => app_open_file_include_folders_page(mut st)
         SettingRow.FileIgnorePatterns => app_open_file_ignore_patterns_page(mut st)
         SettingRow.ScriptsScanPath => app_toggle_scripts_scan_path(mut st, host, now_ns)
+        SettingRow.RecordCalcHistory => app_toggle_record_calc_history(mut st, host, now_ns)
         SettingRow.DefaultCurrency => app_open_currency_page(mut st)
         SettingRow.ExtensionsFolder => app_open_extensions_folder(mut st, host, now_ns)
         SettingRow.OpenCodeUrl => app_open_oc_url_page(mut st)

@@ -169,6 +169,8 @@ pub struct OverrideStore {
     pub files_in_search: bool = true
     /// Index executables on PATH as Script Commands on Linux (`SP` row; defaults to false).
     pub scripts_scan_path: bool = false
+    /// Record copied and pasted calculations and conversions in Calculator History (`CH` row only when false).
+    pub record_calc_history: bool = true
     /// The fiat code money converts to when a query names no target (`DC` row once explicitly chosen).
     pub default_currency: str = DEFAULT_CURRENCY
     pub default_currency_set: bool = false
