@@ -123,7 +123,7 @@ priv fn root_row_same(a: DisplayRow, b: DisplayRow) -> bool {
         DisplayRowKind.Bookmark => a.url == b.url && a.title == b.title
         DisplayRowKind.SshHost => a.title == b.title && a.subtitle == b.subtitle
         DisplayRowKind.RecentProject => a.uri_key == b.uri_key && a.copy_text == b.copy_text
-        DisplayRowKind.Command => a.cmd_id == b.cmd_id && a.ask_prompt == b.ask_prompt && a.files_query == b.files_query
+        DisplayRowKind.Command => a.cmd_id == b.cmd_id && a.ask_prompt == b.ask_prompt && a.files_query == b.files_query && a.url == b.url
         DisplayRowKind.Clipboard => a.clip_id == b.clip_id && a.copy_text == b.copy_text
         DisplayRowKind.Snippet => a.snippet_id == b.snippet_id && a.copy_text == b.copy_text
         DisplayRowKind.Contact => a.contact_has_email == b.contact_has_email && a.contact_has_phone == b.contact_has_phone

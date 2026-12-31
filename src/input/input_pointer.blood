@@ -13,7 +13,7 @@ priv fn primary_action_for_row(row: DisplayRow, cmd_mod: bool) -> RowActionKind 
         DisplayRowKind.RecentProject => if cmd_mod { RowActionKind.RevealInFinder } else { RowActionKind.Open }
         DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.Pane => RowActionKind.OpenUrl
         DisplayRowKind.Process => if cmd_mod { RowActionKind.KillForce } else { RowActionKind.KillTerm }
-        DisplayRowKind.Command => RowActionKind.RunCommand
+        DisplayRowKind.Command => if row_is_typed_url(row) { RowActionKind.OpenUrl } else { RowActionKind.RunCommand }
         DisplayRowKind.Snippet => RowActionKind.PasteSnippet
         DisplayRowKind.Script => if cmd_mod { RowActionKind.RevealInFinder } else { RowActionKind.RunScript }
         DisplayRowKind.Extension => if row.ext_takes_arg && !row.ext_arg_optional { RowActionKind.StageExtArg } else { RowActionKind.RunExtension }
