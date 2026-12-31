@@ -37,6 +37,7 @@ bool os_lin_active_app(char *id, size_t id_sz, char *name, size_t name_sz) {
     if (name && name_sz) name[0] = 0;
     return false;
 }
+bool os_lin_active_target(OsLinActiveTarget *out) { if (out) memset(out, 0, sizeof(*out)); return false; }
 
 // Minimal deterministic stubs for icon_linux_render.c symbols used by icon_linux.c.
 void sb_icon_cairo_rrect(cairo_t *cr, double x, double y, double w, double h, double r) {

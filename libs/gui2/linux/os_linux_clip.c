@@ -716,3 +716,4 @@ int os_lin_clip_watch_prepare(int *io_timeout_ms) { return os_lin_clip_watch_pre
 bool os_lin_clip_watch_finish(short revents) { return os_lin_clip_watch_finish_for(&g_clip_gate, revents); }
 
 #include "os_linux_selection.h"
+#include "os_linux_ai_pin.h"
