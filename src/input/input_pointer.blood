@@ -136,6 +136,7 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
             "Remove Last" | "Delete Alias" => (KEY_BACKSPACE, 0)
             "Undo" => ('z', MOD_CMD)
             "Retry" | "Reset" => ('r', MOD_CMD)
+            "Restore All" => ('r', MOD_CMD | MOD_SHIFT)
             "Clear" | "Delete Hotkey" => (KEY_BACKSPACE, MOD_CMD)
             "Alias" => ('e', MOD_CMD)
             _ => (KEY_RETURN, 0)

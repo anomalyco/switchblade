@@ -208,7 +208,7 @@ priv fn app_emoji_mode_key(mut st: LauncherState, mut vs: LauncherViewState, hos
     } else {
         let fav = emoji_fav_section_count(st)
         let lv = emoji_list_viewport_sectioned(st.catalog.emoji_hits.len(), emoji_draft_active(st), fav)
-        let next = step_emoji_index_sectioned(st.selected, st.catalog.emoji_hits.len(), fav, lv.first_full_row(st.scroll_y), lv.page_rows(), key, mods)
+        let next = step_emoji_index_sectioned_on(st.selected, st.catalog.emoji_hits.len(), fav, lv.first_full_row(st.scroll_y), lv.page_rows(), key, mods, st.platform)
         let (next_row, _) = emoji_tile_row_col(next, fav)
         app_move_selection(mut st, mut vs, lv, next, next_row, now_ns)
     }
