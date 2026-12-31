@@ -173,6 +173,7 @@ priv fn app_launch_wasm_plugin(
     command: str,
     no_view: bool,
     arg: str,
+    selection_override: Option<str>,
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
     if cmd.pack_id.to_u64() >= st.catalog.exts.packs.len() {
@@ -191,6 +192,7 @@ priv fn app_launch_wasm_plugin(
         tint: cmd.tint,
         no_view,
         arg: arg.clone(),
+        selection_override: selection_override.clone(),
     }
     if pack.wasm_path.len() == 0 {
         app_plugin_fail_launch(mut st, mut vs, host, meta, "Plugin has no resolved .wasm module path", now_ns)
@@ -251,7 +253,10 @@ priv fn app_plugin_spawn_bytes(
     let kv = if grants.store { plugin_load_kv(plugin_kv_path(st.home, meta.slug)) } else { plugin.host.PluginKv.new() }
     let secrets = if grants.secrets { plugin_load_kv(plugin_secrets_path(st.home, meta.slug)) } else { plugin.host.PluginKv.new() }
     let sel: Option<str> = if grants.selection {
-        let s = app_script_selection(st)
+        let s = match meta.selection_override {
+            .Some(explicit) => explicit.clone()
+            .None => app_script_selection(st)
+        }
         if s.len() > 0 { .Some(s) } else { .None }
     } else {
         .None

@@ -608,6 +608,9 @@ priv fn app_apply_context_ready(mut st: LauncherState, mut vs: LauncherViewState
     if st.live.translator.pending_open_seq != 0 {
         app_tr_on_pending_open(mut st, mut vs, host, parsed, now_ns)
     }
+    if st.live.plugin.pending_launch is .Some {
+        app_plugin_on_pending_launch(mut st, mut vs, host, parsed, now_ns)
+    }
 }
 
 /// Apply drained OpenCode wire events (delivered via `HttpReady`), keeping an open Root ⌘K menu pinned to the same

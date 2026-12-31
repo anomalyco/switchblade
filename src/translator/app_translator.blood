@@ -139,6 +139,7 @@ priv fn app_tr_launch(mut st: LauncherState, mut vs: LauncherViewState, host: Ho
     let was_standalone = was_hidden || st.panel.opened_via_hotkey
     st.live.translator.pending_open_seq = 0
     st.live.translator.pending_open_direct = false
+    st.live.plugin.pending_launch = .None
     let needs_capture = st.is_live() && st.platform.is_macos() &&
         (was_hidden || std.text.trim(st.input.context_sel).len() == 0)
     if needs_capture {

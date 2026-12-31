@@ -103,6 +103,7 @@ pub struct InputStubConfig {
     pub summon: InputSummonPolicy = InputSummonPolicy.AllowAll
     pub forbid_bare_f12_hotkey: bool = false
     pub capture_seq: u64 = 0
+    pub forbid_capture: bool = false
     pub ax_context: str = ""
 }
 
@@ -162,7 +163,11 @@ pub layer Input.Stub(cfg: InputStubConfig): Input {
     fn snippets_pending(host: HostHandle) -> bool { let _ = host; false }
     fn snippets_take(host: HostHandle, mut buf: [u8]) -> u64 { let _ = host; let _ = buf.len(); 0 }
     fn snippets_apply(host: HostHandle, text: str, cursor_back: u64) -> bool { let _ = host; let _ = text; let _ = cursor_back; true }
-    fn ai_capture_selection(host: HostHandle) -> u64 { let _ = host; cfg.capture_seq }
+    fn ai_capture_selection(host: HostHandle) -> u64 {
+        let _ = host
+        if cfg.forbid_capture { assert false }
+        cfg.capture_seq
+    }
     fn ai_pin_target(host: HostHandle) -> bool { let _ = host; true }
     fn ai_paste_back(host: HostHandle, text: str) -> bool { let _ = host; let _ = text; true }
     fn menu_items_request(host: HostHandle, reuse: u64, prefetch: bool) -> str { let _ = host; let _ = reuse; let _ = prefetch; "" }

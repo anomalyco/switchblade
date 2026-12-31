@@ -30,6 +30,7 @@ priv fn app_summon_into(mut st: LauncherState, mut vs: LauncherViewState, host: 
         st.live.ai.awaiting = .None
         st.live.translator.pending_open_seq = 0
         st.live.translator.pending_open_direct = false
+        st.live.plugin.pending_launch = .None
         st.input.context_sel = ""
         if (st.platform.is_windows() || st.platform.is_linux()) && !st.visible { let _ = host_ai_capture_selection(host) }
         if !(resume is ViewMode.Chat) && !st.chat.ctx.from_clipboard { st.chat.ctx = ContextAttachment.empty() }
