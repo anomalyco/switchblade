@@ -445,11 +445,10 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 RowActionKind.ToggleFavorite => if ruri.len() > 0 {
                     let snap = capture_root_flip(root_viewport(st), st.rows, st.scroll_y, vs.row_flip, now_ns)
                     let now_pin = OverrideStore.toggle_pin(mut st.overrides, ruri)
-                    save_override_store(st.home, st.overrides)
                     host_haptic(host, HapticKind.Alignment)
                     app_rebuild_rows(mut st, host)
                     root_pin_reflow(mut st, mut vs, ruri, snap, now_ns)
-                    app_set_toast(mut st, if now_pin { "Pinned $rtitle" } else { "Unpinned $rtitle" }, now_ns)
+                    app_save_overrides_toast(mut st, if now_pin { "Pinned $rtitle" } else { "Unpinned $rtitle" }, now_ns)
                 }
                 RowActionKind.HideItem => if ruri == WHATS_NEW_NOTICE_URI_KEY {
                     app_whats_new_dismiss(mut st, host)

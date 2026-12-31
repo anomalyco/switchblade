@@ -153,7 +153,8 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
             let d = draft.clone()
             app_ignored_page_set(mut st, d, "")
         }
-        ConfigKey.ExtensionsDisabled => { let _ = app_sync_custom_hotkeys(st, host) }
+        ConfigKey.ExtensionsDisabled => app_apply_extensions_disabled(mut st, host)
+        ConfigKey.SearchFallbacks => if st.mode is ViewMode.Root { app_refresh_root_after_config(mut st, host) }
         ConfigKey.OpenCodeEnabled => app_oc_apply_enabled(mut st, host, now_ns)
         ConfigKey.OpenCodeUrl => if st.is_live() {
             let url = st.overrides.opencode_url.clone()
@@ -166,7 +167,7 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         }
         ConfigKey.SummonHotkey | ConfigKey.HotkeyToggleVisibility | ConfigKey.LaunchAtLogin | ConfigKey.WindowGaps | ConfigKey.AlmostMaximizeSize | ConfigKey.WindowCycling
             | ConfigKey.Accent | ConfigKey.SearchHideRowTypes | ConfigKey.SearchInlineAutocomplete
-            | ConfigKey.SearchFallbacks | ConfigKey.CalcHistory | ConfigKey.ClipIgnoreSecrets | ConfigKey.ClipEncrypt | ConfigKey.OpenCodePasswordSet
+            | ConfigKey.CalcHistory | ConfigKey.ClipIgnoreSecrets | ConfigKey.ClipEncrypt | ConfigKey.OpenCodePasswordSet
             | ConfigKey.LabsExpandMotion => ()
         ConfigKey.GifProvider | ConfigKey.GifKlipyKey | ConfigKey.GifGiphyKey => {
             app_gif_online_reset(mut st, host)
