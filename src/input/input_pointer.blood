@@ -43,8 +43,9 @@ priv fn drag_band_hit_control(st: LauncherState, vs: LauncherViewState, px: f32,
     if st.mode is ViewMode.Root {
         hit_test_scope_pill(vs, px, py) || (screenshots_is_active(st) && (hit_test_screenshots_view_toggle(px, py) is .Some)) || (st.panel.knobs_open && (hit_test_footer_knobs(px, py) || (hit_test_footer_glass(px, py, st.panel.glass, st.panel.glass_slots) is Option.Some)))
     } else if st.mode is ViewMode.Camera {
+        let (pw, ph) = app_panel_size(st)
         let is_live = st.live.cam.status is CameraStatus.Live
-        hit_test_camera_device_pill(px, py, cam_device_label(st.live.cam, st.overlay.toast), is_live, is_live && CameraState.has_scan(st.live.cam), st.platform)
+        hit_test_camera_device_pill_in(px, py, pw, ph, cam_device_label(st.live.cam, st.overlay.toast), is_live, is_live && CameraState.has_scan(st.live.cam), st.platform)
     } else if st.mode is ViewMode.Dictionary {
         hit_test_dict_back_pill(px, py, st.dict.history.len() > 0)
     } else {
@@ -289,12 +290,13 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
     } else if st.overlay.actions.recording() {
         app_recorder_click(mut st, mut vs, host, px, py, now_ns)
     } else if st.overlay.actions.open {
-        if hit_test_actions_popover(px, py, st.overlay.actions) is .Some(a_idx) {
+        let (pw, ph) = app_panel_size(st)
+        if hit_test_actions_popover_in(px, py, st.overlay.actions, pw, ph) is .Some(a_idx) {
             let act_kind = st.overlay.actions.filtered[a_idx].kind
             let act_payload = st.overlay.actions.filtered[a_idx].payload_idx
             ActionsMenuState.close(mut st.overlay.actions)
             app_dispatch_picked_action(mut st, mut vs, host, act_kind, act_payload, now_ns)
-        } else if !hit_test_actions_box(px, py, st.overlay.actions) {
+        } else if !hit_test_actions_box_in(px, py, st.overlay.actions, pw, ph) {
             ActionsMenuState.close(mut st.overlay.actions)
         }
         st.dirty = true
@@ -338,7 +340,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
         app_back_step(mut st, mut vs, host)
     } else if !drag_band_hit_control(st, vs, px, py) && (app_try_query_click(mut st, mut vs, host, px, py, mods, now_ns) || app_try_settings_page_search_click(mut st, mut vs, px, py, mods, now_ns)) {
         ()
-    } else if in_panel_drag_band(px, py) && !drag_band_hit_control(st, vs, px, py) && host_start_drag(host) {
+    } else if !(st.mode is ViewMode.Camera) && in_panel_drag_band(px, py) && !drag_band_hit_control(st, vs, px, py) && host_start_drag(host) {
         ()
     } else if hit_test_footer_hint(vs, px, py) is .Some(hint_lbl) {
         let _ = app_handle_footer_hint_click(mut st, mut vs, host, hint_lbl, now_ns)
@@ -427,16 +429,19 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             }
             ViewMode.Emoji => app_emoji_click(mut st, mut vs, host, px, py, mods, now_ns)
             ViewMode.Camera => {
+                let (pw, ph) = app_panel_size(st)
                 let is_live = st.live.cam.status is CameraStatus.Live
                 let has_scan = is_live && CameraState.has_scan(st.live.cam)
-                if camera_shows_primer(st.live.cam.status) && hit_test_perm_primer_btn(px, py) {
+                if camera_shows_primer(st.live.cam.status) && hit_test_perm_primer_btn_in(px, py, pw, ph) {
                     let _ = app_camera_perm_action(mut st, host)
-                } else if has_scan && hit_test_camera_scan_pill(px, py) {
+                } else if has_scan && hit_test_camera_scan_pill_in(px, py, pw, ph) {
                     app_camera_activate_scan(mut st, host, now_ns)
-                } else if is_live && hit_test_camera_snap_btn(px, py, has_scan, st.platform) {
+                } else if is_live && hit_test_camera_snap_btn_in(px, py, pw, ph, has_scan, st.platform) {
                     app_snap_camera(mut st, host, CameraSnapMode.CopyOnly, now_ns)
-                } else if hit_test_camera_actions_btn(px, py, is_live, st.platform) || hit_test_camera_device_pill(px, py, cam_device_label(st.live.cam, st.overlay.toast), is_live, has_scan, st.platform) {
+                } else if hit_test_camera_actions_btn_in(px, py, pw, ph, is_live, st.platform) || hit_test_camera_device_pill_in(px, py, pw, ph, cam_device_label(st.live.cam, st.overlay.toast), is_live, has_scan, st.platform) {
                     app_open_actions(mut st, host)
+                } else if px >= 8.0 && px <= pw - 8.0 && py >= 8.0 && py <= ph - 8.0 {
+                    let _ = host_start_drag(host)
                 }
             }
             ViewMode.Dictionary => app_dict_handle_click(mut st, host, px, py)

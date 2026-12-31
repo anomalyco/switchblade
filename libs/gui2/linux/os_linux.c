@@ -686,6 +686,7 @@ uint64_t switchblade_mac_spotlight_cmd_space_active(void) { return 0; }
 uint64_t switchblade_mac_set_spotlight_cmd_space(uint64_t enabled) { (void)enabled; return 0; }
 uint64_t switchblade_mac_open_keyboard_shortcuts(void) { return 0; }
 uint64_t switchblade_mac_set_panel_height(uint64_t host, uint64_t h_pt, uint64_t sync_tx) { return gui2_linux_shell_set_panel_height(host, h_pt, sync_tx != 0uLL); }
+uint64_t switchblade_mac_set_panel_resizable(uint64_t host, uint64_t enabled) { (void)host; (void)enabled; return 0uLL; }
 uint64_t switchblade_mac_set_app_icon(const uint8_t *slug, uint64_t len) { (void)slug; (void)len; return 0; }
 uint64_t switchblade_mac_app_icon_path(const uint8_t *slug, uint64_t slug_len, uint8_t *out, uint64_t out_cap) { (void)slug; (void)slug_len; (void)out; (void)out_cap; return 0; }
 uint64_t switchblade_mac_camera_start(uint64_t h) { (void)h; return 0; }

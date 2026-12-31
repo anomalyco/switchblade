@@ -359,7 +359,7 @@ test "switchblade_abi.h declares every switchblade_mac symbol the DesktopHost se
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert ops.len() == 189
+        assert ops.len() == 190
         for op in ops { assert abi.contains(" ${op.symbol}(") }
     }
 }
@@ -375,7 +375,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let desktop_m: str = abi_read_host_mac("desktop", true)?
         let c_ops: Vec<AbiSignature> = abi_c_signatures(abi, "switchblade_mac_")
         let blood_ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert blood_ops.len() == 189
+        assert blood_ops.len() == 190
         assert std.text.count(host, "= \"switchblade_mac_") == blood_ops.len()
         assert c_ops.len() == blood_ops.len()
         for i in 0..blood_ops.len() {
@@ -384,6 +384,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         assert abi_wire(c_ops) == abi_wire(blood_ops)
         for sym in [
             "switchblade_mac_set_panel_height",
+            "switchblade_mac_set_panel_resizable",
             "switchblade_mac_set_menu_bar_title",
             "switchblade_mac_camera_scan_read",
             "switchblade_mac_spotlight_cmd_space_active",
@@ -467,7 +468,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let shell_lin: str = std.sys.Fs.read_text("libs/gui2/linux/shell_linux.c")?
         let win_panel: str = std.sys.Fs.read_text("libs/switchblade_host/win/panel_win.c")?
         assert shell_lin.contains(" switchblade_mac_reset_panel_position(") && shell_lin.contains(" switchblade_mac_start_file_drag(")
-        assert win_panel.contains(" switchblade_mac_reset_panel_position(") && win_panel.contains(" switchblade_mac_start_file_drag(")
+        assert win_panel.contains(" switchblade_mac_reset_panel_position(") && win_panel.contains(" switchblade_mac_start_file_drag(") && win_panel.contains(" switchblade_mac_set_panel_resizable(")
         let lin_clip: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_clip.c")?
         let win_clip: str = std.sys.Fs.read_text("libs/switchblade_host/win/clip_win.c")?
         assert lin_clip.contains(" switchblade_mac_read_clipboard_for_paste(") && lin_clip.contains(" switchblade_mac_read_clipboard_image(") && lin_clip.contains(" switchblade_mac_drop_read(") && lin_clip.contains(" switchblade_mac_ax_paste_back_file(")

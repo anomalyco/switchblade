@@ -547,6 +547,166 @@ static void test_glyph_target_px_and_gutter_clamp(void) {
     free(dirty_px);
     free(hollow_px);
 }
+static void test_panel_resizable_bounds_and_edges(void) {
+    NSRect vf = NSMakeRect(0, 25, 1440, 875);
+    NSSize mn = NSZeroSize, mx = NSZeroSize;
+    NSRect lim = NSZeroRect;
+
+    panel_resize_bounds(vf, 750, 460, 1.0f, &mn, &mx, &lim);
+    assert(mn.width == 750.0 && mn.height == 460.0);
+    assert(mx.width == 1408.0 && mx.height == 843.0);
+    assert(NSMinX(lim) == 16.0 && NSMinY(lim) == 41.0);
+    assert(NSMaxX(lim) == 1424.0 && NSMaxY(lim) == 884.0);
+
+    // UI scale presets (90%, 115%, 130%) scale minSize while keeping screen maxSize in screen pt.
+    panel_resize_bounds(vf, 750, 460, 0.9f, &mn, &mx, NULL);
+    assert(mn.width == 675.0 && mn.height == 414.0 && mx.width == 1408.0);
+    panel_resize_bounds(vf, 750, 460, 1.15f, &mn, &mx, NULL);
+    assert(mn.width == round(750.0 * (double)1.15f) && mn.height == round(460.0 * (double)1.15f));
+    panel_resize_bounds(vf, 750, 460, 1.3f, &mn, &mx, NULL);
+    assert(mn.width == round(750.0 * (double)1.3f) && mn.height == round(460.0 * (double)1.3f));
+
+    // Tiny screen never produces max < min.
+    panel_resize_bounds(NSMakeRect(0, 0, 600, 400), 750, 460, 1.0f, &mn, &mx, NULL);
+    assert(mx.width == 750.0 && mx.height == 460.0);
+
+    // L-shaped edge/corner hit-testing (unflipped window coords: y = 0 bottom, y = h top).
+    NSSize sz = NSMakeSize(750, 460);
+    assert(panel_resize_edge_at(sz, NSMakePoint(375, 230)) == 0u);
+    assert(panel_resize_edge_at(sz, NSMakePoint(14, 14)) == 0u);
+    assert(panel_resize_edge_at(sz, NSMakePoint(14, 446)) == 0u);
+    assert(panel_resize_edge_at(sz, NSMakePoint(736, 14)) == 0u);
+    assert(panel_resize_edge_at(sz, NSMakePoint(4, 230)) == UI_EDGE_LEFT);
+    assert(panel_resize_edge_at(sz, NSMakePoint(746, 230)) == UI_EDGE_RIGHT);
+    assert(panel_resize_edge_at(sz, NSMakePoint(375, 456)) == UI_EDGE_TOP);
+    assert(panel_resize_edge_at(sz, NSMakePoint(375, 4)) == UI_EDGE_BOTTOM);
+    assert(panel_resize_edge_at(sz, NSMakePoint(-4, 230)) == UI_EDGE_LEFT);
+    assert(panel_resize_edge_at(sz, NSMakePoint(-12, 230)) == 0u);
+    assert(panel_resize_edge_at(sz, NSMakePoint(4, 14)) == (UI_EDGE_LEFT | UI_EDGE_BOTTOM));
+    assert(panel_resize_edge_at(sz, NSMakePoint(14, 4)) == (UI_EDGE_LEFT | UI_EDGE_BOTTOM));
+    assert(panel_resize_edge_at(sz, NSMakePoint(746, 12)) == (UI_EDGE_RIGHT | UI_EDGE_BOTTOM));
+    assert(panel_resize_edge_at(sz, NSMakePoint(4, 448)) == (UI_EDGE_LEFT | UI_EDGE_TOP));
+    assert(panel_resize_edge_at(sz, NSMakePoint(746, 456)) == (UI_EDGE_RIGHT | UI_EDGE_TOP));
+
+    // Drag clamping (inward to min, outward to screen limit, opposite edge pinned).
+    panel_resize_bounds(vf, 750, 460, 1.0f, &mn, &mx, &lim);
+    NSRect start = NSMakeRect(345, 300, 750, 460);
+    NSRect shrunk = panel_resize_frame_for_drag(start, UI_EDGE_RIGHT | UI_EDGE_BOTTOM, -200, 200, mn, mx, lim);
+    assert(NSEqualRects(shrunk, start));
+    NSRect grown_br = panel_resize_frame_for_drag(start, UI_EDGE_RIGHT | UI_EDGE_BOTTOM, 900, -900, mn, mx, lim);
+    assert(NSMinX(grown_br) == 345.0 && NSMaxY(grown_br) == 760.0);
+    assert(NSMaxX(grown_br) == 1424.0 && NSMinY(grown_br) == 41.0);
+    NSRect grown_tl = panel_resize_frame_for_drag(start, UI_EDGE_LEFT | UI_EDGE_TOP, -900, 900, mn, mx, lim);
+    assert(NSMaxX(grown_tl) == 1095.0 && NSMinY(grown_tl) == 300.0);
+    assert(NSMinX(grown_tl) == 16.0 && NSMaxY(grown_tl) == 884.0);
+
+    // Restore keeps saved top-center anchor on the same screen, or current top-center on another.
+    NSRect restored = panel_resize_restore_frame(start, grown_br, true, NSMakeSize(750, 460), vf);
+    assert(NSEqualRects(restored, start));
+    NSRect other_vf = NSMakeRect(1440, 0, 1920, 1080);
+    NSRect on_other = NSMakeRect(1800, 200, 1000, 600);
+    NSRect restored_other = panel_resize_restore_frame(start, on_other, true, NSMakeSize(750, 460), other_vf);
+    assert(NSMidX(restored_other) == NSMidX(on_other) && NSMaxY(restored_other) == NSMaxY(on_other));
+    assert(NSWidth(restored_other) == 750.0 && NSHeight(restored_other) == 460.0);
+}
+
+static void test_panel_resizable_toggle_and_restore(void) {
+    NSRect vf = NSMakeRect(0, 25, 1440, 875);
+    const NSWindowStyleMask pmask = NSWindowStyleMaskBorderless |
+        NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskFullSizeContentView;
+    // Start from a compact 56 pt panel centered at x = 345, top = 760.
+    NSRect compact = NSMakeRect(345, 704, 750, 56);
+    UiPanel *panel = [[UiPanel alloc] initWithContentRect:compact styleMask:pmask
+                                                 backing:NSBackingStoreBuffered defer:NO];
+    panel.opaque = NO;
+    panel.backgroundColor = [NSColor clearColor];
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 750, 56)];
+    root.wantsLayer = YES;
+    panel.contentView = root;
+
+    MacShell s = {0};
+    pthread_mutex_init(&s.mu, NULL);
+    pthread_cond_init(&s.cv, NULL);
+    s.tb.numer = 1;
+    s.tb.denom = 1;
+    s.is_panel = true;
+    s.scale = 2.0f;
+    s.ui_scale = 1.0f;
+    s.w_pt = 750u;
+    s.h_pt = 56u;
+    s.window = panel;
+
+    // Non-panel and overlay shells reject panel resizing.
+    s.is_panel = false;
+    assert(apply_panel_resizable(&s, true, 750, 460, vf) == 0u);
+    s.is_panel = true;
+    s.is_overlay = true;
+    assert(apply_panel_resizable(&s, true, 750, 460, vf) == 0u);
+    s.is_overlay = false;
+
+    // Enable: adds NSWindowStyleMaskResizable without a titlebar, expands compact -> 750x460.
+    assert(apply_panel_resizable(&s, true, 750, 460, vf) == 1u);
+    assert(s.panel_resizable && s.has_saved_panel_frame);
+    assert((panel.styleMask & NSWindowStyleMaskResizable) != 0);
+    assert((panel.styleMask & NSWindowStyleMaskTitled) == 0);
+    assert(panel.opaque == NO);
+    assert(panel.minSize.width == 750.0 && panel.minSize.height == 460.0);
+    assert(panel.maxSize.width == 1408.0 && panel.maxSize.height == 843.0);
+    assert(NSEqualRects(panel.frame, NSMakeRect(345, 300, 750, 460)));
+    assert(s.w_pt == 750u && s.h_pt == 460u);
+
+    // Drag bottom-right corner outward past screen edge: clamps and queues EV_RESIZE.
+    s.left_drag_owner = 3u;
+    s.resize_edges = UI_EDGE_RIGHT | UI_EDGE_BOTTOM;
+    s.resize_start_mouse = NSMakePoint(1095, 300);
+    s.resize_start_frame = panel.frame;
+    panel_step_resize_drag(&s, NSMakePoint(1900, -200), vf);
+    assert(NSMaxX(panel.frame) == 1424.0 && NSMinY(panel.frame) == 41.0);
+    assert(s.w_pt == 1079u && s.h_pt == 719u);
+    assert(s.inbox_head != s.inbox_tail);
+    HostEvent ev = s.inbox[s.inbox_head];
+    assert(ev.kind == 2u && ev.a == 1079 * 16 && ev.b == 719 * 16);
+
+    // Disable (even mid-drag): clears mask, minSize, drag latch, and restores top-center anchor.
+    assert(apply_panel_resizable(&s, false, 750, 460, vf) == 1u);
+    assert(!s.panel_resizable && !s.has_saved_panel_frame);
+    assert(s.resize_edges == 0u && s.left_drag_owner == 0u);
+    assert(s.min_w_pt == 0.0f && s.min_h_pt == 0.0f);
+    assert((panel.styleMask & NSWindowStyleMaskResizable) == 0);
+    assert(panel.minSize.width == 0.0 && panel.minSize.height == 0.0);
+    assert(NSEqualRects(panel.frame, NSMakeRect(345, 300, 750, 460)));
+    assert(s.w_pt == 750u && s.h_pt == 460u);
+
+    // Repeated disable is a no-op and does not disturb a compact 56 pt frame.
+    [panel setFrame:compact display:NO];
+    s.h_pt = 56u;
+    assert(apply_panel_resizable(&s, false, 750, 460, vf) == 1u);
+    assert(NSEqualRects(panel.frame, compact) && s.h_pt == 56u);
+
+    // Scaled (115%) enable sets scaled minSize and restores scaled frame centered on saved anchor.
+    s.ui_scale = 1.15f;
+    CGFloat sw = round(750.0 * (double)1.15f);
+    CGFloat sh = round(460.0 * (double)1.15f);
+    NSRect scaled_start = NSMakeRect(round(720.0 - sw * 0.5), 760.0 - sh, sw, sh);
+    [panel setFrame:scaled_start display:NO];
+    s.w_pt = 750u;
+    s.h_pt = 460u;
+    assert(apply_panel_resizable(&s, true, 750, 460, vf) == 1u);
+    assert(panel.minSize.width == sw && panel.minSize.height == sh);
+    s.left_drag_owner = 3u;
+    s.resize_edges = UI_EDGE_RIGHT;
+    s.resize_start_mouse = NSMakePoint(NSMaxX(scaled_start), 500);
+    s.resize_start_frame = scaled_start;
+    panel_step_resize_drag(&s, NSMakePoint(NSMaxX(scaled_start) + 230, 500), vf);
+    assert(s.w_pt == 950u && s.h_pt == 460u);
+    assert(apply_panel_resizable(&s, false, 750, 460, vf) == 1u);
+    assert(NSEqualRects(panel.frame, scaled_start) && s.w_pt == 750u && s.h_pt == 460u);
+
+    s.window = nil;
+    pthread_cond_destroy(&s.cv);
+    pthread_mutex_destroy(&s.mu);
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication].activationPolicy = NSApplicationActivationPolicyProhibited;
@@ -555,6 +715,8 @@ int main(void) {
         test_ime_ctrl_while_composing();
         test_emoji_text_polarity();
         test_glyph_target_px_and_gutter_clamp();
+        test_panel_resizable_bounds_and_edges();
+        test_panel_resizable_toggle_and_restore();
         printf("shell_mac_test: ok\n");
     }
     return 0;

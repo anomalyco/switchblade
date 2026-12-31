@@ -628,7 +628,8 @@ priv fn app_text_fields(st: LauncherState, vs: LauncherViewState) -> Vec<TextFie
     }
     if st.overlay.actions.recording() { return out }
     if st.overlay.actions.open {
-        push_text_field(mut out, actions_search_rect(st.overlay.actions), "Filter actions")
+        let (pw, ph) = app_panel_size(st)
+        push_text_field(mut out, actions_search_rect_in(st.overlay.actions, pw, ph), "Filter actions")
         return out
     }
     if template_form_open(st) {

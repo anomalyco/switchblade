@@ -140,7 +140,8 @@ priv fn app_handle_context_click(
         return ()
     }
     if st.overlay.actions.open {
-        if hit_test_actions_box(px, py, st.overlay.actions) { return () }
+        let (pw, ph) = app_panel_size(st)
+        if hit_test_actions_box_in(px, py, st.overlay.actions, pw, ph) { return () }
         ActionsMenuState.close(mut st.overlay.actions)
         st.dirty = true
     }

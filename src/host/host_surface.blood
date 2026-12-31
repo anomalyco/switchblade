@@ -332,6 +332,11 @@ priv fn host_set_panel_height(host: HostHandle, h_pt: u64, sync_tx: bool) needs 
     Panel.set_height(host, h_pt, sync_tx)
 }
 
+/// Enable or disable edge/corner drag resizing on the floating panel (macOS; no-op elsewhere).
+priv fn host_set_panel_resizable(host: HostHandle, enabled: bool) needs { Panel } {
+    Panel.set_resizable(host, enabled)
+}
+
 priv fn host_set_dock_icon_visible(host: HostHandle, visible: bool) needs { System } {
     System.set_dock_icon_visible(host, visible)
 }
