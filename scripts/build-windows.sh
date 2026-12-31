@@ -138,7 +138,7 @@ BUILD_FLAGS=()
 if [ "$RELEASE_MODE" = "0" ] && [ "${SWITCHBLADE_DEV_BUILD:-0}" = "1" ]; then
   BUILD_FLAGS+=(--dev)
 fi
-"$BLOOD" --db "$DB" build "${BUILD_FLAGS[@]}" switchblade.main -o "$OUT"
+run_blood --db "$DB" build "${BUILD_FLAGS[@]}" switchblade.main -o "$OUT"
 if [ -d "$DB_U/objs" ]; then touch "$C_STAMP"; fi
 rm -f "$OUT.publish.lock"
 
