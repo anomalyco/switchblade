@@ -348,7 +348,7 @@ priv fn config_set_on_overrides_with_sys(mut ov: OverrideStore, idx: u64, val: s
         ConfigKey.HyperkeyEnabled => ov.hyperkey.enabled = cfg_parse_bool(key, val)?
         ConfigKey.HyperkeyKey => {
             let s = cfg_parse_enum_str(key, id, val, platform, false)?
-            ov.hyperkey.key = if s == "rcmd" { HyperkeyKey.RightCmd } else if s == "ropt" { HyperkeyKey.RightOpt } else { HyperkeyKey.CapsLock }
+            ov.hyperkey.key = HyperkeyKey.from_slug(s)
         }
         ConfigKey.HyperkeyShift => ov.hyperkey.shift = cfg_parse_bool(key, val)?
         ConfigKey.HyperkeyQuickPress => {

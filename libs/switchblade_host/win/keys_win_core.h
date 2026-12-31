@@ -12,6 +12,7 @@
 #define SB_WIN_VK_SHIFT    0x10u
 #define SB_WIN_VK_CONTROL  0x11u
 #define SB_WIN_VK_MENU     0x12u
+#define SB_WIN_VK_CAPITAL  0x14u
 #define SB_WIN_VK_ESCAPE   0x1Bu
 #define SB_WIN_VK_DELETE   0x2Eu
 #define SB_WIN_VK_B        0x42u
@@ -77,6 +78,15 @@ static inline uint32_t sb_win_vk_mod_bit(uint32_t vk) {
     default:
         return 0u;
     }
+}
+
+// Maps a HyperkeyKey index (bits 4-5 of switchblade_mac_hyperkey_set config) to its Win32 VK.
+// 0 Caps Lock, 1 Right Ctrl, 2 Right Alt, 3 Right Shift; unknown values fall back to Caps Lock.
+static inline uint32_t sb_win_hyper_vk(uint32_t key) {
+    if (key == 1u) return SB_WIN_VK_RCONTROL;
+    if (key == 2u) return SB_WIN_VK_RMENU;
+    if (key == 3u) return SB_WIN_VK_RSHIFT;
+    return SB_WIN_VK_CAPITAL;
 }
 
 // True when at least one opt-in feature requires the shared WH_KEYBOARD_LL hook thread.
