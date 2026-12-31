@@ -206,6 +206,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.Hyperkey => app_open_hyperkey_page(mut st)
         SettingRow.HotkeyToggleVisibility => app_toggle_hotkey_visibility(mut st, host, now_ns)
         SettingRow.Applications => app_open_apps_page(mut st)
+        SettingRow.Commands => app_open_cmds_page(mut st)
         SettingRow.Aliases => app_open_aliases_page(mut st)
         SettingRow.FallbackCommands => app_open_fallbacks_page(mut st)
         SettingRow.ImportLauncher => if !st.is_live() { app_set_toast(mut st, "Import disabled in demo", now_ns) } else { app_import(mut st, mut vs, host, false, now_ns) }

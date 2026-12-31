@@ -249,6 +249,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.AlmostMaximizeSize => view_emit_settings_value(mut vs, cy, s.almost_maximize_size, is_sel, clip)
         SettingRow.WindowCycling => view_emit_settings_value(mut vs, cy, s.window_cycling, is_sel, clip)
         SettingRow.Applications => view_emit_settings_drill(mut vs, cy, apps_hidden_label(s.hidden_apps_n), is_sel, clip)
+        SettingRow.Commands => view_emit_settings_drill(mut vs, cy, apps_hidden_label(s.hidden_cmds_n), is_sel, clip)
         SettingRow.Aliases => view_emit_settings_drill(mut vs, cy, aliases_count_label(s.aliases_n), is_sel, clip)
         SettingRow.FallbackCommands => view_emit_settings_drill(mut vs, cy, s.fallbacks_label, is_sel, clip)
         SettingRow.ImportLauncher => view_emit_settings_drill(mut vs, cy, "", is_sel, clip)
@@ -322,7 +323,7 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling => "Next"
         SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns | SettingRow.FileIncludeFolders | SettingRow.FileIgnorePatterns => "Edit"
         SettingRow.OpenCodeUrl => "Edit"
-        SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Applications | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
+        SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Applications | SettingRow.Commands | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
         SettingRow.DefaultCurrency => "Choose"
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.AiCommandsModel => "Edit"

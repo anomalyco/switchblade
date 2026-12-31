@@ -639,6 +639,18 @@ priv fn row_can_run_as_admin(row: DisplayRow, platform: Platform) -> bool {
     platform.is_windows() && row.kind is DisplayRowKind.App && row.app_lifecycle is .None && is_win_runas_target(row.copy_text)
 }
 
+/// Whether ⌘K and ⌃⌫ can hide `row` from Root search (apps, files, and non-protected built-in commands).
+@budget(max_heap_allocs: 0)
+priv fn row_can_hide(row: DisplayRow) -> bool {
+    if row.uri_key.len() == 0 { return false }
+    match row.kind {
+        DisplayRowKind.App => row.app_lifecycle is .None
+        DisplayRowKind.Entry => true
+        DisplayRowKind.Command => cmd_key_is_builtin_manageable(row.uri_key) && !cmd_key_is_protected_from_hide(row.uri_key)
+        _ => false
+    }
+}
+
 /// Whether ⌘P can pin `row`: an app, file or command Root can find again, not an answer or a live result.
 @budget(max_heap_allocs: 0)
 priv fn row_can_pin(row: DisplayRow) -> bool {
@@ -718,9 +730,9 @@ priv fn build_actions_for_row(
         base.push(act_make(RowActionKind.ToggleFavorite, if is_pin { "Unpin Favorite" } else { "Pin to Favorites" }, if is_pin { "pin.slash" } else { "pin" }, "⌘P"))
         push_root_bindings(mut base, row, overrides)
         act_mark_group(mut base, g_org)
-        if row.kind is DisplayRowKind.App || row.kind is DisplayRowKind.Entry {
+        if row_can_hide(row) {
             let g_hide = base.len()
-            let hide_lbl = if row.kind is DisplayRowKind.App { "Hide Application" } else { "Exclude from Search" }
+            let hide_lbl = if row.kind is DisplayRowKind.App { "Hide Application" } else if row.kind is DisplayRowKind.Command { "Hide Command" } else { "Exclude from Search" }
             base.push(act_make(RowActionKind.HideItem, hide_lbl, "eye.slash", "⌃⌫"))
             if platform.is_macos() && (row.kind is DisplayRowKind.App) && !app_path_is_protected_for_uninstall(row.copy_text, row.title) {
                 base.push(act_app_lifecycle_item(AppLifecycleVerb.Uninstall, false))

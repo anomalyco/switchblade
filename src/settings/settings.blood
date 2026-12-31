@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Commands, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
 
-priv const SETTING_ROW_COUNT: u64 = 65
+priv const SETTING_ROW_COUNT: u64 = 66
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -43,6 +43,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .AlmostMaximizeSize => SettingMeta { row: SettingRow.AlmostMaximizeSize, support: PlatformSupport.All, slug: "almost_maximize_size", title: "Almost Maximize Size", symbol: "rectangle.inset.filled", section: SettingsSection.General, keywords: "window almost maximize size percent percentage 60 70 80 90 resize tile snap general", linux_keywords: "", cycles: true }
         .WindowCycling => SettingMeta { row: SettingRow.WindowCycling, support: PlatformSupport.All, slug: "window_cycling", title: "Half-Window Cycling", symbol: "arrow.left.arrow.right", section: SettingsSection.General, keywords: "window cycling cycle half halves displays monitors sizes repeat tile tiling snap general", linux_keywords: "", cycles: true }
         .Applications => SettingMeta { row: SettingRow.Applications, support: PlatformSupport.All, slug: "applications", title: "Applications", symbol: "macwindow", section: SettingsSection.Search, keywords: "applications apps app hide hidden unhide show visible alias search root", linux_keywords: "", cycles: false }
+        .Commands => SettingMeta { row: SettingRow.Commands, support: PlatformSupport.All, slug: "commands", title: "Commands", symbol: "terminal", section: SettingsSection.Search, keywords: "commands command builtin built-in hide hidden unhide show visible alias search root", linux_keywords: "", cycles: false }
         .Aliases => SettingMeta { row: SettingRow.Aliases, support: PlatformSupport.All, slug: "aliases", title: "Aliases", symbol: "tag", section: SettingsSection.Search, keywords: "aliases alias nickname abbreviation short name keyword search root", linux_keywords: "", cycles: false }
         .FallbackCommands => SettingMeta { row: SettingRow.FallbackCommands, support: PlatformSupport.All, slug: "fallback_commands", title: "Fallback Commands", symbol: "arrow.turn.down.right", section: SettingsSection.Search, keywords: "fallback fallbacks no results nothing matches search files define dictionary web google github ask ai quicklinks order", linux_keywords: "", cycles: false }
         .ImportLauncher => SettingMeta { row: SettingRow.ImportLauncher, support: PlatformSupport.MacOnly, slug: "import_launcher", title: "Import from Raycast or Alfred", symbol: "square.and.arrow.down", section: SettingsSection.General, keywords: "import migrate raycast alfred snippets quicklinks json alfredsnippets general", linux_keywords: "", cycles: false }
@@ -91,14 +92,14 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
 }
 
 /// Every row in list order: grouped by tab, and within a tab the everyday choices first.
-priv const SETTING_ROWS: [SettingRow; 65] = [
+priv const SETTING_ROWS: [SettingRow; 66] = [
     SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.MeetingNotifications, SettingRow.SnippetsAutoExpand,
     SettingRow.ScreenShare, SettingRow.GroupWindowManagement, SettingRow.GroupPermissions, SettingRow.GroupUpdates,
     SettingRow.GroupMore, SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling,
     SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts, SettingRow.NowPlaying,
     SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback, SettingRow.DockIcon,
     SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.ImportLauncher,
-    SettingRow.FilesInSearch, SettingRow.ClipInSearch, SettingRow.Applications, SettingRow.Aliases,
+    SettingRow.FilesInSearch, SettingRow.ClipInSearch, SettingRow.Applications, SettingRow.Commands, SettingRow.Aliases,
     SettingRow.FallbackCommands, SettingRow.GroupIndexing, SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns,
     SettingRow.ScriptsScanPath, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost,
     SettingRow.Appearance, SettingRow.Glass, SettingRow.Accent, SettingRow.UiScale,
@@ -347,6 +348,7 @@ pub struct SettingsSnapshot {
     pub almost_maximize_size: str = "90%"
     pub window_cycling: str = "Cycle ½, ⅔, ⅓"
     pub hidden_apps_n: u64 = 0
+    pub hidden_cmds_n: u64 = 0
     pub aliases_n: u64 = 0
     pub fallbacks_label: str = "Search Files, Define +2"
     pub snippets_auto_expand: bool = true
@@ -446,6 +448,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         almost_maximize_size: win_almost_max_label(st.overrides.almost_maximize_pct),
         window_cycling: st.overrides.window_cycling.label(),
         hidden_apps_n: settings_hidden_apps(st),
+        hidden_cmds_n: settings_hidden_cmds(st),
         aliases_n: st.overrides.aliases.len(),
         fallbacks_label: fallback_summary(app_fallback_items(st)),
         snippets_auto_expand: snippet_auto_expand_enabled(st.platform, st.overrides),

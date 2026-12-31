@@ -523,6 +523,10 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
                 for key: str in ["app:/System/Applications/Calculator.app", "app:/System/Applications/Clock.app"] { let _ = OverrideStore.hide(mut st.overrides, key) }
                 app_open_apps_page(mut st)
             }
+            if options.proof_settings_page == "commands" {
+                for key: str in ["cmd:confetti", "cmd:camera"] { let _ = OverrideStore.hide(mut st.overrides, key) }
+                app_open_cmds_page(mut st)
+            }
             if options.proof_settings_page == "fallbacks" { app_open_fallbacks_page(mut st) }
             if options.proof_settings_page == "currency" { app_open_currency_page(mut st) }
             if options.proof_settings_page == "hotkey" { app_open_hotkey_recorder(mut st, host, "cmd:clipboard", "Clipboard") }

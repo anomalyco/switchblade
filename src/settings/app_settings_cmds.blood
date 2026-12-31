@@ -1,0 +1,189 @@
+/// Settings › Search › Commands' controller: every built-in command available on the current platform,
+/// hidden ones included, where ↵ or a click shows or hides one in search, ⌘E opens its alias editor, and
+/// ⌘⇧R restores all hidden commands. Protected commands stay visible so users cannot lock themselves out.
+namespace switchblade
+
+/// One Settings › Commands row. `detail` is the subtitle, set only when another command shares its title.
+pub struct CmdListItem {
+    pub key: str
+    pub title: str
+    pub detail: str = ""
+    pub symbol: str = ""
+    pub alias: str = ""
+    pub hidden: bool = false
+    pub locked: bool = false
+}
+
+/// True when `c` is a built-in command listed in Settings › Search › Commands on `platform`.
+/// Excludes per-device audio/Bluetooth entries and the transient update-install prompt.
+@budget(max_heap_allocs: 0)
+priv fn settings_cmd_is_listed(c: SystemCmd, platform: Platform) -> bool {
+    if !cmd_key_is_builtin_manageable(c.slug) || c.bt_target is .Some { return false }
+    if c.action is SystemAction.InstallUpdate { return false }
+    if platform.is_windows() { windows_command_available(c.action, c.support) } else { c.support.supports(platform) }
+}
+
+/// How many built-in commands on the current platform the user hid.
+priv fn settings_hidden_cmds(st: LauncherState) -> u64 {
+    let n: u64 = 0
+    if st.overrides.hidden.len() == 0 { return n }
+    for c in st.catalog.cmds {
+        if settings_cmd_is_listed(c, st.platform) && OverrideStore.is_hidden(st.overrides, c.slug) { n += 1 }
+    }
+    n
+}
+
+/// Whether every search term matches the command's title, keywords, alias, or starts the word Hidden.
+priv fn settings_cmd_matches(c: SystemCmd, alias: str, hidden: bool, terms: Vec<str>) -> bool {
+    for t in terms {
+        if c.title_lower.contains(t) || c.keywords_lower.contains(t) || idx_lower(alias).contains(t) || (hidden && "hidden".starts_with(t)) {
+            continue
+        }
+        return false
+    }
+    true
+}
+
+/// The built-in commands `query` keeps, sorted by title.
+priv fn settings_cmd_items(st: LauncherState, query: str) -> Vec<CmdListItem> {
+    let cmds = st.catalog.cmds
+    let terms = split_query_terms(std.text.lower(std.text.trim(query)))
+    let ix: Vec<u64> = []
+    for i: u64 in 0..cmds.len() {
+        let c = cmds[i]
+        if !settings_cmd_is_listed(c, st.platform) { continue }
+        let hidden = OverrideStore.is_hidden(st.overrides, c.slug)
+        if settings_cmd_matches(c, OverrideStore.get_alias(st.overrides, c.slug), hidden, terms) { ix.push(i) }
+    }
+    ix.sort_by(|x: u64, y: u64| -> std.Ordering {
+        let by_title = std.Ord.cmp(cmds[x].title_lower, cmds[y].title_lower)
+        if by_title == std.Ordering.Equal { std.Ord.cmp(cmds[x].slug, cmds[y].slug) } else { by_title }
+    })
+    let out: Vec<CmdListItem> = Vec.with_capacity(ix.len())
+    for k: u64 in 0..ix.len() {
+        let c = cmds[ix[k]]
+        let twin = (k > 0 && cmds[ix[k - 1]].title_lower == c.title_lower) || (k + 1 < ix.len() && cmds[ix[k + 1]].title_lower == c.title_lower)
+        let locked = cmd_key_is_protected_from_hide(c.slug)
+        out.push(CmdListItem {
+            key: c.slug.clone(),
+            title: c.title.clone(),
+            detail: if twin { c.subtitle.clone() } else { "" },
+            symbol: c.symbol.clone(),
+            alias: OverrideStore.get_alias(st.overrides, c.slug),
+            hidden: !locked && OverrideStore.is_hidden(st.overrides, c.slug),
+            locked,
+        })
+    }
+    out
+}
+
+/// Show the page filtered by `query` with command `key` selected, or row `sel` when `key` is "" or filtered out.
+priv fn app_cmds_page_show(mut st: LauncherState, query: str, sel: u64, key: str) {
+    let items = settings_cmd_items(st, query)
+    let n = items.len()
+    let s = if n == 0 { 0 } else { std.num.min(sel, n - 1) }
+    if key.len() > 0 {
+        for i: u64 in 0..n { if items[i].key == key { s = i; break () } }
+    }
+    let (prev, pc, pa): (f32, u64, u64) = if st.panel.settings.page is SettingsPage.Commands { scroll, caret, anchor, .. } { (scroll, caret, anchor) } else { (0.0, 0, 0) }
+    let scroll = apps_page_viewport(n).reveal(prev, s)
+    st.panel.settings.page = SettingsPage.Commands { query: query.clone(), items, sel: s, scroll, hidden_n: settings_hidden_cmds(st), caret: ti_clamp(query, pc), anchor: ti_clamp(query, pa) }
+    st.dirty = true
+}
+
+/// Open Settings › Commands on its first row.
+priv fn app_open_cmds_page(mut st: LauncherState) {
+    st.panel.settings.page = SettingsPage.None
+    app_cmds_page_show(mut st, "", 0, "")
+}
+
+/// The page's search text and its row `i`, if there is one.
+priv fn cmds_page_row(st: LauncherState, i: u64) -> Option<(str, CmdListItem)> {
+    match st.panel.settings.page {
+        SettingsPage.Commands { query, items, .. } => if i < items.len() { .Some((query.clone(), items[i].clone())) } else { .None }
+        _ => .None
+    }
+}
+
+/// Hide row `i` from search or show it again, unless it is protected.
+priv fn app_cmds_page_toggle(mut st: LauncherState, host: HostHandle, i: u64, now_ns: u64) needs { AppServices } {
+    let (query, it) = cmds_page_row(st, i) ?? return ()
+    if it.locked {
+        app_set_toast(mut st, "${it.title} is always shown", now_ns)
+        app_cmds_page_show(mut st, query, i, it.key)
+        return ()
+    }
+    let hide = !it.hidden
+    let changed = if hide { OverrideStore.hide(mut st.overrides, it.key) } else { OverrideStore.unhide(mut st.overrides, it.key) }
+    if changed {
+        // Settings keeps the last Root rows.
+        if hide { st.rows.retain(|r: DisplayRow| -> bool { r.uri_key != it.key }) }
+        app_commit_override_toggle(mut st, host, hide, "${it.title} hidden from search", "${it.title} shown in search", now_ns)
+    }
+    app_cmds_page_show(mut st, query, i, it.key)
+}
+
+/// Restore every hidden built-in command on the current platform without touching hidden apps or files.
+priv fn app_cmds_page_restore_all(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+    let (query, sel, keep): (str, u64, str) = match st.panel.settings.page {
+        SettingsPage.Commands { query, items, sel, .. } => (query.clone(), sel, if sel < items.len() { items[sel].key.clone() } else { "" })
+        _ => return ()
+    }
+    let keys: Vec<str> = []
+    for c in st.catalog.cmds {
+        if settings_cmd_is_listed(c, st.platform) && OverrideStore.is_hidden(st.overrides, c.slug) {
+            keys.push(c.slug.clone())
+        }
+    }
+    let cnt: u64 = 0
+    for k in keys {
+        if OverrideStore.unhide(mut st.overrides, k) { cnt += 1 }
+    }
+    if cnt == 0 { return () }
+    host_haptic(host, HapticKind.Alignment)
+    let msg = if cnt == 1 { "Restored 1 hidden command" } else { "Restored $cnt hidden commands" }
+    app_save_overrides_toast(mut st, msg, now_ns)
+    app_cmds_page_show(mut st, query, sel, keep)
+}
+
+/// Open the alias editor for row `i` over the list.
+priv fn app_cmds_page_edit_alias(mut st: LauncherState, i: u64) {
+    let (query, it) = cmds_page_row(st, i) ?? return ()
+    app_cmds_page_show(mut st, query, i, it.key)
+    app_open_alias_editor(mut st, AliasTarget { key: it.key.clone(), title: it.title.clone(), icon_path: "", symbol: it.symbol.clone() })
+}
+
+/// Keys in Settings › Commands: arrows and paging move, ↵ hides or shows, ⌘E edits the alias, ⌘⇧R
+/// restores all hidden commands, typing searches, Esc returns to Settings.
+priv fn app_cmds_page_key(mut st: LauncherState, host: HostHandle, key: u32, mods: KeyMods, now_ns: u64) needs { AppServices } {
+    let (query, sel): (str, u64) = match st.panel.settings.page {
+        SettingsPage.Commands { query, sel, .. } => (query.clone(), sel)
+        _ => return ()
+    }
+    if key == KEY_ESCAPE {
+        app_close_settings_page(mut st)
+    } else if key == KEY_RETURN {
+        app_cmds_page_toggle(mut st, host, sel, now_ns)
+    } else if mods.only_cmd() && key == 'e' {
+        app_cmds_page_edit_alias(mut st, sel)
+    } else if mods.cmd && mods.shift && !mods.alt && !mods.ctrl && key == 'r' {
+        app_cmds_page_restore_all(mut st, host, now_ns)
+    } else if app_settings_page_search_key(mut st, host, key, mods, now_ns) {
+        ()
+    } else if settings_page_step(st.panel.settings.page, sel, key, mods, st.platform) is .Some(next) {
+        app_cmds_page_show(mut st, query, next, "")
+    }
+}
+
+/// A click in Settings › Commands: a shown command's alias button opens the editor, anywhere else on a
+/// row hides or shows the command.
+priv fn app_cmds_page_click(mut st: LauncherState, host: HostHandle, px: f32, py: f32, now_ns: u64) needs { AppServices } {
+    let (lv, scroll) = settings_page_list(st.panel.settings.page) ?? return ()
+    let i = hit_test_list_row(lv, px, py, scroll) ?? return ()
+    let (_, it) = cmds_page_row(st, i) ?? return ()
+    if !it.hidden && !it.locked && hit_test_rect(app_row_alias_rect(lv.row_y(scroll, i)), 2.0, px, py) {
+        app_cmds_page_edit_alias(mut st, i)
+    } else {
+        app_cmds_page_toggle(mut st, host, i, now_ns)
+    }
+}

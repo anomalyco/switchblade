@@ -326,14 +326,26 @@ pub fn OverrideStore.place_pin(mut o: OverrideStore, key: str, prev: str) -> boo
     true
 }
 
+/// Built-in commands that can never be hidden so users cannot lock themselves out.
+@budget(max_heap_allocs: 0)
+pub fn cmd_key_is_protected_from_hide(key: str) -> bool {
+    key == "cmd:settings" || key == "cmd:unhide_items" || key == "cmd:quit"
+}
+
+/// True for persistent built-in command keys (excludes transient update-install and device entries).
+@budget(max_heap_allocs: 0)
+pub fn cmd_key_is_builtin_manageable(key: str) -> bool {
+    std.text.starts_with(key, "cmd:") && key != "cmd:update_install"
+}
+
 @budget(max_heap_allocs: 0)
 /// Root leaves `key` out when the user hid it.
 pub fn OverrideStore.is_hidden(o: OverrideStore, key: str) -> bool {
-    o.hidden.len() > 0 && o.hidden_keys.contains_str(key)
+    o.hidden.len() > 0 && !cmd_key_is_protected_from_hide(key) && o.hidden_keys.contains_str(key)
 }
 
 pub fn OverrideStore.hide(mut o: OverrideStore, key: str) -> bool {
-    if o.hidden_keys.contains_str(key) {
+    if cmd_key_is_protected_from_hide(key) || o.hidden_keys.contains_str(key) {
         false
     } else {
         o.hidden_keys.insert(key.clone(), true)

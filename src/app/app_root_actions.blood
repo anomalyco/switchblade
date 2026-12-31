@@ -445,9 +445,8 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 RowActionKind.HideItem => if ruri == WHATS_NEW_NOTICE_URI_KEY {
                     app_whats_new_dismiss(mut st, host)
                 } else if ruri.len() > 0 && OverrideStore.hide(mut st.overrides, ruri) {
-                    save_override_store(st.home, st.overrides)
                     app_refresh_results(mut st, mut vs, host)
-                    app_set_toast(mut st, "Hidden $rtitle", now_ns)
+                    app_save_overrides_toast(mut st, "Hidden $rtitle", now_ns)
                 }
                 _ => ()
             }
