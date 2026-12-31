@@ -52,6 +52,7 @@ pub struct DisplayRow {
     pub receipt: RankReceipt = RankReceipt {}
     pub app_idx: u32 = 0
     pub is_running: bool = false
+    pub can_run_as_admin: bool = false
     pub app_lifecycle: Option<AppLifecycleVerb> = .None
     /// Target Switchblade Settings row for `DisplayRowKind.Pane` deep links; `None` for OS panes.
     pub setting_row: Option<SettingRow> = .None
@@ -411,7 +412,11 @@ priv fn build_root_rows_borrowed(
     let non_pin_inline: bool = sel_hits > 0
     let catalog_hits: u64 = sel_hits
 
+    let typed_url: Option<TypedUrl> = if scope is SearchScope.Root { typed_url_parse_for_root(query, cat, overrides) } else { .None }
     if scope is SearchScope.Root {
+        if typed_url is .Some(tu) {
+            if tu.explicit_scheme { pinned_inline.push(typed_url_row(tu)) }
+        }
         if rates_cashtag(q_trim) is .Some(coin) {
             let cv = crypto_quote_in(coin, rates, ctx.now_s, ctx.crypto_in_flight, ctx.locale)
             pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text,
@@ -617,6 +622,9 @@ priv fn build_root_rows_borrowed(
     ranked.truncate(limit - out.len())
     out.append_move(move ranked)
     if scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2 && out.len() < limit {
+        if typed_url is .Some(tu) {
+            if !tu.explicit_scheme { out.push(typed_url_row(tu)) }
+        }
         for fb in fallback_rows(quicklinks, cmds, OverrideStore.fallback_keys(overrides), query) {
             let dup = fb.kind is DisplayRowKind.Quicklink && res_has_u32(emitted_qls, fb.quicklink_id.raw)
             if !dup && out.len() < limit { out.push(fb.clone()) }
@@ -636,7 +644,8 @@ pub fn DisplayRow.is_quote_status(row: DisplayRow) -> bool {
 /// True when `row` is a plain Windows application row eligible for `Run as Administrator`.
 @budget(max_heap_allocs: 0)
 priv fn row_can_run_as_admin(row: DisplayRow, platform: Platform) -> bool {
-    platform.is_windows() && row.kind is DisplayRowKind.App && row.app_lifecycle is .None && is_win_runas_target(row.copy_text)
+    platform.is_windows() && row.kind is DisplayRowKind.App && row.app_lifecycle is .None
+        && (is_win_runas_target(row.copy_text) || (row.can_run_as_admin && is_win_appsfolder_runas_spec(row.copy_text)))
 }
 
 /// Whether ⌘P can pin `row`: an app, file or command Root can find again, not an answer or a live result.
@@ -645,7 +654,7 @@ priv fn row_can_pin(row: DisplayRow) -> bool {
     if row.uri_key.len() == 0 { return false }
     match row.kind {
         DisplayRowKind.App => row.app_lifecycle is .None
-        DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY
+        DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row)
         DisplayRowKind.Entry | DisplayRowKind.Quicklink | DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Pane => true
         DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.SshHost | DisplayRowKind.RecentProject | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
     }
@@ -692,7 +701,7 @@ priv fn build_actions_for_row(
         DisplayRowKind.Quicklink => build_quicklink_actions(row.quicklink_takes_arg)
         DisplayRowKind.Process => build_process_port_actions(row.proc_port)
         DisplayRowKind.Emoji => build_emoji_actions()
-        DisplayRowKind.Command => if row.ask_prompt.len() > 0 { build_ask_ai_fallback_actions() } else if row.files_query.len() > 0 { build_search_files_fallback_actions() } else if row.uri_key == DIRECT_PATH_URI_KEY { build_direct_path_actions() } else if row.uri_key == WHATS_NEW_NOTICE_URI_KEY { build_whats_new_notice_actions(platform) } else { build_command_actions(row.run_label) }
+        DisplayRowKind.Command => if row.ask_prompt.len() > 0 { build_ask_ai_fallback_actions() } else if row.files_query.len() > 0 { build_search_files_fallback_actions() } else if row_is_typed_url(row) { build_typed_url_actions() } else if row.uri_key == DIRECT_PATH_URI_KEY { build_direct_path_actions() } else if row.uri_key == WHATS_NEW_NOTICE_URI_KEY { build_whats_new_notice_actions(platform) } else { build_command_actions(row.run_label) }
         DisplayRowKind.Snippet => build_snippet_row_actions()
         DisplayRowKind.Script => build_script_row_actions(ScriptRowSpec { takes_arg: row.script_takes_arg, has_selection: row.script_has_sel })
         DisplayRowKind.Extension => build_ext_row_actions(row.ext_arg_mode())
@@ -739,7 +748,7 @@ priv fn build_actions_for_row(
 /// Applications, built-in commands, quicklinks, snippets, scripts and extensions can be bound to a global keyboard shortcut.
 @budget(max_heap_allocs: 0)
 priv fn row_takes_hotkey(row: DisplayRow) -> bool {
-    ((row.kind is DisplayRowKind.App && (row.app_lifecycle is .None)) || (row.kind is DisplayRowKind.Command && row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY) || row.kind is DisplayRowKind.Snippet || row.kind is DisplayRowKind.Script || row.kind is DisplayRowKind.Extension || row.kind is DisplayRowKind.Quicklink) && row.uri_key.len() > 0
+    ((row.kind is DisplayRowKind.App && (row.app_lifecycle is .None)) || (row.kind is DisplayRowKind.Command && row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row)) || row.kind is DisplayRowKind.Snippet || row.kind is DisplayRowKind.Script || row.kind is DisplayRowKind.Extension || row.kind is DisplayRowKind.Quicklink) && row.uri_key.len() > 0
 }
 
 priv fn row_primary_label(row: DisplayRow) -> str {

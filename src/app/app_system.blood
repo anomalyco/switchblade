@@ -44,6 +44,16 @@ priv fn app_system_boot_sync(mut st: LauncherState) needs { System } {
     app_sync_system_cmds(mut st)
 }
 
+/// Sync cached Keep Awake state after the user turns it off from the menu bar menu.
+priv fn app_on_keep_awake_off(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let next = if st.is_live() { host_system_keep_awake_status() } else { false }
+    if st.live.sys_cmds.keep_awake == next { return () }
+    st.live.sys_cmds.keep_awake = next
+    app_sync_system_cmds(mut st)
+    if st.mode is ViewMode.Root { app_rebuild_rows(mut st, host) }
+    app_set_toast(mut st, keep_awake_toast(st.platform, next), now_ns)
+}
+
 /// Release a Keep Awake assertion when Switchblade exits so the computer can sleep again.
 priv fn app_system_shutdown(mut st: LauncherState) needs { System } {
     if st.live.sys_cmds.keep_awake && host_system_keep_awake_status() {

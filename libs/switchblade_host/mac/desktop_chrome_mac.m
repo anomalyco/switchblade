@@ -7,7 +7,7 @@
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <math.h>
-#include "../../ui/switchblade_mark.h"
+#include "status_item_mac.h"
 #include <spawn.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -170,25 +170,11 @@ uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) {
     return next ? 1uLL : 0uLL;
 }
 
-static NSImage *switchblade_status_bar_image(void) {
-    NSImage *img = [NSImage imageWithSize:NSMakeSize(20.0, 20.0) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
-        CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-        if (!ctx) return NO;
-        CGContextSaveGState(ctx);
-        CGContextTranslateCTM(ctx, dstRect.origin.x, dstRect.origin.y);
-        CGContextSetFillColorWithColor(ctx, NSColor.blackColor.CGColor);
-        switchblade_mark(ctx, dstRect.size.width, dstRect.size.height);
-        CGContextRestoreGState(ctx);
-        return YES;
-    }];
-    img.template = YES;
-    return img;
-}
-
 @interface SwitchbladeStatusItemTarget : NSObject
 @property (nonatomic, assign) SwitchbladeDesktop *desktop;
 - (void)onStatusItemClick:(id)sender;
 - (void)onJoinNextMeeting:(id)sender;
+- (void)onTurnOffKeepAwake:(id)sender;
 - (void)onOpenSwitchblade:(id)sender;
 - (void)onOpenSettings:(id)sender;
 - (void)onHideMenuBarIcon:(id)sender;
@@ -211,34 +197,15 @@ static NSImage *switchblade_status_bar_image(void) {
         return;
     }
     if (!d->status_item || !d->status_item.button) return;
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Switchblade"];
-
-    if (d->status_meeting[0] != '\0') {
-        NSMenuItem *meetingItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:d->status_meeting] action:@selector(onJoinNextMeeting:) keyEquivalent:@""];
-        meetingItem.target = self;
-        [menu addItem:meetingItem];
-        [menu addItem:[NSMenuItem separatorItem]];
-    }
-
-    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"Open Switchblade" action:@selector(onOpenSwitchblade:) keyEquivalent:@""];
-    openItem.target = self;
-    [menu addItem:openItem];
-
-    NSMenuItem *settingsItem = [[NSMenuItem alloc] initWithTitle:@"Settings" action:@selector(onOpenSettings:) keyEquivalent:@","];
-    settingsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
-    settingsItem.target = self;
-    [menu addItem:settingsItem];
-
-    NSMenuItem *hideItem = [[NSMenuItem alloc] initWithTitle:@"Hide Menu Bar Icon" action:@selector(onHideMenuBarIcon:) keyEquivalent:@""];
-    hideItem.target = self;
-    [menu addItem:hideItem];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Switchblade" action:@selector(onQuitSwitchblade:) keyEquivalent:@"q"];
-    quitItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
-    quitItem.target = self;
-    [menu addItem:quitItem];
+    SwitchbladeStatusMenuActions actions = {
+        .join_meeting = @selector(onJoinNextMeeting:),
+        .turn_off_keep_awake = @selector(onTurnOffKeepAwake:),
+        .open_app = @selector(onOpenSwitchblade:),
+        .open_settings = @selector(onOpenSettings:),
+        .hide_icon = @selector(onHideMenuBarIcon:),
+        .quit_app = @selector(onQuitSwitchblade:),
+    };
+    NSMenu *menu = switchblade_build_status_bar_menu(self, d->status_meeting, desktop_keep_awake_status(), actions);
 
     d->status_item.menu = menu;
     [d->status_item.button performClick:nil];
@@ -249,6 +216,14 @@ static NSImage *switchblade_status_bar_image(void) {
     (void)sender;
     SwitchbladeDesktop *d = self.desktop;
     if (d && desktop_current() == d) desktop_post_menu(d, SWITCHBLADE_MENU_STATUS_JOIN_MEETING, 0);
+}
+
+- (void)onTurnOffKeepAwake:(id)sender {
+    (void)sender;
+    SwitchbladeDesktop *d = self.desktop;
+    if (!d || desktop_current() != d || d->headless) return;
+    (void)desktop_keep_awake_disable();
+    desktop_post_menu(d, SWITCHBLADE_MENU_STATUS_KEEP_AWAKE_OFF, 0);
 }
 
 - (void)onOpenSwitchblade:(id)sender {
@@ -277,6 +252,20 @@ static NSImage *switchblade_status_bar_image(void) {
     }
 }
 @end
+
+DESKTOP_INTERNAL void desktop_sync_keep_awake_status(bool active) {
+    if ([NSThread isMainThread]) {
+        SwitchbladeDesktop *d = desktop_current();
+        if (!d || d->headless || !d->status_item || !d->status_item.button) return;
+        @autoreleasepool {
+            switchblade_apply_status_bar_icon(d->status_item.button, active);
+        }
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        desktop_sync_keep_awake_status(desktop_keep_awake_status());
+    });
+}
 
 static void apply_status_item_title(SwitchbladeDesktop *d) {
     if (!d || !d->status_item || !d->status_item.button) return;
@@ -327,12 +316,9 @@ uint64_t switchblade_mac_set_menu_bar_visible(uint64_t host, uint64_t visible) {
             }
             NSStatusBarButton *btn = item.button;
             if (btn) {
-                NSImage *img = switchblade_status_bar_image();
-                img.accessibilityDescription = @"Switchblade";
-                btn.image = img;
+                switchblade_apply_status_bar_icon(btn, desktop_keep_awake_status());
                 btn.imagePosition = NSImageOnly;
                 btn.imageScaling = NSImageScaleProportionallyDown;
-                btn.toolTip = @"Switchblade";
                 btn.target = target;
                 btn.action = @selector(onStatusItemClick:);
                 [btn sendActionOn:(NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp)];
