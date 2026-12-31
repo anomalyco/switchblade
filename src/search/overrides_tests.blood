@@ -149,7 +149,7 @@ test "a Dvorak chord reads and is reserved by the layout's key but binds the har
     assert hotkey_chord(MOD_CMD | MOD_SHIFT, '1', 18) is HotkeyChord.Bind { mac_keycode: 18, label: "⌘⇧1", .. }
     assert hotkey_chord(MOD_ALT, 8730, 9) is HotkeyChord.Bind { mac_keycode: 9, mods: 4, label: "⌥V" }
     assert hotkey_chord(MOD_CMD, '\r', 36) is HotkeyChord.Bind { mac_keycode: 36, mods: 1, label: "⌘↵" }
-    assert hotkey_chord(MOD_CMD, KEY_TAB, 48) is HotkeyChord.Unsupported
+    assert hotkey_chord_for(Platform.MacOS, MOD_CMD, KEY_TAB, 48) is HotkeyChord.Reserved { label: "⌘⇥" }
     assert hotkey_chord(MOD_CMD, KEY_ESCAPE, 53) is HotkeyChord.Unsupported
     assert hotkey_chord(MOD_SHIFT, 'v', 47) is HotkeyChord.NeedsModifier
 }
