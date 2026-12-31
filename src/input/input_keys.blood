@@ -449,7 +449,7 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
             ViewMode.CalcHistory => app_exec_calc_history_action(mut st, host, RowActionKind.CalcHistoryDelete, now_ns)
             _ => app_exec_proc_action(mut st, mut vs, host, RowActionKind.KillForce, now_ns)
         }
-    } else if !is_repeat && st.mode is ViewMode.Plugin && !plugin_is_form(st.live.plugin) && st.query.len() == 0 && (m.cmd || m.alt || m.ctrl) && app_plugin_try_shortcut(mut st, host, KEY_BACKSPACE, m, now_ns) {
+    } else if st.mode is ViewMode.Plugin && !plugin_is_form(st.live.plugin) && (!plugin_has_search(st.live.plugin) || (st.query.len() == 0 && (m.cmd || m.alt || m.ctrl))) && app_plugin_try_shortcut(mut st, host, KEY_BACKSPACE, m, is_repeat, now_ns) {
         ()
     } else if st.mode is ViewMode.Plugin && plugin_is_form(st.live.plugin) {
         app_plugin_form_backspace(mut st, host, m, now_ns)
@@ -468,7 +468,7 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
         ()
     } else if st.query.len() == 0 && app_try_empty_backspace_back(mut st, mut vs, host, m) {
         ()
-    } else if st.query.len() > 0 {
+    } else if st.query.len() > 0 && (!(st.mode is ViewMode.Plugin) || plugin_has_search(st.live.plugin)) {
         let edit = if ti_has_sel(st.query, st.input.query_cursor, st.input.query_anchor) {
             ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, "")
         } else if m.cmd && !win {

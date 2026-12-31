@@ -475,3 +475,19 @@ test "Espanso YAML skips flush block sequences under ignored fields while reject
     assert b.skips[0].contains("Malformed match field")
     assert b.skips[1].contains("Malformed match field")
 }
+
+test "macOS Text Replacements and TextExpander keep ordinary single braces (#1762)" {
+    let plist = "<plist version=\"1.0\"><array><dict><key>shortcut</key><string>;greet</string><key>phrase</key><string>Hello {name}, welcome.</string></dict><dict><key>shortcut</key><string>;ok</string><key>phrase</key><string>All set</string></dict></array></plist>"
+    let pb = import_macos_plist_decode(plist)
+    assert pb.issue.len() == 0 && pb.items.len() == 2 && pb.rejected == 0
+    assert pb.items[0].value == "Hello {name}, welcome." && pb.items[0].warning.len() == 0
+    let pp = import_plan(pb.items, true, "")
+    assert pp.ready == 2 && pp.skipped == 0
+
+    let te = "<plist version=\"1.0\"><dict><key>snippetPlists</key><array><dict><key>abbreviation</key><string>;greet</string><key>label</key><string>Greet</string><key>plainText</key><string>Hello {name}: %clipboard</string><key>snippetType</key><integer>0</integer></dict></array></dict></plist>"
+    let tb = import_textexpander_decode(te)
+    assert tb.issue.len() == 0 && tb.items.len() == 1 && tb.rejected == 0
+    assert tb.items[0].value == "Hello {name}: {clipboard}" && tb.items[0].warning.len() == 0
+    let tp = import_plan(tb.items, true, "")
+    assert tp.ready == 1 && tp.skipped == 0
+}

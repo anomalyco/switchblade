@@ -53,23 +53,41 @@ priv fn alarm_is_trailing_start(w: str) -> bool {
         return true
     }
     if dt_weekday_from_name(w) is .Some || dt_month_from_name(w) is .Some { return true }
+    if cal_clock_word(w) is .Some { return true }
     w.len() == 10 && w.byte(4) == '-' && w.byte(7) == '-'
 }
 
-/// Byte offset of the next digit run after a duration unit (attached, spaced, or after `, `).
+/// Skip an optional ASCII case-insensitive `and` word followed by whitespace.
+@budget(max_heap_allocs: 0)
+priv fn timer_skip_and(s: str, pos: u64) -> u64 {
+    if pos + 4 <= s.len()
+        && (s.byte(pos) == 'a' || s.byte(pos) == 'A')
+        && (s.byte(pos + 1) == 'n' || s.byte(pos + 1) == 'N')
+        && (s.byte(pos + 2) == 'd' || s.byte(pos + 2) == 'D')
+        && (s.byte(pos + 3) == ' ' || s.byte(pos + 3) == '\t')
+    {
+        return skip_spaces(s, pos + 3)
+    }
+    pos
+}
+
+/// Byte offset of the next digit run after a duration unit (attached, spaced, after `, `, or joined by `and`).
 @budget(max_heap_allocs: 0)
 priv fn alarm_next_span_pos(s: str, end: u64) -> Option<u64> {
     if end >= s.len() { return .None }
     let b = s.byte(end)
     if std.text.is_ascii_digit(b) { return .Some(end) }
     if b == ' ' || b == '\t' {
-        let next = skip_spaces(s, end)
+        let next = timer_skip_and(s, skip_spaces(s, end))
         if next < s.len() && std.text.is_ascii_digit(s.byte(next)) { return .Some(next) }
         return .None
     }
     if b == ',' {
-        let next = skip_spaces(s, end + 1)
-        if next > end + 1 && next < s.len() && std.text.is_ascii_digit(s.byte(next)) { return .Some(next) }
+        let after = skip_spaces(s, end + 1)
+        if after > end + 1 {
+            let next = timer_skip_and(s, after)
+            if next < s.len() && std.text.is_ascii_digit(s.byte(next)) { return .Some(next) }
+        }
     }
     .None
 }

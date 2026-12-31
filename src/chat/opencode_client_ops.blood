@@ -136,8 +136,8 @@ priv fn occ_handle_rest(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env:
             if s.list_pending.perm_probes_left > 0 { s.list_pending.perm_probes_left = s.list_pending.perm_probes_left - 1 }
             if s.list_pending.perm_probes_left == 0 { occ_finish_list(mut s, mut out) }
         }
-        OcOpKind.CreateSession { ask, is_retry_404 } => {
-            occ_handle_create_session(mut s, ask, is_retry_404, ok, st, ev, infl.disp, env, now_ns, mut out)
+        OcOpKind.CreateSession { ask, is_retry_404, retried_ep } => {
+            occ_handle_create_session(mut s, ask, is_retry_404, retried_ep, ok, st, ev, infl, env, now_ns, mut out)
         }
         OcOpKind.Prompt { ask } => {
             if st == 404 && ask.is_quick && ask.can_retry_404 {

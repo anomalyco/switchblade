@@ -374,7 +374,7 @@ priv fn alarm_parse_trailing(body: str, words: Vec<(u64, u64)>, lows: Vec<str>, 
                 }
             }
         }
-        if alarm_is_trailing_start(w) {
+        if alarm_is_trailing_start(w) || cal_clock_at(lows, k) is .Some {
             let (dz, tm, next_i, bad) = alarm_scan_when(lows, k, today_z)
             if bad { return .None }
             if next_i == words.len() && (dz is .Some || tm is .Some) {

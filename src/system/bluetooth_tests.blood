@@ -535,3 +535,25 @@ test "Bluetooth refresh closes a stale Actions menu when state changes or device
         }
     }
 }
+
+test "bluetooth filter matches connection keywords by word prefix (#1767)" {
+    let bt = BluetoothState.demo()
+    BluetoothState.rebuild_filtered(mut bt, "connected")
+    assert bt.filtered.len() > 0
+    for ix in bt.filtered { assert bt.devices[ix].connected }
+
+    BluetoothState.rebuild_filtered(mut bt, "conn")
+    assert bt.filtered.len() > 0
+    for ix in bt.filtered { assert bt.devices[ix].connected }
+
+    BluetoothState.rebuild_filtered(mut bt, "disconnected")
+    assert bt.filtered.len() > 0
+    for ix in bt.filtered { assert !bt.devices[ix].connected }
+
+    BluetoothState.rebuild_filtered(mut bt, "battery")
+    assert bt.filtered.len() > 0
+    for ix in bt.filtered {
+        let d = bt.devices[ix].clone()
+        assert d.battery is .Some || d.battery_left is .Some || d.battery_right is .Some || d.battery_case is .Some
+    }
+}

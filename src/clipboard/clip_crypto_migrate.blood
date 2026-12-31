@@ -652,6 +652,14 @@ priv fn app_set_clip_encrypt(mut st: LauncherState, want: bool) -> Result<bool, 
     }
 }
 
+/// Queue OCR for clipboard images whose scan was skipped while encryption was on.
+priv fn app_clip_queue_pending_ocr(st: LauncherState, host: HostHandle) needs { Lookup } {
+    if !st.is_live() || clip_encrypt_active(st) { return () }
+    for p in ClipboardHistory.pending_ocr_paths(st.clipboard) {
+        let _ = host_ocr_image(host, p)
+    }
+}
+
 /// Offline `ctl config set/reset clipboard.encrypt` migration under the caller's `overrides.tsv` lock.
 priv fn clip_set_encrypt_offline(home: str, expected_ov: Option<str>, ov: OverrideStore, want: bool) -> Result<bool, str> needs { Store, KeyStore, crypto.Crypto, std.sys.Fs } {
     let fd = try { ctl_lock_offline_config(home, "clipboard.tsv")? } catch {

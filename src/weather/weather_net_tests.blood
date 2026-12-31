@@ -580,6 +580,14 @@ test "MET Norway fallback uses the target city's time zone instead of the host's
     assert wx_iana_offset_at("Asia/Kolkata", now_s) == Option<i64>.Some(19800)
     assert wx_iana_offset_at("Etc/GMT-9", now_s) == Option<i64>.Some(32400)
     assert wx_iana_offset_at("Etc/GMT+5", now_s) == Option<i64>.Some(-18000)
+    // Full IANA names disambiguate namesakes instead of matching a bare leaf across regions (#1714).
+    assert wx_iana_offset_at("America/Argentina/San_Juan", now_s) == Option<i64>.Some(-10800)
+    assert wx_iana_offset_at("America/Puerto_Rico", now_s) == Option<i64>.Some(-14400)
+    assert wx_iana_offset_at("Pacific/Norfolk", now_s) == Option<i64>.Some(43200)
+    assert wx_iana_offset_at("Pacific/Norfolk", summer_s) == Option<i64>.Some(39600)
+    assert wx_iana_offset_at("America/Indiana/Knox", now_s) == Option<i64>.Some(-21600)
+    assert wx_iana_offset_at("America/North_Dakota/Center", now_s) == Option<i64>.Some(-21600)
+    assert wx_iana_offset_at("Pacific/Boston", now_s) is .None
 
     // Homonyms are guarded by longitude; unknown cities fall back to mean solar hour, not host TZ.
     let paris_tx = WeatherNetState { city_arg: "Paris, Texas", label: "Paris, Texas", lat: 33.6609, lon: -95.5555 }

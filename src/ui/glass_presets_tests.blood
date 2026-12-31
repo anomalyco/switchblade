@@ -269,3 +269,44 @@ test "corrupt glass-presets.tsv fails closed and demo mode never writes to disk"
         }
     }
 }
+
+test "switching built-in glass presets preserves the chosen Windows backdrop" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-glass-bd-${std.sys.Process.pid()}-${std.perf.now_ns()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            let home = resolve_store_home("/fixture", tmp)
+            std.sys.Fs.make_dir_all(host_config_dir(home))?
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.home = home.clone()
+            st.platform = Platform.Windows
+            st.panel.glass = GlassConfig.for_preset_in(GlassPreset.Dusk, Theme.Dark)
+            st.panel.glass.backdrop = GlassBackdrop.Mica
+
+            // Settings row step, direct preset apply (chip/menu), and bracket shortcut all keep Mica.
+            app_settings_step_glass(mut st, host, true)
+            assert st.panel.glass.preset is GlassPreset.Obsidian && st.panel.glass.backdrop is GlassBackdrop.Mica
+
+            let mist = GlassSlots.select(st.panel.glass_slots, glass_preset_id(GlassPreset.Mist)) ?? GlassConfig {}
+            app_apply_glass_preset(mut st, host, mist)
+            assert st.panel.glass.preset is GlassPreset.Mist && st.panel.glass.backdrop is GlassBackdrop.Mica
+
+            app_handle_key(mut st, mut vs, host, ']', MOD_CMD, 100)
+            assert st.panel.glass.backdrop is GlassBackdrop.Mica
+
+            // Persisted glass.tsv also retains Mica across reload.
+            let slots = load_glass_slots(home, false)
+            assert load_glass_config(home, 0, mut slots, false).backdrop is GlassBackdrop.Mica
+
+            // Deleting the active saved preset falls back to Dusk while keeping its backdrop.
+            st.panel.glass.backdrop = GlassBackdrop.Acrylic
+            app_glass_new_preset(mut st, host, "Win Custom", 200)
+            let sid = st.panel.glass_slots.presets[0].id
+            app_glass_delete_preset(mut st, host, sid, 210)
+            assert st.panel.glass.preset is GlassPreset.Dusk && st.panel.glass.backdrop is GlassBackdrop.Acrylic
+        }
+    }
+}
