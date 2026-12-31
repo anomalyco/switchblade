@@ -63,6 +63,7 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
             _ => (KEY_RETURN, 0)
         }
         ViewMode.Clipboard => match label {
+            "Cancel" => (KEY_ESCAPE, 0)
             "Paste Next" => (KEY_RETURN, MOD_SHIFT)
             "Stack" => (KEY_RETURN, MOD_ALT)
             "Quick Look" | "Preview" => ('y', MOD_CMD)
@@ -407,6 +408,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                 } else if hit_test_clip_stack_pill(px, py, st.clipboard.paste_stack.len()) {
                     app_open_paste_deck(mut st, mut vs, host, false, now_ns)
                 } else if hit_test_clip_filter(px, py) is .Some(nf) {
+                    let _ = app_clear_system_confirm(mut st)
                     if (nf != st.input.clip_filter) {
                         st.input.clip_filter = nf
                         app_refresh_results(mut st, mut vs, host)
