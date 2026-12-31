@@ -85,7 +85,7 @@ priv fn app_copy_shortcut_action(st: LauncherState, shift: bool) -> Option<RowAc
                             .Some(RowActionKind.CopyResult)
                         }
                     }
-                    DisplayRowKind.Command => act_when(shift, RowActionKind.CopyResult)
+                    DisplayRowKind.Command => act_when(shift, if row_is_typed_url(st.rows[st.selected]) { RowActionKind.CopyUrl } else { RowActionKind.CopyResult })
                     DisplayRowKind.Snippet => .Some(RowActionKind.CopySnippet)
                     DisplayRowKind.Extension => act_when(shift, RowActionKind.CopyName)
                     DisplayRowKind.Contact => contact_copy_chord(contact_capability(ContactPresence { email: st.rows[st.selected].contact_has_email, phone: st.rows[st.selected].contact_has_phone }), shift)
