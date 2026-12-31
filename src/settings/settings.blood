@@ -613,7 +613,8 @@ priv fn app_toggle_ignore_secrets(mut st: LauncherState, host: HostHandle, now_n
 priv fn app_toggle_clip_encrypt(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs } {
     let want = !st.overrides.clip_encrypt
     match app_set_clip_encrypt(mut st, want) {
-        .Ok(_) => {
+        .Ok(changed) => {
+            if changed && !want { app_clip_queue_pending_ocr(st, host) }
             host_haptic(host, HapticKind.Alignment)
             app_set_toast(mut st, if want { "Clipboard encryption on" } else { "Clipboard encryption off" }, now_ns)
         }

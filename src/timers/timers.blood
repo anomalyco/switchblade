@@ -211,53 +211,55 @@ priv fn timer_scan_run(s: str, at: u64) -> Option<(i64, u64, i64, bool)> {
     .Some((scaled, end, mult, has_unit))
 }
 
-/// Sum the duration runs from `at`, across spaces (`1h 20m`), commas (`1 hour, 30 minutes`), and
-/// without them (`1h30m`), rounding once at the end; returns the seconds and where a trailing label
-/// starts. A bare number after the first run counts as minutes only directly after hours (`1h 30`,
-/// under 60 minutes, not after a comma), so labels like `10m 2 eggs` stay intact. None when nothing
-/// parses or the total leaves 1s .. 24h.
+/// Sum the duration runs from `at`, across spaces (`1h 20m`), commas (`1 hour, 30 minutes`), `and`
+/// (`1 hour and 30 minutes`), and without them (`1h30m`), rounding once at the end; returns the
+/// seconds and where a trailing label starts. A bare number after the first run counts as minutes
+/// only directly after hours (`1h 30`, under 60 minutes, not after a comma or `and`), so labels like
+/// `10m 2 eggs` stay intact. None when nothing parses or the total leaves 1s .. 24h.
 priv fn timer_read_span(s: str, at: u64) -> Option<(i64, u64)> {
     let i: u64 = at
+    let last_end: u64 = at
     let total_scaled: i64 = 0
     let max_scaled: i64 = (TIMER_MAX_S + 1) * TIMER_FRAC_SCALE
     let runs: u64 = 0
     let prev_unit_s: i64 = 0
-    let after_comma: bool = false
+    let after_join: bool = false
     let scanning: bool = true
     while scanning {
         let start: u64 = i
         if timer_scan_run(s, i) is .Some((scaled, end, unit_s, has_unit)) {
-            let allow_bare = runs == 0 || (prev_unit_s == 3600 && !after_comma && scaled < 3600 * TIMER_FRAC_SCALE)
+            let allow_bare = runs == 0 || (prev_unit_s == 3600 && !after_join && scaled < 3600 * TIMER_FRAC_SCALE)
             if has_unit || allow_bare {
                 total_scaled = total_scaled + scaled
                 if total_scaled > max_scaled { return Option<(i64, u64)>.None }
                 runs = runs + 1
                 prev_unit_s = unit_s
                 i = end
+                last_end = end
             }
         }
-        if i == start {
-            scanning = false
-        } else if i >= s.len() {
+        if i == start || i >= s.len() {
             scanning = false
         } else if s.byte(i) == ' ' || s.byte(i) == '\t' {
-            let next: u64 = skip_spaces(s, i)
+            let sp: u64 = skip_spaces(s, i)
+            let next: u64 = timer_skip_and(s, sp)
             if next < s.len() && std.text.is_ascii_digit(s.byte(next)) {
-                after_comma = false
+                after_join = next != sp
                 i = next
             } else {
                 scanning = false
             }
         } else if s.byte(i) == ',' {
-            let next: u64 = skip_spaces(s, i + 1)
-            if next > i + 1 && next < s.len() && std.text.is_ascii_digit(s.byte(next)) {
-                after_comma = true
+            let sp: u64 = skip_spaces(s, i + 1)
+            let next: u64 = if sp > i + 1 { timer_skip_and(s, sp) } else { sp }
+            if sp > i + 1 && next < s.len() && std.text.is_ascii_digit(s.byte(next)) {
+                after_join = true
                 i = next
             } else {
                 scanning = false
             }
         } else if std.text.is_ascii_digit(s.byte(i)) {
-            after_comma = false
+            after_join = false
         } else {
             scanning = false
         }
@@ -266,7 +268,7 @@ priv fn timer_read_span(s: str, at: u64) -> Option<(i64, u64)> {
     if runs == 0 || total < 1 || total > TIMER_MAX_S {
         Option<(i64, u64)>.None
     } else {
-        Option<(i64, u64)>.Some((total, i))
+        Option<(i64, u64)>.Some((total, last_end))
     }
 }
 

@@ -555,10 +555,14 @@ priv fn dt_chile_dst(t: i64) -> bool {
 }
 
 /// Cuba: second Sunday of March 00:00 standard to first Sunday of November 01:00 daylight.
+/// Per IANA tzdb 2026f, Cuba skipped the 2026-11-01 fall-back and stays on UTC-4 continuously
+/// from 2026-03-08 05:00 UTC until 2027-11-07 05:00 UTC.
 priv fn dt_cuba_dst(std_s: i64, t: i64) -> bool {
     let y: i64 = dt_year_at(t + std_s)
     let start: i64 = dt_nth_sunday(y, 3, 2) * DT_DAY_S - std_s
     let end: i64 = dt_nth_sunday(y, 11, 1) * DT_DAY_S + 3600 - (std_s + 3600)
+    if y == 2026 { return t >= start }
+    if y == 2027 { return t < end }
     t >= start && t < end
 }
 

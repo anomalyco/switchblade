@@ -466,3 +466,23 @@ test "GIF caption font selection keeps bold Latin, falls back to CJK, skips sbix
         assert gif_select_caption_font_from(["$tmp/missing.ttf"], "今日は") == ("", "")
     }
 }
+
+test "switchblade gif copies a local GIF that already fits without re-encoding (#1760)" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let tmp = "${std.sys.temp_dir()}/sb-gif-cli-asis-${std.sys.Process.pid()}"
+        let _ = (try std.sys.Fs.remove_tree(tmp)).ok()
+        defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
+        std.sys.Fs.make_dir_all(tmp)?
+        let home = resolve_store_home(tmp, "$tmp/sb")
+        let src = "$tmp/tiny.gif"
+        let orig = std.bytes.of_str("GIF89a\x02\x00\x02\x00\x00\x00\x00;exact-bytes")
+        std.sys.Fs.write(src, orig)?
+
+        let rc = cli_try_gif_subcommand(["gif", src.clone()], home)
+        assert rc == Option<u8>.Some(0)
+        let dest = "${host_config_path(home, "gifs")}/tiny.gif"
+        assert std.sys.Fs.read(dest)? == orig
+        // Original file is copied, not moved.
+        assert std.sys.Fs.read(src)? == orig
+    }
+}
