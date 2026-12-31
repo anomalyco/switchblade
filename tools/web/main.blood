@@ -216,7 +216,7 @@ const KEY_RETURN: i32 = 13
 
 @export("start")
 fn start() -> u64 {
-    provide { Browser, std.os.Libc } { provide { PageSystem } { provide { PageApp } {
+    provide { Browser, std.os.Libc, switchblade.DarwinIoPolicy } { provide { PageSystem } { provide { PageApp } {
         let opts = switchblade.CliOptions { demo: true, synthetic_catalog: true }
         let (st, vs) = switchblade.app_boot(HOST, [], opts, true)
         // A plain Root, matching the page's still. Schedule has a tab of its own.
@@ -240,7 +240,7 @@ fn settle(id: u64, reduced: u32) {
 fn step(id: u64) {
     let s = std.hot.box_take<Session>(id)
     defer std.hot.box_put<Session>(id, move s)
-    provide { Arena, Browser, std.os.Libc } { provide { PageSystem } { provide { PageApp, std.tasks.PoolTasks } {
+    provide { Arena, Browser, std.os.Libc, switchblade.DarwinIoPolicy } { provide { PageSystem } { provide { PageApp, std.tasks.PoolTasks } {
         let events: [ui.HostEvent] = std.slice.new<ui.HostEvent>(64, switchblade.host_event_zero())
         let clip: [u8] = std.slice.new<u8>(16, 0)
         scan_beat(mut s)

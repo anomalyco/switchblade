@@ -158,7 +158,7 @@ test "Settings General exposes Emoji Skin Tone under Default Currency and cycles
         let rvs = LauncherViewState.new()
         let snap = settings_snapshot(st)
         provide { TextMeasure.Fixed } {
-            render_settings_view(mut rvs, snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, tone_ix, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
+            render_settings_group_page(mut rvs, snap, SettingsGroup.More, tone_ix, 0.0, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }, GlassConfig {})
         }
         assert st_has_run(rvs, "Emoji Skin Tone") && st_has_run(rvs, "Dark") && est_has_emoji_icon(rvs, "👋🏿")
     }
