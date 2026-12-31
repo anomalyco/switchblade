@@ -309,16 +309,16 @@ test "custom glass slots allocate first free slot, update in place, pack bitmask
     assert GlassSlots.select(slots, 1) is .Some && GlassSlots.select(slots, 11) is .Some
 
     let custom_a = GlassConfig { preset: GlassPreset.Custom, backdrop_frost: 0.5958, fill_alpha: 0.5834 }
-    let (s1, g1) = GlassSlots.save_current(mut slots, custom_a)
+    let (s1, g1) = GlassSlots.save_current(mut slots, custom_a) ?? (0, GlassConfig {})
     assert s1 == 1 && g1.preset is GlassPreset.Custom1 && slots.saved_mask() == 1
 
     let custom_b = GlassConfig { preset: GlassPreset.Custom, backdrop_frost: 0.42, fill_alpha: 0.71 }
-    let (s2, g2) = GlassSlots.save_current(mut slots, custom_b)
+    let (s2, g2) = GlassSlots.save_current(mut slots, custom_b) ?? (0, GlassConfig {})
     assert s2 == 2 && g2.preset is GlassPreset.Custom2 && slots.saved_mask() == 3
 
     let updated_a = g1
     updated_a.fill_alpha = 0.62
-    let (s1b, g1b) = GlassSlots.save_current(mut slots, updated_a)
+    let (s1b, g1b) = GlassSlots.save_current(mut slots, updated_a) ?? (0, GlassConfig {})
     assert s1b == 1 && g1b.preset is GlassPreset.Custom1 && slots.saved_mask() == 3
     match GlassSlots.select(slots, 4) {
         .Some(loaded) => assert loaded.fill_alpha == 0.62
@@ -329,6 +329,25 @@ test "custom glass slots allocate first free slot, update in place, pack bitmask
     assert GlassSlots.step(slots, g1b, true).preset is GlassPreset.Custom2
     assert GlassSlots.step(slots, g2, true).preset is GlassPreset.Mist
     assert GlassSlots.step(slots, GlassConfig.for_preset_in(GlassPreset.Mist, Theme.Dark), false).preset is GlassPreset.Custom2
+
+    // Fill slots 3..6, then verify an untagged edit (after moving a slider) never overwrites Custom 1 (#1670).
+    for n in 3..7 {
+        let cfg = GlassConfig { preset: GlassPreset.Custom, fill_alpha: 0.1 * n.to_f32() }
+        let (sn, _) = GlassSlots.save_current(mut slots, cfg) ?? (0, GlassConfig {})
+        assert sn == n
+    }
+    assert slots.saved_mask() == 0x3f
+    let edited = GlassConfig { preset: GlassPreset.Custom, fill_alpha: 0.99 }
+    assert GlassSlots.save_current(mut slots, edited) is .None
+    assert slots.configs[0].fill_alpha == 0.62
+    assert slots.configs[1].fill_alpha == 0.71
+    for n in 3..7 {
+        assert slots.configs[n - 1].fill_alpha == 0.1 * n.to_f32()
+    }
+    // Saving a still-tagged Custom 3 continues to update slot 3 in place.
+    let tagged3 = GlassConfig { preset: GlassPreset.Custom3, fill_alpha: 0.33 }
+    let (s3, _) = GlassSlots.save_current(mut slots, tagged3) ?? (0, GlassConfig {})
+    assert s3 == 3 && slots.configs[2].fill_alpha == 0.33 && slots.configs[0].fill_alpha == 0.62
 }
 
 test "stepping visits the five built-in presets in picker order, and the chips list them before the saved slots" {

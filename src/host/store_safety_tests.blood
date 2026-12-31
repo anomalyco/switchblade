@@ -275,8 +275,10 @@ test "config stores keep read_failed after transient boot error until reloaded" 
             assert std.sys.Fs.read_text(g_path)? == g_good
             assert std.sys.Fs.read_text(s1_path)? == g_good
             // save_current skips unreadable slot 1 and picks slot 2.
-            let (picked, tagged) = GlassSlots.save_current(mut slots, GlassConfig { preset: GlassPreset.Custom })
+            let (picked, tagged) = GlassSlots.save_current(mut slots, GlassConfig { preset: GlassPreset.Custom }) ?? (0, GlassConfig {})
             assert picked == 2 && save_glass_slot(home, slots, picked, tagged)
+            // Saving directly to unreadable slot 1 is also refused.
+            assert GlassSlots.save_current(mut slots, GlassConfig { preset: GlassPreset.Custom1 }) is .None
             // Reload clears both flags.
             let slots_ok = load_glass_slots(home, false)
             assert !GlassSlots.slot_read_failed(slots_ok, 1)

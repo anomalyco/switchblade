@@ -477,19 +477,21 @@ pub fn GlassSlots.put_slot(mut slots: GlassSlots, slot_1_to_6: u64, cur: GlassCo
 }
 
 /// Save `cur` into its own custom slot if it already belongs to Custom 1..6, else into the first
-/// empty custom slot (or Custom 1 if all six are full). Returns `(slot_1_to_6, tagged_config)`.
-pub fn GlassSlots.save_current(mut slots: GlassSlots, cur: GlassConfig) -> (u64, GlassConfig) {
+/// empty custom slot. Returns `.None` without modifying any slot when all six slots are occupied
+/// (or unreadable), so edits never silently overwrite Custom 1.
+pub fn GlassSlots.save_current(mut slots: GlassSlots, cur: GlassConfig) -> Option<(u64, GlassConfig)> {
     let existing = glass_custom_slot_num(cur.preset)
     let target: u64 = if existing >= 1 && existing <= GLASS_CUSTOM_SLOTS {
-        existing
+        if GlassSlots.slot_read_failed(slots, existing) { 0 } else { existing }
     } else {
         let free: u64 = 0
         for i in 0..GLASS_CUSTOM_SLOTS {
             if !slots.saved[i] && !GlassSlots.slot_read_failed(slots, i + 1) { free = i + 1; break () }
         }
-        if free > 0 { free } else { 1 }
+        free
     }
-    (target, GlassSlots.put_slot(mut slots, target, cur))
+    if target == 0 { return .None }
+    .Some((target, GlassSlots.put_slot(mut slots, target, cur)))
 }
 
 /// One glass in a picker: its preset ID and the packed sRGB fill and rim it previews with. The

@@ -598,9 +598,13 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
         }
         HostMenuEvent.GlassSave => {
             let cur = host_read_glass(host, st.panel.glass)
-            let (slot_num, tagged) = GlassSlots.save_current(mut st.panel.glass_slots, cur)
-            st.panel.glass = tagged
-            app_persist_glass_slot(mut st, host, slot_num, now_ns)
+            match GlassSlots.save_current(mut st.panel.glass_slots, cur) {
+                .Some((slot_num, tagged)) => {
+                    st.panel.glass = tagged
+                    app_persist_glass_slot(mut st, host, slot_num, now_ns)
+                }
+                .None => app_set_toast(mut st, "No free custom slots", now_ns)
+            }
         }
         HostMenuEvent.GlassCopy => {
             st.panel.glass = host_read_glass(host, st.panel.glass)
