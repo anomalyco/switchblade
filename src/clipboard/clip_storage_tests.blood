@@ -197,6 +197,8 @@ test "decode_tsv reserves room for its rows and reads CRLF and unterminated inpu
     assert clip_tsv_row_estimate("1\t5\t0\t0\t0\t\ta") == 1
     assert clip_tsv_row_estimate(std.text.repeat("\n", 1000)) == 0
     assert clip_tsv_row_estimate(std.text.repeat("1\t\n", 1000)) == 250
+    let many_pinned = std.text.repeat("1\t\n", (CLIP_DECODE_MAX_ROWS + 1000) * 4)
+    assert clip_tsv_row_estimate(many_pinned) == CLIP_DECODE_MAX_ROWS
     assert ClipboardHistory.decode_tsv("").items.len() == 0
     assert ClipboardHistory.decode_tsv("\r\n\n").skipped_rows == 0
 }
