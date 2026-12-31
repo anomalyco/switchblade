@@ -323,7 +323,7 @@ test "audio-ignored.tsv persists 0600 in live mode, skips writes in demo/synthet
             live_st.selected = 1
             app_exec_audio_action(mut live_st, mut vs, host, RowActionKind.AudioToggleIgnore, 30)
             let path = host_data_path(home, AUDIO_IGNORED_FILE)
-            assert (std.sys.Fs.lstat(path)?.mode & 511u16) == 384u16
+            if !std.os.windows() { assert (std.sys.Fs.lstat(path)?.mode & 511u16) == 384u16 }
             let loaded = load_audio_ignored_store(home)
             assert !loaded.read_failed && loaded.uids == [h_b.clone()]
 
