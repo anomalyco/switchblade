@@ -459,6 +459,7 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     let cc = Compiler { tag: MAC_TAG.clone(), prog, prefix, cflags: c23, work: work.clone() }
     let counts = Counts { passed: 0, skipped: 0 }
 
+    run_mac_suite(cc, mut counts, "ae_perm_mac_test", cc.cflags, ["Cocoa", "ApplicationServices", "CoreServices"], ["tests/ae_perm_mac_test.m"])?
     run_mac_suite(cc, mut counts, "audio_mac_test", cc.cflags, ["Foundation", "CoreAudio", "AudioToolbox"], ["tests/audio_mac_test.m"])?
     run_mac_suite(cc, mut counts, "ax_selection_mac", objc, ["Foundation", "ApplicationServices"], ["tests/ax_selection_mac.m"])?
 
