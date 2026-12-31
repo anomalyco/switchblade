@@ -218,6 +218,7 @@ DESKTOP_INTERNAL void     desktop_cancel_summon_motion(NSWindow *win, bool reset
 DESKTOP_INTERNAL void     desktop_begin_summon_lift(SwitchbladeDesktop *d, NSWindow *win);
 DESKTOP_INTERNAL uint64_t desktop_open_pref_pane(NSString *spec);
 DESKTOP_INTERNAL void     desktop_sync_keep_awake_status(bool active);
+DESKTOP_INTERNAL void     desktop_drag_snap_cancel(void);
 
 // system_mac.m
 DESKTOP_INTERNAL bool     desktop_keep_awake_status(void);
