@@ -2,6 +2,7 @@
 #pragma once
 #include <limits.h>
 #include <sys/stat.h>
+#include "thumb_budget_core.h"
 
 // Contact keys occupy a disjoint range. One fixed raster per snapshot token
 // serves list, detail and palette, with no path, disk cache or network fallback.
@@ -23,10 +24,16 @@ typedef struct {
     uint64_t path_hash;
     uint64_t file_sig;
     uint64_t stat_ns;
-    uint64_t lru_seq;
-    uint16_t w;
+    SbThumbUse use; // LRU stamp and texture bytes
+    uint16_t w;     // logical size reported in the handle
     uint16_t h;
 } ThumbSlot;
+
+// Texture size plus the logical size reported to callers; they differ only for previews.
+typedef struct {
+    uint16_t w, h;
+    uint16_t logical_w, logical_h;
+} ThumbDims;
 
 typedef struct {
     uint64_t key;
@@ -34,6 +41,8 @@ typedef struct {
     uint64_t file_sig;
     uint16_t w;
     uint16_t h;
+    uint16_t logical_w;
+    uint16_t logical_h;
     uint8_t *rgba; // NULL marks a negative/failed load so we don't retry-loop every frame
 } ReadyThumb;
 
@@ -75,19 +84,19 @@ static uint64_t thumb_cache_key(uint64_t kind, uint16_t pw, uint16_t ph, uint16_
     return h ? h : 1uLL;
 }
 
-static uint32_t alloc_or_evict_slot(SwitchbladeThumbCache *tc) {
-    for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
-        if (!tc->slots[i].used) return i;
+static void release_thumb_slot(SwitchbladeThumbCache *tc, uint32_t i) {
+    if (tc->host != 0) (void)blood_ui_image_release(tc->host, (uint64_t)(i + 1u));
+    tc->slots[i] = (ThumbSlot){ 0 };
+}
+
+// Evicts least recently used slots until `need` bytes fit the slot cap and the byte budget.
+static uint32_t alloc_or_evict_slot(SwitchbladeThumbCache *tc, uint32_t need) {
+    const SbThumbUse *use = &tc->slots[0].use;
+    uint32_t victim;
+    while ((victim = sb_tcache_victim(use, sizeof(ThumbSlot), THUMB_SLOT_CAP, need, SB_TCACHE_BUDGET_BYTES)) < THUMB_SLOT_CAP) {
+        release_thumb_slot(tc, victim);
     }
-    uint32_t oldest = 0;
-    uint64_t min_seq = tc->slots[0].lru_seq;
-    for (uint32_t i = 1; i < THUMB_SLOT_CAP; i++) {
-        if (tc->slots[i].lru_seq < min_seq) {
-            min_seq = tc->slots[i].lru_seq;
-            oldest = i;
-        }
-    }
-    return oldest;
+    return sb_tcache_free_slot(use, sizeof(ThumbSlot), THUMB_SLOT_CAP);
 }
 
 static uint64_t thumb_file_sig(uint64_t kind, const uint8_t *spec, size_t len) {
@@ -125,16 +134,25 @@ static uint64_t thumb_lookup_slot(SwitchbladeThumbCache *tc, uint64_t key, uint6
                 }
             }
         }
-        s->lru_seq = ++tc->lru_clock;
+        s->use.lru = ++tc->lru_clock;
         return (uint64_t)(i + 1u) | ((uint64_t)s->w << 32) | ((uint64_t)s->h << 48);
     }
     return 0;
 }
 
 static uint32_t upload_into_cache(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash,
-                                  uint64_t file_sig, uint16_t w, uint16_t h, const uint8_t *rgba) {
-    uint32_t ix = alloc_or_evict_slot(tc);
-    uint64_t got = blood_ui_image(tc->host, (uint64_t)(ix + 1u), rgba, (uint64_t)w * (uint64_t)h * 4u, w, h);
+                                  uint64_t file_sig, ThumbDims d, const uint8_t *rgba) {
+    if (d.w == 0 || d.h == 0) return 0;
+    uint32_t need = sb_tcache_bytes(d.w, d.h);
+    if (sb_tcache_is_preview(key)) {
+        // A cancelled decode and its replacement can both land; keep one copy.
+        for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
+            if (tc->slots[i].used && tc->slots[i].key == key) release_thumb_slot(tc, i);
+        }
+    }
+    uint32_t ix = alloc_or_evict_slot(tc, need);
+    if (ix >= THUMB_SLOT_CAP) return 0;
+    uint64_t got = blood_ui_image(tc->host, (uint64_t)(ix + 1u), rgba, (uint64_t)need, d.w, d.h);
     if (got == 0) return 0;
     tc->slots[ix] = (ThumbSlot){
         .used = true,
@@ -142,9 +160,9 @@ static uint32_t upload_into_cache(SwitchbladeThumbCache *tc, uint64_t key, uint6
         .path_hash = phash,
         .file_sig = file_sig,
         .stat_ns = file_sig ? g2_mono_ns() : 0uLL,
-        .lru_seq = ++tc->lru_clock,
-        .w = w,
-        .h = h,
+        .use = { .lru = ++tc->lru_clock, .bytes = need },
+        .w = d.logical_w,
+        .h = d.logical_h,
     };
     return (uint32_t)got;
 }
@@ -293,4 +311,238 @@ static CGImageSourceRef contact_thumb_source(const uint8_t *bytes, size_t len) {
     if (len != sizeof(token)) return NULL;
     memcpy(&token, bytes, sizeof(token));
     return contact_image_source(token == CONTACT_DEMO_TOKEN ? demo_contact_image() : switchblade_contact_thumbnail(token));
+}
+
+// Drops cached, ready and in-flight previews when the panel hides. Row icons, favicons and cards
+// stay warm. Later requests decode normally: the next summon resolves its first frame before
+// the panel is marked visible again.
+void switchblade_thumbs_release_previews(SwitchbladeThumbCache *tc) {
+    if (!tc || tc->headless) return;
+    for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
+        if (tc->slots[i].used && sb_tcache_is_preview(tc->slots[i].key)) release_thumb_slot(tc, i);
+    }
+    pthread_mutex_lock(&tc->mu);
+    for (uint32_t i = 0; i < tc->ready_count; ) {
+        if (sb_tcache_is_preview(tc->ready[i].key)) {
+            free(tc->ready[i].rgba);
+            tc->ready_count--;
+            tc->ready[i] = tc->ready[tc->ready_count];
+            tc->ready[tc->ready_count].rgba = NULL;
+        } else {
+            i++;
+        }
+    }
+    for (uint32_t i = 0; i < tc->inflight_count; ) {
+        if (sb_tcache_is_preview(tc->inflight_keys[i])) clear_inflight_locked(tc, tc->inflight_keys[i]);
+        else i++;
+    }
+    pthread_mutex_unlock(&tc->mu);
+}
+
+static void unpremultiply_rgba8(uint8_t *rgba, uint32_t w, uint32_t h);
+
+// Favicons use the largest frame. Small ICNS cards prefer their optically sized Retina artwork.
+static size_t select_icon_frame(CGImageSourceRef src, uint64_t preferred_width) {
+    size_t count = CGImageSourceGetCount(src);
+    if (count <= 1) return 0;
+    size_t best_idx = 0;
+    uint64_t best_score = 0;
+    NSDictionary *no_cache = @{ (__bridge NSString *)kCGImageSourceShouldCache: @NO };
+    for (size_t i = 0; i < count; i++) {
+        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, i, (__bridge CFDictionaryRef)no_cache);
+        if (!props) continue;
+        NSDictionary *dict = (__bridge NSDictionary *)props;
+        NSNumber *wn = dict[(__bridge NSString *)kCGImagePropertyPixelWidth];
+        NSNumber *hn = dict[(__bridge NSString *)kCGImagePropertyPixelHeight];
+        NSNumber *dn = dict[(__bridge NSString *)kCGImagePropertyDepth];
+        uint64_t w = wn && wn.integerValue > 0 ? (uint64_t)wn.integerValue : 0u;
+        uint64_t h = hn && hn.integerValue > 0 ? (uint64_t)hn.integerValue : 0u;
+        uint64_t d = dn && dn.integerValue > 0 ? (uint64_t)dn.integerValue : 8u;
+        BOOL match = preferred_width && w == preferred_width && [dict[(__bridge NSString *)kCGImagePropertyDPIWidth] intValue] == 144;
+        CFRelease(props);
+        if (match) return i;
+        uint64_t score = (w * h) * 64u + d;
+        if (score >= best_score) {
+            best_score = score;
+            best_idx = i;
+        }
+    }
+    return best_idx;
+}
+
+static uint8_t *decode_thumb_dims(
+    uint64_t kind,
+    const uint8_t *bytes,
+    size_t len,
+    uint16_t req_pw,
+    uint16_t req_ph,
+    uint16_t rad_milli,
+    float scale,
+    ThumbDims *out
+) {
+    if (kind != SWITCHBLADE_THUMB_CONTACT && g2_path_bytes_dataless(bytes, len)) return NULL;
+    G2DatalessGuard dl = g2_dataless_enter();
+    CGImageSourceRef src;
+    if (kind == SWITCHBLADE_THUMB_CONTACT) {
+        src = contact_thumb_source(bytes, len);
+    } else if ((src = sb_clip_blob_image_source(bytes, len)) == NULL) {
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, bytes, (CFIndex)len, false);
+        if (!url) { g2_dataless_leave(dl); return NULL; }
+        src = CGImageSourceCreateWithURL(url, (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageSourceShouldCache: @NO });
+        CFRelease(url);
+    }
+    if (!src) { g2_dataless_leave(dl); return NULL; }
+
+    // Previews still decode at up to 1536 px here: that upright size is the logical size callers
+    // lay out from. The cached texture below is resampled to the drawn size.
+    NSInteger max_px = (kind == SWITCHBLADE_THUMB_PREVIEW) ? 1536 : ((kind == SWITCHBLADE_THUMB_CARD) ? 512 : 128);
+    NSDictionary *opts = @{
+        (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @(max_px),
+        (__bridge NSString *)kCGImageSourceShouldCache: @NO,
+        (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @NO,
+    };
+    size_t frame = 0;
+    CFStringRef type = CGImageSourceGetType(src);
+    if (kind == SWITCHBLADE_THUMB_CARD && req_pw <= 32 * scale && type && CFEqual(type, CFSTR("com.apple.icns"))) {
+        frame = select_icon_frame(src, req_pw <= 16 * scale ? 32 : 64);
+    }
+    CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, frame, (__bridge CFDictionaryRef)opts);
+    CFRelease(src);
+    g2_dataless_leave(dl);
+    if (!cg) return NULL;
+
+    size_t sw = CGImageGetWidth(cg);
+    size_t sh = CGImageGetHeight(cg);
+    if (sw == 0 || sh == 0 || sw > 8192 || sh > 8192) {
+        CGImageRelease(cg);
+        return NULL;
+    }
+
+    uint16_t pw = req_pw;
+    uint16_t ph = req_ph;
+    SbPreviewPlan plan = { 0, 0, 0, 0, 0.0 };
+    if (kind == SWITCHBLADE_THUMB_PREVIEW) {
+        plan = sb_tcache_preview_plan((uint32_t)sw, (uint32_t)sh, req_pw, req_ph, rad_milli, scale);
+        pw = plan.tex_w;
+        ph = plan.tex_h;
+    }
+    if (pw == 0 || ph == 0) {
+        CGImageRelease(cg);
+        return NULL;
+    }
+
+    size_t bpr = (size_t)pw * 4u;
+    uint8_t *rgba = calloc((size_t)ph, bpr);
+    if (!rgba) {
+        CGImageRelease(cg);
+        return NULL;
+    }
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(
+        rgba, pw, ph, 8, bpr, cs,
+        (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) {
+        free(rgba);
+        CGImageRelease(cg);
+        return NULL;
+    }
+
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGRect bounds = CGRectMake(0.0, 0.0, (CGFloat)pw, (CGFloat)ph);
+    CGFloat sc = fmax((CGFloat)pw / fmax((CGFloat)sw, 1.0), (CGFloat)ph / fmax((CGFloat)sh, 1.0));
+    CGRect fill_rect = CGRectMake(((CGFloat)pw - (CGFloat)sw * sc) * 0.5, ((CGFloat)ph - (CGFloat)sh * sc) * 0.5, (CGFloat)sw * sc, (CGFloat)sh * sc);
+    CGFloat clip_r = 0.0;
+    CGRect draw_rect = fill_rect;
+    if (kind == SWITCHBLADE_THUMB_MINI) {
+        clip_r = (CGFloat)pw * 0.27;
+    } else if (kind == SWITCHBLADE_THUMB_CONTACT) {
+        clip_r = pw * 0.24;
+    } else if (kind == SWITCHBLADE_THUMB_CARD) {
+        CGFloat r_pt = (rad_milli > 0u) ? ((CGFloat)rad_milli / 16.0) : 8.0;
+        clip_r = fmin(r_pt * (CGFloat)scale, fmin((CGFloat)pw, (CGFloat)ph) * 0.5);
+    } else {
+        // SWITCHBLADE_THUMB_PREVIEW: round proportionally to the target stage box so corners stay crisp.
+        clip_r = (CGFloat)plan.radius;
+        draw_rect = bounds;
+    }
+    CGPathRef clip_path = CGPathCreateWithRoundedRect(bounds, clip_r, clip_r, NULL);
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, clip_path);
+    CGContextClip(ctx);
+    CGContextDrawImage(ctx, draw_rect, cg);
+    CGContextRestoreGState(ctx);
+    CGPathRelease(clip_path);
+    if (kind == SWITCHBLADE_THUMB_MINI) {
+        CGPathRef rim_path = CGPathCreateWithRoundedRect(CGRectMake(0.75, 0.75, (CGFloat)pw - 1.5, (CGFloat)ph - 1.5), fmax(clip_r - 0.75, 1.0), fmax(clip_r - 0.75, 1.0), NULL);
+        CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.22);
+        CGContextSetLineWidth(ctx, 1.5);
+        CGContextAddPath(ctx, rim_path);
+        CGContextStrokePath(ctx);
+        CGPathRelease(rim_path);
+    }
+
+    CGContextRelease(ctx);
+    CGImageRelease(cg);
+    unpremultiply_rgba8(rgba, pw, ph);
+    bool preview = (kind == SWITCHBLADE_THUMB_PREVIEW);
+    *out = (ThumbDims){ .w = pw, .h = ph, .logical_w = preview ? plan.logical_w : pw, .logical_h = preview ? plan.logical_h : ph };
+    return rgba;
+}
+
+// Same decode, reporting only the texture size.
+static inline uint8_t *decode_thumb_straight_rgba(
+    uint64_t kind, const uint8_t *bytes, size_t len, uint16_t req_pw, uint16_t req_ph,
+    uint16_t rad_milli, float scale, uint16_t *out_w, uint16_t *out_h
+) {
+    ThumbDims d = { 0 };
+    uint8_t *rgba = decode_thumb_dims(kind, bytes, len, req_pw, req_ph, rad_milli, scale, &d);
+    if (rgba) {
+        *out_w = d.w;
+        *out_h = d.h;
+    }
+    return rgba;
+}
+
+static void commit_ready_dims(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash, uint64_t file_sig, ThumbDims d, uint8_t *rgba) {
+    bool wake = false;
+    uint8_t *dropped = NULL;
+    pthread_mutex_lock(&tc->mu);
+    if (!atomic_load(&tc->shutdown)) {
+        if (!current_thumb(key, switchblade_contacts_generation())) {
+            clear_inflight_locked(tc, key);
+        } else if (!is_inflight_locked(tc, key)) {
+            // Evicted while decoding; discard stale pixels or failure.
+        } else if (rgba) {
+            if (tc->ready_count >= THUMB_READY_CAP) {
+                dropped = tc->ready[0].rgba;
+                clear_inflight_locked(tc, tc->ready[0].key);
+                memmove(&tc->ready[0], &tc->ready[1], (THUMB_READY_CAP - 1u) * sizeof(ReadyThumb));
+                tc->ready_count = THUMB_READY_CAP - 1u;
+            }
+            tc->ready[tc->ready_count++] = (ReadyThumb){
+                .key = key, .path_hash = phash, .file_sig = file_sig, .w = d.w, .h = d.h,
+                .logical_w = d.logical_w, .logical_h = d.logical_h, .rgba = rgba,
+            };
+            rgba = NULL;
+            wake = true;
+        } else {
+            clear_inflight_locked(tc, key);
+            mark_failed_locked(tc, key, phash);
+        }
+    }
+    pthread_mutex_unlock(&tc->mu);
+    free(dropped);
+    free(rgba);
+    if (wake && tc->host != 0) {
+        (void)blood_ui_post_event(tc->host, SWITCHBLADE_EV_TICK, 0u, SWITCHBLADE_TICK_ANIMATION, 0);
+    }
+}
+
+static void commit_ready_thumb(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash, uint64_t file_sig, uint16_t w, uint16_t h, uint8_t *rgba) {
+    commit_ready_dims(tc, key, phash, file_sig, (ThumbDims){ .w = w, .h = h, .logical_w = w, .logical_h = h }, rgba);
 }

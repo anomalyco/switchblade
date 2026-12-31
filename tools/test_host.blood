@@ -398,6 +398,7 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
     run_suite_parts(cc, mut counts, "text_linux_test",
         ["tests/text_linux_test.c", "libs/gui2/linux/text_linux.c", "libs/gui2/linux/text_linux_fallback.c"], fl.text, ["-lm"])?
     run_suite(cc, mut counts, "theme_linux_test", ["tests/theme_linux_test.c", "-lpthread"])?
+    run_suite(cc, mut counts, "thumb_budget_core_test", ["tests/thumb_budget_core_test.c", "-lm"])?
     run_suite(cc, mut counts, "watch_linux_test", ["tests/watch_linux_test.c", "-lpthread"])?
     run_suite_parts(cc, mut counts, "wayland_backdrop_linux_test", ["tests/wayland_backdrop_linux_test.c"], fl.wl_xcb, ["-lm"])?
     run_suite_parts(cc, mut counts, "wayland_repeat_linux_test",
@@ -496,6 +497,7 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
         ["-Ilibs/ui", "libs/ui/mac/metal_mac.m", "libs/ui/mac/a11y_mac.m", "tests/shell_mac_test.m"])?
     run_mac_suite(cc, mut counts, "snippets_mac_test", cc.cflags, ["Cocoa", "Carbon", "ApplicationServices"], ["tests/snippets_mac_test.m"])?
     run_mac_suite(cc, mut counts, "storage_dataless_mac_test", cc.cflags, ["Cocoa"], ["tests/storage_dataless_mac_test.m"])?
+    run_suite(cc, mut counts, "thumb_budget_core_test", ["tests/thumb_budget_core_test.c"])?
     run_mac_suite(cc, mut counts, "thumb_mac_test", cc.cflags,
         ["Cocoa", "ImageIO", "QuartzCore", "UniformTypeIdentifiers"], ["-Wl,-dead_strip", "tests/thumb_mac_test.m"])?
     run_mac_suite(cc, mut counts, "update_mac_test", cc.cflags,
@@ -597,6 +599,7 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
         ["-DPREVIEW_WIN_TEST_HOOKS", "tests/preview_win_test.c", "libs/switchblade_host/win/preview_win.c"],
         ["-lole32", "-lwindowscodecs", "-luuid", "-lgdi32", "-luser32", "-ldwmapi", "-lshell32", "-ladvapi32"])?
     run_win_core(cc, mut counts, "icons_win_core_test")?
+    run_win_core(cc, mut counts, "thumb_budget_core_test")?
     run_win_core(cc, mut counts, "update_win_core_test")?
     run_win_suite(cc, mut counts, "icons_win_test", "icons_win_test",
         ["-DICONS_WIN_TEST_HOOKS", "tests/icons_win_test.c", "libs/switchblade_host/win/icons_win.c", "libs/switchblade_host/mac/clip_blob_mem.c"],

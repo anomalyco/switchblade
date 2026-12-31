@@ -313,6 +313,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
                 (void)blood_ui_clear_external_texture(d->host, SWITCHBLADE_CAMERA_EXTERNAL_SLOT);
             }
             gui2_sys_quicklook_close();
+            switchblade_thumbs_release_previews(d->thumbs);
             if ([NSColorPanel sharedColorPanelExists] && [[NSColorPanel sharedColorPanel] isVisible]) {
                 [[NSColorPanel sharedColorPanel] orderOut:nil];
             }

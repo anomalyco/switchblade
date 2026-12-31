@@ -46,6 +46,9 @@ static _Atomic bool g_online = false;
 static _Atomic int g_requests = 0;
 static _Atomic uint32_t g_last_rgb = 0;
 static _Atomic int g_uploads = 0;
+static _Atomic int g_releases = 0;
+static _Atomic uint64_t g_last_w = 0;
+static _Atomic uint64_t g_last_h = 0;
 
 uint64_t switchblade_contacts_generation(void) { return 0; }
 NSData *switchblade_contact_thumbnail(uint64_t token) { (void)token; return nil; }
@@ -55,10 +58,14 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
 }
 uint64_t blood_ui_image_release(uint64_t host, uint64_t image) {
     (void)host; (void)image;
+    atomic_fetch_add(&g_releases, 1);
     return 1;
 }
 uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t len, uint64_t w, uint64_t h) {
-    (void)host; (void)len;
+    (void)host;
+    assert(len == w * h * 4u);
+    atomic_store(&g_last_w, w);
+    atomic_store(&g_last_h, h);
     const uint8_t *p = rgba + ((h / 2u) * w + (w / 2u)) * 4u;
     uint32_t rgb = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
     atomic_store(&g_last_rgb, rgb);
@@ -209,6 +216,122 @@ static void test_edited_file_refreshes(NSString *dir) {
     switchblade_thumbs_destroy(tc);
 }
 
+static void write_sized_image(NSString *path, size_t w, size_t h, int orientation) {
+    NSMutableData *raw = [NSMutableData dataWithLength:w * h * 4u];
+    memset(raw.mutableBytes, 0xFF, raw.length);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)raw);
+    CGBitmapInfo info = (CGBitmapInfo)kCGImageAlphaLast | (CGBitmapInfo)kCGBitmapByteOrder32Big;
+    CGImageRef cg = CGImageCreate(w, h, 8, 32, w * 4u, cs, info, prov, NULL, false, kCGRenderingIntentDefault);
+    assert(cg != NULL);
+    NSMutableData *out = [NSMutableData data];
+    CFStringRef uti = orientation > 0 ? CFSTR("public.tiff") : CFSTR("public.png");
+    CGImageDestinationRef dst = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)out, uti, 1, NULL);
+    assert(dst != NULL);
+    NSDictionary *props = orientation > 0
+        ? @{ (__bridge NSString *)kCGImagePropertyOrientation: @(orientation) }
+        : nil;
+    CGImageDestinationAddImage(dst, cg, (__bridge CFDictionaryRef)props);
+    assert(CGImageDestinationFinalize(dst));
+    CFRelease(dst);
+    CGImageRelease(cg);
+    CGDataProviderRelease(prov);
+    CGColorSpaceRelease(cs);
+    assert([out writeToFile:path atomically:YES]);
+}
+
+static uint64_t resolve_preview(SwitchbladeThumbCache *tc, const char *p, float scale) {
+    uint64_t h = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)p, strlen(p), 420 * 16, 220 * 16, 160, scale);
+    if (h == 0 && !tc->headless) {
+        wait_thumbs_idle(tc);
+        h = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)p, strlen(p), 420 * 16, 220 * 16, 160, scale);
+    }
+    assert((h & 0xFFFFFFFFuLL) != 0);
+    return h;
+}
+
+static bool handle_is(uint64_t h, uint64_t w, uint64_t hh) {
+    return ((h >> 32) & 0xFFFFu) == w && ((h >> 48) & 0xFFFFu) == hh;
+}
+
+static bool texture_is(uint64_t w, uint64_t h) {
+    return atomic_load(&g_last_w) == w && atomic_load(&g_last_h) == h;
+}
+
+static uint64_t cached_bytes(SwitchbladeThumbCache *tc) {
+    return sb_tcache_used_bytes(&tc->slots[0].use, sizeof(ThumbSlot), THUMB_SLOT_CAP);
+}
+
+static void test_preview_sizing_and_hide(NSString *dir) {
+    setenv("SWITCHBLADE_DEMO", "1", 1);
+    NSString *png = [dir stringByAppendingPathComponent:@"wide.png"];
+    write_sized_image(png, 1600, 800, 0);
+    const char *p = png.fileSystemRepresentation;
+
+    // The handle keeps the 1536 px logical size; the texture holds the 400x200 pt drawn size.
+    SwitchbladeThumbCache *tc = switchblade_thumbs_create(1, false);
+    assert(tc != NULL);
+    uint64_t h = resolve_preview(tc, p, 2.0f);
+    assert(handle_is(h, 1536, 768) && texture_is(800, 400));
+    assert(resolve_preview(tc, p, 2.0f) == h);
+    assert(handle_is(resolve_preview(tc, p, 1.0f), 1536, 768) && texture_is(400, 200));
+
+    // Corners stay rounded at the same on-screen radius (10 pt = 10 px at 1x).
+    uint16_t ow = 0, oh = 0;
+    uint8_t *rgba = decode_thumb_straight_rgba(SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)p, strlen(p), 420, 220, 160, 1.0f, &ow, &oh);
+    assert(rgba != NULL && ow == 400 && oh == 200);
+    assert(rgba[3] == 0u && rgba[(12u * 400u + 12u) * 4u + 3u] == 255u);
+    free(rgba);
+
+    // Hiding drops previews, including queued ones, and keeps row thumbnails.
+    uint64_t mini = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)p, strlen(p), 320, 320, 0, 2.0f);
+    assert(mini == 0);
+    wait_thumbs_idle(tc);
+    mini = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)p, strlen(p), 320, 320, 0, 2.0f);
+    assert(handle_is(mini, 64, 64));
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)p, strlen(p), 420 * 16, 220 * 16, 160, 1.5f) == 0);
+    atomic_store(&g_releases, 0);
+    switchblade_thumbs_release_previews(tc);
+    assert(atomic_load(&g_releases) == 2);
+    wait_thumbs_idle(tc);
+    assert(cached_bytes(tc) == 64u * 64u * 4u);
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)p, strlen(p), 320, 320, 0, 2.0f) == mini);
+    assert(handle_is(resolve_preview(tc, p, 2.0f), 1536, 768) && texture_is(800, 400));
+    switchblade_thumbs_destroy(tc);
+
+    // Headless decodes synchronously, reports the same sizes and ignores hide.
+    tc = switchblade_thumbs_create(1, true);
+    assert(tc != NULL);
+    h = resolve_preview(tc, p, 2.0f);
+    assert(handle_is(h, 1536, 768) && texture_is(800, 400));
+    switchblade_thumbs_release_previews(tc);
+    assert(cached_bytes(tc) == 800u * 400u * 4u);
+
+    // EXIF orientation 6 rotates before sizing.
+    NSString *jpg = [dir stringByAppendingPathComponent:@"rotated.tiff"];
+    write_sized_image(jpg, 1200, 600, 6);
+    assert(handle_is(resolve_preview(tc, jpg.fileSystemRepresentation, 2.0f), 600, 1200) && texture_is(200, 400));
+    switchblade_thumbs_destroy(tc);
+}
+
+static void test_byte_budget(void) {
+    setenv("SWITCHBLADE_DEMO", "1", 1);
+    SwitchbladeThumbCache *tc = switchblade_thumbs_create(1, false);
+    assert(tc != NULL);
+    uint8_t *px = calloc(1536u * 1536u, 4u); // 9 MiB
+    assert(px != NULL);
+    ThumbDims d = { .w = 1536, .h = 1536, .logical_w = 1536, .logical_h = 1536 };
+    atomic_store(&g_releases, 0);
+    assert(upload_into_cache(tc, 1, 1, 0, d, px) == 1u);
+    assert(upload_into_cache(tc, 2, 2, 0, d, px) == 2u);
+    tc->slots[0].use.lru = ++tc->lru_clock;
+    assert(upload_into_cache(tc, 3, 3, 0, d, px) == 2u);
+    assert(atomic_load(&g_releases) == 1 && tc->slots[0].key == 1 && tc->slots[1].key == 3);
+    assert(cached_bytes(tc) <= SB_TCACHE_BUDGET_BYTES);
+    free(px);
+    switchblade_thumbs_destroy(tc);
+}
+
 int main(void) {
     @autoreleasepool {
         char tmpl[] = "/private/tmp/sb_thumb_mac_test.XXXXXX";
@@ -217,6 +340,8 @@ int main(void) {
         NSString *dir = @(base);
         test_favicon_retry(dir);
         test_edited_file_refreshes(dir);
+        test_preview_sizing_and_hide(dir);
+        test_byte_budget();
         {
             NSString *cloud = [dir stringByAppendingPathComponent:@"cloud.png"];
             write_solid_png(cloud, 10, 20, 30, YES);

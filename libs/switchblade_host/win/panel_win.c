@@ -26,6 +26,7 @@ extern void switchblade_win_capture_target(HWND panel);
 extern uint64_t switchblade_win_camera_sync(uint64_t host);
 extern void switchblade_win_camera_shutdown(uint64_t host);
 extern void switchblade_win_preview_close(void);
+extern void switchblade_win_thumbs_release_previews(void);
 extern void switchblade_win_preview_destroy(void);
 extern void switchblade_win_preview_set_panel(void *panel);
 
@@ -475,6 +476,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             switchblade_win_tray_note_panel_visible(false, from_blur);
             switchblade_win_preview_close();
             switchblade_win_camera_shutdown(host);
+            if (hwnd) switchblade_win_thumbs_release_previews();
             HWND cur_fg = GetForegroundWindow();
             SbPanelRestoreState restore = {
                 .suppressed = (suppressed != 0),
