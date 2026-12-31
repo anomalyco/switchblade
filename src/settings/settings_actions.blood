@@ -238,6 +238,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.RecordCalcHistory => app_toggle_record_calc_history(mut st, host, now_ns)
         SettingRow.DefaultCurrency => app_open_currency_page(mut st)
         SettingRow.ExtensionsFolder => app_open_extensions_folder(mut st, host, now_ns)
+        SettingRow.OpenCodeEnabled => app_toggle_opencode_enabled(mut st, host, now_ns)
         SettingRow.OpenCodeUrl => app_open_oc_url_page(mut st)
         SettingRow.OpenCodePassword => app_open_oc_password_page(mut st)
         SettingRow.OpenCodeCliHint => app_activate_opencode_cli_hint(mut st, host, now_ns)

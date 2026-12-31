@@ -6,6 +6,7 @@ priv const OC_SESSIONS_COOLDOWN_NS: u64 = 3_000_000_000
 
 /// Throttled (>= 3 s cooldown) background OpenCode session list refresh.
 priv fn app_oc_refresh_sessions(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
+    if !app_oc_can_send(st) { return () }
     if st.live.oc_sessions_fetched_ns == 0 || now_ns >= st.live.oc_sessions_fetched_ns + OC_SESSIONS_COOLDOWN_NS {
         if app_oc_list_sessions(mut st, host) {
             st.live.oc_sessions_fetched_ns = now_ns
@@ -74,6 +75,7 @@ priv fn app_activate_oc_widget(
     host: HostHandle,
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
+    if !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns); return () }
     if st.chat.turns.len() == 0 && !ChatState.is_live(st.chat) && !ChatState.is_adopted(st.chat) {
         if oc_primary_active_session(st.live.oc_sessions) is .Some(s) {
             app_adopt_oc_session(mut st, mut vs, host, s.id, s.title, s.dir_name, s.status.code(), now_ns)
@@ -127,6 +129,7 @@ pub struct RootTabOptions {
     pub sel_is_create_event_cmd: bool = false
     pub sel_is_dict_cmd: bool = false
     pub sel_is_inspectable: bool = false
+    pub opencode_enabled: bool = true
 }
 
 /// True when the query opens with `?`, the direct-Ask override.
@@ -149,7 +152,7 @@ priv fn chat_root_tab_target(query: str, options: RootTabOptions) -> RootTabTarg
         if options.sel_has_path_completion { RootTabTarget.PathComplete } else { RootTabTarget.None }
     } else if options.has_active_create_event {
         if query.len() > 0 { RootTabTarget.CreateEventEdit } else { RootTabTarget.CreateEventExit }
-    } else if chat_has_ask_prefix(query) {
+    } else if options.opencode_enabled && chat_has_ask_prefix(query) {
         if chat_strip_ask_prefix(query).len() > 0 { RootTabTarget.AskSubmit } else { RootTabTarget.AskStage }
     } else if options.has_active_ql {
         if trimmed_len > 0 && options.has_rows { RootTabTarget.QuicklinkSubmit } else { RootTabTarget.QuicklinkExit }
@@ -175,7 +178,7 @@ priv fn chat_root_tab_target(query: str, options: RootTabOptions) -> RootTabTarg
         RootTabTarget.PluginComplete
     } else if options.sel_has_path_completion {
         RootTabTarget.PathComplete
-    } else if options.is_path_query {
+    } else if options.is_path_query || !options.opencode_enabled {
         RootTabTarget.None
     } else if trimmed_len > 0 {
         RootTabTarget.AskSubmit
@@ -242,6 +245,7 @@ priv fn app_root_tab_target(st: LauncherState) -> RootTabTarget {
             sel_is_create_event_cmd,
             sel_is_dict_cmd,
             sel_is_inspectable,
+            opencode_enabled: st.overrides.opencode_enabled,
         },
     )
 }
@@ -293,6 +297,7 @@ priv fn app_chat_dispatch_ask(mut st: LauncherState, host: HostHandle, sid: str,
 }
 
 priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, now_ns: u64) needs { Http, Store } {
+    if !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns); return () }
     let trimmed: str = std.text.trim(prompt)
     if trimmed.len() > 0 || st.chat.attachments.len() > 0 {
         if app_ai_result_open(st) { app_ai_continue_in_chat(mut st, host, now_ns) }
@@ -341,6 +346,7 @@ priv fn app_chat_stop(mut st: LauncherState, host: HostHandle, now_ns: u64) need
 }
 
 priv fn app_chat_retry(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
+    if !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns); return () }
     if ChatState.retry_last_turn(mut st.chat, now_ns) is .Some(prompt) {
         ChatState.follow_at(mut st.chat, chat_viewport_h(st.chat), now_ns, !st.headless && !st.panel.reduced_motion)
         let sid = ChatState.session_id(st.chat)
@@ -465,7 +471,7 @@ priv fn app_chat_graduate(mut st: LauncherState, host: HostHandle) needs { AppSe
 
 /// Primary Return action on an empty Chat when OpenCode needs setup or isn't running.
 priv fn app_chat_setup_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
-    if st.chat.turns.len() > 0 || ChatState.is_adopted(st.chat) { return false }
+    if !st.overrides.opencode_enabled || st.chat.turns.len() > 0 || ChatState.is_adopted(st.chat) { return false }
     match st.chat.server.conn {
         OcConnState.OfflineInstalled => {
             st.live.http.oc_pending_start = true
@@ -565,7 +571,7 @@ priv fn app_interrupt_oc_session(mut st: LauncherState, host: HostHandle, sid: s
         app_finish_oc_interrupt(mut st, sid, label, now_ns)
         return ()
     }
-    let sent = if host.raw == 0 {
+    let sent = if host.raw == 0 || !app_oc_can_send(st) {
         false
     } else {
         let env = app_oc_env_for(st)
@@ -619,6 +625,7 @@ priv fn app_chat_has_draft(st: LauncherState) -> bool {
 }
 
 priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, Store } {
+    if !st.overrides.opencode_enabled { return () }
     let visibly_open: bool = st.visible && (st.mode is ViewMode.Chat)
     let idle_since: u64 = if app_chat_has_draft(st) && st.panel.last_hidden_ns > st.chat.last_activity_ns {
         st.panel.last_hidden_ns

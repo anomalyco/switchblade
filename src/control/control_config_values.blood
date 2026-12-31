@@ -404,6 +404,7 @@ priv fn config_set_on_overrides_with_sys(mut ov: OverrideStore, idx: u64, val: s
         ConfigKey.ClipIgnoredApps => cfg_set_ignored_apps(mut ov, val)?
         ConfigKey.ClipIgnoredPatterns => cfg_set_ignored_patterns(mut ov, val)?
         ConfigKey.ExtensionsDisabled => cfg_set_extensions_disabled(mut ov, val)?
+        ConfigKey.OpenCodeEnabled => ov.opencode_enabled = cfg_parse_bool(key, val)?
         ConfigKey.OpenCodeUrl => {
             let raw = std.text.trim(json_as_str(val) ?? return .Err("invalid value for opencode.url: expected a URL string"))
             if raw.len() == 0 {
@@ -498,6 +499,7 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         }
         ConfigKey.ClipIgnoredPatterns => ov.ignored_patterns = []
         ConfigKey.ExtensionsDisabled => ov.ext_off = []
+        ConfigKey.OpenCodeEnabled => ov.opencode_enabled = true
         ConfigKey.OpenCodeUrl => ov.opencode_url = ""
         ConfigKey.OpenCodeAiModel => ov.ai_model = ""
         ConfigKey.LabsExpandMotion => { ov.labs_expand_spring = false; ov.labs_expand_spring_set = false }

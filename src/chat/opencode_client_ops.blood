@@ -361,7 +361,11 @@ priv fn oc_net_shutdown(mut s: OcNetState) -> Vec<OcEffect> {
     s.sse_wanted = false
     s.sse_op_id = 0
     s.sse_connected = false
+    s.sse_retried_401 = false
+    s.sse_backoff_ms = 0
     s.sse_retry_at_ns = 0
+    s.sse_wait_deadline_ns = 0
+    s.generate_seq = 0
     s.probe_inflight = false
     s.models_inflight = false
     s.default_model_inflight = false

@@ -194,6 +194,7 @@ priv fn res_build_empty_suggestions(
     let has_sug_state = usage.stats.len() > 0 || overrides.pins.len() > 0
     if has_sug_state {
         for i: u64 in 0..cmds.len() {
+            if !overrides.opencode_enabled && cmd_is_opencode(cmds[i].action) { continue }
             if res_suggestion_receipt(out, usage, overrides, cmds[i].slug, ctx) is .Some(rc) {
                 res_insert_ranked(mut out, row_from_cmd_rc(cmds, CmdId { raw: i.to_u32() }, rc.stratum == 6, rc), ctx.limit)
             }
@@ -465,7 +466,7 @@ priv fn build_root_rows_borrowed(
         }
         for i: u64 in 0..cmds.len() {
             let c = cmds[i]
-            if OverrideStore.is_hidden(overrides, c.slug) { continue }
+            if OverrideStore.is_hidden(overrides, c.slug) || (!overrides.opencode_enabled && cmd_is_opencode(c.action)) { continue }
             let alias_tier = OverrideStore.alias_match_tier(overrides, c.slug, q_low)
             let mr = res_score_titled_keywords(c.title, c.title_lower, c.ws_mask, c.kws_lower, c.kws_ws, terms)
             if alias_tier > 0 || mr.lexical_cb >= min_lex {
@@ -513,7 +514,7 @@ priv fn build_root_rows_borrowed(
                 }
             }
         }
-        catalog_hits = catalog_hits + rank_root_oc_sessions(mut pinned_inline, mut ranked, oc_sessions, usage, query, q_low, terms, min_lex, ctx)
+        if overrides.opencode_enabled { catalog_hits = catalog_hits + rank_root_oc_sessions(mut pinned_inline, mut ranked, oc_sessions, usage, query, q_low, terms, min_lex, ctx) }
         catalog_hits = catalog_hits + rank_root_snippets(mut ranked, snippets, usage, overrides, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_scripts(mut ranked, scripts, usage, overrides, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_extensions(mut ranked, exts, usage, overrides, q_low, terms, min_lex, ctx)
@@ -543,7 +544,7 @@ priv fn build_root_rows_borrowed(
         }
         for i: u64 in 0..cmds.len() {
             let c = cmds[i]
-            if OverrideStore.is_hidden(overrides, c.slug) { continue }
+            if OverrideStore.is_hidden(overrides, c.slug) || (!overrides.opencode_enabled && cmd_is_opencode(c.action)) { continue }
             let already = for r in typo_rows { if r.uri_key == c.slug { break true } } else { false }
             if already { continue }
             let tm = match_typo_osa1(c.title_lower, q_low)
@@ -625,7 +626,7 @@ priv fn build_root_rows_borrowed(
         if typed_url is .Some(tu) {
             if !tu.explicit_scheme { out.push(typed_url_row(tu)) }
         }
-        for fb in fallback_rows(quicklinks, cmds, OverrideStore.fallback_keys(overrides), query) {
+        for fb in fallback_rows_for(quicklinks, cmds, overrides, query) {
             let dup = fb.kind is DisplayRowKind.Quicklink && res_has_u32(emitted_qls, fb.quicklink_id.raw)
             if !dup && out.len() < limit { out.push(fb.clone()) }
         }

@@ -704,7 +704,7 @@ pub fn app_dispatch_deep_link(
                     st.dirty = true
                 }
             }
-            app_deep_link_apply_query(mut st, mut vs, host, query, now_ns)
+            if st.mode == mode { app_deep_link_apply_query(mut st, mut vs, host, query, now_ns) }
             LauncherViewState.settle_motion(mut vs)
             .Ok(DeepLinkOutcome.Opened)
         }
