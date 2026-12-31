@@ -748,6 +748,38 @@ static void test_recorder_deactivate_focus_and_guards(void) {
     assert(!sb_win_recorder_has_pending(&st));
 }
 
+static void test_win_alt_hotkey_mask(void) {
+    const uint32_t alt = UI_WIN_HK_MOD_ALT, ctrl = UI_WIN_HK_MOD_CONTROL;
+    const uint32_t shift = UI_WIN_HK_MOD_SHIFT, win = UI_WIN_HK_MOD_WIN, norep = 0x4000u;
+    assert(UI_WIN_MASK_VK == 0xE8u && UI_WIN_VK_NONAME == 0xFCu && UI_WIN_INJECT_TAG == 0x5342484Bu);
+    assert(ui_win_is_mask_vk(UI_WIN_MASK_VK) && ui_win_is_mask_vk(UI_WIN_VK_NONAME));
+    assert(!ui_win_is_mask_vk(0u) && !ui_win_is_mask_vk(SB_WIN_VK_MENU) && !ui_win_is_mask_vk(' '));
+    assert(!ui_win_is_mask_vk(0xE7u) && !ui_win_is_mask_vk(0xE9u) && !ui_win_is_mask_vk(0xFFu));
+    const uint32_t mask[] = { alt, alt | shift, alt | norep, alt | shift | norep };
+    for (size_t i = 0; i < sizeof(mask) / sizeof(mask[0]); i++)
+        assert(ui_win_should_mask_alt_hotkey(mask[i], true, false, false, false));
+    const uint32_t skip[] = { 0u, ctrl, shift, win, ctrl | shift, win | shift, alt | ctrl,
+                              alt | win, alt | ctrl | shift, alt | win | shift, alt | ctrl | win };
+    for (size_t i = 0; i < sizeof(skip) / sizeof(skip[0]); i++)
+        assert(!ui_win_should_mask_alt_hotkey(skip[i], true, false, false, false));
+    assert(!ui_win_should_mask_alt_hotkey(alt, false, false, false, false));
+    assert(!ui_win_should_mask_alt_hotkey(alt, true, true, false, false));
+    assert(!ui_win_should_mask_alt_hotkey(alt, true, false, true, false));
+    assert(!ui_win_should_mask_alt_hotkey(alt, true, false, false, true));
+    assert(!ui_win_should_mask_alt_hotkey(alt | shift, false, false, false, false));
+    // Hook state machines ignore injected 0xE8 (never swallow, never trigger, cancel bare Alt tap).
+    assert(sb_win_vk_mod_bit(UI_WIN_MASK_VK) == 0u);
+    SbCopilotState cs = { .f23_down = true };
+    SbCopilotAction ca = sb_copilot_step(&cs, true, (SbCopilotEvent){ .vk = UI_WIN_MASK_VK, .down = true, .injected = true });
+    assert(!ca.swallow && !ca.send_mask && !ca.toggle && cs.f23_down);
+    SbWinRecorderState rs = { .lwin_down = true };
+    assert_rec_pass(sb_win_recorder_step(&rs, true, (SbWinRecorderEvent){ .vk = UI_WIN_MASK_VK, .down = true, .focused = true, .injected = true }));
+    assert(sb_win_recorder_win_held(&rs));
+    SbDoubleTapState ds = { .phase = SB_DT_FIRST_DOWN, .down_ms = 10u };
+    assert(!sb_win_double_tap_step(&ds, SB_WIN_MOD_ALT, (SbWinDoubleTapEvent){ .vk = UI_WIN_MASK_VK, .down = true, .injected = true, .now_ms = 20u }));
+    assert(ds.phase == SB_DT_WAIT_RELEASE);
+}
+
 int main(void) {
     test_sentinel_and_hook_wanted();
     test_copilot_press_repeat_release();
@@ -758,6 +790,7 @@ int main(void) {
     test_win_double_tap_step();
     test_double_tap_map_and_bank();
     test_win_shortcut_scalar();
+    test_win_alt_hotkey_mask();
     test_recorder_bare_win_and_chords();
     test_recorder_deactivate_focus_and_guards();
     printf("keys_win_core_test: ok\n");

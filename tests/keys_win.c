@@ -139,6 +139,8 @@ int main(void) {
     reset_sent();
     assert(!press(VK_CAPITAL, WM_KEYDOWN, LLKHF_INJECTED) && held == 0 && sent_n == 0);
     assert(!press_ex(VK_CAPITAL, WM_KEYDOWN, 0, SB_HK_INJECT_TAG) && held == 0 && sent_n == 0);
+    assert(!press_ex(UI_WIN_MASK_VK, WM_SYSKEYDOWN, LLKHF_ALTDOWN, SB_HK_INJECT_TAG) && held == 0 && sent_n == 0);
+    assert(!press_ex(UI_WIN_MASK_VK, WM_SYSKEYUP, LLKHF_ALTDOWN | LLKHF_INJECTED, SB_HK_INJECT_TAG) && held == 0 && sent_n == 0);
 
     // 2. Quick tap defers modifier injection: zero Ctrl+Alt+Win(+Shift) emitted (no Office key).
     for (uint32_t shift = 0; shift <= 1; shift++) {

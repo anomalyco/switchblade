@@ -27,6 +27,7 @@
 #include <string.h>
 
 #include "keys_win_core.h"
+#include "../../ui/win/shortcut_win_core.h"
 #include "switchblade_abi.h"
 
 _Static_assert(SB_WIN_VK_SHIFT == VK_SHIFT && SB_WIN_VK_CONTROL == VK_CONTROL
@@ -66,9 +67,9 @@ extern uint64_t blood_win_post_recorder_key(uint64_t host, uint32_t vk, uint32_t
 #define SB_HK_MOD_WIN 4u
 #define SB_HK_MOD_SHIFT 8u
 
-// Unassigned virtual key used to suppress bare Alt menu-bar and bare Win Start-menu activation.
-#define SB_HK_MASK_VK 0xE8u
-#define SB_HK_INJECT_TAG ((ULONG_PTR)0x5342484Bu)
+// Unassigned virtual key and injection tag shared with shell_win.c's WM_HOTKEY Alt mask.
+#define SB_HK_MASK_VK UI_WIN_MASK_VK
+#define SB_HK_INJECT_TAG ((ULONG_PTR)UI_WIN_INJECT_TAG)
 
 static SRWLOCK g_hk_lock = SRWLOCK_INIT;
 static SRWLOCK g_hk_lifecycle = SRWLOCK_INIT;

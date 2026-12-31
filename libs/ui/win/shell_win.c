@@ -1136,6 +1136,40 @@ static_assert(VK_OEM_1 == UI_WIN_VK_OEM_1 && VK_OEM_PLUS == UI_WIN_VK_OEM_PLUS
               && VK_OEM_5 == UI_WIN_VK_OEM_5 && VK_OEM_6 == UI_WIN_VK_OEM_6
               && VK_OEM_7 == UI_WIN_VK_OEM_7,
               "Win32 VK_OEM_* values must match shortcut_win_core.h");
+static_assert(MOD_ALT == UI_WIN_HK_MOD_ALT && MOD_CONTROL == UI_WIN_HK_MOD_CONTROL
+              && MOD_SHIFT == UI_WIN_HK_MOD_SHIFT && MOD_WIN == UI_WIN_HK_MOD_WIN
+              && VK_NONAME == UI_WIN_VK_NONAME,
+              "Win32 MOD_* and VK_NONAME values must match shortcut_win_core.h");
+
+// Inject the unassigned 0xE8 mask key (down + up) into the still-focused external window's input
+// queue while Alt is held, before queueing UI_EV_HOTKEY or switching foreground. RegisterHotKey
+// swallows the chord's non-modifier key, so without an intervening key-down/up the foreground app
+// (e.g. Chromium, Firefox, or DefWindowProc) treats the later Alt release as a bare Alt tap.
+static void win_maybe_mask_alt_hotkey(const WinShell *s, HWND hwnd, uint32_t win_mods) {
+    if (!s || s->headless || (win_mods & MOD_ALT) == 0u) return;
+    bool alt_down = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    HWND fg = GetForegroundWindow();
+    bool fg_is_self = (fg == NULL || fg == hwnd);
+    if (!fg_is_self) {
+        DWORD fg_pid = 0u;
+        if (GetWindowThreadProcessId(fg, &fg_pid) != 0u && fg_pid == GetCurrentProcessId()) {
+            fg_is_self = true;
+        }
+    }
+    if (!ui_win_should_mask_alt_hotkey(win_mods, alt_down, s->headless, fg_is_self, s->recorder_active)) {
+        return;
+    }
+    INPUT in[2];
+    memset(in, 0, sizeof(in));
+    in[0].type = INPUT_KEYBOARD;
+    in[0].ki.wVk = (WORD)UI_WIN_MASK_VK;
+    in[0].ki.dwExtraInfo = (ULONG_PTR)UI_WIN_INJECT_TAG;
+    in[1].type = INPUT_KEYBOARD;
+    in[1].ki.wVk = (WORD)UI_WIN_MASK_VK;
+    in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    in[1].ki.dwExtraInfo = (ULONG_PTR)UI_WIN_INJECT_TAG;
+    (void)SendInput(2u, in, (int)sizeof(INPUT));
+}
 
 static int32_t win_vk_base_scalar(uint32_t vk) {
     if (vk >= 'A' && vk <= 'Z') return (int32_t)(vk + 32u);
@@ -2218,8 +2252,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
         case WM_APP_RECORDER_KEY: {
             if (!s->recorder_active || s->hidden) return 0;
-            uint64_t ts = mono_ns();
             uint32_t vk = (uint32_t)(wp & 0xFFu);
+            if (ui_win_is_mask_vk(vk)) return 0;
+            uint64_t ts = mono_ns();
             uint32_t mods = (uint32_t)((wp >> 8) & (UI_MOD_CMD | UI_MOD_SHIFT | UI_MOD_OPT | UI_MOD_CTRL));
             bool is_up = (((uintptr_t)lp >> 31) & 1u) != 0u;
             int32_t sc = win_lparam_scancode(lp);
@@ -2888,8 +2923,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
-            uint64_t ts = mono_ns();
             uint32_t vk = (uint32_t)wp;
+            if (ui_win_is_mask_vk(vk)) return 0;
+            uint64_t ts = mono_ns();
             uint32_t mods = win_shell_mods(s);
             maybe_push_mods(s, mods, ts);
             bool altgr = !(s->recorder_active && s->recorder_win_held) && win_is_altgr_vk(vk, lp);
@@ -2967,8 +3003,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
         case WM_KEYUP:
         case WM_SYSKEYUP: {
-            uint64_t ts = mono_ns();
             uint32_t vk = (uint32_t)wp;
+            if (ui_win_is_mask_vk(vk)) return 0;
+            uint64_t ts = mono_ns();
             uint32_t mods = win_shell_mods(s);
             int32_t sc = win_lparam_scancode(lp);
             maybe_push_mods(s, mods, ts);
@@ -3042,6 +3079,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         }
 
         case WM_HOTKEY:
+            win_maybe_mask_alt_hotkey(s, hwnd, (uint32_t)LOWORD(lp));
             (void)push_event_shell(s, (HostEvent){
                 .kind = UI_EV_HOTKEY,
                 .a = (int32_t)wp,
