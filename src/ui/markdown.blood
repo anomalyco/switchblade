@@ -79,8 +79,16 @@ priv fn md_lead_indent(line: str) -> (u64, u64) {
     (col, i)
 }
 
+/// First ASCII-whitespace-delimited word of a fenced code block's info string (CommonMark 4.5).
+priv fn md_fence_lang(info: str) -> str {
+    let t = std.text.trim(info)
+    let end: u64 = 0
+    while end < t.len() && !std.text.is_ascii_space(t.byte(end)) { end += 1 }
+    t[0..end].clone()
+}
+
 /// Opening code fence on `line` (3+ backticks or tildes). Per CommonMark, a backtick fence's info
-/// string cannot contain backticks.
+/// string cannot contain backticks, and its first word names the language.
 priv fn md_fence_open(line: str) -> Option<(MdFence, str)> {
     let (indent, at) = md_lead_indent(line)
     if at >= line.len() { return .None }
@@ -88,9 +96,9 @@ priv fn md_fence_open(line: str) -> Option<(MdFence, str)> {
     if ch != '`' && ch != '~' { return .None }
     let len = md_count_run(line, at, ch)
     if len < 3 { return .None }
-    let lang = std.text.trim(line[(at + len)..line.len()])
-    if ch == '`' && lang.contains("`") { return .None }
-    .Some((MdFence { ch, len, indent }, lang))
+    let info = std.text.trim(line[(at + len)..line.len()])
+    if ch == '`' && info.contains("`") { return .None }
+    .Some((MdFence { ch, len, indent }, md_fence_lang(info)))
 }
 
 /// True when `line` closes `open`: same fence byte, at least as long, indented at most 3 columns
