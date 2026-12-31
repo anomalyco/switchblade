@@ -1621,8 +1621,12 @@ miss:;
     CGContextSetAllowsAntialiasing(ctx, true);
     CGContextSetShouldAntialias(ctx, true);
     CGContextSetAllowsFontSmoothing(ctx, false);
-    CGContextSetShouldSubpixelPositionFonts(ctx, true);
+    // The atlas keys 4 explicit quarter-pixel bins (sub_off); disable CoreGraphics' own subpixel
+    // quantization so it does not collapse distinct bins at 2x and fractional Retina scales.
     CGContextSetAllowsFontSubpixelPositioning(ctx, true);
+    CGContextSetShouldSubpixelPositionFonts(ctx, true);
+    CGContextSetAllowsFontSubpixelQuantization(ctx, false);
+    CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
     CGContextSetGrayFillColor(ctx, 1.0, 1.0);
     // The persistent bitmap can be taller than this glyph. Translate the glyph into its top
     // gh rows so packed rows match the old per-glyph context bit-for-bit.
@@ -1749,11 +1753,21 @@ static bool emit_ct_line_glyphs(
             float gx_px = (origin_x_pt + (float)pbuf[j].x) * sc;
             float gy_px = (baseline_y_pt - (float)pbuf[j].y) * sc;
             if (!isfinite(gx_px) || !isfinite(gy_px)) continue;
-            float floor_x = floorf(gx_px);
-            uint8_t subbin = (uint8_t)floorf((gx_px - floor_x) * 4.0f) & 3u;
+            float floor_x;
+            uint8_t subbin;
             if (single_bin) {
-                subbin = 0;
                 floor_x = roundf(gx_px); // Integer placement matches the unshifted raster.
+                subbin = 0u;
+            } else {
+                // Round the [0, 1] fractional offset to the nearest quarter pixel (ties toward +inf
+                // for translation invariance) without multiplying huge finite gx_px by 4.
+                floor_x = floorf(gx_px);
+                uint32_t q = (uint32_t)floorf((gx_px - floor_x) * 4.0f + 0.5f);
+                if (q >= 4u) {
+                    floor_x += 1.0f;
+                    q = 0u;
+                }
+                subbin = (uint8_t)q;
             }
             const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, gbuf[j], subbin, invert_color);
             if (!e || e->w == 0 || e->h == 0) continue;

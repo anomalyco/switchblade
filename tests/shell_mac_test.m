@@ -4,6 +4,7 @@
 //   - #1385: Control chords reach the IME while composing, and the app when not composing
 //   - #1386: color emoji glyphs in text runs preserve luminance polarity in light appearance
 //   - #1515: 1:1 glyph projection on rounded drawable sizes and UV clamping against gutter bleed
+//   - subpixel glyph atlas: 4 distinct bins at 2.0x/2.6x and nearest-quarter-pixel rounding with carry
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
@@ -547,6 +548,79 @@ static void test_glyph_target_px_and_gutter_clamp(void) {
     free(dirty_px);
     free(hollow_px);
 }
+static double render_subpx_glyph(UiMetal *m, float x_pt, float shift_pt, float loose,
+                                 uint32_t pw, uint32_t ph, uint8_t *out, double *out_mass) {
+    size_t nb = (size_t)pw * ph * 4u;
+    TextRun tr = { .rect = { x_pt, 4.0f, 24.0f, 24.0f }, .byte_len = 1u, .size_milli = 14u * 16u,
+                   .rgba = { 255u, 255u, 255u, 255u }, .shift = { shift_pt, 0.0f }, .loose = loose };
+    assert(ui_metal_render_frame(m, NULL, 0, NULL, 0, NULL, 0, &tr, 1, (const uint8_t *)"n", 1u,
+                                 NULL, 0, NULL, 0, NULL, 0, false, 0.0f, UI_METAL_OFFSCREEN) != 0);
+    assert(ui_metal_read_pixels(m, out, nb) == nb);
+    double sx = 0.0, sw = 0.0;
+    for (uint32_t y = 0; y < ph; y++) {
+        for (uint32_t x = 0; x < pw; x++) {
+            uint8_t r = out[((size_t)y * pw + x) * 4u + 2u];
+            if (r > 0u) { sx += (double)x * r; sw += r; }
+        }
+    }
+    if (out_mass) *out_mass = sw;
+    return sw > 0.0 ? sx / sw : -1.0;
+}
+
+static void test_glyph_subpixel_bins_and_rounding(void) {
+    const uint32_t W = 40u, H = 32u;
+    const float scales[2] = { 2.0f, 2.6f };
+    for (int s = 0; s < 2; s++) {
+        float sc = scales[s];
+        uint32_t pw = (uint32_t)llround((double)W * sc), ph = (uint32_t)llround((double)H * sc);
+        size_t nb = (size_t)pw * ph * 4u;
+        UiMetal *m = ui_metal_create(NULL, W, H, sc, true);
+        assert(m);
+        uint8_t *bins[5] = { 0 };
+        double cx[5] = { 0 }, mass[5] = { 0 };
+        for (int b = 0; b < 5; b++) {
+            bins[b] = malloc(nb);
+            assert(bins[b]);
+            float x_pt = (16.0f + 0.25f * (float)b + (s == 0 ? 0.0f : 0.01f)) / sc;
+            cx[b] = render_subpx_glyph(m, x_pt, 0.0f, 0.0f, pw, ph, bins[b], &mass[b]);
+            assert(mass[b] > 0.0 && fabs(mass[b] - mass[0]) < 0.15 * mass[0]);
+        }
+        int distinct = 0;
+        for (int i = 0; i < 4; i++)
+            for (int j = i + 1; j < 4; j++)
+                if (memcmp(bins[i], bins[j], nb) != 0) distinct++;
+        assert(distinct == 6);
+        for (int b = 0; b < 4; b++) assert(cx[b + 1] > cx[b] + 0.05);
+        assert(cx[3] - cx[0] > 0.50 && cx[3] - cx[0] < 0.95);
+        for (uint32_t y = 0; y < ph; y++) // 17.0 px equals 16.0 px shifted right by 1 px
+            assert(memcmp(bins[0] + (size_t)y * pw * 4u, bins[4] + ((size_t)y * pw + 1u) * 4u,
+                          (size_t)(pw - 1u) * 4u) == 0);
+        if (s == 0) {
+            uint8_t *got = malloc(nb);
+            assert(got);
+            const struct { float x, sh; int want; } cases[] = {
+                { 8.025f, 0.0f, 0 }, { 8.0625f, 0.0f, 1 }, { 8.10f, 0.0f, 1 },
+                { 8.43f, 0.0f, 3 },  { 8.4375f, 0.0f, 4 }, { 8.45f, 0.0f, 4 },
+                { -0.05f, 8.0f, 0 }, { -1e-20f, 8.0f, 0 }, { -0.10f, 8.5f, 3 },
+            };
+            for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+                (void)render_subpx_glyph(m, cases[i].x, cases[i].sh, 0.0f, pw, ph, got, NULL);
+                assert(memcmp(got, bins[cases[i].want], nb) == 0);
+            }
+            double lcx = render_subpx_glyph(m, 8.45f, 0.0f, 1.0f, pw, ph, got, NULL);
+            assert(fabs((lcx - cx[4]) - (-0.10)) < 0.08);
+            double hm = 1.0;
+            (void)render_subpx_glyph(m, 1e38f, 0.0f, 0.0f, pw, ph, got, &hm);
+            assert(hm == 0.0);
+            (void)render_subpx_glyph(m, -1e38f, 0.0f, 0.0f, pw, ph, got, &hm);
+            assert(hm == 0.0);
+            free(got);
+        }
+        for (int b = 0; b < 5; b++) free(bins[b]);
+        ui_metal_destroy(m);
+    }
+}
+
 static void test_panel_resizable_bounds_and_edges(void) {
     NSRect vf = NSMakeRect(0, 25, 1440, 875);
     NSSize mn = NSZeroSize, mx = NSZeroSize;
@@ -715,6 +789,7 @@ int main(void) {
         test_ime_ctrl_while_composing();
         test_emoji_text_polarity();
         test_glyph_target_px_and_gutter_clamp();
+        test_glyph_subpixel_bins_and_rounding();
         test_panel_resizable_bounds_and_edges();
         test_panel_resizable_toggle_and_restore();
         printf("shell_mac_test: ok\n");
