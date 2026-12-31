@@ -167,6 +167,9 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
     app_sync_query_metrics(mut st, host)
     let now_s = now_epoch_s()
     let now_ns = std.sys.Clock.now()
+    if st.mode is ViewMode.Root || st.mode is ViewMode.Clipboard || st.mode is ViewMode.Widgets {
+        let _ = app_clip_prune_expired(mut st, now_s)
+    }
     match st.mode {
         ViewMode.Root => {
             if st.input.active_arg is .Some(StagedRootArg.Quicklink { ql }) {

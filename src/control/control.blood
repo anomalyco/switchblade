@@ -510,6 +510,7 @@ priv fn ctl_dispatch_live(
         ControlOp.ActiveTab => ctl_ok_encode(ctl_active_tab_wire(host_read_active_browser_tab(host, st.run_mode()))),
         ControlOp.Search => {
             let q = json_str(req, "query")
+            if !st.redacts_private() { let _ = app_clip_prune_expired(mut st, now_epoch_s()) }
             app_prepare_root_sources(mut st, host, q, now_ns)
             ctl_ok_json(ctl_rows_json(ctl_live_root_rows(st, q, ctl_search_limit(req), false)))
         }

@@ -81,6 +81,7 @@ settings to follow you, but read the diff before you commit, and know which rows
 | `XE` | Switched-off extension packs and commands | Yes |
 | `FB` | Fallback commands, in order | Yes |
 | `FS` | Files and folders in Root search (`0` when off; Search Files still shows them) | Yes |
+| `SP` | Index executables on `$PATH` as Script Commands (`1` when on; omitted when off; user scripts in `scripts/` always load) | Yes between Linux machines (Linux only) |
 | `S` | Screen-share privacy | Yes |
 | `U` | Auto-updates | Machine-specific (a shared Mac may want this on) |
 | `V`, `CS`, `IS`, `LP`, `R`, `M`, `MB`, `E` | Clipboard enabled, clipboard in Root search, ignore secrets (`0` when off), link previews, retention, max items, max storage size (preset index), Return action | Yes |

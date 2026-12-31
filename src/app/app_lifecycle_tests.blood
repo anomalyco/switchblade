@@ -576,3 +576,81 @@ test "Quit Frontmost App dispatches graceful quit and guards self, protected she
         ]
     }
 }
+
+test "Quit Frontmost App global hotkey quits the live frontmost app without opening the launcher" {
+    provide { std.sys.Host, std.os.Libc, AppsSimStore, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.MacOS
+        st.visible = false
+        st.rt.synthetic_catalog = true
+        st.catalog.cat = alt_fixture_catalog()
+        st.catalog.cmds = builtin_commands_for(Platform.MacOS)
+        // Stale cached context must be overridden by the live frontmost snapshot.
+        st.chat.ctx = ContextAttachment.parse_wire("9\t10\tSlack\tcom.tinyspeck.slackmacgap\t\t\t0\n")
+        assert system_action_view(SystemAction.QuitFrontmostApp) is .None
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:quit_frontmost_app", 12, MOD_CTRL | MOD_ALT | MOD_CMD, "⌃⌥⌘Q")
+
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "9\t42\tSafari\tcom.apple.Safari\t\t\t0\n" }) } {
+            hk_fire_custom(mut st, mut vs, host, 0)
+            assert !st.visible && !st.panel.pending_show
+            assert st.overlay.toast == "Safari quit"
+            assert AppsSimControl.ops() == ["quit:/Applications/Safari.app"]
+        }
+
+        // Protected frontmost app (Finder) is a no-op and stays hidden.
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "9\t99\tFinder\tcom.apple.finder\t\t\t0\n" }) } {
+            hk_fire_custom(mut st, mut vs, host, 0)
+            assert !st.visible && !st.panel.pending_show
+            assert st.overlay.toast == "No frontmost app detected"
+            assert AppsSimControl.ops() == ["quit:/Applications/Safari.app"]
+        }
+    }
+}
+
+test "Windows hidden hotkey for Quit and Restart Frontmost App uses live context and never falls back to stale app" {
+    provide { std.sys.Host, std.os.Libc, AppsSimStore, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.Windows
+        st.visible = false
+        st.rt.synthetic_catalog = true
+        st.catalog.cat = sys_test_windows_catalog()
+        st.catalog.cmds = builtin_commands_for(Platform.Windows)
+        // Stale cached summon context pointing at Slack must never be targeted while hidden.
+        st.chat.ctx = ContextAttachment.parse_wire("3\t10\tSlack\tc:\\program files\\slack\\slack.exe\t\t\t0\n")
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:quit_frontmost_app", 12, MOD_CTRL | MOD_ALT, "Ctrl+Alt+Q")
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:restart_frontmost_app", 15, MOD_CTRL | MOD_ALT, "Ctrl+Alt+R")
+
+        // Empty live read (NULL foreground, Switchblade window, or headless) fails closed for both commands.
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "" }) } {
+            hk_fire_custom(mut st, mut vs, host, 0)
+            assert !st.visible && st.overlay.toast == "No frontmost app detected"
+            hk_fire_custom(mut st, mut vs, host, 1)
+            assert !st.visible && st.overlay.toast == "No frontmost app detected"
+            assert AppsSimControl.ops().len() == 0
+        }
+
+        // Protected Windows shell windows (Explorer and packaged SearchHost AUMID) never quit.
+        for wire in [
+            "9\t41\texplorer\tC:\\Windows\\explorer.exe\t\t\t0\n",
+            "9\t42\tSearchHost\tMicrosoft.Windows.Search_cw5n1h2txyewy!CortanaUI\t\t\t0\n",
+        ] {
+            provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: wire.clone() }) } {
+                hk_fire_custom(mut st, mut vs, host, 0)
+                assert !st.visible && st.overlay.toast == "No frontmost app detected"
+            }
+        }
+        assert AppsSimControl.ops().len() == 0
+
+        // Live status-9 metadata from switchblade_mac_ax_read_context targets Notepad, not stale Slack.
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "9\t40\tnotepad\tC:\\Program Files\\Notepad\\notepad.exe\t\t\t0\n" }) } {
+            hk_fire_custom(mut st, mut vs, host, 0)
+            assert !st.visible && !st.panel.pending_show
+            assert st.overlay.toast == "Notepad quit"
+            assert AppsSimControl.ops() == ["quit:C:\\Program Files\\Notepad\\notepad.exe"]
+        }
+    }
+}
