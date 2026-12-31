@@ -282,14 +282,15 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.DefaultCurrency => view_emit_settings_drill(mut vs, cy, s.default_currency, is_sel, clip)
         SettingRow.EmojiSkinTone => view_emit_skin_tone_value(mut vs, cy, s.emoji_skin_tone, is_sel, clip)
         SettingRow.ExtensionsFolder => view_emit_settings_drill(mut vs, cy, view_fit_text(extensions_folder_label(s.platform), 320.0, TYPE_LABEL, 0), is_sel, clip)
+        SettingRow.OpenCodeEnabled => view_emit_widget_switch(mut vs, cy, s.opencode_enabled, clip)
         SettingRow.OpenCodeUrl => {
-            let st_lbl = oc_conn_label(s.opencode_conn)
+            let st_lbl = if s.opencode_enabled { oc_conn_label(s.opencode_conn) } else { "Off" }
             let url_lbl = view_fit_text(s.opencode_url_label, if st_lbl.len() > 0 { 220.0 } else { 300.0 }, TYPE_LABEL, 0)
             view_emit_settings_drill(mut vs, cy, url_lbl, is_sel, clip)
             if st_lbl.len() > 0 {
                 let pw = header_pill_lead_w(st_lbl)
                 let url_w = view_text_w(url_lbl, TYPE_LABEL, 0) + 26.0
-                view_emit_row_pill(mut vs, row_pill_rect(right - url_w, cy, pw), RowPill { label: st_lbl, dot: .Some(oc_conn_signal(s.opencode_conn)), ink: Ink.Quiet }, clip)
+                view_emit_row_pill(mut vs, row_pill_rect(right - url_w, cy, pw), RowPill { label: st_lbl, dot: .Some(oc_conn_signal(if s.opencode_enabled { s.opencode_conn } else { OcConnState.Unknown })), ink: Ink.Quiet }, clip)
             }
         }
         SettingRow.OpenCodePassword => view_emit_settings_drill(mut vs, cy, oc_password_state_label(s.opencode_password_set), is_sel, clip)
@@ -334,7 +335,7 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.AiCommandsModel => "Edit"
         SettingRow.SummonHotkey => "Change"
-        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.MenuBarMeeting | SettingRow.MenuBarMeetingHideTitles | SettingRow.MenuBarMeetingLinksOnly | SettingRow.SnippetsAutoExpand | SettingRow.RecordCalcHistory | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.ClipEncrypt | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScriptsScanPath | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
+        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.MenuBarMeeting | SettingRow.MenuBarMeetingHideTitles | SettingRow.MenuBarMeetingLinksOnly | SettingRow.SnippetsAutoExpand | SettingRow.RecordCalcHistory | SettingRow.OpenCodeEnabled | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.ClipEncrypt | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScriptsScanPath | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
         SettingRow.CheckUpdates => "Check"
         SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts | SettingRow.NowPlaying | SettingRow.GroupMeetings | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => "Open"
     }

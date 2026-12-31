@@ -163,7 +163,7 @@ priv fn view_emit_root_footer(
         .Some(si) => if si < widgets.len() { Option<u64>.Some(si) } else { Option<u64>.None }
         .None => Option<u64>.None
     }
-    let is_ask = chat_has_ask_prefix(query)
+    let is_ask = (tab_target == RootTabTarget.AskStage || tab_target == RootTabTarget.AskSubmit) && chat_has_ask_prefix(query)
     let has_sel = selected < rows.len() && !rows[selected].is_quote_status()
     let is_ext_opt_arg = (tab_target is RootTabTarget.ExtEnterArg { .. }) && has_sel && rows[selected].ext_arg_optional
     let has_arg_tab = (tab_target is RootTabTarget.QuicklinkEnterArg { .. }) || (tab_target is RootTabTarget.ScriptEnterArg { .. }) || ((tab_target is RootTabTarget.ExtEnterArg { .. }) && !is_ext_opt_arg)
@@ -682,7 +682,7 @@ priv fn render_launcher(
             false
         }
         ViewMode.Translate => {
-            render_translator_view(mut vs, st.live.translator, st.query, st.input.query_cursor, st.input.query_anchor, st.overlay.actions.open, st.overlay.toast, full_clip)
+            render_translator_view(mut vs, st.live.translator, st.query, st.input.query_cursor, st.input.query_anchor, st.overlay.actions.open, st.overrides.opencode_enabled, st.overlay.toast, full_clip)
             false
         }
         ViewMode.Scratchpad => {

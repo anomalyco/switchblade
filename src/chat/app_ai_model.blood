@@ -279,7 +279,7 @@ priv fn app_open_oc_url_page(mut st: LauncherState) {
     let env = app_oc_env_for(st)
     let ep = oc_resolve_endpoint_cached(st.live.http.oc.auth, env)
     let disc = if st.live.http.oc.status.endpoint.len() > 0 { st.live.http.oc.status.endpoint.clone() } else { ep.base_url }
-    let status_label = oc_conn_label(st.live.http.oc.status.conn)
+    let status_label = if st.overrides.opencode_enabled { oc_conn_label(st.live.http.oc.status.conn) } else { "Off" }
     app_set_oc_url_editor(mut st, OcUrlEditor {
         saved: saved.clone(),
         draft: saved.clone(),
@@ -385,7 +385,7 @@ priv fn chat_picker_row_rect(vi: u64) -> ui.Rect {
 }
 
 priv fn app_chat_picker_open(mut st: LauncherState) {
-    if st.is_live() && !st.live.http.oc.status.models_loaded {
+    if st.is_live() && st.overrides.opencode_enabled && !st.live.http.oc.status.models_loaded {
         st.live.http.oc_pending_probe = true
     }
     if st.is_live() || st.live.http.oc.status.models.len() > 0 || st.live.http.oc.status.default_model.len() > 0 {

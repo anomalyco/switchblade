@@ -124,7 +124,9 @@ priv fn app_tr_stage_source(mut st: LauncherState, host: HostHandle, src: str, n
     if st.live.translator.prefs_unreadable && st.live.translator.opencode_only {
         app_set_toast(mut st, "Translate prefs unreadable · OpenCode only", now_ns)
     } else if st.live.translator.awaiting_submit {
-        let msg = if st.live.translator.opencode_only { "Press Return to translate · OpenCode only" } else { "Press Return to translate · ${st.platform.mod_symbol()}K for OpenCode only" }
+        let msg = if !st.overrides.opencode_enabled {
+            if st.live.translator.opencode_only { "OpenCode is turned off in Settings" } else { "Press Return to translate · Google Translate" }
+        } else if st.live.translator.opencode_only { "Press Return to translate · OpenCode only" } else { "Press Return to translate · ${st.platform.mod_symbol()}K for OpenCode only" }
         app_set_toast(mut st, msg, now_ns)
     } else {
         app_clear_toast(mut st)
@@ -266,6 +268,10 @@ priv fn app_tr_translate(mut st: LauncherState, host: HostHandle, now_ns: u64, a
         return ()
     }
     st.live.translator.right = TrPane {}
+    if !st.overrides.opencode_enabled {
+        app_tr_google(mut st, host, now_ns)
+        return ()
+    }
     st.live.translator.status = TrStatus.Translating
     let model = ai_resolve_model("", st.overrides.ai_model)
     let prompt = tr_prompt(text, req.src, req.dst)
@@ -277,6 +283,7 @@ priv fn app_tr_translate(mut st: LauncherState, host: HostHandle, now_ns: u64, a
 /// Legacy fallback for older OpenCode servers without a stateless generate route: run one prompt
 /// in a temporary deny-all session and delete it once finished.
 priv fn app_tr_start_session(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !st.overrides.opencode_enabled { app_tr_google(mut st, host, now_ns); return () }
     let req = st.live.translator.pending.clone()
     let sid = tr_run_sid(now_epoch_s().to_u64(), st.live.translator.seq)
     let chat = ChatState.new(st.chat.gen)
@@ -299,7 +306,13 @@ priv fn app_tr_start_session(mut st: LauncherState, host: HostHandle, now_ns: u6
 priv fn app_tr_google(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     if st.live.translator.opencode_only {
         st.live.translator.status = TrStatus.Failed
-        st.live.translator.error = if st.live.translator.prefs_unreadable {
+        st.live.translator.error = if !st.overrides.opencode_enabled {
+            if st.live.translator.prefs_unreadable {
+                "OpenCode is turned off in Settings. Translate prefs are unreadable, so Google Translate fallback is off."
+            } else {
+                "OpenCode is turned off in Settings. Turn it on, or press ${st.platform.mod_symbol()}K to allow Google Translate fallback."
+            }
+        } else if st.live.translator.prefs_unreadable {
             "OpenCode couldn’t translate this. Translate prefs are unreadable, so Google Translate fallback is off. Press Return to retry."
         } else {
             "OpenCode couldn’t translate this. Press Return to retry, or press ${st.platform.mod_symbol()}K to allow Google Translate fallback."
@@ -324,16 +337,17 @@ priv fn app_tr_google(mut st: LauncherState, host: HostHandle, now_ns: u64) need
         st.live.translator.status = TrStatus.Translating
     } else {
         st.live.translator.status = TrStatus.Failed
-        let too_long_msg = "OpenCode isn't reachable, and this text is too long for Google Translate fallback. Shorten it and try again."
+        let oc_on = st.overrides.opencode_enabled
+        let too_long_msg = if oc_on { "OpenCode isn't reachable, and this text is too long for Google Translate fallback. Shorten it and try again." } else { "This text is too long for Google Translate. Shorten it and try again." }
         let too_long = translate_net_url_too_long(req.text, src_code, dst_code)
         if !st.live.translator.automatic && st.is_live() {
             let page = tr_google_url(req.src, req.dst, req.text)
             st.live.translator.error = if open_url_opened(page) {
-                "OpenCode isn't reachable, so Google Translate opened in the browser"
+                if oc_on { "OpenCode isn't reachable, so Google Translate opened in the browser" } else { "Google Translate opened in the browser" }
             } else if too_long || page.len() >= OPEN_URL_MAX_BYTES {
                 too_long_msg
             } else {
-                "OpenCode isn't reachable, and Google Translate couldn't open in the browser."
+                if oc_on { "OpenCode isn't reachable, and Google Translate couldn't open in the browser." } else { "Google Translate couldn't open in the browser." }
             }
         } else {
             st.live.translator.error = if too_long { too_long_msg } else { "Translation unavailable. Press Return to retry." }
