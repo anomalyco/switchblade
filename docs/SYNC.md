@@ -152,6 +152,7 @@ directory — and all of it is off-limits:
 | `last-seen-version` | Last launched Switchblade version, used to decide whether to show the What's New notice on upgrade |
 | `rollout-seed` | Per-install `0..99` auto-update rollout bucket |
 | `timers.tsv` | Live countdown state, including what each timer was for |
+| `panel-placement.tsv` | Remembered dragged launcher placement (`0600`, machine-local; macOS and Linux X11 / Wayland layer-shell) |
 | `audio-ignored.tsv` | Ignored audio devices, stored as opaque UID hashes for this machine's hardware |
 | `plugin-<slug>.secrets` | Scoped secret store for `schema = 2` WebAssembly plugins (atomic `0600` file, not yet in the OS keychain) |
 | `plugin-<slug>.kv` | Per-plugin key-value store for `schema = 2` WebAssembly plugins |

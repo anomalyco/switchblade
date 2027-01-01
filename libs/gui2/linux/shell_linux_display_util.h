@@ -573,3 +573,75 @@ static inline void sb_sh_xcb_compute_panel_pos(
     }
     os_lin_x11_pick_panel_pos(mons, nmon, root_w, root_h, has_ptr, ptr_x, ptr_y, has_act, act_x, act_y, pw, ph, out_x, out_y);
 }
+
+static inline xcb_atom_t sb_sh_xcb_intern(xcb_connection_t *c, const char *name, bool only_if_exists) {
+    xcb_intern_atom_cookie_t ck = xcb_intern_atom(c, only_if_exists ? 1 : 0, (uint16_t)strlen(name), name);
+    xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(c, ck, NULL);
+    xcb_atom_t a = r ? r->atom : XCB_ATOM_NONE;
+    free(r);
+    return a;
+}
+
+static inline xcb_visualid_t sb_sh_xcb_find_argb32_visual(xcb_screen_t *scr) {
+    xcb_depth_iterator_t di = xcb_screen_allowed_depths_iterator(scr);
+    for (; di.rem; xcb_depth_next(&di)) {
+        if (di.data->depth != 32) continue;
+        xcb_visualtype_iterator_t vi = xcb_depth_visuals_iterator(di.data);
+        for (; vi.rem; xcb_visualtype_next(&vi)) {
+            if (vi.data->_class == XCB_VISUAL_CLASS_TRUE_COLOR) return vi.data->visual_id;
+        }
+    }
+    return 0;
+}
+
+static inline void sb_sh_xcb_set_window_props(
+    xcb_connection_t *c, xcb_window_t win, uint16_t pw, uint16_t ph,
+    xcb_atom_t *out_kde_blur, xcb_atom_t *out_wm_protocols, xcb_atom_t *out_wm_delete
+) {
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, 11, "Switchblade");
+    static const char wm_class[] = "switchblade\0Switchblade\0";
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, XCB_ATOM_WM_CLASS,
+                        XCB_ATOM_STRING, 8, (uint32_t)(sizeof(wm_class) - 1u), wm_class);
+    xcb_atom_t net_wm_name = sb_sh_xcb_intern(c, "_NET_WM_NAME", false);
+    xcb_atom_t utf8_string = sb_sh_xcb_intern(c, "UTF8_STRING", false);
+    if (net_wm_name != XCB_ATOM_NONE && utf8_string != XCB_ATOM_NONE) {
+        xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, net_wm_name, utf8_string, 8, 11, "Switchblade");
+    }
+    // EWMH §5.13 pairs _NET_WM_PID with WM_CLIENT_MACHINE (no trailing NUL) so
+    // X11 window discovery tools (Haunt, xdotool) can identify the process.
+    char client_host[256];
+    if (gethostname(client_host, sizeof(client_host) - 1u) == 0) {
+        client_host[sizeof(client_host) - 1u] = '\0';
+        size_t hlen = strlen(client_host);
+        if (hlen > 0u) {
+            xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, XCB_ATOM_WM_CLIENT_MACHINE,
+                                XCB_ATOM_STRING, 8, (uint32_t)hlen, client_host);
+            xcb_atom_t net_wm_pid = sb_sh_xcb_intern(c, "_NET_WM_PID", false);
+            if (net_wm_pid != XCB_ATOM_NONE) {
+                uint32_t pid = (uint32_t)getpid();
+                xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, net_wm_pid, XCB_ATOM_CARDINAL, 32, 1, &pid);
+            }
+        }
+    }
+    // Borderless floating dialog + KDE blur-behind hint.
+    uint32_t motif_hints[5] = { 2u, 0u, 0u, 0u, 0u }; // MWM_HINTS_DECORATIONS = 2, decorations = 0
+    xcb_atom_t motif = sb_sh_xcb_intern(c, "_MOTIF_WM_HINTS", false);
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, motif, motif, 32, 5, motif_hints);
+    xcb_atom_t wt = sb_sh_xcb_intern(c, "_NET_WM_WINDOW_TYPE", false);
+    xcb_atom_t wtd = sb_sh_xcb_intern(c, "_NET_WM_WINDOW_TYPE_DIALOG", false);
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, wt, XCB_ATOM_ATOM, 32, 1, &wtd);
+    xcb_atom_t ws = sb_sh_xcb_intern(c, "_NET_WM_STATE", false);
+    xcb_atom_t states[2] = {
+        sb_sh_xcb_intern(c, "_NET_WM_STATE_ABOVE", false),
+        sb_sh_xcb_intern(c, "_NET_WM_STATE_SKIP_TASKBAR", false),
+    };
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, ws, XCB_ATOM_ATOM, 32, 2, states);
+    *out_kde_blur = sb_sh_xcb_intern(c, "_KDE_NET_WM_BLUR_BEHIND_REGION", false);
+    if (*out_kde_blur != XCB_ATOM_NONE) {
+        uint32_t blur_rect[4] = { 0, 0, pw, ph };
+        xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, *out_kde_blur, XCB_ATOM_CARDINAL, 32, 4, blur_rect);
+    }
+    *out_wm_protocols = sb_sh_xcb_intern(c, "WM_PROTOCOLS", false);
+    *out_wm_delete = sb_sh_xcb_intern(c, "WM_DELETE_WINDOW", false);
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, *out_wm_protocols, XCB_ATOM_ATOM, 32, 1, out_wm_delete);
+}
