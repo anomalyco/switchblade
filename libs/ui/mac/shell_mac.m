@@ -178,6 +178,7 @@ typedef struct MacShell {
     bool               ime_in_key;
     bool               ime_had_preedit;
     bool               ime_discarding;
+    bool               ime_needs_discard;
 
     // Headless telemetry: frames by kind, and Metal submit samples (microseconds).
     uint32_t           paint_n;
@@ -441,10 +442,101 @@ static void schedule_release_app_activation(void) {
     });
 }
 
+// Tracks a single key panel's synchronous orderOut-and-yield handoff to an external PID.
+// g_yield_mu is a strict leaf lock (never acquires another mutex or calls into AppKit).
+typedef struct {
+    uint64_t        host;
+    UiMacPanelYield state;
+} PanelYieldSlot;
+
+static pthread_mutex_t g_yield_mu = PTHREAD_MUTEX_INITIALIZER;
+static PanelYieldSlot  g_yield = { 0 };
+static uint64_t        g_yield_next_token = 1uLL;
+static atomic_bool     g_yield_active = false;
+
+static void clear_panel_yield_locked(void) {
+    g_yield = (PanelYieldSlot){ 0 };
+    atomic_store_explicit(&g_yield_active, false, memory_order_release);
+}
+
+static uint64_t begin_panel_yield(uint64_t host, pid_t target_pid) {
+    if (host == 0uLL || target_pid <= 0 || target_pid == getpid()) return 0uLL;
+    pthread_mutex_lock(&g_yield_mu);
+    uint64_t tok = g_yield_next_token++;
+    if (tok == 0uLL) tok = g_yield_next_token++;
+    g_yield.host = host;
+    g_yield.state = (UiMacPanelYield){
+        .token = tok,
+        .target_pid = (int32_t)target_pid,
+        .phase = (uint32_t)UI_MAC_YIELD_ORDER_OUT,
+    };
+    atomic_store_explicit(&g_yield_active, true, memory_order_release);
+    pthread_mutex_unlock(&g_yield_mu);
+    return tok;
+}
+
+static void end_panel_yield_order_out(uint64_t host, uint64_t token) {
+    if (token == 0uLL) return;
+    pthread_mutex_lock(&g_yield_mu);
+    if (g_yield.host == host && g_yield.state.token == token &&
+        g_yield.state.phase == (uint32_t)UI_MAC_YIELD_ORDER_OUT) {
+        g_yield.state.phase = (uint32_t)UI_MAC_YIELD_DISPATCHING;
+    }
+    pthread_mutex_unlock(&g_yield_mu);
+}
+
+static void finish_panel_yield_dispatch(uint64_t host, uint64_t token, bool yielded) {
+    if (token == 0uLL) return;
+    pthread_mutex_lock(&g_yield_mu);
+    if (g_yield.host == host && g_yield.state.token == token) {
+        if (yielded && g_yield.state.phase == (uint32_t)UI_MAC_YIELD_DISPATCHING) {
+            g_yield.state.phase = (uint32_t)UI_MAC_YIELD_IN_FLIGHT;
+        } else {
+            clear_panel_yield_locked();
+        }
+    }
+    pthread_mutex_unlock(&g_yield_mu);
+}
+
+static void cancel_panel_yield_all(void) {
+    if (!atomic_load_explicit(&g_yield_active, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_yield_mu);
+    clear_panel_yield_locked();
+    pthread_mutex_unlock(&g_yield_mu);
+}
+
+static void cancel_panel_yield_unless_order_out(void) {
+    if (!atomic_load_explicit(&g_yield_active, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_yield_mu);
+    if (g_yield.state.phase != (uint32_t)UI_MAC_YIELD_ORDER_OUT) {
+        clear_panel_yield_locked();
+    }
+    pthread_mutex_unlock(&g_yield_mu);
+}
+
+static void cancel_panel_yield_for_host(uint64_t host) {
+    if (host == 0uLL || !atomic_load_explicit(&g_yield_active, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_yield_mu);
+    if (g_yield.host == host) clear_panel_yield_locked();
+    pthread_mutex_unlock(&g_yield_mu);
+}
+
+static bool panel_yield_matches_target(uint64_t host, int32_t target_pid) {
+    if (host == 0uLL || target_pid <= 0 ||
+        !atomic_load_explicit(&g_yield_active, memory_order_acquire)) {
+        return false;
+    }
+    pthread_mutex_lock(&g_yield_mu);
+    bool match = g_yield.host == host &&
+                 g_yield.state.phase != (uint32_t)UI_MAC_YIELD_NONE &&
+                 g_yield.state.target_pid == target_pid;
+    pthread_mutex_unlock(&g_yield_mu);
+    return match;
+}
+
 static bool yield_activation_to_pid(pid_t target_pid) {
-    NSRunningApplication *target = target_pid > 0
-        ? [NSRunningApplication runningApplicationWithProcessIdentifier:target_pid]
-        : nil;
+    if (target_pid <= 0 || target_pid == getpid()) return false;
+    NSRunningApplication *target = [NSRunningApplication runningApplicationWithProcessIdentifier:target_pid];
     if (!target || target.terminated || target.isActive) return false;
     if (NSApp.isActive) {
         if (@available(macOS 14.0, *)) {
@@ -453,8 +545,7 @@ static bool yield_activation_to_pid(pid_t target_pid) {
             }
         }
     }
-    (void)[target activateWithOptions:0];
-    return true;
+    return [target activateWithOptions:0] ? true : false;
 }
 
 static bool any_live_inbox_pending(void) {
@@ -1734,6 +1825,7 @@ static void shell_push_pointer_move(MacShell *s, NSPoint win_pt, uint64_t ts) {
     {
         BORROW_SHELL(s, self.shellHandle);
         if (s && !s->is_panel) {
+            if (!s->is_overlay) cancel_panel_yield_all();
             double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
             NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
             inbox_push(s, (HostEvent){
@@ -1973,7 +2065,58 @@ static bool ime_clear_preedit_locked(MacShell *s) {
 
 static bool ime_accepts_input_locked(MacShell *s) {
     return !s->closing && !s->ime_discarding &&
+           s->ime_cursor.active != 0u &&
            atomic_load_explicit(&s->visible, memory_order_acquire);
+}
+
+// Clears local preedit state and any pending discard flag; returns true when the native
+// NSTextInputContext should be told to discardMarkedText.
+static bool ime_reset_for_inactive_locked(MacShell *s, bool include_active) {
+    bool had_preedit = ime_clear_preedit_locked(s);
+    bool had_pending = s->ime_needs_discard;
+    s->ime_needs_discard = false;
+    s->ime_had_preedit = false;
+    return had_preedit || had_pending || (include_active && s->ime_cursor.active != 0u);
+}
+
+static void ime_discard_marked_text(MacShell *s) {
+    if (!s || s->headless || !s->metal_view) return;
+    pthread_mutex_lock(&s->mu);
+    if (s->ime_discarding) {
+        s->ime_needs_discard = false;
+        pthread_mutex_unlock(&s->mu);
+        return;
+    }
+    s->ime_discarding = true;
+    s->ime_needs_discard = false;
+    pthread_mutex_unlock(&s->mu);
+    [s->metal_view.inputContext discardMarkedText];
+    pthread_mutex_lock(&s->mu);
+    s->ime_discarding = false;
+    pthread_mutex_unlock(&s->mu);
+}
+
+// Defer discardMarkedText off the current setMarkedText: stack frame so InputMethodKit is not
+// re-entered synchronously when a late marked-text update is rejected while inactive or hidden.
+static void ime_schedule_discard(uint64_t handle) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            BORROW_SHELL(cur, handle);
+            if (!cur || cur->headless || !cur->metal_view) return;
+            pthread_mutex_lock(&cur->mu);
+            bool need = cur->ime_needs_discard && !cur->closing && !cur->ime_discarding;
+            if (need) {
+                cur->ime_needs_discard = false;
+                cur->ime_discarding = true;
+            }
+            pthread_mutex_unlock(&cur->mu);
+            if (!need) return;
+            [cur->metal_view.inputContext discardMarkedText];
+            pthread_mutex_lock(&cur->mu);
+            cur->ime_discarding = false;
+            pthread_mutex_unlock(&cur->mu);
+        }
+    });
 }
 
 // Press-and-hold accent selection replaces the plain character(s) immediately before a collapsed
@@ -2015,6 +2158,8 @@ static void ime_push_replacement_deletes_locked(MacShell *s, NSRange range, uint
         pthread_mutex_unlock(&s->mu);
         return;
     }
+    s->ime_needs_discard = false;
+    if (!s->is_panel && !s->is_overlay) cancel_panel_yield_all();
     ime_push_replacement_deletes_locked(s, replacementRange, ts);
     bool composed = s->ime_preedit_len > 0u || s->ime_had_preedit;
     s->ime_had_preedit = false;
@@ -2070,9 +2215,19 @@ static void ime_push_replacement_deletes_locked(MacShell *s, NSRange range, uint
         (void)ime_clear_preedit_locked(s);
         s->ime_had_preedit = false;
         s->ime_handled_key = true;
+        bool schedule_discard = false;
+        if (copy_len > 0u && !s->closing && !s->ime_discarding &&
+            !s->headless && s->metal_view != nil && !s->ime_needs_discard) {
+            s->ime_needs_discard = true;
+            schedule_discard = true;
+        }
+        uint64_t handle = s->handle;
         pthread_mutex_unlock(&s->mu);
+        if (schedule_discard) ime_schedule_discard(handle);
         return;
     }
+    s->ime_needs_discard = false;
+    if (!s->is_panel && !s->is_overlay) cancel_panel_yield_all();
     ime_push_replacement_deletes_locked(s, replacementRange, ts);
     if (copy_len > 0u) memcpy(s->ime_preedit, utf8, copy_len);
     s->ime_preedit[copy_len] = '\0';
@@ -2097,7 +2252,9 @@ static void ime_push_replacement_deletes_locked(MacShell *s, NSRange range, uint
     uint64_t ts = shell_now_ns(s);
     pthread_mutex_lock(&s->mu);
     bool had = ime_clear_preedit_locked(s);
-    if (had && ime_accepts_input_locked(s)) {
+    if (!ime_accepts_input_locked(s)) {
+        s->ime_had_preedit = false;
+    } else if (had) {
         (void)inbox_push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .mods = 0u, .a = 0, .b = 0, .t_ns = ts });
     }
     s->ime_handled_key = true;
@@ -2254,6 +2411,7 @@ static void suspend_current_quit_event(void) {
 }
 
 static uint32_t fan_out_quit(void) {
+    cancel_panel_yield_all();
     uint32_t count = 0u;
     bool woke = false;
     pthread_mutex_lock(&g_shells_mu);
@@ -2358,6 +2516,7 @@ static void install_focus_watch(MacShell *s) {
                                          queue:[NSOperationQueue mainQueue]
                                     usingBlock:^(NSNotification *note) {
         (void)note;
+        cancel_panel_yield_unless_order_out();
         if (s->window && s->visible && !s->changing_policy && s->window.isKeyWindow) {
             inbox_push(s, (HostEvent){ .kind = UI_EV_FOCUS, .t_ns = shell_now_ns(s) });
             post_wakeup_event();
@@ -2639,6 +2798,9 @@ static bool ui_drag_has_file_url(id<NSDraggingInfo> sender) {
         if (s) {
             if (!s->is_panel && !s->is_overlay && !s->no_key) {
                 (void)atomic_fetch_add_explicit(&g_std_show_gen, 1uLL, memory_order_acq_rel);
+                cancel_panel_yield_unless_order_out();
+            } else {
+                cancel_panel_yield_all();
             }
             if (s->is_panel && !s->activating && !s->no_key && s->metal_view &&
                 s->window && s->window.firstResponder == s->metal_view) {
@@ -2662,11 +2824,13 @@ static bool ui_drag_has_file_url(id<NSDraggingInfo> sender) {
 }
 - (void)windowWillClose:(NSNotification *)n {
     (void)n;
+    uint64_t handle = self.shellHandle;
     bool release_activation = false;
     bool deactivate_ic = false;
+    bool do_discard = false;
     NSTextInputContext *ic = nil;
     {
-        BORROW_SHELL(s, self.shellHandle);
+        BORROW_SHELL(s, handle);
         if (s) {
             bool was_visible = atomic_exchange_explicit(&s->visible, false, memory_order_acq_rel);
             s->left_drag_owner = 0u;
@@ -2678,12 +2842,19 @@ static bool ui_drag_has_file_url(id<NSDraggingInfo> sender) {
             remove_global_mouse_mon(s);
             set_display_link_active(s, false);
             pthread_mutex_lock(&s->mu);
-            bool had_ime = ime_clear_preedit_locked(s) || s->ime_cursor.active != 0u;
-            s->ime_had_preedit = false;
+            bool had_ime = ime_reset_for_inactive_locked(s, true);
             pthread_mutex_unlock(&s->mu);
             if (had_ime && s->metal_view) {
                 ic = s->metal_view.inputContext;
                 deactivate_ic = s->is_panel && !s->activating && !s->no_key;
+                if (ic) {
+                    pthread_mutex_lock(&s->mu);
+                    if (!s->ime_discarding) {
+                        s->ime_discarding = true;
+                        do_discard = true;
+                    }
+                    pthread_mutex_unlock(&s->mu);
+                }
             }
             if (was_visible && !s->is_panel && !s->is_overlay && !s->no_key) {
                 release_activation = true;
@@ -2694,8 +2865,16 @@ static bool ui_drag_has_file_url(id<NSDraggingInfo> sender) {
         }
     }
     if (ic) {
-        [ic discardMarkedText];
+        if (do_discard) [ic discardMarkedText];
         if (deactivate_ic) [ic deactivate];
+        if (do_discard) {
+            BORROW_SHELL(s2, handle);
+            if (s2) {
+                pthread_mutex_lock(&s2->mu);
+                s2->ime_discarding = false;
+                pthread_mutex_unlock(&s2->mu);
+            }
+        }
     }
     if (release_activation && NSApp && NSApp.isActive) {
         schedule_release_app_activation();
@@ -2733,8 +2912,7 @@ static void detach_appkit(MacShell *s) {
     if ([s->metal_view isKindOfClass:[UiMetalView class]]) {
         ((UiMetalView *)s->metal_view).shellHandle = 0uLL;
         pthread_mutex_lock(&s->mu);
-        bool had_ime = ime_clear_preedit_locked(s) || s->ime_cursor.active != 0u;
-        s->ime_had_preedit = false;
+        bool had_ime = ime_reset_for_inactive_locked(s, true);
         pthread_mutex_unlock(&s->mu);
         if (had_ime) {
             NSTextInputContext *ic = s->metal_view.inputContext;
@@ -3137,21 +3315,30 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     if (!s) return 0;
     if (visible != 0 && atomic_load_explicit(&g_quit_requested, memory_order_acquire)) return 1;
     bool was_visible = atomic_exchange_explicit(&s->visible, visible != 0, memory_order_acq_rel);
-    bool had_preedit = false;
+    bool had_ime = false;
+    bool flush_ime_discard = false;
     if (visible != 0) {
         cancel_hide_trim(s);
+        if (!s->headless && !s->no_key && !s->is_overlay) cancel_panel_yield_all();
+        pthread_mutex_lock(&s->mu);
+        flush_ime_discard = s->ime_needs_discard;
+        s->ime_needs_discard = false;
+        pthread_mutex_unlock(&s->mu);
     } else {
         pthread_mutex_lock(&s->mu);
-        had_preedit = ime_clear_preedit_locked(s);
-        s->ime_had_preedit = false;
+        had_ime = ime_reset_for_inactive_locked(s, was_visible);
         pthread_mutex_unlock(&s->mu);
     }
     if (s->headless || !s->window) return 1;
     @autoreleasepool {
+        if (visible && flush_ime_discard) ime_discard_marked_text(s);
         if (!visible) {
             pid_t over_pid = s->shown_over_pid;
             bool over_self_active = s->shown_over_self_active;
             uint64_t over_std_gen = s->shown_std_gen;
+            // Snapshot g_std_show_gen before orderOut:nil because AppKit can synchronously promote
+            // a visible detached standard sibling to key while NSApp is active and the panel is key.
+            uint64_t pre_hide_std_gen = atomic_load_explicit(&g_std_show_gen, memory_order_acquire);
             bool was_panel_key = s->window.isKeyWindow;
             s->icon_ready_while_hidden = false;
             s->drag_hovering = false;
@@ -3161,8 +3348,19 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
             s->shown_origin_valid = false;
             remove_global_mouse_mon(s);
             set_display_link_active(s, false);
-            if (had_preedit && s->metal_view) [s->metal_view.inputContext discardMarkedText];
+            if (had_ime && s->metal_view) ime_discard_marked_text(s);
+            bool will_yield = was_visible && s->is_panel && !s->no_key &&
+                NSApp != nil && NSApp.isActive &&
+                any_other_visible_standard_shell(s) &&
+                over_pid != getpid() &&
+                should_yield_panel_to_prev_app(was_panel_key, over_self_active, over_pid,
+                                               over_std_gen, pre_hide_std_gen);
+            // A redundant set_visible(0) after blood_ui_hide_to_app (was_visible == false) must
+            // not cancel the yield that hide_to_app just put in flight.
+            if (was_visible && s->is_panel && !s->no_key) cancel_panel_yield_for_host(host);
+            uint64_t yield_tok = will_yield ? begin_panel_yield(host, over_pid) : 0uLL;
             [s->window orderOut:nil];
+            if (yield_tok != 0uLL) end_panel_yield_order_out(host, yield_tok);
             if (s->panel_resizable) {
                 (void)apply_panel_resizable(s, false, s->panel_base_w_pt, s->panel_base_h_pt, NSZeroRect);
             }
@@ -3171,17 +3369,19 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
             // Skip [NSApp hide:nil] while a sibling standard window is visible so it stays on screen;
             // if the panel was summoned over an external app and still held key (no sibling handoff),
             // yield activation back to that app instead of stranding focus on the sibling.
+            bool yielded = false;
             if (was_visible && s->is_panel && !s->no_key && NSApp.isActive) {
                 if (!any_other_visible_standard_shell(s)) {
                     [NSApp hide:nil];
                 } else if (should_yield_panel_to_prev_app(
                                was_panel_key, over_self_active, over_pid,
-                               over_std_gen, atomic_load_explicit(&g_std_show_gen, memory_order_acquire))) {
-                    (void)yield_activation_to_pid(over_pid);
+                               over_std_gen, pre_hide_std_gen)) {
+                    yielded = yield_activation_to_pid(over_pid);
                 }
             } else if (was_visible && !s->is_panel && !s->is_overlay && !s->no_key && NSApp.isActive) {
                 schedule_release_app_activation();
             }
+            if (yield_tok != 0uLL) finish_panel_yield_dispatch(host, yield_tok, yielded);
             schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS, true);
         } else if (s->no_key) {
             [s->window orderFrontRegardless];
@@ -3887,6 +4087,12 @@ static uint64_t blood_ui_poll_impl(
                     [NSApp sendEvent:e];
                     tl_live_poll.in_appkit_send = false;
                 } else {
+                    if (!dst->is_panel && !dst->is_overlay &&
+                        (t == NSEventTypeKeyDown || t == NSEventTypeLeftMouseDown ||
+                         t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown ||
+                         t == NSEventTypeScrollWheel)) {
+                        cancel_panel_yield_all();
+                    }
                     uint64_t ts = shell_now_ns(dst);
                     double inv_ui = (dst->ui_scale > 0.0f) ? (1.0 / (double)dst->ui_scale) : 1.0;
                     bool has_sibling = shell_has_sibling_above_metal(dst);
@@ -5016,7 +5222,7 @@ int32_t blood_ui_launch_prev_pid(uint64_t host) {
 uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) {
     BORROW_SHELL(s, host);
     if (!s) return 0u;
-    atomic_store_explicit(&s->visible, false, memory_order_release);
+    bool was_visible = atomic_exchange_explicit(&s->visible, false, memory_order_acq_rel);
     s->icon_ready_while_hidden = false;
     s->drag_hovering = false;
     s->shown_over_pid = 0;
@@ -5024,20 +5230,32 @@ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) {
     s->shown_std_gen = 0uLL;
     s->shown_origin_valid = false;
     pthread_mutex_lock(&s->mu);
-    bool had_preedit = ime_clear_preedit_locked(s);
-    s->ime_had_preedit = false;
+    bool had_ime = ime_reset_for_inactive_locked(s, was_visible);
     pthread_mutex_unlock(&s->mu);
     if (s->headless || !s->window) return 1u;
     @autoreleasepool {
+        bool was_panel_key = s->window.isKeyWindow;
         remove_global_mouse_mon(s);
         set_display_link_active(s, false);
-        if (had_preedit && s->metal_view) [s->metal_view.inputContext discardMarkedText];
+        if (had_ime && s->metal_view) ime_discard_marked_text(s);
+        bool will_yield = was_visible && s->is_panel && !s->no_key && was_panel_key &&
+            NSApp != nil && NSApp.isActive &&
+            target_pid > 0 && (pid_t)target_pid != getpid() &&
+            any_other_visible_standard_shell(s);
+        if (s->is_panel && !s->no_key &&
+            (was_visible || !panel_yield_matches_target(host, target_pid))) {
+            cancel_panel_yield_for_host(host);
+        }
+        uint64_t yield_tok = will_yield ? begin_panel_yield(host, (pid_t)target_pid) : 0uLL;
         [s->window orderOut:nil];
-        if (yield_activation_to_pid((pid_t)target_pid)) {
+        if (yield_tok != 0uLL) end_panel_yield_order_out(host, yield_tok);
+        bool yielded = yield_activation_to_pid((pid_t)target_pid);
+        if (yielded) {
             // Activation handed to target.
         } else if (s->is_panel && NSApp.isActive && !any_other_visible_standard_shell(s)) {
             [NSApp hide:nil];
         }
+        if (yield_tok != 0uLL) finish_panel_yield_dispatch(host, yield_tok, yielded);
         schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS, true);
     }
     return 1u;
@@ -5068,30 +5286,27 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
     BORROW_SHELL(s, host);
     if (!s || !cursor || count == 0u) return 0u;
     UiImeCursor next = cursor[0];
-    bool deactivated = false;
+    bool discard = false;
     bool moved_while_marked = false;
     pthread_mutex_lock(&s->mu);
-    deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
+    bool deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
     moved_while_marked = (next.active != 0u && s->ime_preedit_len > 0u &&
         (s->ime_cursor.x != next.x || s->ime_cursor.y != next.y ||
          s->ime_cursor.w != next.w || s->ime_cursor.h != next.h));
     s->ime_cursor = next;
     if (next.active == 0u) {
-        (void)ime_clear_preedit_locked(s);
-        s->ime_had_preedit = false;
+        // Also discard on 0 -> 0 when stale preedit or a rejected late setMarkedText: remains.
+        bool cleared = ime_reset_for_inactive_locked(s, false);
+        discard = deactivated || cleared;
+    } else if (s->ime_needs_discard) {
+        s->ime_needs_discard = false;
+        discard = true;
     }
     pthread_mutex_unlock(&s->mu);
-    if (!s->headless && s->metal_view && (deactivated || moved_while_marked)) {
+    if (!s->headless && s->metal_view && (discard || moved_while_marked)) {
         @autoreleasepool {
-            if (deactivated) {
-                pthread_mutex_lock(&s->mu);
-                bool prev_disc = s->ime_discarding;
-                s->ime_discarding = true;
-                pthread_mutex_unlock(&s->mu);
-                [s->metal_view.inputContext discardMarkedText];
-                pthread_mutex_lock(&s->mu);
-                s->ime_discarding = prev_disc;
-                pthread_mutex_unlock(&s->mu);
+            if (discard) {
+                ime_discard_marked_text(s);
             } else {
                 [s->metal_view.inputContext invalidateCharacterCoordinates];
             }
@@ -5110,6 +5325,8 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
         n = (uint64_t)ui_utf8_clamp((const uint8_t *)s->ime_preedit, s->ime_preedit_len, cap);
         if (n > 0u) memcpy(out, s->ime_preedit, (size_t)n);
         if (n < cap) out[n] = 0u;
+    } else {
+        out[0] = 0u;
     }
     pthread_mutex_unlock(&s->mu);
     return n;
@@ -5142,6 +5359,16 @@ uint64_t blood_mac_is_standard_window(void *nswindow) {
     bool is_std = !s->headless && !s->is_panel && !s->is_overlay;
     end_shell_borrow(s);
     return is_std ? 1u : 0u;
+}
+
+UiMacPanelYield blood_mac_panel_yield_state(uint64_t host) {
+    if (host == 0uLL || !atomic_load_explicit(&g_yield_active, memory_order_acquire)) {
+        return (UiMacPanelYield){ 0 };
+    }
+    pthread_mutex_lock(&g_yield_mu);
+    UiMacPanelYield out = (g_yield.host == host) ? g_yield.state : (UiMacPanelYield){ 0 };
+    pthread_mutex_unlock(&g_yield_mu);
+    return out;
 }
 
 void blood_mac_set_post_pass(uint64_t host, UiMetalPostPassFn fn, void *ctx) {
@@ -5207,6 +5434,7 @@ static void finish_close_shell(MacShell *s) {
     // Stop every callback that still names s before the memory it points at goes away. AppKit
     // owns these: left attached, the next setFrameSize:/windowWillClose:/display link tick would
     // lock the destroyed mutex and write through freed memory.
+    cancel_panel_yield_for_host(s->handle);
     cancel_hide_trim(s);
     ui_metal_set_icon_ready_cb(s->metal, NULL, NULL);
     ui_metal_set_shader_ready_cb(s->metal, NULL, NULL);
@@ -5233,6 +5461,7 @@ static void finish_close_shell(MacShell *s) {
 }
 
 uint64_t blood_ui_close(uint64_t host) {
+    cancel_panel_yield_for_host(host);
     MacShell *s = release_shell_slot(host);
     if (!s) return 0;
     finish_close_shell(s);

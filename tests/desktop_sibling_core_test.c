@@ -271,12 +271,178 @@ static void test_mac_plan_cmd_capture(void) {
     }) == SB_MAC_CMD_CAPTURE_FAIL_CHANGED);
 }
 
+static void test_mac_transient_sibling_yield(void) {
+    const int32_t self_pid = 100;
+    const int32_t safari = 200;
+    const int32_t slack = 300;
+    const uintptr_t sib_a = 0x1000u;
+    const uintptr_t sib_b = 0x2000u;
+    const uint64_t t0 = 1000000uLL;
+    const SbMacYieldState none = { 0 };
+    const SbMacYieldState order_out = { .token = 7uLL, .target_pid = safari, .phase = SB_MAC_YIELD_ORDER_OUT };
+    const SbMacYieldState dispatching = { .token = 7uLL, .target_pid = safari, .phase = SB_MAC_YIELD_DISPATCHING };
+    const SbMacYieldState in_flight = { .token = 7uLL, .target_pid = safari, .phase = SB_MAC_YIELD_IN_FLIGHT };
+
+    // 1. Genuine sibling key (no yield, DISPATCHING, or IN_FLIGHT) immediately displaces.
+    SbMacPendingSiblingYield p = { 0 };
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, none, t0) == SB_MAC_SIB_KEY_DISPLACE);
+    assert(p.token == 0uLL);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, dispatching, t0) == SB_MAC_SIB_KEY_DISPLACE);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, in_flight, t0) == SB_MAC_SIB_KEY_DISPLACE);
+
+    // 2. Empty / over_sibling snapshot (ax_pid <= 0) stays ignored; ax_pid > 0 with over_sibling or
+    //    already displaced always displaces and never defers.
+    assert(sb_mac_on_sibling_key(&p, self_pid, 0, false, true, sib_a, order_out, t0) == SB_MAC_SIB_KEY_IGNORE);
+    assert(p.token == 0uLL);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, true, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DISPLACE);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, true, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DISPLACE);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, 0u, order_out, t0) == SB_MAC_SIB_KEY_DISPLACE);
+
+    // 3. ORDER_OUT with wrong target PID, self PID, or zero token immediately displaces.
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a,
+        (SbMacYieldState){ .token = 7uLL, .target_pid = slack, .phase = SB_MAC_YIELD_ORDER_OUT }, t0)
+        == SB_MAC_SIB_KEY_DISPLACE);
+    assert(sb_mac_on_sibling_key(&p, self_pid, self_pid, false, false, sib_a,
+        (SbMacYieldState){ .token = 7uLL, .target_pid = self_pid, .phase = SB_MAC_YIELD_ORDER_OUT }, t0)
+        == SB_MAC_SIB_KEY_DISPLACE);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a,
+        (SbMacYieldState){ .token = 0uLL, .target_pid = safari, .phase = SB_MAC_YIELD_ORDER_OUT }, t0)
+        == SB_MAC_SIB_KEY_DISPLACE);
+
+    // 4. Happy path: ORDER_OUT defers -> DISPATCHING stays pending (cannot confirm early) ->
+    //    IN_FLIGHT waits until NSApp resigns and target is frontmost -> confirms CLEAR.
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DEFER);
+    assert(p.token == 7uLL && p.target_pid == safari && p.win == sib_a &&
+           p.deadline_ns == t0 + SB_MAC_YIELD_TIMEOUT_NS);
+    // Duplicate notification for the same window in the same orderOut keeps the original deadline.
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0 + 50uLL) == SB_MAC_SIB_KEY_DEFER);
+    assert(p.deadline_ns == t0 + SB_MAC_YIELD_TIMEOUT_NS);
+    assert(sb_mac_sync_pending_yield(&p, safari, false, false, dispatching, t0 + 100uLL) == SB_MAC_YIELD_STATUS_PENDING);
+    // Cannot confirm while ORDER_OUT or DISPATCHING.
+    assert(sb_mac_resolve_pending_yield(&p, (SbMacYieldResolveInput){
+        .self_pid = self_pid, .ax_pid = safari, .activated_pid = safari, .front_pid = safari,
+        .app_active = false, .sibling_is_key = false, .cur = dispatching, .now_ns = t0 + 100uLL,
+    }) == SB_MAC_YIELD_STATUS_PENDING);
+    // DidActivate(A) arriving while NSApp is still active (or sibling still key) stays pending.
+    assert(sb_mac_resolve_pending_yield(&p, (SbMacYieldResolveInput){
+        .self_pid = self_pid, .ax_pid = safari, .activated_pid = safari, .front_pid = safari,
+        .app_active = true, .sibling_is_key = false, .cur = in_flight, .now_ns = t0 + 200uLL,
+    }) == SB_MAC_YIELD_STATUS_PENDING);
+    assert(sb_mac_resolve_pending_yield(&p, (SbMacYieldResolveInput){
+        .self_pid = self_pid, .ax_pid = safari, .activated_pid = safari, .front_pid = safari,
+        .app_active = false, .sibling_is_key = true, .cur = in_flight, .now_ns = t0 + 200uLL,
+    }) == SB_MAC_YIELD_STATUS_PENDING);
+    // DidResignActive arriving before frontmostApplication flips from self stays pending.
+    assert(sb_mac_resolve_pending_yield(&p, (SbMacYieldResolveInput){
+        .self_pid = self_pid, .ax_pid = safari, .activated_pid = 0, .front_pid = self_pid,
+        .app_active = false, .sibling_is_key = false, .cur = in_flight, .now_ns = t0 + 250uLL,
+    }) == SB_MAC_YIELD_STATUS_PENDING);
+    // Once NSApp resigned and Safari is frontmost with no sibling key, confirms cleanly.
+    assert(sb_mac_resolve_pending_yield(&p, (SbMacYieldResolveInput){
+        .self_pid = self_pid, .ax_pid = safari, .activated_pid = 0, .front_pid = safari,
+        .app_active = false, .sibling_is_key = false, .cur = in_flight, .now_ns = t0 + 300uLL,
+    }) == SB_MAC_YIELD_STATUS_CLEAR);
+    assert(p.token == 0uLL);
+    // Subsequent genuine A -> sibling -> A after confirmation (even if shell state is still
+    // IN_FLIGHT for token 7) MUST immediately displace.
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, in_flight, t0 + 400uLL)
+           == SB_MAC_SIB_KEY_DISPLACE);
+
+    // 5. Second distinct sibling during the same ORDER_OUT, or a new ORDER_OUT over an unresolved
+    //    pending yield, fails closed.
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DEFER);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_b, order_out, t0 + 1uLL)
+           == SB_MAC_SIB_KEY_DISPLACE);
+    assert(p.token == 0uLL);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DEFER);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a,
+        (SbMacYieldState){ .token = 8uLL, .target_pid = safari, .phase = SB_MAC_YIELD_ORDER_OUT }, t0 + 1uLL)
+        == SB_MAC_SIB_KEY_DISPLACE);
+    assert(p.token == 0uLL);
+
+    // 6. Sibling becoming key again during IN_FLIGHT cancels and displaces.
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DEFER);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, in_flight, t0 + 10uLL)
+           == SB_MAC_SIB_KEY_DISPLACE);
+    assert(p.token == 0uLL);
+
+    // 7. Failed / cancelled / superseded yield latches DISPLACED even if Safari activates right after.
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DEFER);
+    assert(sb_mac_resolve_pending_yield(&p, (SbMacYieldResolveInput){
+        .self_pid = self_pid, .ax_pid = safari, .activated_pid = safari, .front_pid = safari,
+        .app_active = false, .sibling_is_key = false, .cur = none, .now_ns = t0 + 10uLL,
+    }) == SB_MAC_YIELD_STATUS_DISPLACED);
+    assert(p.token == 0uLL);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DEFER);
+    assert(sb_mac_sync_pending_yield(&p, safari, false, false,
+        (SbMacYieldState){ .token = 8uLL, .target_pid = safari, .phase = SB_MAC_YIELD_IN_FLIGHT }, t0 + 10uLL)
+        == SB_MAC_YIELD_STATUS_DISPLACED);
+    assert(p.token == 0uLL);
+
+    // 8. Another external app or self activating during IN_FLIGHT displaces.
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DEFER);
+    assert(sb_mac_resolve_pending_yield(&p, (SbMacYieldResolveInput){
+        .self_pid = self_pid, .ax_pid = safari, .activated_pid = slack, .front_pid = slack,
+        .cur = in_flight, .now_ns = t0 + 10uLL,
+    }) == SB_MAC_YIELD_STATUS_DISPLACED);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DEFER);
+    assert(sb_mac_resolve_pending_yield(&p, (SbMacYieldResolveInput){
+        .self_pid = self_pid, .ax_pid = safari, .activated_pid = self_pid, .front_pid = self_pid,
+        .app_active = true, .cur = in_flight, .now_ns = t0 + 10uLL,
+    }) == SB_MAC_YIELD_STATUS_DISPLACED);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DEFER);
+    assert(sb_mac_resolve_pending_yield(&p, (SbMacYieldResolveInput){
+        .self_pid = self_pid, .ax_pid = safari, .activated_pid = 0, .front_pid = slack,
+        .cur = in_flight, .now_ns = t0 + 10uLL,
+    }) == SB_MAC_YIELD_STATUS_DISPLACED);
+
+    // 9. Abandoned yield hitting deadline (and UINT64_MAX saturation) displaces.
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, t0) == SB_MAC_SIB_KEY_DEFER);
+    assert(sb_mac_sync_pending_yield(&p, safari, false, false, in_flight, t0 + SB_MAC_YIELD_TIMEOUT_NS - 1uLL)
+           == SB_MAC_YIELD_STATUS_PENDING);
+    assert(sb_mac_resolve_pending_yield(&p, (SbMacYieldResolveInput){
+        .self_pid = self_pid, .ax_pid = safari, .activated_pid = safari, .front_pid = safari,
+        .cur = in_flight, .now_ns = t0 + SB_MAC_YIELD_TIMEOUT_NS,
+    }) == SB_MAC_YIELD_STATUS_DISPLACED);
+    assert(sb_mac_on_sibling_key(&p, self_pid, safari, false, false, sib_a, order_out, UINT64_MAX)
+           == SB_MAC_SIB_KEY_DEFER);
+    assert(p.deadline_ns == UINT64_MAX);
+    assert(sb_mac_sync_pending_yield(&p, safari, false, false, in_flight, UINT64_MAX)
+           == SB_MAC_YIELD_STATUS_DISPLACED);
+
+    // 10. AX front-state gating, sibling-key read status, and 70 ms paste-context checks.
+    assert(sb_mac_gate_ax_front_result(SB_MAC_AX_READY, SB_MAC_YIELD_STATUS_CLEAR) == SB_MAC_AX_READY);
+    assert(sb_mac_gate_ax_front_result(SB_MAC_AX_READY, SB_MAC_YIELD_STATUS_PENDING) == SB_MAC_AX_NO_FOCUS);
+    assert(sb_mac_gate_ax_front_result(SB_MAC_AX_READY, SB_MAC_YIELD_STATUS_DISPLACED) == SB_MAC_AX_CHANGED);
+    assert(sb_mac_gate_ax_front_result(SB_MAC_AX_CHANGED, SB_MAC_YIELD_STATUS_PENDING) == SB_MAC_AX_CHANGED);
+    assert(sb_mac_gate_ax_front_result(SB_MAC_AX_SECURE, SB_MAC_YIELD_STATUS_PENDING) == SB_MAC_AX_SECURE);
+
+    assert(sb_mac_sibling_key_read_status(true, true, SB_MAC_AX_PENDING, SB_MAC_YIELD_STATUS_PENDING) == SB_MAC_AX_NO_FOCUS);
+    assert(sb_mac_sibling_key_read_status(false, true, SB_MAC_AX_PENDING, SB_MAC_YIELD_STATUS_PENDING) == SB_MAC_AX_PENDING);
+    assert(sb_mac_sibling_key_read_status(false, true, SB_MAC_AX_READY, SB_MAC_YIELD_STATUS_PENDING) == SB_MAC_AX_CHANGED);
+    assert(sb_mac_sibling_key_read_status(false, false, SB_MAC_AX_PENDING, SB_MAC_YIELD_STATUS_PENDING) == SB_MAC_AX_CHANGED);
+    assert(sb_mac_sibling_key_read_status(false, true, SB_MAC_AX_PENDING, SB_MAC_YIELD_STATUS_CLEAR) == SB_MAC_AX_CHANGED);
+    assert(sb_mac_sibling_key_read_status(false, true, SB_MAC_AX_PENDING, SB_MAC_YIELD_STATUS_DISPLACED) == SB_MAC_AX_CHANGED);
+
+    assert(sb_mac_paste_ctx_ok(5u, 5u, true, safari, safari, false, false, SB_MAC_YIELD_STATUS_CLEAR));
+    assert(!sb_mac_paste_ctx_ok(6u, 5u, true, safari, safari, false, false, SB_MAC_YIELD_STATUS_CLEAR));
+    assert(!sb_mac_paste_ctx_ok(5u, 5u, true, safari, safari, false, false, SB_MAC_YIELD_STATUS_PENDING));
+    assert(!sb_mac_paste_ctx_ok(5u, 5u, true, safari, safari, false, false, SB_MAC_YIELD_STATUS_DISPLACED));
+    assert(!sb_mac_paste_ctx_ok(5u, 5u, true, safari, safari, true, false, SB_MAC_YIELD_STATUS_CLEAR));
+    assert(!sb_mac_paste_ctx_ok(5u, 5u, true, 0, safari, false, true, SB_MAC_YIELD_STATUS_CLEAR));
+    // Hidden-panel paste ignores an earlier summon's displaced flag once no yield is pending.
+    assert(sb_mac_paste_ctx_ok(5u, 5u, false, safari, slack, true, false, SB_MAC_YIELD_STATUS_CLEAR));
+    assert(sb_mac_paste_ctx_ok(5u, 5u, false, safari, safari, true, false, SB_MAC_YIELD_STATUS_CLEAR));
+    assert(!sb_mac_paste_ctx_ok(5u, 5u, false, safari, safari, false, false, SB_MAC_YIELD_STATUS_PENDING));
+}
+
 static void run_desktop_sibling_core_tests(void) {
     test_mac_plan_ax_capture();
     test_mac_resolve_paste_target_pid();
     test_mac_may_reassert_panel_key();
     test_mac_sibling_displace_and_ai_pin();
     test_mac_plan_cmd_capture();
+    test_mac_transient_sibling_yield();
 }
 
 #ifndef SB_DESKTOP_SIBLING_CORE_TEST_EMBED

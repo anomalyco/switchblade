@@ -60,7 +60,7 @@ uint64_t ax_capture_metadata(SwitchbladeDesktop *d) {
         .self_pid = (int32_t)self_pid, .front_pid = (int32_t)front_pid, .front_is_loginwindow = front_login,
         .last_external_pid = (int32_t)fallback, .last_external_valid = prev_valid,
         .sibling_is_key = sib_key, .panel_already_key = panel_key,
-        .prev_over_sibling = d->ax.over_sibling, .prev_displaced = d->ax.displaced,
+        .prev_over_sibling = d->ax.over_sibling, .prev_displaced = desktop_ax_displaced_or_pending_locked(d),
     });
     uint64_t seq = d->ax.seq + 1uLL;
     if (d->ax.selection) CFRelease(d->ax.selection);
@@ -94,7 +94,7 @@ static void ax_report(const char *launch, const char *stage, AxResult result) {
            launch, stage, (unsigned)result);
 }
 
-_Static_assert((unsigned)AxSecure == (unsigned)SB_MAC_AX_SECURE && (unsigned)AxChanged == (unsigned)SB_MAC_AX_CHANGED, "AxResult codes");
+_Static_assert((unsigned)AxPending == (unsigned)SB_MAC_AX_PENDING && (unsigned)AxReady == (unsigned)SB_MAC_AX_READY && (unsigned)AxSecure == (unsigned)SB_MAC_AX_SECURE && (unsigned)AxNoFocus == (unsigned)SB_MAC_AX_NO_FOCUS && (unsigned)AxChanged == (unsigned)SB_MAC_AX_CHANGED, "AxResult codes");
 // Reserve a new generation before Blood orders the palette out. Never join
 // the passive summon read: even fast Return requires fresh post-handoff focus.
 uint64_t switchblade_mac_ai_capture_selection(uint64_t host) {
@@ -108,7 +108,7 @@ uint64_t switchblade_mac_ai_capture_selection(uint64_t host) {
         d->ax.parent_seq = d->ax.seq;
         d->ax.seq++;
         SbMacCmdCaptureAction act = sb_mac_plan_cmd_capture((SbMacCmdCaptureInput){
-            vis, sib_key, (int32_t)d->ax.pid, d->ax.status, d->ax.displaced, d->ax.over_sibling });
+            vis, sib_key, (int32_t)d->ax.pid, d->ax.status, desktop_ax_displaced_or_pending_locked(d), d->ax.over_sibling });
         if (act == SB_MAC_CMD_CAPTURE_REUSE_PENDING) d->ax.status = AxPending;
         else if (act == SB_MAC_CMD_CAPTURE_FAIL_SIBLING || act == SB_MAC_CMD_CAPTURE_FAIL_CHANGED) {
             if (d->ax.selection) { CFRelease(d->ax.selection); d->ax.selection = NULL; }
@@ -149,14 +149,13 @@ static bool ax_warm_web_app(AXUIElementRef app, NSRunningApplication *target) {
 static AxResult ax_validate_target(SwitchbladeDesktop *d, pid_t pid, uint64_t seq) {
     if (!AXIsProcessTrusted()) return AxNoGrant;
     if (IsSecureEventInputEnabled()) return AxSecure;
-    pthread_mutex_lock(&d->ax_mu);
-    bool current = d->ax.seq == seq && d->ax.pid == pid && !d->ax.displaced && !d->ax.over_sibling;
-    bool command = d->ax.command;
-    pthread_mutex_unlock(&d->ax_mu);
+    bool command = false; SbMacYieldStatus ys = SB_MAC_YIELD_STATUS_CLEAR;
+    bool current = desktop_ax_target_state(d, pid, seq, &command, &ys);
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (ax_is_password_manager_bundle(front.bundleIdentifier)) return AxSecure;
-    return ax_front_state(pid, front.terminated ? 0 : front.processIdentifier, getpid(),
-                          atomic_load(&d->last_external_pid), atomic_load(&d->visible), command, current);
+    AxResult st = ax_front_state(pid, front.terminated ? 0 : front.processIdentifier, getpid(),
+                                 atomic_load(&d->last_external_pid), atomic_load(&d->visible), command, current);
+    return (AxResult)sb_mac_gate_ax_front_result((uint8_t)st, ys);
 }
 
 static AxResult ax_sample(SwitchbladeDesktop *d, pid_t pid, uint64_t seq, SBAXSelection *prior,
@@ -261,7 +260,8 @@ static bool ax_capture_phase1(SwitchbladeDesktop *d, uint64_t my_seq) {
         // The serial queue publishes any constraints from an interrupted
         // summon before its explicit refresh starts. Never publish old bytes
         // as a ready result or wake a newer command with a stale event.
-        if (status == AxReady && (d->ax.displaced || d->ax.over_sibling)) status = AxChanged;
+        bool blocked = desktop_ax_blocked_locked(d);
+        if (status == AxReady && blocked) status = AxChanged;
         if (current) d->ax.status = status;
         if (current && !command) {
             strlcpy(d->ax.win_title, title, sizeof(d->ax.win_title));
@@ -269,7 +269,7 @@ static bool ax_capture_phase1(SwitchbladeDesktop *d, uint64_t my_seq) {
         }
         if (d->ax.selection) CFRelease(d->ax.selection);
         SBAXSelection *keep = status == AxReady ? selection : nil;
-        if (!command && status != AxSecure && status != AxNoGrant && !d->ax.displaced && !d->ax.over_sibling)
+        if (!command && status != AxSecure && status != AxNoGrant && !blocked)
             keep = keep ?: probe.anchor;
         d->ax.selection = keep ? CFBridgingRetain(keep) : NULL;
     }
@@ -388,10 +388,11 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
     bool visible = atomic_load(&d->visible);
     bool sibling_key = desktop_key_sibling_window(d) != 0u;
     pthread_mutex_lock(&d->ax_mu);
+    SbMacYieldStatus ys = desktop_sync_pending_yield_locked(d);
     if (sibling_key) {
         // Emit an explicit empty-target header (not 0 bytes) so Blood clears context instead of
         // falling back to st.chat.ctx, and keeps capture_seq aligned for awaiting commands.
-        uint8_t st = d->ax.over_sibling ? (uint8_t)AxNoFocus : (uint8_t)AxChanged;
+        uint8_t st = sb_mac_sibling_key_read_status(d->ax.over_sibling, d->ax.command, d->ax.status, ys);
         uint64_t seq = d->ax.seq;
         pthread_mutex_unlock(&d->ax_mu);
         int n = snprintf((char *)buf, (size_t)cap, "%u\t0\t\t\t\t\t0\t%llu\n", (unsigned)st, (unsigned long long)seq);
@@ -409,7 +410,7 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
     SBAXSelection *selection = (__bridge SBAXSelection *)d->ax.selection;
     uint8_t status = d->ax.status;
     if (status == AxReady) {
-        if (d->ax.displaced || d->ax.over_sibling || sibling_key || (d->ax.command && visible)) status = AxChanged;
+        if (d->ax.displaced || d->ax.over_sibling || ys != SB_MAC_YIELD_STATUS_CLEAR || sibling_key || (d->ax.command && visible)) status = AxChanged;
         else if (!AXIsProcessTrusted()) status = AxNoGrant;
         else if (IsSecureEventInputEnabled() || ax_is_password_manager_bundle(front.bundleIdentifier)) status = AxSecure;
         else if (front.processIdentifier != d->ax.pid && !(visible && front.processIdentifier == getpid() &&
@@ -527,9 +528,7 @@ uint64_t switchblade_mac_ax_paste_back(uint64_t host, const uint8_t *buf, uint64
             int32_t ticket = desktop_paste_ticket();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(70 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
                 if (desktop_current() != d) return;
-                pthread_mutex_lock(&d->ax_mu);
-                bool same_ctx = (d->ax.seq == expected_seq);
-                pthread_mutex_unlock(&d->ax_mu);
+                bool same_ctx = desktop_paste_ctx_ok(d, expected_seq, panel_visible, prev_pid);
                 PasteDispatch sent = PasteCancelled;
                 if (same_ctx && desktop_target_still_focused(prev_pid)) {
                     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
@@ -692,16 +691,16 @@ static AxResult ax_od_front_state(SwitchbladeDesktop *d, pid_t pid, uint64_t seq
     if (desktop_current() != d || atomic_load(&g_active_host) != d->host) return AxChanged;
     if (!AXIsProcessTrusted()) return AxNoGrant;
     if (IsSecureEventInputEnabled()) return AxSecure;
-    pthread_mutex_lock(&d->ax_mu);
-    bool current = (d->ax.seq == seq && d->ax.pid == pid && !d->ax.displaced && !d->ax.over_sibling);
-    pthread_mutex_unlock(&d->ax_mu);
+    SbMacYieldStatus ys = SB_MAC_YIELD_STATUS_CLEAR;
+    bool current = desktop_ax_target_state(d, pid, seq, NULL, &ys);
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (ax_is_password_manager_bundle(front.bundleIdentifier)) return AxSecure;
     if (front && !front.terminated && front.processIdentifier == pid &&
         bundle && ![(front.bundleIdentifier ?: @"") isEqualToString:bundle]) return AxChanged;
-    return ax_front_state(pid, (front && !front.terminated) ? front.processIdentifier : 0,
-                          getpid(), (pid_t)atomic_load(&d->last_external_pid),
-                          atomic_load(&d->visible), require_hidden, current);
+    AxResult st = ax_front_state(pid, (front && !front.terminated) ? front.processIdentifier : 0,
+                                 getpid(), (pid_t)atomic_load(&d->last_external_pid),
+                                 atomic_load(&d->visible), require_hidden, current);
+    return (AxResult)sb_mac_gate_ax_front_result((uint8_t)st, ys);
 }
 
 static SBOpenDialogSnap *ax_od_probe_once(pid_t pid, double deadline, float timeout_s, bool allow_main, bool *no_win) {
@@ -720,7 +719,7 @@ static void ax_probe_open_dialog(SwitchbladeDesktop *d, pid_t pid, uint64_t my_s
     if (!snap || snap.kind == SBOpenDialogNone || ax_od_front_state(d, pid, my_seq, nil, false) != AxReady) return;
     SBOpenDialogSnap *old = nil;
     pthread_mutex_lock(&d->ax_mu);
-    if (d->ax.seq == my_seq && d->ax.pid == pid && !d->ax.displaced && !d->ax.command) {
+    if (d->ax.seq == my_seq && d->ax.pid == pid && !desktop_ax_blocked_locked(d) && !d->ax.command) {
         pthread_mutex_lock(&g_od_mu);
         old = g_od_snap; g_od_desktop = d; g_od_host = d->host; g_od_seq = my_seq; g_od_snap = snap;
         pthread_mutex_unlock(&g_od_mu);
@@ -734,7 +733,7 @@ uint64_t switchblade_mac_open_dialog_status(uint64_t host) {
     if (!d || d->headless || !atomic_load(&d->visible) || desktop_targets_sibling(d)) return 0uLL;
     uint64_t seq = 0; pid_t pid = 0; SBOpenDialogKind kind = SBOpenDialogNone;
     pthread_mutex_lock(&d->ax_mu);
-    if (!d->ax.displaced && d->ax.seq != 0 && d->ax.pid > 0 && d->ax.status != AxSecure) {
+    if (!desktop_ax_blocked_locked(d) && d->ax.seq != 0 && d->ax.pid > 0 && d->ax.status != AxSecure) {
         pthread_mutex_lock(&g_od_mu);
         if (g_od_desktop == d && g_od_host == d->host && g_od_seq == d->ax.seq && g_od_snap && g_od_snap.pid == d->ax.pid) {
             seq = g_od_seq; pid = g_od_snap.pid; kind = g_od_snap.kind;
@@ -754,7 +753,7 @@ uint64_t switchblade_mac_open_dialog_use(uint64_t host, uint64_t expected_seq, c
     if (!pathStr.length) return 0uLL;
     SBOpenDialogSnap *pin = nil;
     pthread_mutex_lock(&d->ax_mu);
-    if (d->ax.seq == expected_seq && !d->ax.displaced && d->ax.pid > 0 && d->ax.status != AxSecure) {
+    if (d->ax.seq == expected_seq && !desktop_ax_blocked_locked(d) && d->ax.pid > 0 && d->ax.status != AxSecure) {
         pthread_mutex_lock(&g_od_mu);
         if (g_od_desktop == d && g_od_host == d->host && g_od_seq == expected_seq &&
             g_od_snap && g_od_snap.kind == SBOpenDialogGoToSheet && g_od_snap.pid == d->ax.pid) {

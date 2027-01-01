@@ -138,12 +138,17 @@ static FakePasteboard *g_fake_pb = nil;
 
 static void *g_test_panel_win = NULL;
 static void *g_test_std_win = NULL;
+static void *g_test_std_win2 = NULL;
+static UiMacPanelYield g_test_yield_state = { 0 };
 static bool g_force_targets_sibling = false;
 static unsigned g_stub_paste_back_calls = 0;
 
 void *blood_mac_nswindow(uint64_t host) { (void)host; return g_test_panel_win; }
 uint64_t blood_mac_is_standard_window(void *nswindow) {
-    return (nswindow != NULL && nswindow == g_test_std_win) ? 1u : 0u;
+    return (nswindow != NULL && (nswindow == g_test_std_win || nswindow == g_test_std_win2)) ? 1u : 0u;
+}
+UiMacPanelYield blood_mac_panel_yield_state(uint64_t host) {
+    return host == 11u ? g_test_yield_state : (UiMacPanelYield){ 0 };
 }
 bool ax_can_post_events(void) { return true; }
 bool ax_is_password_manager_bundle(NSString *bid) { return g2_is_password_manager_app_id(bid); }
@@ -507,6 +512,128 @@ int main(void) {
             [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok];
             assert(!d->ax.displaced);
 
+            // 14. Transient sibling key promotion during panel orderOut:nil yield handoff.
+            NSObject *sib_tok2 = [[NSObject alloc] init];
+            g_test_std_win2 = (__bridge void *)sib_tok2;
+            pid_t other_ext = 4242;
+            while (other_ext == pin_ext || other_ext == getpid()) other_ext++;
+
+            // 14a. Deferred inside ORDER_OUT; pin/paste fail closed while pending; confirmed once
+            //      IN_FLIGHT + NSApp resigned + target frontmost; subsequent A -> sibling -> A latches.
+            d->ax.seq = 20uLL;
+            d->ax.pid = pin_ext;
+            d->ax.status = 3u;
+            d->ax.over_sibling = false;
+            d->ax.displaced = false;
+            d->ax.pending_yield = (SbMacPendingSiblingYield){ 0 };
+            atomic_store(&d->visible, false);
+            assert(switchblade_mac_ai_pin_target(d->host) == 1uLL);
+            g_test_yield_state = (UiMacPanelYield){ .token = 101uLL, .target_pid = (int32_t)pin_ext, .phase = UI_MAC_YIELD_ORDER_OUT };
+            [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok];
+            assert(!d->ax.displaced && d->ax.pending_yield.token == 101uLL);
+            // DISPATCHING and unconfirmed IN_FLIGHT block paste/pin and keep AX target state pending.
+            g_test_yield_state.phase = UI_MAC_YIELD_DISPATCHING;
+            SbMacYieldStatus ys = SB_MAC_YIELD_STATUS_CLEAR;
+            assert(desktop_ax_target_state(d, pin_ext, 20uLL, NULL, &ys) && ys == SB_MAC_YIELD_STATUS_PENDING);
+            assert(!desktop_paste_ctx_ok(d, 20uLL, true, pin_ext));
+            assert(desktop_resolve_pending_yield_with(d, pin_ext, pin_ext, false, false) == SB_MAC_YIELD_STATUS_PENDING);
+            g_test_yield_state.phase = UI_MAC_YIELD_IN_FLIGHT;
+            assert(switchblade_mac_ai_paste_back(d->host, (const uint8_t *)"hi", 2u) == 0uLL && g_stub_paste_back_calls == 0);
+            assert(switchblade_mac_ai_pin_target(d->host) == 0uLL && g_ai_pin_pid == 0);
+            assert(!d->ax.displaced && d->ax.pending_yield.token == 101uLL);
+            // Confirming handoff clears pending_yield without latching displaced.
+            if (has_live_front) {
+                desktop_note_external_app_active(d, pin_ext);
+            } else {
+                assert(desktop_resolve_pending_yield_with(d, pin_ext, pin_ext, false, false) == SB_MAC_YIELD_STATUS_CLEAR);
+            }
+            assert(!d->ax.displaced && d->ax.pending_yield.token == 0uLL);
+            assert(desktop_paste_ctx_ok(d, 20uLL, true, pin_ext));
+            assert(switchblade_mac_ai_pin_target(d->host) == 1uLL);
+            if (has_live_front) {
+                assert(switchblade_mac_ai_paste_back(d->host, (const uint8_t *)"hi", 2u) == 1uLL);
+                assert(g_stub_paste_back_calls == 1);
+                g_stub_paste_back_calls = 0;
+            }
+            // Genuine sibling focus after confirmation (even while yield state is still IN_FLIGHT) latches.
+            [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok];
+            assert(d->ax.displaced && d->ax.pending_yield.token == 0uLL);
+            assert(!desktop_paste_ctx_ok(d, 20uLL, true, pin_ext));
+
+            // 14b. Failed yield (shell clears state to NONE) latches displaced immediately on
+            //      reconcile/read and stays blocked even when target later becomes active.
+            d->ax.seq = 21uLL;
+            d->ax.displaced = false;
+            g_test_yield_state = (UiMacPanelYield){ 0 };
+            assert(switchblade_mac_ai_pin_target(d->host) == 1uLL);
+            g_test_yield_state = (UiMacPanelYield){ .token = 102uLL, .target_pid = (int32_t)pin_ext, .phase = UI_MAC_YIELD_ORDER_OUT };
+            [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok];
+            assert(!d->ax.displaced && d->ax.pending_yield.token == 102uLL);
+            g_test_yield_state = (UiMacPanelYield){ 0 };
+            desktop_reconcile_pending_yield(d);
+            assert(d->ax.displaced && d->ax.pending_yield.token == 0uLL);
+            assert(desktop_resolve_pending_yield_with(d, pin_ext, pin_ext, false, false) == SB_MAC_YIELD_STATUS_CLEAR);
+            assert(d->ax.displaced);
+            assert(switchblade_mac_ai_paste_back(d->host, (const uint8_t *)"hi", 2u) == 0uLL && g_stub_paste_back_calls == 0);
+            assert(!desktop_paste_ctx_ok(d, 21uLL, true, pin_ext));
+
+            // 14c. Abandoned yield (deadline expired) latches displaced even without reconcile call.
+            d->ax.seq = 22uLL;
+            d->ax.displaced = false;
+            assert(switchblade_mac_ai_pin_target(d->host) == 1uLL);
+            g_test_yield_state = (UiMacPanelYield){ .token = 103uLL, .target_pid = (int32_t)pin_ext, .phase = UI_MAC_YIELD_ORDER_OUT };
+            [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok];
+            g_test_yield_state.phase = UI_MAC_YIELD_IN_FLIGHT;
+            d->ax.pending_yield.deadline_ns = desktop_now_ns(d);
+            assert(desktop_resolve_pending_yield_with(d, pin_ext, pin_ext, false, false) == SB_MAC_YIELD_STATUS_DISPLACED);
+            assert(d->ax.displaced && d->ax.pending_yield.token == 0uLL);
+            assert(switchblade_mac_ai_paste_back(d->host, (const uint8_t *)"hi", 2u) == 0uLL && g_stub_paste_back_calls == 0);
+
+            // 14d. Wrong target PID, second sibling window, other app activating, and self
+            //      reactivating all fail closed by latching displaced.
+            d->ax.seq = 23uLL; d->ax.displaced = false;
+            g_test_yield_state = (UiMacPanelYield){ .token = 104uLL, .target_pid = (int32_t)other_ext, .phase = UI_MAC_YIELD_ORDER_OUT };
+            [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok];
+            assert(d->ax.displaced && d->ax.pending_yield.token == 0uLL);
+
+            d->ax.seq = 24uLL; d->ax.displaced = false;
+            g_test_yield_state = (UiMacPanelYield){ .token = 105uLL, .target_pid = (int32_t)pin_ext, .phase = UI_MAC_YIELD_ORDER_OUT };
+            [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok];
+            [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok2];
+            assert(d->ax.displaced && d->ax.pending_yield.token == 0uLL);
+
+            d->ax.seq = 25uLL; d->ax.displaced = false;
+            g_test_yield_state = (UiMacPanelYield){ .token = 106uLL, .target_pid = (int32_t)pin_ext, .phase = UI_MAC_YIELD_ORDER_OUT };
+            [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok];
+            g_test_yield_state.phase = UI_MAC_YIELD_IN_FLIGHT;
+            desktop_note_external_app_active(d, other_ext);
+            assert(d->ax.displaced && d->ax.pending_yield.token == 0uLL);
+
+            d->ax.seq = 26uLL; d->ax.displaced = false;
+            g_test_yield_state = (UiMacPanelYield){ .token = 107uLL, .target_pid = (int32_t)pin_ext, .phase = UI_MAC_YIELD_ORDER_OUT };
+            [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok];
+            g_test_yield_state.phase = UI_MAC_YIELD_IN_FLIGHT;
+            desktop_note_self_app_active(d);
+            assert(d->ax.displaced && d->ax.pending_yield.token == 0uLL);
+
+            // 14e. App-resign observer confirms when target is frontmost and NSApp is inactive.
+            d->ax.seq = 27uLL; d->ax.displaced = false;
+            g_test_yield_state = (UiMacPanelYield){ .token = 108uLL, .target_pid = (int32_t)pin_ext, .phase = UI_MAC_YIELD_ORDER_OUT };
+            [nc postNotificationName:NSWindowDidBecomeKeyNotification object:sib_tok];
+            g_test_yield_state.phase = UI_MAC_YIELD_IN_FLIGHT;
+            if (has_live_front) {
+                desktop_note_app_resigned(d);
+                assert(!d->ax.displaced && d->ax.pending_yield.token == 0uLL);
+            } else {
+                assert(desktop_resolve_pending_yield_with(d, 0, pin_ext, false, false) == SB_MAC_YIELD_STATUS_CLEAR);
+                assert(!d->ax.displaced && d->ax.pending_yield.token == 0uLL);
+            }
+            id resign_obs = desktop_observe_app_resign(d, nc);
+            assert(resign_obs != nil);
+            [nc removeObserver:resign_obs];
+
+            g_test_yield_state = (UiMacPanelYield){ 0 };
+            g_test_std_win2 = NULL;
             [nc removeObserver:sib_obs];
             g_test_panel_win = NULL;
             g_test_std_win = NULL;
