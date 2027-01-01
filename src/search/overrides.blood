@@ -28,6 +28,8 @@ pub enum SummonHotkey {
     OptSpace,
     CtrlSpace,
     Copilot,
+    /// Windows-only solo tap of either Windows key.
+    WinTap,
     DoubleTap { mods: u32 },
     Custom { mac_keycode: u32, mods: u32, key_ascii: u32 = 0 },
 }
@@ -37,7 +39,7 @@ pub enum SummonHotkey {
 @budget(max_heap_allocs: 0)
 priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHotkey {
     let p = match pref {
-        SummonHotkey.Copilot => if platform.is_windows() { pref } else { SummonHotkey.Auto }
+        SummonHotkey.Copilot | SummonHotkey.WinTap => if platform.is_windows() { pref } else { SummonHotkey.Auto }
         SummonHotkey.DoubleTap { mods } => if summon_double_tap_supported(platform, mods) { pref } else { SummonHotkey.Auto }
         _ => pref
     }
@@ -49,7 +51,7 @@ priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHot
 @budget(max_heap_allocs: 0)
 priv fn resolve_summon_hotkey(pref: SummonHotkey, spotlight_active: bool) -> bool {
     match pref {
-        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Copilot | SummonHotkey.DoubleTap { .. } | SummonHotkey.Custom { .. } => false
+        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Copilot | SummonHotkey.WinTap | SummonHotkey.DoubleTap { .. } | SummonHotkey.Custom { .. } => false
         SummonHotkey.Auto | SummonHotkey.CmdSpace => !spotlight_active
     }
 }

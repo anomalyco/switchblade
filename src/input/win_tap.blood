@@ -1,0 +1,26 @@
+/// Solo Windows-key tap as the Summon Hotkey (#389): its toast and recorder capture.
+/// `libs/switchblade_host/win/keys_win_tap.h` detects the tap for both summoning and recording.
+namespace switchblade
+
+/// `HostEvent.a` of the hotkey event reporting a clean Win tap to the focused recorder.
+/// Mirrors `SB_WIN_TAP_RECORDER_ID` in `keys_win_tap_core.h`.
+priv const HOTKEY_RECORDER_WIN_TAP_ID: i32 = 2
+
+priv fn summon_hotkey_set_msg(target: SummonHotkey, lbl: str) -> str {
+    if target is SummonHotkey.WinTap { return "Summon hotkey set to $lbl (inactive in administrator windows)" }
+    "Summon hotkey set to $lbl"
+}
+
+/// A clean Win tap while recording. The Summon Hotkey recorder asks for the same `Override`
+/// confirmation as other Windows-owned shortcuts, so abandoning a Win chord never replaces Start.
+priv fn app_recorder_win_tap(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    if !st.platform.is_windows() || !st.overlay.actions.recording() { return () }
+    let (kc, mods) = summon_hotkey_chord(SummonHotkey.WinTap)
+    let label = summon_hotkey_raw_label(SummonHotkey.WinTap)
+    if app_recorder_summon_blocked(mut st, kc, mods, label) || !st.overlay.actions.rec.is_summon() { return () }
+    if app_recorder_pending_confirm(st.overlay.actions.rec, kc, mods, label) is .Some {
+        app_recorder_bind_summon(mut st, host, kc, mods, label, false, false, now_ns)
+    } else {
+        app_recorder_offer_override(mut st, kc, mods, label, true)
+    }
+}

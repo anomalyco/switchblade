@@ -1,6 +1,6 @@
-// Windows shortcut hooks: Hyperkey, Alt+Tab switcher, Copilot key, double-tap summon, and recorder.
+// Windows shortcut hooks: Hyperkey, Alt+Tab switcher, Copilot key, double-tap and Win-tap summon, and recorder.
 //
-// One WH_KEYBOARD_LL hook serves all five features and exists only while at least one is on:
+// One WH_KEYBOARD_LL hook serves all features and exists only while at least one is on:
 // - Hyperkey turns Caps Lock (or Right Ctrl / Right Alt / Right Shift) into Ctrl+Alt+Win (optionally +Shift).
 //   Its own key is swallowed; pressing it injects the missing modifiers so the chord
 //   reaches the focused app, and releasing the Hyper key lifts them again. A quick tap can send
@@ -15,6 +15,7 @@
 //   through so neither can stick, and SWITCHBLADE_EV_HOTKEY toggles Switchblade on key-down.
 // - Double-tap modifier summon (Ctrl, Alt, or Shift) is off by default. It never swallows any key;
 //   a companion WH_MOUSE_LL hook is installed only while active so modifier+click cancels the tap.
+// - Solo Win-key tap summon (keys_win_tap.h) is off by default and shares that mouse hook.
 //
 // Low-level hooks do not see input aimed at higher-integrity (elevated) processes, so these features
 // follow the same limitation as other non-elevated Windows shortcut helpers.
@@ -27,6 +28,7 @@
 #include <string.h>
 
 #include "keys_win_core.h"
+#include "keys_win_tap_core.h"
 #include "../../ui/win/shortcut_win_core.h"
 #include "switchblade_abi.h"
 
@@ -61,6 +63,7 @@ extern uint64_t blood_win_post_recorder_key(uint64_t host, uint32_t vk, uint32_t
 #define SB_HK_MSG_RESET_RECORDER (WM_APP + 26)
 #define SB_HK_MSG_DEACTIVATE_RECORDER (WM_APP + 27)
 #define SB_HK_MSG_RESET_OVERRIDE (WM_APP + 28)
+#define SB_HK_MSG_RESET_WIN_TAP (WM_APP + 29)
 #define SB_HK_HOTKEY_TOGGLE 1
 
 #define SB_HK_MOD_CTRL 1u
@@ -87,6 +90,7 @@ static uint64_t g_hk_host;
 static bool g_hk_hyper_on;
 static bool g_hk_cmd_tab_on;
 static bool g_hk_copilot_on;
+static bool g_hk_win_tap_on;
 static bool g_hk_recorder_on;
 static HWND g_hk_recorder_hwnd;
 static SbDoubleTapMap g_hk_double_tap_map;
@@ -106,11 +110,14 @@ static SbCopilotState h_copilot;
 static SbDoubleTapBank h_double_tap;
 static SbWinRecorderState h_recorder;
 static SbWinOverrideState h_override;
+static SbWinTapState h_win_tap;
+static SbWinOverrideState h_win_tap_keys; // bitmap of keys seen down, for pre-held media keys
 
 typedef struct {
     bool on;
     bool cmd_tab;
     bool copilot;
+    bool win_tap;
     bool recorder;
     HWND recorder_hwnd;
     SbDoubleTapMap double_tap_map;
@@ -127,6 +134,7 @@ static HkConfig hk_config(void) {
     c.on = g_hk_hyper_on;
     c.cmd_tab = g_hk_cmd_tab_on;
     c.copilot = g_hk_copilot_on;
+    c.win_tap = g_hk_win_tap_on;
     c.recorder = g_hk_recorder_on;
     c.recorder_hwnd = g_hk_recorder_hwnd;
     c.double_tap_map = g_hk_double_tap_map;
@@ -154,19 +162,18 @@ static bool hk_is_modifier(DWORD vk) {
         || vk == VK_LWIN || vk == VK_RWIN;
 }
 
-static void hk_send(WORD vk, bool up) {
+static bool hk_send(WORD vk, bool up) {
     INPUT in;
     memset(&in, 0, sizeof(in));
     in.type = INPUT_KEYBOARD;
     in.ki.wVk = vk;
     in.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0u) | (hk_is_extended(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
     in.ki.dwExtraInfo = SB_HK_INJECT_TAG;
-    (void)SendInput(1u, &in, sizeof(in));
+    return SendInput(1u, &in, sizeof(in)) == 1u;
 }
 
-static void hk_send_mask(void) {
-    hk_send(SB_HK_MASK_VK, false);
-    hk_send(SB_HK_MASK_VK, true);
+static bool hk_send_mask(void) {
+    return hk_send(SB_HK_MASK_VK, false) && hk_send(SB_HK_MASK_VK, true);
 }
 
 static WORD hk_mod_vk(uint32_t bit) {
@@ -270,7 +277,9 @@ static bool hk_mouse_down(void) {
         || hk_phys_down(VK_XBUTTON1) || hk_phys_down(VK_XBUTTON2);
 }
 
+static void hk_win_tap_mouse(WPARAM wp, LPARAM lp);
 static LRESULT CALLBACK hk_mouse_proc(int code, WPARAM wp, LPARAM lp) {
+    if (code >= 0) hk_win_tap_mouse(wp, lp);
     if (code >= 0 && (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN
                       || wp == WM_MBUTTONDOWN || wp == WM_XBUTTONDOWN)) {
         sb_double_tap_bank_cancel(&h_double_tap);
@@ -280,7 +289,7 @@ static LRESULT CALLBACK hk_mouse_proc(int code, WPARAM wp, LPARAM lp) {
 
 static void hk_sync_mouse_hook(void) {
     HkConfig c = hk_config();
-    bool want = sb_double_tap_map_mask(&c.double_tap_map) != 0u;
+    bool want = sb_win_mouse_hook_wanted(sb_double_tap_map_mask(&c.double_tap_map), &h_win_tap);
     if (want && !g_hk_mouse_hook) {
         g_hk_mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, hk_mouse_proc, GetModuleHandleW(NULL), 0u);
     } else if (!want && g_hk_mouse_hook) {
@@ -308,6 +317,7 @@ static void hk_post(uint64_t host, int64_t menu) {
 }
 
 static bool hk_step_override(const HkConfig *c, const KBDLLHOOKSTRUCT *k, bool down);
+static void hk_step_win_tap(const HkConfig *c, const KBDLLHOOKSTRUCT *k, bool down, bool rec_focused);
 static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
     if (code < 0) return CallNextHookEx(g_hk_hook, code, wp, lp);
     if (wp != WM_KEYDOWN && wp != WM_KEYUP && wp != WM_SYSKEYDOWN && wp != WM_SYSKEYUP) {
@@ -316,6 +326,10 @@ static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
     const KBDLLHOOKSTRUCT *k = (const KBDLLHOOKSTRUCT *)lp;
     if (!k || (k->flags & LLKHF_INJECTED) != 0u || k->dwExtraInfo == SB_HK_INJECT_TAG) {
         sb_double_tap_bank_cancel(&h_double_tap);
+        if (k && sb_win_tap_armed(&h_win_tap)) {
+            (void)sb_win_tap_step(&h_win_tap, h_win_tap.target, (SbWinTapEvent){ .vk = k->vkCode, .injected = true });
+            if (!sb_win_tap_armed(&h_win_tap)) hk_sync_mouse_hook();
+        }
         return CallNextHookEx(g_hk_hook, code, wp, lp);
     }
 
@@ -324,6 +338,7 @@ static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
 
     bool rec_focused = c.recorder && c.recorder_hwnd != NULL
         && GetForegroundWindow() == c.recorder_hwnd;
+    hk_step_win_tap(&c, k, down, rec_focused);
 
     if (rec_focused) {
         sb_double_tap_bank_reset(&h_double_tap);
@@ -457,31 +472,15 @@ static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
     return CallNextHookEx(g_hk_hook, code, wp, lp);
 }
 
+static void hk_reset_win_tap(void);
 static bool hk_handle_msg(UINT msg) {
-    if (msg == SB_HK_MSG_RESET_HYPER) {
-        hk_reset_hyper();
-        return true;
-    }
-    if (msg == SB_HK_MSG_RESET_CMD_TAB) {
-        hk_reset_cmd_tab();
-        return true;
-    }
-    if (msg == SB_HK_MSG_RESET_COPILOT) {
-        hk_reset_copilot();
-        return true;
-    }
-    if (msg == SB_HK_MSG_RESET_DOUBLE_TAP) {
-        hk_reset_double_tap();
-        return true;
-    }
-    if (msg == SB_HK_MSG_SYNC_MOUSE) {
-        hk_sync_mouse_hook();
-        return true;
-    }
-    if (msg == SB_HK_MSG_RESET_RECORDER) {
-        hk_reset_recorder(true);
-        return true;
-    }
+    if (msg == SB_HK_MSG_RESET_HYPER) { hk_reset_hyper(); return true; }
+    if (msg == SB_HK_MSG_RESET_CMD_TAB) { hk_reset_cmd_tab(); return true; }
+    if (msg == SB_HK_MSG_RESET_COPILOT) { hk_reset_copilot(); return true; }
+    if (msg == SB_HK_MSG_RESET_DOUBLE_TAP) { hk_reset_double_tap(); return true; }
+    if (msg == SB_HK_MSG_SYNC_MOUSE) { hk_sync_mouse_hook(); return true; }
+    if (msg == SB_HK_MSG_RESET_RECORDER) { hk_reset_recorder(true); return true; }
+    if (msg == SB_HK_MSG_RESET_WIN_TAP) { hk_reset_win_tap(); return true; }
     if (msg == SB_HK_MSG_DEACTIVATE_RECORDER) { hk_reset_recorder(false); return true; }
     if (msg == SB_HK_MSG_RESET_OVERRIDE) { sb_win_override_reset(&h_override); return true; }
     return false;
@@ -506,6 +505,7 @@ static void CALLBACK hk_win_event_proc(HWINEVENTHOOK hook, DWORD event, HWND hwn
     (void)PostThreadMessageW(tid, SB_HK_MSG_RESET_DOUBLE_TAP, 0u, 0u);
     (void)PostThreadMessageW(tid, SB_HK_MSG_RESET_RECORDER, 0u, 0u);
     (void)PostThreadMessageW(tid, SB_HK_MSG_RESET_OVERRIDE, 0u, 0u);
+    (void)PostThreadMessageW(tid, SB_HK_MSG_RESET_WIN_TAP, 0u, 0u);
 }
 
 static DWORD WINAPI hk_thread_proc(LPVOID param) {
@@ -535,6 +535,7 @@ static DWORD WINAPI hk_thread_proc(LPVOID param) {
     hk_reset_double_tap();
     sb_win_recorder_reset(&h_recorder);
     sb_win_override_reset(&h_override);
+    hk_reset_win_tap();
     return 0u;
 }
 
@@ -587,6 +588,7 @@ void switchblade_win_keys_shutdown(void) {
     g_hk_hyper_on = false;
     g_hk_cmd_tab_on = false;
     g_hk_copilot_on = false;
+    g_hk_win_tap_on = false;
     g_hk_recorder_on = false;
     g_hk_recorder_hwnd = NULL;
     sb_double_tap_map_clear(&g_hk_double_tap_map);
@@ -601,7 +603,7 @@ static bool hk_refresh(void) {
     bool want;
     bool live = false;
     AcquireSRWLockShared(&g_hk_lock);
-    want = sb_win_keys_hook_wanted(g_hk_hyper_on, g_hk_cmd_tab_on, g_hk_copilot_on,
+    want = sb_win_keys_hook_wanted(g_hk_hyper_on, g_hk_cmd_tab_on, g_hk_copilot_on || g_hk_win_tap_on,
                                    sb_double_tap_map_mask(&g_hk_double_tap_map), g_hk_recorder_on,
                                    g_hk_overrides.count != 0u);
     ReleaseSRWLockShared(&g_hk_lock);
@@ -676,13 +678,18 @@ uint64_t switchblade_win_keys_set_cmd_tab(uint64_t host, uint64_t enabled) {
     return on && live ? 1u : 0u;
 }
 
-uint64_t switchblade_win_keys_set_summon(uint64_t host, uint64_t copilot, uint32_t double_tap_mod) {
-    bool cop_on = copilot != 0u;
+static void hk_post_msg(UINT msg);
+// `mode` is one of SB_WIN_SUMMON_MODE_*; any other mode or a double-tap disarms the previous one.
+uint64_t switchblade_win_keys_set_summon(uint64_t host, uint64_t mode, uint32_t double_tap_mod) {
+    bool cop_on = mode == SB_WIN_SUMMON_MODE_COPILOT;
+    bool tap_on = mode == SB_WIN_SUMMON_MODE_TAP;
+    if (tap_on && (host == 0u || ui_win_hwnd_for_host(host) == NULL)) return 0u;
     uint32_t dt_mod = sb_win_double_tap_target(SB_SUMMON_KEY_DOUBLE_TAP, double_tap_mod);
-    bool want = cop_on || dt_mod != 0u;
+    bool want = cop_on || tap_on || dt_mod != 0u;
     AcquireSRWLockExclusive(&g_hk_lock);
     SbDoubleTapMap prev_map = g_hk_double_tap_map;
     bool prev_cop = g_hk_copilot_on;
+    bool prev_tap = g_hk_win_tap_on;
     bool dt_ok = true;
     bool dt_changed = false;
     if (dt_mod != 0u) {
@@ -693,15 +700,18 @@ uint64_t switchblade_win_keys_set_summon(uint64_t host, uint64_t copilot, uint32
     }
     if (dt_ok) {
         g_hk_copilot_on = cop_on;
+        g_hk_win_tap_on = tap_on;
         if (host != 0u) g_hk_host = host;
     }
     ReleaseSRWLockExclusive(&g_hk_lock);
     if (!dt_ok) return 0u;
     hk_post_reset(false, false, !cop_on, dt_changed, dt_changed);
+    if (prev_tap && !tap_on) hk_post_msg(SB_HK_MSG_RESET_WIN_TAP);
     bool live = hk_refresh();
     if (want && !live) {
         AcquireSRWLockExclusive(&g_hk_lock);
         g_hk_copilot_on = prev_cop;
+        g_hk_win_tap_on = prev_tap;
         g_hk_double_tap_map = prev_map;
         ReleaseSRWLockExclusive(&g_hk_lock);
         return 0u;
@@ -779,3 +789,4 @@ uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled) {
 }
 
 #include "keys_win_override.h"
+#include "keys_win_tap.h"

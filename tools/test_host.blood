@@ -622,6 +622,7 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
     run_win_core(cc, mut counts, "keys_win_core_test")?
     run_win_core(cc, mut counts, "keys_win_override_test")?
     run_win_suite(cc, mut counts, "keys_win_test", "keys_win_test", ["tests/keys_win.c"], ["-luser32"])?
+    run_win_suite(cc, mut counts, "keys_win_tap_test", "keys_win_tap_test", ["tests/keys_win_tap_test.c"], ["-luser32"])?
     run_win_suite(cc, mut counts, "d3d12_adapter_win_test", "d3d12_adapter_win_test", ["-Ilibs/ui/win", "tests/d3d12_adapter_win_test.c"], [])?
     run_win_suite(cc, mut counts, "d3d11_present_win_test (D3D12->D3D11 WARP)", "d3d11_present_win_test",
         ["-Ilibs/ui/win", "-Ilibs/ui/mac", "-DCOBJMACROS", "-DUI_WIN_TEST",

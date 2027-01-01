@@ -306,7 +306,9 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         }
         HostEventKind.Hotkey => {
             app_check_ax_primer(mut st, host, latest_t)
-            if st.overlay.actions.recording() {
+            if ev.a == HOTKEY_RECORDER_WIN_TAP_ID {
+                app_recorder_win_tap(mut st, host, latest_t)
+            } else if st.overlay.actions.recording() {
                 // A registered summon chord arrives via Carbon, not the local key path.
                 if ev.a == HOTKEY_TOGGLE_ID.to_i32() { app_recorder_summon_note(mut st) }
             } else if ev.a > 0 && ev.a.to_u64() >= HOTKEY_CUSTOM_BASE {

@@ -230,6 +230,7 @@ priv fn app_exec_settings_action(mut st: LauncherState, mut vs: LauncherViewStat
         RowActionKind.SummonOptSpace => app_set_summon_hotkey(mut st, host, SummonHotkey.OptSpace, now_ns)
         RowActionKind.SummonCtrlSpace => app_set_summon_hotkey(mut st, host, SummonHotkey.CtrlSpace, now_ns)
         RowActionKind.SummonCopilot => app_set_summon_hotkey(mut st, host, SummonHotkey.Copilot, now_ns)
+        RowActionKind.SummonWinTap => app_set_summon_hotkey(mut st, host, SummonHotkey.WinTap, now_ns)
         RowActionKind.SummonDoubleCmd => app_set_summon_hotkey(mut st, host, SummonHotkey.DoubleTap { mods: MOD_CMD }, now_ns)
         RowActionKind.SummonDoubleOpt => app_set_summon_hotkey(mut st, host, SummonHotkey.DoubleTap { mods: MOD_ALT }, now_ns)
         RowActionKind.SummonDoubleCtrl => app_set_summon_hotkey(mut st, host, SummonHotkey.DoubleTap { mods: MOD_CTRL }, now_ns)

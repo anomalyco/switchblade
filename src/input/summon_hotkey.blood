@@ -45,6 +45,7 @@ priv fn summon_label_key_ascii(label: str) -> u32 {
 @budget(max_heap_allocs: 0)
 priv fn summon_hotkey_from_chord_key(mac_keycode: u32, mods_raw: u32, key_ascii_raw: u32) -> SummonHotkey {
     let mods = mods_raw & SUMMON_MOD_MASK
+    if mac_keycode == SUMMON_KEY_WIN_TAP.to_u32() { return SummonHotkey.WinTap }
     if mac_keycode == SUMMON_KEY_DOUBLE_TAP.to_u32() && hotkey_is_single_mod(mods) {
         return SummonHotkey.DoubleTap { mods }
     }
@@ -80,6 +81,7 @@ priv fn summon_hotkey_chord(hk: SummonHotkey) -> (u32, u32) {
         SummonHotkey.OptSpace | SummonHotkey.Auto => (KEYCODE_SPACE.to_u32(), MOD_ALT)
         SummonHotkey.CtrlSpace => (KEYCODE_SPACE.to_u32(), MOD_CTRL)
         SummonHotkey.Copilot => (SUMMON_KEY_COPILOT.to_u32(), MOD_CTRL | MOD_SHIFT)
+        SummonHotkey.WinTap => (SUMMON_KEY_WIN_TAP.to_u32(), MOD_CTRL)
         SummonHotkey.DoubleTap { mods } => (SUMMON_KEY_DOUBLE_TAP.to_u32(), mods & SUMMON_MOD_MASK)
         SummonHotkey.Custom { mac_keycode, mods, .. } => (mac_keycode, mods & SUMMON_MOD_MASK)
     }
@@ -138,6 +140,7 @@ priv fn summon_double_tap_slug(platform: Platform, mods: u32) -> str {
 priv fn summon_unsupported_error(platform: Platform, hk: SummonHotkey) -> Option<str> {
     match hk {
         SummonHotkey.Copilot => if platform.is_windows() { .None } else { .Some("Copilot Key is only supported on Windows") }
+        SummonHotkey.WinTap => if platform.is_windows() { .None } else { .Some("Windows Key is only supported on Windows") }
         SummonHotkey.DoubleTap { mods } => {
             if summon_double_tap_supported(platform, mods) { .None }
             else if platform.is_linux() { .Some("Double-tap modifier hotkeys are not supported on Linux") }
@@ -175,6 +178,7 @@ priv fn summon_chord_valid(mac_keycode: u32, mods_raw: u32, key_ascii: u32) -> b
 /// Portable keycap label (no space before `Space`, e.g. `⌘Space`, `⌃Space`, `⌘⇧Space`, `F13`).
 priv fn summon_hotkey_raw_label(hk: SummonHotkey) -> str {
     if hk is SummonHotkey.Copilot { return "Copilot" }
+    if hk is SummonHotkey.WinTap { return "⌃" }
     if hk is SummonHotkey.DoubleTap { mods } { return summon_double_tap_raw_label(mods) }
     let (kc, mods) = summon_hotkey_chord(hk)
     if hotkey_special_by_mac(kc) is .Some(sp) {
@@ -223,6 +227,7 @@ priv fn summon_hotkey_linux_note(registered: bool, hyprland: bool) -> str {
 /// Compact platform label for toasts and command subtitles (`⌘Space`, `⌃Space`, `Ctrl+Space`).
 priv fn summon_hotkey_compact_label(platform: Platform, hk: SummonHotkey) -> str {
     if hk is SummonHotkey.Copilot { return "Copilot Key" }
+    if hk is SummonHotkey.WinTap { return "Windows Key" }
     if hk is SummonHotkey.DoubleTap { mods } { return summon_double_tap_label(platform, mods) }
     if platform.is_linux() { return summon_hotkey_linux_label(hk) }
     shortcut_text(platform, summon_hotkey_raw_label(hk))
@@ -237,6 +242,7 @@ priv fn app_summon_hotkey_compact_label(st: LauncherState, hk: SummonHotkey) -> 
 /// Display label for Settings and onboarding (`⌘ Space`, `⌥ Space`, `⌃ Space`, `⌘⇧Space`, `Alt+Space`).
 priv fn summon_hotkey_display_label(platform: Platform, hk: SummonHotkey) -> str {
     if hk is SummonHotkey.Copilot { return "Copilot Key" }
+    if hk is SummonHotkey.WinTap { return "Windows Key" }
     if hk is SummonHotkey.DoubleTap { mods } { return summon_double_tap_label(platform, mods) }
     if platform.is_linux() { return summon_hotkey_linux_label(hk) }
     if platform.is_windows() {
@@ -251,6 +257,7 @@ priv fn summon_hotkey_display_label(platform: Platform, hk: SummonHotkey) -> str
         SummonHotkey.OptSpace | SummonHotkey.Auto => "⌥ Space"
         SummonHotkey.CtrlSpace => "⌃ Space"
         SummonHotkey.Copilot => "Copilot Key"
+        SummonHotkey.WinTap => "Windows Key"
         SummonHotkey.DoubleTap { mods } => summon_double_tap_raw_label(mods)
         SummonHotkey.Custom { .. } => summon_hotkey_raw_label(hk)
     }
@@ -280,7 +287,7 @@ priv fn summon_hotkey_boot_label(platform: Platform, hk: SummonHotkey) -> str {
         SummonHotkey.CmdSpace => "Cmd+Space"
         SummonHotkey.OptSpace | SummonHotkey.Auto => "Opt+Space"
         SummonHotkey.CtrlSpace => "Ctrl+Space"
-        SummonHotkey.Copilot => "copilot"
+        SummonHotkey.Copilot | SummonHotkey.WinTap => summon_hotkey_slug(hk)
         SummonHotkey.DoubleTap { mods } => summon_double_tap_slug(platform, mods)
         SummonHotkey.Custom { .. } => summon_hotkey_slug(hk)
     }
@@ -320,6 +327,7 @@ priv fn summon_keycode_slug(mac_keycode: u32) -> Option<str> {
 priv fn summon_hotkey_slug_for(hk: SummonHotkey, platform: Platform) -> str {
     if hk is SummonHotkey.Auto { return "auto" }
     if hk is SummonHotkey.Copilot { return "copilot" }
+    if hk is SummonHotkey.WinTap { return "win" }
     if hk is SummonHotkey.DoubleTap { mods } { return summon_double_tap_slug(platform, mods) }
     let (mac_keycode, mods) = summon_hotkey_chord(hk)
     let m = mods & SUMMON_MOD_MASK
@@ -416,6 +424,7 @@ priv fn summon_hotkey_decode_tsv(cols: Vec<str>) -> SummonHotkey {
     if cols.len() < 2 { return SummonHotkey.Auto }
     let c1 = std.text.lower(std.text.trim(cols[1]))
     if c1 == "copilot" { return SummonHotkey.Copilot }
+    if c1 == "win" { return SummonHotkey.WinTap }
     if c1 == "custom" && cols.len() >= 4 {
         let layout_s: Option<str> = if cols.len() >= 5 { .Some(cols[4].clone()) } else { .None }
         return summon_parse_custom_chord(cols[2], cols[3], layout_s, Platform.MacOS, false) ?? SummonHotkey.Auto
@@ -500,6 +509,7 @@ priv fn parse_summon_hotkey_raw(raw: str, platform: Platform, check_os_reserved:
     if s.len() == 0 { return .None }
     if s == "auto" { return .Some(SummonHotkey.Auto) }
     if s == "copilot" { return if platform.is_windows() { .Some(SummonHotkey.Copilot) } else { .None } }
+    if s == "win" { return if platform.is_windows() { .Some(SummonHotkey.WinTap) } else { .None } }
     if s.starts_with("custom:") {
         let cols: Vec<str> = std.text.split(s, ":")
         if cols.len() != 3 { return .None }
@@ -565,7 +575,7 @@ priv fn app_apply_summon_hotkey_ex(mut st: LauncherState, host: HostHandle, next
         st.overrides.summon_hotkey_override = force_override && !(next is SummonHotkey.Auto) && hotkey_win_can_override(st.platform, demo_kc, demo_mods)
         app_sync_hotkey_cmds(mut st)
         let lbl = app_summon_hotkey_compact_label(st, target)
-        let msg = if next is SummonHotkey.Auto { "Summon hotkey reset to $lbl" } else if disabled_sp { "Summon set to ⌘Space (Spotlight ⌘Space disabled)" } else { "Summon hotkey set to $lbl" }
+        let msg = if next is SummonHotkey.Auto { "Summon hotkey reset to $lbl" } else if disabled_sp { "Summon set to ⌘Space (Spotlight ⌘Space disabled)" } else { summon_hotkey_set_msg(target, lbl) }
         return .Ok(msg)
     }
     let sp_active = if st.platform.is_macos() { host_spotlight_cmd_space_active() } else { false }
@@ -599,6 +609,7 @@ priv fn app_apply_summon_hotkey_ex(mut st: LauncherState, host: HostHandle, next
                     "Couldn’t bind $next_lbl — bind switchblade --toggle in your compositor"
                 })
             }
+            if restored && target is SummonHotkey.WinTap { return .Err("Couldn’t start the keyboard hook for Windows Key") }
             return .Err(if restored { "$next_lbl is already in use" } else { "No summon shortcut available" })
         }
         st.panel.active_summon_hotkey = target
@@ -610,7 +621,7 @@ priv fn app_apply_summon_hotkey_ex(mut st: LauncherState, host: HostHandle, next
         if st.panel.summon_hyprland {
             return .Ok("Saved $next_lbl — bind switchblade --toggle in Hyprland")
         }
-        return .Ok(if next is SummonHotkey.Auto { "Summon hotkey reset to $next_lbl" } else { "Summon hotkey set to $next_lbl" })
+        return .Ok(if next is SummonHotkey.Auto { "Summon hotkey reset to $next_lbl" } else { summon_hotkey_set_msg(target, next_lbl) })
     }
     let want_cmd = target is SummonHotkey.CmdSpace
     if want_cmd && sp_active && !host_set_spotlight_cmd_space(false) {
@@ -743,6 +754,7 @@ priv fn build_summon_hotkey_actions(st: LauncherState) -> Vec<RowAction> {
         out.push(act_with_divider(act_make(RowActionKind.SummonOptSpace, "Use Alt+Space", "command.square", "")))
         out.push(act_make(RowActionKind.SummonCmdSpace, "Use Ctrl+Space", "command.square", ""))
         out.push(act_make_kw(RowActionKind.SummonCopilot, ActionSpec { title: "Use Copilot Key", symbol: "command.square", shortcut: "", keywords: "copilot key win shift f23 summon hotkey" }))
+        out.push(act_make_kw(RowActionKind.SummonWinTap, ActionSpec { title: "Use Windows Key", symbol: "command.square", shortcut: "", keywords: "win windows key solo tap start menu summon hotkey" }))
         out.push(act_with_divider(act_make_kw(RowActionKind.SummonDoubleCmd, ActionSpec { title: "Use Double-Tap Ctrl", symbol: "command.square", shortcut: "", keywords: "double tap ctrl control modifier summon hotkey" })))
         out.push(act_make_kw(RowActionKind.SummonDoubleOpt, ActionSpec { title: "Use Double-Tap Alt", symbol: "command.square", shortcut: "", keywords: "double tap alt option modifier summon hotkey" }))
         out.push(act_make_kw(RowActionKind.SummonDoubleShift, ActionSpec { title: "Use Double-Tap Shift", symbol: "command.square", shortcut: "", keywords: "double tap shift modifier summon hotkey" }))

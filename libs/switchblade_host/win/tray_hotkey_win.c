@@ -35,6 +35,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "keys_win_core.h"
+#include "keys_win_tap_core.h"
 #include "tray_notify_win_core.h"
 
 // libs/ui/win shell_win.c posts into the same UI inbox on any thread (it takes the inbox lock).
@@ -1067,16 +1068,15 @@ uint64_t switchblade_mac_set_app_icon(const uint8_t *slug, uint64_t len) {
 }
 
 // ---------------------------------------------------------------------------
-extern uint64_t switchblade_win_keys_set_summon(uint64_t host, uint64_t copilot, uint32_t double_tap_mod);
+extern uint64_t switchblade_win_keys_set_summon(uint64_t host, uint64_t mode, uint32_t double_tap_mod);
 
 // The UI window owns RegisterHotKey for normal summon and custom shortcuts.
 // Windows reserves Win+Shift+F23 (the Copilot key; error 1409) and cannot bind bare
-// double-tap modifiers via RegisterHotKey, so those sentinels route to the opt-in
-// WH_KEYBOARD_LL hook in keys_win.c instead.
+// double-tap modifiers or a solo Win tap via RegisterHotKey, so those sentinels route to the
+// opt-in WH_KEYBOARD_LL hook in keys_win.c instead.
 uint64_t switchblade_mac_set_summon_keys(uint64_t host, uint64_t key_code, uint64_t mods) {
-    bool copilot = sb_win_is_copilot_summon(key_code, mods);
     uint32_t dt_mod = sb_win_double_tap_target(key_code, mods);
-    return switchblade_win_keys_set_summon(host, copilot ? 1u : 0u, dt_mod);
+    return switchblade_win_keys_set_summon(host, sb_win_summon_mode(key_code, mods), dt_mod);
 }
 
 // Permissions (mac TCC surface). Windows has no such grant gate for our use.
