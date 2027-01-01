@@ -33,7 +33,7 @@ pub layer GfmLinkStore(): GfmLinkControl {
     }
 }
 
-priv layer Shell.GfmLinkMock: Shell needs { GfmLinkControl } {
+pub layer Shell.GfmLinkMock: Shell needs { GfmLinkControl } {
     fn open_url(url: str) -> bool { GfmLinkControl.record(url) }
     fn open_path(path: str, reveal: bool) -> bool { let _ = path; let _ = reveal; false }
     fn open_in_editor(path: str) { let _ = path }
@@ -166,13 +166,16 @@ test "clicking a rendered Ask AI link opens safe URLs and toasts on refusal (#19
             render_launcher(mut vs, st, FrameOptions { mode: ViewMode.Chat, headless: true }, 1_000_000_000, 1_000_000_000)
             assert vs.chat_links.len() == 3
 
-            // Click the first link (https) and the table link (http).
+            // Click the first link (https), mailto, and the table link (http); links open on release.
             let h0 = vs.chat_links[0]
             app_handle_mouse_down(mut st, mut vs, HostHandle { raw: 0 }, h0.rect.x + 2.0, h0.rect.y + 4.0, 0, 10)
+            let _ = app_chat_drag_up(mut st, mut vs, h0.rect.x + 2.0, h0.rect.y + 4.0, 11)
             let h1 = vs.chat_links[1]
             app_handle_mouse_down(mut st, mut vs, HostHandle { raw: 0 }, h1.rect.x + 2.0, h1.rect.y + 4.0, 0, 20)
+            let _ = app_chat_drag_up(mut st, mut vs, h1.rect.x + 2.0, h1.rect.y + 4.0, 21)
             let h2 = vs.chat_links[2]
             app_handle_mouse_down(mut st, mut vs, HostHandle { raw: 0 }, h2.rect.x + 2.0, h2.rect.y + 4.0, 0, 30)
+            let _ = app_chat_drag_up(mut st, mut vs, h2.rect.x + 2.0, h2.rect.y + 4.0, 31)
             let opened = GfmLinkControl.urls()
             assert opened.len() == 3
             assert opened.contains("https://example.org/docs")
@@ -183,6 +186,7 @@ test "clicking a rendered Ask AI link opens safe URLs and toasts on refusal (#19
             // Refused open_url_opened shows a failure toast.
             GfmLinkControl.set_allow(false)
             app_handle_mouse_down(mut st, mut vs, HostHandle { raw: 0 }, h0.rect.x + 2.0, h0.rect.y + 4.0, 0, 40)
+            let _ = app_chat_drag_up(mut st, mut vs, h0.rect.x + 2.0, h0.rect.y + 4.0, 41)
             assert st.overlay.toast == "Couldn't open link"
 
             // Direct unsafe URL never reaches Shell.open_url and shows a failure toast.

@@ -111,6 +111,8 @@ pub enum RowActionKind {
     ScheduleCreateEvent,
     ScheduleRefresh,
     ScheduleOpenCalendar,
+    ChatCopySelection,
+    ChatQuoteSelection,
     ChatPasteAnswer,
     ChatCopyAnswer,
     ChatOpenInOpenCode,

@@ -49,6 +49,10 @@ pub struct LauncherViewState {
     pub text_drag: Option<TextDrag> = .None
     /// Recent text-field press for double- and triple-click detection (`text_drag.blood`).
     pub text_click: Option<TextClickState> = .None
+    /// Active Ask AI transcript drag selection (`chat_select.blood`), empty at rest.
+    pub chat_drag: Option<ChatDrag> = .None
+    /// Recent Ask AI transcript press for double- and triple-click detection (`chat_select.blood`).
+    pub chat_click: Option<ChatClickState> = .None
     /// The Root pin glide (`row_flip.blood`), inactive at rest.
     pub row_flip: RootRowFlip = RootRowFlip {}
     /// A pressed or dragged Root favorite (`pin_drag.blood`), idle at rest.
@@ -240,6 +244,8 @@ pub fn LauncherViewState.clear_pointer(mut vs: LauncherViewState) {
     vs.sb_drag = .None
     vs.text_drag = .None
     vs.text_click = .None
+    vs.chat_drag = .None
+    vs.chat_click = .None
     if !(vs.pin_drag.phase is PinDragPhase.Idle) { vs.pin_drag = PinDrag {} }
     vs.file_drag = .None
     vs.ptr_x = -1.0
@@ -291,6 +297,8 @@ pub fn LauncherViewState.settle_motion(mut vs: LauncherViewState) {
     vs.sb_drag = .None
     vs.text_drag = .None
     vs.text_click = .None
+    vs.chat_drag = .None
+    vs.chat_click = .None
     vs.pop_p = 0.0
     vs.row_flip = RootRowFlip {}
     vs.pin_drag = PinDrag {}

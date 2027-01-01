@@ -113,6 +113,8 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
             "Open Settings" => (',', MOD_CMD)
             "Stop" | "Dismiss" => (KEY_ESCAPE, 0)
             "Copy" => ('c', MOD_CMD | MOD_SHIFT)
+            "Copy Selection" => ('c', MOD_CMD)
+            "Quote" => ('r', MOD_CMD | MOD_SHIFT)
             "Continue in Chat" => (KEY_TAB, 0)
             _ => (KEY_RETURN, 0)
         }
@@ -330,9 +332,11 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
     vs.file_drag = .None
     vs.sb_drag = .None
     vs.text_drag = .None
+    vs.chat_drag = .None
     if is_context_click(st.platform, mods) {
         app_handle_context_click(mut st, mut vs, host, px, py, now_ns)
         vs.text_click = .None
+        vs.chat_click = .None
         return ()
     }
     if !(st.overlay.card is PanelCard.None) {
@@ -561,10 +565,10 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                             app_set_toast(mut st, "Couldn’t copy to clipboard", now_ns)
                         }
                     }
-                } else if hit_test_chat_link(vs, px, py, st.chat) is .Some(url) {
-                    app_chat_open_link(mut st, url, now_ns)
                 } else if hit_test_footer_actions(px, py) {
                     app_open_actions(mut st, host)
+                } else {
+                    app_chat_sel_down(mut st, mut vs, px, py, mods, now_ns)
                 }
             }
             ViewMode.Audio => {
@@ -610,6 +614,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
         }
     }
     if vs.text_drag is .None { vs.text_click = .None }
+    if vs.chat_drag is .None { vs.chat_click = .None }
 }
 
 priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {

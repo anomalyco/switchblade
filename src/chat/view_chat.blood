@@ -400,6 +400,7 @@ priv fn chat_emit_lines(mut vs: LauncherViewState, chat: ChatState, vp_top: f32,
         vs.fade = base_fade * fx_a
         if ly + line.h_pt >= vp_top {
             if chat_emit_line_chrome(mut vs, line, ly, vp_clip) { continue }
+            if chat_sel_non_empty(chat.sel) { chat_emit_line_selection(mut vs, chat.sel, i, line, ly, vp_clip) }
             let ns: u64 = line.spans.len()
             let sx: f32 = 0.0
             let rail: f32 = CHAT_PAD_X - chat_line_outdent(line)
@@ -638,6 +639,9 @@ priv fn chat_emit_footer(mut vs: LauncherViewState, chat: ChatState, toast: str,
     if chat_file_picker_visible(chat) && chat.file_picker.items.len() > 0 {
         hints.push(FooterHint { label: "Attach", keys: ["↵"], primary: true })
         hints.push(FooterHint { label: "Dismiss", keys: ["Esc"] })
+    } else if chat_sel_non_empty(chat.sel) {
+        hints.push(FooterHint { label: "Copy Selection", keys: ["⌘", "C"], primary: true })
+        hints.push(FooterHint { label: "Quote", keys: ["⌘", "⇧", "R"] })
     } else if is_result {
         if chat.phase == ChatPhase.Complete && ChatState.has_assistant_text(chat) {
             hints.push(FooterHint { label: "Paste", keys: ["↵"], primary: true })

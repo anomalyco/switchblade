@@ -736,4 +736,5 @@ priv fn chat_relayout(mut st: ChatState) {
     st.tables = cx.tables
     st.cards = cx.cards
     st.total_h = cx.y
+    chat_sel_clamp(mut st.sel, st.lines)
 }

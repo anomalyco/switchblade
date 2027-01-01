@@ -353,6 +353,10 @@ pub struct ChatState {
     pub anchor_y: f32 = 0.0
     /// When the glide, entry fades, tool settle and completion cross-fade began (`chat_scroll.blood`).
     pub motion: ChatMotion = ChatMotion {}
+    /// Active transcript text selection (`chat_select.blood`).
+    pub sel: ChatSelection = ChatSelection {}
+    /// Pending quoted selection paired with its flattened `> ...` prefix in the composer.
+    pub quote: ChatPendingQuote = ChatPendingQuote {}
 }
 
 pub fn ChatState.new(gen: u64) -> ChatState {

@@ -332,6 +332,8 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         app_chat_picker_open(mut st)
     } else if !m.shift && key == 'n' && st.mode is ViewMode.Chat {
         app_chat_new_thread(mut st, host, now_ns)
+    } else if m.shift && key == 'r' && st.mode is ViewMode.Chat && chat_sel_non_empty(st.chat.sel) {
+        app_chat_quote_selection(mut st, host)
     } else if m.only_cmd() && st.mode is ViewMode.Root && (key == ']' || key == '[' || ((key == KEY_RIGHT || key == KEY_LEFT) && st.query.len() == 0)) {
         let next_g = GlassSlots.step(st.panel.glass_slots, st.panel.glass, key == ']' || key == KEY_RIGHT)
         app_apply_glass_preset(mut st, host, next_g)
@@ -417,6 +419,9 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
     } else if st.mode is ViewMode.Chat && ChatState.is_live(st.chat) {
         app_chat_stop(mut st, host, now_ns)
         app_set_toast(mut st, "Stopped", now_ns)
+    } else if st.mode is ViewMode.Chat && chat_sel_non_empty(st.chat.sel) {
+        let _ = chat_sel_clear(mut st.chat)
+        st.dirty = true
     } else if st.mode is ViewMode.Root && st.overlay.dev_inspect.open {
         DevInspectState.close(mut st.overlay.dev_inspect)
         vs.hover_row = .None
@@ -513,6 +518,7 @@ priv fn app_has_pending_confirm(st: LauncherState, now_ns: u64) -> bool {
 
 priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     vs.text_click = .None
+    vs.chat_click = .None
     let m = KeyMods.from_bits(mods)
     let is_repeat = (mods & MOD_REPEAT) != 0
     // On Windows MOD_CTRL is the physical Windows key; never fire macOS/Emacs ctrl bindings for it.
@@ -598,6 +604,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
 
 priv fn app_handle_text(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ch: i32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     vs.text_click = .None
+    vs.chat_click = .None
     if st.mode is ViewMode.Storage && st.storage.cleanup.reviewing { return }
     if ch >= ' ' {
         let _ = app_pin_drag_key(mut st, mut vs, ch.to_u32(), now_ns)
