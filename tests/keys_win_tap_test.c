@@ -14,6 +14,7 @@ static bool fake_down[256];
 static ULONGLONG fake_now = 10000u;
 static bool fake_send_fail;
 static bool fake_hook_fail;
+static bool fake_mouse_fail;
 static int sent_n;
 static volatile LONG kbd_hooks, mouse_hooks;
 static HWND panel = (HWND)(uintptr_t)0x1234u;
@@ -35,7 +36,7 @@ static UINT fake_send(UINT count, INPUT *in, int size) {
 }
 static HHOOK fake_hook(int id, HOOKPROC fn, HINSTANCE mod, DWORD tid) {
     (void)fn; (void)mod; (void)tid;
-    if (fake_hook_fail) return NULL;
+    if (fake_hook_fail || (fake_mouse_fail && id == WH_MOUSE_LL)) return NULL;
     InterlockedIncrement(id == WH_MOUSE_LL ? &mouse_hooks : &kbd_hooks);
     return (HHOOK)(uintptr_t)id;
 }
@@ -279,6 +280,16 @@ static void test_summon(void) {
     fake_send_fail = false;
     assert_quiet();
 
+    // If the mouse hook cannot be installed, the tap is dropped rather than risk missing a click.
+    fresh();
+    fake_mouse_fail = true;
+    assert(key(VK_LWIN, true) == 0 && !sb_win_tap_armed(&h_win_tap));
+    fake_mouse_fail = false;
+    assert(key(VK_LWIN, true) == 0 && key(VK_LWIN, false) == 0); // a repeat does not re-arm
+    assert_quiet();
+    tap(VK_LWIN);
+    assert_summoned();
+
     // Desktop switch and disabling mid-press.
     fresh();
     key(VK_LWIN, true);
@@ -377,6 +388,13 @@ static void test_recorder(void) {
         key(VK_LWIN, true);
         fake_now += 1000u;
         key(VK_LWIN, false);
+        assert_quiet();
+
+        // A failed mouse hook drops the tap but keeps Win capture working.
+        fake_mouse_fail = true;
+        assert(key(VK_LWIN, true) == 1 && rec_win == 1u && !sb_win_tap_armed(&h_win_tap));
+        fake_mouse_fail = false;
+        assert(key(VK_LWIN, true) == 1 && key(VK_LWIN, false) == 1 && rec_win == 0u);
         assert_quiet();
 
         // Losing focus or closing the recorder mid-press drops the tap.

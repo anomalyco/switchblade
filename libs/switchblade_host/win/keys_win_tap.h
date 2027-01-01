@@ -59,6 +59,8 @@ static void hk_step_win_tap(const HkConfig *c, const KBDLLHOOKSTRUCT *k, bool do
     }
     SbWinTapTarget fired = sb_win_tap_step(&h_win_tap, target, ev);
     if (was_armed != sb_win_tap_armed(&h_win_tap)) hk_sync_mouse_hook();
+    // Without the mouse hook a Win+click would look like a clean tap.
+    if (!g_hk_mouse_hook) sb_win_tap_reset(&h_win_tap);
     if (fired == SB_WIN_TAP_OFF || c->host == 0u) return;
     if (fired == SB_WIN_TAP_RECORDER) {
         (void)blood_ui_post_event(c->host, SWITCHBLADE_EV_HOTKEY, 0u, SB_WIN_TAP_RECORDER_ID, 0);
