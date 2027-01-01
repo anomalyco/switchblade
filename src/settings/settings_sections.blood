@@ -149,12 +149,15 @@ priv fn settings_return_row(st: LauncherState) -> Option<SettingRow> {
     if st.mode is ViewMode.Widgets || st.mode is ViewMode.AppIcon { st.panel.settings.return_row } else { .None }
 }
 
-/// The tab strip sits directly under the header (like Clipboard's filter chips) and the list below it.
-priv const SETTINGS_TAB_Y: f32 = HEADER_H
-priv const SETTINGS_TAB_H: f32 = 24.0
+/// Align Settings row 0 with Root's first row (one section header below `LIST_TOP`). The 22 pt tab
+/// strip (matching Clipboard's filter chips) sits `SCROLL_FRINGE` (8 pt) above the list so the
+/// inset scroll-edge frost band stays clear of the pills, and 8 pt below the 28 pt header controls
+/// (clearing the back button's 6 pt hit margin and the search field's click target).
+priv const SETTINGS_LIST_TOP: f32 = LIST_TOP + SECTION_HEADER_H
+priv const SETTINGS_TAB_H: f32 = 22.0
+priv const SETTINGS_TAB_Y: f32 = SETTINGS_LIST_TOP - SCROLL_FRINGE - SETTINGS_TAB_H
 priv const SETTINGS_TAB_GAP: f32 = 4.0
 priv const SETTINGS_MATCH_W: f32 = 66.0
-priv const SETTINGS_LIST_TOP: f32 = 88.0
 
 /// The band the tabs show in, spine to spine. Tabs are drawn, hovered, clicked and reported only inside it.
 @budget(max_heap_allocs: 0)
