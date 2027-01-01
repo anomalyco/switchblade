@@ -258,3 +258,97 @@ test "clipboard search preserves literal backslashes in Windows paths and regexe
     assert escaped_slash.date == ClipDateFilter.Any
     assert escaped_slash.terms.len() == 1 && escaped_slash.terms[0] == "\\today"
 }
+
+priv fn cf_collect_matching_runs(vs: LauncherViewState, needle: str) -> Vec<(str, f32, f32, u64)> {
+    let raw = bytes_into_str(vs.text)
+    let out: Vec<(str, f32, f32, u64)> = []
+    for tr in vs.buffers.runs {
+        if tr.byte_len == 0 { continue }
+        let s: str = raw[tr.byte_off.to_u64()..(tr.byte_off + tr.byte_len).to_u64()].clone()
+        if std.text.contains(s, needle) {
+            let r = std.simd.f32x4.to_array(tr.rect)
+            out.push((s, r[2], tr.size_milli.to_f32() / 16.0, tr.face.to_u64()))
+        }
+    }
+    out
+}
+
+test "wide CJK text wraps by measured width on link cards, Paste Deck cards, and snippet previews" {
+    provide { TextMeasure.Proportional } {
+        let ch = "\u{4e2d}"
+        let title = std.text.repeat(ch, 40)
+        let t_rows = lc_wrap_lines(title, 2, LC_INNER_W, TYPE_HEADLINE, 2)
+        assert t_rows.len() == 2
+        assert std.text.join(t_rows, "") == title
+        for row in t_rows { assert view_text_w(row, TYPE_HEADLINE, 2) <= LC_INNER_W + 0.5 }
+
+        let desc = std.text.repeat(ch, 90)
+        let d_rows = lc_wrap_lines(desc, 4, LC_INNER_W, TYPE_UI, 0)
+        assert d_rows.len() >= 3
+        assert std.text.join(d_rows, "") == desc
+        for row in d_rows { assert view_text_w(row, TYPE_UI, 0) <= LC_INNER_W + 0.5 }
+
+        let deck_vs = LauncherViewState.new()
+        let deck_card = ui.Rect { x: 0.0, y: 0.0, w: 360.0, h: 200.0 }
+        let deck_entry = clip_make_entry(ClipId { raw: 1 }, desc, 100)
+        deck_emit_card_body(mut deck_vs, deck_entry, deck_card, deck_card, LAYER_BASE, 1)
+        let deck_runs = cf_collect_matching_runs(deck_vs, ch)
+        let deck_joined = ""
+        for (s, w, sz, face) in deck_runs {
+            assert view_text_w(s, sz, face) <= w + 0.5
+            deck_joined.push(s)
+        }
+        assert deck_joined == desc
+
+        let snip_vs = LauncherViewState.new()
+        let snip = Snippet {
+            id: SnippetId { raw: 1 }, keyword: ";zh", keyword_lower: ";zh",
+            name: "CJK", name_lower: "cjk", ws_mask: 0, symbol: "text.quote", content: desc.clone(),
+        }
+        let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+        view_emit_snip_preview(mut snip_vs, snip, SnippetExpandContext { now_s: 100, tz_offset_s: 0 }, full)
+        let snip_runs = cf_collect_matching_runs(snip_vs, ch)
+        let snip_joined = ""
+        for (s, w, sz, face) in snip_runs {
+            assert view_text_w(s, sz, face) <= w + 0.5
+            snip_joined.push(s)
+        }
+        assert snip_joined == desc
+    }
+}
+
+test "clipboard preview overflow note counts measured-width wrapped rows for CJK text and code" {
+    provide { TextMeasure.Proportional } {
+        let card = clip_preview_card_rect(false)
+        let text_w = card.w - 24.0
+        let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+
+        let cjk = std.text.repeat("\u{6587}", 500)
+        let all_rows = clip_preview_lines_w(cjk, 200, 52, text_w, TYPE_UI, 0)
+        assert all_rows.len() > 10
+        let want_hidden = all_rows.len() - 10
+        assert clip_preview_hidden_lines_w(cjk, 10, 52, text_w, TYPE_UI, 0) == want_hidden
+
+        let vs = LauncherViewState.new()
+        vm_emit_clip_preview_pane(mut vs, clip_make_entry(ClipId { raw: 1 }, cjk, 100), false, false, 100, full)
+        let notes = cf_collect_matching_runs(vs, "more line")
+        assert notes.len() == 1
+        assert notes[0].0 == "… +$want_hidden more lines"
+
+        let cjk_comment = std.text.repeat("\u{6587}", 400)
+        let code_text = "fn f() { // $cjk_comment }"
+        let code_rows = syntax_highlight_lines_w(code_text, 200, 48, text_w, 11.5)
+        assert code_rows.len() > 10
+        let code_hidden = code_rows.len() - 10
+        assert clip_preview_hidden_lines_w(code_text, 10, 48, text_w, 11.5, 4) == code_hidden
+
+        let code_entry = clip_make_entry(ClipId { raw: 2 }, code_text, 100)
+        code_entry.kind = ClipKind.Code
+        let vs_code = LauncherViewState.new()
+        vm_emit_clip_preview_pane(mut vs_code, code_entry, false, false, 100, full)
+        let code_notes = cf_collect_matching_runs(vs_code, "more line")
+        assert code_notes.len() == 1
+        let want_code_note = if code_hidden == 1 { "… +1 more line" } else { "… +$code_hidden more lines" }
+        assert code_notes[0].0 == want_code_note
+    }
+}

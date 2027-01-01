@@ -86,6 +86,18 @@ priv fn clip_preview_hidden_lines(text: str, max_lines: u64, cols: u64) -> u64 {
     if total > max_lines { total - max_lines } else { 0 }
 }
 
+/// Wrapped preview rows of `text` that fall below `max_lines`, matching `clip_preview_lines_w`
+/// (both `cols` scalars and `max_w` measured points at `(size, weight)`).
+priv fn clip_preview_hidden_lines_w(text: str, max_lines: u64, cols: u64, max_w: f32, size: f32, weight: u64) -> u64 needs { TextMeasure } {
+    if text.len() == 0 { return 0 }
+    let body: str = if std.text.ends_with(text, "\n") { text[0..(text.len() - 1)].clone() } else { text.clone() }
+    let total: u64 = 0
+    for piece in std.text.split(body, "\n") {
+        total = total + clip_wrapped_line_count_w(piece, cols, max_w, size, weight)
+    }
+    if total > max_lines { total - max_lines } else { 0 }
+}
+
 priv fn clip_query_empty_state(query: str) -> EmptyState {
     let parsed = clip_parse_search_query(query)
     if parsed.unknown_kind && parsed.date_conflict {
@@ -167,7 +179,7 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, al
             }
             ly = ly + 18.0
         }
-        view_emit_split_more_lines(mut vs, card_r, clip.text, code_lines.len(), 10, cols)
+        view_emit_split_more_lines(mut vs, card_r, clip.text, code_lines.len(), 10, cols, text_right - x0, fsz, 4)
     } else {
         let cols: u64 = 52
         let text_w: f32 = pw - 24.0
@@ -179,7 +191,7 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, al
             }
             ly = ly + 18.0
         }
-        view_emit_split_more_lines(mut vs, card_r, clip.text, lines.len(), 10, cols)
+        view_emit_split_more_lines(mut vs, card_r, clip.text, lines.len(), 10, cols, text_w, TYPE_UI, 0)
     }
     let step_y: f32 = if show_img { 19.0 } else { 20.0 }
     let next_y: f32 = card_r.bottom() + (if show_img { 12.0 } else { 14.0 })

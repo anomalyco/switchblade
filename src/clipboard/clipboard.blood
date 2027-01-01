@@ -77,7 +77,7 @@ pub struct ClipboardHistory {
     pub max_items: ClipMaxItems = ClipMaxItems.TwoThousand
     pub max_bytes: ClipMaxBytes = ClipMaxBytes.Mb512
     pub enter_action: ClipEnterAction = ClipEnterAction.Paste
-    /// Non-header, non-empty rows rejected or omitted past the decode cap (blocks orphan cache sweep).
+    /// Non-header, non-empty rows rejected during decode (blocks saves and orphan cache sweep).
     pub skipped_rows: u64 = 0
     /// True when an existing `clipboard.tsv` could not be read (blocks saves and orphan cache sweep).
     pub read_failed: bool = false

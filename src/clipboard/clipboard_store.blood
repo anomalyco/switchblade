@@ -190,16 +190,15 @@ pub fn ClipboardHistory.encode_tsv(h: ClipboardHistory) -> str {
 }
 
 /// Reads [[ClipboardHistory.encode_tsv]] back with recording off, skipping header, blank, corrupt,
-/// oversized and duplicate rows without trapping, and renumbering ids from 1. Keeps at most
-/// `CLIP_DECODE_MAX_ROWS` unpinned rows while preserving every pinned row beyond that bound; any
-/// omitted unpinned row increments `skipped_rows` so orphan cache sweeps leave files still listed
-/// on disk alone. Callers apply configured limits with [[ClipboardHistory.enforce_limits]] (or
-/// `app_clip_apply_limits` at startup) so non-default caps survive reload.
+/// oversized and duplicate rows without trapping, and renumbering ids from 1. Upfront reservation
+/// stays bounded by `CLIP_DECODE_MAX_ROWS` via `clip_tsv_row_estimate`, while all valid rows load
+/// so Unlimited histories past 20,000 clips stay writable; rejected rows increment `skipped_rows`
+/// so saves and orphan cache sweeps fail closed. Callers apply configured limits with
+/// [[ClipboardHistory.enforce_limits]] (or `app_clip_apply_limits` at startup).
 pub fn ClipboardHistory.decode_tsv(raw: str) -> ClipboardHistory {
     let h: ClipboardHistory = ClipboardHistory.new()
     h.items.reserve(clip_tsv_row_estimate(raw))
     let first_line: bool = true
-    let unpinned_loaded: u64 = 0
     let at: u64 = 0
     while at < raw.len() {
         let start = at
@@ -210,15 +209,7 @@ pub fn ClipboardHistory.decode_tsv(raw: str) -> ClipboardHistory {
             if row == CLIP_TSV_HEADER || row.len() == 0 { continue }
         }
         if row.len() == 0 { continue }
-        if unpinned_loaded >= CLIP_DECODE_MAX_ROWS && !row.starts_with("1\t") {
-            h.skipped_rows = h.skipped_rows + 1
-            continue
-        }
-        let before: u64 = h.items.len()
         clip_decode_row_into(mut h, row)
-        if h.items.len() > before && !h.items[before].pinned {
-            unpinned_loaded = unpinned_loaded + 1
-        }
     }
     h
 }

@@ -110,20 +110,23 @@ test "decode_tsv skips header, blank, corrupt, oversized and duplicate rows with
     assert !none.recording
 }
 
-test "decode_tsv reads at most CLIP_DECODE_MAX_ROWS and leaves cap trimming to enforce_limits" {
+test "decode_tsv loads valid rows past CLIP_DECODE_MAX_ROWS and leaves cap trimming to enforce_limits" {
     let max_items = ClipMaxItems.TwoThousand.cap()
     let raw: str = "SWITCHBLADE_CLIP_V2\n"
     let too_big: str = clip_test_repeat_ascii(CLIP_MAX_BYTES + 1)
     raw.push("0\t1\t0\t0\t0\t\t$too_big\n")
     let exact_max: str = clip_test_repeat_ascii(CLIP_MAX_BYTES)
     raw.push("0\t2\t0\t0\t0\t\t$exact_max\n")
-    for i: u64 in 0..(CLIP_DECODE_MAX_ROWS + 10) {
+    let extra: u64 = 10
+    for i: u64 in 0..(CLIP_DECODE_MAX_ROWS + extra) {
         raw.push("0\t$i\t0\t0\t0\t\tclip-$i\n")
     }
+    let expected = CLIP_DECODE_MAX_ROWS + extra + 1
     let h: ClipboardHistory = ClipboardHistory.decode_tsv(raw)
-    assert h.items.len() == CLIP_DECODE_MAX_ROWS
-    assert h.next_id.to_u64() == CLIP_DECODE_MAX_ROWS + 1
-    assert ClipboardHistory.enforce_limits(mut h) == CLIP_DECODE_MAX_ROWS - max_items
+    assert h.items.len() == expected
+    assert h.skipped_rows == 1
+    assert h.next_id.to_u64() == expected + 1
+    assert ClipboardHistory.enforce_limits(mut h) == expected - max_items
     assert h.items.len() == max_items
     assert h.items[0].text.len() == CLIP_MAX_BYTES
     assert h.items[1].text == "clip-0"
@@ -508,7 +511,7 @@ test "Store.Live clipboard delete preserves backing PNG when clipboard.tsv canno
     }
 }
 
-test "reload past CLIP_DECODE_MAX_ROWS preserves pinned images and blocks sweep when unpinned rows are omitted" {
+test "reload past CLIP_DECODE_MAX_ROWS keeps Unlimited history writable and blocks sweep on corrupt rows" {
     provide { std.sys.Host, AppTest } {
         provide { switchblade_host.DesktopHost, Store.Live } {
             let tmp = "${std.sys.temp_dir()}/sb-clip-limit-${std.sys.Process.pid()}"
@@ -560,19 +563,49 @@ test "reload past CLIP_DECODE_MAX_ROWS preserves pinned images and blocks sweep 
             assert ClipboardHistory.filter_by(again, "", ClipFilter.Pinned).len() == 1
             assert std.sys.Fs.exists(pin_img)?
 
-            // Truncated load: an extra unpinned image past the cap is omitted, increments skipped_rows,
-            // and blocks orphan sweep so its backing file stays intact while still listed on disk.
+            // Valid unpinned rows past CLIP_DECODE_MAX_ROWS load in full and stay writable.
             std.sys.Fs.write(tail_img, std.bytes.of_str("synthetic-tail"))?
             let with_tail = saved_again.clone()
             with_tail.push("0\t1\t4\t10\t10\t$tail_img\t\t\t\t14\n")
             assert save_clipboard_tsv_raw(st.home, with_tail)
             st.clipboard = load_clipboard_history(st.home)
-            assert st.clipboard.items.len() == CLIP_DECODE_MAX_ROWS + 1
-            assert st.clipboard.skipped_rows == 1 && !clip_sweep_allowed(st.clipboard)
+            assert st.clipboard.items.len() == CLIP_DECODE_MAX_ROWS + 2
+            assert st.clipboard.skipped_rows == 0 && clip_sweep_allowed(st.clipboard)
             assert ClipboardHistory.filter_by(st.clipboard, "", ClipFilter.Pinned).len() == 1
             app_clip_apply_limits(mut st, HostHandle { raw: 0 }, 4)
             assert std.sys.Fs.exists(pin_img)?
             assert std.sys.Fs.exists(tail_img)?
+
+            // Recording a new clip and pinning it both persist across reload.
+            ClipboardHistory.set_recording(mut st.clipboard, true)
+            assert ClipboardHistory.record(mut st.clipboard, "after-restart", 5)
+            let new_id = st.clipboard.items[0].id
+            assert ClipboardHistory.toggle_pin(mut st.clipboard, new_id)
+            assert app_save_clipboard(st)
+            st.clipboard = load_clipboard_history(st.home)
+            assert st.clipboard.items.len() == CLIP_DECODE_MAX_ROWS + 3
+            assert st.clipboard.skipped_rows == 0
+            assert st.clipboard.items[0].text == "after-restart" && st.clipboard.items[0].pinned
+
+            // Lowering History Size trims unpinned rows and persists cleanly.
+            st.overrides.clip_max_items = ClipMaxItems.FiveThousand
+            app_clip_apply_limits(mut st, HostHandle { raw: 0 }, 6)
+            let trimmed = load_clipboard_history(st.home)
+            assert trimmed.skipped_rows == 0 && trimmed.items.len() == ClipMaxItems.FiveThousand.cap() + 2
+            assert std.sys.Fs.exists(pin_img)?
+
+            // A genuinely malformed/unknown row still increments skipped_rows and blocks saves and sweeps.
+            let bad_img = "$dir/bad.png"
+            std.sys.Fs.write(bad_img, std.bytes.of_str("synthetic-bad"))?
+            let with_bad = host_read_data_text(st.home, "clipboard.tsv")
+            with_bad.push("0\t1\t9\t10\t10\t$bad_img\tunknown\n")
+            assert save_clipboard_tsv_raw(st.home, with_bad)
+            st.clipboard = load_clipboard_history(st.home)
+            assert st.clipboard.skipped_rows == 1 && !clip_sweep_allowed(st.clipboard)
+            assert !app_save_clipboard(st)
+            app_clip_apply_limits(mut st, HostHandle { raw: 0 }, 7)
+            assert std.sys.Fs.exists(pin_img)?
+            assert std.sys.Fs.exists(bad_img)?
         }
     }
 }

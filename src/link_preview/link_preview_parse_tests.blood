@@ -376,3 +376,42 @@ test "X non-profile routes do not get an @handle account name" {
     assert clip_make_entry(ClipId { raw: 4 }, "https://x.com/search?q=blood", 100).link_meta().title == "X Search"
     assert clip_make_entry(ClipId { raw: 5 }, "https://x.com/nasa", 100).link_meta().handle == "@nasa"
 }
+
+priv fn lp_test_fx_verified(ver_json: str) -> bool {
+    let raw = "{\"tweet\":{\"text\":\"hello\",\"author\":{\"name\":\"Alex\",\"screen_name\":\"alex\",\"verification\":$ver_json}}}"
+    let m = lp_parse_x_fxtwitter_json(raw) ?? { assert false; LpMeta {} }
+    m.verified
+}
+
+priv fn lp_test_gh_commit(msg: str) -> LpMeta {
+    let raw = "{\"commit\":{\"message\":\"$msg\"},\"stats\":{\"additions\":4,\"deletions\":2},\"author\":{\"login\":\"octo\"}}"
+    lp_parse_github_json(raw, "org", "repo", LP_CARD_GH_COMMIT, "0123456789abcdef") ?? { assert false; LpMeta {} }
+}
+
+test "fxtwitter verification reads the object's verified boolean instead of treating any object as true" {
+    assert lp_test_fx_verified("{\"verified\":true,\"verified_at\":\"2024-01-01\",\"type\":\"blue\"}")
+    assert !lp_test_fx_verified("{\"verified\":false,\"verified_at\":null,\"type\":null}")
+    assert !lp_test_fx_verified("{\"verified\":null}")
+    assert !lp_test_fx_verified("{}")
+    assert !lp_test_fx_verified("null")
+    assert lp_test_fx_verified("true")
+    assert !lp_test_fx_verified("false")
+    assert !lp_test_fx_verified("\"blue\"")
+    let omitted = lp_parse_x_fxtwitter_json("{\"tweet\":{\"text\":\"hello\",\"author\":{\"name\":\"Alex\",\"screen_name\":\"alex\"}}}") ?? { assert false; LpMeta {} }
+    assert !omitted.verified
+}
+
+test "GitHub commit cards keep only the subject line as title and place the rest in body" {
+    let single = lp_test_gh_commit("Keep trailing slash")
+    assert single.title == "Keep trailing slash" && single.body == ""
+
+    let multi = lp_test_gh_commit("Keep trailing slash\\n\\nPreserve query parameters on redirect.\\n\\nSigned-off-by: Pat")
+    assert multi.title == "Keep trailing slash"
+    assert multi.body == "Preserve query parameters on redirect. Signed-off-by: Pat"
+    let md = link_format_markdown("https://github.com/org/repo/commit/0123456789abcdef", LinkPreview { title: multi.title.clone() })
+    assert md == "[Keep trailing slash](https://github.com/org/repo/commit/0123456789abcdef)"
+
+    let crlf = lp_test_gh_commit("\\n  Tighten parser  \\r\\n\\r\\nSecond line\\r\\nThird line")
+    assert crlf.title == "Tighten parser"
+    assert crlf.body == "Second line Third line"
+}

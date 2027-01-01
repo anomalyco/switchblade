@@ -65,7 +65,7 @@ priv fn lc_wrap_lines(text: str, max_lines: u64, max_w: f32, size: f32, weight: 
     let avg_ch: f32 = size * 0.52
     let cols_f: f32 = max_w / std.num.max(avg_ch, 4.0)
     let cols: u64 = std.num.max(cols_f, 16.0).to_u64()
-    let raw = clip_preview_lines(text, max_lines, cols)
+    let raw = clip_preview_lines_w(text, max_lines, cols, max_w, size, weight)
     for i: u64 in 0..raw.len() {
         if i + 1 == raw.len() {
             out.push(lc_truncate_fit(raw[i], max_w, size, weight))
