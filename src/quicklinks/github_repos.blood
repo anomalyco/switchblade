@@ -8,6 +8,7 @@ pub struct GithubRepoCache {
     pub pending: bool = false
     pub loading: bool = false
     pub failed: bool = false
+    pub partial: bool = false
 }
 
 priv fn github_cache(move names: Vec<str>, now_ns: u64) -> GithubRepoCache {
@@ -78,6 +79,7 @@ priv fn app_github_rows(mut st: LauncherState, now_ns: u64) {
         st.rows[0].subtitle = "Repositories unavailable · Check gh auth status"
         return ()
     }
+    if st.rt.github.partial { st.rows[0].subtitle = "Partial repository list · Search all on GitHub" }
     if arg.len() == 0 { return () }
     let q = std.text.lower(arg)
     let hits: Vec<(u64, u64)> = []
@@ -105,9 +107,13 @@ priv fn app_github_fetch_due(st: LauncherState) -> bool {
     st.rt.github.pending && st.visible && !st.should_quit
 }
 
-priv fn app_finish_github_fetch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, move result: Option<Vec<str>>, now_ns: u64) needs { AppServices, std.sys.Clock } {
+priv fn app_finish_github_fetch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, move result: Option<GithubRepoFetch>, now_ns: u64) needs { AppServices, std.sys.Clock } {
     st.rt.github = match result {
-        .Some(names) => github_cache(names, now_ns)
+        .Some(fetch) => {
+            let cache = github_cache(fetch.names, now_ns)
+            cache.partial = fetch.partial
+            cache
+        }
         .None => GithubRepoCache { failed: true, expires_ns: now_ns + 30_000_000_000 }
     }
     if st.should_quit || github_arg(st) is .None { return () }
@@ -134,9 +140,9 @@ priv fn app_fetch_github_repos(host: HostHandle, mut st: LauncherState, mut vs: 
         }
         if st.should_quit {
             std.tasks.Task.cancel(move job)
-            Option<Vec<str>>.None
+            Option<GithubRepoFetch>.None
         } else {
-            std.tasks.Task.join(move job).ok() ?? Option<Vec<str>>.None
+            std.tasks.Task.join(move job).ok() ?? Option<GithubRepoFetch>.None
         }
     }
     let now_ns = std.sys.Clock.now()
