@@ -310,7 +310,9 @@ priv fn app_hotkey_toggles_visibility(st: LauncherState, key: str) -> bool {
 }
 
 /// Quiet one-line explanation of what firing a global hotkey for `key` does.
+/// Missing targets stay dormant, so they omit the active launch or prompt hint.
 priv fn hotkey_target_hint(st: LauncherState, key: str) -> str {
+    if app_hotkey_missing(st, key) { return "" }
     if key.starts_with("app:") {
         if !st.platform.is_macos() { return "Launches this app" }
         return if app_hotkey_toggles_visibility(st, key) { "Launches, focuses, or hides this app" } else { "Launches or focuses this app" }

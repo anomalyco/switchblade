@@ -166,13 +166,23 @@ test "Set Hotkey routes use platform labels and stay off empty Root and default 
                 assert set_txt.contains("Apps & Quicklinks: $route")
             }
 
-            // Filtering Settings › Hotkeys with no match points to the route and keeps Linux's portal note.
+            // Filtering from Settings › Hotkeys searches across all tabs, not just Hotkeys.
+            app_set_query_plain(mut st, "accent")
+            app_refresh_results(mut st, mut vs, host)
+            let cross_snap = hd_render(mut vs, st)
+            assert cross_snap.audit_warnings.len() == 0
+            let cross_txt = bytes_into_str(vs.text)
+            assert cross_txt.contains("Accent") && !cross_txt.contains("No matching settings")
+
+            // A 0-match filter from Settings › Hotkeys reflects all-tabs search, keeps the route, and keeps Linux's portal note.
             app_set_query_plain(mut st, "zzzz_unbound_app")
             app_refresh_results(mut st, mut vs, host)
             let filt_snap = hd_render(mut vs, st)
             assert filt_snap.audit_warnings.len() == 0
             let filt_txt = bytes_into_str(vs.text)
-            assert filt_txt.contains("No matching hotkeys") && !filt_txt.contains("No matching settings")
+            assert filt_txt.contains("No matching settings or hotkeys") && !filt_txt.contains("No matching hotkeys")
+            assert filt_txt.contains("0 matches")
+            assert st_empty_icon(vs) == "gearshape"
             assert filt_txt.contains("For apps and Quicklinks, select one in search and use $route")
             if plat.is_linux() {
                 assert filt_txt.contains("GlobalShortcuts")
@@ -189,7 +199,9 @@ test "Set Hotkey routes use platform labels and stay off empty Root and default 
             // Other Settings tabs keep the generic filtered empty state.
             st.panel.settings.tab = SettingsSection.General
             assert hd_render(mut vs, st).audit_warnings.len() == 0
-            assert bytes_into_str(vs.text).contains("No matching settings")
+            let gen_txt = bytes_into_str(vs.text)
+            assert gen_txt.contains("No matching settings") && !gen_txt.contains("No matching settings or hotkeys")
+            assert gen_txt.contains("Try another word, like Clipboard or Accent")
         }
     }
 }
@@ -551,5 +563,77 @@ test "Quicklink {argument} hints, Wayland portal trigger labels, and popover-fad
             render_launcher(mut fvs, fst, live_opts, 1764590400, 11_000_000_000)
         }
         assert fvs.pop_p == 0.0 && bytes_into_str(fvs.text).contains("Actions (⌘K) → Set Hotkey · launch or focus")
+    }
+}
+
+test "missing app hotkey recorder omits active launch hint across platforms (#2279)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let missing_cases: Vec<(Platform, str)> = [
+            (Platform.MacOS, "app:/Applications/Orbit.app"),
+            (Platform.Linux, "app:/usr/share/applications/orbit.desktop"),
+            (Platform.Windows, "app:C:\\Program Files\\Orbit\\orbit.exe"),
+        ]
+        for (plat, key) in missing_cases {
+            for toggle in [false, true] {
+                let vs = LauncherViewState.new()
+                let st = hd_launcher(plat, ViewMode.Settings)
+                st.panel.settings.tab = SettingsSection.Hotkeys
+                st.overrides.hotkey_toggle_visibility = toggle
+                OverrideStore.set_hotkey(mut st.overrides, key, 31, MOD_CTRL | MOD_ALT, "⌃⌥O")
+                st.catalog.missing_hotkey_apps = [key.clone()]
+                assert hotkey_target_hint(st, key) == ""
+
+                // Opening the recorder from Settings › Hotkeys on a bound missing app omits any launch claim.
+                app_settings_select_hotkey(mut st, key)
+                assert app_settings_hotkey_activate(mut st, host)
+                assert st.overlay.actions.recording() && st.overlay.actions.rec.key == key
+                assert st.overlay.actions.rec.symbol == "app.dashed" && st.overlay.actions.rec.hint == ""
+                let snap = hd_render(mut vs, st)
+                assert snap.audit_warnings.len() == 0
+                let txt = bytes_into_str(vs.text)
+                assert !txt.contains("Launches or focuses this app")
+                assert !txt.contains("Launches, focuses, or hides this app")
+                assert !txt.contains("Launches this app")
+                assert hd_find_el(snap, "popover:hotkey") is .Some(UiElement { subtitle: "", .. })
+
+                // Unbound missing app recorder shows only the bare prompt, with no launch hint.
+                let _ = OverrideStore.clear_hotkey(mut st.overrides, key)
+                app_open_hotkey_recorder(mut st, host, key, "Orbit")
+                assert st.overlay.actions.rec.hint == ""
+                let unbound_snap = hd_render(mut vs, st)
+                assert unbound_snap.audit_warnings.len() == 0
+                assert !bytes_into_str(vs.text).contains("Launches")
+                assert hd_find_el(unbound_snap, "popover:hotkey") is .Some(UiElement { subtitle: "Press a shortcut", .. })
+
+                // Once the app is no longer missing, the platform-accurate hint returns.
+                st.catalog.missing_hotkey_apps = []
+                let want = if !plat.is_macos() { "Launches this app" }
+                    else if toggle { "Launches, focuses, or hides this app" }
+                    else { "Launches or focuses this app" }
+                assert hotkey_target_hint(st, key) == want
+            }
+        }
+
+        // A live probe that discovers an app is missing while its recorder is open clears the stale hint.
+        let lst = test_launcher(ViewMode.Settings, false)
+        lst.platform = Platform.MacOS
+        lst.visible = true
+        lst.overrides = OverrideStore.new_unseeded()
+        lst.panel.active_summon_hotkey = SummonHotkey.OptSpace
+        lst.panel.active_hotkey_registered = true
+        lst.panel.settings.tab = SettingsSection.Hotkeys
+        let absent = "app:tests/Absent.app"
+        OverrideStore.set_hotkey(mut lst.overrides, absent, 2, MOD_ALT, "⌥D")
+        app_settings_select_hotkey(mut lst, absent)
+        app_open_hotkey_recorder(mut lst, host, absent, "Absent")
+        assert lst.overlay.actions.rec.hint == "Launches or focuses this app"
+        app_refresh_hotkey_apps(mut lst, host)
+        assert app_hotkey_missing(lst, absent) && lst.overlay.actions.rec.hint == "" && lst.overlay.actions.rec.suspended
+        let lvs = LauncherViewState.new()
+        let lsnap = hd_render(mut lvs, lst)
+        assert lsnap.audit_warnings.len() == 0
+        assert !bytes_into_str(lvs.text).contains("Launches")
+        assert hd_find_el(lsnap, "popover:hotkey") is .Some(UiElement { subtitle: "", .. })
     }
 }

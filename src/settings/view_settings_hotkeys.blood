@@ -100,9 +100,10 @@ priv fn push_settings_hotkey_footer_hints(mut hints: Vec<FooterHint>, row: Hotke
     hints.push(footer_actions_hint_for(platform))
 }
 
-/// Empty state for Settings › Hotkeys: keeps the Linux portal note when empty at rest, and points
-/// filtered misses (such as an unbound app or Quicklink) to `Actions → Set Hotkey` while keeping
-/// the Linux portal note beneath it.
+/// Empty state for Settings › Hotkeys: keeps the Linux portal note when empty at rest. Filtering
+/// searches every Settings tab (plus unbound built-in commands from Hotkeys), so a 0-match query
+/// uses all-tabs wording while still pointing unbound apps and Quicklinks to `Actions → Set
+/// Hotkey` and keeping the Linux portal note beneath it.
 priv fn view_emit_hotkeys_empty_state(mut vs: LauncherViewState, s: SettingsSnapshot, clip: ui.Rect) needs { TextMeasure } {
     if !s.filtering {
         view_emit_empty_state(mut vs, EmptyState { symbol: "keyboard", headline: "No custom hotkeys", message: "Uses X11 or GlobalShortcuts; otherwise bind switchblade --toggle.", hint_label: "Add from an item", hint_keys: "⌘K" }, clip)
@@ -114,7 +115,7 @@ priv fn view_emit_hotkeys_empty_state(mut vs: LauncherViewState, s: SettingsSnap
     let center_y = SETTINGS_LIST_TOP + (std.num.min(LIST_BOTTOM, clip.bottom()) - SETTINGS_LIST_TOP) * 0.47
     let top_y = snap_half_pt(std.num.max(SETTINGS_LIST_TOP + 12.0, center_y - (stack_h + extra_h) * 0.5))
     let msg = view_fit_text("For apps and Quicklinks, select one in search and use $route", PANEL_W - 80.0, TYPE_LABEL, 0)
-    view_emit_empty_state(mut vs, EmptyState { symbol: "keyboard", headline: "No matching hotkeys", message: msg, top_y }, clip)
+    view_emit_empty_state(mut vs, EmptyState { symbol: "gearshape", headline: "No matching settings or hotkeys", message: msg, top_y }, clip)
     if s.platform.is_linux() {
         let note_r = ui.Rect { x: 0.0, y: top_y + stack_h + 10.0, w: PANEL_W, h: 18.0 }.inset_xy(40.0, 0.0)
         let lnote = summon_hotkey_linux_note(s.summon_registered, s.summon_hyprland)
