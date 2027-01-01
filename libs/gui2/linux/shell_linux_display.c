@@ -74,6 +74,7 @@ static const struct wl_keyboard_listener kbd_l = {
 
 static void wl_ptr_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
     LinuxShell *sh = (LinuxShell *)d; if (sf) sb_sh_wl_cursor_set_default(sh, p, s);
+    if (sh->drag_active && sf != sh->wl_surf) sb_sh_drag_cancel(sh);
     sh->wl_ptr_surf = sf;
     if (sf != sh->wl_surf) return;
     sh->ptr_x = wl_fixed_to_double(x); sh->ptr_y = wl_fixed_to_double(y);
@@ -163,6 +164,7 @@ static void wl_seat_caps(void *d, struct wl_seat *st, uint32_t caps) {
         wl_pointer_add_listener(s->wl_ptr, &ptr_l, s);
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && s->wl_ptr) {
         if (s->drag_active) sb_sh_drag_cancel(s);
+        sb_sh_wl_drag_sync_clear(s);
         s->wl_ptr_down = false; s->wl_has_press_serial = false;
         sb_sh_wl_cursor_release_ptr(s);
         if (wl_pointer_get_version(s->wl_ptr) >= WL_POINTER_RELEASE_SINCE_VERSION) wl_pointer_release(s->wl_ptr);
@@ -282,6 +284,7 @@ static bool wayland_create_window(LinuxShell *s, bool want_backdrop) {
     bool use_layer = sb_sh_wl_wants_layer_shell(s);
     if (!s->wl_dpy || !s->wl_comp || (!use_layer && !s->xdg_base)) return false;
     s->configured = false;
+    s->wl_has_buffer = false; s->wl_resize_deferred = false; s->wl_place_uncommitted = false;
     s->wl_surf = wl_compositor_create_surface(s->wl_comp);
     if (!s->wl_surf) return false;
     int32_t lw = 0, lh = 0;
@@ -299,7 +302,7 @@ static bool wayland_create_window(LinuxShell *s, bool want_backdrop) {
         xdg_toplevel_set_app_id(s->xdg_top, "switchblade");
         xdg_set_fixed_bounds(s, lw, lh);
     }
-    wl_surface_commit(s->wl_surf);
+    sb_sh_wl_initial_commit(s);
     if (!wayland_wait_configured(s, 1000)) {
         wayland_destroy_window(s);
         return false;
@@ -638,7 +641,8 @@ bool sb_sh_display_show(LinuxShell *s) {
 }
 
 void sb_sh_display_hide(LinuxShell *s) {
-    sb_sh_drag_cancel(s);
+    if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) sb_sh_wl_drag_teardown(s);
+    else sb_sh_drag_cancel(s);
     s->xcb_ptr_down = false; s->xcb_press_time = XCB_CURRENT_TIME;
     sb_sh_focus_reset(&s->focus);
     sb_sh_xkb_compose_reset(s);
@@ -678,14 +682,17 @@ void sb_sh_display_apply_size(LinuxShell *s, bool recenter, bool defer_commit) {
             if (s->wl_layer_surf) {
                 sb_zwlr_layer_surface_v1_set_size(s->wl_layer_surf, (uint32_t)lw, (uint32_t)lh);
                 s->wl_layer_place.req_w = (uint32_t)lw; s->wl_layer_place.req_h = (uint32_t)lh;
-                if (recenter && !s->drag_active) sb_sh_wl_layer_apply_saved_dims(s, lw, lh, false);
+                if (recenter && !s->drag_active) sb_sh_wl_layer_reapply_or_clamp_dims(s, lw, lh, false);
             } else {
                 xdg_set_fixed_bounds(s, lw, lh);
             }
             // When defer_commit is true (sync_tx), the immediately following swapchain present
-            // commits the new min/max size atomically with the resized buffer.
-            if (!defer_commit) {
+            // commits the new size/viewport atomically with the resized buffer.
+            if (defer_commit) {
+                s->wl_resize_deferred = true;
+            } else if (sb_sh_wl_can_commit(s)) {
                 wl_surface_commit(s->wl_surf);
+                s->wl_place_uncommitted = false;
                 if (s->wl_dpy) wl_display_flush(s->wl_dpy);
             }
         }
@@ -693,7 +700,10 @@ void sb_sh_display_apply_size(LinuxShell *s, bool recenter, bool defer_commit) {
 }
 
 void sb_sh_display_apply_scale(LinuxShell *s) {
-    if (s->drag_active) sb_sh_drag_cancel(s);
+    if (s->drag_active) {
+        if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) sb_sh_wl_drag_cancel_restore(s, !s->visible);
+        else sb_sh_drag_cancel(s);
+    }
     // Defer the Wayland commit while visible so size/viewport bounds land with the resized buffer.
     sb_sh_display_apply_size(s, true, s->visible);
     sb_sh_wl_ime_sync_cursor(s);
@@ -701,7 +711,7 @@ void sb_sh_display_apply_scale(LinuxShell *s) {
 void sb_sh_display_ime_cursor(LinuxShell *s) { sb_sh_wl_ime_sync_cursor(s); }
 
 void sb_sh_display_flush_present(LinuxShell *s) {
-    if (s->kind == GUI2_LINUX_SURFACE_WAYLAND && s->wl_dpy) wl_display_flush(s->wl_dpy);
+    if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) sb_sh_wl_on_present(s);
 }
 
 void sb_sh_display_pump(LinuxShell *s) {
@@ -717,12 +727,8 @@ void sb_sh_display_pump(LinuxShell *s) {
         sb_sh_wl_repeat_take(&s->wl_rep, sb_sh_mono_ns(), &rep_kc)) {
         sb_sh_push_xkb_key(s, rep_kc, 0, false, true);
     }
-    if (s->wl_drag_has_queued && !s->wl_drag_sync && s->drag_active) {
-        s->wl_drag_has_queued = false;
-        sb_sh_wl_drag_motion(s, s->wl_drag_queued_x - s->wl_drag_ack_x,
-                             s->wl_drag_queued_y - s->wl_drag_ack_y);
-    }
     sb_sh_flush_pending_blur(s, true);
+    sb_sh_wl_drag_flush_queued(s);
 }
 
 int sb_sh_display_fd(LinuxShell *s) {
@@ -734,7 +740,9 @@ int sb_sh_display_fd(LinuxShell *s) {
 bool sb_sh_wayland_prepare_read(LinuxShell *s) {
     if (s->kind != GUI2_LINUX_SURFACE_WAYLAND || !s->wl_dpy) return false;
     int spins = 0;
-    while (wl_display_prepare_read(s->wl_dpy) != 0) {
+    for (;;) {
+        sb_sh_wl_drag_flush_queued(s);
+        if (wl_display_prepare_read(s->wl_dpy) == 0) break;
         if (wl_display_dispatch_pending(s->wl_dpy) < 0 || ++spins >= 32) return false;
     }
     wl_display_flush(s->wl_dpy);
@@ -768,10 +776,6 @@ void sb_sh_display_finish_poll(LinuxShell *s, bool wl_prepared, int poll_r, shor
             pump_xcb_events(s);
         }
     }
-    if (s->wl_drag_has_queued && !s->wl_drag_sync && s->drag_active) {
-        s->wl_drag_has_queued = false;
-        sb_sh_wl_drag_motion(s, s->wl_drag_queued_x - s->wl_drag_ack_x,
-                             s->wl_drag_queued_y - s->wl_drag_ack_y);
-    }
+    sb_sh_wl_drag_flush_queued(s);
     sb_sh_flush_pending_blur(s, false);
 }
