@@ -1,0 +1,753 @@
+// Pure C23 geometry, drag-snap state machine, and TSV codec for Windows launcher
+// placement (#2216). Kept free of Windows headers so unit tests run on any host.
+// Coordinates are top-left-origin physical pixels unless suffixed with _pt.
+#pragma once
+
+#include <limits.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SB_WIN_PANEL_EXPANDED_H_PT      460.0
+#define SB_WIN_PANEL_OFFSET_MAX_PT      32768.0
+#define SB_WIN_PANEL_ANCHOR_H_MIN_PT    16.0
+#define SB_WIN_PANEL_ANCHOR_H_MAX_PT    4096.0
+#define SB_WIN_PANEL_STORE_MAX_BYTES    256u
+#define SB_WIN_PANEL_DRAG_HANDLE_H_PT   40.0
+#define SB_WIN_PANEL_DRAG_HANDLE_W_PT   120.0
+
+// Matches libs/switchblade_host/mac/drag_snap_mac.h (#1698, #1974).
+#define SB_WIN_DRAG_SNAP_START_PT       2.0
+#define SB_WIN_DRAG_SNAP_ENTER_PT       8.0
+#define SB_WIN_DRAG_SNAP_RELEASE_PT     12.0
+
+typedef enum {
+    SB_WIN_SNAP_Y_NONE = 0,
+    SB_WIN_SNAP_Y_THIRD = 1,
+    SB_WIN_SNAP_Y_HALF = 2,
+} SbWinSnapY;
+
+typedef struct {
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+} SbWinRect;
+
+typedef struct {
+    int32_t x;
+    int32_t y;
+} SbWinPoint;
+
+// Persisted launcher placement relative to the active monitor's work area, stored in
+// logical points (DIPs, independent of monitor DPI) using the same v1 TSV schema as
+// libs/switchblade_host/mac/panel_placement_store_mac.h.
+typedef struct {
+    bool    valid;
+    bool    snap_x;
+    uint8_t snap_y;        // SbWinSnapY
+    double  offset_x_pt;   // (frame.left - work.left) / dpi_scale
+    double  top_inset_pt;  // (frame.top - work.top) / dpi_scale
+    double  anchor_h_pt;   // unscaled logical panel height when saved (for snapped Y)
+} SbWinSavedPlacement;
+
+static inline bool sb_win_rect_empty(SbWinRect r) {
+    return r.right <= r.left || r.bottom <= r.top;
+}
+
+static inline bool sb_win_rect_eq(SbWinRect a, SbWinRect b) {
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+
+static inline bool sb_win_rect_contains(SbWinRect r, SbWinPoint p) {
+    return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+}
+
+static inline double sb_win_rect_w(SbWinRect r) {
+    return (double)r.right - (double)r.left;
+}
+
+static inline double sb_win_rect_h(SbWinRect r) {
+    return (double)r.bottom - (double)r.top;
+}
+
+static inline double sb_win_rect_mid_x(SbWinRect r) {
+    return (double)r.left + sb_win_rect_w(r) * 0.5;
+}
+
+static inline double sb_win_rect_mid_y(SbWinRect r) {
+    return (double)r.top + sb_win_rect_h(r) * 0.5;
+}
+
+static inline double sb_win_norm_scale(double s, double fallback) {
+    if (isfinite(s) && s >= 0.25 && s <= 16.0) return s;
+    if (isfinite(fallback) && fallback >= 0.25 && fallback <= 16.0) return fallback;
+    return 1.0;
+}
+
+static inline int32_t sb_win_round_i32(double v) {
+    if (!isfinite(v)) return 0;
+    double r = round(v);
+    if (r <= (double)INT32_MIN) return INT32_MIN;
+    if (r >= (double)INT32_MAX) return INT32_MAX;
+    return (int32_t)r;
+}
+
+static inline int32_t sb_win_clamp_i32(int32_t v, int32_t lo, int32_t hi) {
+    if (hi < lo) return lo;
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline bool sb_win_placement_is_valid(const SbWinSavedPlacement *p) {
+    if (!p || !p->valid) return false;
+    if (p->snap_y > (uint8_t)SB_WIN_SNAP_Y_HALF) return false;
+    if (!isfinite(p->offset_x_pt) || fabs(p->offset_x_pt) > SB_WIN_PANEL_OFFSET_MAX_PT) {
+        return false;
+    }
+    if (!isfinite(p->top_inset_pt) || fabs(p->top_inset_pt) > SB_WIN_PANEL_OFFSET_MAX_PT) {
+        return false;
+    }
+    if (!isfinite(p->anchor_h_pt) ||
+        p->anchor_h_pt < SB_WIN_PANEL_ANCHOR_H_MIN_PT ||
+        p->anchor_h_pt > SB_WIN_PANEL_ANCHOR_H_MAX_PT) {
+        return false;
+    }
+    return true;
+}
+
+// Upper-third stays relative to the work area (excluding a top/bottom taskbar); halfway
+// uses the full monitor frame so the bar aligns with the physical display midpoint.
+static inline double sb_win_snap_y_target(uint8_t kind, SbWinRect monitor, SbWinRect work) {
+    if (kind == (uint8_t)SB_WIN_SNAP_Y_THIRD) {
+        return (double)work.top + sb_win_rect_h(work) / 3.0;
+    }
+    return sb_win_rect_mid_y(monitor);
+}
+
+// Never snap a tall panel so high that its top drag bar slides behind a top taskbar
+// (or so low that the top drag handle leaves the work area).
+static inline bool sb_win_snap_y_fits(double target_y, int32_t panel_h,
+                                      SbWinRect work, double dpi_scale) {
+    if (panel_h <= 0 || sb_win_rect_empty(work)) return false;
+    double sc = sb_win_norm_scale(dpi_scale, 1.0);
+    int32_t top = sb_win_round_i32(target_y - (double)panel_h * 0.5);
+    int32_t handle_h = sb_win_round_i32(SB_WIN_PANEL_DRAG_HANDLE_H_PT * sc);
+    if (handle_h > panel_h) handle_h = panel_h;
+    int32_t wh = (int32_t)(work.bottom - work.top);
+    if (handle_h > wh) handle_h = wh;
+    return top >= work.top && top <= work.bottom - handle_h;
+}
+
+// Default optical anchor on `work` at `target_dpi_scale`, preserving the existing
+// Windows default (reserving 460 pt * target_dpi_scale even for a compact one-line bar).
+static inline bool sb_win_placement_default(SbWinRect work, int32_t cur_w, int32_t cur_h,
+                                            double cur_dpi_scale, double target_dpi_scale,
+                                            SbWinRect *out) {
+    if (!out || sb_win_rect_empty(work) || cur_w <= 0 || cur_h <= 0) return false;
+    double mw = sb_win_rect_w(work);
+    double mh = sb_win_rect_h(work);
+    double cs = sb_win_norm_scale(cur_dpi_scale, 1.0);
+    double ts = sb_win_norm_scale(target_dpi_scale, cs);
+    double ratio = ts / cs;
+    int32_t tw = sb_win_round_i32((double)cur_w * ratio);
+    int32_t th = sb_win_round_i32((double)cur_h * ratio);
+    if (tw <= 0 || th <= 0) return false;
+    double free_x = fmax(0.0, mw - (double)tw);
+    double free_y = fmax(0.0, mh - round(SB_WIN_PANEL_EXPANDED_H_PT * ts));
+    double top_gap = round(fmin(free_y * 0.40, mh * 0.22));
+    int32_t x = work.left + sb_win_round_i32(free_x / 2.0);
+    int32_t y = work.top + sb_win_round_i32(top_gap);
+    if ((int64_t)y + th > work.bottom) y = work.bottom - th;
+    if (y < work.top) y = work.top;
+    if ((int64_t)x + tw > work.right) x = work.right - tw;
+    if (x < work.left) x = work.left;
+    *out = (SbWinRect){ x, y, x + tw, y + th };
+    return true;
+}
+
+// Clamp a panel origin during/after an interactive drag so the top drag band stays
+// reachable inside `work` without forbidding free placement near the edges or moving
+// across adjacent monitors when `clamp_x` is false.
+static inline SbWinRect sb_win_clamp_drag_handle(SbWinRect frame, SbWinRect work,
+                                                 double dpi_scale, bool clamp_x) {
+    if (sb_win_rect_empty(frame) || sb_win_rect_empty(work)) return frame;
+    double sc = sb_win_norm_scale(dpi_scale, 1.0);
+    int32_t w = frame.right - frame.left;
+    int32_t h = frame.bottom - frame.top;
+    int32_t ww = work.right - work.left;
+    int32_t wh = work.bottom - work.top;
+    int32_t x = frame.left;
+    int32_t y = frame.top;
+
+    int32_t min_vis_h = sb_win_round_i32(SB_WIN_PANEL_DRAG_HANDLE_H_PT * sc);
+    if (min_vis_h > h) min_vis_h = h;
+    if (min_vis_h > wh) min_vis_h = wh;
+    if (min_vis_h < 1) min_vis_h = 1;
+    y = sb_win_clamp_i32(y, work.top, work.bottom - min_vis_h);
+
+    if (clamp_x) {
+        int32_t min_vis_w = sb_win_round_i32(SB_WIN_PANEL_DRAG_HANDLE_W_PT * sc);
+        if (min_vis_w > w) min_vis_w = w;
+        if (min_vis_w > ww) min_vis_w = ww;
+        if (min_vis_w < 1) min_vis_w = 1;
+        int32_t lo_x = work.left + min_vis_w - w;
+        int32_t hi_x = work.right - min_vis_w;
+        x = sb_win_clamp_i32(x, lo_x, hi_x);
+    }
+    return (SbWinRect){ x, y, x + w, y + h };
+}
+
+static inline SbWinSavedPlacement sb_win_placement_capture(
+    SbWinRect frame, SbWinRect work, double dpi_scale,
+    bool snap_x, uint8_t snap_y, double anchor_h_pt
+) {
+    SbWinSavedPlacement empty = { 0 };
+    if (sb_win_rect_empty(frame) || sb_win_rect_empty(work)) return empty;
+    double sc = sb_win_norm_scale(dpi_scale, 1.0);
+    SbWinSavedPlacement out = {
+        .valid = true,
+        .snap_x = snap_x,
+        .snap_y = snap_y,
+        .offset_x_pt = ((double)frame.left - (double)work.left) / sc,
+        .top_inset_pt = ((double)frame.top - (double)work.top) / sc,
+        .anchor_h_pt = anchor_h_pt,
+    };
+    return sb_win_placement_is_valid(&out) ? out : empty;
+}
+
+// Resolve a saved placement onto `monitor`/`work` at `target_dpi_scale` and `ui_scale`.
+// Snapped axes re-resolve against the current display (full-monitor midpoint for X and
+// half-Y, work-area upper third for third-Y); unsnapped axes convert saved DIP offsets.
+// Clamps to `work` while reserving the expanded panel height (460 * ui_scale * dpi_scale)
+// so expanding results keeps the search bar's top edge pinned and reachable, matching
+// macOS panel_placement_resolve_saved. Falls back to sb_win_placement_default when unset.
+static inline bool sb_win_placement_resolve(
+    SbWinRect monitor, SbWinRect work,
+    int32_t cur_w, int32_t cur_h,
+    double cur_dpi_scale, double target_dpi_scale, double ui_scale,
+    const SbWinSavedPlacement *saved,
+    SbWinRect *out
+) {
+    if (!sb_win_placement_is_valid(saved)) {
+        return sb_win_placement_default(work, cur_w, cur_h, cur_dpi_scale, target_dpi_scale, out);
+    }
+    if (!out || sb_win_rect_empty(work) || cur_w <= 0 || cur_h <= 0) return false;
+    double cs = sb_win_norm_scale(cur_dpi_scale, 1.0);
+    double ts = sb_win_norm_scale(target_dpi_scale, cs);
+    double us = sb_win_norm_scale(ui_scale, 1.0);
+    double ratio = ts / cs;
+    int32_t tw = sb_win_round_i32((double)cur_w * ratio);
+    int32_t th = sb_win_round_i32((double)cur_h * ratio);
+    if (tw <= 0 || th <= 0) return false;
+
+    SbWinRect mon = sb_win_rect_empty(monitor) ? work : monitor;
+    double mw = sb_win_rect_w(work);
+    double mh = sb_win_rect_h(work);
+    int32_t free_x = sb_win_round_i32(fmax(0.0, mw - (double)tw));
+    double reserve_h = fmax((double)th, round(SB_WIN_PANEL_EXPANDED_H_PT * us * ts));
+    int32_t free_y = sb_win_round_i32(fmax(0.0, mh - reserve_h));
+
+    int32_t x = saved->snap_x
+        ? sb_win_round_i32(sb_win_rect_mid_x(mon) - (double)tw * 0.5)
+        : (work.left + sb_win_round_i32(saved->offset_x_pt * ts));
+
+    int32_t y = 0;
+    if (saved->snap_y == (uint8_t)SB_WIN_SNAP_Y_THIRD ||
+        saved->snap_y == (uint8_t)SB_WIN_SNAP_Y_HALF) {
+        double ref_h = round(saved->anchor_h_pt * us * ts);
+        double target_y = sb_win_snap_y_target(saved->snap_y, mon, work);
+        y = sb_win_round_i32(target_y - ref_h * 0.5);
+    } else {
+        y = work.top + sb_win_round_i32(saved->top_inset_pt * ts);
+    }
+
+    x = sb_win_clamp_i32(x, work.left, work.left + free_x);
+    y = sb_win_clamp_i32(y, work.top, work.top + free_y);
+    *out = (SbWinRect){ x, y, x + tw, y + th };
+    return true;
+}
+
+// Compute the new (x, y) when a visible panel undergoes a size-only width change (e.g.
+// UI scale change via SWP_NOMOVE). Preserves saved placement when present; otherwise
+// keeps the existing work-area horizontal re-centering and top-edge anchor.
+static inline SbWinPoint sb_win_placement_on_width_change(
+    SbWinRect monitor, SbWinRect work, SbWinRect cur,
+    int32_t new_w, int32_t new_h, double dpi_scale,
+    const SbWinSavedPlacement *saved
+) {
+    if (sb_win_rect_empty(work) || new_w <= 0) {
+        return (SbWinPoint){ cur.left, cur.top };
+    }
+    int32_t mw = work.right - work.left;
+    int32_t x = 0;
+    if (sb_win_placement_is_valid(saved)) {
+        SbWinRect mon = sb_win_rect_empty(monitor) ? work : monitor;
+        double ts = sb_win_norm_scale(dpi_scale, 1.0);
+        x = saved->snap_x
+            ? sb_win_round_i32(sb_win_rect_mid_x(mon) - (double)new_w * 0.5)
+            : (work.left + sb_win_round_i32(saved->offset_x_pt * ts));
+    } else {
+        x = work.left + (mw > new_w ? sb_win_round_i32((double)(mw - new_w) / 2.0) : 0);
+    }
+    if ((int64_t)x + new_w > work.right) x = work.right - new_w;
+    if (x < work.left) x = work.left;
+
+    int32_t y = cur.top;
+    if (new_h > 0 && (int64_t)y + new_h > work.bottom) y = work.bottom - new_h;
+    if (y < work.top) y = work.top;
+    return (SbWinPoint){ x, y };
+}
+
+// --- Interactive drag snapping (native WM_MOVING / WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE) ---
+
+typedef struct {
+    bool       active;
+    bool       moved;
+    bool       cancelled;
+    bool       snapped_x;
+    uint8_t    snapped_y;        // SbWinSnapY
+    bool       has_last_rect;
+    bool       has_last_mouse;
+    SbWinRect  start_frame;
+    SbWinPoint start_mouse;
+    double     start_dpi_scale;
+    // Pointer grab offset in normalized [0..1] width and logical DIPs from top edge so
+    // unsnapped tracking stays accurate across mid-drag DPI changes and never feeds the
+    // already-snapped window rect back into the threshold test.
+    double     grab_frac_x;
+    double     grab_top_pt;
+    SbWinRect  last_monitor;
+    SbWinRect  last_work;
+    double     last_dpi_scale;
+    SbWinRect  last_applied_rect;
+    SbWinPoint last_mouse;
+} SbWinDragState;
+
+typedef struct {
+    SbWinRect unsnapped;
+    SbWinRect rect;
+    bool      moved;
+    bool      show_x;
+    bool      show_y;
+    uint8_t   y_kind;
+    double    guide_x;
+    double    guide_y;
+} SbWinDragResult;
+
+static inline SbWinDragState sb_win_drag_begin(
+    SbWinRect start_frame, SbWinPoint start_mouse, double start_dpi_scale
+) {
+    double sc = sb_win_norm_scale(start_dpi_scale, 1.0);
+    double w = sb_win_rect_w(start_frame);
+    double frac_x = (w > 0.0) ? ((double)start_mouse.x - (double)start_frame.left) / w : 0.5;
+    if (frac_x < 0.0) frac_x = 0.0;
+    if (frac_x > 1.0) frac_x = 1.0;
+    double top_pt = ((double)start_mouse.y - (double)start_frame.top) / sc;
+    return (SbWinDragState){
+        .active = true,
+        .moved = false,
+        .cancelled = false,
+        .snapped_x = false,
+        .snapped_y = (uint8_t)SB_WIN_SNAP_Y_NONE,
+        .has_last_rect = false,
+        .has_last_mouse = true,
+        .start_frame = start_frame,
+        .start_mouse = start_mouse,
+        .start_dpi_scale = sc,
+        .grab_frac_x = frac_x,
+        .grab_top_pt = top_pt,
+        .last_monitor = { 0 },
+        .last_work = { 0 },
+        .last_dpi_scale = sc,
+        .last_applied_rect = start_frame,
+        .last_mouse = start_mouse,
+    };
+}
+
+// Compute the unsnapped candidate rect from the live pointer and initial grab anchor.
+// When the window's physical size matches start_frame, this reduces to start_frame + delta
+// (matching macOS); when a mixed-DPI move resizes the window, the pointer stays pinned at
+// the same proportional X and logical Y from the top drag band.
+static inline SbWinRect sb_win_drag_unsnapped_rect(
+    const SbWinDragState *st, SbWinPoint mouse,
+    int32_t panel_w, int32_t panel_h, double panel_dpi_scale
+) {
+    if (!st || panel_w <= 0 || panel_h <= 0) {
+        return (SbWinRect){ 0, 0, 0, 0 };
+    }
+    int32_t sw = st->start_frame.right - st->start_frame.left;
+    double sc = sb_win_norm_scale(panel_dpi_scale, st->start_dpi_scale);
+    int32_t x = 0;
+    int32_t y = 0;
+    if (panel_w == sw && fabs(sc - st->start_dpi_scale) < 0.001) {
+        x = st->start_frame.left + (mouse.x - st->start_mouse.x);
+        y = st->start_frame.top + (mouse.y - st->start_mouse.y);
+    } else {
+        x = sb_win_round_i32((double)mouse.x - st->grab_frac_x * (double)panel_w);
+        y = sb_win_round_i32((double)mouse.y - st->grab_top_pt * sc);
+    }
+    return (SbWinRect){ x, y, x + panel_w, y + panel_h };
+}
+
+// Pick the monitor index owning the unsnapped panel center, falling back to the monitor
+// containing the pointer (matching macOS sb_drag_snap_pick_screen). Returns SIZE_MAX if none.
+static inline size_t sb_win_drag_pick_monitor(
+    const SbWinRect *monitors, size_t count, SbWinRect unsnapped, SbWinPoint mouse
+) {
+    if (!monitors || count == 0u) return SIZE_MAX;
+    SbWinPoint center = {
+        sb_win_round_i32(sb_win_rect_mid_x(unsnapped)),
+        sb_win_round_i32(sb_win_rect_mid_y(unsnapped)),
+    };
+    for (size_t i = 0u; i < count; i++) {
+        if (!sb_win_rect_empty(monitors[i]) && sb_win_rect_contains(monitors[i], center)) {
+            return i;
+        }
+    }
+    for (size_t i = 0u; i < count; i++) {
+        if (!sb_win_rect_empty(monitors[i]) && sb_win_rect_contains(monitors[i], mouse)) {
+            return i;
+        }
+    }
+    return SIZE_MAX;
+}
+
+// Step axis-independent snapping from the unsnapped rect. Thresholds are 2 pt start
+// deadzone, 8 pt enter, 12 pt release scaled by the target monitor's DPI scale.
+// Callers pass a pointer-derived rect (via sb_win_drag_step) or, when no cursor is
+// available (e.g. keyboard-driven SC_MOVE), the rect proposed by WM_MOVING.
+static inline SbWinDragResult sb_win_drag_step_rect(
+    SbWinDragState *st, SbWinRect unsnapped, SbWinPoint mouse,
+    SbWinRect monitor, SbWinRect work, double dpi_scale, bool clamp_handle_y
+) {
+    SbWinDragResult out = { 0 };
+    if (!st || !st->active || st->cancelled || sb_win_rect_empty(unsnapped)) return out;
+
+    int32_t pw = unsnapped.right - unsnapped.left;
+    int32_t ph = unsnapped.bottom - unsnapped.top;
+    double sc = sb_win_norm_scale(dpi_scale, st->start_dpi_scale);
+    out.unsnapped = unsnapped;
+    out.rect = st->start_frame;
+    st->last_mouse = mouse;
+    st->has_last_mouse = true;
+
+    if (!st->moved) {
+        double dx = (double)(unsnapped.left - st->start_frame.left) / st->start_dpi_scale;
+        double dy = (double)(unsnapped.top - st->start_frame.top) / st->start_dpi_scale;
+        if ((dx * dx + dy * dy) < (SB_WIN_DRAG_SNAP_START_PT * SB_WIN_DRAG_SNAP_START_PT)) {
+            return out;
+        }
+        st->moved = true;
+    }
+    out.moved = true;
+
+    if (sb_win_rect_empty(monitor) || sb_win_rect_empty(work)) {
+        st->snapped_x = false;
+        st->snapped_y = (uint8_t)SB_WIN_SNAP_Y_NONE;
+        st->last_monitor = (SbWinRect){ 0 };
+        st->last_work = (SbWinRect){ 0 };
+        out.rect = unsnapped;
+        st->last_applied_rect = out.rect;
+        st->has_last_rect = true;
+        return out;
+    }
+
+    if (!sb_win_rect_eq(st->last_monitor, monitor) ||
+        !sb_win_rect_eq(st->last_work, work) ||
+        fabs(st->last_dpi_scale - sc) > 0.001) {
+        st->snapped_x = false;
+        st->snapped_y = (uint8_t)SB_WIN_SNAP_Y_NONE;
+        st->last_monitor = monitor;
+        st->last_work = work;
+        st->last_dpi_scale = sc;
+    }
+
+    double enter_px = SB_WIN_DRAG_SNAP_ENTER_PT * sc;
+    double release_px = SB_WIN_DRAG_SNAP_RELEASE_PT * sc;
+
+    // Horizontal axis: panel center snaps to the full display midpoint (ignoring side taskbars).
+    double target_x = sb_win_rect_mid_x(monitor);
+    double mid_x = sb_win_rect_mid_x(unsnapped);
+    double thresh_x = st->snapped_x ? release_px : enter_px;
+    int32_t x = unsnapped.left;
+    if (fabs(mid_x - target_x) <= thresh_x) {
+        st->snapped_x = true;
+        x = sb_win_round_i32(target_x - (double)pw * 0.5);
+        out.show_x = true;
+        out.guide_x = target_x;
+    } else {
+        st->snapped_x = false;
+    }
+
+    // Vertical axis: panel center snaps to 1/3 down the work area or 1/2 of the full monitor.
+    double mid_y = sb_win_rect_mid_y(unsnapped);
+    if (st->snapped_y != (uint8_t)SB_WIN_SNAP_Y_NONE) {
+        double latched = sb_win_snap_y_target(st->snapped_y, monitor, work);
+        if (!sb_win_snap_y_fits(latched, ph, work, sc) ||
+            fabs(mid_y - latched) > release_px) {
+            st->snapped_y = (uint8_t)SB_WIN_SNAP_Y_NONE;
+        }
+    }
+    if (st->snapped_y == (uint8_t)SB_WIN_SNAP_Y_NONE) {
+        static const uint8_t kinds[2] = {
+            (uint8_t)SB_WIN_SNAP_Y_THIRD,
+            (uint8_t)SB_WIN_SNAP_Y_HALF,
+        };
+        double best_dist = enter_px + 1.0;
+        uint8_t best_kind = (uint8_t)SB_WIN_SNAP_Y_NONE;
+        for (int i = 0; i < 2; i++) {
+            double ty = sb_win_snap_y_target(kinds[i], monitor, work);
+            if (!sb_win_snap_y_fits(ty, ph, work, sc)) continue;
+            double dist = fabs(mid_y - ty);
+            if (dist <= enter_px && dist < best_dist) {
+                best_dist = dist;
+                best_kind = kinds[i];
+            }
+        }
+        st->snapped_y = best_kind;
+    }
+
+    int32_t y = unsnapped.top;
+    if (st->snapped_y != (uint8_t)SB_WIN_SNAP_Y_NONE) {
+        double chosen = sb_win_snap_y_target(st->snapped_y, monitor, work);
+        y = sb_win_round_i32(chosen - (double)ph * 0.5);
+        out.show_y = true;
+        out.y_kind = st->snapped_y;
+        out.guide_y = round(chosen);
+    }
+
+    SbWinRect snapped = { x, y, x + pw, y + ph };
+    if (clamp_handle_y) {
+        SbWinRect clamped = sb_win_clamp_drag_handle(snapped, work, sc, false);
+        if (clamped.top != snapped.top) {
+            st->snapped_y = (uint8_t)SB_WIN_SNAP_Y_NONE;
+            out.show_y = false;
+            out.y_kind = (uint8_t)SB_WIN_SNAP_Y_NONE;
+        }
+        snapped = clamped;
+    }
+    out.rect = snapped;
+    st->last_applied_rect = snapped;
+    st->has_last_rect = true;
+    return out;
+}
+
+static inline SbWinDragResult sb_win_drag_step(
+    SbWinDragState *st, SbWinPoint mouse, int32_t panel_w, int32_t panel_h,
+    double panel_dpi_scale, SbWinRect monitor, SbWinRect work, double monitor_dpi_scale,
+    bool clamp_handle_y
+) {
+    SbWinRect unsnapped = sb_win_drag_unsnapped_rect(st, mouse, panel_w, panel_h, panel_dpi_scale);
+    return sb_win_drag_step_rect(st, unsnapped, mouse, monitor, work, monitor_dpi_scale,
+                                 clamp_handle_y);
+}
+
+static inline void sb_win_drag_cancel(SbWinDragState *st) {
+    if (!st) return;
+    if (st->active) st->cancelled = true;
+    st->snapped_x = false;
+    st->snapped_y = (uint8_t)SB_WIN_SNAP_Y_NONE;
+}
+
+// Onboarding (and temporary system-UI yields) sit at UI_WINDOW_LEVEL_NORMAL (non-topmost);
+// moving the panel aside there must not overwrite the launcher's saved placement (#2211).
+static inline bool sb_win_drag_should_persist(bool is_topmost) {
+    return is_topmost;
+}
+
+typedef struct {
+    bool      panel_visible;
+    bool      is_topmost;
+    bool      esc_down;
+    bool      lbutton_down;
+    SbWinRect final_frame;
+} SbWinDragEndInput;
+
+// Decide whether a finishing native move loop committed a new placement.
+// DefWindowProc's SC_MOVE loop cancels on Escape by restoring the window to start_frame
+// (without a separate cancel message) while the mouse button is typically still held; we
+// also reject explicit cancellations (WH_MSGFILTER Escape, WM_CANCELMODE, focus loss, hide,
+// reset, destroy), non-topmost onboarding drags, and drags that snapped back to start_frame
+// after a different last_applied_rect (native revert).
+static inline bool sb_win_drag_should_commit(const SbWinDragState *st, SbWinDragEndInput in) {
+    if (!st || !st->active || !st->moved || st->cancelled) return false;
+    if (!in.panel_visible || !sb_win_drag_should_persist(in.is_topmost)) return false;
+    if (in.esc_down || in.lbutton_down) return false;
+    if (sb_win_rect_empty(in.final_frame)) return false;
+    if (st->has_last_rect &&
+        sb_win_rect_eq(in.final_frame, st->start_frame) &&
+        !sb_win_rect_eq(st->last_applied_rect, st->start_frame)) {
+        return false;
+    }
+    return true;
+}
+
+// True when a candidate window rect matches the exact snap target on the final monitor,
+// used to clear a stale snap flag if a post-move clamp shifted the dropped window away.
+static inline void sb_win_drag_reconcile_snap(
+    SbWinRect final_frame, SbWinRect monitor, SbWinRect work, double dpi_scale,
+    bool *snap_x, uint8_t *snap_y
+) {
+    if (!snap_x || !snap_y || sb_win_rect_empty(final_frame) ||
+        sb_win_rect_empty(monitor) || sb_win_rect_empty(work)) {
+        if (snap_x) *snap_x = false;
+        if (snap_y) *snap_y = (uint8_t)SB_WIN_SNAP_Y_NONE;
+        return;
+    }
+    int32_t w = final_frame.right - final_frame.left;
+    int32_t h = final_frame.bottom - final_frame.top;
+    if (*snap_x) {
+        int32_t want_x = sb_win_round_i32(sb_win_rect_mid_x(monitor) - (double)w * 0.5);
+        int64_t dx = (int64_t)final_frame.left - (int64_t)want_x;
+        if (dx < -1 || dx > 1) *snap_x = false;
+    }
+    if (*snap_y != (uint8_t)SB_WIN_SNAP_Y_NONE) {
+        double ty = sb_win_snap_y_target(*snap_y, monitor, work);
+        int32_t want_y = sb_win_round_i32(ty - (double)h * 0.5);
+        int64_t dy = (int64_t)final_frame.top - (int64_t)want_y;
+        if (!sb_win_snap_y_fits(ty, h, work, dpi_scale) || dy < -1 || dy > 1) {
+            *snap_y = (uint8_t)SB_WIN_SNAP_Y_NONE;
+        }
+    }
+}
+
+// --- Locale-independent v1 TSV codec (matches panel_placement_store_mac.h) ---
+
+// Strict plain-decimal parser independent of LC_NUMERIC (rejects NaN, Inf, hex floats,
+// exponents, leading '+', and whitespace).
+static inline bool sb_win_placement_parse_decimal(const char *s, size_t len, double *out) {
+    if (!s || len == 0u || len > 32u || !out) return false;
+    size_t i = 0u;
+    bool neg = false;
+    if (s[0] == '-') {
+        neg = true;
+        i = 1u;
+    }
+    bool saw_digit = false;
+    bool saw_dot = false;
+    double int_part = 0.0;
+    double frac_part = 0.0;
+    double frac_scale = 0.1;
+    for (; i < len; i++) {
+        char c = s[i];
+        if (c >= '0' && c <= '9') {
+            saw_digit = true;
+            double d = (double)(c - '0');
+            if (!saw_dot) {
+                int_part = int_part * 10.0 + d;
+                if (int_part > 1e12) return false;
+            } else {
+                frac_part += d * frac_scale;
+                frac_scale *= 0.1;
+            }
+        } else if (c == '.' && !saw_dot) {
+            saw_dot = true;
+        } else {
+            return false;
+        }
+    }
+    if (!saw_digit) return false;
+    double v = int_part + frac_part;
+    if (!isfinite(v)) return false;
+    if (neg && v != 0.0) v = -v;
+    *out = v;
+    return true;
+}
+
+// Format a bounded finite double with exactly 2 fractional digits using '.' regardless of
+// the process C locale (no snprintf_l / _snprintf_l portability gap).
+static inline bool sb_win_placement_fmt_fixed2(double v, char *out, size_t cap) {
+    if (!out || cap < 8u || !isfinite(v) || fabs(v) > SB_WIN_PANEL_OFFSET_MAX_PT) return false;
+    int64_t cents = (int64_t)llround(v * 100.0);
+    bool neg = cents < 0;
+    uint64_t mag = (uint64_t)(neg ? -cents : cents);
+    uint64_t whole = mag / 100u;
+    uint64_t frac = mag % 100u;
+    int n = snprintf(out, cap, "%s%llu.%02llu",
+                     neg ? "-" : "", (unsigned long long)whole, (unsigned long long)frac);
+    return n > 0 && (size_t)n < cap;
+}
+
+static inline bool sb_win_placement_encode(
+    const SbWinSavedPlacement *p, char *out, size_t cap
+) {
+    if (!out || cap == 0u) return false;
+    out[0] = '\0';
+    if (!sb_win_placement_is_valid(p)) return false;
+    char ox[24], ti[24], ah[24];
+    if (!sb_win_placement_fmt_fixed2(p->offset_x_pt, ox, sizeof(ox)) ||
+        !sb_win_placement_fmt_fixed2(p->top_inset_pt, ti, sizeof(ti)) ||
+        !sb_win_placement_fmt_fixed2(p->anchor_h_pt, ah, sizeof(ah))) {
+        return false;
+    }
+    int n = snprintf(out, cap, "v1\t%d\t%u\t%s\t%s\t%s\n",
+                     p->snap_x ? 1 : 0, (unsigned)p->snap_y, ox, ti, ah);
+    if (n <= 0 || (size_t)n >= cap) {
+        out[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+static inline bool sb_win_placement_decode(
+    const char *text, size_t len, SbWinSavedPlacement *out
+) {
+    if (!out) return false;
+    *out = (SbWinSavedPlacement){ 0 };
+    if (!text || len == 0u || len > SB_WIN_PANEL_STORE_MAX_BYTES) return false;
+    if (memchr(text, '\0', len) != NULL) return false;
+    if (text[len - 1u] == '\n') {
+        len--;
+        if (len > 0u && text[len - 1u] == '\r') len--;
+    }
+    if (len == 0u) return false;
+
+    const char *fields[6];
+    size_t flens[6];
+    size_t count = 0u;
+    size_t start = 0u;
+    for (size_t i = 0u; i <= len; i++) {
+        if (i == len || text[i] == '\t') {
+            if (count >= 6u) return false;
+            fields[count] = text + start;
+            flens[count] = i - start;
+            count++;
+            start = i + 1u;
+        }
+    }
+    if (count != 6u) return false;
+    if (flens[0] != 2u || fields[0][0] != 'v' || fields[0][1] != '1') return false;
+    if (flens[1] != 1u || (fields[1][0] != '0' && fields[1][0] != '1')) return false;
+    if (flens[2] != 1u || fields[2][0] < '0' || fields[2][0] > '2') return false;
+
+    double ox = 0.0, ti = 0.0, ah = 0.0;
+    if (!sb_win_placement_parse_decimal(fields[3], flens[3], &ox) ||
+        !sb_win_placement_parse_decimal(fields[4], flens[4], &ti) ||
+        !sb_win_placement_parse_decimal(fields[5], flens[5], &ah)) {
+        return false;
+    }
+    SbWinSavedPlacement parsed = {
+        .valid = true,
+        .snap_x = (fields[1][0] == '1'),
+        .snap_y = (uint8_t)(fields[2][0] - '0'),
+        .offset_x_pt = ox,
+        .top_inset_pt = ti,
+        .anchor_h_pt = ah,
+    };
+    if (!sb_win_placement_is_valid(&parsed)) return false;
+    *out = parsed;
+    return true;
+}
+
+static inline bool sb_win_placement_is_isolated_arg(const char *arg) {
+    if (!arg) return false;
+    return strcmp(arg, "--demo") == 0 ||
+           strcmp(arg, "--headless") == 0 ||
+           strcmp(arg, "--headless-daemon") == 0 ||
+           strcmp(arg, "--headless-render") == 0 ||
+           strcmp(arg, "--motion-trace") == 0;
+}
