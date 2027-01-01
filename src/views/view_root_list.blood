@@ -227,7 +227,7 @@ priv fn root_viewport(st: LauncherState) -> ListViewport {
             // A quicklink or another inline answer can precede the calculation.
             for i: u64 in 0..lv.count {
                 let row = st.rows[i]
-                if row_is_calc_history_candidate(row) || row.is_quote_status() || row_is_datetime_preview(row) {
+                if row_is_calc_history_candidate(row) || row.is_quote_status() || row_is_datetime_preview(row) || row_is_dict_preview(row) {
                     lv.expanded_row = i
                     lv.extra_h = CALC_PREVIEW_H - ROOT_ROW_H
                     break ()
