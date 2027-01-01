@@ -142,11 +142,11 @@ static void test_localized_app_titles(NSString *tmp_root) {
         SEC_CHECK([ntRow[5] isEqualToString:@""]);
     }
 
-    // Old v2/v3 catalog rows with the exact same fingerprint upgrade automatically without a reset.
-    NSString *v4Cache = [NSString stringWithContentsOfFile:cache encoding:NSUTF8StringEncoding error:nil];
-    SEC_CHECK([v4Cache hasPrefix:@"# switchblade-catalog v4\n"]);
-    for (NSString *oldHdr in @[@"# switchblade-catalog v2\n", @"# switchblade-catalog v3\n"]) {
-        NSString *stale = [v4Cache stringByReplacingOccurrencesOfString:@"# switchblade-catalog v4\n"
+    // Old v2/v3/v4 catalog rows with the exact same fingerprint upgrade automatically without a reset.
+    NSString *v5Cache = [NSString stringWithContentsOfFile:cache encoding:NSUTF8StringEncoding error:nil];
+    SEC_CHECK([v5Cache hasPrefix:@"# switchblade-catalog v5\n"]);
+    for (NSString *oldHdr in @[@"# switchblade-catalog v2\n", @"# switchblade-catalog v3\n", @"# switchblade-catalog v4\n"]) {
+        NSString *stale = [v5Cache stringByReplacingOccurrencesOfString:@"# switchblade-catalog v5\n"
                                                              withString:oldHdr];
         stale = [stale stringByReplacingOccurrencesOfString:@"\tcom.apple.findmy\tFind My\tFindMy\t"
                                                  withString:@"\tcom.apple.findmy\tFindMy\tFind My\t"];
@@ -158,7 +158,7 @@ static void test_localized_app_titles(NSString *tmp_root) {
         SEC_CHECK([fmRow[4] isEqualToString:@"Find My"]);
         SEC_CHECK([fmRow[5] isEqualToString:@"FindMy"]);
         NSString *upgraded = [NSString stringWithContentsOfFile:cache encoding:NSUTF8StringEncoding error:nil];
-        SEC_CHECK([upgraded hasPrefix:@"# switchblade-catalog v4\n"]);
+        SEC_CHECK([upgraded hasPrefix:@"# switchblade-catalog v5\n"]);
         SEC_CHECK([upgraded containsString:@"\tcom.apple.findmy\tFind My\tFindMy\t"]);
     }
 
@@ -354,6 +354,59 @@ static void test_catalog_title_invalidation(NSString *tmp_root) {
         NSArray<NSString *> *row = test_catalog_find_row(tsv, steady);
         SEC_CHECK([row[4] isEqualToString:@"Steady"]);
         SEC_CHECK([row[5] isEqualToString:@"Steady Pro"]);
+    }
+}
+
+// #2155: cached scans keep renamed app titles longer than 120 UTF-8 bytes and upgrade truncated v4 rows.
+static void test_catalog_long_renamed_title(NSString *tmp_root) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *root = [tmp_root stringByAppendingPathComponent:@"LongTitles"];
+    NSString *emptyCore = [root stringByAppendingPathComponent:@"CoreServices"];
+    NSString *apps = [root stringByAppendingPathComponent:@"Applications"];
+    NSString *cache = [root stringByAppendingPathComponent:@"catalog.tsv"];
+    const char *cacheC = cache.fileSystemRepresentation;
+    SEC_CHECK([fm createDirectoryAtPath:emptyCore withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:apps withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *stem120 = [[@"" stringByPaddingToLength:38 withString:@"日" startingAtIndex:0] stringByAppendingString:@"Suffix"];
+    NSString *stem132 = [[@"" stringByPaddingToLength:42 withString:@"日" startingAtIndex:0] stringByAppendingString:@"Suffix"];
+    SEC_CHECK([stem120 lengthOfBytesUsingEncoding:NSUTF8StringEncoding] == 120u &&
+              [stem132 lengthOfBytesUsingEncoding:NSUTF8StringEncoding] == 132u);
+    NSString *app120 = [apps stringByAppendingPathComponent:[stem120 stringByAppendingString:@".app"]];
+    NSString *app132 = [apps stringByAppendingPathComponent:[stem132 stringByAppendingString:@".app"]];
+    for (NSArray<NSString *> *spec in @[@[app120, @"com.example.long120"], @[app132, @"com.example.long132"]]) {
+        NSString *contents = [spec[0] stringByAppendingPathComponent:@"Contents"];
+        SEC_CHECK([fm createDirectoryAtPath:contents withIntermediateDirectories:YES attributes:nil error:nil]);
+        NSDictionary *pl = @{@"CFBundleIdentifier": spec[1], @"CFBundleName": @"Helper"};
+        SEC_CHECK([pl writeToFile:[contents stringByAppendingPathComponent:@"Info.plist"] atomically:YES]);
+    }
+
+    NSString *(^scan)(uint64_t, uint32_t *) = ^(uint64_t force, uint32_t *changed) {
+        uint8_t buf[16384];
+        *changed = 0;
+        uint64_t n = scan_app_roots_for_langs(emptyCore, @[@[apps, @3]], nil, NO, @[@"en"],
+                                              (const uint8_t *)cacheC, strlen(cacheC), force,
+                                              buf, sizeof(buf), test_catalog_count_changed, changed);
+        return [[NSString alloc] initWithBytes:buf length:n encoding:NSUTF8StringEncoding];
+    };
+    const uint64_t forces[4] = {0, 0, 1, 0};
+    for (int pass = 0; pass < 4; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = scan(forces[pass], &changed);
+        SEC_CHECK(changed == (pass == 0 ? 2u : 0u));
+        SEC_CHECK([test_catalog_find_row(tsv, app120)[4] isEqualToString:stem120]);
+        SEC_CHECK([test_catalog_find_row(tsv, app132)[4] isEqualToString:stem132]);
+    }
+    // A stale v4 cache holding a 120-byte truncated title upgrades to v5 and restores the full stem.
+    NSString *stale = [[NSString stringWithContentsOfFile:cache encoding:NSUTF8StringEncoding error:nil]
+        stringByReplacingOccurrencesOfString:@"# switchblade-catalog v5\n" withString:@"# switchblade-catalog v4\n"];
+    stale = [stale stringByReplacingOccurrencesOfString:[NSString stringWithFormat:@"\t%@\t", stem132]
+        withString:[NSString stringWithFormat:@"\t%@\t", g2_tsv_field_ns(stem132, 120)]];
+    SEC_CHECK([stale writeToFile:cache atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = scan(0, &changed);
+        SEC_CHECK(changed == (pass == 0 ? 2u : 0u));
+        SEC_CHECK([test_catalog_find_row(tsv, app132)[4] isEqualToString:stem132]);
     }
 }
 
@@ -739,4 +792,5 @@ static void test_finder_catalog(NSString *tmp_root) {
 
     test_localized_app_titles(tmp_root);
     test_catalog_title_invalidation(tmp_root);
+    test_catalog_long_renamed_title(tmp_root);
 }
