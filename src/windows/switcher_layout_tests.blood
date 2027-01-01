@@ -768,7 +768,9 @@ test "large-icon held switcher clears stale scroll, pointer state, and deferred 
             } else if route == "commit" {
                 app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_CMD_TAB_COMMIT, ..host_event_zero() }, 110)
             } else {
-                app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_WINDOWS_READY, ..host_event_zero() }, 110)
+                let seq = WindowsSimControl.request_count().to_i32()
+                assert seq > 0
+                app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_WINDOWS_READY, b: seq, ..host_event_zero() }, 110)
             }
 
             assert st.visible && !st.panel.reset_to_root_on_show && st.overlay.toast == "Couldn't focus window"
