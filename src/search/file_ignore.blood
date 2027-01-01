@@ -445,4 +445,17 @@ priv fn app_prune_excluded_file_rows(mut st: LauncherState) {
         let is_dir = r.kind_label == "Folder"
         !file_is_excluded(hidden_paths, patterns, path, is_dir, platform)
     })
+    app_clamp_root_selection(mut st)
+}
+
+/// Keep `st.selected` and `st.scroll_y` in bounds after removing entries from `st.rows`.
+priv fn app_clamp_root_selection(mut st: LauncherState) {
+    if !(st.mode is ViewMode.Root) { return () }
+    if app_mode_list_info(st) is .Some(info) && info.count > 0 {
+        if st.selected >= info.count { st.selected = info.count - 1 }
+        st.scroll_y = info.viewport.clamp(st.scroll_y)
+    } else {
+        st.selected = 0
+        st.scroll_y = 0.0
+    }
 }

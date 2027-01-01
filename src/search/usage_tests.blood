@@ -200,3 +200,33 @@ test "record_launch bounds in-memory stats and affinities and keeps indices cons
     assert UsageStore.has_query_affinity(ua, "file:/a", "qm_${10000 + USAGE_MAX_AFF_ROWS + 1}", last_a_ts)
     assert UsageStore.has_query_affinity(ua, "file:/a", "qm_${10000 + total_a - 1}", last_a_ts)
 }
+
+test "query affinity folds Greek final sigma and decomposed accents via idx_lower (#1896)" {
+    let now: i64 = 1_700_000_000
+    let u = UsageStore.new()
+    let key = "app:/Applications/MapsB.app"
+    for i: i64 in 0..3 {
+        UsageStore.record_launch(mut u, key, "χάρτες", now + i * 10)
+    }
+    let folded = idx_lower("χάρτες")
+    assert UsageStore.has_query_affinity(u, key, folded, now + 30)
+    assert UsageStore.has_query_affinity(u, key, "χάρτες", now + 30)
+    assert UsageStore.affinity_cb_and_latch(u, key, folded, now + 30).1
+
+    // Decomposed NFD query matches NFC lookup and vice versa.
+    let cafe_key = "app:/Applications/Cafe.app"
+    UsageStore.record_launch(mut u, cafe_key, "cafe\u{0301}", now + 40)
+    assert UsageStore.has_query_affinity(u, cafe_key, "café", now + 40)
+    assert UsageStore.has_query_affinity(u, cafe_key, "cafe\u{0301}", now + 40)
+
+    // Legacy persisted TSV rows containing final sigma fold and merge on decode.
+    let legacy = "# switchblade-usage v2\nA\tχάρτες\t$key\t${now + 100}\nA\t$folded\t$key\t${now + 50}\n"
+    let decoded = UsageStore.decode_tsv(legacy)
+    assert decoded.affs.len() == 1
+    assert decoded.affs[0].query == folded
+    assert UsageStore.has_query_affinity(decoded, key, folded, now + 100)
+
+    // Resetting with the original final-sigma query clears the learned affinity.
+    assert UsageStore.reset_query(mut u, key, "χάρτες")
+    assert !UsageStore.has_query_affinity(u, key, folded, now + 30)
+}
