@@ -8,6 +8,19 @@ priv const SCRATCHPAD_UNDO_MAX: u64 = 64
 priv const SP_TOP_PAD: f32 = 6.0
 priv const SP_BOT_PAD: f32 = 8.0
 
+/// Cached layout and Markdown spans for an active IME preedit preview.
+/// `pane.key_text` stores the normalized spliced preview string.
+pub struct SpPreedit {
+    pub key_query: str = ""
+    pub key_lo: u64 = 0
+    pub key_hi: u64 = 0
+    pub key_marked: str = ""
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub pane: TrPane = TrPane {}
+    pub md: SpMd = SpMd {}
+}
+
 /// Runtime state for `ViewMode.Scratchpad`.
 pub struct ScratchpadState {
     /// Last synced note buffer (mirrors `st.query` while `ViewMode.Scratchpad` is active).
@@ -31,6 +44,7 @@ pub struct ScratchpadState {
     pub upstream: bool = false
     pub goal_x: f32 = -1.0
     pub marked: str = ""
+    pub preedit: SpPreedit = SpPreedit {}
     pub ime_active: bool = false
     pub undo: Vec<TrEdit> = []
     pub redo: Vec<TrEdit> = []
@@ -71,12 +85,66 @@ priv fn sp_ensure_layout(mut st: LauncherState) needs { TextMeasure } {
     }
 }
 
+priv fn sp_reveal_scroll(p: TrPane, scroll: f32, cursor: u64, upstream: bool) -> f32 {
+    let clamped = std.num.clamp(scroll, 0.0, sp_max_scroll(p))
+    let top = p.row(cursor, upstream).to_f32() * TR_LINE_H
+    let min_y = std.num.max(0.0, top + TR_LINE_H - sp_text_rect().h)
+    std.num.clamp(clamped, min_y, top)
+}
+
+priv fn sp_preedit_matches(pre: SpPreedit, query: str, cursor: u64, anchor: u64, marked: str) -> bool {
+    let (lo, hi) = ti_sel_range(query, cursor, anchor)
+    pre.pane.key_width == sp_wrap_width()
+        && pre.key_lo == lo
+        && pre.key_hi == hi
+        && pre.key_marked == marked
+        && pre.key_query == query
+}
+
+priv fn sp_build_preedit(query: str, cursor: u64, anchor: u64, marked: str, base_scroll: f32) -> SpPreedit needs { TextMeasure } {
+    let (lo, hi) = ti_sel_range(query, cursor, anchor)
+    let norm = if marked.contains("\r") { tr_normalize(marked) } else { marked.clone() }
+    let (preview, end, _) = ti_replace_sel(query, lo, hi, norm)
+    let start = end - norm.len()
+    let (pane, md) = sp_layout_preview(preview)
+    pane.scroll = sp_reveal_scroll(pane, base_scroll, end, false)
+    SpPreedit {
+        key_query: query.clone(),
+        key_lo: lo,
+        key_hi: hi,
+        key_marked: marked.clone(),
+        start,
+        end,
+        pane,
+        md,
+    }
+}
+
+priv fn sp_clear_preedit(mut sp: ScratchpadState) {
+    sp.marked = ""
+    if sp.preedit.pane.key_width >= 0.0 || sp.preedit.key_marked.len() > 0 || sp.preedit.key_query.len() > 0 {
+        sp.preedit = SpPreedit {}
+    }
+}
+
+/// Ensure both the committed layout and (when composing) the cached IME preedit layout are fresh.
+priv fn sp_ensure_render_layout(mut st: LauncherState) needs { TextMeasure } {
+    sp_ensure_layout(mut st)
+    if st.live.scratchpad.marked.len() == 0 {
+        sp_clear_preedit(mut st.live.scratchpad)
+        return ()
+    }
+    if !sp_preedit_matches(st.live.scratchpad.preedit, st.query, st.input.query_cursor, st.input.query_anchor, st.live.scratchpad.marked) {
+        let base_scroll = st.live.scratchpad.pane.scroll
+        let pre = sp_build_preedit(st.query, st.input.query_cursor, st.input.query_anchor, st.live.scratchpad.marked, base_scroll)
+        st.live.scratchpad.preedit = pre
+    }
+}
+
 priv fn sp_reveal(mut sp: ScratchpadState, cursor: u64, upstream: bool) {
     sp.upstream = upstream
     sp.goal_x = -1.0
-    let top = sp.pane.row(cursor, upstream).to_f32() * TR_LINE_H
-    let min_y = std.num.max(0.0, top + TR_LINE_H - sp_text_rect().h)
-    sp.pane.scroll = std.num.clamp(sp.pane.scroll, min_y, top)
+    sp.pane.scroll = sp_reveal_scroll(sp.pane, sp.pane.scroll, cursor, upstream)
 }
 
 priv fn sp_place(mut st: LauncherState, target: u64, options: TrPlaceOptions) {
@@ -91,12 +159,14 @@ priv fn sp_place(mut st: LauncherState, target: u64, options: TrPlaceOptions) {
 }
 
 priv fn sp_apply_selection(mut st: LauncherState, cursor: u64, anchor: u64, upstream: bool) {
-    st.input.query_cursor = cursor
-    st.input.query_anchor = anchor
-    st.input.query_sel_all = ti_spans_all(st.query.len(), cursor, anchor)
-    st.live.scratchpad.cursor = cursor
-    st.live.scratchpad.anchor = anchor
-    sp_reveal(mut st.live.scratchpad, cursor, upstream)
+    let c = ti_clamp(st.query, cursor)
+    let a = ti_clamp(st.query, anchor)
+    st.input.query_cursor = c
+    st.input.query_anchor = a
+    st.input.query_sel_all = ti_spans_all(st.query.len(), c, a)
+    st.live.scratchpad.cursor = c
+    st.live.scratchpad.anchor = a
+    sp_reveal(mut st.live.scratchpad, c, upstream)
     st.dirty = true
 }
 
@@ -113,19 +183,22 @@ priv fn sp_pointer_pos(mut st: LauncherState, px: f32, py: f32) -> (u64, bool) n
 
 /// Step `pos` back one grapheme when the pointer lies left of `pos`'s styled edge (for double-click).
 priv fn sp_pane_word_pos(sp: ScratchpadState, s: str, pos: u64, px: f32, py: f32) -> u64 needs { TextMeasure } {
-    if sp.pane.lines.len() == 0 { return pos }
+    let p = ti_clamp(s, pos)
+    if sp.pane.lines.len() == 0 { return p }
     let r = sp_text_rect()
     let y = std.num.max(0.0, py - r.y + sp.pane.first_line().to_f32() * TR_LINE_H)
     let i = std.num.min((y / TR_LINE_H).floor().to_u64(), sp.pane.lines.len() - 1)
-    if y >= (i + 1).to_f32() * TR_LINE_H { return pos }
+    if y >= (i + 1).to_f32() * TR_LINE_H { return p }
     let line = sp.pane.lines[i]
-    if pos > line.start && px - r.x < sp_width_to(line, s, sp.md.spans, pos) { ti_prev_char(s, pos) } else { pos }
+    let line_start = ti_clamp(s, line.start)
+    if p > line_start && px - r.x < sp_width_to(line, s, sp.md.spans, p) { std.num.max(line_start, ti_prev_char(s, p)) } else { p }
 }
 
 priv fn sp_move_vertical(mut st: LauncherState, key: u32, m: KeyMods) needs { TextMeasure } {
     sp_ensure_layout(mut st)
     let down = key == KEY_DOWN || key == KEY_PAGEDOWN
-    let row = st.live.scratchpad.pane.row(st.input.query_cursor, st.live.scratchpad.upstream)
+    let cur = ti_clamp(st.query, st.input.query_cursor)
+    let row = st.live.scratchpad.pane.row(cur, st.live.scratchpad.upstream)
     let last = st.live.scratchpad.pane.lines.len() - 1
     if m.cmd || (down && row == last) || (!down && row == 0) {
         sp_place(mut st, if down { st.query.len() } else { 0 }, extend: m.shift)
@@ -138,7 +211,7 @@ priv fn sp_move_vertical(mut st: LauncherState, key: u32, m: KeyMods) needs { Te
     }
     let next = if down { std.num.min(last, row + step) } else { row - std.num.min(row, step) }
     let x = st.live.scratchpad.goal_x
-    if x < 0.0 { x = sp_width_to(st.live.scratchpad.pane.lines[row], st.query, st.live.scratchpad.md.spans, st.input.query_cursor) }
+    if x < 0.0 { x = sp_width_to(st.live.scratchpad.pane.lines[row], st.query, st.live.scratchpad.md.spans, cur) }
     let line = st.live.scratchpad.pane.lines[next]
     let pos = sp_nearest(line, st.query, st.live.scratchpad.md.spans, x)
     sp_place(mut st, pos, extend: m.shift, upstream: pos == line.end)
@@ -193,16 +266,23 @@ priv fn app_scratchpad_flush(mut st: LauncherState) -> bool needs { Store } {
 /// Sync `st.query` into `st.live.scratchpad`, refresh line wrapping, and autosave on change.
 priv fn app_scratchpad_sync(mut st: LauncherState) needs { Store, TextMeasure } {
     if st.live.scratchpad.query_detached { return () }
-    st.live.scratchpad.cursor = ti_clamp(st.query, st.input.query_cursor)
+    let c = ti_clamp(st.query, st.input.query_cursor)
+    st.live.scratchpad.cursor = c
     st.live.scratchpad.anchor = ti_clamp(st.query, st.input.query_anchor)
+    if st.live.scratchpad.marked.len() == 0 {
+        sp_clear_preedit(mut st.live.scratchpad)
+    }
     if st.live.scratchpad.read_failed || st.live.scratchpad.text == st.query {
         sp_ensure_layout(mut st)
         return ()
     }
     st.live.scratchpad.text = st.query.clone()
     st.live.scratchpad.loaded = true
+    if st.live.scratchpad.preedit.pane.key_width >= 0.0 {
+        st.live.scratchpad.preedit = SpPreedit {}
+    }
     sp_ensure_layout(mut st)
-    sp_reveal(mut st.live.scratchpad, st.input.query_cursor, false)
+    sp_reveal(mut st.live.scratchpad, c, false)
     if st.is_live() {
         st.live.scratchpad.dirty = true
         let _ = app_scratchpad_flush(mut st)
@@ -264,7 +344,7 @@ priv fn app_scratchpad_on_enter(mut st: LauncherState, now_ns: u64) needs { Stor
         st.live.scratchpad.loaded = true
     }
 
-    st.live.scratchpad.marked = ""
+    sp_clear_preedit(mut st.live.scratchpad)
     st.live.scratchpad.upstream = false
     st.live.scratchpad.goal_x = -1.0
     let text = st.live.scratchpad.text.clone()
@@ -282,7 +362,7 @@ priv fn app_scratchpad_on_enter(mut st: LauncherState, now_ns: u64) needs { Stor
 priv fn sp_ime_off(mut st: LauncherState, host: HostHandle) needs { Panel } {
     if st.live.scratchpad.ime_active { host_tr_ime_cursor(host, ui.ImeCursor.inactive()) }
     st.live.scratchpad.ime_active = false
-    st.live.scratchpad.marked = ""
+    sp_clear_preedit(mut st.live.scratchpad)
 }
 
 /// Save any pending edits, remember the caret, and deactivate IME when leaving, hiding, or quitting.
@@ -306,32 +386,62 @@ priv fn app_scratchpad_editing(st: LauncherState) -> bool {
 
 priv fn app_scratchpad_ime(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, commit: bool, text: str) needs { AppServices, std.sys.Clock, std.sys.Random } {
     if st.live.scratchpad.read_failed {
-        st.live.scratchpad.marked = ""
+        sp_clear_preedit(mut st.live.scratchpad)
         return ()
     }
-    st.live.scratchpad.marked = if commit { "" } else { text.clone() }
+    let norm = if text.contains("\r") { tr_normalize(text) } else { text.clone() }
     st.dirty = true
-    if commit && text.len() > 0 {
-        app_commit_query_edit(mut st, mut vs, host, ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, tr_normalize(text)))
+    if commit {
+        sp_clear_preedit(mut st.live.scratchpad)
+        if norm.len() > 0 {
+            app_commit_query_edit(mut st, mut vs, host, ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, norm))
+        }
+    } else if norm.len() == 0 {
+        sp_clear_preedit(mut st.live.scratchpad)
+    } else {
+        st.live.scratchpad.marked = norm
+        sp_ensure_render_layout(mut st)
     }
 }
 
-/// Caret rect reported to the native IME, measured with the same styled spans as `sp_emit_rows`.
-priv fn sp_ime_cursor_rect(sp: ScratchpadState, query: str, pos: u64) -> ui.Rect needs { TextMeasure } {
+priv fn sp_caret_rect(pane: TrPane, md: SpMd, text: str, pos: u64, upstream: bool) -> ui.Rect needs { TextMeasure } {
     let r = sp_text_rect()
-    let i = sp.pane.row(pos, sp.upstream)
-    let x = sp_width_to(sp.pane.lines[i], query, sp.md.spans, pos)
-    let y = (i.to_f32() - sp.pane.first_line().to_f32()) * TR_LINE_H
+    if pane.lines.len() == 0 {
+        return ui.Rect { x: r.x, y: r.y, w: 1.5, h: TR_LINE_H }
+    }
+    let p = ti_clamp(text, pos)
+    let i = pane.row(p, upstream)
+    let x = sp_width_to(pane.lines[i], text, md.spans, p)
+    let y = (i.to_f32() - pane.first_line().to_f32()) * TR_LINE_H
     ui.Rect { x: r.x + x, y: r.y + std.num.clamp(y, 0.0, r.h - TR_LINE_H), w: 1.5, h: TR_LINE_H }
+}
+
+/// Caret rect reported to the native IME, measured with the same styled spans and scroll offset
+/// (including the active preedit preview when composing) as `sp_emit_rows`.
+priv fn sp_ime_cursor_rect(sp: ScratchpadState, query: str, cursor: u64, anchor: u64) -> ui.Rect needs { TextMeasure } {
+    if sp.marked.len() > 0 {
+        if sp_preedit_matches(sp.preedit, query, cursor, anchor, sp.marked) {
+            return sp_caret_rect(sp.preedit.pane, sp.preedit.md, sp.preedit.pane.key_text, sp.preedit.end, false)
+        }
+        let pre = sp_build_preedit(query, cursor, anchor, sp.marked, sp.pane.scroll)
+        return sp_caret_rect(pre.pane, pre.md, pre.pane.key_text, pre.end, false)
+    }
+    if sp_pane_matches(sp.pane, query) {
+        return sp_caret_rect(sp.pane, sp.md, query, cursor, sp.upstream)
+    }
+    let (pane, md) = sp_layout_preview(query)
+    pane.scroll = std.num.min(sp.pane.scroll, sp_max_scroll(pane))
+    sp_caret_rect(pane, md, query, cursor, sp.upstream)
 }
 
 /// Position the native IME candidate window at the measured Scratchpad caret.
 priv fn app_scratchpad_ime_cursor(mut st: LauncherState, host: HostHandle) needs { Panel, TextMeasure } {
     if !app_scratchpad_editing(st) { return sp_ime_off(mut st, host) }
-    sp_ensure_layout(mut st)
+    sp_ensure_render_layout(mut st)
     let pos = st.input.query_cursor
-    let rect = sp_ime_cursor_rect(st.live.scratchpad, st.query, pos)
-    let (lo, hi) = ti_sel_range(st.query, pos, st.input.query_anchor)
+    let anchor = st.input.query_anchor
+    let rect = sp_ime_cursor_rect(st.live.scratchpad, st.query, pos, anchor)
+    let (lo, hi) = ti_sel_range(st.query, pos, anchor)
     let start = tr_utf16_len(st.query[0..lo])
     let end = start + tr_utf16_len(st.query[lo..hi])
     host_tr_ime_cursor(host, ui.ImeCursor.at(rect, start, end))
@@ -339,6 +449,17 @@ priv fn app_scratchpad_ime_cursor(mut st: LauncherState, host: HostHandle) needs
 }
 
 priv fn app_scratchpad_scroll(mut st: LauncherState, dy: f32, now_ns: u64) {
+    if st.live.scratchpad.marked.len() > 0
+        && sp_preedit_matches(st.live.scratchpad.preedit, st.query, st.input.query_cursor, st.input.query_anchor, st.live.scratchpad.marked)
+    {
+        let max_p = sp_max_scroll(st.live.scratchpad.preedit.pane)
+        let next_p = std.num.clamp(st.live.scratchpad.preedit.pane.scroll - dy, 0.0, max_p)
+        st.live.scratchpad.preedit.pane.scroll = next_p
+        st.live.scratchpad.pane.scroll = std.num.min(next_p, sp_max_scroll(st.live.scratchpad.pane))
+        if max_p > 0.0 { st.input.scroll_last_ns = now_ns }
+        st.dirty = true
+        return ()
+    }
     let max_s = sp_max_scroll(st.live.scratchpad.pane)
     st.live.scratchpad.pane.scroll = std.num.clamp(st.live.scratchpad.pane.scroll - dy, 0.0, max_s)
     if max_s > 0.0 { st.input.scroll_last_ns = now_ns }
@@ -389,12 +510,13 @@ priv fn app_scratchpad_editor_key(
     } else if key == KEY_HOME || key == KEY_END || (emacs_ctrl && (key == 'a' || key == 'e' || key == 'u'))
         || (m.cmd && !win && (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_BACKSPACE)) {
         sp_ensure_layout(mut st)
-        let row = st.live.scratchpad.pane.row(st.input.query_cursor, st.live.scratchpad.upstream)
+        let cur = ti_clamp(st.query, st.input.query_cursor)
+        let row = st.live.scratchpad.pane.row(cur, st.live.scratchpad.upstream)
         let line = st.live.scratchpad.pane.lines[row]
         if key == KEY_BACKSPACE || key == 'u' {
-            if ti_has_sel(st.query, st.input.query_cursor, st.input.query_anchor) { return false }
-            if line.start < st.input.query_cursor {
-                app_commit_query_edit(mut st, mut vs, host, ti_delete_range(st.query, line.start, st.input.query_cursor))
+            if ti_has_sel(st.query, cur, st.input.query_anchor) { return false }
+            if line.start < cur {
+                app_commit_query_edit(mut st, mut vs, host, ti_delete_range(st.query, line.start, cur))
             }
         } else {
             let end = key == KEY_END || key == KEY_RIGHT || key == 'e'
