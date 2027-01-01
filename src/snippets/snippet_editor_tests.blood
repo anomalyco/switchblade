@@ -569,3 +569,75 @@ test "snippet editor vertical movement tracks grapheme columns across decomposed
         assert ed.content.text == "$head:xy\n$line"
     }
 }
+
+test "snippet editor line navigation and End keep CRLF breaks intact (#2139)" {
+    for eol in ["\n", "\r\n"] {
+        let ed_up = SnippetEditorState {}
+        SnippetEditorState.open_from_text(mut ed_up, SnippetStore.new(), "A${eol}XYZ")
+        SnippetEditorState.focus(mut ed_up, SnippetField.Content)
+        SnippetEditorState.move_line(mut ed_up, false, KeyMods {})
+        assert ed_up.content.cursor == 1 && ed_up.content.anchor == 1
+        SnippetEditorState.insert_text(mut ed_up, "!")
+        assert ed_up.content.text == "A!${eol}XYZ"
+
+        let ed_end = SnippetEditorState {}
+        SnippetEditorState.open_from_text(mut ed_end, SnippetStore.new(), "A${eol}XYZ")
+        SnippetEditorState.focus(mut ed_end, SnippetField.Content)
+        SnippetEditorState.move_line_edge(mut ed_end, false, KeyMods {})
+        SnippetEditorState.move_line(mut ed_end, false, KeyMods {})
+        SnippetEditorState.move_line_edge(mut ed_end, true, KeyMods {})
+        assert ed_end.content.cursor == 1
+        SnippetEditorState.insert_text(mut ed_end, "!")
+        assert ed_end.content.text == "A!${eol}XYZ"
+    }
+
+    // Cmd+Right, Down onto a shorter CRLF line, Up onto an empty CRLF line, and end-of-line clicks stay before CR.
+    let ed_mid = SnippetEditorState {}
+    SnippetEditorState.open_from_text(mut ed_mid, SnippetStore.new(), "XYZ\r\nA\r\n123")
+    SnippetEditorState.focus(mut ed_mid, SnippetField.Content)
+    SnippetEditorState.set_selection(mut ed_mid, 0, 0)
+    SnippetEditorState.move_cursor(mut ed_mid, true, KeyMods { cmd: true }, Platform.MacOS)
+    assert ed_mid.content.cursor == 3
+    SnippetEditorState.move_line(mut ed_mid, true, KeyMods {})
+    assert ed_mid.content.cursor == 6
+    SnippetEditorState.insert_text(mut ed_mid, "!")
+    assert ed_mid.content.text == "XYZ\r\nA!\r\n123"
+
+    let ed_blank = SnippetEditorState {}
+    SnippetEditorState.open_from_text(mut ed_blank, SnippetStore.new(), "A\r\n\r\nXYZ")
+    SnippetEditorState.focus(mut ed_blank, SnippetField.Content)
+    SnippetEditorState.move_line(mut ed_blank, false, KeyMods {})
+    assert ed_blank.content.cursor == 3
+    SnippetEditorState.insert_text(mut ed_blank, "!")
+    assert ed_blank.content.text == "A\r\n!\r\nXYZ"
+
+    let ed_click = SnippetEditorState {}
+    SnippetEditorState.open_from_text(mut ed_click, SnippetStore.new(), "A\r\nXYZ")
+    let r = snip_ed_field_rect(SnippetField.Content)
+    provide { TextMeasure.Proportional } {
+        snip_ed_place_caret(mut ed_click, SnippetField.Content, false, r.x + r.w - 4.0, r.y + 10.0)
+    }
+    assert ed_click.content.cursor == 1
+
+    // Full Snippets view key flow saves the edited CRLF snippet intact.
+    provide { std.sys.Host, AppTest } {
+        for via_end in [false, true] {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = se_launcher()
+            st.catalog.snippets = SnippetStore.new()
+            let _ = SnippetStore.add(mut st.catalog.snippets, SnippetInput { keyword: ";cr", name: "Lines", symbol: "", content: "A\r\nXYZ" })
+            app_enter_mode(mut st, mut vs, host, ViewMode.Snippets)
+            app_handle_key(mut st, mut vs, host, 'e', MOD_CMD, 10)
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 20)
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 30)
+            if via_end { app_handle_key(mut st, mut vs, host, KEY_HOME, 0, 40) }
+            app_handle_key(mut st, mut vs, host, KEY_UP, 0, 50)
+            if via_end { app_handle_key(mut st, mut vs, host, KEY_END, 0, 60) }
+            se_type(mut st, mut vs, host, "!")
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 70)
+            assert !snip_editor_open(st)
+            assert st.catalog.snippets.items[0].content == "A!\r\nXYZ"
+        }
+    }
+}

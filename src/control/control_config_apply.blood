@@ -121,7 +121,8 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         ConfigKey.AppIcon | ConfigKey.AppIconThread => {
             let _ = host_apply_app_icon(st.overrides.app_icon, st.overrides.app_icon_blood)
         }
-        ConfigKey.GlassPreset | ConfigKey.GlassBackdrop => app_sync_glass(mut st, host)
+        ConfigKey.GlassPreset => app_sync_glass_preset(mut st, host)
+        ConfigKey.GlassBackdrop => app_sync_glass(mut st, host)
         ConfigKey.SearchFiles => if !st.overrides.files_in_search && st.scope is SearchScope.Root {
             st.rows.retain(|r: DisplayRow| -> bool { !(r.kind is DisplayRowKind.Entry) })
             app_clamp_root_selection(mut st)
@@ -180,6 +181,7 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         ConfigKey.EmojiSkinTone => if st.mode is ViewMode.Root && is_emoji_shortcode_query(st.query) { app_rebuild_rows(mut st, host) }
         ConfigKey.DefaultCurrency => {
             if !st.overrides.default_currency_set { locale_apply_default_currency(mut st.overrides, st.rt.locale_currency) }
+            app_sync_currency_page(mut st)
             if st.mode is ViewMode.Root && st.scope is SearchScope.Root { app_refresh_root_after_config(mut st, host) }
         }
         ConfigKey.SummonHotkey | ConfigKey.HotkeyToggleVisibility | ConfigKey.LaunchAtLogin | ConfigKey.WindowGaps | ConfigKey.AlmostMaximizeSize | ConfigKey.WindowCycling

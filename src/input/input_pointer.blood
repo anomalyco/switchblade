@@ -295,6 +295,10 @@ priv fn app_handle_footer_hint_click_key(mut st: LauncherState, mut vs: Launcher
             app_open_paste_deck(mut st, mut vs, host, false, now_ns)
             return true
         }
+        ViewMode.Tabs => if label == "Copy URL" {
+            app_exec_tab_action(mut st, host, RowActionKind.TabCopyUrl, now_ns)
+            return true
+        }
         ViewMode.CalcHistory => if label == "Delete" {
             app_exec_calc_history_action(mut st, host, RowActionKind.CalcHistoryDelete, now_ns)
             return true
