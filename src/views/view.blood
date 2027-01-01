@@ -459,11 +459,7 @@ priv fn view_emit_root_body(
         let is_ask_tab = tab_target == RootTabTarget.AskStage || tab_target == RootTabTarget.AskSubmit
         let show_ask = is_ask_tab && !top_is_ans && !actions.open && !vs.card_open && opts.scope is SearchScope.Root && should_show_ask_hint(query, rows.len())
         let input_w = if show_ask { PANEL_W - SPINE_X * 2.0 - view_ask_hint_w_for(vs.linux_keys) - 16.0 } else { PANEL_W - SPINE_X * 2.0 }
-        let ghost = if opts.inline_ghost && !opts.query_sel_all && opts.cursor_at_end && query.len() > 0 && rows.len() > 0 && !top_is_ans {
-            inline_ghost_suffix(query, rows[0].title)
-        } else {
-            ""
-        }
+        let ghost = root_inline_ghost_suffix(st, query, rows, opts.inline_ghost, opts.cursor_at_end, opts.query_sel_all, vs.query_preedit.marked.len() > 0)
         let root_sopts = SearchInputOptions { sel_all: sopts.sel_all, hide_caret: sopts.hide_caret, ghost }
         view_emit_search_input(mut vs, query, query_w_pt, ROOT_SEARCH_PLACEHOLDER, SPINE_X, input_w, root_sopts, full_clip)
         if show_ask { view_emit_ask_hint(mut vs, full_clip) }
