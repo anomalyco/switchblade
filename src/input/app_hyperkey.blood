@@ -61,7 +61,7 @@ priv fn app_hyperkey_on_ax_change(mut st: LauncherState, host: HostHandle, trust
     if !st.is_live() || !st.platform.is_macos() || !st.overrides.hyperkey.enabled { return () }
     let cur = st.panel.hyperkey_status
     let should_sync = if trusted {
-        cur == HyperkeyStatus.NeedsAccessibility || cur == HyperkeyStatus.Off || cur == HyperkeyStatus.Failed
+        cur == HyperkeyStatus.NeedsAccessibility || cur == HyperkeyStatus.Off || cur == HyperkeyStatus.Failed || cur == HyperkeyStatus.Pending
     } else {
         cur != HyperkeyStatus.Off && cur != HyperkeyStatus.NeedsAccessibility
     }
