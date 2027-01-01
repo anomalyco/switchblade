@@ -136,6 +136,7 @@ pub struct FrameOptions {
     pub expand_spring: bool = true
     pub hide_row_types: bool = true
     pub inline_ghost: bool = true
+    pub now_subsec_ms: u64 = 0
 }
 
 /// Text width in points for a font size in sixteenths of a point (208 is 13 pt) and a weight

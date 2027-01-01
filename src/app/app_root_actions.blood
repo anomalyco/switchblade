@@ -87,10 +87,11 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 }
             }
             DisplayRowKind.Timer => {
-                let now_s = now_epoch_s()
+                let now_ms = now_epoch_ms()
+                let now_s = dt_floor_div(now_ms, 1000)
                 if timer_parse_entry_query_local(st.query, now_s, st.rt.tz_offset_s) is .Some(entry) {
                     let is_sw = entry.kind == TimerKind.Stopwatch
-                    app_start_timer_entry(mut st, host, entry, now_s, now_ns)
+                    app_start_timer_entry_ms(mut st, host, entry, now_ms, now_ns)
                     host_haptic(host, HapticKind.Alignment)
                     if is_sw {
                         app_enter_mode(mut st, mut vs, host, ViewMode.Timers)

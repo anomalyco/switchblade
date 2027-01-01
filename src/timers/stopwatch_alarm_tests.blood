@@ -13,7 +13,7 @@ priv fn sw_test_local(y: i64, m: u64, d: u64, h: i64, mi: i64, tz_s: i64) -> i64
 
 test "stopwatch: start, pause, resume, lap, reset, copy formatting, and tick immunity" {
     let st = TimersState.new()
-    let id = TimersState.start_stopwatch(mut st, "Sprints", 1000)
+    let id = TimersState.start_stopwatch_ms(mut st, "Sprints", 1_000_000)
     assert st.items.len() == 1 && st.items[0].kind == TimerKind.Stopwatch
     assert st.items[0].run == TimerRun.Running
     assert timer_item_elapsed(st.items[0], 1000) == 0
@@ -29,54 +29,54 @@ test "stopwatch: start, pause, resume, lap, reset, copy formatting, and tick imm
     assert st.items[0].run == TimerRun.Running
 
     // Laps record cumulative elapsed and return split durations.
-    let l1 = TimersState.lap(mut st, id, 1045)
-    assert l1 is .Some((1, 45))
-    let l2 = TimersState.lap(mut st, id, 1095)
-    assert l2 is .Some((2, 50))
-    assert stopwatch_format_laps(st.items[0], 1135) == "02:15\nLap 1: 00:45 (00:45)\nLap 2: 00:50 (01:35)"
+    let l1 = TimersState.lap_ms(mut st, id, 1_045_000)
+    assert l1 is .Some((1, 45_000))
+    let l2 = TimersState.lap_ms(mut st, id, 1_095_000)
+    assert l2 is .Some((2, 50_000))
+    assert stopwatch_format_laps_ms(st.items[0], 1_135_000) == "02:15.00\nLap 1: 00:45.00 (00:45.00)\nLap 2: 00:50.00 (01:35.00)"
 
     // Pause freezes elapsed and rejects laps.
     TimersState.pause_toggle(mut st, id, 1100)
     assert st.items[0].run == TimerRun.Paused
     assert timer_item_elapsed(st.items[0], 5000) == 100
-    assert TimersState.lap(mut st, id, 5000) is .None
+    assert TimersState.lap_ms(mut st, id, 5_000_000) is .None
     assert TimersState.menu_bar_title(st, 5000) == ""
 
     // Resume continues from banked elapsed time.
     TimersState.pause_toggle(mut st, id, 5000)
     assert st.items[0].run == TimerRun.Running
     assert timer_item_elapsed(st.items[0], 5025) == 125
-    let l3 = TimersState.lap(mut st, id, 5025)
-    assert l3 is .Some((3, 30))
+    let l3 = TimersState.lap_ms(mut st, id, 5_025_000)
+    assert l3 is .Some((3, 30_000))
 
-    // Reset stops at 00:00 and clears laps.
+    // Reset stops at 00:00.00 and clears laps.
     TimersState.reset(mut st, id, 5030)
     assert st.items[0].run == TimerRun.Paused
     assert timer_item_elapsed(st.items[0], 6000) == 0
     assert st.items[0].laps.len() == 0
-    assert stopwatch_format_laps(st.items[0], 6000) == "00:00"
+    assert stopwatch_format_laps_ms(st.items[0], 6_000_000) == "00:00.00"
 
     // Blank label defaults to "Stopwatch".
-    let id2 = TimersState.start_stopwatch(mut st, "  ", 6000)
+    let id2 = TimersState.start_stopwatch_ms(mut st, "  ", 6_000_000)
     assert id2 == id + 1 && st.items[1].label == "Stopwatch"
 }
 
 test "stopwatch: lap count is capped at STOPWATCH_MAX_LAPS" {
     let st = TimersState.new()
-    let id = TimersState.start_stopwatch(mut st, "", 1000)
+    let id = TimersState.start_stopwatch_ms(mut st, "", 1_000_000)
     for i: u64 in 0..STOPWATCH_MAX_LAPS {
-        assert TimersState.lap(mut st, id, 1000 + i.to_i64() + 1) is .Some
+        assert TimersState.lap_ms(mut st, id, (1000 + i.to_i64() + 1) * 1000) is .Some
     }
     assert st.items[0].laps.len() == STOPWATCH_MAX_LAPS
-    assert TimersState.lap(mut st, id, 2000) is .None
+    assert TimersState.lap_ms(mut st, id, 2_000_000) is .None
 }
 
 test "stopwatch: TSV round-trip preserves running and paused state and laps across restart" {
     let st = TimersState.new()
-    let run_id = TimersState.start_stopwatch(mut st, "Build", 1000)
-    let _ = TimersState.lap(mut st, run_id, 1030)
-    let _ = TimersState.lap(mut st, run_id, 1075)
-    let pause_id = TimersState.start_stopwatch(mut st, "Plank", 1000)
+    let run_id = TimersState.start_stopwatch_ms(mut st, "Build", 1_000_000)
+    let _ = TimersState.lap_ms(mut st, run_id, 1_030_000)
+    let _ = TimersState.lap_ms(mut st, run_id, 1_075_000)
+    let pause_id = TimersState.start_stopwatch_ms(mut st, "Plank", 1_000_000)
     TimersState.pause_toggle(mut st, pause_id, 1060)
 
     let raw = TimersState.encode_tsv(st)
@@ -85,7 +85,7 @@ test "stopwatch: TSV round-trip preserves running and paused state and laps acro
     assert back.items.len() == 2 && back.missed.len() == 0
     assert back.items[0].kind == TimerKind.Stopwatch && back.items[0].run == TimerRun.Running
     assert timer_item_elapsed(back.items[0], 1500) == 500
-    assert back.items[0].laps.len() == 2 && back.items[0].laps[0] == 30 && back.items[0].laps[1] == 75
+    assert back.items[0].laps.len() == 2 && back.items[0].laps[0] == 30_000 && back.items[0].laps[1] == 75_000
     assert back.items[1].kind == TimerKind.Stopwatch && back.items[1].run == TimerRun.Paused
     assert timer_item_elapsed(back.items[1], 1500) == 60
 }
@@ -300,12 +300,12 @@ test "stopwatch and alarms: Root rows, widget strip, keyboard flow, and snapshot
 
         // Widget card counts up live for stopwatch and shows due badge for far-away alarm.
         let sw_w = timer_build_active_widget(st.live.timers.items[0], now, 0, LocaleFormat {})
-        let (sw_badge, sw_live) = widget_live_badge(sw_w, st.live.timers.items[0].started_s + 75)
-        assert sw_live && sw_badge == "01:15"
+        let (sw_badge, sw_live) = widget_live_badge_ms(sw_w, sw_w.span_from_ms + 75_420)
+        assert sw_live && sw_badge == "01:15.42"
 
         let _ = TimersState.start_alarm(mut st.live.timers, TimerKind.Alarm, now + 5 * 3600, "Standup", now)
         let al_w = timer_build_active_widget(st.live.timers.items[1], now, 0, LocaleFormat {})
-        let (_, al_live) = widget_live_badge(al_w, now + 10)
+        let (_, al_live) = widget_live_badge_ms(al_w, (now + 10) * 1000)
         assert !al_live && al_w.symbol == "clock"
 
         // Cmd+S snoozes the selected alarm by 5 minutes.
