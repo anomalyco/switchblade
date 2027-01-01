@@ -271,7 +271,7 @@ priv fn ec_test_dup_base() -> Vec<EmojiEntry> {
         emoji_make_entry(0, "🔥", "Old Fire", "fire", EmojiCategory.Nature),
         emoji_make_entry(1, "🔥", "New Fire", "fire", EmojiCategory.Nature),
         emoji_make_entry(2, "🚀", "Rocket", "rocket", EmojiCategory.Travel),
-        emoji_make_entry(3, "✨", "Sparkles", "sparkles", EmojiCategory.Symbols),
+        emoji_make_entry(3, "⭐", "Star", "star", EmojiCategory.Symbols),
         emoji_make_entry(4, "❤️", "First Heart", "heart", EmojiCategory.Hearts),
         emoji_make_entry(5, "❤️", "Second Heart", "heart", EmojiCategory.Hearts),
         emoji_make_entry(6, "👍", "Thumbs Up", "thumbs", EmojiCategory.Gestures),
@@ -290,7 +290,7 @@ test "emoji_catalog_set_combos scan path (<=16) matches map path (>16)" {
     for c in small.items { EmojiComboStore.put(mut large, c.glyphs, c.name) }
     let extras = ["😀", "😄", "😁", "😅", "😂", "🤣", "😊", "😇", "🙃", "😉", "😍", "🥰", "😘", "😜", "🤨"]
     for i: u64 in 0..extras.len() {
-        EmojiComboStore.put(mut large, "${extras[i]}✨", "Extra $i")
+        EmojiComboStore.put(mut large, "${extras[i]}⭐", "Extra $i")
     }
     assert small.items.len() <= EMOJI_COMBO_SCAN_MAX && large.items.len() > EMOJI_COMBO_SCAN_MAX
 
