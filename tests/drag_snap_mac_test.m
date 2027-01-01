@@ -140,6 +140,8 @@ static CGFloat g_saw_local_y = 0.0;
     g_fake_mouse = [g_fake_event_mice[0] pointValue];
     [g_fake_event_mice removeObjectAtIndex:0];
     if (ev.type == NSEventTypeLeftMouseUp || ev.type == NSEventTypeKeyDown) {
+        SwitchbladeDesktop *cur = desktop_current();
+        if (cur && cur->placement_path[0] != '\0') assert(access(cur->placement_path, F_OK) != 0);
         g_saw_guide_before_end = (g_snap_guide_panel != nil && g_snap_guide_ordered_in &&
                                   g_snap_guide_view.showX && g_snap_guide_view.showY);
         if (g_snap_guide_view) {
@@ -672,10 +674,12 @@ static void test_guide_view_dashed_fade_and_legibility(void) {
     }
 }
 
-static void run_drag_until(NSEventType end_type, unsigned short end_key) {
+static void run_drag_until(NSEventType end_type, unsigned short end_key, const char *store_path) {
     reset_order_counters();
     SwitchbladeDesktop d = { 0 };
     d.host = 9;
+    d.h_pt = 56;
+    if (store_path) snprintf(d.placement_path, sizeof(d.placement_path), "%s", store_path);
     atomic_init(&d.visible, true);
     atomic_store(&g_desktop, &d);
 
@@ -733,8 +737,23 @@ static void test_run_clears_guide_on_drop_and_escape(void) {
     swizzle([NSApplication class], @selector(postEvent:atStart:), @selector(sb_test_postEvent:atStart:));
 
     @autoreleasepool {
-        run_drag_until(NSEventTypeLeftMouseUp, 0);
-        run_drag_until(NSEventTypeKeyDown, kVK_Escape);
+        char tmpl[] = "/tmp/sb_drag_snap_store_XXXXXX";
+        char *dir = mkdtemp(tmpl);
+        assert(dir != NULL);
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/panel-placement.tsv", dir);
+        run_drag_until(NSEventTypeLeftMouseUp, 0, path);
+        SwitchbladeDesktop relaunch = { .w_pt = 750, .h_pt = 56 };
+        snprintf(relaunch.placement_path, sizeof(relaunch.placement_path), "%s", path);
+        NSRect disp = NSMakeRect(0, 0, 1440, 900);
+        NSRect restored = desktop_resolve_panel_frame(&relaunch, disp, disp, 1.0, NSZeroRect);
+        assert(NSEqualRects(restored, NSMakeRect(345, 422, 750, 56)));
+        desktop_reset_panel_placement(&relaunch);
+        assert(access(path, F_OK) != 0);
+        run_drag_until(NSEventTypeKeyDown, kVK_Escape, path);
+        assert(access(path, F_OK) != 0);
+        run_drag_until(NSEventTypeLeftMouseUp, 0, NULL);
+        assert(rmdir(dir) == 0);
     }
 
     swizzle([NSApplication class], @selector(postEvent:atStart:), @selector(sb_test_postEvent:atStart:));

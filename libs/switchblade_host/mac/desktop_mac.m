@@ -106,8 +106,8 @@ void desktop_position_panel_on_active_screen(SwitchbladeDesktop *d) {
         }
     }
     if (!target) return;
-    NSRect frame = panel_placement(target.visibleFrame, NSMakeSize(d->w_pt, d->h_pt),
-                                   blood_ui_ui_scale(d->host), win.frame, &d->automatic_frame);
+    NSRect frame = desktop_resolve_panel_frame(d, target.frame, target.visibleFrame,
+                                               blood_ui_ui_scale(d->host), win.frame);
     blood_ui_set_logical_size(d->host, d->w_pt, d->h_pt);
     [win setFrame:frame display:NO];
     CGFloat sc = win.backingScaleFactor;
@@ -175,6 +175,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
         win.canHide = NO;
         win.animationBehavior = NSWindowAnimationBehaviorNone;
         win.movableByWindowBackground = NO;
+        (void)panel_placement_store_resolve_path(d->placement_path, sizeof(d->placement_path), d->headless);
         desktop_position_panel_on_active_screen(d);
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];

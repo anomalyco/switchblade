@@ -26,6 +26,10 @@ typedef enum {
     SBDragSnapYHalf = 2,
 } SBDragSnapYKind;
 
+_Static_assert((int)SBDragSnapYNone == (int)SBPanelSnapYNone, "snap Y none mismatch");
+_Static_assert((int)SBDragSnapYThird == (int)SBPanelSnapYThird, "snap Y third mismatch");
+_Static_assert((int)SBDragSnapYHalf == (int)SBPanelSnapYHalf, "snap Y half mismatch");
+
 typedef struct {
     NSPoint         start_mouse;
     NSRect          start_frame;
@@ -78,16 +82,12 @@ static inline NSRect sb_drag_snap_unsnapped_rect(
 static inline CGFloat sb_drag_snap_y_target(
     SBDragSnapYKind kind, NSRect screen_frame, NSRect visible_frame
 ) {
-    if (kind == SBDragSnapYThird) {
-        return NSMaxY(visible_frame) - NSHeight(visible_frame) / 3.0;
-    }
-    return NSMidY(screen_frame);
+    return panel_snap_y_target((uint8_t)kind, screen_frame, visible_frame);
 }
 
 // Never snap a tall panel so high that its top drag bar slides behind the menu bar.
 static inline bool sb_drag_snap_y_fits(CGFloat target_y, CGFloat panel_h, NSRect visible_frame) {
-    CGFloat origin_y = round(target_y - panel_h * 0.5);
-    return (origin_y + panel_h) <= NSMaxY(visible_frame);
+    return panel_snap_y_fits(target_y, panel_h, visible_frame);
 }
 
 static inline SBDragSnapResult sb_drag_snap_step(
@@ -537,11 +537,12 @@ static inline bool sb_drag_snap_run(SwitchbladeDesktop *d, NSWindow *win, NSEven
                        NSEventMaskKeyDown |
                        NSEventMaskApplicationDefined;
     NSEvent *repost = nil;
+    bool dropped = false;
 
     while (!g_snap_drag_cancelled) {
         SwitchbladeDesktop *cur = desktop_for(host_id);
         if (!cur || cur != d || cur->headless || !atomic_load(&cur->visible) || !win.isVisible) break;
-        if (([NSEvent pressedMouseButtons] & 1u) == 0u) break;
+        if (([NSEvent pressedMouseButtons] & 1u) == 0u) { dropped = true; break; }
 
         @autoreleasepool {
             NSEvent *ev = [NSApp nextEventMatchingMask:mask
@@ -552,6 +553,7 @@ static inline bool sb_drag_snap_run(SwitchbladeDesktop *d, NSWindow *win, NSEven
             if (!ev) continue;
 
             if (ev.type == NSEventTypeLeftMouseUp) {
+                dropped = true;
                 repost = ev;
                 break;
             }
@@ -580,6 +582,7 @@ static inline bool sb_drag_snap_run(SwitchbladeDesktop *d, NSWindow *win, NSEven
         }
     }
 
+    bool cancelled = g_snap_drag_cancelled;
     [nc removeObserver:close_obs];
     [nc removeObserver:resign_obs];
     sb_drag_snap_guide_release();
@@ -589,6 +592,13 @@ static inline bool sb_drag_snap_run(SwitchbladeDesktop *d, NSWindow *win, NSEven
     if (st.moved) {
         SwitchbladeDesktop *cur = desktop_for(host_id);
         if (cur && cur == d && !cur->headless && win.isVisible) {
+            if (dropped && !cancelled) {
+                NSRect vf = !NSIsEmptyRect(st.last_visible_frame)
+                    ? st.last_visible_frame
+                    : (win.screen ? win.screen.visibleFrame : NSZeroRect);
+                CGFloat anchor_h = (cur->h_pt >= 16u) ? (CGFloat)cur->h_pt : win.frame.size.height;
+                desktop_save_panel_placement(cur, win.frame, vf, st.snapped_x, (uint8_t)st.snapped_y, anchor_h);
+            }
             [win invalidateShadow];
         }
     }
