@@ -402,7 +402,10 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
                     app_set_toast(mut st, "Couldn't close window", now_ns)
                     if async_confirm {
                         let seq = host_windows_request(host)
-                        if seq != 0 { st.live.windows.request_seq = windows_seq_tag(seq) }
+                        if seq != 0 {
+                            st.live.windows.request_seq = windows_seq_tag(seq)
+                            st.live.windows.refresh_pending = true
+                        }
                     }
                 } else if async_confirm {
                     // Close is asynchronous and may be declined; wait for the worker's snapshot.
@@ -423,7 +426,10 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
                     app_set_toast(mut st, "Couldn't update window", now_ns)
                     if windows_confirms_async(st) {
                         let seq = host_windows_request(host)
-                        if seq != 0 { st.live.windows.request_seq = windows_seq_tag(seq) }
+                        if seq != 0 {
+                            st.live.windows.request_seq = windows_seq_tag(seq)
+                            st.live.windows.refresh_pending = true
+                        }
                     }
                 } else {
                     WindowsState.toggle_minimized(mut st.live.windows, win.wid, win.pid)

@@ -701,6 +701,30 @@ test "rejected refresh, empty failed scan, and boot prewarm guard against stale 
             assert WindowsSimControl.ops().len() == 0
         } }
 
+        // A failed action can start a new scan after the first scan already completed.
+        for action in [RowActionKind.WinClose, RowActionKind.WinMinimize] {
+            provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = platform
+                st.overrides.cmd_tab_switcher = true
+                WindowsSimControl.set_windows_tsv(stale_ab)
+                app_cmd_tab_step(mut st, mut vs, host, 1, false, 650)
+                let first = st.live.windows.request_seq
+                app_handle_menu(mut st, mut vs, host, windows_ready_event(first.to_i32()), 660)
+                assert !st.live.windows.refresh_pending
+                st.live.windows.items[1].pid = 0
+                app_exec_window_action(mut st, host, action, 670)
+                let retry = st.live.windows.request_seq
+                assert retry != first && st.live.windows.refresh_pending
+                app_cmd_tab_commit(mut st, host)
+                assert st.live.windows.commit_on_ready && WindowsSimControl.ops().len() == 0
+                app_handle_menu(mut st, mut vs, host, windows_ready_event(retry.to_i32()), 680)
+                assert !st.live.windows.commit_on_ready && !st.live.windows.refresh_pending
+                assert WindowsSimControl.ops().len() == 1
+            } }
+        }
+
         // A rejected re-request after a failed WinClose keeps an in-flight scan alive and accepted.
         provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
             let vs = LauncherViewState.new()
