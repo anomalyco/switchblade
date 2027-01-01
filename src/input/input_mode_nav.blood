@@ -60,6 +60,8 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                 } else {
                     app_activate_selected_clip(mut st, host, now_ns)
                 }
+            } else if st.query.len() == 0 && !mods.cmd && !mods.alt && !mods.ctrl && !mods.shift && (key == KEY_LEFT || key == KEY_RIGHT) {
+                app_step_clip_filter(mut st, mut vs, host, key == KEY_LEFT)
             } else {
                 app_step_list(mut st, mut vs, clip_list_viewport(st.input.clip_indices.len()), key, mods, now_ns)
             }
