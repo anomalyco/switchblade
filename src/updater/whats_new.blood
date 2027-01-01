@@ -223,18 +223,43 @@ priv fn whats_new_format_date(raw: str) -> str {
     "${month_name(month)} $day, $year"
 }
 
+priv fn wn_platform_name(platform: Platform) -> str {
+    match platform {
+        Platform.MacOS => "macOS"
+        Platform.Linux => "Linux"
+        Platform.Windows => "Windows"
+    }
+}
+
 /// Assemble the Markdown document displayed in the What's New overlay.
-/// Omits `summary` when the platform-filtered body is non-empty so notes do not repeat
-/// themselves, keeping `summary` as the fallback when every section targets another OS.
+/// Uses `summary` only when an entry has no original body; entries whose entire body targets
+/// other platforms are skipped so no other-OS summary or dangling heading/divider is shown.
 priv fn whats_new_build_markdown(entries: Vec<ChangelogEntry>, from_ver: str, current: str, platform: Platform) -> str {
     let chosen = whats_new_select_entries(entries, from_ver, current)
     if chosen.len() == 0 {
         return "No offline release notes are included for $current.\n\nPress Return to view release notes on GitHub."
     }
-    let multi = chosen.len() > 1
+    let kept_entries: Vec<ChangelogEntry> = []
+    let kept_bodies: Vec<str> = []
+    for e in chosen {
+        let body = if std.text.trim(e.body).len() == 0 {
+            std.text.trim(e.summary)
+        } else {
+            whats_new_filter_platform_body(e.body, platform)
+        }
+        if body.len() > 0 {
+            kept_entries.push(e.clone())
+            kept_bodies.push(body)
+        }
+    }
+    if kept_entries.len() == 0 {
+        let name = wn_platform_name(platform)
+        return "No changes for $name in $current.\n\nPress Return to view full release notes on GitHub."
+    }
+    let multi = kept_entries.len() > 1
     let out = std.bytes.Bytes.with_capacity(8192)
-    for i: u64 in 0..chosen.len() {
-        let e = chosen[i]
+    for i: u64 in 0..kept_entries.len() {
+        let e = kept_entries[i]
         if i > 0 { out.push_str("\n\n---\n\n") }
         if multi {
             out.push_str("# v${e.version}")
@@ -244,12 +269,7 @@ priv fn whats_new_build_markdown(entries: Vec<ChangelogEntry>, from_ver: str, cu
             }
             out.push_str("\n\n")
         }
-        let filtered = whats_new_filter_platform_body(e.body, platform)
-        if filtered.len() > 0 {
-            out.push_str(filtered)
-        } else if e.summary.len() > 0 {
-            out.push_str(e.summary)
-        }
+        out.push_str(kept_bodies[i])
     }
     std.text.trim(bytes_into_str(out))
 }

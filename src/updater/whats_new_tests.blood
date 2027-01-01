@@ -141,7 +141,7 @@ test "whats_new_format_date formats ISO dates and safely leaves invalid or non-A
     assert whats_new_format_date("日本語a") == "日本語a"
 }
 
-test "whats_new_build_markdown formats dates and omits summary unless filtered body is empty" {
+test "whats_new_build_markdown formats dates, skips other-OS-only entries, and reserves summary for empty bodies" {
     let entries: Vec<ChangelogEntry> = [
         ChangelogEntry {
             version: "0.2.1",
@@ -155,18 +155,28 @@ test "whats_new_build_markdown formats dates and omits summary unless filtered b
             summary: "Duplicate summary line.",
             body: "## New\n\n- Added quick copy pill.",
         },
+        ChangelogEntry {
+            version: "0.1.9",
+            date: "2026-11-30",
+            summary: "Summary-only release.",
+            body: "   \n",
+        },
     ]
 
-    // On macOS, 0.2.1 has no remaining body so summary stays as fallback; 0.2.0 omits summary.
-    let mac_md = whats_new_build_markdown(entries, "", "0.2.1", Platform.MacOS)
-    assert std.text.contains(mac_md, "# v0.2.1 · Jan 1, 2027")
-    assert std.text.contains(mac_md, "# v0.2.0 · Dec 5, 2026")
-    assert std.text.contains(mac_md, "Windows-only fix summary.")
-    assert !std.text.contains(mac_md, "Fixed taskbar focus.")
-    assert std.text.contains(mac_md, "Added quick copy pill.")
-    assert !std.text.contains(mac_md, "Duplicate summary line.")
+    // (a) Empty original body falls back to summary; (b) Windows-only 0.2.1 is skipped on macOS
+    // with no dangling heading or leading divider, while 0.2.0 omits its duplicate summary.
+    let mac_multi = whats_new_build_markdown(entries, "", "0.2.1", Platform.MacOS)
+    assert mac_multi == "# v0.2.0 · Dec 5, 2026\n\n## New\n\n- Added quick copy pill.\n\n---\n\n# v0.1.9 · Nov 30, 2026\n\nSummary-only release."
 
-    // On Windows, 0.2.1 has a non-empty body so its summary is omitted too.
+    // When skipping 0.2.1 leaves only one kept entry, multi-release heading and divider are omitted.
+    let mac_one_kept = whats_new_build_markdown(entries, "0.1.9", "0.2.1", Platform.MacOS)
+    assert mac_one_kept == "## New\n\n- Added quick copy pill."
+
+    // (c) Single Windows-only release on macOS shows an honest fallback instead of the Windows summary.
+    let mac_empty = whats_new_build_markdown(entries, "0.2.0", "0.2.1", Platform.MacOS)
+    assert mac_empty == "No changes for macOS in 0.2.1.\n\nPress Return to view full release notes on GitHub."
+
+    // On Windows, 0.2.1 has a non-empty body so its summary is omitted.
     let win_md = whats_new_build_markdown(entries, "0.2.0", "0.2.1", Platform.Windows)
     assert std.text.contains(win_md, "Fixed taskbar focus.")
     assert !std.text.contains(win_md, "Windows-only fix summary.")
