@@ -182,7 +182,7 @@ test "the Settings view draws each row's title, the glass preset, the permission
         let vs = LauncherViewState.new()
         render_settings_view(mut vs, st_snapshot("", AccentPreset.Teal, false), "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
         assert st_has_run(vs, "Filter settings…") && !st_has_run(vs, "Glass Knobs")
-        assert st_has_run(vs, "Accent") && st_has_run(vs, "App Icon") && st_has_run(vs, "Vamp") && st_has_run(vs, "System") && st_has_run(vs, "Dusk")
+        assert st_has_run(vs, "Accent") && st_has_run(vs, "Dock Icon") && st_has_run(vs, DOCK_ICON_HIDDEN_NOTE) && st_has_run(vs, "Vamp") && st_has_run(vs, "System") && st_has_run(vs, "Dusk")
         assert st_has_run(vs, "Widgets") && st_has_run(vs, "3 enabled") && !st_has_run(vs, "Show Dock Icon")
         for sec in settings_sections_for(Platform.MacOS) { assert st_has_run(vs, sec.title()) }
         let general = LauncherViewState.new()
@@ -296,7 +296,7 @@ test "App Icon drill-in row shows active thumbnail and summary label and drills 
     provide { TextMeasure.Fixed } {
         let vs = LauncherViewState.new()
         render_settings_view(mut vs, blood_snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 6, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
-        assert st_has_run(vs, "App Icon") && st_has_run(vs, "Velvet · Thread") && st_has_run(vs, "Open")
+        assert st_has_run(vs, "Dock Icon") && st_has_run(vs, DOCK_ICON_HIDDEN_NOTE) && st_has_run(vs, "Velvet · Thread") && st_has_run(vs, "Open")
     }
 }
 

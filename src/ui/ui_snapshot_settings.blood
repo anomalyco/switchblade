@@ -207,7 +207,8 @@ priv fn ui_emit_settings(
         let rect = ui_lv_row_rect(lv, st.scroll_y, i, ROW_PILL_W)
         let sref = "setting:${row.slug()}"
         let (role, val, chk) = ui_setting_row_state(snap, row)
-        els.push(UiElement.list_row(i, row.title_for(st.platform), rect, crisp_vp, i == st.selected, vs.hover_row, ref_id: sref.clone(), role: role, value: val, checked: chk))
+        let sub = if row is SettingRow.AppIcon { app_icon_hidden_note(st.platform, snap.dock_icon) } else { "" }
+        els.push(UiElement.list_row(i, row.title_for(st.platform), rect, crisp_vp, i == st.selected, vs.hover_row, ref_id: sref.clone(), role: role, subtitle: sub, value: val, checked: chk))
         if row is SettingRow.Accent {
             for ai: u64 in 0..ACCENT_PRESET_COUNT {
                 let acc = AccentPreset.from_ix(ai)

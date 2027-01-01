@@ -121,7 +121,7 @@ test "settings changes keep their normal confirmations when saving succeeds (#12
         assert st.overlay.toast == "Dock icon shown" || st.overlay.toast == "Dock icon hidden"
 
         app_settings_set_app_icon(mut st, host, app_icon_slug(1), 70)
-        assert st.overlay.toast.starts_with("App Icon ·")
+        assert st.overlay.toast.starts_with("Dock Icon ·")
 
         app_open_currency_page(mut st)
         app_currency_page_choose(mut st, "eur", 0, 80)

@@ -765,7 +765,7 @@ priv fn render_launcher(
             false
         }
         ViewMode.AppIcon => {
-            render_studio3d_view(mut vs, normalize_app_icon(st.overrides.app_icon), st.overrides.app_icon_blood, st.panel.app_icon_paths, st.panel.glass, st.overlay.toast, options, full_clip)
+            render_studio3d_view(mut vs, normalize_app_icon(st.overrides.app_icon), st.overrides.app_icon_blood, st.overrides.show_dock_icon, st.panel.app_icon_paths, st.panel.glass, st.overlay.toast, options, full_clip)
         }
         ViewMode.Onboarding => render_onboarding_view(mut vs, st, options, full_clip)
         ViewMode.Audio => {
