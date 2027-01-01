@@ -388,7 +388,7 @@ priv fn app_tr_cancel(mut st: LauncherState, host: HostHandle) needs { Http } {
 }
 
 priv fn app_tr_finish_opencode(mut st: LauncherState, host: HostHandle, raw: str, now_ns: u64) needs { AppServices } {
-    let txt = tr_clean_answer(raw)
+    let txt = tr_clean_answer(raw, st.live.translator.pending.text)
     if txt.len() == 0 {
         app_tr_google(mut st, host, now_ns)
     } else {
@@ -553,6 +553,16 @@ priv fn app_exec_translator_action(mut st: LauncherState, host: HostHandle, act:
             if st.live.translator.opencode_only && st.live.translator.engine is TrEngine.Google && st.live.translator.status is TrStatus.Failed {
                 st.live.translator.error = ""
                 st.live.translator.status = TrStatus.Idle
+            }
+            if !st.live.translator.opencode_only && !(st.live.translator.engine is TrEngine.Google)
+                && st.live.translator.status is TrStatus.Failed
+                && st.live.translator.error.contains("Google Translate fallback")
+            {
+                st.live.translator.error = if !st.overrides.opencode_enabled {
+                    "OpenCode is turned off in Settings. Press Return to translate with Google Translate."
+                } else {
+                    "OpenCode couldn’t translate this. Press Return to retry."
+                }
             }
             if !app_tr_save_prefs(st) {
                 app_set_toast(mut st, "Couldn’t save · Applies until you quit", now_ns)

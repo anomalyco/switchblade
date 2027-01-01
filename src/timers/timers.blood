@@ -173,6 +173,7 @@ priv fn timer_is_sep_at(s: str, at: u64) -> bool {
 priv fn timer_scan_run(s: str, at: u64) -> Option<(i64, u64, i64, bool)> {
     if at >= s.len() { return .None }
     if timer_read_clock(s, at) is .Some((secs, end)) {
+        if end < s.len() && std.text.is_ascii_alpha(s.byte(end)) { return .None }
         return .Some((secs * TIMER_FRAC_SCALE, end, 1, true))
     }
     let (n, int_end) = timer_read_digits(s, at) ?? return .None

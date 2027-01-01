@@ -620,3 +620,23 @@ test "explicit or trailing date beats a bare weekday inside the event title" {
     assert raw[spans.date.start..spans.date.end] == "tomorrow"
     assert raw[spans.title.start..spans.title.end] == "Sunday roast"
 }
+
+test "titles ending in a number or containing on before a valid date keep the date" {
+    let cases: Vec<(str, str)> = [
+        ("Dinner for 2 april 2 7pm", "Dinner for 2"),
+        ("Flight UA 120 april 2 7pm", "Flight UA 120"),
+        ("Flight UA 120 april 2nd 7pm", "Flight UA 120"),
+        ("Meeting on budget 2 april 7pm", "Meeting on budget"),
+        ("Meeting on budget 2 april 2027 7pm", "Meeting on budget"),
+    ]
+    for (q, want_title) in cases {
+        let d = cal_draft(q)
+        assert d.title == want_title && d.year == 2027 && d.month == 4 && d.day == 2 && d.hour == 19 && d.minute == 0
+    }
+    // Genuine bad dates and mismatched weekday prefixes remain rejected.
+    for bad in ["Party 30 February 9am", "Party on 32nd May 13:00", "Party on 31 Dece 1pm", "Party December 0 1pm", "Party on Febuary 28 1pm", "Review Wed, Jan 1, 2030 10am"] {
+        let spans = CalSpans {}
+        assert cal_parse_input(bad, cal_test_now(), 0, mut spans) is .None
+        assert spans.invalid_date
+    }
+}

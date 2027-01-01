@@ -53,14 +53,16 @@ priv fn tr_fit(line: TrLine, text: str, width: f32) -> u64 needs { TextMeasure }
     if lo == line.end || width <= 0.0 { return lo }
     let lo_w: f32 = 0.0
     let span: u64 = 64
-    let hi = utf8_floor(text, std.num.min(line.end, lo + span))
+    let hi = ti_grapheme_floor(text, lo, std.num.min(line.end, lo + span))
+    if hi <= lo { hi = std.num.min(line.end, ti_next_char(text, lo)) }
     let hi_w = line.width_to(text, hi)
     while hi_w <= width {
         if hi == line.end { return hi }
         lo = hi
         lo_w = hi_w
         span = span * 2
-        hi = utf8_floor(text, std.num.min(line.end, lo + span))
+        let next_hi = ti_grapheme_floor(text, lo, std.num.min(line.end, lo + span))
+        hi = if next_hi <= lo { std.num.min(line.end, ti_next_char(text, lo)) } else { next_hi }
         hi_w = line.width_to(text, hi)
     }
     let steps: u64 = 0
@@ -70,9 +72,9 @@ priv fn tr_fit(line: TrLine, text: str, width: f32) -> u64 needs { TextMeasure }
         if next_lo >= hi || hi_w <= lo_w { break }
         let frac = std.num.clamp((width - lo_w) / (hi_w - lo_w), 0.0, 1.0)
         let est = lo + ((hi - lo).to_f32() * frac).to_u64()
-        let guess = utf8_floor(text, est)
+        let guess = ti_grapheme_floor(text, lo, est)
         if guess < next_lo { guess = next_lo }
-        if guess >= hi { guess = std.num.max(next_lo, utf8_floor(text, hi - 1)) }
+        if guess >= hi { guess = std.num.max(next_lo, ti_prev_char(text, hi)) }
         let gw = line.width_to(text, guess)
         if gw <= width {
             lo = guess
@@ -83,7 +85,7 @@ priv fn tr_fit(line: TrLine, text: str, width: f32) -> u64 needs { TextMeasure }
         }
     }
     while ti_next_char(text, lo) < hi {
-        let mid = std.num.max(ti_next_char(text, lo), utf8_floor(text, (lo + hi) / 2))
+        let mid = std.num.max(ti_next_char(text, lo), ti_grapheme_floor(text, lo, (lo + hi) / 2))
         if line.width_to(text, mid) <= width { lo = mid } else { hi = mid }
     }
     lo
@@ -254,7 +256,7 @@ priv fn app_tr_editor_key(mut st: LauncherState, mut vs: LauncherViewState, host
         tr_move_vertical(mut st, key, m)
     } else if (key == KEY_HOME || key == KEY_END) && m.cmd && !m.alt && !m.ctrl && !st.platform.is_macos() {
         tr_place(mut st, if key == KEY_END { st.query.len() } else { 0 }, extend: m.shift)
-    } else if key == KEY_HOME || key == KEY_END || (emacs_ctrl && key == 'u')
+    } else if key == KEY_HOME || key == KEY_END || (emacs_ctrl && (key == 'a' || key == 'e' || key == 'u'))
         || (m.cmd && !win && (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_BACKSPACE)) {
         let row = st.live.translator.left.row(st.input.query_cursor, st.live.translator.upstream)
         let line = st.live.translator.left.lines[row]
@@ -264,7 +266,7 @@ priv fn app_tr_editor_key(mut st: LauncherState, mut vs: LauncherViewState, host
                 app_commit_query_edit(mut st, mut vs, host, ti_delete_range(st.query, line.start, st.input.query_cursor))
             }
         } else {
-            let end = key == KEY_END || key == KEY_RIGHT
+            let end = key == KEY_END || key == KEY_RIGHT || key == 'e'
             tr_place(mut st, if end { line.end } else { line.start }, extend: m.shift, upstream: end)
         }
     } else if key == KEY_RETURN && !m.cmd && (m.shift || m.alt) {

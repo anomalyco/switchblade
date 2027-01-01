@@ -207,8 +207,8 @@ priv fn tr_is_fence_close(line: str, min_len: u64) -> bool {
 
 /// Clean an OpenCode translation reply: strip one wrapping backtick fence only when no earlier
 /// line closes it (keeping separate fenced blocks around prose intact), else delegate to
-/// `ai_clean_answer` for trimming and outer quote stripping.
-priv fn tr_clean_answer(raw: str) -> str {
+/// `ai_clean_answer` for trimming and outer quote stripping (preserving quotes present in `source`).
+priv fn tr_clean_answer(raw: str, source: str) -> str {
     let t = std.text.trim(raw)
     if t.starts_with("```") && t.ends_with("```") && t.len() >= 6 {
         let open_len: u64 = 0
@@ -231,7 +231,7 @@ priv fn tr_clean_answer(raw: str) -> str {
         }
         return t
     }
-    ai_clean_answer(t)
+    ai_clean_answer(t, source)
 }
 
 /// A fresh local pending handle per translation; replaced by the server-minted session ID once created.

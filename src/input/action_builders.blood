@@ -350,11 +350,12 @@ priv fn build_quicklink_actions(takes_arg: bool) -> Vec<RowAction> {
 priv fn build_process_port_actions(port: u16) -> Vec<RowAction> {
     let acts: Vec<RowAction> = []
     if port > 0 {
-        acts.push(act_make(RowActionKind.OpenPortUrl, "Open http://localhost:$port", "safari", ""))
+        acts.push(act_make(RowActionKind.OpenPortUrl, "Open http://localhost:$port", "safari", "↵"))
         acts.push(act_make(RowActionKind.CopyCurl, "Copy curl localhost:$port", "terminal", ""))
     }
     let g_kill = acts.len()
-    acts.push(act_make(RowActionKind.KillTerm, "Quit Process (SIGTERM)", "xmark.circle", "↵"))
+    let quit_key = if port > 0 { "" } else { "↵" }
+    acts.push(act_make(RowActionKind.KillTerm, "Quit Process (SIGTERM)", "xmark.circle", quit_key))
     acts.push(act_make(RowActionKind.KillForce, "Force Kill (SIGKILL)", "bolt.slash.fill", "⌘↵"))
     act_mark_group(mut acts, g_kill)
     acts.push(act_with_divider(act_make(RowActionKind.CopyPid, "Copy PID", "number", "⌘⇧C")))
