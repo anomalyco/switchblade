@@ -196,7 +196,7 @@ pub fn CatalogIndex.parse_tsv(raw: str, home: str) -> CatalogIndex {
 }
 
 priv fn cat_is_desktop_entry_path(path: str) -> bool {
-    !is_win_drive_prefix(path) && !is_win_unc_path(path) && !is_win_apps_folder_path(path) && path.ends_with(".desktop")
+    path.ends_with(".desktop") && !is_win_drive_prefix(path) && !is_win_unc_path(path) && !is_win_apps_folder_path(path)
 }
 
 priv fn cat_running_path_key(path: str) -> str {
