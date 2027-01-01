@@ -740,6 +740,7 @@ priv fn build_actions_for_row(
         push_root_bindings(mut base, row, overrides)
         act_mark_group(mut base, start)
     }
+    act_promote_root_hotkey(mut base, row)
     act_apply_platform_labels(mut base, platform)
     base
 }

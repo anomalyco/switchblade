@@ -95,7 +95,7 @@ test "kinds, alphabetical order, the conflict count and the note under the list"
     assert hotkeys_tab_note(summon_clash, "Emoji", "⌘K") == "1 hotkey uses the Summon Hotkey's keys, so only one of them works"
     assert hotkeys_tab_note(rows, "Emoji", "Ctrl+K") == "3 hotkeys share their keys with another, so only one of each works"
     assert hotkeys_tab_note([rows[1].clone()], "", "⌘K") == ""
-    assert hotkeys_tab_note([], "", "⌘K") == "Press ⌘K on an app or command and choose Configure Hotkey to add one"
+    assert hotkeys_tab_note([], "", "⌘K") == "Press ⌘K on an app, Quicklink or command and choose Set Hotkey to add one"
 }
 
 test "the Hotkeys tab sits after Appearance on macOS, holds the app-wide key settings, and lists every custom hotkey by title" {
@@ -250,7 +250,7 @@ test "⌘⌫, ⌘K › Delete Hotkey, the footer and a row's remove mark each re
             st.catalog.cmds = []
             let empty_snap = hk_snapshot(mut vs, st)
             assert empty_snap.audit_warnings.len() == 0
-            assert std.text.contains(bytes_into_str(vs.text), "choose Configure Hotkey to add one")
+            assert std.text.contains(bytes_into_str(vs.text), "choose Set Hotkey to add one")
         }
     }
 }
@@ -591,11 +591,11 @@ test "unbound hotkey rows render Unset, ignore clear, open the recorder on click
         assert hk_find(snap, "hotkey:${first_row.key}") is .Some(UiElement { value: "Unset", selected: true, .. })
         assert hk_find(snap, "hotkey:remove:$bound_n") is .None
         let txt = bytes_into_str(vs.text)
-        assert txt.contains("Unset") && txt.contains("Configure Hotkey") && !txt.contains("Delete Hotkey")
+        assert txt.contains("Unset") && txt.contains("Set Hotkey") && !txt.contains("Delete Hotkey")
 
-        // ⌘K on an unbound row offers Configure Hotkey without Delete Hotkey.
+        // ⌘K on an unbound row offers Set Hotkey without Delete Hotkey.
         let acts = build_settings_actions(st)
-        assert acts.len() == 1 && acts[0].kind is RowActionKind.ConfigureHotkey && acts[0].title == "Configure Hotkey"
+        assert acts.len() == 1 && acts[0].kind is RowActionKind.ConfigureHotkey && acts[0].title == "Set Hotkey"
 
         // ⌘⌫ and bare ⌫ on an unbound row do not remove any binding or leave Settings.
         let before_hks = st.overrides.hotkeys.clone()

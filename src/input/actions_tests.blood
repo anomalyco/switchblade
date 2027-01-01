@@ -249,11 +249,11 @@ test "select-all marks the actions query and any edit clears the mark" {
     assert !m.query_sel_all
 }
 
-test "shortcut actions are named Configure/Change/Delete Hotkey and match keyboard, shortcut, hotkey, and edit" {
+test "shortcut actions are named Set/Change/Delete Hotkey and match keyboard, shortcut, hotkey, set, configure, and edit" {
     let none = build_hotkey_actions(Option<UserHotkey>.None)
     assert none.len() == 1
     assert none[0].kind is RowActionKind.ConfigureHotkey
-    assert none[0].title == "Configure Hotkey" && none[0].symbol == "keyboard" && none[0].shortcut == "⌘⇧H"
+    assert none[0].title == "Set Hotkey" && none[0].symbol == "keyboard" && none[0].shortcut == "⌘⇧H"
     let hk = UserHotkey { key: "cmd:clipboard", mac_keycode: 9, mods: 3, label: "⌘⇧V" }
     let set = build_hotkey_actions(Option<UserHotkey>.Some(hk))
     assert set.len() == 2
@@ -262,7 +262,7 @@ test "shortcut actions are named Configure/Change/Delete Hotkey and match keyboa
 
     let items = build_command_actions("")
     for a in none { items.push(a.clone()) }
-    for q in ["edit", "shortcut", "keyboard", "keyboard shortcut", "hotkey", "key", "keyb", "configure"] {
+    for q in ["set", "set hotkey", "assign", "edit", "shortcut", "keyboard", "keyboard shortcut", "hotkey", "key", "keyb", "configure", "configure hotkey"] {
         let hits = filter_actions(items, q)
         assert hits.len() == 1
         assert hits[0].kind is RowActionKind.ConfigureHotkey

@@ -6,11 +6,11 @@ priv fn act_push_oc_perm_actions(mut out: Vec<RowAction>) {
     out.push(act_make_kw(RowActionKind.OcDenyPermission, ActionSpec { title: "Deny Permission", symbol: "xmark.circle", shortcut: "", keywords: "reject refuse no block permission" }))
 }
 
-/// The global-shortcut actions for an item: configure it, and remove it once one is set.
+/// The global-shortcut actions for an item: set or change it, and remove it once one is set.
 priv fn build_hotkey_actions(existing: Option<UserHotkey>) -> Vec<RowAction> {
     let has = existing is .Some
     let out: Vec<RowAction> = [
-        act_make_kw(RowActionKind.ConfigureHotkey, ActionSpec { title: if has { "Change Hotkey" } else { "Configure Hotkey" }, symbol: "keyboard", shortcut: "⌘⇧H", keywords: "edit record hotkey keybind bind key keyboard shortcut" }),
+        act_make_kw(RowActionKind.ConfigureHotkey, ActionSpec { title: if has { "Change Hotkey" } else { "Set Hotkey" }, symbol: "keyboard", shortcut: "⌘⇧H", keywords: "set configure assign edit record hotkey keybind bind key keyboard shortcut global" }),
     ]
     if has {
         out.push(act_with_divider(act_make_kw(RowActionKind.ClearHotkey, ActionSpec { title: "Delete Hotkey", symbol: "xmark.circle", shortcut: "", keywords: "remove delete clear unbind hotkey key keyboard shortcut" })))

@@ -92,7 +92,7 @@ priv fn view_emit_ql_row(mut vs: LauncherViewState, link: Quicklink, ry: f32, is
     view_emit_split_keyword_row(mut vs, ry, link.name, link.keyword, is_sel, clip)
 }
 
-priv fn view_emit_ql_detail(mut vs: LauncherViewState, link: Quicklink, choice: OpenWithApp, full_clip: ui.Rect) needs { TextMeasure } {
+priv fn view_emit_ql_detail(mut vs: LauncherViewState, link: Quicklink, choice: OpenWithApp, hotkey_label: str, platform: Platform, full_clip: ui.Rect) needs { TextMeasure } {
     let card = ql_detail_card_rect()
     view_fill(mut vs, card, full_clip, RADIUS_INNER, view_glass_themed(vs.th, GlassTone.Card))
     let tile = card.inset(14.0).with_w(30.0).with_h(30.0)
@@ -123,9 +123,24 @@ priv fn view_emit_ql_detail(mut vs: LauncherViewState, link: Quicklink, choice: 
     vm_emit_clip_meta_row(mut vs, meta_y + 20.0, "Source", if quicklink_is_builtin(link.keyword_lower) { "Built-in" } else { "Custom" }, full_clip)
     vm_emit_clip_meta_row(mut vs, meta_y + 40.0, "Trigger", trigger, full_clip)
     let opens_in = if !choice.is_default && choice.app_path.len() == 0 { "${choice.name} · Not installed" } else { choice.name.clone() }
-    vm_emit_clip_meta_row(mut vs, meta_y + 60.0, "Opens In", view_fit_text(opens_in, SPLIT_DETAIL_W - 106.0, TYPE_MICRO, 0), full_clip)
+    let val_w = SPLIT_DETAIL_W - 106.0
+    vm_emit_clip_meta_row(mut vs, meta_y + 60.0, "Opens In", view_fit_text(opens_in, val_w, TYPE_MICRO, 0), full_clip)
+    let row_y = meta_y + 80.0
     if link.label.len() > 0 {
-        vm_emit_clip_meta_row(mut vs, meta_y + 80.0, "Label", view_fit_text(link.label, SPLIT_DETAIL_W - 106.0, TYPE_MICRO, 0), full_clip)
+        vm_emit_clip_meta_row(mut vs, row_y, "Label", view_fit_text(link.label, val_w, TYPE_MICRO, 0), full_clip)
+        row_y = row_y + 20.0
+    }
+    let hk_val = if hotkey_label.len() > 0 {
+        let shown = shortcut_text(platform, hotkey_label)
+        if takes_q { "$shown · prompts for query" } else { shown }
+    } else {
+        hotkey_actions_route(platform, vs.linux_keys)
+    }
+    vm_emit_clip_meta_row(mut vs, row_y, "Hotkey", view_fit_text(hk_val, val_w, TYPE_MICRO, 0), full_clip)
+    if takes_q && hotkey_label.len() == 0 {
+        let note_r = ui.Rect { x: SPLIT_DETAIL_X, y: row_y + 20.0, w: SPLIT_DETAIL_W, h: 17.0 }
+        let note = "A hotkey opens Switchblade and prompts for a query."
+        view_ink_text(mut vs, note_r, full_clip, view_fit_text(note, note_r.w, TYPE_MICRO, 0), TYPE_MICRO, 0, 2, Ink.Faint, State.Rest)
     }
 }
 
@@ -267,17 +282,21 @@ priv fn render_quicklinks_view(mut vs: LauncherViewState, st: LauncherState, scr
             )
             if selected < cnt {
                 let link = links[indices[selected]]
-                view_emit_ql_detail(mut vs, link, ql_saved_app(st, link.app), full_clip)
+                let hk_lbl = match OverrideStore.get_hotkey(st.overrides, quicklink_key(link)) {
+                    .Some(hk) => app_custom_hotkey_display_label(st, hk)
+                    .None => ""
+                }
+                view_emit_ql_detail(mut vs, link, ql_saved_app(st, link.app), hk_lbl, st.platform, full_clip)
             }
         }
 
         let hints: Vec<FooterHint> = if cnt == 0 {
-            [footer_actions_hint()]
+            [footer_actions_hint_for(st.platform)]
         } else {
             [
                 FooterHint { label: "Edit", keys: ["⌘", "E"] },
                 FooterHint { label: "Open", keys: ["↵"], primary: true },
-                footer_actions_hint(),
+                footer_actions_hint_for(st.platform),
             ]
         }
         view_emit_footer(mut vs, FooterLeft { symbol: "link.badge.plus", label: "Quicklinks" }, toast, hints, full_clip)
