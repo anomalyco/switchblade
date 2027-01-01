@@ -104,3 +104,9 @@ jobs:
           "$bin" --demo --headless-mode camera --headless-render "$RUNNER_TEMP/cam.png"
           test -s "$RUNNER_TEMP/cam.png"
           "$bin" --bench-json
+          "$bin" --demo --headless-mode settings --settings-page input-source --headless-render "$RUNNER_TEMP/input-source.png"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: input-source-demo
+          path: ${{ runner.temp }}/input-source.png
+          if-no-files-found: error
