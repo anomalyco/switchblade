@@ -242,10 +242,10 @@ test "manual install with automatic updates off installs immediately after stagi
 }
 
 test "CLI accepts --background and --version and overrides round-trip auto_updates" {
-    let bg = parse_cli(["switchblade", "--demo", "--background"])
+    let bg = parse_cli(["--demo", "--background"])
     assert bg.demo && bg.start_hidden && bg.problem is .None
 
-    let ver = parse_cli(["switchblade", "--version"])
+    let ver = parse_cli(["--version"])
     assert ver.show_version && ver.problem is .None
 
     let o = OverrideStore.new()

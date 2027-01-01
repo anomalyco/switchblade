@@ -466,7 +466,7 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
         ()
     } else if st.mode is ViewMode.Plugin && plugin_is_form(st.live.plugin) {
         app_plugin_form_backspace(mut st, host, m, now_ns)
-    } else if st.mode is ViewMode.Chat && st.query.len() == 0 && is_repeat {
+    } else if st.query.len() == 0 && is_repeat {
         ()
     } else if st.mode is ViewMode.Chat && st.query.len() == 0 && st.chat.attachments.len() > 0 {
         let _ = ChatState.pop_attachment(mut st.chat)
@@ -520,7 +520,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         return ()
     }
     if app_alias_editor_key(mut st, mut vs, host, key, m, now_ns) { return () }
-    if !st.overlay.actions.open && (app_template_form_key(mut st, mut vs, host, key, m, now_ns) || app_script_output_key(mut st, host, key, m, now_ns) || app_whats_new_key(mut st, host, key, m, now_ns) || app_emoji_combo_editor_key(mut st, host, key, m, now_ns) || app_snip_editor_key(mut st, host, key, m, now_ns) || app_win_layout_editor_key(mut st, key, m, now_ns)) {
+    if !st.overlay.actions.open && (app_template_form_key(mut st, mut vs, host, key, m, now_ns) || app_script_output_key(mut st, host, key, m, now_ns) || app_whats_new_key(mut st, host, key, m, now_ns) || app_emoji_combo_editor_key(mut st, host, key, m, now_ns) || app_snip_editor_key(mut st, host, key, m, now_ns) || app_win_layout_editor_key(mut st, host, key, m, now_ns)) {
         return ()
     }
     if st.mode is ViewMode.Storage && !st.overlay.actions.open {

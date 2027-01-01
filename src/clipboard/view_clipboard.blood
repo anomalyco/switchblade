@@ -413,6 +413,8 @@ priv fn render_clipboard_view(
             EmptyState { symbol: "lock.fill", headline: "Clipboard History is locked", message: history.locked_reason.clone() }
         } else if query.len() > 0 {
             clip_query_empty_state(query)
+        } else if clip_filter == ClipFilter.Pinned {
+            EmptyState { symbol: "pin", headline: "No pinned clips", message: "Press ${options.platform.mod_symbol()}P on a clip to pin it here" }
         } else if clip_filter != ClipFilter.All {
             EmptyState { symbol: "doc.on.clipboard", headline: "No clips in this filter", message: "Copy text, links, code, or images to build history" }
         } else if rec_on {
