@@ -3027,6 +3027,12 @@ void ui_gpu_test_force_recover_fail(bool enable) { g_test_force_recover_fail = e
 void ui_gpu_test_force_signal_fail(bool enable) { g_test_force_signal_fail = enable; }
 void ui_gpu_test_force_d3d11_bridge_fail(bool enable) { g_test_force_d3d11_bridge_fail = enable; }
 bool ui_gpu_test_uses_d3d11_present(const UiGpu *g) { return g && g->d3d11_present.active; }
+void ui_gpu_test_on_d3d11_copy(
+    UiGpu *g, void (*copy)(void *, ID3D12Resource *, ID3D11DeviceContext4 *, ID3D11Texture2D *), void *ctx
+) {
+    g->d3d11_present.test_copy = copy;
+    g->d3d11_present.test_copy_ctx = ctx;
+}
 void ui_gpu_test_set_capture_backbuffer(UiGpu *g, bool enable) {
     if (g) g->test_capture_bb = enable;
 }
@@ -5153,6 +5159,7 @@ uint64_t ui_gpu_render(
     encode_scene_pass(g, g->cmd, scene_rtv, lf, &psos);
 
     if (!use_offscreen) {
+        D3D12_RESOURCE_STATES sc_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
         if (is_dcomp) {
             // Convert linear-premultiplied sRGB scene target into gamma-premultiplied UNORM
             // so DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED) never sees RGB > A halos.
@@ -5164,12 +5171,12 @@ uint64_t ui_gpu_render(
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(g->cmd, 4u, srv_gpu(g, SRV_SLOT_TARGET));
             ID3D12GraphicsCommandList_DrawInstanced(g->cmd, 3u, 1u, 0u, 0u);
         } else if (render_to_target) {
-            // HWND surface rendered via target_tex so QUAD_FROST could sample the base layer.
+            // HWND uses the offscreen target for frost or the D3D11 bridge.
             barrier_transition(g->cmd, g->target_tex, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
             g->target_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
             barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
             ID3D12GraphicsCommandList_CopyResource(g->cmd, sc_res, g->target_tex);
-            barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            sc_state = D3D12_RESOURCE_STATE_COPY_DEST;
         }
 #ifdef UI_WIN_TEST
         if (g->test_capture_bb && sc_res) {
@@ -5182,7 +5189,7 @@ uint64_t ui_gpu_render(
                 if (g->test_bb_readback) g->test_bb_cap = need_bb;
             }
             if (g->test_bb_readback) {
-                barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                barrier_transition(g->cmd, sc_res, sc_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 D3D12_TEXTURE_COPY_LOCATION sl = {
                     .pResource = sc_res,
                     .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
@@ -5203,19 +5210,16 @@ uint64_t ui_gpu_render(
                     },
                 };
                 ID3D12GraphicsCommandList_CopyTextureRegion(g->cmd, &dl, 0u, 0u, 0u, &sl, NULL);
-                barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+                sc_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
                 g->test_bb_w = g->px_w;
                 g->test_bb_h = g->px_h;
                 g->test_bb_valid = true;
-            } else {
-                barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
             }
-        } else {
-            barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         }
-#else
-        barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
 #endif
+        // PRESENT is COMMON for the shared texture. Return directly from the
+        // last use, including COPY_DEST on bridged HWND frames.
+        barrier_transition(g->cmd, sc_res, sc_state, D3D12_RESOURCE_STATE_PRESENT);
     }
 
     if (FAILED(ID3D12GraphicsCommandList_Close(g->cmd))) {
