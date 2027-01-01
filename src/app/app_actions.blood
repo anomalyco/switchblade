@@ -367,7 +367,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
             windows_refresh(mut st.live.windows, host, st.run_mode(), st.query, now_epoch_s())
         }
         ViewMode.MenuItems => menu_items_refresh(mut st.live.menu_items, host, st.run_mode(), st.query, false, now_epoch_s())
-        ViewMode.CalcHistory => if !st.is_live() && st.calc_history.items.len() == 0 {
+        ViewMode.CalcHistory => if !st.is_live() && st.overrides.record_calc_history && st.calc_history.items.len() == 0 {
             st.calc_history = CalcHistory.demo(now_epoch_s())
         }
         ViewMode.Dictionary => if !st.is_live() && st.dict.query.len() == 0 {

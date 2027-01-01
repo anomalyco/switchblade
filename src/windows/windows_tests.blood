@@ -464,7 +464,7 @@ test "open Switch Window Actions menu closes when its target disappears or chang
         app_set_actions_query(mut st, host, "quit")
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 300)
         let ops = WindowsSimControl.ops()
-        assert ops[ops.len() - 1] == "quit:1001" && st.overlay.toast == "Quitting Notepad…"
+        assert ops[ops.len() - 1] == "quit:42:1001" && st.overlay.toast == "Quitting Notepad…"
 
         // Reused wid owned by another pid closes the menu instead of transferring it.
         WindowsSimControl.set_windows_tsv("WINS_V1\n${notepad}${editor}")

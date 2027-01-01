@@ -185,6 +185,7 @@ diagnostics (print and exit):
 /// A command line `main` refuses before it opens the panel or registers a hotkey.
 pub enum CliProblem {
     UnknownFlag { flag: str },
+    UnknownCommand { command: str },
     MissingValue { flag: str },
     InvalidUrl { message: str },
 }
@@ -192,6 +193,7 @@ pub enum CliProblem {
 pub fn cli_problem_text(p: CliProblem) -> str {
     match p {
         CliProblem.UnknownFlag { flag } => "switchblade: unknown flag $flag (try --help)",
+        CliProblem.UnknownCommand { command } => "switchblade: unknown command '$command' (try `switchblade ctl --help`)",
         CliProblem.MissingValue { flag } => "switchblade: $flag needs a value (try --help)",
         CliProblem.InvalidUrl { message } => "switchblade: $message",
     }
@@ -209,8 +211,8 @@ priv fn cli_takes_value(a: str) -> bool {
     }
 }
 
-/// Reads argv into `CliOptions`, stopping at `--help` or at the first unknown flag or missing value.
-/// Arguments that don't start with `-` (argv[0], Finder's extras) are ignored.
+/// Reads `std.os.args()` (without `argv[0]`) into `CliOptions`, stopping at `--help` or at the first
+/// unknown flag, unknown command, or missing value. Single-dash extras such as Finder's `-psn_*` are ignored.
 pub fn parse_cli(args: Vec<str>) -> CliOptions {
     let opts = CliOptions {}
     let i: u64 = 0
@@ -374,6 +376,9 @@ pub fn parse_cli(args: Vec<str>) -> CliOptions {
             } else {
                 opts.startup_url = a.clone()
             }
+        }
+        else if !a.starts_with("-") {
+            opts.problem = Option<CliProblem>.Some(CliProblem.UnknownCommand { command: a.clone() })
         }
         i = i + 1
     }

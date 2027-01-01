@@ -294,7 +294,7 @@ priv fn lp_classify_url(url: str) -> (str, LpProvider) {
         for s in std.text.split(path, "/") {
             if s.len() > 0 && segs.len() < 6 { segs.push(s.clone()) }
         }
-        if segs.len() >= 2 && lp_is_ident_seg(segs[0]) && lp_is_ident_seg(segs[1]) {
+        if segs.len() >= 2 && !lp_is_github_reserved_seg(segs[0]) && lp_is_ident_seg(segs[0]) && lp_is_ident_seg(segs[1]) {
             if segs.len() >= 4 && segs[2] == "pull" && lp_is_digits_len(segs[3], 1, 20) {
                 return (dom, LpProvider.GitHub { owner: segs[0].clone(), repo: segs[1].clone(), kind: LP_CARD_GH_PR, ref_str: segs[3].clone() })
             }

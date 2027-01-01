@@ -160,3 +160,20 @@ test "timers and reminders: durations joined by and sum all units (#1765)" {
         }
     }
 }
+
+test "timers: clock durations with attached letters such as am/pm are rejected" {
+    let now = days_from_civil(2027, 3, 15) * DT_DAY_S + 9 * 3600
+    for bad in ["timer 5:30pm", "timer 5:30PM", "timer 7:15am", "countdown 5:30pm call", "timer 1:02:03pm", "timer 5pm"] {
+        assert timer_parse_query(bad) is .None
+        assert timer_parse_view_entry(bad, now, 0) is .None
+    }
+    assert timers_test_secs(timer_parse_query("timer 5:30")) == 330
+    assert timers_test_secs(timer_parse_query("timer 1:02:03")) == 3723
+    let pasta = timer_parse_query("timer 5:30 pasta")
+    assert timers_test_secs(pasta) == 330 && timers_test_label(pasta) == "pasta"
+    if timer_parse_view_entry("5:30pm", now, 0) is .Some(e) {
+        assert e.kind == TimerKind.Alarm
+    } else {
+        assert false
+    }
+}

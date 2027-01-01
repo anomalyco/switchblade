@@ -152,13 +152,8 @@ priv fn conv_lookup_with(word: str, rates: RateTable) -> Option<ConvUnit> {
     conv_match_extra_fiat(word, rates)
 }
 
-/// Read a signed decimal literal using the shared calculator scanner (supports `.` and unambiguous
-/// `,` decimals, `,` thousands separators, and dot-grouped `1.234,56`).
-priv fn conv_parse_number(s: str, at: u64) -> Option<ConvNumber> {
-    conv_parse_number_in(s, at, NumberStyle.CommaDot)
-}
-
-/// Locale-aware form of `conv_parse_number`, honoring `style`'s thousands and decimal separators.
+/// Read a signed decimal literal using the shared calculator scanner, honoring `style`'s thousands
+/// and decimal separators.
 priv fn conv_parse_number_in(s: str, at: u64, style: NumberStyle) -> Option<ConvNumber> {
     let i: u64 = at
     let negative: bool = false

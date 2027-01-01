@@ -246,7 +246,7 @@ test "Windows text editing uses Ctrl+Left/Right, Ctrl+Delete, Home/End, and igno
             app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_CMD | MOD_SHIFT, 110)
             assert st.input.query_cursor == 4 && st.input.query_anchor == 8
             app_handle_key(mut st, mut vs, host, KEY_RIGHT, MOD_CMD, 120)
-            assert st.input.query_cursor == 7 && st.input.query_anchor == 7
+            assert st.input.query_cursor == 13 && st.input.query_anchor == 13
 
             // Ctrl+Delete deletes the next word, not a single character.
             app_handle_key(mut st, mut vs, host, KEY_HOME, 0, 130)

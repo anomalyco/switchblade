@@ -87,10 +87,11 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 }
             }
             DisplayRowKind.Timer => {
-                let now_s = now_epoch_s()
+                let now_ms = now_epoch_ms()
+                let now_s = dt_floor_div(now_ms, 1000)
                 if timer_parse_entry_query_local(st.query, now_s, st.rt.tz_offset_s) is .Some(entry) {
                     let is_sw = entry.kind == TimerKind.Stopwatch
-                    app_start_timer_entry(mut st, host, entry, now_s, now_ns)
+                    app_start_timer_entry_ms(mut st, host, entry, now_ms, now_ns)
                     host_haptic(host, HapticKind.Alignment)
                     if is_sw {
                         app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
@@ -242,9 +243,13 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 app_open_typed_url(mut st, host, rurl, live_io, now_ns)
             } else if rkind is DisplayRowKind.Bookmark {
                 if rurl.len() > 0 && bookmark_url_allowed(rurl) {
-                    let ruri = st.rows[row_idx].uri_key.clone()
-                    app_record_and_hide(mut st, host, ruri, false)
-                    if live_io { open_url(rurl) }
+                    if live_io && !open_url_opened(rurl) {
+                        host_log(mut st.logs, "switchblade: failed to open bookmark URL")
+                        app_set_toast(mut st, "Couldn't open URL", now_ns)
+                    } else {
+                        let ruri = st.rows[row_idx].uri_key.clone()
+                        app_record_and_hide(mut st, host, ruri, false)
+                    }
                 }
             } else if rkind is DisplayRowKind.Pane {
                 let ruri = st.rows[row_idx].uri_key.clone()
@@ -452,7 +457,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 }
                 RowActionKind.HideItem => if ruri == WHATS_NEW_NOTICE_URI_KEY {
                     app_whats_new_dismiss(mut st, host)
-                } else if ruri.len() > 0 && OverrideStore.hide(mut st.overrides, ruri) {
+                } else if row_can_hide(st.rows[row_idx]) && OverrideStore.hide(mut st.overrides, ruri) {
                     app_refresh_results(mut st, mut vs, host)
                     app_save_overrides_toast(mut st, "Hidden $rtitle", now_ns)
                 }
@@ -620,16 +625,17 @@ priv fn app_build_root_query_ctx(
     if scope is SearchScope.Files {
         return RootQueryContext { now_s, tz_offset_s, platform, limit }
     }
+    let has_calc_history = st.calc_history.items.len() > 0
     let q_trim = std.text.trim(query)
     if q_trim.len() == 0 {
         let selection = app_script_selection(st)
-        return RootQueryContext { now_s, tz_offset_s, platform, limit, context_sel: selection }
+        return RootQueryContext { now_s, tz_offset_s, platform, limit, has_calc_history, context_sel: selection }
     }
     let port_only = parse_port_query(query) is .Some
     let colon_port = port_only || (parse_any_colon_port(query) is .Some)
     let emoji_sc = !port_only && is_emoji_shortcode_query(query)
     if colon_port || emoji_sc {
-        return RootQueryContext { now_s, tz_offset_s, platform, limit }
+        return RootQueryContext { now_s, tz_offset_s, platform, limit, has_calc_history }
     }
     let (dict_entry, dict_loading) = match dict_parse_root_trigger(query) {
         .None => (DictEntry {}, false)
@@ -682,6 +688,7 @@ priv fn app_build_root_query_ctx(
         stock_quote,
         dt_memo: memo,
         crypto_in_flight: st.live.rates.crypto_in_flight,
+        has_calc_history,
         context_sel: app_script_selection(st),
         direct_path: if platform.is_windows() && st.overrides.files_in_search { win_resolve_direct_path_for_ctx(q_trim, st_user_home(st), st.redacts_private(), st.rt.win_env) } else { Option<DirectPathHit>.None },
     }
@@ -732,7 +739,7 @@ priv fn app_exec_ctl_root_row(
     st.input.query_cursor = exec_q.len()
     st.input.query_anchor = exec_q.len()
     st.input.query_sel_all = false
-    let act = primary_action_for_row(row, false)
+    let act = primary_action_for_row_for(row, false, st.overrides.clip_enter_action)
     st.rows = [row]
     st.selected = 0
     app_exec_root_action(mut st, mut vs, host, 0, act, now_ns)

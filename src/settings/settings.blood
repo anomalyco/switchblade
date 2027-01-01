@@ -601,6 +601,7 @@ priv fn app_toggle_scripts_scan_path(mut st: LauncherState, host: HostHandle, no
 priv fn app_toggle_record_calc_history(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     let next = !st.overrides.record_calc_history
     st.overrides.record_calc_history = next
+    if !next && st.calc_history.items.len() == 0 { st.rows.retain(|r: DisplayRow| -> bool { r.uri_key != "cmd:calc_history" }) }
     app_commit_override_toggle(mut st, host, next, "Calculator History recording on", "Calculator History recording off", now_ns)
 }
 

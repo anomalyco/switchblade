@@ -93,7 +93,7 @@ static QuadInst make_frost(float x, float y, float w, float h, float radius, uin
 static void render_and_read(Gui2LinuxGpu *g, const QuadInst *quads, uint32_t n, uint8_t *bgra) {
     size_t cap = (size_t)PX_W * PX_H * 4u;
     // preview_backdrop = false clears to transparent black (0,0,0,0), matching live Wayland/X11.
-    CHECK(gui2_linux_gpu_render(g, quads, n, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, quads, n, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
 }
 
@@ -253,13 +253,13 @@ static void test_panel_backing_corners_1x(void) {
     );
 
     // While still dark, the backing darkens the translucent light card interior.
-    CHECK(gui2_linux_gpu_render(g, &light_dusk, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, &light_dusk, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     uint8_t dark_bg_mid = bgra[((size_t)200u * PANEL_W + 375u) * 4u + 1u];
 
     // Switching to light backing (as blood_ui_set_glass does for GlassAppearance_Light).
     gui2_linux_gpu_set_light_bg(g, true);
-    CHECK(gui2_linux_gpu_render(g, &light_dusk, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, &light_dusk, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     const uint8_t *mid = bgra + ((size_t)200u * PANEL_W + 375u) * 4u;
     CHECK(mid[1] > dark_bg_mid + 4u && mid[1] >= 232u && mid[3] >= 253u);
@@ -284,7 +284,7 @@ static void test_panel_backing_corners_1x(void) {
     CHECK(p14[3] == 0u && p15[3] == 0u);
 
     // Fallback backing (no panel card quad) also stays free of over-premultiplied corner fringes.
-    CHECK(gui2_linux_gpu_render(g, NULL, 0u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     CHECK(bgra[3] == 0u && bgra[((size_t)200u * PANEL_W + 375u) * 4u + 1u] >= 230u);
     check_corner_no_over_premul("fallback_light_1x", bgra, PANEL_W);
@@ -297,7 +297,7 @@ static void test_panel_backing_corners_1x(void) {
         0.0f, 0.40f, 1.0f, 1.0f,
         1.0f, 0.05f, 2.05f, 0.98f
     );
-    CHECK(gui2_linux_gpu_render(g, &dark_mist, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, &dark_mist, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     const uint8_t *e0 = bgra + 100u * 4u;
     const uint8_t *e1 = bgra + ((size_t)1u * PANEL_W + 100u) * 4u;
@@ -310,7 +310,7 @@ static void test_panel_backing_corners_1x(void) {
 
     // Preview backdrop follows gui2_linux_gpu_set_light_bg too.
     gui2_linux_gpu_set_light_bg(g, true);
-    CHECK(gui2_linux_gpu_render(g, NULL, 0u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, true) > 0u);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, true) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     CHECK(bgra[1] >= 235u && bgra[3] == 255u);
 
@@ -358,7 +358,7 @@ static void test_panel_backing_explicit_surface_alpha(void) {
     k.preset_id = 1u;
     sb_sh_apply_glass_knobs(&sh, &k);
     CHECK(sh.has_knobs && sh.knobs.preset_id == 1u);
-    CHECK(gui2_linux_gpu_render(g, &half, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, &half, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     uint8_t backed_a = bgra[mid_off + 3u];
     CHECK(backed_a >= 247u && backed_a <= 251u);
@@ -367,7 +367,7 @@ static void test_panel_backing_explicit_surface_alpha(void) {
     k.preset_id = 1u | GUI2_GLASS_KNOBS_SURFACE_ALPHA_BIT;
     sb_sh_apply_glass_knobs(&sh, &k);
     CHECK(sh.knobs.preset_id == k.preset_id);
-    CHECK(gui2_linux_gpu_render(g, &half, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, &half, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     uint8_t direct_a = bgra[mid_off + 3u];
     printf("surface_alpha_1709: backed_a=%u direct_a=%u\n", backed_a, direct_a);
@@ -381,7 +381,7 @@ static void test_panel_backing_explicit_surface_alpha(void) {
         0.0f, 0.40f, 1.0f, 1.0f,
         1.0f, 0.06f, 2.05f, 0.98f
     );
-    CHECK(gui2_linux_gpu_render(g, &opaque, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, &opaque, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     CHECK(bgra[mid_off + 3u] == 255u && bgra[3] == 0u);
 
@@ -390,14 +390,14 @@ static void test_panel_backing_explicit_surface_alpha(void) {
         0.0f, 0.40f, 1.0f, 1.0f,
         1.0f, 0.06f, 2.05f, 0.98f
     );
-    CHECK(gui2_linux_gpu_render(g, &clear, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, &clear, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     CHECK(bgra[mid_off + 3u] == 0u && bgra[3] == 0u);
 
     // Clearing bit 11 (e.g. theme reload to #RRGGBB or removing theme.toml) restores backing.
     k.preset_id = 2u | 0x400u | (2u << 14);
     sb_sh_apply_glass_knobs(&sh, &k);
-    CHECK(gui2_linux_gpu_render(g, &half, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, &half, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     CHECK(bgra[mid_off + 3u] >= 247u && bgra[mid_off + 3u] <= 251u);
 
@@ -405,7 +405,7 @@ static void test_panel_backing_explicit_surface_alpha(void) {
     sh.headless = true;
     k.preset_id = 1u;
     sb_sh_apply_glass_knobs(&sh, &k);
-    CHECK(gui2_linux_gpu_render(g, &half, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, &half, 1u, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, cap) == cap);
     CHECK(bgra[mid_off + 3u] >= 126u && bgra[mid_off + 3u] <= 130u);
 

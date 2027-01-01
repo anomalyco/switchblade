@@ -254,3 +254,50 @@ test "dataless directory is kept as a leaf without descending during full walk o
         assert !idxt_has(idx, "$home/Documents/Evicted/inside.txt")
     }
 }
+
+test "moved folder indexes its children by reusing free slots after reaching INDEX_LIVE_CAP" {
+    provide { std.sys.Host, std.os.Libc } {
+        let home = std.os.temp_dir(std.sys.temp_dir(), "sb_live_churn")?
+        defer { let _ = std.sys.Fs.remove_tree(home) ?? () }
+
+        // Fill the slot array to INDEX_LIVE_CAP, then remove a handful of entries to leave free slots.
+        let seeded: Vec<FileEntry> = Vec.with_capacity(INDEX_LIVE_CAP)
+        for i: u64 in 0..INDEX_LIVE_CAP {
+            seeded.push(ist_entry("item_$i.txt", "$home/archive", home, false, 2))
+        }
+        let idx = SearchIndex.from_entries(seeded)
+        assert idx.entries.len() == INDEX_LIVE_CAP
+        assert idx.len() == INDEX_LIVE_CAP
+
+        let freed: u64 = 10
+        for i: u64 in 0..freed {
+            assert SearchIndex.remove_path(mut idx, "$home/archive/item_$i.txt")
+        }
+        assert idx.entries.len() == INDEX_LIVE_CAP
+        assert idx.free_slots.len() == freed
+        assert idx.len() == INDEX_LIVE_CAP - freed
+
+        // Moving in a directory with nested files must reuse free slots instead of stopping at entries.len().
+        idxt_write_files([
+            "$home/Incoming/alpha.txt",
+            "$home/Incoming/sub/beta.txt",
+        ])
+        let (changed, full) = SearchIndex.apply_delta_tsv(mut idx, "U\t$home/Incoming\n", home, [], INDEX_MAX_DEPTH)
+        assert changed && !full
+        assert idxt_has(idx, "$home/Incoming")
+        assert idxt_has(idx, "$home/Incoming/alpha.txt")
+        assert idxt_has(idx, "$home/Incoming/sub/beta.txt")
+        assert idx.len() == INDEX_LIVE_CAP - freed + 4
+        assert idx.entries.len() == INDEX_LIVE_CAP
+
+        // Once all remaining free slots are consumed, walking another directory stays within INDEX_LIVE_CAP.
+        let overflow: Vec<str> = []
+        for i: u64 in 0..12 {
+            overflow.push("$home/Overflow/f_$i.txt")
+        }
+        idxt_write_files(overflow)
+        let _ = SearchIndex.apply_delta_tsv(mut idx, "U\t$home/Overflow\n", home, [], INDEX_MAX_DEPTH)
+        assert idx.len() <= INDEX_LIVE_CAP
+        assert idx.entries.len() == INDEX_LIVE_CAP
+    }
+}

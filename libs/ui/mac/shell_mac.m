@@ -3662,10 +3662,20 @@ static uint64_t blood_ui_poll_impl(
                         uint32_t ev_mods = ui_key_event_mods(e);
                         int32_t named = named_key_code(e.keyCode);
                         int32_t hw_kc = (int32_t)e.keyCode;
-                        // A Cmd chord the menu bar owns (Quit, Enter Full Screen) runs there and nowhere else.
+                        // Route bare Cmd+Q (and Cmd chords while capturing a shortcut) to the host
+                        // as a key event so views such as Switch Window and the hotkey recorder can
+                        // handle it before quitting; clicking Quit in the menu bar still sends Quit.
                         // Release borrow before menu dispatch and re-borrow afterward in case the window closed.
+                        bool is_cmd_q = false;
+                        if (mods == UI_MOD_CMD && named == 0) {
+                            NSString *base = [e charactersByApplyingModifiers:NSEventModifierFlagCommand];
+                            if (!base.length) base = [e charactersByApplyingModifiers:0];
+                            uint32_t ch = first_scalar(base.length ? base : e.charactersIgnoringModifiers);
+                            uint32_t raw = ui_ascii_lower(first_scalar(e.charactersIgnoringModifiers));
+                            is_cmd_q = (ui_resolve_shortcut_scalar_current(ch, mods, e.keyCode) == 'q') || (raw == 'q');
+                        }
                         bool by_menu = false;
-                        if ((mods & 1u) != 0) {
+                        if ((mods & 1u) != 0 && !is_cmd_q && !dst->shortcut_capture) {
                             end_shell_borrow(dst);
                             dst = NULL;
                             tl_live_poll.in_appkit_send = true;

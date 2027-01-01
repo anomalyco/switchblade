@@ -58,6 +58,8 @@ pub struct PluginState {
     pub next_timer_ms: Option<u64> = .None
     pub no_view: bool = false
     pub suspended: bool = false
+    /// Monotonic log sequence already flushed to disk for the active instance.
+    pub logs_flushed: u64 = 0
     /// `(action_id, item_id)` entries indexed by `RowActionKind.PluginAction { index }`.
     pub menu_actions: Vec<(str, str)> = []
     pub last_arg: str = ""

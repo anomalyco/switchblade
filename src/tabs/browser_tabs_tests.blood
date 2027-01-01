@@ -348,3 +348,56 @@ test "Browser Tabs refresh preserves the highlighted tab and keeps it in view" {
         }
     }
 }
+
+test "TabsState.remove_tab shifts later window indices when a window's only tab closes (#1813)" {
+    let raw: str = "TABS_V1\n"
+    raw.push("TAB\tcom.google.Chrome\tGoogle Chrome\t1\t1\t1\tFirst\thttps://example.com/1\n")
+    raw.push("TAB\tcom.google.Chrome\tGoogle Chrome\t2\t1\t1\tSecond\thttps://example.com/2\n")
+    raw.push("TAB\tcom.google.Chrome\tGoogle Chrome\t3\t1\t0\tThirdA\thttps://example.com/3a\n")
+    raw.push("TAB\tcom.google.Chrome\tGoogle Chrome\t3\t2\t1\tThirdB\thttps://example.com/3b\n")
+    raw.push("TAB\tcom.apple.Safari\tSafari\t2\t1\t1\tSafariTwo\thttps://example.com/s2\n")
+    let st = TabsState { status: TabsStatus.Ready, items: tabs_parse_tsv(raw), filtered: [], selected: 0, last_fetched_s: 0 }
+    st.filtered = tabs_filter(st.items, "")
+
+    TabsState.remove_tab(mut st, "com.google.Chrome", 1, 1)
+    assert st.items.len() == 4
+    assert st.items[0].title == "Second" && st.items[0].win_idx == 1 && st.items[0].tab_idx == 1
+    assert st.items[1].title == "ThirdA" && st.items[1].win_idx == 2 && st.items[1].tab_idx == 1
+    assert st.items[2].title == "ThirdB" && st.items[2].win_idx == 2 && st.items[2].tab_idx == 2
+    // Other browsers keep their own window numbering.
+    assert st.items[3].title == "SafariTwo" && st.items[3].win_idx == 2 && st.items[3].tab_idx == 1
+
+    // Stable-ID tabs never renumber when a single-tab window closes.
+    let stable_rows = tabs_parse_tsv("TAB\tbrave.exe\tBrave\t4\t10\t1\tOnly\t\tclose\nTAB\tbrave.exe\tBrave\t7\t20\t1\tLater\t\tclose\n")
+    let stable = TabsState { items: stable_rows }
+    TabsState.remove_tab(mut stable, "brave.exe", 4, 10)
+    assert stable.items.len() == 1 && stable.items[0].win_idx == 7 && stable.items[0].tab_idx == 20
+
+    // Consecutive Cmd+W and Return in Browser Tabs address the renumbered windows.
+    provide { std.sys.Host, AppTest } {
+        provide { ResumeTabsStore, Tabs.ResumeFake, Clipboard.None, Apps.None } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let app = test_launcher(ViewMode.Root, false)
+            app.platform = Platform.MacOS
+            app.visible = true
+            let p = "TAB\tcom.google.Chrome\tGoogle Chrome\t"
+            ResumeTabsControl.set_tsv("TABS_V1\n${p}1\t1\t1\tAlpha\thttps://example.com/a\n${p}2\t1\t1\tBeta\thttps://example.com/b\n${p}3\t1\t1\tGamma\thttps://example.com/c\n")
+            app_enter_mode(mut app, mut vs, host, ViewMode.Tabs)
+            app_apply_tabs_ready(mut app, host, host_tabs_read(host), 1000)
+
+            app_handle_key(mut app, mut vs, host, 'w', MOD_CMD, 100)
+            assert ResumeTabsControl.last_op() == "close:1:1"
+            assert (tabs_selected_tab(app.live.tabs) ?? BrowserTab {}).title == "Beta"
+
+            // Window 2 is now window 1 in the browser.
+            app_handle_key(mut app, mut vs, host, 'w', MOD_CMD, 200)
+            assert ResumeTabsControl.last_op() == "close:1:1"
+            assert (tabs_selected_tab(app.live.tabs) ?? BrowserTab {}).title == "Gamma"
+
+            // Window 3 is now window 1; Return focuses it at 1:1.
+            app_handle_key(mut app, mut vs, host, KEY_RETURN, 0, 300)
+            assert ResumeTabsControl.last_op() == "focus:1:1"
+        }
+    }
+}
