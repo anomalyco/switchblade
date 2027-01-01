@@ -359,7 +359,7 @@ priv fn app_gif_finish_online_action(mut st: LauncherState, host: HostHandle, ki
             if !host_write_clipboard_file(host, cached_path) {
                 app_set_toast(mut st, "Couldn’t copy ${it.name}", now_ns)
             } else {
-                app_set_toast(mut st, "Copied ${it.name}", now_ns)
+                app_set_copy_toast(mut st, "Copied ${it.name}", now_ns)
             }
         }
         GifPendingActionKind.Save => {

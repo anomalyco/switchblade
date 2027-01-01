@@ -124,6 +124,8 @@ pub struct OverlayState {
     pub feedback: ToastFeedback = ToastFeedback {}
     pub toast: str = ""
     pub toast_until_ns: u64 = 0
+    /// Monotonic counter bumped whenever an item copy writes to the clipboard.
+    pub copy_seq: u64 = 0
     pub reset_all_armed_ns: u64 = 0
     /// A destructive system command waiting for its second press, and when that arm expires.
     pub confirm_action: Option<SystemAction> = Option<SystemAction>.None
