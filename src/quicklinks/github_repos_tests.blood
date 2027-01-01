@@ -1,0 +1,73 @@
+namespace switchblade
+
+priv fn github_search_fixture() -> LauncherState needs { std.sys.Clock } {
+    let st = as2030_state(true)
+    st.rt.github = github_cache(["blood/team", "org/blood-graphics", "personal/my-blood", "org/Blood", "org/other"], std.sys.Clock.now())
+    st
+}
+
+test "GitHub repository search ranks exact names above prefixes, infixes and owners and opens the chosen row" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = github_search_fixture()
+        let vs = LauncherViewState.new()
+        as2030_type(mut st, mut vs, host, "gh blood", 100)
+        assert st.rows.len() == 5
+        assert st.rows[0].title == "org/Blood"
+        assert st.rows[1].url == "https://github.com/org/blood-graphics"
+        assert st.rows[2].title == "personal/my-blood" && st.rows[3].title == "blood/team"
+        assert st.rows[4].url == "https://github.com/search?q=blood"
+        assert root_has_private_row(st) && ui_root_row_redacts(st.rows[0])
+        assert primary_action_for_row(st.rows[0], false) is RowActionKind.OpenUrl
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 200)
+        assert st.selected == 1
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 201)
+        assert !st.visible && st.panel.reset_to_root_on_show
+    }
+}
+
+test "GitHub repository search handles a pasted owner path, misses, custom shortcuts and demo isolation" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = github_search_fixture()
+        app_set_query_plain(mut st, "gh ORG/blood")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].title == "org/Blood" && st.rows[1].title == "org/blood-graphics"
+        assert st.rows[2].kind is DisplayRowKind.Quicklink
+        app_set_query_plain(mut st, "gh missing")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].url == "https://github.com/search?q=missing"
+        st.catalog.quicklinks[1].url = "https://example.com/{query}"
+        app_set_query_plain(mut st, "gh blood")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].url == "https://example.com/blood"
+        st.catalog.quicklinks = builtin_quicklinks()
+        st.rt.github = GithubRepoCache {}
+        app_rebuild_rows(mut st, host)
+        assert !st.rt.github.pending && st.rows[0].kind is DisplayRowKind.Quicklink
+    }
+}
+
+test "GitHub repository search requests only live GitHub queries and drops expired names" {
+    provide { std.sys.Host, AppTest } {
+        let st = as2030_state(false)
+        let host = HostHandle { raw: 0 }
+        app_set_query_plain(mut st, "gh blood")
+        app_rebuild_rows(mut st, host)
+        assert st.rt.github.pending
+        st.rt.github = github_cache(["org/blood"], 100)
+        app_github_rows(mut st, 101)
+        assert st.rows[0].kind is DisplayRowKind.GithubRepo
+        assert ui_redacted_query(st, true) == REDACTED_CLIP
+        st.rt.github.expires_ns = 0
+        app_rebuild_rows(mut st, host)
+        assert st.rt.github.pending && st.rows[0].kind is DisplayRowKind.Quicklink
+        st.rt.github.loading = true
+        app_rebuild_rows(mut st, host)
+        assert !st.rt.github.pending
+        st.rt.github.loading = false
+        app_set_query_plain(mut st, "blood")
+        app_rebuild_rows(mut st, host)
+        assert !st.rt.github.pending && !st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.GithubRepo })
+    }
+}

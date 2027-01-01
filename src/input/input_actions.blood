@@ -79,7 +79,7 @@ priv fn app_copy_shortcut_action(st: LauncherState, shift: bool) -> Option<RowAc
                     DisplayRowKind.Entry => .Some(if shift { RowActionKind.CopyPath } else { RowActionKind.CopyFile })
                     DisplayRowKind.App | DisplayRowKind.Script | DisplayRowKind.RecentProject => act_when(shift, RowActionKind.CopyPath)
                     DisplayRowKind.SshHost => .Some(if shift { RowActionKind.CopyName } else { RowActionKind.CopyResult })
-                    DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.Pane => act_when(shift, RowActionKind.CopyUrl)
+                    DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.GithubRepo | DisplayRowKind.Pane => act_when(shift, RowActionKind.CopyUrl)
                     DisplayRowKind.Process => act_when(shift, RowActionKind.CopyPid)
                     DisplayRowKind.Stock | DisplayRowKind.Dictionary => if st.rows[st.selected].copy_text.len() == 0 { .None } else { .Some(RowActionKind.CopyResult) }
                     DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Color
