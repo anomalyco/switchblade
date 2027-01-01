@@ -55,7 +55,7 @@ priv fn view_emit_calc_preview(mut vs: LauncherViewState, row: DisplayRow, y: f3
         return ()
     }
     if row.kind is DisplayRowKind.Dictionary && row.dict_card is .Some(card) {
-        view_emit_dict_preview(mut vs, row, card, y, selected, ov, clip)
+        view_emit_dict_preview(mut vs, row, card, y, selected, show_cmd_num, ov, clip)
         return ()
     }
     if row.kind is DisplayRowKind.Color {
