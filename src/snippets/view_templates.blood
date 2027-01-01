@@ -56,12 +56,12 @@ priv fn view_emit_tpl_field(mut vs: LauncherViewState, index: u64, fld: Template
         (inp.text.clone(), inp.cursor, inp.anchor)
     }
     let full_w = view_text_w(shown, TYPE_LABEL, 0)
-    let caret_w = if cur == shown.len() { full_w } else { view_text_w(shown[0..cur].clone(), TYPE_LABEL, 0) }
+    let caret_w = if cur == shown.len() { full_w } else { view_text_w(shown[0..cur], TYPE_LABEL, 0) }
     let sx = if focused { ti_scroll_x(full_w, caret_w, inner_w) } else { 0.0 }
     let (lo, hi): (u64, u64) = if focused { ti_sel_range(shown, cur, anc) } else { (0, 0) }
     if focused && hi > lo {
-        let x0 = inner_x - sx + view_text_w(shown[0..lo].clone(), TYPE_LABEL, 0)
-        let x1 = inner_x - sx + view_text_w(shown[0..hi].clone(), TYPE_LABEL, 0)
+        let x0 = inner_x - sx + view_text_w(shown[0..lo], TYPE_LABEL, 0)
+        let x1 = inner_x - sx + view_text_w(shown[0..hi], TYPE_LABEL, 0)
         if x1 - x0 > 0.5 {
             view_fill(mut vs, ui.Rect { x: x0 - 1.5, y: r.y + pad_y, w: x1 - x0 + 3.0, h: 20.0 }, text_clip, 4.0, view_glass_themed(vs.th, GlassTone.TextSelection))
         }

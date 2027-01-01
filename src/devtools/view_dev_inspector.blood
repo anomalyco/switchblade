@@ -460,16 +460,15 @@ priv fn app_dev_inspect_scroll(mut st: LauncherState, mut vs: LauncherViewState,
 
 priv fn di_truncate_to_w(txt: str, max_w: f32, size: f32, weight: u64) -> str needs { TextMeasure } {
     if txt.len() == 0 || max_w <= 8.0 { return "" }
-    let full_w = view_text_w(txt, size, weight)
-    if full_w <= max_w { return txt.clone() }
-    let ell_w = view_text_w("…", size, weight)
-    let budget_w = max_w - ell_w
+    if view_text_w(txt, size, weight) <= max_w { return txt.clone() }
+    di_truncate_overflow(txt, max_w, size, weight)
+}
+
+priv fn di_truncate_overflow(txt: str, max_w: f32, size: f32, weight: u64) -> str needs { TextMeasure } {
+    if txt.len() == 0 || max_w <= 8.0 { return "" }
+    let budget_w = max_w - view_text_w("…", size, weight)
     if budget_w <= 2.0 { return "…" }
-    let est_bytes = std.num.max(((txt.len().to_f32() * (budget_w / full_w)).floor().to_u64()), 1)
-    let cut = utf8_floor(txt, std.num.min(est_bytes + 4, txt.len()))
-    while cut > 0 && view_text_w(txt[0..cut].clone(), size, weight) > budget_w {
-        cut = ti_prev_char(txt, cut)
-    }
+    let cut = view_fit_prefix_end(txt, txt.len(), budget_w, size, weight)
     if cut == 0 { "…" } else { "${std.text.trim_end(txt[0..cut])}…" }
 }
 
@@ -491,15 +490,20 @@ priv fn di_emit_syntax_row(
 ) needs { TextMeasure } {
     for sp in cl.spans {
         if sp.end > sp.start && !syntax_is_blank_slice(cl.text, sp.start, sp.end) {
-            let prefix_w: f32 = if sp.start == 0 { 0.0 } else { view_text_w(cl.text[0..sp.start].clone(), fsz, 4) }
+            let prefix_w: f32 = if sp.start == 0 { 0.0 } else { view_text_w(cl.text[0..sp.start], fsz, 4) }
             let sx: f32 = x0 + prefix_w
             if sx < text_right - 2.0 {
-                let seg: str = cl.text[sp.start..sp.end].clone()
+                let seg = cl.text[sp.start..sp.end]
                 let seg_w: f32 = view_text_w(seg, fsz, 4)
                 let rem_w: f32 = text_right - sx
-                let shown = if seg_w > rem_w { di_truncate_to_w(seg, rem_w, fsz, 4) } else { seg }
-                if shown.len() > 0 {
-                    view_ink_text(mut vs, ui.Rect { x: sx, y: ly, w: rem_w + 2.0, h: DEV_INSPECT_LINE_H }, clip, shown, fsz, 4, 0, syntax_tok_ink(sp.tok), State.Rest)
+                let r = ui.Rect { x: sx, y: ly, w: rem_w + 2.0, h: DEV_INSPECT_LINE_H }
+                if seg_w > rem_w {
+                    let shown = di_truncate_overflow(seg, rem_w, fsz, 4)
+                    if shown.len() > 0 {
+                        view_ink_text(mut vs, r, clip, shown, fsz, 4, 0, syntax_tok_ink(sp.tok), State.Rest)
+                    }
+                } else {
+                    view_ink_text(mut vs, r, clip, seg, fsz, 4, 0, syntax_tok_ink(sp.tok), State.Rest)
                 }
             }
         }
