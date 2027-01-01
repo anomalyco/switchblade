@@ -2,32 +2,36 @@
 /// editing, selection, caret, IME, wrapping, and layout audit (#1524).
 namespace switchblade
 
+priv fn sp_weighted_width(text: str, size_x16: u64, weight: u64) -> f32 {
+    let cell: f32 = if weight == ui.FACE_MONO.to_u64() {
+        12.0
+    } else if size_x16 == 256 {
+        if weight == ui.FACE_SEMIBOLD.to_u64() { 16.0 } else { 14.0 }
+    } else if weight == ui.FACE_SEMIBOLD.to_u64() {
+        11.0
+    } else if weight == ui.FACE_MEDIUM.to_u64() {
+        10.0
+    } else if weight == WEIGHT_ITALIC.to_u64() || weight == WEIGHT_ITALIC_MEDIUM.to_u64() {
+        9.0
+    } else {
+        8.0
+    }
+    let w: f32 = 0.0
+    let i: u64 = 0
+    while i < text.len() {
+        let next = std.text.next_grapheme(text, i)
+        w = w + (if next - i >= 4 { 20.0 } else { cell })
+        i = next
+    }
+    w
+}
+
 /// Deterministic width layer giving each `(size, weight)` a distinct advance so any caller that
 /// falls back to plain `TrLine.width_to` / `TrLine.nearest` drifts by multiple characters.
 /// Grapheme clusters of 4+ UTF-8 bytes (including 8-byte flag pairs) advance 20 pt.
 priv layer TextMeasure.SpWeighted: TextMeasure {
     fn width_pt(text: str, size_x16: u64, weight: u64) -> f32 {
-        let cell: f32 = if weight == ui.FACE_MONO.to_u64() {
-            12.0
-        } else if size_x16 == 256 {
-            if weight == ui.FACE_SEMIBOLD.to_u64() { 16.0 } else { 14.0 }
-        } else if weight == ui.FACE_SEMIBOLD.to_u64() {
-            11.0
-        } else if weight == ui.FACE_MEDIUM.to_u64() {
-            10.0
-        } else if weight == WEIGHT_ITALIC.to_u64() || weight == WEIGHT_ITALIC_MEDIUM.to_u64() {
-            9.0
-        } else {
-            8.0
-        }
-        let w: f32 = 0.0
-        let i: u64 = 0
-        while i < text.len() {
-            let next = std.text.next_grapheme(text, i)
-            w = w + (if next - i >= 4 { 20.0 } else { cell })
-            i = next
-        }
-        w
+        sp_weighted_width(text, size_x16, weight)
     }
 }
 
@@ -35,7 +39,8 @@ priv fn sp_md_assert_partition(text: str, spans: Vec<SpSpan>) {
     let si: u64 = 0
     let start: u64 = 0
     loop {
-        let end = find_byte_at(text, '\n', start) ?? text.len()
+        let nl = find_byte_at(text, '\n', start) ?? text.len()
+        let end = if nl > start && nl < text.len() && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
         if end > start {
             let cur = start
             let has_prev = false
@@ -45,6 +50,7 @@ priv fn sp_md_assert_partition(text: str, spans: Vec<SpSpan>) {
                 assert sp.start == cur
                 assert sp.end > sp.start && sp.end <= end
                 assert text.is_char_boundary(sp.start) && text.is_char_boundary(sp.end)
+                assert sp_is_grapheme_boundary(text, sp.start) && sp_is_grapheme_boundary(text, sp.end)
                 if has_prev { assert sp.style != prev_style }
                 prev_style = sp.style
                 has_prev = true
@@ -53,8 +59,8 @@ priv fn sp_md_assert_partition(text: str, spans: Vec<SpSpan>) {
             }
             assert cur == end
         }
-        if end == text.len() { break }
-        start = end + 1
+        if nl == text.len() { break }
+        start = nl + 1
     }
     assert si == spans.len()
 }
@@ -174,6 +180,27 @@ test "scratchpad markdown partitions raw bytes and styles headings, inline, list
         assert sp_md_find_span(blocks, bm.spans, "deep") is .Some(qb) && qb.style.ink == Ink.Quiet
         assert bm.rows[12] == SpRowKind.Rule && bm.rows[13] == SpRowKind.Rule && bm.rows[14] == SpRowKind.Rule
 
+        // Checked task items keep bold and bold-italic weight while matching the dimmed completed ink.
+        let tasks = "- [x] Ship **bold**, *em*, and ***both***\n- [X] **UPPER**\n- [ ] Keep **bright** and ***both2***"
+        let (tkp, tkm) = sp_layout(tasks)
+        assert tkp.lines.len() == 3
+        sp_md_assert_partition(tasks, tkm.spans)
+        assert sp_md_find_span(tasks, tkm.spans, " Ship ") is .Some(tk_p) && tk_p.style.weight == 0 && tk_p.style.ink == Ink.Quiet && tk_p.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "bold") is .Some(tk_b) && tk_b.style.weight == ui.FACE_MEDIUM && tk_b.style.ink == Ink.Quiet && tk_b.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "em") is .Some(tk_e) && tk_e.style.weight == WEIGHT_ITALIC && tk_e.style.ink == Ink.Quiet && tk_e.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "both") is .Some(tk_be) && tk_be.style.weight == WEIGHT_ITALIC_MEDIUM && tk_be.style.ink == Ink.Quiet && tk_be.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "UPPER") is .Some(tk_u) && tk_u.style.weight == ui.FACE_MEDIUM && tk_u.style.ink == Ink.Quiet && tk_u.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "bright") is .Some(tk_ub) && tk_ub.style.weight == ui.FACE_MEDIUM && tk_ub.style.ink == Ink.Title && tk_ub.style.state == State.Selected
+        assert sp_md_find_span(tasks, tkm.spans, "both2") is .Some(tk_ube) && tk_ube.style.weight == WEIGHT_ITALIC_MEDIUM && tk_ube.style.ink == Ink.Title && tk_ube.style.state == State.Selected
+        let tkvs = LauncherViewState.new()
+        sp_emit_rows(mut tkvs, tkp, tkm, tasks, 0, 0, .None, vt_full())
+        if vt_find_run(tkvs, " Ship ") is .Some(r_plain)
+            && vt_find_run(tkvs, "bold") is .Some(r_bold)
+            && vt_find_run(tkvs, "bright") is .Some(r_bright)
+        {
+            assert r_bold.face == ui.FACE_MEDIUM && r_bold.rgba == r_plain.rgba && r_bold.rgba != r_bright.rgba
+        } else { assert false }
+
         // Fenced code blocks suppress inner Markdown, keep empty rows shaded, and ignore mismatched closers.
         let fenced = "```blood\n# not heading\n**not bold**\n\n~~~\n```\n# real\n~~~\nunclosed"
         let (fp, fm) = sp_layout(fenced)
@@ -266,7 +293,7 @@ test "scratchpad markdown matches plain wrapping on plain text and aligns runs, 
         app_refresh_results(mut st, mut cvs, host)
         td_click(mut st, mut cvs, host, r.x + 184.0, r.y + 8.0, 0, 1_000_000_000)
         assert st.input.query_cursor == 19 && st.input.query_anchor == 19
-        assert sp_ime_cursor_rect(st.live.scratchpad, st.query, 19).x == r.x + 184.0
+        assert sp_ime_cursor_rect(st.live.scratchpad, st.query, 19, 19).x == r.x + 184.0
 
         // Double-click on the right half of "foo"'s final 'o' (144..152, click at 150) after a wide
         // mono span selects "foo" via `sp_pane_word_pos` instead of the following space.
@@ -350,8 +377,11 @@ test "scratchpad markdown preserves IME preedit, commit, and raw persistence (#1
             // Active IME preedit renders with styled selection and caret without mutating query, counts, or disk.
             app_scratchpad_ime(mut st, mut vs, host, false, "日本")
             assert st.query == base && st.live.scratchpad.marked == "日本"
+            assert sp_preedit_matches(st.live.scratchpad.preedit, st.query, st.input.query_cursor, st.input.query_anchor, "日本")
             assert st.live.scratchpad.pane.counts == before_counts
             assert std.sys.Fs.read_text(note_path)? == base
+            // IME cursor rect uses preview metrics (end of "日本" at 148 pt, not committed 116 pt).
+            assert sp_ime_cursor_rect(st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor).x == r.x + 148.0
 
             let pvs = LauncherViewState.new()
             render_scratchpad_view(mut pvs, st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor, false, "", vt_full())
@@ -363,12 +393,15 @@ test "scratchpad markdown preserves IME preedit, commit, and raw persistence (#1
                 assert car_r.x == snap_half_pt(r.x + 148.0) - 1.0
             } else { assert false }
 
-            // Commit writes exact raw Markdown bytes and moves the IME cursor rect to the styled end.
+            // Commit writes exact raw Markdown bytes, clears cached preedit, and keeps the IME rect at the styled end.
             app_scratchpad_ime(mut st, mut vs, host, true, "日本")
             let want = "# **hi**日本"
             assert st.query == want && st.live.scratchpad.marked == ""
+            assert st.live.scratchpad.preedit.pane.key_width < 0.0
+            assert st.live.scratchpad.preedit.pane.key_text == ""
+            assert st.live.scratchpad.preedit.key_query == "" && st.live.scratchpad.preedit.key_marked == ""
             assert std.sys.Fs.read_text(note_path)? == want
-            assert sp_ime_cursor_rect(st.live.scratchpad, st.query, st.input.query_cursor).x == r.x + 148.0
+            assert sp_ime_cursor_rect(st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor).x == r.x + 148.0
 
             // Undo restores exact raw Markdown before the IME commit.
             app_handle_key(mut st, mut vs, host, 'z', MOD_CMD, 1200)
@@ -378,7 +411,7 @@ test "scratchpad markdown preserves IME preedit, commit, and raw persistence (#1
     }
 }
 
-test "scratchpad markdown UI snapshot audits cleanly in dark and light themes and redacts live text (#1524)" {
+test "scratchpad markdown UI snapshot audits cleanly in dark and light themes and redacts cached live text (#1524)" {
     provide { std.sys.Host, AppTest } {
         let host = HostHandle { raw: 0 }
         let note = "# Release notes\n## Checklist\n- [x] Ship **bold** and *italic*\n- [ ] Check ~~old~~ `code` and [docs](https://example.org)\n1. Bare https://example.org/step\n> Quoted *note*\n---\n```blood\nlet x = 1\n\n```"
@@ -390,6 +423,8 @@ test "scratchpad markdown UI snapshot audits cleanly in dark and light themes an
             app_set_query_plain(mut st, note)
             st.input.query_anchor = 20
             st.input.query_cursor = 80
+            provide { TextMeasure.Proportional } { app_scratchpad_sync(mut st) }
+            assert sp_pane_matches(st.live.scratchpad.pane, note)
             let snap = snap_render(mut st, ViewMode.Scratchpad)
             assert ui_warnings_json(snap.audit_warnings) == "[]"
             if snap_find(snap, "scratchpad:editor") is .Some(ed) {
@@ -397,19 +432,58 @@ test "scratchpad markdown UI snapshot audits cleanly in dark and light themes an
                 assert ed.rect == sp_text_rect()
             } else { assert false }
 
-            // Also audit with active IME preedit.
-            st.live.scratchpad.marked = "かな"
+            // Also audit with cached active IME preedit replacing a selection.
+            provide { TextMeasure.Proportional } { app_scratchpad_ime(mut st, mut vs, host, false, "かな") }
+            assert sp_preedit_matches(st.live.scratchpad.preedit, st.query, 80, 20, "かな")
             let snap_ime = snap_render(mut st, ViewMode.Scratchpad)
             assert ui_warnings_json(snap_ime.audit_warnings) == "[]"
         }
 
-        let priv_st = test_launcher(ViewMode.Scratchpad, false)
-        priv_st.demo = false
-        priv_st.headless = true
-        priv_st.rt.allow_private = false
-        app_set_query_plain(mut priv_st, "# **secret** [link](https://example.org)")
-        let snap_priv = snap_render(mut priv_st, ViewMode.Scratchpad)
-        assert ui_warnings_json(snap_priv.audit_warnings) == "[]"
-        assert !std.text.contains(ui_snapshot_json(snap_priv), "secret")
+        // Redact both cached Markdown layout and cached IME preedit in headless and live (no-home) states.
+        for is_headless: bool in [true, false] {
+            let pvs = LauncherViewState.new()
+            let priv_st = test_launcher(ViewMode.Scratchpad, false)
+            priv_st.demo = false
+            priv_st.headless = is_headless
+            priv_st.home = ""
+            priv_st.rt.allow_private = false
+            let secret_note = "# **topsecret** [privlabel](https://secret.invalid/path)"
+            app_set_query_plain(mut priv_st, secret_note)
+            provide { TextMeasure.Proportional } { app_scratchpad_sync(mut priv_st) }
+            assert sp_pane_matches(priv_st.live.scratchpad.pane, secret_note)
+            assert priv_st.live.scratchpad.md.spans.len() > 1
+            let snap_cached = snap_render(mut priv_st, ViewMode.Scratchpad)
+            assert ui_warnings_json(snap_cached.audit_warnings) == "[]"
+            assert snap_cached.query == REDACTED_CLIP
+            if snap_find(snap_cached, "scratchpad:editor") is .Some(ed) {
+                assert ed.value == REDACTED_CLIP
+            } else { assert false }
+            let raw_cached = ui_snapshot_json(snap_cached)
+            for leak in ["topsecret", "privlabel", "secret.invalid"] {
+                assert !std.text.contains(raw_cached, leak)
+            }
+
+            provide { TextMeasure.Proportional } {
+                app_scratchpad_ime(mut priv_st, mut pvs, host, false, "drafttoken")
+            }
+            assert sp_preedit_matches(priv_st.live.scratchpad.preedit, secret_note, secret_note.len(), secret_note.len(), "drafttoken")
+            let snap_priv = snap_render(mut priv_st, ViewMode.Scratchpad)
+            assert ui_warnings_json(snap_priv.audit_warnings) == "[]"
+            assert snap_priv.query == REDACTED_CLIP
+            if snap_find(snap_priv, "scratchpad:editor") is .Some(ed) {
+                assert ed.value == REDACTED_CLIP
+            } else { assert false }
+            let raw = ui_snapshot_json(snap_priv)
+            for leak in ["topsecret", "privlabel", "secret.invalid", "drafttoken"] {
+                assert !std.text.contains(raw, leak)
+            }
+            app_scratchpad_leave(mut priv_st, host)
+            assert priv_st.live.scratchpad.marked == ""
+            assert priv_st.live.scratchpad.preedit.pane.key_width < 0.0
+            assert priv_st.live.scratchpad.preedit.pane.key_text == ""
+            assert priv_st.live.scratchpad.preedit.key_query == ""
+            assert priv_st.live.scratchpad.preedit.key_marked == ""
+            assert priv_st.live.scratchpad.preedit.md.spans.len() == 0
+        }
     }
 }
