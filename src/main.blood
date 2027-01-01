@@ -662,6 +662,9 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
     if st.mode is ViewMode.Scratchpad || st.live.scratchpad.dirty { app_scratchpad_leave(mut st, host) }
     app_scratchpad_float_shutdown(mut st)
+    if st.live.scratchpad.dirty && sp_recovery_copy(st) is .None {
+        host_log(mut st.logs, "switchblade: could not save Scratchpad recovery copy")
+    }
     app_plugin_hooks_close_all(mut st, host)
     app_gif_leave(mut st, host)
     if !st.storage.cleanup.moving { app_storage_stop(mut st, host) }
