@@ -85,7 +85,7 @@ priv fn app_fetch_github_repos(host: HostHandle, mut st: LauncherState, mut vs: 
     let done = std.sync.WaitFlag.new()
     let result = scope {
         let job = fork {
-            let repos = provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } { gh_fetch_repos(platform) }
+            let repos = provide { std.sys.SystemFs, std.sys.SystemProcess } { gh_fetch_repos(platform) }
             done.notify_all()
             repos
         }
