@@ -11,6 +11,7 @@ static NSPanel *g_ai_toast_panel;
 static NSTextField *g_ai_toast_label;
 static NSProgressIndicator *g_ai_toast_spinner;
 static uint64_t g_ai_toast_gen;
+static bool g_ai_toast_persistent;
 static pthread_mutex_t g_ai_pin_mu = PTHREAD_MUTEX_INITIALIZER;
 static pid_t g_ai_pin_pid;
 static uint64_t g_ai_pin_seq;
@@ -86,13 +87,19 @@ static void ai_toast_ensure(void) {
 }
 
 static void ai_toast_show_on_main(NSString *text, uint64_t ttl_ms) {
-    uint64_t gen = ++g_ai_toast_gen;
     if (text.length == 0) {
+        // Empty text only dismisses a persistent running HUD (ttl_ms == 0); leave a newer timed
+        // toast and its auto-hide timer untouched.
+        if (!g_ai_toast_persistent) return;
+        ++g_ai_toast_gen;
+        g_ai_toast_persistent = false;
         [g_ai_toast_spinner stopAnimation:nil];
         g_ai_toast_spinner.hidden = YES;
         [g_ai_toast_panel orderOut:nil];
         return;
     }
+    uint64_t gen = ++g_ai_toast_gen;
+    g_ai_toast_persistent = (ttl_ms == 0);
     ai_toast_ensure();
     BOOL spinning = (ttl_ms == 0);
     // Set alignment before sizeToFit: centered NSTextField cells measure 4 pt wider than
@@ -133,7 +140,10 @@ static void ai_toast_show_on_main(NSString *text, uint64_t ttl_ms) {
 
     if (ttl_ms > 0) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ttl_ms * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-            if (g_ai_toast_gen == gen) [g_ai_toast_panel orderOut:nil];
+            if (g_ai_toast_gen == gen) {
+                g_ai_toast_persistent = false;
+                [g_ai_toast_panel orderOut:nil];
+            }
         });
     }
 }
