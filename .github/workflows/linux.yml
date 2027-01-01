@@ -123,3 +123,8 @@ jobs:
           "$RUNNER_TEMP/switchblade" --demo --motion-trace
           "$RUNNER_TEMP/switchblade" --demo --headless-render "$RUNNER_TEMP/root.png"
           test -s "$RUNNER_TEMP/root.png"
+
+      - name: Build and exercise the web launcher
+        run: |
+          bash tools/web/build.sh
+          node tools/web/check.mjs
