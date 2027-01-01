@@ -80,7 +80,7 @@ test "System Monitor Cmd-O opens Processes with CPU and memory sort, filtering, 
             assert app_copy_shortcut_action(st, true) == Option<RowActionKind>.Some(RowActionKind.CopyPid)
             app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 160)
             assert st.overlay.actions.filtered[0].kind is RowActionKind.OpenPortUrl
-            assert actions_find_shortcut(st.overlay.actions, "↵") is .Some(RowAction { kind: RowActionKind.KillTerm, .. })
+            assert actions_find_shortcut(st.overlay.actions, "↵") is .Some(RowAction { kind: RowActionKind.OpenPortUrl, .. })
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 170)
             assert !st.overlay.actions.open && st.mode is ViewMode.Processes
             app_handle_text(mut st, mut vs, host, 'x', 180)
