@@ -333,6 +333,12 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
     } else {
         skip_suite(mut counts, "wgpu_mem_linux_test", wgpu_skip)
     }
+    if is_file("$LINUX_HOST_BUILD/wgpu-include/webgpu/wgpu.h") {
+        run_suite(cc, mut counts, "wgpu_present_linux_test",
+            ["-I$LINUX_HOST_BUILD/wgpu-include", "tests/wgpu_present_linux_test.c", "libs/gui2/linux/wgpu_linux_draw.c", "-lm"])?
+    } else {
+        skip_suite(mut counts, "wgpu_present_linux_test", "requires $LINUX_HOST_BUILD/wgpu-include/webgpu/wgpu.h")
+    }
     if env.has_wgpu {
         run_suite_parts(cc, mut counts, "frost_linux_test",
             ["tests/frost_linux_test.c", lib_gui.clone(), lib_wgpu.clone()], fl.all_wgpu_libs, ["-lpthread", "-ldl", "-lm"])?

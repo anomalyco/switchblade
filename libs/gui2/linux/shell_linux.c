@@ -422,7 +422,7 @@ uint64_t blood_ui_present_frame(
         strokes, stroke_count, images, image_count, clips, clip_count,
         s->png_path[0] != '\0'
     );
-    sb_sh_display_flush_present(s);
+    sb_sh_display_flush_present(s, gui2_linux_gpu_last_presented(s->gpu));
     return us;
 }
 

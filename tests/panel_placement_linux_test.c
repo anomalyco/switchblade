@@ -1316,7 +1316,8 @@ static void test_x11_drag_lifecycle(void) {
         assert(chmod(dir, 0500) == 0);
         def_before = g_xcb_default_pos_calls;
         assert(!sb_sh_display_reset_position(&s2));
-        assert(!s2.drag_active && g_xcb_grabs == g_xcb_ungrabs && g_xcb_wins_alive == 0u);
+        assert(!s2.drag_active && !s2.xcb_ptr_down && s2.xcb_press_time == XCB_CURRENT_TIME);
+        assert(g_xcb_grabs == g_xcb_ungrabs && g_xcb_wins_alive == 0u);
         assert(g_panel_x == 75 && g_panel_y == 140);
         assert(s2.saved_placement.valid && g_xcb_default_pos_calls == def_before);
         assert(access(path, F_OK) == 0);
@@ -1324,13 +1325,26 @@ static void test_x11_drag_lifecycle(void) {
         x11_release(&s2, 280, 200);
     }
 
-    // Reset clears saved file and restores default position immediately (USPosition cleared).
+    // Successful reset mid-drag clears xcb_ptr_down/press_time, ungrabs, destroys guides,
+    // refuses re-starting a drag without a fresh ButtonPress, clears saved file, and restores
+    // default position immediately (USPosition cleared).
+    x11_press(&s2, 200, 160);
+    assert(sb_sh_display_start_drag(&s2));
+    x11_move(&s2, 200 + 190, 160 + 40); // x = 75 + 190 = 265 (snapped on X -> guide alive)
+    assert(s2.drag_active && s2.drag_xcb_grabbed && s2.xcb_ptr_down && s2.xcb_press_time != XCB_CURRENT_TIME);
+    assert(g_xcb_wins_alive >= 1u);
     def_before = g_xcb_default_pos_calls;
     assert(sb_sh_display_reset_position(&s2));
+    assert(!s2.drag_active && !s2.drag_xcb_grabbed && !s2.xcb_ptr_down && s2.xcb_press_time == XCB_CURRENT_TIME);
+    assert(g_xcb_wins_alive == 0u && g_xcb_grabs == g_xcb_ungrabs);
     assert(!s2.saved_placement.valid && access(path, F_OK) != 0);
     assert(g_xcb_default_pos_calls == def_before + 1u);
     assert(g_panel_x == (1280 - 750) / 2 && g_panel_y == (720 - 56) / 3);
     assert(g_xcb_has_hints && (g_xcb_last_hints[0] & (1u << 0)) == 0u);
+    // Even while button 1 is still physically held, no new drag starts without a fresh press.
+    assert(g_ptr_held && !sb_sh_display_start_drag(&s2));
+    x11_release(&s2, 390, 200);
+    assert(!s2.saved_placement.valid && access(path, F_OK) != 0);
     assert(g_xcb_pending_cookies == 0u);
 
     sb_sh_display_cleanup(&s2);
@@ -1459,7 +1473,76 @@ static void test_x11_grab_and_events(void) {
     x11_release(&s, 210, 145);
     assert((int32_t)g_xcb_last_hints[1] == 110 && (int32_t)g_xcb_last_hints[2] == 105);
     assert(s.saved_placement.offset_x == 112.0 && s.saved_placement.top_inset == 125.0);
+    // Re-show while still reparented subtracts _NET_FRAME_EXTENTS for both ConfigureWindow and
+    // WM_NORMAL_HINTS so the client stays at (112, 125) instead of drifting to (114, 145).
+    s.visible = false;
+    sb_sh_display_hide(&s);
+    g_panel_cfg_x = 0; g_panel_cfg_y = 0; g_panel_x = 0; g_panel_y = 0;
+    g_xcb_has_hints = false;
+    assert(sb_sh_display_show(&s));
+    s.visible = true;
+    assert(g_panel_cfg_x == 110 && g_panel_cfg_y == 105 && g_panel_x == 112 && g_panel_y == 125);
+    assert(s.xcb_win_x == 112 && s.xcb_win_y == 125);
+    assert(g_xcb_has_hints && (g_xcb_last_hints[0] & (1u << 0)) != 0u);
+    assert((int32_t)g_xcb_last_hints[1] == 110 && (int32_t)g_xcb_last_hints[2] == 105);
+    // Re-show after WM withdraws (reparents back to root) and clears _NET_FRAME_EXTENTS keeps
+    // the snapshotted reparented extents so re-framing under NorthWestGravity does not drift.
+    s.visible = false;
+    sb_sh_display_hide(&s);
+    g_panel_parent = 0x100u;
     g_has_frame_extents = false;
+    g_panel_cfg_x = 0; g_panel_cfg_y = 0;
+    assert(sb_sh_display_show(&s));
+    assert(g_panel_cfg_x == 110 && g_panel_cfg_y == 105);
+    assert((int32_t)g_xcb_last_hints[1] == 110 && (int32_t)g_xcb_last_hints[2] == 105);
+    assert(s.xcb_win_x == 112 && s.xcb_win_y == 125);
+    // If a fresh shell loads saved placement (never dragged), gets framed with {4,4,24,4},
+    // hides (snapshots extents), and is withdrawn before re-show, re-show uses {4,24}.
+    {
+        LinuxShell sf;
+        init_x11_shell(&sf, path, 1.0f);
+        g_panel_parent = 0x250u;
+        g_has_frame_extents = true;
+        g_frame_extents[0] = 4u; g_frame_extents[1] = 4u; g_frame_extents[2] = 24u; g_frame_extents[3] = 4u;
+        sf.visible = false;
+        assert(sb_sh_display_show(&sf));
+        sf.visible = true;
+        assert(g_panel_cfg_x == 108 && g_panel_cfg_y == 101 && g_panel_x == 112 && g_panel_y == 125);
+        // Simulate WM changing extents to {6,6,28,6} while mapped, then hiding and withdrawing.
+        g_frame_extents[0] = 6u; g_frame_extents[2] = 28u;
+        sf.visible = false;
+        sb_sh_display_hide(&sf);
+        g_panel_parent = 0x100u;
+        g_has_frame_extents = false;
+        assert(sb_sh_display_show(&sf));
+        assert(g_panel_cfg_x == 106 && g_panel_cfg_y == 97);
+        assert((int32_t)g_xcb_last_hints[1] == 106 && (int32_t)g_xcb_last_hints[2] == 97);
+        // Once mapped directly under root (non-reparenting WM), cached extents are cleared.
+        sf.visible = true;
+        sb_sh_display_apply_size(&sf, true, false);
+        assert(g_panel_cfg_x == 112 && g_panel_cfg_y == 125 && !sf.xcb_was_reparented);
+        assert(sf.xcb_ext_left == 0 && sf.xcb_ext_top == 0);
+        // Non-reparenting WM never subtracts _NET_FRAME_EXTENTS (matches drag_start).
+        g_has_frame_extents = true;
+        sf.visible = false;
+        assert(sb_sh_display_show(&sf));
+        assert(g_panel_cfg_x == 112 && g_panel_cfg_y == 125);
+        // Default/no-saved re-show while reparented also subtracts _NET_FRAME_EXTENTS.
+        g_panel_parent = 0x250u;
+        g_frame_extents[0] = 2u; g_frame_extents[2] = 20u;
+        sf.saved_placement = (SbLinSavedPlacement){ 0 };
+        sf.placement_loaded = true;
+        sf.visible = true;
+        assert(sb_sh_display_show(&sf));
+        int32_t def_x = (1440 - 750) / 2, def_y = (900 - 56) / 3;
+        assert(g_panel_cfg_x == def_x - 2 && g_panel_cfg_y == def_y - 20);
+        assert(g_panel_x == def_x && g_panel_y == def_y);
+        sb_sh_display_cleanup(&sf);
+        assert(!sf.xcb_was_reparented && sf.xcb_ext_left == 0 && sf.xcb_ext_top == 0);
+    }
+    g_panel_parent = 0x250u;
+    g_has_frame_extents = false;
+    s.visible = true;
 
     // INT16 clamping on ConfigureWindow when dragging near INT16_MAX.
     g_mons[0] = (OsLinMonitor){ 32000, 0, 2000, 900, 0, 0, true };
@@ -1702,7 +1785,7 @@ static void wl_create_and_map_single(LinuxShell *s, uint32_t out_w, uint32_t out
     sb_sh_wl_initial_commit(s);
     wl_send_layer_cfg(s->wl_backdrops[0].layer, 1u, out_w, out_h);
     wl_send_layer_cfg(s->wl_layer_surf, 2u, (uint32_t)lw, (uint32_t)lh);
-    sb_sh_display_flush_present(s);
+    sb_sh_display_flush_present(s, true);
     const struct wl_surface_listener *sl = wl_as(s->wl_surf)->listener;
     if (s->wl_outputs[0].proxy) sl->enter(s, s->wl_surf, s->wl_outputs[0].proxy);
 }
@@ -1757,8 +1840,12 @@ static void test_wayland_layer_shell_placement(void) {
     assert(psurf->commits == 1u && !s.wl_has_buffer);
     // Centered origin on 1920x1080: ((1920-750)/2 = 585, (1080-56)/2 = 512).
     assert(s.wl_layer_place.origin_x == 585.0 && s.wl_layer_place.origin_y == 512.0);
+    // Failed present (e.g. Outdated/Lost) must NOT mark buffer attached or clear deferred resize.
+    assert(s.wl_resize_deferred);
+    sb_sh_display_flush_present(&s, false);
+    assert(!s.wl_has_buffer && s.wl_resize_deferred && psurf->commits == 1u);
     // Present frame 0 (marks buffer attached and clears deferred resize from preferred_scale).
-    sb_sh_display_flush_present(&s);
+    sb_sh_display_flush_present(&s, true);
     assert(s.wl_has_buffer && !s.wl_resize_deferred);
 
     // Live drag via zwp_relative_pointer_v1 to (1000, 100): delta (+415, -412).
@@ -1860,7 +1947,7 @@ static void test_wayland_layer_shell_placement(void) {
     assert(s.wl_active_output_name == 0u && pls->anchor == 0u);
     assert(sb_sh_wl_active_output_proxy(&s) == NULL);
     wl_send_layer_cfg(s.wl_layer_surf, 9u, 750u, 56u);
-    sb_sh_display_flush_present(&s);
+    sb_sh_display_flush_present(&s, true);
     // Refuses drag until wl_surface.enter disambiguates the 2 outputs.
     ptr_l.enter(&s, NULL, 24u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
     ptr_l.button(&s, NULL, 25u, 14u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
@@ -2185,14 +2272,20 @@ static void test_wayland_commit_guards_and_release_cancel(void) {
     assert(!sb_sh_display_start_drag(&s));
     ptr_l.button(&s, NULL, 3u, 2u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
 
+    // Failed frame 0 present (Outdated/Lost/WGPUStatus_Error) keeps commit guard & uncommitted state.
+    sb_sh_display_flush_present(&s, false);
+    assert(!s.wl_has_buffer && s.wl_place_uncommitted && !sb_sh_wl_can_commit(&s) && psurf->commits == 1u);
+    ptr_l.button(&s, NULL, 3u, 2u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(!sb_sh_display_start_drag(&s));
+    ptr_l.button(&s, NULL, 3u, 2u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
     // Frame 0 present unlocks commits and clears wl_place_uncommitted.
-    sb_sh_display_flush_present(&s);
+    sb_sh_display_flush_present(&s, true);
     assert(s.wl_has_buffer && !s.wl_place_uncommitted);
     sb_sh_wl_layer_apply_saved(&s, true);
     assert(pls->margin_left == 1010 && psurf->commits == 2u);
 
     // 2. During deferred resize: layer_cfg, reclamp, and live drag motion emit zero commits;
-    //    queued motion flushes once sb_sh_display_flush_present completes.
+    //    queued motion flushes only once a successful sb_sh_display_flush_present completes.
     ptr_l.button(&s, NULL, 4u, 3u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
     assert(sb_sh_display_start_drag(&s));
     wl_fire_rel_sync(&s);
@@ -2204,7 +2297,11 @@ static void test_wayland_commit_guards_and_release_cancel(void) {
     assert(s.wl_drag_has_queued && pls->margin_left == 1010 && psurf->commits == c_def);
     wl_send_layer_cfg(s.wl_layer_surf, 4u, 750u, 200u);
     assert(psurf->commits == c_def); // ack_configure waits for present
-    sb_sh_display_flush_present(&s);
+    // Failed present during deferred resize must NOT clear wl_resize_deferred or flush queued drag.
+    sb_sh_display_flush_present(&s, false);
+    assert(s.wl_has_buffer && s.wl_resize_deferred && s.wl_drag_has_queued);
+    assert(s.wl_drag_sync == NULL && pls->margin_left == 1010 && psurf->commits == c_def);
+    sb_sh_display_flush_present(&s, true);
     assert(!s.wl_resize_deferred && !s.wl_drag_has_queued);
     assert(pls->margin_left == 900 && pls->margin_top == 150 && psurf->commits == c_def + 1u);
     assert(s.wl_drag_sync != NULL);
@@ -2262,8 +2359,35 @@ static void test_wayland_commit_guards_and_release_cancel(void) {
     ptr_l.button(&s, NULL, 11u, 10u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
     assert(!s.drag_active && pls->margin_left == 750 && s.wl_place_uncommitted && psurf->commits == c_def);
     assert(s.saved_placement.offset_x == 750.0);
-    sb_sh_display_flush_present(&s);
+    // Failed present leaves both wl_place_uncommitted and wl_resize_deferred intact.
+    sb_sh_display_flush_present(&s, false);
+    assert(s.wl_place_uncommitted && s.wl_resize_deferred && psurf->commits == c_def);
+    sb_sh_display_flush_present(&s, true);
     assert(!s.wl_place_uncommitted && !s.wl_resize_deferred);
+
+    // 7b. Failed present with mid-drag reclamped (uncommitted) placement during deferred resize
+    //     must not clear wl_place_uncommitted/wl_resize_deferred or arm wl_drag_sync.
+    ptr_l.button(&s, NULL, 11u, 10u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, 260.0, 0.0); // 750 -> 1010 (activates wl_drag_use_rel)
+    wl_fire_sync(&s);
+    assert(s.wl_drag_use_rel && s.wl_drag_sync == NULL && pls->margin_left == 1010);
+    s.h_pt = 120u;
+    sb_sh_display_apply_size(&s, false, true);
+    c_def = psurf->commits;
+    wl_send_layer_cfg(s.wl_layer_surf, 6u, 1200u, 120u); // reclamps 1010 -> 720, staged only
+    assert(s.wl_place_uncommitted && s.wl_resize_deferred && s.wl_drag_sync == NULL && psurf->commits == c_def);
+    sb_sh_display_flush_present(&s, false);
+    assert(s.wl_place_uncommitted && s.wl_resize_deferred && s.wl_drag_sync == NULL && psurf->commits == c_def);
+    sb_sh_display_flush_present(&s, true);
+    assert(!s.wl_place_uncommitted && !s.wl_resize_deferred && s.wl_drag_sync != NULL);
+    wl_fire_sync(&s);
+    kbd_l.key(&s, NULL, 11u, 10u, KEY_ESC, WL_KEYBOARD_KEY_STATE_PRESSED);
+    ptr_l.button(&s, NULL, 11u, 10u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    s.h_pt = 56u;
+    sb_sh_display_apply_size(&s, false, false);
+    assert(pls->margin_left == 750 && s.saved_placement.offset_x == 750.0);
 
     // 8. Hide while wl_rel_sync is in flight (and s.visible still true): no stray commit, zero leaks.
     ptr_l.button(&s, NULL, 12u, 11u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
@@ -2327,7 +2451,7 @@ static void test_wayland_output_scale_and_onboarding(void) {
     wl_send_layer_cfg(s.wl_backdrops[0].layer, 2u, 1920u, 1080u);
     wl_send_layer_cfg(s.wl_backdrops[2].layer, 3u, 1600u, 900u);
     wl_send_layer_cfg(s.wl_layer_surf, 4u, 750u, 56u);
-    sb_sh_display_flush_present(&s);
+    sb_sh_display_flush_present(&s, true);
 
     ptr_l.enter(&s, NULL, 1u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
     ptr_l.button(&s, NULL, 2u, 1u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
@@ -2357,7 +2481,7 @@ static void test_wayland_output_scale_and_onboarding(void) {
     fl->preferred_scale(&s, s.wl_frac_scale, 180u); // 1.5x -> deferred resize, no extra commit!
     assert(!s.drag_active && pls->anchor == 0u && s.wl_resize_deferred && psurf->commits == c_sc);
     assert(!s.saved_placement.valid);
-    sb_sh_display_flush_present(&s);
+    sb_sh_display_flush_present(&s, true);
     ptr_l.button(&s, NULL, 5u, 4u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
 
     // preferred_scale with gpu == NULL still cancels and restores immediately.
@@ -2390,19 +2514,51 @@ static void test_wayland_output_scale_and_onboarding(void) {
     assert(!s.drag_active && pls->anchor == 0u);
     ptr_l.button(&s, NULL, 11u, 10u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
 
-    // 3. wl_surface.leave tracks entered outputs and cancels only when leaving the active output.
+    // 3. wl_surface.enter/leave tracks entered outputs: a second enter while overhanging
+    //    another output (idle or mid-drag) does NOT switch the active hosting output or
+    //    cancel the drag; leaving the active output hands off (if another stays entered)
+    //    or clears to 0u, cancelling the drag.
     sb_sh_wl_output_add(&s, s.wl_reg, 40u, 3u);
     const struct wl_output_listener *ol40 = wl_as(s.wl_outputs[0].proxy)->listener;
     ol40->mode(&s, s.wl_outputs[0].proxy, WL_OUTPUT_MODE_CURRENT, 1280, 720, 60000);
     ol40->done(&s, s.wl_outputs[0].proxy);
-    sl->enter(&s, s.wl_surf, s.wl_outputs[0].proxy); // 40
-    sl->enter(&s, s.wl_surf, s.wl_outputs[1].proxy); // 20 (now active)
+    sl->enter(&s, s.wl_surf, s.wl_outputs[1].proxy); // 20 (active hosting output)
     assert(s.wl_active_output_name == 20u);
+    // Second enter while idle keeps 20 active while recording 40 as entered.
+    sl->enter(&s, s.wl_surf, s.wl_outputs[0].proxy); // 40 (overhang)
+    assert(s.wl_active_output_name == 20u && (s.wl_entered_outputs_mask & 3u) == 3u);
+    sl->leave(&s, s.wl_surf, s.wl_outputs[0].proxy); // 40
+    assert(s.wl_active_output_name == 20u && (s.wl_entered_outputs_mask & 3u) == 2u);
+    // Mid-drag overhang onto output 40 must NOT switch active output, cancel drag, or commit.
     ptr_l.button(&s, NULL, 12u, 11u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
     assert(sb_sh_display_start_drag(&s));
-    sl->leave(&s, s.wl_surf, s.wl_outputs[0].proxy); // non-active 40
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, 585.0, 0.0); // 585 + 585 = 1170 (right edge of 1920x1080)
+    assert(s.drag_active && pls->margin_left == 1170);
+    wl_fire_sync(&s);
+    uint32_t c_ov = psurf->commits;
+    sl->enter(&s, s.wl_surf, s.wl_outputs[0].proxy); // 40 entered while still on 20
     assert(s.drag_active && s.wl_active_output_name == 20u);
-    sl->leave(&s, s.wl_surf, s.wl_outputs[1].proxy); // active 20 -> 0u, cancels drag
+    assert((s.wl_entered_outputs_mask & 3u) == 3u);
+    assert(pls->margin_left == 1170 && psurf->commits == c_ov);
+    assert(sb_sh_wl_active_output_rect(&s).w == 1920.0);
+    // Further drag motion still uses output 20 (1920x1080), not output 40 (1280x720).
+    wl_send_rel_motion(&s, -100.0, 0.0);
+    assert(s.drag_active && pls->margin_left == 1070 && s.wl_active_output_name == 20u);
+    wl_fire_sync(&s);
+    // Leaving non-active 40 keeps drag active on 20.
+    sl->leave(&s, s.wl_surf, s.wl_outputs[0].proxy);
+    assert(s.drag_active && s.wl_active_output_name == 20u);
+    // Re-enter 40 then leave active 20 -> hands off to 40 and cancels drag, restoring default.
+    sl->enter(&s, s.wl_surf, s.wl_outputs[0].proxy);
+    assert(s.drag_active && s.wl_active_output_name == 20u);
+    sl->leave(&s, s.wl_surf, s.wl_outputs[1].proxy);
+    assert(!s.drag_active && s.wl_active_output_name == 40u && pls->anchor == 0u);
+    ptr_l.button(&s, NULL, 13u, 12u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    // Leaving the sole remaining active output 40 mid-drag clears to 0u and cancels drag.
+    ptr_l.button(&s, NULL, 13u, 12u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    sl->leave(&s, s.wl_surf, s.wl_outputs[0].proxy);
     assert(!s.drag_active && s.wl_active_output_name == 0u);
     ptr_l.button(&s, NULL, 13u, 12u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
     sb_sh_wl_output_remove(&s, 40u);
@@ -2437,7 +2593,7 @@ static void test_wayland_output_scale_and_onboarding(void) {
     pls = wl_as(s.wl_layer_surf);
     wl_send_layer_cfg(s.wl_backdrops[1].layer, 6u, 1920u, 1080u);
     wl_send_layer_cfg(s.wl_layer_surf, 7u, 750u, 56u);
-    sb_sh_display_flush_present(&s);
+    sb_sh_display_flush_present(&s, true);
     assert(pls->anchor == 0u && !s.wl_place_ephemeral);
 
     // 5. Exact pre-drag restore on Escape for compact panel at y=700 (below free_y = 1080-460 = 620).

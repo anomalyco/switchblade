@@ -52,6 +52,17 @@ static inline uint32_t sb_sh_wl_pick_entered_output(const LinuxShell *s) {
     return 0u;
 }
 
+static inline bool sb_sh_wl_output_is_entered(const LinuxShell *s, uint32_t name) {
+    if (!s || name == 0u) return false;
+    for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
+        if ((s->wl_entered_outputs_mask & (1u << i)) &&
+            s->wl_outputs[i].proxy && s->wl_outputs[i].name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static inline bool sb_sh_wl_is_active_output(const LinuxShell *s, bool has_output, uint32_t name) {
     if (!s) return false;
     if (s->wl_active_output_name != 0u) {
@@ -567,9 +578,12 @@ static inline bool sb_sh_wl_drag_finish_layer(
     return moved;
 }
 
-static inline void sb_sh_wl_on_present(LinuxShell *s) {
+// Marks the panel surface as holding a buffer and clears deferred resize/placement
+// state only when the swapchain actually presented a frame (never on Outdated/Lost/
+// Timeout/Error/Occluded or a failed wgpuSurfacePresent).
+static inline void sb_sh_wl_on_present(LinuxShell *s, bool presented) {
     if (!s) return;
-    if (s->visible && s->wl_surf && s->configured) {
+    if (presented && !s->closed && s->visible && s->wl_surf && s->configured) {
         bool had_uncommitted = s->wl_place_uncommitted;
         s->wl_has_buffer = true;
         s->wl_resize_deferred = false;
@@ -659,6 +673,12 @@ static inline void sb_sh_wl_surf_enter(void *d, struct wl_surface *sf, struct wl
         if (s->wl_outputs[i].proxy == out) {
             s->wl_entered_outputs_mask |= (1u << i);
             uint32_t prev = s->wl_active_output_name;
+            // A layer surface stays anchored to its hosting output while overhanging a
+            // neighbor (e.g. during or right after a drag); keep the active output while
+            // it remains entered and let wl_surface.leave / output removal hand off.
+            if (prev != 0u && prev != s->wl_outputs[i].name && sb_sh_wl_output_is_entered(s, prev)) {
+                return;
+            }
             bool same_only = (prev == 0u && sb_sh_wl_output_count(s, NULL) == 1u);
             s->wl_active_output_name = s->wl_outputs[i].name;
             if (prev != s->wl_active_output_name && !same_only) {

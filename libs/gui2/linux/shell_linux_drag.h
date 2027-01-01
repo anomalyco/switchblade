@@ -21,10 +21,17 @@ static inline void sb_sh_placement_save(
 }
 
 static inline void sb_sh_drag_teardown(LinuxShell *s) {
+    bool was_xcb_drag = (s->drag_active || s->drag_xcb_grabbed) && s->kind == GUI2_LINUX_SURFACE_XCB;
     s->drag_active = false;
     s->drag_xcb_frame = XCB_NONE;
     s->drag_xcb_ext_left = 0;
     s->drag_xcb_ext_top = 0;
+    if (was_xcb_drag) {
+        // Dropping the active pointer grab can swallow a release outside xcb_win, so
+        // require a fresh ButtonPress after cancel, finish, or mid-drag reset.
+        s->xcb_ptr_down = false;
+        s->xcb_press_time = XCB_CURRENT_TIME;
+    }
     bool ungrabbed = false;
     if (s->drag_xcb_grabbed && s->xcb_conn) {
         xcb_ungrab_pointer(s->xcb_conn, XCB_CURRENT_TIME);
@@ -46,6 +53,9 @@ static inline void sb_sh_xcb_drag_cleanup(LinuxShell *s) {
     s->drag_xcb_frame = XCB_NONE;
     s->drag_xcb_ext_left = 0;
     s->drag_xcb_ext_top = 0;
+    s->xcb_ext_left = 0;
+    s->xcb_ext_top = 0;
+    s->xcb_was_reparented = false;
     s->xcb_ptr_down = false;
     s->xcb_press_time = XCB_CURRENT_TIME;
     sb_sh_xcb_guides_destroy(s);
@@ -63,10 +73,6 @@ static inline void sb_sh_drag_cancel(LinuxShell *s) {
     bool restore_x11 = was_active && was_moved && s->kind == GUI2_LINUX_SURFACE_XCB &&
                        s->xcb_conn && s->xcb_win && s->visible;
     sb_sh_drag_teardown(s);
-    if (was_active && s->kind == GUI2_LINUX_SURFACE_XCB) {
-        s->xcb_ptr_down = false;
-        s->xcb_press_time = XCB_CURRENT_TIME;
-    }
     if (restore_x11) {
         double base = s->base_scale > 0.0f ? (double)s->base_scale : 1.0;
         sb_sh_xcb_move_panel(s, sb_sh_round_px(start_f.x * base),
@@ -151,17 +157,15 @@ static inline bool sb_sh_xcb_drag_start(LinuxShell *s) {
         else if (parent != XCB_NONE) frame = sb_sh_xcb_top_frame(c, s->xcb_root, parent);
     }
     int32_t ext_left = 0, ext_top = 0;
-    if (frame != XCB_NONE && frame != s->xcb_win && next == 4u &&
-        ext[0] <= SB_X11_MAX_FRAME_EXTENT_PX && ext[2] <= SB_X11_MAX_FRAME_EXTENT_PX) {
-        ext_left = (int32_t)ext[0];
-        ext_top = (int32_t)ext[2];
-    }
+    sb_sh_xcb_update_frame_extents(
+        s, frame != XCB_NONE && frame != s->xcb_win, frame != XCB_NONE,
+        ext, next, &ext_left, &ext_top);
 
     sb_sh_xcb_shape_probe(s);
 
     OsLinMonitor mons[16];
     SbLinRect scr_px[16], wrk_px[16];
-    uint32_t nmon = sb_sh_xcb_query_screens_px(s, 0, 0, mons, scr_px, wrk_px, 16u);
+    uint32_t nmon = sb_sh_xcb_query_screens_px(s, 0, 0, mons, scr_px, wrk_px, 16u, NULL, NULL);
     double base = s->base_scale > 0.0f ? (double)s->base_scale : 1.0;
     double inv = 1.0 / base;
     s->drag_nscreens = nmon;

@@ -253,6 +253,8 @@ typedef struct LinuxShell {
     xcb_window_t      xcb_root;
     xcb_window_t      xcb_win;
     int32_t           xcb_win_x, xcb_win_y;
+    int32_t           xcb_ext_left, xcb_ext_top;
+    bool              xcb_was_reparented;
     int32_t           xcb_press_root_x, xcb_press_root_y;
     xcb_timestamp_t   xcb_press_time;
     bool              xcb_ptr_down;
@@ -400,7 +402,7 @@ bool sb_sh_display_start_drag(LinuxShell *s);
 void sb_sh_display_cancel_drag(LinuxShell *s);
 bool sb_sh_display_reset_position(LinuxShell *s);
 void sb_sh_display_ime_cursor(LinuxShell *s);
-void sb_sh_display_flush_present(LinuxShell *s);
+void sb_sh_display_flush_present(LinuxShell *s, bool presented);
 void sb_sh_display_pump(LinuxShell *s);
 int  sb_sh_display_fd(LinuxShell *s);
 bool sb_sh_wayland_prepare_read(LinuxShell *s);

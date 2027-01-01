@@ -401,10 +401,13 @@ static void xcb_recenter_window(LinuxShell *s) {
     uint16_t pw = (uint16_t)lroundf((float)s->w_pt * s->scale);
     uint16_t ph = (uint16_t)lroundf((float)s->h_pt * s->scale);
     int16_t cx = 0, cy = 0;
-    bool user_pos = sb_sh_xcb_resolve_panel_pos(s, pw, ph, 0, 0, &cx, &cy);
-    s->xcb_win_x = cx; s->xcb_win_y = cy;
-    if (pw >= 16u && ph >= 16u) sb_sh_xcb_set_normal_hints_ex(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true, user_pos);
-    uint32_t pos[2] = { (uint32_t)(int32_t)cx, (uint32_t)(int32_t)cy };
+    int32_t ext_left = 0, ext_top = 0;
+    bool user_pos = sb_sh_xcb_resolve_panel_pos(s, pw, ph, 0, 0, &cx, &cy, &ext_left, &ext_top);
+    int16_t fx = sb_sh_clamp_i16((int32_t)cx - ext_left);
+    int16_t fy = sb_sh_clamp_i16((int32_t)cy - ext_top);
+    s->xcb_win_x = (int32_t)fx + ext_left; s->xcb_win_y = (int32_t)fy + ext_top;
+    if (pw >= 16u && ph >= 16u) sb_sh_xcb_set_normal_hints_ex(s->xcb_conn, s->xcb_win, fx, fy, pw, ph, true, user_pos);
+    uint32_t pos[2] = { (uint32_t)(int32_t)fx, (uint32_t)(int32_t)fy };
     xcb_configure_window(s->xcb_conn, s->xcb_win, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, pos);
 }
 
@@ -452,7 +455,7 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     uint16_t pw = (uint16_t)roundf((float)s->w_pt * s->scale);
     uint16_t ph = (uint16_t)roundf((float)s->h_pt * s->scale);
     int16_t cx = 0, cy = 0;
-    bool user_pos = sb_sh_xcb_resolve_panel_pos(s, pw, ph, scr->width_in_pixels, scr->height_in_pixels, &cx, &cy);
+    bool user_pos = sb_sh_xcb_resolve_panel_pos(s, pw, ph, scr->width_in_pixels, scr->height_in_pixels, &cx, &cy, NULL, NULL);
     s->xcb_win_x = cx; s->xcb_win_y = cy;
 
     // Prefer 32-bit ARGB TrueColor visual for true transparent rounded squircle corners on X11 compositors
@@ -650,6 +653,7 @@ void sb_sh_display_hide(LinuxShell *s) {
         wayland_destroy_window(s);
     } else if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn) {
         sb_sh_xcb_repeat_reset(&s->xcb_rep);
+        sb_sh_xcb_snapshot_frame_extents(s);
         xcb_unmap_window(s->xcb_conn, s->xcb_win);
         xcb_flush(s->xcb_conn);
         if (s->gpu) gui2_linux_gpu_release_hidden(s->gpu);
@@ -710,8 +714,8 @@ void sb_sh_display_apply_scale(LinuxShell *s) {
 }
 void sb_sh_display_ime_cursor(LinuxShell *s) { sb_sh_wl_ime_sync_cursor(s); }
 
-void sb_sh_display_flush_present(LinuxShell *s) {
-    if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) sb_sh_wl_on_present(s);
+void sb_sh_display_flush_present(LinuxShell *s, bool presented) {
+    if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) sb_sh_wl_on_present(s, presented);
 }
 
 void sb_sh_display_pump(LinuxShell *s) {

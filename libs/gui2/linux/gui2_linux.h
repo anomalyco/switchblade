@@ -183,6 +183,10 @@ uint64_t      gui2_linux_gpu_render(
     const ClipRect *clips, uint64_t clip_count,
     bool preview_backdrop
 );
+// True iff the most recent gui2_linux_gpu_render call presented a swapchain texture
+// with WGPUStatus_Success (false on early failure, headless/no surface, Outdated/Lost/
+// Timeout/Error/Occluded, or WGPUStatus_Error).
+bool          gui2_linux_gpu_last_presented(const Gui2LinuxGpu *g);
 uint32_t      gui2_linux_gpu_upload_image(Gui2LinuxGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
 void          gui2_linux_gpu_release_image(Gui2LinuxGpu *g, uint32_t image);
 void          gui2_linux_gpu_thumbs_sync(Gui2LinuxGpu *g);

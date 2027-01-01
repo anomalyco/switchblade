@@ -153,14 +153,102 @@ static inline uint32_t sb_sh_xcb_collect_struts(
     return nstruts;
 }
 
+static inline bool sb_sh_xcb_parse_frame_extents(
+    const uint32_t *ext, uint32_t next, int32_t *out_left, int32_t *out_top
+) {
+    if (next == 4u && ext &&
+        ext[0] <= SB_X11_MAX_FRAME_EXTENT_PX && ext[2] <= SB_X11_MAX_FRAME_EXTENT_PX) {
+        *out_left = (int32_t)ext[0];
+        *out_top = (int32_t)ext[2];
+        return true;
+    }
+    *out_left = 0;
+    *out_top = 0;
+    return false;
+}
+
+// Update cached reparented _NET_FRAME_EXTENTS and return the (left, top) offset to
+// subtract from a desired client origin under ICCCM NorthWestGravity. While withdrawn
+// (!mapped), reparenting WMs reparent the client back to root and may delete
+// _NET_FRAME_EXTENTS before re-framing on MapRequest, so retain the last reparented
+// extents unless the property is still set with valid values.
+static inline void sb_sh_xcb_update_frame_extents(
+    LinuxShell *s, bool reparented, bool mapped,
+    const uint32_t *ext, uint32_t next,
+    int32_t *out_left, int32_t *out_top
+) {
+    int32_t el = 0, et = 0;
+    bool has_ext = sb_sh_xcb_parse_frame_extents(ext, next, &el, &et);
+    if (reparented) {
+        s->xcb_was_reparented = true;
+        s->xcb_ext_left = el;
+        s->xcb_ext_top = et;
+    } else if (mapped) {
+        s->xcb_was_reparented = false;
+        s->xcb_ext_left = 0;
+        s->xcb_ext_top = 0;
+        el = 0;
+        et = 0;
+    } else if (s->xcb_was_reparented) {
+        if (has_ext) {
+            s->xcb_ext_left = el;
+            s->xcb_ext_top = et;
+        } else {
+            el = s->xcb_ext_left;
+            et = s->xcb_ext_top;
+        }
+    } else {
+        el = 0;
+        et = 0;
+    }
+    if (out_left) *out_left = el;
+    if (out_top) *out_top = et;
+}
+
+static inline void sb_sh_xcb_query_frame_extents(
+    LinuxShell *s, bool mapped, int32_t *out_left, int32_t *out_top
+) {
+    if (out_left) *out_left = 0;
+    if (out_top) *out_top = 0;
+    if (!s || !s->xcb_conn || s->xcb_root == XCB_NONE || s->xcb_win == XCB_NONE) return;
+    sb_sh_xcb_ensure_place_atoms(s);
+    xcb_atom_t fe = s->xcb_place_atoms.frame_extents;
+    if (fe == XCB_ATOM_NONE) return;
+    xcb_connection_t *c = s->xcb_conn;
+    xcb_get_property_cookie_t ext_ck =
+        xcb_get_property(c, 0, s->xcb_win, fe, XCB_GET_PROPERTY_TYPE_ANY, 0, 4u);
+    xcb_query_tree_cookie_t qt_ck = xcb_query_tree(c, s->xcb_win);
+    uint32_t ext[4] = { 0 };
+    uint32_t next = sb_sh_xcb_prop32_reply(c, ext_ck, ext, 4u);
+    xcb_query_tree_reply_t *qt = xcb_query_tree_reply(c, qt_ck, NULL);
+    bool reparented = (qt && qt->root == s->xcb_root &&
+                       qt->parent != XCB_NONE && qt->parent != s->xcb_root);
+    bool know_mapped = mapped && (qt != NULL);
+    free(qt);
+    sb_sh_xcb_update_frame_extents(s, reparented, know_mapped, ext, next, out_left, out_top);
+}
+
+// Snapshot reparented _NET_FRAME_EXTENTS right before unmapping (without interning
+// atoms if placement has never been probed) so re-show after a WM withdraws and
+// un-reparents the window preserves the same client origin.
+static inline void sb_sh_xcb_snapshot_frame_extents(LinuxShell *s) {
+    if (!s || !s->xcb_place_atoms.probed || s->xcb_place_atoms.frame_extents == XCB_ATOM_NONE) return;
+    sb_sh_xcb_query_frame_extents(s, false, NULL, NULL);
+}
+
 // Query X11 monitors (RandR 1.5, falling back to the root rect) and per-monitor usable
 // work areas (EWMH _NET_WM_STRUT_PARTIAL / _NET_WM_STRUT on multi-monitor with
 // _NET_CLIENT_LIST_STACKING fallback, else _NET_WORKAREA intersected with the monitor)
-// in physical root pixels using cached atoms and pipelined XCB requests.
+// in physical root pixels using cached atoms and pipelined XCB requests. When
+// out_ext_left/out_ext_top are non-NULL, also pipelines _NET_FRAME_EXTENTS and
+// QueryTree for s->xcb_win in the same root-property batch (zero extra roundtrips).
 static inline uint32_t sb_sh_xcb_query_screens_px(
     LinuxShell *s, int32_t root_w, int32_t root_h,
-    OsLinMonitor *mons, SbLinRect *screens_px, SbLinRect *works_px, uint32_t cap
+    OsLinMonitor *mons, SbLinRect *screens_px, SbLinRect *works_px, uint32_t cap,
+    int32_t *out_ext_left, int32_t *out_ext_top
 ) {
+    if (out_ext_left) *out_ext_left = 0;
+    if (out_ext_top) *out_ext_top = 0;
     if (!s || !s->xcb_conn || s->xcb_root == XCB_NONE || cap == 0u) return 0u;
     xcb_connection_t *c = s->xcb_conn;
     xcb_window_t root = s->xcb_root;
@@ -174,13 +262,19 @@ static inline uint32_t sb_sh_xcb_query_screens_px(
     bool want_wa = (a->workarea != XCB_ATOM_NONE);
     bool want_cl = (nmon > 1u && a->client_list != XCB_ATOM_NONE);
     bool want_cls = (nmon > 1u && a->client_list_stacking != XCB_ATOM_NONE);
+    bool want_ext = ((out_ext_left || out_ext_top) && s->xcb_win != XCB_NONE && a->frame_extents != XCB_ATOM_NONE);
     xcb_get_geometry_cookie_t geom_ck = { 0 };
-    xcb_get_property_cookie_t desk_ck = { 0 }, wa_ck = { 0 }, cl_ck = { 0 }, cls_ck = { 0 };
+    xcb_get_property_cookie_t desk_ck = { 0 }, wa_ck = { 0 }, cl_ck = { 0 }, cls_ck = { 0 }, ext_ck = { 0 };
+    xcb_query_tree_cookie_t qt_ck = { 0 };
     if (want_geom) geom_ck = xcb_get_geometry(c, root);
     if (want_desk) desk_ck = xcb_get_property(c, 0, root, a->cur_desktop, XCB_GET_PROPERTY_TYPE_ANY, 0, 1u);
     if (want_wa)   wa_ck   = xcb_get_property(c, 0, root, a->workarea, XCB_GET_PROPERTY_TYPE_ANY, 0, 4u * 32u);
     if (want_cl)   cl_ck   = xcb_get_property(c, 0, root, a->client_list, XCB_GET_PROPERTY_TYPE_ANY, 0, SB_X11_MAX_CLIENTS);
     if (want_cls)  cls_ck  = xcb_get_property(c, 0, root, a->client_list_stacking, XCB_GET_PROPERTY_TYPE_ANY, 0, SB_X11_MAX_CLIENTS);
+    if (want_ext) {
+        ext_ck = xcb_get_property(c, 0, s->xcb_win, a->frame_extents, XCB_GET_PROPERTY_TYPE_ANY, 0, 4u);
+        qt_ck = xcb_query_tree(c, s->xcb_win);
+    }
 
     // Drain every issued cookie before any early return so libxcb retains no replies.
     if (want_geom) {
@@ -194,6 +288,15 @@ static inline uint32_t sb_sh_xcb_query_screens_px(
     uint32_t clist[SB_X11_MAX_CLIENTS], clist_stack[SB_X11_MAX_CLIENTS];
     uint32_t ncl = want_cl ? sb_sh_xcb_prop32_reply(c, cl_ck, clist, SB_X11_MAX_CLIENTS) : 0u;
     uint32_t ncls = want_cls ? sb_sh_xcb_prop32_reply(c, cls_ck, clist_stack, SB_X11_MAX_CLIENTS) : 0u;
+    if (want_ext) {
+        uint32_t ext[4] = { 0 };
+        uint32_t next = sb_sh_xcb_prop32_reply(c, ext_ck, ext, 4u);
+        xcb_query_tree_reply_t *qt = xcb_query_tree_reply(c, qt_ck, NULL);
+        bool reparented = (qt && qt->root == root && qt->parent != XCB_NONE && qt->parent != root);
+        bool know_mapped = s->visible && (qt != NULL);
+        free(qt);
+        sb_sh_xcb_update_frame_extents(s, reparented, know_mapped, ext, next, out_ext_left, out_ext_top);
+    }
 
     if (nmon == 0u) {
         if (root_w <= 0 || root_h <= 0) return 0u;
@@ -320,17 +423,24 @@ static inline uint32_t sb_sh_xcb_pick_active_monitor(
     return 0u;
 }
 
-// Compute X11 panel position: uses saved placement when present (returns true so callers
-// can set ICCCM USPosition), otherwise preserves the existing default untouched.
+// Compute X11 panel client position: uses saved placement when present (returns true so
+// callers can set ICCCM USPosition), otherwise preserves the existing default untouched.
+// Optionally returns reparented _NET_FRAME_EXTENTS (left, top) to subtract for
+// NorthWestGravity ConfigureWindow / WM_NORMAL_HINTS.
 static inline bool sb_sh_xcb_resolve_panel_pos(
     LinuxShell *s, uint16_t pw, uint16_t ph, int32_t root_w, int32_t root_h,
-    int16_t *out_x, int16_t *out_y
+    int16_t *out_x, int16_t *out_y, int32_t *out_ext_left, int32_t *out_ext_top
 ) {
+    if (out_ext_left) *out_ext_left = 0;
+    if (out_ext_top) *out_ext_top = 0;
+    bool queried_ext = false;
     sb_lin_store_ensure_loaded(&s->saved_placement, &s->placement_loaded, s->placement_path);
     if (s->saved_placement.valid) {
         OsLinMonitor mons[16];
         SbLinRect scr_px[16], wrk_px[16];
-        uint32_t nmon = sb_sh_xcb_query_screens_px(s, root_w, root_h, mons, scr_px, wrk_px, 16u);
+        uint32_t nmon = sb_sh_xcb_query_screens_px(
+            s, root_w, root_h, mons, scr_px, wrk_px, 16u, out_ext_left, out_ext_top);
+        queried_ext = true;
         if (nmon > 0u) {
             uint32_t idx = sb_sh_xcb_pick_active_monitor(
                 s->xcb_conn, s->xcb_root, s->xcb_win, s->xcb_net_active, mons, scr_px, nmon);
@@ -358,6 +468,9 @@ static inline bool sb_sh_xcb_resolve_panel_pos(
                 return true;
             }
         }
+    }
+    if (!queried_ext && (out_ext_left || out_ext_top)) {
+        sb_sh_xcb_query_frame_extents(s, s->visible, out_ext_left, out_ext_top);
     }
     sb_sh_xcb_compute_panel_pos(s->xcb_conn, s->xcb_root, s->xcb_win, s->xcb_net_active,
                                 pw, ph, root_w, root_h, out_x, out_y);
