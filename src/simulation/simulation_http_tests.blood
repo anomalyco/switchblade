@@ -217,8 +217,8 @@ priv fn sim_http_next_rng(mut rng: u64) -> u64 {
 }
 
 priv fn sim_http_assert_router_invariants(http: HttpRouter) {
-    // At most one slot each: Weather, WeatherSuggest, RatesFiat, RatesCrypto, Stock, Translate.
-    assert http.active.len() <= 6
+    // At most one slot each: Weather, WeatherSuggest, WeatherInline, RatesFiat, RatesCrypto, Stock, Translate.
+    assert http.active.len() <= 7
     for i in 0..http.active.len() {
         let id = http.active[i].req_id
         assert id != 0
@@ -239,6 +239,13 @@ priv fn sim_http_valid_body_for(http: HttpRouter, owner: HttpOwner) -> str {
             WxPhase.Idle => "{}"
         }
         HttpOwner.WeatherSuggest { .. } => "{\"results\":[{\"name\":\"Tokyo\",\"admin1\":\"Tokyo\",\"country\":\"Japan\",\"country_code\":\"JP\",\"latitude\":35.6762,\"longitude\":139.6503}]}"
+        HttpOwner.WeatherInline { .. } => match http.wx_inline.wx.phase {
+            WxPhase.GeoPrimary => "{\"results\":[{\"latitude\":35.6762,\"longitude\":139.6503,\"name\":\"Tokyo\",\"admin1\":\"Tokyo\",\"country\":\"Japan\",\"country_code\":\"JP\"}]}"
+            WxPhase.GeoFallback => "[{\"lat\":\"35.6762\",\"lon\":\"139.6503\",\"display_name\":\"Tokyo, Japan\"}]"
+            WxPhase.ForecastOm => "{\"current\":{\"temperature_2m\":14.0}}"
+            WxPhase.ForecastMetno => sim_http_metno_json()
+            _ => "{}"
+        }
         HttpOwner.RatesFiatPrimary => "{\"result\":\"success\",\"time_last_update_unix\":1797000000,\"rates\":{\"EUR\":0.8}}"
         HttpOwner.RatesFiatFallback => "{\"date\":\"2026-12-12\",\"rates\":{\"EUR\":0.5}}"
         HttpOwner.RatesCryptoPrimary => "{\"data\":{\"rates\":{\"BTC\":\"0.00001\"}}}"

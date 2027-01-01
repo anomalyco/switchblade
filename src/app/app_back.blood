@@ -42,6 +42,7 @@ priv fn root_row_back_key(row: DisplayRow) -> (str, bool) {
         DisplayRowKind.Calc => ("inline:calc", true)
         DisplayRowKind.Color => ("inline:color", true)
         DisplayRowKind.Stock => ("inline:stock", true)
+        DisplayRowKind.Weather => ("inline:weather", true)
         DisplayRowKind.DateTime => ("inline:datetime:${row.kind_label}", true)
         DisplayRowKind.Convert => ("inline:convert:${row.kind_label}", true)
         _ => ("", true)

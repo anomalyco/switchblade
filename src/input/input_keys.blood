@@ -407,7 +407,7 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         app_price_refresh(mut st, host, now_ns)
     } else if m.only_cmd() && key == 'r' && root_selected_running_app(st) is .Some(row_i) {
         app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.RestartApp, now_ns)
-    } else if m.only_cmd() && key == 'r' && st.mode is ViewMode.Root && st.selected < root_visible_count(st) && st.rows[st.selected].is_crypto_quote() {
+    } else if m.only_cmd() && key == 'r' && st.mode is ViewMode.Root && st.selected < root_visible_count(st) && (st.rows[st.selected].is_crypto_quote() || st.rows[st.selected].kind is DisplayRowKind.Weather) {
         app_exec_root_action(mut st, mut vs, host, st.selected, RowActionKind.RefreshQuote, now_ns)
     } else if m.only_cmd() && key == 'g' && screenshots_is_active(st) { app_set_screenshots_grid(mut st, mut vs, host, !st.overrides.screenshots_grid)
     } else if m.only_cmd() && key == 'r' && screenshots_is_active(st) { app_refresh_screenshots(mut st, mut vs, host, now_ns)

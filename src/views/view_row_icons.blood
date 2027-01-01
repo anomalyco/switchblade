@@ -161,6 +161,7 @@ priv fn row_jewel_ink(row: DisplayRow) -> Ink {
             else { Ink.Accent }
         DisplayRowKind.Calc
         | DisplayRowKind.Convert
+        | DisplayRowKind.Weather
         | DisplayRowKind.DateTime
         | DisplayRowKind.Dictionary
         | DisplayRowKind.Script
@@ -189,7 +190,7 @@ priv fn sb_custom_icon_for_row(row: DisplayRow) -> str {
     if row.uri_key == "cmd:widgets" { return "sb.widgets" }
     if row.uri_key == "cmd:timers" || (row.kind is DisplayRowKind.Timer) { return "sb.timers" }
     if row.uri_key == "cmd:schedule" { return "sb.schedule" }
-    if row.uri_key == "cmd:weather" { return "sb.weather" }
+    if row.uri_key == "cmd:weather" || (row.kind is DisplayRowKind.Weather && row.copy_text.len() == 0) { return "sb.weather" }
     if row.uri_key == "cmd:audio" || row.uri_key == "cmd:audio_vol_up" || row.uri_key == "cmd:audio_vol_down" || row.uri_key == "cmd:audio_next_output" { return "sb.audio" }
     if row.uri_key == "cmd:audio_mute" { return "sb.mute" }
     if row.uri_key == "cmd:processes" || (row.kind is DisplayRowKind.Process) { return "sb.processes" }

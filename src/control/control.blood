@@ -157,7 +157,7 @@ priv fn ctl_row_kind_name(k: DisplayRowKind) -> str {
         DisplayRowKind.Pane => "settings_pane", DisplayRowKind.Quicklink => "quicklink",
         DisplayRowKind.Snippet => "snippet", DisplayRowKind.Script => "script",
         DisplayRowKind.Extension => "extension", DisplayRowKind.Calc => "calculator",
-        DisplayRowKind.Convert => "convert", DisplayRowKind.Stock => "stock",
+        DisplayRowKind.Convert => "convert", DisplayRowKind.Stock => "stock", DisplayRowKind.Weather => "weather",
         DisplayRowKind.DateTime => "datetime", DisplayRowKind.Dictionary => "dictionary",
         DisplayRowKind.Timer => "timer", DisplayRowKind.BrowserTab => "tab", DisplayRowKind.Bookmark => "bookmark",
         DisplayRowKind.SshHost => "ssh_host", DisplayRowKind.RecentProject => "recent_project",
