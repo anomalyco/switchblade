@@ -319,7 +319,6 @@ priv fn app_refresh_permissions(mut st: LauncherState, host: HostHandle, now_ns:
         st.panel.spotlight_owns_cmd_space = host_spotlight_cmd_space_active()
         st.panel.login_item_enabled = host_system_login_item_status() is LoginItemStatus.On
     }
-    app_refresh_input_sources(mut st, host)
     app_sync_hotkey_cmds(mut st)
 }
 

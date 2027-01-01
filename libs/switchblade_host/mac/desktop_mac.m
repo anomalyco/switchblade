@@ -49,6 +49,7 @@ void desktop_yield_window_for_system_ui(void) {
     void (^yield_ui)(void) = ^{
         SwitchbladeDesktop *d = desktop_current();
         if (!d || d->headless) return;
+        switchblade_input_source_restore();
         NSWindow *win = desktop_window(d);
         if (win) {
             win.level = NSNormalWindowLevel;
@@ -196,6 +197,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
             ax_access_on_key();
             atomic_store(&g_ax_perm_prompt_active, false);
             if (desktop_current() == d && !d->headless && atomic_load(&d->visible)) {
+                switchblade_input_source_on_key();
                 switchblade_contacts_on_focus(d->host);
                 NSWindow *w = desktop_window(d);
                 if (w && !gui2_sys_quicklook_visible() && !launcher_import_panel_active() && !gui2_knobs_prompt_active()) w.level = NSStatusWindowLevel;
@@ -466,6 +468,7 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
         atomic_store(&d->last_show_ns, desktop_now_ns(d));
         win.level = NSStatusWindowLevel;
         (void)blood_ui_set_visible(host, 1uLL);
+        if (win.isKeyWindow) switchblade_input_source_on_key();
         return win.isKeyWindow ? 1uLL : 0uLL;
     }
 }
@@ -656,7 +659,6 @@ bool desktop_prepare_paste_target(
 // A hidden AI rewrite has already waited for focus and re-read the exact selection.
 // Post in this main-queue turn: the normal 70 ms activation delay would reopen the race.
 bool desktop_paste_verified_text(SwitchbladeDesktop *d, pid_t pid, uint64_t seq, NSString *answer) {
-    CGKeyCode key = layout_cmd_keycode_for_char('v', (CGKeyCode)0x09);
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
     if (!src) return false;
     NSInteger written = -1;
@@ -668,7 +670,7 @@ bool desktop_paste_verified_text(SwitchbladeDesktop *d, pid_t pid, uint64_t seq,
     ok = ok && d->ax.seq == seq;
     pthread_mutex_unlock(&d->ax_mu);
     ok = ok && desktop_target_still_focused(pid) && NSPasteboard.generalPasteboard.changeCount == written;
-    if (ok) ok = desktop_post_synth_key(src, key, kCGEventFlagMaskCommand, NULL, 0);
+    if (ok) ok = desktop_post_synth_key(src, layout_cmd_keycode_for_char('v', (CGKeyCode)0x09), kCGEventFlagMaskCommand, NULL, 0);
     CFRelease(src);
     if (ok) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, SWITCHBLADE_PASTE_RESTORE_DELAY_MS * NSEC_PER_MSEC),
@@ -701,7 +703,6 @@ static void desktop_schedule_paste_cmd_v(
         (void)blood_ui_hide_to_app(host, (int32_t)prev_pid);
     }
 
-    CGKeyCode v_kc = layout_cmd_keycode_for_char((unichar)'v', (CGKeyCode)0x09);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(70 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
         if (desktop_current() != d) return;
         pthread_mutex_lock(&d->ax_mu);
@@ -712,6 +713,7 @@ static void desktop_schedule_paste_cmd_v(
             NSPasteboard.generalPasteboard.changeCount == written_cc) {
             CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
             if (src) {
+                CGKeyCode v_kc = layout_cmd_keycode_for_char((unichar)'v', (CGKeyCode)0x09);
                 sent = desktop_post_synth_key(src, v_kc, kCGEventFlagMaskCommand, NULL, 0);
                 CFRelease(src);
             }

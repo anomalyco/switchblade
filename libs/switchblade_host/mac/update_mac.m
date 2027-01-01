@@ -473,9 +473,11 @@ static const char *const kUpdRelaunchScript =
 
 static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
     NSString *svc = [NSString stringWithFormat:@"gui/%u/%@", (unsigned)getuid(), kReleaseBundleId];
-    if (upd_run_tool(@"/bin/launchctl", @[@"print", svc], UPD_LAUNCHCTL_TIMEOUT_S, @"launchctl print", nil)
-        && upd_run_tool(@"/bin/launchctl", @[@"kickstart", @"-k", svc], UPD_LAUNCHCTL_TIMEOUT_S, @"launchctl kickstart", nil)) {
-        _exit(0);
+    if (upd_run_tool(@"/bin/launchctl", @[@"print", svc], UPD_LAUNCHCTL_TIMEOUT_S, @"launchctl print", nil)) {
+        switchblade_input_source_restore();
+        if (upd_run_tool(@"/bin/launchctl", @[@"kickstart", @"-k", svc], UPD_LAUNCHCTL_TIMEOUT_S, @"launchctl kickstart", nil)) {
+            _exit(0);
+        }
     }
     NSString *prev_app = upd_previous_bundle_path(dest_app);
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[dest_app stringByAppendingPathComponent:@"Contents/Info.plist"]];
@@ -505,7 +507,8 @@ static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
         if (err_out) *err_out = [NSString stringWithFormat:@"could not start relaunch helper (%s)", strerror(sp)];
         return NO;
     }
-    // Close and unlink the control socket before exiting; the helper waits for our PID to exit.
+    // Restore any summon-switched keyboard layout and close the control socket before exiting.
+    switchblade_input_source_restore();
     (void)switchblade_mac_ctl_stop(0);
     _exit(0);
 }

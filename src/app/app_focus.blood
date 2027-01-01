@@ -26,9 +26,10 @@ priv fn app_sync_panel_resizable(st: LauncherState, host: HostHandle) needs { Pa
 /// demo, headless and Linux runs have no key window to lose.
 priv fn app_show_panel(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
     app_refresh_reduced_motion(mut st)
-    app_input_source_on_show(mut st, host)
+    app_input_source_prepare(mut st, host)
     FocusRetry.arm(mut st.panel.focus_retry, st.is_live() && focus_retry_supported(st.platform), std.sys.Clock.now())
     host_set_visible(host, true)
+    app_input_source_commit(mut st, host)
     // macOS on_set_visible restores NSStatusWindowLevel; re-apply normal level for onboarding.
     if st.mode is ViewMode.Onboarding { app_sync_window_level(st, host) }
     if st.mode is ViewMode.Camera { app_sync_panel_resizable(st, host) }
@@ -64,8 +65,9 @@ priv fn app_focus_retry_finished(mut st: LauncherState, key_after: bool) {
 }
 
 /// The host's `MENU_FOCUS_CHECK`, one main-runloop turn after a show.
-priv fn app_on_focus_check(mut st: LauncherState, host: HostHandle) needs { Panel } {
+priv fn app_on_focus_check(mut st: LauncherState, host: HostHandle) needs { Panel, Input } {
     let _ = app_on_focus_check_with(mut st, host, host_panel_has_key_focus(host))
+    app_input_source_commit(mut st, host)
 }
 
 /// Whether losing window focus should hide Switchblade. Camera mode stays open so clicking the macOS
@@ -96,9 +98,17 @@ priv fn app_apply_blur(mut st: LauncherState, host: HostHandle, suppressed: bool
     if st.panel.cmd_held { st.release_cmd() }
     if st.mode is ViewMode.Storage && st.storage.request != 0 { st.storage.awaiting_focus = true }
     if st.panel.pending_show || !st.should_hide_on_blur() {
-        if !st.panel.pending_show && !suppressed { app_discard_query_preedit(mut st, host) }
+        if !st.panel.pending_show {
+            if !suppressed { app_discard_query_preedit(mut st, host) }
+            if app_input_source_has_session(st) && (!app_focus_check_owed(st) || (!suppressed && st.panel.input_source_applied)) {
+                app_input_source_on_hide(mut st, host)
+            }
+        }
         st.panel.blur_deferred = false
     } else if suppressed || app_focus_check_owed(st) {
+        if app_input_source_has_session(st) && !app_focus_check_owed(st) {
+            app_input_source_on_hide(mut st, host)
+        }
         st.panel.blur_deferred = true
     } else {
         st.panel.blur_deferred = false
@@ -122,9 +132,14 @@ priv fn app_recheck_focus(mut st: LauncherState, host: HostHandle, snap: FocusSn
         else if st.storage.request != 0 { st.storage.awaiting_focus = true }
     }
     if st.panel.pending_show || !st.should_hide_on_blur() {
+        if !st.panel.pending_show && !snap.has_key_focus && !app_focus_check_owed(st) {
+            app_input_source_on_hide(mut st, host)
+        }
         st.panel.blur_deferred = false
     } else if !snap.suppressed && !app_focus_check_owed(st) && (st.panel.blur_deferred || !snap.has_key_focus) {
         st.panel.blur_deferred = false
         app_hide(mut st, host)
+    } else if snap.suppressed && !snap.has_key_focus && !app_focus_check_owed(st) && app_input_source_has_session(st) {
+        app_input_source_on_hide(mut st, host)
     }
 }

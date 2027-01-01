@@ -174,14 +174,16 @@ static NSEvent *sk_nsevent_for_window(CGEventRef ev, NSWindow *win) {
     NSEvent *raw = [NSEvent eventWithCGEvent:ev];
     if (!raw) return nil;
     if ((raw.type == NSEventTypeKeyDown || raw.type == NSEventTypeKeyUp) && win) {
+        NSString *chars = raw.characters ?: @"", *ign = raw.charactersIgnoringModifiers ?: @"";
+        switchblade_input_source_translate_replay(raw, &chars, &ign);
         return [NSEvent keyEventWithType:raw.type
                                 location:NSZeroPoint
                            modifierFlags:raw.modifierFlags
                                timestamp:raw.timestamp
                             windowNumber:win.windowNumber
                                  context:nil
-                              characters:raw.characters ?: @""
-             charactersIgnoringModifiers:raw.charactersIgnoringModifiers ?: @""
+                              characters:chars
+             charactersIgnoringModifiers:ign
                                isARepeat:raw.isARepeat
                                  keyCode:raw.keyCode];
     }
@@ -206,7 +208,7 @@ static void sk_pump_main(void) {
         SwitchbladeDesktop *d = desktop_current();
         NSWindow *win = d ? desktop_window(d) : nil;
         bool shown = d && atomic_load(&d->visible) && win && win.isVisible;
-        bool panel_key = shown && win.isKeyWindow;
+        bool panel_key = shown && win.isKeyWindow && switchblade_input_source_ready_for_replay(win);
         // A non-activating key panel (#74) owns the keyboard while another app stays active, so key
         // alone ends the capture; waiting for NSApp.isActive would hold keys until SK_MAX_NS.
         bool nonactivating = win && (win.styleMask & NSWindowStyleMaskNonactivatingPanel) != 0;
@@ -218,16 +220,14 @@ static void sk_pump_main(void) {
         SkBatch batch;
         batch.count = deliver || plan == SK_PLAN_REPOST_FINISH ? sk_drain_locked(batch.events) : 0;
         pthread_mutex_unlock(&g_sk_mu);
-        if (!deliver) {
-            sk_finish_batch(batch, true);
-            return;
-        }
+        if (!deliver) { sk_finish_batch(batch, true); if (plan != SK_PLAN_WAIT) switchblade_input_source_finish_replay(); return; }
         for (size_t i = 0; i < batch.count; i++) {
             CGEventRef ev = (CGEventRef)batch.events[i];
             NSEvent *ne = sk_nsevent_for_window(ev, win);
             if (ne) [NSApp postEvent:ne atStart:NO];
             CFRelease(ev);
         }
+        if (plan == SK_PLAN_DELIVER_FINISH) switchblade_input_source_finish_replay();
     }
 }
 
@@ -780,6 +780,8 @@ void switchblade_summon_keys_on_visible(bool visible) {
     // Accessibility may have been granted since boot.
     sk_install_on_main();
 }
+
+void switchblade_summon_keys_pump(void) { sk_pump_main(); }
 
 void switchblade_summon_keys_shutdown(void) {
     atomic_store(&g_sk_shutdown, true);

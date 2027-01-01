@@ -294,9 +294,13 @@ static unichar g_kc_cmd_cache[128];
 static _Atomic uint64_t g_kc_gen = 1uLL;
 static _Atomic uint64_t g_kc_built_gen = 0uLL;
 
+void layout_keycode_cache_invalidate(void) {
+    atomic_fetch_add(&g_kc_gen, 1uLL);
+}
+
 static void on_tis_input_source_changed(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *obj, CFDictionaryRef info) {
     (void)center; (void)observer; (void)name; (void)obj; (void)info;
-    atomic_fetch_add(&g_kc_gen, 1uLL);
+    layout_keycode_cache_invalidate();
 }
 
 static void refresh_keycode_cache(void) {
