@@ -89,7 +89,7 @@ extern void     sb_apps_win_test_normalize_slashes(wchar_t *p);
 extern bool     sb_apps_win_test_link_is_junk(const wchar_t *lnk, const wchar_t *target, const wchar_t *args);
 extern bool     sb_apps_win_test_squirrel_extract(const wchar_t *args, wchar_t *out, size_t cap);
 extern bool     sb_apps_win_test_squirrel_resolve(const wchar_t *update_exe, const wchar_t *proc_exe, wchar_t *out, size_t cap);
-extern void     sb_apps_win_test_compute_bid(const wchar_t *target, const wchar_t *args, const wchar_t *aumid, wchar_t *out, size_t cap);
+extern void     sb_apps_win_test_compute_bid(const wchar_t *target, const wchar_t *args, const wchar_t *workdir, const wchar_t *aumid, wchar_t *out, size_t cap);
 extern bool     sb_apps_win_test_is_game_url(const wchar_t *url);
 extern bool     sb_apps_win_test_is_crisp_alt(const wchar_t *s, const wchar_t *title);
 extern bool     sb_apps_win_test_is_generic_host(const wchar_t *exe);
@@ -271,18 +271,22 @@ static void test_junk_and_squirrel(const wchar_t *tmp) {
 
 static void test_bid_urls_alts_hosts(void) {
     wchar_t bid[512];
-    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"--app-id=AAA", L"Chrome._crx_AAA", bid, 512);
+    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"--app-id=AAA", L"", L"Chrome._crx_AAA", bid, 512);
     assert(wcscmp(bid, L"chrome._crx_aaa") == 0);
 
-    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"  --app-id=AAA  ", L"", bid, 512);
+    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"  --app-id=AAA  ", L"", L"", bid, 512);
     assert(wcscmp(bid, L"c:\\chrome\\chrome_proxy.exe|--app-id=aaa") == 0);
 
     wchar_t bid2[512];
-    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"--app-id=BBB", L"", bid2, 512);
+    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"--app-id=BBB", L"", L"", bid2, 512);
     assert(wcscmp(bid, bid2) != 0);
 
-    sb_apps_win_test_compute_bid(L"C:\\Windows\\Notepad.exe", L"   ", L"", bid, 512);
+    sb_apps_win_test_compute_bid(L"C:\\Windows\\Notepad.exe", L"   ", L"C:\\Windows\\", L"", bid, 512);
     assert(wcscmp(bid, L"c:\\windows\\notepad.exe") == 0);
+
+    sb_apps_win_test_compute_bid(L"C:\\Windows\\System32\\cmd.exe", L"/d /k cd", L"C:\\Work\\One", L"", bid, 512);
+    sb_apps_win_test_compute_bid(L"C:\\Windows\\System32\\cmd.exe", L"/d /k cd", L"C:\\Work\\Two", L"", bid2, 512);
+    assert(wcscmp(bid, bid2) != 0);
 
     // Game .url allowlist.
     assert(sb_apps_win_test_is_game_url(L"steam://rungameid/730"));
@@ -564,7 +568,7 @@ static void test_scan_apps_contract(const wchar_t *tmp) {
     {
         HANDLE hf = CreateFileW(cpath_w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         assert(hf != INVALID_HANDLE_VALUE);
-        const char *stale = "#SB_WIN_CAT_V1\t0000000000000000\nbad\n";
+        const char *stale = "#SB_WIN_CAT_V2\t0000000000000000\nbad\n";
         DWORD wr = 0u;
         assert(WriteFile(hf, stale, (DWORD)strlen(stale), &wr, NULL));
         CloseHandle(hf);

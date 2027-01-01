@@ -292,10 +292,129 @@ static void test_apps_win_core_alias_name_and_ranking(void) {
     assert(!sb_win_alias_is_better(wt, false, wt, false));
 }
 
+static void test_apps_win_core_normalize_workdir(void) {
+    wchar_t out[256];
+
+    // Empty, NULL, whitespace, and empty-quote inputs collapse to empty.
+    assert(sb_win_normalize_workdir_w(NULL, out, 256u) == 0u && out[0] == 0);
+    assert(sb_win_normalize_workdir_w(L"", out, 256u) == 0u && out[0] == 0);
+    assert(sb_win_normalize_workdir_w(L"  \t\r\n ", out, 256u) == 0u && out[0] == 0);
+    assert(sb_win_normalize_workdir_w(L"\"\"", out, 256u) == 0u && out[0] == 0);
+    assert(sb_win_normalize_workdir_w(L"  \"  \t \"  ", out, 256u) == 0u && out[0] == 0);
+    assert(sb_win_normalize_workdir_w(L"C:\\Work", NULL, 256u) == 0u);
+    assert(sb_win_normalize_workdir_w(L"C:\\Work", out, 0u) == 0u);
+
+    // Case, slash direction, repeated separators, trailing separators, and outer quotes.
+    assert(sb_win_normalize_workdir_w(L"C:\\Work\\One", out, 256u) == wcslen(L"c:\\work\\one"));
+    assert(wcscmp(out, L"c:\\work\\one") == 0);
+    assert(sb_win_normalize_workdir_w(L"  \" c:/WORK///One\\\\/ \"  ", out, 256u) == wcslen(L"c:\\work\\one"));
+    assert(wcscmp(out, L"c:\\work\\one") == 0);
+
+    // Roots keep their trailing separator; drive-relative `C:` stays distinct from `C:\`.
+    assert(sb_win_normalize_workdir_w(L"C:\\", out, 256u) == 3u && wcscmp(out, L"c:\\") == 0);
+    assert(sb_win_normalize_workdir_w(L"c:///", out, 256u) == 3u && wcscmp(out, L"c:\\") == 0);
+    assert(sb_win_normalize_workdir_w(L"C:", out, 256u) == 2u && wcscmp(out, L"c:") == 0);
+    assert(sb_win_normalize_workdir_w(L"\\\\?\\C:\\", out, 256u) == 7u && wcscmp(out, L"\\\\?\\c:\\") == 0);
+    assert(sb_win_normalize_workdir_w(L"\\\\?\\C:\\Proj\\", out, 256u) == 11u && wcscmp(out, L"\\\\?\\c:\\proj") == 0);
+    assert(sb_win_normalize_workdir_w(L"\\", out, 256u) == 1u && wcscmp(out, L"\\") == 0);
+    assert(sb_win_normalize_workdir_w(L"\\\\", out, 256u) == 2u && wcscmp(out, L"\\\\") == 0);
+
+    // UNC paths keep the leading `\\` and drop trailing separators.
+    assert(sb_win_normalize_workdir_w(L"\\\\Server\\Share\\Repo\\", out, 256u) > 0u);
+    assert(wcscmp(out, L"\\\\server\\share\\repo") == 0);
+    assert(sb_win_normalize_workdir_w(L"//server/share//repo///", out, 256u) > 0u);
+    assert(wcscmp(out, L"\\\\server\\share\\repo") == 0);
+
+    // Small output buffer truncates cleanly with NUL termination.
+    wchar_t tiny[5];
+    assert(sb_win_normalize_workdir_w(L"C:\\Work\\One", tiny, 5u) == 4u);
+    assert(wcscmp(tiny, L"c:\\w") == 0);
+}
+
+static void test_apps_win_core_compute_bid(void) {
+    const wchar_t *cmd = L"C:\\Windows\\System32\\cmd.exe";
+    wchar_t a[512], b[512], c[512];
+
+    // Explicit AUMID wins regardless of args or working directory.
+    sb_win_compute_bid_lc_w(cmd, L"/k dir", L"C:\\ProjA", L"  Vendor.App  ", a, 512u);
+    assert(wcscmp(a, L"vendor.app") == 0);
+
+    // Empty, NULL, whitespace, and target-parent working directories keep the base key.
+    sb_win_compute_bid_lc_w(L"C:\\Program Files\\Editor\\edit.exe", L"", L"", L"", a, 512u);
+    assert(wcscmp(a, L"c:\\program files\\editor\\edit.exe") == 0);
+    sb_win_compute_bid_lc_w(L"C:\\Program Files\\Editor\\edit.exe", NULL, NULL, L"   ", b, 512u);
+    assert(wcscmp(a, b) == 0);
+    sb_win_compute_bid_lc_w(L"C:\\Program Files\\Editor\\edit.exe", L"  ", L"  \"c:/program files/editor/\" ", L"", c, 512u);
+    assert(wcscmp(a, c) == 0);
+
+    // Drive-root executable with drive-root working directory also keeps the base key.
+    sb_win_compute_bid_lc_w(L"C:\\tool.exe", L"", L"c:/", L"", a, 512u);
+    assert(wcscmp(a, L"c:\\tool.exe") == 0);
+
+    // Same target and args with distinct working directories stay distinct.
+    sb_win_compute_bid_lc_w(cmd, L"/d /k cd", L"C:\\Repos\\First", L"", a, 512u);
+    sb_win_compute_bid_lc_w(cmd, L"/d /k cd", L"C:\\Repos\\Second", L"", b, 512u);
+    assert(wcscmp(a, L"c:\\windows\\system32\\cmd.exe|/d /k cd|cwd=c:\\repos\\first") == 0);
+    assert(wcscmp(b, L"c:\\windows\\system32\\cmd.exe|/d /k cd|cwd=c:\\repos\\second") == 0);
+    assert(wcscmp(a, b) != 0);
+
+    // Equivalent working directories and padded args deduplicate to the exact same key.
+    sb_win_compute_bid_lc_w(cmd, L"  /D /K CD  ", L" \"c:/repos//first\\\\\" ", L"", c, 512u);
+    assert(wcscmp(a, c) == 0);
+
+    // Distinct drive roots stay distinct, and equivalent drive roots match.
+    sb_win_compute_bid_lc_w(cmd, L"/k", L"C:\\", L"", a, 512u);
+    sb_win_compute_bid_lc_w(cmd, L"/k", L"c:/", L"", b, 512u);
+    sb_win_compute_bid_lc_w(cmd, L"/k", L"D:\\", L"", c, 512u);
+    assert(wcscmp(a, b) == 0);
+    assert(wcscmp(a, c) != 0);
+
+    // Empty args with a custom working directory stays distinct from empty workdir and from args.
+    sb_win_compute_bid_lc_w(cmd, L"", L"C:\\Repos\\First", L"", a, 512u);
+    sb_win_compute_bid_lc_w(cmd, L"", L"C:\\Repos\\Second", L"", b, 512u);
+    sb_win_compute_bid_lc_w(cmd, L"C:\\Repos\\First", L"", L"", c, 512u);
+    assert(wcscmp(a, L"c:\\windows\\system32\\cmd.exe||cwd=c:\\repos\\first") == 0);
+    assert(wcscmp(a, b) != 0);
+    assert(wcscmp(a, c) != 0);
+
+    // Custom working directory also stays distinct from a target-parent working directory.
+    sb_win_compute_bid_lc_w(cmd, L"/d /k cd", L"C:\\Windows\\System32", L"", a, 512u);
+    sb_win_compute_bid_lc_w(cmd, L"/d /k cd", L"C:\\Repos\\First", L"", b, 512u);
+    assert(wcscmp(a, L"c:\\windows\\system32\\cmd.exe|/d /k cd") == 0);
+    assert(wcscmp(a, b) != 0);
+
+    // Pipe inside args does not collide with a working directory suffix.
+    sb_win_compute_bid_lc_w(cmd, L"/k dir | c:\\repos\\first", L"", L"", a, 512u);
+    sb_win_compute_bid_lc_w(cmd, L"/k dir", L"C:\\Repos\\First", L"", b, 512u);
+    assert(wcscmp(a, b) != 0);
+
+    // Tight buffers never overflow or leave a dangling `|cwd=` tag.
+    wchar_t small[16];
+    sb_win_compute_bid_lc_w(L"C:\\a.exe", L"", L"D:\\x", L"", small, 15u);
+    assert(wcscmp(small, L"c:\\a.exe") == 0); // 8 + 6 ("||cwd=") + 1 + NUL = 16 needed
+    sb_win_compute_bid_lc_w(L"C:\\a.exe", L"", L"D:\\x", L"", small, 16u);
+    assert(wcscmp(small, L"c:\\a.exe||cwd=d") == 0);
+    sb_win_compute_bid_lc_w(L"C:\\a.exe", L"", L"D:\\x", L"", NULL, 16u);
+    sb_win_compute_bid_lc_w(L"C:\\a.exe", L"", L"D:\\x", L"", small, 0u);
+
+    // Lifecycle args extraction strips trailing `|cwd=<dir>` while preserving embedded pipes.
+    wchar_t args[256];
+    sb_win_bid_extract_args_w(L"--processstart demo.exe|cwd=c:\\app\\app-1.0", args, 256u);
+    assert(wcscmp(args, L"--processstart demo.exe") == 0);
+    sb_win_bid_extract_args_w(L"--processstart demo.exe", args, 256u);
+    assert(wcscmp(args, L"--processstart demo.exe") == 0);
+    sb_win_bid_extract_args_w(L"|cwd=c:\\repos\\first", args, 256u);
+    assert(wcscmp(args, L"") == 0);
+    sb_win_bid_extract_args_w(L"/k dir | more|cwd=c:\\repos\\first", args, 256u);
+    assert(wcscmp(args, L"/k dir | more") == 0);
+}
+
 static void run_apps_win_core_tests(void) {
     test_apps_win_core_parse_aumid();
     test_apps_win_core_parse_appexeclink_v3();
     test_apps_win_core_alias_name_and_ranking();
+    test_apps_win_core_normalize_workdir();
+    test_apps_win_core_compute_bid();
 }
 
 #ifndef SB_APPS_WIN_CORE_TEST_EMBED

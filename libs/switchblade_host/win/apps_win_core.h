@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <wchar.h>
+#include <wctype.h>
 
 #define SB_WIN_IO_REPARSE_TAG_APPEXECLINK 0x8000001Bu
 #define SB_WIN_APPEXECLINK_VERSION        3u
@@ -248,4 +250,230 @@ static inline bool sb_win_alias_is_better(
         if (ca != ba) return ca < ba;
     }
     return false;
+}
+
+#define SB_WIN_BID_PATH_MAX 2048u
+
+static inline bool sb_win_apps_is_space_w(wchar_t c) {
+    return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n';
+}
+
+static inline bool sb_win_apps_is_alpha_w(wchar_t c) {
+    return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
+}
+
+static inline bool sb_win_apps_is_digit_w(wchar_t c) {
+    return c >= L'0' && c <= L'9';
+}
+
+static inline wchar_t sb_win_apps_lower_w(wchar_t c) {
+    if (c >= L'A' && c <= L'Z') return (wchar_t)(c - L'A' + L'a');
+    return (wchar_t)towlower((wint_t)c);
+}
+
+static inline void sb_win_apps_trim_span_w(const wchar_t *s, const wchar_t **out_p, size_t *out_n) {
+    if (!s) { *out_p = NULL; *out_n = 0u; return; }
+    size_t start = 0u;
+    while (sb_win_apps_is_space_w(s[start])) start++;
+    size_t len = wcslen(s + start);
+    while (len > 0u && sb_win_apps_is_space_w(s[start + len - 1u])) len--;
+    *out_p = s + start;
+    *out_n = len;
+}
+
+static inline bool sb_win_apps_has_uri_scheme_span_w(const wchar_t *s, size_t n) {
+    if (!s || n < 3u || !sb_win_apps_is_alpha_w(s[0])) return false;
+    for (size_t i = 1u; i < n && i <= 64u; i++) {
+        wchar_t c = s[i];
+        if (c == L':') return i >= 2u;
+        if (!sb_win_apps_is_alpha_w(c) && !sb_win_apps_is_digit_w(c) &&
+            c != L'+' && c != L'-' && c != L'.') {
+            return false;
+        }
+    }
+    return false;
+}
+
+// Normalize a shortcut working directory span for dedup keys: trim ASCII whitespace, strip one
+// matching pair of outer double quotes (and re-trim), fold '/' to '\', collapse repeated slashes
+// while keeping a leading '\\' (UNC / extended prefix), lowercase, and drop trailing '\' except
+// on roots (such as `c:\`, `\\?\c:\`, `\`, and `\\`). Returns the length written (excluding NUL).
+static inline size_t sb_win_normalize_workdir_span_w(
+    const wchar_t *src, size_t n, wchar_t *out, size_t cap
+) {
+    if (!out || cap == 0u) return 0u;
+    out[0] = 0;
+    if (!src || n == 0u) return 0u;
+
+    while (n > 0u && sb_win_apps_is_space_w(src[0])) { src++; n--; }
+    while (n > 0u && sb_win_apps_is_space_w(src[n - 1u])) n--;
+    if (n >= 2u && src[0] == L'"' && src[n - 1u] == L'"') {
+        src++;
+        n -= 2u;
+        while (n > 0u && sb_win_apps_is_space_w(src[0])) { src++; n--; }
+        while (n > 0u && sb_win_apps_is_space_w(src[n - 1u])) n--;
+    }
+    if (n == 0u) return 0u;
+
+    if (sb_win_apps_has_uri_scheme_span_w(src, n)) {
+        size_t w = 0u;
+        while (w < n && w + 1u < cap) { out[w] = sb_win_apps_lower_w(src[w]); w++; }
+        out[w] = 0;
+        return w;
+    }
+
+    size_t r = 0u, w = 0u;
+    if (n >= 2u && (src[0] == L'\\' || src[0] == L'/') && (src[1] == L'\\' || src[1] == L'/')) {
+        if (w + 1u < cap) out[w++] = L'\\';
+        if (w + 1u < cap) out[w++] = L'\\';
+        r = 2u;
+        while (r < n && (src[r] == L'\\' || src[r] == L'/')) r++;
+    }
+    bool prev_sep = false;
+    while (r < n && w + 1u < cap) {
+        wchar_t c = src[r++];
+        if (c == L'/' || c == L'\\') {
+            if (!prev_sep) {
+                out[w++] = L'\\';
+                prev_sep = true;
+            }
+        } else {
+            out[w++] = sb_win_apps_lower_w(c);
+            prev_sep = false;
+        }
+    }
+
+    size_t min_len = 0u;
+    if (w >= 7u && out[0] == L'\\' && out[1] == L'\\' &&
+        (out[2] == L'?' || out[2] == L'.') && out[3] == L'\\' &&
+        sb_win_apps_is_alpha_w(out[4]) && out[5] == L':' && out[6] == L'\\') {
+        min_len = 7u;
+    } else if (w >= 3u && sb_win_apps_is_alpha_w(out[0]) && out[1] == L':' && out[2] == L'\\') {
+        min_len = 3u;
+    } else if (w >= 2u && out[0] == L'\\' && out[1] == L'\\') {
+        min_len = 2u;
+    } else if (w >= 1u && out[0] == L'\\') {
+        min_len = 1u;
+    }
+    while (w > min_len && out[w - 1u] == L'\\') w--;
+    out[w] = 0;
+    return w;
+}
+
+static inline size_t sb_win_normalize_workdir_w(const wchar_t *src, wchar_t *out, size_t cap) {
+    return sb_win_normalize_workdir_span_w(src, src ? wcslen(src) : 0u, out, cap);
+}
+
+static inline size_t sb_win_target_parent_dir_w(const wchar_t *target, wchar_t *out, size_t cap) {
+    if (!out || cap == 0u) return 0u;
+    out[0] = 0;
+    const wchar_t *tp = NULL;
+    size_t tn = 0u;
+    sb_win_apps_trim_span_w(target, &tp, &tn);
+    if (tn == 0u || sb_win_apps_has_uri_scheme_span_w(tp, tn)) return 0u;
+    size_t sep = tn;
+    for (size_t i = 0u; i < tn; i++) {
+        if (tp[i] == L'\\' || tp[i] == L'/') sep = i;
+    }
+    if (sep == tn || sep + 1u == tn) return 0u;
+    return sb_win_normalize_workdir_span_w(tp, sep + 1u, out, cap);
+}
+
+static inline size_t sb_win_apps_append_lower_w(
+    wchar_t *out, size_t cap, size_t cur, const wchar_t *src, size_t n
+) {
+    size_t i = 0u;
+    while (i < n && cur + 1u < cap) {
+        out[cur++] = sb_win_apps_lower_w(src[i++]);
+    }
+    out[cur] = 0;
+    return cur;
+}
+
+// Compute the lowercase Windows catalog dedup key for a Start menu shortcut:
+//   - explicit AUMID (trimmed): `lower(aumid)`
+//   - target only (no args, empty or target-parent workdir): `lower(target)`
+//   - target + args (empty or target-parent workdir): `lower(target)|lower(args)`
+//   - target + non-default workdir: `lower(target)|lower(args)|cwd=<norm_workdir>`
+// Omitting a workdir that matches the target's own parent folder keeps installer-default shortcuts
+// aligned with bare-executable app identity (and deduplicated against shortcuts with empty Start in).
+static inline void sb_win_compute_bid_lc_w(
+    const wchar_t *target, const wchar_t *args, const wchar_t *workdir,
+    const wchar_t *aumid, wchar_t *out, size_t cap
+) {
+    if (!out || cap == 0u) return;
+    out[0] = 0;
+
+    const wchar_t *ap = NULL;
+    size_t an = 0u;
+    sb_win_apps_trim_span_w(aumid, &ap, &an);
+    if (an > 0u) {
+        (void)sb_win_apps_append_lower_w(out, cap, 0u, ap, an);
+        return;
+    }
+
+    size_t cur = 0u;
+    if (target && target[0]) {
+        cur = sb_win_apps_append_lower_w(out, cap, 0u, target, wcslen(target));
+    }
+
+    const wchar_t *gp = NULL;
+    size_t gn = 0u;
+    sb_win_apps_trim_span_w(args, &gp, &gn);
+
+    wchar_t norm_cwd[SB_WIN_BID_PATH_MAX];
+    size_t cwd_n = sb_win_normalize_workdir_w(workdir, norm_cwd, SB_WIN_BID_PATH_MAX);
+    if (cwd_n > 0u && target && target[0]) {
+        wchar_t parent[SB_WIN_BID_PATH_MAX];
+        size_t parent_n = sb_win_target_parent_dir_w(target, parent, SB_WIN_BID_PATH_MAX);
+        if (parent_n == cwd_n && wmemcmp(parent, norm_cwd, cwd_n) == 0) {
+            cwd_n = 0u;
+        }
+    }
+
+    bool wrote_args_bar = false;
+    if (gn > 0u && cur + 2u < cap) {
+        out[cur++] = L'|';
+        cur = sb_win_apps_append_lower_w(out, cap, cur, gp, gn);
+        wrote_args_bar = true;
+    }
+
+    if (cwd_n > 0u) {
+        static const wchar_t kTag[] = L"|cwd=";
+        const size_t tag_n = 5u;
+        size_t extra_bar = wrote_args_bar ? 0u : 1u;
+        // Require room for the separator(s), `cwd=`, at least one path char, and NUL.
+        if (cur + extra_bar + tag_n + 1u < cap) {
+            if (extra_bar) out[cur++] = L'|';
+            for (size_t i = 0u; i < tag_n; i++) out[cur++] = kTag[i];
+            for (size_t i = 0u; i < cwd_n && cur + 1u < cap; i++) out[cur++] = norm_cwd[i];
+            out[cur] = 0;
+        }
+    }
+}
+
+// Extract the `args` slice from the tail of a catalog dedup key (the substring after the first
+// `|`), stripping a trailing `|cwd=<dir>` suffix when present.
+static inline void sb_win_bid_extract_args_w(const wchar_t *after_first_bar, wchar_t *out, size_t cap) {
+    if (!out || cap == 0u) return;
+    out[0] = 0;
+    if (!after_first_bar || !after_first_bar[0]) return;
+    size_t len = wcslen(after_first_bar);
+    size_t end = len;
+    if (len >= 5u) {
+        for (size_t i = len - 5u + 1u; i > 0u; i--) {
+            size_t pos = i - 1u;
+            if (after_first_bar[pos] == L'|' &&
+                after_first_bar[pos + 1u] == L'c' &&
+                after_first_bar[pos + 2u] == L'w' &&
+                after_first_bar[pos + 3u] == L'd' &&
+                after_first_bar[pos + 4u] == L'=') {
+                end = pos;
+                break;
+            }
+        }
+    }
+    if (end >= cap) end = cap - 1u;
+    if (end > 0u) wmemcpy(out, after_first_bar, end);
+    out[end] = 0;
 }

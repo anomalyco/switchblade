@@ -914,6 +914,12 @@ static bool sb_resolve_lnk(const wchar_t *lnk_path, SbLink *out) {
     if (FAILED(hr)) return false;
 
     sb_trim_w(out->args);
+    if (out->workdir[0] && wcschr(out->workdir, L'%')) {
+        wchar_t exp[SB_WPATH] = {0};
+        DWORD en = ExpandEnvironmentStringsW(out->workdir, exp, SB_WPATH);
+        if (en > 0u && en <= SB_WPATH) sb_copy_w(out->workdir, SB_WPATH, exp);
+    }
+    sb_trim_w(out->workdir);
     sb_trim_w(out->aumid);
     sb_normalize_slashes(out->target);
     bool installer_stub = out->target[0] && sb_contains_i(out->target, L"\\Windows\\Installer\\");
@@ -1434,30 +1440,10 @@ static const wchar_t *sb_game_url_launcher(const wchar_t *url) {
 }
 
 static void sb_compute_bid_lc(
-    const wchar_t *target, const wchar_t *args, const wchar_t *aumid,
-    wchar_t *out, size_t cap
+    const wchar_t *target, const wchar_t *args, const wchar_t *workdir,
+    const wchar_t *aumid, wchar_t *out, size_t cap
 ) {
-    if (!out || cap == 0u) return;
-    out[0] = 0;
-    if (aumid && aumid[0]) {
-        wchar_t tmp[SB_WNAME];
-        sb_copy_w(tmp, SB_WNAME, aumid);
-        sb_trim_w(tmp);
-        if (tmp[0]) { sb_copy_lower_w(out, cap, tmp); return; }
-    }
-    sb_copy_lower_w(out, cap, target ? target : L"");
-    if (args && args[0]) {
-        wchar_t targs[SB_WCMD];
-        sb_copy_w(targs, SB_WCMD, args);
-        sb_trim_w(targs);
-        if (targs[0]) {
-            size_t cur = wcslen(out);
-            if (cur + 2u < cap) {
-                out[cur++] = L'|';
-                sb_copy_lower_w(out + cur, cap - cur, targs);
-            }
-        }
-    }
+    sb_win_compute_bid_lc_w(target, args, workdir, aumid, out, cap);
 }
 
 // Reject verbose shortcut/version description sentences so they never outrank real app/settings titles.
@@ -1748,8 +1734,9 @@ static void sb_scan_links_list(
         }
         if (!running && run && link.aumid[0] && sb_runset_has_aumid(run, link.aumid)) running = 1;
 
-        wchar_t bid_lc[SB_WPATH + SB_WCMD];
-        sb_compute_bid_lc(target, link.args, link.aumid, bid_lc, sizeof(bid_lc) / sizeof(bid_lc[0]));
+        wchar_t bid_lc[SB_WPATH + SB_WCMD + SB_WPATH + 8u];
+        sb_compute_bid_lc(target, link.args, link.workdir, link.aumid,
+                          bid_lc, sizeof(bid_lc) / sizeof(bid_lc[0]));
 
         sb_wlist_add_unique_i(&seen->bids, bid_lc);
         if (!target_is_uri && !target_is_dir && !link.args[0]) sb_wlist_add_unique_i(&seen->targets, target);
@@ -2141,7 +2128,7 @@ static bool sb_known_folder_w(const KNOWNFOLDERID *id, wchar_t *out, size_t cap)
     return false;
 }
 
-#define SB_CAT_CACHE_MAGIC "#SB_WIN_CAT_V2\t"
+#define SB_CAT_CACHE_MAGIC "#SB_WIN_CAT_V3\t"
 #define SB_CAT_CACHE_MAX   (16u * 1024u * 1024u)
 
 static uint64_t sb_fp_reg_key(uint64_t h, HKEY root, const wchar_t *subkey) {
@@ -3671,12 +3658,13 @@ int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, 
     } else if (sb_path_exists_w(s)) {
         sb_copy_w(target_exe, SB_WPATH, s);
     } else if (wcschr(s, L'|') != NULL) {
-        // Catalog bid of the form "lower(target)|lower(args)".
+        // Catalog bid of the form "lower(target)|lower(args)[|cwd=lower(dir)]".
         wchar_t head[SB_WPATH];
         sb_copy_w(head, SB_WPATH, s);
         wchar_t *bar = wcschr(head, L'|');
         if (bar) *bar = 0;
-        const wchar_t *args = wcschr(s, L'|') + 1;
+        wchar_t args[SB_WCMD];
+        sb_win_bid_extract_args_w(wcschr(s, L'|') + 1, args, SB_WCMD);
         if (_wcsicmp(sb_base_w(head), L"update.exe") == 0) {
             wchar_t proc_exe[SB_WNAME] = {0};
             if (sb_squirrel_extract_exe(args, proc_exe, SB_WNAME)) {
@@ -4661,8 +4649,11 @@ bool sb_apps_win_test_squirrel_extract(const wchar_t *args, wchar_t *out, size_t
 bool sb_apps_win_test_squirrel_resolve(const wchar_t *update_exe, const wchar_t *proc_exe, wchar_t *out, size_t cap) {
     return sb_squirrel_resolve_exe(update_exe, proc_exe, out, cap);
 }
-void sb_apps_win_test_compute_bid(const wchar_t *target, const wchar_t *args, const wchar_t *aumid, wchar_t *out, size_t cap) {
-    sb_compute_bid_lc(target, args, aumid, out, cap);
+void sb_apps_win_test_compute_bid(
+    const wchar_t *target, const wchar_t *args, const wchar_t *workdir,
+    const wchar_t *aumid, wchar_t *out, size_t cap
+) {
+    sb_compute_bid_lc(target, args, workdir, aumid, out, cap);
 }
 bool sb_apps_win_test_is_game_url(const wchar_t *url) { return sb_game_url_launcher(url) != NULL; }
 bool sb_apps_win_test_is_crisp_alt(const wchar_t *s, const wchar_t *title) { return sb_is_crisp_alt(s, title); }
