@@ -1,0 +1,776 @@
+/// Byte-preserving Markdown styling and styled-span line measurement for Scratchpad.
+/// Reuses `src/ui/markdown.blood` block/inline scanning plus `chat_heading_style`,
+/// `chat_link_url_allowed`, and `hl_has_rtl` so every raw byte stays visible and editable while
+/// wrapping, drawing, selection, caret placement, pointer hit-testing, and IME share one metric.
+namespace switchblade
+
+/// Bounds on total Markdown styling work per layout (matching `plugin_doc.blood` caps).
+/// Notes or lines past these limits stay plain and editable with exact raw-byte wrapping.
+priv const SP_MAX_MD_BYTES: u64 = 131_072
+priv const SP_MAX_MD_LINES: u64 = 4096
+priv const SP_MAX_MD_SPANS: u64 = 8192
+/// Skip inline scanning on very long single lines to keep delimiter matching linear-feeling.
+priv const SP_MAX_INLINE_BYTES: u64 = 4096
+/// Upper bound on estimated worst-case inline-scanner steps for one line and for a whole note.
+priv const SP_MAX_LINE_INLINE_WORK: u64 = 262_144
+priv const SP_MAX_INLINE_WORK: u64 = 1_048_576
+/// Monospace size paired with `TYPE_HEADLINE` (14.5 pt) prose to match x-height inside `TR_LINE_H`.
+priv const SP_CODE_PT: f32 = TYPE_LABEL
+priv const SP_CHIP_H: f32 = 18.0
+priv const SP_RULE_GAP: f32 = 8.0
+
+/// Row-level Markdown chrome for one visual `TrLine` in Scratchpad.
+@derive(Eq, Copy)
+pub enum SpRowKind { Plain, Code, Rule }
+
+/// Visual style of one contiguous UTF-8 byte span of the raw Scratchpad buffer.
+@derive(Eq, Copy)
+pub struct SpStyle {
+    pub size: f32 = TYPE_HEADLINE
+    pub weight: u8 = 0
+    pub ink: Ink = Ink.Text
+    pub state: State = State.Rest
+    pub chip: bool = false
+    pub underline: bool = false
+    pub strike: bool = false
+}
+
+/// One styled, non-empty byte range `start..end` inside a single logical line of the raw buffer.
+@derive(Eq, Copy)
+pub struct SpSpan { pub start: u64, pub end: u64, pub style: SpStyle }
+
+/// Cached Markdown styling aligned with `ScratchpadState.pane`.
+/// `spans` are sorted, disjoint, grapheme-aligned, and cover styled non-empty logical lines;
+/// uncovered ranges (once a Markdown budget is exceeded) fall back to `sp_style_body()`.
+/// `rows` carries each styled visual row's background or rule kind; trailing rows past `rows.len()`
+/// default to `SpRowKind.Plain`.
+pub struct SpMd {
+    pub spans: Vec<SpSpan> = []
+    pub rows: Vec<SpRowKind> = [SpRowKind.Plain]
+}
+
+@derive(Copy)
+priv struct SpMdBudget { lines_left: u64, inline_work: u64, exhausted: bool }
+
+@derive(Copy)
+priv struct SpInlineScan { has_any: bool = false, want_links: bool = false, work: u64 = 0 }
+
+/// Result of fitting a line prefix to a width, retaining the bounding grapheme and both widths so
+/// `sp_nearest` does not re-measure the prefix.
+@derive(Copy)
+priv struct SpFit { pos: u64, pos_w: f32, next: u64, next_w: f32 }
+
+@budget(max_heap_allocs: 0)
+priv fn sp_row_kind(md: SpMd, i: u64) -> SpRowKind {
+    if i < md.rows.len() { md.rows[i] } else { SpRowKind.Plain }
+}
+
+/// True when `pos` is an extended grapheme cluster boundary in `s` (fast-pathing ASCII pairs).
+priv fn sp_is_grapheme_boundary(s: str, pos: u64) -> bool {
+    if pos == 0 || pos >= s.len() { return true }
+    if !s.is_char_boundary(pos) { return false }
+    let b = s.byte(pos)
+    let prev_b = s.byte(pos - 1)
+    if b < 0x80 && prev_b < 0x80 {
+        return !(prev_b == '\r' && b == '\n')
+    }
+    let prev = std.text.prev_grapheme(s, pos)
+    std.text.next_grapheme(s, prev) <= pos
+}
+
+/// Advance one extended grapheme cluster from `pos`, clamped to `limit` so a boundary inside
+/// `\r\n` (when a caller passes an unstripped `TrLine`) can never step onto the following line.
+priv fn sp_next_grapheme_in(text: str, pos: u64, limit: u64) -> u64 {
+    std.num.min(limit, ti_next_char(text, pos))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_has_http_at(src: str, i: u64, to: u64) -> bool {
+    if to - i < 7 { return false }
+    if src.byte(i) != 'h' || src.byte(i + 1) != 't' || src.byte(i + 2) != 't' || src.byte(i + 3) != 'p' {
+        return false
+    }
+    if src.byte(i + 4) == ':' {
+        return src.byte(i + 5) == '/' && src.byte(i + 6) == '/'
+    }
+    to - i >= 8 && src.byte(i + 4) == 's' && src.byte(i + 5) == ':' && src.byte(i + 6) == '/' && src.byte(i + 7) == '/'
+}
+
+/// Single-pass O(n) scan of `src[from..to]` (`to - from <= SP_MAX_INLINE_BYTES`) that detects
+/// whether inline parsing can match anything and bounds the worst-case quadratic cost of
+/// `md_match_delims`, `md_code_span_at`, and `md_labelled_link`.
+@budget(max_heap_allocs: 0)
+priv fn sp_inline_prescan(src: str, from: u64, to: u64) -> SpInlineScan {
+    let n = to - from
+    let has_any = false
+    let has_link_mid = false
+    let has_angle = false
+    let has_http = false
+    let delim_runs: u64 = 0
+    let delim_bytes: u64 = 0
+    let tick_runs: u64 = 0
+    let brackets: u64 = 0
+    let i = from
+    while i < to {
+        let b = src.byte(i)
+        if b == '*' || b == '_' || b == '~' {
+            let j = i + 1
+            while j < to && src.byte(j) == b { j += 1 }
+            delim_runs += 1
+            delim_bytes += j - i
+            has_any = true
+            i = j
+        } else if b == '`' {
+            let j = i + 1
+            while j < to && src.byte(j) == '`' { j += 1 }
+            tick_runs += 1
+            has_any = true
+            i = j
+        } else if b == '\\' { has_any = true; i += 1 }
+        else if b == '[' { brackets += 1; i += 1 }
+        else if b == ']' && i + 1 < to && src.byte(i + 1) == '(' { has_link_mid = true; i += 2 }
+        else if b == '<' { has_angle = true; i += 1 }
+        else if b == 'h' && !has_http && sp_has_http_at(src, i, to) { has_http = true; i += 1 }
+        else { i += 1 }
+    }
+    let want_links = (brackets > 0 && has_link_mid) || has_angle || has_http
+    if want_links { has_any = true }
+    let delim_work = if delim_runs >= 2 { delim_bytes * delim_runs } else { 0 }
+    let tick_work = tick_runs * n
+    let link_work = if want_links { brackets * n } else { 0 }
+    SpInlineScan { has_any, want_links, work: n + delim_work + tick_work + link_work }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_style_body() -> SpStyle { SpStyle {} }
+@budget(max_heap_allocs: 0)
+priv fn sp_style_quiet() -> SpStyle { SpStyle { ink: Ink.Quiet } }
+@budget(max_heap_allocs: 0)
+priv fn sp_style_strong(state: State) -> SpStyle { SpStyle { weight: ui.FACE_MEDIUM, ink: Ink.Title, state } }
+@budget(max_heap_allocs: 0)
+priv fn sp_style_marker(size: f32) -> SpStyle { SpStyle { size, ink: Ink.Faint } }
+@budget(max_heap_allocs: 0)
+priv fn sp_style_list_marker() -> SpStyle { SpStyle { ink: Ink.Quiet } }
+@budget(max_heap_allocs: 0)
+priv fn sp_style_task_done() -> SpStyle { SpStyle { weight: ui.FACE_MEDIUM, ink: Ink.AccentSoft } }
+@budget(max_heap_allocs: 0)
+priv fn sp_style_code_marker() -> SpStyle { SpStyle { size: SP_CODE_PT, weight: ui.FACE_MONO, ink: Ink.Faint } }
+@budget(max_heap_allocs: 0)
+priv fn sp_style_code_inline(strike: bool) -> SpStyle { SpStyle { size: SP_CODE_PT, weight: ui.FACE_MONO, ink: Ink.AccentSoft, chip: true, strike } }
+@budget(max_heap_allocs: 0)
+priv fn sp_style_fence_code() -> SpStyle { SpStyle { size: SP_CODE_PT, weight: ui.FACE_MONO, ink: Ink.Code { tok: Tok.Plain } } }
+
+/// Heading style reusing Chat's H1..H6 weight/ink ramp while staying inside `TR_LINE_H` (21 pt).
+@budget(max_heap_allocs: 0)
+priv fn sp_style_heading(level: u64) -> SpStyle {
+    let lvl: u8 = std.num.clamp(level, 1, 6).to_u8()
+    let cs = chat_heading_style(lvl)
+    SpStyle {
+        size: if lvl == 1 { TYPE_HERO } else { TYPE_HEADLINE },
+        weight: cs.weight,
+        ink: cs.ink,
+        state: if lvl <= 2 { State.Selected } else { State.Rest },
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_style_inline(base: SpStyle, strong_style: SpStyle, md: MdStyle, strike: bool) -> SpStyle {
+    let s = match md {
+        MdStyle.Plain => base
+        MdStyle.Strong => strong_style
+        MdStyle.Emphasis => SpStyle {
+            size: base.size,
+            weight: if base.weight == 0 { WEIGHT_ITALIC } else { WEIGHT_ITALIC_MEDIUM },
+            ink: base.ink,
+            state: base.state,
+        }
+        MdStyle.StrongEmphasis => SpStyle {
+            size: strong_style.size,
+            weight: WEIGHT_ITALIC_MEDIUM,
+            ink: strong_style.ink,
+            state: strong_style.state,
+        }
+        MdStyle.Code => sp_style_code_inline(strike)
+    }
+    if strike && !s.chip {
+        s.strike = true
+        if s.ink == Ink.Text { s.ink = Ink.Quiet }
+    }
+    s
+}
+
+priv fn sp_push_span(mut out: Vec<SpSpan>, start: u64, end: u64, style: SpStyle) {
+    if end <= start { return () }
+    let n = out.len()
+    if n > 0 && out[n - 1].end == start && out[n - 1].style == style {
+        out[n - 1].end = end
+    } else {
+        out.push(SpSpan { start, end, style })
+    }
+}
+
+/// Extend any mid-grapheme internal span boundary in `out[mark..]` to the end of its cluster
+/// (e.g. a combining mark attached to `>` or the space after `# ` / `- `), keeping spans merged.
+priv fn sp_heal_line_spans(src: str, line_end: u64, mark: u64, mut out: Vec<SpSpan>) {
+    if out.len() <= mark + 1 { return () }
+    let broken = false
+    for k: u64 in mark..(out.len() - 1) {
+        if !sp_is_grapheme_boundary(src, out[k].end) {
+            broken = true
+            break
+        }
+    }
+    if !broken { return () }
+    let healed: Vec<SpSpan> = []
+    let cursor = out[mark].start
+    for k: u64 in mark..out.len() {
+        let sp = out[k]
+        let s = std.num.max(sp.start, cursor)
+        if sp.end <= s { continue }
+        let e = sp.end
+        if e < line_end && !sp_is_grapheme_boundary(src, e) {
+            let prev = std.text.prev_grapheme(src, e)
+            e = std.num.clamp(std.text.next_grapheme(src, prev), e, line_end)
+        }
+        sp_push_span(mut healed, s, e, sp.style)
+        cursor = e
+    }
+    out.truncate(mark)
+    for sp in healed { out.push(sp) }
+}
+
+/// Emit raw byte spans for a matched `MdLink`, highlighting only safe `http(s):` / `mailto:` URLs
+/// whose outer and inner delimiter boundaries do not split a grapheme cluster.
+priv fn sp_push_link(
+    mut out: Vec<SpSpan>,
+    src: str,
+    base_off: u64,
+    i: u64,
+    lk: MdLink,
+    cur: SpStyle,
+    marker: SpStyle,
+) {
+    let s = base_off + i
+    let e = base_off + lk.end
+    if !chat_link_url_allowed(lk.url) || !sp_is_grapheme_boundary(src, s) || !sp_is_grapheme_boundary(src, e) {
+        sp_push_span(mut out, s, e, cur)
+        return ()
+    }
+    let link_style = cur
+    link_style.ink = Ink.Link
+    link_style.state = State.Rest
+    link_style.underline = true
+    if !lk.raw_label && src.byte(s) != '<' {
+        sp_push_span(mut out, s, e, link_style)
+        return ()
+    }
+    let (a, b) = if lk.raw_label {
+        let open: u64 = if lk.is_image { i + 1 } else { i }
+        let mid = open + 1 + lk.text.len()
+        if mid > open + 1 { (base_off + open + 1, base_off + mid) } else { (base_off + mid + 2, e - 1) }
+    } else {
+        (s + 1, e - 1)
+    }
+    if !sp_is_grapheme_boundary(src, a) || !sp_is_grapheme_boundary(src, b) {
+        sp_push_span(mut out, s, e, cur)
+        return ()
+    }
+    sp_push_span(mut out, s, a, marker)
+    sp_push_span(mut out, a, b, link_style)
+    sp_push_span(mut out, b, e, marker)
+}
+
+/// Partition `src[base_off..slice_end]` into styled spans while keeping every Markdown delimiter
+/// and escape byte in place (dimmed to `Ink.Faint`) and preserving extended grapheme clusters.
+priv fn sp_push_inline(
+    mut out: Vec<SpSpan>,
+    src: str,
+    base_off: u64,
+    slice_end: u64,
+    base: SpStyle,
+    strong_style: SpStyle,
+    mut budget: SpMdBudget,
+) {
+    if slice_end <= base_off { return () }
+    let n = slice_end - base_off
+    if n > SP_MAX_INLINE_BYTES {
+        sp_push_span(mut out, base_off, slice_end, base)
+        return ()
+    }
+    let scan = sp_inline_prescan(src, base_off, slice_end)
+    if !scan.has_any || scan.work > SP_MAX_LINE_INLINE_WORK || scan.work > budget.inline_work {
+        sp_push_span(mut out, base_off, slice_end, base)
+        return ()
+    }
+    budget.inline_work -= scan.work
+    // The link parser returns string fields, so give it an owned, bounded line.
+    let line = src[base_off..slice_end].clone()
+    let delims = md_collect_delims(line, scan.want_links)
+    // Deactivate delimiter runs glued into a larger grapheme (e.g. `*️⃣` keycap or `*` + combining mark).
+    for k: u64 in 0..delims.len() {
+        let ds = base_off + delims[k].start
+        if !sp_is_grapheme_boundary(src, ds) || !sp_is_grapheme_boundary(src, ds + delims[k].orig) {
+            delims[k].can_open = false
+            delims[k].can_close = false
+        }
+    }
+    md_match_delims(mut delims)
+    let marker = sp_style_marker(base.size)
+    let i: u64 = 0
+    let run: u64 = 0
+    let di: u64 = 0
+    let strong: u64 = 0
+    let em: u64 = 0
+    let strike: u64 = 0
+    while i < n {
+        if di < delims.len() && i == delims[di].start {
+            let d = delims[di]
+            di += 1
+            if d.count == d.orig {
+                i = d.start + d.orig
+                continue
+            }
+            let before = sp_style_inline(base, strong_style, md_style_of(strong, em), strike > 0)
+            sp_push_span(mut out, base_off + run, base_off + i, before)
+            // `MdDelim` consumes closers from the left, leaves `count` literal bytes in the middle,
+            // and consumes openers from the right.
+            let close_n: u64 = d.close_em + d.close_strong * 2 + (if d.close_strike { 2 } else { 0 })
+            let lit_start = d.start + close_n
+            let lit_end = lit_start + d.count
+            sp_push_span(mut out, base_off + d.start, base_off + lit_start, marker)
+            em -= d.close_em
+            strong -= d.close_strong
+            if d.close_strike { strike -= 1 }
+            let mid_style = sp_style_inline(base, strong_style, md_style_of(strong, em), strike > 0)
+            sp_push_span(mut out, base_off + lit_start, base_off + lit_end, mid_style)
+            em += d.open_em
+            strong += d.open_strong
+            if d.open_strike { strike += 1 }
+            sp_push_span(mut out, base_off + lit_end, base_off + d.start + d.orig, marker)
+            i = d.start + d.orig
+            run = i
+            continue
+        }
+        if md_is_escape(line, i) {
+            if sp_is_grapheme_boundary(src, base_off + i) {
+                let cur = sp_style_inline(base, strong_style, md_style_of(strong, em), strike > 0)
+                sp_push_span(mut out, base_off + run, base_off + i, cur)
+                sp_push_span(mut out, base_off + i, base_off + i + 1, marker)
+                run = i + 1
+            }
+            i += 2
+            continue
+        }
+        if line.byte(i) == '`' {
+            let ticks = md_count_run(line, i, '`')
+            if md_code_span_at(line, i) is .Some(code) {
+                // Use `i + ticks .. code.after - ticks` so CommonMark's stripped padding spaces stay visible.
+                let inner_start = i + ticks
+                let inner_end = code.after - ticks
+                if sp_is_grapheme_boundary(src, base_off + i)
+                    && sp_is_grapheme_boundary(src, base_off + inner_start)
+                    && sp_is_grapheme_boundary(src, base_off + inner_end)
+                    && sp_is_grapheme_boundary(src, base_off + code.after)
+                {
+                    let cur = sp_style_inline(base, strong_style, md_style_of(strong, em), strike > 0)
+                    sp_push_span(mut out, base_off + run, base_off + i, cur)
+                    let code_marker = sp_style_code_marker()
+                    sp_push_span(mut out, base_off + i, base_off + inner_start, code_marker)
+                    sp_push_span(mut out, base_off + inner_start, base_off + inner_end, sp_style_code_inline(strike > 0))
+                    sp_push_span(mut out, base_off + inner_end, base_off + code.after, code_marker)
+                    run = code.after
+                }
+                i = code.after
+            } else {
+                i += ticks
+            }
+            continue
+        }
+        if scan.want_links && md_link_at(line, i) is .Some(lk) {
+            let cur = sp_style_inline(base, strong_style, md_style_of(strong, em), strike > 0)
+            sp_push_span(mut out, base_off + run, base_off + i, cur)
+            let lk_end = lk.end
+            sp_push_link(mut out, src, base_off, i, lk, cur, marker)
+            i = lk_end
+            run = i
+            continue
+        }
+        i += 1
+    }
+    let tail = sp_style_inline(base, strong_style, md_style_of(strong, em), strike > 0)
+    sp_push_span(mut out, base_off + run, slice_end, tail)
+}
+
+/// Byte offset in `line` where an ATX heading body ends before an optional CommonMark closing `#`
+/// sequence (matching `md_strip_heading_close`). Keeps `C#` and `\#` inside the heading body.
+priv fn sp_heading_body_end(line: str, from: u64) -> u64 {
+    let tail = line.len()
+    while tail > from && md_is_hspace(line.byte(tail - 1)) { tail -= 1 }
+    if tail == from || line.byte(tail - 1) != '#' { return line.len() }
+    let hash_start = tail
+    while hash_start > from && line.byte(hash_start - 1) == '#' { hash_start -= 1 }
+    if hash_start == from { return from }
+    if md_is_hspace(line.byte(hash_start - 1)) { hash_start } else { line.len() }
+}
+
+/// Classify one logical line `src[line_start..line_end]` (without `\n`), append its contiguous
+/// `SpSpan`s to `out`, and return `(row_kind, next_open_fence)`.
+/// Lines with RTL or explicit bidi scalars stay a single intact span so native shaping is preserved.
+priv fn sp_parse_line(
+    src: str,
+    line_start: u64,
+    line_end: u64,
+    open_fence: Option<MdFence>,
+    mut budget: SpMdBudget,
+    mut out: Vec<SpSpan>,
+) -> (SpRowKind, Option<MdFence>) {
+    let line = src[line_start..line_end]
+    if open_fence is .Some(open) {
+        if md_fence_closes(open, line) {
+            sp_push_span(mut out, line_start, line_end, sp_style_code_marker())
+            return (SpRowKind.Code, .None)
+        }
+        sp_push_span(mut out, line_start, line_end, sp_style_fence_code())
+        return (SpRowKind.Code, .Some(open))
+    }
+    let n = line.len()
+    if n == 0 { return (SpRowKind.Plain, .None) }
+    let body = sp_style_body()
+    let strong = sp_style_strong(State.Selected)
+    let rtl = hl_has_rtl(line)
+    let (_, lead) = md_lead_indent(line)
+    match md_block(line) {
+        .Blank => {
+            sp_push_span(mut out, line_start, line_end, body)
+            (SpRowKind.Plain, .None)
+        }
+        .Fence { fence, lang: _ } => {
+            sp_push_span(mut out, line_start, line_end, sp_style_code_marker())
+            (SpRowKind.Code, .Some(fence))
+        }
+        .Rule => {
+            sp_push_span(mut out, line_start, line_end, sp_style_marker(TYPE_HEADLINE))
+            (SpRowKind.Rule, .None)
+        }
+        .Heading { level, text: _ } => {
+            let h = sp_style_heading(level)
+            if rtl {
+                sp_push_span(mut out, line_start, line_end, h)
+                return (SpRowKind.Plain, .None)
+            }
+            let h_strong = SpStyle { size: h.size, weight: std.num.max(h.weight, ui.FACE_SEMIBOLD), ink: h.ink, state: h.state }
+            let marker = sp_style_marker(h.size)
+            let hashes = md_count_run(line, lead, '#')
+            if hashes == level && lead + hashes < n && md_is_hspace(line.byte(lead + hashes)) {
+                let after_open = lead + hashes
+                while after_open < n && md_is_hspace(line.byte(after_open)) { after_open += 1 }
+                let body_end = sp_heading_body_end(line, after_open)
+                sp_push_span(mut out, line_start, line_start + after_open, marker)
+                sp_push_inline(mut out, src, line_start + after_open, line_start + body_end, h, h_strong, mut budget)
+                sp_push_span(mut out, line_start + body_end, line_end, marker)
+            } else {
+                sp_push_inline(mut out, src, line_start, line_end, h, h_strong, mut budget)
+            }
+            (SpRowKind.Plain, .None)
+        }
+        .Bullet { level: _, text } => {
+            let (is_task, checked) = match md_parse_task_prefix(text) {
+                .Some((done, _)) => (true, done)
+                .None => (false, false)
+            }
+            let item_base = if checked { sp_style_quiet() } else { body }
+            let item_strong = if checked { SpStyle { weight: ui.FACE_MEDIUM, ink: Ink.Quiet } } else { strong }
+            if rtl {
+                sp_push_span(mut out, line_start, line_end, item_base)
+                return (SpRowKind.Plain, .None)
+            }
+            if md_is_bullet(line[lead..n]) {
+                let after_bullet = lead + 2
+                sp_push_span(mut out, line_start, line_start + lead, body)
+                sp_push_span(mut out, line_start + lead, line_start + after_bullet, sp_style_list_marker())
+                let content = after_bullet
+                while content < n && md_is_hspace(line.byte(content)) { content += 1 }
+                if is_task && content + 3 <= n && line.byte(content) == '[' && line.byte(content + 2) == ']' {
+                    let box_end = content + 3
+                    let box_style = if checked { sp_style_task_done() } else { sp_style_list_marker() }
+                    let after_box = if box_end < n && md_is_hspace(line.byte(box_end)) { box_end + 1 } else { box_end }
+                    sp_push_span(mut out, line_start + after_bullet, line_start + content, body)
+                    sp_push_span(mut out, line_start + content, line_start + box_end, box_style)
+                    sp_push_span(mut out, line_start + box_end, line_start + after_box, item_base)
+                    sp_push_inline(mut out, src, line_start + after_box, line_end, item_base, item_strong, mut budget)
+                } else {
+                    sp_push_inline(mut out, src, line_start + after_bullet, line_end, item_base, item_strong, mut budget)
+                }
+            } else {
+                sp_push_inline(mut out, src, line_start, line_end, item_base, item_strong, mut budget)
+            }
+            (SpRowKind.Plain, .None)
+        }
+        .Ordered { .. } => {
+            if rtl {
+                sp_push_span(mut out, line_start, line_end, body)
+                return (SpRowKind.Plain, .None)
+            }
+            let num_len = md_ordered_marker(line[lead..n])
+            if num_len > 0 {
+                sp_push_span(mut out, line_start, line_start + lead, body)
+                sp_push_span(mut out, line_start + lead, line_start + lead + num_len, sp_style_list_marker())
+                sp_push_inline(mut out, src, line_start + lead + num_len, line_end, body, strong, mut budget)
+            } else {
+                sp_push_inline(mut out, src, line_start, line_end, body, strong, mut budget)
+            }
+            (SpRowKind.Plain, .None)
+        }
+        .Quote { .. } => {
+            let q_base = sp_style_quiet()
+            let q_strong = sp_style_strong(State.Rest)
+            if rtl {
+                sp_push_span(mut out, line_start, line_end, q_base)
+                return (SpRowKind.Plain, .None)
+            }
+            let i = lead
+            while i < n && line.byte(i) == '>' {
+                i += 1
+                while i < n && md_is_hspace(line.byte(i)) { i += 1 }
+            }
+            sp_push_span(mut out, line_start, line_start + lead, body)
+            sp_push_span(mut out, line_start + lead, line_start + i, sp_style_marker(TYPE_HEADLINE))
+            sp_push_inline(mut out, src, line_start + i, line_end, q_base, q_strong, mut budget)
+            (SpRowKind.Plain, .None)
+        }
+        .Para { .. } => {
+            if rtl {
+                sp_push_span(mut out, line_start, line_end, body)
+            } else {
+                sp_push_inline(mut out, src, line_start, line_end, body, strong, mut budget)
+            }
+            (SpRowKind.Plain, .None)
+        }
+    }
+}
+
+/// Index of the first span in sorted, disjoint `spans` with `end > from` (or `spans.len()`).
+@budget(max_heap_allocs: 0)
+priv fn sp_first_span(spans: Vec<SpSpan>, from: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if spans[mid].end <= from { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Byte offset right past the last inline code chip overlapping `line`, or `line.start` if none.
+@budget(max_heap_allocs: 0)
+priv fn sp_row_last_chip_end(line: TrLine, spans: Vec<SpSpan>) -> u64 {
+    let i = sp_first_span(spans, line.start)
+    let last = line.start
+    while i < spans.len() && spans[i].start < line.end {
+        if spans[i].style.chip { last = std.num.min(spans[i].end, line.end) }
+        i += 1
+    }
+    last
+}
+
+/// Measured advance width from `line.start` to `pos` (clamped to UTF-8 boundaries inside `line`),
+/// summing the exact per-span `(size, weight)` runs emitted by `sp_emit_rows`.
+priv fn sp_width_to(line: TrLine, text: str, spans: Vec<SpSpan>, pos: u64) -> f32 needs { TextMeasure } {
+    let start = ti_clamp(text, line.start)
+    let line_end = std.num.max(start, ti_clamp(text, line.end))
+    let end = ti_clamp(text, std.num.clamp(pos, start, line_end))
+    if end <= start { return 0.0 }
+    let i = sp_first_span(spans, start)
+    let cur = start
+    let w: f32 = 0.0
+    while i < spans.len() && cur < end {
+        let sp = spans[i]
+        let sp_start = ti_clamp(text, sp.start)
+        let sp_end = ti_clamp(text, sp.end)
+        if sp_start >= end { break }
+        if sp_start > cur {
+            w += view_text_w(text[cur..sp_start], TYPE_HEADLINE, 0)
+            cur = sp_start
+        }
+        let b = std.num.min(sp_end, end)
+        if b > cur {
+            w += view_text_w(text[cur..b], sp.style.size, sp.style.weight.to_u64())
+            cur = b
+        }
+        i += 1
+    }
+    if cur < end {
+        w += view_text_w(text[cur..end], TYPE_HEADLINE, 0)
+    }
+    w
+}
+
+priv fn sp_probe_hi(text: str, lo: u64, seg_end: u64, span: u64) -> u64 {
+    if seg_end - lo <= span { return seg_end }
+    let cand = ti_grapheme_floor(text, lo, lo + span)
+    if cand <= lo { sp_next_grapheme_in(text, lo, seg_end) } else { cand }
+}
+
+/// Fit inside one uniform-style segment `seg_start..seg_end` after an already-measured `base_w`,
+/// using exponential probing, two interpolation steps, and binary search (mirrors `tr_fit`).
+priv fn sp_fit_seg(text: str, seg_start: u64, seg_end: u64, size: f32, weight: u64, base_w: f32, width: f32) -> SpFit needs { TextMeasure } {
+    let lo = seg_start
+    let lo_w = base_w
+    let span: u64 = 64
+    let hi = sp_probe_hi(text, lo, seg_end, span)
+    let hi_w = base_w + view_text_w(text[seg_start..hi], size, weight)
+    while hi_w <= width {
+        if hi == seg_end { return SpFit { pos: seg_end, pos_w: hi_w, next: seg_end, next_w: hi_w } }
+        lo = hi
+        lo_w = hi_w
+        if span < seg_end - lo { span = span * 2 }
+        hi = sp_probe_hi(text, lo, seg_end, span)
+        hi_w = base_w + view_text_w(text[seg_start..hi], size, weight)
+    }
+    let steps: u64 = 0
+    while steps < 2 {
+        steps += 1
+        let next_lo = sp_next_grapheme_in(text, lo, seg_end)
+        if next_lo >= hi || hi_w <= lo_w { break }
+        let frac = std.num.clamp((width - lo_w) / (hi_w - lo_w), 0.0, 1.0)
+        let est = lo + ((hi - lo).to_f32() * frac).to_u64()
+        let guess = ti_grapheme_floor(text, lo, est)
+        if guess < next_lo { guess = next_lo }
+        if guess >= hi { guess = std.num.max(next_lo, ti_prev_char(text, hi)) }
+        let gw = base_w + view_text_w(text[seg_start..guess], size, weight)
+        if gw <= width { lo = guess; lo_w = gw } else { hi = guess; hi_w = gw }
+    }
+    loop {
+        let next_lo = sp_next_grapheme_in(text, lo, seg_end)
+        if next_lo >= hi { break }
+        let mid = std.num.max(next_lo, ti_grapheme_floor(text, lo, lo + (hi - lo) / 2))
+        let mw = base_w + view_text_w(text[seg_start..mid], size, weight)
+        if mw <= width { lo = mid; lo_w = mw } else { hi = mid; hi_w = mw }
+    }
+    SpFit { pos: lo, pos_w: lo_w, next: hi, next_w: hi_w }
+}
+
+/// Walk `line`'s spans once left-to-right, accumulating `base_w` so completed prefix spans are
+/// never re-measured while probing the overflowing span.
+priv fn sp_fit_at(line: TrLine, text: str, spans: Vec<SpSpan>, width: f32) -> SpFit needs { TextMeasure } {
+    let start = ti_clamp(text, line.start)
+    let end = std.num.max(start, ti_clamp(text, line.end))
+    if start == end || !(width > 0.0) {
+        return SpFit { pos: start, pos_w: 0.0, next: start, next_w: 0.0 }
+    }
+    let i = sp_first_span(spans, start)
+    let cur = start
+    let base_w: f32 = 0.0
+    while i < spans.len() && cur < end {
+        let sp = spans[i]
+        let sp_start = ti_clamp(text, sp.start)
+        let sp_end = ti_clamp(text, sp.end)
+        if sp_start >= end { break }
+        if sp_start > cur {
+            let fit = sp_fit_seg(text, cur, sp_start, TYPE_HEADLINE, 0, base_w, width)
+            if fit.pos < sp_start { return fit }
+            base_w = fit.pos_w
+            cur = sp_start
+        }
+        let b = std.num.min(sp_end, end)
+        if b > cur {
+            let fit = sp_fit_seg(text, cur, b, sp.style.size, sp.style.weight.to_u64(), base_w, width)
+            if fit.pos < b { return fit }
+            base_w = fit.pos_w
+            cur = b
+        }
+        i += 1
+    }
+    if cur < end {
+        return sp_fit_seg(text, cur, end, TYPE_HEADLINE, 0, base_w, width)
+    }
+    SpFit { pos: end, pos_w: base_w, next: end, next_w: base_w }
+}
+
+/// Last grapheme boundary in `line` whose styled width fits within `width`.
+priv fn sp_fit(line: TrLine, text: str, spans: Vec<SpSpan>, width: f32) -> u64 needs { TextMeasure } {
+    sp_fit_at(line, text, spans, width).pos
+}
+
+/// Nearest grapheme boundary on `line` to horizontal offset `x` in styled coordinates.
+priv fn sp_nearest(line: TrLine, text: str, spans: Vec<SpSpan>, x: f32) -> u64 needs { TextMeasure } {
+    let start = ti_clamp(text, line.start)
+    let end = std.num.max(start, ti_clamp(text, line.end))
+    if start == end || !(x > 0.0) { return start }
+    let fit = sp_fit_at(TrLine { start, end }, text, spans, x)
+    if fit.pos >= end { return end }
+    if x * 2.0 < fit.pos_w + fit.next_w { fit.pos } else { fit.next }
+}
+
+priv fn sp_layout_inner(text: str, with_counts: bool) -> (TrPane, SpMd) needs { TextMeasure } {
+    let width = sp_wrap_width()
+    let lines: Vec<TrLine> = []
+    let rows: Vec<SpRowKind> = []
+    let spans: Vec<SpSpan> = []
+    let open_fence: Option<MdFence> = .None
+    let budget = SpMdBudget {
+        lines_left: SP_MAX_MD_LINES,
+        inline_work: SP_MAX_INLINE_WORK,
+        exhausted: text.len() > SP_MAX_MD_BYTES,
+    }
+    let start: u64 = 0
+    loop {
+        let nl = find_byte_at(text, '\n', start) ?? text.len()
+        // Exclude `\r` from a `\r\n` terminator so lines never split the CRLF grapheme cluster.
+        let end = if nl > start && nl < text.len() && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+        let kind = SpRowKind.Plain
+        if !budget.exhausted {
+            if budget.lines_left == 0 || spans.len() >= SP_MAX_MD_SPANS {
+                budget.exhausted = true
+                open_fence = .None
+            } else {
+                budget.lines_left -= 1
+                let span_mark = spans.len()
+                let (parsed_kind, next_fence) = sp_parse_line(text, start, end, open_fence, mut budget, mut spans)
+                sp_heal_line_spans(text, end, span_mark, mut spans)
+                if spans.len() > SP_MAX_MD_SPANS {
+                    spans.truncate(span_mark)
+                    budget.exhausted = true
+                    open_fence = .None
+                } else {
+                    kind = parsed_kind
+                    open_fence = next_fence
+                }
+            }
+        }
+        loop {
+            let fit = sp_fit(TrLine { start, end }, text, spans, width)
+            if fit >= end {
+                lines.push(TrLine { start, end })
+                if !budget.exhausted { rows.push(kind) }
+                break
+            }
+            let cut = fit
+            while cut > start && ((text.byte(cut - 1) != ' ' && text.byte(cut - 1) != '\t') || !sp_is_grapheme_boundary(text, cut)) {
+                cut = cut - 1
+            }
+            if cut == start { cut = std.num.max(fit, sp_next_grapheme_in(text, start, end)) }
+            lines.push(TrLine { start, end: cut })
+            if !budget.exhausted {
+                rows.push(if kind is SpRowKind.Rule && cut < end { SpRowKind.Plain } else { kind })
+            }
+            if cut >= end { break }
+            start = cut
+        }
+        if nl == text.len() { break }
+        start = nl + 1
+    }
+    let counts = if with_counts { tr_counts(text) } else { TR_EMPTY_COUNTS }
+    let pane = TrPane { lines, counts, key_text: text.clone(), key_width: width }
+    (pane, SpMd { spans, rows })
+}
+
+/// Parse Markdown spans and soft-wrap `text` to `sp_wrap_width()` in one pass at uniform `TR_LINE_H`.
+priv fn sp_layout(text: str) -> (TrPane, SpMd) needs { TextMeasure } {
+    sp_layout_inner(text, true)
+}
+
+/// Like `sp_layout`, skipping `tr_counts` for transient IME preedit previews.
+priv fn sp_layout_preview(text: str) -> (TrPane, SpMd) needs { TextMeasure } {
+    sp_layout_inner(text, false)
+}
