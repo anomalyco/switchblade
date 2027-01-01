@@ -191,12 +191,13 @@ priv fn sp_push_inline(
     strong_style: SpStyle,
 ) {
     if slice_end <= base_off { return () }
-    let line = src[base_off..slice_end]
-    let n = line.len()
+    let n = slice_end - base_off
     if n > SP_MAX_INLINE_BYTES {
         sp_push_span(mut out, base_off, slice_end, base)
         return ()
     }
+    // The link parser returns string fields, so give it an owned, bounded line.
+    let line = src[base_off..slice_end].clone()
     let delims = md_collect_delims(line, true)
     md_match_delims(mut delims)
     let marker = sp_style_marker(base.size)
