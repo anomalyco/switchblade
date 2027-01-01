@@ -25,6 +25,12 @@ extern "C" {
 #define UI_MOD_RIGHT_BUTTON  32u
 #endif
 
+// HostEvent.mods bit set on app-wide EV_QUIT (matches libs/ui/win/compat/ui_host_abi.h).
+// Per-window close (windowWillClose:) leaves mods == 0 so secondary windows can hide instead.
+#ifndef UI_QUIT_APP
+#define UI_QUIT_APP          1u
+#endif
+
 // TextRun.align backdrop polarity bits (bits 4..5; 0 = auto).
 #ifndef UI_RUN_ON_LIGHT
 #define UI_RUN_ON_LIGHT      0x10u
@@ -41,6 +47,9 @@ uint64_t blood_mac_set_external_texture(uint64_t host, uint64_t slot, uint64_t k
 // C-only native window handle & optional Metal post-pass hook.
 typedef void (*UiMetalPostPassFn)(void *ctx, void *mtl_device, void *mtl_cmd_buf, void *mtl_target_tex, uint32_t w_pt, uint32_t h_pt, float scale);
 void *blood_mac_nswindow(uint64_t host);
+// Returns 1 when `nswindow` belongs to a live, non-headless, non-panel, non-overlay Blood UI
+// standard shell (such as a detached floating document window), else 0.
+uint64_t blood_mac_is_standard_window(void *nswindow);
 void  blood_mac_set_post_pass(uint64_t host, UiMetalPostPassFn fn, void *ctx);
 
 // Optional file-URL drag-and-drop hook on the native window (main thread only).

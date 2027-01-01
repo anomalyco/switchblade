@@ -127,6 +127,7 @@ typedef struct {
     bool has_panel;
     bool panel_visible;
     bool has_cached;
+    bool over_sibling; // Summoned over or currently focused on a detached standard sibling.
     uintptr_t panel_hwnd;
     uintptr_t fg_hwnd;
     uint32_t fg_pid;
@@ -138,9 +139,10 @@ typedef struct {
 // Decide whether switchblade_mac_ax_read_context returns the cached selection
 // snapshot, reads live foreground app metadata, or fails closed. While the
 // panel is hidden, never return a stale snapshot from another window or process
-// (or when no foreign window is in the foreground).
+// (or when no foreign window is in the foreground). When summoned over or
+// focused on a detached sibling, always fail closed even while visible.
 static inline SbAxReadMode sb_ax_read_mode(SbAxReadState s) {
-    if (!s.has_panel) return SB_AX_READ_NONE;
+    if (!s.has_panel || s.over_sibling) return SB_AX_READ_NONE;
     if (s.panel_visible) return s.has_cached ? SB_AX_READ_CACHED : SB_AX_READ_NONE;
     if (s.fg_hwnd == 0u || s.fg_hwnd == s.panel_hwnd ||
         s.fg_pid == 0u || s.fg_pid == s.self_pid) {

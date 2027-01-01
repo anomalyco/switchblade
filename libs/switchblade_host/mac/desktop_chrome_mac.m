@@ -298,7 +298,7 @@ uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) {
     (void)sender;
     SwitchbladeDesktop *d = self.desktop;
     if (d && desktop_current() == d && d->host != 0) {
-        (void)blood_ui_post_event(d->host, SWITCHBLADE_EV_QUIT, 0u, 0, 0);
+        (void)blood_ui_post_event(d->host, SWITCHBLADE_EV_QUIT, UI_QUIT_APP, 0, 0);
     }
 }
 @end

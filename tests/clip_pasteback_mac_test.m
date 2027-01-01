@@ -133,6 +133,13 @@ static FakePasteboard *g_fake_pb = nil;
 }
 @end
 
+#define SB_DESKTOP_SIBLING_CORE_TEST_EMBED
+#include "desktop_sibling_core_test.c"
+
+void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
+uint64_t blood_mac_is_standard_window(void *nswindow) { (void)nswindow; return 0u; }
+bool ax_can_post_events(void) { return true; }
+
 #define generalPasteboard testGeneralPasteboard
 #include "desktop_clip_mac.m"
 #include "desktop_mac.m"
@@ -375,6 +382,28 @@ int main(void) {
             pasteboard_restore_if_unchanged(d, cc);
             assert(pb.clearCalls - clears_before == 1);
             assert(pb.items.count == 0);
+        }
+
+        // 12. Detached-sibling AX/paste targeting & panel key-reassert rules fail closed (#1188).
+        run_desktop_sibling_core_tests();
+        {
+            pid_t fake_ext = (getpid() == 4242) ? 4243 : 4242;
+            assert(pthread_mutex_init(&d->ax_mu, NULL) == 0);
+            atomic_store(&d->visible, true);
+            atomic_store(&d->last_external_pid, (int32_t)fake_ext);
+            d->ax.seq = 7uLL;
+            d->ax.pid = 0;
+            d->ax.over_sibling = true;
+            uint64_t seq = 0uLL;
+            assert(desktop_resolve_paste_pid(d, true, &seq) == 0 && seq == 7uLL);
+            pid_t out_pid = 99;
+            bool out_vis = false;
+            assert(!desktop_prepare_paste_target(d, &out_pid, &seq, &out_vis));
+            assert(out_pid == 99);
+            d->ax.over_sibling = false;
+            assert(desktop_resolve_paste_pid(d, true, &seq) == fake_ext);
+            atomic_store(&d->visible, false);
+            pthread_mutex_destroy(&d->ax_mu);
         }
 
         atomic_store(&g_desktop, NULL);

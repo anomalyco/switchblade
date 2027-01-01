@@ -22,6 +22,7 @@
 #include "switchblade_abi.h"
 #include "clip_blob_mem.h"
 #include "clip_win_core.h"
+#include "sibling_win.h"
 
 // ============================================================================
 // Limits (mirroring os_linux_clip.c / desktop_clip_mac.m)
@@ -2095,6 +2096,7 @@ static void clip_send_lefts(uint64_t n) {
 
 typedef struct {
     HWND target;
+    HWND panel;
     uint64_t cursor_back;
 } ClipPasteJob;
 
@@ -2107,21 +2109,25 @@ static DWORD WINAPI clip_paste_thread(LPVOID param) {
         if (!clip_window_is_foreign(target)) return 0u;
         HWND now = GetForegroundWindow();
         if (now != target) {
-            // Never inject into a different app the user switched to after invoking the paste.
-            if (now && clip_window_is_foreign(now)) return 0u;
+            // Never inject into a different app (or steal back from a detached sibling) the user
+            // switched to after invoking the paste.
+            if (now && (clip_window_is_foreign(now) || sb_win_is_detached_sibling(now, job.panel))) return 0u;
             clip_focus_window(target);
             for (unsigned i = 0u; i < CLIP_FOCUS_WAIT_STEPS && GetForegroundWindow() != target; i++) {
                 Sleep(CLIP_FOCUS_WAIT_MS);
                 HWND cur = GetForegroundWindow();
-                if (cur && cur != target && clip_window_is_foreign(cur)) return 0u;
+                if (cur && cur != target &&
+                    (clip_window_is_foreign(cur) || sb_win_is_detached_sibling(cur, job.panel))) return 0u;
             }
             if (GetForegroundWindow() != target) return 0u;
         }
     } else {
         // Fallback when no summon target was recorded (e.g. a WS_EX_TOOLWINDOW): wait briefly
-        // for panel_win.c's hide to restore focus to a valid foreign window.
+        // for panel_win.c's hide to restore focus to a valid foreign window. Stop immediately
+        // if focus landed on a detached sibling so a later click cannot mis-paste.
         for (unsigned i = 0u; i <= CLIP_FOCUS_WAIT_STEPS; i++) {
             HWND cur = GetForegroundWindow();
+            if (sb_win_is_detached_sibling(cur, job.panel)) return 0u;
             if (clip_window_is_foreign(cur)) {
                 target = cur;
                 break;
@@ -2141,24 +2147,32 @@ static DWORD WINAPI clip_paste_thread(LPVOID param) {
     return 0u;
 }
 
-static uint64_t clip_start_paste_back(uint64_t cursor_back) {
-    HWND target = NULL;
+static uint64_t clip_start_paste_back_for(uint64_t host, uint64_t cursor_back) {
+    HWND panel = clip_owner_hwnd(host);
     HWND fg = GetForegroundWindow();
-    if (clip_window_is_foreign(fg)) {
-        target = fg;
-    } else {
-        // Called on the UI thread; switchblade_win_previous_window() validates the identity
-        // captured when the panel was shown, with no arbitrary timeout while the user browses.
-        HWND prev = switchblade_win_previous_window();
-        if (clip_window_is_foreign(prev)) {
-            target = prev;
-        } else if (switchblade_win_has_previous_window()) {
-            // The recorded summon target closed (or was recycled) while the panel was open;
-            // do not fall back to pasting into whichever window receives focus next.
-            OutputDebugStringA("switchblade: paste-back skipped (recorded target window closed)\n");
-            return 0u;
-        }
+    bool fg_is_sibling = sb_win_is_detached_sibling(fg, panel);
+    bool fg_is_foreign = !fg_is_sibling && clip_window_is_foreign(fg);
+    // Called on the UI thread; switchblade_win_previous_window() validates the identity
+    // captured when the panel was shown, with no arbitrary timeout while the user browses.
+    HWND prev = (!fg_is_sibling && !fg_is_foreign) ? switchblade_win_previous_window() : NULL;
+    bool prev_is_foreign = prev != NULL && clip_window_is_foreign(prev);
+    bool has_prev = (!fg_is_sibling && !fg_is_foreign && !prev_is_foreign) &&
+                    (switchblade_win_has_previous_window() != 0);
+    SbWinPastePlan plan = sb_win_clip_plan_paste_target((SbWinPasteTargetInput){
+        .fg_hwnd = (uintptr_t)fg,
+        .fg_is_foreign = fg_is_foreign,
+        .fg_is_sibling = fg_is_sibling,
+        .prev_hwnd = (uintptr_t)prev,
+        .prev_is_foreign = prev_is_foreign,
+        .has_recorded_prev = has_prev,
+    });
+    if (plan.kind == SB_WIN_PASTE_REFUSE) {
+        // Either a detached sibling is/was the target, or the recorded summon target closed
+        // (or was recycled) while the panel was open; fail closed so the caller stays copy-only.
+        OutputDebugStringA("switchblade: paste-back skipped (sibling or closed target window)\n");
+        return 0u;
     }
+    HWND target = (plan.kind == SB_WIN_PASTE_TARGET) ? (HWND)plan.target_hwnd : NULL;
     if (target && clip_target_blocked_by_uipi(target)) {
         OutputDebugStringA("switchblade: paste-back skipped (target has higher integrity level)\n");
         return 0u;
@@ -2166,6 +2180,7 @@ static uint64_t clip_start_paste_back(uint64_t cursor_back) {
     ClipPasteJob *job = (ClipPasteJob *)malloc(sizeof(*job));
     if (!job) return 0u;
     job->target = target;
+    job->panel = panel;
     job->cursor_back = cursor_back;
     HANDLE th = CreateThread(NULL, 0u, clip_paste_thread, job, 0u, NULL);
     if (!th) {
@@ -2178,27 +2193,27 @@ static uint64_t clip_start_paste_back(uint64_t cursor_back) {
 
 uint64_t switchblade_mac_ax_paste_back(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t cursor_back) {
     if (host == 0u || !switchblade_mac_write_clipboard(host, text, text_len)) return 0u;
-    return clip_start_paste_back(cursor_back);
+    return clip_start_paste_back_for(host, cursor_back);
 }
 
 uint64_t switchblade_mac_ax_paste_back_secret(uint64_t host, const uint8_t *text, uint64_t text_len) {
     if (host == 0u || !clip_write_text_internal(clip_owner_hwnd(host), text, text_len, true, NULL, 0, NULL, 0)) return 0u;
-    return clip_start_paste_back(0u);
+    return clip_start_paste_back_for(host, 0u);
 }
 
 uint64_t switchblade_mac_ax_paste_back_rich(uint64_t host, const uint8_t *text, uint64_t text_len,
                                           const uint8_t *rtf, uint64_t rtf_len,
                                           const uint8_t *html, uint64_t html_len) {
     if (!switchblade_mac_write_clipboard_rich(host, text, text_len, rtf, rtf_len, html, html_len)) return 0;
-    return clip_start_paste_back(0);
+    return clip_start_paste_back_for(host, 0u);
 }
 
 uint64_t switchblade_mac_ax_paste_back_image(uint64_t host, const uint8_t *path, uint64_t path_len) {
     if (!switchblade_mac_write_clipboard_image(host, path, path_len)) return 0u;
-    return clip_start_paste_back(0u);
+    return clip_start_paste_back_for(host, 0u);
 }
 
 uint64_t switchblade_mac_ax_paste_back_file(uint64_t host, const uint8_t *path, uint64_t path_len) {
     if (host == 0u || !switchblade_mac_write_clipboard_file(host, path, path_len)) return 0u;
-    return clip_start_paste_back(0u);
+    return clip_start_paste_back_for(host, 0u);
 }

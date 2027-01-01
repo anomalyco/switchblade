@@ -204,7 +204,7 @@ test "scratchpad stays read-only when unreadable and recovers after repair (#125
             std.sys.Fs.write(note, bad)?
             app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
             assert st.live.scratchpad.read_failed && st.query == "keep me!"
-            let acts = build_scratchpad_actions(st.live.scratchpad, st.query, true)
+            let acts = build_scratchpad_actions(st.live.scratchpad, st.query, true, false)
             for a in acts {
                 assert !(a.kind is RowActionKind.ScratchpadClear | RowActionKind.ScratchpadUndo)
             }
@@ -234,8 +234,8 @@ test "scratchpad Copy All, Clear Note with undo, redo, and Open in Editor" {
             let st = sp_test_live_state(home)
             app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
 
-            // Empty live note offers Open in Editor only; invoking it creates the file and hides.
-            let empty_acts = build_scratchpad_actions(st.live.scratchpad, st.query, true)
+            // Empty live note offers Open in Editor only when floating is unavailable; invoking it creates the file and hides.
+            let empty_acts = build_scratchpad_actions(st.live.scratchpad, st.query, true, false)
             assert empty_acts.len() == 1 && empty_acts[0].kind is RowActionKind.OpenInEditor
             app_exec_scratchpad_action(mut st, mut vs, host, RowActionKind.OpenInEditor, 1000)
             assert !st.visible && (try std.sys.Fs.stat(note_path)).ok() is .Some
@@ -248,13 +248,14 @@ test "scratchpad Copy All, Clear Note with undo, redo, and Open in Editor" {
             app_handle_key(mut st, mut vs, host, 'c', MOD_CMD | MOD_SHIFT, 1200)
             assert st.overlay.toast == "Copied note"
 
-            // ⌘K exposes Copy All, Open in Editor, Undo, and destructive Clear Note.
+            // ⌘K exposes Copy All, Detach to Floating Window (macOS/Windows), Open in Editor, Undo, and destructive Clear Note.
             app_open_actions(mut st, host)
-            assert st.overlay.actions.open && st.overlay.actions.all_items.len() == 4
+            assert st.overlay.actions.open && st.overlay.actions.all_items.len() == 5
             assert st.overlay.actions.all_items[0].kind is RowActionKind.ScratchpadCopyAll
-            assert st.overlay.actions.all_items[1].kind is RowActionKind.OpenInEditor
-            assert st.overlay.actions.all_items[2].kind is RowActionKind.ScratchpadUndo
-            assert st.overlay.actions.all_items[3].kind is RowActionKind.ScratchpadClear
+            assert st.overlay.actions.all_items[1].kind is RowActionKind.ScratchpadDetach
+            assert st.overlay.actions.all_items[2].kind is RowActionKind.OpenInEditor
+            assert st.overlay.actions.all_items[3].kind is RowActionKind.ScratchpadUndo
+            assert st.overlay.actions.all_items[4].kind is RowActionKind.ScratchpadClear
             assert action_is_destructive(RowActionKind.ScratchpadClear)
             // Esc closes the ⌘K popover without leaving Scratchpad.
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 1250)

@@ -45,34 +45,41 @@ static void ax_copy_attr_str(AXUIElementRef el, CFStringRef attr, char *dst, siz
 uint64_t ax_capture_metadata(SwitchbladeDesktop *d) {
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     pid_t self_pid = getpid();
-    pid_t pid = front ? front.processIdentifier : 0;
-    NSString *bundle = front.bundleIdentifier;
-    if (pid <= 0 || pid == self_pid || [bundle isEqualToString:@"com.apple.loginwindow"]) {
-        pid_t fallback = (pid_t)atomic_load(&d->last_external_pid);
-        if (fallback > 0 && fallback != self_pid) {
-            NSRunningApplication *prev = [NSRunningApplication runningApplicationWithProcessIdentifier:fallback];
-            if (prev && !prev.terminated && ![prev.bundleIdentifier isEqualToString:@"com.apple.loginwindow"]) {
-                front = prev;
-                pid = fallback;
-                bundle = prev.bundleIdentifier;
-            }
-        }
-    } else {
-        atomic_store(&d->last_external_pid, (int32_t)pid);
-    }
+    pid_t front_pid = front ? front.processIdentifier : 0;
+    bool front_login = [front.bundleIdentifier isEqualToString:@"com.apple.loginwindow"];
+    bool sib_key = desktop_key_sibling_window(d) != 0u;
+    NSWindow *panel = desktop_window(d);
+    bool panel_key = [NSThread isMainThread] && panel && panel.isVisible && NSApp && NSApp.keyWindow == panel;
+    pid_t fallback = (pid_t)atomic_load(&d->last_external_pid);
+    bool need_fb = !sib_key && (front_pid <= 0 || front_pid == self_pid || front_login);
+    NSRunningApplication *prev = (need_fb && fallback > 0 && fallback != self_pid)
+        ? [NSRunningApplication runningApplicationWithProcessIdentifier:fallback] : nil;
+    bool prev_valid = prev && !prev.terminated && ![prev.bundleIdentifier isEqualToString:@"com.apple.loginwindow"];
     pthread_mutex_lock(&d->ax_mu);
+    SbMacCapturePlan plan = sb_mac_plan_ax_capture((SbMacCaptureInput){
+        .self_pid = (int32_t)self_pid, .front_pid = (int32_t)front_pid, .front_is_loginwindow = front_login,
+        .last_external_pid = (int32_t)fallback, .last_external_valid = prev_valid,
+        .sibling_is_key = sib_key, .panel_already_key = panel_key,
+        .prev_over_sibling = d->ax.over_sibling, .prev_displaced = d->ax.displaced,
+    });
     uint64_t seq = d->ax.seq + 1uLL;
     if (d->ax.selection) CFRelease(d->ax.selection);
     memset(&d->ax, 0, sizeof(d->ax));
     d->ax.seq = seq;
+    d->ax.over_sibling = plan.over_sibling;
     ax_open_dialog_clear(d);
-    if (pid > 0 && pid != self_pid && ![bundle isEqualToString:@"com.apple.loginwindow"]) {
-        d->ax.pid = pid;
+    NSRunningApplication *chosen = plan.update_last_ext ? front : (plan.target_pid > 0 ? prev : nil);
+    if (plan.over_sibling) {
+        d->ax.status = AxNoFocus;
+    } else if (chosen && plan.target_pid > 0) {
+        NSString *bundle = chosen.bundleIdentifier;
+        d->ax.pid = (pid_t)plan.target_pid;
         d->ax.status = ax_is_password_manager_bundle(bundle) ? AxSecure : AxPending;
         g2_copy_tsv_field(bundle, d->ax.bundle, sizeof(d->ax.bundle));
-        g2_copy_tsv_field(front.localizedName, d->ax.app, sizeof(d->ax.app));
+        g2_copy_tsv_field(chosen.localizedName, d->ax.app, sizeof(d->ax.app));
     }
     pthread_mutex_unlock(&d->ax_mu);
+    if (plan.update_last_ext) atomic_store(&d->last_external_pid, plan.target_pid);
     return seq;
 }
 
@@ -139,7 +146,7 @@ static AxResult ax_validate_target(SwitchbladeDesktop *d, pid_t pid, uint64_t se
     if (!AXIsProcessTrusted()) return AxNoGrant;
     if (IsSecureEventInputEnabled()) return AxSecure;
     pthread_mutex_lock(&d->ax_mu);
-    bool current = d->ax.seq == seq && d->ax.pid == pid && !d->ax.displaced;
+    bool current = d->ax.seq == seq && d->ax.pid == pid && !d->ax.displaced && !d->ax.over_sibling;
     bool command = d->ax.command;
     pthread_mutex_unlock(&d->ax_mu);
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -374,7 +381,17 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
     // must not start another capture and erase the hotkey's completed selection.
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     bool visible = atomic_load(&d->visible);
+    bool sibling_key = desktop_key_sibling_window(d) != 0u;
     pthread_mutex_lock(&d->ax_mu);
+    if (sibling_key) {
+        // Emit an explicit empty-target header (not 0 bytes) so Blood clears context instead of
+        // falling back to st.chat.ctx, and keeps capture_seq aligned for awaiting commands.
+        uint8_t st = d->ax.over_sibling ? (uint8_t)AxNoFocus : (uint8_t)AxChanged;
+        uint64_t seq = d->ax.seq;
+        pthread_mutex_unlock(&d->ax_mu);
+        int n = snprintf((char *)buf, (size_t)cap, "%u\t0\t\t\t\t\t0\t%llu\n", (unsigned)st, (unsigned long long)seq);
+        return n > 0 && (uint64_t)n < cap ? (uint64_t)n : 0;
+    }
     if (!visible && !(d->ax.command && d->ax.status == AxPending) &&
         (!front || front.processIdentifier != d->ax.pid)) {
         pthread_mutex_unlock(&d->ax_mu);
@@ -387,7 +404,7 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
     SBAXSelection *selection = (__bridge SBAXSelection *)d->ax.selection;
     uint8_t status = d->ax.status;
     if (status == AxReady) {
-        if (d->ax.displaced || (d->ax.command && visible)) status = AxChanged;
+        if (d->ax.displaced || d->ax.over_sibling || sibling_key || (d->ax.command && visible)) status = AxChanged;
         else if (!AXIsProcessTrusted()) status = AxNoGrant;
         else if (IsSecureEventInputEnabled() || ax_is_password_manager_bundle(front.bundleIdentifier)) status = AxSecure;
         else if (front.processIdentifier != d->ax.pid && !(visible && front.processIdentifier == getpid() &&

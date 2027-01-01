@@ -1,0 +1,699 @@
+/// Review-finding regressions for the detached floating Scratchpad (#1188):
+/// clean reload and optimistic disk-conflict checks, whole-row scroll/reveal/pointer math,
+/// scaled work-area and dual-origin titlebar clamping, present+show-before-hide with IME rollback,
+/// real-event focus and guarded post-drain dismissal, quit-time inbox draining, fail-closed
+/// screen-share privacy with retry, staged deep-link toggle, and repeat-⌘D / read_failed guards.
+namespace switchblade
+
+pub struct FloatHostSpyState {
+    key_focus: bool = true
+    suppress_blur: bool = false
+    hide_calls: u64 = 0
+    show_calls: u64 = 0
+    ime_active: bool = false
+    ime_inactive_calls: u64 = 0
+    ime_preedit: str = ""
+    ime_commit: str = ""
+    clip_reads: u64 = 0
+    clip_text: str = "should-not-read"
+    queue: Vec<ui.HostEvent> = []
+}
+
+pub shareable service FloatHostSpyCtl {
+    fn reset()
+    fn set_focus(key_focus: bool, suppress_blur: bool)
+    fn set_ime(preedit: str, commit: str)
+    fn push_ev(ev: ui.HostEvent)
+    fn snap() -> FloatHostSpyState
+    fn on_visible(v: bool)
+    fn on_poll(mut out: [ui.HostEvent]) -> u64
+    fn on_ime_cursor(active: bool)
+    fn take_ime(commit: bool) -> str
+    fn on_clip_read() -> str
+}
+
+pub layer FloatHostSpyStore(): FloatHostSpyCtl {
+    let state: std.sync.Shared<std.sync.Mutex<FloatHostSpyState>> = std.sync.Shared.new_mutex<FloatHostSpyState>(FloatHostSpyState {})
+
+    fn reset() {
+        std.sync.Shared.with_mutex<FloatHostSpyState, ()>(state, { mut s: FloatHostSpyState => s = FloatHostSpyState {} })
+    }
+    fn set_focus(key_focus: bool, suppress_blur: bool) {
+        std.sync.Shared.with_mutex<FloatHostSpyState, ()>(state, { mut s: FloatHostSpyState =>
+            s.key_focus = key_focus; s.suppress_blur = suppress_blur
+        })
+    }
+    fn set_ime(preedit: str, commit: str) {
+        let p = preedit.clone()
+        let c = commit.clone()
+        std.sync.Shared.with_mutex<FloatHostSpyState, ()>(state, { mut s: FloatHostSpyState =>
+            s.ime_preedit = p.clone(); s.ime_commit = c.clone()
+        })
+    }
+    fn push_ev(ev: ui.HostEvent) {
+        std.sync.Shared.with_mutex<FloatHostSpyState, ()>(state, { mut s: FloatHostSpyState => s.queue.push(ev) })
+    }
+    fn snap() -> FloatHostSpyState {
+        let out = FloatHostSpyState {}
+        std.sync.Shared.with_mutex<FloatHostSpyState, ()>(state, { mut s: FloatHostSpyState => out = s.clone() })
+        out
+    }
+    fn on_visible(v: bool) {
+        std.sync.Shared.with_mutex<FloatHostSpyState, ()>(state, { mut s: FloatHostSpyState =>
+            if v { s.show_calls = s.show_calls + 1 } else { s.hide_calls = s.hide_calls + 1 }
+        })
+    }
+    fn on_poll(mut out: [ui.HostEvent]) -> u64 {
+        let taken: Vec<ui.HostEvent> = []
+        let cap = out.len()
+        std.sync.Shared.with_mutex<FloatHostSpyState, ()>(state, { mut s: FloatHostSpyState =>
+            while taken.len() < cap && s.queue.len() > 0 {
+                if (try s.queue.remove(0)).ok() is .Some(ev) { taken.push(ev) }
+            }
+        })
+        for i: u64 in 0..taken.len() { out[i] = taken[i] }
+        taken.len()
+    }
+    fn on_ime_cursor(active: bool) {
+        std.sync.Shared.with_mutex<FloatHostSpyState, ()>(state, { mut s: FloatHostSpyState =>
+            s.ime_active = active
+            if !active { s.ime_inactive_calls = s.ime_inactive_calls + 1 }
+        })
+    }
+    fn take_ime(commit: bool) -> str {
+        let out = ""
+        std.sync.Shared.with_mutex<FloatHostSpyState, ()>(state, { mut s: FloatHostSpyState =>
+            if commit { out = s.ime_commit.clone(); s.ime_commit = "" }
+            else { out = s.ime_preedit.clone() }
+        })
+        out
+    }
+    fn on_clip_read() -> str {
+        let out = ""
+        std.sync.Shared.with_mutex<FloatHostSpyState, ()>(state, { mut s: FloatHostSpyState =>
+            s.clip_reads = s.clip_reads + 1
+            out = s.clip_text.clone()
+        })
+        out
+    }
+}
+
+priv layer FloatPanelSpy: Panel needs { FloatHostSpyCtl, FloatSpyCtl } {
+    fn set_visible(_host: HostHandle, visible: bool) {
+        FloatHostSpyCtl.on_visible(visible)
+        FloatSpyCtl.record_op(if visible { "panel_show" } else { "panel_hide" })
+    }
+    fn set_window_level(_host: HostHandle, _level: ui.WindowLevel) -> bool { false }
+    fn set_height(_host: HostHandle, _h_pt: u64, _sync_tx: bool) {}
+    fn set_resizable(_host: HostHandle, _enabled: bool) {}
+    fn poll(_host: HostHandle, _wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64 { FloatHostSpyCtl.on_poll(mut ev_buf) }
+    fn should_suppress_blur(_host: HostHandle) -> bool { FloatHostSpyCtl.snap().suppress_blur }
+    fn has_key_focus(_host: HostHandle) -> bool { FloatHostSpyCtl.snap().key_focus }
+    fn reassert_key(_host: HostHandle) -> bool { true }
+    fn start_drag(_host: HostHandle) -> bool { false }
+    fn start_file_drag(_host: HostHandle, _path: str) -> bool { false }
+    fn reset_position(_host: HostHandle) -> bool { false }
+    fn present_icons(_host: HostHandle, mut _fb: ui.FrameBuffers, mut _icons: Vec<ui.IconRun>, mut _text: std.bytes.Bytes, _flags: u64) {}
+    fn present_diag(_host: HostHandle) -> str { "" }
+    fn render_screenshot(_host: HostHandle, mut _fb: ui.FrameBuffers, mut _icons: Vec<ui.IconRun>, mut _text: std.bytes.Bytes, _path: str) -> bool { false }
+    fn sync_glass(_host: HostHandle, _g: GlassConfig, _slots: GlassSlots) -> bool { true }
+    fn read_glass(_host: HostHandle, fallback: GlassConfig) -> GlassConfig { fallback }
+    fn read_glass_preset_name(_host: HostHandle) -> str { "" }
+    fn toggle_knobs(_host: HostHandle, _mode: u64) -> bool { false }
+    fn origin(_host: HostHandle) -> Option<(f32, f32)> { .None }
+    fn set_origin(_host: HostHandle, _x: f32, _y: f32) -> bool { false }
+    fn set_ui_scale(_host: HostHandle, _scale_milli: u64) -> bool { false }
+    fn reload_ui_shaders(_host: HostHandle, _msl_src: str) -> bool { false }
+    fn ui_shader_reload_status(_host: HostHandle) -> ShaderReloadStatus { ShaderReloadStatus {} }
+    fn measure_pt(_host: HostHandle, _text: str, _size_milli: u64, _weight: u64) -> f32 { 0.0 }
+    fn a11y_update(_host: HostHandle, _nodes: [ui.slab.A11yNode], _removed: [u64], _text_bytes: [u8]) -> bool { false }
+    fn ime_cursor(_host: HostHandle, cursor: ui.ImeCursor) { FloatHostSpyCtl.on_ime_cursor(cursor.active != 0) }
+    fn ime_text(_host: HostHandle, commit: bool, marked_len: u32) -> str {
+        if !commit && marked_len == 0 { "" } else { FloatHostSpyCtl.take_ime(commit) }
+    }
+    fn confetti_viewport(_host: HostHandle) -> (f32, f32) { (PANEL_W, PANEL_H) }
+    fn confetti_fire(_host: HostHandle, _particles: [switchblade_host.ConfettiParticle], _uniforms: [switchblade_host.ConfettiUniforms]) -> bool { false }
+    fn upload_image(_host: HostHandle, _id: u64, _rgba: [u8], _w: u64, _h: u64) -> u64 { 0 }
+    fn release_image(_host: HostHandle, _id: u64) {}
+    fn peek_thumb(_host: HostHandle, _req: ThumbReq, _spec: str) -> bool { false }
+    fn app_icon_path(_slug: str) -> str { "" }
+}
+
+priv layer FloatClipSpy: Clipboard needs { FloatHostSpyCtl } {
+    fn write_text(_host: HostHandle, _text: str, _kind: ClipboardWriteKind) -> bool { true }
+    fn write_rich(_host: HostHandle, _text: str, _rtf: str, _html: str) -> bool { true }
+    fn write_image(_host: HostHandle, _path: str) -> bool { false }
+    fn write_file(_host: HostHandle, _path: str) -> bool { false }
+    fn sync(_host: HostHandle) {}
+    fn set_watch(_host: HostHandle, _enabled: bool) {}
+    fn read_paste_line(_host: HostHandle) -> str { FloatHostSpyCtl.on_clip_read() }
+    fn read_paste_text(_host: HostHandle) -> str { FloatHostSpyCtl.on_clip_read() }
+    fn read_context(_host: HostHandle) -> str { "" }
+    fn read_context_checked(_host: HostHandle) -> (str, bool) { ("", false) }
+    fn read_script(_host: HostHandle) -> str { "" }
+    fn read_rich(_host: HostHandle, _fmt: ClipRichFormat) -> str { "" }
+    fn poll_text(_host: HostHandle, mut _buf: [u8]) -> Option<str> { .None }
+    fn poll_image_raw(_host: HostHandle, _home: str) -> Option<str> { .None }
+    fn read_paste_image(_host: HostHandle, _home: str) -> Option<str> { .None }
+    fn read_dropped_files(_host: HostHandle) -> str { "" }
+    fn source(_host: HostHandle) -> (str, str) { ("", "") }
+    fn start_paste(_host: HostHandle, _text: str, _cursor_back: u64) -> u64 { 0 }
+    fn start_paste_secret(_host: HostHandle, _text: str) -> u64 { 0 }
+    fn start_paste_rich(_host: HostHandle, _text: str, _rtf: str, _html: str) -> u64 { 0 }
+    fn start_paste_image(_host: HostHandle, _path: str) -> u64 { 0 }
+    fn start_paste_file(_host: HostHandle, _path: str) -> u64 { 0 }
+}
+
+priv fn fl_pump(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, cap: u64, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    provide { Arena } {
+        let buf: [ui.HostEvent] = std.slice.new<ui.HostEvent>(cap, host_event_zero())
+        app_scratchpad_float_pump(mut st, mut vs, host, mut buf, now_ns)
+    }
+}
+
+test "scratchpad reloads clean note on hidden docked detach and focus return, protecting dirty buffers from concurrent edits" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-rev-reload")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+
+            // 1. Hidden docked detach reloads external edits; failed show keeps hidden st.query aligned.
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            sp_test_type(mut st, mut vs, host, "v1", 100)
+            app_hide(mut st, host)
+            assert !st.visible && st.mode is ViewMode.Scratchpad
+            std.sys.Fs.write(note_path, std.bytes.of_str("v2\r\nfrom disk"))?
+            FloatSpyCtl.set_fail(false, true, false)
+            assert !app_scratchpad_detach(mut st, mut vs, host, 200)
+            assert !st.visible && st.mode is ViewMode.Scratchpad && st.query == "v2\nfrom disk"
+            app_scratchpad_leave(mut st, host)
+            assert std.sys.Fs.read_text(note_path)? == "v2\r\nfrom disk"
+
+            std.sys.Fs.write(note_path, std.bytes.of_str("v3\r\nhidden"))?
+            FloatSpyCtl.set_fail(false, false, false)
+            assert app_scratchpad_detach(mut st, mut vs, host, 300)
+            assert st.live.scratchpad.text == "v3\nhidden"
+            assert st.mode is ViewMode.Root && !st.visible
+
+            // 2. Floating focus return reloads clean note, then preserves active IME composition.
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 310)
+            assert st.live.scratchpad.float.focused
+            FloatSpyCtl.push_ev(fl_ev(12, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 320)
+            std.sys.Fs.write(note_path, std.bytes.of_str("v4 external"))?
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 330)
+            assert st.live.scratchpad.text == "v4 external"
+            assert st.live.scratchpad.cursor == "v4 external".len()
+
+            // Active IME preedit is never wiped by a focus reload.
+            st.live.scratchpad.marked = "か"
+            std.sys.Fs.write(note_path, std.bytes.of_str("v5 during ime"))?
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(13, 0, 0, 0), 340)
+            assert st.live.scratchpad.text == "v4 external" && st.live.scratchpad.marked == "か"
+            st.live.scratchpad.marked = ""
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(13, 0, 0, 0), 350)
+            assert st.live.scratchpad.text == "v5 during ime"
+
+            // 3. Unreadable file on focus return locks read-only and turns off IME; repair recovers.
+            let bad: Vec<u8> = [0xff, 0xfe, 0x00, 0x41]
+            std.sys.Fs.write(note_path, bad)?
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 360)
+            assert st.live.scratchpad.read_failed && !st.live.scratchpad.float.ime_active && !FloatSpyCtl.snap().ime_active
+            std.sys.Fs.write(note_path, std.bytes.of_str("v6 repaired"))?
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 370)
+            assert !st.live.scratchpad.read_failed && st.live.scratchpad.text == "v6 repaired"
+
+            // 4. Concurrent external edit while typing blocks flush, keeps dirty buffer and disk copy.
+            std.sys.Fs.write(note_path, std.bytes.of_str("v7 concurrent"))?
+            fl_type(mut st, mut vs, host, "!", 380)
+            assert st.live.scratchpad.text == "v6 repaired!"
+            assert st.live.scratchpad.dirty && st.live.scratchpad.save_failed && st.live.scratchpad.disk_conflict
+            assert sp_status_caption(st.live.scratchpad, "x").0 == "Changed on disk · Unsaved"
+            assert std.sys.Fs.read_text(note_path)? == "v7 concurrent"
+            assert app_scratchpad_open_in_editor(mut st) == "Note changed on disk · unsaved"
+
+            // Focus return and hide both keep the dirty buffer and refuse to clobber disk.
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 390)
+            assert st.live.scratchpad.text == "v6 repaired!" && st.live.scratchpad.dirty
+            app_scratchpad_float_hide(mut st, mut vs)
+            assert std.sys.Fs.read_text(note_path)? == "v7 concurrent"
+
+            // 5. Missing baseline vs newly created external file and unreadable file during flush.
+            let _ = std.sys.Fs.remove(note_path) ?? ()
+            let vs2 = LauncherViewState.new()
+            let st2 = sp_test_live_state(home)
+            app_enter_mode(mut st2, mut vs2, host, ViewMode.Scratchpad)
+            assert st2.live.scratchpad.disk is ScratchpadDiskState.Missing
+            std.sys.Fs.write(note_path, std.bytes.of_str("created externally"))?
+            sp_test_type(mut st2, mut vs2, host, "local", 400)
+            assert st2.live.scratchpad.dirty && st2.live.scratchpad.disk_conflict
+            assert st2.query == "local" && std.sys.Fs.read_text(note_path)? == "created externally"
+
+            std.sys.Fs.write(note_path, bad)?
+            assert !app_scratchpad_flush(mut st2)
+            assert st2.live.scratchpad.dirty && st2.live.scratchpad.save_failed
+            assert std.sys.Fs.read(note_path)? == bad
+
+            // 6. Docked focus return reloads a clean note and preserves a dirty one.
+            let vs3 = LauncherViewState.new()
+            let st3 = sp_test_live_state(home)
+            std.sys.Fs.write(note_path, std.bytes.of_str("docked 1"))?
+            app_enter_mode(mut st3, mut vs3, host, ViewMode.Scratchpad)
+            std.sys.Fs.write(note_path, std.bytes.of_str("docked 2"))?
+            app_scratchpad_on_focus(mut st3, host, 500)
+            assert st3.query == "docked 2" && st3.live.scratchpad.text == "docked 2"
+            st3.live.scratchpad.dirty = true
+            std.sys.Fs.write(note_path, std.bytes.of_str("docked 3"))?
+            app_scratchpad_on_focus(mut st3, host, 510)
+            assert st3.query == "docked 2"
+        }
+    }
+}
+
+test "scratchpad max scroll, reveal, pointer, and IME cursor use whole visible rows including 13th at 360" {
+    provide { std.sys.Host, AppTest } {
+        let r = sp_float_text_rect(420.0, 360.0)
+        assert r.h == 270.0
+        assert sp_visible_rows_in(r) == 12
+        assert sp_visible_h_in(r) == 12.0 * TR_LINE_H
+
+        let twelve = "row-01\nrow-02\nrow-03\nrow-04\nrow-05\nrow-06\nrow-07\nrow-08\nrow-09\nrow-10\nrow-11\nrow-12"
+        let thirteen = "$twelve\nrow-13"
+        let sp12 = ScratchpadState { text: twelve.clone() }
+        sp_ensure_layout_for(mut sp12, twelve, r)
+        assert sp12.pane.lines.len() == 12 && sp_max_scroll_in(sp12.pane, r) == 0.0
+
+        let st = test_launcher(ViewMode.Root, true)
+        st.live.scratchpad.text = thirteen.clone()
+        st.live.scratchpad.float.detached = true
+        st.live.scratchpad.float.visible = true
+        st.live.scratchpad.float.focused = true
+        sp_ensure_layout_for(mut st.live.scratchpad, thirteen, r)
+        assert st.live.scratchpad.pane.lines.len() == 13
+        assert sp_max_scroll_in(st.live.scratchpad.pane, r) == TR_LINE_H
+
+        // Clicking inside the undrawn 18pt bottom strip at scroll=0 stays on row 12 (index 11).
+        let row12 = st.live.scratchpad.pane.lines[11]
+        let (p_strip, _) = sp_pointer_pos_in(mut st.live.scratchpad, thirteen, r, r.x + 2.0, r.y + 260.0)
+        assert p_strip >= row12.start && p_strip <= row12.end
+        let wp_strip = sp_word_pos_in(st.live.scratchpad, r, thirteen, p_strip, r.x + 2.0, r.y + 260.0)
+        assert wp_strip >= row12.start && wp_strip <= row12.end
+
+        // Revealing the 13th line scrolls a full row so row-13 is actually rendered.
+        sp_reveal_in(mut st.live.scratchpad, thirteen.len(), false, r)
+        assert st.live.scratchpad.pane.scroll == TR_LINE_H
+        assert st.live.scratchpad.pane.first_line() == 1
+        st.live.scratchpad.cursor = thirteen.len()
+        st.live.scratchpad.anchor = thirteen.len()
+        let fvs = LauncherViewState.new()
+        render_scratchpad_float_view(mut fvs, st, 420.0, 360.0)
+        let drawn = match (try std.bytes.to_str(fvs.text.view_of())).ok() { .Some(s) => s.clone(), .None => "" }
+        assert drawn.contains("row-13") && !drawn.contains("row-01")
+
+        // Clicking the 12th visible slot hits row-13; clicking below the last line hits EOF.
+        let row13 = st.live.scratchpad.pane.lines[12]
+        let (p13, _) = sp_pointer_pos_in(mut st.live.scratchpad, thirteen, r, r.x + 2.0, r.y + 11.0 * TR_LINE_H + 5.0)
+        assert p13 >= row13.start && p13 <= row13.end
+        let (p_eof, _) = sp_pointer_pos_in(mut st.live.scratchpad, thirteen, r, r.x + 2.0, r.y + 260.0)
+        assert p_eof == thirteen.len()
+
+        // IME cursor stays clamped to the last whole visible row, never the partial strip.
+        let cur = sp_ime_cursor_in(mut st.live.scratchpad, thirteen, thirteen.len(), thirteen.len(), r)
+        assert cur.y <= r.y + 11.0 * TR_LINE_H + 0.01
+
+        // Short note: clicking below the last line still lands at EOF.
+        let short = "a\nb\nc"
+        let sps = ScratchpadState { text: short.clone() }
+        let (ps, _) = sp_pointer_pos_in(mut sps, short, r, r.x, r.y + 260.0)
+        assert ps == short.len()
+    }
+}
+
+test "floating scratchpad scales work-area clamps and keeps titlebar on-screen for both origins" {
+    let work = ui.Rect { x: 0.0, y: 25.0, w: 1280.0, h: 720.0 }
+    // 130% UI scale: 984 * 1.3 = 1279.2 <= 1280, 553 * 1.3 = 718.9 <= 720.
+    assert sp_float_clamp_size(2000, 1000, .Some(work), 1300) == (984, 553)
+    // 90% UI scale allows larger logical dimensions that still fit in 1280x720 screen points.
+    assert sp_float_clamp_size(2000, 1000, .Some(work), 900) == (1422, 800)
+
+    for scale: u64 in [900u64, 1000, 1150, 1300] {
+        let sc = sp_float_scale_factor(scale)
+        let phys_w = (420.0f32 * sc).round()
+        let phys_h = (360.0f32 * sc).round()
+        let title_h = std.num.max(SP_FLOAT_HEADER_H, (SP_FLOAT_HEADER_H * sc).ceil())
+        for raw_y: f32 in [-5000.0f32, 0.0, 200.0, 700.0, 5000.0] {
+            // Bottom-left origin (macOS): titlebar is [y + phys_h - title_h, y + phys_h].
+            let (mx, my) = sp_float_clamp_origin(-5000.0, raw_y, 420.0, 360.0, work, scale, false)
+            assert mx + phys_w >= work.x + SP_FLOAT_MIN_VIS_W && mx <= work.right() - SP_FLOAT_MIN_VIS_W
+            assert my + phys_h <= work.bottom()
+            assert my + phys_h - title_h >= work.y
+
+            // Top-left origin (Windows): titlebar is [y, y + title_h].
+            let (wx, wy) = sp_float_clamp_origin(5000.0, raw_y, 420.0, 360.0, work, scale, true)
+            assert wx + phys_w >= work.x + SP_FLOAT_MIN_VIS_W && wx <= work.right() - SP_FLOAT_MIN_VIS_W
+            assert wy >= work.y
+            assert wy + title_h <= work.bottom()
+        }
+    }
+
+    // Tiny display shorter than the scaled window still keeps the titlebar fully inside work.
+    let tiny = ui.Rect { x: 0.0, y: 10.0, w: 600.0, h: 180.0 }
+    let (_, ty_mac) = sp_float_clamp_origin(0.0, 5000.0, 420.0, 360.0, tiny, 1000, false)
+    assert ty_mac + 360.0 == 190.0
+    let (_, ty_win) = sp_float_clamp_origin(0.0, -5000.0, 420.0, 360.0, tiny, 1000, true)
+    assert ty_win == 10.0
+
+    // End-to-end Windows restore and live ui_scale change clamp against scaled work area.
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-rev-scale")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let saved = ScratchpadWindowGeom { has_origin: true, x: 100, y: -200, w: 1200, h: 900, pinned: true }
+            assert host_write_private_data(home, SCRATCHPAD_WINDOW_FILE, ScratchpadWindowGeom.encode_tsv(saved))
+            FloatSpyCtl.set_work_area(.Some(FloatingWorkArea { rect: work, top_left: true }))
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            st.platform = Platform.Windows
+            st.overrides.ui_scale = "xlarge"
+            assert app_scratchpad_detach(mut st, mut vs, host, 100)
+            let s = FloatSpyCtl.snap()
+            assert s.scale_milli == 1300 && s.last_w == 984 && s.last_h == 553
+            assert s.origin_val == .Some((100.0, 25.0))
+
+            // Increasing scale while open on Windows re-clamps size and origin.
+            st.overrides.ui_scale = "default"
+            app_scratchpad_float_sync_chrome(mut st)
+            st.live.scratchpad.float.geom.w = 1200
+            st.live.scratchpad.float.geom.h = 700
+            FloatSpyCtl.set_origin_val(.Some((100.0, 720.0)))
+            st.overrides.ui_scale = "xlarge"
+            app_scratchpad_float_sync_chrome(mut st)
+            let s2 = FloatSpyCtl.snap()
+            assert s2.last_w == 984 && s2.last_h == 553
+            let title_130 = (SP_FLOAT_HEADER_H * 1.3f32).ceil()
+            assert s2.origin_val == .Some((100.0, work.bottom() - title_130))
+        }
+    }
+}
+
+test "floating scratchpad presents and shows before hiding launcher, rolls back incl IME, and guards focus dismissal" {
+    provide { std.sys.Host, AppTest } {
+        provide { FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.headless = false
+            st.visible = true
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            sp_test_type(mut st, mut vs, host, "draft", 100)
+            app_scratchpad_ime_cursor(mut st, host)
+            st.live.scratchpad.marked = "にほ"
+            assert st.live.scratchpad.ime_active && FloatHostSpyCtl.snap().ime_active
+
+            // Initial present failure fails closed: never shows float, never hides launcher, keeps docked IME.
+            FloatSpyCtl.set_fail_extra(true, false, false)
+            FloatSpyCtl.clear_ops()
+            assert !app_scratchpad_detach(mut st, mut vs, host, 200)
+            assert FloatSpyCtl.snap().show_calls == 0 && !FloatSpyCtl.snap().visible && !FloatSpyCtl.snap().ime_active
+            assert FloatHostSpyCtl.snap().hide_calls == 0 && FloatHostSpyCtl.snap().ime_inactive_calls == 0
+            assert FloatHostSpyCtl.snap().ime_active && st.live.scratchpad.ime_active
+            assert st.visible && st.mode is ViewMode.Scratchpad && st.query == "draft" && st.live.scratchpad.marked == "にほ"
+            assert !st.live.scratchpad.float.detached && !st.live.scratchpad.float.visible && !st.live.scratchpad.float.focused && !st.live.scratchpad.float.pending_show
+
+            // Show failure after present also rolls back without hiding launcher or dropping docked IME.
+            FloatSpyCtl.set_fail_extra(false, false, false)
+            FloatSpyCtl.set_fail(false, true, false)
+            FloatSpyCtl.clear_ops()
+            assert !app_scratchpad_detach(mut st, mut vs, host, 300)
+            assert FloatHostSpyCtl.snap().hide_calls == 0 && FloatHostSpyCtl.snap().ime_inactive_calls == 0
+            assert FloatHostSpyCtl.snap().ime_active && st.live.scratchpad.ime_active && !FloatSpyCtl.snap().ime_active
+            assert st.visible && st.mode is ViewMode.Scratchpad && st.live.scratchpad.marked == "にほ"
+            assert !st.live.scratchpad.float.detached && !st.live.scratchpad.float.visible
+
+            // Success order: float_present -> float_show -> panel_hide; focus waits for real Focus event.
+            FloatSpyCtl.set_fail(false, false, false)
+            FloatSpyCtl.clear_ops()
+            assert app_scratchpad_detach(mut st, mut vs, host, 400)
+            let want_ops: Vec<str> = ["float_present", "float_show", "panel_hide"]
+            assert FloatSpyCtl.snap().ops == want_ops
+            assert !st.live.scratchpad.float.focused && !FloatSpyCtl.snap().ime_active
+            assert !st.live.scratchpad.ime_active && !FloatHostSpyCtl.snap().ime_active
+
+            // Real Focus activates focus + floating IME; real Blur clears both.
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 410)
+            assert st.live.scratchpad.float.focused && FloatSpyCtl.snap().ime_active
+            FloatSpyCtl.push_ev(fl_ev(12, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 420)
+            assert !st.live.scratchpad.float.focused && !FloatSpyCtl.snap().ime_active
+
+            // Guarded post-drain dismissal:
+            // (a) Focus followed by Blur in the same batch does not dismiss.
+            st.visible = true
+            st.panel.pending_show = false
+            FloatHostSpyCtl.set_focus(false, false)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            FloatSpyCtl.push_ev(fl_ev(12, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 430)
+            assert st.visible && !st.panel.blur_deferred && !st.live.scratchpad.float.focused
+
+            // (b) Stale Focus while launcher still holds key focus is ignored and clears float.focused.
+            FloatHostSpyCtl.set_focus(true, false)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 440)
+            assert st.visible && !st.panel.blur_deferred && !st.live.scratchpad.float.focused
+
+            // (c) Focus while launcher is pending_show does not dismiss.
+            st.panel.pending_show = true
+            FloatHostSpyCtl.set_focus(false, false)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 450)
+            assert st.visible && !st.panel.blur_deferred
+            st.panel.pending_show = false
+
+            // (d) Suppressed blur defers via app_apply_blur instead of hiding immediately.
+            FloatHostSpyCtl.set_focus(false, true)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 460)
+            assert st.visible && st.panel.blur_deferred
+            st.panel.blur_deferred = false
+
+            // (e) Armed FocusRetry also defers blur via app_apply_blur.
+            FocusRetry.arm(mut st.panel.focus_retry, true, std.sys.Clock.now())
+            FloatHostSpyCtl.set_focus(false, false)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 470)
+            assert st.visible && st.panel.blur_deferred
+            FocusRetry.reset(mut st.panel.focus_retry)
+            st.panel.blur_deferred = false
+
+            // (f) Unsuppressed Focus when launcher lost key dismisses the launcher.
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 480)
+            assert !st.visible && st.live.scratchpad.float.focused
+
+            // (g) Focus followed by ⌘D (dock) in the same batch leaves docked launcher open.
+            st.visible = true
+            st.panel.pending_show = false
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            FloatSpyCtl.push_ev(fl_ev(7, MOD_CMD, 'd', 0))
+            fl_pump(mut st, mut vs, host, 8, 490)
+            assert st.visible && st.mode is ViewMode.Scratchpad && !st.live.scratchpad.float.detached
+        }
+    }
+}
+
+test "floating scratchpad drains queued edits across batches on quit without presenting" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-rev-quit")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            st.clipboard.recording = false
+            assert app_scratchpad_detach(mut st, mut vs, host, 100)
+            let presents_before = FloatSpyCtl.snap().presents
+            let shows_before = FloatSpyCtl.snap().show_calls
+
+            // Primary Quit in the same app_pump_frame as queued floating edits still drains & saves.
+            FloatHostSpyCtl.push_ev(fl_ev(10, SP_FLOAT_QUIT_APP, 0, 0))
+            FloatSpyCtl.push_ev(fl_ev(8, 0, 0, 'a'))
+            FloatSpyCtl.push_ev(fl_ev(8, 0, 0, 'b'))
+            FloatSpyCtl.push_ev(fl_ev(10, 0, 0, 0))
+            FloatSpyCtl.push_ev(fl_ev(8, 0, 0, 'c'))
+            FloatSpyCtl.set_ime("", "日")
+            FloatSpyCtl.push_ev(fl_ev(ui.EV_COMMIT, 0, 0, 3))
+            FloatSpyCtl.push_ev(fl_ev(7, MOD_CMD, 'd', 0))
+            provide { Arena } {
+                let ev_buf: [ui.HostEvent] = std.slice.new<ui.HostEvent>(2, host_event_zero())
+                let clip_buf: [u8] = std.slice.new<u8>(64, 0)
+                app_pump_frame(host, mut st, mut vs, 0, mut ev_buf, mut clip_buf)
+            }
+            assert st.should_quit
+            assert st.live.scratchpad.text == "abc日"
+            assert std.sys.Fs.read_text(note_path)? == "abc日"
+            assert st.live.scratchpad.float.detached
+            assert FloatSpyCtl.snap().presents == presents_before
+            assert FloatSpyCtl.snap().show_calls == shows_before
+
+            // Direct present and detach also refuse while quitting.
+            assert !app_scratchpad_float_present(mut st, mut vs)
+            assert !app_scratchpad_detach(mut st, mut vs, host, 200)
+            assert FloatSpyCtl.snap().presents == presents_before
+            assert FloatSpyCtl.snap().show_calls == shows_before
+        }
+    }
+}
+
+test "floating scratchpad fails closed on screen-share privacy, retries sync, and stages deep-link toggle" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.headless = false
+            st.visible = true
+            st.catalog.cmds = builtin_commands()
+            st.overrides.screen_share_private = true
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            app_scratchpad_ime_cursor(mut st, host)
+
+            // Privacy failure on open fails closed without presenting, showing, or hiding launcher.
+            FloatSpyCtl.set_fail_extra(false, true, false)
+            assert !app_scratchpad_detach(mut st, mut vs, host, 100)
+            assert FloatSpyCtl.snap().private_calls == 1 && st.live.scratchpad.float.synced_private is .None
+            assert FloatSpyCtl.snap().presents == 0 && FloatSpyCtl.snap().show_calls == 0
+            assert FloatHostSpyCtl.snap().hide_calls == 0 && st.visible && st.live.scratchpad.ime_active
+
+            // Subsequent sync retries while unacknowledged; once host accepts, detach succeeds and stops retrying.
+            app_scratchpad_float_sync_chrome(mut st)
+            assert FloatSpyCtl.snap().private_calls == 2 && st.live.scratchpad.float.synced_private is .None
+            FloatSpyCtl.set_fail_extra(false, false, false)
+            assert app_scratchpad_detach(mut st, mut vs, host, 200)
+            assert FloatSpyCtl.snap().private_calls == 3 && FloatSpyCtl.snap().private_on
+            assert st.live.scratchpad.float.synced_private == .Some(true)
+            app_scratchpad_float_sync_chrome(mut st)
+            assert FloatSpyCtl.snap().private_calls == 3
+
+            // Failing to disable privacy keeps the window safely private and retries until accepted.
+            FloatSpyCtl.set_fail_extra(false, true, false)
+            app_toggle_screen_share(mut st, host, 250)
+            assert !st.overrides.screen_share_private
+            assert st.live.scratchpad.float.visible && st.live.scratchpad.float.synced_private == .Some(true)
+            FloatSpyCtl.set_fail_extra(false, false, false)
+            app_scratchpad_float_sync_chrome(mut st)
+            assert st.live.scratchpad.float.synced_private == .Some(false) && !FloatSpyCtl.snap().private_on
+
+            // Failing to re-enable privacy while visible immediately hides the floating window.
+            FloatSpyCtl.set_fail_extra(false, true, false)
+            app_toggle_screen_share(mut st, host, 300)
+            assert st.overrides.screen_share_private
+            assert !st.live.scratchpad.float.visible && !FloatSpyCtl.snap().visible
+            assert st.live.scratchpad.float.synced_private == .Some(false)
+            // Recovery retries on pump without unexpectedly popping the window back open.
+            FloatSpyCtl.set_fail_extra(false, false, false)
+            fl_pump(mut st, mut vs, host, 8, 310)
+            assert st.live.scratchpad.float.synced_private == .Some(true) && !st.live.scratchpad.float.visible
+
+            // Untrusted deep link never toggles (neither opens nor hides); it only stages in Root.
+            let shows0 = FloatSpyCtl.snap().show_calls
+            let r1 = app_handle_deep_link_url(mut st, mut vs, host, "switchblade://command/toggle_floating_scratchpad", 400)
+            assert r1 == .Ok(DeepLinkOutcome.Staged)
+            assert !st.live.scratchpad.float.visible && FloatSpyCtl.snap().show_calls == shows0
+            assert st.visible && st.mode is ViewMode.Root
+            assert st.selected < st.rows.len() && st.rows[st.selected].uri_key == "cmd:toggle_floating_scratchpad"
+
+            assert app_scratchpad_detach(mut st, mut vs, host, 450)
+            let r2 = app_handle_deep_link_url(mut st, mut vs, host, "switchblade://command/toggle_floating_scratchpad", 500)
+            assert r2 == .Ok(DeepLinkOutcome.Staged)
+            assert st.live.scratchpad.float.visible && FloatSpyCtl.snap().visible
+        }
+    }
+}
+
+test "scratchpad guards repeat Cmd+D and blocks clipboard reads and IME when read_failed" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy, FloatClipSpy } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-rev-guard")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+
+            // Held-key repeat ⌘D is ignored in docked editor, ⌘K popover, and floating window.
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            app_handle_key(mut st, mut vs, host, 'd', MOD_CMD | MOD_REPEAT, 100)
+            assert FloatSpyCtl.snap().opens == 0 && st.mode is ViewMode.Scratchpad
+            app_open_actions(mut st, host)
+            app_handle_key(mut st, mut vs, host, 'd', MOD_CMD | MOD_REPEAT, 110)
+            assert FloatSpyCtl.snap().opens == 0 && st.mode is ViewMode.Scratchpad
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 120)
+            app_handle_key(mut st, mut vs, host, 'd', MOD_CMD, 130)
+            assert st.live.scratchpad.float.detached && st.live.scratchpad.float.visible
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD | MOD_REPEAT, 'd', 0), 140)
+            assert st.live.scratchpad.float.detached && st.live.scratchpad.float.visible
+
+            // Unreadable note: docked and floating ⌘V never read clipboard; IME preedit/commit are rejected.
+            std.sys.Fs.make_dir_all(host_data_dir(home))?
+            let bad: Vec<u8> = [0xff, 0xfe, 0x00, 0x41]
+            std.sys.Fs.write(note_path, bad)?
+            FloatSpyCtl.reset()
+            FloatHostSpyCtl.reset()
+            let rvs = LauncherViewState.new()
+            let rst = sp_test_live_state(home)
+            app_enter_mode(mut rst, mut rvs, host, ViewMode.Scratchpad)
+            assert rst.live.scratchpad.read_failed
+            app_handle_key(mut rst, mut rvs, host, 'v', MOD_CMD, 200)
+            assert FloatHostSpyCtl.snap().clip_reads == 0 && rst.query == ""
+
+            FloatHostSpyCtl.set_ime("に", "日")
+            app_handle_ime_event(mut rst, mut rvs, host, false, fl_ev(ui.EV_PREEDIT, 3, 0, 3), 210)
+            assert rst.live.scratchpad.marked == "" && !rst.live.scratchpad.ime_active
+            assert FloatHostSpyCtl.snap().ime_inactive_calls >= 1
+            app_handle_ime_event(mut rst, mut rvs, host, true, fl_ev(ui.EV_COMMIT, 0, 0, 3), 220)
+            assert rst.query == "" && !rst.live.scratchpad.dirty
+
+            // Stale marked text while read_failed cannot trap Escape in docked Scratchpad.
+            rst.live.scratchpad.marked = "stale"
+            app_handle_key(mut rst, mut rvs, host, KEY_ESCAPE, 0, 230)
+            assert rst.live.scratchpad.marked == "" && !(rst.mode is ViewMode.Scratchpad && rst.visible)
+
+            // Same guards in the floating window (even while focused).
+            rst.visible = false
+            assert app_scratchpad_detach(mut rst, mut rvs, host, 300)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut rst, mut rvs, host, 8, 310)
+            assert rst.live.scratchpad.float.focused && !sp_float_editing(rst) && !FloatSpyCtl.snap().ime_active
+            app_scratchpad_float_dispatch(mut rst, mut rvs, host, fl_ev(7, MOD_CMD, 'v', 0), 320)
+            assert FloatHostSpyCtl.snap().clip_reads == 0 && rst.live.scratchpad.text == ""
+            FloatSpyCtl.set_ime("に", "日")
+            let inact0 = FloatSpyCtl.snap().ime_inactive_calls
+            app_scratchpad_float_dispatch(mut rst, mut rvs, host, fl_ev(ui.EV_PREEDIT, 3, 0, 3), 330)
+            assert rst.live.scratchpad.marked == "" && FloatSpyCtl.snap().ime_inactive_calls > inact0
+            app_scratchpad_float_dispatch(mut rst, mut rvs, host, fl_ev(ui.EV_COMMIT, 0, 0, 3), 340)
+            assert rst.live.scratchpad.text == "" && !rst.live.scratchpad.dirty
+            rst.live.scratchpad.marked = "stale"
+            app_scratchpad_float_dispatch(mut rst, mut rvs, host, fl_ev(7, 0, KEY_ESCAPE.to_i32(), 0), 350)
+            assert !rst.live.scratchpad.float.visible && rst.live.scratchpad.marked == ""
+            assert std.sys.Fs.read(note_path)? == bad
+        }
+    }
+}

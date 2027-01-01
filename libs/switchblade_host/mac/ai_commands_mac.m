@@ -227,7 +227,7 @@ uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint6
     bool selection = d->ax.status == 2;
     bool displaced = d->ax.displaced;
     pthread_mutex_unlock(&d->ax_mu);
-    if (displaced || seq != pin_seq) return 0;
+    if (displaced || seq != pin_seq || desktop_key_sibling_window(d) != 0u) return 0;
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!front || front.processIdentifier != pin_pid || ax_is_password_manager_bundle(front.bundleIdentifier)) return 0;
     if (!selection) return switchblade_mac_ax_paste_back(host, text, text_len, 0);

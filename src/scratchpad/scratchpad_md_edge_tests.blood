@@ -6,13 +6,13 @@ priv struct SpMeasureStats {
     calls: u64 = 0
 }
 
-priv shareable service SpMeasureControl {
+pub shareable service SpMeasureControl {
     fn record()
     fn calls() -> u64
     fn clear()
 }
 
-priv layer SpMeasureStore(): SpMeasureControl {
+pub layer SpMeasureStore(): SpMeasureControl {
     let state: std.sync.Shared<std.sync.Mutex<SpMeasureStats>> = std.sync.Shared.new_mutex<SpMeasureStats>(SpMeasureStats {})
 
     fn record() {
@@ -28,7 +28,7 @@ priv layer SpMeasureStore(): SpMeasureControl {
     }
 }
 
-priv layer TextMeasure.SpCounting: TextMeasure needs { SpMeasureControl } {
+pub layer TextMeasure.SpCounting: TextMeasure needs { SpMeasureControl } {
     fn width_pt(text: str, size_x16: u64, weight: u64) -> f32 {
         SpMeasureControl.record()
         sp_weighted_width(text, size_x16, weight)
@@ -296,7 +296,7 @@ test "scratchpad IME preedit normalizes CRLF and uses preview metrics for select
             let end16 = st.query.len()
             app_scratchpad_ime(mut st, mut vs, host, false, "bbbb")
             assert st.live.scratchpad.preedit.pane.lines.len() == 17
-            assert st.live.scratchpad.preedit.pane.scroll == 11.0
+            assert st.live.scratchpad.preedit.pane.scroll == TR_LINE_H
             assert st.live.scratchpad.preedit.pane.first_line() == 1
             assert st.live.scratchpad.pane.scroll == 0.0
             let dr = sp_ime_cursor_rect(st.live.scratchpad, st.query, end16, end16)
@@ -319,7 +319,7 @@ test "scratchpad IME preedit normalizes CRLF and uses preview metrics for select
             st.live.scratchpad.pane.scroll = 20.0 * TR_LINE_H
             app_scratchpad_ime(mut st, mut vs, host, false, "Z")
             assert st.live.scratchpad.preedit.pane.lines.len() == 26
-            assert sp_max_scroll(st.live.scratchpad.preedit.pane) == 200.0
+            assert sp_max_scroll(st.live.scratchpad.preedit.pane) == 10.0 * TR_LINE_H
             assert st.live.scratchpad.preedit.pane.scroll == TR_LINE_H
             assert st.live.scratchpad.preedit.pane.first_line() == 1
             let ur = sp_ime_cursor_rect(st.live.scratchpad, st.query, 100, 4)

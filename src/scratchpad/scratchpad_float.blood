@@ -1,0 +1,789 @@
+/// Detached floating Scratchpad window (macOS and Windows): single-editor lifecycle, private `0600`
+/// geometry/pin persistence (`scratchpad-window.tsv`, never reopened on boot), and host property sync.
+namespace switchblade
+
+priv const SCRATCHPAD_WINDOW_FILE: str = "scratchpad-window.tsv"
+priv const SCRATCHPAD_WINDOW_MAX_BYTES: u64 = 256
+priv const SP_FLOAT_DEFAULT_W: u32 = 420
+priv const SP_FLOAT_DEFAULT_H: u32 = 360
+priv const SP_FLOAT_MIN_W: f32 = 280.0
+priv const SP_FLOAT_MIN_H: f32 = 200.0
+priv const SP_FLOAT_MAX_W: u32 = 4096
+priv const SP_FLOAT_MAX_H: u32 = 4096
+priv const SP_FLOAT_COORD_LIMIT: i64 = 100_000
+/// Windows places minimized HWNDs at (-32000, -32000); reject anything near that sentinel.
+priv const SP_FLOAT_WIN_ICONIC_COORD: i64 = -30_000
+/// Top chrome band height for the floating window (leaves room for macOS traffic lights / drag bar).
+priv const SP_FLOAT_HEADER_H: f32 = 44.0
+/// Bottom status band height for the floating window.
+priv const SP_FLOAT_FOOTER_H: f32 = 32.0
+/// Leading offset clearing macOS native traffic-light buttons on a `fullSizeContentView` window.
+priv const SP_FLOAT_MAC_TITLE_X: f32 = 78.0
+/// Matches `UI_QUIT_APP` in `libs/ui/win/compat/ui_host_abi.h` (tray quit, `WM_ENDSESSION`, `WM_QUIT`).
+priv const SP_FLOAT_QUIT_APP: u32 = 1
+/// Minimum visible horizontal overlap (pt) required when clamping a saved origin to a work area.
+priv const SP_FLOAT_MIN_VIS_W: f32 = 64.0
+
+/// Persisted floating-window geometry and pin preference (never stores visibility or note text).
+@derive(Eq, Copy)
+pub struct ScratchpadWindowGeom {
+    pub has_origin: bool = false
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub w: u32 = SP_FLOAT_DEFAULT_W
+    pub h: u32 = SP_FLOAT_DEFAULT_H
+    pub pinned: bool = true
+}
+
+/// Runtime state of the lazily opened secondary `SurfaceMode.Standard` Scratchpad window.
+pub struct ScratchpadFloatState {
+    pub handle: HostHandle = HostHandle { raw: 0 }
+    /// True while the floating window owns the single active Scratchpad editor (visible or hidden).
+    pub detached: bool = false
+    /// True while the floating window is currently shown on screen.
+    pub visible: bool = false
+    /// True while the floating window holds keyboard focus.
+    pub focused: bool = false
+    /// True when the floating window needs a fresh frame presented.
+    pub dirty: bool = false
+    /// True when the next frame should call `set_visible(true)` after presenting (avoids stale flash).
+    pub pending_show: bool = false
+    /// True once `scratchpad-window.tsv` has been loaded (or skipped in non-live runs).
+    pub geom_loaded: bool = false
+    pub geom: ScratchpadWindowGeom = ScratchpadWindowGeom {}
+    /// Last geometry written to (or loaded from) disk so unchanged hides/blurs skip disk writes.
+    pub saved_geom: Option<ScratchpadWindowGeom> = .None
+    /// Live logical viewport size in points.
+    pub view_w: f32 = 420.0
+    pub view_h: f32 = 360.0
+    /// True while `FloatingWindow.ime_cursor` is active on this window.
+    pub ime_active: bool = false
+    /// Transient status message displayed inside the floating window's footer (never in launcher).
+    pub toast: str = ""
+    pub toast_until_ns: u64 = 0
+    /// Last mirrored host appearance/privacy/scale settings to avoid redundant FFI calls.
+    pub synced_once: bool = false
+    /// Last `screen_share_private` value acknowledged by the host; `.None` or stale retries on sync.
+    pub synced_private: Option<bool> = .None
+    pub synced_scale_milli: u64 = 0
+    pub synced_glass: Option<ui.GlassKnobs> = .None
+    pub synced_glass_ok: bool = false
+    pub synced_mode: Theme = Theme.Dark
+    pub synced_accent: AccentPreset = AccentPreset.Sapphire
+    pub synced_custom: CustomTheme = CustomTheme {}
+    /// Last text-field rect pushed to the floating window's accessibility tree (for I-beam cursor).
+    pub a11y_rect: Option<ui.Rect> = .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn app_scratchpad_can_float(st: LauncherState) -> bool {
+    st.platform.supports_floating_scratchpad() && !st.headless
+}
+
+@budget(max_heap_allocs: 0)
+priv fn app_scratchpad_is_detached(st: LauncherState) -> bool {
+    st.live.scratchpad.float.detached
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_clamp_dim(v: u32, min_v: f32, max_v: u32) -> u32 {
+    std.num.clamp(v, min_v.to_u32(), max_v)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_parse_i64(s: str) -> Option<i64> {
+    if s.len() == 0 || s.len() > 16 { return .None }
+    let neg = s.byte(0) == '-'
+    let start: u64 = if neg { 1 } else { 0 }
+    if start >= s.len() { return .None }
+    let mag = parse_u64(s[start..s.len()]) ?? return .None
+    if mag > SP_FLOAT_COORD_LIMIT.to_u64() { return .None }
+    .Some(if neg { 0 - mag.to_i64() } else { mag.to_i64() })
+}
+
+/// Encode floating Scratchpad geometry and pin state as a single strict TSV line (`v1`).
+pub fn ScratchpadWindowGeom.encode_tsv(g: ScratchpadWindowGeom) -> str {
+    let w = sp_float_clamp_dim(g.w, SP_FLOAT_MIN_W, SP_FLOAT_MAX_W)
+    let h = sp_float_clamp_dim(g.h, SP_FLOAT_MIN_H, SP_FLOAT_MAX_H)
+    let has_o: u8 = if g.has_origin { 1 } else { 0 }
+    let x = if g.has_origin { std.num.clamp(g.x, 0 - SP_FLOAT_COORD_LIMIT, SP_FLOAT_COORD_LIMIT) } else { 0 }
+    let y = if g.has_origin { std.num.clamp(g.y, 0 - SP_FLOAT_COORD_LIMIT, SP_FLOAT_COORD_LIMIT) } else { 0 }
+    let pin: u8 = if g.pinned { 1 } else { 0 }
+    "v1\t$has_o\t$x\t$y\t$w\t$h\t$pin\n"
+}
+
+/// Strictly decode `scratchpad-window.tsv`. Rejects malformed, oversized, or non-finite data.
+pub fn ScratchpadWindowGeom.decode_tsv(raw: str) -> Option<ScratchpadWindowGeom> {
+    if raw.len() == 0 || raw.len() > SCRATCHPAD_WINDOW_MAX_BYTES { return .None }
+    let end = raw.len()
+    if raw.byte(end - 1) == '\n' { end = end - 1 }
+    if end > 0 && raw.byte(end - 1) == '\r' { end = end - 1 }
+    if end == 0 { return .None }
+    let line = raw[0..end].clone()
+    if line.contains("\n") || line.contains("\r") { return .None }
+    let cols = std.text.split(line, "\t")
+    if cols.len() != 7 || cols[0] != "v1" { return .None }
+    let has_origin = if cols[1] == "1" { true } else if cols[1] == "0" { false } else { return .None }
+    let x = sp_float_parse_i64(cols[2]) ?? return .None
+    let y = sp_float_parse_i64(cols[3]) ?? return .None
+    let w_raw = parse_u64(cols[4]) ?? return .None
+    let h_raw = parse_u64(cols[5]) ?? return .None
+    if w_raw < SP_FLOAT_MIN_W.to_u64() || w_raw > SP_FLOAT_MAX_W.to_u64() { return .None }
+    if h_raw < SP_FLOAT_MIN_H.to_u64() || h_raw > SP_FLOAT_MAX_H.to_u64() { return .None }
+    let pinned = if cols[6] == "1" { true } else if cols[6] == "0" { false } else { return .None }
+    .Some(ScratchpadWindowGeom {
+        has_origin,
+        x: if has_origin { x } else { 0 },
+        y: if has_origin { y } else { 0 },
+        w: w_raw.to_u32(),
+        h: h_raw.to_u32(),
+        pinned,
+    })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_privacy_ok(st: LauncherState) -> bool {
+    !st.overrides.screen_share_private || st.live.scratchpad.float.synced_private == .Some(true)
+}
+
+priv fn sp_float_scale_milli(st: LauncherState) -> u64 {
+    if st.is_live() { std.num.clamp(ui_scale_milli(st.overrides.ui_scale), 750, 1600) } else { 1000 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_scale_factor(scale_milli: u64) -> f32 {
+    std.num.clamp(scale_milli, 750, 1600).to_f32() / 1000.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_fit_dim(work_pt: f32, sc: f32, min_v: f32, max_v: u32) -> u32 {
+    let raw = std.num.clamp(work_pt / sc, 0.0, max_v.to_f32()).floor().to_u32()
+    let fit = if raw > 0 && (raw.to_f32() * sc).round() > work_pt { raw - 1 } else { raw }
+    std.num.max(min_v.to_u32(), fit)
+}
+
+/// Clamp logical `(w, h)` so the scaled window fits inside screen-point `work` (when known)
+/// while honoring logical minimums.
+@budget(max_heap_allocs: 0)
+priv fn sp_float_clamp_size(w: u32, h: u32, work: Option<ui.Rect>, scale_milli: u64) -> (u32, u32) {
+    let cw = sp_float_clamp_dim(w, SP_FLOAT_MIN_W, SP_FLOAT_MAX_W)
+    let ch = sp_float_clamp_dim(h, SP_FLOAT_MIN_H, SP_FLOAT_MAX_H)
+    if work is .Some(wr) {
+        let sc = sp_float_scale_factor(scale_milli)
+        let max_w = sp_float_fit_dim(wr.w, sc, SP_FLOAT_MIN_W, SP_FLOAT_MAX_W)
+        let max_h = sp_float_fit_dim(wr.h, sc, SP_FLOAT_MIN_H, SP_FLOAT_MAX_H)
+        (std.num.min(cw, max_w), std.num.min(ch, max_h))
+    } else {
+        (cw, ch)
+    }
+}
+
+/// Clamp a screen-point window origin `(x, y)` for logical size `(w, h)` at `scale_milli` so the
+/// window stays horizontally reachable and its titlebar stays inside `work` for both top-left
+/// (Windows) and bottom-left (macOS) display coordinate origins.
+@budget(max_heap_allocs: 0)
+priv fn sp_float_clamp_origin(x: f32, y: f32, w: f32, h: f32, work: ui.Rect, scale_milli: u64, top_left: bool) -> (f32, f32) {
+    let sc = sp_float_scale_factor(scale_milli)
+    let phys_w = (w * sc).round()
+    let phys_h = (h * sc).round()
+    let min_vis_w = std.num.min(std.num.max(SP_FLOAT_MIN_VIS_W, (SP_FLOAT_MIN_VIS_W * sc).ceil()), std.num.min(phys_w, work.w))
+    let min_x = work.x + min_vis_w - phys_w
+    let max_x = std.num.max(min_x, work.right() - min_vis_w)
+    let title_h = std.num.min(std.num.max(SP_FLOAT_HEADER_H, (SP_FLOAT_HEADER_H * sc).ceil()), std.num.min(phys_h, work.h))
+    let (min_y, max_y) = if top_left {
+        let lo = work.y
+        (lo, std.num.max(lo, work.bottom() - title_h))
+    } else {
+        let hi = work.bottom() - phys_h
+        (std.num.min(hi, work.y + title_h - phys_h), hi)
+    }
+    (std.num.clamp(x, min_x, max_x), std.num.clamp(y, min_y, max_y))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_origin_usable(platform: Platform, x: f32, y: f32) -> Option<(i64, i64)> {
+    let xd = x.to_f64()
+    let yd = y.to_f64()
+    if !std.f64.is_finite(xd) || !std.f64.is_finite(yd) { return .None }
+    let lim = SP_FLOAT_COORD_LIMIT.to_f64()
+    if xd < 0.0 - lim || xd > lim || yd < 0.0 - lim || yd > lim { return .None }
+    let xi = xd.round().to_i64()
+    let yi = yd.round().to_i64()
+    if platform.is_windows() && (xi <= SP_FLOAT_WIN_ICONIC_COORD || yi <= SP_FLOAT_WIN_ICONIC_COORD) {
+        return .None
+    }
+    .Some((xi, yi))
+}
+
+priv fn sp_float_load_geom(mut st: LauncherState) needs { Store } {
+    if st.live.scratchpad.float.geom_loaded { return () }
+    st.live.scratchpad.float.geom_loaded = true
+    if !st.is_live() || st.home.len() == 0 { return () }
+    let path = host_data_path(st.home, SCRATCHPAD_WINDOW_FILE)
+    if Store.read_private_checked(path) is ConfigRead.Text { text } {
+        if ScratchpadWindowGeom.decode_tsv(text) is .Some(g) {
+            st.live.scratchpad.float.geom = g
+            st.live.scratchpad.float.saved_geom = .Some(g)
+            st.live.scratchpad.float.view_w = g.w.to_f32()
+            st.live.scratchpad.float.view_h = g.h.to_f32()
+        }
+    }
+}
+
+/// Snapshot the live window's origin (when valid) into `float.geom` and persist if changed (`0600`).
+priv fn sp_float_save_geom(mut st: LauncherState, read_origin: bool) needs { Store, FloatingWindow } {
+    let win = st.live.scratchpad.float.handle
+    if read_origin && win.raw != 0 {
+        if FloatingWindow.origin(win) is .Some((ox, oy)) {
+            if sp_float_origin_usable(st.platform, ox, oy) is .Some((xi, yi)) {
+                st.live.scratchpad.float.geom.has_origin = true
+                st.live.scratchpad.float.geom.x = xi
+                st.live.scratchpad.float.geom.y = yi
+            }
+        }
+    }
+    let g = ScratchpadWindowGeom {
+        w: sp_float_clamp_dim(st.live.scratchpad.float.geom.w, SP_FLOAT_MIN_W, SP_FLOAT_MAX_W),
+        h: sp_float_clamp_dim(st.live.scratchpad.float.geom.h, SP_FLOAT_MIN_H, SP_FLOAT_MAX_H),
+        ..st.live.scratchpad.float.geom
+    }
+    st.live.scratchpad.float.geom = g
+    if !st.is_live() || st.home.len() == 0 { return () }
+    if st.live.scratchpad.float.saved_geom is .Some(prev) && prev == g { return () }
+    if host_write_private_data(st.home, SCRATCHPAD_WINDOW_FILE, ScratchpadWindowGeom.encode_tsv(g)) {
+        st.live.scratchpad.float.saved_geom = .Some(g)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_glass_knobs_eq(a: ui.GlassKnobs, b: ui.GlassKnobs) -> bool {
+    a.glass_opacity == b.glass_opacity
+        && a.frost_opacity == b.frost_opacity
+        && a.tint_alpha == b.tint_alpha
+        && a.corner_radius == b.corner_radius
+        && a.tint_rgb == b.tint_rgb
+        && a.style == b.style
+        && a.appearance == b.appearance
+}
+
+/// Build the `ui.GlassKnobs` for the floating standard window (0 corner radius: OS owns the frame).
+priv fn sp_float_glass_knobs(st: LauncherState) -> ui.GlassKnobs {
+    let eff = st.panel.custom_theme.apply_glass(st.panel.glass)
+    let raw = GlassConfig.to_knobs_for(eff, st.panel.glass_slots)
+    to_ui_glass_knobs(raw, 0.0, false)
+}
+
+/// Re-clamp an already-open floating window after a live `ui_scale` change so its scaled frame
+/// fits the work area and its titlebar stays on-screen.
+priv fn sp_float_reclamp_to_work(mut st: LauncherState, win: HostHandle, prev_scale: u64, scale_milli: u64) needs { FloatingWindow } {
+    let .Some(wa) = FloatingWindow.display_visible(win) else { return () }
+    let gw = st.live.scratchpad.float.geom.w
+    let gh = st.live.scratchpad.float.geom.h
+    // macOS standard windows zoom in place (keeping their screen-point frame up to `min * scale`),
+    // while Windows resizes the HWND to `geom * scale`.
+    let (cur_w, cur_h) = if st.platform.is_macos() && prev_scale > 0 {
+        let ratio = sp_float_scale_factor(prev_scale) / sp_float_scale_factor(scale_milli)
+        (
+            sp_float_clamp_dim((gw.to_f32() * ratio).round().to_u32(), SP_FLOAT_MIN_W, SP_FLOAT_MAX_W),
+            sp_float_clamp_dim((gh.to_f32() * ratio).round().to_u32(), SP_FLOAT_MIN_H, SP_FLOAT_MAX_H),
+        )
+    } else {
+        (gw, gh)
+    }
+    let (cw, ch) = sp_float_clamp_size(cur_w, cur_h, .Some(wa.rect), scale_milli)
+    if cw != cur_w || ch != cur_h {
+        FloatingWindow.set_logical_size(win, cw, ch)
+        st.live.scratchpad.float.geom.w = cw
+        st.live.scratchpad.float.geom.h = ch
+        st.live.scratchpad.float.view_w = cw.to_f32()
+        st.live.scratchpad.float.view_h = ch.to_f32()
+    }
+    if FloatingWindow.origin(win) is .Some((ox, oy)) {
+        let (cx, cy) = sp_float_clamp_origin(ox, oy, cw.to_f32(), ch.to_f32(), wa.rect, scale_milli, wa.top_left)
+        if (cx - ox).abs() >= 0.5 || (cy - oy).abs() >= 0.5 {
+            let _ = FloatingWindow.set_origin(win, cx, cy)
+        }
+    }
+}
+
+/// Immediately hide a visible/pending floating window when screen-share privacy cannot be applied.
+priv fn sp_float_hide_for_privacy(mut st: LauncherState, win: HostHandle) needs { Store, FloatingWindow } {
+    if !st.live.scratchpad.float.visible && !st.live.scratchpad.float.pending_show { return () }
+    let was_vis = st.live.scratchpad.float.visible
+    sp_float_ime_off(mut st)
+    let _ = app_scratchpad_flush(mut st)
+    sp_float_save_geom(mut st, was_vis)
+    st.live.scratchpad.float.visible = false
+    st.live.scratchpad.float.focused = false
+    st.live.scratchpad.float.pending_show = false
+    sp_float_clear_toast(mut st)
+    st.live.scratchpad.float.dirty = false
+    let _ = FloatingWindow.set_visible(win, false)
+}
+
+/// Mirror `screen_share_private`, `ui_scale`, and glass/theme onto an open floating window.
+/// Retries failed privacy/scale updates on subsequent syncs, and fails closed (hiding the window)
+/// if `screen_share_private` is enabled and the host rejects it.
+priv fn app_scratchpad_float_sync_chrome(mut st: LauncherState) needs { Store, FloatingWindow } {
+    let win = st.live.scratchpad.float.handle
+    if win.raw == 0 { return () }
+    let first = !st.live.scratchpad.float.synced_once
+    let priv_on = st.overrides.screen_share_private
+    if st.live.scratchpad.float.synced_private != .Some(priv_on) {
+        if FloatingWindow.set_screen_share_private(win, priv_on) {
+            st.live.scratchpad.float.synced_private = .Some(priv_on)
+        }
+    }
+    if !sp_float_privacy_ok(st) {
+        sp_float_hide_for_privacy(mut st, win)
+    }
+    let scale = sp_float_scale_milli(st)
+    let prev_scale = st.live.scratchpad.float.synced_scale_milli
+    if first || scale != prev_scale {
+        let scale_ok = FloatingWindow.set_ui_scale(win, scale)
+        // Re-apply minimum size after scale changes; on macOS standard windows zoom in place.
+        let _ = FloatingWindow.set_min_size(win, SP_FLOAT_MIN_W, SP_FLOAT_MIN_H)
+        if scale_ok {
+            st.live.scratchpad.float.synced_scale_milli = scale
+            if !first { sp_float_reclamp_to_work(mut st, win, prev_scale, scale) }
+        } else if prev_scale == 0 {
+            st.live.scratchpad.float.synced_scale_milli = 1000
+        }
+        st.live.scratchpad.float.dirty = true
+    }
+    let knobs = sp_float_glass_knobs(st)
+    let glass_same = match st.live.scratchpad.float.synced_glass {
+        .Some(prev) => sp_float_glass_knobs_eq(knobs, prev)
+        .None => false
+    }
+    if first || !glass_same {
+        st.live.scratchpad.float.synced_glass_ok = FloatingWindow.set_glass(win, knobs)
+        st.live.scratchpad.float.synced_glass = .Some(knobs)
+        st.live.scratchpad.float.dirty = true
+    }
+    let pal = app_effective_palette(st)
+    if first
+        || pal.mode != st.live.scratchpad.float.synced_mode
+        || pal.accent != st.live.scratchpad.float.synced_accent
+        || pal.custom != st.live.scratchpad.float.synced_custom {
+        st.live.scratchpad.float.synced_mode = pal.mode
+        st.live.scratchpad.float.synced_accent = pal.accent
+        st.live.scratchpad.float.synced_custom = pal.custom
+        st.live.scratchpad.float.dirty = true
+    }
+    if !sp_float_privacy_ok(st) {
+        st.live.scratchpad.float.dirty = false
+    }
+    st.live.scratchpad.float.synced_once = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_window_level(pinned: bool) -> ui.WindowLevel {
+    if pinned { ui.WindowLevel.Floating } else { ui.WindowLevel.Normal }
+}
+
+priv fn sp_float_set_toast(mut st: LauncherState, msg: str, now_ns: u64) {
+    st.live.scratchpad.float.toast = msg.clone()
+    st.live.scratchpad.float.toast_until_ns = if msg.len() > 0 { now_ns + TOAST_TTL_NS } else { 0 }
+    st.live.scratchpad.float.dirty = true
+}
+
+priv fn sp_float_clear_toast(mut st: LauncherState) {
+    if st.live.scratchpad.float.toast.len() > 0 || st.live.scratchpad.float.toast_until_ns > 0 {
+        st.live.scratchpad.float.toast = ""
+        st.live.scratchpad.float.toast_until_ns = 0
+        st.live.scratchpad.float.dirty = true
+    }
+}
+
+/// Optional wake deadline (ms) for expiring a transient floating-window toast.
+/// Returns `base` unchanged whenever no toast is visible (zero idle polling overhead).
+@budget(max_heap_allocs: 0)
+priv fn sp_float_wait_ms(st: LauncherState, base: u64, now_ns: u64) -> u64 {
+    if !st.live.scratchpad.float.visible || st.live.scratchpad.float.toast.len() == 0 || st.live.scratchpad.float.toast_until_ns == 0 { return base }
+    let due = st.live.scratchpad.float.toast_until_ns
+    let rem = if now_ns >= due { 1 } else { (due - now_ns + 999_999) / 1_000_000 }
+    std.num.min(base, rem)
+}
+
+priv fn sp_float_ime_off(mut st: LauncherState) needs { FloatingWindow } {
+    let win = st.live.scratchpad.float.handle
+    if st.live.scratchpad.float.ime_active && win.raw != 0 {
+        FloatingWindow.ime_cursor(win, ui.ImeCursor.inactive())
+    }
+    st.live.scratchpad.float.ime_active = false
+    sp_clear_preedit(mut st.live.scratchpad)
+}
+
+/// Lazily open the secondary standard window (hidden) and apply saved geometry, pin, and chrome.
+priv fn sp_float_ensure_open(mut st: LauncherState) -> Option<HostHandle> needs { Store, FloatingWindow } {
+    if !app_scratchpad_can_float(st) { return .None }
+    if st.live.scratchpad.float.handle.raw != 0 {
+        return .Some(st.live.scratchpad.float.handle)
+    }
+    sp_float_load_geom(mut st)
+    let g = st.live.scratchpad.float.geom
+    let w = sp_float_clamp_dim(g.w, SP_FLOAT_MIN_W, SP_FLOAT_MAX_W)
+    let h = sp_float_clamp_dim(g.h, SP_FLOAT_MIN_H, SP_FLOAT_MAX_H)
+    let win = FloatingWindow.open("Scratchpad", w.to_u64(), h.to_u64(), SP_FLOAT_MIN_W, SP_FLOAT_MIN_H) ?? return .None
+    st.live.scratchpad.float.handle = win
+    st.live.scratchpad.float.synced_once = false
+    st.live.scratchpad.float.synced_private = .None
+    st.live.scratchpad.float.synced_scale_milli = 0
+    st.live.scratchpad.float.synced_glass = .None
+    st.live.scratchpad.float.synced_glass_ok = false
+    st.live.scratchpad.float.a11y_rect = .None
+    app_scratchpad_float_sync_chrome(mut st)
+    let scale = if st.live.scratchpad.float.synced_scale_milli > 0 { st.live.scratchpad.float.synced_scale_milli } else { 1000 }
+    // Apply saved origin first so `display_visible` inspects the target monitor; both macOS and
+    // Windows reject completely off-screen origins and leave the window centered.
+    if g.has_origin {
+        let _ = FloatingWindow.set_origin(win, g.x.to_f32(), g.y.to_f32())
+    }
+    let wa = FloatingWindow.display_visible(win)
+    let work_rect: Option<ui.Rect> = match wa { .Some(a) => .Some(a.rect), .None => .None }
+    let (cw, ch) = sp_float_clamp_size(w, h, work_rect, scale)
+    // Re-apply logical size after `set_ui_scale` so macOS (which zooms standard windows in place)
+    // and clamped dimensions both start at `(cw, ch)` logical points.
+    FloatingWindow.set_logical_size(win, cw, ch)
+    if wa is .Some(a) {
+        if g.has_origin {
+            let (cx, cy) = sp_float_clamp_origin(g.x.to_f32(), g.y.to_f32(), cw.to_f32(), ch.to_f32(), a.rect, scale, a.top_left)
+            let _ = FloatingWindow.set_origin(win, cx, cy)
+        } else if FloatingWindow.origin(win) is .Some((ox, oy)) {
+            let (cx, cy) = sp_float_clamp_origin(ox, oy, cw.to_f32(), ch.to_f32(), a.rect, scale, a.top_left)
+            if (cx - ox).abs() >= 0.5 || (cy - oy).abs() >= 0.5 {
+                let _ = FloatingWindow.set_origin(win, cx, cy)
+            }
+        }
+    }
+    st.live.scratchpad.float.geom.w = cw
+    st.live.scratchpad.float.geom.h = ch
+    st.live.scratchpad.float.view_w = cw.to_f32()
+    st.live.scratchpad.float.view_h = ch.to_f32()
+    if !FloatingWindow.set_window_level(win, sp_float_window_level(g.pinned)) && g.pinned {
+        st.live.scratchpad.float.geom.pinned = false
+    }
+    .Some(win)
+}
+
+/// Sync the docked `st.query` buffer into `st.live.scratchpad` without deactivating docked IME,
+/// so a failed detach leaves the docked editor and its IME session untouched.
+priv fn sp_float_capture_docked(mut st: LauncherState) needs { Store } {
+    if st.mode is ViewMode.Scratchpad && !st.live.scratchpad.query_detached && !st.live.scratchpad.float.detached {
+        st.live.scratchpad.cursor = ti_clamp(st.query, st.input.query_cursor)
+        st.live.scratchpad.anchor = ti_clamp(st.query, st.input.query_anchor)
+        if !st.live.scratchpad.read_failed && st.live.scratchpad.text != st.query {
+            st.live.scratchpad.text = st.query.clone()
+            if st.is_live() { st.live.scratchpad.dirty = true }
+        }
+        let _ = app_scratchpad_flush(mut st)
+    }
+}
+
+/// Keep a hidden docked `st.query` aligned with `st.live.scratchpad.text` after a clean reload.
+priv fn sp_float_sync_hidden_docked_query(mut st: LauncherState) {
+    if st.live.scratchpad.query_detached { return () }
+    let synced = st.live.scratchpad.text.clone()
+    app_set_query_plain(mut st, synced)
+    let rc = ti_clamp(st.query, st.live.scratchpad.cursor)
+    let ra = ti_clamp(st.query, st.live.scratchpad.anchor)
+    st.input.query_cursor = rc
+    st.input.query_anchor = ra
+    st.input.query_sel_all = false
+}
+
+/// Present and show the detached floating Scratchpad before leaving docked mode or hiding the
+/// launcher. On open, privacy, initial present, or show failure, rolls back floating state and
+/// IME without hiding the launcher or losing note edits. Focus is derived from real host events.
+priv fn app_scratchpad_detach(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    now_ns: u64,
+) -> bool needs { AppServices, std.sys.Clock } {
+    if st.should_quit { return false }
+    if !st.platform.supports_floating_scratchpad() {
+        app_set_toast(mut st, st.platform.unavailable(), now_ns)
+        return false
+    }
+    if st.headless {
+        app_set_toast(mut st, "Floating window unavailable in headless mode", now_ns)
+        return false
+    }
+    let was_docked = st.mode is ViewMode.Scratchpad
+    let was_launcher_visible = st.visible
+    let was_detached = st.live.scratchpad.float.detached
+    let was_visible = st.live.scratchpad.float.visible
+    let was_focused = st.live.scratchpad.float.focused
+    let was_docked_ime = st.live.scratchpad.ime_active
+    let prev_marked = st.live.scratchpad.marked.clone()
+    let prev_upstream = st.live.scratchpad.upstream
+    let prev_goal_x = st.live.scratchpad.goal_x
+    let prev_scroll = st.live.scratchpad.pane.scroll
+    let prev_toast = st.live.scratchpad.float.toast.clone()
+    let prev_toast_until = st.live.scratchpad.float.toast_until_ns
+    if was_docked {
+        sp_float_capture_docked(mut st)
+    }
+    let was_open = st.live.scratchpad.float.handle.raw != 0
+    let .Some(win) = sp_float_ensure_open(mut st) else {
+        app_set_toast(mut st, "Couldn't open floating Scratchpad", now_ns)
+        return false
+    }
+    if was_open {
+        app_scratchpad_float_sync_chrome(mut st)
+    }
+    if !sp_float_privacy_ok(st) {
+        sp_float_ime_off(mut st)
+        if was_docked && !st.live.scratchpad.read_failed && prev_marked.len() > 0 {
+            st.live.scratchpad.marked = prev_marked
+            sp_ensure_render_layout(mut st)
+        }
+        st.live.scratchpad.float.detached = was_detached
+        st.live.scratchpad.float.visible = false
+        st.live.scratchpad.float.focused = false
+        st.live.scratchpad.float.pending_show = false
+        st.live.scratchpad.float.dirty = false
+        if was_docked && was_launcher_visible && was_docked_ime {
+            app_scratchpad_ime_cursor(mut st, host)
+        }
+        app_set_toast(mut st, "Couldn't hide floating Scratchpad from screen share", now_ns)
+        return false
+    }
+    let prev_read_failed = st.live.scratchpad.read_failed
+    let should_reload = (!was_visible && (!was_docked || !was_launcher_visible))
+        || (was_visible && !was_focused && prev_marked.len() == 0)
+    let read_err = if should_reload { app_scratchpad_load(mut st) } else { prev_read_failed }
+    let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+    let c = ti_clamp(st.live.scratchpad.text, st.live.scratchpad.cursor)
+    let a = ti_clamp(st.live.scratchpad.text, st.live.scratchpad.anchor)
+    st.live.scratchpad.cursor = c
+    st.live.scratchpad.anchor = a
+    sp_clear_preedit(mut st.live.scratchpad)
+    st.live.scratchpad.upstream = false
+    st.live.scratchpad.goal_x = -1.0
+    let text_snap = st.live.scratchpad.text.clone()
+    sp_ensure_layout_for(mut st.live.scratchpad, text_snap, r)
+    sp_reveal_in(mut st.live.scratchpad, c, false, r)
+
+    let _ = FloatingWindow.set_window_level(win, sp_float_window_level(st.live.scratchpad.float.geom.pinned))
+    if read_err && (!was_visible || !prev_read_failed) {
+        sp_float_set_toast(mut st, "Scratchpad file unreadable · read-only", now_ns)
+    }
+    st.live.scratchpad.float.detached = true
+    st.live.scratchpad.float.visible = true
+    st.live.scratchpad.float.focused = was_visible && was_focused
+    st.live.scratchpad.float.dirty = true
+    st.live.scratchpad.float.pending_show = true
+    // Present and show immediately before leaving docked mode or hiding the launcher, so the
+    // first visible frame is never blank/stale and any failure rolls back cleanly.
+    let shown = app_scratchpad_float_present(mut st, mut vs)
+    if !shown || !st.live.scratchpad.float.visible {
+        let keep_vis = was_visible && sp_float_privacy_ok(st)
+        st.live.scratchpad.float.detached = was_detached
+        st.live.scratchpad.float.visible = keep_vis
+        st.live.scratchpad.float.focused = keep_vis && was_focused
+        st.live.scratchpad.float.pending_show = false
+        st.live.scratchpad.float.toast = prev_toast
+        st.live.scratchpad.float.toast_until_ns = prev_toast_until
+        st.live.scratchpad.float.dirty = keep_vis
+        if !keep_vis || !was_focused {
+            sp_float_ime_off(mut st)
+        }
+        if st.live.scratchpad.read_failed || prev_marked.len() == 0 {
+            sp_clear_preedit(mut st.live.scratchpad)
+        } else {
+            st.live.scratchpad.marked = prev_marked
+        }
+        st.live.scratchpad.upstream = prev_upstream
+        st.live.scratchpad.goal_x = prev_goal_x
+        if keep_vis && was_focused {
+            sp_float_sync_ime(mut st, win, r)
+        }
+        if was_docked {
+            if !was_launcher_visible { sp_float_sync_hidden_docked_query(mut st) }
+            sp_ensure_layout(mut st)
+            st.live.scratchpad.pane.scroll = std.num.min(prev_scroll, sp_max_scroll(st.live.scratchpad.pane))
+            if st.live.scratchpad.marked.len() > 0 { sp_ensure_render_layout(mut st) }
+            if was_launcher_visible && was_docked_ime {
+                app_scratchpad_ime_cursor(mut st, host)
+            }
+        }
+        app_set_toast(mut st, "Couldn't show floating Scratchpad", now_ns)
+        return false
+    }
+    if was_docked {
+        sp_ime_off(mut st, host)
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        app_clear_root_back(mut st)
+    }
+    if st.visible {
+        st.panel.reset_to_root_on_show = true
+        app_hide(mut st, host)
+    }
+    true
+}
+
+/// Focus (and reveal if hidden) the detached floating Scratchpad.
+priv fn app_scratchpad_float_focus(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    now_ns: u64,
+) -> bool needs { AppServices, std.sys.Clock } {
+    app_scratchpad_detach(mut st, mut vs, host, now_ns)
+}
+
+/// Flush note edits and geometry, deactivate IME, and hide the floating window.
+/// Keeps `detached = true` so the floating window remains the active Scratchpad until explicitly docked.
+priv fn app_scratchpad_float_hide(mut st: LauncherState, mut vs: LauncherViewState) needs { Store, FloatingWindow } {
+    sp_float_ime_off(mut st)
+    let _ = app_scratchpad_flush(mut st)
+    let win = st.live.scratchpad.float.handle
+    let was_vis = st.live.scratchpad.float.visible
+    sp_float_save_geom(mut st, was_vis)
+    st.live.scratchpad.float.visible = false
+    st.live.scratchpad.float.focused = false
+    st.live.scratchpad.float.pending_show = false
+    st.live.scratchpad.float.dirty = false
+    sp_float_clear_toast(mut st)
+    st.live.scratchpad.float.dirty = false
+    if vs.scratchpad_float_vs is .Some {
+        let fbox = std.mem.replace(mut vs.scratchpad_float_vs, .None)
+        if fbox is .Some(b) {
+            let fvs = b.take()
+            LauncherViewState.clear_pointer(mut fvs)
+            vs.scratchpad_float_vs = .Some(Box.new(move fvs))
+        }
+    }
+    if win.raw != 0 {
+        let _ = FloatingWindow.set_visible(win, false)
+    }
+}
+
+/// Toggle visibility of the floating Scratchpad window (bound via `cmd:toggle_floating_scratchpad`).
+priv fn app_scratchpad_float_toggle(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock } {
+    if !st.platform.supports_floating_scratchpad() {
+        app_set_toast(mut st, st.platform.unavailable(), now_ns)
+        return ()
+    }
+    if st.live.scratchpad.float.detached && st.live.scratchpad.float.visible {
+        app_scratchpad_float_hide(mut st, mut vs)
+        if st.visible {
+            st.panel.reset_to_root_on_show = true
+            app_hide(mut st, host)
+        }
+    } else {
+        let _ = app_scratchpad_detach(mut st, mut vs, host, now_ns)
+    }
+}
+
+/// Explicitly return the Scratchpad from its floating window back into the main launcher panel.
+priv fn app_scratchpad_dock(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock } {
+    if !st.live.scratchpad.float.detached { return () }
+    app_scratchpad_float_hide(mut st, mut vs)
+    st.live.scratchpad.float.detached = false
+    if !st.visible {
+        app_summon_mode(mut st, mut vs, host, ViewMode.Scratchpad, now_ns)
+    } else {
+        app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+    }
+    app_clear_root_back(mut st)
+    st.dirty = true
+}
+
+/// Toggle always-on-top (`Floating` vs `Normal`) on the floating window and persist the preference.
+priv fn app_scratchpad_float_toggle_pin(mut st: LauncherState, now_ns: u64) needs { Store, FloatingWindow } {
+    let win = st.live.scratchpad.float.handle
+    if win.raw == 0 { return () }
+    let next = !st.live.scratchpad.float.geom.pinned
+    if !FloatingWindow.set_window_level(win, sp_float_window_level(next)) {
+        sp_float_set_toast(mut st, "Couldn't change pin state", now_ns)
+        return ()
+    }
+    st.live.scratchpad.float.geom.pinned = next
+    sp_float_save_geom(mut st, st.live.scratchpad.float.visible)
+    sp_float_set_toast(mut st, if next { "Pinned on top" } else { "Unpinned" }, now_ns)
+}
+
+/// Focus the detached floating Scratchpad if active, clearing Root back state. Returns true when handled.
+/// If showing a hidden detached window fails, releases detached ownership so callers can safely fall
+/// back to the docked editor without creating two active editors.
+priv fn app_scratchpad_try_focus_detached(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    now_ns: u64,
+) -> bool needs { AppServices, std.sys.Clock } {
+    if !app_scratchpad_is_detached(st) || !app_scratchpad_can_float(st) { return false }
+    if !app_scratchpad_float_focus(mut st, mut vs, host, now_ns) {
+        if st.live.scratchpad.float.visible { return true }
+        st.live.scratchpad.float.detached = false
+        return false
+    }
+    app_clear_root_back(mut st)
+    true
+}
+
+/// Open Scratchpad from a command or hotkey: focus the floating window when detached, else dock-open.
+priv fn app_scratchpad_open(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock } {
+    if app_scratchpad_try_focus_detached(mut st, mut vs, host, now_ns) { return () }
+    app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+}
+
+/// Reload a clean note when the floating Scratchpad regains focus, keeping dirty/IME buffers intact.
+priv fn sp_float_on_focus_reload(mut st: LauncherState, now_ns: u64) needs { Store, FloatingWindow, TextMeasure } {
+    if st.live.scratchpad.dirty || st.live.scratchpad.marked.len() > 0 { return () }
+    let prev_text = st.live.scratchpad.text.clone()
+    let prev_failed = st.live.scratchpad.read_failed
+    if app_scratchpad_load(mut st) {
+        sp_float_ime_off(mut st)
+        if !prev_failed { sp_float_set_toast(mut st, "Scratchpad file unreadable · read-only", now_ns) }
+    } else if prev_failed || st.live.scratchpad.text != prev_text {
+        sp_clear_preedit(mut st.live.scratchpad)
+        let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+        let c = ti_clamp(st.live.scratchpad.text, st.live.scratchpad.cursor)
+        st.live.scratchpad.cursor = c
+        st.live.scratchpad.anchor = c
+        sp_float_ensure_layout(mut st)
+        sp_reveal_in(mut st.live.scratchpad, c, false, r)
+    }
+}
+
+/// Flush note + geometry and close the secondary window on process shutdown or hot-reload reset.
+priv fn app_scratchpad_float_shutdown(mut st: LauncherState) needs { Store, FloatingWindow } {
+    let win = st.live.scratchpad.float.handle
+    if win.raw == 0 { return () }
+    sp_float_ime_off(mut st)
+    let _ = app_scratchpad_flush(mut st)
+    sp_float_save_geom(mut st, st.live.scratchpad.float.visible)
+    FloatingWindow.close(win)
+    st.live.scratchpad.float.handle = HostHandle { raw: 0 }
+    st.live.scratchpad.float.visible = false
+    st.live.scratchpad.float.focused = false
+    st.live.scratchpad.float.detached = false
+    st.live.scratchpad.float.pending_show = false
+    st.live.scratchpad.float.dirty = false
+    st.live.scratchpad.float.synced_once = false
+    st.live.scratchpad.float.synced_private = .None
+    st.live.scratchpad.float.synced_scale_milli = 0
+    st.live.scratchpad.float.synced_glass = .None
+    st.live.scratchpad.float.synced_glass_ok = false
+    st.live.scratchpad.float.a11y_rect = .None
+}

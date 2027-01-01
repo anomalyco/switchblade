@@ -90,6 +90,7 @@ void ui_win_icon_atlas_evict_default(UiWinIconAtlas *a, const uint8_t *key, uint
     (void)a; (void)key; (void)key_len;
 }
 void ui_win_on_appearance_change_default(uint64_t host) { (void)host; }
+void ui_win_on_standard_window_shown_default(uint64_t host) { (void)host; }
 uint64_t ui_win_set_override_hotkey_default(uint64_t host, uint32_t id, uint32_t vk, uint32_t mods) {
     (void)host; (void)id; (void)vk; (void)mods;
     return 0uLL;
@@ -105,6 +106,7 @@ uint64_t ui_win_set_override_hotkey_default(uint64_t host, uint32_t id, uint32_t
 #pragma comment(linker, "/alternatename:blood_win_icon_atlas_take_dirty_rect=ui_win_icon_atlas_take_dirty_rect_default")
 #pragma comment(linker, "/alternatename:blood_win_icon_atlas_evict=ui_win_icon_atlas_evict_default")
 #pragma comment(linker, "/alternatename:blood_win_on_appearance_change=ui_win_on_appearance_change_default")
+#pragma comment(linker, "/alternatename:blood_win_on_standard_window_shown=ui_win_on_standard_window_shown_default")
 #pragma comment(linker, "/alternatename:blood_win_set_override_hotkey=ui_win_set_override_hotkey_default")
 
 // -----------------------------------------------------------------------------
@@ -4682,6 +4684,9 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
             (void)SetForegroundWindow(s->hwnd);
             win_ensure_shell_focus(s);
         }
+        if (win_shell_alive(s) && !s->is_panel && !s->is_overlay && s->self_handle != 0uLL) {
+            blood_win_on_standard_window_shown(s->self_handle);
+        }
     }
     return 1uLL;
 }
@@ -6692,6 +6697,7 @@ uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
     BORROW_SHELL(s, host);
     if (!s || !xy_out || xy_cap < 2uLL) return 0uLL;
     if (!s->headless && s->hwnd) {
+        if (IsIconic(s->hwnd)) return 0uLL;
         RECT r = { 0 };
         if (GetWindowRect(s->hwnd, &r)) {
             win_phys_to_logical_origin(s->hwnd, s->scale, r.left, r.top, &xy_out[0], &xy_out[1]);

@@ -17,6 +17,7 @@
 #include "../../ui/ui_host_abi.h"
 #include "../../ui/win/focus_win_core.h"
 #include "panel_win_core.h"
+#include "sibling_win.h"
 
 extern void *ui_win_hwnd_for_host(uint64_t host);
 extern uint64_t blood_win_present_diag(uint64_t host, uint8_t *buf, uint64_t cap);
@@ -103,6 +104,15 @@ static bool window_is_ours(HWND hwnd) {
     return pid != 0u && pid == GetCurrentProcessId();
 }
 
+// True when `hwnd` is a separate top-level Blood UI standard window owned by this process
+// (such as the detached floating Scratchpad), distinct from the launcher panel itself and from
+// its auxiliary tool/popup/dialog windows (preview, tray, OCR, modal prompts).
+static bool window_is_detached_sibling(HWND hwnd, HWND panel_hwnd) {
+    return sb_win_is_detached_sibling(hwnd, panel_hwnd);
+}
+
+#include "panel_win_handoff.h"
+
 static bool is_shell_desktop_window(HWND hwnd) {
     if (!hwnd) return false;
     wchar_t cls[64];
@@ -186,7 +196,7 @@ static void center_panel_on_active_monitor(uint64_t host, HWND hwnd, HWND ref_fg
     if (!hwnd) return;
     HMONITOR mon = NULL;
     POINT cur = { 0, 0 };
-    if (ref_fg && IsWindow(ref_fg) && !window_is_ours(ref_fg) && !is_shell_desktop_window(ref_fg)) {
+    if (ref_fg && IsWindow(ref_fg) && (!window_is_ours(ref_fg) || window_is_detached_sibling(ref_fg, hwnd)) && !is_shell_desktop_window(ref_fg)) {
         mon = MonitorFromWindow(ref_fg, MONITOR_DEFAULTTONULL);
     }
     if (!mon && GetCursorPos(&cur)) mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
@@ -308,6 +318,7 @@ static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         wp == VK_ESCAPE && (ULONG_PTR)GetMessageExtraInfo() == (ULONG_PTR)SB_PANEL_ESC_INJECT_TAG) {
         return 0;
     }
+    panel_handoff_on_msg(hwnd, msg, wp, lp);
     if (msg == WM_WINDOWPOSCHANGING && lp != 0) {
         panel_recenter_on_width_change(hwnd, (WINDOWPOS *)lp);
     }
@@ -438,6 +449,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
     if (host != 0u) {
         g_active_host = host;
         (void)InterlockedExchange(&g_suppress_focus_restore, 0);
+        panel_handoff_reset();
         capture_init();
         // A visible launch is already on screen; a hidden one schedules its check from
         // on_set_visible (the Windows show_after_attach path opens the shell hidden first).
@@ -465,6 +477,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
                 // A show over an already visible panel has no fresh summon target, so never retry.
                 panel_dismiss_cancel();
                 bool was_hidden = !IsWindowVisible(hwnd);
+                panel_handoff_on_show(hwnd, was_hidden);
                 if (was_hidden) {
                     g_show_foreground = GetForegroundWindow();
                     g_show_fg_is_shell_launcher = is_shell_launcher_window(g_show_foreground);
@@ -501,15 +514,22 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             switchblade_win_camera_shutdown(host);
             if (hwnd) switchblade_win_thumbs_release_previews();
             HWND cur_fg = GetForegroundWindow();
+            HWND pre_hide_fg = g_pre_hide_fg;
+            bool sibling_handoff = g_sibling_handoff;
+            panel_handoff_reset();
+            bool prev_is_sibling = window_is_detached_sibling(prev, hwnd);
+            bool cur_is_sibling = window_is_detached_sibling(cur_fg, hwnd);
             SbPanelRestoreState restore = {
                 .suppressed = (suppressed != 0),
                 .prev_hwnd = (uintptr_t)prev,
-                .prev_is_valid = (prev != NULL && IsWindow(prev) != FALSE),
-                .prev_is_ours = window_is_ours(prev),
+                .prev_is_valid = (prev != NULL && IsWindow(prev) != FALSE && (!prev_is_sibling || IsWindowVisible(prev) != FALSE)),
+                .prev_is_ours = window_is_ours(prev) && !prev_is_sibling,
                 .prev_is_shell_launcher = prev_is_shell_launcher,
                 .cur_fg = (uintptr_t)cur_fg,
                 .panel_hwnd = (uintptr_t)hwnd,
-                .cur_fg_is_ours = window_is_ours(cur_fg),
+                .cur_fg_is_ours = window_is_ours(cur_fg) && !cur_is_sibling,
+                .cur_fg_is_sibling = cur_is_sibling, .pre_hide_fg_was_panel = (hwnd != NULL && pre_hide_fg == hwnd),
+                .pre_hide_fg_was_sibling = window_is_detached_sibling(pre_hide_fg, hwnd), .sibling_handoff = sibling_handoff,
             };
             if (sb_panel_should_restore_foreground(restore)) {
                 (void)SetForegroundWindow(prev);
@@ -550,6 +570,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
         g_active_host = 0u;
         g_show_foreground = NULL;
         g_show_fg_is_shell_launcher = false;
+        panel_handoff_reset();
         (void)InterlockedExchange(&g_suppress_focus_restore, 0);
     }
     return 1u;
@@ -557,8 +578,9 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
 
 uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
     if (host == 0u || host != g_active_host) return 0u;
+    HWND panel_hwnd = ui_win_hwnd_for_host(host);
     HWND fg = GetForegroundWindow();
-    if (fg && (window_is_ours(fg) || is_ime_window(fg))) return 1u;
+    if (fg && ((window_is_ours(fg) && !window_is_detached_sibling(fg, panel_hwnd)) || is_ime_window(fg))) return 1u;
     ULONGLONG now = GetTickCount64();
     if ((g_show_tick_ms != 0u && now >= g_show_tick_ms && (now - g_show_tick_ms) < 180u) ||
         panel_dismiss_suppresses_blur(now)) {
@@ -650,7 +672,7 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     if (!hwnd || !IsWindowVisible(hwnd)) return 0u;
     HWND fg = GetForegroundWindow();
     if (fg == hwnd) return panel_ensure_keyboard_focus(hwnd) ? 1u : 0u;
-    bool fg_is_ours = window_is_ours(fg);
+    bool fg_is_ours = window_is_ours(fg) && !window_is_detached_sibling(fg, hwnd);
     bool fg_is_shell_launcher = !fg_is_ours && is_shell_launcher_window(fg);
     bool fg_is_shell_handoff = fg_is_shell_launcher || (!fg_is_ours && is_shell_desktop_window(fg));
     SbPanelReassertState st = {
@@ -660,6 +682,7 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
         .fg_is_ours = fg_is_ours,
         .show_fg_is_shell_launcher = g_show_fg_is_shell_launcher,
         .fg_is_shell_handoff = fg_is_shell_handoff,
+        .sibling_handoff = g_sibling_handoff,
     };
     if (!sb_panel_may_reassert_foreground(st)) return 0u;
     panel_force_foreground(hwnd, fg, fg_is_shell_launcher);

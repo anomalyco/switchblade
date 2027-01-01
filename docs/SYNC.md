@@ -148,6 +148,7 @@ directory — and all of it is off-limits:
 | `chat-gen.txt` | Local Chat session generation counter |
 | `chat-quick-sids.txt` | Local list of un-graduated server-minted quick OpenCode session IDs |
 | `scratchpad.md` | Persistent quick-note scratchpad text (private `0600` user note) |
+| `scratchpad-window.tsv` | Detached floating Scratchpad window geometry and pin state (macOS and Windows; private `0600`, machine-local coordinates, never stores visibility or note text) |
 | `last-seen-version` | Last launched Switchblade version, used to decide whether to show the What's New notice on upgrade |
 | `rollout-seed` | Per-install `0..99` auto-update rollout bucket |
 | `timers.tsv` | Live countdown state, including what each timer was for |

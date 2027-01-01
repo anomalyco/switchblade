@@ -314,6 +314,10 @@ priv fn ctl_enter_named_mode(
         .Some("onboarding")
     } else {
         let m = ViewMode.parse(raw_mode) ?? return .None
+        if m is ViewMode.Scratchpad && app_scratchpad_is_detached(st) && app_scratchpad_can_float(st) {
+            if reveal { let _ = app_scratchpad_float_focus(mut st, mut vs, host, now_ns) }
+            return .Some(ctl_mode_name(st.mode))
+        }
         if reveal && !st.visible { app_summon_mode(mut st, mut vs, host, m, now_ns) }
         else { app_enter_mode(mut st, mut vs, host, m) }
         if dict_tab_for_mode_alias(low) is .Some(tab) { app_dict_select_tab(mut st, tab) }
