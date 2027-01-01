@@ -37,7 +37,8 @@ priv fn app_ai_launch(mut st: LauncherState, mut vs: LauncherViewState, host: Ho
         return ()
     }
     let sel = if hidden { "" } else { app_script_selection(st) }
-    app_ai_start(mut st, mut vs, host, cmd, arg, sel, now_ns)
+    let sel_app = if hidden { "" } else { st.chat.ctx.app_name.clone() }
+    app_ai_start(mut st, mut vs, host, cmd, arg, sel, sel_app, now_ns)
 }
 
 /// Reserve the source before yielding key. A nonactivating Mac panel can
@@ -89,10 +90,10 @@ priv fn app_ai_on_context(mut st: LauncherState, mut vs: LauncherViewState, host
             return ()
         }
     }
-    app_ai_start(mut st, mut vs, host, pending.cmd, pending.arg, ctx.selected_text, now_ns)
+    app_ai_start(mut st, mut vs, host, pending.cmd, pending.arg, ctx.selected_text, ctx.app_name, now_ns)
 }
 
-priv fn app_ai_start(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, cmd: ExtCmd, arg: str, sel: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+priv fn app_ai_start(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, cmd: ExtCmd, arg: str, sel: str, sel_app: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let (template, input) = match cmd.exec {
         ExtExec.Prompt { template, input, .. } => (template.clone(), input)
         _ => return ()
@@ -126,7 +127,7 @@ priv fn app_ai_start(mut st: LauncherState, mut vs: LauncherViewState, host: Hos
     let source = if input is ScriptInput.Clipboard { clip } else { sel }
     chat.ctx = ContextAttachment {
         status: AxStatus.Ready,
-        app_name: if input is ScriptInput.Selection { st.chat.ctx.app_name.clone() } else { "" },
+        app_name: if input is ScriptInput.Selection { sel_app.clone() } else { "" },
         selected_text: source.clone(),
         attached: source.len() > 0 && !(input is ScriptInput.None),
         from_clipboard: input is ScriptInput.Clipboard,

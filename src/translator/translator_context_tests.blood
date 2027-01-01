@@ -185,3 +185,35 @@ test "macOS Translate custom hotkey captures selection while hidden before summo
         assert st.visible && st.mode is ViewMode.Translate && st.query == "Recovered"
     } }
 }
+
+test "re-selecting Detect Language preserves the detected source language for Swap (#1752)" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {
+        let host = HostHandle { raw: 1 }
+        let st = test_launcher(ViewMode.Translate, false)
+        st.home = ""
+        st.visible = true
+        st.query = "Bonjour"
+        st.live.translator.source = "Bonjour"
+        st.live.translator.src_lang = TR_LANG_DETECT
+        st.live.translator.dst_lang = 2
+        st.live.translator.detected = "fr"
+        st.live.translator.status = TrStatus.Ready
+        st.live.translator.result = "Hola"
+        st.live.translator.result_key = tr_request_key(TR_LANG_DETECT, 2, "Bonjour")
+
+        app_exec_translator_action(mut st, host, RowActionKind.TranslateSetSource, TR_LANG_DETECT, 100)
+        assert st.live.translator.detected == "fr"
+        assert tr_source_label(st.live.translator) == "French (Detected)"
+        assert st.live.translator.result == "Hola"
+
+        app_tr_swap(mut st, host, 200)
+        assert tr_lang_name(st.live.translator.src_lang) == "Spanish"
+        assert tr_lang_name(st.live.translator.dst_lang) == "French"
+
+        // Picking a different source language still updates src_lang and clears detected.
+        st.live.translator.detected = "es"
+        app_exec_translator_action(mut st, host, RowActionKind.TranslateSetSource, 1, 300)
+        assert st.live.translator.src_lang == 1
+        assert st.live.translator.detected == ""
+    } }
+}

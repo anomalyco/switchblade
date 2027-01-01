@@ -117,9 +117,16 @@ test "--headless-confetti takes the frozen frame's milliseconds and --reduced-mo
     assert CLI_USAGE.contains("--headless-confetti MS") && CLI_USAGE.contains("--reduced-motion")
 }
 
-test "shell-only flags pass through without a problem" {
-    assert cli_test("--perf", "--sheet").problem is .None
-    assert cli_test("--png-main", "/tmp/x.png").problem is .None
+test "shell-only flags pass through and removed no-op flags are rejected" {
+    for flag in ["--perf", "--sheet", "--png-main"] {
+        assert !CLI_USAGE.contains(flag)
+        if parse_cli(["switchblade", flag.clone()]).problem is .Some(p) {
+            assert cli_problem_text(p) == "switchblade: unknown flag $flag (try --help)"
+        } else {
+            assert false
+        }
+    }
+    assert cli_test("--headless-actions", "--demo").problem is .None
     assert cli_test("--headless-render", "/tmp/x.png").headless
     let o = cli_test("--headless-actions-query", "--demo")
     assert o.problem is .None

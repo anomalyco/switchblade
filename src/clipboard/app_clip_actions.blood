@@ -10,20 +10,32 @@ priv fn app_clip_capture_rich(mut st: LauncherState, host: HostHandle) needs { C
     let _ = ClipboardHistory.set_top_rich(mut st.clipboard, rtf, html)
 }
 
-/// Paste text with its rich flavors and hide; without Accessibility the primer copies them, and a
-/// refused paste copies them instead.
-priv fn app_paste_back_rich(mut st: LauncherState, host: HostHandle, e: ClipEntry, label: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+/// Plain text paired with optional RTF and HTML representations for `app_paste_back_rich_text`.
+priv struct RichPasteText {
+    text: str
+    rtf: str = ""
+    html: str = ""
+}
+
+/// Paste text with its rich flavors, hiding when `hide` is true; without Accessibility the primer
+/// copies them, and a refused paste copies them instead.
+priv fn app_paste_back_rich_text(mut st: LauncherState, host: HostHandle, rich: RichPasteText, label: str, hide: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !st.is_live() {
         app_set_toast(mut st, "Pasted $label", now_ns)
-    } else if app_ax_primer_if_untrusted(mut st, host, e.text, false) {
-        let _ = host_write_clipboard_rich(host, e.text, e.rtf, e.html)
-    } else if host_ax_paste_back_rich(host, e.text, e.rtf, e.html) {
-        app_hide(mut st, host)
-    } else if host_write_clipboard_rich(host, e.text, e.rtf, e.html) || host_write_clipboard_as(host, e.text, ClipboardWriteKind.Standard) {
+    } else if app_ax_primer_if_untrusted(mut st, host, rich.text, false) {
+        let _ = host_write_clipboard_rich(host, rich.text, rich.rtf, rich.html)
+    } else if host_ax_paste_back_rich(host, rich.text, rich.rtf, rich.html) {
+        if hide { app_hide(mut st, host) }
+    } else if host_write_clipboard_rich(host, rich.text, rich.rtf, rich.html) || host_write_clipboard_as(host, rich.text, ClipboardWriteKind.Standard) {
         app_set_toast(mut st, "Copied $label", now_ns)
     } else {
         app_set_toast(mut st, "Couldn’t copy to clipboard", now_ns)
     }
+}
+
+/// Paste a `ClipEntry` with its rich flavors and hide.
+priv fn app_paste_back_rich(mut st: LauncherState, host: HostHandle, e: ClipEntry, label: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    app_paste_back_rich_text(mut st, host, RichPasteText { text: e.text.clone(), rtf: e.rtf.clone(), html: e.html.clone() }, label, true, now_ns)
 }
 
 /// Paste clip `ci` into the app Switchblade was summoned over: an image its file, text with its RTF and
@@ -31,7 +43,7 @@ priv fn app_paste_back_rich(mut st: LauncherState, host: HostHandle, e: ClipEntr
 priv fn app_paste_clip(mut st: LauncherState, host: HostHandle, ci: u64, style: ClipPasteStyle, label: str, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
     let e = st.clipboard.items[ci].clone()
     if e.kind is ClipKind.Image {
-        app_paste_back_image(mut st, host, e.image_path, now_ns)
+        app_paste_back_image(mut st, host, e.image_path, true, now_ns)
     } else if style is ClipPasteStyle.Rich && clip_has_rich(e) {
         app_paste_back_rich(mut st, host, e, label, now_ns)
         true

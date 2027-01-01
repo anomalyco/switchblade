@@ -238,3 +238,55 @@ test "rejected secret, rich, concealed paste, cached image, and inline root writ
         inst.close()
     } }
 }
+
+test "plugin paste honors hide=false and preserves HTML formatting (#1744, #1745)" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let host = HostHandle { raw: 1 }
+        let grants = plugin.Grants { clipboard: .Write }
+        let ctx = PluginClipContext { slug: "fmt", title: "Formatter", instance_id: 11, grants, is_root: false }
+
+        // Plain text paste with hide: false leaves the panel open; hide: true closes it.
+        let st = test_launcher(ViewMode.Plugin, false)
+        st.visible = true
+        let (d1, h1) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 1 }, plugin.Clip { text: "first" }, false, 1_000_000)
+        assert d1 is .Some(.PasteDone { result: .Ok(()), .. }) && !h1 && st.visible
+
+        let (d2, h2) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 2 }, plugin.Clip { text: "second" }, true, 2_000_000)
+        assert d2 is .Some(.PasteDone { result: .Ok(()), .. }) && !h2 && !st.visible
+
+        // HTML clip uses the rich paste path and also respects hide: false / hide: true.
+        st.visible = true
+        let rich = plugin.Clip { text: "hello", html: "<em>hello</em>" }
+        let (d3, h3) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 3 }, rich, false, 3_000_000)
+        assert d3 is .Some(.PasteDone { result: .Ok(()), .. }) && !h3 && st.visible
+
+        let (d4, h4) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 4 }, rich, true, 4_000_000)
+        assert d4 is .Some(.PasteDone { result: .Ok(()), .. }) && !h4 && !st.visible
+
+        let ws = ClipboardSimControl.writes()
+        assert ws.len() == 4
+        assert ws[0].tag == "paste" && ws[0].value == "first"
+        assert ws[1].tag == "paste" && ws[1].value == "second"
+        assert ws[2].tag == "paste_rich" && ws[2].value == "hello"
+        assert ws[3].tag == "paste_rich" && ws[3].value == "hello"
+
+        // Refused rich paste falls back to writing both plain text and the HTML flavor (not RTF).
+        st.visible = true
+        ClipboardSimControl.set_reject_pastes(true)
+        let _ = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 5 }, rich, false, 5_000_000)
+        assert st.visible
+        assert ClipboardSimControl.read_text() == "hello"
+        assert ClipboardSimControl.read_rich(ClipRichFormat.Html) == "<em>hello</em>"
+        assert ClipboardSimControl.read_rich(ClipRichFormat.Rtf) == ""
+        ClipboardSimControl.set_reject_pastes(false)
+
+        // Concealed clip with HTML still writes only concealed plain text (never an HTML copy).
+        let sec = plugin.Clip { text: "tok", html: "<b>tok</b>", concealed: true }
+        let _ = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 6 }, sec, false, 6_000_000)
+        let ws2 = ClipboardSimControl.writes()
+        let last = ws2[ws2.len() - 1]
+        assert last.tag == "text" && last.secret && last.value == "tok"
+        assert ClipboardSimControl.read_rich(ClipRichFormat.Html) == ""
+        assert st.visible
+    } }
+}

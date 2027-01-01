@@ -295,7 +295,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         RowActionKind.PasteFile => if rkind is DisplayRowKind.Entry {
             let rtitle = st.rows[row_idx].title.clone()
             let path = root_entry_path(st.idx, st.rows[row_idx])
-            if !app_paste_back_file(mut st, host, path, rtitle, now_ns) {
+            if !app_paste_back_file(mut st, host, path, rtitle, true, now_ns) {
                 host_log(mut st.logs, "switchblade: failed to paste file $rtitle ($path)")
                 app_set_toast(mut st, "Couldn't paste $rtitle", now_ns)
             }

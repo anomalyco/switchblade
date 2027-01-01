@@ -240,3 +240,42 @@ test "tools of the next turn are listed after a finished, stopped, or steered an
         } }
     }
 }
+
+test "steering a session without its own model ignores the saved default model (#1751)" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {
+        let host = HostHandle { raw: 1 }
+        let vs = LauncherViewState.new()
+        let st = cst_launcher()
+        st.overrides.ai_model = "acme/alpha-1"
+        st.chat.configured_model = "acme/alpha-1"
+        let sj = cst_default_sessions()
+        app_oc_refresh_sessions(mut st, host, 1_000)
+        let seen = cst_serve(mut st, mut vs, host, 0, 2_000, sj)
+        app_oc_probe(mut st, host, 3_000, true)
+        seen = cst_serve(mut st, mut vs, host, seen, 4_000, sj)
+
+        // A normal Ask AI thread uses the saved default model.
+        assert ChatState.active_model(st.chat) == "acme/alpha-1"
+        let (local_badge, _) = oc_model_badge(st.chat.server, ChatState.active_model(st.chat))
+        assert local_badge == "Alpha One"
+
+        // Steering a session with no model shows the server default and sends no model switch.
+        app_adopt_oc_session(mut st, mut vs, host, "ses_plain", "Plain task", "app", 0, 5_000)
+        assert ChatState.active_model(st.chat) == ""
+        let (plain_badge, _) = oc_model_badge(st.chat.server, ChatState.active_model(st.chat))
+        assert plain_badge == "Beta Two"
+        app_chat_picker_open(mut st)
+        assert st.chat.picker.items[st.chat.picker.sel].ref_str == ""
+        app_chat_picker_close(mut st)
+        app_chat_submit(mut st, host, "continue", 6_000)
+        let _ = cst_serve(mut st, mut vs, host, seen, 7_000, sj)
+        for r in HttpSimControl.requests() {
+            assert !(r.method == "POST" && r.url.ends_with("/model"))
+        }
+
+        // Steering a session that carries its own model still displays that model.
+        app_adopt_oc_session(mut st, mut vs, host, "ses_work", "Fix the shader", "app", 0, 8_000)
+        let (work_badge, _) = oc_model_badge(st.chat.server, ChatState.active_model(st.chat))
+        assert work_badge == "Alpha One"
+    } }
+}

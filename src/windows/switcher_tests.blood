@@ -1,0 +1,54 @@
+/// Regression tests for quick hold-and-release Cmd+Tab / Alt+Tab switching over a warm cache.
+namespace switchblade
+
+test "quick second Cmd+Tab or Alt+Tab waits for the fresh scan instead of committing the stale cache" {
+    let host = HostHandle { raw: 0 }
+    let order_abc = "WINS_V1\nWIN\t11\t101\tcom.example.a\tAlpha\t\tA\t5\t0\nWIN\t22\t202\tcom.example.b\tBeta\t\tB\t1\t1\nWIN\t33\t303\tcom.example.c\tGamma\t\tC\t1\t2\n"
+    let order_bac = "WINS_V1\nWIN\t22\t202\tcom.example.b\tBeta\t\tB\t5\t0\nWIN\t11\t101\tcom.example.a\tAlpha\t\tA\t1\t1\nWIN\t33\t303\tcom.example.c\tGamma\t\tC\t1\t2\n"
+    for platform in [Platform.MacOS, Platform.Windows] {
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+
+            // First switch: A is frontmost, quick tap switches to B once the scan lands.
+            WindowsSimControl.set_windows_tsv(order_abc)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+            app_cmd_tab_commit(mut st, host)
+            assert st.live.windows.commit_on_ready && WindowsSimControl.ops().len() == 0
+            app_windows_on_ready(mut st, host, 1000)
+            assert !st.visible && !st.live.windows.cmd_tab_hold && st.panel.reset_to_root_on_show
+            assert WindowsSimControl.ops() == ["focus:22:202"]
+
+            // Second quick tap: cached snapshot is still [A, B, C]; releasing before the fresh
+            // [B, A, C] scan finishes must defer and focus A, not re-focus B.
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 200)
+            assert st.live.windows.refresh_pending && st.live.windows.filtered.len() == 3
+            app_cmd_tab_commit(mut st, host)
+            assert st.live.windows.commit_on_ready && WindowsSimControl.ops().len() == 1
+            WindowsSimControl.set_windows_tsv(order_bac)
+            app_windows_on_ready(mut st, host, 1001)
+            assert !st.visible && !st.live.windows.commit_on_ready && !st.live.windows.cmd_tab_hold
+            assert WindowsSimControl.ops() == ["focus:22:202", "focus:11:101"]
+
+            // Two steps while a warm-cache refresh is pending accumulate against the fresh order.
+            WindowsSimControl.set_windows_tsv(order_bac)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 300)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 310)
+            assert st.live.windows.pending_step == 2
+            app_cmd_tab_commit(mut st, host)
+            WindowsSimControl.set_windows_tsv(order_abc)
+            app_windows_on_ready(mut st, host, 1002)
+            assert WindowsSimControl.ops() == ["focus:22:202", "focus:11:101", "focus:33:303"]
+
+            // When the fresh scan arrives before release, commit focuses immediately.
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 400)
+            WindowsSimControl.set_windows_tsv(order_bac)
+            app_windows_on_ready(mut st, host, 1003)
+            assert !st.live.windows.refresh_pending && st.visible
+            app_cmd_tab_commit(mut st, host)
+            assert !st.visible && WindowsSimControl.ops() == ["focus:22:202", "focus:11:101", "focus:33:303", "focus:11:101"]
+        } }
+    }
+}

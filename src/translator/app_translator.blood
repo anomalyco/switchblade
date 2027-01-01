@@ -462,6 +462,8 @@ priv fn app_tr_swap(mut st: LauncherState, host: HostHandle, now_ns: u64) needs 
 /// text is still waiting for explicit submit.
 priv fn app_tr_set_lang(mut st: LauncherState, host: HostHandle, target: bool, idx: u64, now_ns: u64) needs { AppServices } {
     if idx >= TR_LANG_COUNT || (target && idx == TR_LANG_DETECT) { return () }
+    let cur = if target { st.live.translator.dst_lang } else { st.live.translator.src_lang }
+    if idx == cur { return () }
     if target { st.live.translator.dst_lang = idx } else {
         st.live.translator.src_lang = idx
         st.live.translator.detected = ""

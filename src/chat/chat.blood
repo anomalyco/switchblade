@@ -342,9 +342,12 @@ pub fn ChatState.is_adopted(st: ChatState) -> bool {
     st.adopted_sid.len() > 0
 }
 
-/// Effective model ref chosen for this thread (session override, else saved default, else `""`).
+/// Effective model ref chosen for this thread (session override, else saved default for local
+/// threads, else `""` for the server default). Steered sessions do not inherit `configured_model`.
 pub fn ChatState.active_model(st: ChatState) -> str {
-    if st.model is .Some(m) { m.clone() } else { st.configured_model.clone() }
+    if st.model is .Some(m) { m.clone() }
+    else if ChatState.is_adopted(st) { "" }
+    else { st.configured_model.clone() }
 }
 
 /// Attach Chat to an existing OpenCode session (`sid`, `title`, `dir_name`) for Quick-Steer.

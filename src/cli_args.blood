@@ -85,7 +85,7 @@ priv fn parse_mode_arg(v: str) -> ViewMode {
 }
 
 /// What `--help` prints. Every flag here is one `parse_cli` accepts; the shell reads the
-/// `--headless-*`, `--png-main`, `--sheet`, `--perf` and `--resident` flags from argv as well.
+/// `--headless-*` and `--resident` flags from argv as well.
 pub const CLI_USAGE: str = "usage: switchblade [flag...] [switchblade://...]
 
   --show, --toggle             show or toggle the running panel, or start visible
@@ -170,7 +170,6 @@ proofs (synthetic data only):
   --headless-confetti MS       draw Confetti's Flood frozen MS milliseconds in
   --confetti-seed N            the Flood's random seed (default: the demo seed)
   --reduced-motion             proof with Reduce Motion on (Confetti's still drips)
-  --png-main PNG, --sheet      extra headless captures
 
 diagnostics (print and exit):
   --explain QUERY              how QUERY ranks
@@ -179,7 +178,6 @@ diagnostics (print and exit):
   --bench, --bench-summon      benchmarks
   --bench-json                 deterministic benchmark metrics as JSON
   --bench-screens              per-screen interaction benchmark across all 31 views (--bench-screens-json)
-  --perf                       log frame timings
   -V, --version                print version and channel
   -h, --help                   this help
 "
@@ -204,7 +202,7 @@ priv fn cli_takes_value(a: str) -> bool {
     match a {
         "--explain" | "--root" | "--glass" | "--hotkey" | "--mode" | "--headless-mode" | "--socket" => true,
         "--dev-session" | "--shader-dir" => true,
-        "--headless-render" | "--png-main" | "--headless-query" | "--headless-downs" => true,
+        "--headless-render" | "--headless-query" | "--headless-downs" => true,
         "--headless-actions-query" | "--headless-card" | "--headless-timers" | "--headless-monitor" | "--headless-camera-scan" | "--widgets" | "--headless-ticks" | "--accent" | "--icon" | "--onboarding-step" | "--headless-confetti" | "--confetti-seed" => true,
         "--settings-tab" | "--settings-page" | "--weather-units" | "--headless-weather" | "--fallbacks" => true,
         _ => false,
@@ -233,7 +231,7 @@ pub fn parse_cli(args: Vec<str>) -> CliOptions {
             opts.bench_screens = true
             opts.bench_screens_json = true
         }
-        else if a == "--perf" || a == "--sheet" || a == "--headless-actions" || a == "--headless-pin" { () }
+        else if a == "--headless-actions" || a == "--headless-pin" { () }
         else if a == "--demo" { opts.demo = true }
         else if a == "--dev" { opts.dev = true }
         else if a == "--pin-dev" {

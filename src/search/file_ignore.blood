@@ -403,6 +403,16 @@ pub fn OverrideStore.ignore_file_pattern(mut o: OverrideStore, raw: str) -> bool
     true
 }
 
+/// User-facing reason `ignore_file_pattern` refused `raw` in the Settings editor.
+priv fn file_ignore_refusal_note(o: OverrideStore, raw: str) -> str {
+    let s = normalize_file_ignore_pattern(raw)
+    if s.len() >= 1 && s.len() <= FILE_IGNORE_PATTERN_MAX_BYTES && file_pattern_has_body(s) && !o.file_ignore_patterns.contains(s) && o.file_ignore_patterns.len() >= FILE_IGNORE_PATTERNS_MAX {
+        IGNORE_LIST_FULL_NOTE
+    } else {
+        "Already ignored, or empty pattern"
+    }
+}
+
 /// Drop one file-search ignore glob; false when it was not listed.
 pub fn OverrideStore.unignore_file_pattern(mut o: OverrideStore, raw: str) -> bool {
     let target = normalize_file_ignore_pattern(raw)

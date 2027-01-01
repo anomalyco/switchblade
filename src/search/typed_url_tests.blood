@@ -322,3 +322,39 @@ test "activating Open in Browser opens the normalized URL live, skips Shell in d
         }
     }
 }
+
+test "explicit HTTP(S) URLs accept IDN and underscore hosts while rejecting unsafe hosts (#1729)" {
+    tu_expect("https://bücher.example/liste", "https://bücher.example/liste", true)
+    tu_expect("https://BÜCHER.example/liste", "https://bücher.example/liste", true)
+    tu_expect("https://bu\u{0308}cher.example/liste", "https://bücher.example/liste", true)
+    tu_expect("https://例え.jp/docs", "https://例え.jp/docs", true)
+    tu_expect("https://my_app.example.com/login", "https://my_app.example.com/login", true)
+    tu_expect("https://_dmarc.example.com", "https://_dmarc.example.com", true)
+    tu_expect("http://dev_box:8080/health", "http://dev_box:8080/health", true)
+
+    for bad in [
+        "https://_",
+        "https://_.example.com",
+        "https://example._",
+        "https://-bücher.example",
+        "https://bücher-.example",
+        "https://bücher..example",
+        "https://foo\u{200b}bar.com",
+        "https://foo\u{202e}bar.com",
+        "https://foo\u{00a0}bar.com",
+        "https://foo＠bar.com",
+        "https://foo!bar.com",
+        "ftp://bücher.example",
+        "javascript://my_app.example.com",
+        "my_app.com",
+        "bücher.com",
+    ] {
+        assert typed_url_parse(bad) is .None
+    }
+
+    let ctx = RootQueryContext { now_s: 1795608000, limit: 12 }
+    for q in ["https://bücher.example/liste", "https://my_app.example.com/login"] {
+        let rows = build_root_rows(CatalogIndex.demo(), SearchIndex.from_entries([]), builtin_commands_for(Platform.MacOS), [], builtin_quicklinks(), [], [], [], UsageStore.new(), OverrideStore.new(), q, SearchScope.Root, ctx)
+        assert rows.len() > 0 && row_is_typed_url(rows[0]) && rows[0].title == "Open in Browser"
+    }
+}

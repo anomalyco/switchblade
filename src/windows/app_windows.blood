@@ -225,7 +225,11 @@ priv fn app_cmd_tab_step(mut st: LauncherState, mut vs: LauncherViewState, host:
     let cnt = st.live.windows.filtered.len()
     if cnt > 0 {
         st.live.windows.selected = windows_step_index(st.live.windows.selected, cnt, delta)
-        st.live.windows.pending_step = 0
+        if st.live.windows.refresh_pending {
+            st.live.windows.pending_step = st.live.windows.pending_step + delta
+        } else {
+            st.live.windows.pending_step = 0
+        }
         st.selected = st.live.windows.selected
         st.scroll_y = windows_list_viewport(cnt).reveal(st.scroll_y, st.selected)
     } else {
@@ -239,7 +243,10 @@ priv fn app_cmd_tab_step(mut st: LauncherState, mut vs: LauncherViewState, host:
 /// next summon opens on root, not on the switcher the gesture left behind.
 priv fn app_cmd_tab_commit(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
     if !(st.mode is ViewMode.Windows) || !st.live.windows.cmd_tab_hold { return () }
-    if st.live.windows.filtered.len() == 0 && (st.live.windows.status is WindowsStatus.Loading) {
+    // Wait for an in-flight scan even when a warm cached snapshot populated frame 0, so a quick
+    // second tap commits against the fresh window order instead of the previous switch's list.
+    if st.live.windows.refresh_pending
+        || (st.live.windows.filtered.len() == 0 && (st.live.windows.status is WindowsStatus.Loading)) {
         st.live.windows.commit_on_ready = true
         return ()
     }

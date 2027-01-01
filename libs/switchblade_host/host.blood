@@ -116,9 +116,9 @@ pub struct SwitchbladeGlassKnobs {
     pub pill_rim: f32
     /// Bits 0..7 preset id (1..9, 0 custom); bits 8..13 custom-slot occupancy mask.
     pub preset_id: u32
-    /// `0x00RRGGBB` glass tint and fill, 0 for the default.
+    /// `0x01RRGGBB` glass tint and fill (bit 24 marks set so `#000000` is distinct), 0 for the default.
     pub fill_rgb: u32
-    /// `0x00RRGGBB` rim and edge glow, 0 for the default.
+    /// `0x01RRGGBB` rim and edge glow (bit 24 marks set so `#000000` is distinct), 0 for the default.
     pub rim_rgb: u32
 }
 

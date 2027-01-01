@@ -610,7 +610,7 @@ priv fn app_gif_action(mut st: LauncherState, host: HostHandle, kind: RowActionK
     }
     match kind {
         RowActionKind.PasteFile => {
-            if !app_paste_back_file(mut st, host, it.path, it.name, now_ns) { app_set_toast(mut st, "Couldn’t paste ${it.name}", now_ns) }
+            if !app_paste_back_file(mut st, host, it.path, it.name, true, now_ns) { app_set_toast(mut st, "Couldn’t paste ${it.name}", now_ns) }
         }
         RowActionKind.CopyFile | RowActionKind.CopyResult => {
             if !host_write_clipboard_file(host, it.path) { app_set_toast(mut st, "Couldn’t copy ${it.name}", now_ns) }
@@ -729,7 +729,17 @@ priv fn cli_try_gif_subcommand(args: Vec<str>, home: str) -> Option<u8> needs { 
         return .Some(2)
     }, user_home)
     if req.source is GifSource.Local { path } {
-        if gif_file_size(path) == 0 { let _ = std.os.eprint("switchblade gif: no file at $path\n") ?? (); return .Some(1) }
+        let size = gif_file_size(path)
+        if size == 0 { let _ = std.os.eprint("switchblade gif: no file at $path\n") ?? (); return .Some(1) }
+        if gif_import_as_is(req, size, g.config.max_bytes) {
+            let (dest, err) = gif_import_file(g.root, g.repo_layout, GifImportSpec { base: gif_base_name(req), src: path.clone(), tags: "", source: "" }, GifImportHow.Copy)
+            if dest.len() > 0 {
+                let _ = std.os.print("$dest\t${gif_size_label(size)}\n") ?? ()
+                return .Some(0)
+            }
+            let _ = std.os.eprint("switchblade gif: $err\n") ?? ()
+            return .Some(1)
+        }
     }
     let platform = Platform.detect()
     let (picked_font, cap_err) = gif_select_caption_font(platform, req.caption)

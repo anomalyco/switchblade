@@ -322,3 +322,9 @@ test "pinning and unpinning report a failed overrides save and confirm on succes
         }
     }
 }
+
+test "Cmd+Y stays Quick Look in Root and yields to plugin shortcuts in ViewMode.Plugin (#1741)" {
+    let cmd = KeyMods.from_bits(MOD_CMD)
+    assert root_chord_action('y', cmd, ViewMode.Root, .Some(DisplayRowKind.Entry)) == .Some(RowActionKind.QuickLook)
+    assert root_chord_action('y', cmd, ViewMode.Plugin, .None) is .None
+}
