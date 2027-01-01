@@ -205,7 +205,7 @@ priv fn view_emit_root_footer(
 
     let label = if opts.knobs_open { "" } else {
         let base = root_footer_label(query, opts, rows.len())
-        root_footer_left_text(base, if vs.actions_open || vs.card_open || (strip_idx is .Some) || is_ask { "" } else { hotkey_hint }, hints_l - 16.0 - (left_x + 20.0))
+        root_footer_left_text(base, if vs.actions_open || vs.pop_p > 0.01 || vs.card_open || (strip_idx is .Some) || is_ask { "" } else { hotkey_hint }, hints_l - 16.0 - (left_x + 20.0))
     }
     view_emit_footer_left(
         mut vs,

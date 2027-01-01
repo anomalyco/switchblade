@@ -248,42 +248,119 @@ priv fn hotkey_actions_route(platform: Platform, linux_keys: bool) -> str {
     "Actions (${actions_menu_chord_label(platform, linux_keys)}) → Set Hotkey"
 }
 
+/// What a Quicklink asks for before opening when triggered by a global hotkey.
+@derive(Eq, Copy)
+priv enum QuicklinkPrompt {
+    None,
+    Query,
+    Fields,
+    QueryAndFields,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quicklink_prompt_flags(takes_query: bool, has_args: bool) -> QuicklinkPrompt {
+    if takes_query && has_args { .QueryAndFields }
+    else if takes_query { .Query }
+    else if has_args { .Fields }
+    else { .None }
+}
+
+priv fn quicklink_prompt_of(link: Quicklink) -> QuicklinkPrompt {
+    quicklink_prompt_flags(quicklink_takes_query(link), quicklink_has_args(link))
+}
+
+priv fn quicklink_prompt_for_key(st: LauncherState, key: str) -> QuicklinkPrompt {
+    if key.starts_with("ql:") && quicklink_find_idx(st.catalog.quicklinks, key[3..key.len()]) is .Some(i) {
+        return quicklink_prompt_of(st.catalog.quicklinks[i])
+    }
+    .None
+}
+
+priv fn quicklink_prompt_for_row(st: LauncherState, row: DisplayRow) -> QuicklinkPrompt {
+    if row.uri_key.starts_with("ql:") && quicklink_find_idx(st.catalog.quicklinks, row.uri_key[3..row.uri_key.len()]) is .Some(i) {
+        return quicklink_prompt_of(st.catalog.quicklinks[i])
+    }
+    quicklink_prompt_flags(row.quicklink_takes_arg || tpl_has_query(row.url), tpl_has_args(row.url))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quicklink_prompt_short(p: QuicklinkPrompt) -> str {
+    match p {
+        QuicklinkPrompt.None => ""
+        QuicklinkPrompt.Query => "prompts for query"
+        QuicklinkPrompt.Fields => "prompts for fields"
+        QuicklinkPrompt.QueryAndFields => "prompts for query & fields"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quicklink_prompt_note(p: QuicklinkPrompt) -> str {
+    match p {
+        QuicklinkPrompt.None => ""
+        QuicklinkPrompt.Query => "A hotkey opens Switchblade and prompts for a query."
+        QuicklinkPrompt.Fields => "A hotkey opens Switchblade and prompts for fields."
+        QuicklinkPrompt.QueryAndFields => "A hotkey opens Switchblade and prompts for a query and fields."
+    }
+}
+
+/// True when pressing an app's global hotkey hides it if already frontmost (macOS opt-in).
+@budget(max_heap_allocs: 0)
+priv fn app_hotkey_toggles_visibility(st: LauncherState, key: str) -> bool {
+    st.platform.is_macos() && st.overrides.hotkey_toggle_visibility && key.starts_with("app:") && !key[4..key.len()].contains("://")
+}
+
 /// Quiet one-line explanation of what firing a global hotkey for `key` does.
 priv fn hotkey_target_hint(st: LauncherState, key: str) -> str {
     if key.starts_with("app:") {
-        return "Launches or focuses this app"
+        if !st.platform.is_macos() { return "Launches this app" }
+        return if app_hotkey_toggles_visibility(st, key) { "Launches, focuses, or hides this app" } else { "Launches or focuses this app" }
     }
     if key.starts_with("ql:") {
-        if quicklink_find_idx(st.catalog.quicklinks, key[3..key.len()]) is .Some(i) {
-            let link = st.catalog.quicklinks[i]
-            if quicklink_takes_query(link) { return "Prompts for a query when pressed" }
-            if quicklink_has_args(link) { return "Prompts for fields when pressed" }
+        return match quicklink_prompt_for_key(st, key) {
+            QuicklinkPrompt.Query => "Prompts for a query when pressed"
+            QuicklinkPrompt.Fields => "Prompts for fields when pressed"
+            QuicklinkPrompt.QueryAndFields => "Prompts for a query and fields"
+            QuicklinkPrompt.None => ""
         }
     }
     ""
 }
 
-/// Quiet Root footer hint pointing from a selected app or `{query}` Quicklink to Actions → Set Hotkey.
-/// Kept off empty Root, non-Root scopes, and staged pills so the resting footer stays mark-only.
+/// Quiet Root footer hint pointing from a selected app or prompting Quicklink (`{query}` or
+/// `{argument}`) to Actions → Set Hotkey. Kept off empty Root, non-Root scopes, and staged pills
+/// so the resting footer stays mark-only.
 priv fn root_footer_hotkey_hint(st: LauncherState, query: str, opts: FrameOptions, linux_keys: bool, row: DisplayRow) -> str {
-    if query.len() == 0 || !(opts.scope is SearchScope.Root) || opts.active_ql_name.len() > 0 { return "" }
+    if query.len() == 0 || !(opts.scope is SearchScope.Root) || opts.active_ql_name.len() > 0 || (st.input.active_arg is .Some) { return "" }
     if !row_takes_hotkey(row) { return "" }
     let has_hk = OverrideStore.get_hotkey(st.overrides, row.uri_key) is .Some
     if row.kind is DisplayRowKind.App {
         if has_hk { return "" }
-        return "${hotkey_actions_route(st.platform, linux_keys)} · launch or focus"
+        let effect = if !st.platform.is_macos() { "launch app" }
+            else if app_hotkey_toggles_visibility(st, row.uri_key) { "launch, focus, or hide" }
+            else { "launch or focus" }
+        return "${hotkey_actions_route(st.platform, linux_keys)} · $effect"
     }
-    if row.kind is DisplayRowKind.Quicklink && row.quicklink_takes_arg {
-        if has_hk { return "Hotkey prompts for a query" }
-        return "${hotkey_actions_route(st.platform, linux_keys)} · prompts for query"
+    if row.kind is DisplayRowKind.Quicklink {
+        let prompt = quicklink_prompt_for_row(st, row)
+        if prompt is QuicklinkPrompt.None { return "" }
+        if has_hk {
+            return match prompt {
+                QuicklinkPrompt.Query => "Hotkey prompts for a query"
+                QuicklinkPrompt.Fields => "Hotkey prompts for fields"
+                QuicklinkPrompt.QueryAndFields => "Hotkey prompts for a query and fields"
+                QuicklinkPrompt.None => ""
+            }
+        }
+        return "${hotkey_actions_route(st.platform, linux_keys)} · ${quicklink_prompt_short(prompt)}"
     }
     ""
 }
 
 /// Move `ConfigureHotkey` into the first visible page of an app or Quicklink Actions menu
 /// (`ACT_POP_MAX_VISIBLE` rows) so users see Set/Change Hotkey without scrolling past file or
-/// management actions. Keeps `Delete Hotkey` in its destructive tail group.
-priv fn act_promote_hotkey(mut out: Vec<RowAction>, target: u64, with_divider: bool) {
+/// management actions. Carries any leading divider onto the item left behind and keeps
+/// `Delete Hotkey` in its destructive tail group.
+priv fn act_promote_hotkey(mut out: Vec<RowAction>, target: u64) {
     let from = for i: u64 in 0..out.len() {
         if out[i].kind is RowActionKind.ConfigureHotkey { break i }
     } else { return () }
@@ -292,37 +369,27 @@ priv fn act_promote_hotkey(mut out: Vec<RowAction>, target: u64, with_divider: b
     let had_div = moved.divider_before
     let _ = (try out.remove(from)).ok()
     if had_div && from < out.len() { out[from].divider_before = true }
-    moved.divider_before = with_divider
+    moved.divider_before = false
     let _ = (try out.insert(target, move moved)).ok()
 }
 
-/// Keep `Set Hotkey` / `Change Hotkey` above the 6-row Actions popover fold for Root app and
-/// Quicklink rows while preserving `Open`, `Run as Administrator`, and the running-app lifecycle group.
+/// Keep `Set Hotkey` / `Change Hotkey` in a consistent, above-the-fold slot for Root app and
+/// Quicklink rows: right after `Open` (or `Run as Administrator`) across all app states, and
+/// right before `Delete Quicklink` for Quicklinks.
 priv fn act_promote_root_hotkey(mut out: Vec<RowAction>, row: DisplayRow) {
     if row.kind is DisplayRowKind.App && row.app_lifecycle is .None {
-        let slot = for i: u64 in 0..out.len() {
-            if out[i].kind is RowActionKind.QuickLook | RowActionKind.RevealInFinder { break i }
-        } else { out.len() }
-        // Keep `Set Hotkey` inside the first 6 rows of Actions without splitting `Open` / `Run as Administrator`.
-        if slot >= ACT_POP_MAX_VISIBLE {
-            let after_open: u64 = if out.len() > 1 && out[1].kind is RowActionKind.RunAsAdmin { 2 } else { 1 }
-            act_promote_hotkey(mut out, after_open, false)
-        } else {
-            let has_lifecycle = slot > 0 && (out[slot - 1].kind is RowActionKind.ForceQuitApp)
-            let has_hk = out.any(|a: RowAction| -> bool { a.kind is RowActionKind.ConfigureHotkey })
-            if has_hk && has_lifecycle && slot < out.len() { out[slot].divider_before = false }
-            act_promote_hotkey(mut out, slot, has_lifecycle)
-        }
-    } else if row.kind is DisplayRowKind.Quicklink && row_takes_hotkey(row) {
+        let after_open: u64 = if out.len() > 1 && out[1].kind is RowActionKind.RunAsAdmin { 2 } else { 1 }
+        act_promote_hotkey(mut out, after_open)
+    } else if row.kind is DisplayRowKind.Quicklink {
         let slot = for i: u64 in 0..out.len() {
             if out[i].kind is RowActionKind.DeleteQuicklink { break i }
         } else { out.len() }
-        act_promote_hotkey(mut out, slot, false)
+        act_promote_hotkey(mut out, slot)
     }
 }
 
 /// Root footer left text: preserves `root_footer_label` and appends a quiet hotkey discovery hint
-/// for a selected app or `{query}` Quicklink when the Actions popover is closed and it fits cleanly.
+/// for a selected app or prompting Quicklink when the Actions popover is settled closed and it fits.
 priv fn root_footer_left_text(base: str, hint: str, max_w: f32) -> str needs { TextMeasure } {
     if base.len() == 0 || hint.len() == 0 || max_w <= 0.0 { return base.clone() }
     let full = "$base · $hint"

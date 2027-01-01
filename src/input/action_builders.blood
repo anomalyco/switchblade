@@ -122,6 +122,36 @@ priv fn act_preview_item() -> RowAction {
     act_make_kw(RowActionKind.QuickLook, ActionSpec { title, symbol: "eye", shortcut: "⌘Y", keywords: "preview quick look" })
 }
 
+/// Drop platform-unsupported Root actions while carrying a removed item's `divider_before` onto
+/// the next kept item so stripping a group leader (such as `QuickLook` on Linux/Windows) never
+/// merges adjacent sections.
+priv fn act_filter_root_platform(mut out: Vec<RowAction>, row: DisplayRow, platform: Platform) {
+    if platform.is_macos() { return () }
+    let is_win = platform.is_windows()
+    let is_packaged = is_win && is_win_apps_folder_path(row.copy_text)
+    let can_preview = is_win && (row.kind is DisplayRowKind.Entry) && !is_packaged && row.copy_text.len() > 0
+    let next: Vec<RowAction> = Vec.with_capacity(out.len())
+    let carry = false
+    for a in out {
+        let keep = if is_win {
+            if a.kind is RowActionKind.QuickLook { can_preview }
+            else if a.kind is RowActionKind.RevealInFinder { !is_packaged }
+            else { true }
+        } else {
+            !(a.kind is RowActionKind.OpenWith | RowActionKind.QuickLook | RowActionKind.UninstallApp)
+        }
+        if keep {
+            let item = a.clone()
+            if carry && next.len() > 0 { item.divider_before = true }
+            carry = false
+            next.push(item)
+        } else if a.divider_before {
+            carry = true
+        }
+    }
+    out = next
+}
+
 /// Apply platform-specific titles to reveal and preview actions for an explicit `platform`,
 /// so simulated `Platform` values are never overridden by the host OS.
 priv fn act_apply_platform_labels(mut out: Vec<RowAction>, platform: Platform) {

@@ -95,7 +95,7 @@ priv fn push_list_bindings(mut out: Vec<RowAction>, st: LauncherState, b: ItemBi
         let slot = for i: u64 in 0..out.len() {
             if out[i].kind is RowActionKind.EditQuicklink { break i + 1 }
         } else { out.len() }
-        act_promote_hotkey(mut out, slot, false)
+        act_promote_hotkey(mut out, slot)
     }
 }
 
