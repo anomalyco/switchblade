@@ -35,6 +35,10 @@ pub struct AiRunState {
     /// Transcript of the background paste run; it owns the OpenCode wire while `paste_live`.
     pub paste_chat: ChatState = ChatState {}
     pub paste_live: bool = false
+    /// Title of the active background paste command, used for its confirmation HUD.
+    pub paste_title: str = ""
+    /// True while this run owns a persistent floating running HUD (`ttl_ms == 0`).
+    pub paste_hud: bool = false
     /// The user's Ask AI thread while a result view borrows Chat; `.None` when no result shows.
     pub stash: Option<ChatState> = .None
     pub seq: u64 = 0
@@ -288,6 +292,18 @@ priv fn ai_cmd_wants_selection(cmd: ExtCmd) -> bool {
         ExtExec.Prompt { template, input, .. } => (input is ScriptInput.Selection) || std.text.contains(template, "{selection}")
         _ => false
     }
+}
+
+/// The persistent floating HUD label while a background paste command is running.
+priv fn ai_paste_running_toast(title: str) -> str {
+    let t = std.text.trim(title)
+    if t.len() > 0 { "$t…" } else { "Running AI command…" }
+}
+
+/// The brief confirmation toast after a background paste command pastes its answer.
+priv fn ai_paste_done_toast(title: str) -> str {
+    let t = std.text.trim(title)
+    if t.len() > 0 { "Pasted $t" } else { "Pasted answer" }
 }
 
 /// The toast when a finished paste run could not paste (focus moved, the panel is showing, no
