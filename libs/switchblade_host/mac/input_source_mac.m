@@ -53,7 +53,8 @@ static bool is_panel_is_key(NSWindow *win) {
 static void is_activate_input_context(NSWindow *win) {
     if (!win) return;
     NSResponder *fr = win.firstResponder;
-    NSTextInputContext *ic = fr ? fr.inputContext : nil;
+    if (![fr isKindOfClass:[NSView class]]) return;
+    NSTextInputContext *ic = [(NSView *)fr inputContext];
     if (ic && [NSTextInputContext currentInputContext] != ic) {
         [ic activate];
     }
