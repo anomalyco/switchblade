@@ -419,6 +419,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     }
     let vs = LauncherViewState.new()
     vs.linux_keys = !platform.is_macos()
+    if options.demo && options.headless { st.rt.github = github_cache(["example/blood", "example/blood-graphics", "example/blood-chrono", "example/bloodshot"], std.sys.Clock.now()) }
     if proof_widgets {
         st.weather = WeatherState.demo_in(st.weather.units)
         st.live.schedule = ScheduleState.demo(now_epoch_s(), st.rt.tz_offset_s)

@@ -1,0 +1,5 @@
+namespace switchblade
+priv fn gh_fetch_repos(platform: Platform) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let _ = platform
+    .None
+}
