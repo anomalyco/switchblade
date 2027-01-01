@@ -4,8 +4,24 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+// Reads one line of a .desktop file into `buf` (up to `cap - 1` bytes), draining any
+// overflow through the next linefeed or EOF so the tail of a long comment or value is
+// never parsed as a separate key or group header, and strips trailing CR/LF.
+static inline bool os_lin_desktop_read_line(FILE *f, char *buf, size_t cap) {
+    if (!f || !buf || cap < 2u) return false;
+    if (!fgets(buf, (int)cap, f)) return false;
+    size_t ll = strlen(buf);
+    if (ll == cap - 1u && buf[ll - 1u] != '\n') {
+        int ch;
+        while ((ch = fgetc(f)) != EOF && ch != '\n') {}
+    }
+    while (ll > 0u && (buf[ll - 1u] == '\n' || buf[ll - 1u] == '\r')) buf[--ll] = '\0';
+    return true;
+}
 
 #define OS_LIN_DESKTOP_EXEC_MAX_ARGS   4096u
 #define OS_LIN_DESKTOP_EXEC_MAX_BYTES  131072u

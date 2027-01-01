@@ -590,9 +590,7 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
     int name_rank = 0, generic_rank = 0, keywords_rank = 0, icon_rank = 0;
     char only_in[256] = { 0 }, not_in[256] = { 0 }, exec_line[512] = { 0 }, wm_class[128] = { 0 };
     bool nodisp = false, has_exec = false, dbus_act = false, has_only_in = false, bad_type = false, in_entry = false;
-    while (fgets(line, sizeof(line), f)) {
-        size_t ll = strlen(line);
-        while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
+    while (os_lin_desktop_read_line(f, line, sizeof(line))) {
         if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
         if (!in_entry) continue;
         const char *key = NULL, *val = NULL;
