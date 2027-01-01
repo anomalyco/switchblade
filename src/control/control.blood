@@ -575,7 +575,10 @@ priv fn ctl_dispatch_live(
         }
         ControlOp.Import => ctl_import_live(mut st, host, req, now_ns),
         ControlOp.ConfigList | ControlOp.ConfigGet | ControlOp.ConfigSet | ControlOp.ConfigReset => {
-            ctl_config_dispatch_live(mut st, host, parsed_op, req, now_ns)
+            let prev_win_layout = windows_state_layout(st)
+            let reply = ctl_config_dispatch_live(mut st, host, parsed_op, req, now_ns)
+            app_windows_sync_layout_pointer(st, mut vs, prev_win_layout)
+            reply
         }
         ControlOp.AiModel => {
             let previous = st.overrides.ai_model.clone()

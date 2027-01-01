@@ -116,6 +116,8 @@ pub struct RowSymbolTile {
     pub lit: bool = false
     pub glyph_inset: f32 = 4.0
     pub glyph_pt: f32 = 12.0
+    /// Explicit corner radius in points; 0 keeps the default `tile.w * 0.5`.
+    pub radius: f32 = 0.0
 }
 
 /// App icons include a transparent margin; badges keep their own bounds.
@@ -245,8 +247,9 @@ priv fn view_emit_row_symbol_tile(mut vs: LauncherViewState, tile: ui.Rect, t: R
     } else {
         view_glass_themed(vs.th, GlassTone.ChipRim)
     }
+    let radius = if t.radius > 0.0 { t.radius } else { tile.w * 0.5 }
     view_glass_quad(
-        mut vs, tile, clip, 2, layer, tile.w * 0.5, RULE_W, 4.0, 0.018, 0.0,
+        mut vs, tile, clip, 2, layer, radius, RULE_W, 4.0, 0.018, 0.0,
         view_faded(vs, fill), view_faded(vs, rim),
         sheen: 0.30, corner: 0.20, gradient: 0.05,
     )

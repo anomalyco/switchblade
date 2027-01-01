@@ -19,16 +19,19 @@ test "Windows exposes the tray icon, summon chord, screen share, app switcher an
     assert SettingRow.SummonHotkey.support() == PlatformSupport.All
     assert SettingRow.ScreenShare.support() == PlatformSupport.MacAndWindows
     assert SettingRow.CmdTabSwitcher.support() == PlatformSupport.MacAndWindows
+    assert SettingRow.CmdTabLayout.support() == PlatformSupport.MacAndWindows
     assert SettingRow.Hyperkey.support() == PlatformSupport.MacAndWindows
     assert SettingRow.MenuBarIcon.title_for(p) == "Show Tray Icon"
     assert SettingRow.CmdTabSwitcher.title_for(p) == "Replace Alt+Tab Switcher"
-    for row in [SettingRow.MenuBarIcon, SettingRow.SummonHotkey, SettingRow.ScreenShare, SettingRow.CmdTabSwitcher, SettingRow.Hyperkey] {
+    assert SettingRow.CmdTabLayout.title_for(p) == "Switcher Layout"
+    for row in [SettingRow.MenuBarIcon, SettingRow.SummonHotkey, SettingRow.ScreenShare, SettingRow.CmdTabSwitcher, SettingRow.CmdTabLayout, SettingRow.Hyperkey] {
         assert wk_has_row(settings_visible_rows_for("", p), row)
         let kws = row.meta().keywords_on(p)
         assert !std.text.contains(kws, "⌘")
         assert !std.text.contains(kws, "⌥")
     }
     assert wk_has_row(settings_visible_rows_for("alt tab", p), SettingRow.CmdTabSwitcher)
+    assert wk_has_row(settings_visible_rows_for("alt tab", p), SettingRow.CmdTabLayout)
     assert wk_has_row(settings_visible_rows_for("tray", p), SettingRow.MenuBarIcon)
     assert wk_has_row(settings_visible_rows_for("hyper", p), SettingRow.Hyperkey)
 

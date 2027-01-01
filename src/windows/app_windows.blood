@@ -90,6 +90,34 @@ priv fn app_windows_reveal_selected(mut st: LauncherState) {
     }
 }
 
+/// Clear hover and scrollbar-drag state tied to the previous Switch Window row height.
+priv fn app_windows_reset_layout_pointer(mut vs: LauncherViewState) {
+    vs.hover_row = .None
+    vs.sb_drag = .None
+    vs.scrollbar_hits.clear()
+}
+
+/// Clear hover and scrollbar-drag state when the effective Switch Window layout changed.
+priv fn app_windows_sync_layout_pointer(st: LauncherState, mut vs: LauncherViewState, prev: SwitcherLayout) {
+    if st.mode is ViewMode.Windows && prev != windows_state_layout(st) {
+        app_windows_reset_layout_pointer(mut vs)
+    }
+}
+
+/// Clear held Cmd+Tab / Alt+Tab state (including deferred steps and commits) and, when the
+/// effective Switch Window layout changed while in `ViewMode.Windows`, re-reveal the selection.
+/// Returns true when the effective layout changed.
+priv fn app_windows_leave_hold(mut st: LauncherState) -> bool {
+    let prev = windows_state_layout(st)
+    windows_clear_hold(mut st.live.windows)
+    let changed = (st.mode is ViewMode.Windows) && prev != windows_state_layout(st)
+    if changed {
+        app_windows_reveal_selected(mut st)
+        st.dirty = true
+    }
+    changed
+}
+
 /// Refresh a resumed live Switch Window view so windows closed while hidden are dropped promptly.
 priv fn app_windows_resume(mut st: LauncherState, host: HostHandle, now_s: i64) needs { AppServices } {
     let prev_sel = windows_selected_win(st.live.windows)
@@ -128,7 +156,7 @@ priv fn app_windows_on_ready(mut st: LauncherState, host: HostHandle, now_s: i64
         st.live.windows.commit_on_ready = false
         st.live.windows.pending_action = PendingWindowAction.None
         if was_commit {
-            st.live.windows.cmd_tab_hold = false
+            let _ = app_windows_leave_hold(mut st)
             st.panel.reset_to_root_on_show = true
             app_hide(mut st, host)
             return ()
@@ -192,8 +220,8 @@ priv fn app_windows_on_ready(mut st: LauncherState, host: HostHandle, now_s: i64
         }
     }
     if st.live.windows.commit_on_ready {
-        st.live.windows.commit_on_ready = false
-        st.live.windows.cmd_tab_hold = false
+        if st.mode is ViewMode.Windows { st.selected = st.live.windows.selected }
+        let _ = app_windows_leave_hold(mut st)
         if windows_selected_win(st.live.windows) is .Some(target)
             && !host_window_focus(host, target.wid, target.pid) {
             app_notify_hud(mut st, host, "Couldn't focus window", AUDIO_TOAST_TTL_MS, std.sys.Clock.now())
@@ -267,6 +295,7 @@ priv fn app_cmd_tab_step(mut st: LauncherState, mut vs: LauncherViewState, host:
         st.overlay.card = PanelCard.None
         st.selected = 0
         st.scroll_y = 0.0
+        app_windows_reset_layout_pointer(mut vs)
         windows_refresh(mut st.live.windows, host, st.run_mode(), "", now_epoch_s())
         // Live runs keep WINDOWS_SAME_APP_PENDING until the fresh scan lands so a warm cache from
         // the previous app never locks the filter or commits against the wrong app.
@@ -356,10 +385,9 @@ priv fn app_cmd_tab_commit(mut st: LauncherState, host: HostHandle) needs { AppS
         st.live.windows.commit_on_ready = true
         return ()
     }
-    windows_clear_hold(mut st.live.windows)
+    let _ = app_windows_leave_hold(mut st)
     if windows_selected_win(st.live.windows) is .Some(win) {
         if !host_window_focus(host, win.wid, win.pid) {
-            app_windows_reveal_selected(mut st)
             app_notify_hud(mut st, host, "Couldn't focus window", AUDIO_TOAST_TTL_MS, std.sys.Clock.now())
             return ()
         }
@@ -372,7 +400,7 @@ priv fn app_cmd_tab_commit(mut st: LauncherState, host: HostHandle) needs { AppS
 /// opens on root.
 priv fn app_cmd_tab_cancel(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
     if !(st.mode is ViewMode.Windows) { return () }
-    windows_clear_hold(mut st.live.windows)
+    let _ = app_windows_leave_hold(mut st)
     st.live.windows.same_app_pid = 0
     st.panel.reset_to_root_on_show = true
     app_hide(mut st, host)
@@ -402,9 +430,8 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
     } else if windows_selected_win(st.live.windows) is .Some(win) {
         match act {
             RowActionKind.WinFocus => {
-                st.live.windows.cmd_tab_hold = false
+                let _ = app_windows_leave_hold(mut st)
                 if !host_window_focus(host, win.wid, win.pid) {
-                    app_windows_reveal_selected(mut st)
                     app_notify_hud(mut st, host, "Couldn't focus window", AUDIO_TOAST_TTL_MS, now_ns)
                 } else {
                     app_hide(mut st, host)
@@ -476,9 +503,8 @@ priv fn app_windows_handle_key(mut st: LauncherState, mut vs: LauncherViewState,
     let pin_mod = if st.platform.is_windows() { mods.alt && !mods.cmd && !mods.ctrl } else { mods.cmd }
     if pin_mod && (key == 'f' || key == '/') && st.live.windows.cmd_tab_hold {
         // Pin the Cmd+Tab / Alt+Tab switcher open so the user can release the modifier and type to search.
-        windows_clear_hold(mut st.live.windows)
-        app_windows_reveal_selected(mut st)
-        vs.hover_row = .None
+        let _ = app_windows_leave_hold(mut st)
+        app_windows_reset_layout_pointer(mut vs)
         st.dirty = true
     } else if mods.only_cmd() && key == 'r' {
         app_exec_window_action(mut st, host, RowActionKind.WinRefresh, now_ns)
@@ -493,7 +519,11 @@ priv fn app_windows_handle_key(mut st: LauncherState, mut vs: LauncherViewState,
     } else if mods.only_cmd() && key == 'q' {
         if !is_repeat { app_exec_window_action(mut st, host, RowActionKind.WinQuitApp, now_ns) }
     } else if key == KEY_RETURN {
-        if !is_repeat { app_exec_window_action(mut st, host, RowActionKind.WinFocus, now_ns) }
+        if !is_repeat {
+            let prev_layout = windows_state_layout(st)
+            app_exec_window_action(mut st, host, RowActionKind.WinFocus, now_ns)
+            app_windows_sync_layout_pointer(st, mut vs, prev_layout)
+        }
     } else {
         // Strip the held switcher modifier on Up/Down so arrows step one row instead of jumping to
         // Top/Bottom (macOS Cmd) or PageUp/PageDown (Windows Alt).
@@ -509,18 +539,22 @@ priv fn app_windows_handle_key(mut st: LauncherState, mut vs: LauncherViewState,
     }
 }
 
-priv fn app_windows_handle_click(mut st: LauncherState, host: HostHandle, px: f32, py: f32, now_ns: u64) needs { AppServices, std.sys.Clock } {
+priv fn app_windows_handle_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) needs { AppServices, std.sys.Clock } {
     // Hit-test against the layout that was drawn before clearing the held-switcher state.
     let layout = windows_state_layout(st)
+    let was_hold = st.live.windows.cmd_tab_hold
     let hit = hit_test_window_row_for(px, py, st.scroll_y, st.live.windows.filtered.len(), layout)
-    st.live.windows.cmd_tab_hold = false
     if hit is .Some(row) {
         st.selected = row
         st.live.windows.selected = row
-        app_exec_window_action(mut st, host, RowActionKind.WinFocus, now_ns)
-    } else if layout != windows_state_layout(st) {
-        app_windows_reveal_selected(mut st)
+    }
+    if app_windows_leave_hold(mut st) {
+        app_windows_reset_layout_pointer(mut vs)
+    } else if was_hold {
         st.dirty = true
+    }
+    if hit is .Some {
+        app_exec_window_action(mut st, host, RowActionKind.WinFocus, now_ns)
     }
 }
 

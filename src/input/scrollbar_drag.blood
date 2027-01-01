@@ -55,6 +55,7 @@ pub struct ScrollbarDrag {
     pub target: ScrollbarTarget
     pub mode: ViewMode
     pub settings_tab: SettingsSection
+    pub windows_layout: SwitcherLayout = SwitcherLayout.Compact
     pub track_top: f32
     pub track_h: f32
     pub thumb_h: f32
@@ -177,6 +178,7 @@ priv fn app_scrollbar_drag_valid(st: LauncherState, vs: LauncherViewState) -> bo
     let drag = vs.sb_drag ?? return false
     if !st.visible || st.overlay.actions.open || !(st.overlay.card is PanelCard.None) { return false }
     if st.mode != drag.mode || st.panel.settings.tab != drag.settings_tab { return false }
+    if st.mode is ViewMode.Windows && windows_state_layout(st) != drag.windows_layout { return false }
     match drag.target {
         ScrollbarTarget.ScriptOutput => script_output_open(st)
         ScrollbarTarget.WhatsNew => whats_new_open(st)
@@ -310,6 +312,7 @@ priv fn app_scrollbar_drag_down(mut st: LauncherState, mut vs: LauncherViewState
         target,
         mode: st.mode,
         settings_tab: st.panel.settings.tab,
+        windows_layout: windows_state_layout(st),
         track_top: h.track_top,
         track_h: h.track_h,
         thumb_h: h.thumb_h,
