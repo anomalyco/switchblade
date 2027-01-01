@@ -79,7 +79,7 @@ priv layer PeekThumbPanel: Panel needs { PeekTestCtl } {
     fn set_height(_host: HostHandle, _h_pt: u64, _sync_tx: bool) {}
     fn set_resizable(_host: HostHandle, _enabled: bool) {}
     fn poll(_host: HostHandle, _wait_ms: u64, mut _ev_buf: [ui.HostEvent]) -> u64 { 0 }
-    fn should_suppress_blur(_host: HostHandle) -> bool { false }
+    fn should_suppress_blur(_host: HostHandle) -> BlurSuppress { BlurSuppress.None }
     fn has_key_focus(_host: HostHandle) -> bool { true }
     fn reassert_key(_host: HostHandle) -> bool { true }
     fn start_drag(_host: HostHandle) -> bool { false }
