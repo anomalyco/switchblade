@@ -4,6 +4,7 @@
 
 #include "shell_linux_internal.h"
 #include "shell_linux_wayland_proto.h"
+#include "shell_linux_wayland_place.h"
 #define SB_SH_IME_WAYLAND_PROTO
 #define SB_SH_IME_WAYLAND_SHELL
 #include "shell_linux_ime.h"
@@ -79,6 +80,8 @@ static void sb_sh_wl_backdrop_destroy_slot(LinuxShell *s, SbWlBackdrop *b) {
     b->output_name = 0u;
     b->has_output = false;
     b->configured = false;
+    b->cfg_w = 0u;
+    b->cfg_h = 0u;
 }
 
 // The immutable 1x1 wl_buffer is shared across all active backdrop surfaces; destroy it only
@@ -110,12 +113,27 @@ static void sb_sh_wl_recompute_out_scale(LinuxShell *s) {
 }
 
 static void sb_sh_wl_out_geom(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp, const char *mk, const char *md, int32_t tr) {
-    (void)d;(void)o;(void)x;(void)y;(void)pw;(void)ph;(void)sp;(void)mk;(void)md;(void)tr;
+    (void)x;(void)y;(void)pw;(void)ph;(void)sp;(void)mk;(void)md;
+    LinuxShell *s = (LinuxShell *)d;
+    for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
+        if (s->wl_outputs[i].proxy == o) { s->wl_outputs[i].transform = tr; return; }
+    }
 }
 static void sb_sh_wl_out_mode(void *d, struct wl_output *o, uint32_t f, int32_t w, int32_t h, int32_t r) {
-    (void)d;(void)o;(void)f;(void)w;(void)h;(void)r;
+    (void)r;
+    if ((f & WL_OUTPUT_MODE_CURRENT) == 0u || w <= 0 || h <= 0) return;
+    LinuxShell *s = (LinuxShell *)d;
+    for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
+        if (s->wl_outputs[i].proxy == o) { s->wl_outputs[i].mode_w = w; s->wl_outputs[i].mode_h = h; return; }
+    }
 }
-static void sb_sh_wl_out_done(void *d, struct wl_output *o) { (void)d;(void)o; }
+static void sb_sh_wl_out_done(void *d, struct wl_output *o) {
+    (void)o;
+    LinuxShell *s = (LinuxShell *)d;
+    if (s->wl_layer_surf && s->saved_placement.valid && !s->drag_active) {
+        sb_sh_wl_layer_apply_saved(s, true);
+    }
+}
 static void sb_sh_wl_out_scale(void *d, struct wl_output *o, int32_t factor) {
     LinuxShell *s = (LinuxShell *)d;
     if (factor < 1 || factor > 4) return;
@@ -156,11 +174,15 @@ static void sb_sh_wl_output_add(LinuxShell *s, struct wl_registry *reg, uint32_t
     s->wl_outputs[free_idx].name = name;
     s->wl_outputs[free_idx].proxy = o;
     s->wl_outputs[free_idx].scale = 1;
+    s->wl_outputs[free_idx].mode_w = 0;
+    s->wl_outputs[free_idx].mode_h = 0;
+    s->wl_outputs[free_idx].transform = 0;
     wl_output_add_listener(o, &sb_sh_wl_out_l, s);
 }
 
 static void sb_sh_wl_output_remove(LinuxShell *s, uint32_t name) {
     bool removed_backdrop = false;
+    bool removed_output = false;
     for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
         if (s->wl_backdrops[i].has_output && s->wl_backdrops[i].output_name == name) {
             sb_sh_wl_backdrop_destroy_slot(s, &s->wl_backdrops[i]);
@@ -171,10 +193,20 @@ static void sb_sh_wl_output_remove(LinuxShell *s, uint32_t name) {
     for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
         if (s->wl_outputs[i].proxy && s->wl_outputs[i].name == name) {
             sb_sh_wl_output_release_proxy(s->wl_outputs[i].proxy);
-            s->wl_outputs[i].proxy = NULL;
-            s->wl_outputs[i].name = 0u;
-            s->wl_outputs[i].scale = 0;
+            memset(&s->wl_outputs[i], 0, sizeof(s->wl_outputs[i]));
             sb_sh_wl_recompute_out_scale(s);
+            removed_output = true;
+        }
+    }
+    if (removed_output && (s->wl_active_output_name == name || s->wl_active_output_name == 0u)) {
+        if (s->wl_active_output_name == name) s->wl_active_output_name = 0u;
+        if (s->drag_active) {
+            s->drag_active = false;
+            sb_sh_wl_drag_sync_clear(s);
+            sb_sh_wl_guides_destroy(s);
+        }
+        if (s->wl_layer_surf && s->saved_placement.valid) {
+            sb_sh_wl_layer_apply_saved(s, true);
         }
     }
 }
@@ -183,11 +215,10 @@ static void sb_sh_wl_outputs_destroy(LinuxShell *s) {
     for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
         if (s->wl_outputs[i].proxy) {
             sb_sh_wl_output_release_proxy(s->wl_outputs[i].proxy);
-            s->wl_outputs[i].proxy = NULL;
-            s->wl_outputs[i].name = 0u;
-            s->wl_outputs[i].scale = 0;
+            memset(&s->wl_outputs[i], 0, sizeof(s->wl_outputs[i]));
         }
     }
+    s->wl_active_output_name = 0u;
     s->wl_out_scale = 1;
 }
 
@@ -220,7 +251,14 @@ static void sb_sh_wl_backdrop_cfg(
         wl_surface_damage(b->surf, 0, 0, (int32_t)w, (int32_t)h);
     }
     wl_surface_commit(b->surf);
+    bool dims_changed = (b->cfg_w != w || b->cfg_h != h);
+    b->cfg_w = w;
+    b->cfg_h = h;
     b->configured = true;
+    if (dims_changed && s->wl_layer_surf && s->saved_placement.valid && !s->drag_active &&
+        (s->wl_active_output_name == 0u || (b->has_output && b->output_name == s->wl_active_output_name))) {
+        sb_sh_wl_layer_apply_saved(s, true);
+    }
     if (s->wl_dpy) wl_display_flush(s->wl_dpy);
 }
 
@@ -318,17 +356,30 @@ static inline bool sb_sh_wl_finish_wait(LinuxShell *s) {
 static void sb_sh_wl_layer_cfg(
     void *d, struct sb_zwlr_layer_surface_v1 *ls, uint32_t serial, uint32_t w, uint32_t h
 ) {
-    // The launcher is unanchored (centered) and owns its logical size (including compact-panel
-    // height transitions), so ack the configure without letting stale echoes clobber w_pt/h_pt.
-    (void)w; (void)h;
+    // The launcher owns its logical size (including compact-panel height transitions), so ack
+    // the configure without letting stale echoes clobber w_pt/h_pt, then verify that the
+    // resulting anchor/margin placement keeps the drag handle inside the active output.
     LinuxShell *s = (LinuxShell *)d;
     sb_zwlr_layer_surface_v1_ack_configure(ls, serial);
     s->configured = true;
+    SbLinRect out_r = sb_sh_wl_active_output_rect(s);
+    double ui_sc = s->ui_scale > 0.0f ? (double)s->ui_scale : 1.0;
+    if (sb_lin_layer_verify_configure(&s->wl_layer_place, serial, w, h, out_r, ui_sc) &&
+        s->wl_layer_surf && s->wl_surf) {
+        sb_zwlr_layer_surface_v1_set_anchor(s->wl_layer_surf, s->wl_layer_place.anchor);
+        sb_zwlr_layer_surface_v1_set_margin(
+            s->wl_layer_surf, s->wl_layer_place.margin_top, 0, 0, s->wl_layer_place.margin_left);
+        wl_surface_commit(s->wl_surf);
+        if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+    }
 }
 
 static void sb_sh_wl_layer_closed(void *d, struct sb_zwlr_layer_surface_v1 *ls) {
     (void)ls;
     LinuxShell *s = (LinuxShell *)d;
+    s->drag_active = false;
+    sb_sh_wl_drag_sync_clear(s);
+    sb_sh_wl_guides_destroy(s);
     if (s->daemon_mode) {
         sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_BLUR, .t_ns = sb_sh_mono_ns() });
     } else {
@@ -351,10 +402,12 @@ static bool sb_sh_wl_attach_layer_role(LinuxShell *s, int32_t lw, int32_t lh, bo
         return false;
     }
     sb_zwlr_layer_surface_v1_add_listener(s->wl_layer_surf, &sb_sh_wl_layer_l, s);
-    sb_zwlr_layer_surface_v1_set_anchor(s->wl_layer_surf, 0u);
+    memset(&s->wl_layer_place, 0, sizeof(s->wl_layer_place));
     sb_zwlr_layer_surface_v1_set_exclusive_zone(s->wl_layer_surf, 0);
-    sb_zwlr_layer_surface_v1_set_margin(s->wl_layer_surf, 0, 0, 0, 0);
+    sb_sh_wl_layer_apply_saved_dims(s, lw, lh, false);
     sb_zwlr_layer_surface_v1_set_size(s->wl_layer_surf, (uint32_t)lw, (uint32_t)lh);
+    // Track which output the compositor assigns the layer surface to on multi-monitor setups.
+    wl_surface_add_listener(s->wl_surf, &sb_sh_wl_surf_l, s);
     // With a click-catcher backdrop, EXCLUSIVE guarantees immediate keyboard focus on summon
     // across wlroots/Sway/Hyprland/Niri/KWin while clicks outside still dismiss. Without a
     // backdrop, prefer ON_DEMAND (v4+) so clicking another window triggers wl_keyboard.leave.
@@ -377,8 +430,13 @@ static void sb_sh_wl_frac_preferred_scale(
     if (fabsf(next_base - s->base_scale) < 0.001f) return;
     s->base_scale = next_base;
     s->scale = s->base_scale * (s->ui_scale > 0.0f ? s->ui_scale : 1.0f);
+    if (s->drag_active) {
+        s->drag_active = false;
+        sb_sh_wl_drag_sync_clear(s);
+        sb_sh_wl_guides_destroy(s);
+    }
     if (s->gpu && s->visible) {
-        sb_sh_display_apply_size(s, false, true);
+        sb_sh_display_apply_size(s, true, true);
         gui2_linux_gpu_resize(s->gpu, s->w_pt, s->h_pt, s->scale);
         uint64_t now = sb_sh_mono_ns();
         sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = now });
@@ -419,10 +477,16 @@ static inline void sb_sh_wl_setup_surface_scale(LinuxShell *s, int32_t *out_lw, 
 }
 
 static inline void sb_sh_wl_destroy_surface_exts(LinuxShell *s) {
+    s->drag_active = false;
+    sb_sh_wl_drag_sync_clear(s);
+    sb_sh_wl_guides_destroy(s);
     sb_sh_wl_ime_on_hide(s);
     sb_sh_wl_clip_on_blur(s);
     if (s->wl_ptr_surf && s->wl_ptr_surf == s->wl_surf) s->wl_ptr_surf = NULL;
     s->wl_ptr_down = false;
+    s->wl_has_press_serial = false;
+    s->wl_press_serial = 0u;
+    memset(&s->wl_layer_place, 0, sizeof(s->wl_layer_place));
     // Destroy non-focusable LAYER_OVERLAY backdrops before unmapping the panel so compositors
     // like Hyprland do not hit-test a lingering backdrop during refocus and jump workspaces.
     sb_sh_wl_backdrop_destroy(s);
