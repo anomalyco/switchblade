@@ -39,7 +39,6 @@ priv fn app_oc_tick_disabled(mut st: LauncherState, host: HostHandle) needs { Ht
         st.live.http.oc_enabled = false
         st.live.ai.awaiting = .None
         st.live.ai.paste_live = false
-        st.live.ai.paste_title = ""
         st.live.ai.paste_chat = ChatState {}
         app_ai_dismiss_hud(mut st, host)
         app_oc_shutdown(mut st, host)
@@ -65,7 +64,6 @@ priv fn app_oc_apply_enabled(mut st: LauncherState, host: HostHandle, now_ns: u6
         st.live.http.oc_enabled = false
         st.live.ai.awaiting = .None
         st.live.ai.paste_live = false
-        st.live.ai.paste_title = ""
         st.live.ai.paste_chat = ChatState {}
         app_ai_dismiss_hud(mut st, host)
         if st.live.translator.ai_live || (st.live.translator.status == TrStatus.Translating && st.live.translator.engine is TrEngine.OpenCode) {

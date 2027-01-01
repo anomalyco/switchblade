@@ -59,9 +59,7 @@ test "AI paste HUD copy trims titles and falls back when empty" {
     assert ai_paste_running_toast("  Make Shorter  ") == "Make Shorter"
     assert ai_paste_running_toast("") == "Running AI command"
     assert ai_paste_running_toast("   ") == "Running AI command"
-    assert ai_paste_done_toast("Fix Grammar") == "Pasted Fix Grammar"
-    assert ai_paste_done_toast("  Make Shorter  ") == "Pasted Make Shorter"
-    assert ai_paste_done_toast("") == "Pasted answer"
+    assert AI_PASTE_DONE_TOAST == "Replaced"
 }
 
 test "live paste AI command shows running HUD after hiding panel, stays quiet while streaming, and confirms on paste" {
@@ -74,7 +72,7 @@ test "live paste AI command shows running HUD after hiding panel, stays quiet wh
 
             app_ai_start(mut st, mut vs, host, fix, "", "teh quick fox", "Notes", 100)
             assert !st.visible && st.panel.reset_to_root_on_show
-            assert st.live.ai.paste_live && st.live.ai.paste_hud && st.live.ai.paste_title == "Fix Grammar"
+            assert st.live.ai.paste_live && st.live.ai.paste_hud
             assert AiHudLog.calls() == [AiHudCall { msg: "Fix Grammar", ttl_ms: 0 }]
 
             // Streaming chunks keep the single running HUD without spamming updates.
@@ -84,10 +82,10 @@ test "live paste AI command shows running HUD after hiding panel, stays quiet wh
 
             // Completion replaces the running HUD directly with a brief confirmation (no empty-dismiss flicker).
             app_ai_apply_wire(mut st, host, [OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: "the quick fox" }, OcEvent.Idle], 300)
-            assert !st.live.ai.paste_live && !st.live.ai.paste_hud && st.live.ai.paste_title == ""
+            assert !st.live.ai.paste_live && !st.live.ai.paste_hud
             assert AiHudLog.calls() == [
                 AiHudCall { msg: "Fix Grammar", ttl_ms: 0 },
-                AiHudCall { msg: "Pasted Fix Grammar", ttl_ms: AI_TOAST_OK_MS },
+                AiHudCall { msg: "Replaced", ttl_ms: AI_TOAST_OK_MS },
             ]
         }
     }
@@ -152,7 +150,7 @@ test "error, empty answer, and unpasted fallback replace the running HUD" {
                 assert !st.live.ai.paste_live && !st.live.ai.paste_hud
                 assert AiHudLog.calls() == [
                     AiHudCall { msg: "Fix Grammar", ttl_ms: 0 },
-                    AiHudCall { msg: "Copied the answer — paste with ⌘V", ttl_ms: AI_TOAST_ERR_MS },
+                    AiHudCall { msg: "Response copied", ttl_ms: AI_TOAST_ERR_MS },
                 ]
 
                 // Clipboard write failure too.
@@ -193,7 +191,7 @@ test "completing while the panel is visible dismisses the floating running HUD a
             st.visible = true
             app_ai_apply_wire(mut st, host, [OcEvent.TextEnded { msg_id: "m1", ordinal: 0, text: "the" }, OcEvent.Idle], 200)
             assert !st.live.ai.paste_live && !st.live.ai.paste_hud
-            assert st.overlay.toast == "Copied the answer — paste with ⌘V"
+            assert st.overlay.toast == "Response copied"
             assert AiHudLog.calls() == [
                 AiHudCall { msg: "Fix Grammar", ttl_ms: 0 },
                 AiHudCall { msg: "", ttl_ms: 0 },
@@ -221,7 +219,7 @@ test "cancel, Ask AI, newer run, and disabling OpenCode dismiss only our own run
             app_ai_start(mut st, mut vs, host, fix, "", "teh", "Notes", 100)
             app_ai_cancel_paste(mut st, host)
             app_ai_cancel_paste(mut st, host)
-            assert !st.live.ai.paste_live && !st.live.ai.paste_hud && st.live.ai.paste_title == ""
+            assert !st.live.ai.paste_live && !st.live.ai.paste_hud
             assert AiHudLog.calls() == [
                 AiHudCall { msg: "Fix Grammar", ttl_ms: 0 },
                 AiHudCall { msg: "", ttl_ms: 0 },
@@ -231,7 +229,7 @@ test "cancel, Ask AI, newer run, and disabling OpenCode dismiss only our own run
             AiHudLog.clear()
             app_ai_start(mut st, mut vs, host, fix, "", "teh", "Notes", 200)
             app_ai_start(mut st, mut vs, host, shorter, "", "very long text", "Notes", 250)
-            assert st.live.ai.paste_live && st.live.ai.paste_hud && st.live.ai.paste_title == "Make Shorter"
+            assert st.live.ai.paste_live && st.live.ai.paste_hud
             assert AiHudLog.calls() == [
                 AiHudCall { msg: "Fix Grammar", ttl_ms: 0 },
                 AiHudCall { msg: "", ttl_ms: 0 },
@@ -249,7 +247,7 @@ test "cancel, Ask AI, newer run, and disabling OpenCode dismiss only our own run
             app_ai_start(mut st, mut vs, host, fix, "", "teh", "Notes", 400)
             st.overrides.opencode_enabled = false
             app_oc_apply_enabled(mut st, host, 450)
-            assert !st.live.ai.paste_live && !st.live.ai.paste_hud && st.live.ai.paste_title == ""
+            assert !st.live.ai.paste_live && !st.live.ai.paste_hud
             assert AiHudLog.calls() == [
                 AiHudCall { msg: "Fix Grammar", ttl_ms: 0 },
                 AiHudCall { msg: "", ttl_ms: 0 },
@@ -263,7 +261,7 @@ test "cancel, Ask AI, newer run, and disabling OpenCode dismiss only our own run
             app_ai_start(mut st, mut vs, host, fix, "", "teh", "Notes", 550)
             st.overrides.opencode_enabled = false
             app_oc_tick_disabled(mut st, host)
-            assert !st.live.ai.paste_live && !st.live.ai.paste_hud && st.live.ai.paste_title == ""
+            assert !st.live.ai.paste_live && !st.live.ai.paste_hud
             assert AiHudLog.calls() == [
                 AiHudCall { msg: "Fix Grammar", ttl_ms: 0 },
                 AiHudCall { msg: "", ttl_ms: 0 },
@@ -285,7 +283,7 @@ test "demo paste commands and live result-mode commands do not show the floating
             demo_st.input.context_sel = "teh quick fox"
             let fix = ExtRegistry.find_uri(demo_st.catalog.exts, "ext:ai/fix-spelling-grammar") ?? return ()
             app_ai_launch(mut demo_st, mut vs, host, fix, "", 100)
-            assert demo_st.overlay.toast == "Pasted Fix Grammar"
+            assert demo_st.overlay.toast == "Replaced"
             assert !demo_st.live.ai.paste_hud && AiHudLog.calls().len() == 0
 
             // Live result-mode command opens Chat instead of popping a floating HUD.

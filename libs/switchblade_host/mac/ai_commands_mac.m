@@ -263,7 +263,7 @@ uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint6
             }
             NSData *data = [answer dataUsingEncoding:NSUTF8StringEncoding];
             bool copied = switchblade_mac_write_clipboard(host, data.bytes, data.length) != 0;
-            ai_toast_show_on_main(copied ? @"Copied the answer — paste with ⌘V" : @"Couldn't paste the answer", 2400);
+            ai_toast_show_on_main(copied ? @"Response copied" : @"Couldn't paste the answer", 2400);
         });
     });
     return 1;
