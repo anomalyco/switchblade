@@ -699,7 +699,7 @@ priv fn eval_convert_in(query: str, rates: RateTable, default_currency: str, fmt
         return Option<ConvertAnswer>.Some(ConvertAnswer { title: crypto_title, subtitle, copy_text: crypto_copy, category, note })
     }
     let copy_text: str = if post_tail.len() > 0 {
-        conv_format(result)
+        conv_exact_pow10_post_tail(text, lower, parts.to, rates, fmt.numbers) ?? conv_format(result)
     } else if exact_lit {
         conv_exact_pow10(lower, parts.from, parts.to, fmt.numbers) ?? conv_format(result)
     } else {
