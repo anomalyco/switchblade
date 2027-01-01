@@ -81,7 +81,7 @@ priv fn dict_preview_meta(card: DictCard, room: f32) -> (str, f32) needs { TextM
 
 priv fn view_emit_dict_preview(
     mut vs: LauncherViewState, row: DisplayRow, card: DictCard,
-    y: f32, selected: bool, ov: u8, clip: ui.Rect,
+    y: f32, selected: bool, show_cmd_num: bool, ov: u8, clip: ui.Rect,
 ) needs { TextMeasure } {
     let state = if selected { State.Selected } else { State.Rest }
     let inner = ui.Rect.new(ROW_PILL_X, y, ROW_PILL_W, CALC_PREVIEW_H).inset_xy(SPINE_X, 0.0)
@@ -100,19 +100,35 @@ priv fn view_emit_dict_preview(
     let top_y = snap_half_pt(y + (CALC_PREVIEW_H - block_h) * 0.5)
     let head_base = top_y + DICT_CARD_HEAD_BASE
 
-    // Top line: headword, optional IPA, optional POS pill, and quiet right-aligned synonym metadata.
+    // Top line: headword, optional IPA, optional POS pill, and quiet right-aligned synonym metadata
+    // (hidden while `show_cmd_num` displays the top-right `⌘1`–`⌘9` badge, matching Root rows).
+    let top_right = if show_cmd_num {
+        let badge_l = PANEL_W - SPINE_X - mini_keycaps_w_for("⌘9", vs.linux_keys)
+        std.num.max(std.num.min(inner.right(), badge_l - INSET_OUTER), inner.x)
+    } else {
+        inner.right()
+    }
+    let top_w = top_right - inner.x
     let hw_src = if card.headword.len() > 0 { card.headword.clone() } else { row.answer_from.clone() }
     let hw_face = DICT_CARD_HEAD_WEIGHT.to_u64()
-    let hw_txt = view_fit_text(hw_src, inner.w, DICT_CARD_HEAD_SIZE, hw_face)
+    let hw_fit_w = if show_cmd_num { std.num.max(top_w - 4.0, 0.0) } else { top_w }
+    let hw_txt = view_fit_text(hw_src, hw_fit_w, DICT_CARD_HEAD_SIZE, hw_face)
     let hw_w = view_text_w(hw_txt, DICT_CARD_HEAD_SIZE, hw_face)
-    dict_text(mut vs, inner.x, head_base, hw_w + 4.0, clip, hw_txt, size: DICT_CARD_HEAD_SIZE, weight: DICT_CARD_HEAD_WEIGHT, align: ov, ink: Ink.Title, state: state)
+    let hw_box_w = if show_cmd_num { std.num.min(hw_w + 4.0, top_w) } else { hw_w + 4.0 }
+    dict_text(mut vs, inner.x, head_base, hw_box_w, clip, hw_txt, size: DICT_CARD_HEAD_SIZE, weight: DICT_CARD_HEAD_WEIGHT, align: ov, ink: Ink.Title, state: state)
 
-    let meta_room = std.num.max(inner.w - hw_w - DICT_CARD_META_GAP, 0.0)
-    let (meta, meta_w) = dict_preview_meta(card, meta_room)
-    let left_right = if meta.len() > 0 { inner.right() - meta_w - DICT_CARD_META_GAP } else { inner.right() }
-    if meta.len() > 0 {
-        let mw = meta_w + 2.0
-        dict_text(mut vs, inner.right() - mw, head_base, mw, clip, meta, size: TYPE_CHIP, align: 2 | ov, ink: Ink.Faint, state: state)
+    let left_right = if show_cmd_num {
+        top_right
+    } else {
+        let meta_room = std.num.max(inner.w - hw_w - DICT_CARD_META_GAP, 0.0)
+        let (meta, meta_w) = dict_preview_meta(card, meta_room)
+        if meta.len() > 0 {
+            let mw = meta_w + 2.0
+            dict_text(mut vs, inner.right() - mw, head_base, mw, clip, meta, size: TYPE_CHIP, align: 2 | ov, ink: Ink.Faint, state: state)
+            inner.right() - meta_w - DICT_CARD_META_GAP
+        } else {
+            inner.right()
+        }
     }
 
     let x = snap_half_pt(inner.x + hw_w)
@@ -120,26 +136,30 @@ priv fn view_emit_dict_preview(
     if card.pronunciation.len() > 0 {
         let pr = "/${card.pronunciation}/"
         let reserve_pos = if pos_w > 0.0 { pos_w + DICT_CARD_GAP_X } else { 0.0 }
-        let ipa_room = left_right - x - DICT_CARD_GAP_X - reserve_pos
+        let px = snap_half_pt(x + DICT_CARD_GAP_X)
+        let reserve = if show_cmd_num { std.num.max(reserve_pos, 4.0) } else { reserve_pos }
+        let ipa_room = left_right - px - reserve
         let pw = view_text_w(pr, TYPE_LABEL, 0)
         if pw <= ipa_room {
-            let px = snap_half_pt(x + DICT_CARD_GAP_X)
-            dict_text(mut vs, px, head_base, pw + 4.0, clip, pr, size: TYPE_LABEL, align: ov, ink: Ink.Quiet, state: state)
+            let bw = if show_cmd_num { std.num.min(pw + 4.0, std.num.max(left_right - px, 0.0)) } else { pw + 4.0 }
+            dict_text(mut vs, px, head_base, bw, clip, pr, size: TYPE_LABEL, align: ov, ink: Ink.Quiet, state: state)
             x = snap_half_pt(px + pw)
         } else if ipa_room >= 48.0 {
             let fitted = view_fit_text(pr, ipa_room, TYPE_LABEL, 0)
             let fw = view_text_w(fitted, TYPE_LABEL, 0)
-            let px = snap_half_pt(x + DICT_CARD_GAP_X)
-            dict_text(mut vs, px, head_base, fw + 4.0, clip, fitted, size: TYPE_LABEL, align: ov, ink: Ink.Quiet, state: state)
+            let bw = if show_cmd_num { std.num.min(fw + 4.0, std.num.max(left_right - px, 0.0)) } else { fw + 4.0 }
+            dict_text(mut vs, px, head_base, bw, clip, fitted, size: TYPE_LABEL, align: ov, ink: Ink.Quiet, state: state)
             x = snap_half_pt(px + fw)
         }
     }
-    if pos_w > 0.0 && x + DICT_CARD_GAP_X + pos_w <= left_right {
+    if pos_w > 0.0 {
         let bx = snap_half_pt(x + DICT_CARD_GAP_X)
-        let badge = ui.Rect { x: bx, y: snap_half_pt(head_base - 5.0 - ALIAS_BADGE_H * 0.5), w: pos_w, h: ALIAS_BADGE_H }
-        let layer: u32 = if (ov & RUN_OV) != 0 { ui.QUAD_OVERLAY } else { 0 }
-        view_layer_box(mut vs, badge, clip, layer, badge.h * 0.5, 0.0, view_glass_themed(vs.th, GlassTone.ChipActive), ui.Color.clear())
-        view_text(mut vs, badge, clip, card.pos, size: TYPE_CHIP, weight: 1, align: 1 | ov, ink: Ink.Quiet, state: state)
+        if bx + pos_w <= left_right {
+            let badge = ui.Rect { x: bx, y: snap_half_pt(head_base - 5.0 - ALIAS_BADGE_H * 0.5), w: pos_w, h: ALIAS_BADGE_H }
+            let layer: u32 = if (ov & RUN_OV) != 0 { ui.QUAD_OVERLAY } else { 0 }
+            view_layer_box(mut vs, badge, clip, layer, badge.h * 0.5, 0.0, view_glass_themed(vs.th, GlassTone.ChipActive), ui.Color.clear())
+            view_text(mut vs, badge, clip, card.pos, size: TYPE_CHIP, weight: 1, align: 1 | ov, ink: Ink.Quiet, state: state)
+        }
     }
 
     // Body: wrapped definition (up to 2 lines with an example, 3 lines without).
