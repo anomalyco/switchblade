@@ -438,7 +438,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                         match aw.kind {
                             WidgetKind.Schedule => app_enter_mode(mut st, mut vs, host, ViewMode.Schedule)
                             WidgetKind.Weather => app_enter_mode(mut st, mut vs, host, ViewMode.Weather)
-                            WidgetKind.Clipboard => app_enter_mode(mut st, mut vs, host, ViewMode.Clipboard)
+                            WidgetKind.Clipboard => app_open_clipboard_widget(mut st, mut vs, host)
                             WidgetKind.OpenCode => app_activate_oc_widget(mut st, mut vs, host, now_ns)
                             WidgetKind.Timer => app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
                             WidgetKind.Price | WidgetKind.NowPlaying | WidgetKind.Plugin => { let aw_c = aw.clone(); app_exec_widget_action(mut st, mut vs, host, aw_c, now_ns) }

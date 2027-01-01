@@ -184,6 +184,8 @@ pub struct CatalogRuntimeState {
     pub missing_hotkey_apps: Vec<str> = []
     pub cat: CatalogIndex = CatalogIndex.new()
     pub usage: UsageStore = UsageStore.new()
+    /// Monotonic deadline (ns) for flushing a deferred `usage.tsv` write, or 0 when clean.
+    pub usage_save_due_ns: u64 = 0
     pub cmds: Vec<SystemCmd> = []
     pub panes: Vec<SettingsPane> = []
     pub emojis: Vec<EmojiEntry> = []
