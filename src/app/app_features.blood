@@ -380,6 +380,25 @@ priv fn app_tabs_handle_click(mut st: LauncherState, host: HostHandle, px: f32, 
     }
 }
 
+/// Record a query-less launch (global frecency only, no query affinity) and persist on live runs.
+priv fn app_record_global_launch(mut st: LauncherState, key: str) needs { Store, std.sys.Clock } {
+    UsageStore.record_launch(mut st.catalog.usage, key, "", now_epoch_s())
+    if st.is_live() { save_usage_store(st.home, st.catalog.usage) }
+}
+
+/// Record a query-less built-in command launch, skipping ranking resets, quit, and unavailable commands.
+priv fn app_record_cmd_launch(mut st: LauncherState, key: str, act: SystemAction) needs { Store, std.sys.Clock } {
+    if act is SystemAction.ResetAllRanking | SystemAction.QuitSwitchblade { return () }
+    if st.platform.is_windows() && !windows_command_available(act, cmd_support(act)) { return () }
+    app_record_global_launch(mut st, key)
+}
+
+/// Open Clipboard from the Root widget strip and record one global `cmd:clipboard` launch.
+priv fn app_open_clipboard_widget(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle) needs { AppServices, std.sys.Clock } {
+    if !(st.mode is ViewMode.Clipboard) { app_record_global_launch(mut st, "cmd:clipboard") }
+    app_enter_mode(mut st, mut vs, host, ViewMode.Clipboard)
+}
+
 /// Handle Root widget strip card action pill click or primary activation for Timer, Now Playing and Price.
 priv fn app_exec_widget_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, aw: ActiveWidget, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let now_ms = now_epoch_ms()
@@ -413,7 +432,7 @@ priv fn app_exec_widget_action(mut st: LauncherState, mut vs: LauncherViewState,
                 WidgetKind.Schedule => app_enter_mode(mut st, mut vs, host, ViewMode.Schedule)
                 WidgetKind.Price => app_view_price(mut st, mut vs, host)
                 WidgetKind.Weather => app_enter_mode(mut st, mut vs, host, ViewMode.Weather)
-                WidgetKind.Clipboard => app_enter_mode(mut st, mut vs, host, ViewMode.Clipboard)
+                WidgetKind.Clipboard => app_open_clipboard_widget(mut st, mut vs, host)
                 WidgetKind.OpenCode => app_activate_oc_widget(mut st, mut vs, host, now_ns)
                 WidgetKind.Timer => app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
                 WidgetKind.NowPlaying => app_set_toast(mut st, media_run_command(host, st.home, st.run_mode(), MEDIA_CMD_TOGGLE), now_ns)
