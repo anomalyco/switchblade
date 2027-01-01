@@ -239,7 +239,17 @@ priv fn ui_emit_settings(
         let hval = if hr.unbound { HOTKEY_UNSET_LABEL } else { hr.label.clone() }
         els.push(UiElement.list_row(i, htitle, rect, crisp_vp, i == st.selected, vs.hover_row, ref_id: href.clone(), uri_key: if redact_h { "" } else { hr.key.clone() }, subtitle: sub, value: hval))
         if !hr.unbound {
-            els.push(UiElement { ref_id: "hotkey:remove:$j", parent_ref: href, role: UiRole.Button, label: if redact_h { "Remove" } else { "Remove ${hr.title}" }, shortcut: "⌘⌫", rect: hotkey_row_remove_rect(lv.row_y(st.scroll_y, i)) })
+            let rm = hotkey_row_remove_rect(lv.row_y(st.scroll_y, i))
+            els.push(UiElement {
+                ref_id: "hotkey:remove:$j",
+                parent_ref: href,
+                role: UiRole.Button,
+                label: if redact_h { "Remove" } else { "Remove ${hr.title}" },
+                shortcut: "⌘⌫",
+                rect: rm,
+                scrollable: true,
+                offscreen: ui_rect_offscreen(rm, crisp_vp),
+            })
         }
     }
 }
