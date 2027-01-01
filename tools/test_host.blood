@@ -381,6 +381,9 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
         "libs/gui2/linux/os_linux_apps.c", "libs/gui2/linux/os_linux_wm.c", "libs/gui2/linux/notify_linux.c",
         "libs/gui2/linux/os_linux_scripts_tools.c", "libs/gui2/linux/os_linux_updater_verify.c",
     ], fl.wl_xcb, ["-lpthread"])?
+    run_suite_parts(cc, mut counts, "panel_placement_linux_test",
+        ["-I${env.xdg_inc}", "tests/panel_placement_linux_test.c", "libs/gui2/linux/shell_linux_xkb.c", env.xdg_obj.clone()],
+        fl.xkb_wl_xcb, ["-ldl", "-lm"])?
     let perf_mid: Vec<str> = []
     push_all(mut perf_mid, fl.text)
     push_all(mut perf_mid, fl.wl_xcb)

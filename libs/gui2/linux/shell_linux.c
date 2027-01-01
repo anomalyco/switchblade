@@ -119,6 +119,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
     s->base_scale = (kind & UI_WINDOW_SCALE_1X) != 0 ? 1.0f : 2.0f;
     s->ui_scale = 1.0f;
     s->scale = s->base_scale;
+    s->window_level = UI_WINDOW_LEVEL_FLOATING;
     if ((kind & UI_WINDOW_START_HIDDEN) != 0u) s->start_hidden = true;
     if ((kind & UI_WINDOW_HEADLESS_DAEMON) != 0u) {
         s->headless = true;
@@ -156,6 +157,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
     }
 
     if (!s->headless) {
+        (void)sb_lin_store_resolve_path(s->placement_path, sizeof(s->placement_path), false);
         if (getenv("WAYLAND_DISPLAY") && sb_sh_try_wayland(s)) {
             return register_shell(s);
         }
@@ -181,6 +183,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
     }
 
     s->headless = true;
+    s->placement_path[0] = '\0';
     s->single_instance = false;
     s->daemon_mode = false;
     s->visible = true;
@@ -198,6 +201,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     if (!s->daemon_mode) {
         if (!want && s->visible) {
             s->visible = false;
+            sb_sh_display_cancel_drag(s);
             s->closed = true;
             push_ev(s, (HostEvent){ .kind = GUI2_EV_QUIT, .t_ns = sb_sh_mono_ns() });
         }
@@ -222,39 +226,18 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     return 1;
 }
 
-static int utf8_cp_at_index(const char *str, int want_ix, uint32_t *out_cp) {
-    const uint8_t *p = (const uint8_t *)str;
-    int n = 0;
-    while (*p) {
-        uint8_t c = p[0];
-        uint32_t cp = c;
-        size_t step = 1;
-        if ((c & 0xE0u) == 0xC0u && (p[1] & 0xC0u) == 0x80u) {
-            cp = ((uint32_t)(c & 0x1Fu) << 6) | (p[1] & 0x3Fu); step = 2;
-        } else if ((c & 0xF0u) == 0xE0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) {
-            cp = ((uint32_t)(c & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu); step = 3;
-        } else if ((c & 0xF8u) == 0xF0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) {
-            cp = ((uint32_t)(c & 0x07u) << 18) | ((uint32_t)(p[1] & 0x3Fu) << 12) | ((uint32_t)(p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu); step = 4;
-        }
-        if (n == want_ix && out_cp) *out_cp = cp;
-        p += step;
-        n++;
-    }
-    return n;
-}
-
 static uint64_t headless_next_panel_event(LinuxShell *s, HostEvent *ev_buf, uint64_t ev_cap) {
     if (ev_cap < 1) return 0;
     HostEvent ev = { 0 };
     ev.t_ns = 1000000000uLL + (uint64_t)s->script_step * 8333333uLL;
     int step = s->script_step++;
     uint32_t qcp = 0, aqcp = 0;
-    int qlen = utf8_cp_at_index(s->headless_query, step, &qcp);
+    int qlen = sb_sh_utf8_cp_at_index(s->headless_query, step, &qcp);
     int downs = s->headless_downs > 0 ? s->headless_downs : 0;
     int pin_n = s->headless_pin ? 1 : 0;
     int pre = qlen + downs + pin_n;
     int act_n = s->headless_actions ? 1 : 0;
-    int aqlen = utf8_cp_at_index(s->headless_actions_query, step - pre - act_n, &aqcp);
+    int aqlen = sb_sh_utf8_cp_at_index(s->headless_actions_query, step - pre - act_n, &aqcp);
     int ticks = s->has_headless_ticks ? s->headless_ticks : 16;
 
     if (step < qlen) {
@@ -641,22 +624,26 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
     if (visible) gui2_linux_theme_refresh(host);
     return 1;
 }
+uint64_t gui2_linux_shell_set_window_level(uint64_t host, uint64_t level) {
+    BORROW_SHELL(s, host);
+    if (!s || level > UI_WINDOW_LEVEL_SCREEN_SAVER) return 0uLL;
+    s->window_level = (uint32_t)level;
+    return 1uLL;
+}
 uint64_t switchblade_mac_detach_panel(uint64_t host) {
+    { BORROW_SHELL(s, host); if (s) sb_sh_display_cancel_drag(s); }
     (void)switchblade_mac_watch_stop(host);
     return 1;
 }
 uint64_t switchblade_mac_should_suppress_blur(uint64_t host) { (void)host; return 0; }
-uint64_t switchblade_mac_start_drag(uint64_t host) { (void)host; return 0; }
+uint64_t switchblade_mac_start_drag(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return (s && sb_sh_display_start_drag(s)) ? 1uLL : 0uLL;
+}
 uint64_t switchblade_mac_start_file_drag(uint64_t host, const uint8_t *path, uint64_t path_len) { (void)host; (void)path; (void)path_len; return 0; }
 uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
     BORROW_SHELL(s, host);
-    if (!s) return 0;
-    if (s->headless) return 1;
-    if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn && s->xcb_win) {
-        sb_sh_display_apply_size(s, true, false);
-        return 1;
-    }
-    return (s->kind == GUI2_LINUX_SURFACE_WAYLAND && s->wl_layer_surf) ? 1 : 0;
+    return (s && sb_sh_display_reset_position(s)) ? 1uLL : 0uLL;
 }
 uint64_t switchblade_mac_headless_step(uint64_t host) { (void)host; return 0; }
 uint64_t switchblade_mac_sync_frame(uint64_t host) {
