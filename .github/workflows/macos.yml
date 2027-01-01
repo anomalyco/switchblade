@@ -70,6 +70,8 @@ jobs:
         run: bash scripts/test-mac-host.sh
       - name: Test summon key replay, AX integration and sanitizers
         run: bash scripts/test-summon-keys.sh
+      - name: Test input source restoration before import dialogs
+        run: bash scripts/test-launcher-import.sh
 
       - name: macOS host security tests
         run: |
