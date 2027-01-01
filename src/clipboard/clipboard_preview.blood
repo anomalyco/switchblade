@@ -121,15 +121,23 @@ priv fn clip_normalize_line(line: str) -> str {
     bytes_into_str(buf)
 }
 
-/// Byte offset after `n` scalars from `from`, clamped to the end of `s`.
+/// Byte offset after `n` extended grapheme clusters from `from`, clamped to the end of `s`,
+/// so wrapping never separates a base character from its combining vowel or tone marks.
 priv fn clip_advance_chars(s: str, from: u64, n: u64) -> u64 {
     loop (at: u64 = from, left: u64 = n) {
         if at >= s.len() || left == 0 {
             break at
         } else {
-            continue(clip_utf8_ceil(s, at + 1, s.len()), left - 1)
+            continue(ti_next_char(s, at), left - 1)
         }
     }
+}
+
+/// Largest extended grapheme cluster boundary in `s` at or before `pos`.
+priv fn clip_floor_grapheme(s: str, pos: u64) -> u64 {
+    if pos == 0 || pos >= s.len() { return std.num.min(pos, s.len()) }
+    let prev = ti_prev_char(s, pos)
+    if ti_next_char(s, prev) == pos { pos } else { prev }
 }
 
 /// Last space in `(first non-space after start, cut]`, so a wrap never splits a word or drops indentation.
@@ -220,7 +228,7 @@ priv fn clip_fit_wrap_cut(line: str, start: u64, max_cols: u64, max_w: f32, size
     if view_text_w(seg, size, weight) <= max_w {
         cand
     } else {
-        let fit = view_fit_prefix_end(seg, seg.len(), max_w, size, weight)
+        let fit = clip_floor_grapheme(seg, view_fit_prefix_end(seg, seg.len(), max_w, size, weight))
         if fit == 0 { ti_next_char(line, start) } else { start + fit }
     }
 }

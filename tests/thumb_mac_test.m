@@ -332,6 +332,104 @@ static void test_byte_budget(void) {
     switchblade_thumbs_destroy(tc);
 }
 
+static NSData *make_large_png(void) {
+    // 1400x1400 pseudo-random RGB (opaque alpha) compresses to > 5 MiB as a real PNG.
+    const size_t w = 1400u, h = 1400u;
+    NSMutableData *raw = [NSMutableData dataWithLength:w * h * 4u];
+    uint32_t *px = (uint32_t *)raw.mutableBytes;
+    uint32_t st = 0x12345678u;
+    for (size_t i = 0; i < w * h; i++) {
+        st ^= st << 13; st ^= st >> 17; st ^= st << 5;
+        px[i] = st | 0xFF000000u;
+    }
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)raw);
+    CGBitmapInfo info = (CGBitmapInfo)kCGImageAlphaLast | (CGBitmapInfo)kCGBitmapByteOrder32Big;
+    CGImageRef cg = CGImageCreate(w, h, 8, 32, w * 4u, cs, info, prov, NULL, false, kCGRenderingIntentDefault);
+    assert(cg != NULL);
+    NSMutableData *out = [NSMutableData data];
+    CGImageDestinationRef dst = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)out, CFSTR("public.png"), 1, NULL);
+    assert(dst != NULL);
+    CGImageDestinationAddImage(dst, cg, NULL);
+    assert(CGImageDestinationFinalize(dst));
+    CFRelease(dst);
+    CGImageRelease(cg);
+    CGDataProviderRelease(prov);
+    CGColorSpaceRelease(cs);
+    assert(out.length >= 5u * 1024u * 1024u);
+    return out;
+}
+
+static void test_encrypted_clip_blobs(NSString *dir) {
+    setenv("SWITCHBLADE_DEMO", "1", 1);
+    NSString *clip_dir = [dir stringByAppendingPathComponent:@"clip-images"];
+    assert([NSFileManager.defaultManager createDirectoryAtPath:clip_dir withIntermediateDirectories:YES attributes:nil error:nil]);
+    sb_clip_blob_clear();
+    sb_clip_blob_set_capture(true);
+
+    const uint8_t enc_stub[16] = { 'S', 'B', 'C', 'E', '1', 0, 2, 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+    NSData *enc_data = [NSData dataWithBytes:enc_stub length:sizeof(enc_stub)];
+    NSData *large_png = make_large_png();
+
+    SwitchbladeThumbCache *tc = switchblade_thumbs_create(1, false);
+    assert(tc != NULL);
+
+    // 1. An unstaged encrypted clip image is not passed to ImageIO, is not permanently
+    //    negative-cached, and decodes immediately once staged (even inside the retry cooldown).
+    NSString *one = [clip_dir stringByAppendingPathComponent:@"clip-one.png"];
+    assert([enc_data writeToFile:one atomically:YES]);
+    const char *op = one.fileSystemRepresentation;
+    atomic_store(&g_img_src_calls, 0);
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)op, strlen(op), 320, 320, 0, 2.0f) == 0);
+    wait_thumbs_idle(tc);
+    assert(atomic_load(&g_img_src_calls) == 0);
+    pthread_mutex_lock(&tc->mu);
+    assert(tc->failed_count == 1u && tc->failed[0].retry_after_ns != 0uLL && tc->failed[0].blob_seq == 0uLL);
+    pthread_mutex_unlock(&tc->mu);
+
+    // Stage and immediately remove after resolve queues: snapshot keeps the decode alive.
+    assert(sb_clip_blob_put(op, strlen(op), (const uint8_t *)large_png.bytes, large_png.length));
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)op, strlen(op), 320, 320, 0, 2.0f) == 0);
+    assert(sb_clip_blob_remove(op, strlen(op)));
+    wait_thumbs_idle(tc);
+    uint64_t one_slot = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)op, strlen(op), 320, 320, 0, 2.0f);
+    assert((one_slot & 0xFFFFFFFFuLL) != 0uLL);
+    assert(atomic_load(&g_img_src_calls) == 0);
+
+    // 2. A full page of ten >= 5 MiB encrypted screenshots (10 row icons + 1 selected preview)
+    //    stages and resolves with zero blank tiles, and stays readable after hiding previews (#1824).
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:10];
+    for (int i = 0; i < 10; i++) {
+        NSString *p = [clip_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"clip-%02d.png", i]];
+        assert([enc_data writeToFile:p atomically:YES]);
+        const char *fs = p.fileSystemRepresentation;
+        assert(sb_clip_blob_put(fs, strlen(fs), (const uint8_t *)large_png.bytes, large_png.length));
+        [paths addObject:p];
+    }
+    for (NSString *p in paths) {
+        const char *fs = p.fileSystemRepresentation;
+        (void)switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)fs, strlen(fs), 320, 320, 0, 2.0f);
+    }
+    const char *sel = paths[0].fileSystemRepresentation;
+    (void)switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)sel, strlen(sel), 420 * 16, 220 * 16, 160, 2.0f);
+    wait_thumbs_idle(tc);
+    for (NSString *p in paths) {
+        const char *fs = p.fileSystemRepresentation;
+        uint64_t h = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)fs, strlen(fs), 320, 320, 0, 2.0f);
+        assert((h & 0xFFFFFFFFuLL) != 0uLL);
+    }
+    assert((switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)sel, strlen(sel), 420 * 16, 220 * 16, 160, 2.0f) & 0xFFFFFFFFuLL) != 0uLL);
+
+    // Reopen after hide: preview re-decodes cleanly and all 10 row icons remain warm.
+    switchblade_thumbs_release_previews(tc);
+    assert((resolve_preview(tc, sel, 2.0f) & 0xFFFFFFFFuLL) != 0uLL);
+    assert(atomic_load(&g_img_src_calls) == 0);
+
+    switchblade_thumbs_destroy(tc);
+    sb_clip_blob_clear();
+    sb_clip_blob_set_capture(false);
+}
+
 int main(void) {
     @autoreleasepool {
         char tmpl[] = "/private/tmp/sb_thumb_mac_test.XXXXXX";
@@ -342,6 +440,7 @@ int main(void) {
         test_edited_file_refreshes(dir);
         test_preview_sizing_and_hide(dir);
         test_byte_budget();
+        test_encrypted_clip_blobs(dir);
         {
             NSString *cloud = [dir stringByAppendingPathComponent:@"cloud.png"];
             write_solid_png(cloud, 10, 20, 30, YES);

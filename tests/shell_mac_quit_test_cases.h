@@ -258,6 +258,54 @@ static void test_quit_lifecycle(void) {
     assert(spy.orderFrontCount == 0 && spy.makeKeyCount == 0 && !spy.isVisible);
     assert(drain_quit_events(h) == 1u);
 
+    // 5c. Bare Cmd+Q reaches the host as a Key (7) event instead of being swallowed by the
+    //     main-menu Quit item (#1833), while clicking Quit (cmdQuit:) still delivers Quit (10).
+    reset_quit_test_state();
+    NSMenu *prev_menu = NSApp.mainMenu;
+    build_native_menus(del, @"Switchblade");
+    NSPanel *key_panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 120, 60)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+    key_panel.releasedWhenClosed = NO;
+    s->window = key_panel;
+    // Pick the hardware key that yields 'q' with Command on the active layout (e.g. Dvorak).
+    unsigned short q_kc = kVK_ANSI_Q;
+    for (unsigned short cand = 0; cand < 128; cand++) {
+        NSEvent *probe = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                                     modifierFlags:NSEventModifierFlagCommand timestamp:0
+                                      windowNumber:key_panel.windowNumber context:nil
+                                        characters:@"q" charactersIgnoringModifiers:@"q"
+                                         isARepeat:NO keyCode:cand];
+        NSString *mapped = [probe charactersByApplyingModifiers:NSEventModifierFlagCommand];
+        if ([mapped.lowercaseString isEqualToString:@"q"]) { q_kc = cand; break; }
+    }
+    NSEvent *cmd_q = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:NSEventModifierFlagCommand
+                                     timestamp:0
+                                  windowNumber:key_panel.windowNumber
+                                       context:nil
+                                    characters:@"q"
+                   charactersIgnoringModifiers:@"q"
+                                     isARepeat:NO
+                                       keyCode:q_kc];
+    [NSApp postEvent:cmd_q atStart:YES];
+    bool saw_q_key = false;
+    bool saw_q_quit = false;
+    HostEvent qev[16];
+    for (int pass = 0; pass < 4; pass++) {
+        uint64_t qn = blood_ui_poll(h, 0, qev, 16);
+        for (uint64_t i = 0; i < qn; i++) {
+            if (qev[i].kind == 7u && qev[i].a == 'q' && (qev[i].mods & UI_MOD_CMD) != 0u) saw_q_key = true;
+            if (qev[i].kind == 10u) saw_q_quit = true;
+        }
+    }
+    assert(saw_q_key && !saw_q_quit);
+    assert(!atomic_load_explicit(&g_quit_requested, memory_order_acquire));
+    [NSApp setMainMenu:prev_menu];
+    [key_panel close];
+
     // 6. cmdQuit: delivers Quit (10) and blood_ui_close tears down cleanly.
     reset_quit_test_state();
     s->window = nil;

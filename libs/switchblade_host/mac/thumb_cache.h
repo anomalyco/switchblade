@@ -1,7 +1,9 @@
 // Private in-memory thumbnail slots and key rules for thumb_mac.m.
 #pragma once
+#include <fcntl.h>
 #include <limits.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "thumb_budget_core.h"
 
 // Contact keys occupy a disjoint range. One fixed raster per snapshot token
@@ -15,6 +17,8 @@
 #define THUMB_INFLIGHT_CAP 256u
 // Retry failed favicon fetches after a cooldown so offline misses recover without per-frame loops.
 #define THUMB_FAVICON_RETRY_NS (30uLL * 1000000000uLL)
+// Short retry cooldown for missing/evicted encrypted clipboard blobs; re-staging clears it immediately.
+#define THUMB_BLOB_RETRY_NS (100uLL * 1000000uLL)
 // Re-stat cached file thumbnails at most once per cooldown so in-place edits refresh cleanly.
 #define THUMB_STAT_COOLDOWN_NS (250uLL * 1000000uLL)
 
@@ -49,7 +53,8 @@ typedef struct {
 typedef struct {
     uint64_t key;
     uint64_t path_hash;
-    uint64_t retry_after_ns; // 0 = no expiry (evicted by path or contact generation)
+    uint64_t retry_after_ns; // 0 = no expiry (evicted by path, re-stage, or contact generation)
+    uint64_t blob_seq;       // sb_clip_blob_put_seq observed when decoded (0 if not staged)
 } FailedThumb;
 
 struct SwitchbladeThumbCache {
@@ -167,17 +172,26 @@ static uint32_t upload_into_cache(SwitchbladeThumbCache *tc, uint64_t key, uint6
     return (uint32_t)got;
 }
 
-static void mark_failed_locked(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash) {
+static void evict_failed_path_locked(SwitchbladeThumbCache *tc, uint64_t phash);
+
+static void mark_failed_ex_locked(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash,
+                                  uint64_t retry_ns, uint64_t blob_seq) {
     // Favicons carry path_hash == 0; expire their negative entry after THUMB_FAVICON_RETRY_NS.
-    uint64_t retry_after = (phash == 0uLL && !(key & CONTACT_KEY)) ? (g2_mono_ns() + THUMB_FAVICON_RETRY_NS) : 0uLL;
+    uint64_t retry_after = 0uLL;
+    if (retry_ns != 0uLL) {
+        retry_after = g2_mono_ns() + retry_ns;
+    } else if (phash == 0uLL && !(key & CONTACT_KEY)) {
+        retry_after = g2_mono_ns() + THUMB_FAVICON_RETRY_NS;
+    }
     for (uint32_t i = 0; i < tc->failed_count; i++) {
         if (tc->failed[i].key == key) {
             tc->failed[i].path_hash = phash;
             tc->failed[i].retry_after_ns = retry_after;
+            tc->failed[i].blob_seq = blob_seq;
             return;
         }
     }
-    FailedThumb entry = { .key = key, .path_hash = phash, .retry_after_ns = retry_after };
+    FailedThumb entry = { .key = key, .path_hash = phash, .retry_after_ns = retry_after, .blob_seq = blob_seq };
     if (tc->failed_count < THUMB_INFLIGHT_CAP) {
         tc->failed[tc->failed_count++] = entry;
     } else {
@@ -187,9 +201,21 @@ static void mark_failed_locked(SwitchbladeThumbCache *tc, uint64_t key, uint64_t
     }
 }
 
-static bool is_failed_locked(SwitchbladeThumbCache *tc, uint64_t key) {
+static bool is_failed_for_blob_locked(SwitchbladeThumbCache *tc, uint64_t key, uint64_t cur_blob_seq) {
     for (uint32_t i = 0; i < tc->failed_count; i++) {
         if (tc->failed[i].key != key) continue;
+        // A newly staged or re-staged in-memory blob clears prior negative entries for that path.
+        if (cur_blob_seq != 0uLL && tc->failed[i].blob_seq != cur_blob_seq) {
+            uint64_t phash = tc->failed[i].path_hash;
+            if (phash != 0uLL) {
+                evict_failed_path_locked(tc, phash);
+            } else {
+                tc->failed_count--;
+                tc->failed[i] = tc->failed[tc->failed_count];
+                if (tc->failed_next >= tc->failed_count) tc->failed_next = 0u;
+            }
+            return false;
+        }
         uint64_t retry_after = tc->failed[i].retry_after_ns;
         if (retry_after != 0uLL && g2_mono_ns() >= retry_after) {
             tc->failed_count--;
@@ -370,7 +396,23 @@ static size_t select_icon_frame(CGImageSourceRef src, uint64_t preferred_width) 
     return best_idx;
 }
 
-static uint8_t *decode_thumb_dims(
+// True when the file at `bytes[0..len]` begins with the 6-byte `SBCE<ver>\0` encrypted clipboard
+// envelope header (src/clipboard/clip_crypto.blood). Caller holds G2DatalessGuard.
+static bool thumb_path_has_enc_magic(const uint8_t *bytes, size_t len) {
+    if (!bytes || len == 0 || len >= PATH_MAX || memchr(bytes, 0, len) != NULL) return false;
+    char path[PATH_MAX];
+    memcpy(path, bytes, len);
+    path[len] = '\0';
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return false;
+    uint8_t hdr[6] = { 0 };
+    ssize_t n = read(fd, hdr, sizeof(hdr));
+    close(fd);
+    return n == (ssize_t)sizeof(hdr) &&
+           hdr[0] == 'S' && hdr[1] == 'B' && hdr[2] == 'C' && hdr[3] == 'E' && hdr[5] == 0u;
+}
+
+static uint8_t *decode_thumb_dims_ex(
     uint64_t kind,
     const uint8_t *bytes,
     size_t len,
@@ -378,20 +420,38 @@ static uint8_t *decode_thumb_dims(
     uint16_t req_ph,
     uint16_t rad_milli,
     float scale,
-    ThumbDims *out
+    NSData *staged_blob,
+    ThumbDims *out,
+    bool *out_blob_miss
 ) {
-    if (kind != SWITCHBLADE_THUMB_CONTACT && g2_path_bytes_dataless(bytes, len)) return NULL;
+    if (out_blob_miss) *out_blob_miss = false;
+    if (kind != SWITCHBLADE_THUMB_CONTACT && !staged_blob && g2_path_bytes_dataless(bytes, len)) return NULL;
     G2DatalessGuard dl = g2_dataless_enter();
-    CGImageSourceRef src;
+    CGImageSourceRef src = NULL;
+    bool from_disk_clip = false;
     if (kind == SWITCHBLADE_THUMB_CONTACT) {
         src = contact_thumb_source(bytes, len);
+    } else if (staged_blob != nil) {
+        src = CGImageSourceCreateWithData((__bridge CFDataRef)staged_blob,
+            (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageSourceShouldCache: @NO });
     } else if ((src = sb_clip_blob_image_source(bytes, len)) == NULL) {
+        bool is_clip = sb_clip_blob_is_clip_image_path((const char *)bytes, len);
+        if (is_clip && thumb_path_has_enc_magic(bytes, len)) {
+            if (out_blob_miss) *out_blob_miss = true;
+            g2_dataless_leave(dl);
+            return NULL;
+        }
+        from_disk_clip = is_clip;
         CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, bytes, (CFIndex)len, false);
         if (!url) { g2_dataless_leave(dl); return NULL; }
         src = CGImageSourceCreateWithURL(url, (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageSourceShouldCache: @NO });
         CFRelease(url);
     }
-    if (!src) { g2_dataless_leave(dl); return NULL; }
+    if (!src) {
+        if (from_disk_clip && sb_clip_blob_capture_enabled() && out_blob_miss) *out_blob_miss = true;
+        g2_dataless_leave(dl);
+        return NULL;
+    }
 
     // Previews still decode at up to 1536 px here: that upright size is the logical size callers
     // lay out from. The cached texture below is resampled to the drawn size.
@@ -411,7 +471,10 @@ static uint8_t *decode_thumb_dims(
     CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, frame, (__bridge CFDictionaryRef)opts);
     CFRelease(src);
     g2_dataless_leave(dl);
-    if (!cg) return NULL;
+    if (!cg) {
+        if (from_disk_clip && sb_clip_blob_capture_enabled() && out_blob_miss) *out_blob_miss = true;
+        return NULL;
+    }
 
     size_t sw = CGImageGetWidth(cg);
     size_t sh = CGImageGetHeight(cg);
@@ -494,6 +557,13 @@ static uint8_t *decode_thumb_dims(
     return rgba;
 }
 
+static inline uint8_t *decode_thumb_dims(
+    uint64_t kind, const uint8_t *bytes, size_t len, uint16_t req_pw, uint16_t req_ph,
+    uint16_t rad_milli, float scale, ThumbDims *out
+) {
+    return decode_thumb_dims_ex(kind, bytes, len, req_pw, req_ph, rad_milli, scale, nil, out, NULL);
+}
+
 // Same decode, reporting only the texture size.
 static inline uint8_t *decode_thumb_straight_rgba(
     uint64_t kind, const uint8_t *bytes, size_t len, uint16_t req_pw, uint16_t req_ph,
@@ -508,7 +578,9 @@ static inline uint8_t *decode_thumb_straight_rgba(
     return rgba;
 }
 
-static void commit_ready_dims(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash, uint64_t file_sig, ThumbDims d, uint8_t *rgba) {
+static void commit_ready_dims_ex(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash,
+                                 uint64_t file_sig, ThumbDims d, uint8_t *rgba,
+                                 bool blob_miss, uint64_t blob_seq) {
     bool wake = false;
     uint8_t *dropped = NULL;
     pthread_mutex_lock(&tc->mu);
@@ -532,7 +604,7 @@ static void commit_ready_dims(SwitchbladeThumbCache *tc, uint64_t key, uint64_t 
             wake = true;
         } else {
             clear_inflight_locked(tc, key);
-            mark_failed_locked(tc, key, phash);
+            mark_failed_ex_locked(tc, key, phash, blob_miss ? THUMB_BLOB_RETRY_NS : 0uLL, blob_miss ? 0uLL : blob_seq);
         }
     }
     pthread_mutex_unlock(&tc->mu);
@@ -544,5 +616,5 @@ static void commit_ready_dims(SwitchbladeThumbCache *tc, uint64_t key, uint64_t 
 }
 
 static void commit_ready_thumb(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash, uint64_t file_sig, uint16_t w, uint16_t h, uint8_t *rgba) {
-    commit_ready_dims(tc, key, phash, file_sig, (ThumbDims){ .w = w, .h = h, .logical_w = w, .logical_h = h }, rgba);
+    commit_ready_dims_ex(tc, key, phash, file_sig, (ThumbDims){ .w = w, .h = h, .logical_w = w, .logical_h = h }, rgba, false, 0uLL);
 }

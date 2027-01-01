@@ -254,6 +254,8 @@ pub struct ChatLine {
     pub fence_idx: u32
     pub is_fence_header: bool
     pub fence_lang: str
+    /// True when the line's first strong character is RTL (spans are stored in visual LTR order).
+    pub is_rtl: bool = false
 }
 
 /// The calm card behind one turn's user prompt, in transcript coordinates.
@@ -320,6 +322,13 @@ pub struct ChatState {
     pub retry_note: str = ""
     /// Session-selected model (`.Some("provider/id[#variant]")`, `.Some("")` for server default), or `.None` for `configured_model`.
     pub model: Option<str> = .None
+    /// Model choice made while `POST /api/session` was still pending; sent once the session is created.
+    pub queued_model: Option<str> = .None
+    /// In-flight `POST /api/session/:id/model` ref and display title awaiting server confirmation.
+    pub pending_model_ref: str = ""
+    pub pending_model_title: str = ""
+    /// Suppresses an eager `"Stopped"` toast right after `app_chat_stop` queues a live adopted interrupt.
+    pub defer_stop_toast: bool = false
     /// Mirror of `OverrideStore.ai_model` for rendering the Chat model badge without full launcher state.
     pub configured_model: str = ""
     /// Latest OpenCode server status and live model catalog snapshot.
@@ -356,6 +365,7 @@ pub fn ChatState.adopt(mut st: ChatState, sid: str, title: str, dir_name: str) {
     let configured_model = st.configured_model.clone()
     st = ChatState {
         gen: st.gen,
+        gen_read_failed: st.gen_read_failed,
         session_created: true,
         adopted_sid: sid.clone(),
         adopted_title: if title.len() > 0 { title.clone() } else { "OpenCode Session" },

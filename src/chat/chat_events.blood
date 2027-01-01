@@ -205,10 +205,7 @@ priv fn chat_apply_event_ex(mut st: ChatState, ev: OcEvent, now_ns: u64) -> (boo
         OcEvent.ServerStatus { status } => {
             if st.server == status { return (false, false) }
             st.server = status.clone()
-            if st.picker.open {
-                st.picker.items = oc_build_model_choices(st.server, st.picker.query)
-                if st.picker.sel >= st.picker.items.len() { st.picker.sel = 0 }
-            }
+            chat_refresh_model_picker(mut st)
             (true, false)
         }
         OcEvent.ModelSelected { sid, model } => {
@@ -229,6 +226,10 @@ priv fn chat_apply_event_ex(mut st: ChatState, ev: OcEvent, now_ns: u64) -> (boo
         }
         OcEvent.Error { code, msg } => {
             if st.turns.len() == 0 { return (false, false) }
+            if !st.session_created && std.mem.take(mut st.queued_model) is .Some(qm) {
+                st.model = .Some(qm)
+                st.pending_model_title = ""
+            }
             st.await_fresh_turn = false
             st.retry_note = ""
             st.phase = ChatPhase.Failed
@@ -284,10 +285,41 @@ priv fn chat_apply_event_ex(mut st: ChatState, ev: OcEvent, now_ns: u64) -> (boo
             st.last_activity_ns = now_ns
             (true, false)
         }
-        OcEvent.Graduated { .. } | OcEvent.GraduateFailed { .. } | OcEvent.PermReplied { .. }
+        OcEvent.ModelSelectFailed { .. }
+        | OcEvent.Graduated { .. } | OcEvent.GraduateFailed { .. } | OcEvent.PermReplied { .. }
         | OcEvent.PermReplyFailed { .. } | OcEvent.Interrupted { .. } | OcEvent.InterruptFailed { .. }
         | OcEvent.GenerateResult { .. } => (false, false)
     }
+}
+
+/// Rebuild an open Chat model picker's rows after a catalog update, keeping the user's highlighted
+/// row by ref (or snapping to the active model when unfiltered and the user has not moved yet).
+priv fn chat_refresh_model_picker(mut st: ChatState) {
+    if !st.picker.open { return () }
+    let prev_ref: Option<str> = if st.picker.sel < st.picker.items.len() {
+        .Some(st.picker.items[st.picker.sel].ref_str.clone())
+    } else {
+        .None
+    }
+    let items = oc_build_model_choices(st.server, st.picker.query)
+    let want: Option<str> = if !st.picker.user_moved && st.picker.query.len() == 0 {
+        .Some(ChatState.active_model(st))
+    } else {
+        prev_ref
+    }
+    let sel = if want is .Some(w) {
+        for i in 0..items.len() {
+            if items[i].ref_str == w { break i }
+        } else {
+            if st.picker.sel < items.len() { st.picker.sel } else { 0 }
+        }
+    } else if st.picker.sel < items.len() {
+        st.picker.sel
+    } else {
+        0
+    }
+    st.picker.items = items
+    st.picker.sel = sel
 }
 
 /// Apply one typed `OcEvent`; true when state changed.

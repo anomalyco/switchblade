@@ -659,12 +659,18 @@ pub fn ScheduleState.apply_birthdays(mut sc: ScheduleState, contacts: Vec<Contac
         }
     }
     sc.events.sort_by(|a: ScheduleEvent, b: ScheduleEvent| -> std.Ordering {
-        if a.start_s < b.start_s { return std.Ordering.Less }
-        if a.start_s > b.start_s { return std.Ordering.Greater }
+        let ad = sched_local_day(a.start_s, a.start_tz(tz_offset_s))
+        let bd = sched_local_day(b.start_s, b.start_tz(tz_offset_s))
+        if ad < bd { return std.Ordering.Less }
+        if ad > bd { return std.Ordering.Greater }
         let ak: u8 = if a.all_day { 0 } else { 1 }
         let bk: u8 = if b.all_day { 0 } else { 1 }
         if ak < bk { return std.Ordering.Less }
         if ak > bk { return std.Ordering.Greater }
+        if !a.all_day {
+            if a.start_s < b.start_s { return std.Ordering.Less }
+            if a.start_s > b.start_s { return std.Ordering.Greater }
+        }
         a.title.cmp(b.title)
     })
 }

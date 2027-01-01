@@ -246,7 +246,7 @@ priv fn view_ink_text_hl(
     st: State,
     hl_mask: u64,
 ) needs { TextMeasure } {
-    if hl_mask == 0 {
+    if hl_mask == 0 || hl_has_rtl(txt) {
         view_ink_text(mut vs, rect, clip, txt, size, weight, align, hl_ink, st)
     } else {
         let base = vs.th.ink_row(base_ink, st)

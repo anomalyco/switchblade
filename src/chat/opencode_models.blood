@@ -51,6 +51,8 @@ pub struct OcModelPicker {
     pub query: str = ""
     pub sel: u64 = 0
     pub items: Vec<OcModelChoice> = []
+    /// True once the user moves selection manually, so late catalog updates keep their chosen row.
+    pub user_moved: bool = false
 }
 
 /// Snapshot of the OpenCode server's reachability, discovered endpoint, install, and model catalog.

@@ -283,7 +283,8 @@ priv fn view_emit_counted_header(mut vs: LauncherViewState, query: str, query_w_
     view_emit_mode_header(mut vs, query, query_w_pt, placeholder, reserved, sopts, clip)
     if count > 0 {
         let r = header_pill_rect(reserved).with_w(reserved - (SPINE_X - HEADER_INSET_X))
-        view_text(mut vs, r, clip, "$count", size: TYPE_MICRO, align: 2 | RUN_OV, ink: Ink.Faint)
+        let tr = r.offset(0.0, (r.h - 20.0) * 0.5).with_h(20.0)
+        view_text(mut vs, tr, clip, "$count", size: TYPE_MICRO, align: 2 | RUN_OV, ink: Ink.Faint)
     }
 }
 

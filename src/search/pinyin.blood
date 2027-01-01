@@ -100,6 +100,7 @@ priv fn pinyin_bigram(pair: str) -> Option<(str, str)> {
         "长沙" | "長沙" => .Some(("chang", "sha")),
         "长春" | "長春" => .Some(("chang", "chun")),
         "长城" | "長城" => .Some(("chang", "cheng")),
+        "长江" | "長江" => .Some(("chang", "jiang")),
         "长期" | "長期" => .Some(("chang", "qi")),
         "长图" | "長圖" => .Some(("chang", "tu")),
         "调整" | "調整" => .Some(("tiao", "zheng")),
@@ -121,7 +122,10 @@ priv fn pinyin_bigram(pair: str) -> Option<(str, str)> {
         "地球" => .Some(("di", "qiu")),
         "地区" | "地區" => .Some(("di", "qu")),
         "地方" => .Some(("di", "fang")),
+        "地下" => .Some(("di", "xia")),
         "本地" => .Some(("ben", "di")),
+        "钥匙" | "鑰匙" => .Some(("yao", "shi")),
+        "番茄" => .Some(("fan", "qie")),
         _ => .None,
     }
 }

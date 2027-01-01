@@ -610,3 +610,86 @@ test "timers: 1 Hz wake tracks wall-clock phase across roll bursts (#1645)" {
         }
     }
 }
+
+test "alarms and reminders: resuming a passed paused item preserves local wall clock across DST" {
+    let ny = DtZone { name: "New York", std_offset_s: -18000, rule: DtRule.Us }
+    let spring_fri = days_from_civil(2027, 3, 12) * DT_DAY_S + 17 * 3600
+    let fall_fri = days_from_civil(2027, 11, 5) * DT_DAY_S + 16 * 3600
+    let june_fri = days_from_civil(2027, 6, 11) * DT_DAY_S + 16 * 3600
+    provide { TimerTestNyClock } {
+        for (start_s, query, want_day) in [
+            (spring_fri, "alarm tomorrow 7am", 14u64),
+            (fall_fri, "alarm tomorrow 7am", 7u64),
+            (june_fri, "alarm tomorrow 7am", 13u64),
+            (spring_fri, "remind me tomorrow 7am to stretch", 14u64),
+        ] {
+            let tz0 = dt_offset_at(ny, start_s)
+            let .Some(entry) = timer_parse_entry_query_local(query, start_s, tz0) else { assert false; return () }
+            let ts = TimersState.new()
+            let id = TimersState.start_entry(mut ts, entry, start_s)
+            let orig_ends = ts.items[0].ends_s
+            // Pause and resume before it passes: target stays untouched.
+            timers_pause_toggle_local(mut ts, id, start_s + 60, tz0)
+            timers_pause_toggle_local(mut ts, id, start_s + 120, tz0)
+            assert ts.items[0].ends_s == orig_ends
+            // Pause again, then resume Saturday noon after 7:00 AM has passed.
+            timers_pause_toggle_local(mut ts, id, start_s + 180, tz0)
+            let resume_s = start_s + DT_DAY_S
+            let tz_r = dt_offset_at(ny, resume_s)
+            timers_pause_toggle_local(mut ts, id, resume_s, tz_r)
+            let due_s = ts.items[0].ends_s
+            let due_tz = dt_offset_at(ny, due_s)
+            assert timer_format_wall_clock(due_s, due_tz) == "7:00 AM"
+            let (_, _, d) = civil_from_days(dt_floor_div(due_s + due_tz, DT_DAY_S))
+            assert d == want_day
+            assert ts.items[0].due_tz_s is .Some(off) && off == due_tz
+        }
+        // Resuming Sunday 6:30 AM EST after fall-back still picks Sunday 7:00 AM EST (not Monday).
+        let tz_f = dt_offset_at(ny, fall_fri)
+        let .Some(fe) = timer_parse_entry_query_local("alarm tomorrow 7am", fall_fri, tz_f) else { assert false; return () }
+        let ts_f = TimersState.new()
+        let fid = TimersState.start_entry(mut ts_f, fe, fall_fri)
+        timers_pause_toggle_local(mut ts_f, fid, fall_fri + 60, tz_f)
+        let sun_0630_est = days_from_civil(2027, 11, 7) * DT_DAY_S + 11 * 3600 + 1800
+        timers_pause_toggle_local(mut ts_f, fid, sun_0630_est, dt_offset_at(ny, sun_0630_est))
+        assert ts_f.items[0].ends_s == sun_0630_est + 1800
+        // Resuming Sunday 7:30 AM EDT after spring-forward rolls to Monday 7:00 AM EDT.
+        let tz_s = dt_offset_at(ny, spring_fri)
+        let .Some(se) = timer_parse_entry_query_local("alarm tomorrow 7am", spring_fri, tz_s) else { assert false; return () }
+        let ts_s = TimersState.new()
+        let sid = TimersState.start_entry(mut ts_s, se, spring_fri)
+        timers_pause_toggle_local(mut ts_s, sid, spring_fri + 60, tz_s)
+        let sun_0730_edt = days_from_civil(2027, 3, 14) * DT_DAY_S + 11 * 3600 + 1800
+        let roll = timer_roll_scheduled_local(ts_s.items[0], sun_0730_edt, dt_offset_at(ny, sun_0730_edt))
+        let (acted, _) = timers_handle_enter_in(mut ts_s, "", sun_0730_edt, dt_offset_at(ny, sun_0730_edt), .None, roll, LocaleFormat {})
+        assert acted
+        assert ts_s.items[0].ends_s == days_from_civil(2027, 3, 15) * DT_DAY_S + 11 * 3600
+    }
+}
+
+test "reminders: trailing day-first and numeric dates win over a shorter trailing clock" {
+    let now = sw_test_now() // Mon 2027-03-15 10:00 UTC
+    let want_s = sw_test_local(2027, 4, 2, 17, 0, 0)
+    for q in [
+        "remind me to call mom 2 april at 5pm",
+        "remind me to call mom 2nd april at 5pm",
+        "remind me to call mom 02/04/2027 at 5pm",
+        "remind me to call mom 02.04.2027 at 5pm",
+        "remind me to call mom 02-04-2027 at 5pm",
+        "remind me to call mom april 2 at 5pm",
+        "remind me to call mom on 2 april at 5pm",
+        "remind me 2 april at 5pm to call mom",
+    ] {
+        let .Some(e) = timer_parse_entry_query(q, now, 0) else { assert false; return () }
+        assert e.ends_s == want_s && e.label == "call mom"
+    }
+    // Trailing number not followed by a month and version numbers stay in the label.
+    let .Some(ch) = timer_parse_entry_query("remind me to read chapter 4 at 5pm", now, 0) else { assert false; return () }
+    assert ch.ends_s == sw_test_local(2027, 3, 15, 17, 0, 0) && ch.label == "read chapter 4"
+    let .Some(ver) = timer_parse_entry_query("remind me to ship 2.1.3 at 5pm", now, 0) else { assert false; return () }
+    assert ver.ends_s == sw_test_local(2027, 3, 15, 17, 0, 0) && ver.label == "ship 2.1.3"
+    // Invalid trailing day-first or numeric dates fail closed instead of falling back to today.
+    assert timer_parse_entry_query("remind me to call mom 31 feb at 5pm", now, 0) is .None
+    assert timer_parse_entry_query("remind me to call mom 31/02/2027 at 5pm", now, 0) is .None
+    assert timer_parse_entry_query("remind me to call mom 31.02.2027 at 5pm", now, 0) is .None
+}

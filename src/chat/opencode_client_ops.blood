@@ -67,6 +67,8 @@ priv fn occ_handle_rest(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env:
         OcOpKind.SetSessionModel { sid, model } => {
             if ok {
                 occ_emit(mut s, mut out, 0, OcEvent.ModelSelected { sid: sid.clone(), model: model.clone() })
+            } else if !((ev.kind is HttpEventKind.Error) && ev.meta == "cancelled") {
+                occ_emit(mut s, mut out, 0, OcEvent.ModelSelectFailed { sid: sid.clone(), msg: occ_err_msg(ev, infl.disp, "Model switch failed") })
             }
         }
         OcOpKind.ListSessions { gen, fallback } => {
@@ -245,11 +247,11 @@ priv fn occ_handle_rest(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env:
                 occ_emit(mut s, mut out, 0, OcEvent.GenerateResult { seq, outcome: OcGenerateOutcome.Failed })
             }
         }
-        OcOpKind.Interrupt { sid, notify, label } => {
+        OcOpKind.Interrupt { sid, notify, label, from_stop } => {
             if notify {
                 if ok {
                     occ_stop_active_stream(mut s, sid)
-                    occ_emit(mut s, mut out, 0, OcEvent.Interrupted { sid: sid.clone(), label: label.clone() })
+                    occ_emit(mut s, mut out, 0, OcEvent.Interrupted { sid: sid.clone(), label: label.clone(), from_stop })
                 } else if !((ev.kind is HttpEventKind.Error) && ev.meta == "cancelled") {
                     occ_emit(mut s, mut out, 0, OcEvent.InterruptFailed { sid: sid.clone(), msg: occ_err_msg(ev, infl.disp, "Interrupt failed") })
                 }
@@ -503,12 +505,12 @@ priv fn oc_net_interrupt(mut s: OcNetState, sid: str, env: OcEnv) -> Vec<OcEffec
 }
 
 /// Interrupt a session on explicit user request, emitting `Interrupted` or `InterruptFailed` once the server answers.
-priv fn oc_net_interrupt_session(mut s: OcNetState, sid: str, label: str, env: OcEnv) -> Vec<OcEffect> {
+priv fn oc_net_interrupt_session(mut s: OcNetState, sid: str, label: str, from_stop: bool, env: OcEnv) -> Vec<OcEffect> {
     if !oc_sid_is_valid(sid) { return [] }
     let rsid = occ_resolve_sid(s, sid)
     if occ_is_uncreated_local(s, rsid) { return [] }
     let out: Vec<OcEffect> = []
-    let _ = occ_send(mut s, env, false, "POST", "/api/session/$rsid/interrupt?resume=false", "{}", 2500, 0, "application/json", OcOpKind.Interrupt { sid: rsid, notify: true, label: label.clone() }, mut out)
+    let _ = occ_send(mut s, env, false, "POST", "/api/session/$rsid/interrupt?resume=false", "{}", 2500, 0, "application/json", OcOpKind.Interrupt { sid: rsid, notify: true, label: label.clone(), from_stop }, mut out)
     out
 }
 
@@ -756,6 +758,9 @@ priv fn oc_net_drop_failed_send(mut s: OcNetState, op_id: u64) {
                 s.sse_dec.prompt_pending = false
                 s.sse_dec.await_fresh_turn = false
             }
+        }
+        OcOpKind.SetSessionModel { sid, .. } => {
+            occ_emit(mut s, mut dropped, 0, OcEvent.ModelSelectFailed { sid: sid.clone(), msg: "OpenCode request failed" })
         }
         OcOpKind.PermLookup { sid, .. } | OcOpKind.PermReply { sid, .. } => {
             occ_emit(mut s, mut dropped, 0, OcEvent.PermReplyFailed { sid: sid.clone(), msg: "OpenCode request failed" })

@@ -624,11 +624,24 @@ priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: V
         match ev {
             OcEvent.ServerStatus { status } => {
                 st.chat.server = status.clone()
-                if st.chat.picker.open {
-                    st.chat.picker.items = oc_build_model_choices(st.chat.server, st.chat.picker.query)
-                    if st.chat.picker.sel >= st.chat.picker.items.len() { st.chat.picker.sel = 0 }
-                }
+                chat_refresh_model_picker(mut st.chat)
                 app_refresh_ai_model_catalog(mut st)
+                status_changed = true
+            }
+            OcEvent.ModelSelected { sid, model } => {
+                if sid == ChatState.session_id(st.chat) && st.chat.pending_model_ref.len() > 0 && st.chat.pending_model_ref == model {
+                    let title = std.mem.take(mut st.chat.pending_model_title)
+                    st.chat.pending_model_ref = ""
+                    if title.len() > 0 { app_set_toast(mut st, "Model: $title", now_ns) }
+                    status_changed = true
+                }
+            }
+            OcEvent.ModelSelectFailed { sid, msg } => {
+                if sid == ChatState.session_id(st.chat) {
+                    st.chat.pending_model_ref = ""
+                    st.chat.pending_model_title = ""
+                }
+                app_set_toast(mut st, "Couldn't switch model: $msg", now_ns)
                 status_changed = true
             }
             OcEvent.Graduated { sid, title, dir_base } => {
@@ -648,17 +661,24 @@ priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: V
                 app_set_toast(mut st, "Couldn't reply to permission: $msg", now_ns)
                 status_changed = true
             }
-            OcEvent.Interrupted { sid, label } => {
-                app_finish_oc_interrupt(mut st, sid, label, now_ns)
+            OcEvent.Interrupted { sid, label, from_stop } => {
+                app_finish_oc_interrupt(mut st, sid, label, from_stop, now_ns)
                 action_sess_changed = true
                 status_changed = true
             }
             OcEvent.InterruptFailed { msg, .. } => {
+                st.chat.defer_stop_toast = false
                 app_set_toast(mut st, "Couldn't interrupt session: $msg", now_ns)
                 status_changed = true
             }
             OcEvent.SessionLifecycle { .. } => {
-                if app_ai_owns_wire(st) { let _ = ChatState.apply_event(mut st.chat, ev, now_ns) }
+                if app_ai_owns_wire(st) {
+                    let was_created = st.chat.session_created
+                    let _ = ChatState.apply_event(mut st.chat, ev, now_ns)
+                    if !was_created && st.chat.session_created {
+                        app_chat_flush_queued_model(mut st, host, now_ns)
+                    }
+                }
                 if st.live.ai.stash is .Some(sc) {
                     let next_sc = sc.clone()
                     if ChatState.apply_event(mut next_sc, ev, now_ns) { st.live.ai.stash = .Some(next_sc) }
@@ -678,7 +698,11 @@ priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: V
         if status_changed { st.dirty = true }
         return ()
     }
+    let was_created = st.chat.session_created
     let chat_changed = ChatState.apply_batch(mut st.chat, evs, now_ns)
+    if !was_created && st.chat.session_created {
+        app_chat_flush_queued_model(mut st, host, now_ns)
+    }
     let sess_changed = oc_sessions_apply_batch(mut st.live.oc_sessions, evs) || action_sess_changed
     if ChatState.is_adopted(st.chat) && !ChatState.is_live(st.chat) {
         if oc_sessions_status_for(st.live.oc_sessions, st.chat.adopted_sid) is .Some(sst) {

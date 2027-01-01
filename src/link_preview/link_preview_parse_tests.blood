@@ -454,3 +454,57 @@ test "GitHub commit cards keep only the subject line as title and place the rest
     assert crlf.title == "Tighten parser"
     assert crlf.body == "Second line Third line"
 }
+
+test "GitHub reserved top-level routes are not classified as repositories (#1894)" {
+    let reserved = [
+        "https://github.com/topics/switchblade-plugin",
+        "https://github.com/orgs/example/repositories",
+        "https://github.com/organizations/new",
+        "https://github.com/settings/tokens",
+        "https://github.com/marketplace/actions",
+        "https://github.com/sponsors/octocat",
+        "https://github.com/features/copilot",
+        "https://github.com/trending/rust",
+        "https://github.com/users/octocat/projects/1",
+        "https://github.com/Topics/cli",
+    ]
+    for url in reserved {
+        let m = link_parse_tier0(url)
+        assert m.card is LinkCardKind.Article
+        assert m.subtitle == "github.com"
+        assert link_row_tag(m) == ""
+        let (_, provider) = lp_classify_url(url)
+        assert provider is LpProvider.GenericOg
+    }
+
+    // Real repositories, PRs, issues, and commits keep their GitHub classifications.
+    let repo = link_parse_tier0("https://github.com/anomalyco/switchblade")
+    assert repo.card is LinkCardKind.GitHubRepo && repo.subtitle == "github.com · Repository"
+    assert lp_classify_url("https://github.com/anomalyco/switchblade").1 is LpProvider.GitHub
+    assert link_parse_tier0("https://github.com/anomalyco/switchblade/pull/42").card is LinkCardKind.GitHubPr
+    assert link_parse_tier0("https://github.com/anomalyco/switchblade/issues/7").card is LinkCardKind.GitHubIssue
+    assert link_parse_tier0("https://github.com/anomalyco/switchblade/commit/abcdef0").card is LinkCardKind.GitHubCommit
+}
+
+test "GitHub blob and tree titles percent-decode safely while keeping punctuation (#1895)" {
+    let file = link_parse_tier0("https://github.com/acme/app/blob/main/docs/User%20Guide.md")
+    assert file.title == "User Guide.md · acme/app"
+
+    let folder = link_parse_tier0("https://github.com/acme/app/tree/main/Caf%C3%A9")
+    assert folder.title == "Café · acme/app"
+
+    let punct = link_parse_tier0("https://github.com/acme/app/blob/main/my_file-v2+rc1.txt")
+    assert punct.title == "my_file-v2+rc1.txt · acme/app"
+
+    // Invalid UTF-8 and control characters (ASCII and C1) fall back to the raw segment.
+    let bad_utf8 = link_parse_tier0("https://github.com/acme/app/blob/main/bad%FFname.md")
+    assert bad_utf8.title == "bad%FFname.md · acme/app"
+    let ctrl_lf = link_parse_tier0("https://github.com/acme/app/blob/main/a%0Ab.md")
+    assert ctrl_lf.title == "a%0Ab.md · acme/app"
+    let ctrl_del = link_parse_tier0("https://github.com/acme/app/blob/main/a%7Fb.md")
+    assert ctrl_del.title == "a%7Fb.md · acme/app"
+    let ctrl_c1 = link_parse_tier0("https://github.com/acme/app/blob/main/a%C2%9Bb.md")
+    assert ctrl_c1.title == "a%C2%9Bb.md · acme/app"
+    let blank = link_parse_tier0("https://github.com/acme/app/blob/main/%20%20")
+    assert blank.title == "%20%20 · acme/app"
+}
