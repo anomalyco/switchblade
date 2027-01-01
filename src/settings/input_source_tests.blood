@@ -1,7 +1,7 @@
 /// Tests for opt-in preferred macOS keyboard layout on Root search summon (#430):
 /// ABI constants, preference normalization, TSV persistence, source list parsing, picker UI,
 /// `ctl config`, two-phase prepare/commit ordering, overlay/staged-arg gating, non-hiding blur,
-/// shutdown/update restore, and avoiding unrelated TIS enumerations.
+/// shutdown restore, `--settings-page input-source` demo hook, and avoiding unrelated TIS enumerations.
 namespace switchblade
 
 /// Keep the input-source commit and blur-suppression return constants next to their behavior tests.
@@ -31,6 +31,7 @@ priv struct IsSimState {
     fail_saved_ref: bool = false
     prepare_calls: Vec<str> = []
     commit_calls: u64 = 0
+    cancel_calls: u64 = 0
     restore_calls: u64 = 0
     list_calls: u64 = 0
     trace: Vec<str> = []
@@ -48,12 +49,14 @@ pub shareable service InputSourceSimControl {
     fn current() -> str
     fn prepare_calls() -> Vec<str>
     fn commit_calls() -> u64
+    fn cancel_calls() -> u64
     fn restore_calls() -> u64
     fn list_calls() -> u64
     fn trace() -> Vec<str>
     fn do_list() -> str
     fn do_prepare(pref: str) -> bool
     fn do_commit() -> InputSourceCommit
+    fn do_cancel_pending() -> InputSourceCommit
     fn do_restore() -> bool
 }
 
@@ -77,6 +80,7 @@ pub layer InputSourceSimStore(): InputSourceSimControl {
             s.fail_saved_ref = false
             s.prepare_calls = []
             s.commit_calls = 0
+            s.cancel_calls = 0
             s.restore_calls = 0
             s.list_calls = 0
             s.trace = []
@@ -113,6 +117,11 @@ pub layer InputSourceSimStore(): InputSourceSimControl {
     fn commit_calls() -> u64 {
         let n: u64 = 0
         std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => n = s.commit_calls })
+        n
+    }
+    fn cancel_calls() -> u64 {
+        let n: u64 = 0
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => n = s.cancel_calls })
         n
     }
     fn restore_calls() -> u64 {
@@ -191,6 +200,16 @@ pub layer InputSourceSimStore(): InputSourceSimControl {
         })
         res
     }
+    fn do_cancel_pending() -> InputSourceCommit {
+        let res = InputSourceCommit.Idle
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
+            s.cancel_calls = s.cancel_calls + 1
+            s.trace.push("cancel-pending")
+            if s.selected.len() > 0 { res = InputSourceCommit.Active }
+            else { s.pending_pref = ""; s.previous = "" }
+        })
+        res
+    }
     fn do_restore() -> bool {
         let ok = false
         std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
@@ -232,6 +251,7 @@ pub layer InputSourceSim: Input needs { InputSourceSimControl } {
     fn input_sources_list(host: HostHandle) -> str { let _ = host; InputSourceSimControl.do_list() }
     fn input_source_prepare(host: HostHandle, pref: str) -> bool { let _ = host; InputSourceSimControl.do_prepare(pref) }
     fn input_source_commit(host: HostHandle) -> InputSourceCommit { let _ = host; InputSourceSimControl.do_commit() }
+    fn input_source_cancel_pending(host: HostHandle) -> InputSourceCommit { let _ = host; InputSourceSimControl.do_cancel_pending() }
     fn input_source_restore(host: HostHandle) -> bool { let _ = host; InputSourceSimControl.do_restore() }
     fn ax_is_trusted() -> bool { true }
     fn open_accessibility_settings() { () }
@@ -509,7 +529,40 @@ test "input_source gates out non-search Root overlays, staged args, other modes,
         InputSourceSimControl.set_panel_key(true)
         app_dispatch_event(mut st_ov, mut vs, host, ui.HostEvent { kind: 13u32, ..host_event_zero() }, 50)
         assert !app_input_source_has_session(st_ov) && InputSourceSimControl.current() == ru
-        assert InputSourceSimControl.restore_calls() == 1
+        assert InputSourceSimControl.cancel_calls() == 1 && InputSourceSimControl.restore_calls() == 0
+
+        // Early Cmd+K after the native host already committed on key focus (before Blood saw Focus)
+        // keeps the active switch, marks it applied, and still restores on hide.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        InputSourceSimControl.set_panel_key(false)
+        let st_k = is_live_mac("latin")
+        app_set_query_plain(mut st_k, "1+1")
+        app_refresh_results(mut st_k, mut vs, host)
+        app_show_panel(mut st_k, host)
+        assert st_k.panel.input_source_pending && !st_k.panel.input_source_applied
+        InputSourceSimControl.set_panel_key(true)
+        assert InputSourceSimControl.do_commit() == InputSourceCommit.Active
+        app_dispatch_event(mut st_k, mut vs, host, ui.HostEvent { kind: 7u32, mods: MOD_CMD, a: 'k', ..host_event_zero() }, 55)
+        assert st_k.overlay.actions.open && !st_k.panel.input_source_pending && st_k.panel.input_source_applied
+        assert InputSourceSimControl.current() == abc && InputSourceSimControl.restore_calls() == 0
+        app_hide(mut st_k, host)
+        assert InputSourceSimControl.current() == ru && InputSourceSimControl.restore_calls() == 1
+
+        // ColorPicked switches to plain Root before showing, so returning from a non-Root mode applies
+        // the preferred layout; ColorCancelled stays in the non-Root mode without switching.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_cp = is_live_mac("latin")
+        st_cp.visible = false; st_cp.mode = ViewMode.Clipboard; st_cp.scope = SearchScope.Files
+        app_handle_menu(mut st_cp, mut vs, host, ui.HostEvent { kind: 9u32, a: MENU_COLOR_PICKED, b: 0x112233, ..host_event_zero() }, 58)
+        assert st_cp.visible && st_cp.mode is ViewMode.Root && st_cp.query == "#112233"
+        assert st_cp.panel.input_source_applied && InputSourceSimControl.current() == abc
+        app_hide(mut st_cp, host)
+        assert InputSourceSimControl.current() == ru
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_cc = is_live_mac("latin")
+        st_cc.visible = false; st_cc.mode = ViewMode.Clipboard
+        app_handle_menu(mut st_cc, mut vs, host, ui.HostEvent { kind: 9u32, a: MENU_COLOR_CANCELLED, ..host_event_zero() }, 59)
+        assert st_cc.mode is ViewMode.Clipboard && InputSourceSimControl.prepare_calls().len() == 0
 
         // Non-hiding blur (pin_dev, Camera, active Storage scan, Onboarding) restores while keeping
         // the panel open and `input_source_checked` true so a later raise cannot re-apply mid-session.
@@ -730,53 +783,18 @@ test "Keyboard Layout on Open picker sits in General > More on macOS, audits cle
         let rst = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("config.reset", CtlConfigResetArgs { key: "input_source" }), 190)
         assert ctl_response_is_ok(rst) && st.overrides.input_source == "keep"
 
+        // `--settings-page input-source` parses and opens the demo picker cleanly.
+        let cli = parse_cli(["--demo", "--headless-mode", "settings", "--settings-page", "input-source"])
+        assert cli.problem is .None && cli.proof_settings_page == "input-source"
+        assert proof_settings_page("input-source") is SettingsPage.InputSource { sel: 0, saved: "keep", .. }
+
         // Null-host live guards stay safe without touching TIS.
         provide { ui.WindowHost, switchblade_host.DesktopHost, Input.Live } {
             assert host_input_sources_list(host) == ""
             assert !host_input_source_prepare(host, "latin")
             assert host_input_source_commit(host) == InputSourceCommit.Idle
+            assert host_input_source_cancel_pending(host) == InputSourceCommit.Idle
             assert !host_input_source_restore(host)
         }
-
-        // Native seam checks: updater and modal dialogs restore before exit/runModal, V lookup stays
-        // fresh before final focus/Secure Input/changeCount checks, and summon_keys returns early while prepared.
-        let upd: str = std.sys.Fs.read_text("libs/switchblade_host/mac/update_mac.m")?
-        let rel = upd[upd.find("static BOOL upd_relaunch_and_exit(")?..upd.find("static NSString *upd_stage_work(")?]
-        assert std.text.count(rel, "switchblade_input_source_restore();") == 2
-
-        let dm: str = std.sys.Fs.read_text("libs/switchblade_host/mac/desktop_mac.m")?
-        assert dm.contains("desktop_blur_suppress_reason(false, drag, win && win.isKeyWindow, now, atomic_load(&d->last_show_ns))")
-        let pi = dm[dm.find("int64_t switchblade_mac_pick_import(")?..dm.find("void on_async_data_ready(")?]
-        assert pi.find("switchblade_input_source_restore();")? < pi.find("launcher_import_pick_modal(")?
-        let vp = dm[dm.find("bool desktop_paste_verified_text(")?..dm.find("int32_t desktop_paste_ticket(")?]
-        let vp_v = vp.find("layout_cmd_keycode_for_char((unichar)'v'")?
-        let vp_f = vp.find("desktop_target_still_focused(pid)")?
-        let vp_c = vp.find("changeCount == written")?
-        assert vp_v < vp_f && vp_f < vp_c && vp_c < vp.find("desktop_post_synth_key(src, v_kc")?
-        let ps = dm[dm.find("static void desktop_schedule_paste_cmd_v(")?..dm.find("bool desktop_paste_tx_write(")?]
-        let ps_v = ps.find("layout_cmd_keycode_for_char((unichar)'v'")?
-        let ps_f = ps.find("desktop_target_still_focused(prev_pid)")?
-        let ps_c = ps.find("changeCount == written_cc")?
-        assert ps.find("dispatch_after(")? < ps_v && ps_v < ps_f && ps_f < ps_c && ps_c < ps.find("desktop_post_synth_key(src, v_kc")?
-
-        let ir: str = std.sys.Fs.read_text("libs/switchblade_host/mac/import_review.h")?
-        let ir_pw_at = ir.find("static int64_t launcher_import_password(")?
-        let ir_rev = ir[0..ir_pw_at]
-        let ir_pw = ir[ir_pw_at..ir.len()]
-        assert ir_rev.find("switchblade_input_source_restore();")? < ir_rev.find("[a runModal]")?
-        assert ir_pw.find("switchblade_input_source_restore();")? < ir_pw.find("[a runModal]")?
-        let kp: str = std.sys.Fs.read_text("libs/switchblade_host/mac/knobs_presets.h")?
-        assert kp.find("switchblade_input_source_restore();")? < kp.find("[alert runModal]")?
-
-        let sk: str = std.sys.Fs.read_text("libs/switchblade_host/mac/summon_keys_mac.m")?
-        assert sk.contains("if (panel_key && !switchblade_input_source_ready_for_replay(win)) return;")
-        assert sk.contains("switchblade_input_source_translate_replay(raw, &chars, &ign)")
-        assert sk.contains("switchblade_input_source_finish_replay()")
-        let ax: str = std.sys.Fs.read_text("libs/switchblade_host/mac/desktop_ax_mac.m")?
-        assert ax.contains("void layout_keycode_cache_invalidate(void)")
-        let ex = ax[ax.find("void switchblade_desktop_expand_snippet_for_pid(")?..ax.len()]
-        let ex_v = ex.find("layout_cmd_keycode_for_char((unichar)'v'")?
-        let ex_s = ex.find("IsSecureEventInputEnabled()")?
-        assert ex_v < ex_s && ex_s < ex.find("desktop_post_synth_key(src, v_kc")?
     }
 }

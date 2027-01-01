@@ -70,6 +70,11 @@ uint64_t switchblade_mac_input_source_commit(uint64_t host) {
     return 0u;
 }
 
+uint64_t switchblade_mac_input_source_cancel_pending(uint64_t host) {
+    (void)host;
+    return 0u;
+}
+
 uint64_t switchblade_mac_input_source_restore(uint64_t host) {
     (void)host;
     return 0u;

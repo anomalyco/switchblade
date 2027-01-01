@@ -271,6 +271,11 @@ priv fn host_input_source_commit(host: HostHandle) -> InputSourceCommit needs { 
     Input.input_source_commit(host)
 }
 
+/// Cancel a still-pending macOS input-source switch without reverting an already-active one.
+priv fn host_input_source_cancel_pending(host: HostHandle) -> InputSourceCommit needs { Input } {
+    Input.input_source_cancel_pending(host)
+}
+
 /// Restore the pre-summon macOS keyboard input source if the applied source is still active.
 priv fn host_input_source_restore(host: HostHandle) -> bool needs { Input } {
     Input.input_source_restore(host)

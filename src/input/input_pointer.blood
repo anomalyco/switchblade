@@ -665,7 +665,6 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
             let col = color_from_rgba(r, g, b, 255)
             let copied = host_write_clipboard(host, col.hex)
             st.visible = true
-            app_show_panel(mut st, host)
             app_ai_dismiss_result(mut st, host, AiRunEnd.Dismissed)
             app_clear_root_back(mut st)
             st.mode = ViewMode.Root
@@ -675,6 +674,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
             LauncherViewState.snap_selection(mut vs)
             app_refresh_results(mut st, mut vs, host)
             app_set_toast(mut st, if copied { "Picked & copied ${col.hex}" } else { "Couldn’t copy to clipboard" }, now_ns)
+            app_show_panel(mut st, host)
         }
         HostMenuEvent.ColorCancelled => {
             st.visible = true

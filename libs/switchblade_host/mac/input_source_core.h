@@ -32,6 +32,8 @@ typedef enum {
 
 typedef struct {
     SbInputSourcePhase phase;
+    int32_t origin_pid;
+    bool displaced;
     char pending_pref[SB_INPUT_SOURCE_ID_MAX];
     char previous[SB_INPUT_SOURCE_ID_MAX];
     char selected[SB_INPUT_SOURCE_ID_MAX];
@@ -81,6 +83,8 @@ static inline bool sb_input_source_pref_is_latin(const char *pref) {
 static inline void sb_input_source_reset(SbInputSourceSession *s) {
     if (!s) return;
     s->phase = SB_IS_IDLE;
+    s->origin_pid = 0;
+    s->displaced = false;
     s->pending_pref[0] = '\0';
     s->previous[0] = '\0';
     s->selected[0] = '\0';
@@ -90,12 +94,14 @@ static inline bool sb_input_source_is_pending(const SbInputSourceSession *s) {
     return s && (s->phase == SB_IS_PREPARED || s->phase == SB_IS_AWAITING_KEY);
 }
 
-// Capture the pre-show input source before the panel is shown (before macOS can apply a
-// per-document input source on activation). Never clobbers a pending or active session.
+// Capture the pre-show input source and owning external app PID before the panel is shown (before
+// macOS can apply a per-document input source on activation). Never clobbers a pending or active
+// session.
 static inline bool sb_input_source_prepare(
     SbInputSourceSession *s,
     const char *pref,
-    const char *current_id
+    const char *current_id,
+    int32_t origin_pid
 ) {
     if (!s || s->phase != SB_IS_IDLE) return false;
     if (sb_input_source_pref_is_keep(pref) || !current_id) return false;
@@ -106,8 +112,54 @@ static inline bool sb_input_source_prepare(
         sb_input_source_reset(s);
         return false;
     }
+    s->origin_pid = origin_pid > 0 ? origin_pid : 0;
+    s->displaced = false;
     s->selected[0] = '\0';
     s->phase = SB_IS_PREPARED;
+    return true;
+}
+
+// Record that an external app activated while a session is open. Once another app displaces
+// `origin_pid`, restoring `previous` is suppressed so app A's layout is never written into app B.
+static inline void sb_input_source_on_external_app(
+    SbInputSourceSession *s,
+    int32_t pid,
+    int32_t self_pid
+) {
+    if (!s || s->phase == SB_IS_IDLE || pid <= 0) return;
+    if (self_pid > 0 && pid == self_pid) return;
+    if (pid != s->origin_pid) s->displaced = true;
+}
+
+// True when `front_pid` still matches the app that owned `previous` (or Switchblade itself before
+// any other external app activated). Negative `front_pid` represents a disallowed target such as
+// loginwindow; 0 represents an unreadable/absent frontmost app.
+static inline bool sb_input_source_can_restore_to(
+    const SbInputSourceSession *s,
+    int32_t front_pid,
+    int32_t self_pid
+) {
+    if (!s || s->displaced || front_pid < 0) return false;
+    if (self_pid > 0 && front_pid == self_pid) return true;
+    if (s->origin_pid <= 0) return front_pid == 0;
+    return front_pid == s->origin_pid;
+}
+
+// Cancel a pending (PREPARED or AWAITING_KEY) session without disturbing an already-ACTIVE one.
+// Returns true when a pending session was cancelled; sets `*out_still_active` when the session had
+// already committed to SB_IS_ACTIVE.
+static inline bool sb_input_source_cancel_pending(
+    SbInputSourceSession *s,
+    bool *out_still_active
+) {
+    if (out_still_active) *out_still_active = false;
+    if (!s) return false;
+    if (s->phase == SB_IS_ACTIVE) {
+        if (out_still_active) *out_still_active = true;
+        return false;
+    }
+    if (!sb_input_source_is_pending(s)) return false;
+    sb_input_source_reset(s);
     return true;
 }
 
@@ -191,10 +243,13 @@ static inline bool sb_input_source_finish_commit(
 
 // Consume a pending or active session on dismissal, non-hiding blur, or shutdown. Cancels pending
 // sessions without restoring. For active sessions, returns true and writes `previous` into `out_id`
-// only when `selected` is still active so manual changes (or unreadable current) are preserved.
+// only when `selected` is still active and focus has not moved to a different external app, so
+// manual changes, unreadable state, and app B's layout after click-away are preserved.
 static inline bool sb_input_source_take_restore(
     SbInputSourceSession *s,
     const char *current_id,
+    int32_t front_pid,
+    int32_t self_pid,
     char out_id[SB_INPUT_SOURCE_ID_MAX]
 ) {
     if (out_id) out_id[0] = '\0';
@@ -203,7 +258,8 @@ static inline bool sb_input_source_take_restore(
         sb_input_source_reset(s);
         return false;
     }
-    bool restore = current_id && current_id[0] != '\0'
+    bool restore = sb_input_source_can_restore_to(s, front_pid, self_pid)
+        && current_id && current_id[0] != '\0'
         && strcmp(current_id, s->selected) == 0
         && s->previous[0] != '\0'
         && strcmp(s->previous, s->selected) != 0;
