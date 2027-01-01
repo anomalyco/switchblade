@@ -192,6 +192,44 @@ test "whats_new_build_markdown formats dates, skips other-OS-only entries, and r
     }
 }
 
+test "whats_new_build_doc renders distinct version and date headers only for multi-release views" {
+    provide { TextMeasure.Proportional } {
+        let releases: Vec<WhatsNewRelease> = [
+            WhatsNewRelease { version: "0.2.1", date: "2027-01-01", body: "## New\n\n- First change." },
+            WhatsNewRelease { version: "0.2.0", date: "2026-12-05", body: "## Fixed\n\n- Second change." },
+        ]
+        let doc = whats_new_build_doc(releases, true, "0.2.1", "0.2.1", Platform.MacOS, "What's New", whats_new_pane_rect().w)
+        let saw_ver = false
+        let saw_date = false
+        let saw_latest = false
+        let saw_glued = false
+        for it in doc.body {
+            if it is .Text { text, style, align, .. } {
+                if text == "v0.2.1" && style.size == TYPE_SEARCH && style.weight == 2 && style.ink is Ink.Title && align == 0 {
+                    saw_ver = true
+                }
+                if text == "Jan 1, 2027" && style.size == TYPE_UI && style.weight == WEIGHT_TABULAR && style.ink is Ink.Faint && align == 2 {
+                    saw_date = true
+                }
+                if text == "Latest" { saw_latest = true }
+                if std.text.contains(text, "v0.2.1 ·") { saw_glued = true }
+            }
+        }
+        assert saw_ver && saw_date && saw_latest && !saw_glued
+
+        // Single-release view relies on the overlay top bar and omits the duplicate release header.
+        let one: Vec<WhatsNewRelease> = [
+            WhatsNewRelease { version: "0.2.1", date: "2027-01-01", body: "## New\n\n- First change." },
+        ]
+        let single_doc = whats_new_build_doc(one, true, "0.2.1", "0.2.1", Platform.MacOS, "What's New in 0.2.1", whats_new_pane_rect().w)
+        for it in single_doc.body {
+            if it is .Text { text, .. } {
+                assert text != "v0.2.1" && text != "Latest"
+            }
+        }
+    }
+}
+
 test "whats_new persistence: demo never writes, fresh install stays quiet, upgrade shows once until dismissed or opened" {
     provide { std.sys.Host, AppTest } {
         provide { switchblade_host.DesktopHost, Store.Live } {

@@ -231,16 +231,17 @@ priv fn wn_platform_name(platform: Platform) -> str {
     }
 }
 
-/// Assemble the Markdown document displayed in the What's New overlay.
-/// Uses `summary` only when an entry has no original body; entries whose entire body targets
-/// other platforms are skipped so no other-OS summary or dangling heading/divider is shown.
-priv fn whats_new_build_markdown(entries: Vec<ChangelogEntry>, from_ver: str, current: str, platform: Platform) -> str {
-    let chosen = whats_new_select_entries(entries, from_ver, current)
-    if chosen.len() == 0 {
-        return "No offline release notes are included for $current.\n\nPress Return to view release notes on GitHub."
-    }
-    let kept_entries: Vec<ChangelogEntry> = []
-    let kept_bodies: Vec<str> = []
+/// One platform-filtered release ready for display in What's New.
+priv struct WhatsNewRelease {
+    priv version: str
+    priv date: str
+    priv body: str
+}
+
+/// Filter selected entries for `platform`. Uses `summary` only when an entry has no original body;
+/// entries whose entire body targets other platforms are omitted.
+priv fn whats_new_filter_releases(chosen: Vec<ChangelogEntry>, platform: Platform) -> Vec<WhatsNewRelease> {
+    let out: Vec<WhatsNewRelease> = []
     for e in chosen {
         let body = if std.text.trim(e.body).len() == 0 {
             std.text.trim(e.summary)
@@ -248,28 +249,48 @@ priv fn whats_new_build_markdown(entries: Vec<ChangelogEntry>, from_ver: str, cu
             whats_new_filter_platform_body(e.body, platform)
         }
         if body.len() > 0 {
-            kept_entries.push(e.clone())
-            kept_bodies.push(body)
+            out.push(WhatsNewRelease {
+                version: e.version.clone(),
+                date: e.date.clone(),
+                body,
+            })
         }
     }
-    if kept_entries.len() == 0 {
-        let name = wn_platform_name(platform)
-        return "No changes for $name in $current.\n\nPress Return to view full release notes on GitHub."
+    out
+}
+
+/// Fallback message when What's New has no release notes to show for `platform`.
+priv fn whats_new_empty_message(had_chosen: bool, current: str, platform: Platform) -> str {
+    if !had_chosen {
+        return "No offline release notes are included for $current.\n\nPress Return to view release notes on GitHub."
     }
-    let multi = kept_entries.len() > 1
+    let name = wn_platform_name(platform)
+    "No changes for $name in $current.\n\nPress Return to view full release notes on GitHub."
+}
+
+/// Assemble a plain Markdown document for the selected What's New releases.
+/// Uses `summary` only when an entry has no original body; entries whose entire body targets
+/// other platforms are skipped so no other-OS summary or dangling heading/divider is shown.
+priv fn whats_new_build_markdown(entries: Vec<ChangelogEntry>, from_ver: str, current: str, platform: Platform) -> str {
+    let chosen = whats_new_select_entries(entries, from_ver, current)
+    let kept = whats_new_filter_releases(chosen, platform)
+    if kept.len() == 0 {
+        return whats_new_empty_message(chosen.len() > 0, current, platform)
+    }
+    let multi = kept.len() > 1
     let out = std.bytes.Bytes.with_capacity(8192)
-    for i: u64 in 0..kept_entries.len() {
-        let e = kept_entries[i]
+    for i: u64 in 0..kept.len() {
+        let r = kept[i]
         if i > 0 { out.push_str("\n\n---\n\n") }
         if multi {
-            out.push_str("# v${e.version}")
-            if e.date.len() > 0 {
-                let date = whats_new_format_date(e.date)
+            out.push_str("# v${r.version}")
+            if r.date.len() > 0 {
+                let date = whats_new_format_date(r.date)
                 out.push_str(" · $date")
             }
             out.push_str("\n\n")
         }
-        out.push_str(kept_bodies[i])
+        out.push_str(r.body)
     }
     std.text.trim(bytes_into_str(out))
 }
