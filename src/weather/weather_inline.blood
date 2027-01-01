@@ -190,7 +190,7 @@ priv fn wx_inline_token_rejected(raw_tok: str) -> bool {
         if !wx_inline_dotted_token_ok(tok) { return true }
         return false
     }
-    let low = std.text.ascii_lower_str(tok)
+    let low = std.text.ascii_lower_str(tok.clone())
     if low == "localhost" { return true }
     // Common secret/token prefixes that may fall below `clip_contains_secret`'s length/entropy bar.
     if low.starts_with("sk-") || low.starts_with("pk-") || low.starts_with("rk-")
