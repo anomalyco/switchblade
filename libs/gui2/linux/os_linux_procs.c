@@ -4,9 +4,9 @@
 #include "os_linux_internal.h"
 #include "os_linux_desktop.h"
 #include "os_linux_procs.h"
+#include "os_linux_procs_cache.h"
 
 #define OS_LIN_MAX_RUNNING_PROCS 512u
-#define OS_LIN_COMM_MAX          15u   // Linux TASK_COMM_LEN - 1
 #define OS_LIN_CMDLINE_MAX       4096u
 
 static const char *path_base(const char *p) {
@@ -527,37 +527,18 @@ size_t os_lin_collect_running_procs(const char *proc_root, uid_t uid, pid_t self
     return n;
 }
 
-bool os_lin_any_proc_matches_target(const OsLinProcName *procs, size_t nprocs, const OsLinAppTarget *t) {
-    if (!procs || nprocs == 0 || !t || t->is_self) return false;
-    if (t->kind == OS_LIN_TARGET_NONE && !t->wm_class[0]) return false;
-    for (size_t i = 0; i < nprocs; i++) {
-        if (os_lin_proc_matches_app(&procs[i], t)) return true;
-    }
-    return false;
+static OsLinDesktopCache g_desktop_cache = OS_LIN_DESKTOP_CACHE_INIT;
+
+void os_lin_desktop_cache_stats(uint64_t *hits, uint64_t *misses, size_t *entries) {
+    pthread_mutex_lock(&g_desktop_cache.mu);
+    if (hits) *hits = g_desktop_cache.hits;
+    if (misses) *misses = g_desktop_cache.misses;
+    if (entries) *entries = g_desktop_cache.count;
+    pthread_mutex_unlock(&g_desktop_cache.mu);
 }
 
-static bool read_desktop_target(const char *path, OsLinAppTarget *out, bool skip_hidden) {
-    memset(out, 0, sizeof(*out));
-    FILE *f = fopen(path, "r");
-    if (!f) return false;
-    char line[1024], exec_line[1024] = { 0 }, wm_class[128] = { 0 };
-    bool in_entry = false, nodisp = false, bad_type = false;
-    while (fgets(line, sizeof(line), f)) {
-        size_t ll = strlen(line);
-        while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
-        if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
-        if (!in_entry) continue;
-        const char *key = NULL, *val = NULL;
-        if (!gui2_linux_desktop_split_kv(line, &key, &val)) continue;
-        if (strcmp(key, "Exec") == 0 && !exec_line[0]) snprintf(exec_line, sizeof(exec_line), "%s", val);
-        else if (strcmp(key, "StartupWMClass") == 0 && !wm_class[0]) snprintf(wm_class, sizeof(wm_class), "%s", val);
-        else if (skip_hidden && strcmp(key, "Type") == 0 && strcmp(val, "Application") != 0) bad_type = true;
-        else if (skip_hidden && (strcmp(key, "NoDisplay") == 0 || strcmp(key, "Hidden") == 0) && strcmp(val, "true") == 0) nodisp = true;
-    }
-    fclose(f);
-    if (skip_hidden && (nodisp || bad_type || !exec_line[0])) return false;
-    os_lin_parse_exec_target(exec_line, wm_class, out);
-    return !out->is_self && (out->kind != OS_LIN_TARGET_NONE || out->wm_class[0] != 0);
+bool os_lin_any_proc_matches_target(const OsLinProcName *procs, size_t nprocs, const OsLinAppTarget *t) {
+    return os_lin_any_proc_matches_target_fast(procs, nprocs, t);
 }
 
 static void sanitize_tsv_inplace(char *s) {
@@ -567,17 +548,18 @@ static void sanitize_tsv_inplace(char *s) {
 }
 
 typedef struct {
-    const OsLinProcName *procs;
-    size_t               nprocs;
-    OsLinDesktopIdSet    seen_ids;
-    uint8_t             *buf;
-    size_t               cap;
-    size_t               off;
+    const OsLinProcName  *procs;
+    size_t                nprocs;
+    const OsLinProcIndex *pidx;
+    const struct timespec *now;
+    OsLinDesktopIdSet     seen_ids;
+    uint8_t              *buf;
+    size_t                cap;
+    size_t                off;
 } RunningAppsCtx;
 
 static bool running_app_visit(const char *full, const char *file_id, size_t file_id_len,
                               const struct stat *st, void *ud) {
-    (void)st;
     RunningAppsCtx *c = (RunningAppsCtx *)ud;
     uint64_t id_hash = os_lin_fnv1a_bytes((const uint8_t *)file_id, file_id_len);
     OsLinDesktopIdStatus id_st = os_lin_desktop_id_set_add(&c->seen_ids, id_hash);
@@ -585,8 +567,11 @@ static bool running_app_visit(const char *full, const char *file_id, size_t file
     if (id_st == OS_LIN_DESKTOP_ID_FULL) return false;
 
     OsLinAppTarget tgt;
-    if (!read_desktop_target(full, &tgt, true)) return true;
-    if (!os_lin_any_proc_matches_target(c->procs, c->nprocs, &tgt)) return true;
+    OsLinLauncherAlias alias = OS_LIN_ALIAS_NONE;
+    if (!os_lin_read_desktop_target_cached(&g_desktop_cache, full, st, c->now, &tgt, &alias)) return true;
+    bool matched = c->pidx ? os_lin_proc_index_matches(c->pidx, &tgt, alias)
+                           : os_lin_any_proc_matches_target(c->procs, c->nprocs, &tgt);
+    if (!matched) return true;
 
     char desktop_id[256];
     size_t dl = file_id_len - 8u;
@@ -615,14 +600,19 @@ uint64_t os_lin_running_apps_from(const char *proc_root, const Gui2LinuxAppDir *
     size_t nprocs = os_lin_collect_running_procs(proc_root, uid, self_pid, procs, OS_LIN_MAX_RUNNING_PROCS);
     if (nprocs == 0) { free(procs); return 0; }
 
+    OsLinProcIndex *pidx = (OsLinProcIndex *)malloc(sizeof(OsLinProcIndex));
+    if (pidx && !os_lin_proc_index_init(pidx, procs, nprocs)) { free(pidx); pidx = NULL; }
+    struct timespec now_ts;
+    const struct timespec *now = (clock_gettime(CLOCK_REALTIME, &now_ts) == 0) ? &now_ts : NULL;
     RunningAppsCtx ctx = {
-        .procs = procs, .nprocs = nprocs,
+        .procs = procs, .nprocs = nprocs, .pidx = pidx, .now = now,
         .buf = buf, .cap = (size_t)cap,
     };
     for (int di = 0; di < ndirs; di++) {
         if (!os_lin_walk_desktop_dir(dirs[di].dir, running_app_visit, &ctx)) break;
     }
     os_lin_desktop_id_set_free(&ctx.seen_ids);
+    free(pidx);
     free(procs);
     return (uint64_t)ctx.off;
 }
@@ -702,7 +692,7 @@ int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, 
     OsLinAppTarget tgt;
     size_t slen = strlen(spec);
     if (slen > 8u && strcmp(spec + slen - 8u, ".desktop") == 0) {
-        if (!read_desktop_target(spec, &tgt, false)) return 0;
+        if (!os_lin_read_desktop_target_file(spec, &tgt, false, NULL, NULL)) return 0;
     } else {
         os_lin_parse_exec_target(spec, NULL, &tgt);
         if (tgt.is_self || tgt.kind == OS_LIN_TARGET_NONE) return 0;
