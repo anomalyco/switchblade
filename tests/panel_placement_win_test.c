@@ -467,31 +467,62 @@ static void test_lifecycle_hooks_reset_and_reentrancy(const wchar_t *root, const
         assert(!g_drag.active && g_guide_x.hwnd == NULL && g_guide_y.hwnd == NULL);
     }
 
-    // WH_GETMESSAGE hook: ignores non-HC_ACTION, PM_NOREMOVE peeks, non-Escape, and our
-    // injected dismiss Escape; cancels on HC_ACTION + PM_REMOVE + VK_ESCAPE and destroys both guides.
+    // WH_GETMESSAGE hook: ignores non-HC_ACTION, PM_NOREMOVE peeks, non-Escape, and untagged
+    // key-up; matches (wp & PM_REMOVE) != 0 (including PM_REMOVE | PM_NOYIELD); neutralizes
+    // injected dismiss Escape (down/up, sys/non-sys) to WM_NULL without cancelling; and
+    // cancels on real Escape key-down, unhooking and destroying both guides.
     {
         HWND gx = NULL, gy = NULL;
         seed_hidden_guides(&gx, &gy);
         g_drag = sb_win_drag_begin((SbWinRect){ 345, 422, 1095, 478 }, (SbWinPoint){ 500, 440 }, 1.0);
-        MSG esc = { 0 };
-        esc.hwnd = g_panel_hwnd;
-        esc.message = WM_KEYDOWN;
-        esc.wParam = VK_ESCAPE;
+        panel_drag_install_hook();
+        assert(g_last_hook_id == WH_GETMESSAGE && g_drag_msg_hook != NULL);
+
+        MSG esc = { .hwnd = g_panel_hwnd, .message = WM_KEYDOWN, .wParam = VK_ESCAPE, .lParam = 1 };
         g_fake_extra_info = 0;
-        (void)panel_drag_get_msg_hook(-1, PM_REMOVE, (LPARAM)&esc);
-        assert(!g_drag.cancelled);
-        (void)panel_drag_get_msg_hook(HC_ACTION, PM_NOREMOVE, (LPARAM)&esc);
-        assert(!g_drag.cancelled);
-        g_fake_extra_info = (LPARAM)SB_PANEL_ESC_INJECT_TAG;
-        (void)panel_drag_get_msg_hook(HC_ACTION, PM_REMOVE, (LPARAM)&esc);
-        assert(!g_drag.cancelled);
-        g_fake_extra_info = 0;
+        (void)panel_drag_get_msg_hook(-1, PM_REMOVE | PM_NOYIELD, (LPARAM)&esc);
+        assert(!g_drag.cancelled && esc.message == WM_KEYDOWN);
+        (void)panel_drag_get_msg_hook(HC_ACTION, PM_NOREMOVE | PM_NOYIELD, (LPARAM)&esc);
+        assert(!g_drag.cancelled && esc.message == WM_KEYDOWN);
         esc.wParam = 'A';
-        (void)panel_drag_get_msg_hook(HC_ACTION, PM_REMOVE, (LPARAM)&esc);
-        assert(!g_drag.cancelled);
+        (void)panel_drag_get_msg_hook(HC_ACTION, PM_REMOVE | PM_NOYIELD, (LPARAM)&esc);
+        assert(!g_drag.cancelled && esc.message == WM_KEYDOWN);
+        esc.message = WM_KEYUP;
         esc.wParam = VK_ESCAPE;
-        (void)panel_drag_get_msg_hook(HC_ACTION, PM_REMOVE, (LPARAM)&esc);
-        assert(g_drag.cancelled);
+        (void)panel_drag_get_msg_hook(HC_ACTION, PM_REMOVE | PM_NOYIELD, (LPARAM)&esc);
+        assert(!g_drag.cancelled && esc.message == WM_KEYUP);
+
+        const UINT esc_msgs[] = { WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP };
+        g_fake_extra_info = (LPARAM)SB_PANEL_ESC_INJECT_TAG;
+        for (size_t i = 0u; i < sizeof(esc_msgs) / sizeof(esc_msgs[0]); i++) {
+            MSG tagged = { .hwnd = g_panel_hwnd, .message = esc_msgs[i], .wParam = VK_ESCAPE, .lParam = 1 };
+            (void)panel_drag_get_msg_hook(HC_ACTION, PM_REMOVE | PM_NOYIELD, (LPARAM)&tagged);
+            assert(!g_drag.cancelled && g_drag_msg_hook != NULL);
+            assert(tagged.message == WM_NULL && tagged.wParam == 0 && tagged.lParam == 0);
+        }
+
+        // Exercise the installed hook via PostMessageW/PeekMessageW:
+        // tagged injected Escape stays intact on PM_NOREMOVE and becomes WM_NULL on removal.
+        MSG got = { 0 };
+        assert(PostMessageW(g_panel_hwnd, WM_KEYDOWN, VK_ESCAPE, 1));
+        assert(PeekMessageW(&got, g_panel_hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE));
+        assert(got.message == WM_KEYDOWN && got.wParam == VK_ESCAPE && !g_drag.cancelled);
+        memset(&got, 0, sizeof(got));
+        assert(PeekMessageW(&got, g_panel_hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE | PM_NOYIELD));
+        assert(got.message == WM_NULL && got.wParam == 0 && got.lParam == 0);
+        assert(!g_drag.cancelled && g_drag_msg_hook != NULL);
+
+        // Real Escape is ignored on PM_NOREMOVE, then cancels on PM_REMOVE | PM_NOYIELD
+        // while keeping WM_KEYDOWN intact for DefWindowProc's SC_MOVE loop.
+        g_fake_extra_info = 0;
+        assert(PostMessageW(g_panel_hwnd, WM_KEYDOWN, VK_ESCAPE, 1));
+        memset(&got, 0, sizeof(got));
+        assert(PeekMessageW(&got, g_panel_hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE));
+        assert(got.message == WM_KEYDOWN && !g_drag.cancelled && g_drag_msg_hook != NULL);
+        memset(&got, 0, sizeof(got));
+        assert(PeekMessageW(&got, g_panel_hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE | PM_NOYIELD));
+        assert(got.message == WM_KEYDOWN && got.wParam == VK_ESCAPE);
+        assert(g_drag.cancelled && g_drag_msg_hook == NULL);
         assert_guides_destroyed(gx, gy);
         panel_drag_abort();
     }
@@ -508,7 +539,8 @@ static void test_lifecycle_hooks_reset_and_reentrancy(const wchar_t *root, const
     }
 
     // WM_DPICHANGED during an active drag releases both guides and re-anchors to the
-    // new window rect without overwriting start_frame.
+    // new window rect without overwriting start_frame or last_applied_rect (so a native
+    // revert back to start_frame across a DPI seam does not overwrite saved placement).
     {
         HWND gx = NULL, gy = NULL;
         seed_hidden_guides(&gx, &gy);
@@ -516,12 +548,58 @@ static void test_lifecycle_hooks_reset_and_reentrancy(const wchar_t *root, const
         g_drag = sb_win_drag_begin((SbWinRect){ 100, 100, 850, 156 }, (SbWinPoint){ 200, 120 }, 1.0);
         g_drag.moved = true;
         g_drag.snapped_x = true;
+        g_drag.has_last_rect = true;
+        g_drag.last_applied_rect = (SbWinRect){ 300, 200, 1050, 256 };
         g_drag_from_pointer = false;
         panel_placement_post_wndproc(g_panel_hwnd, WM_DPICHANGED, 0);
         assert_guides_destroyed(gx, gy);
         assert(!g_drag.snapped_x);
         assert(g_drag.start_frame.left == 100 && g_drag.anchor_frame.left == 120 &&
-               g_drag.anchor_frame.right == 1020);
+               g_drag.anchor_frame.right == 1020 && g_drag.last_applied_rect.left == 300);
+        (void)SetWindowPos(g_panel_hwnd, NULL, 100, 100, 750, 56, SWP_NOZORDER | SWP_NOACTIVATE);
+        panel_placement_post_wndproc(g_panel_hwnd, WM_DPICHANGED, 0);
+        assert(g_drag.last_applied_rect.left == 300);
+        panel_drag_on_exit(g_panel_hwnd);
+        SbWinSavedPlacement reloaded = { 0 };
+        assert(sb_win_placement_store_load(store, &reloaded));
+        assert(reloaded.valid && reloaded.snap_x && reloaded.snap_y == SB_WIN_SNAP_Y_HALF);
+    }
+
+    // Placement pre/post wndproc ignore detached (0) or mismatched (2) active hosts, and
+    // ignore unrelated HWNDs, while still allowing teardown cleanup on g_panel_hwnd.
+    {
+        const uint64_t inactive_hosts[] = { 0u, 2u };
+        for (size_t i = 0u; i < sizeof(inactive_hosts) / sizeof(inactive_hosts[0]); i++) {
+            g_active_host = inactive_hosts[i];
+            LRESULT lr = 0;
+            assert(!panel_placement_pre_wndproc(g_panel_hwnd, WM_ENTERSIZEMOVE, 0, 0, &lr));
+            assert(!g_drag.active && g_drag_msg_hook == NULL);
+            WINDOWPOS wp_sz = { .hwnd = g_panel_hwnd, .x = 7, .y = 9, .cx = 900, .cy = 67,
+                                .flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE };
+            assert(!panel_placement_pre_wndproc(g_panel_hwnd, WM_WINDOWPOSCHANGING, 0, (LPARAM)&wp_sz, &lr));
+            assert((wp_sz.flags & SWP_NOMOVE) != 0u && wp_sz.x == 7 && wp_sz.y == 9);
+            g_set_origin_calls = 0;
+            g_swp_panel_calls = 0;
+            panel_placement_post_wndproc(g_panel_hwnd, WM_DISPLAYCHANGE, 0);
+            assert(g_set_origin_calls == 0 && g_swp_panel_calls == 0);
+            // Stale drag on WM_EXITSIZEMOVE aborts without saving; WM_DESTROY frees both guides.
+            g_drag = sb_win_drag_begin((SbWinRect){ 10, 10, 760, 66 }, (SbWinPoint){ 20, 20 }, 1.0);
+            g_drag.moved = true;
+            assert(!panel_placement_pre_wndproc(g_panel_hwnd, WM_EXITSIZEMOVE, 0, 0, &lr));
+            assert(!g_drag.active);
+            HWND gx = NULL, gy = NULL;
+            seed_hidden_guides(&gx, &gy);
+            assert(!panel_placement_pre_wndproc(g_panel_hwnd, WM_DESTROY, 0, 0, &lr));
+            assert_guides_destroyed(gx, gy);
+            SbWinSavedPlacement reloaded = { 0 };
+            assert(sb_win_placement_store_load(store, &reloaded));
+            assert(reloaded.valid && reloaded.snap_x && reloaded.snap_y == SB_WIN_SNAP_Y_HALF);
+        }
+        g_active_host = 1u;
+        g_drag = sb_win_drag_begin((SbWinRect){ 100, 100, 850, 156 }, (SbWinPoint){ 120, 120 }, 1.0);
+        LRESULT lr = 0;
+        assert(!panel_placement_pre_wndproc(g_other_hwnd, WM_CANCELMODE, 0, 0, &lr));
+        assert(g_drag.active && !g_drag.cancelled);
         panel_drag_abort();
     }
 
@@ -536,8 +614,9 @@ static void test_lifecycle_hooks_reset_and_reentrancy(const wchar_t *root, const
         double sc = (double)panel_window_scale(g_panel_hwnd);
         int start_x = (int)mi.rcWork.left + 100;
         int start_y = (int)mi.rcWork.top + 100;
-        // Place panel far above rcWork.top so drop clamping triggers SetWindowPos.
-        int off_y = (int)mi.rcWork.top - 50;
+        // Place panel 20 px above rcWork.top so clamping triggers while the 56 px
+        // window's midpoint stays inside `mi` (avoiding a monitor stacked above).
+        int off_y = (int)mi.rcWork.top - 20;
         (void)SetWindowPos(g_panel_hwnd, NULL, start_x, off_y, 750, 56, SWP_NOZORDER | SWP_NOACTIVATE);
         g_drag = sb_win_drag_begin(
             (SbWinRect){ start_x, start_y, start_x + 750, start_y + 56 },
@@ -611,7 +690,7 @@ static void test_lifecycle_hooks_reset_and_reentrancy(const wchar_t *root, const
         memset(&mi, 0, sizeof(mi));
         mi.cbSize = sizeof(mi);
         assert(mon != NULL && GetMonitorInfoW(mon, &mi));
-        (void)SetWindowPos(g_panel_hwnd, NULL, (int)mi.rcWork.left + 12, (int)mi.rcWork.top - 30,
+        (void)SetWindowPos(g_panel_hwnd, NULL, (int)mi.rcWork.left + 12, (int)mi.rcWork.top - 20,
                            750, 56, SWP_NOZORDER | SWP_NOACTIVATE);
         g_inject_dpi_reentry = true;
         g_saw_applying_in_swp = false;
