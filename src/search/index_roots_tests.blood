@@ -255,3 +255,45 @@ test "localized Linux XDG personal folders survive the file entry cap" {
         }
     }
 }
+
+test "parent --root keeps a child root reached through an intermediate symlink (#2090)" {
+    if std.os.windows() { return () }
+    provide { std.sys.Host, std.os.Libc } {
+        let base = std.os.temp_dir(std.sys.temp_dir(), "sb_root_symlink")?
+        defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
+        let home = "$base/home"
+        let target = "$base/external"
+        let linked_work = "$home/Link/Work"
+        idxt_write_files([
+            "$home/local.txt",
+            "$home/plain/sub/inner.txt",
+            "$target/Work/plan.txt",
+            "$target/Work/deep/item.txt",
+            "$target/Other/skip.txt",
+        ])
+        std.sys.Fs.symlink(target, "$home/Link")?
+
+        // Parent alone still skips the symlink.
+        let only_parent = host_resolve_custom_roots([home.clone()])
+        let parent_idx = index_files_soa(home, only_parent, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES)
+        assert idxt_has(parent_idx, "$home/local.txt")
+        assert !idxt_has(parent_idx, "$linked_work/plan.txt")
+
+        // Either argument order keeps both roots and drops only regular nested children.
+        let orders: Vec<Vec<str>> = [
+            [home.clone(), linked_work.clone(), "$home/plain/sub", "$linked_work/deep"],
+            [linked_work.clone(), home.clone()],
+        ]
+        for raw in orders {
+            let roots = host_resolve_custom_roots(raw)
+            assert roots.len() == 2
+            let idx = index_files_soa(home, roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES)
+            assert idxt_has(idx, "$home/local.txt")
+            assert idxt_has(idx, "$home/plain/sub/inner.txt")
+            assert idxt_has(idx, "$linked_work/plan.txt")
+            assert idxt_has(idx, "$linked_work/deep/item.txt")
+            assert !idxt_has(idx, "$target/Other/skip.txt")
+            assert !idxt_has(idx, "$home/Link/Other/skip.txt")
+        }
+    }
+}
