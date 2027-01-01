@@ -2783,7 +2783,7 @@ static void cancel_hide_trim(MacShell *s) {
     }
 }
 
-static void schedule_hide_trim_ns(MacShell *s, int64_t delay_ns) {
+static void schedule_hide_trim_ns(MacShell *s, int64_t delay_ns, bool allow_retry) {
     if (!s) return;
     cancel_hide_trim(s);
     if (s->headless || !s->metal || !s->window) return;
@@ -2801,7 +2801,9 @@ static void schedule_hide_trim_ns(MacShell *s, int64_t delay_ns) {
             cancel_hide_trim(cur);
             if (cur->headless || !cur->metal || !cur->window) return;
             if (atomic_load_explicit(&cur->visible, memory_order_acquire) || cur->window.isVisible) return;
-            ui_metal_trim(cur->metal);
+            if (!ui_metal_trim(cur->metal) && allow_retry) {
+                schedule_hide_trim_ns(cur, delay_ns, false);
+            }
         }
     });
     s->hide_trim_timer = timer;
@@ -2851,7 +2853,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
             if (was_visible && s->is_panel && !s->no_key && NSApp.isActive) {
                 [NSApp hide:nil];
             }
-            schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS);
+            schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS, true);
         } else if (s->no_key) {
             [s->window orderFrontRegardless];
         } else if (s->is_panel && !s->activating) {
@@ -4675,7 +4677,7 @@ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) {
         } else if (s->is_panel && NSApp.isActive) {
             [NSApp hide:nil];
         }
-        schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS);
+        schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS, true);
     }
     return 1u;
 }

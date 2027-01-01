@@ -512,7 +512,7 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
         ["Cocoa", "Carbon", "ApplicationServices", "QuartzCore", "CoreGraphics"], ["tests/open_file_with_mac_test.m"])?
     run_mac_suite(cc, mut counts, "shell_mac_test", cc.cflags,
         ["Cocoa", "Metal", "QuartzCore", "CoreText", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"],
-        ["-Ilibs/ui", "libs/ui/mac/metal_mac.m", "libs/ui/mac/a11y_mac.m", "tests/shell_mac_test.m"])?
+        ["-DUI_METAL_TEST", "-Ilibs/ui", "libs/ui/mac/metal_mac.m", "libs/ui/mac/a11y_mac.m", "tests/shell_mac_test.m"])?
     run_mac_suite(cc, mut counts, "snippets_mac_test", cc.cflags, ["Cocoa", "Carbon", "ApplicationServices"], ["tests/snippets_mac_test.m"])?
     run_mac_suite(cc, mut counts, "storage_dataless_mac_test", cc.cflags, ["Cocoa"], ["tests/storage_dataless_mac_test.m"])?
     run_suite(cc, mut counts, "thumb_budget_core_test", ["tests/thumb_budget_core_test.c"])?

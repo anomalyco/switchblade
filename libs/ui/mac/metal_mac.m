@@ -61,6 +61,8 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
 #define GLYPH_SINGLE_BIN_PX 128
 #define GLYPH_FALLBACK    (LARGE_GLYPH_CAP + 1)
 #define ICON_ATLAS_SIZE   2048
+// Keep up to 4 MiB (2048 x 512 BGRA8) warm across hides; drop larger atlases on trim.
+#define ICON_ATLAS_TRIM_ROWS 512u
 #define GLYPH_HASH_SIZE   32768
 #define ICON_HASH_SIZE    2048
 #define ICON_READY_CAP    256
@@ -1303,6 +1305,8 @@ uint64_t ui_metal_test_frame_builds(UiMetal *m) { return m->txb_frame_builds; }
 uint64_t ui_metal_test_label_builds(UiMetal *m) { return m->label_builds; }
 uint64_t ui_metal_test_label_trunc_builds(UiMetal *m) { return m->label_trunc_builds; }
 uint64_t ui_metal_test_raster_grows(UiMetal *m) { return m->txb_raster_grows; }
+uint32_t ui_metal_test_icon_atlas_height(UiMetal *m) { return (m && m->icon_atlas_tex) ? (uint32_t)m->icon_atlas_tex.height : 0u; }
+dispatch_semaphore_t ui_metal_test_inflight(UiMetal *m) { return m ? m->inflight : nil; }
 bool ui_metal_test_cached_frame_probe(UiMetal *m, double *out_trunc_w) {
     if (!m || !out_trunc_w) return false;
     *out_trunc_w = 0.0;
@@ -4500,18 +4504,20 @@ uint64_t ui_metal_read_pixels(UiMetal *m, uint8_t *dst, uint64_t dst_cap) {
 }
 
 // Release lazily recreated transient textures, per-ring upload staging buffers, and an icon atlas
-// that grew past its initial height once a non-headless window has stayed hidden and the GPU idles.
-void ui_metal_trim(UiMetal *m) {
-    if (!m || m->headless || !m->inflight || m->capturing_offscreen) return;
-    if (atomic_load_explicit(&m->readback_depth, memory_order_acquire) != 0u) return;
-    dispatch_time_t idle_by = dispatch_time(DISPATCH_TIME_NOW, (int64_t)FRAME_WAIT_NS);
+// that grew past ICON_ATLAS_TRIM_ROWS once a non-headless window has stayed hidden and the GPU is
+// already idle. Never blocks on in-flight GPU work; returns false when skipped.
+bool ui_metal_trim(UiMetal *m) {
+    if (!m || m->headless || !m->inflight || m->capturing_offscreen) return false;
+    if (atomic_load_explicit(&m->readback_depth, memory_order_acquire) != 0u) return false;
     uint32_t held = 0;
-    while (held < RING_COUNT && dispatch_semaphore_wait(m->inflight, idle_by) == 0) held++;
+    while (held < RING_COUNT && dispatch_semaphore_wait(m->inflight, DISPATCH_TIME_NOW) == 0) held++;
     if (held < RING_COUNT) {
         for (uint32_t i = 0; i < held; i++) dispatch_semaphore_signal(m->inflight);
-        return;
+        return false;
     }
+    bool trimmed = false;
     if (atomic_load_explicit(&m->readback_depth, memory_order_acquire) == 0u && !m->capturing_offscreen) {
+        trimmed = true;
         @autoreleasepool {
             m->scroll_tex = nil;
             m->blur_tex_a = nil;
@@ -4530,7 +4536,7 @@ void ui_metal_trim(UiMetal *m) {
             m->glyph_stage_used = 0;
             // Leave icon_upload_n and glyph_blit_n intact unless the atlas resets below: a non-zero
             // count marks a prior frame that dropped before commit and triggers a reset next frame.
-            if (m->icon_atlas_tex && m->icon_atlas_tex.height > (NSUInteger)ATLAS_INITIAL_ROWS) {
+            if (m->icon_atlas_tex && m->icon_atlas_tex.height > (NSUInteger)ICON_ATLAS_TRIM_ROWS) {
                 m->icon_atlas_tex = nil;
                 memset(m->icon_map, 0, sizeof(m->icon_map));
                 memset(m->icon_key_hashes, 0, sizeof(m->icon_key_hashes));
@@ -4555,6 +4561,7 @@ void ui_metal_trim(UiMetal *m) {
         }
     }
     for (uint32_t i = 0; i < RING_COUNT; i++) dispatch_semaphore_signal(m->inflight);
+    return trimmed;
 }
 
 void ui_metal_destroy(UiMetal *m) {

@@ -2,6 +2,9 @@
 // Included by tests/shell_mac_test.m (after shell_mac_quit_test_cases.h) to stay under 800 lines.
 #include <unistd.h>
 
+extern uint32_t ui_metal_test_icon_atlas_height(UiMetal *m);
+extern dispatch_semaphore_t ui_metal_test_inflight(UiMetal *m);
+
 static void render_trim_scene(UiMetal *m, uint32_t w_pt, uint32_t h_pt,
                               const char *emoji, float emoji_pt, const char *label) {
     QuadInst quads[3];
@@ -52,6 +55,34 @@ static void render_trim_scene(UiMetal *m, uint32_t w_pt, uint32_t h_pt,
     assert(ok != 0u);
 }
 
+// Rasterize distinct 128x128 px symbol tiles (at 2x scale) in batches that fit one 2 MiB staging
+// buffer. Each 2048 px shelf holds 15 tiles (132 px stride with the 4 px gutter).
+static void fill_icon_atlas_tiles(UiMetal *m, uint32_t first_id, uint32_t count) {
+    static const char k_mark[] = "switchblade.mark";
+    const uint32_t k_len = (uint32_t)(sizeof(k_mark) - 1u);
+    uint32_t done = 0u;
+    while (done < count) {
+        uint32_t batch = count - done;
+        if (batch > 15u) batch = 15u;
+        IconRun icons[15];
+        memset(icons, 0, sizeof(icons));
+        for (uint32_t i = 0u; i < batch; i++) {
+            icons[i].rect = (blood_f32x4){ 0.0f, 0.0f, 64.0f, 64.0f };
+            icons[i].byte_off = 0u;
+            icons[i].byte_len = k_len;
+            icons[i].kind = UI_ICON_SYMBOL;
+            icons[i].size_milli = (uint16_t)(100u + first_id + done + i);
+            icons[i].rgba[3] = 255u;
+        }
+        uint64_t ok = ui_metal_render_frame(
+            m, NULL, 0u, NULL, 0u, icons, batch, NULL, 0u,
+            (const uint8_t *)k_mark, (uint64_t)k_len,
+            NULL, 0u, NULL, 0u, NULL, 0u, false, 0.0f, UI_METAL_OFFSCREEN);
+        assert(ok != 0u);
+        done += batch;
+    }
+}
+
 static void make_trim_tmp_png(char *buf, size_t cap) {
     NSString *name = [NSString stringWithFormat:@"sb-metal-trim-%d.png", (int)getpid()];
     NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
@@ -60,8 +91,17 @@ static void make_trim_tmp_png(char *buf, size_t cap) {
     unlink(buf);
 }
 
+static void wait_for_trim_timer_clear(MacShell *s) {
+    double deadline = quit_test_now_ms() + 2000.0;
+    while (s->hide_trim_timer != nil && quit_test_now_ms() < deadline) {
+        CFRunLoopRunResult rc = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+        if (rc == kCFRunLoopRunFinished) usleep(5000);
+    }
+    assert(s->hide_trim_timer == nil);
+}
+
 static void test_metal_trim_resources(void) {
-    ui_metal_trim(NULL);
+    assert(!ui_metal_trim(NULL));
 
     char tmp_png[1024];
     make_trim_tmp_png(tmp_png, sizeof(tmp_png));
@@ -77,7 +117,7 @@ static void test_metal_trim_resources(void) {
     UiMetal *mh = ui_metal_create(NULL, W, H, sc, true);
     assert(mh);
     render_trim_scene(mh, W, H, "\xF0\x9F\x9A\x80", 24.0f, "Hi");
-    ui_metal_trim(mh);
+    assert(!ui_metal_trim(mh));
     assert(ui_metal_save_png(mh, tmp_png));
     unlink(tmp_png);
     ui_metal_destroy(mh);
@@ -91,30 +131,54 @@ static void test_metal_trim_resources(void) {
     UiMetal *m = ui_metal_create((__bridge void *)layer, W, H, sc, false);
     assert(m);
     render_trim_scene(m, W, H, rocket, 24.0f, "Hi");
+    assert(ui_metal_test_icon_atlas_height(m) == 128u);
     assert(ui_metal_save_png(m, tmp_png));
     unlink(tmp_png);
     assert(ui_metal_read_pixels(m, before, nb) == nb);
 
-    ui_metal_trim(m);
-    ui_metal_trim(m); // idempotent
+    assert(ui_metal_trim(m));
+    assert(ui_metal_trim(m)); // idempotent
+    assert(ui_metal_test_icon_atlas_height(m) == 128u);
     assert(!ui_metal_save_png(m, tmp_png));
     assert(ui_metal_read_pixels(m, after, nb) == nb);
     assert(memcmp(before, after, nb) == 0);
     assert(ui_metal_evict_icon(m, (const uint8_t *)rocket, 4u) == 1u);
     ui_metal_destroy(m);
 
-    // 3. Oversized icon atlas (64 pt @ 2x -> 128 px tile, y=2 + h=128 + 4 = 134 > 128 rows):
-    //    trim drops the atlas, clears icon_map, and invalidates last_frame so stale UVs cannot
-    //    replay; a fresh frame cleanly recreates the atlas and staging buffers with exact parity.
+    // 3. Icon atlas stays warm at 256 and 512 rows (up to 4 MiB) and is dropped past 512 rows
+    //    (1024 rows), clearing icon_map and invalidating last_frame so stale UVs cannot replay.
     const char *fire = "\xF0\x9F\x94\xA5"; // U+1F525
     CAMetalLayer *layer2 = [CAMetalLayer layer];
     layer2.frame = CGRectMake(0, 0, W, H);
     UiMetal *m2 = ui_metal_create((__bridge void *)layer2, W, H, sc, false);
     assert(m2);
+
+    // 3a. 1 tile of 128 px (y=2 + h=128 + 4 = 134) grows atlas to 256 rows: kept warm.
     render_trim_scene(m2, W, H, fire, 64.0f, "Z");
+    assert(ui_metal_test_icon_atlas_height(m2) == 256u);
+    assert(ui_metal_read_pixels(m2, before, nb) == nb);
+    assert(ui_metal_trim(m2));
+    assert(ui_metal_test_icon_atlas_height(m2) == 256u);
+    assert(!ui_metal_save_png(m2, tmp_png));
+    assert(ui_metal_read_pixels(m2, after, nb) == nb);
+    assert(memcmp(before, after, nb) == 0);
+
+    // 3b. +15 tiles (16 total -> shelf 2, y=134 + h=128 + 4 = 266) grows atlas to 512 rows: kept warm.
+    fill_icon_atlas_tiles(m2, 0u, 15u);
+    assert(ui_metal_test_icon_atlas_height(m2) == 512u);
+    assert(ui_metal_trim(m2));
+    assert(ui_metal_test_icon_atlas_height(m2) == 512u);
+    assert(ui_metal_evict_icon(m2, (const uint8_t *)fire, 4u) == 1u);
+
+    // 3c. +30 tiles plus re-rasterized fire (47 total -> shelf 4, y=398 + h=128 + 4 = 530) grows
+    //     atlas to 1024 rows: dropped on trim, then cleanly recreated with exact pixel parity.
+    fill_icon_atlas_tiles(m2, 15u, 30u);
+    render_trim_scene(m2, W, H, fire, 64.0f, "Z");
+    assert(ui_metal_test_icon_atlas_height(m2) == 1024u);
     assert(ui_metal_read_pixels(m2, before, nb) == nb);
 
-    ui_metal_trim(m2);
+    assert(ui_metal_trim(m2));
+    assert(ui_metal_test_icon_atlas_height(m2) == 0u);
     assert(!ui_metal_save_png(m2, tmp_png));
     assert(ui_metal_read_pixels(m2, after, nb) == 0u);
     assert(ui_metal_evict_icon(m2, (const uint8_t *)fire, 4u) == 0u);
@@ -129,6 +193,51 @@ static void test_metal_trim_resources(void) {
 
     free(before);
     free(after);
+}
+
+static void test_metal_trim_nonblocking_inflight(void) {
+    char tmp_png[1024];
+    make_trim_tmp_png(tmp_png, sizeof(tmp_png));
+
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    layer.frame = CGRectMake(0, 0, 96, 96);
+    UiMetal *m = ui_metal_create((__bridge void *)layer, 96u, 96u, 2.0f, false);
+    assert(m);
+    render_trim_scene(m, 96u, 96u, "\xF0\x9F\x9A\x80", 24.0f, "Hi");
+
+    dispatch_semaphore_t sem = ui_metal_test_inflight(m);
+    assert(sem != nil);
+
+    // Hold 1 of 3 permits so ui_metal_trim acquires 2, fails immediately on the 3rd, and returns
+    // both acquired permits without blocking or dropping transient textures.
+    assert(dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) == 0);
+    double t0 = quit_test_now_ms();
+    assert(!ui_metal_trim(m));
+    assert(quit_test_now_ms() - t0 < 250.0);
+    assert(ui_metal_save_png(m, tmp_png));
+    unlink(tmp_png);
+
+    // Exactly 2 permits remain available (none leaked, none over-signaled).
+    assert(dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) == 0);
+    assert(dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) == 0);
+    assert(dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) != 0);
+
+    // With all 3 permits held, trim still returns false immediately and leaves the count at 0.
+    t0 = quit_test_now_ms();
+    assert(!ui_metal_trim(m));
+    assert(quit_test_now_ms() - t0 < 250.0);
+    assert(dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) != 0);
+
+    for (int i = 0; i < 3; i++) dispatch_semaphore_signal(sem);
+
+    // Once idle, trim succeeds and restores all 3 permits.
+    assert(ui_metal_trim(m));
+    assert(!ui_metal_save_png(m, tmp_png));
+    for (int i = 0; i < 3; i++) assert(dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) == 0);
+    assert(dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) != 0);
+    for (int i = 0; i < 3; i++) dispatch_semaphore_signal(sem);
+
+    ui_metal_destroy(m);
 }
 
 static void test_shell_hide_trim_timer(void) {
@@ -168,22 +277,27 @@ static void test_shell_hide_trim_timer(void) {
     assert(blood_ui_hide_to_app(h, 0) == 1u);
     assert(s->hide_trim_timer != nil);
 
-    // A short-delay timer fires on the main queue and trims the hidden panel's offscreen texture.
+    // If a GPU permit is still held when the timer fires, it skips without blocking and re-arms
+    // exactly once (fire 1 cancel + retry cancel + fire 2 cancel = +3 generations).
     render_trim_scene(s->metal, 96u, 96u, "\xF0\x9F\x9A\x80", 24.0f, "Ok");
+    dispatch_semaphore_t sem = ui_metal_test_inflight(s->metal);
+    assert(dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) == 0);
+    schedule_hide_trim_ns(s, 10LL * (int64_t)NSEC_PER_MSEC, true);
+    uint64_t retry_gen = s->hide_trim_gen;
+    wait_for_trim_timer_clear(s);
+    assert(s->hide_trim_gen == retry_gen + 3u);
     assert(ui_metal_save_png(s->metal, tmp_png));
     unlink(tmp_png);
-    schedule_hide_trim_ns(s, 10LL * (int64_t)NSEC_PER_MSEC);
+    dispatch_semaphore_signal(sem);
+
+    // A short-delay timer fires on the main queue and trims the hidden panel's offscreen texture.
+    schedule_hide_trim_ns(s, 10LL * (int64_t)NSEC_PER_MSEC, true);
     assert(s->hide_trim_timer != nil);
-    double deadline = quit_test_now_ms() + 2000.0;
-    while (s->hide_trim_timer != nil && quit_test_now_ms() < deadline) {
-        CFRunLoopRunResult rc = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
-        if (rc == kCFRunLoopRunFinished) usleep(5000);
-    }
-    assert(s->hide_trim_timer == nil);
+    wait_for_trim_timer_clear(s);
     assert(!ui_metal_save_png(s->metal, tmp_png));
 
     // Closing while a trim timer is armed cancels it cleanly with no use-after-free.
-    schedule_hide_trim_ns(s, 10LL * (int64_t)NSEC_PER_MSEC);
+    schedule_hide_trim_ns(s, 10LL * (int64_t)NSEC_PER_MSEC, true);
     assert(s->hide_trim_timer != nil);
     s->window = nil;
     s->headless = true;
@@ -197,5 +311,6 @@ static void test_shell_hide_trim_timer(void) {
 
 static void test_metal_trim_and_hide_timer(void) {
     test_metal_trim_resources();
+    test_metal_trim_nonblocking_inflight();
     test_shell_hide_trim_timer();
 }
