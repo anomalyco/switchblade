@@ -276,7 +276,7 @@ priv fn app_refresh_results(mut st: LauncherState, mut vs: LauncherViewState, ho
         st.selected = 0; st.scroll_y = 0.0
     }
     if st.mode is ViewMode.Tabs { st.live.tabs.selected = 0 }
-    else if st.mode is ViewMode.Windows { st.live.windows.selected = 0 }
+    else if st.mode is ViewMode.Windows { st.live.windows.selected = 0; st.live.windows.pending_step = .None }
     vs.hover_row = .None
     vs.row_flip = RootRowFlip {}
     vs.pin_drag = PinDrag {}

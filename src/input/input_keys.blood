@@ -269,7 +269,7 @@ priv fn plugin_claims_global_chord(st: LauncherState, key: u32, m: KeyMods) -> b
 priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, m: KeyMods, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if !m.cmd || m.alt || m.ctrl { return false }
     if !m.shift && key == 'q' {
-        if st.mode is ViewMode.Windows { return false }
+        if st.mode is ViewMode.Windows && !win_layout_editor_open(st) { return false }
         st.should_quit = true
     } else if m.only_cmd() && key == 'w' && st.platform.is_macos() {
         if st.mode is ViewMode.Tabs | ViewMode.Windows { return false }
