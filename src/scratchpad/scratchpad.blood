@@ -568,13 +568,6 @@ priv fn sp_recovery_find_or_write(home: str, draft: str, owned_path: str) -> Opt
     if Store.write_private(target, draft) { .Some((target, true)) } else { .None }
 }
 
-/// Keep both versions on a conflict or unreadable note. Reuse an identical copy; never replace a prior recovery.
-priv fn sp_recovery_copy(st: LauncherState) -> Option<str> needs { Store } {
-    if !st.is_live() || st.home.len() == 0 || !st.live.scratchpad.dirty { return .None }
-    let (path, _) = sp_recovery_find_or_write(st.home, st.live.scratchpad.text, st.live.scratchpad.recovery_path) ?? return .None
-    .Some(path)
-}
-
 /// Persist a dirty buffer to a recovery copy, updating this session's own untouched recovery slot
 /// in place so repeated saves of one evolving draft neither exhaust slots nor clobber other copies.
 priv fn sp_save_recovery_copy(mut st: LauncherState) -> Option<str> needs { Store } {

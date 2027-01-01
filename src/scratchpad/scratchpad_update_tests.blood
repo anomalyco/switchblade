@@ -426,6 +426,11 @@ test "async install locks docked and floating Scratchpad edits until INSTALL_ERR
             let vs = LauncherViewState.new()
             app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
             sp_test_type(mut st, mut vs, host, "base", 100)
+            st.live.scratchpad.marked = "に"
+            let req = ctl_req_json("run", CtlRunArgs { command: "cmd:update_install", reveal: false })
+            assert ctl_dispatch_live(mut st, mut vs, host, req, 105).contains("Finish typing in Scratchpad first")
+            assert st.live.scratchpad.marked == "に" && !st.live.scratchpad.install_locked
+            st.live.scratchpad.marked = ""
             SpUpdSpyCtl.set_dispatch_ok(false)
             app_install_update(mut st, mut vs, host, 110)
             assert !st.live.scratchpad.install_locked && app_scratchpad_editing(st)

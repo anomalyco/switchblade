@@ -282,7 +282,7 @@ test "scratchpad reloads clean note on hidden docked detach and focus return, pr
             let recovered = host_data_path(home, "scratchpad-recovery-2.md")
             assert std.sys.Fs.read_text(recovered)? == "v6 repaired!"
             assert std.sys.Fs.read_text(host_data_path(home, "scratchpad-recovery-1.md"))? == "older recovery"
-            assert sp_recovery_copy(st) == .Some(recovered)
+            assert sp_save_recovery_copy(mut st) == .Some(recovered)
 
             // Focus return and hide both keep the dirty buffer and refuse to clobber disk.
             FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
