@@ -204,7 +204,28 @@ priv fn whats_new_filter_platform_body(body: str, platform: Platform) -> str {
     bytes_into_str(out)
 }
 
+/// Format an ISO `YYYY-MM-DD` date for display (e.g. `2027-01-01` -> `Jan 1, 2027`).
+/// Checks every byte is ASCII before slicing and returns `raw` unchanged otherwise.
+priv fn whats_new_format_date(raw: str) -> str {
+    if raw.len() != 10 { return raw.clone() }
+    for i: u64 in 0..10 {
+        let b = raw.byte(i)
+        if i == 4 || i == 7 {
+            if b != '-' { return raw.clone() }
+        } else if !std.text.is_ascii_digit(b) {
+            return raw.clone()
+        }
+    }
+    let month: u64 = (raw.byte(5) - '0').to_u64() * 10 + (raw.byte(6) - '0').to_u64()
+    let day: u64 = (raw.byte(8) - '0').to_u64() * 10 + (raw.byte(9) - '0').to_u64()
+    if month < 1 || month > 12 || day < 1 || day > 31 { return raw.clone() }
+    let year = raw[0..4].clone()
+    "${month_name(month)} $day, $year"
+}
+
 /// Assemble the Markdown document displayed in the What's New overlay.
+/// Omits `summary` when the platform-filtered body is non-empty so notes do not repeat
+/// themselves, keeping `summary` as the fallback when every section targets another OS.
 priv fn whats_new_build_markdown(entries: Vec<ChangelogEntry>, from_ver: str, current: str, platform: Platform) -> str {
     let chosen = whats_new_select_entries(entries, from_ver, current)
     if chosen.len() == 0 {
@@ -217,16 +238,17 @@ priv fn whats_new_build_markdown(entries: Vec<ChangelogEntry>, from_ver: str, cu
         if i > 0 { out.push_str("\n\n---\n\n") }
         if multi {
             out.push_str("# v${e.version}")
-            if e.date.len() > 0 { out.push_str(" · ${e.date}") }
-            out.push_str("\n\n")
-        }
-        if e.summary.len() > 0 {
-            out.push_str(e.summary)
+            if e.date.len() > 0 {
+                let date = whats_new_format_date(e.date)
+                out.push_str(" · $date")
+            }
             out.push_str("\n\n")
         }
         let filtered = whats_new_filter_platform_body(e.body, platform)
         if filtered.len() > 0 {
             out.push_str(filtered)
+        } else if e.summary.len() > 0 {
+            out.push_str(e.summary)
         }
     }
     std.text.trim(bytes_into_str(out))

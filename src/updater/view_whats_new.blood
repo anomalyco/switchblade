@@ -87,7 +87,7 @@ priv fn app_whats_new_open(mut st: LauncherState, host: HostHandle) needs { AppS
     let subtitle = if from_ver.len() > 0 {
         "Updated from $from_ver"
     } else if chosen.len() == 1 && chosen[0].date.len() > 0 {
-        chosen[0].date.clone()
+        whats_new_format_date(chosen[0].date)
     } else if cur.len() > 0 {
         "v$cur"
     } else {

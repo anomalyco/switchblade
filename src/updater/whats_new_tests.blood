@@ -122,6 +122,66 @@ test "whats_new combines skipped versions newest-first and drops other-platform 
     }
 }
 
+test "whats_new_format_date formats ISO dates and safely leaves invalid or non-ASCII strings alone" {
+    assert whats_new_format_date("2027-01-01") == "Jan 1, 2027"
+    assert whats_new_format_date("2026-12-29") == "Dec 29, 2026"
+    assert whats_new_format_date("2025-07-09") == "Jul 9, 2025"
+    assert whats_new_format_date("") == ""
+    assert whats_new_format_date("2027-1-1") == "2027-1-1"
+    assert whats_new_format_date("2027/01/01") == "2027/01/01"
+    assert whats_new_format_date("2027-00-01") == "2027-00-01"
+    assert whats_new_format_date("2027-13-01") == "2027-13-01"
+    assert whats_new_format_date("2027-01-00") == "2027-01-00"
+    assert whats_new_format_date("2027-01-32") == "2027-01-32"
+    assert whats_new_format_date("2027-01-01T00:00Z") == "2027-01-01T00:00Z"
+    assert whats_new_format_date("abcd-ef-gh") == "abcd-ef-gh"
+    // Exactly 10 UTF-8 bytes with multi-byte scalars crossing ASCII slice boundaries.
+    assert whats_new_format_date("2027-01-é") == "2027-01-é"
+    assert whats_new_format_date("202é-01-1") == "202é-01-1"
+    assert whats_new_format_date("日本語a") == "日本語a"
+}
+
+test "whats_new_build_markdown formats dates and omits summary unless filtered body is empty" {
+    let entries: Vec<ChangelogEntry> = [
+        ChangelogEntry {
+            version: "0.2.1",
+            date: "2027-01-01",
+            summary: "Windows-only fix summary.",
+            body: "## Fixed\n\n### Windows\n\n- Fixed taskbar focus.",
+        },
+        ChangelogEntry {
+            version: "0.2.0",
+            date: "2026-12-05",
+            summary: "Duplicate summary line.",
+            body: "## New\n\n- Added quick copy pill.",
+        },
+    ]
+
+    // On macOS, 0.2.1 has no remaining body so summary stays as fallback; 0.2.0 omits summary.
+    let mac_md = whats_new_build_markdown(entries, "", "0.2.1", Platform.MacOS)
+    assert std.text.contains(mac_md, "# v0.2.1 · Jan 1, 2027")
+    assert std.text.contains(mac_md, "# v0.2.0 · Dec 5, 2026")
+    assert std.text.contains(mac_md, "Windows-only fix summary.")
+    assert !std.text.contains(mac_md, "Fixed taskbar focus.")
+    assert std.text.contains(mac_md, "Added quick copy pill.")
+    assert !std.text.contains(mac_md, "Duplicate summary line.")
+
+    // On Windows, 0.2.1 has a non-empty body so its summary is omitted too.
+    let win_md = whats_new_build_markdown(entries, "0.2.0", "0.2.1", Platform.Windows)
+    assert std.text.contains(win_md, "Fixed taskbar focus.")
+    assert !std.text.contains(win_md, "Windows-only fix summary.")
+
+    // Single-entry overlay subtitle formats the ISO date for the oldest embedded release.
+    let real = embedded_changelog_entries()
+    let oldest = real[real.len() - 1]
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        st.rt.updater.version = oldest.version.clone()
+        app_whats_new_open(mut st, HostHandle { raw: 0 })
+        assert st.overlay.whats_new.subtitle == whats_new_format_date(oldest.date)
+    }
+}
+
 test "whats_new persistence: demo never writes, fresh install stays quiet, upgrade shows once until dismissed or opened" {
     provide { std.sys.Host, AppTest } {
         provide { switchblade_host.DesktopHost, Store.Live } {
