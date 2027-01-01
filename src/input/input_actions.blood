@@ -201,7 +201,9 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
         actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
     } else if shortcut.len() > 0 {
         if actions_find_shortcut(st.overlay.actions, shortcut) is .Some(act) {
-            actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
+            if !(is_repeat && act.kind is RowActionKind.PinClip) {
+                actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
+            }
         }
     } else if (st.mode is ViewMode.Plugin || sel_kind is .Some(DisplayRowKind.PluginInline)) && !(win && mods.ctrl) && !is_repeat && key != KEY_BACKSPACE && plugin_format_chord(key, mods).len() > 0 && actions_find_shortcut(st.overlay.actions, plugin_format_chord(key, mods)) is .Some(act) {
         actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
@@ -279,7 +281,14 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
         return ()
     }
     match st.mode {
-        ViewMode.Clipboard => if act_kind is RowActionKind.AskAiAboutClip { app_clip_ask_selected(mut st, mut vs, host, now_ns) } else if act_kind is RowActionKind.PinClip { app_toggle_clip_pin(mut st, mut vs, host, now_ns) } else { app_exec_clip_action(mut st, host, act_kind, now_ns) }
+        ViewMode.Clipboard => if act_kind is RowActionKind.AskAiAboutClip {
+            app_clip_ask_selected(mut st, mut vs, host, now_ns)
+        } else if act_kind is RowActionKind.PinClip {
+            if payload_idx > 0 { app_toggle_clip_pin_id(mut st, mut vs, host, ClipId { raw: payload_idx.to_u32() }, now_ns) }
+            else { app_toggle_clip_pin(mut st, mut vs, host, now_ns) }
+        } else {
+            app_exec_clip_action(mut st, host, act_kind, now_ns)
+        }
         ViewMode.Emoji => {
             vs.hover_row = .None
             app_exec_emoji_action(mut st, host, act_kind, now_ns)

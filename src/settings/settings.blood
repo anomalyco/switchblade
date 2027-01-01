@@ -659,22 +659,27 @@ priv fn app_settings_step_glass(mut st: LauncherState, host: HostHandle, forward
 /// Step a clipboard policy row and persist it; tighter limits that would drop clips wait until
 /// leaving Settings so cycling past a smaller value does not delete history.
 priv fn app_settings_step_clip(mut st: LauncherState, host: HostHandle, row: SettingRow, forward: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let (prev_ret, prev_items, prev_bytes, prev_enter) = (st.overrides.clip_retention, st.overrides.clip_max_items, st.overrides.clip_max_bytes, st.overrides.clip_enter_action)
+    if row == SettingRow.ClipEnterAction { st.overrides.clip_enter_action = prev_enter.step(forward) }
+    else if row == SettingRow.ClipRetention { st.overrides.clip_retention = prev_ret.step(forward) }
+    else if row == SettingRow.ClipMaxItems { st.overrides.clip_max_items = prev_items.step(forward) }
+    else if row == SettingRow.ClipMaxBytes { st.overrides.clip_max_bytes = prev_bytes.step(forward) }
+    if st.is_live() && !try_save_override_store(st.home, st.overrides) {
+        st.overrides.clip_retention = prev_ret
+        st.overrides.clip_max_items = prev_items
+        st.overrides.clip_max_bytes = prev_bytes
+        st.overrides.clip_enter_action = prev_enter
+        app_set_toast(mut st, "Couldn't save settings", now_ns)
+        return ()
+    }
     let msg = if row == SettingRow.ClipEnterAction {
-        st.overrides.clip_enter_action = st.overrides.clip_enter_action.step(forward)
         st.clipboard.enter_action = st.overrides.clip_enter_action
         ""
     } else {
-        if row == SettingRow.ClipRetention {
-            st.overrides.clip_retention = st.overrides.clip_retention.step(forward)
-        } else if row == SettingRow.ClipMaxItems {
-            st.overrides.clip_max_items = st.overrides.clip_max_items.step(forward)
-        } else if row == SettingRow.ClipMaxBytes {
-            st.overrides.clip_max_bytes = st.overrides.clip_max_bytes.step(forward)
-        }
         app_settings_stage_clip_limits(mut st, now_epoch_s())
     }
     host_haptic(host, HapticKind.Alignment)
-    app_save_overrides_toast(mut st, msg, now_ns)
+    if msg.len() > 0 { app_set_toast(mut st, msg, now_ns) } else { app_clear_toast(mut st) }
     st.dirty = true
 }
 

@@ -157,9 +157,8 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         ConfigKey.ScriptsScanPath => app_apply_scripts_scan_path(mut st, host)
         ConfigKey.ClipEnabled => app_set_clip_recording(mut st, host, st.overrides.clip_enabled)
         ConfigKey.ClipLinkPreviews => if !st.overrides.link_previews { app_cancel_link_previews(mut st, host) }
-        ConfigKey.ClipRetention | ConfigKey.ClipMaxItems | ConfigKey.ClipMaxBytes | ConfigKey.ClipEnterAction => {
-            app_clip_apply_limits(mut st, host, now_epoch_s())
-        }
+        ConfigKey.ClipRetention | ConfigKey.ClipMaxItems | ConfigKey.ClipMaxBytes => app_clip_apply_limits(mut st, host, now_epoch_s())
+        ConfigKey.ClipEnterAction => st.clipboard.enter_action = st.overrides.clip_enter_action
         ConfigKey.ClipIgnoredApps => if st.panel.settings.page is SettingsPage.IgnoredApps { draft, .. } {
             let d = draft.clone()
             app_ignored_page_set(mut st, d, "")
@@ -169,7 +168,8 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
             app_ignored_page_set(mut st, d, "")
         }
         ConfigKey.ExtensionsDisabled => app_apply_extensions_disabled(mut st, host)
-        ConfigKey.SearchFallbacks | ConfigKey.CalcHistory => if st.mode is ViewMode.Root { app_refresh_root_after_config(mut st, host) }
+        ConfigKey.SearchFallbacks => app_apply_fallbacks_config(mut st, host)
+        ConfigKey.CalcHistory => if st.mode is ViewMode.Root { app_refresh_root_after_config(mut st, host) }
         ConfigKey.OpenCodeEnabled => app_oc_apply_enabled(mut st, host, now_ns)
         ConfigKey.OpenCodeUrl => if st.is_live() {
             let url = st.overrides.opencode_url.clone()

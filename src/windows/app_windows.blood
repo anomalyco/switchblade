@@ -368,6 +368,8 @@ priv fn app_windows_handle_key(mut st: LauncherState, mut vs: LauncherViewState,
     if pin_mod && (key == 'f' || key == '/') && st.live.windows.cmd_tab_hold {
         // Pin the Cmd+Tab / Alt+Tab switcher open so the user can release the modifier and type to search.
         st.live.windows.cmd_tab_hold = false
+        st.live.windows.pending_step = .None
+        st.live.windows.commit_on_ready = false
         st.dirty = true
     } else if mods.only_cmd() && key == 'r' {
         app_exec_window_action(mut st, host, RowActionKind.WinRefresh, now_ns)

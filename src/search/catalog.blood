@@ -195,8 +195,12 @@ pub fn CatalogIndex.parse_tsv(raw: str, home: str) -> CatalogIndex {
     cat_finalize_dedupe(raw_apps, home)
 }
 
+priv fn cat_is_desktop_entry_path(path: str) -> bool {
+    !is_win_drive_prefix(path) && !is_win_unc_path(path) && !is_win_apps_folder_path(path) && path.ends_with(".desktop")
+}
+
 priv fn cat_running_path_key(path: str) -> str {
-    if std.os.windows() || is_win_drive_prefix(path) || is_win_unc_path(path) {
+    if !cat_is_desktop_entry_path(path) && (std.os.windows() || is_win_drive_prefix(path) || is_win_unc_path(path)) {
         std.text.lower(path).replace("\\", "/")
     } else {
         path.clone()
@@ -204,21 +208,31 @@ priv fn cat_running_path_key(path: str) -> str {
 }
 
 /// Refresh live is_running flags with one parse and constant-time membership checks.
+/// Linux `.desktop` IDs are case-sensitive per Desktop Entry Spec 1.5; Windows/macOS IDs stay folded.
 pub fn CatalogIndex.refresh_running(mut cat: CatalogIndex, raw_running: str) {
     let run_paths: Map<str, bool> = Map.new()
-    let run_bids: Map<str, bool> = Map.new()
+    let run_ids: Map<str, bool> = Map.new()
+    let run_ids_lower: Map<str, bool> = Map.new()
     for line in std.text.split(raw_running, "\n") {
         if line.len() == 0 { continue }
         let cols: Vec<str> = std.text.split(line, "\t")
         if cols.len() >= 2 {
             if cols[0].len() > 0 { run_paths.insert(cat_running_path_key(cols[0]), true) }
-            if cols[1].len() > 0 { run_bids.insert(std.text.lower(cols[1]), true) }
+            if cols[1].len() > 0 {
+                run_ids.insert(cols[1].clone(), true)
+                run_ids_lower.insert(std.text.lower(cols[1]), true)
+            }
         }
     }
     for a in mut cat.apps {
-        a.is_running = run_paths.contains(cat_running_path_key(a.canon_path)) || (
-            a.bundle_id.len() > 0 && !std.text.contains(a.title, "fix-") && run_bids.contains(std.text.lower(a.bundle_id))
-        )
+        let id_hit = if a.bundle_id.len() == 0 || std.text.contains(a.title, "fix-") {
+            false
+        } else if cat_is_desktop_entry_path(a.path) || cat_is_desktop_entry_path(a.canon_path) {
+            run_ids.contains(a.bundle_id)
+        } else {
+            run_ids_lower.contains(std.text.lower(a.bundle_id))
+        }
+        a.is_running = run_paths.contains(cat_running_path_key(a.canon_path)) || id_hit
     }
 }
 

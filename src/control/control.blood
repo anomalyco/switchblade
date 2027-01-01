@@ -543,6 +543,7 @@ priv fn ctl_dispatch_live(
                 if !OverrideStore.ext_allows(st.overrides, q_target) {
                     return ctl_err_json("extension command is disabled: $q_target")
                 }
+                if ext_cmd_is_inline(ecmd) { return ctl_err_json("inline search provider cannot be run directly: $q_target") }
                 let row = row_from_ext(ecmd, RowBuildFlags { pinned: OverrideStore.is_pinned(st.overrides, ecmd.uri_key), has_sel: app_script_selection(st).len() > 0 }, RankReceipt {})
                 .Some((row, ""))
             } else if low.starts_with("ext:") {

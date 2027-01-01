@@ -427,9 +427,7 @@ static bool find_desktop_icon(const char *desktop_path, char *out, size_t out_sz
     bool in_entry = false;
     OsLinDesktopLocale loc;
     os_lin_desktop_locale_from_env(&loc);
-    while (fgets(line, sizeof(line), f)) {
-        size_t ll = strlen(line);
-        while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
+    while (os_lin_desktop_read_line(f, line, sizeof(line))) {
         if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
         const char *key = NULL, *val = NULL;
         if (in_entry && gui2_linux_desktop_split_kv(line, &key, &val)) {
