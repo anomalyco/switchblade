@@ -2221,6 +2221,21 @@ static inline LRESULT def_window_proc_unborrowed(
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static HCURSOR win_cursor_for_client_point(WinShell *s, HWND hwnd, POINT client_pt) {
+    HCURSOR arrow = LoadCursorW(NULL, IDC_ARROW);
+    if (!s) return arrow;
+    if (s->hcursor && s->hcursor != arrow) return s->hcursor;
+    RECT cr = { 0 };
+    if (!hwnd || !GetClientRect(hwnd, &cr) || !PtInRect(&cr, client_pt)) return arrow;
+    bool hit = false;
+    AcquireSRWLockShared(&s->a11y_mu);
+    if (s->a11y) {
+        hit = ui_win_a11y_hits_text_field(s->a11y, (double)client_pt.x, (double)client_pt.y);
+    }
+    ReleaseSRWLockShared(&s->a11y_mu);
+    return hit ? LoadCursorW(NULL, IDC_IBEAM) : arrow;
+}
+
 static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
     if (msg == WM_NCCREATE) {
@@ -2542,7 +2557,11 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT) {
-                SetCursor(s->hcursor ? s->hcursor : LoadCursorW(NULL, IDC_ARROW));
+                POINT pt = { 0, 0 };
+                HCURSOR cur = (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt))
+                    ? win_cursor_for_client_point(s, hwnd, pt)
+                    : (s->hcursor ? s->hcursor : LoadCursorW(NULL, IDC_ARROW));
+                SetCursor(cur);
                 return TRUE;
             }
             return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
@@ -4186,6 +4205,15 @@ static bool win_cursor_in_client(HWND hwnd) {
     return SendMessageW(hwnd, WM_NCHITTEST, 0u, MAKELPARAM(pt.x, pt.y)) == HTCLIENT;
 }
 
+static void win_refresh_client_cursor(WinShell *s) {
+    if (!s || s->headless || !s->hwnd || s->owner_tid != GetCurrentThreadId()) return;
+    if (!win_cursor_in_client(s->hwnd)) return;
+    POINT pt = { 0, 0 };
+    if (!GetCursorPos(&pt) || !ScreenToClient(s->hwnd, &pt)) return;
+    HCURSOR want = win_cursor_for_client_point(s, s->hwnd, pt);
+    if (want && GetCursor() != want) SetCursor(want);
+}
+
 uint64_t ui_win_post_wake(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s) return 0uLL;
@@ -4477,7 +4505,8 @@ uint64_t blood_ui_adopt(uint64_t host) {
     HCURSOR arrow = LoadCursorW(NULL, IDC_ARROW);
     HCURSOR prev_cursor = s->hcursor;
     s->hcursor = arrow;
-    if (!s->headless && s->hwnd && s->hcursor != prev_cursor && win_cursor_in_client(s->hwnd)) SetCursor(arrow);
+    if (!s->headless && s->hwnd && (s->hcursor != prev_cursor || GetCursor() != arrow)
+        && win_cursor_in_client(s->hwnd)) SetCursor(arrow);
     UiWinA11y *fresh_a11y = ui_win_a11y_create(s->title, on_a11y_action, s);
     AcquireSRWLockExclusive(&s->a11y_mu);
     AcquireSRWLockExclusive(&s->mu);
@@ -6423,6 +6452,7 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
     resize_hwnd_for_shell(s);
     if (!win_shell_alive(s)) return 0uLL;
     resize_gpu_for_shell(s);
+    win_refresh_client_cursor(s);
     return 1uLL;
 }
 
@@ -6816,6 +6846,7 @@ uint64_t blood_ui_a11y_update(
         ) ? 1uLL : 0uLL;
     }
     ReleaseSRWLockShared(&s->a11y_mu);
+    if (ok != 0uLL) win_refresh_client_cursor(s);
     return ok;
 }
 

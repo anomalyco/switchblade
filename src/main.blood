@@ -161,7 +161,7 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
         host_set_panel_height(host, want_h, true)
         vs.host_panel_h = want_h
     }
-    if !st.headless && st.platform.is_macos() {
+    if !st.headless && (st.platform.is_macos() || st.platform.is_windows()) {
         app_sync_text_fields(st, mut vs, host)
     }
     let p0 = std.sys.Clock.now()

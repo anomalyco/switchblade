@@ -750,7 +750,7 @@ priv fn text_fields_eq(a: Vec<TextFieldSpec>, b: Vec<TextFieldSpec>) -> bool {
     true
 }
 
-/// Push incremental editable text-field nodes to the host so macOS registers I-beam cursor rects
+/// Push incremental editable text-field nodes to the host so macOS and Windows show I-beam cursors
 /// for the active frame's fields. Values are intentionally omitted so passwords and private text
 /// are never copied here and keystrokes do not churn accessibility notifications.
 priv fn app_sync_text_fields(st: LauncherState, mut vs: LauncherViewState, host: HostHandle) needs { Panel, TextMeasure } {
