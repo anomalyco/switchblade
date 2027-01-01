@@ -168,8 +168,14 @@ test "whats_new_build_markdown formats dates, skips other-OS-only entries, and r
     let mac_multi = whats_new_build_markdown(entries, "", "0.2.1", Platform.MacOS)
     assert mac_multi == "# v0.2.0 · Dec 5, 2026\n\n## New\n\n- Added quick copy pill.\n\n---\n\n# v0.1.9 · Nov 30, 2026\n\nSummary-only release."
 
-    // When skipping 0.2.1 leaves only one kept entry, multi-release heading and divider are omitted.
-    let mac_one_kept = whats_new_build_markdown(entries, "0.1.9", "0.2.1", Platform.MacOS)
+    // Upgrading 0.1.9 -> 0.2.1 where 0.2.1 is Windows-only keeps 0.2.0's header (since the top bar
+    // says "What's New in 0.2.1"), with no 0.2.1 heading or divider.
+    let mac_upgrade_older = whats_new_build_markdown(entries, "0.1.9", "0.2.1", Platform.MacOS)
+    assert mac_upgrade_older == "# v0.2.0 · Dec 5, 2026\n\n## New\n\n- Added quick copy pill."
+
+    // Standalone view where skipping 0.2.1 leaves only 0.2.0 omits the header (top bar names 0.2.0).
+    let two: Vec<ChangelogEntry> = [entries[0].clone(), entries[1].clone()]
+    let mac_one_kept = whats_new_build_markdown(two, "", "0.2.1", Platform.MacOS)
     assert mac_one_kept == "## New\n\n- Added quick copy pill."
 
     // (c) Single Windows-only release on macOS shows an honest fallback instead of the Windows summary.
@@ -198,7 +204,7 @@ test "whats_new_build_doc renders distinct version and date headers only for mul
             WhatsNewRelease { version: "0.2.1", date: "2027-01-01", body: "## New\n\n- First change." },
             WhatsNewRelease { version: "0.2.0", date: "2026-12-05", body: "## Fixed\n\n- Second change." },
         ]
-        let doc = whats_new_build_doc(releases, true, "0.2.1", "0.2.1", Platform.MacOS, "What's New", whats_new_pane_rect().w)
+        let doc = whats_new_build_doc(releases, true, "", "0.2.1", "0.2.1", Platform.MacOS, "What's New", whats_new_pane_rect().w)
         let saw_ver = false
         let saw_date = false
         let saw_latest = false
@@ -221,12 +227,36 @@ test "whats_new_build_doc renders distinct version and date headers only for mul
         let one: Vec<WhatsNewRelease> = [
             WhatsNewRelease { version: "0.2.1", date: "2027-01-01", body: "## New\n\n- First change." },
         ]
-        let single_doc = whats_new_build_doc(one, true, "0.2.1", "0.2.1", Platform.MacOS, "What's New in 0.2.1", whats_new_pane_rect().w)
+        let single_doc = whats_new_build_doc(one, true, "0.2.0", "0.2.1", "0.2.1", Platform.MacOS, "What's New in 0.2.1", whats_new_pane_rect().w)
         for it in single_doc.body {
             if it is .Text { text, .. } {
                 assert text != "v0.2.1" && text != "Latest"
             }
         }
+
+        // Upgrading A (0.1.9) -> C (0.2.1) where C is Windows-only and only B (0.2.0) remains on
+        // macOS keeps B's version/date header without falsely tagging B as Latest.
+        let upgrade_entries: Vec<ChangelogEntry> = [
+            ChangelogEntry { version: "0.2.1", date: "2027-01-01", summary: "Windows fix.", body: "## Fixed\n\n### Windows\n\n- Taskbar." },
+            ChangelogEntry { version: "0.2.0", date: "2026-12-05", summary: "Mac change.", body: "## New\n\n### macOS\n\n- Floating timer." },
+            ChangelogEntry { version: "0.1.9", date: "2026-11-30", summary: "Older.", body: "## Fixed\n\n- Older fix." },
+        ]
+        let chosen = whats_new_select_entries(upgrade_entries, "0.1.9", "0.2.1")
+        let kept = whats_new_filter_releases(chosen, Platform.MacOS)
+        assert kept.len() == 1 && kept[0].version == "0.2.0"
+        let up_doc = whats_new_build_doc(kept, true, "0.1.9", "0.2.1", "0.2.1", Platform.MacOS, "What's New in 0.2.1", whats_new_pane_rect().w)
+        let saw_b_ver = false
+        let saw_b_date = false
+        let saw_b_latest = false
+        for it in up_doc.body {
+            if it is .Text { text, .. } {
+                if text == "v0.2.0" { saw_b_ver = true }
+                if text == "Dec 5, 2026" { saw_b_date = true }
+                if text == "Latest" { saw_b_latest = true }
+                assert text != "v0.2.1"
+            }
+        }
+        assert saw_b_ver && saw_b_date && !saw_b_latest
     }
 }
 

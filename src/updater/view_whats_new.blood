@@ -125,19 +125,19 @@ priv fn whats_new_put_release_header(mut cx: DocCx, version: str, date: str, is_
     cx.y += RULE_W + WHATS_NEW_REL_BODY_GAP
 }
 
-/// Typeset the What's New reader into a `PluginDoc`. Multi-release views get a dedicated styled
-/// header per release; single-release views omit it because the top bar already shows the version
-/// and formatted date.
-priv fn whats_new_build_doc(releases: Vec<WhatsNewRelease>, had_chosen: bool, current: str, latest_ver: str, platform: Platform, title: str, pane_w: f32) -> PluginDoc needs { TextMeasure } {
+/// Typeset the What's New reader into a `PluginDoc`. Shows a dedicated styled header per release
+/// when multiple releases are shown, or when an upgrade's sole remaining release differs from
+/// `current` (since the top bar names `current`).
+priv fn whats_new_build_doc(releases: Vec<WhatsNewRelease>, had_chosen: bool, from_ver: str, current: str, latest_ver: str, platform: Platform, title: str, pane_w: f32) -> PluginDoc needs { TextMeasure } {
     let cx = DocCx { w: pane_w - 8.0, open: ["https"] }
     if releases.len() == 0 {
         doc_put_markdown(mut cx, whats_new_empty_message(had_chosen, current, platform), title)
         return PluginDoc { body: cx.out, body_h: cx.y }
     }
-    let multi = releases.len() > 1
+    let show_headers = whats_new_show_headers(releases, from_ver, current)
     for i: u64 in 0..releases.len() {
         let r = releases[i]
-        if multi {
+        if show_headers {
             cx.y += if i == 0 { WHATS_NEW_REL_TOP } else { WHATS_NEW_REL_GAP }
             let is_latest = i == 0 && latest_ver.len() > 0 && r.version == latest_ver
             whats_new_put_release_header(mut cx, r.version, r.date, is_latest, pane_w)
@@ -186,7 +186,7 @@ priv fn app_whats_new_open(mut st: LauncherState, host: HostHandle) needs { AppS
         ""
     }
     let latest_ver = if entries.len() > 0 { entries[0].version.clone() } else { "" }
-    let doc = whats_new_build_doc(releases, chosen.len() > 0, cur, latest_ver, st.platform, title, whats_new_pane_rect().w)
+    let doc = whats_new_build_doc(releases, chosen.len() > 0, from_ver, cur, latest_ver, st.platform, title, whats_new_pane_rect().w)
     st.overlay.whats_new = WhatsNewOverlay {
         open: true,
         title,

@@ -268,6 +268,13 @@ priv fn whats_new_empty_message(had_chosen: bool, current: str, platform: Platfo
     "No changes for $name in $current.\n\nPress Return to view full release notes on GitHub."
 }
 
+/// True when each kept release should render its own version header: either multiple releases are
+/// shown, or an upgrade's sole remaining release differs from `current` (e.g. upgrading A -> C
+/// where C only changed another OS, so the top bar says "What's New in C" above B's notes).
+priv fn whats_new_show_headers(releases: Vec<WhatsNewRelease>, from_ver: str, current: str) -> bool {
+    releases.len() > 1 || (releases.len() == 1 && from_ver.len() > 0 && releases[0].version != current)
+}
+
 /// Assemble a plain Markdown document for the selected What's New releases.
 /// Uses `summary` only when an entry has no original body; entries whose entire body targets
 /// other platforms are skipped so no other-OS summary or dangling heading/divider is shown.
@@ -277,12 +284,12 @@ priv fn whats_new_build_markdown(entries: Vec<ChangelogEntry>, from_ver: str, cu
     if kept.len() == 0 {
         return whats_new_empty_message(chosen.len() > 0, current, platform)
     }
-    let multi = kept.len() > 1
+    let show_headers = whats_new_show_headers(kept, from_ver, current)
     let out = std.bytes.Bytes.with_capacity(8192)
     for i: u64 in 0..kept.len() {
         let r = kept[i]
         if i > 0 { out.push_str("\n\n---\n\n") }
-        if multi {
+        if show_headers {
             out.push_str("# v${r.version}")
             if r.date.len() > 0 {
                 let date = whats_new_format_date(r.date)
