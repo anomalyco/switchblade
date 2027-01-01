@@ -475,7 +475,11 @@ test "input_source gates out non-search Root overlays, staged args, other modes,
                 9 => st.overlay.actions.open = true
                 10 => st.overlay.card = PanelCard.OpenWith { shown: 0 }
                 11 => st.overlay.card = PanelCard.AxPrimer { copied: "", emoji: false, window_mgmt: false }
-                _ => st.overlay.actions.rec.active = true
+                _ => {
+                    st.overlay.actions.open = true
+                    st.overlay.actions.rec.active = true
+                    assert st.overlay.actions.recording()
+                }
             }
             assert !app_input_source_eligible(st)
             app_show_panel(mut st, host)
