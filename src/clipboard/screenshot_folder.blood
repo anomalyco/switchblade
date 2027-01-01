@@ -1,0 +1,486 @@
+/// Custom screenshot folder for Search Screenshots (#2273): path validation, bounded direct
+/// filesystem scanning without Spotlight, off-thread scan runner, and the Settings sub-view editor.
+namespace switchblade
+
+/// Scan the configured folder plus up to two subfolder levels (e.g. `YYYY/MM`).
+priv const SCREENSHOT_FOLDER_MAX_DEPTH: u32 = 2
+priv const SCREENSHOT_FOLDER_MAX_DIRS: u64 = 256
+priv const SCREENSHOT_FOLDER_MAX_VISITED: u64 = 4096
+priv const SCREENSHOT_FOLDER_MAX_ITEMS: u64 = 512
+
+@derive(Eq, Copy)
+pub enum ScreenshotFolderError {
+    Missing,
+    NotDirectory,
+    Unreadable,
+}
+
+pub fn ScreenshotFolderError.headline(e: ScreenshotFolderError) -> str {
+    match e {
+        .Missing => "Screenshot folder not found"
+        .NotDirectory => "Screenshot path is not a folder"
+        .Unreadable => "Screenshot folder cannot be read"
+    }
+}
+
+pub fn ScreenshotFolderError.note(e: ScreenshotFolderError) -> str {
+    match e {
+        .Missing => "Folder does not exist"
+        .NotDirectory => "Path is not a folder"
+        .Unreadable => "Folder cannot be read"
+    }
+}
+
+pub fn ScreenshotFolderError.config_msg(e: ScreenshotFolderError, folder: str) -> str {
+    match e {
+        .Missing => "invalid value for screenshots.folder: folder does not exist ($folder)"
+        .NotDirectory => "invalid value for screenshots.folder: path is not a directory ($folder)"
+        .Unreadable => "invalid value for screenshots.folder: folder is not readable ($folder)"
+    }
+}
+
+pub enum ScreenshotFolderScan {
+    Ready { items: Vec<ScreenshotItem> },
+    Failed { reason: ScreenshotFolderError },
+}
+
+/// Draft editor for Settings › Search › Indexing & Results › Screenshot Folder.
+pub struct ScreenshotFolderEditor {
+    pub saved: str = ""
+    pub draft: str = ""
+    pub cursor: u64 = 0
+    pub anchor: u64 = 0
+    pub note: str = ""
+}
+
+pub fn ScreenshotFolderEditor.open(folder: str) -> ScreenshotFolderEditor {
+    ScreenshotFolderEditor { saved: folder.clone(), draft: folder.clone(), cursor: folder.len(), anchor: folder.len() }
+}
+
+priv struct ScannedScreenshot {
+    item: ScreenshotItem
+    mtime_ns: i64
+}
+
+priv struct ScreenshotWalkDir {
+    path: str
+    depth: u32
+}
+
+priv fn settings_screenshot_folder_label(folder: str) -> str {
+    if folder.len() == 0 { "Default" } else { folder.clone() }
+}
+
+/// Validate and normalize a user-supplied screenshot folder path. Empty (or ASCII spaces only)
+/// clears the setting back to the Spotlight default (`""`).
+priv fn normalize_screenshot_folder_with_sys(raw: str, platform: Platform, sys_drive: u8) -> Result<str, str> {
+    if include_folder_has_ctrl(raw) {
+        return .Err("Folder path cannot contain control characters")
+    }
+    let trimmed = include_folder_trim_spaces(raw)
+    if trimmed.len() == 0 { return .Ok("") }
+    if trimmed.len() > FILE_INCLUDE_FOLDER_MAX_BYTES {
+        return .Err("Folder path is too long (max $FILE_INCLUDE_FOLDER_MAX_BYTES bytes)")
+    }
+    match normalize_include_folder_with_sys(trimmed, platform, sys_drive) {
+        .Some(norm) => .Ok(norm)
+        .None => if platform.is_windows() {
+            .Err("Use a ~/ or absolute folder path, not a relative path or system drive root")
+        } else {
+            .Err("Use a ~/ or absolute folder path, not / or a relative path")
+        }
+    }
+}
+
+/// Expand `norm` against `home` and confirm it refers to an existing directory.
+priv fn screenshot_folder_check_dir(norm: str, home: str, platform: Platform, sys_drive: u8) -> Result<str, ScreenshotFolderError> needs { std.sys.Fs } {
+    let expanded = expand_include_folder_with_sys(norm, home, platform, sys_drive) ?? return .Err(.Missing)
+    let meta = try { std.sys.Fs.stat(expanded)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(if kind is std.sys.IoKind.NotFound { .Missing } else { .Unreadable })
+    }
+    if !(meta.kind is std.sys.FileKind.Dir) { return .Err(.NotDirectory) }
+    .Ok(expanded)
+}
+
+/// Parse and syntax-validate `screenshots.folder` for `ctl config set`.
+priv fn cfg_set_screenshots_folder(mut ov: OverrideStore, val: std.json.Value, platform: Platform, sys_drive: u8) -> Result<(), str> {
+    let raw = match val {
+        std.json.Value.Str { value } => value
+        _ => return .Err("invalid value for screenshots.folder: expected a folder path string (or empty string for Spotlight default)")
+    }
+    match normalize_screenshot_folder_with_sys(raw, platform, sys_drive) {
+        .Ok(norm) => {
+            ov.screenshots_folder = norm
+            .Ok(())
+        }
+        .Err(msg) => .Err("invalid value for screenshots.folder: $msg")
+    }
+}
+
+/// Confirm a non-empty `screenshots.folder` exists and is a directory on disk.
+priv fn cfg_check_screenshots_folder(folder: str, home: str, platform: Platform) -> Result<(), str> needs { std.sys.Fs } {
+    if folder.len() == 0 { return .Ok(()) }
+    let base_home = store_custom_root(home) ?? home.clone()
+    match screenshot_folder_check_dir(folder, base_home, platform, 0) {
+        .Ok(_) => .Ok(())
+        .Err(e) => .Err(e.config_msg(folder))
+    }
+}
+
+/// True for non-hidden filenames with an image extension supported by Search Screenshots
+/// (matching `ss_is_image_path` in `libs/switchblade_host/mac/screenshot_search.h`).
+priv fn screenshot_is_image_name(name: str) -> bool {
+    if name.len() < 3 || name.byte(0) == '.' { return false }
+    let i = name.len()
+    while i > 0 && name.byte(i - 1) != '.' { i = i - 1 }
+    if i <= 1 || i >= name.len() { return false }
+    let ext_len = name.len() - i
+    if ext_len < 3 || ext_len > 4 { return false }
+    let ext = std.text.ascii_lower_str(name[i..name.len()].clone())
+    match ext {
+        "png" | "jpg" | "jpeg" | "heic" | "heif" | "tiff" | "tif" | "webp" | "gif" | "bmp" => true
+        _ => false
+    }
+}
+
+/// Directly scan `dir` for image files without Spotlight. Skips dotfiles, macOS bundles, and
+/// symlinks inside `dir` (preventing symlink loops and escaping the folder), sorts newest-first,
+/// and caps the returned list to `limit`.
+priv fn screenshots_scan_folder(dir: str, limit: u64) -> ScreenshotFolderScan needs { std.sys.Fs } {
+    if dir.len() == 0 || include_folder_has_ctrl(dir) {
+        return ScreenshotFolderScan.Failed { reason: .Missing }
+    }
+    let win = std.os.windows()
+    let root = trim_trailing_slash_on(dir, win)
+    let root_meta = try { std.sys.Fs.stat(root)? } catch {
+        std.sys.IoError { kind, .. } => return ScreenshotFolderScan.Failed {
+            reason: if kind is std.sys.IoKind.NotFound { .Missing } else { .Unreadable },
+        }
+    }
+    if !(root_meta.kind is std.sys.FileKind.Dir) {
+        return ScreenshotFolderScan.Failed { reason: .NotDirectory }
+    }
+    let queue: Vec<ScreenshotWalkDir> = [ScreenshotWalkDir { path: root, depth: 0 }]
+    let found: Vec<ScannedScreenshot> = []
+    let visited: u64 = 0
+    let qi: u64 = 0
+    while qi < queue.len() && visited < SCREENSHOT_FOLDER_MAX_VISITED {
+        let cur_dir = queue[qi].path.clone()
+        let cur_depth = queue[qi].depth
+        qi = qi + 1
+        let entries = try { std.sys.Fs.list(cur_dir)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if cur_depth == 0 {
+                    return ScreenshotFolderScan.Failed {
+                        reason: if kind is std.sys.IoKind.NotFound { .Missing } else { .Unreadable },
+                    }
+                }
+                continue
+            }
+        }
+        for e in entries {
+            if visited >= SCREENSHOT_FOLDER_MAX_VISITED { break () }
+            visited = visited + 1
+            if e.name.len() == 0 || e.name.byte(0) == '.' || include_folder_has_ctrl(e.name) { continue }
+            if e.kind is std.sys.FileKind.Symlink { continue }
+            let child = path_join_child_on(cur_dir, e.name, win)
+            if e.kind is std.sys.FileKind.Dir {
+                if cur_depth < SCREENSHOT_FOLDER_MAX_DEPTH && queue.len() < SCREENSHOT_FOLDER_MAX_DIRS {
+                    if !idx_is_bundle(std.text.ascii_lower_str(e.name)) {
+                        if (try std.sys.Fs.lstat(child)).ok() is .Some(dm) && (dm.kind is std.sys.FileKind.Dir) {
+                            queue.push(ScreenshotWalkDir { path: child, depth: cur_depth + 1 })
+                        }
+                    }
+                }
+                continue
+            }
+            if e.kind is std.sys.FileKind.File {
+                if !screenshot_is_image_name(e.name) { continue }
+                let meta = (try std.sys.Fs.lstat(child)).ok() ?? continue
+                if !(meta.kind is std.sys.FileKind.File) { continue }
+                let mtime_s = if meta.modified.ns > 0 { (meta.modified.ns / 1_000_000_000).to_u64() } else { 0 }
+                found.push(ScannedScreenshot {
+                    item: screenshot_make_item(child, e.name, mtime_s, 0, 0, meta.len, ""),
+                    mtime_ns: meta.modified.ns,
+                })
+                continue
+            }
+            // Filesystems that report an unknown d_type fall back to lstat without following links.
+            let meta = (try std.sys.Fs.lstat(child)).ok() ?? continue
+            if meta.kind is std.sys.FileKind.Dir {
+                if cur_depth < SCREENSHOT_FOLDER_MAX_DEPTH && queue.len() < SCREENSHOT_FOLDER_MAX_DIRS && !idx_is_bundle(std.text.ascii_lower_str(e.name)) {
+                    queue.push(ScreenshotWalkDir { path: child, depth: cur_depth + 1 })
+                }
+            } else if (meta.kind is std.sys.FileKind.File) && screenshot_is_image_name(e.name) {
+                let mtime_s = if meta.modified.ns > 0 { (meta.modified.ns / 1_000_000_000).to_u64() } else { 0 }
+                found.push(ScannedScreenshot {
+                    item: screenshot_make_item(child, e.name, mtime_s, 0, 0, meta.len, ""),
+                    mtime_ns: meta.modified.ns,
+                })
+            }
+        }
+    }
+    found.sort_by(|a: ScannedScreenshot, b: ScannedScreenshot| -> std.Ordering {
+        if a.mtime_ns != b.mtime_ns {
+            std.Ord.cmp(b.mtime_ns, a.mtime_ns)
+        } else {
+            std.Ord.cmp(a.item.name_lower, b.item.name_lower)
+        }
+    })
+    let keep = std.num.min(found.len(), limit)
+    let items: Vec<ScreenshotItem> = []
+    for i: u64 in 0..keep {
+        items.push(found[i].item.clone())
+    }
+    ScreenshotFolderScan.Ready { items }
+}
+
+/// Expand a configured `screenshots_folder` against `home` and scan it directly.
+priv fn screenshots_scan_configured_folder(raw_folder: str, home: str, platform: Platform, limit: u64) -> ScreenshotFolderScan needs { std.sys.Fs } {
+    let expanded = expand_include_folder_on(raw_folder, home, platform) ?? return ScreenshotFolderScan.Failed { reason: .Missing }
+    screenshots_scan_folder(expanded, limit)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn app_screenshot_scan_due(st: LauncherState) -> bool {
+    st.is_live() && st.platform.is_macos() && screenshots_is_active(st) && st.screenshots.folder_scan_due && !st.screenshots.folder_scanning
+}
+
+/// Queue an off-thread scan of `st.overrides.screenshots_folder` without touching Spotlight.
+priv fn app_screenshots_request_folder_scan(mut st: LauncherState) {
+    st.screenshots.custom_folder = st.overrides.screenshots_folder.clone()
+    st.screenshots.due_ns = 0
+    st.screenshots.pending_query = ""
+    st.screenshots.remote = []
+    st.screenshots.remote_query = ""
+    st.screenshots.unavailable = false
+    st.screenshots.folder_error = ""
+    st.screenshots.req_seq = st.screenshots.req_seq + 1
+    st.screenshots.in_flight = true
+    st.screenshots.folder_scan_due = true
+}
+
+/// Apply a completed custom-folder scan when its sequence still matches the active scope.
+priv fn app_apply_screenshot_folder_scan(mut st: LauncherState, seq: u64, move scan: ScreenshotFolderScan, now_s: i64) {
+    if !screenshots_is_active(st) || st.screenshots.req_seq != seq { return () }
+    st.screenshots.in_flight = false
+    st.screenshots.folder_scan_due = false
+    st.screenshots.remote = []
+    st.screenshots.remote_query = ""
+    match move scan {
+        ScreenshotFolderScan.Ready { items } => {
+            st.screenshots.loaded_recent = true
+            st.screenshots.unavailable = false
+            st.screenshots.folder_error = ""
+            st.screenshots.recent = items
+        }
+        ScreenshotFolderScan.Failed { reason } => {
+            st.screenshots.loaded_recent = false
+            st.screenshots.unavailable = false
+            st.screenshots.folder_error = reason.headline()
+            st.screenshots.recent = []
+        }
+    }
+    st.rows = screenshots_build_rows(st.screenshots, st.query, st_user_home(st), now_s, MAX_RESULTS, false)
+    if st.rows.len() == 0 {
+        st.selected = 0
+        st.scroll_y = 0.0
+    } else {
+        if st.selected >= st.rows.len() { st.selected = st.rows.len() - 1 }
+        st.scroll_y = root_viewport(st).clamp(st.scroll_y)
+    }
+    st.dirty = true
+}
+
+/// Run a queued custom screenshot folder scan on a worker task while keeping the UI responsive.
+priv fn app_run_screenshot_folder_scan(
+    host: HostHandle,
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    mut events: [ui.HostEvent],
+    mut clip: [u8],
+) needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
+    let raw_folder = st.screenshots.custom_folder.clone()
+    let home = st_user_home(st)
+    let platform = st.platform
+    let seq = st.screenshots.req_seq
+    st.screenshots.folder_scan_due = false
+    st.screenshots.folder_scanning = true
+    let done = std.sync.WaitFlag.new()
+    let result = scope {
+        let job = fork {
+            let scan = provide { std.sys.SystemFs } { screenshots_scan_configured_folder(raw_folder, home, platform, SCREENSHOT_FOLDER_MAX_ITEMS) }
+            done.notify_all()
+            scan
+        }
+        while !done.is_set() && !st.should_quit {
+            let wait = std.num.min<u64>(app_next_wait_ms(st, vs), 8)
+            app_pump_frame(host, mut st, mut vs, wait, mut events, mut clip)
+        }
+        std.tasks.Task.join(move job)
+    }
+    std.sync.WaitFlag.close(move done)
+    st.screenshots.folder_scanning = false
+    if st.should_quit { return () }
+    match result {
+        .Ok(scan) => app_apply_screenshot_folder_scan(mut st, seq, move scan, now_epoch_s())
+        .Err => app_apply_screenshot_folder_scan(mut st, seq, ScreenshotFolderScan.Failed { reason: .Unreadable }, now_epoch_s())
+    }
+}
+
+/// Sync an open Screenshot Folder editor or active Search Screenshots scope after the setting changes.
+priv fn app_on_screenshots_folder_changed(mut st: LauncherState, host: HostHandle) needs { Lookup, std.sys.Clock } {
+    if st.panel.settings.page is SettingsPage.ScreenshotFolder { .. } {
+        let saved = st.overrides.screenshots_folder.clone()
+        st.panel.settings.page = SettingsPage.ScreenshotFolder { editor: ScreenshotFolderEditor.open(saved) }
+    }
+    if screenshots_is_active(st) && st.is_live() && st.platform.is_macos() {
+        let was_spotlight = st.screenshots.custom_folder.len() == 0 && st.screenshots.in_flight
+        if was_spotlight { let _ = host_screenshots_search(host, 0, "") }
+        let keep_seq = st.screenshots.req_seq + 1
+        let keep_scanning = st.screenshots.folder_scanning
+        st.screenshots = ScreenshotsState { active: true, req_seq: keep_seq, folder_scanning: keep_scanning }
+        if st.overrides.screenshots_folder.len() > 0 {
+            app_screenshots_request_folder_scan(mut st)
+        } else {
+            app_screenshots_dispatch(mut st, host, "")
+        }
+        st.rows = screenshots_build_rows(st.screenshots, st.query, st_user_home(st), now_epoch_s(), MAX_RESULTS, false)
+        st.selected = 0
+        st.scroll_y = 0.0
+    }
+    st.dirty = true
+}
+
+// --- Settings › Search › Indexing & Results › Screenshot Folder editor ---
+
+priv fn app_set_screenshot_folder_editor(mut st: LauncherState, move editor: ScreenshotFolderEditor) {
+    st.panel.settings.page = SettingsPage.ScreenshotFolder { editor }
+    st.dirty = true
+}
+
+priv fn app_open_screenshot_folder_page(mut st: LauncherState) {
+    app_settings_remember_group(mut st)
+    let saved = st.overrides.screenshots_folder.clone()
+    app_set_screenshot_folder_editor(mut st, ScreenshotFolderEditor.open(saved))
+}
+
+priv fn app_screenshot_folder_insert(mut st: LauncherState, move ed: ScreenshotFolderEditor, text: str) {
+    let (draft, cursor, anchor) = ti_replace_sel(ed.draft, ed.cursor, ed.anchor, text)
+    if draft.len() > FILE_INCLUDE_FOLDER_MAX_BYTES {
+        ed.note = "Folder path is too long (max $FILE_INCLUDE_FOLDER_MAX_BYTES bytes)"
+    } else {
+        ed.draft = draft
+        ed.cursor = cursor
+        ed.anchor = anchor
+        ed.note = ""
+    }
+    app_set_screenshot_folder_editor(mut st, ed)
+}
+
+priv fn app_commit_screenshot_folder(mut st: LauncherState, host: HostHandle, next: str, toast: str, now_ns: u64) -> bool needs { Store, Notify } {
+    let prev = st.overrides.screenshots_folder.clone()
+    st.overrides.screenshots_folder = next.clone()
+    if !app_save_ignored(st) {
+        st.overrides.screenshots_folder = prev
+        return false
+    }
+    host_haptic(host, HapticKind.Alignment)
+    app_set_toast(mut st, toast, now_ns)
+    st.dirty = true
+    true
+}
+
+priv fn app_screenshot_folder_key(mut st: LauncherState, host: HostHandle, move ed: ScreenshotFolderEditor, key: u32, m: KeyMods, now_ns: u64) needs { AppServices, std.sys.Fs } {
+    if key == KEY_ESCAPE {
+        app_close_settings_page(mut st)
+        return ()
+    }
+    if m.only_cmd() && key == 'r' && ed.saved.len() > 0 {
+        if app_commit_screenshot_folder(mut st, host, "", "Screenshot folder reset to Spotlight", now_ns) {
+            app_close_settings_page(mut st)
+        } else {
+            ed.note = "Couldn't save settings"
+            app_set_screenshot_folder_editor(mut st, ed)
+        }
+        return ()
+    }
+    if key == KEY_RETURN {
+        let sys_drive: u8 = if st.platform.is_windows() { win_system_drive_letter(st.rt.win_env) } else { 0 }
+        match normalize_screenshot_folder_with_sys(ed.draft, st.platform, sys_drive) {
+            .Err(msg) => ed.note = msg
+            .Ok(norm) => {
+                if norm.len() == 0 {
+                    if ed.saved.len() == 0 || app_commit_screenshot_folder(mut st, host, "", "Screenshot folder reset to Spotlight", now_ns) {
+                        app_close_settings_page(mut st)
+                        return ()
+                    }
+                    ed.note = "Couldn't save settings"
+                } else {
+                    if st.is_live() {
+                        if screenshot_folder_check_dir(norm, st_user_home(st), st.platform, sys_drive) is .Err(e) {
+                            ed.note = e.note()
+                            app_set_screenshot_folder_editor(mut st, ed)
+                            return ()
+                        }
+                    }
+                    if app_commit_screenshot_folder(mut st, host, norm, "Screenshot folder set to $norm", now_ns) {
+                        app_close_settings_page(mut st)
+                        return ()
+                    }
+                    ed.note = "Couldn't save settings"
+                }
+            }
+        }
+    } else if m.only_cmd() && key == 'v' {
+        let pasted = include_folder_trim_spaces(host_read_paste_line(host))
+        if pasted.len() > 0 { app_screenshot_folder_insert(mut st, ed, pasted) }
+        return ()
+    } else if m.only_cmd() && key == 'c' {
+        let text = ti_selected_text(ed.draft, ed.cursor, ed.anchor)
+        if text.len() > 0 { app_copy_to_clipboard(mut st, host, text, "Copied folder path", now_ns) }
+        return ()
+    } else {
+        match ti_field_key(mut st, host, ed.draft, ed.cursor, ed.anchor, FILE_INCLUDE_FOLDER_MAX_BYTES, key, m, now_ns) {
+            TiKeyResult.Moved { caret, anchor } => {
+                ed.cursor = caret
+                ed.anchor = anchor
+            }
+            TiKeyResult.Edited { text, caret, anchor } => {
+                ed.draft = text
+                ed.cursor = caret
+                ed.anchor = anchor
+                ed.note = ""
+            }
+            TiKeyResult.Ignored | TiKeyResult.Handled => return ()
+        }
+    }
+    app_set_screenshot_folder_editor(mut st, ed)
+}
+
+priv fn app_screenshot_folder_click(mut st: LauncherState, move ed: ScreenshotFolderEditor, px: f32, py: f32) needs { TextMeasure } {
+    let r = settings_page_input_rect()
+    if !hit_test_rect(r, 0.0, px, py) { return () }
+    let pos = settings_field_caret_at(ed.draft, ed.cursor, r, px)
+    ed.cursor = pos
+    ed.anchor = pos
+    app_set_screenshot_folder_editor(mut st, ed)
+}
+
+priv fn render_settings_screenshot_folder_page(mut vs: LauncherViewState, ed: ScreenshotFolderEditor, toast: str, clip: ui.Rect) needs { TextMeasure } {
+    let configured = ed.saved.len() > 0
+    view_emit_settings_page_header(mut vs, "Screenshot Folder", if configured { "Custom folder" } else { "Spotlight default" }, clip)
+    view_emit_settings_edit(mut vs, settings_page_input_rect(), ed.draft, "Folder path, e.g. ~/Pictures/Screenshots", ed.cursor, ed.anchor, clip)
+    view_emit_settings_note(mut vs, ed.note, "Leave empty to search screenshots with Spotlight.", clip)
+    let line = ui.Rect { x: SETTINGS_PAGE_X, y: 164.0, w: SETTINGS_PAGE_W, h: 20.0 }
+    view_text(mut vs, line, clip, "Without Spotlight", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
+    view_text(mut vs, line.offset(0.0, 26.0), clip, "Scans this folder directly for images, including CleanShot and Shottr captures.", size: TYPE_LABEL)
+    view_text(mut vs, line.offset(0.0, 58.0), clip, "Supported formats", size: TYPE_UI, weight: 1, ink: Ink.Quiet)
+    view_text(mut vs, line.offset(0.0, 82.0), clip, "PNG, JPG, HEIC, TIFF, WebP, GIF, and BMP, up to two subfolders deep.", size: TYPE_LABEL)
+    view_text(mut vs, line.offset(0.0, 114.0), clip, "Matches filenames only. Hidden files and symlinks are skipped.", size: TYPE_UI, ink: Ink.Faint)
+    let hints: Vec<FooterHint> = []
+    if configured { hints.push(FooterHint { label: "Reset", keys: ["⌘", "R"] }) }
+    hints.push(FooterHint { label: "Cancel", keys: ["⎋"] })
+    hints.push(FooterHint { label: "Save", keys: ["↵"], primary: true })
+    view_emit_footer(mut vs, FooterLeft { symbol: SCREENSHOTS_PILL_SYMBOL, label: "Screenshot Folder" }, toast, hints, clip)
+}

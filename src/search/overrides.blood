@@ -219,6 +219,8 @@ pub struct OverrideStore {
     pub contacts_opened_set: bool = false
     /// Last-used Search Screenshots layout (`SG\t1` for grid, omitted for list).
     pub screenshots_grid: bool = false
+    /// Optional custom folder scanned directly for Search Screenshots without Spotlight (`SF` row; empty uses Spotlight).
+    pub screenshots_folder: str = ""
     pub ext_off: Vec<str> = []
     /// Settings › Search › Fallback Commands, in order (`FB` rows once changed from the default).
     pub fallbacks: Vec<str> = []

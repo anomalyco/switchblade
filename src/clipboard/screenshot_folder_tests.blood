@@ -1,0 +1,394 @@
+/// Unit tests for custom screenshot folder support in Search Screenshots (#2273).
+namespace switchblade
+
+priv fn sft_set_mtime_ns(path: str, ns: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.set_times_nofollow(path, std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns } })?
+}
+
+priv fn sft_type(mut st: LauncherState, text: str) {
+    for i: u64 in 0..text.len() {
+        assert app_settings_page_text(mut st, text.byte(i).to_i32())
+    }
+}
+
+priv fn sft_has_name(items: Vec<ScreenshotItem>, want: str) -> bool {
+    for it in items { if it.name == want { return true } }
+    false
+}
+
+@derive(Copy)
+pub struct SftLookupCounts {
+    pub searches: u64 = 0
+    pub cancels: u64 = 0
+    pub reads: u64 = 0
+}
+
+pub shareable service SftLookupLog {
+    fn record_search(seq: u64)
+    fn record_read()
+    fn snapshot() -> SftLookupCounts
+}
+
+pub layer SftLookupLogStore(): SftLookupLog {
+    let state: std.sync.Shared<std.sync.Mutex<SftLookupCounts>> = std.sync.Shared.new_mutex<SftLookupCounts>(SftLookupCounts {})
+    fn record_search(seq: u64) {
+        std.sync.Shared.with_mutex<SftLookupCounts, ()>(state, { mut s: SftLookupCounts =>
+            if seq == 0 { s.cancels = s.cancels + 1 } else { s.searches = s.searches + 1 }
+        })
+    }
+    fn record_read() {
+        std.sync.Shared.with_mutex<SftLookupCounts, ()>(state, { mut s: SftLookupCounts => s.reads = s.reads + 1 })
+    }
+    fn snapshot() -> SftLookupCounts {
+        let out = SftLookupCounts {}
+        std.sync.Shared.with_mutex<SftLookupCounts, ()>(state, { mut s: SftLookupCounts => out = s })
+        out
+    }
+}
+
+pub layer SftCountingLookup: Lookup needs { SftLookupLog } {
+    fn dict_lookup(query: str) -> str { let _ = query; "" }
+    fn dict_request(host: HostHandle, query: str) -> bool { let _ = host; let _ = query; false }
+    fn dict_read(host: HostHandle) -> str { let _ = host; "" }
+    fn emoji_semantic_init(host: HostHandle, tsv: str) -> bool { let _ = host; let _ = tsv; false }
+    fn emoji_semantic_query(host: HostHandle, query: str) -> str { let _ = host; let _ = query; "" }
+    fn ocr_image(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
+    fn ocr_worker(path: str, join_newline: bool) -> u8 { let _ = path; let _ = join_newline; 1 }
+    fn ocr_drain(host: HostHandle) -> Vec<str> { let _ = host; [] }
+    fn screen_ocr(host: HostHandle) -> bool { let _ = host; false }
+    fn screen_ocr_read(host: HostHandle) -> str { let _ = host; "" }
+    fn screen_capture(host: HostHandle, mode: u64, home: str) -> bool { let _ = host; let _ = mode; let _ = home; false }
+    fn screen_capture_read(host: HostHandle) -> str { let _ = host; "" }
+    fn screenshots_search(host: HostHandle, seq: u64, query: str) -> bool {
+        let _ = host; let _ = query
+        SftLookupLog.record_search(seq)
+        true
+    }
+    fn screenshots_read(host: HostHandle) -> str {
+        let _ = host
+        SftLookupLog.record_read()
+        ""
+    }
+    fn translate_available() -> bool { false }
+    fn translate_request(host: HostHandle, seq: u64, src: str, dst: str, text: str) -> bool { let _ = host; let _ = seq; let _ = src; let _ = dst; let _ = text; false }
+    fn translate_read(host: HostHandle) -> str { let _ = host; "" }
+}
+
+test "screenshots_folder overrides.tsv round-trip omits empty and rejects invalid or control-char paths" {
+    let def = OverrideStore.new()
+    assert def.screenshots_folder == ""
+    let def_tsv = OverrideStore.encode_tsv(def)
+    assert !def_tsv.contains("\nSF\t")
+    assert OverrideStore.decode_tsv_on(def_tsv, Platform.MacOS, 0).screenshots_folder == ""
+
+    def.screenshots_folder = "~/Pictures/My Screenshots"
+    let enc = OverrideStore.encode_tsv(def)
+    assert enc.contains("\nSF\t~/Pictures/My Screenshots\n")
+    let back = OverrideStore.decode_tsv_on(enc, Platform.MacOS, 0)
+    assert back.screenshots_folder == "~/Pictures/My Screenshots"
+
+    def.screenshots_folder = "/tmp/CleanShot Captures"
+    assert OverrideStore.decode_tsv_on(OverrideStore.encode_tsv(def), Platform.MacOS, 0).screenshots_folder == "/tmp/CleanShot Captures"
+
+    // Invalid, relative, root, and control-char rows are ignored on decode.
+    for bad in ["relative/shots", "/", "~/../etc", "~/bad\\npath", "~/bad\\tpath", "~/bad\x00path", ""] {
+        let raw = "# switchblade-overrides v2\nSF\t$bad\n"
+        assert OverrideStore.decode_tsv_on(raw, Platform.MacOS, 0).screenshots_folder == ""
+    }
+
+    // Normalization supports clearing, trimming ASCII spaces, and platform-specific rules.
+    assert normalize_screenshot_folder_with_sys("", Platform.MacOS, 0) == .Ok("")
+    assert normalize_screenshot_folder_with_sys("   ", Platform.MacOS, 0) == .Ok("")
+    assert normalize_screenshot_folder_with_sys("  ~/Pictures/Shots/  ", Platform.MacOS, 0) == .Ok("~/Pictures/Shots")
+    assert normalize_screenshot_folder_with_sys("relative/dir", Platform.MacOS, 0) is .Err
+    assert normalize_screenshot_folder_with_sys("/", Platform.MacOS, 0) is .Err
+    assert normalize_screenshot_folder_with_sys("~/bad\x00dir", Platform.MacOS, 0) is .Err
+    assert normalize_screenshot_folder_with_sys("~/bad\ndir", Platform.MacOS, 0) is .Err
+    assert normalize_screenshot_folder_with_sys("\t~/Shots", Platform.MacOS, 0) is .Err
+    assert normalize_screenshot_folder_with_sys("C:\\", Platform.Windows, 0) is .Err
+    assert normalize_screenshot_folder_with_sys("d:/Shots/", Platform.Windows, 0) == .Ok("D:\\Shots")
+}
+
+test "screenshots_scan_folder scans images without Spotlight, skips dotfiles/non-images/symlinks, sorts newest-first, and bounds count" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.os.temp_dir("/tmp", "sb_ss_scan")?
+        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let shots = "$tmp/My Screenshots"
+        let outside = "$tmp/outside"
+        let p_clean = "$shots/CleanShot 2027-01-01.png"
+        let p_shottr = "$shots/Shottr_02.webp"
+        let p_heic = "$shots/capture.HEIC"
+        let p_nested = "$shots/2027/01/nested.jpg"
+        let p_tiff = "$shots/2027/diagram.tiff"
+        let p_gif = "$shots/anim.gif"
+        let p_bmp = "$shots/raw.bmp"
+        let p_jpeg = "$shots/photo.jpeg"
+        let p_heif = "$shots/pic.heif"
+        let p_tif = "$shots/scan.tif"
+        let p_out = "$outside/secret.png"
+        idxt_write_files([
+            p_clean.clone(), p_shottr.clone(), p_heic.clone(), p_nested.clone(), p_tiff.clone(),
+            p_gif.clone(), p_bmp.clone(), p_jpeg.clone(), p_heif.clone(), p_tif.clone(),
+            "$shots/notes.txt",
+            "$shots/clip.mov",
+            "$shots/doc.pdf",
+            "$shots/noext",
+            "$shots/.hidden.png",
+            "$shots/._CleanShot 2027-01-01.png",
+            "$shots/.secret/inside.png",
+            "$shots/Demo.app/icon.png",
+            "$shots/2027/01/02/too-deep.png",
+            p_out.clone(),
+        ])
+        if !std.os.windows() {
+            let ln_file = std.sys.command("/bin/ln")
+            std.sys.arg(mut ln_file, "-s")
+            std.sys.arg(mut ln_file, p_out)
+            std.sys.arg(mut ln_file, "$shots/linked.png")
+            let _ = std.sys.Process.run_status(ln_file)?
+
+            let ln_loop = std.sys.command("/bin/ln")
+            std.sys.arg(mut ln_loop, "-s")
+            std.sys.arg(mut ln_loop, shots)
+            std.sys.arg(mut ln_loop, "$shots/loop")
+            let _ = std.sys.Process.run_status(ln_loop)?
+        }
+
+        let base: i64 = 1_798_000_000_000_000_000
+        sft_set_mtime_ns(p_tif, base + 1_000_000_000)?
+        sft_set_mtime_ns(p_heif, base + 2_000_000_000)?
+        sft_set_mtime_ns(p_jpeg, base + 3_000_000_000)?
+        sft_set_mtime_ns(p_bmp, base + 4_000_000_000)?
+        sft_set_mtime_ns(p_gif, base + 5_000_000_000)?
+        sft_set_mtime_ns(p_tiff, base + 6_000_000_000)?
+        sft_set_mtime_ns(p_heic, base + 7_000_000_000)?
+        sft_set_mtime_ns(p_shottr, base + 8_000_000_000)?
+        sft_set_mtime_ns(p_nested, base + 9_000_000_000)?
+        sft_set_mtime_ns(p_clean, base + 10_000_000_000)?
+
+        match screenshots_scan_folder(shots, 100) {
+            ScreenshotFolderScan.Ready { items } => {
+                assert items.len() == 10
+                assert items[0].name == "CleanShot 2027-01-01.png"
+                assert items[1].name == "nested.jpg"
+                assert items[2].name == "Shottr_02.webp"
+                assert items[3].name == "capture.HEIC"
+                assert items[9].name == "scan.tif"
+                assert !sft_has_name(items, "notes.txt")
+                assert !sft_has_name(items, ".hidden.png")
+                assert !sft_has_name(items, "inside.png")
+                assert !sft_has_name(items, "icon.png")
+                assert !sft_has_name(items, "too-deep.png")
+                assert !sft_has_name(items, "linked.png")
+                assert !sft_has_name(items, "secret.png")
+            }
+            ScreenshotFolderScan.Failed { .. } => assert false
+        }
+
+        // Bounded count keeps the newest entries.
+        match screenshots_scan_configured_folder("~/My Screenshots", tmp, Platform.MacOS, 3) {
+            ScreenshotFolderScan.Ready { items } => {
+                assert items.len() == 3
+                assert items[0].name == "CleanShot 2027-01-01.png"
+                assert items[1].name == "nested.jpg"
+                assert items[2].name == "Shottr_02.webp"
+            }
+            ScreenshotFolderScan.Failed { .. } => assert false
+        }
+
+        // Missing folder and regular file return structured errors without falling back to home.
+        assert screenshots_scan_folder("$tmp/does-not-exist", 10) is ScreenshotFolderScan.Failed { reason: ScreenshotFolderError.Missing }
+        assert screenshots_scan_folder("$shots/notes.txt", 10) is ScreenshotFolderScan.Failed { reason: ScreenshotFolderError.NotDirectory }
+        assert screenshots_scan_configured_folder("~/My Screenshots", "", Platform.MacOS, 10) is ScreenshotFolderScan.Failed { reason: ScreenshotFolderError.Missing }
+    }
+}
+
+test "control_config screenshots.folder supports get, set, tilde, clear, reset, and rejects invalid/non-dir paths" {
+    let ix = config_find_idx("screenshots.folder") ?? 999
+    assert ix < CONFIG_SPEC_COUNT
+    assert CONFIG_SPECS[ix].platform == "macos" && CONFIG_SPECS[ix].kind is ConfigType.String
+
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ss_cfg")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let shots = "$tmp/My Shots"
+            let file_path = "$tmp/not-a-dir.png"
+            idxt_write_files(["$shots/a.png", file_path.clone()])
+            let home = resolve_store_home("/Users/demo", tmp)
+
+            // Default is empty string.
+            let g0 = ctl_dispatch_offline(home, cfg_test_get_req("screenshots.folder"))
+            assert ctl_response_is_ok(g0)
+            assert json_get(cfg_test_data(g0), "value") == .Some(std.json.Value.Str { value: "" })
+
+            // Reject relative, root, control chars, NUL, non-string, missing, and regular file.
+            assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", "\"relative/dir\"")))
+            assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", "\"/\"")))
+            assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", "\"~/bad\\npath\"")))
+            assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", "\"~/bad\\u0000path\"")))
+            assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", "123")))
+            let miss = ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", "\"~/Missing\""))
+            assert !ctl_response_is_ok(miss) && miss.contains("does not exist")
+            let not_dir = ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", jstr(file_path)))
+            assert !ctl_response_is_ok(not_dir) && not_dir.contains("not a directory")
+
+            // Accept ~/ path with spaces and trailing slash (normalized).
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", "\"~/My Shots/\"")))
+            assert load_override_store(home).screenshots_folder == "~/My Shots"
+            let g1 = ctl_dispatch_offline(home, cfg_test_get_req("screenshots.folder"))
+            assert json_get(cfg_test_data(g1), "value") == .Some(std.json.Value.Str { value: "~/My Shots" })
+
+            // Clear with empty string.
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", "\"\"")))
+            assert load_override_store(home).screenshots_folder == ""
+
+            // Set absolute path and reset via config.reset.
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", jstr(shots))))
+            assert load_override_store(home).screenshots_folder == shots
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"config.reset\",\"key\":\"screenshots.folder\"}"))
+            assert load_override_store(home).screenshots_folder == ""
+        }
+    }
+}
+
+test "Search Screenshots with custom folder bypasses Spotlight, handles deletion gracefully, and restores Spotlight on reset" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { SftLookupLogStore(), SftCountingLookup } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ss_flow")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let shots = "$tmp/Shots"
+            idxt_write_files(["$shots/CleanShot 2027-01-01.png", "$shots/invoice-q1.jpg", "$tmp/home-only.png"])
+            sft_set_mtime_ns("$shots/invoice-q1.jpg", 1_798_000_001_000_000_000)?
+            sft_set_mtime_ns("$shots/CleanShot 2027-01-01.png", 1_798_000_005_000_000_000)?
+
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.headless = false
+            st.visible = true
+            st.platform = Platform.MacOS
+            st.home = tmp.clone()
+            st.overrides.screenshots_folder = "~/Shots"
+
+            app_enter_screenshots(mut st, mut vs, host, 10)
+            assert screenshots_is_active(st)
+            assert st.screenshots.custom_folder == "~/Shots"
+            assert app_screenshot_scan_due(st)
+            assert screenshots_wait_ms(st, 1000, 10) == 1
+            assert SftLookupLog.snapshot().searches == 0
+
+            // Tick never polls Spotlight while a custom folder is active.
+            app_screenshots_tick(mut st, host, 1_798_000_010, 200_000_000)
+            assert SftLookupLog.snapshot().reads == 0
+
+            // Stale sequence is ignored; matching sequence populates rows newest-first.
+            let seq = st.screenshots.req_seq
+            app_apply_screenshot_folder_scan(mut st, seq - 1, ScreenshotFolderScan.Ready { items: [] }, 1_798_000_010)
+            assert st.screenshots.in_flight
+            let scan = screenshots_scan_configured_folder(st.screenshots.custom_folder, st_user_home(st), st.platform, SCREENSHOT_FOLDER_MAX_ITEMS)
+            app_apply_screenshot_folder_scan(mut st, seq, move scan, 1_798_000_010)
+            assert !st.screenshots.in_flight && st.screenshots.loaded_recent
+            assert st.rows.len() == 2
+            assert st.rows[0].title == "CleanShot 2027-01-01.png"
+            assert st.rows[1].title == "invoice-q1.jpg"
+
+            // Typing filters in memory and never schedules a Spotlight query.
+            st.query = "invoice"
+            app_rebuild_screenshot_rows(mut st, host, 1_798_000_010, 300_000_000)
+            assert st.rows.len() == 1 && st.rows[0].title == "invoice-q1.jpg"
+            assert st.screenshots.due_ns == 0 && SftLookupLog.snapshot().searches == 0
+
+            // Deleting the folder yields a clear empty state without scanning $HOME or clearing the setting.
+            let _ = std.os.remove_all(shots)?
+            st.query = ""
+            app_refresh_screenshots(mut st, mut vs, host, 400_000_000)
+            assert app_screenshot_scan_due(st) && SftLookupLog.snapshot().searches == 0
+            let seq2 = st.screenshots.req_seq
+            let miss = screenshots_scan_configured_folder(st.screenshots.custom_folder, st_user_home(st), st.platform, SCREENSHOT_FOLDER_MAX_ITEMS)
+            app_apply_screenshot_folder_scan(mut st, seq2, move miss, 1_798_000_020)
+            assert st.rows.len() == 0
+            assert st.overrides.screenshots_folder == "~/Shots"
+            let es = screenshots_empty_state(st.screenshots, "")
+            assert es.headline == "Screenshot folder not found"
+            assert es.message.contains("~/Shots") && !std.text.lower(es.message).contains("try again")
+
+            // Leaving a custom-folder scope does not call Spotlight cancel.
+            app_leave_screenshots(mut st, host)
+            assert SftLookupLog.snapshot().cancels == 0
+
+            // Resetting to default restores Spotlight dispatch.
+            st.overrides.screenshots_folder = ""
+            app_enter_screenshots(mut st, mut vs, host, 500_000_000)
+            assert st.screenshots.custom_folder == ""
+            assert !app_screenshot_scan_due(st)
+            assert SftLookupLog.snapshot().searches == 1
+        }
+    }
+}
+
+test "Screenshot Folder Settings page audits clean, saves/resets live, and never writes or scans in demo/headless" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ss_ui")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let shots = "$tmp/Captures"
+            idxt_write_files(["$shots/CleanShot.png", "$tmp/plain.txt"])
+            let home = resolve_store_home("/Users/demo", tmp)
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+
+            // Demo and headless: no disk write on save, no real-folder scan on enter, 0 layout warnings.
+            for is_demo in [true, false] {
+                let st = test_launcher(ViewMode.Settings, is_demo)
+                st.headless = !is_demo
+                st.visible = true
+                st.platform = Platform.MacOS
+                st.home = home.clone()
+                app_open_screenshot_folder_page(mut st)
+                let snap0 = tabs_snapshot(mut vs, st)
+                assert snap0.audit_warnings.len() == 0
+                assert tabs_has_ref(snap0, "settings:screenshot-folder:input")
+                sft_type(mut st, "~/Pictures/Screenshots")
+                assert app_settings_page_key(mut st, host, KEY_RETURN, 0, 10)
+                assert st.overrides.screenshots_folder == "~/Pictures/Screenshots"
+                assert host_read_config(home, "overrides.tsv") is ConfigRead.Missing
+
+                // Configured snapshot also audits clean.
+                app_open_screenshot_folder_page(mut st)
+                let snap1 = tabs_snapshot(mut vs, st)
+                assert snap1.audit_warnings.len() == 0
+
+                // Entering Search Screenshots in demo/headless uses demo fixtures, never scans disk.
+                app_enter_screenshots(mut st, mut vs, host, 20)
+                assert !app_screenshot_scan_due(st)
+                assert st.screenshots.custom_folder == ""
+                assert st.rows.len() == 4
+            }
+
+            // Live: rejects missing/non-directory, saves valid folder, and resets with Cmd+R.
+            let live = test_launcher(ViewMode.Settings, false)
+            live.headless = false
+            live.visible = true
+            live.platform = Platform.MacOS
+            live.home = home.clone()
+            app_open_screenshot_folder_page(mut live)
+            sft_type(mut live, "$tmp/plain.txt")
+            assert app_settings_page_key(mut live, host, KEY_RETURN, 0, 30)
+            assert live.panel.settings.page is SettingsPage.ScreenshotFolder { editor } && editor.note == "Path is not a folder"
+            assert live.overrides.screenshots_folder == ""
+
+            app_open_screenshot_folder_page(mut live)
+            sft_type(mut live, shots)
+            assert app_settings_page_key(mut live, host, KEY_RETURN, 0, 40)
+            assert live.overrides.screenshots_folder == shots
+            assert load_override_store(home).screenshots_folder == shots
+            assert settings_snapshot(live).screenshot_folder == shots
+
+            app_open_screenshot_folder_page(mut live)
+            assert app_settings_page_key(mut live, host, 'r', MOD_CMD, 50)
+            assert live.overrides.screenshots_folder == ""
+            assert load_override_store(home).screenshots_folder == ""
+        }
+    }
+}
