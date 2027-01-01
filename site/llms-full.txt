@@ -4,9 +4,9 @@
 
 ## Requirements and download
 
-Current stable release: 0.1.36.
+Current stable release: 0.1.37.
 
-- macOS 15 or later on Apple Silicon. Signed, notarized and updated in the background. About 17.5 MB installed.
+- macOS 15 or later on Apple Silicon. Signed, notarized and updated in the background. About 17.6 MB installed.
   - [Disk image, 10.4 MB](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg)
   - [Zip, 10.5 MB](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64)
   - Homebrew: `brew install --cask anomalyco/tap/switchblade`
