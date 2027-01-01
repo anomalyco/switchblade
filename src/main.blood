@@ -467,10 +467,8 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             app_input_source_commit(mut st, host)
             app_check_ax_primer(mut st, host, latest_t)
             if st.mode is ViewMode.Settings {
-                app_refresh_permissions(mut st, host, latest_t)
+                app_on_settings_focus(mut st, host, latest_t)
                 app_refresh_input_sources_if_needed(mut st, host)
-                app_oc_sync_password(mut st)
-                st.dirty = true
             }
             if st.mode is ViewMode.Onboarding {
                 // macOS restores NSStatusWindowLevel on NSWindowDidBecomeKeyNotification.
@@ -638,6 +636,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     app_update_tick(mut st, host, now_epoch_s(), latest_t)
     app_usage_save_tick(mut st, latest_t)
     app_dev_session_tick(mut st, vs, host, latest_t)
+    app_settings_perm_refresh_tick(mut st, host, latest_t)
     // Let AppKit commit the first frame before running live refreshes.
     let showing = st.panel.pending_show
     if !st.should_quit && st.visible && (st.dirty || showing) {
