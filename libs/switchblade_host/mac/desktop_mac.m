@@ -213,6 +213,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
             }
         }];
         d->sib_key_obs = desktop_observe_sibling_key(d, nc);
+        d->app_resign_obs = desktop_observe_app_resign(d, nc);
         NSNotificationCenter *wsnc = NSWorkspace.sharedWorkspace.notificationCenter;
         d->ws_wake_obs = [wsnc addObserverForName:NSWorkspaceDidWakeNotification
                                            object:nil
@@ -230,11 +231,9 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
             if (!app) return;
             pid_t apid = app.processIdentifier;
             if (apid == getpid()) {
-                (void)desktop_note_sibling_key(d, (void *)desktop_key_sibling_window(d));
+                desktop_note_self_app_active(d);
             } else if (apid > 0) {
-                pthread_mutex_lock(&d->ax_mu);
-                if ((d->ax.pid && d->ax.pid != apid) || d->ax.over_sibling) d->ax.displaced = true;
-                pthread_mutex_unlock(&d->ax_mu);
+                desktop_note_external_app_active(d, apid);
                 if (![app.bundleIdentifier isEqualToString:@"com.apple.loginwindow"])
                     atomic_store(&d->last_external_pid, (int32_t)apid);
             }
@@ -311,6 +310,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             d->focus_check_gen++;
             d->show_sibling = 0u;
             d->panel_saw_key = false;
+            desktop_reconcile_pending_yield(d);
             switchblade_summon_keys_on_visible(false);
             uint64_t gen = ++d->summon_gen;
             if (win) {
@@ -410,6 +410,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
             if (d->screen_obs) { [nc removeObserver:d->screen_obs]; d->screen_obs = nil; }
             if (d->key_obs) { [nc removeObserver:d->key_obs]; d->key_obs = nil; }
             if (d->sib_key_obs) { [nc removeObserver:d->sib_key_obs]; d->sib_key_obs = nil; }
+            if (d->app_resign_obs) { [nc removeObserver:d->app_resign_obs]; d->app_resign_obs = nil; }
             if (d->ws_wake_obs) { [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:d->ws_wake_obs]; d->ws_wake_obs = nil; }
             if (d->ws_app_obs) { [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:d->ws_app_obs]; d->ws_app_obs = nil; }
             if (d->appearance_obs) { [[NSDistributedNotificationCenter defaultCenter] removeObserver:d->appearance_obs]; d->appearance_obs = nil; }
@@ -667,7 +668,7 @@ bool desktop_paste_verified_text(SwitchbladeDesktop *d, pid_t pid, uint64_t seq,
         return [pb setString:answer forType:NSPasteboardTypeString];
     });
     pthread_mutex_lock(&d->ax_mu);
-    ok = ok && d->ax.seq == seq && !d->ax.displaced && !d->ax.over_sibling;
+    ok = ok && d->ax.seq == seq && !desktop_ax_blocked_locked(d);
     pthread_mutex_unlock(&d->ax_mu);
     ok = ok && desktop_target_still_focused(pid) && NSPasteboard.generalPasteboard.changeCount == written;
     if (ok) ok = desktop_post_synth_key(src, key, kCGEventFlagMaskCommand, NULL, 0);
@@ -706,9 +707,7 @@ static void desktop_schedule_paste_cmd_v(
     CGKeyCode v_kc = layout_cmd_keycode_for_char((unichar)'v', (CGKeyCode)0x09);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(70 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
         if (desktop_current() != d) return;
-        pthread_mutex_lock(&d->ax_mu);
-        bool same_ctx = (d->ax.seq == expected_seq);
-        pthread_mutex_unlock(&d->ax_mu);
+        bool same_ctx = desktop_paste_ctx_ok(d, expected_seq, panel_visible, prev_pid);
         bool sent = false;
         if (same_ctx && desktop_target_still_focused(prev_pid) &&
             NSPasteboard.generalPasteboard.changeCount == written_cc) {
@@ -730,10 +729,7 @@ static void desktop_schedule_paste_cmd_v(
                 dispatch_get_main_queue(),
                 ^{
                     if (desktop_current() != d || !desktop_target_still_focused(prev_pid)) return;
-                    pthread_mutex_lock(&d->ax_mu);
-                    bool same_ctx_now = (d->ax.seq == expected_seq);
-                    pthread_mutex_unlock(&d->ax_mu);
-                    if (!same_ctx_now) return;
+                    if (!desktop_paste_ctx_ok(d, expected_seq, panel_visible, prev_pid)) return;
                     CGEventSourceRef arrow_src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
                     if (!arrow_src) return;
                     (void)desktop_post_left_arrows(arrow_src, prev_pid, cursor_back);

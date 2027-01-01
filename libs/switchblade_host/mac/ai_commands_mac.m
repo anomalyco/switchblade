@@ -197,7 +197,7 @@ uint64_t switchblade_mac_ai_pin_target(uint64_t host) {
     pid_t pid = d->ax.pid;
     uint64_t seq = d->ax.seq;
     uint8_t status = d->ax.status;
-    bool displaced = d->ax.displaced;
+    bool displaced = desktop_ax_displaced_or_pending_locked(d);
     bool over_sibling = d->ax.over_sibling;
     strlcpy(bundle, d->ax.bundle, sizeof(bundle));
     pthread_mutex_unlock(&d->ax_mu);
@@ -231,7 +231,7 @@ uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint6
     pthread_mutex_lock(&d->ax_mu);
     uint64_t seq = d->ax.seq;
     bool selection = d->ax.status == 2;
-    bool displaced = d->ax.displaced || d->ax.over_sibling;
+    bool displaced = desktop_ax_blocked_locked(d);
     pthread_mutex_unlock(&d->ax_mu);
     if (displaced || seq != pin_seq || desktop_targets_sibling(d)) return 0;
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -257,7 +257,7 @@ uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint6
             if (desktop_current() != d) return;
             pthread_mutex_lock(&d->ax_mu);
             bool current = d->ax.seq == pin_seq;
-            bool moved = d->ax.displaced || d->ax.over_sibling;
+            bool moved = desktop_ax_blocked_locked(d);
             pthread_mutex_unlock(&d->ax_mu);
             pthread_mutex_lock(&g_ai_pin_mu);
             bool same_pin = g_ai_pin_gen == pin_gen;

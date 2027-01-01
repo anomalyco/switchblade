@@ -777,9 +777,9 @@ static void test_panel_resizable_toggle_and_restore(void) {
     pthread_cond_destroy(&s.cv);
     pthread_mutex_destroy(&s.mu);
 }
-
 #include "shell_mac_quit_test_cases.h"
 #include "shell_mac_trim_test_cases.h"
+#include "shell_mac_handoff_test_cases.h"
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication].activationPolicy = NSApplicationActivationPolicyProhibited;
@@ -793,6 +793,7 @@ int main(void) {
         test_panel_resizable_bounds_and_edges();
         test_panel_resizable_toggle_and_restore();
         test_metal_trim_and_hide_timer();
+        test_panel_handoff_and_ime_cleanup();
         printf("shell_mac_test: ok\n");
     }
     return 0;
