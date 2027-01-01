@@ -103,3 +103,13 @@ uint64_t switchblade_mac_translate_read(uint64_t host, uint8_t *buf, uint64_t ca
     (void)host; (void)buf; (void)cap;
     return 0u;
 }
+
+uint64_t switchblade_mac_set_floating_timer(
+    uint64_t host, uint64_t state,
+    const uint8_t *label, uint64_t label_len,
+    const uint8_t *clock, uint64_t clock_len,
+    uint64_t progress_permille) {
+    (void)host; (void)state; (void)label; (void)label_len;
+    (void)clock; (void)clock_len; (void)progress_permille;
+    return 0u;
+}
