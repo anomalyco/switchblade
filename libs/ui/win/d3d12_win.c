@@ -762,7 +762,11 @@ static bool dxgi_select_try_warp(void *raw) {
     DxgiSelectCtx *c = (DxgiSelectCtx *)raw;
     IDXGIAdapter1 *warp = NULL;
     HRESULT hr = IDXGIFactory6_EnumWarpAdapter(c->factory, &IID_IDXGIAdapter1, (void **)&warp);
-    if (FAILED(hr) || !warp) return false;
+    if (FAILED(hr) || !warp) {
+        fprintf(stderr, "ui d3d12: EnumWarpAdapter failed (hr=0x%08x debug=%d)\n",
+                (unsigned)hr, g_debug_layer_on);
+        return false;
+    }
     DXGI_ADAPTER_DESC1 desc;
     memset(&desc, 0, sizeof(desc));
     bool ok_desc = SUCCEEDED(IDXGIAdapter1_GetDesc1(warp, &desc));
@@ -775,6 +779,8 @@ static bool dxgi_select_try_warp(void *raw) {
         c->chosen_desc_ok = ok_desc;
         return true;
     }
+    fprintf(stderr, "ui d3d12: D3D12CreateDevice(WARP) failed (hr=0x%08x debug=%d)\n",
+            (unsigned)hr, g_debug_layer_on);
     COM_RELEASE(dev);
     return false;
 }
@@ -845,6 +851,8 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
             hr = CreateDXGIFactory2(0u, &UI_IID_IDXGIFactory6, (void **)&s->factory);
         }
         if (FAILED(hr) || !s->factory) {
+            fprintf(stderr, "ui d3d12: CreateDXGIFactory2 failed (hr=0x%08x debug=%d)\n",
+                    (unsigned)hr, g_debug_layer_on);
             shared_destroy(s);
             return NULL;
         }

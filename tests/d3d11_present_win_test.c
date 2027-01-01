@@ -180,8 +180,8 @@ static void exercise_bridge_surface(UiGpu *g, const char *label) {
 }
 
 int main(void) {
-    // Request SDK validation before creating the first device, when installed.
-    assert(SetEnvironmentVariableA("BLOOD_UI_D3D12_DEBUG", "1"));
+    // Leave BLOOD_UI_D3D12_DEBUG to the caller. Some runners can load the
+    // debug interface but cannot create a WARP device with validation enabled.
     char prev_env[64];
     DWORD prev_len = GetEnvironmentVariableA("BLOOD_UI_D3D11_PRESENT", prev_env, (DWORD)sizeof(prev_env));
     bool had_prev = (prev_len > 0u && prev_len < (DWORD)sizeof(prev_env));
