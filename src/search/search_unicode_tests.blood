@@ -525,3 +525,24 @@ test "app and script word starts stay aligned when folding changes byte length (
     let sc = parse_script_metadata(ScriptId { raw: 0 }, "/Users/test/scripts/r.sh", "#!/bin/sh\n# @raycast.title Cafe\u{0301} Radio\n")
     assert match_sw_full(sc.title, sc.title_lower, sc.ws_mask, "cr", false).lexical_cb > 0
 }
+
+test "extension pack titles, command titles, and keywords fold and align word starts (#1724, #1725)" {
+    let src = "schema = 1\nslug = \"uni\"\ntitle = \"İs Bankasi Mobil\"\n[[commands]]\nname = \"notes\"\ntitle = \"Σημειώσεις\"\nkeywords = [\"Χάρτες\", \"İstanbul\"]\nurl = \"https://example.com/notes\"\n[[commands]]\nname = \"radio\"\ntitle = \"Cafe\u{0301} Radio\"\nurl = \"https://example.com/radio\"\n"
+    let parsed = parse_ext_manifest(src, true)
+    assert parsed.ok
+    let reg = ExtRegistry.new()
+    let seen: Map<str, bool> = Map.new()
+    assert ExtRegistry.register_manifest(mut reg, mut seen, parsed.manifest, ExtSourceKind.UserExt, "/extensions/uni/switchblade.toml", "", "")
+    assert reg.items.len() == 2
+
+    let notes = reg.items[0]
+    assert notes.title_lower == idx_lower("Σημειώσεις")
+    assert notes.pack_title_lower == idx_lower("İs Bankasi Mobil")
+    assert match_sw_full(notes.pack_title, notes.pack_title_lower, notes.pack_ws_mask, "ibm", false).lexical_cb > 0
+    assert notes.kws_lower.contains(idx_lower("Χάρτες"))
+    assert notes.kws_lower.contains("istanbul")
+
+    let radio = reg.items[1]
+    assert radio.title_lower == idx_lower("Caf\u{00e9} Radio")
+    assert match_sw_full(radio.title, radio.title_lower, radio.ws_mask, "cr", false).lexical_cb > 0
+}
