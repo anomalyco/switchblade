@@ -171,6 +171,12 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
             buf.push_str("KO\t1\n")
         }
     }
+    let in_src = input_source_canonical_pref(o.input_source)
+    if in_src != INPUT_SOURCE_KEEP {
+        buf.push_str("KL\t")
+        tsv_push_escaped(mut buf, in_src)
+        buf.push_byte('\n')
+    }
     ov_put_flag(mut buf, "D", o.show_dock_icon, o.show_dock_icon_set, false)
     ov_put_flag(mut buf, "B", o.show_menu_bar_icon, o.show_menu_bar_icon_set, false)
     ov_put_flag(mut buf, "MN", o.meeting_notifications, o.meeting_notifications_set, false)
@@ -311,6 +317,7 @@ pub fn OverrideStore.decode_tsv_on(raw: str, platform: Platform, sys_drive: u8) 
             }
             "K" => o.summon_hotkey = summon_hotkey_decode_tsv(cols)
             "KO" => o.summon_hotkey_override = c1 == "1"
+            "KL" => o.input_source = input_source_canonical_pref(ov_field(c1, escaped))
             "C" => o.accent = AccentPreset.from_ix(std.num.parse_u64(c1) ?? 0)
             "AP" => o.appearance = AppearanceMode.from_ix(std.num.parse_u64(c1) ?? 0)
             "N" => {

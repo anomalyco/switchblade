@@ -97,6 +97,9 @@ pub layer AxInputSim: Input needs { AxInputSimControl } {
     fn spotlight_cmd_space_active() -> bool { AxInputSimControl.read_spotlight() }
     fn set_spotlight_cmd_space(enabled: bool) -> bool { let _ = enabled; true }
     fn open_keyboard_shortcuts() { () }
+    fn input_sources_list(host: HostHandle) -> str { let _ = host; "" }
+    fn input_source_apply(host: HostHandle, pref: str) -> bool { let _ = host; let _ = pref; false }
+    fn input_source_restore(host: HostHandle) -> bool { let _ = host; false }
     fn ax_is_trusted() -> bool { AxInputSimControl.read_trusted() }
     fn open_accessibility_settings() { () }
     fn ax_read_context(host: HostHandle) -> str { let _ = host; "" }

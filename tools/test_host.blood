@@ -408,6 +408,7 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
     run_suite_parts(cc, mut counts, "text_linux_test",
         ["tests/text_linux_test.c", "libs/gui2/linux/text_linux.c", "libs/gui2/linux/text_linux_fallback.c"], fl.text, ["-lm"])?
     run_suite(cc, mut counts, "theme_linux_test", ["tests/theme_linux_test.c", "-lpthread"])?
+    run_suite(cc, mut counts, "input_source_core_test", ["tests/input_source_core_test.c"])?
     run_suite(cc, mut counts, "thumb_budget_core_test", ["tests/thumb_budget_core_test.c", "-lm"])?
     run_suite(cc, mut counts, "watch_linux_test", ["tests/watch_linux_test.c", "-lpthread"])?
     run_suite_parts(cc, mut counts, "wayland_backdrop_linux_test", ["tests/wayland_backdrop_linux_test.c"], fl.wl_xcb, ["-lm"])?
@@ -503,6 +504,8 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
         ["Cocoa", "ApplicationServices", "IOKit", "CoreAudio", "AudioToolbox", "ServiceManagement"], ["-Wl,-dead_strip", "tests/eject_mac_test.m"])?
     run_mac_suite(cc, mut counts, "keep_awake_mac_test", cc.cflags,
         ["Cocoa", "Carbon", "ApplicationServices", "QuartzCore", "IOKit", "CoreAudio", "AudioToolbox", "ServiceManagement"], ["-Wl,-dead_strip", "tests/keep_awake_mac_test.m"])?
+    run_suite(cc, mut counts, "input_source_core_test", ["tests/input_source_core_test.c"])?
+    run_mac_suite(cc, mut counts, "input_source_mac_test", cc.cflags, ["Cocoa", "Carbon"], ["tests/input_source_mac_test.m"])?
     run_mac_suite(cc, mut counts, "keys_mac_test", cc.cflags, ["Cocoa", "Carbon"], ["tests/keys_mac_test.m"])?
     run_mac_suite(cc, mut counts, "knobs_mac_test", cc.cflags, ["Cocoa", "QuartzCore"], ["tests/knobs_mac_test.m"])?
     run_mac_suite(cc, mut counts, "menu_items_mac_test", cc.cflags,

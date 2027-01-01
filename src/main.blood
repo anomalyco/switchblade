@@ -671,7 +671,10 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
     app_flush_import_undo_unlinks(mut st)
     app_clip_crypto_clear(mut st)
     app_system_shutdown(mut st)
-    if close_host { host_close(host) }
+    if close_host {
+        app_input_source_on_hide(mut st, host)
+        host_close(host)
+    }
 }
 
 priv fn app_boot_and_run(host: HostHandle, args: Vec<str>, options: CliOptions) -> u8 needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {

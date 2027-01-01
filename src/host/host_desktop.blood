@@ -256,6 +256,21 @@ priv fn host_open_keyboard_shortcuts() needs { Input } {
     Input.open_keyboard_shortcuts()
 }
 
+/// Enabled, selectable macOS keyboard input sources as `<id>\t<name>\n` TSV rows.
+priv fn host_input_sources_list(host: HostHandle) -> str needs { Input } {
+    Input.input_sources_list(host)
+}
+
+/// Switch to the preferred macOS keyboard input source for the current summon; true when switched.
+priv fn host_input_source_apply(host: HostHandle, pref: str) -> bool needs { Input } {
+    Input.input_source_apply(host, pref)
+}
+
+/// Restore the pre-summon macOS keyboard input source if the applied source is still active.
+priv fn host_input_source_restore(host: HostHandle) -> bool needs { Input } {
+    Input.input_source_restore(host)
+}
+
 /// Update NSApp's live Dock and ⌘Tab icon to `slug` without mutating the signed app bundle.
 priv fn host_set_app_icon(slug: str) -> bool needs { System } {
     System.set_app_icon(slug)
