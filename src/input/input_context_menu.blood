@@ -69,9 +69,11 @@ priv fn app_select_context_target(
         }
         ViewMode.Windows => {
             let row_i = app_hit_mode_row(st, px, py) ?? return false
+            let was_hold = st.live.windows.cmd_tab_hold
             st.live.windows.cmd_tab_hold = false
             st.live.windows.selected = row_i
             st.selected = row_i
+            if was_hold { app_windows_reveal_selected(mut st) }
             true
         }
         ViewMode.Timers => {

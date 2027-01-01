@@ -1,0 +1,455 @@
+/// Tests for the optional larger-icon held Cmd+Tab / Alt+Tab switcher layout (#2213):
+/// TSV persistence, Settings row placement and cycling, `ctl config`, rendering and hit-test
+/// parity, scope isolation from Root and unheld Switch Window, long titles, many windows,
+/// high UI scaling, and preserved Tab / Shift+Tab / filter / Escape / release / quick-tap behavior.
+namespace switchblade
+
+priv fn sl_render(st: LauncherState) -> (LauncherViewState, UiSnapshot) {
+    let vs = LauncherViewState.new()
+    vs.linux_keys = !st.platform.is_macos()
+    LauncherViewState.settle_motion(mut vs)
+    let snap = provide { TextMeasure.Proportional } {
+        render_launcher(mut vs, st, FrameOptions { mode: st.mode, platform: st.platform, headless: true }, SNAP_NOW_S, SNAP_T0_NS)
+        build_ui_snapshot(st, vs)
+    }
+    (vs, snap)
+}
+
+priv fn sl_file_icon_rects(vs: LauncherViewState) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for ic in vs.icons {
+        if ic.kind == ICON_FILE_PATH {
+            out.push(uh_rect_from_simd(ic.rect))
+        }
+    }
+    out
+}
+
+priv fn sl_row_texts(vs: LauncherViewState, ry: f32, row_h: f32) -> Vec<str> {
+    let raw = bytes_into_str(vs.text)
+    let out: Vec<str> = []
+    for run in vs.buffers.runs {
+        if (run.align & RUN_OV) != 0 { continue }
+        let r = uh_rect_from_simd(run.rect)
+        if r.y >= ry && r.bottom() <= ry + row_h {
+            let lo = run.byte_off.to_u64()
+            out.push(raw[lo..(lo + run.byte_len.to_u64())].clone())
+        }
+    }
+    out
+}
+
+priv fn sl_many_tsv(platform: Platform, count: u64, long_titles: bool) -> str {
+    let buf = std.bytes.Bytes.with_capacity(1024)
+    buf.push_str("WINS_V1\n")
+    for i: u64 in 0..count {
+        let wid = 100 + i
+        let pid = 2000 + (i % 3)
+        let app = if i % 3 == 0 { "Terminal" } else if i % 3 == 1 { "Browser" } else { "Editor" }
+        let path = if platform.is_windows() { "C:\\Apps\\$app.exe" } else { "/Applications/$app.app" }
+        let title = if long_titles {
+            "Window $i — Very long repository workspace title designed to exceed the available horizontal text column cleanly without spilling over badges or borders ($app session $i)"
+        } else {
+            "Workspace $i"
+        }
+        let flags: u64 = if i == 0 { 5 } else if i % 7 == 0 { 2 } else if i % 11 == 0 { 8 } else { 1 }
+        buf.push_str("WIN\t$wid\t$pid\tcom.example.$app\t$app\t$path\t$title\t$flags\t$i\n")
+    }
+    bytes_into_str(buf)
+}
+
+test "cmd_tab_layout defaults to compact and round-trips CL only when non-default" {
+    assert SwitcherLayout.Compact.slug() == "compact" && SwitcherLayout.Compact.label() == "Compact"
+    assert SwitcherLayout.LargeIcons.slug() == "large-icons" && SwitcherLayout.LargeIcons.label() == "Large Icons"
+    assert SwitcherLayout.from_slug("large-icons") == SwitcherLayout.LargeIcons
+    assert SwitcherLayout.from_slug("compact") == SwitcherLayout.Compact
+    assert SwitcherLayout.from_slug("bogus") == SwitcherLayout.Compact
+    assert SwitcherLayout.Compact.step(true) == SwitcherLayout.LargeIcons
+    assert SwitcherLayout.Compact.step(false) == SwitcherLayout.LargeIcons
+    assert SwitcherLayout.LargeIcons.step(true) == SwitcherLayout.Compact
+
+    let o = OverrideStore.new()
+    assert o.cmd_tab_layout == SwitcherLayout.Compact
+    let enc_default = OverrideStore.encode_tsv(o)
+    assert !enc_default.contains("\nCL\t")
+    assert OverrideStore.decode_tsv(enc_default).cmd_tab_layout == SwitcherLayout.Compact
+
+    o.cmd_tab_layout = SwitcherLayout.LargeIcons
+    let enc_large = OverrideStore.encode_tsv(o)
+    assert enc_large.contains("\nCL\tlarge-icons\n")
+    assert OverrideStore.decode_tsv(enc_large).cmd_tab_layout == SwitcherLayout.LargeIcons
+    assert OverrideStore.decode_tsv("CL\t  LARGE-ICONS \n").cmd_tab_layout == SwitcherLayout.LargeIcons
+    assert OverrideStore.decode_tsv("CL\tunknown\n").cmd_tab_layout == SwitcherLayout.Compact
+
+    o.cmd_tab_layout = SwitcherLayout.Compact
+    assert !OverrideStore.encode_tsv(o).contains("\nCL\t")
+}
+
+test "Switcher Layout sits in macOS and Windows Hotkeys, cycles via Return and arrows, and persists" {
+    assert SettingRow.CmdTabLayout.support() == PlatformSupport.MacAndWindows
+    assert SettingRow.CmdTabLayout.section() == SettingsSection.Hotkeys
+    assert SettingRow.CmdTabLayout.slug() == "cmd_tab_layout"
+    assert SettingRow.CmdTabLayout.title() == "Switcher Layout"
+    assert SettingRow.CmdTabLayout.cycles()
+    assert settings_enter_label(SettingRow.CmdTabLayout) == "Next"
+    assert settings_visible_rows_for("switcher layout", Platform.MacOS) == [SettingRow.CmdTabLayout]
+    assert settings_visible_rows_for("switcher layout", Platform.Windows) == [SettingRow.CmdTabLayout]
+    assert settings_visible_rows_for("switcher layout", Platform.Linux).len() == 0
+    assert settings_visible_rows_for("large icons", Platform.MacOS) == [SettingRow.CmdTabLayout]
+    let win_kws = SettingRow.CmdTabLayout.meta().keywords_on(Platform.Windows)
+    assert win_kws.contains("alt tab") && !win_kws.contains("cmd") && !win_kws.contains("⌘")
+
+    let host = HostHandle { raw: 0 }
+    for platform in [Platform.MacOS, Platform.Windows] {
+        provide { std.sys.Host, AppTest } {
+            let td = std.r#test.TempDir.with_prefix("sb-switcher-layout")?
+            let home = resolve_store_home("/unused", td.path().clone())
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            provide { switchblade_host.DesktopHost, Store.Live } {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Settings, false)
+                st.platform = platform
+                st.visible = true
+                st.home = home.clone()
+                app_return_to_settings(mut st, mut vs, host, SettingRow.CmdTabLayout)
+                assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.CmdTabLayout)
+                let snap0 = settings_snapshot(st)
+                assert snap0.cmd_tab_layout == "Compact"
+                assert ui_setting_row_state(snap0, SettingRow.CmdTabLayout) == (UiRole.Row, "Compact", Option<bool>.None)
+
+                app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+                assert st.overrides.cmd_tab_layout == SwitcherLayout.LargeIcons
+                assert settings_snapshot(st).cmd_tab_layout == "Large Icons"
+                assert st.overlay.toast == "Switcher layout: Large Icons"
+                assert load_override_store(home).cmd_tab_layout == SwitcherLayout.LargeIcons
+
+                app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 110)
+                assert st.overrides.cmd_tab_layout == SwitcherLayout.Compact
+                assert load_override_store(home).cmd_tab_layout == SwitcherLayout.Compact
+
+                app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 120)
+                assert st.overrides.cmd_tab_layout == SwitcherLayout.LargeIcons
+                assert load_override_store(home).cmd_tab_layout == SwitcherLayout.LargeIcons
+            }
+        }
+    }
+}
+
+test "ctl config cmd_tab_layout validates enum, resets, and reveals selected held window live" {
+    let ix = config_find_idx("cmd_tab_layout") ?? 999
+    assert ix < CONFIG_SPEC_COUNT
+    assert CONFIG_SPECS[ix].platform == "macos,windows" && CONFIG_SPECS[ix].kind is ConfigType.Enum
+    assert config_allowed(ConfigKey.CmdTabLayout, Platform.MacOS) == ["compact", "large-icons"]
+    assert config_default_json(ConfigKey.CmdTabLayout, Platform.MacOS) == "\"compact\""
+
+    let ov = OverrideStore.new()
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "grid" }, Platform.MacOS) is .Err
+    assert ov.cmd_tab_layout == SwitcherLayout.Compact
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "large-icons" }, Platform.Windows) is .Ok
+    assert ov.cmd_tab_layout == SwitcherLayout.LargeIcons
+    config_reset_on_overrides(mut ov, ConfigKey.CmdTabLayout, Platform.Windows)
+    assert ov.cmd_tab_layout == SwitcherLayout.Compact
+
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, AppTest } {
+        let vs = LauncherViewState.new()
+        let st = make_many_windows_state(Platform.MacOS, true, 16)
+        st.demo = true
+        st.selected = 12
+        st.live.windows.selected = 12
+        app_windows_reveal_selected(mut st)
+        let compact_sy = st.scroll_y
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("cmd_tab_layout", "\"large-icons\""), 10))
+        assert st.overrides.cmd_tab_layout == SwitcherLayout.LargeIcons
+        assert st.scroll_y > compact_sy
+        let (_, snap_large) = sl_render(st)
+        assert snap_large.audit_warnings.len() == 0
+
+        let got = ctl_dispatch_live(mut st, mut vs, host, cfg_test_get_req("cmd_tab_layout"), 20)
+        assert ctl_response_is_ok(got) && got.contains("\"value\":\"large-icons\"") && got.contains("\"default\":\"compact\"")
+
+        let rst = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("config.reset", CtlConfigResetArgs { key: "cmd_tab_layout" }), 30)
+        assert ctl_response_is_ok(rst) && st.overrides.cmd_tab_layout == SwitcherLayout.Compact
+        let (_, snap_compact) = sl_render(st)
+        assert snap_compact.audit_warnings.len() == 0
+    }
+}
+
+test "large-icon layout applies only to held Cmd+Tab and Alt+Tab, leaving Root and unheld Switch Window unchanged" {
+    for platform in [Platform.MacOS, Platform.Windows] {
+        let tsv = sl_many_tsv(platform, 5, false)
+        let items = windows_parse_tsv(tsv)
+        let filtered = windows_filter(items, "", 0)
+
+        // Held switcher with LargeIcons uses 64 pt rows and 48 pt app icons, keeping distinct titles for same-app windows.
+        let held = test_launcher(ViewMode.Windows, true)
+        held.platform = platform
+        held.visible = true
+        held.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+        held.live.windows = WindowsState { status: WindowsStatus.Ready, items: items.clone(), filtered: filtered.clone(), selected: 1, cmd_tab_hold: true }
+        held.selected = 1
+        assert windows_state_viewport(held).row_h == WINS_LARGE_ROW_H
+        let (hvs, hsnap) = sl_render(held)
+        assert hsnap.audit_warnings.len() == 0
+        let hicons = sl_file_icon_rects(hvs)
+        assert hicons.len() == 5
+        for i: u64 in 0..hicons.len() {
+            let want = windows_row_icon_rect(LIST_TOP + i.to_f32() * WINS_LARGE_ROW_H, SwitcherLayout.LargeIcons)
+            assert hicons[i] == want && hicons[i].w == WINS_LARGE_ICON_SIZE && hicons[i].h == WINS_LARGE_ICON_SIZE
+        }
+        // Rows 0 and 3 are both Terminal (same PID/app); both keep their distinct window titles and app name.
+        let r0_txt = sl_row_texts(hvs, LIST_TOP, WINS_LARGE_ROW_H)
+        let r3_txt = sl_row_texts(hvs, LIST_TOP + 3.0 * WINS_LARGE_ROW_H, WINS_LARGE_ROW_H)
+        assert r0_txt.contains("Workspace 0") && r0_txt.contains("Terminal")
+        assert r3_txt.contains("Workspace 3") && r3_txt.contains("Terminal")
+
+        // Fallback symbol tile (empty app_path) scales cleanly inside the 48 pt slot with zero audit warnings.
+        let demo_held = test_launcher(ViewMode.Windows, true)
+        demo_held.platform = platform
+        demo_held.visible = true
+        demo_held.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+        demo_held.live.windows = WindowsState.demo()
+        demo_held.live.windows.cmd_tab_hold = true
+        let (dvs, dsnap) = sl_render(demo_held)
+        assert dsnap.audit_warnings.len() == 0
+        let want_glyph_w = WINS_LARGE_ICON_SIZE - (WINS_LARGE_ICON_TILE_INSET + WINS_LARGE_ICON_GLYPH_INSET) * 2.0
+        let saw_large_glyph = for ic in dvs.icons {
+            if ic.kind == ICON_SF_SYMBOL && uh_rect_from_simd(ic.rect).w == want_glyph_w { break true }
+        } else { false }
+        assert saw_large_glyph
+
+        // Unheld Switch Window stays compact (36 pt rows, 22 pt icons) even with LargeIcons saved.
+        let unheld = test_launcher(ViewMode.Windows, true)
+        unheld.platform = platform
+        unheld.visible = true
+        unheld.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+        unheld.live.windows = WindowsState { status: WindowsStatus.Ready, items, filtered, selected: 0, cmd_tab_hold: false }
+        assert windows_state_viewport(unheld).row_h == ROW_H
+        let (uvs, usnap) = sl_render(unheld)
+        assert usnap.audit_warnings.len() == 0
+        let uicons = sl_file_icon_rects(uvs)
+        assert uicons.len() == 5 && uicons[0].w == ROW_ICON_SIZE && uicons[0].h == ROW_ICON_SIZE
+
+        // Regular Root launcher results keep their normal layout and icon size.
+        let root_c = snap_demo_state()
+        root_c.platform = platform
+        root_c.overrides.cmd_tab_layout = SwitcherLayout.Compact
+        let root_l = snap_demo_state()
+        root_l.platform = platform
+        root_l.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+        assert root_viewport(root_l).row_h == root_viewport(root_c).row_h
+        let (rc_vs, rc_snap) = sl_render(root_c)
+        let (rl_vs, rl_snap) = sl_render(root_l)
+        assert rc_snap.audit_warnings.len() == 0 && rl_snap.audit_warnings.len() == 0
+        let rc_icons = sl_file_icon_rects(rc_vs)
+        let rl_icons = sl_file_icon_rects(rl_vs)
+        assert rl_icons.len() == rc_icons.len()
+        for i: u64 in 0..rc_icons.len() { assert rl_icons[i] == rc_icons[i] }
+    }
+}
+
+test "large-icon held switcher keeps selection visible with long titles, many windows, and high UI scaling" {
+    let host = HostHandle { raw: 0 }
+    let count: u64 = 24
+    // 48 pt stays within the macOS 128 px and Windows 256 px native icon atlas caps at 2x + 130% UI scale.
+    assert (WINS_LARGE_ICON_SIZE * 2.0 * ui_scale_factor("xlarge")).ceil() <= 128.0
+    assert (WINS_LARGE_ICON_SIZE * 3.0 * ui_scale_factor("xlarge")).ceil() <= 256.0
+
+    for platform in [Platform.MacOS, Platform.Windows] {
+        let tsv = sl_many_tsv(platform, count, true)
+        for scale in ["default", "large", "xlarge"] {
+            provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = platform
+                st.overrides.cmd_tab_switcher = true
+                st.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+                st.overrides.ui_scale = scale.clone()
+                WindowsSimControl.set_windows_tsv(tsv)
+
+                app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+                app_windows_on_ready(mut st, host, 1000)
+                let lv = windows_state_viewport(st)
+                assert lv.row_h == WINS_LARGE_ROW_H && lv.overflows() && lv.page_rows() == 5
+
+                // Step forward across every window and wrap back around; every selection stays crisp.
+                for step_i: u64 in 0..(count + 1) {
+                    let sel = st.live.windows.selected
+                    let ry = lv.row_y(st.scroll_y, sel)
+                    assert ry >= lv.top && ry + WINS_LARGE_ROW_H <= LIST_BOTTOM - SCROLL_CRISP_PAD
+                    if step_i == 0 || step_i == 5 || step_i == 13 || step_i == count - 2 || step_i == count - 1 {
+                        let (rvs, snap) = sl_render(st)
+                        assert snap.audit_warnings.len() == 0
+                        // Every emitted row text run fits inside its rect (no spill into badges or edges).
+                        provide { TextMeasure.Proportional } {
+                            let advs = ui_measure_runs(rvs)
+                            for ri: u64 in 0..rvs.buffers.runs.len() {
+                                let tr = rvs.buffers.runs[ri]
+                                if (tr.align & RUN_OV) != 0 { continue }
+                                let r = uh_rect_from_simd(tr.rect)
+                                if r.y >= LIST_TOP && r.bottom() <= LIST_BOTTOM {
+                                    assert advs[ri] <= r.w + 1.5
+                                }
+                            }
+                        }
+                        // Truncated long title retains an ellipsis and the row's unique prefix.
+                        let texts = sl_row_texts(rvs, ry, WINS_LARGE_ROW_H)
+                        let has_ell = for t in texts {
+                            if t.starts_with("Window $sel") && t.ends_with("…") { break true }
+                        } else { false }
+                        assert has_ell
+                        // Hit-testing the center of the selected row matches the drawn rect.
+                        let pill = windows_row_pill_rect(ry, SwitcherLayout.LargeIcons)
+                        assert app_hit_mode_row(st, pill.x + pill.w * 0.5, pill.y + pill.h * 0.5) == Option<u64>.Some(sel)
+                    }
+                    app_cmd_tab_step(mut st, mut vs, host, 1, false, 200 + step_i)
+                }
+
+                // After count + 1 forward steps from row 1 we are on row 2; step back to 0, then Shift+Tab wraps to last.
+                assert st.live.windows.selected == 2
+                app_cmd_tab_step(mut st, mut vs, host, -2, false, 490)
+                assert st.live.windows.selected == 0 && st.scroll_y == 0.0
+                app_cmd_tab_step(mut st, mut vs, host, -1, false, 500)
+                assert st.live.windows.selected == count - 1
+                let last_ry = lv.row_y(st.scroll_y, count - 1)
+                assert last_ry >= lv.top && last_ry + WINS_LARGE_ROW_H <= LIST_BOTTOM - SCROLL_CRISP_PAD
+                let (_, last_snap) = sl_render(st)
+                assert last_snap.audit_warnings.len() == 0
+            } }
+        }
+    }
+}
+
+test "large-icon held switcher preserves Tab, Shift+Tab, filter, Escape, release, click, and quick tap" {
+    let host = HostHandle { raw: 0 }
+    for platform in [Platform.MacOS, Platform.Windows] {
+        let tsv = sl_many_tsv(platform, 12, false)
+        let pin_mods = if platform.is_macos() { KeyMods { cmd: true } } else { KeyMods { alt: true } }
+        let hold_mods = if platform.is_macos() { MOD_CMD } else { MOD_ALT }
+
+        // Quick tap-and-release commits before any frame is rendered, and without waiting on layout.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            st.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+            WindowsSimControl.set_windows_tsv(tsv)
+
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+            app_cmd_tab_commit(mut st, host)
+            assert st.live.windows.commit_on_ready && vs.buffers.quads.len() == 0
+            app_windows_on_ready(mut st, host, 1000)
+            assert !st.visible && !st.live.windows.cmd_tab_hold && st.panel.reset_to_root_on_show
+            assert WindowsSimControl.ops() == ["focus:101:2001"]
+            assert vs.buffers.quads.len() == 0
+        } }
+
+        // Tab, Shift+Tab, held arrow keys, Escape cancel, and modifier release commit.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            st.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+            WindowsSimControl.set_windows_tsv(tsv)
+
+            app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_CMD_TAB_NEXT, ..host_event_zero() }, 100)
+            app_windows_on_ready(mut st, host, 1000)
+            assert st.live.windows.selected == 1
+            app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_CMD_TAB_NEXT, ..host_event_zero() }, 110)
+            assert st.live.windows.selected == 2
+            app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_CMD_TAB_PREV, ..host_event_zero() }, 120)
+            assert st.live.windows.selected == 1
+            app_handle_key(mut st, mut vs, host, KEY_DOWN, hold_mods, 130)
+            assert st.live.windows.selected == 2
+            app_handle_key(mut st, mut vs, host, KEY_PAGEDOWN, hold_mods, 140)
+            assert st.live.windows.selected == 2 + windows_list_viewport_for(12, SwitcherLayout.LargeIcons).page_rows()
+
+            // Escape cancels without focusing any window.
+            app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_CMD_TAB_CANCEL, ..host_event_zero() }, 150)
+            assert !st.visible && !st.live.windows.cmd_tab_hold && WindowsSimControl.ops().len() == 0
+
+            // Next hold: step twice and release modifier to focus window 102.
+            app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_CMD_TAB_NEXT, ..host_event_zero() }, 200)
+            app_windows_on_ready(mut st, host, 1001)
+            app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_CMD_TAB_NEXT, ..host_event_zero() }, 210)
+            app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_CMD_TAB_COMMIT, ..host_event_zero() }, 220)
+            assert !st.visible && WindowsSimControl.ops() == ["focus:102:2002"]
+        } }
+
+        // Pinning open with Cmd+F / Alt+F from a scrolled large-icon row clamps scroll to compact and filters cleanly.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            st.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+            WindowsSimControl.set_windows_tsv(tsv)
+
+            app_cmd_tab_step(mut st, mut vs, host, -1, false, 100)
+            app_windows_on_ready(mut st, host, 1000)
+            assert st.live.windows.selected == 11 && st.scroll_y > windows_list_viewport(12).max_scroll()
+
+            app_windows_handle_key(mut st, mut vs, host, 'f', pin_mods, false, 110)
+            assert !st.live.windows.cmd_tab_hold && windows_state_layout(st) == SwitcherLayout.Compact
+            assert st.scroll_y <= windows_list_viewport(12).max_scroll()
+            let (_, pin_snap) = sl_render(st)
+            assert pin_snap.audit_warnings.len() == 0
+
+            // Releasing the modifier after pinning keeps the view open; typing filters and Return focuses.
+            app_cmd_tab_commit(mut st, host)
+            assert st.visible
+            app_handle_text(mut st, mut vs, host, '9', 120)
+            assert st.query == "9" && st.live.windows.filtered.len() == 1 && st.selected == 0 && st.scroll_y == 0.0
+            app_windows_handle_key(mut st, mut vs, host, KEY_RETURN, KeyMods {}, false, 130)
+            assert !st.visible && WindowsSimControl.ops() == ["focus:109:2000"]
+        } }
+
+        // Typing directly while held also filters to row 0 and keeps the large-icon layout active.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            st.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+            WindowsSimControl.set_windows_tsv(tsv)
+
+            app_cmd_tab_step(mut st, mut vs, host, -1, false, 100)
+            app_windows_on_ready(mut st, host, 1000)
+            app_handle_text(mut st, mut vs, host, '8', 110)
+            assert st.live.windows.cmd_tab_hold && st.live.windows.filtered.len() == 1
+            assert st.selected == 0 && st.scroll_y == 0.0
+            assert windows_state_layout(st) == SwitcherLayout.LargeIcons
+            app_cmd_tab_commit(mut st, host)
+            assert !st.visible && WindowsSimControl.ops() == ["focus:108:2002"]
+        } }
+
+        // Left-click and right-click hit-test against the drawn 64 pt large-icon row, not the 36 pt compact row.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            st.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+            WindowsSimControl.set_windows_tsv(tsv)
+
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+            app_windows_on_ready(mut st, host, 1000)
+            // y = LIST_TOP + 50 is inside large row 0 (0..64), but would be compact row 1 (36..72).
+            app_windows_handle_click(mut st, host, PANEL_W * 0.5, LIST_TOP + 50.0, 110)
+            assert !st.visible && WindowsSimControl.ops() == ["focus:100:2000"]
+
+            // Right-clicking a scrolled large row selects that row and clamps scroll for the compact view.
+            app_cmd_tab_step(mut st, mut vs, host, -1, false, 200)
+            app_windows_on_ready(mut st, host, 1001)
+            let lv = windows_state_viewport(st)
+            let ry10 = lv.row_y(st.scroll_y, 10)
+            app_handle_context_click(mut st, mut vs, host, PANEL_W * 0.5, ry10 + WINS_LARGE_ROW_H * 0.5, 210)
+            assert !st.live.windows.cmd_tab_hold && st.selected == 10 && st.live.windows.selected == 10
+            assert st.scroll_y <= windows_list_viewport(12).max_scroll()
+            assert st.overlay.actions.open
+        } }
+    }
+}
