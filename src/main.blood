@@ -406,6 +406,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                             vs.storage.hit_row(st.storage.page, px, py, st.scroll_y)
                         } else { app_hit_mode_row(st, px, py) }
                         app_set_hover(mut st, mut vs, hr)
+                        app_windows_hover_move(mut st, vs, px, py, hr)
                     }
                 }
             }
@@ -631,7 +632,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     weather_suggest_tick(mut st, host, latest_t)
     weather_tick(mut st, latest_t)
     app_sysmon_tick(mut st, host, latest_t)
-    app_update_tick(mut st, host, now_epoch_s(), latest_t)
+    app_update_tick(mut st, mut vs, host, now_epoch_s(), latest_t)
     app_usage_save_tick(mut st, latest_t)
     app_dev_session_tick(mut st, vs, host, latest_t)
     app_settings_perm_refresh_tick(mut st, host, latest_t)
@@ -660,7 +661,7 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
     if st.mode is ViewMode.Scratchpad || st.live.scratchpad.dirty { app_scratchpad_leave(mut st, host) }
     app_scratchpad_float_shutdown(mut st)
-    if st.live.scratchpad.dirty && sp_recovery_copy(st) is .None {
+    if st.live.scratchpad.dirty && sp_save_recovery_copy(mut st) is .None {
         host_log(mut st.logs, "switchblade: could not save Scratchpad recovery copy")
     }
     app_plugin_hooks_close_all(mut st, host)

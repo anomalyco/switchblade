@@ -302,6 +302,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
     if st.mode is ViewMode.Gif && !(next_mode is ViewMode.Gif) {
         app_gif_leave(mut st, host)
     }
+    if st.mode is ViewMode.Windows && !(next_mode is ViewMode.Windows) { st.live.windows.hover = SwitcherHover.Unanchored }
     app_back_on_enter(mut st, next_mode)
     let from_root = st.mode is ViewMode.Root
     let to_root = next_mode is ViewMode.Root
@@ -708,8 +709,8 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.OpenAppIconStudio => app_enter_mode(mut st, mut vs, host, ViewMode.AppIcon)
         SystemAction.OpenOnboarding => app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding)
         SystemAction.OpenWhatsNew => app_whats_new_open(mut st, host)
-        SystemAction.CheckUpdates => app_check_updates(mut st, host, now_ns)
-        SystemAction.InstallUpdate => app_install_update(mut st, host, now_ns)
+        SystemAction.CheckUpdates => app_check_updates(mut st, mut vs, host, now_ns)
+        SystemAction.InstallUpdate => app_install_update(mut st, mut vs, host, now_ns)
         SystemAction.SendFeedback => app_send_feedback(mut st, host, now_ns)
         SystemAction.QuitSwitchblade => st.should_quit = true
         SystemAction.Confetti => app_confetti_fire(mut st, host, now_ns)

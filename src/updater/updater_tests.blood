@@ -569,6 +569,7 @@ test "non-replaceable release installs report their real reason while local buil
     let host = HostHandle { raw: 0 }
     provide { std.sys.Host, AppTest } {
         let st = test_launcher(ViewMode.Root, true)
+        let vs = LauncherViewState.new()
         st.platform = Platform.Linux
         st.catalog.cmds = builtin_commands()
         st.rt.updater = deb
@@ -579,10 +580,10 @@ test "non-replaceable release installs report their real reason while local buil
         }
         assert sub == pkg_msg
 
-        app_check_updates(mut st, host, 100)
+        app_check_updates(mut st, mut vs, host, 100)
         assert st.overlay.toast == pkg_msg
         st.overlay.toast = ""
-        app_install_update(mut st, host, 200)
+        app_install_update(mut st, mut vs, host, 200)
         assert st.overlay.toast == pkg_msg
         st.overlay.toast = ""
         app_toggle_auto_updates(mut st, 300)
@@ -646,6 +647,7 @@ test "automatic updates off skips launch check until manual check and keeps busy
     provide { std.sys.Host, AppTest } {
         provide { UpdaterOfflineCheckTest } {
             let st = test_launcher(ViewMode.Root, true)
+            let vs = LauncherViewState.new()
             st.catalog.cmds = builtin_commands()
             st.overrides.auto_updates = false
             st.overrides.auto_updates_set = true
@@ -655,19 +657,19 @@ test "automatic updates off skips launch check until manual check and keeps busy
             assert st.rt.updater.next_check_s == 1010
             assert upd_check_cmd_subtitle(st) == "Manual only"
 
-            app_update_tick(mut st, host, 1009, 10)
-            app_update_tick(mut st, host, 1010, 20)
-            app_update_tick(mut st, host, 5000, 30)
+            app_update_tick(mut st, mut vs, host, 1009, 10)
+            app_update_tick(mut st, mut vs, host, 1010, 20)
+            app_update_tick(mut st, mut vs, host, 5000, 30)
             assert st.rt.updater.status == UpdateStatus.Idle && !st.rt.updater.asked
             assert st.rt.updater.next_check_s == 1010
 
             // Manual Check for Updates remains usable and marks the request as user-initiated.
-            app_check_updates(mut st, host, 40)
+            app_check_updates(mut st, mut vs, host, 40)
             assert st.rt.updater.status == UpdateStatus.Checking && st.rt.updater.asked
 
             // Busy-timeout watchdog still recovers a stuck manual check when automatic is off.
             st.rt.updater.busy_since_s = 5000
-            app_update_tick(mut st, host, 5000 + UPDATE_BUSY_TIMEOUT_S, 50)
+            app_update_tick(mut st, mut vs, host, 5000 + UPDATE_BUSY_TIMEOUT_S, 50)
             assert st.rt.updater.status == UpdateStatus.Failed { message: "update timed out" }
             assert !st.rt.updater.asked
         }
@@ -679,10 +681,11 @@ test "automatic updates off ignores next scheduled deadline after successful man
     provide { std.sys.Host, AppTest } {
         provide { UpdaterOfflineCheckTest } {
             let st = test_launcher(ViewMode.Root, true)
+            let vs = LauncherViewState.new()
             st.catalog.cmds = builtin_commands()
             st.rt.updater = upd_test_release_state(false)
 
-            app_check_updates(mut st, host, 10)
+            app_check_updates(mut st, mut vs, host, 10)
             assert st.rt.updater.status == UpdateStatus.Checking && st.rt.updater.asked
 
             let m_cur = upd_sample_manifest("0.2.0", UPD_TEST_SHA1, 100)
@@ -691,8 +694,8 @@ test "automatic updates off ignores next scheduled deadline after successful man
             assert st.rt.updater.status == UpdateStatus.UpToDate && !st.rt.updater.asked
             assert due == 1020 + UPDATE_DEV_CHECK_INTERVAL_S
 
-            app_update_tick(mut st, host, due, 20)
-            app_update_tick(mut st, host, due + 3600, 30)
+            app_update_tick(mut st, mut vs, host, due, 20)
+            app_update_tick(mut st, mut vs, host, due + 3600, 30)
             assert st.rt.updater.status == UpdateStatus.UpToDate && !st.rt.updater.asked
             assert st.rt.updater.next_check_s == due
         }
@@ -704,12 +707,13 @@ test "automatic updates off ignores retry deadline after failed manual check and
     provide { std.sys.Host, AppTest } {
         provide { UpdaterOfflineCheckTest } {
             let st = test_launcher(ViewMode.Root, true)
+            let vs = LauncherViewState.new()
             st.catalog.cmds = builtin_commands()
             st.overrides.auto_updates = false
             st.overrides.auto_updates_set = true
             st.rt.updater = upd_test_release_state(false)
 
-            app_check_updates(mut st, host, 10)
+            app_check_updates(mut st, mut vs, host, 10)
             assert st.rt.updater.status == UpdateStatus.Checking && st.rt.updater.asked
 
             let _ = update_apply_wire_event(mut st.rt.updater, "FETCH_ERR\toffline", 1020)
@@ -717,14 +721,14 @@ test "automatic updates off ignores retry deadline after failed manual check and
             assert st.rt.updater.status == UpdateStatus.Failed { message: "offline" }
             assert st.rt.updater.failures == 1 && retry == 1020 + UPDATE_FIRST_RETRY_S
 
-            app_update_tick(mut st, host, retry, 20)
-            app_update_tick(mut st, host, retry + 60, 30)
+            app_update_tick(mut st, mut vs, host, retry, 20)
+            app_update_tick(mut st, mut vs, host, retry + 60, 30)
             assert st.rt.updater.status == UpdateStatus.Failed { message: "offline" }
             assert st.rt.updater.next_check_s == retry && st.rt.updater.failures == 1
 
             app_toggle_auto_updates(mut st, 40)
             assert st.rt.updater.automatic
-            app_update_tick(mut st, host, retry + 60, 50)
+            app_update_tick(mut st, mut vs, host, retry + 60, 50)
             assert st.rt.updater.status == UpdateStatus.Checking && !st.rt.updater.asked
             assert st.rt.updater.next_check_s == retry + 60 + UPDATE_DEV_CHECK_INTERVAL_S
         }
@@ -758,7 +762,7 @@ test "idle update subtitle and polling track Settings toggle and live CLI config
             assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, set_off, 30))
             assert !st.rt.updater.automatic && st.dirty && upd_check_cmd_subtitle(st) == "Manual only"
 
-            app_update_tick(mut st, host, 1010, 35)
+            app_update_tick(mut st, mut vs, host, 1010, 35)
             assert st.rt.updater.status == UpdateStatus.Idle && st.rt.updater.next_check_s == 1010
 
             st.dirty = false
@@ -771,7 +775,7 @@ test "idle update subtitle and polling track Settings toggle and live CLI config
             assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, reset_key, 60))
             assert st.rt.updater.automatic && st.dirty && upd_check_cmd_subtitle(st) == "Checks automatically"
 
-            app_update_tick(mut st, host, 1010, 70)
+            app_update_tick(mut st, mut vs, host, 1010, 70)
             assert st.rt.updater.status == UpdateStatus.Checking && !st.rt.updater.asked
         }
     }
