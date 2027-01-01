@@ -100,3 +100,107 @@ test "config set and reset for search.fallbacks refresh open Root rows (#1736)" 
         assert st.rows.len() == before_count
     }
 }
+
+test "config set and reset for default_currency refresh an open Root conversion (#2040)" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.platform = Platform.MacOS
+        st.catalog.cmds = builtin_commands()
+        st.live.rates.table = RateTable.demo()
+        st.rt.locale_currency = "GBP"
+        st.visible = true
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("default_currency", "\"USD\""), 1_000))
+        app_set_query_plain(mut st, "1 usd")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() > 0 && st.rows[0].kind is DisplayRowKind.Convert
+        assert st.rows[0].title == "€0.93"
+
+        // Switching the default currency updates the open conversion without re-typing.
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("default_currency", "\"IDR\""), 2_000))
+        assert st.query == "1 usd"
+        assert st.rows.len() > 0 && st.rows[0].kind is DisplayRowKind.Convert
+        assert st.rows[0].title == "Rp18,519"
+
+        // Resetting restores the locale currency and refreshes the open row immediately.
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, clt_reset_req("default_currency"), 3_000))
+        assert st.overrides.default_currency == "GBP" && !st.overrides.default_currency_set
+        assert st.rows.len() > 0 && st.rows[0].title.starts_with("£")
+
+        // An explicit target currency stays pinned across default_currency changes.
+        app_set_query_plain(mut st, "1 usd to eur")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() > 0 && st.rows[0].title == "€0.93"
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("default_currency", "\"IDR\""), 4_000))
+        assert st.rows.len() > 0 && st.rows[0].title == "€0.93"
+
+        // Resetting all settings also refreshes an open implicit conversion.
+        app_set_query_plain(mut st, "1 usd")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].title == "Rp18,519"
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"config.reset\",\"all\":true}", 5_000))
+        assert st.rows[0].title.starts_with("£")
+    }
+}
+
+test "re-enabling search.files and search.clipboard restores matching open Root rows (#2046)" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.platform = Platform.MacOS
+        st.catalog.cmds = builtin_commands()
+        st.catalog.quicklinks = builtin_quicklinks()
+        st.idx = res_fixture_index()
+        st.visible = true
+
+        // File results: off removes immediately, on and reset bring the match back.
+        app_set_query_plain(mut st, "launcher.blood")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Entry })
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.files", "false"), 1_000))
+        assert !st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Entry })
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.files", "true"), 2_000))
+        assert st.query == "launcher.blood"
+        assert st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Entry })
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.files", "false"), 3_000))
+        assert !st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Entry })
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, clt_reset_req("search.files"), 4_000))
+        assert st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Entry })
+
+        // Dedicated Search Files scope is untouched when toggling search.files off and on.
+        st.scope = SearchScope.Files
+        app_rebuild_rows(mut st, host)
+        let files_count = st.rows.len()
+        assert files_count > 0
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.files", "false"), 5_000))
+        assert st.rows.len() == files_count
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.files", "true"), 6_000))
+        assert st.rows.len() == files_count
+
+        // Clipboard results: off removes immediately, on and reset bring the match back.
+        st.scope = SearchScope.Root
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+        assert ClipboardHistory.record(mut st.clipboard, "quartz_token_sample", now_epoch_s())
+        app_set_query_plain(mut st, "quartz_token_sample")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Clipboard && r.title == "quartz_token_sample" })
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.clipboard", "false"), 7_000))
+        assert !st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Clipboard })
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.clipboard", "true"), 8_000))
+        assert st.query == "quartz_token_sample"
+        assert st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Clipboard && r.title == "quartz_token_sample" })
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.clipboard", "false"), 9_000))
+        assert !st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Clipboard })
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, clt_reset_req("search.clipboard"), 10_000))
+        assert st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Clipboard && r.title == "quartz_token_sample" })
+    }
+}

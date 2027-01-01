@@ -124,6 +124,8 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         ConfigKey.SearchFiles => if !st.overrides.files_in_search && st.scope is SearchScope.Root {
             st.rows.retain(|r: DisplayRow| -> bool { !(r.kind is DisplayRowKind.Entry) })
             app_clamp_root_selection(mut st)
+        } else if st.overrides.files_in_search && st.mode is ViewMode.Root && st.scope is SearchScope.Root {
+            app_refresh_root_after_config(mut st, host)
         }
         ConfigKey.SearchFileIncludeFolders => {
             app_on_include_folders_changed(mut st, host)
@@ -143,6 +145,8 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         ConfigKey.SearchClipboard => if !st.overrides.clip_in_search {
             st.rows.retain(|r: DisplayRow| -> bool { !(r.kind is DisplayRowKind.Clipboard) })
             app_clamp_root_selection(mut st)
+        } else if st.mode is ViewMode.Root && st.scope is SearchScope.Root {
+            app_refresh_root_after_config(mut st, host)
         }
         ConfigKey.CmdTabSwitcher | ConfigKey.CmdGraveSwitcher => { let _ = host_set_cmd_tab_switcher(host, st.overrides.cmd_tab_switcher, st.overrides.cmd_grave_switcher) }
         ConfigKey.HyperkeyEnabled | ConfigKey.HyperkeyKey | ConfigKey.HyperkeyShift | ConfigKey.HyperkeyQuickPress => {
@@ -173,8 +177,9 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
         }
         ConfigKey.OpenCodeAiModel => app_sync_ai_model_page(mut st)
         ConfigKey.EmojiSkinTone => if st.mode is ViewMode.Root && is_emoji_shortcode_query(st.query) { app_rebuild_rows(mut st, host) }
-        ConfigKey.DefaultCurrency => if !st.overrides.default_currency_set {
-            locale_apply_default_currency(mut st.overrides, st.rt.locale_currency)
+        ConfigKey.DefaultCurrency => {
+            if !st.overrides.default_currency_set { locale_apply_default_currency(mut st.overrides, st.rt.locale_currency) }
+            if st.mode is ViewMode.Root && st.scope is SearchScope.Root { app_refresh_root_after_config(mut st, host) }
         }
         ConfigKey.SummonHotkey | ConfigKey.HotkeyToggleVisibility | ConfigKey.LaunchAtLogin | ConfigKey.WindowGaps | ConfigKey.AlmostMaximizeSize | ConfigKey.WindowCycling
             | ConfigKey.Accent | ConfigKey.SearchHideRowTypes | ConfigKey.SearchInlineAutocomplete
