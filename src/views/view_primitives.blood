@@ -89,6 +89,8 @@ pub struct LauncherViewState {
     pub footer_hits: Vec<FooterHit> = []
     /// Rendered overflowing scrollbar tracks for the current frame (last-emitted-first z-order).
     pub scrollbar_hits: Vec<ScrollbarHit> = []
+    /// Rendered clickable link targets in the Chat transcript for the current frame.
+    pub chat_links: Vec<ChatLinkHit> = []
     /// The plugin detail pane as last drawn: its typeset document, viewport and links.
     pub plugin_pane: PluginPane = PluginPane {}
     /// Settings tab geometry for this frame, shared by drawing, clicks and inspection.
@@ -136,6 +138,7 @@ pub struct FrameOptions {
     pub expand_spring: bool = true
     pub hide_row_types: bool = true
     pub inline_ghost: bool = true
+    pub now_subsec_ms: u64 = 0
 }
 
 /// Text width in points for a font size in sixteenths of a point (208 is 13 pt) and a weight

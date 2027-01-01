@@ -367,11 +367,12 @@ priv fn chat_emit_fences(mut vs: LauncherViewState, chat: ChatState, vp_top: f32
     vs.fade = base_fade
 }
 
-/// Font size per line kind: 11 pt fence tag, 12 pt SF Mono code and chips, 13.5 pt SF Pro prose.
+/// Font size per line kind: 11 pt fence tag, 12 pt SF Mono code and chips, heading scale, or 13.5 pt prose.
 priv fn chat_span_size(line: ChatLine, sp: ChatSpan) -> f32 {
     if line.is_fence_header { 11.0 }
     else if line.in_fence || sp.is_code_chip { 12.0 }
-    else { 13.5 }
+    else if line.heading_level > 0 { chat_heading_size(line.heading_level) }
+    else { CHAT_BODY_PT }
 }
 
 /// Layout indent the view takes back so prompt and code text land on the spine: `chat_md` insets
@@ -398,6 +399,7 @@ priv fn chat_emit_lines(mut vs: LauncherViewState, chat: ChatState, vp_top: f32,
         if ly > CHAT_VP_BOTTOM { break () }
         vs.fade = base_fade * fx_a
         if ly + line.h_pt >= vp_top {
+            if chat_emit_line_chrome(mut vs, line, ly, vp_clip) { continue }
             let ns: u64 = line.spans.len()
             let sx: f32 = 0.0
             let rail: f32 = CHAT_PAD_X - chat_line_outdent(line)
@@ -420,19 +422,20 @@ priv fn chat_emit_lines(mut vs: LauncherViewState, chat: ChatState, vp_top: f32,
                     if core.len() > 0 {
                         let cw = TextMeasure.width_pt(core, (fsz * 16.0).to_u64(), wt.to_u64())
                         let box_w = std.num.max(PANEL_W - sx, cw + 12.0)
-                        view_ink_text(mut vs, ui.Rect { x: sx, y: draw_y, w: box_w, h: draw_h }, vp_clip, core, fsz, wt, 0, sp.ink, ink_state)
+                        chat_emit_styled_span(mut vs, sp, core, sx, draw_y, draw_h, cw, box_w, fsz, false, vp_clip, ink_state)
                         sx = sx + cw
                     }
                     if right_n > 0 { sx = sx + right_n.to_f32() * sp_w }
                 } else {
                     if sp.is_code_chip && !at_line_start { sx = sx + CHAT_PILL_INSET }
-                    let need_w: bool = si + 1 < ns || sp.is_code_chip
+                    let need_w: bool = si + 1 < ns || sp.is_code_chip || sp.is_strike || sp.url.len() > 0
                     let w_pt: f32 = if need_w { TextMeasure.width_pt(sp.text, (fsz * 16.0).to_u64(), wt.to_u64()) } else { sp.w_pt }
                     if sp.is_code_chip {
-                        view_fill(mut vs, ui.Rect { x: sx - CHAT_PILL_INSET, y: ly + 2.0, w: w_pt + CHAT_PILL_INSET * 2.0, h: 18.0 }, vp_clip, 5.0, view_glass_themed(vs.th, GlassTone.ChipActive))
+                        let pill_y = ly + (line.h_pt - 18.0) * 0.5
+                        view_fill(mut vs, ui.Rect { x: sx - CHAT_PILL_INSET, y: pill_y, w: w_pt + CHAT_PILL_INSET * 2.0, h: 18.0 }, vp_clip, 5.0, view_glass_themed(vs.th, GlassTone.ChipActive))
                     }
                     let box_w = std.num.max(PANEL_W - sx, w_pt + 12.0)
-                    view_ink_text(mut vs, ui.Rect { x: sx, y: draw_y, w: box_w, h: draw_h }, vp_clip, sp.text, fsz, wt, 0, sp.ink, ink_state)
+                    chat_emit_styled_span(mut vs, sp, sp.text, sx, draw_y, draw_h, w_pt, box_w, fsz, !sp.is_code_chip && si + 1 == ns, vp_clip, ink_state)
                     sx = if sp.is_code_chip { sx + w_pt + CHAT_PILL_TAIL } else { sx + w_pt }
                 }
                 prev_marker = sp.is_marker
@@ -687,6 +690,7 @@ priv fn render_chat_view(
     clock: ChatClock,
     full_clip: ui.Rect,
 ) -> bool needs { TextMeasure } {
+    vs.chat_links.clear()
     let sy: f32 = ChatState.shown_scroll_y(chat, clock.t_ns)
     chat_emit_header(mut vs, chat, query, query_w_pt, options, actions.open, full_clip)
     if chat_has_context_bar(chat) {

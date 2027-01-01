@@ -100,6 +100,8 @@ priv fn app_encode_frame(mut st: LauncherState, mut vs: LauncherViewState, t_ns:
         ql_sym = SCREENSHOTS_PILL_SYMBOL
         arg_ph = "Search screenshots…"
     }
+    let wall_ns = std.sys.Clock.wall().ns
+    let now_s = dt_floor_div(wall_ns, 1_000_000_000)
     let opts = FrameOptions {
         mode: st.mode,
         platform: st.platform,
@@ -118,8 +120,8 @@ priv fn app_encode_frame(mut st: LauncherState, mut vs: LauncherViewState, t_ns:
         expand_spring: st.overrides.labs_expand_spring,
         hide_row_types: st.overrides.labs_hide_row_types,
         inline_ghost: st.overrides.labs_inline_ghost,
+        now_subsec_ms: wall_subsec_ms(wall_ns),
     }
-    let now_s = now_epoch_s()
     if st.mode is ViewMode.Root && st.overlay.dev_inspect.open { let _ = app_dev_inspect_ensure(mut st, now_s) }
     render_launcher(mut vs, st, opts, now_s, t_ns)
 }

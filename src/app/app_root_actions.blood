@@ -87,10 +87,11 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 }
             }
             DisplayRowKind.Timer => {
-                let now_s = now_epoch_s()
+                let now_ms = now_epoch_ms()
+                let now_s = dt_floor_div(now_ms, 1000)
                 if timer_parse_entry_query_local(st.query, now_s, st.rt.tz_offset_s) is .Some(entry) {
                     let is_sw = entry.kind == TimerKind.Stopwatch
-                    app_start_timer_entry(mut st, host, entry, now_s, now_ns)
+                    app_start_timer_entry_ms(mut st, host, entry, now_ms, now_ns)
                     host_haptic(host, HapticKind.Alignment)
                     if is_sw {
                         app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
@@ -624,16 +625,17 @@ priv fn app_build_root_query_ctx(
     if scope is SearchScope.Files {
         return RootQueryContext { now_s, tz_offset_s, platform, limit }
     }
+    let has_calc_history = st.calc_history.items.len() > 0
     let q_trim = std.text.trim(query)
     if q_trim.len() == 0 {
         let selection = app_script_selection(st)
-        return RootQueryContext { now_s, tz_offset_s, platform, limit, context_sel: selection }
+        return RootQueryContext { now_s, tz_offset_s, platform, limit, has_calc_history, context_sel: selection }
     }
     let port_only = parse_port_query(query) is .Some
     let colon_port = port_only || (parse_any_colon_port(query) is .Some)
     let emoji_sc = !port_only && is_emoji_shortcode_query(query)
     if colon_port || emoji_sc {
-        return RootQueryContext { now_s, tz_offset_s, platform, limit }
+        return RootQueryContext { now_s, tz_offset_s, platform, limit, has_calc_history }
     }
     let (dict_entry, dict_loading) = match dict_parse_root_trigger(query) {
         .None => (DictEntry {}, false)
@@ -686,6 +688,7 @@ priv fn app_build_root_query_ctx(
         stock_quote,
         dt_memo: memo,
         crypto_in_flight: st.live.rates.crypto_in_flight,
+        has_calc_history,
         context_sel: app_script_selection(st),
         direct_path: if platform.is_windows() && st.overrides.files_in_search { win_resolve_direct_path_for_ctx(q_trim, st_user_home(st), st.redacts_private(), st.rt.win_env) } else { Option<DirectPathHit>.None },
     }

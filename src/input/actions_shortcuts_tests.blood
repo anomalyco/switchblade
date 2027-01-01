@@ -132,10 +132,10 @@ test "Timers: Actions menu shortcuts target only the focused timer (#1357)" {
                 st.platform = Platform.MacOS
                 st.visible = true
                 st.live.timers = TimersState.new()
-                let first = TimersState.start_stopwatch(mut st.live.timers, "First", 400)
-                let _ = TimersState.lap(mut st.live.timers, first, 700)
+                let first = TimersState.start_stopwatch_ms(mut st.live.timers, "First", 400_000)
+                let _ = TimersState.lap_ms(mut st.live.timers, first, 700_000)
                 TimersState.pause_toggle(mut st.live.timers, first, 1000)
-                let second = TimersState.start_stopwatch(mut st.live.timers, "Second", 940)
+                let second = TimersState.start_stopwatch_ms(mut st.live.timers, "Second", 940_000)
                 TimersState.pause_toggle(mut st.live.timers, second, 1000)
                 st.selected = 1
                 if via_menu {
@@ -159,8 +159,8 @@ test "Timers: Actions menu shortcuts target only the focused timer (#1357)" {
             lst.platform = Platform.MacOS
             lst.visible = true
             lst.live.timers = TimersState.new()
-            let _ = TimersState.start_stopwatch(mut lst.live.timers, "First", now - 60)
-            let sw2 = TimersState.start_stopwatch(mut lst.live.timers, "Second", now - 30)
+            let _ = TimersState.start_stopwatch_ms(mut lst.live.timers, "First", (now - 60) * 1000)
+            let sw2 = TimersState.start_stopwatch_ms(mut lst.live.timers, "Second", (now - 30) * 1000)
             lst.selected = 1
             app_open_actions(mut lst, host)
             app_handle_key(mut lst, mut lvs, host, 'l', MOD_CMD, 200)
@@ -180,7 +180,7 @@ test "Timers: Actions menu shortcuts target only the focused timer (#1357)" {
             ast.platform = Platform.MacOS
             ast.visible = true
             ast.live.timers = TimersState.new()
-            let sw = TimersState.start_stopwatch(mut ast.live.timers, "Run", 400)
+            let sw = TimersState.start_stopwatch_ms(mut ast.live.timers, "Run", 400_000)
             TimersState.pause_toggle(mut ast.live.timers, sw, 1000)
             let _ = TimersState.start_alarm(mut ast.live.timers, TimerKind.Alarm, now + 600, "Early", now)
             let _ = TimersState.start_alarm(mut ast.live.timers, TimerKind.Alarm, now + 1200, "Late", now)

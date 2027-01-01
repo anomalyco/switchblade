@@ -182,8 +182,8 @@ priv fn pst_store_set_call(key: str, val: str) -> plugin.HostCall {
 }
 
 test "no-view plugin persists Store and Secrets writes after ClosePanel or ClipPaste" {
-    provide { std.sys.Host, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live } {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, Clipboard.Sim } {
             let tmp = "${std.sys.temp_dir()}/sb-pst-order-${std.sys.Process.pid()}"
             let _ = std.sys.Fs.remove_tree(tmp) ?? ()
             defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }

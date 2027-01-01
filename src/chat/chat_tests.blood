@@ -5,7 +5,7 @@ namespace switchblade
 priv fn chat_t_spans_ok(st: ChatState) -> bool {
     let ok: bool = true
     for line in st.lines {
-        let want_h: f32 = if line.is_fence_header { CHAT_FENCE_HDR_H } else if line.in_fence { CHAT_CODE_LINE_H } else { CHAT_LINE_H }
+        let want_h: f32 = if line.is_fence_header { CHAT_FENCE_HDR_H } else if line.in_fence { CHAT_CODE_LINE_H } else if line.is_rule { CHAT_RULE_H } else if line.heading_level > 0 { chat_heading_line_h(line.heading_level) } else if line.quote_depth > 0 && line.spans.len() == 0 { CHAT_PARA_GAP } else { CHAT_LINE_H }
         if !(line.h_pt == want_h) { ok = false }
         for sp in line.spans {
             if sp.text.len() == 0 || sp.text.len() > 80 { ok = false }

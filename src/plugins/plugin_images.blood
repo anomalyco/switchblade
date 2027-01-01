@@ -592,12 +592,25 @@ priv fn plugin_apply_clip_paste(
         return (ev, want_hide)
     }
     if clip.concealed {
-        if !Clipboard.write_text(host, clip.text, ClipboardWriteKind.ConcealedSecret) {
+        let trusted = st.is_live() && host_ax_is_trusted()
+        let res: Result<(), plugin.Error> = if !st.is_live() {
+            plugin_clip_toast(mut st, host, ctx.title, ctx.slug, ctx.is_root, "Pasted secret", now_ns)
+            .Ok(())
+        } else if trusted && host_ax_paste_back_secret(host, clip.text) {
+            if hide { app_hide(mut st, host) }
+            .Ok(())
+        } else if !host_clipboard_set_secret(host, clip.text) {
             plugin_clip_fail_toast(mut st, host, ctx.title, ctx.slug, ctx.is_root, "Couldn’t copy to clipboard", now_ns)
-            return (.Some(.PasteDone { id: req_id, result: .Err(plugin.Error { kind: .Io, detail: "clipboard write failed" }) }), false)
+            .Err(plugin.Error { kind: .Io, detail: "clipboard write failed" })
+        } else if !trusted {
+            st.overlay.card = PanelCard.AxPrimer { copied: "it", emoji: false, window_mgmt: false }
+            st.dirty = true
+            .Err(plugin.Error { kind: .Denied, detail: "accessibility permission required; copied secret" })
+        } else {
+            plugin_clip_toast(mut st, host, ctx.title, ctx.slug, ctx.is_root, "Couldn’t paste; copied secret", now_ns)
+            .Err(plugin.Error { kind: .Io, detail: "paste failed; copied secret" })
         }
-        plugin_clip_toast(mut st, host, ctx.title, ctx.slug, ctx.is_root, "Copied secret", now_ns)
-        return (.Some(.PasteDone { id: req_id, result: .Ok(()) }), hide && st.visible && st.is_live())
+        return (.Some(.PasteDone { id: req_id, result: res }), false)
     }
     let label = if ctx.title.len() > 0 { ctx.title.clone() } else { "plugin text" }
     if clip.html.len() > 0 {

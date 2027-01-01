@@ -561,6 +561,8 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                             app_set_toast(mut st, "Couldn’t copy to clipboard", now_ns)
                         }
                     }
+                } else if hit_test_chat_link(vs, px, py, st.chat) is .Some(url) {
+                    app_chat_open_link(mut st, url, now_ns)
                 } else if hit_test_footer_actions(px, py) {
                     app_open_actions(mut st, host)
                 }

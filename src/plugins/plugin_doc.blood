@@ -361,11 +361,15 @@ priv fn doc_put_markdown(mut cx: DocCx, md: str, title: str) needs { TextMeasure
                 let x0 = cx.x + level.to_f32() * DOC_LIST_LEVEL_W
                 doc_put_list_item(mut cx, x0, marker, std.num.max(view_text_w(marker, TYPE_BODY, WEIGHT_TABULAR.to_u64()) + 6.0, 18.0), text)
             }
-            .Quote { text } => {
+            .Quote { depth, text } => {
+                let d = std.num.clamp(depth, 1, 4)
                 let top = cx.y
-                let x0 = cx.x + DOC_QUOTE_X
+                let x0 = cx.x + d.to_f32() * DOC_QUOTE_X
                 doc_put_spans(mut cx, doc_md_spans(cx, text, DocStyle { size: TYPE_BODY, ink: Ink.Quiet }), x0, DOC_LINE_H, DOC_NO_LIMIT)
-                cx.out.push(.Fill { rect: ui.Rect.new(cx.x, top, 2.0, std.num.max(cx.y - top, DOC_LINE_H * 0.5)), radius: 1.0, tone: GlassTone.ControlLit })
+                let bar_h = std.num.max(cx.y - top, DOC_LINE_H * 0.5)
+                for bi: u64 in 0..d {
+                    cx.out.push(.Fill { rect: ui.Rect.new(cx.x + bi.to_f32() * DOC_QUOTE_X, top, 2.0, bar_h), radius: 1.0, tone: GlassTone.ControlLit })
+                }
             }
             .Para { text } => {
                 let x0 = cx.x

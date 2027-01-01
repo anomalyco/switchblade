@@ -119,6 +119,7 @@ pub struct RootQueryContext {
     pub stock_quote: StockQuote = StockQuote {}
     pub dt_memo: DevToolMemo = DevToolMemo {}
     pub crypto_in_flight: bool = false
+    pub has_calc_history: bool = false
     pub context_sel: str = ""
     pub oc_sessions: Vec<OpenCodeSession> = []
     pub exts: Vec<ExtCmd> = []
@@ -193,7 +194,7 @@ priv fn res_build_empty_suggestions(
     let has_sug_state = usage.stats.len() > 0 || overrides.pins.len() > 0
     if has_sug_state {
         for i: u64 in 0..cmds.len() {
-            if !overrides.opencode_enabled && cmd_is_opencode(cmds[i].action) { continue }
+            if res_cmd_omitted(cmds[i].action, overrides, ctx) { continue }
             if res_suggestion_receipt(out, usage, overrides, cmds[i].slug, ctx) is .Some(rc) {
                 res_insert_ranked(mut out, row_from_cmd_rc(cmds, CmdId { raw: i.to_u32() }, rc.stratum == 6, rc), ctx.limit)
             }
@@ -465,7 +466,7 @@ priv fn build_root_rows_borrowed(
         }
         for i: u64 in 0..cmds.len() {
             let c = cmds[i]
-            if OverrideStore.is_hidden(overrides, c.slug) || (!overrides.opencode_enabled && cmd_is_opencode(c.action)) { continue }
+            if OverrideStore.is_hidden(overrides, c.slug) || res_cmd_omitted(c.action, overrides, ctx) { continue }
             let alias_tier = OverrideStore.alias_match_tier(overrides, c.slug, q_low)
             let mr = res_score_titled_keywords(c.title, c.title_lower, c.ws_mask, c.kws_lower, c.kws_ws, terms)
             if alias_tier > 0 || mr.lexical_cb >= min_lex {
@@ -543,7 +544,7 @@ priv fn build_root_rows_borrowed(
         }
         for i: u64 in 0..cmds.len() {
             let c = cmds[i]
-            if OverrideStore.is_hidden(overrides, c.slug) || (!overrides.opencode_enabled && cmd_is_opencode(c.action)) { continue }
+            if OverrideStore.is_hidden(overrides, c.slug) || res_cmd_omitted(c.action, overrides, ctx) { continue }
             let already = for r in typo_rows { if r.uri_key == c.slug { break true } } else { false }
             if already { continue }
             let tm = match_typo_osa1(c.title_lower, q_low)

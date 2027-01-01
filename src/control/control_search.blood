@@ -9,6 +9,7 @@ priv fn ctl_offline_search_overrides(move saved_ov: OverrideStore, loc_ccy: str)
     ov.default_currency = saved_ov.default_currency
     ov.default_currency_set = saved_ov.default_currency_set
     ov.opencode_enabled = saved_ov.opencode_enabled
+    ov.record_calc_history = saved_ov.record_calc_history
     ov.hidden = saved_ov.hidden
     ov.hidden_keys = saved_ov.hidden_keys
     ov.hidden_file_paths = saved_ov.hidden_file_paths
