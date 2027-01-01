@@ -62,7 +62,8 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
                 app_set_toast(mut st, "No unpinned clips to clear", now_ns)
                 return ()
             }
-            if app_try_arm_clear_clips_confirm(mut st, unpinned, now_ns) { return () }
+            let fp = ClipboardHistory.unpinned_fingerprint(st.clipboard)
+            if app_try_arm_clear_clips_confirm(mut st, unpinned, fp, now_ns) { return () }
             let prev = st.clipboard.clone()
             ClipboardHistory.clear_unpinned(mut st.clipboard)
             if !app_save_clipboard(st) {

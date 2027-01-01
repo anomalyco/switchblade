@@ -232,11 +232,33 @@ priv fn windows_filter(items: Vec<OpenWindow>, query: str, same_app_pid: u64) ->
 }
 
 /// Cyclic selection step used by Cmd+Tab (+1) and Cmd+Shift+Tab (-1).
+@budget(max_heap_allocs: 0)
 priv fn windows_step_index(cur: u64, count: u64, delta: i64) -> u64 {
     if count == 0 { return 0 }
     let n = count.to_i64()
     let rem = ((cur.to_i64() + delta) % n + n) % n
     rem.to_u64()
+}
+
+/// True when row 0 is a visible on-screen window of the active app.
+@budget(max_heap_allocs: 0)
+priv fn windows_first_is_active(items: Vec<OpenWindow>, filtered: Vec<u64>) -> bool {
+    if filtered.len() == 0 { return false }
+    let idx = filtered[0]
+    if idx >= items.len() { return false }
+    let top = items[idx]
+    top.frontmost_app && top.on_screen && !top.minimized && !top.hidden_app
+}
+
+/// Initial selection for a Cmd+Tab / Alt+Tab gesture (or a deferred `pending_step` once a fresh
+/// scan lands). When the active app has no on-screen window at row 0, row 0 is already the most
+/// recent window to switch to, so the first forward step selects row 0 instead of skipping it.
+@budget(max_heap_allocs: 0)
+priv fn windows_initial_step_index(items: Vec<OpenWindow>, filtered: Vec<u64>, delta: i64) -> u64 {
+    let count = filtered.len()
+    if count == 0 { return 0 }
+    let adj = if delta > 0 && !windows_first_is_active(items, filtered) { delta - 1 } else { delta }
+    windows_step_index(0, count, adj)
 }
 
 /// The frontmost external process PID in `items` (for Cmd+` same-app filtering), or 0 when no

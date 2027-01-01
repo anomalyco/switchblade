@@ -331,15 +331,15 @@ priv fn app_timers_handle_click(mut st: LauncherState, host: HostHandle, px: f32
     }
 }
 
-priv fn app_tabs_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: KeyMods, now_ns: u64) needs { AppServices, std.sys.Clock } {
+priv fn app_tabs_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: KeyMods, is_repeat: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if mods.cmd && key == 'r' {
         app_exec_tab_action(mut st, host, RowActionKind.TabRefresh, now_ns)
     } else if mods.cmd && key == 'w' {
-        app_exec_tab_action(mut st, host, RowActionKind.TabClose, now_ns)
+        if !is_repeat { app_exec_tab_action(mut st, host, RowActionKind.TabClose, now_ns) }
     } else if mods.only_cmd() && key == 's' {
         app_exec_tab_action(mut st, host, RowActionKind.SaveCurrentPageQuicklink, now_ns)
     } else if key == KEY_RETURN {
-        app_exec_tab_action(mut st, host, RowActionKind.TabFocus, now_ns)
+        if !is_repeat { app_exec_tab_action(mut st, host, RowActionKind.TabFocus, now_ns) }
     } else {
         app_step_list(mut st, mut vs, tabs_list_viewport(st.live.tabs.filtered.len()), key, mods, now_ns)
         st.live.tabs.selected = st.selected

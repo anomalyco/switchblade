@@ -608,6 +608,22 @@ pub fn ClipboardHistory.unpinned_count(h: ClipboardHistory) -> u64 {
     n
 }
 
+/// Fingerprint of the unpinned entries and `next_id` so Clear Unpinned re-arms when a clip is
+/// added, replaced at capacity, re-copied, or re-pinned without changing the unpinned count.
+@budget(max_heap_allocs: 0)
+pub fn ClipboardHistory.unpinned_fingerprint(h: ClipboardHistory) -> u64 {
+    let fp = std.hash.mix64(h.next_id.to_u64() ^ 0xcbf2_9ce4_8422_2325)
+    for i: u64 in 0..h.items.len() {
+        if !h.items[i].pinned {
+            let at = h.items[i].copied_at_s
+            let ts: u64 = if at >= 0 { at.to_u64() } else { (-(at + 1)).to_u64() ^ 0x8000_0000_0000_0000 }
+            fp = std.hash.mix64(fp ^ h.items[i].id.raw.to_u64())
+            fp = std.hash.mix64(fp ^ ts)
+        }
+    }
+    fp
+}
+
 pub fn ClipboardHistory.clear_unpinned(mut h: ClipboardHistory) {
     for i: u64 in 0..h.items.len() {
         if !h.items[i].pinned { clip_queue_entry_files(mut h.evicted_image_paths, h.items[i]) }
