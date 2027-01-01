@@ -132,18 +132,20 @@ typedef struct {
 } CTFrameCacheEntry;
 
 // Render-thread only. A shaped CTLine can move, recolor, realign and clip every frame without
-// asking Core Text to lay the same label out again. 1024 sets x 4 ways (4096 lines), keyed by
-// (bytes, size, face) and verified byte-exactly; keys live out of line so labels up to
-// LABEL_MAX_BYTES cache too. Each slot also keeps its last ellipsis cut for one width, so a
-// static truncated label builds neither its token line nor its truncated line again.
-#define LABEL_SETS 1024
-#define LABEL_WAYS 4
+// asking Core Text to lay the same label out again. 128 sets x 16 ways (2048 lines), keyed by
+// (bytes, size, face) with a stored hash and verified byte-exactly; keys live out of line so
+// labels up to LABEL_MAX_BYTES cache too. Each slot also keeps its last ellipsis cut for one
+// width, so a static truncated label builds neither its token line nor its truncated line again.
+#define LABEL_SETS 128
+#define LABEL_WAYS 16
 #define LABEL_MAX_BYTES 1024u
+_Static_assert(LABEL_SETS > 0 && (LABEL_SETS & (LABEL_SETS - 1)) == 0, "LABEL_SETS must be a power of two");
 typedef struct {
     CTLineRef line;
     CTLineRef trunc;      // `line` cut with "…" to `trunc_w` points, or NULL.
     double width;
     double trunc_width;
+    uint64_t hash;
     uint64_t used;
     uint8_t *bytes;       // Owned key copy (`len` bytes, `cap` allocated).
     uint32_t len, cap;
@@ -1819,16 +1821,17 @@ static bool emit_ct_line_glyphs(
 static CTLineRef copy_label(UiMetal *m, CTFontRef font, const TextRun *run,
                             const uint8_t *text, double *width, Label **out_slot) {
     uint32_t len = run->byte_len;
+    uint64_t h = 0;
     Label *slot = NULL;
     *out_slot = NULL;
     if (len <= LABEL_MAX_BYTES) {
-        uint64_t h = text_hash(text, len, run->size_milli, run->face);
+        h = text_hash(text, len, run->size_milli, run->face);
         Label *set = m->labels[(h ^ (h >> 32)) & (LABEL_SETS - 1)];
         slot = set;
         for (uint32_t i = 0; i < LABEL_WAYS; i++) {
             Label *item = &set[i];
             if (!item->line) { slot = item; break; }
-            if (item->face == run->face && item->size == run->size_milli &&
+            if (item->hash == h && item->face == run->face && item->size == run->size_milli &&
                 item->len == len && memcmp(item->bytes, text, len) == 0) {
                 item->used = ++m->label_clock;
                 *width = item->width;
@@ -1872,6 +1875,7 @@ static CTLineRef copy_label(UiMetal *m, CTFontRef font, const TextRun *run,
         slot->trunc_w = 0.0f;
         slot->trunc_width = 0.0;
         slot->width = *width;
+        slot->hash = h;
         slot->used = ++m->label_clock;
         slot->size = run->size_milli;
         slot->face = run->face;
