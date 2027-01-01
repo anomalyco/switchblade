@@ -602,7 +602,30 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
     }
 }
 
+/// Activate a selected Root item that continues into typing on an exact alias or Quicklink keyword + Space.
+priv fn app_try_alias_space(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let target = app_alias_space_target(st) ?? return false
+    st.live.strip_sel = .None
+    match target {
+        AliasSpaceTarget.Command { row_i } => app_activate_root_row(mut st, mut vs, host, row_i, false, now_ns)
+        AliasSpaceTarget.Quicklink { id } => {
+            let ql = quicklink_at(st.catalog.quicklinks, id)
+            app_stage_or_prompt_quicklink(mut st, mut vs, host, ql)
+        }
+        AliasSpaceTarget.Script { id } => {
+            let sc = script_at(st.catalog.scripts, id)
+            app_stage_or_prompt_script(mut st, mut vs, host, sc)
+        }
+        AliasSpaceTarget.Ext { id, stage_arg } => app_run_ext_cmd(mut st, mut vs, host, id, stage_arg, now_ns)
+    }
+    true
+}
+
 priv fn app_handle_text(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ch: i32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    app_handle_text_input(mut st, mut vs, host, ch, true, now_ns)
+}
+
+priv fn app_handle_text_input(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ch: i32, allow_alias_space: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     vs.text_click = .None
     vs.chat_click = .None
     if st.mode is ViewMode.Storage && st.storage.cleanup.reviewing { return }
@@ -639,6 +662,8 @@ priv fn app_handle_text(mut st: LauncherState, mut vs: LauncherViewState, host: 
             st.live.strip_sel = .None
             st.scope = SearchScope.Files
             app_refresh_results(mut st, mut vs, host)
+        } else if allow_alias_space && ch == ' ' && app_try_alias_space(mut st, mut vs, host, now_ns) {
+            ()
         } else if ch == ' ' && screenshots_space_preview(st) { app_exec_root_action(mut st, mut vs, host, st.selected, RowActionKind.QuickLook, now_ns)
         } else if ch == ' ' && file_preview_space_request(st) {
             let path = st.rows[st.selected].copy_text.clone()
