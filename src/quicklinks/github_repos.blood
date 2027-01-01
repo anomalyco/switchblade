@@ -82,10 +82,16 @@ priv fn app_fetch_github_repos(host: HostHandle, mut st: LauncherState, mut vs: 
     if !st.is_live() || github_arg(st) is .None { return () }
     st.rt.github = GithubRepoCache { loading: true }
     let platform = st.platform
+    let vars = std.sys.Env.vars()
     let done = std.sync.WaitFlag.new()
     let result = scope {
         let job = fork {
-            let repos = provide { std.sys.SystemFs, std.sys.SystemProcess } { gh_fetch_repos(platform) }
+            let repos = provide { std.sys.SystemFs, std.sys.SystemProcess } {
+                match gh_repo_command(platform, vars) {
+                    .Some(cmd) => gh_fetch_repos(cmd)
+                    .None => Option<Vec<str>>.None
+                }
+            }
             done.notify_all()
             repos
         }
