@@ -424,6 +424,7 @@ priv fn ctl_dispatch_live(
         }
         ControlOp.Inspect => {
             let m_opt = json_trimmed(req, "mode")
+            if !st.overrides.opencode_enabled && ViewMode.parse(m_opt) is .Some(ViewMode.Chat) { return ctl_err_json(OC_DISABLED_TOAST) }
             if m_opt.len() > 0 && (ctl_enter_named_mode(mut st, mut vs, host, m_opt, false, now_ns) is .None) {
                 return ctl_err_json("unknown mode: $m_opt")
             }

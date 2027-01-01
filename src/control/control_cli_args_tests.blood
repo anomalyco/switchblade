@@ -437,3 +437,58 @@ test "offline config reset --all reports default_currency against regional defau
         }
     }
 }
+
+test "empty or blank --socket fails without falling back to the offline store (#2135)" {
+    let (s1, r1, m1) = cli_strip_socket_flag(["ctl", "--socket", "", "config", "set", "window_gaps", "12"])
+    assert s1 == "" && m1 && r1 == ["ctl", "config", "set", "window_gaps", "12"]
+
+    let (s2, r2, m2) = cli_strip_socket_flag(["--socket", "", "status"])
+    assert s2 == "" && m2 && r2 == ["status"]
+
+    let (s3, r3, m3) = cli_strip_socket_flag(["mcp", "--socket", ""])
+    assert s3 == "" && m3 && r3 == ["mcp"]
+
+    let (s4, r4, m4) = cli_strip_socket_flag(["ctl", "--socket", "   ", "status"])
+    assert s4 == "" && m4 && r4 == ["ctl", "status"]
+
+    let (s5, r5, m5) = cli_strip_socket_flag(["ctl", "--socket", "/tmp/a.sock", "--socket", "", "status"])
+    assert s5 == "" && m5 && r5 == ["ctl", "status"]
+
+    let (s6, r6, m6) = cli_strip_socket_flag(["ctl", "search", "--socket", ""])
+    assert s6 == "" && !m6 && r6 == ["ctl", "search", "--socket", ""]
+
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ctl_empty_sock")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let iso_home = resolve_store_home("/fixture", tmp)
+            std.sys.Fs.make_dir_all(host_config_dir(iso_home))?
+            let gap_req = json_parse("{\"key\":\"window_gaps\"}") ?? std.json.Value.Null
+
+            assert cli_try_run_subcommand(["ctl", "--socket", "", "config", "set", "window_gaps", "12"], iso_home) is .Some(2)
+            assert cli_try_run_subcommand(["ctl", "--socket", "   ", "config", "set", "window_gaps", "12"], iso_home) is .Some(2)
+            assert cli_try_run_subcommand(["--socket", "", "config", "set", "window_gaps", "12"], iso_home) is .Some(2)
+            assert cli_try_run_subcommand(["--socket", "", "status"], iso_home) is .Some(2)
+            assert cli_try_run_subcommand(["mcp", "--socket", ""], iso_home) is .Some(2)
+            assert cli_try_opencode_url_subcommand(["ctl", "--socket", "", "opencode-url", "set", "http://127.0.0.1:4999"], iso_home) is .Some(2)
+            assert cli_try_opencode_url_subcommand(["--socket", "   ", "opencode-url", "set", "http://127.0.0.1:4999"], iso_home) is .Some(2)
+            assert !host_read_config_text(iso_home, "overrides.tsv").contains("4999")
+
+            let after_empty = ctl_config_dispatch_offline(iso_home, ControlOp.ConfigGet, gap_req)
+            let d_empty = json_get(json_parse(after_empty) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+            assert json_u64(d_empty, "value", 99) == 0
+
+            // Nonempty missing socket still fails to connect without writing offline.
+            assert cli_try_run_subcommand(["ctl", "--socket", "$tmp/missing.sock", "config", "set", "window_gaps", "15"], iso_home) is .Some(1)
+            let after_missing = ctl_config_dispatch_offline(iso_home, ControlOp.ConfigGet, gap_req)
+            let d_missing = json_get(json_parse(after_missing) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+            assert json_u64(d_missing, "value", 99) == 0
+
+            // Omitting --socket still allows offline writes.
+            assert cli_try_run_subcommand(["ctl", "config", "set", "window_gaps", "15"], iso_home) is .Some(0)
+            let after_omit = ctl_config_dispatch_offline(iso_home, ControlOp.ConfigGet, gap_req)
+            let d_omit = json_get(json_parse(after_omit) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+            assert json_u64(d_omit, "value", 99) == 15
+        }
+    }
+}
