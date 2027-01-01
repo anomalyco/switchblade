@@ -97,6 +97,8 @@ pub struct LauncherViewState {
     pub dict_cache_tab: u8 = 255
     pub dict_cache_counts: u64 = 0
     pub dict_cache_max_scroll: f32 = 0.0
+    /// Bounded 8-slot cache of wrapped preview overflow counts (`clip_preview_hidden_lines_cached`).
+    pub clip_hidden_cache: ClipHiddenCache = ClipHiddenCache {}
     /// Root rows with a visible alias badge, for the semantic snapshot.
     pub alias_rows: Vec<u64> = []
     /// Current rendered panel height in points (`COMPACT_SEARCH_H..PANEL_H`).
