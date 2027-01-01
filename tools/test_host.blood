@@ -35,7 +35,8 @@ priv struct LinuxFlags {
     priv xkb_xcb: Vec<str>,
     priv xkb_wl_xcb: Vec<str>,
     priv cairo: Vec<str>,
-    priv cairo_cflags: Vec<str>,
+    priv cairo_png: Vec<str>,
+    priv cairo_png_cflags: Vec<str>,
     priv text: Vec<str>,
     priv all_wgpu_libs: Vec<str>,
     priv dbus: Vec<str>,
@@ -251,11 +252,12 @@ priv fn query_linux_flags(has_dbus_dev: bool) -> LinuxFlags needs { std.sys.Proc
     let xkb_xcb = pkg_config_flags(["--cflags", "--libs", "xkbcommon", "xcb"])?
     let xkb_wl_xcb = pkg_config_flags(["--cflags", "--libs", "xkbcommon", "xcb", "wayland-client"])?
     let cairo = pkg_config_flags(["--cflags", "--libs", "cairo"])?
-    let cairo_cflags = pkg_config_flags(["--cflags", "cairo"])?
+    let cairo_png = pkg_config_flags(["--cflags", "--libs", "cairo", "libpng"])?
+    let cairo_png_cflags = pkg_config_flags(["--cflags", "cairo", "libpng"])?
     let text = pkg_config_flags(["--cflags", "--libs", "freetype2", "harfbuzz", "fontconfig", "cairo"])?
     let all_wgpu_libs = pkg_config_flags(["--libs", "freetype2", "harfbuzz", "fontconfig", "libpng", "cairo", "wayland-client", "xkbcommon", "xcb"])?
     let dbus: Vec<str> = if has_dbus_dev { pkg_config_flags(["--cflags", "--libs", "dbus-1"])? } else { [] }
-    LinuxFlags { xcb, xcb_cflags, wl_xcb, xkb_xcb, xkb_wl_xcb, cairo, cairo_cflags, text, all_wgpu_libs, dbus }
+    LinuxFlags { xcb, xcb_cflags, wl_xcb, xkb_xcb, xkb_wl_xcb, cairo, cairo_png, cairo_png_cflags, text, all_wgpu_libs, dbus }
 }
 
 priv fn run_linux_dbus_suite(cc: Compiler, mut counts: Counts, name: str, head: Vec<str>, fl: LinuxFlags, run_args: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { RunFail } {
@@ -347,10 +349,10 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
         skip_suite(mut counts, "hotkeys_portal_linux_test", "requires dbus-1 dev headers and dbus-run-session")
     }
     run_suite_parts(cc, mut counts, "image_linux_test",
-        ["tests/image_linux_test.c", "libs/gui2/linux/image_linux.c", "libs/switchblade_host/mac/clip_blob_mem.c"], fl.cairo, ["-lpthread", "-ldl", "-lm"])?
+        ["tests/image_linux_test.c", "libs/gui2/linux/image_linux.c", "libs/switchblade_host/mac/clip_blob_mem.c"], fl.cairo_png, ["-lpthread", "-ldl", "-lm"])?
     if env.has_wgpu {
         let img_args: Vec<str> = ["-DSB_TEST_WGPU"]
-        push_all(mut img_args, fl.cairo_cflags)
+        push_all(mut img_args, fl.cairo_png_cflags)
         push_all(mut img_args, ["tests/image_linux_test.c", lib_gui, lib_wgpu])
         push_all(mut img_args, fl.all_wgpu_libs)
         push_all(mut img_args, ["-lpthread", "-ldl", "-lm"])
