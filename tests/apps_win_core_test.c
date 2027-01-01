@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../libs/switchblade_host/win/apps_win_core.h"
@@ -409,12 +410,228 @@ static void test_apps_win_core_compute_bid(void) {
     assert(wcscmp(args, L"/k dir | more") == 0);
 }
 
+typedef struct {
+    const char *path;
+    SbWinCatProbe result;
+} AwcProbeEntry;
+
+typedef struct {
+    const AwcProbeEntry *entries;
+    size_t n;
+    SbWinCatProbe fallback;
+    size_t calls;
+} AwcProbeCtx;
+
+static SbWinCatProbe awc_probe_cb(const SbWinCatGuard *g, void *ctx) {
+    AwcProbeCtx *pc = (AwcProbeCtx *)ctx;
+    pc->calls++;
+    assert(g != NULL && g->path != NULL && g->drive_index >= 0 && g->drive_index < 26);
+    for (size_t i = 0u; i < pc->n; i++) {
+        size_t elen = strlen(pc->entries[i].path);
+        if (elen == g->path_len && memcmp(pc->entries[i].path, g->path, elen) == 0) {
+            return pc->entries[i].result;
+        }
+    }
+    return pc->fallback;
+}
+
+static void test_apps_win_core_cat_guard_paths(void) {
+    assert(strcmp(SB_WIN_CAT_CACHE_MAGIC, "#SB_WIN_CAT_V4\t") == 0);
+
+    // Local drive-rooted paths are eligible and return 0..25.
+    assert(sb_win_cat_guard_drive_index_w(L"A:\\") == 0);
+    assert(sb_win_cat_guard_drive_index_w(L"C:\\Apps\\Probe.exe") == 2);
+    assert(sb_win_cat_guard_drive_index_w(L"c:/apps/probe.exe") == 2);
+    assert(sb_win_cat_guard_drive_index_w(L"Z:\\Tools\\") == 25);
+    assert(sb_win_cat_guard_drive_index_w(L"\\\\?\\C:\\Apps\\Probe.exe") == 2);
+    assert(sb_win_cat_guard_drive_index_w(L"\\\\.\\d:\\tool.exe") == 3);
+    assert(sb_win_cat_should_guard_lnk_target_w(L"C:\\Apps\\Probe.exe", false));
+
+    // MSI advertised shortcuts are never guarded so missing components can still repair.
+    assert(!sb_win_cat_should_guard_lnk_target_w(L"C:\\Apps\\Probe.exe", true));
+
+    // Empty, relative, UNC, URI, shell/AUMID, and malformed extended paths are excluded.
+    assert(sb_win_cat_guard_drive_index_w(NULL) == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"C:") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"C:probe.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"apps\\probe.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"\\apps\\probe.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"1:\\probe.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"\\\\server\\share\\probe.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"\\\\?\\UNC\\server\\share\\probe.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"\\\\?\\C:/probe.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"\\\\?\\C:") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"shell:AppsFolder\\Vendor.Pkg_8wekyb3d8bbwe!App") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"https://example.com/app") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"ms-settings:display") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"steam://rungameid/440") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"file:///C:/probe.exe") == -1);
+    assert(!sb_win_cat_should_guard_lnk_target_w(L"shell:AppsFolder\\Vendor.Pkg_8wekyb3d8bbwe!App", false));
+    assert(!sb_win_cat_should_guard_lnk_target_w(L"\\\\server\\share\\probe.exe", false));
+
+    // Control characters and unpaired UTF-16 surrogates are rejected; valid pairs pass.
+    assert(sb_win_cat_guard_drive_index_w(L"C:\\a\tb.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"C:\\a\rb.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"C:\\a\nb.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"C:\\a\x01" L"b.exe") == -1);
+    assert(sb_win_cat_guard_drive_index_w(L"C:\\a\x7f" L"b.exe") == -1);
+    const wchar_t pair_ok[] = { L'C', L':', L'\\', (wchar_t)0xD83Du, (wchar_t)0xDE00u, 0 };
+    const wchar_t lone_hi[] = { L'C', L':', L'\\', (wchar_t)0xD83Du, 0 };
+    const wchar_t bad_hi[]  = { L'C', L':', L'\\', (wchar_t)0xD83Du, L'x', 0 };
+    const wchar_t lone_lo[] = { L'C', L':', L'\\', (wchar_t)0xDE00u, 0 };
+    assert(sb_win_cat_guard_drive_index_w(pair_ok) == 2);
+    assert(sb_win_cat_guard_drive_index_w(lone_hi) == -1);
+    assert(sb_win_cat_guard_drive_index_w(bad_hi) == -1);
+    assert(sb_win_cat_guard_drive_index_w(lone_lo) == -1);
+
+    // Overlong wide path is rejected; max-1 fits.
+    wchar_t big[SB_WIN_BID_PATH_MAX + 1u];
+    big[0] = L'C'; big[1] = L':'; big[2] = L'\\';
+    for (size_t i = 3u; i < SB_WIN_BID_PATH_MAX; i++) big[i] = L'a';
+    big[SB_WIN_BID_PATH_MAX] = 0;
+    assert(sb_win_cat_guard_drive_index_w(big) == -1);
+    big[SB_WIN_BID_PATH_MAX - 1u] = 0;
+    assert(sb_win_cat_guard_drive_index_w(big) == 2);
+}
+
+static void test_apps_win_core_cat_guard_parse_and_validate(void) {
+    SbWinCatGuard g;
+    const char *ok1 = "#T\t1\tC:\\Apps\\Probe.exe";
+    assert(sb_win_cat_parse_guard_line((const uint8_t *)ok1, strlen(ok1), &g));
+    assert(g.expected_exists && g.drive_index == 2);
+    assert(g.path_len == strlen("C:\\Apps\\Probe.exe"));
+    assert(memcmp(g.path, "C:\\Apps\\Probe.exe", g.path_len) == 0);
+
+    const char *ok0 = "#T\t0\t\\\\?\\e:\\\xE6\x97\xA5\xE6\x9C\xAC\\app.exe";
+    assert(sb_win_cat_parse_guard_line((const uint8_t *)ok0, strlen(ok0), &g));
+    assert(!g.expected_exists && g.drive_index == 4);
+
+    static const char *const bad[] = {
+        "",
+        "#",
+        "#T\t1\t",
+        "#T\t1\tC:",
+        "#X\t1\tC:\\a.exe",
+        "#T\t2\tC:\\a.exe",
+        "#T\t\tC:\\a.exe",
+        "#T 1\tC:\\a.exe",
+        "#T\t1\tC:\\a.exe\textra",
+        "#T\t1\tC:\\a.exe\r",
+        "#T\t1\tC:\\a\x7f.exe",
+        "#T\t1\t\\\\server\\share\\a.exe",
+        "#T\t1\t\\\\?\\UNC\\server\\share\\a.exe",
+        "#T\t1\t\\\\?\\C:/a.exe",
+        "#T\t1\tshell:AppsFolder\\Vendor.Pkg_1!App",
+        "#T\t1\thttps://example.com",
+    };
+    for (size_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        assert(!sb_win_cat_parse_guard_line((const uint8_t *)bad[i], strlen(bad[i]), &g));
+        assert(g.path == NULL && g.path_len == 0u && g.drive_index == -1);
+    }
+    const uint8_t nul_line[] = { '#', 'T', '\t', '1', '\t', 'C', ':', '\\', 'a', 0, 'b' };
+    assert(!sb_win_cat_parse_guard_line(nul_line, sizeof(nul_line), &g));
+    assert(!sb_win_cat_parse_guard_line(NULL, 10u, &g));
+    assert(!sb_win_cat_parse_guard_line((const uint8_t *)ok1, strlen(ok1), NULL));
+
+    // Overlong UTF-8 guard path is rejected.
+    size_t u8_max = SB_WIN_BID_PATH_MAX * 4u;
+    uint8_t *big_u8 = (uint8_t *)malloc(u8_max);
+    assert(big_u8 != NULL);
+    memset(big_u8, 'a', u8_max);
+    big_u8[0] = 'C'; big_u8[1] = ':'; big_u8[2] = '\\';
+    assert(sb_win_cat_guard_drive_index_u8(big_u8, u8_max) == -1);
+    assert(sb_win_cat_guard_drive_index_u8(big_u8, u8_max - 1u) == 2);
+    free(big_u8);
+
+    // Validation: empty body and body without guards.
+    size_t off = 99u;
+    AwcProbeCtx ctx = { NULL, 0u, SB_WIN_CAT_PROBE_EXISTS, 0u };
+    assert(sb_win_cat_validate_guards(NULL, 0u, awc_probe_cb, &ctx, &off) && off == 0u && ctx.calls == 0u);
+    assert(!sb_win_cat_validate_guards(NULL, 1u, awc_probe_cb, &ctx, &off));
+    assert(!sb_win_cat_validate_guards((const uint8_t *)"x", 1u, NULL, &ctx, &off));
+    assert(!sb_win_cat_validate_guards((const uint8_t *)"x", 1u, awc_probe_cb, &ctx, NULL));
+
+    const char *no_guards = "C:\\Keep.lnk\tc:\\keep.exe\n";
+    assert(sb_win_cat_validate_guards((const uint8_t *)no_guards, strlen(no_guards), awc_probe_cb, &ctx, &off));
+    assert(off == 0u && ctx.calls == 0u);
+
+    // Matching guards (present, still-missing, and skipped remote drive) hit and strip preamble.
+    const char *body =
+        "#T\t1\tC:\\Apps\\Keep.exe\n"
+        "#T\t0\tC:\\Apps\\Gone.exe\n"
+        "#T\t1\tZ:\\Net\\Remote.exe\n"
+        "C:\\Keep.lnk\tc:\\apps\\keep.exe\n";
+    const AwcProbeEntry match_tbl[] = {
+        { "C:\\Apps\\Keep.exe", SB_WIN_CAT_PROBE_EXISTS },
+        { "C:\\Apps\\Gone.exe", SB_WIN_CAT_PROBE_MISSING },
+        { "Z:\\Net\\Remote.exe", SB_WIN_CAT_PROBE_SKIP },
+    };
+    ctx = (AwcProbeCtx){ match_tbl, 3u, SB_WIN_CAT_PROBE_ERROR, 0u };
+    assert(sb_win_cat_validate_guards((const uint8_t *)body, strlen(body), awc_probe_cb, &ctx, &off));
+    assert(ctx.calls == 3u);
+    assert(strcmp(body + off, "C:\\Keep.lnk\tc:\\apps\\keep.exe\n") == 0);
+
+    // Deleted target (expected 1, now missing) invalidates and short-circuits.
+    const AwcProbeEntry del_tbl[] = {
+        { "C:\\Apps\\Keep.exe", SB_WIN_CAT_PROBE_MISSING },
+    };
+    ctx = (AwcProbeCtx){ del_tbl, 1u, SB_WIN_CAT_PROBE_EXISTS, 0u };
+    assert(!sb_win_cat_validate_guards((const uint8_t *)body, strlen(body), awc_probe_cb, &ctx, &off));
+    assert(ctx.calls == 1u);
+
+    // Restored target (expected 0, now exists) invalidates and short-circuits.
+    const AwcProbeEntry restore_tbl[] = {
+        { "C:\\Apps\\Keep.exe", SB_WIN_CAT_PROBE_EXISTS },
+        { "C:\\Apps\\Gone.exe", SB_WIN_CAT_PROBE_EXISTS },
+    };
+    ctx = (AwcProbeCtx){ restore_tbl, 2u, SB_WIN_CAT_PROBE_SKIP, 0u };
+    assert(!sb_win_cat_validate_guards((const uint8_t *)body, strlen(body), awc_probe_cb, &ctx, &off));
+    assert(ctx.calls == 2u);
+
+    // Probe error invalidates; truncated/unknown/UNC guard lines fail without probing UNC.
+    ctx = (AwcProbeCtx){ NULL, 0u, SB_WIN_CAT_PROBE_ERROR, 0u };
+    assert(!sb_win_cat_validate_guards((const uint8_t *)body, strlen(body), awc_probe_cb, &ctx, &off));
+
+    const char *trunc = "#T\t1\tC:\\Apps\\Keep.exe";
+    ctx = (AwcProbeCtx){ NULL, 0u, SB_WIN_CAT_PROBE_EXISTS, 0u };
+    assert(!sb_win_cat_validate_guards((const uint8_t *)trunc, strlen(trunc), awc_probe_cb, &ctx, &off));
+    assert(ctx.calls == 0u);
+
+    const char *unc = "#T\t1\t\\\\server\\share\\x.exe\nC:\\Keep.lnk\n";
+    assert(!sb_win_cat_validate_guards((const uint8_t *)unc, strlen(unc), awc_probe_cb, &ctx, &off));
+    assert(ctx.calls == 0u);
+
+    const char *guards_only = "#T\t1\tC:\\\n";
+    assert(sb_win_cat_validate_guards((const uint8_t *)guards_only, strlen(guards_only), awc_probe_cb, &ctx, &off));
+    assert(off == strlen(guards_only) && ctx.calls == 1u);
+
+    // Guard count cap: SB_WIN_CAT_GUARD_MAX passes, +1 fails.
+    const char unit[] = "#T\t1\tC:\\\n";
+    const size_t ulen = sizeof(unit) - 1u;
+    size_t total = (SB_WIN_CAT_GUARD_MAX + 1u) * ulen;
+    uint8_t *many = (uint8_t *)malloc(total);
+    assert(many != NULL);
+    for (size_t i = 0u; i <= SB_WIN_CAT_GUARD_MAX; i++) {
+        memcpy(many + i * ulen, unit, ulen);
+    }
+    ctx = (AwcProbeCtx){ NULL, 0u, SB_WIN_CAT_PROBE_EXISTS, 0u };
+    assert(sb_win_cat_validate_guards(many, SB_WIN_CAT_GUARD_MAX * ulen, awc_probe_cb, &ctx, &off));
+    assert(off == SB_WIN_CAT_GUARD_MAX * ulen && ctx.calls == SB_WIN_CAT_GUARD_MAX);
+    ctx.calls = 0u;
+    assert(!sb_win_cat_validate_guards(many, total, awc_probe_cb, &ctx, &off));
+    assert(ctx.calls == SB_WIN_CAT_GUARD_MAX);
+    free(many);
+}
+
 static void run_apps_win_core_tests(void) {
     test_apps_win_core_parse_aumid();
     test_apps_win_core_parse_appexeclink_v3();
     test_apps_win_core_alias_name_and_ranking();
     test_apps_win_core_normalize_workdir();
     test_apps_win_core_compute_bid();
+    test_apps_win_core_cat_guard_paths();
+    test_apps_win_core_cat_guard_parse_and_validate();
 }
 
 #ifndef SB_APPS_WIN_CORE_TEST_EMBED

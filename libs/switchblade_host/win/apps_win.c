@@ -1088,6 +1088,11 @@ typedef struct {
     SbWList bids;
     SbWList targets;
     SbWList titles;
+    SbWList guard_paths;
+    SbU8 guards;
+    uint8_t drive_state[26]; // 0 = unknown, 1 = local, 2 = DRIVE_REMOTE (skip)
+    bool record_guards;
+    bool guards_overflow;
 } SbScanSeen;
 
 static void sb_scan_seen_free(SbScanSeen *s) {
@@ -1095,6 +1100,61 @@ static void sb_scan_seen_free(SbScanSeen *s) {
     sb_wlist_free(&s->bids);
     sb_wlist_free(&s->targets);
     sb_wlist_free(&s->titles);
+    sb_wlist_free(&s->guard_paths);
+    free(s->guards.p);
+    memset(&s->guards, 0, sizeof(s->guards));
+}
+
+static bool sb_cat_drive_is_remote(uint8_t drive_state[26], int idx) {
+    if (idx < 0 || idx >= 26) return true;
+    if (drive_state[idx] == 0u) {
+        wchar_t root[4] = { (wchar_t)(L'A' + idx), L':', L'\\', 0 };
+        UINT dt = GetDriveTypeW(root);
+        drive_state[idx] = (dt == DRIVE_REMOTE) ? 2u : 1u;
+    }
+    return drive_state[idx] == 2u;
+}
+
+static void sb_scan_record_guard(SbScanSeen *seen, const wchar_t *target, bool is_msi, bool exists) {
+    if (!seen || !seen->record_guards || seen->guards_overflow) return;
+    if (!sb_win_cat_should_guard_lnk_target_w(target, is_msi)) return;
+    int drv = sb_win_cat_guard_drive_index_w(target);
+    if (sb_cat_drive_is_remote(seen->drive_state, drv)) return;
+    if (sb_wlist_has_i(&seen->guard_paths, target)) return;
+    if (seen->guard_paths.n >= SB_WIN_CAT_GUARD_MAX) {
+        seen->guards_overflow = true;
+        return;
+    }
+    size_t tlen = wcslen(target);
+    int need = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, target, (int)tlen, NULL, 0, NULL, NULL);
+    if (need <= 0 || (size_t)need >= SB_WIN_BID_PATH_MAX * 4u) {
+        seen->guards_overflow = true;
+        return;
+    }
+    size_t line_len = SB_WIN_CAT_GUARD_PREFIX_LEN + 2u + (size_t)need + 1u;
+    if (!sb_u8_reserve(&seen->guards, line_len)) {
+        seen->guards_overflow = true;
+        return;
+    }
+    if (!sb_wlist_push(&seen->guard_paths, target, tlen)) {
+        seen->guards_overflow = true;
+        return;
+    }
+    size_t prev = seen->guards.len;
+    sb_u8_raw(&seen->guards, SB_WIN_CAT_GUARD_PREFIX, SB_WIN_CAT_GUARD_PREFIX_LEN);
+    sb_u8_ch(&seen->guards, exists ? '1' : '0');
+    sb_u8_ch(&seen->guards, '\t');
+    int wrote = WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, target, (int)tlen,
+        (char *)seen->guards.p + seen->guards.len, need, NULL, NULL
+    );
+    if (wrote != need) {
+        seen->guards.len = prev;
+        seen->guards_overflow = true;
+        return;
+    }
+    seen->guards.len += (size_t)wrote;
+    sb_u8_ch(&seen->guards, '\n');
 }
 
 static uint64_t sb_fnv1a_bytes(uint64_t h, const void *data, size_t n) {
@@ -1654,7 +1714,11 @@ static void sb_scan_links_list(
         if (sb_link_is_junk(lnk, target, link.args)) continue;
 
         bool target_is_uri = target[0] && sb_has_uri_scheme_w(target);
-        if (target[0] && !target_is_uri && !sb_path_exists_w(target) && !link.is_msi) continue;
+        bool has_local_target = target[0] && !target_is_uri && !link.is_msi;
+        if (has_local_target && !sb_path_exists_w(target)) {
+            sb_scan_record_guard(seen, target, link.is_msi, false);
+            continue;
+        }
         if (!target[0] && !link.is_msi && !link.has_virtual_pidl) continue;
         if (!target[0]) target = lnk;
 
@@ -1662,6 +1726,9 @@ static void sb_scan_links_list(
         wchar_t title[SB_WNAME];
         sb_shell_display_name(lnk, parent, ic, title, SB_WNAME);
         if (!title[0] || sb_name_is_junk_ex(title, allow_updater)) continue;
+        if (has_local_target) {
+            sb_scan_record_guard(seen, link.target, link.is_msi, true);
+        }
 
         wchar_t stem[SB_WNAME];
         sb_stem_w(lnk, stem, SB_WNAME);
@@ -2128,7 +2195,7 @@ static bool sb_known_folder_w(const KNOWNFOLDERID *id, wchar_t *out, size_t cap)
     return false;
 }
 
-#define SB_CAT_CACHE_MAGIC "#SB_WIN_CAT_V3\t"
+#define SB_CAT_CACHE_MAGIC SB_WIN_CAT_CACHE_MAGIC
 #define SB_CAT_CACHE_MAX   (16u * 1024u * 1024u)
 
 static uint64_t sb_fp_reg_key(uint64_t h, HKEY root, const wchar_t *subkey) {
@@ -2191,8 +2258,30 @@ static bool sb_u8_slice_running(const SbRunSet *run, const uint8_t *canon, size_
     return false;
 }
 
-// Read a cached catalog TSV when its version and fingerprint match, refreshing column 9 (running)
-// against the live process snapshot so running dots never go stale.
+typedef struct {
+    uint8_t drive_state[26];
+} SbCatProbeCtx;
+
+static SbWinCatProbe sb_cat_probe_guard(const SbWinCatGuard *g, void *ctx) {
+    SbCatProbeCtx *pc = (SbCatProbeCtx *)ctx;
+    if (!g || !pc) return SB_WIN_CAT_PROBE_ERROR;
+    if (sb_cat_drive_is_remote(pc->drive_state, g->drive_index)) {
+        return SB_WIN_CAT_PROBE_SKIP;
+    }
+    wchar_t w[SB_WPATH];
+    int wn = MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS,
+        (const char *)g->path, (int)g->path_len,
+        w, SB_WPATH - 1
+    );
+    if (wn <= 0) return SB_WIN_CAT_PROBE_ERROR;
+    w[wn] = 0;
+    return sb_path_exists_w(w) ? SB_WIN_CAT_PROBE_EXISTS : SB_WIN_CAT_PROBE_MISSING;
+}
+
+// Read a cached catalog TSV when its version, fingerprint, and recorded local shortcut target
+// existence guards match, refreshing column 9 (running) against the live process snapshot so
+// running dots never go stale.
 static bool sb_cat_cache_read(const wchar_t *cpath, uint64_t want_fp, const SbRunSet *run, SbU8 *out) {
     if (!cpath || !cpath[0]) return false;
     HANDLE hf = CreateFileW(cpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -2217,9 +2306,18 @@ static bool sb_cat_cache_read(const wchar_t *cpath, uint64_t want_fp, const SbRu
         free(raw);
         return false;
     }
-    if (!sb_u8_reserve(out, sz - (size_t)hlen)) { free(raw); return false; }
+    const uint8_t *body = raw + (size_t)hlen;
+    size_t body_len = sz - (size_t)hlen;
+    SbCatProbeCtx probe_ctx;
+    memset(&probe_ctx, 0, sizeof(probe_ctx));
+    size_t rows_off = 0u;
+    if (!sb_win_cat_validate_guards(body, body_len, sb_cat_probe_guard, &probe_ctx, &rows_off)) {
+        free(raw);
+        return false;
+    }
+    if (!sb_u8_reserve(out, body_len - rows_off)) { free(raw); return false; }
 
-    const uint8_t *p = raw + (size_t)hlen;
+    const uint8_t *p = body + rows_off;
     const uint8_t *end = raw + sz;
     while (p < end) {
         const uint8_t *nl = (const uint8_t *)memchr(p, '\n', (size_t)(end - p));
@@ -2248,8 +2346,17 @@ static bool sb_cat_cache_read(const wchar_t *cpath, uint64_t want_fp, const SbRu
     return true;
 }
 
-static void sb_cat_cache_write(const wchar_t *cpath, uint64_t fp, const SbU8 *body) {
-    if (!cpath || !cpath[0] || !body || body->len == 0u || body->len > SB_CAT_CACHE_MAX) return;
+static void sb_cat_cache_write(const wchar_t *cpath, uint64_t fp, const SbU8 *guards, const SbU8 *body) {
+    if (!cpath || !cpath[0] || !body || body->len == 0u) return;
+    size_t glen = (guards && guards->p) ? guards->len : 0u;
+    char hdr[48];
+    int hlen = snprintf(hdr, sizeof(hdr), "%s%016llx\n", SB_CAT_CACHE_MAGIC, (unsigned long long)fp);
+    if (hlen <= 0) return;
+    if ((size_t)hlen > SB_CAT_CACHE_MAX ||
+        glen > SB_CAT_CACHE_MAX - (size_t)hlen ||
+        body->len > SB_CAT_CACHE_MAX - (size_t)hlen - glen) {
+        return;
+    }
     wchar_t parent[SB_WPATH];
     sb_dir_w(cpath, parent, SB_WPATH);
     if (parent[0] && !sb_path_isdir_w(parent)) {
@@ -2260,11 +2367,9 @@ static void sb_cat_cache_write(const wchar_t *cpath, uint64_t fp, const SbU8 *bo
     if (tn <= 0 || tn >= SB_WPATH) return;
     HANDLE hf = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hf == INVALID_HANDLE_VALUE) return;
-    char hdr[48];
-    int hlen = snprintf(hdr, sizeof(hdr), "%s%016llx\n", SB_CAT_CACHE_MAGIC, (unsigned long long)fp);
-    DWORD w1 = 0u, w2 = 0u;
-    BOOL ok = hlen > 0 &&
-              WriteFile(hf, hdr, (DWORD)hlen, &w1, NULL) && w1 == (DWORD)hlen &&
+    DWORD w1 = 0u, wg = 0u, w2 = 0u;
+    BOOL ok = WriteFile(hf, hdr, (DWORD)hlen, &w1, NULL) && w1 == (DWORD)hlen &&
+              (glen == 0u || (WriteFile(hf, guards->p, (DWORD)glen, &wg, NULL) && wg == (DWORD)glen)) &&
               WriteFile(hf, body->p, (DWORD)body->len, &w2, NULL) && w2 == (DWORD)body->len;
     CloseHandle(hf);
     if (ok) {
@@ -2329,6 +2434,7 @@ uint64_t switchblade_mac_scan_apps(const uint8_t *cache_path, uint64_t cache_len
     sb_com_enter(&com);
     SbScanSeen seen;
     memset(&seen, 0, sizeof(seen));
+    seen.record_guards = (cpath != NULL);
     SbIniCache ic;
     memset(&ic, 0, sizeof(ic));
     size_t found = 0;
@@ -2343,7 +2449,9 @@ uint64_t switchblade_mac_scan_apps(const uint8_t *cache_path, uint64_t cache_len
     sb_scan_app_paths_hive(&b, HKEY_CURRENT_USER, &run, &seen, &found);
     sb_scan_app_paths_hive(&b, HKEY_LOCAL_MACHINE, &run, &seen, &found);
 
-    if (cpath && found > 0u) sb_cat_cache_write(cpath, fp, &b);
+    if (cpath && found > 0u && !seen.guards_overflow) {
+        sb_cat_cache_write(cpath, fp, &seen.guards, &b);
+    }
 
     uint64_t n = sb_u8_flush(&b, buf, cap);
     free(b.p);
@@ -4745,5 +4853,45 @@ size_t sb_apps_win_test_running_from_pids(const DWORD *pids, size_t npids,
     free(scan.pids.pids);
     free(scan.cabinet_pids.pids);
     return count;
+}
+bool sb_apps_win_test_cat_cache_write(
+    const wchar_t *cpath, uint64_t fp,
+    const wchar_t *guard_target, bool guard_is_msi, bool guard_exists,
+    const char *body_tsv
+) {
+    if (!cpath || !body_tsv) return false;
+    SbScanSeen seen;
+    memset(&seen, 0, sizeof(seen));
+    seen.record_guards = true;
+    if (guard_target && guard_target[0]) {
+        sb_scan_record_guard(&seen, guard_target, guard_is_msi, guard_exists);
+    }
+    SbU8 body;
+    memset(&body, 0, sizeof(body));
+    sb_u8_cstr(&body, body_tsv);
+    bool ok = !seen.guards_overflow && body.len > 0u;
+    if (ok) sb_cat_cache_write(cpath, fp, &seen.guards, &body);
+    free(body.p);
+    sb_scan_seen_free(&seen);
+    return ok;
+}
+bool sb_apps_win_test_cat_cache_read(
+    const wchar_t *cpath, uint64_t want_fp, char *out, size_t out_cap, size_t *out_len
+) {
+    if (out_len) *out_len = 0u;
+    if (out && out_cap > 0u) out[0] = 0;
+    SbU8 b;
+    memset(&b, 0, sizeof(b));
+    bool ok = sb_cat_cache_read(cpath, want_fp, NULL, &b);
+    if (ok) {
+        if (out_len) *out_len = b.len;
+        if (out && out_cap > 0u) {
+            size_t n = b.len < out_cap - 1u ? b.len : out_cap - 1u;
+            if (n > 0u && b.p) memcpy(out, b.p, n);
+            out[n] = 0;
+        }
+    }
+    free(b.p);
+    return ok;
 }
 #endif

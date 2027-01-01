@@ -477,3 +477,156 @@ static inline void sb_win_bid_extract_args_w(const wchar_t *after_first_bar, wch
     if (end > 0u) wmemcpy(out, after_first_bar, end);
     out[end] = 0;
 }
+
+#define SB_WIN_CAT_CACHE_MAGIC      "#SB_WIN_CAT_V4\t"
+#define SB_WIN_CAT_GUARD_PREFIX     "#T\t"
+#define SB_WIN_CAT_GUARD_PREFIX_LEN 3u
+#define SB_WIN_CAT_GUARD_MAX        16384u
+
+typedef struct {
+    const uint8_t *path;
+    size_t path_len;
+    bool expected_exists;
+    int drive_index; // 0..25 for A..Z
+} SbWinCatGuard;
+
+typedef enum {
+    SB_WIN_CAT_PROBE_MISSING = 0,
+    SB_WIN_CAT_PROBE_EXISTS  = 1,
+    SB_WIN_CAT_PROBE_SKIP    = 2, // e.g. mapped remote drive (avoid blocking warm scans)
+    SB_WIN_CAT_PROBE_ERROR   = 3, // invalid UTF-8 or overlong path; invalidate cache
+} SbWinCatProbe;
+
+typedef SbWinCatProbe (*SbWinCatProbeFn)(const SbWinCatGuard *guard, void *ctx);
+
+// Return the 0..25 ASCII drive index for a local drive-rooted path eligible for a catalog
+// target-existence guard (`X:\...`, `X:/...`, `\\?\X:\...`, `\\.\X:\...`), or -1 for URIs,
+// UNC/network paths (`\\server\share`, `\\?\UNC\...`), relative paths, overlong paths, or paths
+// containing control characters or unpaired UTF-16 surrogates that cannot round-trip in TSV.
+static inline int sb_win_cat_guard_drive_index_w(const wchar_t *path) {
+    if (!path || !path[0]) return -1;
+    size_t len = wcslen(path);
+    if (len < 3u || len >= SB_WIN_BID_PATH_MAX) return -1;
+
+    size_t off = 0u;
+    if (len >= 7u && path[0] == L'\\' && path[1] == L'\\' &&
+        (path[2] == L'?' || path[2] == L'.') && path[3] == L'\\') {
+        off = 4u;
+    }
+    if (len < off + 3u) return -1;
+    if (!sb_win_apps_is_alpha_w(path[off]) || path[off + 1u] != L':') return -1;
+    if (path[off + 2u] != L'\\' && (off != 0u || path[off + 2u] != L'/')) return -1;
+
+    for (size_t i = 0u; i < len; i++) {
+        uint32_t u = (uint32_t)path[i];
+        if (u < 0x20u || u == 0x7Fu) return -1;
+        if (u >= 0xD800u && u <= 0xDBFFu) {
+            if (i + 1u >= len) return -1;
+            uint32_t lo = (uint32_t)path[i + 1u];
+            if (lo < 0xDC00u || lo > 0xDFFFu) return -1;
+            i++;
+            continue;
+        }
+        if (u >= 0xDC00u && u <= 0xDFFFu) return -1;
+    }
+
+    wchar_t dc = path[off];
+    return (dc >= L'a' && dc <= L'z') ? (int)(dc - L'a') : (int)(dc - L'A');
+}
+
+// True when a resolved .lnk target should have its existence recorded in the catalog cache.
+// MSI advertised shortcuts remain valid when their component file is missing (Windows Installer
+// repairs them on launch); empty/virtual-PIDL, URI, and UNC targets are also excluded.
+static inline bool sb_win_cat_should_guard_lnk_target_w(const wchar_t *target, bool is_msi) {
+    if (is_msi) return false;
+    return sb_win_cat_guard_drive_index_w(target) >= 0;
+}
+
+// UTF-8 counterpart of sb_win_cat_guard_drive_index_w used when reading cached `#T` guard lines,
+// preventing malformed or UNC entries in a cache file from triggering network probes.
+static inline int sb_win_cat_guard_drive_index_u8(const uint8_t *path, size_t len) {
+    if (!path || len < 3u || len >= SB_WIN_BID_PATH_MAX * 4u) return -1;
+
+    size_t off = 0u;
+    if (len >= 7u && path[0] == (uint8_t)'\\' && path[1] == (uint8_t)'\\' &&
+        (path[2] == (uint8_t)'?' || path[2] == (uint8_t)'.') && path[3] == (uint8_t)'\\') {
+        off = 4u;
+    }
+    if (len < off + 3u) return -1;
+    uint8_t lc = sb_win_apps_ascii_lower_u8(path[off]);
+    if (lc < (uint8_t)'a' || lc > (uint8_t)'z') return -1;
+    if (path[off + 1u] != (uint8_t)':') return -1;
+    if (path[off + 2u] != (uint8_t)'\\' && (off != 0u || path[off + 2u] != (uint8_t)'/')) return -1;
+
+    for (size_t i = 0u; i < len; i++) {
+        uint8_t c = path[i];
+        if (c < 0x20u || c == 0x7Fu) return -1;
+    }
+    return (int)(lc - (uint8_t)'a');
+}
+
+// Parse one `#T\t<0|1>\t<local-drive-path>` line (excluding its trailing '\n').
+static inline bool sb_win_cat_parse_guard_line(
+    const uint8_t *line, size_t len, SbWinCatGuard *out
+) {
+    if (out) {
+        out->path = NULL;
+        out->path_len = 0u;
+        out->expected_exists = false;
+        out->drive_index = -1;
+    }
+    if (!line || !out || len < SB_WIN_CAT_GUARD_PREFIX_LEN + 2u + 3u) return false;
+    if (line[0] != (uint8_t)'#' || line[1] != (uint8_t)'T' || line[2] != (uint8_t)'\t') return false;
+    if (line[3] != (uint8_t)'0' && line[3] != (uint8_t)'1') return false;
+    if (line[4] != (uint8_t)'\t') return false;
+
+    const uint8_t *path = line + 5u;
+    size_t path_len = len - 5u;
+    int drv = sb_win_cat_guard_drive_index_u8(path, path_len);
+    if (drv < 0) return false;
+
+    out->path = path;
+    out->path_len = path_len;
+    out->expected_exists = (line[3] == (uint8_t)'1');
+    out->drive_index = drv;
+    return true;
+}
+
+// Consume and validate all leading `#` guard lines starting at `body` (immediately after the
+// cache header line). On success, writes the byte offset of the first catalog TSV row (or
+// `body_len` if none) to `*out_rows_offset` and returns true. Returns false on any truncated or
+// malformed `#` line, guard count above SB_WIN_CAT_GUARD_MAX, probe error, or target whose live
+// existence differs from its recorded state (covering both deleted and restored targets).
+static inline bool sb_win_cat_validate_guards(
+    const uint8_t *body, size_t body_len,
+    SbWinCatProbeFn probe, void *ctx,
+    size_t *out_rows_offset
+) {
+    if (out_rows_offset) *out_rows_offset = 0u;
+    if (!probe || !out_rows_offset) return false;
+    if (body_len > 0u && !body) return false;
+
+    size_t pos = 0u;
+    size_t count = 0u;
+    while (pos < body_len && body[pos] == (uint8_t)'#') {
+        size_t nl = pos;
+        while (nl < body_len && body[nl] != (uint8_t)'\n') nl++;
+        if (nl >= body_len) return false;
+        if (count >= SB_WIN_CAT_GUARD_MAX) return false;
+
+        SbWinCatGuard guard;
+        if (!sb_win_cat_parse_guard_line(body + pos, nl - pos, &guard)) return false;
+
+        SbWinCatProbe res = probe(&guard, ctx);
+        if (res == SB_WIN_CAT_PROBE_ERROR) return false;
+        if (res != SB_WIN_CAT_PROBE_SKIP) {
+            if (res != SB_WIN_CAT_PROBE_MISSING && res != SB_WIN_CAT_PROBE_EXISTS) return false;
+            bool exists = (res == SB_WIN_CAT_PROBE_EXISTS);
+            if (exists != guard.expected_exists) return false;
+        }
+        count++;
+        pos = nl + 1u;
+    }
+    *out_rows_offset = pos;
+    return true;
+}
