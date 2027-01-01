@@ -145,6 +145,7 @@ static bool sb_text_shaped_push(Gui2LinuxText *t, uint32_t *io_n, SbShapedGlyph 
 
 static float sb_text_ft_glyph_adv(FontSlot *fs, uint32_t gid) {
     if (!fs || !fs->ft_face) return 0.0f;
+    sb_text_activate_slot(&fs->face);
     FT_Int32 flags = fs->is_color ? FT_LOAD_COLOR : (FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
     if (FT_Load_Glyph(fs->ft_face, gid, flags) == 0) {
         float sc = (fs->bitmap_scale > 0.0f) ? fs->bitmap_scale : 1.0f;
@@ -173,7 +174,7 @@ static float sb_text_flush_fallback(
         hb_buffer_set_direction(t->hb_fb_buf, outer_dir);
     }
     hb_buffer_guess_segment_properties(t->hb_fb_buf);
-    hb_shape(fs->hb_font, t->hb_fb_buf, NULL, 0u);
+    hb_shape(sb_text_shape_font(&fs->face), t->hb_fb_buf, NULL, 0u);
     unsigned int fn = 0u;
     hb_glyph_info_t *fi = hb_buffer_get_glyph_infos(t->hb_fb_buf, &fn);
     hb_glyph_position_t *fp = hb_buffer_get_glyph_positions(t->hb_fb_buf, &fn);
@@ -243,7 +244,7 @@ static float sb_text_shape_segment(
     if (seg_dir != HB_DIRECTION_INVALID) hb_buffer_set_direction(t->hb_buf, seg_dir);
     hb_buffer_guess_segment_properties(t->hb_buf);
     hb_feature_t tnum = { HB_TAG('t', 'n', 'u', 'm'), 1u, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END };
-    hb_shape(fs->hb_font, t->hb_buf, fs->tnum ? &tnum : NULL, fs->tnum ? 1u : 0u);
+    hb_shape(sb_text_shape_font(&fs->face), t->hb_buf, fs->tnum ? &tnum : NULL, fs->tnum ? 1u : 0u);
     unsigned int count = 0u;
     hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->hb_buf, &count);
     hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->hb_buf, &count);

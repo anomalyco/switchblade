@@ -665,6 +665,7 @@ static void test_width_cache_and_ellipsis(void) {
 }
 
 #include "text_linux_bidi_test_cases.h"
+#include "text_linux_faces_test.h"
 
 int main(void) {
     FcInit();
@@ -749,8 +750,8 @@ int main(void) {
     CHECK(mkdtemp(root) != NULL);
 
     CHECK(have_pair);
+    test_shared_faces(root, reg_path, bold_path, emoji_path);
     test_ttc_primary_weights(root, reg_path, bold_path);
-
     int fb_ran = 0;
     if (have_q) {
         check_fallback_vs_control(root, "latin_mark", q_pri, q_pri_f, q_fb, q_fb_f,
@@ -787,7 +788,6 @@ int main(void) {
         fb_ran++;
     }
     CHECK(fb_ran > 0);
-
     test_split_cluster_and_builtin(root, have_q ? q_pri : "", q_pri_f, have_q ? q_fb : "", no_cmd, no_cmd_f);
     test_emoji_helpers_and_inline_fallback(root, emoji_sans[0] ? emoji_sans : reg_path,
                                            emoji_sans_f[0] ? emoji_sans_f : "sans-serif",

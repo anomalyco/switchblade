@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE
 #include "text_linux_atlas.h"
 #include "text_linux_cache.h"
+#include "text_linux_faces.h"
 #include "emoji_linux.h"
 #include <math.h>
 #include <stdio.h>
@@ -32,6 +33,7 @@ bool  sb_text_raster_color_glyph_r8(FT_Face face, cairo_font_face_t *cf, uint32_
 #define DYN_FB_CACHE 128u
 #define DYN_FB_WKEY  239u // 239..254 reserved for dynamic Fontconfig fallbacks; 255 is fallback_reg
 #define BUILTIN_GID_FLAG (1u << 21)
+_Static_assert(SB_SHARED_FACES >= 11u + DYN_FB_MAX, "every FontSpec and dynamic fallback needs a SharedFace");
 
 typedef struct {
     uint32_t cp;
@@ -54,9 +56,8 @@ typedef struct {
 
 typedef struct {
     uint64_t   key;
-    FT_Face            ft_face;
-    hb_font_t         *hb_font;
-    cairo_font_face_t *cairo_face;
+    FT_Face            ft_face; // Borrowed from face.shared; size-dependent use needs sb_text_activate_slot().
+    SharedFaceSlot     face;
     float              ascent_px;
     float              descent_px;
     float              line_h_px;
@@ -100,6 +101,7 @@ struct Gui2LinuxText {
     uint32_t        dyn_fb_count;
     CpFallbackEntry cp_cache[DYN_FB_CACHE];
     FontSlot        fonts[FONT_SLOTS];
+    SharedFacePool  faces;
     uint64_t        lru_tick;
     GlyphEntry      glyphs[GLYPH_CAP];
     uint8_t        *atlas;
@@ -256,11 +258,7 @@ static void text_atlas_commit(Gui2LinuxText *t, uint32_t px, uint32_t py, uint32
 void gui2_linux_text_destroy(Gui2LinuxText *t) {
     if (!t) return;
     for (uint32_t i = 0; i < FONT_SLOTS; i++) {
-        if (t->fonts[i].used) {
-            if (t->fonts[i].hb_font) hb_font_destroy(t->fonts[i].hb_font);
-            if (t->fonts[i].cairo_face) cairo_font_face_destroy(t->fonts[i].cairo_face);
-            if (t->fonts[i].ft_face) FT_Done_Face(t->fonts[i].ft_face);
-        }
+        if (t->fonts[i].used) sb_text_slot_release(&t->fonts[i].face);
     }
     if (t->hb_fb_buf) hb_buffer_destroy(t->hb_fb_buf);
     if (t->hb_buf) hb_buffer_destroy(t->hb_buf);
@@ -294,9 +292,7 @@ static FontSlot *get_font_slot(Gui2LinuxText *t, uint16_t size_milli, uint8_t we
 
     uint32_t slot = (empty_ix < FONT_SLOTS) ? empty_ix : lru_ix;
     if (t->fonts[slot].used) {
-        if (t->fonts[slot].hb_font) hb_font_destroy(t->fonts[slot].hb_font);
-        if (t->fonts[slot].cairo_face) cairo_font_face_destroy(t->fonts[slot].cairo_face);
-        if (t->fonts[slot].ft_face) FT_Done_Face(t->fonts[slot].ft_face);
+        sb_text_slot_release(&t->fonts[slot].face);
         memset(&t->fonts[slot], 0, sizeof(FontSlot));
     }
 
@@ -317,18 +313,14 @@ static FontSlot *get_font_slot(Gui2LinuxText *t, uint16_t size_milli, uint8_t we
         fidx = spec->index;
     }
 
-    FT_Face face = NULL;
-    if (FT_New_Face(t->ft, path, (FT_Long)(fidx >= 0 ? fidx : 0), &face) != 0) return NULL;
     float em_px = (float)px_q4 / 4.0f;
     float bm_scale = 1.0f;
-    (void)sb_emoji_select_ft_size(face, em_px, &bm_scale);
+    if (!sb_text_slot_open(&t->faces, t->ft, path, fidx, em_px, &t->fonts[slot].face, &bm_scale)) return NULL;
+    FT_Face face = t->fonts[slot].face.shared->ft_face;
     bool is_color = FT_HAS_COLOR(face) != 0;
 
     t->fonts[slot].key = key;
     t->fonts[slot].ft_face = face;
-    t->fonts[slot].hb_font = hb_ft_font_create_referenced(face);
-    if (t->fonts[slot].hb_font && is_color) hb_ft_font_set_load_flags(t->fonts[slot].hb_font, FT_LOAD_COLOR);
-    t->fonts[slot].cairo_face = (is_color && FT_IS_SCALABLE(face)) ? sb_emoji_cairo_face_from_file(path, fidx) : NULL;
     t->fonts[slot].bitmap_scale = bm_scale;
     t->fonts[slot].is_color = is_color;
     t->fonts[slot].ascent_px = ((float)face->size->metrics.ascender / 64.0f) * bm_scale;
@@ -428,12 +420,13 @@ static GlyphEntry *raster_glyph(Gui2LinuxText *t, FontSlot *fs, uint32_t gid, ui
         uint32_t ix = (h + probe) & (GLYPH_CAP - 1u);
         if (t->glyphs[ix].used && t->glyphs[ix].key == key) return &t->glyphs[ix];
         if (!t->glyphs[ix].used) {
+            sb_text_activate_slot(&fs->face);
             if (fs->is_color) {
                 uint8_t *r8 = NULL;
                 uint32_t gw = 0u, gh = 0u;
                 int16_t bx = 0, by = 0;
                 float em_px = (float)(fs->key >> 8) / 4.0f;
-                if (!sb_text_raster_color_glyph_r8(fs->ft_face, fs->cairo_face, gid, em_px,
+                if (!sb_text_raster_color_glyph_r8(fs->ft_face, fs->face.shared->cairo_face, gid, em_px,
                                                    fs->bitmap_scale, &r8, &gw, &gh, &bx, &by)) {
                     return NULL;
                 }
@@ -450,10 +443,7 @@ static GlyphEntry *raster_glyph(Gui2LinuxText *t, FontSlot *fs, uint32_t gid, ui
                                    .bearing_x = bx, .bearing_y = by, .used = true };
                 return e;
             }
-            FT_Vector delta = { (FT_Pos)(subbin * 16), 0 };
-            // 16.16 shear of tan(12°) for an oblique stand-in; a true italic face draws as it is.
-            FT_Matrix shear = { 0x10000, 0x3666, 0, 0x10000 };
-            FT_Set_Transform(fs->ft_face, fs->oblique ? &shear : NULL, &delta);
+            sb_text_slot_set_transform(&fs->face, subbin, fs->oblique);
             // Light hinting preserves exact Inter/JetBrains Mono glyph proportions without blurry stems!
             if (FT_Load_Glyph(fs->ft_face, gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) != 0) return NULL;
             if (FT_Render_Glyph(fs->ft_face->glyph, FT_RENDER_MODE_NORMAL) != 0) return NULL;
@@ -635,6 +625,7 @@ static uint32_t emit_shaped(
     if (need_trunc) {
         if (!fs->ell_ready) {
             fs->ell_gid = FT_Get_Char_Index(fs->ft_face, 0x2026u); // '…'
+            sb_text_activate_slot(&fs->face);
             if (fs->ell_gid && FT_Load_Glyph(fs->ft_face, fs->ell_gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
                 fs->ell_w = (float)fs->ft_face->glyph->advance.x / 64.0f;
             }
