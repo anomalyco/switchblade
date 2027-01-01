@@ -254,7 +254,7 @@ test "search-field click respects UTF-8 boundaries, horizontal scroll, scope pil
     }
 }
 
-test "Settings footer clicks honor Return hints (Summon Hotkey Change, Hyperkey Toggle/Turn Off) and keep cycling Change" {
+test "Settings footer clicks honor Return hints (Summon Hotkey Change, Hyperkey Toggle) and keep cycling Change" {
     provide { std.sys.Host, AppTest } {
         let host = HostHandle { raw: 0 }
         let st = tabs_state(Platform.MacOS)
@@ -301,12 +301,12 @@ test "Settings footer clicks honor Return hints (Summon Hotkey Change, Hyperkey 
         tabs_click(mut st, mut vs, host, hk_toggle, 1_300_000_000)
         assert !st.overrides.hyperkey.enabled && settings_has_page(st)
 
-        // Hyperkey page while Failed shows Turn Off ↵, and clicking it also turns Enabled off without closing.
+        // Hyperkey page while Failed also keeps Toggle ↵, and clicking it turns Enabled off without closing.
         st.overrides.hyperkey.enabled = true
         st.panel.hyperkey_status = HyperkeyStatus.Failed
         app_open_hyperkey_page(mut st)
         let _ = tabs_snapshot(mut vs, st)
-        let hk_off = for h in vs.footer_hits { if h.label == "Turn Off" && h.key == "↵" { break h.rect } } else { ui.Rect.zero() }
+        let hk_off = for h in vs.footer_hits { if h.label == "Toggle" && h.key == "↵" { break h.rect } } else { ui.Rect.zero() }
         assert hk_off.w > 0.0
         tabs_click(mut st, mut vs, host, hk_off, 1_400_000_000)
         assert !st.overrides.hyperkey.enabled && settings_has_page(st)

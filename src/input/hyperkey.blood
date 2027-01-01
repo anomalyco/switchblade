@@ -165,7 +165,7 @@ priv fn HyperkeyQuick.from_slug(s: str) -> HyperkeyQuick {
 }
 
 /// How the chord reads in macOS shortcut labels while Hyperkey is active: always the Hyper star,
-/// since `⇧` is folded into it when `shift` is on (`mods_label` spells out the full modifiers).
+/// since `⇧` is folded into it when `shift` is on.
 pub fn HyperkeyConfig.chord_label(c: HyperkeyConfig) -> str {
     let _ = c
     format_hotkey_key_label(MOD_HYPER, "")
@@ -182,12 +182,6 @@ priv fn HyperkeyConfig.chord_label_for(c: HyperkeyConfig, platform: Platform) ->
     }
 }
 
-/// The modifiers spelled out: `⌃⌥⌘`, or `⌃⌥⌘⇧`.
-@budget(max_heap_allocs: 0)
-pub fn HyperkeyConfig.mods_label(c: HyperkeyConfig) -> str {
-    if c.shift { "⌃⌥⌘⇧" } else { "⌃⌥⌘" }
-}
-
 /// The Settings row's value: `Off`, or the key and what it becomes (`Caps Lock → ` and the chord).
 pub fn HyperkeyConfig.summary(c: HyperkeyConfig) -> str {
     if c.enabled { "${c.key.label()} → ${c.chord_label()}" } else { "Off" }
@@ -198,18 +192,6 @@ pub fn HyperkeyConfig.summary_for(c: HyperkeyConfig, platform: Platform) -> str 
         if c.enabled { "${c.key.label_for(platform)} → ${c.chord_label_for(platform)}" } else { "Off" }
     } else {
         c.summary()
-    }
-}
-
-/// The editor header: the key and the chord it becomes. Windows spells the chord once; macOS keeps
-/// its star label and the modifiers it stands for.
-pub fn HyperkeyConfig.header_for(c: HyperkeyConfig, platform: Platform) -> str {
-    if !c.enabled {
-        "Off"
-    } else if platform.is_windows() {
-        "${c.key.label_for(platform)} acts as ${c.chord_label_for(platform)}"
-    } else {
-        "${c.key.label()} acts as ${c.chord_label()} ${c.mods_label()}"
     }
 }
 
@@ -333,59 +315,17 @@ priv fn hyperkey_status_is_issue(s: HyperkeyStatus) -> bool {
     }
 }
 
-/// Whether the Enabled row swaps its switch for a "Turn Off" button because an enabled request hit
-/// a persistent failure. Transient `Pending`/`Ready` steps keep the switch steady.
+/// Whether the Hyperkey editor replaces its rows with the full-panel macOS Accessibility primer.
 @budget(max_heap_allocs: 0)
-priv fn hyperkey_row_is_cancel(row: HyperkeyRow, config: HyperkeyConfig, status: HyperkeyStatus) -> bool {
-    row == HyperkeyRow.Enabled && config.enabled && hyperkey_status_is_issue(status)
+priv fn hyperkey_shows_ax_primer(platform: Platform, status: HyperkeyStatus, needs_ax: bool) -> bool {
+    platform.is_macos() && (needs_ax || status == HyperkeyStatus.NeedsAccessibility)
 }
 
-/// The line under the editor's rows: why Hyperkey isn't working, or empty while it is off, active,
-/// or applying/restoring a remap.
-priv fn hyperkey_status_note(s: HyperkeyStatus) -> str {
-    match s {
-        HyperkeyStatus.Off | HyperkeyStatus.Active | HyperkeyStatus.Pending | HyperkeyStatus.Ready => ""
-        HyperkeyStatus.NoKeyboard => "Connect a keyboard. Switchblade will retry automatically."
-        HyperkeyStatus.NeedsAccessibility => "Needs Accessibility: allow Switchblade in Settings › General › Permissions"
-        HyperkeyStatus.NeedsInputMonitoring => "Enable Switchblade in System Settings › Privacy & Security › Input Monitoring."
-        HyperkeyStatus.Failed => "Couldn’t verify the keyboard mapping. Check for other remapping apps."
-    }
-}
-
-/// The same line spelled for `platform`; Windows installs a keyboard hook rather than a macOS HID remap.
-priv fn hyperkey_status_note_for(platform: Platform, s: HyperkeyStatus) -> str {
-    if platform.is_windows() {
-        match s {
-            HyperkeyStatus.Off | HyperkeyStatus.Active | HyperkeyStatus.Pending | HyperkeyStatus.Ready => ""
-            HyperkeyStatus.NoKeyboard => hyperkey_status_note(s)
-            HyperkeyStatus.NeedsAccessibility | HyperkeyStatus.NeedsInputMonitoring => "Keyboard access is unavailable"
-            HyperkeyStatus.Failed => "Switchblade couldn't start the keyboard hook. Turn Hyperkey off and on."
-        }
-    } else {
-        hyperkey_status_note(s)
-    }
-}
-
-/// Only persistent failures override the header and Settings summary; transient `Pending`/`Ready`
-/// steps and brief `Off`/`Active` lag stay quiet so toggling does not flicker the screen.
+/// Only persistent failures override the parent Settings › Hotkeys row summary; transient
+/// `Pending`/`Ready` steps and brief `Off`/`Active` lag stay quiet.
 priv fn hyperkey_state_label(c: HyperkeyConfig, status: HyperkeyStatus) -> str {
     if !hyperkey_status_is_issue(status) { return "" }
     if c.enabled { "Not active" } else { "Restore failed" }
-}
-
-priv fn hyperkey_display_value(row: HyperkeyRow, config: HyperkeyConfig, platform: Platform, status: HyperkeyStatus) -> str {
-    if hyperkey_row_is_cancel(row, config, status) { return "Turn Off" }
-    row.value_for(config, platform)
-}
-
-/// The calm explanation under the rows while nothing needs fixing.
-priv fn hyperkey_tip(c: HyperkeyConfig) -> str {
-    "Hold ${c.key.label()} for ${c.chord_label()} (${c.mods_label()}) shortcuts in any app. Turned off or on quit, the key works as before."
-}
-
-priv fn hyperkey_tip_for(c: HyperkeyConfig, platform: Platform) -> str {
-    if !platform.is_windows() { return hyperkey_tip(c) }
-    "Hold ${c.key.label_for(platform)} for ${c.chord_label_for(platform)} shortcuts in any app. Turned off or on quit, the key works as before."
 }
 
 /// One `hidutil` UserKeyMapping entry: HID usage `src` sends `dst` instead.
