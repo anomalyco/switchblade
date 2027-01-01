@@ -70,6 +70,7 @@ priv fn app_windows_reveal_selected(mut st: LauncherState) {
 /// Clear hover and scrollbar-drag state tied to the previous Switch Window row height.
 priv fn app_windows_reset_layout_pointer(mut vs: LauncherViewState) {
     vs.hover_row = .None
+    vs.hover_scrollbar = false
     vs.sb_drag = .None
     vs.scrollbar_hits.clear()
 }
@@ -221,6 +222,7 @@ priv fn app_cmd_tab_step(mut st: LauncherState, mut vs: LauncherViewState, host:
             app_windows_reveal_selected(mut st)
         } else {
             st.selected = 0
+            st.scroll_y = 0.0
         }
         st.dirty = true
         return ()

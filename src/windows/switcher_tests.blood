@@ -415,3 +415,29 @@ test "separate quick switcher taps before the scan returns flip back in MRU orde
         assert WindowsSimControl.ops() == ["focus:62:602"]
     } }
 }
+
+test "second quick switcher tap while awaiting commit with no filtered rows zeros scroll_y" {
+    let host = HostHandle { raw: 0 }
+    for platform in [Platform.MacOS, Platform.Windows] {
+        for same_app in [false, true] {
+            if same_app && !platform.is_macos() { continue }
+            provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = platform
+                st.overrides.cmd_tab_switcher = true
+                st.overrides.cmd_grave_switcher = true
+                WindowsSimControl.set_windows_tsv("")
+                app_cmd_tab_step(mut st, mut vs, host, 1, same_app, 100)
+                app_cmd_tab_commit(mut st, host)
+                assert st.live.windows.commit_on_ready && st.live.windows.filtered.len() == 0
+                st.selected = 3
+                st.scroll_y = 128.0
+                st.dirty = false
+                app_cmd_tab_step(mut st, mut vs, host, 1, same_app, 150)
+                assert !st.live.windows.commit_on_ready && st.dirty && st.selected == 0 && st.scroll_y == 0.0
+                assert st.live.windows.committed_steps == [1] && st.live.windows.pending_step == .Some(1)
+            } }
+        }
+    }
+}

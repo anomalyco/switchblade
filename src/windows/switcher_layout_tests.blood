@@ -71,6 +71,12 @@ priv fn sl_drag(st: LauncherState) -> ScrollbarDrag {
     }
 }
 
+priv fn sl_seed_pointer(mut vs: LauncherViewState, st: LauncherState, row: u64) {
+    vs.hover_row = .Some(row)
+    vs.hover_scrollbar = true
+    vs.sb_drag = .Some(sl_drag(st))
+}
+
 priv fn sl_seed_deferred_hold(mut st: LauncherState, step: i64) {
     st.live.windows.pending_step = .Some(step)
     st.live.windows.commit_on_ready = true
@@ -146,6 +152,7 @@ test "Switcher Layout sits in macOS and Windows Hotkeys, cycles via Return and a
     assert SettingRow.CmdTabLayout.section() == SettingsSection.Hotkeys
     assert SettingRow.CmdTabLayout.slug() == "cmd_tab_layout"
     assert SettingRow.CmdTabLayout.title() == "Switcher Layout"
+    assert SettingRow.CmdTabLayout.symbol() == "list.bullet" && ext_icon_known("list.bullet")
     assert SettingRow.CmdTabLayout.cycles()
     assert settings_enter_label(SettingRow.CmdTabLayout) == "Next"
     assert SettingRow.CmdTabLayout.title_for(Platform.Windows) == "Switcher Layout"
@@ -238,22 +245,20 @@ test "ctl config cmd_tab_layout validates enum, resets, and reveals selected hel
         st.live.windows.selected = 12
         app_windows_reveal_selected(mut st)
         let compact_sy = st.scroll_y
-        vs.hover_row = .Some(10)
-        vs.sb_drag = .Some(sl_drag(st))
+        sl_seed_pointer(mut vs, st, 10)
 
         assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("cmd_tab_layout", "\"large-icons\""), 10))
         assert st.overrides.cmd_tab_layout == SwitcherLayout.LargeIcons
         assert st.scroll_y > compact_sy && sl_selected_in_crisp(st)
-        assert vs.hover_row is .None && vs.sb_drag is .None
+        assert vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
         let (_, snap_large) = sl_render(st)
         assert snap_large.audit_warnings.len() == 0
 
-        // Setting the same value while held is a no-op: keeps manual scroll, hover_row, and sb_drag.
+        // Setting the same value while held is a no-op: keeps manual scroll and pointer state.
         st.scroll_y = 0.0
-        vs.hover_row = .Some(2)
-        vs.sb_drag = .Some(sl_drag(st))
+        sl_seed_pointer(mut vs, st, 2)
         assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("cmd_tab_layout", "\"large-icons\""), 15))
-        assert st.scroll_y == 0.0 && vs.hover_row == Option<u64>.Some(2) && vs.sb_drag is .Some && app_scrollbar_drag_valid(st, vs)
+        assert st.scroll_y == 0.0 && vs.hover_row == Option<u64>.Some(2) && vs.hover_scrollbar && vs.sb_drag is .Some && app_scrollbar_drag_valid(st, vs)
         app_windows_reveal_selected(mut st)
 
         let got = ctl_dispatch_live(mut st, mut vs, host, cfg_test_get_req("cmd_tab_layout"), 20)
@@ -261,7 +266,7 @@ test "ctl config cmd_tab_layout validates enum, resets, and reveals selected hel
 
         let rst = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("config.reset", CtlConfigResetArgs { key: "cmd_tab_layout" }), 30)
         assert ctl_response_is_ok(rst) && st.overrides.cmd_tab_layout == SwitcherLayout.Compact
-        assert sl_selected_in_crisp(st) && vs.hover_row is .None && vs.sb_drag is .None
+        assert sl_selected_in_crisp(st) && vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
         let (_, snap_compact) = sl_render(st)
         assert snap_compact.audit_warnings.len() == 0
 
@@ -275,12 +280,11 @@ test "ctl config cmd_tab_layout validates enum, resets, and reveals selected hel
         assert !app_scrollbar_drag_move(mut st, mut vs, LIST_TOP + 200.0, 36)
         assert vs.sb_drag is .None && st.scroll_y == sy_after
 
-        // config.reset --all while held also re-reveals and clears hover_row/sb_drag.
-        vs.hover_row = .Some(11)
-        vs.sb_drag = .Some(sl_drag(st))
+        // config.reset --all while held also re-reveals and clears hover/scrollbar pointer state.
+        sl_seed_pointer(mut vs, st, 11)
         assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"config.reset\",\"all\":true}", 40))
         assert st.overrides.cmd_tab_layout == SwitcherLayout.Compact
-        assert sl_selected_in_crisp(st) && vs.hover_row is .None && vs.sb_drag is .None
+        assert sl_selected_in_crisp(st) && vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
 
         // Unheld Switch Window does not change effective layout, so ctl must not re-reveal or drop pointer state.
         let uvs = LauncherViewState.new()
@@ -289,13 +293,12 @@ test "ctl config cmd_tab_layout validates enum, resets, and reveals selected hel
         ust.selected = 0
         ust.live.windows.selected = 0
         ust.scroll_y = 120.0
-        uvs.hover_row = .Some(4)
-        uvs.sb_drag = .Some(sl_drag(ust))
+        sl_seed_pointer(mut uvs, ust, 4)
         assert ctl_response_is_ok(ctl_dispatch_live(mut ust, mut uvs, host, cfg_test_set_req("cmd_tab_layout", "\"large-icons\""), 50))
         assert ust.overrides.cmd_tab_layout == SwitcherLayout.LargeIcons && windows_state_layout(ust) == SwitcherLayout.Compact
-        assert ust.scroll_y == 120.0 && uvs.hover_row == Option<u64>.Some(4) && uvs.sb_drag is .Some && app_scrollbar_drag_valid(ust, uvs)
+        assert ust.scroll_y == 120.0 && uvs.hover_row == Option<u64>.Some(4) && uvs.hover_scrollbar && uvs.sb_drag is .Some && app_scrollbar_drag_valid(ust, uvs)
         assert ctl_response_is_ok(ctl_dispatch_live(mut ust, mut uvs, host, ctl_req_json("config.reset", CtlConfigResetArgs { key: "cmd_tab_layout" }), 60))
-        assert ust.scroll_y == 120.0 && uvs.hover_row == Option<u64>.Some(4) && uvs.sb_drag is .Some && app_scrollbar_drag_valid(ust, uvs)
+        assert ust.scroll_y == 120.0 && uvs.hover_row == Option<u64>.Some(4) && uvs.hover_scrollbar && uvs.sb_drag is .Some && app_scrollbar_drag_valid(ust, uvs)
     }
 }
 
@@ -532,11 +535,10 @@ test "large-icon held switcher preserves Tab, Shift+Tab, filter, Escape, release
             app_windows_on_ready(mut st, host, 1000)
             assert st.live.windows.selected == 11 && st.scroll_y > windows_list_viewport(12).max_scroll()
 
-            vs.hover_row = .Some(9)
-            vs.sb_drag = .Some(sl_drag(st))
+            sl_seed_pointer(mut vs, st, 9)
             app_windows_handle_key(mut st, mut vs, host, 'f', pin_mods, false, 110)
             assert sl_hold_cleared(st.live.windows) && windows_state_layout(st) == SwitcherLayout.Compact
-            assert sl_selected_in_crisp(st) && vs.hover_row is .None && vs.sb_drag is .None
+            assert sl_selected_in_crisp(st) && vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
             let (_, pin_snap) = sl_render(st)
             assert pin_snap.audit_warnings.len() == 0
 
@@ -580,23 +582,21 @@ test "large-icon held switcher preserves Tab, Shift+Tab, filter, Escape, release
             app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
             app_windows_on_ready(mut st, host, 1000)
             // y = LIST_TOP + 50 is inside large row 0 (0..64), but would be compact row 1 (36..72).
-            vs.hover_row = .Some(0)
-            vs.sb_drag = .Some(sl_drag(st))
+            sl_seed_pointer(mut vs, st, 0)
             app_windows_handle_click(mut st, mut vs, host, PANEL_W * 0.5, LIST_TOP + 50.0, 110)
             assert !st.visible && WindowsSimControl.ops() == ["focus:100:2000"]
-            assert vs.hover_row is .None && vs.sb_drag is .None
+            assert vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
 
             // Right-clicking a scrolled large row selects it, clears deferred hold and pointer state,
             // and clamps scroll for the compact view so a late scan does not commit or jump selection.
             app_cmd_tab_step(mut st, mut vs, host, -1, false, 200)
             sl_seed_deferred_hold(mut st, 2)
-            vs.hover_row = .Some(10)
-            vs.sb_drag = .Some(sl_drag(st))
+            sl_seed_pointer(mut vs, st, 10)
             let lv = windows_state_viewport(st)
             let ry10 = lv.row_y(st.scroll_y, 10)
             app_handle_context_click(mut st, mut vs, host, PANEL_W * 0.5, ry10 + WINS_LARGE_ROW_H * 0.5, 210)
             assert sl_hold_cleared(st.live.windows) && st.selected == 10 && st.live.windows.selected == 10
-            assert sl_selected_in_crisp(st) && vs.hover_row is .None && vs.sb_drag is .None
+            assert sl_selected_in_crisp(st) && vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
             assert st.overlay.actions.open
             app_windows_on_ready(mut st, host, 1001)
             assert st.visible && st.selected == 10 && st.overlay.actions.open && WindowsSimControl.ops() == ["focus:100:2000"]
@@ -617,11 +617,10 @@ test "large-icon held switcher clears stale scroll, pointer state, and deferred 
         st.overrides.cmd_tab_switcher = true
         st.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
         WindowsSimControl.set_windows_tsv(tsv12)
-        vs.hover_row = .Some(3)
-        vs.sb_drag = .Some(sl_drag(st))
+        sl_seed_pointer(mut vs, st, 3)
         app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
         assert windows_state_layout(st) == SwitcherLayout.LargeIcons
-        assert vs.hover_row is .None && vs.sb_drag is .None
+        assert vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
     } }
 
     // Direct app_hide on a 30-window held list (where large scroll_y stays below compact max_scroll
@@ -643,8 +642,7 @@ test "large-icon held switcher clears stale scroll, pointer state, and deferred 
         let compact_lv = windows_list_viewport(30)
         assert stale_sy <= compact_lv.max_scroll() && compact_lv.row_y(stale_sy, 8) < compact_lv.top
         sl_seed_deferred_hold(mut st, 3)
-        vs.hover_row = .Some(9)
-        vs.sb_drag = .Some(sl_drag(st))
+        sl_seed_pointer(mut vs, st, 9)
 
         app_hide(mut st, host)
         assert !st.visible && sl_hold_cleared(st.live.windows) && sl_selected_in_crisp(st)
@@ -652,7 +650,7 @@ test "large-icon held switcher clears stale scroll, pointer state, and deferred 
         std.sim.ClockCtrl.advance(5_000_000_000)
         app_summon(mut st, mut vs, host, std.sys.Clock.now())
         assert st.mode is ViewMode.Windows && windows_state_layout(st) == SwitcherLayout.Compact
-        assert sl_selected_in_crisp(st) && vs.hover_row is .None && vs.sb_drag is .None
+        assert sl_selected_in_crisp(st) && vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
         let (_, snap_r1) = sl_render(st)
         assert snap_r1.audit_warnings.len() == 0
 
@@ -660,9 +658,10 @@ test "large-icon held switcher clears stale scroll, pointer state, and deferred 
         app_hide(mut st, host)
         st.scroll_y = stale_sy
         vs.hover_row = .Some(2)
+        vs.hover_scrollbar = true
         std.sim.ClockCtrl.advance(5_000_000_000)
         app_summon(mut st, mut vs, host, std.sys.Clock.now())
-        assert st.mode is ViewMode.Windows && sl_selected_in_crisp(st) && vs.hover_row is .None
+        assert st.mode is ViewMode.Windows && sl_selected_in_crisp(st) && vs.hover_row is .None && !vs.hover_scrollbar
         let (_, snap_r2) = sl_render(st)
         assert snap_r2.audit_warnings.len() == 0
     } }
@@ -683,8 +682,7 @@ test "large-icon held switcher clears stale scroll, pointer state, and deferred 
                 st.selected = 11
                 app_windows_reveal_selected(mut st)
                 assert st.scroll_y > windows_list_viewport(12).max_scroll()
-                vs.hover_row = .Some(10)
-                vs.sb_drag = .Some(sl_drag(st))
+                sl_seed_pointer(mut vs, st, 10)
 
                 if by_click {
                     let ry11 = windows_state_viewport(st).row_y(st.scroll_y, 11)
@@ -693,7 +691,7 @@ test "large-icon held switcher clears stale scroll, pointer state, and deferred 
                     app_windows_handle_key(mut st, mut vs, host, KEY_RETURN, KeyMods {}, false, 100)
                 }
                 assert !st.visible && !st.panel.reset_to_root_on_show && sl_hold_cleared(st.live.windows)
-                assert sl_selected_in_crisp(st) && vs.hover_row is .None && vs.sb_drag is .None
+                assert sl_selected_in_crisp(st) && vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
                 assert WindowsSimControl.ops() == ["focus:111:2002"]
 
                 std.sim.ClockCtrl.advance(5_000_000_000)
@@ -722,15 +720,14 @@ test "large-icon held switcher clears stale scroll, pointer state, and deferred 
             let want_sel = count - 1
             assert st.selected == want_sel
             sl_seed_deferred_hold(mut st, 1)
-            vs.hover_row = .Some(0)
-            vs.sb_drag = .Some(sl_drag(st))
+            sl_seed_pointer(mut vs, st, 0)
             st.dirty = false
 
             app_windows_handle_click(mut st, mut vs, host, cx, cy, 110)
             assert st.visible && st.dirty && sl_hold_cleared(st.live.windows)
             assert windows_state_layout(st) == SwitcherLayout.Compact && sl_selected_in_crisp(st)
             if layout is SwitcherLayout.LargeIcons {
-                assert vs.hover_row is .None && vs.sb_drag is .None
+                assert vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
             }
             assert WindowsSimControl.ops().len() == 0
             app_windows_on_ready(mut st, host, 1000)
@@ -756,8 +753,7 @@ test "large-icon held switcher clears stale scroll, pointer state, and deferred 
                 sl_seed_deferred_hold(mut st, 2)
             }
             let want_sel: u64 = if route == "click" { 10 } else { 11 }
-            vs.hover_row = .Some(9)
-            vs.sb_drag = .Some(sl_drag(st))
+            sl_seed_pointer(mut vs, st, 9)
             WindowsSimControl.set_fail_ops(true)
 
             if route == "return" {
@@ -776,7 +772,7 @@ test "large-icon held switcher clears stale scroll, pointer state, and deferred 
             assert st.visible && !st.panel.reset_to_root_on_show && st.overlay.toast == "Couldn't focus window"
             assert sl_hold_cleared(st.live.windows) && windows_state_layout(st) == SwitcherLayout.Compact
             assert st.selected == want_sel && st.live.windows.selected == want_sel && sl_selected_in_crisp(st)
-            assert vs.hover_row is .None && vs.sb_drag is .None
+            assert vs.hover_row is .None && !vs.hover_scrollbar && vs.sb_drag is .None
             let (_, snap) = sl_render(st)
             assert snap.audit_warnings.len() == 0
 
