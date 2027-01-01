@@ -49,6 +49,7 @@ pub struct PanelSessionState {
     pub system_dark: bool = true
     pub glass_slots: GlassSlots = GlassSlots.new()
     pub custom_theme: CustomTheme = CustomTheme {}
+    /// Mirrors the macOS host's `knobs_want_open`; stays true across hide/show until toggled off or closed.
     pub knobs_open: bool = false
     pub cmd_held: bool = false
     /// When ⌘ alone went down (0 while released); the ⌘1..⌘9 badges wait CMD_BADGE_DELAY_NS past it.
