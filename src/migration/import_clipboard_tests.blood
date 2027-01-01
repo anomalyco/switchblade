@@ -358,3 +358,55 @@ test "live clipboard import queues OCR for unscanned images only when encryption
         }
     }
 }
+
+test "undoing a clipboard import preserves surviving Paste Deck clips in FIFO order (#2050)" {
+    provide { std.sys.Host, AppTest } {
+        let td = std.r#test.TempDir.with_prefix("sb-clip-undo-deck")?
+        defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+        provide { switchblade_host.DesktopHost, Store.Live, Shell.AcceptClipImport } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Clipboard, false)
+            st.platform = Platform.MacOS
+            st.home = resolve_store_home("/fixture", td.path().clone())
+            st.overrides.clip_retention = ClipRetention.Forever
+            st.clipboard = ClipboardHistory.new()
+            st.clipboard.retention = ClipRetention.Forever
+            ClipboardHistory.set_recording(mut st.clipboard, true)
+            assert ClipboardHistory.record(mut st.clipboard, "alpha", 2_000)
+            let alpha_id = st.clipboard.items[0].id
+            assert ClipboardHistory.record(mut st.clipboard, "beta", 2_005)
+            let beta_id = st.clipboard.items[0].id
+            assert app_save_clipboard(st)
+
+            assert clip_stack_push(mut st.clipboard, alpha_id) == 1
+            assert clip_stack_push(mut st.clipboard, beta_id) == 2
+
+            let payload = "{\"clipboardHistory\":{\"clipboardEntries\":[{\"items\":[{\"representations\":[{\"mimeType\":\"text/plain\",\"content\":\"gamma\"}]}]}]}}"
+            let batch = import_rayconfig_decode_json(payload)
+            app_import_clipboard(mut st, mut vs, host, batch.clips, 10)
+            assert st.clipboard.items.len() == 3
+            assert st.clipboard.paste_stack.len() == 2
+
+            // Also queue the newly imported clip so undo must drop only it.
+            let gamma_id: Option<ClipId> = .None
+            for e in st.clipboard.items {
+                if e.text == "gamma" { gamma_id = .Some(e.id) }
+            }
+            assert gamma_id is .Some
+            let gid = gamma_id ?? return ()
+            assert clip_stack_push(mut st.clipboard, gid) == 3
+
+            app_import(mut st, mut vs, host, true, 20)
+            assert st.clipboard.items.len() == 2
+            assert st.clipboard.paste_stack.len() == 2
+            let o0 = clip_find_id(st.clipboard.items, st.clipboard.paste_stack[0])
+            let o1 = clip_find_id(st.clipboard.items, st.clipboard.paste_stack[1])
+            assert o0 is .Some && o1 is .Some
+            let i0 = o0 ?? return ()
+            let i1 = o1 ?? return ()
+            assert st.clipboard.items[i0].text == "alpha"
+            assert st.clipboard.items[i1].text == "beta"
+        }
+    }
+}

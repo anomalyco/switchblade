@@ -126,8 +126,9 @@ priv fn app_import(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
         restored.max_items = st.overrides.clip_max_items
         restored.max_bytes = st.overrides.clip_max_bytes
         restored.enter_action = st.overrides.clip_enter_action
+        ctl_import_carry_paste_stack(st.clipboard, mut restored)
         st.clipboard = restored
-        paste_deck_sync_total(mut st.overlay.paste_deck, st.clipboard.paste_stack.len())
+        paste_deck_sync_stack(mut st.overlay.paste_deck, st.clipboard.paste_stack)
         app_set_last_import(mut st, ImportUndo {})
         app_refresh_clip_keep_local(mut st, Option<ClipId>.None, now_epoch_s())
         st.dirty = true
