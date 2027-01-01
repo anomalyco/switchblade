@@ -77,6 +77,7 @@ struct SwitchbladeThumbCache {
     uint32_t         failed_next;
     uint64_t         inflight_keys[THUMB_INFLIGHT_CAP];
     uint64_t         inflight_phashes[THUMB_INFLIGHT_CAP];
+    bool             inflight_has_blob[THUMB_INFLIGHT_CAP];
     uint32_t         inflight_count;
     size_t           pending_blob_bytes;
     bool             blob_budget_deferred;
@@ -245,20 +246,36 @@ static void evict_failed_path_locked(SwitchbladeThumbCache *tc, uint64_t phash) 
     tc->failed_next = (w > 0u) ? (next % w) : 0u;
 }
 
-static bool mark_inflight_locked(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash) {
+// Non-zero peek result with slot 0 (never a drawable ImageId) indicating an in-flight or
+// pending-upload decode already retains a staged blob.
+#define THUMB_PEEK_INFLIGHT_BLOB (UINT64_C(1) << 63)
+
+static bool mark_inflight_ex_locked(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash, bool has_blob) {
     for (uint32_t i = 0; i < tc->inflight_count; i++) {
         if (tc->inflight_keys[i] == key) return false;
     }
     if (tc->inflight_count >= THUMB_INFLIGHT_CAP) return false;
     tc->inflight_keys[tc->inflight_count] = key;
     tc->inflight_phashes[tc->inflight_count] = phash;
+    tc->inflight_has_blob[tc->inflight_count] = has_blob;
     tc->inflight_count++;
     return true;
+}
+
+static inline bool mark_inflight_locked(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash) {
+    return mark_inflight_ex_locked(tc, key, phash, false);
 }
 
 static bool is_inflight_locked(const SwitchbladeThumbCache *tc, uint64_t key) {
     for (uint32_t i = 0; i < tc->inflight_count; i++) {
         if (tc->inflight_keys[i] == key) return true;
+    }
+    return false;
+}
+
+static bool is_inflight_with_blob_locked(const SwitchbladeThumbCache *tc, uint64_t key) {
+    for (uint32_t i = 0; i < tc->inflight_count; i++) {
+        if (tc->inflight_keys[i] == key) return tc->inflight_has_blob[i];
     }
     return false;
 }
@@ -269,6 +286,7 @@ static void clear_inflight_locked(SwitchbladeThumbCache *tc, uint64_t key) {
             tc->inflight_count--;
             tc->inflight_keys[i] = tc->inflight_keys[tc->inflight_count];
             tc->inflight_phashes[i] = tc->inflight_phashes[tc->inflight_count];
+            tc->inflight_has_blob[i] = tc->inflight_has_blob[tc->inflight_count];
             return;
         }
     }
