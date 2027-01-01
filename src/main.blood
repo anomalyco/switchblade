@@ -636,6 +636,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     weather_tick(mut st, latest_t)
     app_sysmon_tick(mut st, host, latest_t)
     app_update_tick(mut st, host, now_epoch_s(), latest_t)
+    app_usage_save_tick(mut st, latest_t)
     app_dev_session_tick(mut st, vs, host, latest_t)
     // Let AppKit commit the first frame before running live refreshes.
     let showing = st.panel.pending_show
@@ -664,6 +665,7 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
     app_plugin_hooks_close_all(mut st, host)
     app_gif_leave(mut st, host)
     if !st.storage.cleanup.moving { app_storage_stop(mut st, host) }
+    app_usage_flush(mut st)
     app_dev_session_flush(mut st, vs, host)
     app_watch_stop(mut st, host)
     if close_host && st.rt.ctl_started { host_ctl_stop(host) }
