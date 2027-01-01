@@ -149,6 +149,9 @@ typedef struct MacShell {
     // another app (app resign, workspace activation, a click outside) to emit UI_EV_BLUR.
     dispatch_source_t  sigterm_src;
     dispatch_source_t  sigint_src;
+    // One-shot main-queue timer that trims transient Metal resources after staying hidden.
+    dispatch_source_t  hide_trim_timer;
+    uint64_t           hide_trim_gen;
     id                 app_resign_obs;
     id                 app_active_obs;
     id                 ws_activate_obs;
@@ -2768,6 +2771,43 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
     return handle;
 }
 
+#define UI_HIDE_TRIM_DELAY_NS  (5LL * (int64_t)NSEC_PER_SEC)
+#define UI_HIDE_TRIM_LEEWAY_NS (500ULL * NSEC_PER_MSEC)
+
+static void cancel_hide_trim(MacShell *s) {
+    if (!s) return;
+    s->hide_trim_gen++;
+    if (s->hide_trim_timer) {
+        dispatch_source_cancel(s->hide_trim_timer);
+        s->hide_trim_timer = nil;
+    }
+}
+
+static void schedule_hide_trim_ns(MacShell *s, int64_t delay_ns) {
+    if (!s) return;
+    cancel_hide_trim(s);
+    if (s->headless || !s->metal || !s->window) return;
+    if (atomic_load_explicit(&s->visible, memory_order_acquire)) return;
+    uint64_t host = s->handle;
+    uint64_t gen = s->hide_trim_gen;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!timer) return;
+    uint64_t leeway = delay_ns >= (int64_t)NSEC_PER_SEC ? UI_HIDE_TRIM_LEEWAY_NS : 0uLL;
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, delay_ns), DISPATCH_TIME_FOREVER, leeway);
+    dispatch_source_set_event_handler(timer, ^{
+        @autoreleasepool {
+            BORROW_SHELL(cur, host);
+            if (!cur || cur->hide_trim_gen != gen) return;
+            cancel_hide_trim(cur);
+            if (cur->headless || !cur->metal || !cur->window) return;
+            if (atomic_load_explicit(&cur->visible, memory_order_acquire) || cur->window.isVisible) return;
+            ui_metal_trim(cur->metal);
+        }
+    });
+    s->hide_trim_timer = timer;
+    dispatch_resume(timer);
+}
+
 uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     // Before the first show (if blood_ui_poll has not run yet), peek once without dequeuing so a
     // launch-queued kAEQuitApplication is delivered before the window is ever ordered front.
@@ -2793,6 +2833,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     if (!s) return 0;
     if (visible != 0 && atomic_load_explicit(&g_quit_requested, memory_order_acquire)) return 1;
     bool was_visible = atomic_exchange_explicit(&s->visible, visible != 0, memory_order_acq_rel);
+    if (visible != 0) cancel_hide_trim(s);
     if (s->headless || !s->window) return 1;
     @autoreleasepool {
         if (!visible) {
@@ -2810,6 +2851,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
             if (was_visible && s->is_panel && !s->no_key && NSApp.isActive) {
                 [NSApp hide:nil];
             }
+            schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS);
         } else if (s->no_key) {
             [s->window orderFrontRegardless];
         } else if (s->is_panel && !s->activating) {
@@ -4623,6 +4665,7 @@ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) {
         } else if (s->is_panel && NSApp.isActive) {
             [NSApp hide:nil];
         }
+        schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS);
     }
     return 1u;
 }
@@ -4774,6 +4817,7 @@ static void finish_close_shell(MacShell *s) {
     // Stop every callback that still names s before the memory it points at goes away. AppKit
     // owns these: left attached, the next setFrameSize:/windowWillClose:/display link tick would
     // lock the destroyed mutex and write through freed memory.
+    cancel_hide_trim(s);
     ui_metal_set_icon_ready_cb(s->metal, NULL, NULL);
     ui_metal_set_shader_ready_cb(s->metal, NULL, NULL);
     ui_metal_set_post_pass(s->metal, NULL, NULL);
