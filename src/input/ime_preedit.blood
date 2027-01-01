@@ -88,7 +88,7 @@ priv fn app_handle_ime_event(
         return ()
     }
     if commit {
-        let had_preedit = st.input.preedit.marked.len() > 0
+        let had_preedit = st.input.preedit.marked.len() > 0 || (ev.mods & ui.COMMIT_COMPOSED) != 0
         app_clear_query_preedit(mut st)
         if st.visible && text.len() > 0 && !st.overlay.actions.recording() {
             if st.overlay.card is PanelCard.OpenWith { .. } {
@@ -299,4 +299,18 @@ priv fn app_ime_cursor_for(st: LauncherState) -> ui.ImeCursor needs { TextMeasur
 /// active and anchored at the focused field's caret in text-accepting modes.
 priv fn app_ime_cursor(st: LauncherState, host: HostHandle) needs { Panel, TextMeasure } {
     host_tr_ime_cursor(host, app_ime_cursor_for(st))
+}
+
+/// Sync the per-frame native IME cursor, handing focus from Translate or Scratchpad to the
+/// Actions popover (or its hotkey recorder) while that overlay is open.
+priv fn app_sync_ime_cursor(mut st: LauncherState, host: HostHandle) needs { AppServices } {
+    if st.mode is ViewMode.Translate {
+        app_tr_ime_cursor(mut st, host)
+        if st.overlay.actions.open { app_ime_cursor(st, host) }
+    } else if st.mode is ViewMode.Scratchpad {
+        app_scratchpad_ime_cursor(mut st, host)
+        if st.overlay.actions.open { app_ime_cursor(st, host) }
+    } else {
+        app_ime_cursor(st, host)
+    }
 }

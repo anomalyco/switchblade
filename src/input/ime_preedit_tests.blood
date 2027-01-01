@@ -388,3 +388,54 @@ test "app_ime_cursor_for tracks the Quicklink Open With picker filter (#2044)" {
         }
     }
 }
+
+test "Actions filter keeps the IME cursor active over Translate and Scratchpad (#2085)" {
+    provide { std.sys.Host, OnbPanelSpyStore, AppTest } {
+        provide { OnbPanelSpy } {
+            let host = HostHandle { raw: 1 }
+            for mode in [ViewMode.Translate, ViewMode.Scratchpad] {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(mode, true)
+                st.platform = Platform.MacOS
+                st.headless = false
+                st.visible = true
+                app_handle_text(mut st, mut vs, host, 'h', 100)
+                let body = st.query.clone()
+                app_present(host, mut st, mut vs, 200)
+                assert ime_last_active()
+                let editor_y = OnbPanelSpyControl.last_ime_y()
+
+                app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 300)
+                assert st.overlay.actions.open
+                app_present(host, mut st, mut vs, 400)
+                assert ime_last_active()
+                let (pw, ph) = app_panel_size(st)
+                let field = actions_search_rect_in(st.overlay.actions, pw, ph)
+                assert OnbPanelSpyControl.last_ime_y() == field.y + 7.5
+                assert OnbPanelSpyControl.last_ime_y() != editor_y
+
+                // Subsequent frames must not emit an inactive flicker while Actions stays open.
+                let before_n = OnbPanelSpyControl.ime_active().len()
+                app_present(host, mut st, mut vs, 500)
+                let seq = OnbPanelSpyControl.ime_active()
+                assert seq.len() == before_n + 1 && seq[before_n]
+
+                // Composed input enters the Actions filter without altering the editor text.
+                ime_dispatch_commit(mut st, mut vs, host, "c", true, 600)
+                assert st.overlay.actions.query == "c" && st.query == body
+
+                // Hotkey recording inside the popover still deactivates IME.
+                st.overlay.actions.rec.active = true
+                app_present(host, mut st, mut vs, 700)
+                assert !ime_last_active()
+                st.overlay.actions.rec.active = false
+
+                // Closing Actions restores the editor's IME cursor.
+                ActionsMenuState.close(mut st.overlay.actions)
+                app_present(host, mut st, mut vs, 800)
+                assert ime_last_active()
+                assert OnbPanelSpyControl.last_ime_y() == editor_y
+            }
+        }
+    }
+}

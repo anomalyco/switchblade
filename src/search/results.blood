@@ -415,11 +415,13 @@ priv fn build_root_rows_borrowed(
                 subtitle: cv.note, answer_from: cv.subtitle, uri_key: "crypto:${rates_crypto_code(coin)}", sf_symbol: "chart.line.uptrend.xyaxis"))
         }
         if match_quicklink_prefix(quicklinks, query) is .Some(qm) {
-            emitted_qls.push(qm.id.raw)
-            let qr = row_from_quicklink_match(qm, 7)
-            if qr.uri_key.len() > 0 { qr.is_pinned = OverrideStore.is_pinned(overrides, qr.uri_key) }
-            pinned_inline.push(qr)
-            ql_pin_n = 1
+            if !(has_alias && alias_owner == qm.key && qm.arg.len() > 0) {
+                emitted_qls.push(qm.id.raw)
+                let qr = row_from_quicklink_match(qm, 7)
+                if qr.uri_key.len() > 0 { qr.is_pinned = OverrideStore.is_pinned(overrides, qr.uri_key) }
+                pinned_inline.push(qr)
+                ql_pin_n = 1
+            }
         }
         if res_collect_inline_answers(mut pinned_inline, query, q_low, procs, sel_hits, rates, overrides.default_currency, ctx) {
             non_pin_inline = true

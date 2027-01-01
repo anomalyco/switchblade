@@ -321,14 +321,58 @@ priv enum AliasSpaceTarget {
     Ext { id: ExtCmdId, stage_arg: bool },
 }
 
+/// True when `key` currently resolves to an item Root can return for its saved alias.
+priv fn alias_target_visible(st: LauncherState, key: str) -> bool {
+    if OverrideStore.is_key_hidden_on(st.overrides, key, st.platform) { return false }
+    if key.starts_with("app:") {
+        for a in st.catalog.cat.apps { if a.uri_key == key { return true } }
+        return false
+    }
+    if key.starts_with("snip:") {
+        for s in st.catalog.snippets.items { if snippet_key(s) == key { return true } }
+        return false
+    }
+    if key.starts_with("script:") {
+        for sc in st.catalog.scripts.items { if sc.uri_key == key { return true } }
+        return false
+    }
+    if key.starts_with("ext:") {
+        let cmd = ExtRegistry.find_uri(st.catalog.exts, key) ?? return false
+        return !ext_cmd_is_inline(cmd)
+            && (st.overrides.opencode_enabled || !ext_cmd_is_opencode(cmd))
+            && OverrideStore.ext_allows(st.overrides, cmd.uri_key)
+    }
+    if key.starts_with("ql:") {
+        for q in st.catalog.quicklinks { if quicklink_key(q) == key { return true } }
+        return false
+    }
+    if key.starts_with("pane:") {
+        for p in st.catalog.panes { if p.slug == key { return true } }
+        return false
+    }
+    if key.starts_with("setting:") {
+        for i: u64 in 0..SETTING_ROW_COUNT {
+            let r = SettingRow.from_ix(i)
+            if settings_row_is_root_searchable(r, st.platform) && "setting:${r.meta().slug}" == key { return true }
+        }
+        return false
+    }
+    if key.starts_with("file:") { return true }
+    let ctx = RootQueryContext { platform: st.platform, has_calc_history: st.calc_history.items.len() > 0 }
+    for c in st.catalog.cmds {
+        if c.slug == key { return !res_cmd_omitted(c.action, st.overrides, ctx) }
+    }
+    false
+}
+
 /// True when a visible saved alias continues `q_low` after a literal space (e.g. `my cb` for `my`),
 /// so pressing Space stays literal and lets the user finish typing the longer alias.
-priv fn alias_has_space_continuation(o: OverrideStore, q_low: str, platform: Platform) -> bool {
-    if o.aliases.len() == 0 { return false }
+priv fn alias_has_space_continuation(st: LauncherState, q_low: str) -> bool {
+    if st.overrides.aliases.len() == 0 { return false }
     let prefix = "$q_low "
-    for item in o.aliases {
-        if !OverrideStore.is_key_hidden_on(o, item.key, platform)
-            && std.text.starts_with(idx_lower(item.alias), prefix) {
+    for item in st.overrides.aliases {
+        if std.text.starts_with(idx_lower(item.alias), prefix)
+            && alias_target_visible(st, item.key) {
             return true
         }
     }
@@ -384,7 +428,7 @@ priv fn app_alias_space_target(st: LauncherState) -> Option<AliasSpaceTarget> {
     if row.uri_key.len() == 0 { return .None }
 
     let q_low = idx_lower(st.query)
-    if alias_has_space_continuation(st.overrides, q_low, st.platform) { return .None }
+    if alias_has_space_continuation(st, q_low) { return .None }
     let alias_owner = if st.overrides.aliases.len() > 0 { OverrideStore.alias_owner(st.overrides, q_low) } else { "" }
     let is_alias_hit = alias_owner.len() > 0
         && alias_owner == row.uri_key

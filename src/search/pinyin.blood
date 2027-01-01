@@ -223,19 +223,19 @@ priv fn pinyin_build_key(name: str, is_alt: bool) -> Option<PinyinKey> {
 }
 
 /// Match `term` (len >= 2) against `initials` at a CJK-initial or ASCII-token boundary.
-/// Uses `match_contiguous`'s exact/prefix/word-prefix centibit scale without awarding a
-/// whole-word end bonus on every single-letter initial (so `wy` on `wyyyy` stays below a
-/// literal `Prefix` match like `Wyze`). Single-byte queries are already covered by `full`.
+/// Uses `match_contiguous`'s prefix-word/prefix/word-prefix centibit scale without awarding the
+/// full `Exact` bonus or a whole-word end bonus on every single-letter initial (so `wy` on both
+/// `wy` and `wyyyy` stays below a literal `Prefix` match like `Wyze`). Single-byte queries use `full`.
 @budget(max_heap_allocs: 0)
 priv fn pinyin_match_initials(initials: str, initials_ws: u64, term: str) -> MatchReceipt {
     let tl = term.len()
     let nl = initials.len()
     if tl < 2 || tl > nl { return MatchReceipt {} }
     let tli = tl.to_i64()
-    if initials == term {
-        return MatchReceipt { class: MatchClass.Exact, lexical_cb: 570 + tli * 330, hl_mask64: 0 }
-    }
     let base = tli * 180 + (tli - 1) * 90
+    if initials == term {
+        return MatchReceipt { class: MatchClass.PrefixWord, lexical_cb: base + 440, hl_mask64: 0 }
+    }
     if initials.starts_with(term) {
         return MatchReceipt { class: MatchClass.Prefix, lexical_cb: base + 260, hl_mask64: 0 }
     }

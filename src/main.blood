@@ -150,11 +150,7 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
     if st.mode is ViewMode.Root && vs.ptr_in && !st.overlay.actions.open {
         vs.hover_widget = app_hit_root_widget(st, vs.ptr_x, vs.ptr_y)
     }
-    if !st.headless {
-        if st.mode is ViewMode.Translate { app_tr_ime_cursor(mut st, host) }
-        else if st.mode is ViewMode.Scratchpad { app_scratchpad_ime_cursor(mut st, host) }
-        else { app_ime_cursor(st, host) }
-    }
+    if !st.headless { app_sync_ime_cursor(mut st, host) }
     host_weather_sync(host, mut st, t_ns)
     app_clip_stage_visible_images(st)
     app_encode_frame(mut st, mut vs, t_ns)
