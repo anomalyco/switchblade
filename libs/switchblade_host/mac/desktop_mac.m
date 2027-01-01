@@ -74,7 +74,7 @@ void desktop_reassert_key(SwitchbladeDesktop *d, bool restore_status_level) {
         NSWindow *win = desktop_window(d);
         if (!win) return;
         if (restore_status_level && !launcher_import_panel_active() && !gui2_knobs_prompt_active()) win.level = NSStatusWindowLevel;
-        if (!atomic_load(&d->visible)) return;
+        if (!atomic_load(&d->visible) || desktop_key_sibling_window(d) != 0u) return;
         atomic_store(&d->last_show_ns, desktop_now_ns(d));
         (void)blood_ui_set_visible(d->host, 1uLL);
     });
@@ -196,6 +196,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
             ax_access_on_key();
             atomic_store(&g_ax_perm_prompt_active, false);
             if (desktop_current() == d && !d->headless && atomic_load(&d->visible)) {
+                d->panel_saw_key = true;
                 switchblade_contacts_on_focus(d->host);
                 NSWindow *w = desktop_window(d);
                 if (w && !gui2_sys_quicklook_visible() && !launcher_import_panel_active() && !gui2_knobs_prompt_active()) w.level = NSStatusWindowLevel;
@@ -219,7 +220,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
             pid_t apid = app.processIdentifier;
             if (apid > 0 && apid != getpid()) {
                 pthread_mutex_lock(&d->ax_mu);
-                if (d->ax.pid && d->ax.pid != apid) d->ax.displaced = true;
+                if ((d->ax.pid && d->ax.pid != apid) || d->ax.over_sibling) d->ax.displaced = true;
                 pthread_mutex_unlock(&d->ax_mu);
                 if (![app.bundleIdentifier isEqualToString:@"com.apple.loginwindow"])
                     atomic_store(&d->last_external_pid, (int32_t)apid);
@@ -281,6 +282,10 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
                     desktop_cancel_summon_motion(win, true);
                 }
             }
+            if (!was_vis || !win || !win.isKeyWindow) {
+                d->show_sibling = desktop_key_sibling_window(d);
+                d->panel_saw_key = false;
+            }
             uint64_t ax_seq = ax_capture_metadata(d);
             ax_capture_after_show(d, ax_seq);
             switchblade_snippets_on_panel_visible(true);
@@ -291,6 +296,8 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             desktop_schedule_focus_check(d);
         } else {
             d->focus_check_gen++;
+            d->show_sibling = 0u;
+            d->panel_saw_key = false;
             switchblade_summon_keys_on_visible(false);
             uint64_t gen = ++d->summon_gen;
             if (win) {
@@ -456,12 +463,7 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     if (atomic_load(&g_ax_perm_prompt_active) || launcher_import_panel_active() || gui2_knobs_prompt_active()) return 0uLL;
     @autoreleasepool {
         NSWindow *win = desktop_window(d);
-        if (!win) return 0uLL;
-        pid_t active = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-        pthread_mutex_lock(&d->ax_mu);
-        bool moved = d->ax.pid && active > 0 && active != getpid() && active != d->ax.pid;
-        pthread_mutex_unlock(&d->ax_mu);
-        if (moved) return 0uLL;
+        if (!win || !desktop_may_reassert_panel_key(d)) return 0uLL;
         atomic_store(&d->last_show_ns, desktop_now_ns(d));
         win.level = NSStatusWindowLevel;
         (void)blood_ui_set_visible(host, 1uLL);
@@ -620,22 +622,9 @@ bool desktop_prepare_paste_target(
     }
 
     bool panel_visible = atomic_load(&d->visible);
-    pid_t self_pid = getpid();
-    pid_t prev_pid = 0;
-    pthread_mutex_lock(&d->ax_mu);
-    prev_pid = d->ax.pid;
-    uint64_t expected_seq = d->ax.seq;
-    pthread_mutex_unlock(&d->ax_mu);
-
-    if (!panel_visible) {
-        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-        if (front && front.processIdentifier != self_pid) prev_pid = front.processIdentifier;
-    }
-    if (prev_pid <= 0 || prev_pid == self_pid) {
-        pid_t fallback = (pid_t)atomic_load(&d->last_external_pid);
-        if (fallback > 0 && fallback != self_pid) prev_pid = fallback;
-    }
-    if (prev_pid <= 0 || prev_pid == self_pid) {
+    uint64_t expected_seq = 0;
+    pid_t prev_pid = desktop_resolve_paste_pid(d, panel_visible, &expected_seq);
+    if (prev_pid <= 0 || prev_pid == getpid()) {
         fprintf(stderr, "switchblade: paste_back skipped (no external prev_pid)\n");
         return false;
     }

@@ -280,11 +280,52 @@ static void test_clip_win_core_cf_html(void) {
     assert(sb_win_clip_format_cf_html((const uint8_t *)"", 0u, out, sizeof(out)) == 0u);
 }
 
+static void test_clip_win_core_paste_target_plan(void) {
+    const uintptr_t app = 0x2000u;
+    const uintptr_t prev = 0x3000u;
+    const uintptr_t sib = 0x4000u;
+    const uintptr_t panel = 0x1000u;
+
+    // Detached sibling in foreground always fails closed, even with a valid prev foreign window.
+    SbWinPastePlan p = sb_win_clip_plan_paste_target((SbWinPasteTargetInput){
+        .fg_hwnd = sib, .fg_is_sibling = true,
+        .prev_hwnd = prev, .prev_is_foreign = true, .has_recorded_prev = true,
+    });
+    assert(p.kind == SB_WIN_PASTE_REFUSE && p.target_hwnd == 0u);
+
+    // Foreign foreground wins directly.
+    p = sb_win_clip_plan_paste_target((SbWinPasteTargetInput){
+        .fg_hwnd = app, .fg_is_foreign = true,
+        .prev_hwnd = prev, .prev_is_foreign = true, .has_recorded_prev = true,
+    });
+    assert(p.kind == SB_WIN_PASTE_TARGET && p.target_hwnd == app);
+
+    // Panel foreground with live recorded foreign summon target uses prev.
+    p = sb_win_clip_plan_paste_target((SbWinPasteTargetInput){
+        .fg_hwnd = panel, .prev_hwnd = prev, .prev_is_foreign = true, .has_recorded_prev = true,
+    });
+    assert(p.kind == SB_WIN_PASTE_TARGET && p.target_hwnd == prev);
+
+    // Panel foreground when recorded summon target was a detached sibling or closed/recycled:
+    // fail closed (copy-only), never wait for the next foreign window.
+    p = sb_win_clip_plan_paste_target((SbWinPasteTargetInput){
+        .fg_hwnd = panel, .has_recorded_prev = true,
+    });
+    assert(p.kind == SB_WIN_PASTE_REFUSE && p.target_hwnd == 0u);
+
+    // Unrecorded non-sibling target (e.g. WS_EX_TOOLWINDOW) keeps the brief restore wait.
+    p = sb_win_clip_plan_paste_target((SbWinPasteTargetInput){
+        .fg_hwnd = panel, .has_recorded_prev = false,
+    });
+    assert(p.kind == SB_WIN_PASTE_WAIT_RESTORE && p.target_hwnd == 0u);
+}
+
 static void run_clip_win_core_tests(void) {
     test_clip_win_core_format_classifiers();
     test_clip_win_core_transient_and_history_policy();
     test_clip_win_core_secret_and_owner_combinations();
     test_clip_win_core_cf_html();
+    test_clip_win_core_paste_target_plan();
 }
 
 #ifndef SB_CLIP_WIN_CORE_TEST_EMBED

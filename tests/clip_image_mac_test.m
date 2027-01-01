@@ -133,6 +133,7 @@ bool ax_is_password_manager_bundle(NSString *bid) {
     return g_front_is_pm && bid != nil && [bid isEqualToString:g_front_app_id];
 }
 void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
+uint64_t blood_mac_is_standard_window(void *nswindow) { (void)nswindow; return 0u; }
 void blood_mac_set_file_drop_handler(uint64_t host, UiFileDropFn fn, void *ctx) {
     (void)host; (void)fn; (void)ctx;
 }

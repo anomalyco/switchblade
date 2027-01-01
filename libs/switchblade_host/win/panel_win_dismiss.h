@@ -88,7 +88,7 @@ static void panel_dismiss_tick(HWND hwnd) {
     }
     bool visible = IsWindow(hwnd) != FALSE && IsWindowVisible(hwnd) != FALSE;
     HWND fg = visible ? GetForegroundWindow() : NULL;
-    bool fg_is_ours = window_is_ours(fg);
+    bool fg_is_ours = window_is_ours(fg) && !window_is_detached_sibling(fg, hwnd);
     bool fg_is_shell_launcher = !fg_is_ours && is_shell_launcher_window(fg);
     bool fg_is_shell_desktop = !fg_is_ours && !fg_is_shell_launcher && is_shell_desktop_window(fg);
     SbPanelDismissInput in = {

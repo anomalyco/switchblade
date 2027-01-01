@@ -103,6 +103,16 @@ int main(void) {
     s.has_cached = false;
     assert(sb_ax_read_mode(s) == SB_AX_READ_LIVE);
 
+    // Summoned over or focused on a detached standard sibling always fails closed (#1188).
+    s = base;
+    s.panel_visible = true;
+    s.over_sibling = true;
+    assert(sb_ax_read_mode(s) == SB_AX_READ_NONE);
+    s = base;
+    s.panel_visible = false;
+    s.over_sibling = true;
+    assert(sb_ax_read_mode(s) == SB_AX_READ_NONE);
+
     printf("accessibility_win_core_test: ok\n");
     return 0;
 }

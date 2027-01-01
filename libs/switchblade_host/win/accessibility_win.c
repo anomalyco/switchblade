@@ -11,11 +11,13 @@
 #include <wchar.h>
 #include "switchblade_abi.h"
 #include "accessibility_win_core.h"
+#include "sibling_win.h"
 
 extern uint64_t blood_ui_post_event(uint64_t, uint64_t, uint64_t, int64_t, int64_t);
 extern void *ui_win_hwnd_for_host(uint64_t host);
 extern bool switchblade_win_source(HWND, char *, size_t, DWORD *);
 extern void switchblade_win_suppress_focus_restore(void);
+extern int switchblade_win_previous_is_sibling(void);
 
 // Enumerate browser chrome without walking into page contents or opening a debug port.
 
@@ -538,7 +540,12 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
     HWND panel = (HWND)ui_win_hwnd_for_host(host);
     bool has_panel = panel != NULL && IsWindow(panel) != FALSE;
     bool visible = has_panel && IsWindowVisible(panel) != FALSE;
-    HWND fg = (!has_panel || visible) ? NULL : GetForegroundWindow();
+    HWND live_fg = has_panel ? GetForegroundWindow() : NULL;
+    bool over_sibling = has_panel && (
+        (visible && switchblade_win_previous_is_sibling() != 0) ||
+        sb_win_is_detached_sibling(live_fg, panel)
+    );
+    HWND fg = (!has_panel || visible) ? NULL : live_fg;
     DWORD fg_pid = 0;
     if (fg && !GetWindowThreadProcessId(fg, &fg_pid)) fg_pid = 0;
     DWORD self_pid = fg ? GetCurrentProcessId() : 0;
@@ -547,6 +554,7 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
         .has_panel = has_panel,
         .panel_visible = visible,
         .has_cached = host == latest.host && latest.status != 0,
+        .over_sibling = over_sibling,
         .panel_hwnd = (uintptr_t)panel,
         .fg_hwnd = (uintptr_t)fg,
         .fg_pid = (uint32_t)fg_pid,
@@ -576,8 +584,16 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
 }
 
 uint64_t switchblade_mac_ai_pin_target(uint64_t host) {
+    HWND panel = host ? (HWND)ui_win_hwnd_for_host(host) : NULL;
+    bool has_panel = panel != NULL && IsWindow(panel) != FALSE;
+    bool visible = has_panel && IsWindowVisible(panel) != FALSE;
+    bool over_sibling = has_panel && (
+        (visible && switchblade_win_previous_is_sibling() != 0) ||
+        sb_win_is_detached_sibling(GetForegroundWindow(), panel)
+    );
     AcquireSRWLockExclusive(&sel_lock);
-    bool valid = host && host == latest.host && latest.id_count && (latest.status == 2 || latest.status == 3);
+    bool valid = !over_sibling && host && host == latest.host && latest.id_count &&
+                 (latest.status == 2 || latest.status == 3);
     pinned = valid ? latest.generation : 0;
     ReleaseSRWLockExclusive(&sel_lock);
     return valid;
