@@ -491,6 +491,7 @@ priv fn app_oc_password_key(mut st: LauncherState, host: HostHandle, key: u32, c
 /// that reaches it, so the list under it never moves.
 priv fn app_settings_page_key(mut st: LauncherState, host: HostHandle, key: u32, mods: u32, now_ns: u64) -> bool needs { AppServices, std.sys.Fs } {
     if !settings_has_page(st) { return false }
+    if (mods & MOD_REPEAT) != 0 && key == KEY_RETURN { return true }
     match st.panel.settings.page {
         SettingsPage.None => ()
         SettingsPage.IgnoredApps { .. } | SettingsPage.IgnoredPatterns { .. } | SettingsPage.FileIncludeFolders { .. } | SettingsPage.FileIgnorePatterns { .. } => app_ignored_page_key(mut st, host, key, mods, now_ns)

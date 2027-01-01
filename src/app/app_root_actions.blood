@@ -447,7 +447,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                         app_set_toast(mut st, "No query affinity for \"$q_low\"", now_ns)
                     }
                 }
-                RowActionKind.ToggleFavorite => if ruri.len() > 0 {
+                RowActionKind.ToggleFavorite => if row_can_pin(st.rows[row_idx]) {
                     let snap = capture_root_flip(root_viewport(st), st.rows, st.scroll_y, vs.row_flip, now_ns)
                     let now_pin = OverrideStore.toggle_pin(mut st.overrides, ruri)
                     host_haptic(host, HapticKind.Alignment)

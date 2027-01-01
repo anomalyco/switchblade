@@ -145,6 +145,41 @@ test "config set and reset for default_currency refresh an open Root conversion 
     }
 }
 
+test "live default_currency changes move the checkmark on an open picker (#2122)" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = tabs_state(Platform.MacOS)
+        st.live.rates.table = RateTable.demo()
+        st.rt.locale_currency = "GBP"
+        st.overrides.default_currency = "USD"
+        st.overrides.default_currency_set = true
+        app_open_currency_page(mut st)
+
+        let before = tabs_snapshot(mut vs, st)
+        assert before.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:usd" && e.checked == .Some(true) && e.selected })
+        assert before.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:eur" && e.checked == .Some(false) })
+        let state_before = dc_picker(st)
+
+        // Switching to EUR moves only the saved checkmark; selection and scroll stay on USD.
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("default_currency", "\"EUR\""), 1_000))
+        assert dc_picker(st) == state_before
+        let after_eur = tabs_snapshot(mut vs, st)
+        assert after_eur.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:usd" && e.checked == .Some(false) && e.selected })
+        assert after_eur.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:eur" && e.checked == .Some(true) })
+
+        // Filtering is preserved across a live reset back to the locale currency.
+        app_handle_text(mut st, mut vs, host, 'g', 1_500)
+        app_handle_text(mut st, mut vs, host, 'b', 1_600)
+        let filtered_before = dc_picker(st)
+        assert filtered_before.0 == "gb"
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, clt_reset_req("default_currency"), 2_000))
+        assert dc_picker(st) == filtered_before
+        let after_reset = tabs_snapshot(mut vs, st)
+        assert after_reset.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:gbp" && e.checked == .Some(true) })
+    }
+}
+
 test "re-enabling search.files and search.clipboard restores matching open Root rows (#2046)" {
     provide { std.sys.Host, std.os.Libc, AppTest } {
         let host = HostHandle { raw: 0 }
