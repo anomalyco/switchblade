@@ -185,6 +185,14 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_MENU_SCREEN_CAPTURE_READY 416
 // Async offline Apple Translation finished; read via switchblade_mac_translate_read.
 #define SWITCHBLADE_MENU_TRANSLATE_READY 417
+// Floating timer pill button clicks (macOS): b carries the displayed u32 timer_id.
+#define SWITCHBLADE_MENU_FLOATING_TIMER_TOGGLE  418
+#define SWITCHBLADE_MENU_FLOATING_TIMER_DISMISS 419
+// Floating timer pill state codes for switchblade_mac_set_floating_timer.
+#define SWITCHBLADE_FLOAT_TIMER_HIDDEN  0
+#define SWITCHBLADE_FLOAT_TIMER_RUNNING 1
+#define SWITCHBLADE_FLOAT_TIMER_PAUSED  2
+#define SWITCHBLADE_FLOAT_TIMER_DONE    3
 
 // HostEvent.a codes on a Tick event (SWITCHBLADE_EV_TICK == 1u).
 #define SWITCHBLADE_TICK_CAMERA_FRAME 2
@@ -233,6 +241,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_SYS_OP_MIC_MUTE_TOGGLE       5u
 #define SWITCHBLADE_SYS_OP_EJECT_ALL_DISKS       6u
 #define SWITCHBLADE_SYS_OP_DISMISS_NOTIFICATIONS 7u
+#define SWITCHBLADE_SYS_OP_LOCK_SCREEN           8u
 #define SWITCHBLADE_SYS_OP_LOGIN_ITEM_STATUS     18u
 #define SWITCHBLADE_SYS_OP_LOGIN_ITEM_ENABLE     19u
 #define SWITCHBLADE_SYS_OP_LOGIN_ITEM_DISABLE    20u
@@ -310,6 +319,7 @@ uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode);
 uint64_t switchblade_mac_set_menu_bar_visible(uint64_t host, uint64_t visible);
 uint64_t switchblade_mac_set_menu_bar_title(uint64_t host, const uint8_t *title, uint64_t title_len);
 uint64_t switchblade_mac_set_menu_bar_meeting(uint64_t host, const uint8_t *line, uint64_t line_len);
+uint64_t switchblade_mac_set_floating_timer(uint64_t host, uint64_t timer_id, uint64_t state, const uint8_t *clock, uint64_t clock_len);
 uint64_t switchblade_mac_set_app_icon(const uint8_t *slug, uint64_t len);
 uint64_t switchblade_mac_app_icon_path(const uint8_t *slug, uint64_t slug_len, uint8_t *out, uint64_t out_cap);
 float    switchblade_mac_measure_text_active(const uint8_t *text, uint64_t text_len, float size_pt, uint64_t weight);

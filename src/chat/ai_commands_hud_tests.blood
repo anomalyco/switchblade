@@ -41,6 +41,7 @@ priv layer AiHudNotifySpy: Notify needs { AiHudLog } {
     fn announce(host: HostHandle, msg: str) { let _ = host; let _ = msg }
     fn set_menu_bar_title(host: HostHandle, title: str) { let _ = host; let _ = title }
     fn set_menu_bar_meeting(host: HostHandle, line: str) { let _ = host; let _ = line }
+    fn set_floating_timer(host: HostHandle, snap: FloatingTimerSnapshot) { let _ = host; let _ = snap }
 }
 
 priv fn aih_live_launcher(visible: bool) -> LauncherState {
@@ -213,6 +214,34 @@ test "cancel, Ask AI, newer run, and disabling OpenCode dismiss only our own run
             host_ai_toast(host, "Copied", 1800)
             app_ai_cancel_paste(mut st, host)
             assert AiHudLog.calls() == [AiHudCall { msg: "Copied", ttl_ms: 1800 }]
+
+            // A newer timed floating HUD replaces the running spinner; cancelling AI must not dismiss it.
+            AiHudLog.clear()
+            app_ai_start(mut st, mut vs, host, fix, "", "teh", "Notes", 50)
+            assert st.live.ai.paste_live && st.live.ai.paste_hud
+            app_notify_hud(mut st, host, "Output: Headphones", AUDIO_TOAST_TTL_MS, 60)
+            assert st.live.ai.paste_live && !st.live.ai.paste_hud
+            app_ai_cancel_paste(mut st, host)
+            assert !st.live.ai.paste_live && !st.live.ai.paste_hud
+            assert AiHudLog.calls() == [
+                AiHudCall { msg: "Fix Grammar", ttl_ms: 0 },
+                AiHudCall { msg: "Output: Headphones", ttl_ms: AUDIO_TOAST_TTL_MS },
+            ]
+
+            // While the panel is visible, app_notify_hud uses the footer toast only, so cancelling
+            // still dismisses the floating running HUD.
+            AiHudLog.clear()
+            app_ai_start(mut st, mut vs, host, fix, "", "teh", "Notes", 70)
+            st.visible = true
+            app_notify_hud(mut st, host, "Output: Speakers", AUDIO_TOAST_TTL_MS, 80)
+            assert st.live.ai.paste_hud
+            app_ai_cancel_paste(mut st, host)
+            assert !st.live.ai.paste_live && !st.live.ai.paste_hud
+            assert AiHudLog.calls() == [
+                AiHudCall { msg: "Fix Grammar", ttl_ms: 0 },
+                AiHudCall { msg: "", ttl_ms: 0 },
+            ]
+            st.visible = false
 
             // Direct cancel dismisses once.
             AiHudLog.clear()
