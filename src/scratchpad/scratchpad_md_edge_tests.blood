@@ -332,6 +332,11 @@ test "scratchpad IME preedit normalizes CRLF and uses preview metrics for select
 
 test "scratchpad skips redundant final-span, chip-tail, sp_fit prefix, and cached preedit measures (#1524)" {
     provide { std.sys.Host, SpMeasureStore, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
         provide { TextMeasure.SpCounting } {
             let r = sp_text_rect()
             // Plain unselected rows without a caret require zero TextMeasure calls to emit.
@@ -388,11 +393,6 @@ test "scratchpad skips redundant final-span, chip-tail, sp_fit prefix, and cache
             assert sp_nearest(mp.lines[0], multi, mm.spans, 327.0) == 40
 
             // Repeated frames with active preedit reuse the cached preview instead of relayouting all 60 lines.
-            let host = HostHandle { raw: 0 }
-            let vs = LauncherViewState.new()
-            let st = test_launcher(ViewMode.Root, true)
-            st.visible = true
-            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
             let note60 = std.text.repeat("alpha beta gamma\n", 60)
             app_set_query_plain(mut st, note60)
             app_scratchpad_sync(mut st)
@@ -415,10 +415,10 @@ test "scratchpad skips redundant final-span, chip-tail, sp_fit prefix, and cache
             let uncached_calls = SpMeasureControl.calls()
             assert cached_calls < 25 && uncached_calls >= 60 && cached_calls + 40 < uncached_calls
 
-            // app_encode_frame repopulates the preedit cache so subsequent frames hit it.
-            let e_vs = LauncherViewState.new()
-            app_encode_frame(mut st, mut e_vs, 1_000_000_000)
-            assert sp_preedit_matches(st.live.scratchpad.preedit, st.query, 0, 0, "か")
         }
+        // Only instrument Scratchpad measurements. Full-frame encoding also renders unrelated views.
+        let e_vs = LauncherViewState.new()
+        app_encode_frame(mut st, mut e_vs, 1_000_000_000)
+        assert sp_preedit_matches(st.live.scratchpad.preedit, st.query, 0, 0, "か")
     }
 }
