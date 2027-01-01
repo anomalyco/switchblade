@@ -169,10 +169,15 @@ test "text drag ignores vertical/off-panel drift, avoids hover/row-click/refresh
                 }
                 assert st.input.query_cursor == 100 && st.input.query_anchor == 0
                 app_dispatch_event(mut st, mut vs, host, td_ptr(3, r.x - 40.0, 28.0, 0), 350)
-                assert st.input.query_cursor < 100
+                let l1 = st.input.query_cursor
+                assert l1 > 0 && l1 < 100
                 app_dispatch_event(mut st, mut vs, host, td_ptr(3, r.x - 40.0, 28.0, 0), 360)
+                assert st.input.query_cursor < l1
+                for step: u64 in 0..12 {
+                    app_dispatch_event(mut st, mut vs, host, td_ptr(3, r.x - 40.0, 28.0, 0), 361 + step)
+                }
                 assert st.input.query_cursor == 0 && st.input.query_anchor == 0
-                app_dispatch_event(mut st, mut vs, host, td_ptr(5, r.x - 40.0, 28.0, 0), 370)
+                app_dispatch_event(mut st, mut vs, host, td_ptr(5, r.x - 40.0, 28.0, 0), 380)
                 assert vs.text_drag is .None
             }
         }

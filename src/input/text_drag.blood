@@ -234,16 +234,17 @@ priv fn app_text_drag_valid(st: LauncherState, vs: LauncherViewState) -> bool ne
     }
 }
 
-priv fn app_text_drag_apply(mut st: LauncherState, vs: LauncherViewState, host: HostHandle, drag: TextDrag, px: f32, py: f32) -> bool needs { Panel, TextMeasure } {
+priv fn app_text_drag_apply(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, drag: TextDrag, px: f32, py: f32) -> bool needs { Panel, TextMeasure } {
     if !app_text_drag_valid(st, vs) { return false }
     match drag.target {
         TextDragTarget.Query => {
             let .Some(r) = query_search_rect(st, vs) else { return false }
-            let target = app_query_caret_at(st, host, r, px)
+            let target = app_query_caret_at(st, mut vs, host, r, px)
             let (nc, na) = ti_drag_selection(st.query, drag, target, px, py)
             if nc != st.input.query_cursor || na != st.input.query_anchor {
                 st.input.query_anchor = na
                 let _ = app_commit_query_move(mut st, host, nc, true)
+                vs.query_scroll_x = app_query_scroll_x(st, vs, r.w)
             }
             true
         }
@@ -294,7 +295,7 @@ priv fn app_text_drag_move(mut st: LauncherState, mut vs: LauncherViewState, hos
             vs.text_click = .None
         }
     }
-    if !app_text_drag_apply(mut st, vs, host, drag, px, py) {
+    if !app_text_drag_apply(mut st, mut vs, host, drag, px, py) {
         vs.text_drag = .None
         return false
     }

@@ -59,6 +59,7 @@ pub struct LauncherViewState {
     pub timer_roll: TimerRoll = TimerRoll {}
     pub weather_rolls: WeatherRolls = WeatherRolls {}
     pub query_caret_x: f32 = -1.0
+    pub query_scroll_x: f32 = 0.0
     pub query_sel_x0: f32 = 0.0
     pub query_sel_x1: f32 = 0.0
     pub query_preedit: QueryPreedit = QueryPreedit {}

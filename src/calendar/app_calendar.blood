@@ -329,7 +329,7 @@ priv fn app_calendar_step_field(mut st: LauncherState, host: HostHandle, reverse
 priv fn app_calendar_click(mut st: LauncherState, vs: LauncherViewState, host: HostHandle, px: f32, py: f32) needs { Panel } {
     let r = calendar_input_rect(vs)
     if hit_test_rect(r, 0.0, px, py) {
-        let x = px - r.x + ti_scroll_x(st.input.query_w, st.input.query_caret_x, r.w)
+        let x = px - r.x + app_query_scroll_x(st, vs, r.w)
         let lo: u64 = 0
         let hi = st.query.len()
         while lo < hi {

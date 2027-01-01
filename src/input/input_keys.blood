@@ -251,6 +251,17 @@ priv fn root_selected_kind(st: LauncherState) -> Option<DisplayRowKind> {
     }
 }
 
+/// True when the active plugin view (or its open Actions menu) binds `(key, m)` to an action,
+/// so global `⌘⇧` view-switch chords yield to the shortcut shown for that action.
+priv fn plugin_claims_global_chord(st: LauncherState, key: u32, m: KeyMods) -> bool {
+    if !(st.mode is ViewMode.Plugin) || (st.live.plugin.pending_confirm is .Some) { return false }
+    if st.overlay.actions.open {
+        let label = actions_shortcut_label(key, m)
+        return label.len() > 0 && (actions_find_shortcut(st.overlay.actions, label) is .Some)
+    }
+    plugin_shortcut_action(st.live.plugin, st.selected, key, m) is .Some
+}
+
 priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, m: KeyMods, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if !m.cmd || m.alt || m.ctrl { return false }
     if !m.shift && key == 'q' {
@@ -263,8 +274,10 @@ priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, h
         if target is ViewMode.Clipboard && !st.overlay.dev_inspect.open && root_selected_kind(st) is .Some(DisplayRowKind.Entry) {
             return false
         }
+        if m.shift && plugin_claims_global_chord(st, key, m) { return false }
         app_toggle_mode(mut st, mut vs, host, target)
     } else if m.shift && key == 'p' {
+        if plugin_claims_global_chord(st, key, m) { return false }
         if st.rt.dev_mode || st.rt.pin_dev {
             st.rt.pin_dev = !st.rt.pin_dev
             app_set_toast(mut st, if st.rt.pin_dev { "Dev panel pinned" } else { "Dev panel unpinned" }, now_ns)

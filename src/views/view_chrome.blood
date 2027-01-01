@@ -207,7 +207,8 @@ priv fn view_emit_search_input(
     let has_text = has_pre || query.len() > 0
     let shown_w = if has_pre { vs.query_preedit.preview_w } else { query_w_pt }
     let cx_rel: f32 = if has_pre { vs.query_preedit.caret_x } else if vs.query_caret_x >= 0.0 { vs.query_caret_x } else { query_w_pt }
-    let scroll_x: f32 = ti_scroll_x(shown_w, cx_rel, input_w)
+    let scroll_x: f32 = ti_scroll_x_sticky(vs.query_scroll_x, shown_w, cx_rel, input_w)
+    vs.query_scroll_x = scroll_x
     let has_part_sel = !has_pre && query.len() > 0 && vs.query_sel_x1 > vs.query_sel_x0
     let has_sel = !has_pre && query.len() > 0 && (sopts.sel_all || has_part_sel)
     if has_text {

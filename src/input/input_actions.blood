@@ -43,15 +43,16 @@ priv fn root_visible_count(st: LauncherState) -> u64 {
     if focused_compact(st) { 0 } else { st.rows.len() }
 }
 
-/// True when `⌃⌫` in Root should hide the selected row instead of editing the query.
+/// True when `⌃⌫` in Root should hide the selected row (or dismiss the What's New notice)
+/// instead of editing the query.
 priv fn root_can_hide_chord(st: LauncherState) -> bool {
     if !(st.mode is ViewMode.Root) || st.overlay.dev_inspect.open || (st.live.strip_sel is .Some)
         || (st.input.active_arg is .Some) || ti_has_sel(st.query, st.input.query_cursor, st.input.query_anchor)
         || st.selected >= root_visible_count(st) {
         return false
     }
-    if st.query.len() == 0 { return true }
-    row_can_hide(st.rows[st.selected])
+    let row = st.rows[st.selected]
+    row.uri_key == WHATS_NEW_NOTICE_URI_KEY || row_can_hide(row)
 }
 
 /// The copy that ⌘C (`shift` false) or ⌘⇧C (`shift` true) means for the active mode's selection: the

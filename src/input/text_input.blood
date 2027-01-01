@@ -85,12 +85,27 @@ priv fn ti_move(s: str, cursor: u64, anchor: u64, target: u64, extend: bool) -> 
     if extend { (t, ti_clamp(s, anchor)) } else { (t, t) }
 }
 
-priv fn ti_scroll_x(query_w_pt: f32, caret_x_pt: f32, input_w: f32) -> f32 {
+/// Keep `prev_scroll` while `caret_x_pt` stays inside `[prev_scroll, prev_scroll + vis]`;
+/// otherwise scroll minimally to reveal the caret, clamping when the text shrinks.
+@budget(max_heap_allocs: 0)
+priv fn ti_scroll_x_sticky(prev_scroll: f32, query_w_pt: f32, caret_x_pt: f32, input_w: f32) -> f32 {
     let vis = input_w - 6.0
-    if query_w_pt <= vis { return 0.0 }
+    if vis <= 0.0 || query_w_pt <= vis { return 0.0 }
     let max_sc = query_w_pt - vis
     if caret_x_pt < 0.0 { return max_sc }
-    if caret_x_pt > vis { std.num.min(caret_x_pt - vis, max_sc) } else { 0.0 }
+    let sc = std.num.clamp(prev_scroll, 0.0, max_sc)
+    if caret_x_pt < sc {
+        std.num.clamp(caret_x_pt, 0.0, max_sc)
+    } else if caret_x_pt > sc + vis {
+        std.num.clamp(caret_x_pt - vis, 0.0, max_sc)
+    } else {
+        sc
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ti_scroll_x(query_w_pt: f32, caret_x_pt: f32, input_w: f32) -> f32 {
+    ti_scroll_x_sticky(0.0, query_w_pt, caret_x_pt, input_w)
 }
 
 @budget(max_heap_allocs: 0)
@@ -348,10 +363,18 @@ priv fn query_search_rect(st: LauncherState, vs: LauncherViewState) -> Option<ui
     vs.mode_search
 }
 
-/// Nearest UTF-8 scalar boundary in the rendered `st.query` bar at panel-space `px`.
-priv fn app_query_caret_at(st: LauncherState, host: HostHandle, r: ui.Rect, px: f32) -> u64 needs { Panel } {
+/// Horizontal scroll offset for `st.query` inside `input_w`, keeping `vs.query_scroll_x` sticky
+/// whenever the caret is already visible.
+@budget(max_heap_allocs: 0)
+priv fn app_query_scroll_x(st: LauncherState, vs: LauncherViewState, input_w: f32) -> f32 {
     let cx_rel = if st.input.query_caret_x >= 0.0 { st.input.query_caret_x } else { st.input.query_w }
-    let scroll_x = ti_scroll_x(st.input.query_w, cx_rel, r.w)
+    ti_scroll_x_sticky(vs.query_scroll_x, st.input.query_w, cx_rel, input_w)
+}
+
+/// Nearest UTF-8 scalar boundary in the rendered `st.query` bar at panel-space `px`.
+priv fn app_query_caret_at(st: LauncherState, mut vs: LauncherViewState, host: HostHandle, r: ui.Rect, px: f32) -> u64 needs { Panel } {
+    let scroll_x = app_query_scroll_x(st, vs, r.w)
+    vs.query_scroll_x = scroll_x
     ti_caret_at_x(host, st.query, px - r.x + scroll_x)
 }
 
@@ -362,10 +385,11 @@ priv fn app_try_query_click(mut st: LauncherState, mut vs: LauncherViewState, ho
     let .Some(r) = query_search_rect(st, vs) else { return false }
     let hit = ui.Rect.new(r.x - 6.0, r.y - 2.0, r.w + 6.0, r.h + 4.0)
     if !hit_test_rect(hit, 0.0, px, py) { return false }
-    let pos = app_query_caret_at(st, host, r, px)
+    let pos = app_query_caret_at(st, mut vs, host, r, px)
     let (nc, na) = app_text_click(st, mut vs, TextDragTarget.Query, st.query, st.input.query_cursor, st.input.query_anchor, pos, px, py, mods, now_ns)
     st.input.query_anchor = na
     let _ = app_commit_query_move(mut st, host, nc, true)
+    vs.query_scroll_x = app_query_scroll_x(st, vs, r.w)
     true
 }
 
