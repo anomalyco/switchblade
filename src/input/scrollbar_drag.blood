@@ -214,9 +214,8 @@ priv fn app_scrollbar_apply(mut st: LauncherState, mut vs: LauncherViewState, dr
             st.dirty = true
         }
         ScrollbarTarget.Scratchpad => {
-            let max_s = sp_max_scroll(st.live.scratchpad.pane)
-            if max_s <= 0.0 { return false }
-            st.live.scratchpad.pane.scroll = scrollbar_scroll_for_thumb_y(drag.track_top, drag.track_h, drag.thumb_h, max_s, thumb_y)
+            if !sp_scroll_thumb_in(mut st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor,
+                sp_text_rect(), drag.track_top, drag.track_h, drag.thumb_h, thumb_y) { return false }
             st.input.scroll_last_ns = now_ns
             st.dirty = true
         }
