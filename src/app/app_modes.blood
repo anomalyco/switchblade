@@ -723,6 +723,7 @@ priv fn app_request_schedule(mut st: LauncherState, host: HostHandle, options: S
         st.live.schedule = app_demo_schedule(st, now_s)
         app_merge_contacts_birthdays(mut st, now_s)
     } else {
+        ScheduleState.note_request(mut st.live.schedule, options.allow_launch)
         if !(st.live.schedule.status is ScheduleStatus.Ready) {
             st.live.schedule.status = ScheduleStatus.Loading
         }
@@ -740,6 +741,7 @@ priv fn app_maybe_extend_schedule(mut st: LauncherState, host: HostHandle) needs
     let lv = sched_viewport(st.live.schedule)
     if !ScheduleState.should_extend(st.live.schedule, st.scroll_y, lv.max_scroll(), st.selected) { return () }
     if ScheduleState.next_horizon_days(st.live.schedule) is .Some(next_days) {
+        ScheduleState.note_request(mut st.live.schedule, true)
         st.live.schedule.horizon_days = next_days
         st.live.schedule.extending = true
         st.live.schedule.preserve_pos = true

@@ -159,7 +159,7 @@ priv fn view_emit_ql_form_field(
             let x1 = inner_x - sx + view_text_w(pre_hi, TYPE_LABEL, 0)
             let sw = x1 - x0
             if sw > 0.5 {
-                view_fill(mut vs, ui.Rect { x: x0 - 1.5, y: r.y + 5.0, w: sw + 3.0, h: 20.0 }, text_clip, 4.0, view_glass_themed(vs.th, GlassTone.AccentFill))
+                view_fill(mut vs, ui.Rect { x: x0 - 1.5, y: r.y + 5.0, w: sw + 3.0, h: 20.0 }, text_clip, 4.0, view_glass_themed(vs.th, GlassTone.TextSelection))
             }
         }
         view_ink_text(mut vs, r.inset_xy(QL_FORM_PAD_X, 5.0).offset(-sx, 0.0).with_w(full_w + 16.0).with_h(20.0), text_clip, text, TYPE_LABEL, 0, 0, Ink.Title, State.Rest)

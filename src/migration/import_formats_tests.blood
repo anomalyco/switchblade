@@ -491,3 +491,21 @@ test "macOS Text Replacements and TextExpander keep ordinary single braces (#176
     let tp = import_plan(tb.items, true, "")
     assert tp.ready == 1 && tp.skipped == 0
 }
+
+test "Espanso YAML unescapes literal double braces and keeps other backslashes (#1921)" {
+    let yaml = "global_vars:\n  - name: name\n    type: echo\nmatches:\n  - trigger: \":sq\"\n    replace: 'Hello \\{\\{name\\}\\}'\n  - trigger: \":half\"\n    replace: 'hello \\{\\{var}}'\n  - trigger: \":dq\"\n    replace: \"Hello \\\\{\\\\{name\\\\}\\\\}\"\n  - trigger: \":plain\"\n    replace: Hello \\{\\{plain\\}\\}\n  - trigger: \":blk\"\n    replace: |-\n      \\{\\{block\\}\\} on {{date}}\n  - trigger: \":single\"\n    replace: \"Hi {name}\"\n  - trigger: \":frac\"\n    replace: '\\frac{a}{b}'\n  - trigger: \":set\"\n    replace: '\\{a\\}'\n  - trigger: \":unk\"\n    replace: \"Hi {{other}}\"\n"
+    let b = import_espanso_decode(yaml)
+    assert b.issue.len() == 0 && b.items.len() == 8 && b.rejected == 1
+    assert b.items[0].keyword == ":sq" && b.items[0].value == "Hello {{name}}"
+    assert b.items[1].keyword == ":half" && b.items[1].value == "hello {{var}}"
+    assert b.items[2].keyword == ":dq" && b.items[2].value == "Hello {{name}}"
+    assert b.items[3].keyword == ":plain" && b.items[3].value == "Hello {{plain}}"
+    assert b.items[4].keyword == ":blk" && b.items[4].value == "{{block}} on {date}"
+    assert b.items[5].keyword == ":single" && b.items[5].value == "Hi {name}"
+    assert b.items[6].keyword == ":frac" && b.items[6].value == "\\frac{a}{b}"
+    assert b.items[7].keyword == ":set" && b.items[7].value == "\\{a\\}"
+    for item in b.items { assert item.warning.len() == 0 }
+    assert b.skips.len() == 1 && b.skips[0].contains(":unk") && b.skips[0].contains("unsupported Espanso variable")
+    let plan = import_plan(b.items, true, "")
+    assert plan.ready == 8 && plan.skipped == 0
+}

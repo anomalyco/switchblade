@@ -380,7 +380,8 @@ priv fn esp_read_block_list(lines: Vec<str>, start: u64, parent_indent: u64) -> 
     (if ok { Option<Vec<str>>.Some(out) } else { Option<Vec<str>>.None }, i)
 }
 
-/// Map Espanso placeholders (`{{clipboard}}`, `{{date}}`, `{{time}}`, `$|$`) to Switchblade syntax.
+/// Map Espanso placeholders (`{{clipboard}}`, `{{date}}`, `{{time}}`, `$|$`) to Switchblade syntax,
+/// and unescape literal `\{\{` and `\}\}` double braces.
 /// Returns `.Err(reason)` when a `{{...}}` variable is unmapped or shadowed by `global_vars:`.
 priv fn esp_rewrite_replace(raw: str, global_vars: Vec<str>) -> Result<str, str> {
     let norm = if raw.contains("\r\n") { std.text.replace(raw, "\r\n", "\n") } else { raw.clone() }
@@ -390,6 +391,16 @@ priv fn esp_rewrite_replace(raw: str, global_vars: Vec<str>) -> Result<str, str>
         if std.text.matches_at(norm, i, "$|$") {
             buf.push_str("{cursor}")
             i += 3
+            continue
+        }
+        if std.text.matches_at(norm, i, "\\{\\{") {
+            buf.push_str("{{")
+            i += 4
+            continue
+        }
+        if std.text.matches_at(norm, i, "\\}\\}") {
+            buf.push_str("}}")
+            i += 4
             continue
         }
         if std.text.matches_at(norm, i, "{{") {

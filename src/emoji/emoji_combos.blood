@@ -293,6 +293,14 @@ priv fn emoji_combo_keywords(glyphs: str, names: Map<str, str>) -> str {
         if (try names.get(c)).ok() is .Some(nm) {
             out.push_byte(' ')
             out.push_str(nm)
+        } else {
+            let base = emoji_favorite_base(c)
+            if base.len() > 0 {
+                if (try names.get(base)).ok() is .Some(nm) {
+                    out.push_byte(' ')
+                    out.push_str(nm)
+                }
+            }
         }
     }
     bytes_into_str(out)
@@ -305,6 +313,12 @@ priv fn emoji_catalog_set_combos(mut catalog: Vec<EmojiEntry>, store: EmojiCombo
     if store.items.len() == 0 { return () }
     let names: Map<str, str> = Map.with_capacity(catalog.len() * 2)
     for e in catalog { names.insert(e.glyph.clone(), e.name.clone()) }
+    for e in catalog {
+        let base = emoji_favorite_base(e.glyph)
+        if base.len() > 0 && base != e.glyph && (try names.get(base)).ok() is .None {
+            names.insert(base, e.name.clone())
+        }
+    }
     for i: u64 in 0..store.items.len() {
         let c = store.items[i]
         let kw = emoji_combo_keywords(c.glyphs, names)

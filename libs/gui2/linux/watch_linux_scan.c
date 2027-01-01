@@ -82,8 +82,10 @@ static uint32_t app_root_mask(void) {
     return app_dir_mask() & ~(uint32_t)IN_DONT_FOLLOW;
 }
 
+// Ancestors of a missing applications/ dir (e.g. ~/.local or ~/.local/share) may also be symlinks,
+// matching the stat() walk in sb_watch_app_attach() and app_root_mask().
 static uint32_t app_ancestor_mask(void) {
-    return IN_CREATE | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW;
+    return IN_CREATE | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR;
 }
 
 static uint32_t file_dir_mask(void) {
@@ -379,7 +381,10 @@ void sb_watch_app_attach(LinuxWatch *w, int i) {
             int awd = watch_add(w, anc, WATCH_APP_ANCESTOR, i, 0, app_ancestor_mask(), &aerr, &aadded);
             (void)aerr;
             (void)aadded;
-            if (awd >= 0) w->app_anchor_wd[i] = awd;
+            if (awd >= 0) {
+                if (w->app_anchor_wd[i] >= 0 && w->app_anchor_wd[i] != awd) app_anchor_release(w, i);
+                w->app_anchor_wd[i] = awd;
+            }
             break;
         }
         struct stat dst;

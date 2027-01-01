@@ -210,7 +210,7 @@ test "holding Cmd+W or Ctrl+Q in Browser Tabs and Switch Window acts once while 
     }
 
     // Switch Window (live): repeats do not fire on the next window after a fresh snapshot lands.
-    let live_cases: Vec<(Platform, u32, str)> = [(Platform.MacOS, 'w', "close:11:101"), (Platform.Windows, 'q', "quit:101")]
+    let live_cases: Vec<(Platform, u32, str)> = [(Platform.MacOS, 'w', "close:11:101"), (Platform.Windows, 'q', "quit:11:101")]
     for (platform, key, want_op) in live_cases {
         provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
             let vs = LauncherViewState.new()

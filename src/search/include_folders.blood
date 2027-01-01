@@ -163,7 +163,23 @@ priv fn expand_include_folder_with_sys(raw: str, home: str, platform: Platform, 
         return .Some(expanded)
     }
     if include_folder_is_blocked_root(norm, win, sys_drive) { return .None }
+    if win && home.len() > 0 {
+        return .Some(win_format_home_child(home, norm))
+    }
     .Some(norm)
+}
+
+/// Format a Windows path strictly inside `home` as `<trimmed home>/<rel with '/'>` so the initial
+/// walk and `watch_win.c` (`ww_format_profile_child_u8`) share one exact spelling (#1865).
+/// Paths equal to or outside `home` are returned unchanged.
+priv fn win_format_home_child(home: str, path: str) -> str {
+    let start = include_rel_start(home, path, Platform.Windows) ?? return path.clone()
+    let base = home[0..path_trimmed_len_on(home, true)]
+    let end = path_trimmed_len_on(path, true)
+    if start >= end { return path.clone() }
+    let rel = path[start..end].clone()
+    let rel_slash = if rel.contains("\\") { rel.replace("\\", "/") } else { rel }
+    path_join_child_on(base, rel_slash, true)
 }
 
 priv fn expand_include_folder_on(raw: str, home: str, platform: Platform) -> Option<str> {

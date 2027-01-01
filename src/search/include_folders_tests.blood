@@ -659,3 +659,54 @@ test "nested parent and child included folders keep full depth from the child wi
         }
     }
 }
+
+test "Windows paths under home share watcher forward-slash spelling (#1865)" {
+    let w = Platform.Windows
+    let home = "C:\\Users\\demo"
+    assert win_format_home_child(home, "C:\\Users\\demo\\OneDrive\\Documents") == "C:\\Users\\demo/OneDrive/Documents"
+    assert win_format_home_child(home, "c:\\users\\demo\\OneDrive\\Desktop\\") == "C:\\Users\\demo/OneDrive/Desktop"
+    assert win_format_home_child("C:\\Users\\demo\\", "C:\\Users\\demo\\Pictures") == "C:\\Users\\demo/Pictures"
+    assert win_format_home_child(home, "C:\\Users\\demo") == "C:\\Users\\demo"
+    assert win_format_home_child(home, "C:\\Users\\demo2\\Documents") == "C:\\Users\\demo2\\Documents"
+    assert win_format_home_child(home, "D:\\OneDrive\\Documents") == "D:\\OneDrive\\Documents"
+
+    assert expand_include_folder_on("C:\\Users\\demo\\Pictures", home, w) == .Some("C:\\Users\\demo/Pictures")
+    assert expand_include_folder_on("C:\\Users\\demo\\Projects\\app", home, w) == .Some("C:\\Users\\demo/Projects/app")
+    assert expand_include_folder_on("D:\\Work", home, w) == .Some("D:\\Work")
+    assert resolve_include_folders(["C:\\Users\\demo\\Pictures", "~/Pictures", "C:\\Users\\demo\\Projects\\app", "D:\\Work"], home, w)
+        == ["C:\\Users\\demo/Pictures", "C:\\Users\\demo/Projects/app", "D:\\Work"]
+    assert effective_watch_roots(home, [], ["C:\\Users\\demo\\Pictures", "C:\\Users\\demo\\Projects\\app", "D:\\Work"], w)
+        == ["C:\\Users\\demo", "C:\\Users\\demo/Pictures", "C:\\Users\\demo/Projects/app", "D:\\Work"]
+
+    // End-to-end: a OneDrive-backed Known Folder given with backslashes indexes under the same
+    // `<home>/OneDrive/Documents/report.txt` key the Windows watcher emits on save and delete.
+    provide { std.sys.Host } {
+        let root = inc_test_root("win_onedrive_spelling")
+        provide { std.os.Libc } { idxt_reset(root) }
+        defer { let _ = std.sys.Fs.remove_tree(root) ?? () }
+        let tmp_home = "$root/home"
+        let report = "$tmp_home/OneDrive/Documents/report.txt"
+        idxt_write_files([report.clone()])
+        let known_bs = "$tmp_home\\OneDrive\\Documents"
+        if !std.os.windows() {
+            idxt_write_files(["$known_bs/report.txt"])
+        }
+        let vars: Map<str, str> = Map.new()
+        vars.insert("USERPROFILE", tmp_home.clone())
+        vars.insert("SWITCHBLADE_KNOWN_DOCUMENTS", known_bs)
+        let env = WinEnv { vars }
+        let filter = FileIgnoreFilter { platform: w }
+        let idx = index_files_soa_configured(tmp_home, [], INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, env, filter, [])
+        assert inc_idx_count(idx, report, w) == 1
+        assert SearchIndex.find_path(idx, report) is .Some
+
+        let roots = effective_delta_roots(tmp_home, [], [], w, env, filter)
+        let (_, full_u) = SearchIndex.apply_delta_tsv_filtered(mut idx, "U\t$report\n", tmp_home, roots, INDEX_MAX_DEPTH, filter)
+        assert !full_u
+        assert inc_idx_count(idx, report, w) == 1
+
+        let (removed, full_d) = SearchIndex.apply_delta_tsv_filtered(mut idx, "D\t$report\n", tmp_home, roots, INDEX_MAX_DEPTH, filter)
+        assert removed && !full_d
+        assert inc_idx_count(idx, report, w) == 0
+    }
+}
