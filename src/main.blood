@@ -750,11 +750,7 @@ priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switc
         }
         match host_open_panel(PANEL_W.to_u64(), PANEL_H.to_u64(), (PANEL_RADIUS * 16.0).to_u64(), panel_launch(opts, platform)) {
             .None => 1
-            .Some(host) => if opts.headless && platform.is_macos() {
-                provide { AppDemo } {
-                    provide { Devices.Headless } { app_boot_and_run(host, args, opts) }
-                }
-            } else if opts.demo || opts.headless {
+            .Some(host) => if opts.demo || opts.headless {
                 provide { AppDemo } { app_boot_and_run(host, args, opts) }
             } else {
                 app_boot_and_run(host, args, opts)
