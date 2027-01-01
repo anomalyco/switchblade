@@ -520,6 +520,57 @@ test "Storage Back promotes a reranked parked scan, restores selection by name, 
     }
 }
 
+test "Storage Back restores selection by name when a parked parent scan finishes" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Storage, false)
+            st.headless = false
+            let now_s = now_epoch_s()
+
+            st.storage.cache_put(storage_cache_fixture("/Users/fixture/Docs", "Docs", 200), true, now_s)
+            st.storage.page = StoragePage { path: "/Users/fixture", title: "Home", status: .Scanning }
+            st.storage.request = 62
+            app_storage_update_at(mut st, mut vs, "62\tscan\t300\t2\t0\t68000000000\tDocs\nrow\t200\t1\tDocs\nrow\t100\t1\tMusic\n", now_s)
+            st.selected = 0
+            st.scroll_y = 999.0
+            st.storage.page.track_selection = true
+
+            // Open cached Docs, then let the parked Home scan rerank and complete into the cache.
+            app_storage_folder(mut st, mut vs, host, StoragePage { path: "/Users/fixture/Docs", title: "Docs" })
+            assert st.storage.request == 62 && st.storage.background is .Some
+            app_storage_update_at(mut st, mut vs, "62\tdone\t700\t4\t0\t68000000000\t2\nrow\t500\t1\tMusic\t11\t31\nrow\t200\t1\tDocs\t11\t32\n", now_s)
+            assert st.storage.request == 0 && st.storage.background is .None
+
+            app_storage_back(mut st, mut vs, host)
+            assert st.storage.page.status == StorageStatus.Ready
+            assert st.selected == 1 && st.storage.page.track_selection && st.scroll_y == 0.0
+            let row = st.storage.page.visible[st.selected]
+            assert st.storage.page.rows[row].item.name == "Docs"
+
+            // Marking the restored selection queues Docs rather than the new top row.
+            app_handle_key(mut st, mut vs, host, 'd', MOD_CMD, 100)
+            app_handle_key(mut st, mut vs, host, 'l', MOD_CMD, 200)
+            assert st.storage.cleanup.reviewing && st.storage.cleanup.marks.len() == 1
+            assert st.storage.cleanup.marks[0].path == "/Users/fixture/Docs"
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 300)
+
+            // When the opened folder is absent from the finished scan, Back resets to row 0.
+            st.storage.page = StoragePage { path: "/Users/fixture", title: "Home", status: .Scanning }
+            st.storage.request = 63
+            app_storage_update_at(mut st, mut vs, "63\tscan\t300\t2\t0\t68000000000\tDocs\nrow\t200\t1\tDocs\nrow\t100\t1\tMusic\n", now_s)
+            st.selected = 0
+            st.scroll_y = 500.0
+            st.storage.page.track_selection = true
+            app_storage_folder(mut st, mut vs, host, StoragePage { path: "/Users/fixture/Docs", title: "Docs" })
+            app_storage_update_at(mut st, mut vs, "63\tdone\t500\t3\t0\t68000000000\t1\nrow\t500\t1\tMusic\t11\t31\n", now_s)
+            app_storage_back(mut st, mut vs, host)
+            assert st.selected == 0 && !st.storage.page.track_selection && st.scroll_y == 0.0
+        }
+    }
+}
+
 test "Storage Rescan evicts cached descendants and ancestors while keeping outside folders" {
     provide { std.sys.Host } {
         provide { AppTest } {
