@@ -659,8 +659,8 @@ priv fn app_run_window_system_action(mut st: LauncherState, mut vs: LauncherView
         st.dirty = true
         return ()
     }
-    let raw = if st.platform.is_macos() && (cmd is WinCommand.Center) {
-        host_window_metrics_read_center(host)
+    let raw = if st.platform.is_macos() {
+        host_window_metrics_read_target(host, win_command_target_kind(cmd))
     } else {
         host_window_metrics_read(host)
     }
@@ -681,6 +681,12 @@ priv fn app_apply_window_plan(mut st: LauncherState, host: HostHandle, cmd: WinC
         .Some(t) => (t.pid, t.wid)
         .None => (0, 0)
     }
+    // Without a real CGWindowID on macOS, Restore cannot verify that a saved (pid, 0) frame belongs
+    // to this window rather than a sibling or main window of the same app.
+    if st.platform.is_macos() && (cmd is WinCommand.Restore) && set_pid > 0 && !win_id_valid(WinId { pid: set_pid, wid: set_wid }) {
+        app_notify_hud(mut st, host, "No previous frame to restore", AUDIO_TOAST_TTL_MS, now_ns)
+        return ()
+    }
     // Windows WINFRAME_V1 is in physical pixels: the planner converts gaps, steps and caps per
     // display. macOS and Linux snapshots are already in points and plan unchanged.
     let next_layout = st.live.win_layout.clone()
@@ -691,8 +697,8 @@ priv fn app_apply_window_plan(mut st: LauncherState, host: HostHandle, cmd: WinC
         WinPlan.NoTarget => app_notify_hud(mut st, host, "No active window to resize", AUDIO_TOAST_TTL_MS, now_ns)
         WinPlan.NoRestoreHistory => app_notify_hud(mut st, host, "No previous frame to restore", AUDIO_TOAST_TTL_MS, now_ns)
         WinPlan.SetFrame { rect, .. } => {
-            let applied = if st.platform.is_macos() && (cmd is WinCommand.Center) {
-                host_window_set_frame_center(host, set_wid, set_pid, rect)
+            let applied = if st.platform.is_macos() && (win_command_target_kind(cmd) is WinTargetKind.Move) {
+                host_window_set_frame_move(host, set_wid, set_pid, rect)
             } else {
                 host_window_set_frame(host, set_wid, set_pid, rect)
             }

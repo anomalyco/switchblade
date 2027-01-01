@@ -250,7 +250,7 @@ test "macOS Center uses the center frame op and keeps the main window restore sl
         st.platform = Platform.MacOS
         app_apply_window_plan(mut st, host, WinCommand.LeftHalf, main_geom, 0.0, 1000)
         app_apply_window_plan(mut st, host, WinCommand.Center, dlg_geom, 0.0, 2000)
-        assert WindowsSimControl.ops() == ["frame:101:2001", "center:202:2001"]
+        assert WindowsSimControl.ops() == ["frame:101:2001", "move:202:2001"]
 
         // Restoring the main window still returns its own original frame, not the dialog's.
         let main_after = win_geometry_parse_tsv("${head}TARGET\t2001\t101\t0.00\t25.00\t720.00\t805.00\t0\t0\tEditor\n") ?? WinGeometry.demo()
@@ -270,7 +270,7 @@ test "macOS Center uses the center frame op and keeps the main window restore sl
         let st_win = test_launcher(ViewMode.Root, false)
         st_win.platform = Platform.Windows
         app_apply_window_plan(mut st_win, host, WinCommand.Center, dlg_geom, 0.0, 5000)
-        assert WindowsSimControl.ops() == ["frame:101:2001", "center:202:2001", "frame:202:2001"]
+        assert WindowsSimControl.ops() == ["frame:101:2001", "move:202:2001", "frame:202:2001"]
     } }
 
     provide { std.sys.Host } {

@@ -2,8 +2,9 @@
 //   -Ilibs/switchblade_host/mac -framework ApplicationServices -framework CoreGraphics \
 //   tests/windows_mac_center_test.m -o /tmp/test-windows-mac-center && /tmp/test-windows-mac-center
 //
-// Synthetic-AX unit tests for macOS Center target selection, set-frame target resolution, and
-// position-only writes when size is unchanged. Never issues real Accessibility IPC or moves a window.
+// Synthetic-AX unit tests for macOS dialog-aware target selection across all command modes,
+// set-frame/fullscreen target resolution, and position-only writes when size is unchanged.
+// Never issues real Accessibility IPC or moves a window.
 #include "window_target_mac.h"
 #include "window_frame_write.h"
 #include <assert.h>
@@ -20,9 +21,11 @@ typedef struct {
     bool        fullscreen;
     bool        pos_settable;
     bool        size_settable;
+    bool        fs_settable;
     CGRect      frame;
     int         pos_writes;
     int         size_writes;
+    int         fs_writes;
     int         retains;
 } FakeAxWin;
 
@@ -83,6 +86,8 @@ static bool fake_read_attrs(void *ctx, const void *el, bool need_dialog_details,
         out->minimized = w->minimized;
         out->fullscreen = w->fullscreen;
         out->pos_settable = w->pos_settable;
+        out->size_settable = w->size_settable;
+        out->fs_settable = w->fs_settable;
     }
     return true;
 }
@@ -165,21 +170,19 @@ static bool run_fake_center(FakeAxApp *app, CGRect disp, CGRect vis, FakeAxWin *
     if (out_moved) *out_moved = NULL;
     SbWinTargetIo tio = make_target_io(app);
     uint32_t wid = 0u;
-    const void *sel = sb_win_select_target(&tio, SB_WIN_TARGET_CENTER, &wid);
+    const void *sel = sb_win_select_target(&tio, SB_WIN_TARGET_MOVE, &wid);
     if (!sel) return false;
     CGRect cur = ((const FakeAxWin *)sel)->frame;
     fake_release(app, sel);
 
     CGRect dst = center_on(vis, cur.size);
     const void *target = sb_win_resolve_set_target(
-        &tio, wid, app->has_get_wid, SB_WIN_TARGET_CENTER, fake_find_by_wid);
+        &tio, wid, app->has_get_wid, SB_WIN_TARGET_MOVE, fake_find_by_wid);
     if (!target) return false;
     FakeAxWin *w = (FakeAxWin *)(uintptr_t)target;
     SbWinFrameIo fio = {
-        .ctx = w,
-        .read_frame = fake_frame_read,
-        .set_pos = fake_frame_set_pos,
-        .set_size = fake_frame_set_size,
+        .ctx = w, .read_frame = fake_frame_read,
+        .set_pos = fake_frame_set_pos, .set_size = fake_frame_set_size,
     };
     bool ok = sb_win_apply_frame_mode(&fio, dst, &disp, 1u, false);
     fake_release(app, target);
@@ -377,7 +380,7 @@ static void test_standard_mode_keeps_strict_rule(void) {
     FakeAxWin sib = make_std_win(102u, CGRectMake(70, 90, 800, 500), true);
     FakeAxWin dlg = make_dialog(202u, CGRectMake(120, 140, 320, 240), true, false);
 
-    // With main window: non-Center (e.g. LeftHalf) keeps selecting main_w.
+    // With main window: saved-layout / pairing mode keeps selecting main_w.
     FakeAxApp app = {
         .focused = &dlg,
         .main_win = &main_w,
@@ -407,7 +410,7 @@ static void test_standard_mode_keeps_strict_rule(void) {
     FakeAxWin desktop = { .wid = 0u, .role = "AXScrollArea", .subrole = "" };
     app.focused = &desktop;
     app.main_win = &main_w;
-    sel = sb_win_select_target(&io, SB_WIN_TARGET_CENTER, &wid);
+    sel = sb_win_select_target(&io, SB_WIN_TARGET_MOVE, &wid);
     assert(sel == &main_w && wid == 101u);
     fake_release(&app, sel);
 
@@ -427,15 +430,15 @@ static void test_resolve_set_target_race_and_no_wid(void) {
         .has_get_wid = true,
     };
     SbWinTargetIo cio = make_target_io(&closed);
-    assert(sb_win_resolve_set_target(&cio, 202u, true, SB_WIN_TARGET_CENTER, fake_find_by_wid) == NULL);
+    assert(sb_win_resolve_set_target(&cio, 202u, true, SB_WIN_TARGET_MOVE, fake_find_by_wid) == NULL);
 
-    // Standard mode preserves its existing fallback to first standard window.
+    // Standard mode (saved layouts / pairing) preserves its existing fallback to first standard window.
     const void *std_res = sb_win_resolve_set_target(&cio, 202u, true, SB_WIN_TARGET_STANDARD, fake_find_by_wid);
     assert(std_res == &main_w);
     fake_release(&closed, std_res);
 
-    // When _AXUIElementGetWindow is unavailable (wid == 0), Center still targets the focused
-    // movable dialog and blocks on an immovable dialog instead of moving main_w.
+    // When _AXUIElementGetWindow is unavailable (wid == 0), each command mode enforces its own
+    // dialog/block rule instead of falling back to main_w.
     FakeAxApp no_wid = {
         .focused = &dlg,
         .main_win = &main_w,
@@ -444,14 +447,325 @@ static void test_resolve_set_target_race_and_no_wid(void) {
         .has_get_wid = false,
     };
     SbWinTargetIo nio = make_target_io(&no_wid);
-    const void *dlg_res = sb_win_resolve_set_target(&nio, 0u, false, SB_WIN_TARGET_CENTER, fake_find_by_wid);
+    const void *dlg_res = sb_win_resolve_set_target(&nio, 0u, false, SB_WIN_TARGET_MOVE, fake_find_by_wid);
+    assert(dlg_res == &dlg);
+    fake_release(&no_wid, dlg_res);
+    assert(sb_win_resolve_set_target(&nio, 0u, false, SB_WIN_TARGET_RESIZE, fake_find_by_wid) == NULL);
+    assert(sb_win_resolve_set_target(&nio, 0u, false, SB_WIN_TARGET_FULLSCREEN, fake_find_by_wid) == NULL);
+
+    dlg.size_settable = true;
+    dlg_res = sb_win_resolve_set_target(&nio, 0u, false, SB_WIN_TARGET_RESIZE, fake_find_by_wid);
+    assert(dlg_res == &dlg);
+    fake_release(&no_wid, dlg_res);
+
+    dlg.fs_settable = true;
+    dlg_res = sb_win_resolve_set_target(&nio, 0u, false, SB_WIN_TARGET_FULLSCREEN, fake_find_by_wid);
     assert(dlg_res == &dlg);
     fake_release(&no_wid, dlg_res);
 
     dlg.pos_settable = false;
-    assert(sb_win_resolve_set_target(&nio, 0u, false, SB_WIN_TARGET_CENTER, fake_find_by_wid) == NULL);
+    assert(sb_win_resolve_set_target(&nio, 0u, false, SB_WIN_TARGET_MOVE, fake_find_by_wid) == NULL);
+    assert(sb_win_resolve_set_target(&nio, 0u, false, SB_WIN_TARGET_RESIZE, fake_find_by_wid) == NULL);
 
     assert(main_w.retains == 0 && dlg.retains == 0);
+}
+
+static bool run_fake_frame_op(FakeAxApp *app, SbWinTargetMode mode, uint32_t wid,
+                              CGRect dst, const CGRect *disps, size_t disp_count,
+                              FakeAxWin **out_hit) {
+    if (out_hit) *out_hit = NULL;
+    SbWinTargetIo tio = make_target_io(app);
+    const void *target = sb_win_resolve_set_target(
+        &tio, wid, app->has_get_wid, mode, fake_find_by_wid);
+    if (!target) return false;
+    FakeAxWin *w = (FakeAxWin *)(uintptr_t)target;
+    SbWinFrameIo fio = {
+        .ctx = w, .read_frame = fake_frame_read,
+        .set_pos = fake_frame_set_pos, .set_size = fake_frame_set_size,
+    };
+    bool ok = sb_win_apply_frame_mode(&fio, dst, disps, disp_count, false);
+    fake_release(app, target);
+    if (out_hit) *out_hit = w;
+    return ok;
+}
+
+static bool run_fake_fullscreen_op(FakeAxApp *app, uint32_t wid, bool enter, FakeAxWin **out_hit) {
+    if (out_hit) *out_hit = NULL;
+    SbWinTargetIo tio = make_target_io(app);
+    SbWinTargetMode mode = sb_win_target_mode_for_op(enter ? 2uLL : 1uLL);
+    const void *target = sb_win_resolve_set_target(
+        &tio, wid, app->has_get_wid, mode, fake_find_by_wid);
+    if (!target) return false;
+    FakeAxWin *w = (FakeAxWin *)(uintptr_t)target;
+    w->fs_writes++;
+    w->fullscreen = enter;
+    fake_release(app, target);
+    if (out_hit) *out_hit = w;
+    return true;
+}
+
+static void test_scan_and_op_mode_mapping(void) {
+    assert(sb_win_target_mode_for_scan(0u) == SB_WIN_TARGET_STANDARD);
+    assert(sb_win_target_mode_for_scan(1u) == SB_WIN_TARGET_STANDARD); // pairs
+    assert(sb_win_target_mode_for_scan(2u) == SB_WIN_TARGET_STANDARD); // saved layouts
+    assert(sb_win_target_mode_for_scan(SB_WM_REQ_MOVE_TARGET) == SB_WIN_TARGET_MOVE);
+    assert(sb_win_target_mode_for_scan(SB_WM_REQ_RESIZE_TARGET) == SB_WIN_TARGET_RESIZE);
+    assert(sb_win_target_mode_for_scan(SB_WM_REQ_FS_TARGET) == SB_WIN_TARGET_FULLSCREEN);
+
+    assert(sb_win_target_mode_for_op(0uLL) == SB_WIN_TARGET_RESIZE);
+    assert(sb_win_target_mode_for_op(1uLL) == SB_WIN_TARGET_FULLSCREEN);
+    assert(sb_win_target_mode_for_op(2uLL) == SB_WIN_TARGET_FULLSCREEN);
+    assert(sb_win_target_mode_for_op(3uLL) == SB_WIN_TARGET_FULLSCREEN);
+    assert(sb_win_target_mode_for_op(4uLL) == SB_WIN_TARGET_STANDARD);
+    assert(sb_win_target_mode_for_op(5uLL) == SB_WIN_TARGET_MOVE);
+}
+
+static void test_all_modes_dialog_matrix(void) {
+    const char *subroles[2] = { "AXDialog", "AXSystemDialog" };
+    // 16 cases: 2 subroles x 4 states (fixed, resizable, immovable, attached) x main present/absent.
+    int move_dlg = 0, move_none = 0, res_dlg = 0, res_none = 0;
+    int fs_dlg = 0, fs_none = 0, std_main = 0, std_sib = 0;
+
+    for (int sr = 0; sr < 2; sr++) {
+        for (int state = 0; state < 4; state++) {
+            for (int has_main = 0; has_main < 2; has_main++) {
+                FakeAxWin main_w = make_std_win(101u, CGRectMake(60, 80, 900, 600), true);
+                FakeAxWin sib = make_std_win(102u, CGRectMake(70, 90, 800, 500), true);
+                FakeAxWin dlg = make_dialog(202u, CGRectMake(120, 140, 320, 240),
+                                            state != 2, state == 1);
+                dlg.subrole = subroles[sr];
+                if (state == 3) dlg.parent_role = "AXWindow";
+                FakeAxApp app = {
+                    .focused = &dlg, .main_win = has_main ? &main_w : NULL,
+                    .windows = { &sib, &main_w, &dlg }, .window_count = 3u, .has_get_wid = true,
+                };
+                SbWinTargetIo io = make_target_io(&app);
+                uint32_t wid = 0u;
+
+                const void *sm = sb_win_select_target(&io, SB_WIN_TARGET_MOVE, &wid);
+                assert(sm != &main_w && sm != &sib);
+                if (sm == &dlg) { move_dlg++; assert(wid == 202u); fake_release(&app, sm); }
+                else { move_none++; assert(sm == NULL && wid == 0u); }
+
+                const void *sr_sel = sb_win_select_target(&io, SB_WIN_TARGET_RESIZE, &wid);
+                assert(sr_sel != &main_w && sr_sel != &sib);
+                if (sr_sel == &dlg) { res_dlg++; assert(wid == 202u); fake_release(&app, sr_sel); }
+                else { res_none++; assert(sr_sel == NULL && wid == 0u); }
+
+                const void *sf = sb_win_select_target(&io, SB_WIN_TARGET_FULLSCREEN, &wid);
+                assert(sf != &main_w && sf != &sib);
+                if (sf == &dlg) { fs_dlg++; fake_release(&app, sf); }
+                else { fs_none++; assert(sf == NULL && wid == 0u); }
+
+                assert(app.main_queries == 0 && app.windows_queries == 0);
+
+                // Saved-layout / pairing mode stays standard-window-only.
+                const void *ss = sb_win_select_target(&io, SB_WIN_TARGET_STANDARD, &wid);
+                if (ss == &main_w) std_main++;
+                else if (ss == &sib) std_sib++;
+                else assert(false);
+                fake_release(&app, ss);
+
+                assert(main_w.retains == 0 && sib.retains == 0 && dlg.retains == 0);
+            }
+        }
+    }
+    assert(move_dlg == 8 && move_none == 8);
+    assert(res_dlg == 4 && res_none == 12);
+    assert(fs_dlg == 0 && fs_none == 16);
+    assert(std_main == 8 && std_sib == 8);
+
+    // Sheets, drawers, and minimized dialogs block across all three command modes.
+    const SbWinTargetMode cmd_modes[3] = { SB_WIN_TARGET_MOVE, SB_WIN_TARGET_RESIZE, SB_WIN_TARGET_FULLSCREEN };
+    FakeAxWin panels[5] = {
+        make_dialog(301u, CGRectMake(10, 20, 300, 200), true, true),
+        make_dialog(302u, CGRectMake(10, 20, 300, 200), true, true),
+        make_dialog(303u, CGRectMake(10, 20, 300, 200), true, true),
+        make_dialog(304u, CGRectMake(10, 20, 300, 200), true, true),
+        make_dialog(305u, CGRectMake(10, 20, 300, 200), true, true),
+    };
+    panels[0].subrole = "AXSheet";
+    panels[1].role = "AXSheet"; panels[1].subrole = "";
+    panels[2].subrole = "AXDrawer";
+    panels[3].role = "AXDrawer"; panels[3].subrole = "";
+    panels[4].minimized = true; panels[4].fs_settable = true;
+    for (int p = 0; p < 5; p++) {
+        panels[p].fs_settable = true;
+        FakeAxWin main_w = make_std_win(101u, CGRectMake(60, 80, 900, 600), true);
+        FakeAxApp app = {
+            .focused = &panels[p], .main_win = &main_w,
+            .windows = { &main_w, &panels[p] }, .window_count = 2u, .has_get_wid = true,
+        };
+        SbWinTargetIo io = make_target_io(&app);
+        for (int m = 0; m < 3; m++) {
+            uint32_t wid = 99u;
+            assert(sb_win_select_target(&io, cmd_modes[m], &wid) == NULL && wid == 0u);
+        }
+        assert(app.main_queries == 0 && app.windows_queries == 0);
+        assert(panels[p].retains == 0 && main_w.retains == 0);
+    }
+
+    // AXFloatingWindow preserves existing skip-to-main behavior in every command mode.
+    FakeAxWin main_w = make_std_win(101u, CGRectMake(60, 80, 900, 600), true);
+    FakeAxWin floating = make_dialog(306u, CGRectMake(10, 20, 200, 150), true, true);
+    floating.subrole = "AXFloatingWindow";
+    FakeAxApp fapp = {
+        .focused = &floating, .main_win = &main_w,
+        .windows = { &main_w, &floating }, .window_count = 2u, .has_get_wid = true,
+    };
+    SbWinTargetIo fio = make_target_io(&fapp);
+    for (int m = 0; m < 3; m++) {
+        uint32_t wid = 0u;
+        const void *sel = sb_win_select_target(&fio, cmd_modes[m], &wid);
+        assert(sel == &main_w && wid == 101u);
+        fake_release(&fapp, sel);
+    }
+    assert(main_w.retains == 0 && floating.retains == 0);
+}
+
+static void test_move_resize_and_fullscreen_writes(void) {
+    CGRect disps[2] = { CGRectMake(0, 0, 1440, 900), CGRectMake(1440, 0, 1920, 1080) };
+    CGRect main_start = CGRectMake(60, 80, 900, 600);
+    FakeAxWin main_w = make_std_win(101u, main_start, true);
+    FakeAxWin dlg = make_dialog(202u, CGRectMake(200, 140, 320, 240), true, false);
+    FakeAxApp app = {
+        .focused = &dlg, .main_win = &main_w,
+        .windows = { &main_w, &dlg }, .window_count = 2u, .has_get_wid = true,
+    };
+    SbWinTargetIo io = make_target_io(&app);
+    FakeAxWin *hit = NULL;
+
+    // Move Left, Move to Left Edge, and Next Display on a fixed-size dialog write only AXPosition.
+    CGRect moves[3] = { CGRectMake(160, 140, 320, 240), CGRectMake(0, 140, 320, 240), CGRectMake(1440, 140, 320, 240) };
+    for (int i = 0; i < 3; i++) {
+        uint32_t wid = 0u;
+        const void *sel = sb_win_select_target(&io, SB_WIN_TARGET_MOVE, &wid);
+        assert(sel == &dlg && wid == 202u);
+        fake_release(&app, sel);
+        assert(run_fake_frame_op(&app, SB_WIN_TARGET_MOVE, wid, moves[i], disps, 2u, &hit));
+        assert(hit == &dlg && CGRectEqualToRect(dlg.frame, moves[i]));
+    }
+    assert(dlg.pos_writes == 3 && dlg.size_writes == 0);
+
+    // Left Half on the fixed-size dialog leaves both windows untouched.
+    uint32_t wid = 0u;
+    assert(sb_win_select_target(&io, SB_WIN_TARGET_RESIZE, &wid) == NULL);
+    assert(!run_fake_frame_op(&app, SB_WIN_TARGET_RESIZE, 202u,
+                              CGRectMake(0, 25, 720, 805), disps, 2u, &hit));
+    assert(dlg.pos_writes == 3 && dlg.size_writes == 0);
+
+    // Toggle Fullscreen without explicit fs_settable leaves both windows untouched.
+    assert(sb_win_select_target(&io, SB_WIN_TARGET_FULLSCREEN, &wid) == NULL);
+    assert(!run_fake_fullscreen_op(&app, 202u, true, &hit));
+    assert(dlg.fs_writes == 0);
+
+    // Toggle Fullscreen with explicit fs_settable enters and exits on the dialog only.
+    dlg.fs_settable = true;
+    const void *fs_sel = sb_win_select_target(&io, SB_WIN_TARGET_FULLSCREEN, &wid);
+    assert(fs_sel == &dlg && wid == 202u);
+    fake_release(&app, fs_sel);
+    assert(run_fake_fullscreen_op(&app, wid, true, &hit) && hit == &dlg && dlg.fullscreen);
+    // While fullscreen, MOVE and RESIZE block, while FULLSCREEN can still exit.
+    assert(sb_win_select_target(&io, SB_WIN_TARGET_MOVE, &wid) == NULL);
+    assert(sb_win_select_target(&io, SB_WIN_TARGET_RESIZE, &wid) == NULL);
+    fs_sel = sb_win_select_target(&io, SB_WIN_TARGET_FULLSCREEN, &wid);
+    assert(fs_sel == &dlg && wid == 202u);
+    fake_release(&app, fs_sel);
+    assert(run_fake_fullscreen_op(&app, wid, false, &hit) && hit == &dlg && !dlg.fullscreen);
+    assert(dlg.fs_writes == 2);
+
+    // Left Half on a resizable movable dialog resizes only the dialog.
+    dlg.size_settable = true;
+    CGRect left_half = CGRectMake(0, 25, 720, 805);
+    const void *r_sel = sb_win_select_target(&io, SB_WIN_TARGET_RESIZE, &wid);
+    assert(r_sel == &dlg && wid == 202u);
+    fake_release(&app, r_sel);
+    assert(run_fake_frame_op(&app, SB_WIN_TARGET_RESIZE, wid, left_half, disps, 2u, &hit));
+    assert(hit == &dlg && CGRectEqualToRect(dlg.frame, left_half) && dlg.size_writes > 0);
+
+    assert(CGRectEqualToRect(main_w.frame, main_start));
+    assert(main_w.pos_writes == 0 && main_w.size_writes == 0 && main_w.fs_writes == 0);
+    assert(main_w.retains == 0 && dlg.retains == 0);
+}
+
+static void test_focus_change_between_read_and_apply(void) {
+    CGRect disp = CGRectMake(0, 0, 1440, 900);
+    CGRect main_start = CGRectMake(60, 80, 900, 600);
+    CGRect sib_start = CGRectMake(90, 100, 800, 500);
+    const SbWinTargetMode modes[3] = { SB_WIN_TARGET_MOVE, SB_WIN_TARGET_RESIZE, SB_WIN_TARGET_FULLSCREEN };
+
+    for (int m = 0; m < 3; m++) {
+        SbWinTargetMode mode = modes[m];
+        FakeAxWin main_w = make_std_win(101u, main_start, true);
+        FakeAxWin sib = make_std_win(102u, sib_start, true);
+        FakeAxWin dlg = make_dialog(202u, CGRectMake(200, 140, 320, 240), true, true);
+        dlg.fs_settable = true;
+        FakeAxWin other_dlg = make_dialog(203u, CGRectMake(300, 200, 320, 240), true, true);
+        other_dlg.fs_settable = true;
+        FakeAxApp app = {
+            .focused = &dlg, .main_win = &main_w,
+            .windows = { &sib, &main_w, &dlg, &other_dlg }, .window_count = 4u,
+            .has_get_wid = true,
+        };
+        SbWinTargetIo io = make_target_io(&app);
+        uint32_t wid = 0u;
+        const void *sel = sb_win_select_target(&io, mode, &wid);
+        assert(sel == &dlg && wid == 202u);
+        fake_release(&app, sel);
+
+        // 1. Focus moves to main_w while dlg is still open: apply hits dlg, never main_w or sib.
+        app.focused = &main_w;
+        FakeAxWin *hit = NULL;
+        if (mode == SB_WIN_TARGET_FULLSCREEN) {
+            assert(run_fake_fullscreen_op(&app, wid, true, &hit) && hit == &dlg);
+            dlg.fullscreen = false;
+        } else {
+            CGRect dst = (mode == SB_WIN_TARGET_MOVE)
+                ? CGRectMake(160, 140, 320, 240)
+                : CGRectMake(0, 25, 720, 805);
+            assert(run_fake_frame_op(&app, mode, wid, dst, &disp, 1u, &hit) && hit == &dlg);
+        }
+
+        // 2. Focus moves to another dialog while dlg is still open: still hits dlg only.
+        app.focused = &other_dlg;
+        if (mode == SB_WIN_TARGET_FULLSCREEN) {
+            assert(run_fake_fullscreen_op(&app, wid, true, &hit) && hit == &dlg);
+            dlg.fullscreen = false;
+        } else {
+            assert(run_fake_frame_op(&app, mode, wid, CGRectMake(120, 140, 320, 240), &disp, 1u, &hit));
+            assert(hit == &dlg);
+        }
+
+        // 3. dlg becomes ineligible between read and apply: abort with zero writes.
+        app.focused = &dlg;
+        int prev_pos = dlg.pos_writes, prev_sz = dlg.size_writes, prev_fs = dlg.fs_writes;
+        if (mode == SB_WIN_TARGET_MOVE) dlg.pos_settable = false;
+        else if (mode == SB_WIN_TARGET_RESIZE) dlg.size_settable = false;
+        else dlg.fs_settable = false;
+        if (mode == SB_WIN_TARGET_FULLSCREEN) {
+            assert(!run_fake_fullscreen_op(&app, wid, true, &hit));
+        } else {
+            assert(!run_fake_frame_op(&app, mode, wid, CGRectMake(0, 25, 720, 805), &disp, 1u, &hit));
+        }
+        assert(dlg.pos_writes == prev_pos && dlg.size_writes == prev_sz && dlg.fs_writes == prev_fs);
+
+        // 4. dlg closes and focus moves to main_w: abort with zero writes (no fallback to first_std).
+        app.focused = &main_w;
+        app.windows[2] = &other_dlg;
+        app.window_count = 3u;
+        if (mode == SB_WIN_TARGET_FULLSCREEN) {
+            assert(!run_fake_fullscreen_op(&app, wid, true, &hit));
+        } else {
+            assert(!run_fake_frame_op(&app, mode, wid, CGRectMake(0, 25, 720, 805), &disp, 1u, &hit));
+        }
+
+        assert(main_w.pos_writes == 0 && main_w.size_writes == 0 && main_w.fs_writes == 0);
+        assert(sib.pos_writes == 0 && sib.size_writes == 0 && sib.fs_writes == 0);
+        assert(other_dlg.pos_writes == 0 && other_dlg.size_writes == 0 && other_dlg.fs_writes == 0);
+        assert(CGRectEqualToRect(main_w.frame, main_start));
+        assert(CGRectEqualToRect(sib.frame, sib_start));
+        assert(main_w.retains == 0 && sib.retains == 0 && dlg.retains == 0 && other_dlg.retains == 0);
+    }
 }
 
 int main(void) {
@@ -461,6 +775,10 @@ int main(void) {
     test_center_fixed_size_standard_window();
     test_standard_mode_keeps_strict_rule();
     test_resolve_set_target_race_and_no_wid();
+    test_scan_and_op_mode_mapping();
+    test_all_modes_dialog_matrix();
+    test_move_resize_and_fullscreen_writes();
+    test_focus_change_between_read_and_apply();
     printf("windows_mac_center_test: PASSED\n");
     return 0;
 }

@@ -623,7 +623,7 @@ uint64_t switchblade_mac_window_metrics_read(uint64_t host, uint64_t scan, uint8
     if (!switchblade_desktop_live_host(host) || !d || !buf || cap == 0) return 0uLL;
     uint32_t req_flags = (uint32_t)(scan & (SB_WM_REQ_WIN | SB_WM_REQ_WFRAME));
     bool want_win = (req_flags & SB_WM_REQ_WIN) != 0u;
-    bool center_target = (scan & SB_WM_REQ_CENTER_TARGET) != 0u;
+    SbWinTargetMode target_mode = sb_win_target_mode_for_scan(scan);
     @autoreleasepool {
         NSMutableString *resp = [NSMutableString stringWithCapacity:(req_flags != 0u) ? 4096u : 1024u];
         [resp appendString:@"WINFRAME_V1\n"];
@@ -647,7 +647,7 @@ uint64_t switchblade_mac_window_metrics_read(uint64_t host, uint64_t scan, uint8
                     @autoreleasepool {
                         NSMutableString *out = [NSMutableString stringWithCapacity:(req_flags != 0u) ? 4096u : 512u];
                         SbWinTargetHint target_hint = {0};
-                        wins_append_target_frame(out, target_pid, want_win, center_target, &target_hint);
+                        wins_append_target_frame(out, target_pid, want_win, target_mode, &target_hint);
                         if (req_flags == SB_WM_REQ_WFRAME) {
                             wins_append_layout_frames(out);
                         } else if (req_flags != 0u) {
@@ -706,12 +706,12 @@ uint64_t switchblade_mac_window_set_frame(uint64_t host, uint64_t wid, uint64_t 
             NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
             if (!app || app.terminated) return;
 
-            SbWinTargetMode mode = (op == 5uLL) ? SB_WIN_TARGET_CENTER : SB_WIN_TARGET_STANDARD;
+            SbWinTargetMode mode = sb_win_target_mode_for_op(op);
             AXUIElementRef win = wins_resolve_set_frame_ax_window(pid, wid32, mode);
             if (!win) return;
             AXUIElementSetMessagingTimeout(win, 0.15f);
             if (op == 0uLL || op == 5uLL) {
-                if (op == 0uLL || wins_is_standard_ax_window(win)) {
+                if (wins_is_standard_ax_window(win)) {
                     if (wins_ax_is_bool_true(win, kAXFullScreenAttribute)) (void)AXUIElementSetAttributeValue(win, kAXFullScreenAttribute, kCFBooleanFalse);
                     if (wins_ax_is_bool_true(win, kAXMinimizedAttribute)) (void)AXUIElementSetAttributeValue(win, kAXMinimizedAttribute, kCFBooleanFalse);
                 }

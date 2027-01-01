@@ -7,7 +7,6 @@
 
 #define SB_WM_REQ_WIN              1u
 #define SB_WM_REQ_WFRAME           2u
-#define SB_WM_REQ_CENTER_TARGET    4u
 
 #define SB_WFRAME_FLAG_MINIMIZED   1u
 #define SB_WFRAME_FLAG_FULLSCREEN  2u
@@ -339,9 +338,8 @@ static inline void wins_append_window_frames(NSMutableString *out, uint32_t req_
 }
 
 static inline void wins_append_target_frame(NSMutableString *out, pid_t target_pid, bool want_win,
-                                            bool center_target, SbWinTargetHint *hint) {
+                                            SbWinTargetMode mode, SbWinTargetHint *hint) {
     uint32_t wid = 0u;
-    SbWinTargetMode mode = center_target ? SB_WIN_TARGET_CENTER : SB_WIN_TARGET_STANDARD;
     AXUIElementRef win = (target_pid > 0) ? wins_copy_focused_ax_window_mode(target_pid, mode, &wid) : NULL;
     if (!win) return;
     AXUIElementSetMessagingTimeout(win, 0.15f);
@@ -353,7 +351,7 @@ static inline void wins_append_target_frame(NSMutableString *out, pid_t target_p
         bool is_fs = want_win ? ((caps & 4u) != 0u) : wins_ax_is_bool_true(win, kAXFullScreenAttribute);
         bool is_min = want_win ? ((caps & 2u) != 0u) : wins_ax_is_bool_true(win, kAXMinimizedAttribute);
         NSString *app_name = wins_clean_field(app ? (app.localizedName ?: @"") : @"", 128);
-        if (center_target) {
+        if (mode != SB_WIN_TARGET_STANDARD) {
             bool is_res = want_win ? ((caps & 64u) != 0u) : wins_ax_is_settable(win, kAXSizeAttribute);
             [out appendFormat:@"TARGET\t%d\t%u\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%d\t%@\t%d\n",
                 (int)target_pid, wid, (double)pt.x, (double)pt.y, (double)sz.width, (double)sz.height,

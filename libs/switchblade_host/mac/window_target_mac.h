@@ -1,6 +1,7 @@
 // macOS AX target-window selection helpers (libs/switchblade_host/mac/window_target_mac.h).
 // Pure classification and selection logic is separated from AXUIElement callbacks so tests can
-// verify Center dialog targeting and non-Center standard-window rules without touching real windows.
+// verify dialog targeting across all window commands and standard-window rules without touching
+// real windows.
 #pragma once
 
 #include <stdbool.h>
@@ -8,13 +9,40 @@
 #include <stdint.h>
 #include <string.h>
 
+// Optional window_metrics_read scan bits for macOS command target selection.
+// Keep in sync with WINDOW_SCAN_* in src/host/host_windows.blood.
+#define SB_WM_REQ_MOVE_TARGET   4u
+#define SB_WM_REQ_RESIZE_TARGET 8u
+#define SB_WM_REQ_FS_TARGET     16u
+
 typedef enum {
-    // Tiling, resizing, and saved layouts: AXStandardWindow (or empty subrole) only.
-    SB_WIN_TARGET_STANDARD = 0,
-    // Center: prefer a focused, independently movable dialog; never fall through past an attached
-    // or immovable focused panel to the window behind it.
-    SB_WIN_TARGET_CENTER   = 1,
+    // Saved layouts and pairing: AXStandardWindow (or empty subrole) only.
+    SB_WIN_TARGET_STANDARD   = 0,
+    // Pure moves (Center, nudges, edge moves, display moves) and Restore: accept a focused,
+    // independently movable dialog; never fall through past an attached or ineligible panel.
+    SB_WIN_TARGET_MOVE       = 1,
+    // Tiling and resizing: same as MOVE, plus requires a writable AXSize on focused dialogs.
+    SB_WIN_TARGET_RESIZE     = 2,
+    // Toggle Fullscreen: accept a focused, independent, non-minimized dialog only when
+    // AXFullScreen is explicitly settable (including when already fullscreen so it can exit).
+    SB_WIN_TARGET_FULLSCREEN = 3,
 } SbWinTargetMode;
+
+static inline SbWinTargetMode sb_win_target_mode_for_scan(uint64_t scan) {
+    if ((scan & SB_WM_REQ_FS_TARGET) != 0u) return SB_WIN_TARGET_FULLSCREEN;
+    if ((scan & SB_WM_REQ_RESIZE_TARGET) != 0u) return SB_WIN_TARGET_RESIZE;
+    if ((scan & SB_WM_REQ_MOVE_TARGET) != 0u) return SB_WIN_TARGET_MOVE;
+    return SB_WIN_TARGET_STANDARD;
+}
+
+// Maps switchblade_mac_window_set_frame op codes (excluding strict layout op 4) to the target
+// selection rule used when resolving the AX element to mutate.
+static inline SbWinTargetMode sb_win_target_mode_for_op(uint64_t op) {
+    if (op == 5uLL) return SB_WIN_TARGET_MOVE;
+    if (op == 1uLL || op == 2uLL || op == 3uLL) return SB_WIN_TARGET_FULLSCREEN;
+    if (op == 0uLL) return SB_WIN_TARGET_RESIZE;
+    return SB_WIN_TARGET_STANDARD;
+}
 
 typedef enum {
     SB_WIN_FOCUSED_SKIP   = 0, // Not a candidate; may fall back to main / first standard window.
@@ -23,12 +51,14 @@ typedef enum {
 } SbWinFocusedDecision;
 
 typedef struct {
-    const char *role;         // kAXRoleAttribute (NULL or "" when absent)
-    const char *subrole;      // kAXSubroleAttribute (NULL or "" when absent)
-    const char *parent_role;  // kAXRoleAttribute of kAXParentAttribute (NULL or "" when absent)
-    bool        minimized;    // kAXMinimizedAttribute == true
-    bool        fullscreen;   // kAXFullScreenAttribute == true
-    bool        pos_settable; // AXUIElementIsAttributeSettable(kAXPositionAttribute) == true
+    const char *role;          // kAXRoleAttribute (NULL or "" when absent)
+    const char *subrole;       // kAXSubroleAttribute (NULL or "" when absent)
+    const char *parent_role;   // kAXRoleAttribute of kAXParentAttribute (NULL or "" when absent)
+    bool        minimized;     // kAXMinimizedAttribute == true
+    bool        fullscreen;    // kAXFullScreenAttribute == true
+    bool        pos_settable;  // AXUIElementIsAttributeSettable(kAXPositionAttribute) == true
+    bool        size_settable; // AXUIElementIsAttributeSettable(kAXSizeAttribute) == true
+    bool        fs_settable;   // AXUIElementIsAttributeSettable(kAXFullScreenAttribute) == true
 } SbWinTargetAttrs;
 
 // True when role/subrole identify a real standard window (AXWindow with empty or AXStandardWindow
@@ -56,16 +86,19 @@ static inline SbWinFocusedDecision sb_win_classify_focused(const SbWinTargetAttr
                                                            SbWinTargetMode mode) {
     if (!a) return SB_WIN_FOCUSED_SKIP;
     if (sb_win_role_is_standard(a->role, a->subrole)) return SB_WIN_FOCUSED_SELECT;
-    if (mode != SB_WIN_TARGET_CENTER) return SB_WIN_FOCUSED_SKIP;
+    if (mode == SB_WIN_TARGET_STANDARD) return SB_WIN_FOCUSED_SKIP;
     if (sb_win_role_is_attached_panel(a->role, a->subrole)) return SB_WIN_FOCUSED_BLOCK;
     if (sb_win_role_is_dialog(a->role, a->subrole)) {
         // An independent top-level dialog belongs directly to AXApplication (or has no parent).
-        // A dialog parented to an AXWindow (or sheet/drawer) is attached and must not be moved.
+        // A dialog parented to an AXWindow (or sheet/drawer) is attached and must block fallback.
         bool attached = a->parent_role && a->parent_role[0] != '\0'
             && strcmp(a->parent_role, "AXApplication") != 0;
-        if (attached || a->minimized || a->fullscreen || !a->pos_settable) {
-            return SB_WIN_FOCUSED_BLOCK;
+        if (attached || a->minimized) return SB_WIN_FOCUSED_BLOCK;
+        if (mode == SB_WIN_TARGET_FULLSCREEN) {
+            return a->fs_settable ? SB_WIN_FOCUSED_SELECT : SB_WIN_FOCUSED_BLOCK;
         }
+        if (a->fullscreen || !a->pos_settable) return SB_WIN_FOCUSED_BLOCK;
+        if (mode == SB_WIN_TARGET_RESIZE && !a->size_settable) return SB_WIN_FOCUSED_BLOCK;
         return SB_WIN_FOCUSED_SELECT;
     }
     return SB_WIN_FOCUSED_SKIP;
@@ -101,7 +134,7 @@ static inline const void *sb_win_select_target(const SbWinTargetIo *io, SbWinTar
     const void *focused = io->copy_focused ? io->copy_focused(io->ctx) : NULL;
     if (focused) {
         SbWinTargetAttrs attrs = {0};
-        bool ok = io->read_attrs(io->ctx, focused, mode == SB_WIN_TARGET_CENTER, &attrs);
+        bool ok = io->read_attrs(io->ctx, focused, mode != SB_WIN_TARGET_STANDARD, &attrs);
         SbWinFocusedDecision dec = ok ? sb_win_classify_focused(&attrs, mode) : SB_WIN_FOCUSED_SKIP;
         if (dec == SB_WIN_FOCUSED_SELECT) {
             sb_win_target_fill_wid(io, focused, out_wid);
@@ -130,12 +163,23 @@ static inline const void *sb_win_select_target(const SbWinTargetIo *io, SbWinTar
     return NULL;
 }
 
-// Resolves the retained AX window to mutate when applying a frame update. For Center, a real
-// CGWindowID is matched strictly so a dismissed dialog never falls back to the main window behind
-// it, and wid32 == 0 re-checks the focused window with Center's dialog/block rules.
+static inline bool sb_win_target_eligible(const SbWinTargetIo *io, const void *el,
+                                          SbWinTargetMode mode) {
+    if (mode == SB_WIN_TARGET_STANDARD || !io || !io->read_attrs) return true;
+    SbWinTargetAttrs attrs = {0};
+    if (!io->read_attrs(io->ctx, el, true, &attrs)) return false;
+    return sb_win_classify_focused(&attrs, mode) == SB_WIN_FOCUSED_SELECT;
+}
+
+// Resolves the retained AX window to mutate when applying a frame or fullscreen update. For all
+// command modes (other than SB_WIN_TARGET_STANDARD), a real CGWindowID is matched strictly so a
+// dismissed target never falls back to the main window behind it, the matched element is re-checked
+// against mode in case a dialog changed state between read and apply, and wid32 == 0 re-checks the
+// focused window with mode's dialog/block rules.
 static inline const void *sb_win_resolve_set_target(
     const SbWinTargetIo *io, uint32_t wid32, bool has_get_wid, SbWinTargetMode mode,
     const void *(*find_by_wid)(void *ctx, uint32_t wid32, bool exact)) {
+    bool dialog_aware = (mode != SB_WIN_TARGET_STANDARD);
     bool real_wid = (wid32 > 0u && wid32 < 0x80000000u && has_get_wid);
     if (io && io->copy_focused) {
         const void *focused = io->copy_focused(io->ctx);
@@ -143,11 +187,13 @@ static inline const void *sb_win_resolve_set_target(
             if (real_wid) {
                 uint32_t cwid = 0u;
                 if (io->get_wid && io->get_wid(io->ctx, focused, &cwid) && cwid == wid32) {
-                    return focused;
+                    if (sb_win_target_eligible(io, focused, mode)) return focused;
+                    sb_win_target_release(io, focused);
+                    return NULL;
                 }
             } else if (wid32 == 0u && io->read_attrs) {
                 SbWinTargetAttrs attrs = {0};
-                bool ok = io->read_attrs(io->ctx, focused, mode == SB_WIN_TARGET_CENTER, &attrs);
+                bool ok = io->read_attrs(io->ctx, focused, dialog_aware, &attrs);
                 SbWinFocusedDecision dec = ok
                     ? sb_win_classify_focused(&attrs, mode)
                     : SB_WIN_FOCUSED_SKIP;
@@ -161,8 +207,13 @@ static inline const void *sb_win_resolve_set_target(
         }
     }
     if (!find_by_wid) return NULL;
-    bool exact = (mode == SB_WIN_TARGET_CENTER && real_wid);
-    return find_by_wid(io ? io->ctx : NULL, wid32, exact);
+    bool exact = (dialog_aware && real_wid);
+    const void *found = find_by_wid(io ? io->ctx : NULL, wid32, exact);
+    if (found && !sb_win_target_eligible(io, found, mode)) {
+        sb_win_target_release(io, found);
+        return NULL;
+    }
+    return found;
 }
 
 #ifdef SB_WIN_TARGET_MAC_IMPL
@@ -259,6 +310,8 @@ static inline bool sb_win_mac_target_read_attrs(void *ctx, const void *el,
         out->minimized = wins_ax_is_bool_true(w, kAXMinimizedAttribute);
         out->fullscreen = wins_ax_is_bool_true(w, kAXFullScreenAttribute);
         out->pos_settable = wins_ax_is_settable(w, kAXPositionAttribute);
+        out->size_settable = wins_ax_is_settable(w, kAXSizeAttribute);
+        out->fs_settable = wins_ax_is_settable(w, kAXFullScreenAttribute);
     }
     return true;
 }
