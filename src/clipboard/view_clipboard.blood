@@ -179,9 +179,22 @@ priv fn clip_query_empty_state(query: str) -> EmptyState {
 }
 
 /// The Clipboard split-pane preview card rect: leaves room below image thumbnails for Vision OCR text.
+@budget(max_heap_allocs: 0)
 priv fn clip_preview_card_rect(is_image: bool) -> ui.Rect {
     let h: f32 = if is_image { 192.0 } else { 216.0 }
     ui.Rect { x: SPLIT_DETAIL_X, y: CLIP_LIST_TOP, w: SPLIT_DETAIL_W, h }
+}
+
+/// Thumbnail request matching the Clipboard list row miniature emitted by `vm_emit_clip_list_row`.
+@budget(max_heap_allocs: 0)
+priv fn clip_row_thumb_req() -> ThumbReq {
+    thumb_req_for_pt(ICON_IMAGE_FILE, row_icon_rect(0.0), RADIUS_ICON)
+}
+
+/// Thumbnail request matching the selected Clipboard preview emitted by `vm_emit_clip_preview_pane`.
+@budget(max_heap_allocs: 0)
+priv fn clip_preview_thumb_req() -> ThumbReq {
+    thumb_req_for_pt(ICON_IMAGE_FILE, clip_preview_card_rect(true), RADIUS_INNER)
 }
 
 priv fn vm_emit_syntax_line(
