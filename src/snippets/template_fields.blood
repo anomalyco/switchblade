@@ -43,7 +43,7 @@ pub enum ScriptReply {
 /// What submitting the template form will execute.
 pub enum TemplateTarget {
     None,
-    Snippet { usage_key: str, name: str, symbol: str, keyword: str, content: str, copy_only: bool },
+    Snippet { usage_key: str, name: str, symbol: str, keyword: str, content: str, copy_only: bool, learn_query: str },
     Quicklink { ql: Quicklink, query: str, copy_only: bool },
     Script { sc: ScriptCmd, stdin_text: str, mode: ScriptMode, reply: ScriptReply },
 }
@@ -281,7 +281,7 @@ priv fn tpl_open_spec(mut form: TemplateFormState, move target: TemplateTarget, 
 }
 
 /// Open the form for `spec` targeting snippet `s`.
-pub fn TemplateFormState.open_snippet(mut form: TemplateFormState, s: Snippet, copy_only: bool, move spec: TemplateSpec) {
+pub fn TemplateFormState.open_snippet(mut form: TemplateFormState, s: Snippet, copy_only: bool, learn_query: str, move spec: TemplateSpec) {
     let target = TemplateTarget.Snippet {
         usage_key: snippet_key(s),
         name: s.name.clone(),
@@ -289,6 +289,7 @@ pub fn TemplateFormState.open_snippet(mut form: TemplateFormState, s: Snippet, c
         keyword: s.keyword.clone(),
         content: s.content.clone(),
         copy_only,
+        learn_query: learn_query.clone(),
     }
     tpl_open_spec(mut form, move target, move spec)
 }

@@ -411,3 +411,100 @@ test "fallback quicklink with a custom Action Label preserves the typed query in
         assert st_n.overlay.tpl_form.target is TemplateTarget.Quicklink { query: "", .. }
     }
 }
+
+test "snippet hotkey with template form records launch without learning visible Root query (#2079)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let prior_key = "app:/System/Applications/Notes.app"
+        let snip_key = "snip:;greet"
+        let body = "Hello {argument name=\"Who\"}"
+
+        let st = tf_launcher(ViewMode.Root)
+        let vs = LauncherViewState.new()
+        let _ = SnippetStore.add(mut st.catalog.snippets, SnippetInput { keyword: ";greet", name: "Greet", symbol: "", content: body.clone() })
+        let now_s = now_epoch_s()
+        UsageStore.record_launch(mut st.catalog.usage, prior_key, "no", now_s)
+        let before_aff = UsageStore.query_affinity_eff(st.catalog.usage, prior_key, "no", now_s)
+        assert before_aff > 0.0
+
+        app_set_query_plain(mut st, "no")
+        OverrideStore.set_hotkey(mut st.overrides, snip_key, 1, MOD_ALT | MOD_SHIFT, "⌥⇧G")
+        let slot = st.overrides.hotkeys.len() - 1
+        app_run_custom_hotkey(mut st, mut vs, host, slot, 100)
+        assert template_form_open(st)
+        tf_type(mut st, mut vs, host, "Pat")
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 200)
+        assert !template_form_open(st)
+        assert UsageStore.has_item(st.catalog.usage, snip_key)
+        assert !UsageStore.has_query_affinity(st.catalog.usage, snip_key, "no", now_s)
+        assert UsageStore.query_affinity_eff(st.catalog.usage, prior_key, "no", now_s) == before_aff
+
+        // Opening the same templated snippet from a typed Root query still learns that query.
+        for copy_only in [false, true] {
+            let st_q = tf_launcher(ViewMode.Root)
+            let vs_q = LauncherViewState.new()
+            let sid = SnippetStore.add(mut st_q.catalog.snippets, SnippetInput { keyword: ";greet", name: "Greet", symbol: "", content: body.clone() })
+            app_set_query_plain(mut st_q, "gr")
+            if copy_only {
+                app_copy_snippet(mut st_q, host, sid, 300)
+            } else {
+                app_paste_snippet(mut st_q, host, sid, 300)
+            }
+            assert template_form_open(st_q)
+            tf_type(mut st_q, mut vs_q, host, "Pat")
+            app_handle_key(mut st_q, mut vs_q, host, KEY_RETURN, 0, 400)
+            assert UsageStore.has_query_affinity(st_q.catalog.usage, snip_key, "gr", now_s)
+        }
+    }
+}
+
+test "clicking a prefilled template field places caret and clears selection (#2080)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let body = "Hey {argument name=\"Person\" default=\"Alex\"}"
+        let r = tpl_field_rect(0)
+
+        // Typing immediately after opening still replaces the preselected default.
+        let st_rep = tf_launcher(ViewMode.Snippets)
+        let vs_rep = LauncherViewState.new()
+        let id_rep = SnippetStore.add(mut st_rep.catalog.snippets, SnippetInput { keyword: ";hey", name: "Hey", symbol: "", content: body.clone() })
+        app_paste_snippet(mut st_rep, host, id_rep, 10)
+        assert template_form_open(st_rep)
+        tf_type(mut st_rep, mut vs_rep, host, "Jo")
+        assert view_tpl_preview_text(st_rep, st_rep.overlay.tpl_form, 0) == "Hey Jo"
+
+        // Clicking past the end collapses selection at the end and appends, matching End.
+        for use_click in [false, true] {
+            let st = tf_launcher(ViewMode.Snippets)
+            let vs = LauncherViewState.new()
+            let id = SnippetStore.add(mut st.catalog.snippets, SnippetInput { keyword: ";hey", name: "Hey", symbol: "", content: body.clone() })
+            app_paste_snippet(mut st, host, id, 10)
+            if use_click {
+                app_handle_mouse_down(mut st, mut vs, host, r.x + r.w - 20.0, r.y + r.h * 0.5, 0, 20)
+            } else {
+                app_handle_key(mut st, mut vs, host, KEY_END, 0, 20)
+            }
+            assert st.overlay.tpl_form.inputs[0].cursor == 4 && st.overlay.tpl_form.inputs[0].anchor == 4
+            tf_type(mut st, mut vs, host, "a")
+            assert view_tpl_preview_text(st, st.overlay.tpl_form, 0) == "Hey Alexa"
+        }
+
+        // Clicking at the text origin collapses selection at byte 0 and prepends.
+        let st_pre = tf_launcher(ViewMode.Snippets)
+        let vs_pre = LauncherViewState.new()
+        let id_pre = SnippetStore.add(mut st_pre.catalog.snippets, SnippetInput { keyword: ";hey", name: "Hey", symbol: "", content: body.clone() })
+        app_paste_snippet(mut st_pre, host, id_pre, 10)
+        app_handle_mouse_down(mut st_pre, mut vs_pre, host, r.x + QL_FORM_PAD_X, r.y + r.h * 0.5, 0, 20)
+        assert st_pre.overlay.tpl_form.inputs[0].cursor == 0 && st_pre.overlay.tpl_form.inputs[0].anchor == 0
+        tf_type(mut st_pre, mut vs_pre, host, "Dr. ")
+        assert view_tpl_preview_text(st_pre, st_pre.overlay.tpl_form, 0) == "Hey Dr. Alex"
+
+        // Masked secret fields also collapse selection to the clicked bullet boundary.
+        st_pre.overlay.tpl_form.fields[0].secret = true
+        st_pre.overlay.tpl_form.inputs[0] = SnipEdField { text: "päss", cursor: 5, anchor: 0 }
+        app_handle_mouse_down(mut st_pre, mut vs_pre, host, r.x + r.w - 20.0, r.y + r.h * 0.5, 0, 30)
+        assert st_pre.overlay.tpl_form.inputs[0].cursor == 5 && st_pre.overlay.tpl_form.inputs[0].anchor == 5
+        app_handle_mouse_down(mut st_pre, mut vs_pre, host, r.x + QL_FORM_PAD_X, r.y + r.h * 0.5, 0, 40)
+        assert st_pre.overlay.tpl_form.inputs[0].cursor == 0 && st_pre.overlay.tpl_form.inputs[0].anchor == 0
+    }
+}

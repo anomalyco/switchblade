@@ -264,7 +264,7 @@ priv fn app_paste_snippet(mut st: LauncherState, host: HostHandle, id: SnippetId
 }
 
 priv fn app_paste_snippet_with_query(mut st: LauncherState, host: HostHandle, id: SnippetId, learn_query: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
-    if app_try_open_snippet_template(mut st, host, id, false) { return () }
+    if app_try_open_snippet_template(mut st, host, id, false, learn_query) { return () }
     if app_expand_snippet(mut st, host, id, learn_query) is .Some((exp, name, clip_truncated)) {
         if exp.text.len() == 0 {
             app_set_toast(mut st, "$name is empty", now_ns)
@@ -276,8 +276,8 @@ priv fn app_paste_snippet_with_query(mut st: LauncherState, host: HostHandle, id
 
 /// Copy snippet `id`, expanded, to the clipboard (a `{cursor}` marker leaves no trace).
 priv fn app_copy_snippet(mut st: LauncherState, host: HostHandle, id: SnippetId, now_ns: u64) needs { AppServices, std.sys.Clock } {
-    if app_try_open_snippet_template(mut st, host, id, true) { return () }
     let q = st.query.clone()
+    if app_try_open_snippet_template(mut st, host, id, true, q) { return () }
     if app_expand_snippet(mut st, host, id, q) is .Some((exp, name, clip_truncated)) {
         if exp.text.len() == 0 {
             app_set_toast(mut st, "$name is empty", now_ns)

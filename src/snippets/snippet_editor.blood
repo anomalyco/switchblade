@@ -327,7 +327,7 @@ pub fn SnippetEditorState.move_line(mut ed: SnippetEditorState, down: bool, mods
         prev
     }
     let pos = target
-    let column = std.text.char_count(ed.content.text[start..cursor])
+    let column = std.text.grapheme_count(ed.content.text[start..cursor])
     for _ in 0..column {
         if pos == ed.content.text.len() || ed.content.text.byte(pos) == '\n' { break () }
         pos = ti_next_char(ed.content.text, pos)

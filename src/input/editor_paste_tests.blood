@@ -94,7 +94,7 @@ test "single-line paste flattens line breaks to spaces instead of truncating at 
             let body = "Note: {argument name=\"Body\"}"
             let spec = tpl_collect_fields(body)
             let snip = snippet_record(SnippetId { raw: 7 }, SnippetInput { keyword: ";note", name: "Note", symbol: "", content: body })
-            TemplateFormState.open_snippet(mut st_tpl.overlay.tpl_form, snip, true, move spec)
+            TemplateFormState.open_snippet(mut st_tpl.overlay.tpl_form, snip, true, "", move spec)
             app_handle_key(mut st_tpl, mut vs_tpl, host, 'v', MOD_CMD, 120)
             assert st_tpl.overlay.tpl_form.inputs[0].text == expected
 
