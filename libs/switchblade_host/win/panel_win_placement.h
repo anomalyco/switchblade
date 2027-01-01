@@ -143,15 +143,23 @@ static void panel_drag_abort(void) {
 
 // Thread-local WH_GETMESSAGE observes VK_ESCAPE as user32 removes it from the queue
 // inside DefWindowProc's modal SC_MOVE loop (WH_MSGFILTER is not reliably invoked for
-// SC_MOVE across Windows builds). Only act on HC_ACTION with PM_REMOVE so peeks do
-// not cancel a drag prematurely, and ignore our own injected Start/Search dismiss Esc.
+// SC_MOVE across Windows builds). Test (wp & PM_REMOVE) != 0 so peeks do not cancel
+// prematurely while combined flags (e.g. PM_REMOVE | PM_NOYIELD) still match.
+// Neutralize our own injected Start/Search dismiss Escape to WM_NULL (matching
+// panel_wndproc) so the modal SC_MOVE loop does not consume it and abort the drag.
 static LRESULT CALLBACK panel_drag_get_msg_hook(int code, WPARAM wp, LPARAM lp) {
-    if (code == HC_ACTION && wp == PM_REMOVE && lp != 0 && g_drag.active) {
-        const MSG *m = (const MSG *)lp;
-        if ((m->message == WM_KEYDOWN || m->message == WM_SYSKEYDOWN) &&
-            m->wParam == VK_ESCAPE &&
-            (ULONG_PTR)GetMessageExtraInfo() != (ULONG_PTR)SB_PANEL_ESC_INJECT_TAG) {
-            panel_drag_cancel();
+    if (code == HC_ACTION && (wp & (WPARAM)PM_REMOVE) != 0u && lp != 0 && g_drag.active) {
+        MSG *m = (MSG *)lp;
+        bool is_key_down = (m->message == WM_KEYDOWN || m->message == WM_SYSKEYDOWN);
+        bool is_key_up = (m->message == WM_KEYUP || m->message == WM_SYSKEYUP);
+        if ((is_key_down || is_key_up) && m->wParam == VK_ESCAPE) {
+            if ((ULONG_PTR)GetMessageExtraInfo() == (ULONG_PTR)SB_PANEL_ESC_INJECT_TAG) {
+                m->message = WM_NULL;
+                m->wParam = 0;
+                m->lParam = 0;
+            } else if (is_key_down) {
+                panel_drag_cancel();
+            }
         }
     }
     return CallNextHookEx(NULL, code, wp, lp);
@@ -498,21 +506,42 @@ static void panel_drag_reanchor_after_dpi(HWND hwnd) {
                          (double)panel_window_scale(hwnd));
 }
 
+// True when `hwnd` is the subclassed panel window currently owned by `g_active_host`.
+// Guards against a detached window whose subclass stayed pinned beneath an outer
+// subclass (g_active_host == 0 or reassigned to a newer host) and against a closing
+// shell (where ui_win_hwnd_for_host returns NULL).
+static bool panel_placement_is_active_hwnd(HWND hwnd) {
+    return g_active_host != 0u && hwnd != NULL && hwnd == g_panel_hwnd &&
+           (HWND)ui_win_hwnd_for_host(g_active_host) == hwnd;
+}
+
 // Handle drag/guide/placement messages before chaining to shell_win.c's WNDPROC.
 // Returns true and sets *out_res when the message is completely handled.
+// Active drag/reposition work is gated on the active host; teardown/cancel messages
+// still clean up any drag belonging to g_panel_hwnd while a shell is closing.
 static bool panel_placement_pre_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                         LRESULT *out_res) {
+    if (!hwnd || hwnd != g_panel_hwnd) return false;
     switch (msg) {
         case WM_ENTERSIZEMOVE:
+            if (!panel_placement_is_active_hwnd(hwnd)) return false;
             panel_drag_on_enter(hwnd);
             return false;
         case WM_MOVING:
+            if (!panel_placement_is_active_hwnd(hwnd)) {
+                panel_drag_abort();
+                return false;
+            }
             if (lp != 0 && panel_drag_on_moving(hwnd, (RECT *)lp)) {
                 if (out_res) *out_res = TRUE;
                 return true;
             }
             return false;
         case WM_EXITSIZEMOVE:
+            if (!panel_placement_is_active_hwnd(hwnd)) {
+                panel_drag_abort();
+                return false;
+            }
             panel_drag_on_exit(hwnd);
             return false;
         case WM_CANCELMODE:
@@ -540,7 +569,7 @@ static bool panel_placement_pre_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 WINDOWPOS *pos = (WINDOWPOS *)lp;
                 if ((pos->flags & SWP_HIDEWINDOW) != 0u) {
                     panel_drag_abort();
-                } else {
+                } else if (panel_placement_is_active_hwnd(hwnd)) {
                     panel_recenter_on_width_change(hwnd, pos);
                 }
             }
@@ -557,16 +586,17 @@ static bool panel_placement_pre_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
 // Handle display/work-area/DPI changes after shell_win.c finishes its own update.
 static void panel_placement_post_wndproc(HWND hwnd, UINT msg, WPARAM wp) {
-    if (!hwnd || !IsWindow(hwnd)) return;
-    if (msg == WM_DISPLAYCHANGE ||
-        (msg == WM_SETTINGCHANGE && wp == SPI_SETWORKAREA) ||
-        msg == WM_DPICHANGED) {
-        if (g_drag.active) {
-            panel_guides_release();
-            if (msg == WM_DPICHANGED) panel_drag_reanchor_after_dpi(hwnd);
-        } else {
-            panel_reclamp_for_display_change(hwnd);
-        }
+    if (msg != WM_DISPLAYCHANGE &&
+        !(msg == WM_SETTINGCHANGE && wp == SPI_SETWORKAREA) &&
+        msg != WM_DPICHANGED) {
+        return;
+    }
+    if (!panel_placement_is_active_hwnd(hwnd) || !IsWindow(hwnd)) return;
+    if (g_drag.active) {
+        panel_guides_release();
+        if (msg == WM_DPICHANGED) panel_drag_reanchor_after_dpi(hwnd);
+    } else {
+        panel_reclamp_for_display_change(hwnd);
     }
 }
 

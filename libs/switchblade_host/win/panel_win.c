@@ -217,7 +217,7 @@ static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         wp == VK_ESCAPE && (ULONG_PTR)GetMessageExtraInfo() == (ULONG_PTR)SB_PANEL_ESC_INJECT_TAG) {
         return 0;
     }
-    if (hwnd == g_panel_hwnd) {
+    if (hwnd == g_panel_hwnd && g_active_host != 0u) {
         LRESULT handled_res = 0;
         if (panel_placement_pre_wndproc(hwnd, msg, wp, lp, &handled_res)) {
             return handled_res;
@@ -236,7 +236,7 @@ static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_prev_wndproc = NULL;
         return res;
     }
-    if (hwnd == g_panel_hwnd) {
+    if (hwnd == g_panel_hwnd && g_active_host != 0u) {
         panel_placement_post_wndproc(hwnd, msg, wp);
     }
     if (msg == WM_SETTINGCHANGE &&

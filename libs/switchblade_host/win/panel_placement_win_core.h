@@ -374,6 +374,7 @@ typedef struct {
     bool       snapped_x;
     uint8_t    snapped_y;        // SbWinSnapY
     bool       has_last_rect;
+    bool       has_proposed_base;
     bool       has_last_mouse;
     SbWinRect  start_frame;      // immutable pre-drag rect (for native Escape revert check)
     SbWinPoint start_mouse;
@@ -389,7 +390,8 @@ typedef struct {
     SbWinRect  last_work;
     double     last_dpi_scale;
     SbWinRect  last_unsnapped_rect;
-    SbWinRect  last_applied_rect;
+    SbWinRect  proposed_base_rect; // last rect returned to user32 (or DPI-reanchored frame)
+    SbWinRect  last_applied_rect;  // last moved WM_MOVING rect (preserved across DPI reanchor)
     SbWinPoint last_mouse;
 } SbWinDragState;
 
@@ -420,6 +422,7 @@ static inline SbWinDragState sb_win_drag_begin(
         .snapped_x = false,
         .snapped_y = (uint8_t)SB_WIN_SNAP_Y_NONE,
         .has_last_rect = false,
+        .has_proposed_base = false,
         .has_last_mouse = true,
         .start_frame = start_frame,
         .start_mouse = start_mouse,
@@ -433,6 +436,7 @@ static inline SbWinDragState sb_win_drag_begin(
         .last_work = { 0 },
         .last_dpi_scale = sc,
         .last_unsnapped_rect = start_frame,
+        .proposed_base_rect = start_frame,
         .last_applied_rect = start_frame,
         .last_mouse = start_mouse,
     };
@@ -440,7 +444,9 @@ static inline SbWinDragState sb_win_drag_begin(
 
 // Re-anchor an active drag after WM_DPICHANGED applies Windows' suggested rect so the
 // next WM_MOVING tracks smoothly from the new physical frame instead of fighting user32's
-// boundary adjustment or oscillating across mixed-DPI monitors. Preserves start_frame.
+// boundary adjustment or oscillating across mixed-DPI monitors. Preserves start_frame
+// and last_applied_rect so a native Escape revert crossing a DPI seam (which fires
+// WM_DPICHANGED with new_frame == start_frame before WM_EXITSIZEMOVE) is still detected.
 static inline void sb_win_drag_reanchor(
     SbWinDragState *st, SbWinRect new_frame,
     SbWinPoint mouse, bool has_mouse, double new_dpi_scale
@@ -470,14 +476,11 @@ static inline void sb_win_drag_reanchor(
     st->last_monitor = (SbWinRect){ 0 };
     st->last_work = (SbWinRect){ 0 };
     st->last_dpi_scale = sc;
+    // Reset only the non-pointer (keyboard SC_MOVE) delta base; keep last_applied_rect
+    // and has_last_rect reflecting the last moved WM_MOVING step for revert detection.
     st->last_unsnapped_rect = new_frame;
-    if (st->moved) {
-        st->last_applied_rect = new_frame;
-        st->has_last_rect = true;
-    } else {
-        st->last_applied_rect = new_frame;
-        st->has_last_rect = false;
-    }
+    st->proposed_base_rect = new_frame;
+    st->has_proposed_base = true;
 }
 
 // Compute the unsnapped candidate rect from the live pointer and current anchor.
@@ -532,18 +535,18 @@ static inline size_t sb_win_drag_pick_monitor(
 // user32 bases each arrow-key proposal on the window's previously applied (possibly
 // snapped or deadzone-held) rect, so feeding `proposed` straight back into the snap
 // test would trap steps smaller than the 12 pt release threshold (or 2 pt deadzone).
-// Accumulate the delta against last_applied_rect onto last_unsnapped_rect instead.
+// Accumulate the delta against proposed_base_rect onto last_unsnapped_rect instead.
 static inline SbWinRect sb_win_drag_unsnapped_from_proposed(
     const SbWinDragState *st, SbWinRect proposed
 ) {
-    if (!st || sb_win_rect_empty(proposed) || !st->has_last_rect) return proposed;
+    if (!st || sb_win_rect_empty(proposed) || !st->has_proposed_base) return proposed;
     int32_t pw = proposed.right - proposed.left;
     int32_t ph = proposed.bottom - proposed.top;
-    int32_t aw = st->last_applied_rect.right - st->last_applied_rect.left;
-    int32_t ah = st->last_applied_rect.bottom - st->last_applied_rect.top;
-    if (pw != aw || ph != ah) return proposed;
-    int64_t dx = (int64_t)proposed.left - (int64_t)st->last_applied_rect.left;
-    int64_t dy = (int64_t)proposed.top - (int64_t)st->last_applied_rect.top;
+    int32_t bw = st->proposed_base_rect.right - st->proposed_base_rect.left;
+    int32_t bh = st->proposed_base_rect.bottom - st->proposed_base_rect.top;
+    if (pw != bw || ph != bh) return proposed;
+    int64_t dx = (int64_t)proposed.left - (int64_t)st->proposed_base_rect.left;
+    int64_t dy = (int64_t)proposed.top - (int64_t)st->proposed_base_rect.top;
     int64_t ux = (int64_t)st->last_unsnapped_rect.left + dx;
     int64_t uy = (int64_t)st->last_unsnapped_rect.top + dy;
     if (ux < INT32_MIN || ux > (int64_t)INT32_MAX - pw ||
@@ -580,8 +583,8 @@ static inline SbWinDragResult sb_win_drag_step_rect(
         double dy = (double)(unsnapped.top - st->anchor_frame.top) / st->anchor_dpi_scale;
         if ((dx * dx + dy * dy) < (SB_WIN_DRAG_SNAP_START_PT * SB_WIN_DRAG_SNAP_START_PT)) {
             st->last_unsnapped_rect = unsnapped;
-            st->last_applied_rect = out.rect;
-            st->has_last_rect = true;
+            st->proposed_base_rect = out.rect;
+            st->has_proposed_base = true;
             return out;
         }
         st->moved = true;
@@ -595,6 +598,8 @@ static inline SbWinDragResult sb_win_drag_step_rect(
         st->last_work = (SbWinRect){ 0 };
         out.rect = unsnapped;
         st->last_unsnapped_rect = unsnapped;
+        st->proposed_base_rect = out.rect;
+        st->has_proposed_base = true;
         st->last_applied_rect = out.rect;
         st->has_last_rect = true;
         return out;
@@ -676,6 +681,8 @@ static inline SbWinDragResult sb_win_drag_step_rect(
     }
     out.rect = snapped;
     st->last_unsnapped_rect = unsnapped;
+    st->proposed_base_rect = snapped;
+    st->has_proposed_base = true;
     st->last_applied_rect = snapped;
     st->has_last_rect = true;
     return out;

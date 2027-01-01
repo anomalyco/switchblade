@@ -163,7 +163,7 @@ static void test_mixed_dpi_drag_and_monitor_pick(void) {
     // Re-anchor after WM_DPICHANGED: Windows' suggested rect may offset the window slightly
     // differently than naive proportional grab (e.g. to keep it across the DPI seam).
     // Subsequent moves track exact deltas from the new anchor, clear snap latches, and
-    // preserve the original start_frame for native Escape-revert detection.
+    // preserve the original start_frame and last_applied_rect for native Escape-revert detection.
     SbWinDragState ra = sb_win_drag_begin((SbWinRect){ 585, 200, 1335, 256 }, (SbWinPoint){ 960, 220 }, 1.0);
     r = sb_win_drag_step(&ra, (SbWinPoint){ 965, 220 }, 750, 56, 1.0, m1, w1, 1.0, false);
     assert(r.show_x && ra.snapped_x && ra.moved);
@@ -172,6 +172,7 @@ static void test_mixed_dpi_drag_and_monitor_pick(void) {
     assert(!ra.snapped_x && ra.snapped_y == SB_WIN_SNAP_Y_NONE);
     assert_rect_eq(ra.start_frame, 585, 200, 1335, 256);
     assert_rect_eq(ra.anchor_frame, 2100, 350, 3600, 462);
+    assert_rect_eq(ra.last_applied_rect, 585, 200, 1335, 256);
     // Moving +10, +6 px from (2800, 395) shifts suggested by exact (+10, +6).
     r = sb_win_drag_step(&ra, (SbWinPoint){ 2810, 401 }, 1500, 112, 2.0, m2, w2, 2.0, false);
     assert_rect_eq(r.rect, 2110, 356, 3610, 468);
@@ -180,10 +181,31 @@ static void test_mixed_dpi_drag_and_monitor_pick(void) {
         .panel_visible = true, .is_topmost = true,
         .final_frame = { 585, 200, 1335, 256 },
     }));
-    // Re-anchor without a mouse (keyboard SC_MOVE) updates anchor and resets snap/delta base.
+    // Re-anchor without a mouse (keyboard SC_MOVE) updates anchor and proposed_base_rect
+    // (even when the new frame has the same size as last_applied_rect) while keeping
+    // last_applied_rect intact.
     sb_win_drag_reanchor(&ra, (SbWinRect){ 2200, 360, 3700, 472 }, (SbWinPoint){ 0, 0 }, false, 2.0);
+    assert_rect_eq(ra.last_applied_rect, 2110, 356, 3610, 468);
     SbWinRect kb_after = sb_win_drag_unsnapped_from_proposed(&ra, (SbWinRect){ 2208, 360, 3708, 472 });
     assert_rect_eq(kb_after, 2208, 360, 3708, 472);
+    // Regression: native SC_MOVE Escape revert crossing 200% -> 100% fires WM_DPICHANGED
+    // with new_frame == start_frame before WM_EXITSIZEMOVE; last_applied_rect must stay
+    // at the last moved WM_MOVING rect so the revert is still rejected.
+    sb_win_drag_reanchor(&ra, (SbWinRect){ 585, 200, 1335, 256 }, (SbWinPoint){ 960, 220 }, true, 1.0);
+    assert(ra.has_last_rect);
+    assert_rect_eq(ra.last_applied_rect, 2110, 356, 3610, 468);
+    assert(!sb_win_drag_should_commit(&ra, (SbWinDragEndInput){
+        .panel_visible = true, .is_topmost = true,
+        .final_frame = { 585, 200, 1335, 256 },
+    }));
+    // An actual subsequent WM_MOVING step back to start_frame does update last_applied_rect
+    // and is allowed to commit.
+    r = sb_win_drag_step(&ra, (SbWinPoint){ 960, 220 }, 750, 56, 1.0, m1, w1, 1.0, false);
+    assert_rect_eq(r.rect, 585, 200, 1335, 256);
+    assert(sb_win_drag_should_commit(&ra, (SbWinDragEndInput){
+        .panel_visible = true, .is_topmost = true,
+        .final_frame = { 585, 200, 1335, 256 },
+    }));
 
     // Keyboard SC_MOVE must not get trapped in the 2 pt deadzone or 12 pt snap hysteresis
     // when user32 proposes small steps relative to the last applied (held/snapped) rect.
