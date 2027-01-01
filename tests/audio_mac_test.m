@@ -28,6 +28,9 @@ static _Atomic bool g_has_def_in = true;
 static _Atomic uint32_t g_def_out_id = 71u;
 static _Atomic uint32_t g_def_in_id = 94u;
 static _Atomic int g_vol_pct = 65;
+static _Atomic bool g_per_dev_vol = false;
+static _Atomic int g_vol_71 = 20;
+static _Atomic int g_vol_88 = 90;
 static _Atomic bool g_muted = false;
 static _Atomic bool g_has_mute_ctrl = true;
 static _Atomic bool g_mute_settable = true;
@@ -159,7 +162,10 @@ static OSStatus fake_get_data(
         return noErr;
     }
     if (addr->mSelector == kAudioHardwareServiceDeviceProperty_VirtualMainVolume) {
-        *(Float32 *)out_data = (Float32)atomic_load(&g_vol_pct) / 100.0f;
+        int pct = atomic_load(&g_per_dev_vol)
+            ? atomic_load(obj == 88u ? &g_vol_88 : &g_vol_71)
+            : atomic_load(&g_vol_pct);
+        *(Float32 *)out_data = (Float32)pct / 100.0f;
         *io_size = sizeof(Float32);
         return noErr;
     }
@@ -188,7 +194,12 @@ static OSStatus fake_set_data(
     }
     if (addr->mSelector == kAudioHardwareServiceDeviceProperty_VirtualMainVolume) {
         Float32 v = *(const Float32 *)in_data;
-        atomic_store(&g_vol_pct, (int)lroundf(v * 100.0f));
+        int pct = (int)lroundf(v * 100.0f);
+        if (atomic_load(&g_per_dev_vol)) {
+            atomic_store(obj == 88u ? &g_vol_88 : &g_vol_71, pct);
+        } else {
+            atomic_store(&g_vol_pct, pct);
+        }
         return noErr;
     }
     if (addr->mSelector == kAudioDevicePropertyMute) {
@@ -569,6 +580,37 @@ int main(void) {
         assert([read_snapshot() hasPrefix:@"VOL\t20\t0\t1\n"]);
         assert(real_now_ns() - tb1 < 10uLL * NSEC_PER_MSEC);
         dispatch_semaphore_signal(g_probe_release);
+        drain_audio_queue();
+
+        // 11. Outputs without a mute control remember pre-mute volume per AudioDeviceID (#1814),
+        //     and a device with no saved level starting at 0% still becomes audible on unmute.
+        dispatch_sync(audio_queue(), ^{
+            memset(g_audio_pre_mute, 0, sizeof(g_audio_pre_mute));
+            g_audio_pre_mute_next = 0u;
+        });
+        atomic_store(&g_has_vol_ctrl, true);
+        atomic_store(&g_has_mute_ctrl, false);
+        atomic_store(&g_per_dev_vol, true);
+        atomic_store(&g_vol_71, 0);
+        atomic_store(&g_def_out_id, 71u);
+        assert(switchblade_mac_audio_set_mute(0) == 1);
+        assert(atomic_load(&g_vol_71) == 50);
+
+        atomic_store(&g_vol_71, 20);
+        atomic_store(&g_vol_88, 90);
+        atomic_store(&g_def_out_id, 71u);
+        assert(switchblade_mac_audio_set_mute(1) == 1);
+        assert(atomic_load(&g_vol_71) == 0);
+        atomic_store(&g_def_out_id, 88u);
+        assert(switchblade_mac_audio_set_mute(1) == 1);
+        assert(atomic_load(&g_vol_88) == 0);
+        atomic_store(&g_def_out_id, 71u);
+        assert(switchblade_mac_audio_set_mute(0) == 1);
+        assert(atomic_load(&g_vol_71) == 20);
+        atomic_store(&g_def_out_id, 88u);
+        assert(switchblade_mac_audio_set_mute(0) == 1);
+        assert(atomic_load(&g_vol_88) == 90);
+        atomic_store(&g_per_dev_vol, false);
         drain_audio_queue();
 
         printf("audio_mac_test: OK (blocked-input passive=%.3f ms, blocking=%.3f ms)\n",

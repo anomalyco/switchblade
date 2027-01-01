@@ -105,10 +105,44 @@ typedef struct {
     char uid_hash[AUDIO_UID_HASH_HEX + 1u];
 } AudioSeenDev;
 
+typedef struct {
+    AudioObjectID id;
+    Float32 vol;
+} AudioPreMute;
+
 // Accessed exclusively on audio_queue().
 static AudioSeenDev g_audio_seen[AUDIO_MAX_DEVICES];
 static UInt32 g_audio_seen_count = 0u;
-static Float32 g_audio_pre_mute_vol = 0.5f;
+static AudioPreMute g_audio_pre_mute[AUDIO_MAX_DEVICES];
+static UInt32 g_audio_pre_mute_next = 0u;
+
+static void audio_save_pre_mute(AudioObjectID dev, Float32 vol) {
+    if (dev == kAudioObjectUnknown || vol <= 0.01f) return;
+    for (UInt32 i = 0; i < AUDIO_MAX_DEVICES; i++) {
+        if (g_audio_pre_mute[i].id == dev) {
+            g_audio_pre_mute[i].vol = vol;
+            return;
+        }
+    }
+    for (UInt32 i = 0; i < AUDIO_MAX_DEVICES; i++) {
+        if (g_audio_pre_mute[i].id == kAudioObjectUnknown) {
+            g_audio_pre_mute[i] = (AudioPreMute){ .id = dev, .vol = vol };
+            return;
+        }
+    }
+    UInt32 slot = g_audio_pre_mute_next % AUDIO_MAX_DEVICES;
+    g_audio_pre_mute[slot] = (AudioPreMute){ .id = dev, .vol = vol };
+    g_audio_pre_mute_next = (slot + 1u) % AUDIO_MAX_DEVICES;
+}
+
+static Float32 audio_load_pre_mute(AudioObjectID dev) {
+    for (UInt32 i = 0; i < AUDIO_MAX_DEVICES; i++) {
+        if (g_audio_pre_mute[i].id == dev && g_audio_pre_mute[i].vol > 0.01f) {
+            return g_audio_pre_mute[i].vol;
+        }
+    }
+    return 0.5f;
+}
 
 // Protects the cached snapshot and scheduling flags only; never held across CoreAudio IPC,
 // dispatch_async, or host notifications.
@@ -519,9 +553,9 @@ uint64_t switchblade_mac_audio_set_mute(uint64_t muted) {
         if (audio_set_mute_flag(dev, want_muted)) return 1uLL;
         if (want_muted) {
             Float32 cur = 0.0f;
-            if (audio_get_volume(dev, &cur) && cur > 0.01f) g_audio_pre_mute_vol = cur;
+            if (audio_get_volume(dev, &cur) && cur > 0.01f) audio_save_pre_mute(dev, cur);
             return audio_set_volume_scalar(dev, 0.0f) ? 1uLL : 0uLL;
         }
-        return audio_set_volume_scalar(dev, g_audio_pre_mute_vol > 0.01f ? g_audio_pre_mute_vol : 0.5f) ? 1uLL : 0uLL;
+        return audio_set_volume_scalar(dev, audio_load_pre_mute(dev)) ? 1uLL : 0uLL;
     });
 }

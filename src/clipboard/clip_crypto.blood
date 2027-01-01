@@ -383,26 +383,38 @@ priv fn app_clip_persist_captured_image(st: LauncherState, path: str) -> bool ne
     }
 }
 
-/// Ensure an encrypted clipboard image at `path` is decrypted in the native in-memory blob cache
-/// so `resolve_thumb`, `write_clipboard_image`, and `start_paste_image` never need a plaintext file.
-priv fn app_clip_ensure_image_staged(st: LauncherState, path: str) -> bool needs { Store, KeyStore, crypto.Crypto } {
-    if !st.is_live() || path.len() == 0 { return true }
-    if !clip_encrypt_active(st) { return true }
-    if KeyStore.blob_has(path) { return true }
-    if st.rt.clip_enc_key.len() != CLIP_ENC_KEY_LEN { return false }
+/// Per-frame cap on newly decrypted non-selected clipboard images (64 MiB), leaving headroom
+/// inside the 96 MiB native blob cache for the final item and selected preview (up to 16 MiB each)
+/// so a page of oversized screenshots cannot evict its own newly staged rows before decode queues.
+priv const CLIP_STAGE_FRAME_BYTES: u64 = 64 * 1024 * 1024
+
+/// Stage `path` if needed, returning `.Some(newly_staged_bytes)` (0 when already cached or
+/// unencrypted) or `.None` on failure.
+priv fn app_clip_stage_image_bytes(st: LauncherState, path: str) -> Option<u64> needs { Store, KeyStore, crypto.Crypto } {
+    if !st.is_live() || path.len() == 0 { return .Some(0) }
+    if !clip_encrypt_active(st) { return .Some(0) }
+    if KeyStore.blob_has(path) { return .Some(0) }
+    if st.rt.clip_enc_key.len() != CLIP_ENC_KEY_LEN { return .None }
     let raw = match Store.read_private_bytes(path) {
         BytesRead.Data { bytes } => bytes
-        _ => return false
+        _ => return .None
     }
-    if !clip_has_encrypted_magic(raw.view_of()) { return true }
+    if !clip_has_encrypted_magic(raw.view_of()) { return .Some(0) }
     let name = clip_enc_basename(path)
     let plain = match clip_enc_open(st.rt.clip_enc_key.view_of(), CLIP_ENC_KIND_IMAGE, name, raw.view_of()) {
         .Ok(p) => p
-        .Err(_) => return false
+        .Err(_) => return .None
     }
+    let n = plain.len()
     let ok = KeyStore.blob_put(path, plain.view_of())
     std.crypto.Wipe.wipe_in_place(mut plain)
-    ok
+    if ok { .Some(n) } else { .None }
+}
+
+/// Ensure an encrypted clipboard image at `path` is decrypted in the native in-memory blob cache
+/// so `resolve_thumb`, `write_clipboard_image`, and `start_paste_image` never need a plaintext file.
+priv fn app_clip_ensure_image_staged(st: LauncherState, path: str) -> bool needs { Store, KeyStore, crypto.Crypto } {
+    app_clip_stage_image_bytes(st, path).is_some()
 }
 
 /// Stage decrypted PNGs for currently visible Clipboard rows (and the selected preview / Paste Deck)
@@ -414,11 +426,14 @@ priv fn app_clip_stage_visible_images(st: LauncherState) needs { Store, KeyStore
         if cnt > 0 {
             let lv = clip_list_viewport(cnt)
             let staged: u64 = 0
+            let new_bytes: u64 = 0
             for ri: u64 in lv.first_row(st.scroll_y)..lv.end_row(st.scroll_y) {
-                if staged >= 12 { break }
+                if staged >= 12 || new_bytes >= CLIP_STAGE_FRAME_BYTES { break }
                 let ci = st.input.clip_indices[ri]
                 if ci < st.clipboard.items.len() && (st.clipboard.items[ci].kind is ClipKind.Image) {
-                    let _ = app_clip_ensure_image_staged(st, st.clipboard.items[ci].image_path)
+                    if app_clip_stage_image_bytes(st, st.clipboard.items[ci].image_path) is .Some(n) {
+                        new_bytes = new_bytes + n
+                    }
                     staged = staged + 1
                 }
             }

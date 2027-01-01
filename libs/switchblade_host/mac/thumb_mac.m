@@ -402,12 +402,18 @@ uint64_t switchblade_thumbs_resolve(
         return (uint64_t)slot | ((uint64_t)d.logical_w << 32) | ((uint64_t)d.logical_h << 48);
     }
 
+    bool can_use_blob = (kind != SWITCHBLADE_THUMB_FAVICON && kind != SWITCHBLADE_THUMB_CONTACT);
+    uint64_t blob_seq = can_use_blob ? sb_clip_blob_put_seq((const char *)spec, (size_t)spec_len) : 0uLL;
     pthread_mutex_lock(&tc->mu);
-    if (is_failed_locked(tc, key) || !mark_inflight_locked(tc, key, phash)) {
+    if (is_failed_for_blob_locked(tc, key, blob_seq) || !mark_inflight_locked(tc, key, phash)) {
         pthread_mutex_unlock(&tc->mu);
         return 0;
     }
     pthread_mutex_unlock(&tc->mu);
+    // Snapshot any staged decrypted blob before queuing so a later frame's cache eviction cannot
+    // pull the plaintext bytes out from under the background decoder.
+    NSData *staged_blob = (blob_seq != 0uLL) ? sb_clip_blob_copy_wiping_data(spec, (size_t)spec_len) : nil;
+    if (blob_seq != 0uLL && !staged_blob) blob_seq = 0uLL;
 
     NSData *spec_copy = [NSData dataWithBytes:spec length:(NSUInteger)spec_len];
     if (kind == SWITCHBLADE_THUMB_FAVICON) {
@@ -520,14 +526,15 @@ uint64_t switchblade_thumbs_resolve(
                     if (!wanted) return;
                 }
                 ThumbDims d = { 0 };
+                bool blob_miss = false;
                 uint64_t fsig = thumb_file_sig(kind, (const uint8_t *)spec_copy.bytes, (size_t)spec_copy.length);
-                uint8_t *rgba = decode_thumb_dims(
+                uint8_t *rgba = decode_thumb_dims_ex(
                     kind,
                     (const uint8_t *)spec_copy.bytes,
                     (size_t)spec_copy.length,
-                    pw, ph, rad_key, sc, &d
+                    pw, ph, rad_key, sc, staged_blob, &d, &blob_miss
                 );
-                commit_ready_dims(tc, key, phash, fsig, d, rgba);
+                commit_ready_dims_ex(tc, key, phash, fsig, d, rgba, blob_miss, blob_seq);
             }
         });
     }
