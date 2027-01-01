@@ -17,6 +17,39 @@ static inline bool os_lin_str_ends_with(const char *s, const char *suffix) {
     return sl >= xl && memcmp(s + sl - xl, suffix, xl) == 0;
 }
 
+static inline int os_lin_hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// Decode systemd unit-name \xHH escapes (e.g. \x2d for '-' in Flatpak scope IDs).
+// Returns decoded length excluding NUL, or 0 on overflow, NUL byte, or malformed escape.
+static inline size_t os_lin_unescape_systemd_id(const char *src, size_t len, char *dst, size_t dst_sz) {
+    if (!src || !dst || dst_sz == 0u) return 0u;
+    size_t o = 0u;
+    for (size_t i = 0u; i < len; ) {
+        char ch = src[i];
+        if (ch == '\\') {
+            if (i + 3u >= len || src[i + 1u] != 'x') return 0u;
+            int hi = os_lin_hex_digit(src[i + 2u]);
+            int lo = os_lin_hex_digit(src[i + 3u]);
+            if (hi < 0 || lo < 0) return 0u;
+            unsigned char b = (unsigned char)((hi << 4) | lo);
+            if (b == 0u) return 0u;
+            ch = (char)b;
+            i += 4u;
+        } else {
+            i++;
+        }
+        if (o + 1u >= dst_sz) return 0u;
+        dst[o++] = ch;
+    }
+    dst[o] = '\0';
+    return o;
+}
+
 static inline bool os_lin_is_chromium_bin_name(const char *name) {
     if (!name || !name[0]) return false;
     if (strcasecmp(name, "chrome") == 0 || strcasecmp(name, "msedge") == 0) return true;

@@ -590,6 +590,75 @@ static void test_watch_bfs_xdg_localized_priority(void) {
     rm_rf(base);
 }
 
+// #1769 + #1788 follow-up: explicit included root under a symlinked ancestor is watched and reports
+// new files under the caller's path; revisiting a WATCH_FILE_DIR keeps the shallower depth.
+static void test_watch_symlink_ancestor_and_min_depth(void) {
+    char base[] = "/tmp/sb_watch_sym_XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char home[WL_PATH_CAP], ext[WL_PATH_CAP], ext_work[WL_PATH_CAP];
+    char link_p[WL_PATH_CAP], inc_work[WL_PATH_CAP];
+    char dir_a[WL_PATH_CAP], dir_b[WL_PATH_CAP], dir_c[WL_PATH_CAP];
+    snprintf(home, sizeof(home), "%s/home", base);
+    snprintf(ext, sizeof(ext), "%s/ext", base);
+    snprintf(ext_work, sizeof(ext_work), "%s/ext/Work", base);
+    snprintf(link_p, sizeof(link_p), "%s/home/Dropbox", base);
+    snprintf(inc_work, sizeof(inc_work), "%s/home/Dropbox/Work", base);
+    snprintf(dir_a, sizeof(dir_a), "%s/home/a", base);
+    snprintf(dir_b, sizeof(dir_b), "%s/home/a/b", base);
+    snprintf(dir_c, sizeof(dir_c), "%s/home/a/b/c", base);
+    assert(mkdir(home, 0700) == 0);
+    assert(mkdir(ext, 0700) == 0);
+    assert(mkdir(ext_work, 0700) == 0);
+    assert(symlink(ext, link_p) == 0);
+    assert(mkdir(dir_a, 0700) == 0);
+    assert(mkdir(dir_b, 0700) == 0);
+    assert(mkdir(dir_c, 0700) == 0);
+
+    uint8_t packed[WL_PATH_CAP * 3];
+    size_t off = 0;
+    const char *roots[3] = { home, inc_work, dir_b };
+    for (int i = 0; i < 3; i++) {
+        size_t l = strlen(roots[i]);
+        memcpy(packed + off, roots[i], l + 1u);
+        off += l + 1u;
+    }
+
+    LinuxWatch *w = make_test_watch(home, true);
+    snprintf(w->home, sizeof(w->home), "%s", home);
+    assert(sb_watch_set_roots(w, packed, (uint64_t)off));
+    sb_watch_walk_root(w);
+
+    int iw = find_ent_by_path(w, inc_work);
+    assert(iw >= 0 && w->ents[iw].depth == 0);
+    // dir_b was queued as an explicit root (depth 0) and revisited from home/a (depth 2).
+    int ib = find_ent_by_path(w, dir_b);
+    assert(ib >= 0 && w->ents[ib].depth == 0);
+    int ic = find_ent_by_path(w, dir_c);
+    assert(ic >= 0 && w->ents[ic].depth == 1);
+
+    // Direct watch_add revisit keeps min(e->depth, depth) in both directions.
+    int err = 0;
+    bool added = false;
+    assert(watch_add(w, dir_b, WATCH_FILE_DIR, -1, 4, file_dir_mask(), &err, &added) >= 0);
+    assert(!added && w->ents[ib].depth == 0);
+    assert(watch_add(w, dir_c, WATCH_FILE_DIR, -1, 0, file_dir_mask(), &err, &added) >= 0);
+    assert(!added && w->ents[ic].depth == 0);
+
+    // New file created in the symlink target is reported under the included folder's path.
+    char real_file[WL_PATH_CAP], want_file[WL_PATH_CAP];
+    snprintf(real_file, sizeof(real_file), "%s/fresh.txt", ext_work);
+    snprintf(want_file, sizeof(want_file), "%s/fresh.txt", inc_work);
+    w->pending_len = 0;
+    write_file(real_file, "hello");
+    sb_watch_read_events(w);
+    assert(w->pending_len > 0);
+    w->pending[w->pending_len] = '\0';
+    assert(strstr((const char *)w->pending, want_file) != NULL);
+
+    free_test_watch(w);
+    rm_rf(base);
+}
+
 int main(void) {
     test_wd_map_churn_and_collisions();
     test_inotify_high_wd_file_churn();
@@ -597,6 +666,7 @@ int main(void) {
     test_watch_bfs_priority_budget();
     test_watch_bfs_xdg_localized_priority();
     test_watch_overflow_rewalks();
+    test_watch_symlink_ancestor_and_min_depth();
     printf("watch_linux_test: ok\n");
     return 0;
 }

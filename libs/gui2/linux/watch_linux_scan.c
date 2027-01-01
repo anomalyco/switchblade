@@ -266,7 +266,9 @@ static int watch_add(
             watch_count_adjust(w, e->kind, 1);
         }
         if (kind == e->kind || old_kind == WATCH_APP_ANCESTOR) {
-            e->depth = depth;
+            if (!(old_kind == WATCH_FILE_DIR && kind == WATCH_FILE_DIR && e->depth < depth)) {
+                e->depth = depth;
+            }
             snprintf(e->path, sizeof(e->path), "%s", path);
         }
         if (have_st) { e->dev = st.st_dev; e->ino = st.st_ino; }

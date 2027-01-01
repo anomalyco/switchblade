@@ -285,7 +285,7 @@ priv fn resolve_include_folders(raw_folders: Vec<str>, home: str, platform: Plat
 /// Roots passed to the native multi-root filesystem watcher and live delta router.
 /// CLI `--root` (`custom_roots`) wins unchanged. Keeps every resolved included folder (including
 /// ones under `home`) so watchers and `idx_match_root` measure depth from the included folder and
-/// follow symlinked ancestors on macOS. Returns `[]` when no extra folders remain so the watcher
+/// follow symlinked ancestors. Returns `[]` when no extra folders remain so the watcher
 /// uses its default single-`home` path.
 priv fn effective_watch_roots_with_sys(home: str, custom_roots: Vec<str>, include_folders: Vec<str>, platform: Platform, sys_drive: u8) -> Vec<str> {
     if custom_roots.len() > 0 { return custom_roots.clone() }

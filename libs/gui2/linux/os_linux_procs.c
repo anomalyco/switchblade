@@ -272,10 +272,10 @@ static void read_proc_sandbox_cgroup(const char *proc_root, uint64_t pid, OsLinP
                     const char *dash = end;
                     while (dash > fp && dash[-1] != '-') dash--;
                     if (dash > fp + 1) {
-                        size_t len = (size_t)(dash - 1 - fp);
-                        if (len < sizeof(cur->flatpak_id) && is_valid_id_chars(fp, len, 2)) {
-                            memcpy(cur->flatpak_id, fp, len);
-                            cur->flatpak_id[len] = 0;
+                        char id[sizeof(cur->flatpak_id)];
+                        size_t ulen = os_lin_unescape_systemd_id(fp, (size_t)(dash - 1 - fp), id, sizeof(id));
+                        if (ulen > 0u && is_valid_id_chars(id, ulen, 2)) {
+                            memcpy(cur->flatpak_id, id, ulen + 1u);
                         }
                     }
                 }
@@ -444,7 +444,7 @@ static void read_proc_identity(const char *proc_root, uint64_t pid, OsLinProcNam
     }
     read_proc_comm(proc_root, pid, cur->comm, sizeof(cur->comm));
     read_proc_sandbox_cgroup(proc_root, pid, cur);
-    if (!cur->flatpak_id[0] && (!exe[0] || strncmp(exe, "/app/", 5) == 0 || strcmp(cur->exe_base, "bwrap") == 0)) {
+    if (!cur->flatpak_id[0] && !cur->snap_pkg[0]) {
         read_proc_flatpak_info(proc_root, pid, cur->flatpak_id, sizeof(cur->flatpak_id));
     }
     bool need_wrapper =

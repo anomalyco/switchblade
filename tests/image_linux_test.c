@@ -547,7 +547,7 @@ static void test_wgpu_render(const char *dir) {
     insts[3].tint = (blood_f16x4){ (_Float16)0.5f, (_Float16)0.5f, (_Float16)0.5f, (_Float16)0.5f };
     insts[3].image = id_red;
 
-    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, insts, 4, &rclip, 1, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, insts, 4, &rclip, 1, false) > 0u);
     uint8_t *bgra = (uint8_t *)calloc(128u * 128u * 4u, 1u);
     CHECK(bgra && gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
 
@@ -578,20 +578,20 @@ static void test_wgpu_render(const char *dir) {
     ti.uv = (blood_f32x4){ 0.0f, 0.0f, 1.0f, 1.0f };
     ti.tint = (blood_f16x4){ (_Float16)1.0f, (_Float16)1.0f, (_Float16)1.0f, (_Float16)1.0f };
     ti.image = (uint32_t)(ht & 0xFFFFFFFFu);
-    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
     const uint8_t *p_grn = bgra + (64u * 128u + 64u) * 4u;
     CHECK(p_grn[1] >= 250u && p_grn[0] <= 5u && p_grn[2] <= 5u && p_grn[3] >= 250u);
 
     gui2_linux_gpu_release_hidden(g);
-    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
     CHECK(bgra[(64u * 128u + 64u) * 4u + 3u] == 0u); // freed thumb slot draws nothing
 
     ht = gui2_linux_gpu_resolve_thumb(g, 1u, SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)pg, strlen(pg), 64u * 16u, 64u * 16u, 0u, 2.0f);
     CHECK((ht & 0xFFFFFFFFu) != 0u);
     ti.image = (uint32_t)(ht & 0xFFFFFFFFu);
-    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
     CHECK(bgra[(64u * 128u + 64u) * 4u + 1u] >= 250u);
 

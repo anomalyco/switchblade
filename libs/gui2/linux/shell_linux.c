@@ -426,13 +426,13 @@ uint64_t blood_ui_present_frame(
     const ImageInst *images, uint64_t image_count, const ClipRect *clips, uint64_t clip_count,
     uint64_t flags, uint64_t sidebar_w_milli
 ) {
-    (void)tris; (void)tri_count; (void)sidebar_w_milli;
+    (void)sidebar_w_milli;
     BORROW_SHELL(s, host);
     if (!s || !s->gpu) return 0;
     s->animating = (flags & 1u) != 0u;
     if (!s->headless && !s->visible && (flags & UI_PRESENT_OFFSCREEN) == 0u) return 0;
     uint64_t us = gui2_linux_gpu_render(
-        s->gpu, quads, (uint32_t)quad_count,
+        s->gpu, quads, (uint32_t)quad_count, tris, tri_count,
         icons, (uint32_t)icon_count,
         runs, (uint32_t)run_count,
         text_bytes, text_len,

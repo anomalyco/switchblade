@@ -596,3 +596,15 @@ test "live watcher deltas index new files deep inside included folders under hom
         assert idx.entries.len() == idx.len()
     }
 }
+
+test "Linux effective_watch_roots keeps included folder behind a symlinked ancestor under home" {
+    let roots = effective_watch_roots("/home/demo", [], ["~/Dropbox/Work"], Platform.Linux)
+    assert roots.len() == 2
+    assert roots[0] == "/home/demo"
+    assert roots[1] == "/home/demo/Dropbox/Work"
+
+    let ext = effective_watch_roots("/home/demo", [], ["/mnt/work"], Platform.Linux)
+    assert ext.len() == 2
+    assert ext[0] == "/home/demo"
+    assert ext[1] == "/mnt/work"
+}
