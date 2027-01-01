@@ -391,6 +391,11 @@ pub fn TimersState.start(mut st: TimersState, secs: i64, label: str, now_s: i64)
 /// Pause a running item or resume a paused one; a done item is left alone. Stopwatches bank their
 /// elapsed segment; alarms/reminders keep their wall-clock target (rolling forward by whole days if passed).
 pub fn TimersState.pause_toggle(mut st: TimersState, id: u32, now_s: i64) {
+    TimersState.pause_toggle_in(mut st, id, now_s, .None)
+}
+
+/// Like `pause_toggle`, using a caller-resolved `(ends_s, due_tz_s)` when rolling a passed scheduled item across DST.
+pub fn TimersState.pause_toggle_in(mut st: TimersState, id: u32, now_s: i64, rolled: Option<(i64, i64)>) {
     for i: u64 in 0..st.items.len() {
         if st.items[i].id == id {
             let run: TimerRun = st.items[i].run
@@ -409,8 +414,13 @@ pub fn TimersState.pause_toggle(mut st: TimersState, id: u32, now_s: i64) {
                         st.items[i].started_s = now_s
                     } else if kind.is_scheduled() {
                         if st.items[i].ends_s <= now_s {
-                            let days = (now_s - st.items[i].ends_s) / DT_DAY_S + 1
-                            st.items[i].ends_s = st.items[i].ends_s + days * DT_DAY_S
+                            if rolled is .Some((next_s, next_tz)) {
+                                st.items[i].ends_s = next_s
+                                st.items[i].due_tz_s = .Some(next_tz)
+                            } else {
+                                let days = (now_s - st.items[i].ends_s) / DT_DAY_S + 1
+                                st.items[i].ends_s = st.items[i].ends_s + days * DT_DAY_S
+                            }
                             st.items[i].started_s = now_s
                             st.items[i].total_s = st.items[i].ends_s - now_s
                         }

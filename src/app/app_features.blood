@@ -130,7 +130,7 @@ priv fn app_exec_timer_action(mut st: LauncherState, host: HostHandle, act: RowA
     }
     match act {
         RowActionKind.TimerPause | RowActionKind.TimerResume => {
-            if sel_id > 0 { TimersState.pause_toggle(mut st.live.timers, sel_id, now_s) }
+            if sel_id > 0 { timers_pause_toggle_local(mut st.live.timers, sel_id, now_s, st.rt.tz_offset_s) }
         }
         RowActionKind.TimerAddMinute => if sel_id > 0 && TimersState.add_seconds(mut st.live.timers, sel_id, 60, now_s) {
             app_set_toast(mut st, "+1 minute", now_ns)
@@ -314,7 +314,7 @@ priv fn app_timers_handle_click(mut st: LauncherState, host: HostHandle, px: f32
         st.selected = ri
         if was_sel && st.live.timers.items[ri].run != TimerRun.Done {
             let id = st.live.timers.items[ri].id
-            TimersState.pause_toggle(mut st.live.timers, id, now_s)
+            timers_pause_toggle_local(mut st.live.timers, id, now_s, st.rt.tz_offset_s)
             if !app_timers_commit(mut st, host, now_s) {
                 app_set_toast(mut st, timers_save_error_toast(st.live.timers), now_ns)
             }
@@ -368,7 +368,7 @@ priv fn app_exec_widget_action(mut st: LauncherState, mut vs: LauncherViewState,
         WidgetAction.TimerToggle => {
             if TimersState.primary_index(st.live.timers) is .Some(ti) {
                 let id = st.live.timers.items[ti].id
-                TimersState.pause_toggle(mut st.live.timers, id, now_s)
+                timers_pause_toggle_local(mut st.live.timers, id, now_s, st.rt.tz_offset_s)
                 if !app_timers_commit(mut st, host, now_s) {
                     app_set_toast(mut st, timers_save_error_toast(st.live.timers), now_ns)
                 }
