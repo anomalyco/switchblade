@@ -486,3 +486,49 @@ test "switchblade gif copies a local GIF that already fits without re-encoding (
         assert std.sys.Fs.read(src)? == orig
     }
 }
+
+test "switchblade gif rejects invalid and out-of-range --max-kb values (#1761)" {
+    assert gif_parse_max_kb("64") == Result<u64, str>.Ok(64)
+    assert gif_parse_max_kb("2048") == Result<u64, str>.Ok(2048)
+    assert gif_parse_max_kb("1048576") == Result<u64, str>.Ok(1_048_576)
+
+    let .Err(low) = gif_parse_max_kb("50") else { assert false; return () }
+    assert low.contains("64")
+    let .Err(high) = gif_parse_max_kb("1048577") else { assert false; return () }
+    assert high.contains("1048576")
+    let .Err(bad_num) = gif_parse_max_kb("fifty") else { assert false; return () }
+    assert bad_num.contains("invalid --max-kb")
+
+    let invalid: Vec<str> = [
+        "", "0", "1", "50", "63", "-1", "-64", "+64", "fifty", "64kb",
+        " 64", "64 ", "64.5", "1048577", "18446744073709551615", "99999999999999999999999999",
+    ]
+    for raw in invalid {
+        assert gif_parse_max_kb(raw) is .Err(_)
+    }
+
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let tmp = "${std.sys.temp_dir()}/sb-gif-cli-maxkb-${std.sys.Process.pid()}"
+        let _ = (try std.sys.Fs.remove_tree(tmp)).ok()
+        defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
+        std.sys.Fs.make_dir_all(tmp)?
+        let home = resolve_store_home(tmp, "$tmp/sb")
+        let src = "$tmp/tiny.gif"
+        let orig = std.bytes.of_str("GIF89a\x02\x00\x02\x00\x00\x00\x00;exact-bytes")
+        std.sys.Fs.write(src, orig)?
+        let dest = "${host_config_path(home, "gifs")}/tiny.gif"
+
+        for raw in invalid {
+            assert cli_try_gif_subcommand(["gif", src.clone(), "--max-kb", raw.clone()], home) == Option<u8>.Some(2)
+            assert cli_try_gif_subcommand(["gif", src.clone(), "--max-kb=$raw"], home) == Option<u8>.Some(2)
+        }
+        // Missing value at end of argv is rejected rather than absorbed as a caption word.
+        assert cli_try_gif_subcommand(["gif", src.clone(), "--max-kb"], home) == Option<u8>.Some(2)
+        assert (try std.sys.Fs.read(dest)).is_err()
+
+        // Valid boundary value 64 (both forms) still succeeds and imports the tiny GIF.
+        assert cli_try_gif_subcommand(["gif", src.clone(), "--max-kb", "64"], home) == Option<u8>.Some(0)
+        assert std.sys.Fs.read(dest)? == orig
+        assert cli_try_gif_subcommand(["gif", src.clone(), "--max-kb=1048576"], home) == Option<u8>.Some(0)
+    }
+}
