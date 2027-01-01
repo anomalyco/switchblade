@@ -31,6 +31,8 @@ priv struct IndexFolder {
     lower_prefix: str = ""
     disp: str = ""
     key: u64 = 0
+    /// Cached `std.hash.fnv1a(prefix)` so split-slot hashing only hashes the entry name.
+    prefix_fnv: u64 = 0
     refs: u32 = 0
 }
 
@@ -151,6 +153,37 @@ priv fn idx_path_eq(idx: SearchIndex, i: u64, path: str) -> bool {
         idx.store.whole[s.link.to_u64()].path == path
     } else {
         path.len() == 0
+    }
+}
+
+@inline
+priv fn idx_path_eq_split(idx: SearchIndex, i: u64, prefix: str, name: str) -> bool {
+    let s = idx.entries[i]
+    let pb: [u8] = prefix
+    let nb: [u8] = name
+    let want = pb.len + nb.len
+    if s.form == IDX_FORM_SPLIT {
+        let hb: [u8] = idx.store.folders[s.link.to_u64()].prefix
+        let t = s.name_len.to_u64()
+        if hb.len + t != want { return false }
+        let at = s.text_at.to_u64()
+        let text: [u8] = idx.store.text
+        if hb.len == pb.len {
+            return text[at..(at + t)] == nb && hb == pb
+        }
+        // Different split points (e.g. a name holding a separator): compare raw bytes without UTF-8 slicing.
+        let tb = text[at..(at + t)]
+        for k: u64 in 0..want {
+            let a = if k < hb.len { hb[k] } else { tb[k - hb.len] }
+            let b = if k < pb.len { pb[k] } else { nb[k - pb.len] }
+            if a != b { return false }
+        }
+        true
+    } else if s.form == IDX_FORM_WHOLE {
+        let wb: [u8] = idx.store.whole[s.link.to_u64()].path
+        wb.len == want && wb[pb.len..want] == nb && wb[0..pb.len] == pb
+    } else {
+        want == 0
     }
 }
 
@@ -304,14 +337,27 @@ priv fn idx_materialize(idx: SearchIndex, i: u64) -> FileEntry {
 }
 
 @inline
+priv fn idx_path_hash_from(prefix_fnv: u64, tail: str) -> u64 {
+    std.hash.mix64(if tail.len() == 0 { prefix_fnv } else { std.hash.fnv1a_from(prefix_fnv, tail) })
+}
+
+@inline
 priv fn idx_path_hash(head: str, tail: str) -> u64 {
-    let h = std.hash.fnv1a(head)
-    std.hash.mix64(if tail.len() == 0 { h } else { std.hash.fnv1a_from(h, tail) })
+    idx_path_hash_from(std.hash.fnv1a(head), tail)
 }
 
 @inline
 priv fn idx_slot_hash(idx: SearchIndex, i: u64) -> u64 {
-    idx_path_hash(idx_path_head(idx, i), idx_path_tail(idx, i))
+    let s = idx.entries[i]
+    if s.form == IDX_FORM_SPLIT {
+        let at = s.text_at.to_u64()
+        let tail = idx.store.text[at..(at + s.name_len.to_u64())]
+        idx_path_hash_from(idx.store.folders[s.link.to_u64()].prefix_fnv, tail)
+    } else if s.form == IDX_FORM_WHOLE {
+        idx_path_hash(idx.store.whole[s.link.to_u64()].path, "")
+    } else {
+        idx_path_hash("", "")
+    }
 }
 
 /// Table position holding `path`, or the empty position where it would go. The table must be non-empty.
@@ -321,6 +367,18 @@ priv fn idx_table_probe(idx: SearchIndex, path: str) -> u64 {
     loop {
         let cell = idx.store.table[pos]
         if cell == 0 || idx_path_eq(idx, cell.to_u64() - 1, path) { return pos }
+        pos = (pos + 1) & mask
+    }
+}
+
+/// Table position holding `prefix + name` (with precomputed `hash`), or the empty position where it
+/// would go. The table must be non-empty.
+priv fn idx_table_probe_split(idx: SearchIndex, prefix: str, name: str, hash: u64) -> u64 {
+    let mask = idx.store.table.len() - 1
+    let pos = hash & mask
+    loop {
+        let cell = idx.store.table[pos]
+        if cell == 0 || idx_path_eq_split(idx, cell.to_u64() - 1, prefix, name) { return pos }
         pos = (pos + 1) & mask
     }
 }
@@ -335,8 +393,7 @@ priv fn idx_lookup(idx: SearchIndex, path: str) -> Option<u32> {
 priv fn idx_table_grow(mut idx: SearchIndex, want: u64) {
     let size = std.num.max(idx.store.table.len() * 2, IDX_TABLE_MIN)
     while want * 4 > size * 3 { size = size * 2 }
-    let old = idx.store.table.clone()
-    idx.store.table = Vec.filled(size, 0u32)
+    let old = std.mem.replace(mut idx.store.table, Vec.filled(size, 0u32))
     let mask = size - 1
     for cell in old {
         if cell == 0 { continue }
@@ -406,24 +463,25 @@ priv fn idx_folder_is(f: IndexFolder, prefix: str, lower_prefix: str, disp: str)
     f.refs > 0 && f.prefix == prefix && f.lower_prefix == lower_prefix && f.disp == disp
 }
 
-/// Returns the folder of a splittable entry with one more reference taken.
-priv fn idx_folder_acquire(mut idx: SearchIndex, e: FileEntry) -> u32 {
-    let prefix = e.path[0..(e.path.len() - e.name.len())]
-    let lower_prefix = e.path_lower[0..(e.path_lower.len() - e.name_lower.len())]
-    let disp = e.dir_display
+/// Returns the interned folder for `(path[0..prefix_len], path_lower[0..lower_len], disp)` with one
+/// more reference taken. Takes full strings + lengths so callers need not pass slice views past `mut idx`.
+priv fn idx_folder_acquire_parts(mut idx: SearchIndex, path: str, prefix_len: u64, path_lower: str, lower_len: u64, disp: str) -> u32 {
+    let prefix = path[0..prefix_len]
+    let lower_prefix = path_lower[0..lower_len]
     let last = idx.store.last_folder.to_u64()
     if last < idx.store.folders.len() && idx_folder_is(idx.store.folders[last], prefix, lower_prefix, disp) {
         idx.store.folders[last].refs = idx.store.folders[last].refs + 1
         return last.to_u32()
     }
-    let key = idx_path_hash(prefix, lower_prefix) ^ std.hash.wymix(std.hash.fnv1a(disp), prefix.len())
+    let prefix_fnv = std.hash.fnv1a(prefix)
+    let key = idx_path_hash_from(prefix_fnv, lower_prefix) ^ std.hash.wymix(std.hash.fnv1a(disp), prefix.len())
     let known = idx.store.folder_keys.lookup(key)
     if known is .Some(id) && idx_folder_is(idx.store.folders[id.to_u64()], prefix, lower_prefix, disp) {
         idx.store.folders[id.to_u64()].refs = idx.store.folders[id.to_u64()].refs + 1
         idx.store.last_folder = id
         return id
     }
-    let folder = IndexFolder { prefix: prefix.clone(), lower_prefix: lower_prefix.clone(), disp: disp.clone(), key, refs: 1 }
+    let folder = IndexFolder { prefix: prefix.clone(), lower_prefix: lower_prefix.clone(), disp: disp.clone(), key, prefix_fnv, refs: 1 }
     let id = if idx.store.free_folders.try_pop() is .Some(free) {
         idx.store.folders[free.to_u64()] = folder
         free
@@ -435,6 +493,11 @@ priv fn idx_folder_acquire(mut idx: SearchIndex, e: FileEntry) -> u32 {
     if known is .None { idx.store.folder_keys.insert(key, id) }
     idx.store.last_folder = id
     id
+}
+
+/// Returns the folder of a splittable entry with one more reference taken.
+priv fn idx_folder_acquire(mut idx: SearchIndex, e: FileEntry) -> u32 {
+    idx_folder_acquire_parts(mut idx, e.path, e.path.len() - e.name.len(), e.path_lower, e.path_lower.len() - e.name_lower.len(), e.dir_display)
 }
 
 priv fn idx_folder_release(mut idx: SearchIndex, id: u32) {
@@ -480,6 +543,91 @@ priv fn idx_encode(mut idx: SearchIndex, e: FileEntry) -> IndexSlot {
     IndexSlot { text_at: 0, link, depth: e.depth, name_len: 0, lower_len: 0, kind: e.kind, form: IDX_FORM_WHOLE }
 }
 
+/// Per-directory state reused across sibling insertions in `idx_scan_dir_files_only`.
+/// `folder_id` is acquired lazily on the first stored split entry (so empty or all-skipped folders
+/// never leak a 0-ref `IndexFolder`); do not reuse across external mutations of `SearchIndex`.
+priv struct IdxScanDir {
+    dir: IndexDir
+    prefix: str
+    lower_prefix: str
+    prefix_fnv: u64
+    dir_mask: u64
+    dir_bi: u64
+    dir_last: u8
+    folder_id: u32 = std.u32.MAX
+}
+
+priv fn idx_scan_dir_new(cur_dir: str, home: str) -> IdxScanDir {
+    let dir_disp = format_dir_display(cur_dir, home)
+    let dir_lower = idx_dir_lower(cur_dir, dir_disp)
+    let (dir_mask, dir_bi) = ascii_masks(dir_lower)
+    let dir_last: u8 = if dir_lower.len() > 0 { dir_lower.byte(dir_lower.len() - 1) } else { 0 }
+    let dir = IndexDir { path: cur_dir.clone(), lower: dir_lower, disp: dir_disp }
+    let (prefix, lower_prefix) = idx_dir_prefixes(dir)
+    let prefix_fnv = std.hash.fnv1a(prefix)
+    IdxScanDir { dir, prefix, lower_prefix, prefix_fnv, dir_mask, dir_bi, dir_last }
+}
+
+/// Fast path for `idx_push`: appends a split-eligible, non-duplicate entry directly into `idx`
+/// without allocating a `FileEntry` and with a single `store.table` probe. Returns `false` when
+/// the caller must fall back to `idx_push` (non-splittable, duplicate, free slot, or at `cap`).
+priv fn idx_try_push_split(
+    mut idx: SearchIndex,
+    mut sdir: IdxScanDir,
+    name: str,
+    raw_lower: str,
+    same_lower: bool,
+    is_dir: bool,
+    depth: u32,
+    cap: u64,
+) -> bool {
+    if idx.free_slots.len() > 0 || idx.entries.len() >= cap { return false }
+    let n = name.len()
+    let l = raw_lower.len()
+    if n == 0 || l == 0 || n > IDX_MAX_SPLIT_NAME || l > IDX_MAX_SPLIT_NAME { return false }
+    let (kind, _) = if is_dir {
+        idx_classify(raw_lower, "", true)
+    } else {
+        idx_classify(raw_lower, idx_ext_view(raw_lower), false)
+    }
+    if kind is EntryKind.App { return false }
+    let lower_len: u64 = if same_lower || name == raw_lower { 0 } else { l }
+    idx_compact(mut idx)
+    if idx.store.text.len() > std.u32.MAX.to_u64() - (n + lower_len) { return false }
+    if (idx.store.live + 1) * 4 > idx.store.table.len() * 3 {
+        let want = idx.store.live + 1
+        idx_table_grow(mut idx, want)
+    }
+    let hash = idx_path_hash_from(sdir.prefix_fnv, name)
+    let pos = idx_table_probe_split(idx, sdir.prefix, name, hash)
+    if idx.store.table[pos] != 0 { return false }
+    let m = idx_masks_for_parts(name, raw_lower, raw_lower, false, sdir.dir_mask, sdir.dir_bi, sdir.dir_last)
+    idx_reserve_to(mut idx, cap)
+    let link = if sdir.folder_id != std.u32.MAX {
+        let fi = sdir.folder_id.to_u64()
+        idx.store.folders[fi].refs = idx.store.folders[fi].refs + 1
+        idx.store.last_folder = sdir.folder_id
+        sdir.folder_id
+    } else {
+        let id = idx_folder_acquire_parts(mut idx, sdir.prefix, sdir.prefix.len(), sdir.lower_prefix, sdir.lower_prefix.len(), sdir.dir.disp)
+        sdir.folder_id = id
+        id
+    }
+    let at = idx.store.text.len()
+    idx.store.text.push(name)
+    if lower_len > 0 { idx.store.text.push(raw_lower) }
+    if idx_has_path_sep(name) { idx.store.sep_names = idx.store.sep_names + 1 }
+    let slot = idx.entries.len()
+    idx.entries.push(IndexSlot {
+        text_at: at.to_u32(), link, depth, name_len: n.to_u16(),
+        lower_len: lower_len.to_u16(), kind, form: IDX_FORM_SPLIT,
+    })
+    idx_push_masks(mut idx, m)
+    idx.store.live = idx.store.live + 1
+    idx.store.table[pos] = (slot + 1).to_u32()
+    true
+}
+
 /// Releases the storage of slot `i` and leaves a tombstone. Its table mapping must already be gone.
 priv fn idx_release(mut idx: SearchIndex, i: u64) {
     let s = idx.entries[i]
@@ -509,10 +657,11 @@ priv fn idx_compact(mut idx: SearchIndex) {
     idx.store.text = text
     idx.store.dead_bytes = 0
 }
-@budget(max_heap_allocs: 0)
+@inline
 priv fn idx_has_path_sep(s: str) -> bool {
-    for i: u64 in 0..s.len() {
-        if is_path_sep(s.byte(i)) { return true }
+    let b: [u8] = s
+    for i: u64 in 0..b.len {
+        if is_path_sep(b[i]) { return true }
     }
     false
 }
