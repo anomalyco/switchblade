@@ -14,6 +14,10 @@ uint64_t switchblade_mac_audio_read(uint8_t *buf, uint64_t cap) {
     return os_lin_audio_read(buf, cap);
 }
 
+uint64_t switchblade_mac_audio_read_passive(uint8_t *buf, uint64_t cap) {
+    return switchblade_mac_audio_read(buf, cap);
+}
+
 static uint64_t spawn_detached_pactl(const char *subcmd, const char *arg1, const char *arg2) {
     char *argv[5] = { (char *)"pactl", (char *)subcmd, (char *)arg1, (char *)arg2, NULL };
     return gui2_linux_spawn_detached(argv) ? 1u : 0u;

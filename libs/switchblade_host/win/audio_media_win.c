@@ -341,6 +341,10 @@ uint64_t switchblade_mac_audio_read(uint8_t *buf, uint64_t cap) {
     return rc;
 }
 
+uint64_t switchblade_mac_audio_read_passive(uint8_t *buf, uint64_t cap) {
+    return switchblade_mac_audio_read(buf, cap);
+}
+
 // ============================================================================
 // Default-device switching through the undocumented IPolicyConfig interface
 // ============================================================================

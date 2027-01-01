@@ -284,6 +284,7 @@ pub extern service DesktopHost {
     fn stdin_readline(mut buf: [u8]) -> u64 = "switchblade_mac_stdin_readline"
 
     fn audio_read(mut buf: [u8]) -> u64 = "switchblade_mac_audio_read"
+    fn audio_read_passive(mut buf: [u8]) -> u64 = "switchblade_mac_audio_read_passive"
     fn audio_set_default(device_id: u64, is_input: u64) -> u64 = "switchblade_mac_audio_set_default"
     fn audio_set_volume(pct: u64) -> u64 = "switchblade_mac_audio_set_volume"
     fn audio_set_mute(muted: u64) -> u64 = "switchblade_mac_audio_set_mute"

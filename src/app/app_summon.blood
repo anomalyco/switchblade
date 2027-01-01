@@ -207,7 +207,11 @@ priv fn app_post_summon_refresh(mut st: LauncherState, mut vs: LauncherViewState
     host_refresh_running_apps(mut st.catalog.cat)
     if st.overrides.opencode_enabled { app_oc_refresh_sessions(mut st, host, now_ns) }
     app_prefetch_live_widgets(mut st, host)
-    app_audio_reload(mut st)
+    if st.platform.is_macos() && !(st.mode is ViewMode.Audio) {
+        app_audio_reload_passive(mut st)
+    } else {
+        app_audio_reload(mut st)
+    }
     let selected_key = settings_hotkey_selection(st)
     let prev_theme = st.panel.custom_theme
     app_reload_user_config(mut st, host)

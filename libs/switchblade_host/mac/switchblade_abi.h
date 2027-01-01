@@ -395,6 +395,7 @@ uint64_t switchblade_mac_stdin_readline(uint8_t *buf, uint64_t cap);
 
 // CoreAudio.
 uint64_t switchblade_mac_audio_read(uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_audio_read_passive(uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_audio_set_default(uint64_t device_id, uint64_t is_input);
 uint64_t switchblade_mac_audio_set_volume(uint64_t pct_0_100);
 uint64_t switchblade_mac_audio_set_mute(uint64_t muted);

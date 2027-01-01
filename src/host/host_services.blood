@@ -140,6 +140,11 @@ priv fn host_audio_read() -> str needs { Devices } {
     Devices.audio_read()
 }
 
+/// Nonblocking cached audio snapshot that triggers or coalesces a background refresh on macOS.
+priv fn host_audio_read_passive() -> str needs { Devices } {
+    Devices.audio_read_passive()
+}
+
 /// Make `id` the default device for `direction`; false when CoreAudio refused.
 priv fn host_audio_set_default(id: AudioDeviceId, direction: AudioDirection) -> bool needs { Devices } {
     Devices.audio_set_default(id, direction)
