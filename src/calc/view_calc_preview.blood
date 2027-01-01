@@ -50,6 +50,10 @@ priv fn view_emit_calc_preview(mut vs: LauncherViewState, row: DisplayRow, y: f3
         view_emit_datetime_preview(mut vs, card, y, selected, ov, clip)
         return ()
     }
+    if row.cal_card is .Some(card) {
+        view_emit_calendar_card(mut vs, row, card, y, selected, ov, clip)
+        return ()
+    }
     let state = if selected { State.Selected } else { State.Rest }
     let mid = y + CALC_PREVIEW_H * 0.5
     let cy = if row.subtitle.len() > 0 { mid - INSET_OUTER } else { mid }

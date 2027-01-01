@@ -103,6 +103,7 @@ pub struct DisplayRow {
     pub ask_prompt: str = ""
     /// Query a Root Search Files fallback row opens with; "" for every other row.
     pub files_query: str = ""
+    pub cal_card: Option<CalendarCard> = .None
 }
 
 pub struct RootQueryContext {
