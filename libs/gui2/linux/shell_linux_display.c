@@ -331,8 +331,7 @@ static void wayland_cleanup(LinuxShell *s) {
 }
 
 static void xcb_cleanup(LinuxShell *s) {
-    s->drag_active = false; s->drag_xcb_grabbed = false; s->xcb_ptr_down = false;
-    sb_sh_xcb_guides_destroy(s);
+    sb_sh_xcb_drag_cleanup(s);
     sb_sh_focus_reset(&s->focus);
     s->xcb_rep.detectable = false;
     sb_sh_xcb_repeat_reset(&s->xcb_rep);
@@ -340,7 +339,7 @@ static void xcb_cleanup(LinuxShell *s) {
     sb_sh_xcb_hk_reset(&s->xcb_hk_rep, &s->xcb_hk_grab_kc);
     if (s->xcb_cmap && s->xcb_conn) { xcb_free_colormap(s->xcb_conn, s->xcb_cmap); s->xcb_cmap = 0; }
     if (s->xcb_conn) { xcb_disconnect(s->xcb_conn); s->xcb_conn = NULL; }
-    s->xcb_win = 0; s->xcb_argb_visual = 0; s->xcb_shape_probed = false;
+    s->xcb_win = 0; s->xcb_root_depth = 0; s->xcb_white_pixel = 0; s->xcb_argb_visual = 0; s->xcb_shape_probed = false;
     s->xcb_has_shape = false; s->xcb_has_shape_input = false;
     s->xcb_xkb_event_base = 0u;
     s->xcb_xkb_group = 0u;
@@ -399,9 +398,9 @@ static void xcb_recenter_window(LinuxShell *s) {
     uint16_t pw = (uint16_t)lroundf((float)s->w_pt * s->scale);
     uint16_t ph = (uint16_t)lroundf((float)s->h_pt * s->scale);
     int16_t cx = 0, cy = 0;
-    sb_sh_xcb_resolve_panel_pos(s, pw, ph, 0, 0, &cx, &cy);
+    bool user_pos = sb_sh_xcb_resolve_panel_pos(s, pw, ph, 0, 0, &cx, &cy);
     s->xcb_win_x = cx; s->xcb_win_y = cy;
-    if (pw >= 16u && ph >= 16u) sb_sh_xcb_set_normal_hints(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true);
+    if (pw >= 16u && ph >= 16u) sb_sh_xcb_set_normal_hints_ex(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true, user_pos);
     uint32_t pos[2] = { (uint32_t)(int32_t)cx, (uint32_t)(int32_t)cy };
     xcb_configure_window(s->xcb_conn, s->xcb_win, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, pos);
 }
@@ -433,7 +432,7 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     xcb_screen_iterator_t it = xcb_setup_roots_iterator(setup);
     for (int i = 0; i < scr_num; i++) xcb_screen_next(&it);
     xcb_screen_t *scr = it.data;
-    s->xcb_scr_num = scr_num; s->xcb_root_depth = scr->root_depth;
+    s->xcb_scr_num = scr_num; s->xcb_root_depth = scr->root_depth; s->xcb_white_pixel = scr->white_pixel;
     s->xcb_root = scr->root;
     s->base_scale = sb_sh_x11_detect_scale(s->xcb_conn, s->xcb_root, getenv("SWITCHBLADE_SCALE"));
     s->scale = s->base_scale * (s->ui_scale > 0.0f ? s->ui_scale : 1.0f);
@@ -450,7 +449,7 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     uint16_t pw = (uint16_t)roundf((float)s->w_pt * s->scale);
     uint16_t ph = (uint16_t)roundf((float)s->h_pt * s->scale);
     int16_t cx = 0, cy = 0;
-    sb_sh_xcb_resolve_panel_pos(s, pw, ph, scr->width_in_pixels, scr->height_in_pixels, &cx, &cy);
+    bool user_pos = sb_sh_xcb_resolve_panel_pos(s, pw, ph, scr->width_in_pixels, scr->height_in_pixels, &cx, &cy);
     s->xcb_win_x = cx; s->xcb_win_y = cy;
 
     // Prefer 32-bit ARGB TrueColor visual for true transparent rounded squircle corners on X11 compositors
@@ -482,7 +481,7 @@ bool sb_sh_try_xcb(LinuxShell *s) {
                       cx, cy, pw, ph, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, mask, vals);
     sb_sh_xcb_set_window_props(s->xcb_conn, s->xcb_win, pw, ph,
                                 &s->xcb_kde_blur, &s->xcb_wm_protocols, &s->xcb_wm_delete);
-    sb_sh_xcb_set_normal_hints(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true);
+    sb_sh_xcb_set_normal_hints_ex(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true, user_pos);
 
     if (!(s->start_hidden && s->daemon_mode)) {
         xcb_map_window(s->xcb_conn, s->xcb_win);
@@ -516,6 +515,8 @@ static void pump_xcb_events(LinuxShell *s) {
                 xcb_set_input_focus(s->xcb_conn, XCB_INPUT_FOCUS_POINTER_ROOT, s->xcb_win, XCB_CURRENT_TIME);
                 xcb_flush(s->xcb_conn);
             }
+        } else if (rt == XCB_UNMAP_NOTIFY) {
+            sb_sh_xcb_drag_on_unmap(s, (const xcb_unmap_notify_event_t *)ev);
         } else if (rt == XCB_FOCUS_IN) {
             xcb_focus_in_event_t *fi = (xcb_focus_in_event_t *)ev;
             if (fi->detail != XCB_NOTIFY_DETAIL_INFERIOR && fi->detail != XCB_NOTIFY_DETAIL_POINTER) {
@@ -576,14 +577,11 @@ static void pump_xcb_events(LinuxShell *s) {
             else if (kr->event == s->xcb_root) sb_sh_xcb_hk_release(&s->xcb_hk_rep, &s->xcb_hk_grab_kc, kr->detail, kr->time);
         } else if (rt == XCB_MOTION_NOTIFY) {
             xcb_motion_notify_event_t *mn = (xcb_motion_notify_event_t *)ev;
-            if (s->drag_active) {
-                if ((mn->state & XCB_BUTTON_MASK_1) == 0u) { s->xcb_ptr_down = false; sb_sh_xcb_drag_finish(s); }
-                else sb_sh_xcb_drag_motion(s, mn->root_x, mn->root_y);
-                free(ev); continue;
-            }
+            if (sb_sh_xcb_drag_on_motion(s, mn)) { free(ev); continue; }
             sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_MOVE, .a = (int32_t)((float)mn->event_x / s->scale * 16.0f),
                                           .b = (int32_t)((float)mn->event_y / s->scale * 16.0f), .t_ns = sb_sh_mono_ns() });
         } else if (rt == XCB_LEAVE_NOTIFY) {
+            sb_sh_xcb_drag_on_leave(s, (const xcb_leave_notify_event_t *)ev);
             if (sb_sh_xcb_should_clear_hover((const xcb_leave_notify_event_t *)ev, s->xcb_win))
                 sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_MOVE, .a = -16, .b = -16, .t_ns = sb_sh_mono_ns() });
         } else if (rt == XCB_BUTTON_PRESS || rt == XCB_BUTTON_RELEASE) {
@@ -591,8 +589,8 @@ static void pump_xcb_events(LinuxShell *s) {
             if (bp->detail == 1 || (bp->detail == 3 && rt == XCB_BUTTON_PRESS)) {
                 if (bp->detail == 1) {
                     s->xcb_ptr_down = (rt == XCB_BUTTON_PRESS);
-                    if (s->xcb_ptr_down) { s->xcb_press_root_x = bp->root_x; s->xcb_press_root_y = bp->root_y; }
-                    else if (s->drag_active) sb_sh_xcb_drag_finish(s);
+                    if (s->xcb_ptr_down) { s->xcb_press_root_x = bp->root_x; s->xcb_press_root_y = bp->root_y; s->xcb_press_time = bp->time; }
+                    else { s->xcb_press_time = XCB_CURRENT_TIME; if (s->drag_active) sb_sh_xcb_drag_finish(s); }
                 }
                 sb_sh_push_ev(s, (HostEvent){ .kind = (rt == XCB_BUTTON_PRESS ? GUI2_EV_DOWN : GUI2_EV_UP),
                                               .mods = sb_sh_normalize_mods(sb_hk_xcb_state_to_mods(bp->state)) | (bp->detail == 3 ? UI_MOD_RIGHT_BUTTON : 0u),
@@ -641,7 +639,7 @@ bool sb_sh_display_show(LinuxShell *s) {
 
 void sb_sh_display_hide(LinuxShell *s) {
     sb_sh_drag_cancel(s);
-    s->xcb_ptr_down = false;
+    s->xcb_ptr_down = false; s->xcb_press_time = XCB_CURRENT_TIME;
     sb_sh_focus_reset(&s->focus);
     sb_sh_xkb_compose_reset(s);
     if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) {

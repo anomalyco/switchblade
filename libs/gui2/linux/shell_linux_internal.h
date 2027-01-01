@@ -117,6 +117,21 @@ typedef struct SbXcbGuideStrip {
     double         band_lo, band_hi;
 } SbXcbGuideStrip;
 
+typedef struct SbXcbPlaceAtoms {
+    bool       probed;
+    xcb_atom_t cur_desktop;
+    xcb_atom_t workarea;
+    xcb_atom_t client_list;
+    xcb_atom_t client_list_stacking;
+    xcb_atom_t strut_partial;
+    xcb_atom_t strut;
+    xcb_atom_t wm_desktop;
+    xcb_atom_t wm_state;
+    xcb_atom_t wm_state_hidden;
+    xcb_atom_t frame_extents;
+    xcb_atom_t cm_sel;
+} SbXcbPlaceAtoms;
+
 typedef struct LinuxShell {
     Gui2LinuxSurfaceKind kind;
     Gui2LinuxGpu        *gpu;
@@ -218,15 +233,18 @@ typedef struct LinuxShell {
     xcb_connection_t *xcb_conn;
     int               xcb_scr_num;
     uint8_t           xcb_root_depth;
+    uint32_t          xcb_white_pixel;
     xcb_visualid_t    xcb_argb_visual;
     xcb_window_t      xcb_root;
     xcb_window_t      xcb_win;
     int32_t           xcb_win_x, xcb_win_y;
     int32_t           xcb_press_root_x, xcb_press_root_y;
+    xcb_timestamp_t   xcb_press_time;
     bool              xcb_ptr_down;
     bool              xcb_shape_probed;
     bool              xcb_has_shape;
     bool              xcb_has_shape_input;
+    SbXcbPlaceAtoms   xcb_place_atoms;
     SbXcbGuideStrip   xcb_guide_x;
     SbXcbGuideStrip   xcb_guide_y;
     xcb_colormap_t    xcb_cmap;
@@ -253,6 +271,8 @@ typedef struct LinuxShell {
     bool                drag_xcb_grabbed;
     bool                drag_xcb_composited;
     xcb_window_t        drag_xcb_frame;
+    int32_t             drag_xcb_ext_left;
+    int32_t             drag_xcb_ext_top;
     SbLinDragSnapState  drag_snap;
     SbLinRect           drag_cur_frame;
     uint32_t            drag_nscreens;
