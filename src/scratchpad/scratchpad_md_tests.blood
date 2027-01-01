@@ -181,7 +181,7 @@ test "scratchpad markdown partitions raw bytes and styles headings, inline, list
         assert bm.rows[12] == SpRowKind.Rule && bm.rows[13] == SpRowKind.Rule && bm.rows[14] == SpRowKind.Rule
 
         // Checked task items keep bold and bold-italic weight while matching the dimmed completed ink.
-        let tasks = "- [x] Ship **bold**, *em*, and ***both***\n- [X] **UPPER**\n- [ ] Keep **bright** and ***both2***"
+        let tasks = "- [x] Ship **bold**, *em*, and ***both***\n- [X] **UPPER** `code` [docs](https://example.org)\n- [ ] Keep **bright** and ***both2***"
         let (tkp, tkm) = sp_layout(tasks)
         assert tkp.lines.len() == 3
         sp_md_assert_partition(tasks, tkm.spans)
@@ -190,6 +190,8 @@ test "scratchpad markdown partitions raw bytes and styles headings, inline, list
         assert sp_md_find_span(tasks, tkm.spans, "em") is .Some(tk_e) && tk_e.style.weight == WEIGHT_ITALIC && tk_e.style.ink == Ink.Quiet && tk_e.style.state == State.Rest
         assert sp_md_find_span(tasks, tkm.spans, "both") is .Some(tk_be) && tk_be.style.weight == WEIGHT_ITALIC_MEDIUM && tk_be.style.ink == Ink.Quiet && tk_be.style.state == State.Rest
         assert sp_md_find_span(tasks, tkm.spans, "UPPER") is .Some(tk_u) && tk_u.style.weight == ui.FACE_MEDIUM && tk_u.style.ink == Ink.Quiet && tk_u.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "code") is .Some(tk_c) && tk_c.style.chip && tk_c.style.ink == Ink.Quiet
+        assert sp_md_find_span(tasks, tkm.spans, "docs") is .Some(tk_l) && tk_l.style.underline && tk_l.style.ink == Ink.Quiet
         assert sp_md_find_span(tasks, tkm.spans, "bright") is .Some(tk_ub) && tk_ub.style.weight == ui.FACE_MEDIUM && tk_ub.style.ink == Ink.Title && tk_ub.style.state == State.Selected
         assert sp_md_find_span(tasks, tkm.spans, "both2") is .Some(tk_ube) && tk_ube.style.weight == WEIGHT_ITALIC_MEDIUM && tk_ube.style.ink == Ink.Title && tk_ube.style.state == State.Selected
         let tkvs = LauncherViewState.new()

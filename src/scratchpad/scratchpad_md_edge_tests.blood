@@ -306,6 +306,15 @@ test "scratchpad IME preedit normalizes CRLF and uses preview metrics for select
             if sp_md_find_quad(dvs, TR_LINE_H - 2.0, view_glass_themed(dvs.th, GlassTone.Caret)) is .Some((_, car_r)) {
                 assert car_r.x == snap_half_pt(r.x + 16.0) - 1.0 && car_r.y == r.y + 15.0 * TR_LINE_H + 1.0
             } else { assert false }
+            // Only the composition preview overflows. Dragging its thumb must still work.
+            let drag = ScrollbarDrag { target: .Scratchpad, mode: .Scratchpad, settings_tab: st.panel.settings.tab, track_top: 0.0, track_h: 100.0, thumb_h: 80.0, grab_offset: 0.0 }
+            vs.sb_drag = .Some(drag)
+            assert app_scrollbar_apply(mut st, mut vs, drag, 0.0, 100)
+            assert st.live.scratchpad.preedit.pane.scroll == 0.0
+            assert app_scrollbar_apply(mut st, mut vs, drag, 20.0, 200)
+            assert st.live.scratchpad.preedit.pane.scroll == sp_max_scroll(st.live.scratchpad.preedit.pane)
+            assert st.live.scratchpad.pane.scroll == 0.0
+            vs.sb_drag = .None
             app_scratchpad_ime(mut st, mut vs, host, false, "")
             assert st.live.scratchpad.marked == "" && st.live.scratchpad.preedit.pane.key_width < 0.0
             assert st.live.scratchpad.pane.scroll == 0.0

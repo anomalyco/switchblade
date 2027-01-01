@@ -497,7 +497,14 @@ priv fn sp_parse_line(
                     sp_push_span(mut out, line_start + after_bullet, line_start + content, body)
                     sp_push_span(mut out, line_start + content, line_start + box_end, box_style)
                     sp_push_span(mut out, line_start + box_end, line_start + after_box, item_base)
+                    let first_inline = out.len()
                     sp_push_inline(mut out, src, line_start + after_box, line_end, item_base, item_strong, mut budget)
+                    if checked {
+                        // Retain the code chip and link underline at the completed task's contrast.
+                        for k: u64 in first_inline..out.len() {
+                            if out[k].style.chip || out[k].style.underline { out[k].style.ink = Ink.Quiet }
+                        }
+                    }
                 } else {
                     sp_push_inline(mut out, src, line_start + after_bullet, line_end, item_base, item_strong, mut budget)
                 }
