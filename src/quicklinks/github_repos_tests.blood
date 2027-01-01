@@ -21,7 +21,11 @@ test "GitHub repository search ranks exact names above prefixes, infixes and own
         assert primary_action_for_row(st.rows[0], false) is RowActionKind.OpenUrl
         app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 200)
         assert st.selected == 1
-        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 201)
+        st.demo = false
+        st.headless = false
+        provide { Shell.TypedUrlFail } { app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 201) }
+        assert st.visible && st.overlay.toast == "Couldn't open repository"
+        provide { Shell.TypedUrlExpect } { app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 202) }
         assert !st.visible && st.panel.reset_to_root_on_show
     }
 }
@@ -37,7 +41,8 @@ test "GitHub repository search handles a pasted owner path, misses, custom short
         app_set_query_plain(mut st, "gh missing")
         app_rebuild_rows(mut st, host)
         assert st.rows[0].url == "https://github.com/search?q=missing"
-        st.catalog.quicklinks[1].url = "https://example.com/{query}"
+        let gh_idx = quicklink_find_idx(st.catalog.quicklinks, "gh") ?? 0
+        st.catalog.quicklinks[gh_idx].url = "https://example.com/{query}"
         app_set_query_plain(mut st, "gh blood")
         app_rebuild_rows(mut st, host)
         assert st.rows[0].url == "https://example.com/blood"
@@ -55,6 +60,7 @@ test "GitHub repository search requests only live GitHub queries and drops expir
         app_set_query_plain(mut st, "gh blood")
         app_rebuild_rows(mut st, host)
         assert st.rt.github.pending
+        assert app_wait_ms_for(st, WaitActivity {}, 0, 100) == 1
         st.rt.github = github_cache(["org/blood"], 100)
         app_github_rows(mut st, 101)
         assert st.rows[0].kind is DisplayRowKind.GithubRepo
@@ -69,5 +75,30 @@ test "GitHub repository search requests only live GitHub queries and drops expir
         app_set_query_plain(mut st, "blood")
         app_rebuild_rows(mut st, host)
         assert !st.rt.github.pending && !st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.GithubRepo })
+    }
+}
+
+test "GitHub completion keeps the Actions target and hides the query in inspect" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = as2030_state(false)
+        as2030_type(mut st, mut vs, host, "gh privatecanary", 100)
+        assert st.rt.github.pending
+        app_open_actions(mut st, host)
+        assert st.overlay.actions.open
+        app_finish_github_fetch(mut st, mut vs, host, .Some(["org/privatecanary"]), std.sys.Clock.now())
+        assert st.rows[0].kind is DisplayRowKind.GithubRepo
+        assert st.selected == 1 && st.overlay.actions.open
+        assert st.rows[1].subtitle != "Loading repositories…"
+        ActionsMenuState.close(mut st.overlay.actions)
+        let json = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"inspect\"}", 200)
+        assert ctl_response_is_ok(json) && !json.contains("privatecanary")
+        app_set_query_plain(mut st, "other")
+        app_clear_staged_root_args(mut st)
+        app_refresh_results(mut st, mut vs, host)
+        app_finish_github_fetch(mut st, mut vs, host, .None, std.sys.Clock.now())
+        assert st.query == "other" && !github_search_visible(st)
+        assert st.rt.github.failed && !st.rt.github.pending
     }
 }

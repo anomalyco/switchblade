@@ -559,7 +559,7 @@ priv fn app_next_wait_ms(st: LauncherState, vs: LauncherViewState) -> u64 needs 
 /// Keep one owner of scan scheduling across the normal and resident dev loops.
 pub fn app_step_frame(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, wait_ms: u64, mut ev_buf: [ui.HostEvent], mut clip_buf: [u8]) needs { AppServices, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
     app_pump_frame(host, mut st, mut vs, wait_ms, mut ev_buf, mut clip_buf)
-    if st.rt.github.pending && st.visible && !st.should_quit {
+    if app_github_fetch_due(st) {
         app_fetch_github_repos(host, mut st, mut vs, mut ev_buf, mut clip_buf)
     }
     if app_file_scan_due(st) {

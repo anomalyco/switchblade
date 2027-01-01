@@ -574,3 +574,113 @@ test "rapid panel-less cmd hotkeys coalesce usage.tsv writes and flush on deadli
         }
     }
 }
+
+priv fn ut_clock_clip_catalog(clock_running: bool) -> CatalogIndex {
+    let run = if clock_running { "1" } else { "0" }
+    let tsv = std.text.join([
+        "/System/Applications/Clock.app\t/System/Applications/Clock.app\t/System/Applications\tcom.apple.clock\tClock\t\ttimer alarm\t2\t1\t$run\t1795400000",
+        "/System/Applications/Calculator.app\t/System/Applications/Calculator.app\t/System/Applications\tcom.apple.calculator\tCalculator\t\tmath numbers\t2\t1\t0\t1795400000",
+        "/System/Applications/Calendar.app\t/System/Applications/Calendar.app\t/System/Applications\tcom.apple.iCal\tCalendar\t\tschedule events\t2\t1\t0\t1795400000",
+        "/System/Applications/Contacts.app\t/System/Applications/Contacts.app\t/System/Applications\tcom.apple.AddressBook\tContacts\t\tpeople address\t2\t1\t0\t1795400000",
+        "/Applications/Safari.app\t/Applications/Safari.app\t/Applications\tcom.apple.Safari\tSafari\t\tbrowser web\t3\t1\t0\t1795500000",
+    ], "\n")
+    CatalogIndex.parse_tsv("$tsv\n", "/Users/demo")
+}
+
+priv fn ut_rank_q(cat: CatalogIndex, cmds: Vec<SystemCmd>, usage: UsageStore, q: str, now_s: i64) -> Vec<DisplayRow> {
+    let idx = SearchIndex.from_entries([])
+    let ov = OverrideStore.new()
+    let ctx = RootQueryContext { now_s, tz_offset_s: 0, platform: Platform.MacOS, limit: 12 }
+    build_root_rows(cat, idx, cmds, [], [], [], [], [], usage, ov, q, SearchScope.Root, ctx)
+}
+
+test "cold cl ranks Clock and Clipboard above Copy Latest Download, and symmetric prefix decay recovers mis-launches" {
+    let now: i64 = 1_800_000_000
+    let clock_key = "app:/System/Applications/Clock.app"
+    let clip_key = "cmd:clipboard"
+    let cld_key = "cmd:copy_latest_download"
+    let cmds = builtin_commands_for(Platform.MacOS)
+    let cat_stop = ut_clock_clip_catalog(false)
+    let cat_run = ut_clock_clip_catalog(true)
+
+    // Cold "cl": Clock leads, and literal-prefix Clipboard beats 2-char acronym Copy Latest Download.
+    let cold = ut_rank_q(cat_stop, cmds, UsageStore.new(), "cl", now)
+    assert cold[0].uri_key == clock_key
+    let cold_clip = ut_row_pos(cold, clip_key) ?? 999
+    let cold_cld = ut_row_pos(cold, cld_key) ?? 999
+    assert cold_clip < cold_cld
+
+    // Clock 2x on "cl" (running) -> Clipboard 10x via "cli" (or "clip") recovers Clipboard #1 on "cl".
+    for dodge_q in ["cli", "clip"] {
+        let u = UsageStore.new()
+        for _: u64 in 0..2 { UsageStore.record_launch(mut u, clock_key, "cl", now) }
+        for _: u64 in 0..10 { UsageStore.record_launch(mut u, clip_key, dodge_q, now) }
+        assert ut_rank_q(cat_run, cmds, u, "cl", now)[0].uri_key == clip_key
+        assert ut_rank_q(cat_run, cmds, u, "clock", now)[0].uri_key == clock_key
+        assert ut_rank_q(cat_run, cmds, u, "clipboard", now)[0].uri_key == clip_key
+    }
+
+    // Intentional Clock 10x on "cl" -> Clipboard 1x on "cli" keeps Clock #1 (and latched) on "cl".
+    let u_keep = UsageStore.new()
+    for _: u64 in 0..10 { UsageStore.record_launch(mut u_keep, clock_key, "cl", now) }
+    UsageStore.record_launch(mut u_keep, clip_key, "cli", now)
+    let r_keep = ut_rank_q(cat_stop, cmds, u_keep, "cl", now)
+    assert r_keep[0].uri_key == clock_key && r_keep[0].receipt.stratum == 4
+    assert ut_rank_q(cat_stop, cmds, u_keep, "cli", now)[0].uri_key == clip_key
+    assert ut_rank_q(cat_stop, cmds, u_keep, "clock", now)[0].uri_key == clock_key
+    assert ut_rank_q(cat_stop, cmds, u_keep, "clipboard", now)[0].uri_key == clip_key
+
+    // Distant longer query ("clipboard", diff = 7) barely nudges an established "cl" -> Clock binding.
+    let u_far = UsageStore.new()
+    for _: u64 in 0..10 { UsageStore.record_launch(mut u_far, clock_key, "cl", now) }
+    for _: u64 in 0..10 { UsageStore.record_launch(mut u_far, clip_key, "clipboard", now) }
+    assert UsageStore.query_affinity_eff(u_far, clock_key, "cl", now) > 7.0
+    assert ut_rank_q(cat_stop, cmds, u_far, "cl", now)[0].uri_key == clock_key
+
+    // Clipboard 10x on "cli" -> 1x accidental Clock on "cl" keeps Clipboard #1 on "cl" (stopped or running)
+    // without wiping out A["cli", Clipboard]; a 2nd deliberate Clock pick on "cl" flips "cl" to Clock.
+    let u_mis = UsageStore.new()
+    for _: u64 in 0..10 { UsageStore.record_launch(mut u_mis, clip_key, "cli", now) }
+    UsageStore.record_launch(mut u_mis, clock_key, "cl", now)
+    let cli_after = UsageStore.query_affinity_eff(u_mis, clip_key, "cli", now)
+    assert cli_after > 4.5 && cli_after < 5.0
+    assert ut_rank_q(cat_stop, cmds, u_mis, "cl", now)[0].uri_key == clip_key
+    assert ut_rank_q(cat_run, cmds, u_mis, "cl", now)[0].uri_key == clip_key
+    assert ut_rank_q(cat_run, cmds, u_mis, "clock", now)[0].uri_key == clock_key
+    assert ut_rank_q(cat_run, cmds, u_mis, "clipboard", now)[0].uri_key == clip_key
+
+    UsageStore.record_launch(mut u_mis, clock_key, "cl", now)
+    assert ut_rank_q(cat_run, cmds, u_mis, "cl", now)[0].uri_key == clock_key
+}
+
+test "symmetric prefix contrastive decay counts UTF-8 characters, not bytes" {
+    let now: i64 = 1_800_000_000
+    let a = "app:/Applications/Alpha.app"
+    let b = "app:/Applications/Beta.app"
+
+    // "caf" (3 chars, 3 bytes) vs "café" (4 chars, 5 bytes): diff = 1 -> 2^-0.75 ~= 0.5946 (not 2^-0.375 ~= 0.7711).
+    let u1 = UsageStore.new()
+    UsageStore.record_launch(mut u1, a, "caf", now)
+    UsageStore.record_launch(mut u1, a, "ca", now)
+    UsageStore.record_launch(mut u1, b, "café", now)
+    let caf_s = UsageStore.query_affinity_eff(u1, a, "caf", now)
+    let ca_s = UsageStore.query_affinity_eff(u1, a, "ca", now)
+    assert caf_s > 0.59 && caf_s < 0.60
+    assert ca_s > 0.76 && ca_s < 0.78
+
+    // Reverse direction: "café" decayed by "caf" (diff = 1) and "über" (4 chars) decayed by "üb" (2 chars, diff = 2).
+    let u2 = UsageStore.new()
+    UsageStore.record_launch(mut u2, a, "café", now)
+    UsageStore.record_launch(mut u2, b, "caf", now)
+    let cafe_s = UsageStore.query_affinity_eff(u2, a, "café", now)
+    assert cafe_s > 0.59 && cafe_s < 0.60
+
+    let u3 = UsageStore.new()
+    UsageStore.record_launch(mut u3, a, "üb", now)
+    UsageStore.record_launch(mut u3, b, "über", now)
+    let ub_s = UsageStore.query_affinity_eff(u3, a, "üb", now)
+    assert ub_s > 0.76 && ub_s < 0.78
+
+    // Single-char multi-byte entries are never decayed as shorter prefixes.
+    assert usage_contrastive_decay_hl("ü", "über", 4) == 0.0
+}

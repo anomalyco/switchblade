@@ -7,6 +7,7 @@ pub struct GithubRepoCache {
     pub expires_ns: u64 = 0
     pub pending: bool = false
     pub loading: bool = false
+    pub failed: bool = false
 }
 
 priv fn github_cache(move names: Vec<str>, now_ns: u64) -> GithubRepoCache {
@@ -34,9 +35,29 @@ priv fn github_arg(st: LauncherState) -> Option<str> {
     if m.id == ql.id && m.url == row.url { .Some(m.arg.clone()) } else { .None }
 }
 
+priv fn github_search_visible(st: LauncherState) -> bool {
+    st.mode is ViewMode.Root && st.rows.len() > 0 && (st.rows[0].kind is DisplayRowKind.GithubRepo || github_arg(st) is .Some)
+}
+
+priv fn app_open_github_repo(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, idx: u64, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let link_idx = quicklink_find_idx(st.catalog.quicklinks, "gh") ?? return ()
+    let link = st.catalog.quicklinks[link_idx].clone()
+    let url = st.rows[idx].url.clone()
+    if !url.starts_with("https://github.com/") || !quicklink_expanded_allowed(link.url, url) { return () }
+    let outcome = if st.is_live() { open_url_with_app(url, st_quicklink_launch_cmd(st, url, link.app)) } else { OpenUrlWithAppOutcome.OpenedDefault }
+    if outcome is OpenUrlWithAppOutcome.Failed {
+        app_set_toast(mut st, "Couldn't open repository", now_ns)
+        return ()
+    }
+    st.panel.reset_to_root_on_show = true
+    app_hide(mut st, host)
+    if st.is_live() { app_handle_quicklink_open_outcome(mut st, mut vs, host, outcome, link, now_ns) }
+}
+
 priv fn github_score(full: str, q: str) -> u64 {
     if !full.contains(q) { return 0 }
-    if full == q { return 5 }
+    if full == q { return 6 }
+    if q.contains("/") && full.starts_with(q) { return 5 }
     let slash = full.find("/") ?? return 0
     let repo = full[slash + 1..full.len()]
     if repo == q { 4 } else if repo.starts_with(q) { 3 } else if repo.contains(q) { 2 } else { 1 }
@@ -45,6 +66,7 @@ priv fn github_score(full: str, q: str) -> u64 {
 priv fn app_github_rows(mut st: LauncherState, now_ns: u64) {
     st.rt.github.pending = false
     let arg = github_arg(st) ?? return ()
+    if arg.len() > 256 { return () }
     if now_ns >= st.rt.github.expires_ns {
         if st.is_live() {
             st.rt.github.pending = !st.rt.github.loading
@@ -52,7 +74,11 @@ priv fn app_github_rows(mut st: LauncherState, now_ns: u64) {
         }
         return ()
     }
-    if arg.len() == 0 || arg.len() > 256 { return () }
+    if st.rt.github.failed {
+        st.rows[0].subtitle = "Repositories unavailable · Check gh auth status"
+        return ()
+    }
+    if arg.len() == 0 { return () }
     let q = std.text.lower(arg)
     let hits: Vec<(u64, u64)> = []
     for i: u64 in 0..st.rt.github.folded.len() {
@@ -67,11 +93,28 @@ priv fn app_github_rows(mut st: LauncherState, now_ns: u64) {
         let url = "https://github.com/$name"
         let row = DisplayRow {
             kind: DisplayRowKind.GithubRepo, title: name.clone(), subtitle: "GitHub",
-            kind_label: "Repository", sf_symbol: "arrow.triangle.branch",
-            copy_text: url.clone(), url, sensitive: true,
+            kind_label: "Repository", sf_symbol: if st.platform.is_linux() { "chevron.left.forwardslash.chevron.right" } else { "arrow.triangle.branch" },
+            copy_text: url.clone(), url,
         }
         let _ = (try st.rows.insert(hit_position, move row)).ok()
         if st.rows.len() > MAX_RESULTS { let _ = (try st.rows.pop()).ok() }
+    }
+}
+
+priv fn app_github_fetch_due(st: LauncherState) -> bool {
+    st.rt.github.pending && st.visible && !st.should_quit
+}
+
+priv fn app_finish_github_fetch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, move result: Option<Vec<str>>, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    st.rt.github = match result {
+        .Some(names) => github_cache(names, now_ns)
+        .None => GithubRepoCache { failed: true, expires_ns: now_ns + 30_000_000_000 }
+    }
+    if st.should_quit || github_arg(st) is .None { return () }
+    if st.overlay.actions.open || st.selected != 0 || st.live.strip_sel is .Some {
+        app_rebuild_root_keeping_selection(mut st, host)
+    } else {
+        app_refresh_results(mut st, mut vs, host)
     }
 }
 
@@ -83,32 +126,20 @@ priv fn app_fetch_github_repos(host: HostHandle, mut st: LauncherState, mut vs: 
     st.rt.github = GithubRepoCache { loading: true }
     let platform = st.platform
     let vars = std.sys.Env.vars()
-    let done = std.sync.WaitFlag.new()
     let result = scope {
-        let job = fork {
-            let repos = provide { std.sys.SystemFs, std.sys.SystemProcess } {
-                match gh_repo_command(platform, vars) {
-                    .Some(cmd) => gh_fetch_repos(cmd)
-                    .None => Option<Vec<str>>.None
-                }
-            }
-            done.notify_all()
-            repos
-        }
-        while !done.is_set() && !st.should_quit {
-            let wait = std.num.min<u64>(app_next_wait_ms(st, vs), 16)
+        let job = fork { GithubRepos.fetch(platform, vars) }
+        while !std.tasks.Task.is_finished(job) && !st.should_quit {
+            let wait = std.num.min<u64>(app_next_wait_ms(st, vs), if st.visible { 16 } else { 100 })
             app_pump_frame(host, mut st, mut vs, wait, mut events, mut clip)
         }
-        std.tasks.Task.join(move job)
+        if st.should_quit {
+            std.tasks.Task.cancel(move job)
+            Option<Vec<str>>.None
+        } else {
+            std.tasks.Task.join(move job).ok() ?? Option<Vec<str>>.None
+        }
     }
-    std.sync.WaitFlag.close(move done)
     let now_ns = std.sys.Clock.now()
-    st.rt.github = match result {
-        .Ok(.Some(names)) => github_cache(names, now_ns)
-        _ => GithubRepoCache { expires_ns: now_ns + 30_000_000_000 }
-    }
-    if !st.should_quit && st.visible && !st.overlay.actions.open && st.selected == 0 && github_arg(st) is .Some {
-        app_refresh_results(mut st, mut vs, host)
-        app_present(host, mut st, mut vs, now_ns)
-    }
+    app_finish_github_fetch(mut st, mut vs, host, move result, now_ns)
+    if !st.should_quit && st.visible && st.dirty { app_present(host, mut st, mut vs, now_ns) }
 }
