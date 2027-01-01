@@ -710,7 +710,7 @@ priv fn build_actions_for_row(
         DisplayRowKind.Extension => build_ext_row_actions(row.ext_arg_mode())
         DisplayRowKind.PluginInline => []
         DisplayRowKind.Pane => if row.setting_row is .Some { build_switchblade_setting_actions() } else { build_pane_actions() }
-        DisplayRowKind.Clipboard => build_root_clip_actions()
+        DisplayRowKind.Clipboard => build_root_clip_actions(overrides.clip_enter_action)
         DisplayRowKind.Transform => build_transform_actions(row_transform_pastes(row))
         DisplayRowKind.OpenCodeSession => build_oc_session_row_actions(row.oc_status)
         DisplayRowKind.CalendarCreate => build_calendar_create_root_actions()
@@ -752,6 +752,10 @@ priv fn build_actions_for_row(
 @budget(max_heap_allocs: 0)
 priv fn row_takes_hotkey(row: DisplayRow) -> bool {
     ((row.kind is DisplayRowKind.App && (row.app_lifecycle is .None)) || (row.kind is DisplayRowKind.Command && row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row)) || row.kind is DisplayRowKind.Snippet || row.kind is DisplayRowKind.Script || row.kind is DisplayRowKind.Extension || row.kind is DisplayRowKind.Quicklink) && row.uri_key.len() > 0
+}
+
+priv fn row_primary_label_for(row: DisplayRow, clip_enter: ClipEnterAction) -> str {
+    if row.kind is DisplayRowKind.Clipboard && clip_enter is ClipEnterAction.Copy { "Copy" } else { row_primary_label(row) }
 }
 
 priv fn row_primary_label(row: DisplayRow) -> str {

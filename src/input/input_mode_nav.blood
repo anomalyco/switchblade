@@ -32,7 +32,7 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                 let target = (key - '1').to_u64()
                 if target < st.input.clip_indices.len() {
                     st.selected = target
-                    app_exec_clip_action(mut st, host, RowActionKind.PasteClip, now_ns)
+                    app_activate_selected_clip(mut st, host, now_ns)
                 }
             } else if mods.cmd && key == 'p' {
                 app_toggle_clip_pin(mut st, mut vs, host, now_ns)
@@ -58,10 +58,7 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                 if !mods.cmd && !mods.alt && !mods.ctrl && !mods.shift && app_is_clear_clips_confirm_armed(st, now_ns) {
                     if !is_repeat { app_exec_clip_action(mut st, host, RowActionKind.ClearClips, now_ns) }
                 } else {
-                    match st.overrides.clip_enter_action {
-                        ClipEnterAction.Paste => app_exec_clip_action(mut st, host, RowActionKind.PasteClip, now_ns)
-                        ClipEnterAction.Copy => app_copy_selected_clip_and_hide(mut st, host, now_ns)
-                    }
+                    app_activate_selected_clip(mut st, host, now_ns)
                 }
             } else {
                 app_step_list(mut st, mut vs, clip_list_viewport(st.input.clip_indices.len()), key, mods, now_ns)

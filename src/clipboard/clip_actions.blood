@@ -115,9 +115,13 @@ priv fn build_clipboard_actions_full(entry: ClipEntry, stack_len: u64) -> Vec<Ro
     out
 }
 
-/// Full Clipboard Cmd+K actions with the Clear Unpinned shortcut formatted for `platform`.
-priv fn build_clipboard_actions_full_for(entry: ClipEntry, stack_len: u64, platform: Platform) -> Vec<RowAction> {
+/// Full Clipboard Cmd+K actions formatted for `platform` and the configured Return Key action.
+priv fn build_clipboard_actions_full_for(entry: ClipEntry, stack_len: u64, platform: Platform, enter_action: ClipEnterAction) -> Vec<RowAction> {
     let out = build_clipboard_actions_full(entry, stack_len)
+    if enter_action is ClipEnterAction.Copy && out.len() >= 2 {
+        out[0] = act_make(RowActionKind.CopyResult, "Copy to Clipboard", "doc.on.doc", "↵")
+        out[1] = act_make(RowActionKind.PasteClip, "Paste", "doc.on.clipboard", "")
+    }
     if !platform.is_macos() {
         let sc = clip_clear_unpinned_shortcut(platform)
         for i: u64 in 0..out.len() {

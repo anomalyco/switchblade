@@ -140,6 +140,7 @@ priv fn view_emit_root_footer(
     selected: u64,
     tab_target: RootTabTarget,
     glass_label: str,
+    clip_enter: ClipEnterAction,
     opts: FrameOptions,
     toast: str,
     full_clip: ui.Rect,
@@ -182,11 +183,11 @@ priv fn view_emit_root_footer(
         let fh = FooterHint { label: dict_tab_root_label(tab), keys: ["⇥"], primary: true }
         if has_sel { [fh, footer_actions_hint()] } else { [fh] }
     } else if (tab_target is RootTabTarget.PluginComplete || tab_target is RootTabTarget.PathComplete) && has_sel {
-        [FooterHint { label: row_primary_label(rows[selected]), keys: ["↵"], primary: true }, FooterHint { label: "Complete", keys: ["⇥"] }, footer_actions_hint()]
+        [FooterHint { label: row_primary_label_for(rows[selected], clip_enter), keys: ["↵"], primary: true }, FooterHint { label: "Complete", keys: ["⇥"] }, footer_actions_hint()]
     } else if is_dev_inspect_tab && has_sel {
-        [FooterHint { label: row_primary_label(rows[selected]), keys: ["↵"], primary: true }, FooterHint { label: "Inspect", keys: ["⇥"] }, footer_actions_hint()]
+        [FooterHint { label: row_primary_label_for(rows[selected], clip_enter), keys: ["↵"], primary: true }, FooterHint { label: "Inspect", keys: ["⇥"] }, footer_actions_hint()]
     } else if has_sel {
-        [FooterHint { label: row_primary_label(rows[selected]), keys: ["↵"], primary: true }, footer_actions_hint()]
+        [FooterHint { label: row_primary_label_for(rows[selected], clip_enter), keys: ["↵"], primary: true }, footer_actions_hint()]
     } else {
         []
     }
@@ -520,7 +521,7 @@ priv fn view_emit_root_body(
         let prev_hint = vs.hint_alpha
         vs.fade = prev_fade * footer_alpha
         vs.hint_alpha = prev_hint * footer_alpha
-        view_emit_root_footer(mut vs, st.overlay.feedback.phase, rows, widgets, strip_sel, query, selected, tab_target, st.panel.glass_slots.preset_name(glass.preset), opts, toast, full_clip)
+        view_emit_root_footer(mut vs, st.overlay.feedback.phase, rows, widgets, strip_sel, query, selected, tab_target, st.panel.glass_slots.preset_name(glass.preset), st.overrides.clip_enter_action, opts, toast, full_clip)
         vs.fade = prev_fade
         vs.hint_alpha = prev_hint
     }

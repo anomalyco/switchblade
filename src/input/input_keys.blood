@@ -117,8 +117,12 @@ priv fn app_activate_root_row(mut st: LauncherState, mut vs: LauncherViewState, 
     let lv = root_viewport(st)
     let vr = root_viewport_row(st, row_i)
     if vr < lv.count { st.scroll_y = lv.reveal(st.scroll_y, vr) }
-    let act = primary_action_for_row(st.rows[row_i], cmd_mod)
-    app_exec_root_action(mut st, mut vs, host, row_i, act, now_ns)
+    let act = primary_action_for_row_for(st.rows[row_i], cmd_mod, st.overrides.clip_enter_action)
+    if st.rows[row_i].kind is DisplayRowKind.Clipboard && act is RowActionKind.CopyResult {
+        app_copy_root_clip_and_hide(mut st, host, row_i, now_ns)
+    } else {
+        app_exec_root_action(mut st, mut vs, host, row_i, act, now_ns)
+    }
 }
 
 priv fn app_refresh_processes(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {

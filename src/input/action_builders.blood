@@ -369,11 +369,18 @@ priv fn build_pane_actions() -> Vec<RowAction> {
     ]
 }
 
-priv fn build_root_clip_actions() -> Vec<RowAction> {
-    [
-        act_make(RowActionKind.PasteClip, "Paste", "doc.on.clipboard", "↵"),
-        act_make(RowActionKind.CopyResult, "Copy", "doc.on.doc", "⌘C"),
-    ]
+priv fn build_root_clip_actions(enter_action: ClipEnterAction) -> Vec<RowAction> {
+    if enter_action is ClipEnterAction.Copy {
+        [
+            act_make(RowActionKind.CopyResult, "Copy", "doc.on.doc", "↵"),
+            act_make(RowActionKind.PasteClip, "Paste", "doc.on.clipboard", ""),
+        ]
+    } else {
+        [
+            act_make(RowActionKind.PasteClip, "Paste", "doc.on.clipboard", "↵"),
+            act_make(RowActionKind.CopyResult, "Copy", "doc.on.doc", "⌘C"),
+        ]
+    }
 }
 
 priv fn build_transform_actions(pastes: bool) -> Vec<RowAction> {

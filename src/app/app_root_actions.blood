@@ -736,7 +736,7 @@ priv fn app_exec_ctl_root_row(
     st.input.query_cursor = exec_q.len()
     st.input.query_anchor = exec_q.len()
     st.input.query_sel_all = false
-    let act = primary_action_for_row(row, false)
+    let act = primary_action_for_row_for(row, false, st.overrides.clip_enter_action)
     st.rows = [row]
     st.selected = 0
     app_exec_root_action(mut st, mut vs, host, 0, act, now_ns)

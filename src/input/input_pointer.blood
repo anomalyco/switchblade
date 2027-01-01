@@ -3,6 +3,10 @@
 namespace switchblade
 
 priv fn primary_action_for_row(row: DisplayRow, cmd_mod: bool) -> RowActionKind {
+    primary_action_for_row_for(row, cmd_mod, ClipEnterAction.Paste)
+}
+
+priv fn primary_action_for_row_for(row: DisplayRow, cmd_mod: bool, clip_enter: ClipEnterAction) -> RowActionKind {
     match row.kind {
         DisplayRowKind.App => app_primary_action(row, cmd_mod)
         DisplayRowKind.Entry => if cmd_mod { RowActionKind.RevealInFinder } else { RowActionKind.Open }
@@ -18,7 +22,7 @@ priv fn primary_action_for_row(row: DisplayRow, cmd_mod: bool) -> RowActionKind 
         DisplayRowKind.Script => if cmd_mod { RowActionKind.RevealInFinder } else { RowActionKind.RunScript }
         DisplayRowKind.Extension => if row.ext_takes_arg && !row.ext_arg_optional { RowActionKind.StageExtArg } else { RowActionKind.RunExtension }
         DisplayRowKind.PluginInline => RowActionKind.Open
-        DisplayRowKind.Clipboard => RowActionKind.PasteClip
+        DisplayRowKind.Clipboard => if clip_enter is ClipEnterAction.Copy { RowActionKind.CopyResult } else { RowActionKind.PasteClip }
         DisplayRowKind.Transform => if row_transform_pastes(row) {
             if cmd_mod { RowActionKind.CopyResult } else { RowActionKind.PasteClip }
         } else {
@@ -466,7 +470,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                     app_exec_clip_action(mut st, host, RowActionKind.QuickLook, now_ns)
                 } else if hit_test_clip_row(px, py, st.scroll_y, st.input.clip_indices.len()) is .Some(row_i) {
                     st.selected = row_i
-                    app_exec_clip_action(mut st, host, RowActionKind.PasteClip, now_ns)
+                    app_activate_selected_clip(mut st, host, now_ns)
                 }
             }
             ViewMode.Processes => {
