@@ -271,12 +271,15 @@ priv fn search_files_two_phase_filtered(
                 } else {
                     MatchReceipt {}
                 }
+                let path_lex = 210 * t.len().to_i64()
                 if mr.lexical_cb > 0 {
-                    tot = tot + mr.lexical_cb
+                    // A contiguous filename match is also a path match; keep a deep substring
+                    // offset penalty from scoring below a folder-only match of the same term.
+                    tot = tot + std.num.max(mr.lexical_cb, path_lex)
                     hl = hl | mr.hl_mask64
                     best_cls = mr.class
                 } else if (pb & bm) == bm && idx_path_lower_contains(idx, i, t) {
-                    tot = tot + 210 * t.len().to_i64()
+                    tot = tot + path_lex
                 } else {
                     break false
                 }
@@ -356,14 +359,16 @@ priv fn search_files_two_phase_filtered(
             let best_cls = MatchClass.TightFuzzy
             let ok = for k: u64 in 0..nt {
                 let t = terms[k]
+                let path_lex = 210 * t.len().to_i64()
                 let mr = match_sw_full(idx_name(idx, i), idx_name_lower(idx, i), ws, t, true)
                 if mr.lexical_cb > 0 {
-                    tot = tot + mr.lexical_cb
+                    let cb = if nt > 1 && match_class_is_contiguous(mr.class) { std.num.max(mr.lexical_cb, path_lex) } else { mr.lexical_cb }
+                    tot = tot + cb
                     hl = hl | mr.hl_mask64
                     best_cls = mr.class
                 } else if nt > 1 && idx_path_lower_contains(idx, i, t) {
                     // Single-term contiguous path matches are already gated by allow_path in Stage 1.
-                    tot = tot + 210 * t.len().to_i64()
+                    tot = tot + path_lex
                 } else {
                     break false
                 }
@@ -453,12 +458,13 @@ priv fn f2p_match_entry(
         } else {
             MatchReceipt {}
         }
+        let path_lex = 210 * t.len().to_i64()
         if mr.lexical_cb > 0 {
-            tot = tot + mr.lexical_cb
+            tot = tot + std.num.max(mr.lexical_cb, path_lex)
             hl = hl | mr.hl_mask64
             best_cls = mr.class
         } else if (pb & bm) == bm && idx_path_lower_contains(idx, slot, t) {
-            tot = tot + 210 * t.len().to_i64()
+            tot = tot + path_lex
         } else {
             break false
         }
@@ -488,13 +494,15 @@ priv fn f2p_match_entry(
     let fcls = MatchClass.TightFuzzy
     let fok = for k: u64 in 0..nt {
         let t = terms[k]
+        let path_lex = 210 * t.len().to_i64()
         let mr = match_sw_full(idx_name(idx, slot), idx_name_lower(idx, slot), ws, t, true)
         if mr.lexical_cb > 0 {
-            ftot = ftot + mr.lexical_cb
+            let cb = if match_class_is_contiguous(mr.class) { std.num.max(mr.lexical_cb, path_lex) } else { mr.lexical_cb }
+            ftot = ftot + cb
             fhl = fhl | mr.hl_mask64
             fcls = mr.class
         } else if idx_path_lower_contains(idx, slot, t) {
-            ftot = ftot + 210 * t.len().to_i64()
+            ftot = ftot + path_lex
         } else {
             break false
         }

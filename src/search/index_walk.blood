@@ -158,7 +158,7 @@ priv fn idx_resolve_parent_cache(mut cache: ParentDirCache, parent: str, home: s
 priv fn idx_walk_new_dir(mut idx: SearchIndex, dir: str, home: str, root: str, max_depth: u32, filter: FileIgnoreFilter, mut cache: ParentDirCache) needs { std.sys.Fs } {
     let items: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
     for item in items {
-        if idx.entries.len() >= INDEX_LIVE_CAP { break () }
+        if SearchIndex.len(idx) >= INDEX_LIVE_CAP { break () }
         if item.kind is std.sys.FileKind.Symlink { continue }
         let is_dir = item.kind is std.sys.FileKind.Dir
         if !idx_scan_entry_allowed(item.name, item.hidden, is_dir, false) { continue }
@@ -495,8 +495,8 @@ priv fn idx_new_index(init_cap: u64) -> SearchIndex {
 }
 
 /// Drains a breadth-first walk queue, indexing each directory and enqueueing its children.
-/// Any directory matching `skip_dirs` (case- and separator-insensitively) is skipped so Known
-/// Folders already drained in the priority pass (such as `OneDrive\Desktop`) are never re-walked.
+/// Any non-seed directory (`depth > 0`) matching `skip_dirs` (case- and separator-insensitively) is
+/// skipped so Known Folders and nested included folders seeded at depth 0 are never re-walked.
 priv fn idx_drain_walk(mut idx: SearchIndex, mut queue: Vec<WalkNode>, home: str, max_depth: u32, max_entries: u64, skip_dirs: Vec<str>, filter: FileIgnoreFilter) needs { std.sys.Fs, IdxDirGuard } {
     let q_head: u64 = 0
     let has_filter = !filter.is_empty()
@@ -506,7 +506,7 @@ priv fn idx_drain_walk(mut idx: SearchIndex, mut queue: Vec<WalkNode>, home: str
         let cur_depth = queue[q_head].depth
         q_head = q_head + 1
         if has_filter && filter.excludes_dir_subtree(cur_dir) { continue }
-        if skip_dirs.len() > 0 {
+        if cur_depth > 0 && skip_dirs.len() > 0 {
             let skipped = for sd in skip_dirs { if include_folders_equal(cur_dir, sd, walk_platform) { break true } } else { false }
             if skipped { continue }
         }
@@ -693,6 +693,8 @@ priv fn idx_files_soa_impl(home: str, custom_roots: Vec<str>, max_depth: u32, ma
             }
             let extra_skip: Vec<str> = if walk_home { [base_home.clone()] } else { [] }
             for pd in prio_dirs { extra_skip.push(pd.clone()) }
+            // Skip nested included roots when reached from an ancestor so each is walked once from depth 0.
+            for n in extra_q { extra_skip.push(n.dir.clone()) }
             idx_drain_walk(mut idx, mut extra_q, base_home, max_depth, max_entries, extra_skip, filter)
         }
         if walk_home {

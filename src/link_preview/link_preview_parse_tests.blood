@@ -290,6 +290,45 @@ test "GBK, GB18030, Big5, EUC-KR, ISO-8859-2, Windows-1250, and Windows-1254 HTM
     assert lp_decode_html_bytes(tr_c1.view_of(), "text/html; charset=windows-1254") == "\u{008e}\u{009e}"
 }
 
+test "Greek, Hebrew, Arabic, Thai, and Baltic single-byte HTML titles decode" {
+    // Greek: windows-1253 and iso-8859-7 (plus WHATWG aliases and differing 0xa2 slot).
+    assert lp_charset_title("text/html; charset=windows-1253", "", [0xc5, 0xeb, 0xeb, 0xdc, 0xe4, 0xe1, 0x20, 0x80]) == "\u{0395}\u{03bb}\u{03bb}\u{03ac}\u{03b4}\u{03b1} \u{20ac}"
+    assert lp_charset_title("text/html", "<meta charset=\"cp1253\">", [0xa2]) == "\u{0386}"
+    assert lp_charset_title("text/html; charset=x-cp1253", "", [0xa2]) == "\u{0386}"
+    assert lp_charset_title("text/html; charset=iso-8859-7", "", [0xc5, 0xeb, 0xeb, 0xdc, 0xe4, 0xe1, 0x20, 0xa4, 0xa5, 0xaa]) == "\u{0395}\u{03bb}\u{03bb}\u{03ac}\u{03b4}\u{03b1} \u{20ac}\u{20af}\u{037a}"
+    assert lp_charset_title("text/html", "<meta charset=\"elot_928\">", [0xa2]) == "\u{2019}"
+    assert lp_charset_title("text/html; charset=greek", "", [0xa4]) == "\u{20ac}"
+    assert lp_charset_title("text/html; charset=sun_eu_greek", "", [0xa5]) == "\u{20af}"
+    let el_bad: Vec<u8> = [0x81, 0xaa, 0xd2, 0xff]
+    assert lp_decode_html_bytes(el_bad.view_of(), "text/html; charset=windows-1253") == "\u{0081}\u{fffd}\u{fffd}\u{fffd}"
+    let iso7_bad: Vec<u8> = [0x80, 0xae, 0xd2, 0xff]
+    assert lp_decode_html_bytes(iso7_bad.view_of(), "text/html; charset=iso-8859-7") == "\u{0080}\u{fffd}\u{fffd}\u{fffd}"
+
+    // Hebrew: windows-1255 (including WHATWG 0xca -> U+05BA and unmapped slots).
+    assert lp_charset_title("text/html; charset=windows-1255", "", [0xf9, 0xec, 0xe5, 0xed, 0x20, 0xa4]) == "\u{05e9}\u{05dc}\u{05d5}\u{05dd} \u{20aa}"
+    assert lp_charset_title("text/html", "<meta charset=\"cp1255\">", [0xf9, 0xec, 0xe5, 0xed, 0x20, 0xa4]) == "\u{05e9}\u{05dc}\u{05d5}\u{05dd} \u{20aa}"
+    let he_edge: Vec<u8> = [0xca, 0xd9, 0xfb, 0xff]
+    assert lp_decode_html_bytes(he_edge.view_of(), "text/html; charset=windows-1255") == "\u{05ba}\u{fffd}\u{fffd}\u{fffd}"
+
+    // Arabic: windows-1256 (all 128 high bytes mapped, including Persian extensions).
+    assert lp_charset_title("text/html; charset=windows-1256", "", [0xe3, 0xd1, 0xcd, 0xc8, 0xc7, 0x20, 0x81, 0x98]) == "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} \u{067e}\u{06a9}"
+    assert lp_charset_title("text/html", "<meta charset=\"x-cp1256\">", [0xe3, 0xd1, 0xcd, 0xc8, 0xc7, 0x20, 0x81, 0x98]) == "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} \u{067e}\u{06a9}"
+
+    // Thai: windows-874 and WHATWG aliases (tis-620, iso-8859-11, dos-874).
+    assert lp_charset_title("text/html; charset=windows-874", "", [0xca, 0xc7, 0xd1, 0xca, 0xb4, 0xd5, 0x20, 0xdf, 0x80]) == "\u{0e2a}\u{0e27}\u{0e31}\u{0e2a}\u{0e14}\u{0e35} \u{0e3f}\u{20ac}"
+    assert lp_charset_title("text/html; charset=tis-620", "", [0xca, 0xc7, 0xd1, 0xca, 0xb4, 0xd5, 0x20, 0xdf, 0x80]) == "\u{0e2a}\u{0e27}\u{0e31}\u{0e2a}\u{0e14}\u{0e35} \u{0e3f}\u{20ac}"
+    assert lp_charset_title("text/html", "<meta charset=\"iso-8859-11\">", [0xca, 0xc7, 0xd1, 0xca, 0xb4, 0xd5, 0x20, 0xdf, 0x80]) == "\u{0e2a}\u{0e27}\u{0e31}\u{0e2a}\u{0e14}\u{0e35} \u{0e3f}\u{20ac}"
+    assert lp_charset_title("text/html; charset=dos-874", "", [0xca, 0xc7, 0xd1, 0xca, 0xb4, 0xd5, 0x20, 0xdf, 0x80]) == "\u{0e2a}\u{0e27}\u{0e31}\u{0e2a}\u{0e14}\u{0e35} \u{0e3f}\u{20ac}"
+    let th_bad: Vec<u8> = [0x81, 0xdb, 0xfc, 0xff]
+    assert lp_decode_html_bytes(th_bad.view_of(), "text/html; charset=windows-874") == "\u{0081}\u{fffd}\u{fffd}\u{fffd}"
+
+    // Baltic: windows-1257 and aliases.
+    assert lp_charset_title("text/html; charset=windows-1257", "", [0x4b, 0x6c, 0x61, 0x69, 0x70, 0xeb, 0x64, 0x61, 0x20, 0x52, 0xee, 0x67, 0x61, 0x20, 0xde]) == "Klaip\u{0117}da R\u{012b}ga \u{017d}"
+    assert lp_charset_title("text/html", "<meta charset=\"cp1257\">", [0x4b, 0x6c, 0x61, 0x69, 0x70, 0xeb, 0x64, 0x61, 0x20, 0x52, 0xee, 0x67, 0x61, 0x20, 0xde]) == "Klaip\u{0117}da R\u{012b}ga \u{017d}"
+    let lt_bad: Vec<u8> = [0x80, 0xa1, 0xa5]
+    assert lp_decode_html_bytes(lt_bad.view_of(), "text/html; charset=windows-1257") == "\u{20ac}\u{fffd}\u{fffd}"
+}
+
 test "numeric character references 0x80..0x9f map through HTML5 Windows-1252 table" {
     let t = (lp_parse_og_html("<html><head><title>It&#146;s here &#150; &#147;now&#148;&#133; &#128;5 &#x97; &#153;</title></head></html>", "example.com") ?? LpMeta {}).title
     assert t == "It\u{2019}s here \u{2013} \u{201c}now\u{201d}\u{2026} \u{20ac}5 \u{2014} \u{2122}"
