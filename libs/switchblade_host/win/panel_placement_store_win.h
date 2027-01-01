@@ -14,7 +14,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#include "panel_placement_win_core.h"
+#include "panel_placement_codec_win_core.h"
 
 #define SB_WIN_PANEL_PATH_CAP 1024u
 
@@ -226,6 +226,12 @@ static inline bool sb_win_placement_store_load(const wchar_t *path, SbWinSavedPl
     return sb_win_placement_decode(buf, total, out);
 }
 
+static inline bool sb_win_store_is_transient_err(DWORD err) {
+    return err == ERROR_SHARING_VIOLATION ||
+           err == ERROR_ACCESS_DENIED ||
+           err == ERROR_LOCK_VIOLATION;
+}
+
 static inline bool sb_win_placement_store_save(const wchar_t *path,
                                                const SbWinSavedPlacement *p) {
     if (!path || path[0] == L'\0') return false;
@@ -305,8 +311,7 @@ static inline bool sb_win_placement_store_save(const wchar_t *path,
             }
             DWORD err = GetLastError();
             if (attempt >= sizeof(k_delays_ms) / sizeof(k_delays_ms[0]) ||
-                (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED &&
-                 err != ERROR_LOCK_VIOLATION)) {
+                !sb_win_store_is_transient_err(err)) {
                 break;
             }
             Sleep(k_delays_ms[attempt]);
@@ -330,9 +335,18 @@ static inline bool sb_win_placement_store_clear(const wchar_t *path) {
     if ((fa & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u) {
         return false;
     }
-    if (DeleteFileW(path)) return true;
-    DWORD err = GetLastError();
-    return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+    static const DWORD k_delays_ms[] = { 10u, 20u, 40u, 80u };
+    for (size_t attempt = 0u;; attempt++) {
+        if (DeleteFileW(path)) return true;
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return true;
+        if (attempt >= sizeof(k_delays_ms) / sizeof(k_delays_ms[0]) ||
+            !sb_win_store_is_transient_err(err)) {
+            SetLastError(err);
+            return false;
+        }
+        Sleep(k_delays_ms[attempt]);
+    }
 }
 
 static inline bool sb_win_placement_store_apply(
@@ -353,10 +367,17 @@ static inline bool sb_win_placement_store_apply(
         (saved && saved->valid) ? saved : NULL, out);
 }
 
-static inline void sb_win_placement_store_reset(
+// Remove the persisted file (when configured) and clear in-memory placement.
+// Returns false on delete failure while still clearing in-memory placement so the
+// active session can move back to default, and callers surface the failure toast.
+static inline bool sb_win_placement_store_reset(
     SbWinSavedPlacement *saved, bool *loaded, const wchar_t *path
 ) {
+    bool ok = true;
+    if (path && path[0] != L'\0') {
+        ok = sb_win_placement_store_clear(path);
+    }
     if (saved) *saved = (SbWinSavedPlacement){ 0 };
     if (loaded) *loaded = true;
-    if (path && path[0] != L'\0') (void)sb_win_placement_store_clear(path);
+    return ok;
 }
