@@ -616,12 +616,19 @@ priv fn app_prepare_root_sources(
 /// Canonical `RootQueryContext` builder shared by GUI `app_rebuild_rows` and `ctl search` / `ctl run`.
 /// Avoids deep-cloning panes, dictionary previews, stock quotes, and session vectors when `query` / `scope` cannot reach them.
 priv fn app_build_root_query_ctx(
+    st: LauncherState, query: str, scope: SearchScope, limit: u64, now_s: i64, dt_memo: DevToolMemo,
+) -> RootQueryContext needs { Lookup, std.sys.Clock } {
+    app_root_query_ctx_with_weather(st, query, scope, limit, now_s, dt_memo, true)
+}
+
+priv fn app_root_query_ctx_with_weather(
     st: LauncherState,
     query: str,
     scope: SearchScope,
     limit: u64,
     now_s: i64,
     dt_memo: DevToolMemo,
+    include_weather: bool,
 ) -> RootQueryContext needs { Lookup, std.sys.Clock } {
     let tz_offset_s = st.rt.tz_offset_s
     let platform = st.platform
@@ -676,7 +683,7 @@ priv fn app_build_root_query_ctx(
             }
         }
     }
-    let weather_inline = weather_inline_ctx_for(st, query, now_s)
+    let weather_inline = if include_weather { weather_inline_ctx_for(st, query, now_s) } else { WeatherInlineForecast {} }
     let memo = if dt_random_kind(q_trim) is .Some { dt_memo.clone() } else { DevToolMemo {} }
     RootQueryContext {
         now_s,
@@ -691,6 +698,7 @@ priv fn app_build_root_query_ctx(
         dict_loading,
         stock_quote,
         weather_inline,
+        include_weather,
         weather_units: st.weather.units,
         dt_memo: memo,
         crypto_in_flight: st.live.rates.crypto_in_flight,

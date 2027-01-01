@@ -193,6 +193,8 @@ test "ctl inspect, screenshot, search, run, and dev.set redact inline weather wi
 
         // 1. Live `ctl search` (and headless non-demo) withholds inline weather rows and returns
         // identical results for cached, active-error, ignored-pattern, and uncached queries.
+        // Query-specific fallback titles would differ even without any weather history.
+        OverrideStore.set_fallback_keys(mut st.overrides, [])
         for headless in [false, true] {
             st.headless = headless
             assert st.redacts_private()
@@ -218,6 +220,7 @@ test "ctl inspect, screenshot, search, run, and dev.set redact inline weather wi
         }
 
         // 2. Live `ctl inspect`, `ctl screenshot`, and `dev.set` protect ready, error, blocked, and query-only states.
+        OverrideStore.set_fallback_keys(mut st.overrides, fallback_default_keys())
         st.headless = false
         let shot_req = "{\"op\":\"screenshot\",\"path\":\"/tmp/sb-wx-priv-gate.png\"}"
         for q in ["weather Rivendell", "weather Gondolin", "weather codename"] {

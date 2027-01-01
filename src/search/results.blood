@@ -119,6 +119,7 @@ pub struct RootQueryContext {
     pub dict_loading: bool = false
     pub stock_quote: StockQuote = StockQuote {}
     pub weather_inline: WeatherInlineForecast = WeatherInlineForecast {}
+    pub include_weather: bool = true
     pub weather_units: WeatherUnits = WeatherUnits.Metric
     pub dt_memo: DevToolMemo = DevToolMemo {}
     pub crypto_in_flight: bool = false
@@ -429,7 +430,9 @@ priv fn build_root_rows_borrowed(
         if res_collect_inline_answers(mut pinned_inline, query, q_low, procs, sel_hits, rates, overrides.default_currency, ctx) {
             non_pin_inline = true
         }
-        weather_inline_collect_root_row(mut pinned_inline, mut ranked, query, quicklinks, snippets, exts, overrides, ctx)
+        if ctx.include_weather {
+            weather_inline_collect_root_row(mut pinned_inline, mut ranked, query, quicklinks, snippets, exts, overrides, ctx)
+        }
         if parse_app_lifecycle_query(query) is .Some(alq) {
             let lhits = rank_root_app_lifecycle(mut ranked, cat, usage, overrides, alq, ctx)
             if lhits > 0 {
