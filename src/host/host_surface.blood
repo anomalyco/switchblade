@@ -231,8 +231,19 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
     }
 }
 
-/// Allocate a `cap`-byte Arena buffer, run `op`, and decode the written prefix as UTF-8 (`""` on 0).
+/// Reads at or above 128 KiB use a temporary heap `Vec` instead of the thread-local `Arena` so
+/// large one-shot buffers (app scan, processes, contacts, ctl) are freed on return instead of
+/// remaining parked as dirty `Arena` overflow slabs.
+priv const HOST_READ_HEAP_MIN: u64 = 131_072
+
+/// Allocate a `cap`-byte scratch buffer, run `op`, and decode the written prefix as UTF-8 (`""` on 0).
 priv fn host_read_str_args(op: HostReadOp, host: u64, a: str, b: str, cap: u64, single_line: bool) -> str needs { switchblade_host.DesktopHost } {
+    if cap >= HOST_READ_HEAP_MIN {
+        let raw: Vec<u8> = Vec.filled(cap, 0u8)
+        let buf: [u8] = raw.slice_mut(0, cap)
+        let n = host_fill_read_op(op, host, a, b, mut buf)
+        return if n == 0 { "" } else { host_bytes_to_str(buf, n, single_line) }
+    }
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(cap, 0)
         let n = host_fill_read_op(op, host, a, b, mut buf)
@@ -255,25 +266,34 @@ pub fn HostReadOp.read_arg(op: HostReadOp, host: u64, a: str) -> str needs { swi
     host_read_str_args(op, host, a, "", op.default_cap(), op.is_single_line())
 }
 
-/// Drain up to `max_recs` wire records through a single `cap`-byte Arena buffer until empty.
-priv fn host_drain_records(op: HostDrainOp, host: u64, cap: u64, max_recs: u64) -> Vec<str> needs { switchblade_host.DesktopHost } {
-    provide { Arena } {
-        let out: Vec<str> = []
-        let buf: [u8] = std.slice.new<u8>(cap, 0)
-        let count: u64 = 0
-        while count < max_recs {
-            let n = match op {
-                HostDrainOp.Ocr => switchblade_host.DesktopHost.ocr_drain(host, mut buf)
-                HostDrainOp.Update => switchblade_host.DesktopHost.update_drain(host, mut buf)
-            }
-            if n == 0 { break () }
-            if !(op is HostDrainOp.Update && n >= cap) {
-                let rec = host_bytes_to_str(buf, n, false)
-                if rec.len() > 0 { out.push(rec) }
-            }
-            count = count + 1
+priv fn host_drain_into(op: HostDrainOp, host: u64, mut buf: [u8], cap: u64, max_recs: u64) -> Vec<str> needs { switchblade_host.DesktopHost } {
+    let out: Vec<str> = []
+    let count: u64 = 0
+    while count < max_recs {
+        let n = match op {
+            HostDrainOp.Ocr => switchblade_host.DesktopHost.ocr_drain(host, mut buf)
+            HostDrainOp.Update => switchblade_host.DesktopHost.update_drain(host, mut buf)
         }
-        out
+        if n == 0 { break () }
+        if !(op is HostDrainOp.Update && n >= cap) {
+            let rec = host_bytes_to_str(buf, n, false)
+            if rec.len() > 0 { out.push(rec) }
+        }
+        count = count + 1
+    }
+    out
+}
+
+/// Drain up to `max_recs` wire records through a single `cap`-byte scratch buffer until empty.
+priv fn host_drain_records(op: HostDrainOp, host: u64, cap: u64, max_recs: u64) -> Vec<str> needs { switchblade_host.DesktopHost } {
+    if cap >= HOST_READ_HEAP_MIN {
+        let raw: Vec<u8> = Vec.filled(cap, 0u8)
+        let buf: [u8] = raw.slice_mut(0, cap)
+        return host_drain_into(op, host, mut buf, cap, max_recs)
+    }
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(cap, 0)
+        host_drain_into(op, host, mut buf, cap, max_recs)
     }
 }
 
