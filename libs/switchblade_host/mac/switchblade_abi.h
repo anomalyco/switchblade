@@ -248,6 +248,10 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_BLOB_OP_REMOVE      4u
 #define SWITCHBLADE_BLOB_OP_CLEAR       5u
 
+// Config bits for switchblade_mac_set_cmd_tab_switcher; 0 disables.
+#define SWITCHBLADE_CMD_TAB_ON            1u
+#define SWITCHBLADE_CMD_TAB_GRAVE         2u
+
 // Hyperkey config bits for switchblade_mac_hyperkey_set; bits 2-3 are the quick press (SkQuick).
 #define SWITCHBLADE_HYPERKEY_ON           1u
 #define SWITCHBLADE_HYPERKEY_SHIFT        2u
@@ -491,8 +495,8 @@ uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled);
 uint64_t switchblade_mac_read_summon_hotkey(uint64_t host, uint8_t *buf, uint64_t cap);
 // Desktop-assigned hotkey label for `id` (1 = summon, >= 100 = custom); bytes written, 0 when none.
 uint64_t switchblade_mac_read_hotkey_trigger(uint64_t host, uint64_t id, uint8_t *buf, uint64_t cap);
-// Opt-in Cmd+Tab / Cmd+` window switcher interception on the same HID tap; 0 disables, 1 enables.
-uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t host, uint64_t enabled);
+// Opt-in Cmd+Tab / Cmd+` window switcher interception on the same HID tap (SWITCHBLADE_CMD_TAB_* bits; 0 disables).
+uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t host, uint64_t flags);
 // Submit a macOS remap asynchronously. Empty documents request a baseline or
 // recheck the current key. POLL returns cached status; READY exposes the
 // recovered baseline to Blood. Off replays the private undo before clearing it.

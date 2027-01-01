@@ -345,6 +345,7 @@ priv fn config_set_on_overrides_with_sys(mut ov: OverrideStore, idx: u64, val: s
             ov.summon_hotkey = parsed
         }
         ConfigKey.CmdTabSwitcher => { ov.cmd_tab_switcher = cfg_parse_bool(key, val)?; ov.cmd_tab_switcher_set = true }
+        ConfigKey.CmdGraveSwitcher => ov.cmd_grave_switcher = cfg_parse_bool(key, val)?
         ConfigKey.HotkeyToggleVisibility => ov.hotkey_toggle_visibility = cfg_parse_bool(key, val)?
         ConfigKey.HyperkeyEnabled => ov.hyperkey.enabled = cfg_parse_bool(key, val)?
         ConfigKey.HyperkeyKey => {
@@ -471,6 +472,7 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         ConfigKey.SearchFallbacks => { ov.fallbacks = []; ov.fallbacks_set = false }
         ConfigKey.SummonHotkey => { ov.summon_hotkey = SummonHotkey.Auto; ov.summon_hotkey_override = false }
         ConfigKey.CmdTabSwitcher => { ov.cmd_tab_switcher = false; ov.cmd_tab_switcher_set = false }
+        ConfigKey.CmdGraveSwitcher => ov.cmd_grave_switcher = true
         ConfigKey.HotkeyToggleVisibility => ov.hotkey_toggle_visibility = false
         ConfigKey.HyperkeyEnabled => ov.hyperkey.enabled = false
         ConfigKey.HyperkeyKey => ov.hyperkey.key = HyperkeyKey.CapsLock

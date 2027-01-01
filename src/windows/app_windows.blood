@@ -155,6 +155,7 @@ priv fn app_windows_on_ready(mut st: LauncherState, host: HostHandle, now_s: i64
 priv fn app_cmd_tab_step(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, delta: i64, same_app: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !st.overrides.cmd_tab_switcher { return () }
     let already_holding = st.visible && (st.mode is ViewMode.Windows) && st.live.windows.cmd_tab_hold
+    if same_app && !already_holding && !st.overrides.cmd_grave_switcher { return () }
     if !already_holding {
         st.live.windows.cmd_tab_hold = true
         st.live.windows.commit_on_ready = false

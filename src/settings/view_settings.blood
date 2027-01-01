@@ -266,6 +266,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.Widgets => view_emit_settings_drill(mut vs, cy, s.widgets, is_sel, clip)
         SettingRow.SummonHotkey => view_emit_summon_hotkey_value(mut vs, cy, s.summon_hotkey, s.summon_conflict, is_sel, clip)
         SettingRow.CmdTabSwitcher => view_emit_widget_switch(mut vs, cy, s.cmd_tab_switcher, clip)
+        SettingRow.CmdGraveSwitcher => view_emit_widget_switch(mut vs, cy, s.cmd_grave_switcher, clip)
         SettingRow.Hyperkey => view_emit_settings_drill(mut vs, cy, s.hyperkey, is_sel, clip)
         SettingRow.HotkeyToggleVisibility => view_emit_widget_switch(mut vs, cy, s.hotkey_toggle_visibility, clip)
         SettingRow.WindowGaps => view_emit_settings_value(mut vs, cy, s.window_gaps, is_sel, clip)
@@ -358,7 +359,7 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.AiCommandsModel => "Edit"
         SettingRow.SummonHotkey => "Change"
-        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.MenuBarMeeting | SettingRow.MenuBarMeetingHideTitles | SettingRow.MenuBarMeetingLinksOnly | SettingRow.SnippetsAutoExpand | SettingRow.RecordCalcHistory | SettingRow.OpenCodeEnabled | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.ClipEncrypt | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScriptsScanPath | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
+        SettingRow.CmdTabSwitcher | SettingRow.CmdGraveSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.MenuBarMeeting | SettingRow.MenuBarMeetingHideTitles | SettingRow.MenuBarMeetingLinksOnly | SettingRow.SnippetsAutoExpand | SettingRow.RecordCalcHistory | SettingRow.OpenCodeEnabled | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.ClipEncrypt | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScriptsScanPath | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
         SettingRow.CheckUpdates => "Check"
         SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts | SettingRow.NowPlaying | SettingRow.GroupMeetings | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => "Open"
     }

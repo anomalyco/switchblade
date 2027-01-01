@@ -18,10 +18,17 @@ priv const WIN_FRAME_OP_EXIT_FS: u64 = 1
 priv const WIN_FRAME_OP_ENTER_FS: u64 = 2
 priv const WIN_FRAME_OP_SET_STRICT: u64 = 4
 
-/// Enable or disable opt-in app-switcher interception: Cmd+Tab / Cmd+` on macOS, plain Alt+Tab /
-/// Alt+Shift+Tab on Windows. Returns true when enabled and the native hook is live.
-priv fn host_set_cmd_tab_switcher(host: HostHandle, enabled: bool) -> bool needs { Windows } {
-    Windows.set_cmd_tab_switcher(host, enabled)
+/// Encode `cmd_tab_switcher` and `cmd_grave_switcher` into `switchblade_host.CMD_TAB_*` bits.
+/// Always returns 0 when `enabled` is false so Windows and macOS both disarm the hook.
+priv fn cmd_tab_switcher_flags(enabled: bool, grave: bool) -> u64 {
+    if !enabled { return 0 }
+    if grave { switchblade_host.CMD_TAB_ON | switchblade_host.CMD_TAB_GRAVE } else { switchblade_host.CMD_TAB_ON }
+}
+
+/// Enable or disable opt-in app-switcher interception: Cmd+Tab (and Cmd+` when `grave` is true) on
+/// macOS, plain Alt+Tab / Alt+Shift+Tab on Windows. Returns true when enabled and the native hook is live.
+priv fn host_set_cmd_tab_switcher(host: HostHandle, enabled: bool, grave: bool) -> bool needs { Windows } {
+    Windows.set_cmd_tab_switcher(host, enabled, grave)
 }
 
 /// Queue a background enumeration of open windows; posts `MENU_WINDOWS_READY` when ready.
