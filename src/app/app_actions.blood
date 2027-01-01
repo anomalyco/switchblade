@@ -466,7 +466,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
         st.mode = ViewMode.Root
         app_sync_panel_resizable(st, host)
     }
-    windows_clear_hold(mut st.live.windows)
+    let _ = app_windows_leave_hold(mut st)
     st.live.windows.same_app_pid = 0
     st.panel.blur_deferred = false
     st.panel.pending_show = false

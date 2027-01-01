@@ -353,7 +353,11 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
         ViewMode.Timers => app_exec_timer_action(mut st, host, act_kind, payload_idx, now_ns)
         ViewMode.Gif => app_gif_action(mut st, host, act_kind, now_ns)
         ViewMode.Tabs => app_exec_tab_action(mut st, host, act_kind, now_ns)
-        ViewMode.Windows => if app_is_window_layout_action(act_kind) { app_exec_window_layout_action(mut st, host, act_kind, payload_idx, now_ns) } else { app_exec_window_action(mut st, host, act_kind, now_ns) }
+        ViewMode.Windows => {
+            let prev_layout = windows_state_layout(st)
+            if app_is_window_layout_action(act_kind) { app_exec_window_layout_action(mut st, host, act_kind, payload_idx, now_ns) } else { app_exec_window_action(mut st, host, act_kind, now_ns) }
+            app_windows_sync_layout_pointer(st, mut vs, prev_layout)
+        }
         ViewMode.CalcHistory => app_exec_calc_history_action(mut st, host, act_kind, now_ns)
         ViewMode.Contacts => app_exec_contacts_action(mut st, host, act_kind, now_ns)
         ViewMode.Storage => app_storage_action(mut st, mut vs, host, act_kind, now_ns)

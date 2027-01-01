@@ -12,6 +12,46 @@ pub enum WindowsStatus {
     Unsupported,
 }
 
+/// Row layout for the held Cmd+Tab (macOS) and Alt+Tab (Windows) window switcher.
+@derive(Eq, Copy)
+pub enum SwitcherLayout {
+    Compact,
+    LargeIcons,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SwitcherLayout.slug(l: SwitcherLayout) -> str {
+    match l {
+        .Compact => "compact"
+        .LargeIcons => "large-icons"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SwitcherLayout.label(l: SwitcherLayout) -> str {
+    match l {
+        .Compact => "Compact"
+        .LargeIcons => "Large Icons"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SwitcherLayout.from_slug(s: str) -> SwitcherLayout {
+    match s {
+        "large-icons" => .LargeIcons
+        _ => .Compact
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SwitcherLayout.step(l: SwitcherLayout, forward: bool) -> SwitcherLayout {
+    let _ = forward
+    match l {
+        .Compact => .LargeIcons
+        .LargeIcons => .Compact
+    }
+}
+
 priv const WIN_FLAG_ON_SCREEN: u64 = 1
 priv const WIN_FLAG_MINIMIZED: u64 = 2
 priv const WIN_FLAG_FRONTMOST: u64 = 4
