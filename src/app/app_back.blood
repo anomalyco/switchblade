@@ -14,6 +14,7 @@ pub struct RootBackState {
     pub sel_transient: bool = false
     pub scroll_y: f32 = 0.0
     pub labs_root_expanded: bool = false
+    pub wx_awaiting_submit: bool = false
     pub restore: bool = false
 }
 
@@ -98,6 +99,7 @@ priv fn root_back_capture(st: LauncherState, next_mode: ViewMode) -> Option<Root
             sel_transient,
             scroll_y: eff_scroll,
             labs_root_expanded: st.panel.labs_root_expanded,
+            wx_awaiting_submit: st.live.wx_inline.awaiting_submit,
             restore: false,
         })
 }
@@ -160,6 +162,7 @@ priv fn app_back_finish_enter(mut st: LauncherState, mut vs: LauncherViewState, 
             st.input.query_anchor = back.anchor
             st.input.query_sel_all = back.sel_all
             st.panel.labs_root_expanded = back.labs_root_expanded
+            st.live.wx_inline.awaiting_submit = back.wx_awaiting_submit
             app_rebuild_rows(mut st, host)
             let lv = root_viewport(st)
             let limit = std.num.min(st.rows.len(), lv.count)

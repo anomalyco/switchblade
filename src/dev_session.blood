@@ -508,7 +508,10 @@ priv fn ctl_apply_dev_set(
         st.input.query_cursor = st.query.len()
         st.input.query_anchor = st.input.query_cursor
         st.input.query_sel_all = false
-        if st.mode is ViewMode.Root { dt_sync_memo(mut st.input.dt_memo, st.query) }
+        if st.mode is ViewMode.Root {
+            if st.is_live() && st.query.len() > 0 { st.live.wx_inline.awaiting_submit = true }
+            dt_sync_memo(mut st.input.dt_memo, st.query)
+        }
     }
     if json_has(req, "query_cursor") {
         st.input.query_cursor = utf8_floor(st.query, json_u64(req, "query_cursor", st.query.len()))

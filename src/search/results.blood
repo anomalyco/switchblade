@@ -286,9 +286,6 @@ priv fn res_collect_inline_answers(
     if stock_parse_query(query) is .Some(sym) {
         pinned_inline.push(stock_build_root_row_in(ctx.stock_quote, sym, ctx.locale))
     }
-    if weather_parse_root_query(query) is .Some(place) {
-        pinned_inline.push(weather_inline_build_row(ctx.weather_inline, place, ctx.weather_units))
-    }
     if timer_parse_entry_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(raw_entry) {
         if timer_entry_with_target_tz(raw_entry, ctx.now_s, ctx.tz_offset_s, ctx.timer_target_tz_offset_s) is .Some(entry) {
             pinned_inline.push(timer_entry_display_row_in(entry, ctx.now_s, ctx.tz_offset_s, ctx.locale))
@@ -432,6 +429,7 @@ priv fn build_root_rows_borrowed(
         if res_collect_inline_answers(mut pinned_inline, query, q_low, procs, sel_hits, rates, overrides.default_currency, ctx) {
             non_pin_inline = true
         }
+        weather_inline_collect_root_row(mut pinned_inline, mut ranked, query, quicklinks, snippets, exts, overrides, ctx)
         if parse_app_lifecycle_query(query) is .Some(alq) {
             let lhits = rank_root_app_lifecycle(mut ranked, cat, usage, overrides, alq, ctx)
             if lhits > 0 {

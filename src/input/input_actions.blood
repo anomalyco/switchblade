@@ -242,7 +242,7 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
         actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
     } else if shortcut.len() > 0 {
         if actions_find_shortcut(st.overlay.actions, shortcut) is .Some(act) {
-            if !(is_repeat && (act.kind is RowActionKind.PinClip || act.kind is RowActionKind.ToggleFavorite)) {
+            if !(is_repeat && (act.kind is RowActionKind.PinClip || act.kind is RowActionKind.ToggleFavorite || act.kind is RowActionKind.RefreshQuote)) {
                 actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
             }
         }

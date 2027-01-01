@@ -397,6 +397,7 @@ test "http sim drives weather, suggest, rates, stocks, and translate end to end 
 test "http sim seeded fault injection keeps HttpRouter bounded and drains cleanly" {
     let seeds: [u64; 3] = [1u64, 42u64, 20_261_225u64]
     let cities: [str; 5] = ["Austin", "Tokyo", "Oslo", "São Paulo", ""]
+    let inline_places: [str; 4] = ["Tokyo", "Springfield", "Portland, ME", ""]
     let queries: [str; 4] = ["Tok", "Aus", "Par", "Rey"]
     let syms: [str; 4] = ["AAPL", "AMZN", "MSFT", "^GSPC"]
     let texts: [str; 4] = ["Hello", "café", "東京", ""]
@@ -415,7 +416,7 @@ test "http sim seeded fault injection keeps HttpRouter bounded and drains cleanl
             for step in 0u64..120u64 {
                 now_ns = now_ns + 500_000_000
                 let now_s: i64 = 1_797_000_000 + step.to_i64()
-                let op = (sim_http_next_rng(mut rng) >> 16u64) % 12u64
+                let op = (sim_http_next_rng(mut rng) >> 16u64) % 13u64
                 match op {
                     0 => {
                         let city = cities[(sim_http_next_rng(mut rng) >> 16u64) % cities.len()]
@@ -471,9 +472,10 @@ test "http sim seeded fault injection keeps HttpRouter bounded and drains cleanl
                         HttpSimControl.set_reject_sends(reject)
                     }
                     6 => {
-                        match (sim_http_next_rng(mut rng) >> 16u64) % 3u64 {
+                        match (sim_http_next_rng(mut rng) >> 16u64) % 4u64 {
                             0 => weather_suggest_net_cancel(mut st.live.http, host)
                             1 => stock_net_cancel(mut st.live.http, host)
+                            2 => weather_inline_net_cancel(mut st.live.http, host)
                             _ => translate_net_cancel(mut st.live.http, host)
                         }
                     }
@@ -504,6 +506,19 @@ test "http sim seeded fault injection keeps HttpRouter bounded and drains cleanl
                         }
                         HttpSimControl.push_event(sim_http_resp(stale_id, 200, "{}", 0), true)
                     }
+                    11 => {
+                        let place = inline_places[(sim_http_next_rng(mut rng) >> 16u64) % inline_places.len()]
+                        let key = weather_inline_key(place)
+                        let units = if ((sim_http_next_rng(mut rng) >> 16u64) % 2u64) == 0 { WeatherUnits.Metric } else { WeatherUnits.Imperial }
+                        let allow_geo = ((sim_http_next_rng(mut rng) >> 16u64) % 2u64) == 0
+                        let q = if place.len() > 0 { "weather $place" } else { "" }
+                        if weather_inline_net_request(mut st.live.http, host, key, place, q, units, allow_geo, now_s) {
+                            st.live.wx_inline.key = key
+                            st.live.wx_inline.place = place.clone()
+                            st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Loading, place: place.clone(), fetched_s: now_s }
+                            last_seen_id = st.live.http.wx_inline.req_id
+                        }
+                    }
                     _ => app_http_on_ready(mut st, mut vs, host, now_ns)
                 }
                 sim_http_assert_router_invariants(st.live.http)
@@ -528,10 +543,90 @@ test "http sim seeded fault injection keeps HttpRouter bounded and drains cleanl
             assert st.live.http.active.len() == 0
             assert !st.live.http.wx.active && st.live.http.wx.req_id == 0 && st.live.http.wx.phase == WxPhase.Idle
             assert !st.live.http.wx_suggest.active && st.live.http.wx_suggest.req_id == 0
+            assert !st.live.http.wx_inline.active && st.live.http.wx_inline.req_id == 0 && !st.live.http.wx_inline.wx.active && st.live.http.wx_inline.wx.phase == WxPhase.Idle
             assert !st.live.http.stock.active && st.live.http.stock.req_id == 0
             assert !st.live.http.tr.active && st.live.http.tr.req_id == 0
             assert !st.live.rates.fiat_in_flight && !st.live.rates.crypto_in_flight
             assert st.live.http.fiat_started_ns == 0 && st.live.http.crypto_started_ns == 0
+        }
+    } }
+}
+
+test "http sim fault-injects and drains live wx_inline multi-hop requests cleanly" {
+    let seeds: [u64; 3] = [7u64, 99u64, 20_270_101u64]
+    let places: [str; 4] = ["Tokyo", "Springfield", "Portland, ME", ""]
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {
+        let host = HostHandle { raw: 0 }
+        for seed in seeds {
+            HttpSimControl.reset()
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            let vs = LauncherViewState.new()
+            let rng = seed ^ 0x9e37_79b9_7f4a_7c15u64
+            let now_ns: u64 = 1_000_000_000
+            let last_seen_id: u64 = 0
+            for step in 0u64..80u64 {
+                now_ns = now_ns + 500_000_000
+                let now_s: i64 = 1_798_800_000 + step.to_i64()
+                let op = (sim_http_next_rng(mut rng) >> 16u64) % 7u64
+                match op {
+                    0 | 1 => {
+                        let place = places[(sim_http_next_rng(mut rng) >> 16u64) % places.len()]
+                        let key = weather_inline_key(place)
+                        let q = if place.len() > 0 { "weather $place" } else { "" }
+                        let units = if ((sim_http_next_rng(mut rng) >> 16u64) % 2u64) == 0 { WeatherUnits.Metric } else { WeatherUnits.Imperial }
+                        let allow_geo = ((sim_http_next_rng(mut rng) >> 16u64) % 2u64) == 0
+                        if weather_inline_net_request(mut st.live.http, host, key, place, q, units, allow_geo, now_s) {
+                            st.query = q
+                            st.visible = true
+                            st.scope = SearchScope.Root
+                            st.live.wx_inline.key = key
+                            st.live.wx_inline.place = place.clone()
+                            st.live.wx_inline.awaiting_submit = false
+                            st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Loading, place: place.clone(), fetched_s: now_s }
+                            last_seen_id = st.live.http.wx_inline.req_id
+                        }
+                    }
+                    2 => HttpSimControl.set_reject_sends(((sim_http_next_rng(mut rng) >> 16u64) % 2u64) == 0)
+                    3 => weather_inline_net_cancel(mut st.live.http, host)
+                    4 | 5 => {
+                        let n = st.live.http.active.len()
+                        if n > 0 {
+                            let pending = st.live.http.active[(sim_http_next_rng(mut rng) >> 16u64) % n]
+                            let ev = sim_http_fault_event(st.live.http, pending, sim_http_next_rng(mut rng) >> 16u64)
+                            HttpSimControl.push_event(ev, false)
+                            if ((sim_http_next_rng(mut rng) >> 16u64) % 3u64) == 0 {
+                                HttpSimControl.push_event(ev, true)
+                            }
+                            last_seen_id = pending.req_id
+                        }
+                        if op == 5 { app_http_on_ready(mut st, mut vs, host, now_ns) }
+                    }
+                    _ => {
+                        HttpSimControl.push_event(sim_http_resp(last_seen_id, 200, "{}", 0), true)
+                        app_http_on_ready(mut st, mut vs, host, now_ns)
+                    }
+                }
+                assert st.live.http.active.len() <= 1
+                sim_http_assert_router_invariants(st.live.http)
+            }
+            HttpSimControl.set_reject_sends(false)
+            app_http_on_ready(mut st, mut vs, host, now_ns + 1)
+            for round in 0u64..6u64 {
+                if st.live.http.active.len() == 0 { break () }
+                let ids: Vec<u64> = []
+                for i in 0..st.live.http.active.len() { ids.push(st.live.http.active[i].req_id) }
+                for rid in ids { HttpSimControl.push_event(sim_http_err(rid, "sim_drain"), false) }
+                app_http_on_ready(mut st, mut vs, host, now_ns + 10 + round)
+            }
+            assert st.live.http.active.len() == 0
+            assert !st.live.http.wx_inline.active && st.live.http.wx_inline.req_id == 0
+            assert !st.live.http.wx_inline.wx.active && st.live.http.wx_inline.wx.phase == WxPhase.Idle
+            assert !st.live.http.wx.active && st.live.http.wx.req_id == 0
+            for req in HttpSimControl.requests() {
+                let low = std.text.lower(req.url)
+                assert !std.text.contains(low, "nominatim") && !std.text.contains(low, "geojs") && !std.text.contains(low, "ipwho")
+            }
         }
     } }
 }

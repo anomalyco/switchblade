@@ -72,6 +72,22 @@ test "weather_parse_root_query accepts explicit weather <place> and rejects plai
     assert weather_parse_root_query("weather user@example.com") is .None
     assert weather_parse_root_query("weather foo=bar") is .None
     assert weather_parse_root_query("weather Tokyo\nsecret") is .None
+    // Filenames, dotfiles, domains, localhost, IPs, JWTs, UUIDs, and secret-like tokens are rejected.
+    assert weather_parse_root_query("weather report.pdf") is .None
+    assert weather_parse_root_query("weather notes.md") is .None
+    assert weather_parse_root_query("weather .env") is .None
+    assert weather_parse_root_query("weather example.com") is .None
+    assert weather_parse_root_query("weather intranet.local") is .None
+    assert weather_parse_root_query("weather localhost") is .None
+    assert weather_parse_root_query("weather 192.168.1.1") is .None
+    assert weather_parse_root_query("weather 10.0.0.1, US") is .None
+    assert weather_parse_root_query("weather 2001:db8::1") is .None
+    assert weather_parse_root_query("weather 550e8400-e29b-41d4-a716-446655440000") is .None
+    assert weather_parse_root_query("weather deadbeef0123456789abcdef") is .None
+    let fake_jwt = cs_tok("eyJhbGciOiJIUzI1NiJ9.", "eyJzdWIiOiIxMjM0In0.", "sig12345")
+    assert weather_parse_root_query("weather $fake_jwt") is .None
+    let fake_short_sk = cs_tok("sk-", "test-", "abc")
+    assert weather_parse_root_query("weather $fake_short_sk") is .None
     let fake_key = cs_tok("sk-", "proj-", cs_alnum(48, 77))
     assert weather_parse_root_query("weather $fake_key") is .None
     let too_long = std.text.repeat("a", WX_INLINE_MAX_PLACE_BYTES + 1)
@@ -82,6 +98,9 @@ test "weather_parse_root_query accepts explicit weather <place> and rejects plai
     assert weather_parse_root_query("WEATHER\tSan Francisco") == Option<str>.Some("San Francisco")
     assert weather_parse_root_query("weather Portland, ME") == Option<str>.Some("Portland, ME")
     assert weather_parse_root_query("weather St. John's") == Option<str>.Some("St. John's")
+    assert weather_parse_root_query("weather St. Louis") == Option<str>.Some("St. Louis")
+    assert weather_parse_root_query("weather Washington, D.C.") == Option<str>.Some("Washington, D.C.")
+    assert weather_parse_root_query("weather 94107") == Option<str>.Some("94107")
     assert weather_parse_root_query("weather São Paulo") == Option<str>.Some("São Paulo")
     assert weather_parse_root_query("weather Carmel-by-the-Sea") == Option<str>.Some("Carmel-by-the-Sea")
     assert weather_parse_root_query("weather 東京") == Option<str>.Some("東京")
@@ -139,7 +158,16 @@ test "inline weather debounces quick edits, defers during IME preedit, and cance
             let t0: u64 = 5_000_000_000
             let now_s: i64 = 1_798_800_000
 
+            // Non-built-in prefix stays Idle (no auto-geocode of arbitrary typed text).
             st.query = "weather To"
+            app_weather_inline_prepare_root(mut st, host, now_s, t0)
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Idle
+            assert st.live.wx_inline.due_ns == 0
+            app_weather_inline_tick(mut st, host, now_s, t0 + WX_INLINE_DEBOUNCE_NS + 1)
+            assert HttpSimControl.requests().len() == 0
+
+            // Built-in city arms debounce.
+            st.query = "weather Kyoto"
             app_weather_inline_prepare_root(mut st, host, now_s, t0)
             assert st.live.wx_inline.current.status is WeatherInlineStatus.Pending
             assert st.live.wx_inline.due_ns == t0 + WX_INLINE_DEBOUNCE_NS
@@ -149,7 +177,7 @@ test "inline weather debounces quick edits, defers during IME preedit, and cance
             app_weather_inline_tick(mut st, host, now_s, t0 + WX_INLINE_DEBOUNCE_NS - 1)
             assert HttpSimControl.requests().len() == 0
 
-            // Quick edit resets debounce and never sends "To".
+            // Quick edit to another built-in city resets debounce and never sends "Kyoto".
             let t1 = t0 + 100_000_000
             st.query = "weather Tokyo"
             app_weather_inline_prepare_root(mut st, host, now_s, t1)
@@ -314,23 +342,26 @@ test "inline weather ignores stale and out-of-order responses and reuses fresh c
             HttpSimControl.push_event(sim_http_resp(kyoto_id, 200, wxi_om_json("11.0", "10.0", 2, "14.0", "4.0"), 0), false)
             app_http_on_ready(mut st, mut vs, host, t1 + 500_000_000)
             assert st.rows[0].answer_from == "Kyoto, Japan" && st.rows[0].title == "11°C Partly Cloudy"
+            let kyoto_fetched_s = st.live.wx_inline.current.fetched_s
+            assert kyoto_fetched_s > 0
             HttpSimControl.push_event(sim_http_resp(tokyo_id, 200, wxi_om_json("30.0", "30.0", 0, "32.0", "20.0"), 0), true)
             app_http_on_ready(mut st, mut vs, host, t1 + 550_000_000)
             assert st.rows[0].answer_from == "Kyoto, Japan" && st.rows[0].title == "11°C Partly Cloudy"
-            assert weather_inline_cache_get(st.live.wx_inline, "tokyo", now_s) is .None
+            assert weather_inline_cache_get(st.live.wx_inline, "tokyo", kyoto_fetched_s) is .None
 
             // Re-querying Kyoto (different case/spacing) hits the cache with zero new HTTP requests.
             let sent_before = HttpSimControl.requests().len()
             st.query = ""
-            app_weather_inline_prepare_root(mut st, host, now_s, t1 + 600_000_000)
+            app_weather_inline_prepare_root(mut st, host, kyoto_fetched_s, t1 + 600_000_000)
             st.query = "  WEATHER   kyoto "
-            app_weather_inline_prepare_root(mut st, host, now_s + 60, t1 + 700_000_000)
+            app_weather_inline_prepare_root(mut st, host, kyoto_fetched_s + 60, t1 + 700_000_000)
             assert st.live.wx_inline.current.status is WeatherInlineStatus.Ready
             assert st.live.wx_inline.due_ns == 0
             assert HttpSimControl.requests().len() == sent_before
 
-            // Expired cache entry re-arms a fresh fetch; cache size stays bounded.
-            assert weather_inline_cache_get(st.live.wx_inline, "kyoto", now_s + WX_INLINE_CACHE_TTL_S) is .None
+            // TTL boundary uses the actual `fetched_s` recorded by `app_http_on_ready` (no wall-clock drift).
+            assert weather_inline_cache_get(st.live.wx_inline, "kyoto", kyoto_fetched_s + WX_INLINE_CACHE_TTL_S - 1) is .Some
+            assert weather_inline_cache_get(st.live.wx_inline, "kyoto", kyoto_fetched_s + WX_INLINE_CACHE_TTL_S) is .None
             for i in 0..(WX_INLINE_CACHE_MAX + 4) {
                 let f = WeatherInlineForecast { status: WeatherInlineStatus.Ready, place: "c$i", location_label: "C$i", fetched_s: now_s }
                 weather_inline_cache_put(mut st.live.wx_inline, "c$i", f)
@@ -350,10 +381,13 @@ test "inline weather handles ambiguous, qualified, unknown, offline, and deep-li
             let now_s = now_epoch_s()
             let t0: u64 = 3_000_000_000
 
-            // Ambiguous geocoded city shows resolved label plus alternate homonyms.
+            // Ambiguous non-built-in city waits for explicit Return, then shows resolved label + homonyms.
             st.query = "weather Springfield"
-            app_weather_inline_prepare_root(mut st, host, now_s, t0)
+            app_rebuild_rows(mut st, host)
             app_weather_inline_tick(mut st, host, now_s, t0 + WX_INLINE_DEBOUNCE_NS)
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Idle
+            assert HttpSimControl.requests().len() == 0
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t0 + 100_000_000)
             let sp_geo_id = st.live.http.wx_inline.req_id
             assert std.text.starts_with(sim_http_url_for(sp_geo_id), "https://geocoding-api.open-meteo.com/v1/search?name=Springfield&count=6")
             let sp_geo = "{\"results\":[{\"name\":\"Springfield\",\"admin1\":\"Missouri\",\"country\":\"United States\",\"country_code\":\"US\",\"latitude\":37.209,\"longitude\":-93.2923},{\"name\":\"Springfield\",\"admin1\":\"Illinois\",\"country\":\"United States\",\"country_code\":\"US\",\"latitude\":39.7817,\"longitude\":-89.6501},{\"name\":\"Springfield\",\"admin1\":\"Massachusetts\",\"country\":\"United States\",\"country_code\":\"US\",\"latitude\":42.1015,\"longitude\":-72.5898}]}"
@@ -388,10 +422,13 @@ test "inline weather handles ambiguous, qualified, unknown, offline, and deep-li
             let pdx_demo = weather_inline_demo_forecast("Portland", now_s)
             assert pdx_demo.location_label == "Portland, Oregon" && pdx_demo.alt_labels.len() == 1 && pdx_demo.alt_labels[0] == "Portland, Maine"
 
-            // Unknown place returns Location not found with no second geocoder call.
+            // Unknown place stays Idle until explicit submit, then returns Location not found with no second geocoder call.
             st.query = "weather Zzqxvbnmville"
-            app_weather_inline_prepare_root(mut st, host, now_s, t0 + 1_000_000_000)
+            app_rebuild_rows(mut st, host)
+            let before_unk_submit = HttpSimControl.requests().len()
             app_weather_inline_tick(mut st, host, now_s, t0 + 1_000_000_000 + WX_INLINE_DEBOUNCE_NS)
+            assert HttpSimControl.requests().len() == before_unk_submit
+            app_weather_inline_refresh(mut st, host, t0 + 1_000_000_000)
             let unk_id = st.live.http.wx_inline.req_id
             let before_unk = HttpSimControl.requests().len()
             HttpSimControl.push_event(sim_http_resp(unk_id, 200, "{\"generationtime_ms\":0.1}", 0), false)
@@ -454,10 +491,12 @@ test "inline weather uses Open-Meteo geocoding only and never issues a second ge
             let t0: u64 = 9_000_000_000
             let sp_geo = "{\"results\":[{\"name\":\"Springfield\",\"admin1\":\"Missouri\",\"country\":\"United States\",\"country_code\":\"US\",\"latitude\":37.209,\"longitude\":-93.2923},{\"name\":\"Springfield\",\"admin1\":\"Illinois\",\"country\":\"United States\",\"country_code\":\"US\",\"latitude\":39.7817,\"longitude\":-89.6501}]}"
 
-            // Unmatched qualifier fails closed after the single Open-Meteo geocode call.
+            // Unmatched qualifier fails closed after the single explicit Open-Meteo geocode call.
             st.query = "weather Springfield, OR"
             app_weather_inline_prepare_root(mut st, host, now_s, t0)
             app_weather_inline_tick(mut st, host, now_s, t0 + WX_INLINE_DEBOUNCE_NS)
+            assert HttpSimControl.requests().len() == 0
+            app_weather_inline_refresh(mut st, host, t0 + 50_000_000)
             let q_id = st.live.http.wx_inline.req_id
             assert std.text.starts_with(sim_http_url_for(q_id), "https://geocoding-api.open-meteo.com/v1/search?name=Springfield&count=6")
             let after_q = HttpSimControl.requests().len()
@@ -475,7 +514,7 @@ test "inline weather uses Open-Meteo geocoding only and never issues a second ge
                 let base_t = t0 + (i + 1) * 1_000_000_000
                 st.query = "weather $city"
                 app_weather_inline_prepare_root(mut st, host, now_s, base_t)
-                app_weather_inline_tick(mut st, host, now_s, base_t + WX_INLINE_DEBOUNCE_NS)
+                app_weather_inline_refresh(mut st, host, base_t + 10_000_000)
                 let gid = st.live.http.wx_inline.req_id
                 assert gid != 0 && std.text.starts_with(sim_http_url_for(gid), "https://geocoding-api.open-meteo.com/v1/search?")
                 let count_before = HttpSimControl.requests().len()
