@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, MenuBarMeeting, MenuBarMeetingLead, MenuBarMeetingHideAfter, MenuBarMeetingHideTitles, MenuBarMeetingLinksOnly, SnippetsAutoExpand, RecordCalcHistory, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Commands, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, CmdGraveSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, OpenCodeEnabled, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupMeetings, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, MenuBarMeeting, MenuBarMeetingLead, MenuBarMeetingHideAfter, MenuBarMeetingHideTitles, MenuBarMeetingLinksOnly, SnippetsAutoExpand, RecordCalcHistory, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Commands, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, CmdGraveSwitcher, CmdTabLayout, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, OpenCodeEnabled, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupMeetings, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
 
-priv const SETTING_ROW_COUNT: u64 = 75
+priv const SETTING_ROW_COUNT: u64 = 76
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -43,6 +43,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .ScreenShare => SettingMeta { row: SettingRow.ScreenShare, support: PlatformSupport.MacAndWindows, slug: "screen_share", title: "Hide from Screen Share", symbol: "eye.slash", section: SettingsSection.General, keywords: "privacy recording zoom capture screenshot general", linux_keywords: "", cycles: false }
         .CmdTabSwitcher => SettingMeta { row: SettingRow.CmdTabSwitcher, support: PlatformSupport.MacAndWindows, slug: "cmd_tab_switcher", title: "Replace ⌘Tab Switcher", symbol: "macwindow.on.rectangle", section: SettingsSection.Hotkeys, keywords: "cmd tab command window switcher contexts alt tab replace hotkeys", linux_keywords: "", cycles: false }
         .CmdGraveSwitcher => SettingMeta { row: SettingRow.CmdGraveSwitcher, support: PlatformSupport.MacOnly, slug: "cmd_grave_switcher", title: "Also Replace ⌘` Switcher", symbol: "macwindow.on.rectangle", section: SettingsSection.Hotkeys, keywords: "cmd grave backtick tilde command window switcher same app next window replace hotkeys", linux_keywords: "", cycles: false }
+        .CmdTabLayout => SettingMeta { row: SettingRow.CmdTabLayout, support: PlatformSupport.MacAndWindows, slug: "cmd_tab_layout", title: "Switcher Layout", symbol: "square.grid.2x2", section: SettingsSection.Hotkeys, keywords: "cmd tab command alt tab window switcher layout compact large larger icons big size hotkeys", linux_keywords: "", cycles: true }
         .Hyperkey => SettingMeta { row: SettingRow.Hyperkey, support: PlatformSupport.MacAndWindows, slug: "hyperkey", title: "Hyperkey", symbol: "capslock", section: SettingsSection.Hotkeys, keywords: "hyper key caps lock capslock control option command modifier remap chord escape hotkeys", linux_keywords: "", cycles: false }
         .HotkeyToggleVisibility => SettingMeta { row: SettingRow.HotkeyToggleVisibility, support: PlatformSupport.MacOnly, slug: "hotkey_toggle_visibility", title: "Toggle App Visibility", symbol: "eye.slash", section: SettingsSection.Hotkeys, keywords: "toggle visibility hide app hotkey shortcut frontmost again press show peek raycast hotkeys", linux_keywords: "", cycles: false }
         .WindowGaps => SettingMeta { row: SettingRow.WindowGaps, support: PlatformSupport.All, slug: "window_gaps", title: "Window Gaps", symbol: "rectangle.split.2x1", section: SettingsSection.General, keywords: "window gaps tile tiling snap margin padding spacing border general", linux_keywords: "", cycles: true }
@@ -101,7 +102,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
 }
 
 /// Every row in list order: grouped by tab, and within a tab the everyday choices first.
-priv const SETTING_ROWS: [SettingRow; 75] = [
+priv const SETTING_ROWS: [SettingRow; 76] = [
     SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.GroupMeetings, SettingRow.MeetingNotifications,
     SettingRow.MenuBarMeeting, SettingRow.MenuBarMeetingLead, SettingRow.MenuBarMeetingHideAfter,
     SettingRow.MenuBarMeetingHideTitles, SettingRow.MenuBarMeetingLinksOnly, SettingRow.SnippetsAutoExpand,
@@ -116,7 +117,7 @@ priv const SETTING_ROWS: [SettingRow; 75] = [
     SettingRow.Appearance, SettingRow.Glass, SettingRow.Accent, SettingRow.UiScale,
     SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.AppIcon, SettingRow.GroupGlassMotion,
     SettingRow.LabsExpandMotion, SettingRow.GlassKnobs,
-    SettingRow.SummonHotkey, SettingRow.CmdTabSwitcher, SettingRow.CmdGraveSwitcher, SettingRow.Hyperkey, SettingRow.HotkeyToggleVisibility,
+    SettingRow.SummonHotkey, SettingRow.CmdTabSwitcher, SettingRow.CmdGraveSwitcher, SettingRow.CmdTabLayout, SettingRow.Hyperkey, SettingRow.HotkeyToggleVisibility,
     SettingRow.ClipboardHistory, SettingRow.ClipEnterAction, SettingRow.LinkPreviews, SettingRow.ClipRetention,
     SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoreSecrets, SettingRow.GroupLimits, SettingRow.ClipMaxItems,
     SettingRow.ClipMaxBytes, SettingRow.ClipIgnoredPatterns, SettingRow.ClipEncrypt,
@@ -150,6 +151,7 @@ pub fn SettingMeta.keywords_on(m: SettingMeta, platform: Platform) -> str {
             .SummonHotkey => return "summon hotkey shortcut keybind ctrl alt shift double tap modifier space copilot f23 hotkeys"
             .MenuBarIcon => return "tray icon notification area hide show general"
             .CmdTabSwitcher => return "alt tab window switcher app replace hotkeys"
+            .CmdTabLayout => return "alt tab window switcher layout compact large larger icons big size hotkeys"
             .Hyperkey => return "hyper key caps lock capslock control alt shift win win key modifier remap chord escape hotkeys"
             .ScreenShare => return "privacy screen share recording capture screenshot general"
             _ => ()
@@ -360,6 +362,7 @@ pub struct SettingsSnapshot {
     pub menu_bar_meeting_links_only: bool = false
     pub cmd_tab_switcher: bool = false
     pub cmd_grave_switcher: bool = true
+    pub cmd_tab_layout: str = "Compact"
     pub hyperkey: str = "Off"
     pub hotkey_toggle_visibility: bool = false
     pub window_gaps: str = "0 pt"
@@ -468,6 +471,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         menu_bar_meeting_links_only: st.overrides.menu_bar_meeting.links_only,
         cmd_tab_switcher: st.overrides.cmd_tab_switcher,
         cmd_grave_switcher: st.overrides.cmd_grave_switcher,
+        cmd_tab_layout: st.overrides.cmd_tab_layout.label(),
         hyperkey: hyperkey_settings_summary(st),
         hotkey_toggle_visibility: st.overrides.hotkey_toggle_visibility,
         window_gaps: win_gaps_label(st.overrides.window_gaps_pt, st.platform),

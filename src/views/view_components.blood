@@ -114,6 +114,8 @@ pub struct RowSymbolTile {
     pub accent: bool = false
     pub selected: bool = false
     pub lit: bool = false
+    pub glyph_inset: f32 = 4.0
+    pub glyph_pt: f32 = 12.0
 }
 
 /// App icons include a transparent margin; badges keep their own bounds.
@@ -249,7 +251,7 @@ priv fn view_emit_row_symbol_tile(mut vs: LauncherViewState, tile: ui.Rect, t: R
         sheen: 0.30, corner: 0.20, gradient: 0.05,
     )
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
-    view_emit_icon(mut vs, tile.inset(4.0), clip, t.symbol, ICON_SF_SYMBOL | ov, 2, 12.0, RowSymbolTile.tint(t))
+    view_emit_icon(mut vs, tile.inset(t.glyph_inset), clip, t.symbol, ICON_SF_SYMBOL | ov, 2, t.glyph_pt, RowSymbolTile.tint(t))
 }
 
 /// Root's scope pill at the head of the search row (`HEADER_INSET_X`, concentric `RADIUS_HEADER`);
