@@ -362,7 +362,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ViewMode.Windows => {
             st.live.windows.cmd_tab_hold = false
             st.live.windows.same_app_pid = 0
-            st.live.windows.pending_step = 0
+            st.live.windows.pending_step = .None
             st.live.windows.commit_on_ready = false
             windows_refresh(mut st.live.windows, host, st.run_mode(), st.query, now_epoch_s())
         }
@@ -469,7 +469,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
         app_sync_panel_resizable(st, host)
     }
     st.live.windows.cmd_tab_hold = false
-    st.live.windows.pending_step = 0
+    st.live.windows.pending_step = .None
     st.live.windows.commit_on_ready = false
     st.live.windows.same_app_pid = 0
     st.panel.blur_deferred = false
