@@ -501,7 +501,12 @@ priv fn app_commit_query_edit(
     st.input.query_cursor = nc
     st.input.query_anchor = na
     st.input.query_sel_all = false
-    if st.mode is ViewMode.Root { dt_sync_memo(mut st.input.dt_memo, st.query) }
+    if st.mode is ViewMode.Root {
+        if st.live.wx_inline.awaiting_submit && std.text.trim(st.query).len() == 0 {
+            st.live.wx_inline.awaiting_submit = false
+        }
+        dt_sync_memo(mut st.input.dt_memo, st.query)
+    }
     if st.query.len() == 0 { st.panel.labs_root_expanded = false }
     let _ = app_clear_system_confirm(mut st)
     app_clear_toast(mut st)

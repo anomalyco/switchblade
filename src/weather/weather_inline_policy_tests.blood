@@ -1,0 +1,341 @@
+/// Review-hardening tests for inline `weather <place>` Root forecasts (#2221):
+/// built-in-only auto-dispatch, persistent deep-link `awaiting_submit`, hidden/ctl suppression,
+/// hidden command & alias/keyword collisions, query+place ignore patterns, per-hop revalidation,
+/// local-match and fallback preservation, refresh rate-limiting/key-repeat, units, and copy.
+namespace switchblade
+
+test "inline weather preserves deep-link awaiting_submit across Back, scope toggle, backspace, and cache expiry" {
+    provide { std.sys.Host, HttpSimStore, AppTest } {
+        provide { Http.Sim } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            st.catalog.cmds = builtin_commands()
+            let now_s = now_epoch_s()
+            let t0: u64 = 10_000_000_000
+
+            // Non-built-in `weather_inline_net_request` with `allow_geocode = false` fails closed.
+            assert !weather_inline_net_request(mut st.live.http, host, "springfield", "Springfield", "weather Springfield", WeatherUnits.Metric, false, now_s)
+            assert HttpSimControl.requests().len() == 0
+
+            // Deep link with a built-in city stays awaiting_submit and never auto-sends.
+            assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://search?q=weather%20Tokyo", t0) == .Ok(DeepLinkOutcome.Opened)
+            assert st.live.wx_inline.awaiting_submit && st.live.wx_inline.due_ns == 0
+            app_weather_inline_tick(mut st, host, now_s, t0 + WX_INLINE_DEBOUNCE_NS + 1)
+            assert HttpSimControl.requests().len() == 0
+
+            // Scope toggle (Cmd+F to Files and back to Root) keeps awaiting_submit.
+            app_handle_key(mut st, mut vs, host, 'f', MOD_CMD, t0 + 100_000_000)
+            assert st.scope is SearchScope.Files && st.live.wx_inline.awaiting_submit
+            app_handle_key(mut st, mut vs, host, 'f', MOD_CMD, t0 + 200_000_000)
+            assert st.scope is SearchScope.Root && st.live.wx_inline.awaiting_submit && st.live.wx_inline.due_ns == 0
+            app_weather_inline_tick(mut st, host, now_s, t0 + 1_000_000_000)
+            assert HttpSimControl.requests().len() == 0
+
+            // Entering a secondary mode and navigating Back restores awaiting_submit without sending.
+            app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
+            app_back_to_root(mut st, mut vs, host)
+            assert st.mode is ViewMode.Root && st.query == "weather Tokyo"
+            assert st.live.wx_inline.awaiting_submit && st.live.wx_inline.due_ns == 0
+            app_weather_inline_tick(mut st, host, now_s, t0 + 2_000_000_000)
+            assert HttpSimControl.requests().len() == 0
+
+            // Search Files fallback path (app_enter_search_files) + pop pill keeps awaiting_submit.
+            app_enter_search_files(mut st, mut vs, host, "weather Tokyo")
+            assert st.scope is SearchScope.Files && st.live.wx_inline.awaiting_submit
+            assert app_pop_root_pill(mut st, mut vs, host)
+            assert st.scope is SearchScope.Root && st.live.wx_inline.awaiting_submit && st.live.wx_inline.due_ns == 0
+            assert HttpSimControl.requests().len() == 0
+
+            // Backspacing a deep link ("weather Tokyox" -> "weather Tokyo") must not auto-send.
+            assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://search?q=weather%20Tokyox", t0 + 3_000_000_000) == .Ok(DeepLinkOutcome.Opened)
+            assert st.live.wx_inline.awaiting_submit
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, t0 + 3_100_000_000)
+            assert st.query == "weather Tokyo"
+            assert st.live.wx_inline.awaiting_submit && st.live.wx_inline.due_ns == 0
+            app_weather_inline_tick(mut st, host, now_s, t0 + 4_000_000_000)
+            assert HttpSimControl.requests().len() == 0
+
+            // Deep link hitting a fresh cache stays awaiting_submit and drops to Idle (not Pending) on expiry.
+            let osaka_s = now_epoch_s()
+            let cached = WeatherInlineForecast {
+                status: WeatherInlineStatus.Ready, place: "Osaka", location_label: "Osaka, Japan",
+                units: WeatherUnits.Metric, temp_x10: 150, feels_x10: 140, code: 0, is_day: true,
+                fetched_s: osaka_s,
+            }
+            weather_inline_cache_put(mut st.live.wx_inline, "osaka", cached)
+            assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://search?q=weather%20Osaka", t0 + 5_000_000_000) == .Ok(DeepLinkOutcome.Opened)
+            assert st.live.wx_inline.awaiting_submit
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Ready
+            let expired_s = osaka_s + WX_INLINE_CACHE_TTL_S
+            app_weather_inline_prepare_root(mut st, host, expired_s, t0 + 5_100_000_000)
+            assert st.live.wx_inline.awaiting_submit && st.live.wx_inline.due_ns == 0
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Idle
+            app_weather_inline_tick(mut st, host, expired_s, t0 + 6_000_000_000)
+            assert HttpSimControl.requests().len() == 0
+
+            // Clearing the query releases awaiting_submit so subsequent user typing works normally.
+            app_commit_query_edit(mut st, mut vs, host, ("", 0, 0))
+            assert !st.live.wx_inline.awaiting_submit
+            st.query = "weather Tokyo"
+            app_weather_inline_prepare_root(mut st, host, now_s, t0 + 7_000_000_000)
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Pending && st.live.wx_inline.due_ns > 0
+        }
+    }
+}
+
+test "inline weather suppresses hidden/ctl dispatch, hidden cmd:weather, and alias/keyword collisions" {
+    provide { std.sys.Host, HttpSimStore, AppTest } {
+        provide { Http.Sim } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.catalog.cmds = builtin_commands()
+            let now_s = now_epoch_s()
+            let t0: u64 = 20_000_000_000
+
+            // Hidden panel refuses both prepare and explicit refresh.
+            st.visible = false
+            st.query = "weather Tokyo"
+            app_weather_inline_prepare_root(mut st, host, now_s, t0)
+            app_weather_inline_refresh(mut st, host, t0 + 10)
+            assert HttpSimControl.requests().len() == 0
+
+            // `ctl run` on an uncached inline weather row never dispatches HTTP (hidden or visible).
+            let idle_row = weather_inline_build_row(WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Tokyo" }, "Tokyo", WeatherUnits.Metric)
+            app_exec_ctl_root_row(mut st, mut vs, host, idle_row.clone(), "weather Tokyo", t0 + 20)
+            assert HttpSimControl.requests().len() == 0
+            st.visible = true
+            st.query = "safari"
+            app_exec_ctl_root_row(mut st, mut vs, host, idle_row, "weather Tokyo", t0 + 30)
+            assert HttpSimControl.requests().len() == 0
+            assert st.query == "safari"
+
+            // `ctl_apply_dev_set` with a live query marks awaiting_submit and never auto-sends.
+            let dev_req = json_parse("{\"query\":\"weather Tokyo\"}") ?? { assert false; return () }
+            let _ = ctl_apply_dev_set(mut st, mut vs, host, dev_req)
+            assert st.live.wx_inline.awaiting_submit && st.live.wx_inline.due_ns == 0
+            app_weather_inline_tick(mut st, host, now_s, t0 + 1_000_000_000)
+            assert HttpSimControl.requests().len() == 0
+            app_weather_inline_reset(mut st, host)
+
+            // Hidden `cmd:weather` suppresses both row and dispatch.
+            assert OverrideStore.hide(mut st.overrides, "cmd:weather")
+            st.query = "weather Tokyo"
+            app_rebuild_rows(mut st, host)
+            app_weather_inline_refresh(mut st, host, t0 + 2_000_000_000)
+            assert !wxi_has_weather_row(st.rows) && HttpSimControl.requests().len() == 0
+            let _ = OverrideStore.unhide_all(mut st.overrides)
+
+            // Alias on `weather` (for another target) or on the full query suppresses inline weather.
+            OverrideStore.set_alias(mut st.overrides, "weather", "cmd:clipboard")
+            app_rebuild_rows(mut st, host)
+            app_weather_inline_refresh(mut st, host, t0 + 3_000_000_000)
+            assert !wxi_has_weather_row(st.rows) && HttpSimControl.requests().len() == 0
+
+            st.overrides = OverrideStore.new()
+            OverrideStore.set_alias(mut st.overrides, "weather tokyo", "cmd:clipboard")
+            app_rebuild_rows(mut st, host)
+            assert !wxi_has_weather_row(st.rows) && st.live.wx_inline.due_ns == 0
+
+            // Alias `weather` pointing to `cmd:weather` itself does not suppress inline weather.
+            st.overrides = OverrideStore.new()
+            OverrideStore.set_alias(mut st.overrides, "weather", "cmd:weather")
+            assert !weather_inline_suppressed(st, "weather Tokyo")
+
+            // Quicklink keyword `weather` taking `{query}` suppresses inline weather.
+            st.overrides = OverrideStore.new()
+            st.catalog.quicklinks = [quicklink_make(0, QuicklinkInput { keyword: "weather", name: "My Weather", url: "https://example.com/?q={query}", symbol: "globe" })]
+            app_rebuild_rows(mut st, host)
+            app_weather_inline_refresh(mut st, host, t0 + 4_000_000_000)
+            assert !wxi_has_weather_row(st.rows) && HttpSimControl.requests().len() == 0
+            st.catalog.quicklinks = []
+
+            // Snippet keyword matching full query suppresses inline weather.
+            let _ = SnippetStore.add(mut st.catalog.snippets, SnippetInput { keyword: "weather tokyo", name: "Trip", symbol: "text.quote", content: "pack coat" })
+            app_rebuild_rows(mut st, host)
+            assert !wxi_has_weather_row(st.rows) && st.live.wx_inline.due_ns == 0
+        }
+    }
+}
+
+test "inline weather checks ignore patterns on query and place and revalidates every HTTP hop and cache write" {
+    provide { std.sys.Host, HttpSimStore, AppTest } {
+        provide { Http.Sim } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            let now_s = now_epoch_s()
+            let t0: u64 = 30_000_000_000
+
+            // Pattern matching the full query ("weather Tokyo") even though it does not match "Tokyo" alone.
+            st.overrides.ignored_patterns = ["weather Tokyo"]
+            st.query = "weather Tokyo"
+            app_weather_inline_prepare_root(mut st, host, now_s, t0)
+            app_weather_inline_refresh(mut st, host, t0 + 100)
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Error
+            assert HttpSimControl.requests().len() == 0
+
+            // Anchored pattern matching only `place` ("^Tokyo$").
+            st.overrides.ignored_patterns = ["^Tokyo$"]
+            assert !weather_inline_allows_network(st.overrides, "weather Tokyo", "Tokyo")
+            st.overrides.ignored_patterns = []
+
+            // Hop 1 -> Hop 2 (GeoPrimary -> ForecastOm) blocked if ignore pattern is added mid-flight.
+            st.query = "weather Springfield"
+            app_weather_inline_prepare_root(mut st, host, now_s, t0 + 1_000_000_000)
+            app_weather_inline_refresh(mut st, host, t0 + 1_100_000_000)
+            let geo_id = st.live.http.wx_inline.req_id
+            assert geo_id != 0
+            let after_geo = HttpSimControl.requests().len()
+            st.overrides.ignored_patterns = ["weather Spring*"]
+            let sp_geo = "{\"results\":[{\"name\":\"Springfield\",\"admin1\":\"Illinois\",\"country\":\"United States\",\"country_code\":\"US\",\"latitude\":39.7817,\"longitude\":-89.6501}]}"
+            HttpSimControl.push_event(sim_http_resp(geo_id, 200, sp_geo, 0), false)
+            app_http_on_ready(mut st, mut vs, host, t0 + 1_200_000_000)
+            assert HttpSimControl.requests().len() == after_geo
+            assert !st.live.http.wx_inline.active
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Error
+            assert weather_inline_cache_get(st.live.wx_inline, "springfield", now_epoch_s()) is .None
+            st.overrides.ignored_patterns = []
+
+            // ForecastOm -> ForecastMetno fallback blocked if `cmd:weather` is hidden mid-flight.
+            st.query = "weather Oslo"
+            app_weather_inline_prepare_root(mut st, host, now_s, t0 + 5_000_000_000)
+            app_weather_inline_tick(mut st, host, now_s, t0 + 5_000_000_000 + WX_INLINE_DEBOUNCE_NS)
+            let oslo_id = st.live.http.wx_inline.req_id
+            let after_oslo = HttpSimControl.requests().len()
+            assert OverrideStore.hide(mut st.overrides, "cmd:weather")
+            HttpSimControl.push_event(sim_http_err(oslo_id, "500"), false)
+            app_http_on_ready(mut st, mut vs, host, t0 + 5_400_000_000)
+            assert HttpSimControl.requests().len() == after_oslo
+            assert !st.live.http.wx_inline.active
+            assert !wxi_has_weather_row(st.rows)
+            let _ = OverrideStore.unhide_all(mut st.overrides)
+
+            // Terminal 200 response blocked from writing cache if ignore pattern is added before arrival.
+            st.query = "weather Rome"
+            app_weather_inline_prepare_root(mut st, host, now_s, t0 + 10_000_000_000)
+            app_weather_inline_tick(mut st, host, now_s, t0 + 10_000_000_000 + WX_INLINE_DEBOUNCE_NS)
+            let rome_id = st.live.http.wx_inline.req_id
+            st.overrides.ignored_patterns = ["*Rome*"]
+            HttpSimControl.push_event(sim_http_resp(rome_id, 200, wxi_om_json("16.0", "15.0", 0, "19.0", "9.0"), 0), false)
+            app_http_on_ready(mut st, mut vs, host, t0 + 10_400_000_000)
+            assert weather_inline_cache_get(st.live.wx_inline, "rome", now_epoch_s()) is .None
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Error
+        }
+    }
+}
+
+test "inline weather keeps local matches ahead and preserves fallback actions for non-answers" {
+    let home = "/Users/demo"
+    let cat = cat_finalize_dedupe([
+        cat_make_app(CatAppInput { path: "/Applications/Weather Radar.app", canon_path: "/Applications/Weather Radar.app", parent_dir: "/Applications", bundle_id: "com.example.weatherradar", title: "Weather Radar", alts_pipe: "", kws_space: "" }, 3, true, false, 1_795_600_000, home),
+    ], home)
+    let idx = SearchIndex.from_entries([])
+    let cmds = builtin_commands()
+    let qls = builtin_quicklinks()
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    let ctx_idle = RootQueryContext {
+        now_s: 1_798_800_000, limit: 12,
+        weather_inline: WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Radar" },
+    }
+    let rows = build_root_rows(cat, idx, cmds, [], qls, [], [], [], usage, ov, "weather radar", SearchScope.Root, ctx_idle)
+    assert rows.len() >= 3
+    // Local app match leads; non-answer weather row is below it and not labeled as an Answer; fallbacks stay.
+    assert rows[0].kind is DisplayRowKind.App && rows[0].title == "Weather Radar"
+    let wx_ix: Option<u64> = .None
+    let has_fb = false
+    for i in 0..rows.len() {
+        if rows[i].kind is DisplayRowKind.Weather {
+            wx_ix = .Some(i)
+            assert !row_is_answer(rows[i])
+        }
+        if row_is_cmd_fallback(rows[i]) || row_is_quicklink_fallback(rows[i]) { has_fb = true }
+    }
+    assert wx_ix is .Some(wi) && wi > 0
+    assert has_fb
+
+    // Error status also preserves fallback actions.
+    let ctx_err = RootQueryContext {
+        now_s: 1_798_800_000, limit: 12,
+        weather_inline: WeatherInlineForecast { status: WeatherInlineStatus.Error, place: "Nowhere", error_msg: "Location not found: Nowhere" },
+    }
+    let err_rows = build_root_rows(cat, idx, cmds, [], qls, [], [], [], usage, ov, "weather nowhere", SearchScope.Root, ctx_err)
+    assert err_rows.any(|r: DisplayRow| -> bool { row_is_cmd_fallback(r) || row_is_quicklink_fallback(r) })
+
+    // Ready forecast pins at row 0 as an inline answer.
+    let ctx_ready = RootQueryContext {
+        now_s: 1_798_800_000, limit: 12,
+        weather_inline: WeatherInlineForecast {
+            status: WeatherInlineStatus.Ready, place: "Tokyo", location_label: "Tokyo, Japan",
+            units: WeatherUnits.Metric, temp_x10: 140, feels_x10: 130, code: 0, is_day: true, fetched_s: 1_798_800_000,
+        },
+    }
+    let ready_rows = build_root_rows(cat, idx, cmds, [], qls, [], [], [], usage, ov, "weather Tokyo", SearchScope.Root, ctx_ready)
+    assert ready_rows.len() >= 1 && ready_rows[0].kind is DisplayRowKind.Weather && row_is_answer(ready_rows[0])
+}
+
+test "inline weather ignores repeat/spam refreshes and copies summary in active units" {
+    provide { std.sys.Host, HttpSimStore, ClipboardSimStore, AppTest } {
+        provide { Http.Sim, Clipboard.Sim } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            st.weather.units = WeatherUnits.Imperial
+            let now_s = now_epoch_s()
+            let t0: u64 = 40_000_000_000
+
+            // Request in Imperial sends fahrenheit/mph to Open-Meteo.
+            st.query = "weather Tokyo"
+            app_weather_inline_prepare_root(mut st, host, now_s, t0)
+            app_weather_inline_tick(mut st, host, now_s, t0 + WX_INLINE_DEBOUNCE_NS)
+            let id1 = st.live.http.wx_inline.req_id
+            let url1 = sim_http_url_for(id1)
+            assert url1.contains("temperature_unit=fahrenheit") && url1.contains("wind_speed_unit=mph")
+
+            // Key-repeat and in-flight ⌘R do not fire duplicates.
+            app_rebuild_rows(mut st, host)
+            app_handle_key(mut st, mut vs, host, 'r', MOD_CMD | MOD_REPEAT, t0 + 300_000_000)
+            app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, t0 + 310_000_000)
+            assert HttpSimControl.requests().len() == 1
+
+            // Complete response (68°F, feels 66°F, wind 10 mph E, H:72°F L:50°F).
+            HttpSimControl.push_event(sim_http_resp(id1, 200, wxi_om_json("68.0", "66.0", 0, "72.0", "50.0"), 0), false)
+            app_http_on_ready(mut st, mut vs, host, t0 + 400_000_000)
+            assert st.rows[0].title == "68°F Sunny"
+            assert st.rows[0].subtitle == "Feels 66°F · H:72°F L:50°F"
+
+            // Rapid ⌘R within cooldown and MOD_REPEAT are ignored.
+            app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, t0 + 500_000_000)
+            assert HttpSimControl.requests().len() == 1
+            app_handle_key(mut st, mut vs, host, 'r', MOD_CMD | MOD_REPEAT, t0 + WX_INLINE_REFRESH_COOLDOWN_NS + 1_000_000_000)
+            assert HttpSimControl.requests().len() == 1
+
+            // Return copies Imperial summary and keeps panel open.
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t0 + 600_000_000)
+            assert st.visible
+            assert ClipboardSimControl.read_text() == "Tokyo, Japan: 68°F Sunny (Feels like 66°F, Humidity 50%, Wind 10 mph E)"
+
+            // Switching to Metric converts display and ⌘C copy without rounding drift or refetch.
+            WeatherState.set_units(mut st.weather, WeatherUnits.Metric)
+            app_rebuild_rows(mut st, host)
+            assert st.rows[0].title == "20°C Sunny"
+            app_handle_key(mut st, mut vs, host, 'c', MOD_CMD, t0 + 700_000_000)
+            assert ClipboardSimControl.read_text() == "Tokyo, Japan: 20°C Sunny (Feels like 19°C, Humidity 50%, Wind 16 km/h E)"
+            // ⌘C closes the live panel via `app_finish_copy_shortcut`; re-show and verify cached round-trip + refresh.
+            st.visible = true
+            WeatherState.set_units(mut st.weather, WeatherUnits.Imperial)
+            app_rebuild_rows(mut st, host)
+            assert st.rows[0].copy_text == "Tokyo, Japan: 68°F Sunny (Feels like 66°F, Humidity 50%, Wind 10 mph E)"
+            assert HttpSimControl.requests().len() == 1
+
+            // After cooldown, a non-repeat ⌘R refreshes once.
+            app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, t0 + WX_INLINE_DEBOUNCE_NS + WX_INLINE_REFRESH_COOLDOWN_NS + 1)
+            assert HttpSimControl.requests().len() == 2
+        }
+    }
+}

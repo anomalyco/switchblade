@@ -173,7 +173,7 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
     if st.mode is ViewMode.Root || st.mode is ViewMode.Clipboard || st.mode is ViewMode.Widgets {
         let _ = app_clip_prune_expired(mut st, now_s)
     }
-    if !weather_inline_scope_ok(st) { app_weather_inline_reset(mut st, host) }
+    if !weather_inline_scope_ok(st) { app_weather_inline_suspend(mut st, host) }
     match st.mode {
         ViewMode.Root => {
             if st.input.active_arg is .Some(StagedRootArg.Quicklink { ql }) {
@@ -458,7 +458,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     }
     app_plugin_hooks_on_hide(mut st, host, std.sys.Clock.now())
     app_plugin_root_on_hide(mut st, host)
-    app_weather_inline_reset(mut st, host)
+    app_weather_inline_suspend(mut st, host)
     app_gif_leave(mut st, host)
     // Keep an in-flight Storage scan running while hidden; clear any deferred TCC blur flag.
     st.storage.awaiting_focus = false
@@ -607,12 +607,14 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
 
 /// Enter Root's Search Files scope with `query` pre-filled (or empty for the bare command).
 priv fn app_enter_search_files(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, query: str) needs { AppServices, std.sys.Clock } {
+    let keep_wx_await = st.live.wx_inline.awaiting_submit && query.len() > 0
     app_enter_mode(mut st, mut vs, host, ViewMode.Root)
     if !(st.mode is ViewMode.Root) { return () }
     app_clear_root_back(mut st)
     st.scope = SearchScope.Files
     app_clear_staged_root_args(mut st)
     app_set_query_plain(mut st, query)
+    if keep_wx_await { st.live.wx_inline.awaiting_submit = true }
     app_sync_query_metrics(mut st, host)
     app_refresh_results(mut st, mut vs, host)
 }

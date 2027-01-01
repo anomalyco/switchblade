@@ -720,6 +720,10 @@ priv fn app_exec_ctl_root_row(
     let prev_audio = app_audio_selection(st)
     let prev_uri = root_selected_uri(st)
     let prev_scroll_y = st.scroll_y
+    let prev_wx_await = st.live.wx_inline.awaiting_submit
+    // Never fire an inline weather HTTP fetch from a transient `ctl run` (which restores `prev_query`
+    // immediately and may run while hidden or without user Return); cached `Ready` rows still copy.
+    if row.kind is DisplayRowKind.Weather && row.copy_text.len() == 0 { return () }
     if row.kind is DisplayRowKind.Command && !row_is_cmd_fallback(row) && row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row) {
         let cmd_act = cmd_at(st.catalog.cmds, row.cmd_id).action
         if cmd_requires_confirm(cmd_act) && !app_is_confirm_armed(st, cmd_act, now_ns) {
@@ -766,6 +770,7 @@ priv fn app_exec_ctl_root_row(
         st.input.query_sel_all = prev_sel_all
         st.selected = prev_selected
         st.scroll_y = prev_scroll_y
+        st.live.wx_inline.awaiting_submit = prev_wx_await
         if prev_mode is ViewMode.Root {
             app_refresh_root_selection(mut st, host, prev_uri)
         } else {
