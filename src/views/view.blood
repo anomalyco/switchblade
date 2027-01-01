@@ -675,7 +675,7 @@ priv fn render_launcher(
             false
         }
         ViewMode.CalcHistory => {
-            render_calc_history_view(mut vs, st.panel.glass, st.calc_history, st.query, st.input.query_w, st.selected, sy, now_s, options, st.overlay.actions, st.overlay.toast, full_clip)
+            render_calc_history_view(mut vs, st.panel.glass, st.calc_history, st.overrides.record_calc_history, st.query, st.input.query_w, st.selected, sy, now_s, options, st.overlay.actions, st.overlay.toast, full_clip)
             false
         }
         ViewMode.Contacts => {
