@@ -8,9 +8,13 @@ priv fn cfk_state(platform: Platform) -> LauncherState {
     st.platform = platform
     st.catalog.cmds = builtin_commands()
     ClipboardHistory.set_recording(mut st.clipboard, true)
-    // Populate text and links, leaving Pinned, Code, and Images empty to cover empty categories.
+    // Populate text (12 pinned) and links so All, Pinned, and Links all overflow; leave Code and Images empty.
     for i: u64 in 0..20 {
         assert ClipboardHistory.record(mut st.clipboard, "plain note $i", 100 + i.to_i64())
+        if i < 12 {
+            let pin_id = st.clipboard.items[0].id
+            assert ClipboardHistory.toggle_pin(mut st.clipboard, pin_id)
+        }
     }
     for i: u64 in 0..12 {
         assert ClipboardHistory.record(mut st.clipboard, "https://example.com/item-$i", 200 + i.to_i64())
@@ -39,6 +43,37 @@ priv fn cfk_assert_same(a: LauncherState, b: LauncherState, vs_a: LauncherViewSt
     assert vs_a.hover_row == vs_b.hover_row
 }
 
+priv fn cfk_check_cycle(
+    platform: Platform,
+    arrow_key: u32,
+    tab_mods: u32,
+    want: Vec<ClipFilter>,
+) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let host = HostHandle { raw: 0 }
+    let st_arrow = cfk_state(platform)
+    let st_tab = cfk_state(platform)
+    let vs_arrow = LauncherViewState.new()
+    let vs_tab = LauncherViewState.new()
+    let saw_empty = false
+    let saw_pop_to_pop = false
+
+    for i: u64 in 0..want.len() {
+        cfk_prime_selection(mut st_arrow, mut vs_arrow)
+        cfk_prime_selection(mut st_tab, mut vs_tab)
+        let was_scrolled = st_arrow.scroll_y > 0.0
+        let t = 100 + i * 10
+        app_handle_key(mut st_arrow, mut vs_arrow, host, arrow_key, 0, t)
+        app_handle_key(mut st_tab, mut vs_tab, host, KEY_TAB, tab_mods, t)
+        assert st_arrow.input.clip_filter == want[i]
+        assert st_arrow.selected == 0 && st_arrow.scroll_y == 0.0
+        let next_n = st_arrow.input.clip_indices.len()
+        if next_n == 0 { saw_empty = true }
+        if was_scrolled && clip_list_viewport(next_n).overflows() { saw_pop_to_pop = true }
+        cfk_assert_same(st_arrow, st_tab, vs_arrow, vs_tab)
+    }
+    assert saw_empty && saw_pop_to_pop
+}
+
 test "Clipboard History plain Right and Left mirror Tab and Shift+Tab with empty search" {
     provide { std.sys.Host, AppTest } {
         let host = HostHandle { raw: 0 }
@@ -60,55 +95,30 @@ test "Clipboard History plain Right and Left mirror Tab and Shift+Tab with empty
         ]
 
         for platform in [Platform.Windows, Platform.MacOS, Platform.Linux] {
-            let st_arrow = cfk_state(platform)
-            let st_tab = cfk_state(platform)
-            let vs_arrow = LauncherViewState.new()
-            let vs_tab = LauncherViewState.new()
-            let saw_empty = false
-            let saw_scrolled = false
-
-            for i: u64 in 0..forward.len() {
-                cfk_prime_selection(mut st_arrow, mut vs_arrow)
-                cfk_prime_selection(mut st_tab, mut vs_tab)
-                if st_arrow.scroll_y > 0.0 { saw_scrolled = true }
-                let t = 100 + i * 10
-                app_handle_key(mut st_arrow, mut vs_arrow, host, KEY_RIGHT, 0, t)
-                app_handle_key(mut st_tab, mut vs_tab, host, KEY_TAB, 0, t)
-                assert st_arrow.input.clip_filter == forward[i]
-                assert st_arrow.selected == 0 && st_arrow.scroll_y == 0.0
-                if st_arrow.input.clip_indices.len() == 0 { saw_empty = true }
-                cfk_assert_same(st_arrow, st_tab, vs_arrow, vs_tab)
-            }
-            assert saw_empty && saw_scrolled
-
-            let st_left = cfk_state(platform)
-            let st_stab = cfk_state(platform)
-            let vs_left = LauncherViewState.new()
-            let vs_stab = LauncherViewState.new()
-            let saw_empty_back = false
-
-            for i: u64 in 0..backward.len() {
-                cfk_prime_selection(mut st_left, mut vs_left)
-                cfk_prime_selection(mut st_stab, mut vs_stab)
-                let t = 500 + i * 10
-                app_handle_key(mut st_left, mut vs_left, host, KEY_LEFT, 0, t)
-                app_handle_key(mut st_stab, mut vs_stab, host, KEY_TAB, MOD_SHIFT, t)
-                assert st_left.input.clip_filter == backward[i]
-                assert st_left.selected == 0 && st_left.scroll_y == 0.0
-                if st_left.input.clip_indices.len() == 0 { saw_empty_back = true }
-                cfk_assert_same(st_left, st_stab, vs_left, vs_stab)
-            }
-            assert saw_empty_back
+            cfk_check_cycle(platform, KEY_RIGHT, 0, forward)
+            cfk_check_cycle(platform, KEY_LEFT, MOD_SHIFT, backward)
         }
 
-        // Plain Left/Right also cancel an armed Clear Unpinned confirmation just like Tab.
-        let st_c = cfk_state(Platform.Windows)
-        let vs_c = LauncherViewState.new()
-        app_handle_key(mut st_c, mut vs_c, host, 'x', MOD_CMD | MOD_SHIFT, 1_000_000_000)
-        assert st_c.overlay.confirm_clear_clips is .Some
-        app_handle_key(mut st_c, mut vs_c, host, KEY_RIGHT, 0, 1_100_000_000)
-        assert st_c.overlay.confirm_clear_clips is .None
-        assert st_c.input.clip_filter == ClipFilter.Pinned
+        // Plain Right and Left both cancel an armed Clear Unpinned confirmation like Tab/Shift+Tab.
+        let confirm_cases: Vec<(u32, u32, ClipFilter)> = [
+            (KEY_RIGHT, 0, ClipFilter.Pinned),
+            (KEY_LEFT, MOD_SHIFT, ClipFilter.Images),
+        ]
+        for (arrow, tab_mods, want) in confirm_cases {
+            let st_a = cfk_state(Platform.Windows)
+            let st_t = cfk_state(Platform.Windows)
+            let vs_a = LauncherViewState.new()
+            let vs_t = LauncherViewState.new()
+            let total = st_a.clipboard.items.len()
+            app_handle_key(mut st_a, mut vs_a, host, 'x', MOD_CMD | MOD_SHIFT, 1_000_000_000)
+            app_handle_key(mut st_t, mut vs_t, host, 'x', MOD_CMD | MOD_SHIFT, 1_000_000_000)
+            assert st_a.overlay.confirm_clear_clips is .Some
+            app_handle_key(mut st_a, mut vs_a, host, arrow, 0, 1_100_000_000)
+            app_handle_key(mut st_t, mut vs_t, host, KEY_TAB, tab_mods, 1_100_000_000)
+            assert st_a.overlay.confirm_clear_clips is .None && st_a.overlay.toast == ""
+            assert st_a.input.clip_filter == want && st_a.clipboard.items.len() == total
+            cfk_assert_same(st_a, st_t, vs_a, vs_t)
+        }
     }
 }
 
@@ -157,17 +167,19 @@ test "Clipboard History arrows preserve query editing, modified chords, and IME 
                 MOD_CMD | MOD_SHIFT, MOD_ALT | MOD_SHIFT, MOD_CTRL | MOD_SHIFT, MOD_CMD | MOD_ALT,
             ]
             for md in mod_sets {
-                app_handle_key(mut st, mut vs, host, KEY_LEFT, md, 200)
-                app_handle_key(mut st, mut vs, host, KEY_RIGHT, md, 210)
-                assert st.input.clip_filter == ClipFilter.Links && st.selected == 2
+                for arrow in [KEY_LEFT, KEY_RIGHT] {
+                    app_handle_key(mut st, mut vs, host, arrow, md, 200)
+                    assert st.input.clip_filter == ClipFilter.Links && st.selected == 2
+                }
             }
 
             // Active IME composition owns plain Left/Right even while st.query is empty.
             app_set_query_preedit(mut st, host, "ni", 2)
             assert st.query == "" && st.input.preedit.marked == "ni"
-            app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 300)
-            app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 310)
-            assert st.input.clip_filter == ClipFilter.Links && st.selected == 2 && st.input.preedit.marked == "ni"
+            for arrow in [KEY_LEFT, KEY_RIGHT] {
+                app_handle_key(mut st, mut vs, host, arrow, 0, 300)
+                assert st.input.clip_filter == ClipFilter.Links && st.selected == 2 && st.input.preedit.marked == "ni"
+            }
             app_clear_query_preedit(mut st)
         }
     }
@@ -184,18 +196,20 @@ test "Clipboard History arrows stay scoped away from Paste Deck, Paste Together,
         // Actions menu overlay blocks category cycling.
         app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 100)
         assert st.overlay.actions.open
-        app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 110)
-        app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 120)
-        assert st.overlay.actions.open && st.input.clip_filter == ClipFilter.Links
+        for arrow in [KEY_LEFT, KEY_RIGHT] {
+            app_handle_key(mut st, mut vs, host, arrow, 0, 110)
+            assert st.overlay.actions.open && st.input.clip_filter == ClipFilter.Links
+        }
         app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 130)
         assert !st.overlay.actions.open
 
         // Save-as-Snippet editor overlay blocks category cycling.
         app_handle_key(mut st, mut vs, host, 's', MOD_CMD, 140)
         assert snip_editor_open(st)
-        app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 150)
-        app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 160)
-        assert snip_editor_open(st) && st.input.clip_filter == ClipFilter.Links
+        for arrow in [KEY_LEFT, KEY_RIGHT] {
+            app_handle_key(mut st, mut vs, host, arrow, 0, 150)
+            assert snip_editor_open(st) && st.input.clip_filter == ClipFilter.Links
+        }
         app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 170)
         assert !snip_editor_open(st)
 
@@ -231,18 +245,23 @@ test "Clipboard History arrows stay scoped away from Paste Deck, Paste Together,
         assert st.input.clip_filter == ClipFilter.Links
         // Empty Paste Deck also does not leak Left/Right to Clipboard category tabs.
         app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 270)
-        assert st.clipboard.paste_stack.len() == 0
-        app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 280)
-        app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 290)
-        assert st.input.clip_filter == ClipFilter.Links
+        assert st.clipboard.paste_stack.len() == 0 && st.input.clip_filter == ClipFilter.Links
+        for arrow in [KEY_LEFT, KEY_RIGHT] {
+            app_handle_key(mut st, mut vs, host, arrow, 0, 280)
+            assert st.overlay.paste_deck.open && st.input.clip_filter == ClipFilter.Links
+        }
 
         // Other modes do not alter clip_filter or hijack their own Tab behavior on Left/Right.
         let ps = test_launcher(ViewMode.Processes, true)
         ps.visible = true
         ps.input.clip_filter = ClipFilter.Links
+        app_refresh_results(mut ps, mut vs, host)
+        assert ps.live.proc_indices.len() >= 2
+        ps.selected = 1
         let sort_before = ps.live.proc_by_memory
-        app_handle_key(mut ps, mut vs, host, KEY_RIGHT, 0, 300)
-        app_handle_key(mut ps, mut vs, host, KEY_LEFT, 0, 310)
-        assert ps.live.proc_by_memory == sort_before && ps.input.clip_filter == ClipFilter.Links
+        for arrow in [KEY_RIGHT, KEY_LEFT] {
+            app_handle_key(mut ps, mut vs, host, arrow, 0, 300)
+            assert ps.live.proc_by_memory == sort_before && ps.input.clip_filter == ClipFilter.Links && ps.selected == 1
+        }
     }
 }
