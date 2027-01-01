@@ -333,6 +333,7 @@ typedef struct FakeWl {
     const struct wl_interface *iface;
     uint32_t version;
     bool alive;
+    uint32_t destroy_seq;
     const void *listener;
     void *ldata;
     uint32_t layer;
@@ -344,6 +345,7 @@ typedef struct FakeWl {
     uint32_t kbd_mode;
     uint32_t acked_serial;
     uint32_t commits;
+    uint32_t attaches;
     void *attached_buf;
     bool has_empty_input_region;
     uint32_t move_calls;
@@ -353,11 +355,15 @@ typedef struct FakeWl {
 
 static FakeWl   g_wl[MAX_WL_PROXIES];
 static uint32_t g_nwl = 0u;
+static uint32_t g_wl_seq = 0u;
+static uint32_t g_wl_bufs_created = 0u;
 static bool     g_wl_auto_sync = false;
 
 static void wl_fake_reset(void) {
     memset(g_wl, 0, sizeof(g_wl));
     g_nwl = 0u;
+    g_wl_seq = 0u;
+    g_wl_bufs_created = 0u;
     g_wl_auto_sync = false;
     g_nev = 0u;
 }
@@ -366,6 +372,7 @@ static FakeWl *wl_alloc(const struct wl_interface *iface, uint32_t ver) {
     FakeWl *p = &g_wl[g_nwl++];
     memset(p, 0, sizeof(*p));
     p->iface = iface; p->version = ver; p->alive = true;
+    if (iface == &wl_buffer_interface) g_wl_bufs_created++;
     return p;
 }
 static FakeWl *wl_as(void *ptr) {
@@ -387,6 +394,13 @@ static void wl_fire_sync(LinuxShell *s) {
     l->done(cb->ldata, s->wl_drag_sync, 1u);
 }
 
+static void wl_fire_buf_release(struct wl_buffer *buf) {
+    FakeWl *f = wl_as(buf);
+    assert(f->alive && f->listener);
+    const struct wl_buffer_listener *l = f->listener;
+    l->release(f->ldata, buf);
+}
+
 uint32_t wl_proxy_get_version(struct wl_proxy *p) { return wl_as(p)->version; }
 int wl_proxy_add_listener(struct wl_proxy *p, void (**impl)(void), void *d) {
     FakeWl *f = wl_as(p); f->listener = impl; f->ldata = d;
@@ -396,7 +410,9 @@ int wl_proxy_add_listener(struct wl_proxy *p, void (**impl)(void), void *d) {
     }
     return 0;
 }
-void wl_proxy_destroy(struct wl_proxy *p) { FakeWl *f = wl_as(p); assert(f->alive); f->alive = false; }
+void wl_proxy_destroy(struct wl_proxy *p) {
+    FakeWl *f = wl_as(p); assert(f->alive); f->alive = false; f->destroy_seq = ++g_wl_seq;
+}
 int wl_display_flush(struct wl_display *d) { (void)d; return 0; }
 int wl_display_dispatch_pending(struct wl_display *d) { (void)d; return 0; }
 
@@ -436,7 +452,7 @@ struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t op,
             p->acked_serial = va_arg(ap, uint32_t);
         }
     } else if (p->iface == &wl_surface_interface) {
-        if (op == WL_SURFACE_ATTACH) p->attached_buf = va_arg(ap, void *);
+        if (op == WL_SURFACE_ATTACH) { p->attached_buf = va_arg(ap, void *); p->attaches++; }
         else if (op == WL_SURFACE_COMMIT) p->commits++;
         else if (op == WL_SURFACE_SET_INPUT_REGION) p->has_empty_input_region = (va_arg(ap, void *) != NULL);
     } else if (p->iface == &xdg_toplevel_interface && op == XDG_TOPLEVEL_MOVE) {
@@ -445,7 +461,7 @@ struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t op,
         p->move_serial = va_arg(ap, uint32_t);
     }
     va_end(ap);
-    if (flags & WL_MARSHAL_FLAG_DESTROY) p->alive = false;
+    if (flags & WL_MARSHAL_FLAG_DESTROY) { p->alive = false; p->destroy_seq = ++g_wl_seq; }
     return (struct wl_proxy *)ret;
 }
 
@@ -951,7 +967,8 @@ static void test_wayland_layer_shell_placement(void) {
     // Guide attaches buffer only after configure.
     assert(wl_as(s.wl_guide_x.surf)->attached_buf == NULL);
     wl_send_layer_cfg(s.wl_guide_x.layer, 6u, 3u, 1080u);
-    assert(wl_as(s.wl_guide_x.surf)->attached_buf == s.wl_guide_x.buf);
+    assert(s.wl_guide_x.bufs[0].buf != NULL && s.wl_guide_x.bufs[0].busy);
+    assert(wl_as(s.wl_guide_x.surf)->attached_buf == s.wl_guide_x.bufs[0].buf);
     // Hide mid-drag destroys both guides, sync callback, and buffers, leaving prior saved (1010, 100).
     s.visible = false;
     sb_sh_display_hide(&s);
@@ -1002,6 +1019,154 @@ static void test_wayland_layer_shell_placement(void) {
     s.visible = false;
     sb_sh_display_hide(&s);
     rmdir(dir);
+}
+
+// ---- 4b. Wayland guide wl_shm buffer release gating, coalescing, resize, and teardown ----
+
+static void test_wayland_guide_delayed_release(void) {
+    wl_fake_reset();
+    LinuxShell s;
+    init_wl_layer_shell(&s, NULL);
+    SbWlGuideStrip *g = &s.wl_guide_x;
+
+    // Pre-configure updates coalesce without allocating or attaching any wl_buffer.
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 500, 400, 1.0, 20.0, 76.0);
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 500, 400, 1.0, 40.0, 96.0);
+    FakeWl *gsurf = wl_as(g->surf);
+    FakeWl *glayer = wl_as(g->layer);
+    FakeWl *gvp = wl_as(g->viewport);
+    assert(g->pending && !g->configured && g_wl_bufs_created == 0u && gsurf->attaches == 0u);
+    assert(gsurf->commits == 1u); // initial role commit only; band-only update coalesced
+
+    // First configure allocates slot 0, renders (40, 96), attaches, and marks slot 0 busy.
+    wl_send_layer_cfg(g->layer, 1u, 3u, 400u);
+    assert(!g->pending && g_wl_bufs_created == 1u && gsurf->attaches == 1u);
+    assert(g->bufs[0].busy && !g->bufs[1].buf && gsurf->attached_buf == g->bufs[0].buf);
+    struct wl_buffer *b0 = g->bufs[0].buf;
+    size_t nbytes = g->bufs[0].data_bytes;
+    uint32_t *snap0 = malloc(nbytes);
+    uint32_t *snap1 = malloc(nbytes);
+    uint32_t *expect = malloc(nbytes);
+    assert(snap0 && snap1 && expect);
+    memcpy(snap0, g->bufs[0].data, nbytes);
+    sb_lin_guide_render_strip_argb32(expect, 400, 3, true, 1.0, 40.0, 96.0);
+    assert(memcmp(snap0, expect, nbytes) == 0);
+
+    // Repeat configure while idle/busy does not re-attach or mutate slot 0.
+    uint32_t commits_before = gsurf->commits;
+    wl_send_layer_cfg(g->layer, 2u, 3u, 400u);
+    assert(gsurf->attaches == 1u && gsurf->commits == commits_before + 1u);
+    assert(memcmp(g->bufs[0].data, snap0, nbytes) == 0);
+
+    // Second update while slot 0 is still unreleased allocates slot 1 without touching slot 0.
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 500, 400, 1.0, 120.0, 176.0);
+    assert(!g->pending && g_wl_bufs_created == 2u && gsurf->attaches == 2u);
+    assert(g->bufs[0].busy && g->bufs[1].busy && gsurf->attached_buf == g->bufs[1].buf);
+    struct wl_buffer *b1 = g->bufs[1].buf;
+    assert(b1 != b0);
+    assert(memcmp(g->bufs[0].data, snap0, nbytes) == 0);
+    memcpy(snap1, g->bufs[1].data, nbytes);
+    assert(memcmp(snap0, snap1, nbytes) != 0);
+
+    // Burst of 10 updates while BOTH buffers are busy: strictly bounded at SB_WL_GUIDE_BUFS,
+    // neither busy buffer's pixels are mutated, and no extra attach/commit is emitted.
+    commits_before = gsurf->commits;
+    for (int i = 0; i < 10; i++) {
+        double lo = 160.0 + (double)i * 15.0;
+        sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 500, 400, 1.0, lo, lo + 56.0);
+    }
+    // Latest requested band is (295, 351).
+    assert(g->pending && g_wl_bufs_created == SB_WL_GUIDE_BUFS);
+    assert(wl_count_alive(&wl_buffer_interface) == SB_WL_GUIDE_BUFS);
+    assert(gsurf->attaches == 2u && gsurf->commits == commits_before);
+    assert(memcmp(g->bufs[0].data, snap0, nbytes) == 0);
+    assert(memcmp(g->bufs[1].data, snap1, nbytes) == 0);
+
+    // Configure arriving while both buffers are busy still commits ack_configure without re-attaching.
+    wl_send_layer_cfg(g->layer, 3u, 3u, 400u);
+    assert(g->pending && gsurf->attaches == 2u && gsurf->commits == commits_before + 1u);
+    assert(memcmp(g->bufs[0].data, snap0, nbytes) == 0);
+    assert(memcmp(g->bufs[1].data, snap1, nbytes) == 0);
+
+    // Returning to the already-committed band (120, 176) cancels the superseded pending update.
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 500, 400, 1.0, 120.0, 176.0);
+    assert(!g->pending);
+    // Re-queue two updates so (300, 356) is the single coalesced winner.
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 500, 400, 1.0, 220.0, 276.0);
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 500, 400, 1.0, 300.0, 356.0);
+    assert(g->pending && gsurf->attaches == 2u);
+
+    // Delayed release of slot 0 flushes ONLY the latest coalesced state (300, 356) into slot 0,
+    // reusing it with zero new allocations and leaving still-busy slot 1 untouched.
+    wl_fire_buf_release(b0);
+    assert(!g->pending && g_wl_bufs_created == SB_WL_GUIDE_BUFS && gsurf->attaches == 3u);
+    assert(gsurf->attached_buf == b0 && g->bufs[0].busy && g->bufs[1].busy);
+    sb_lin_guide_render_strip_argb32(expect, 400, 3, true, 1.0, 300.0, 356.0);
+    assert(memcmp(g->bufs[0].data, expect, nbytes) == 0);
+    assert(memcmp(g->bufs[1].data, snap1, nbytes) == 0);
+    memcpy(snap0, g->bufs[0].data, nbytes);
+
+    // Resize while both slots are busy: waits for release, never destroys/mutates busy buffers
+    // or sends mismatched set_size ahead of the new buffer.
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 520, 600, 1.0, 300.0, 356.0);
+    assert(g->pending && glayer->size_h == 400u && gsurf->attaches == 3u);
+    assert(wl_as(b0)->alive && wl_as(b1)->alive);
+    assert(memcmp(g->bufs[0].data, snap0, nbytes) == 0);
+    assert(memcmp(g->bufs[1].data, snap1, nbytes) == 0);
+
+    // Releasing slot 1 replaces only slot 1 with the 600 px buffer and commits new size + margin.
+    wl_fire_buf_release(b1);
+    assert(!g->pending && !wl_as(b1)->alive && wl_as(b0)->alive);
+    assert(g->bufs[1].buf != NULL && g->bufs[1].px_h == 600 && g->bufs[1].busy);
+    assert(glayer->size_h == 600u && glayer->margin_left == 519 && gsurf->attaches == 4u);
+    assert(wl_count_alive(&wl_buffer_interface) == SB_WL_GUIDE_BUFS);
+    assert(memcmp(g->bufs[0].data, snap0, nbytes) == 0);
+
+    // Releasing stale-sized slot 0 with nothing pending frees it cleanly without a new commit.
+    commits_before = gsurf->commits;
+    wl_fire_buf_release(b0);
+    assert(!wl_as(b0)->alive && g->bufs[0].buf == NULL && g->bufs[0].data == NULL);
+    assert(gsurf->commits == commits_before && wl_count_alive(&wl_buffer_interface) == 1u);
+
+    // Make both slots busy again + a pending update, then tear down (hide/destroy):
+    // viewport, layer, and surface must be destroyed strictly before both busy wl_buffers,
+    // and a stale release callback after teardown is a safe no-op.
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 520, 600, 1.0, 100.0, 156.0);
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 520, 600, 1.0, 450.0, 506.0);
+    assert(g->bufs[0].busy && g->bufs[1].busy && g->pending);
+    FakeWl *fb0 = wl_as(g->bufs[0].buf);
+    FakeWl *fb1 = wl_as(g->bufs[1].buf);
+    struct wl_buffer *raw0 = g->bufs[0].buf;
+    struct wl_buffer *raw1 = g->bufs[1].buf;
+
+    sb_sh_wl_guides_destroy(&s);
+    assert(!gvp->alive && !glayer->alive && !gsurf->alive && !fb0->alive && !fb1->alive);
+    assert(gvp->destroy_seq < gsurf->destroy_seq && glayer->destroy_seq < gsurf->destroy_seq);
+    assert(gsurf->destroy_seq < fb0->destroy_seq && gsurf->destroy_seq < fb1->destroy_seq);
+    assert(!g->pending && g->surf == NULL && g->bufs[0].buf == NULL && g->bufs[1].buf == NULL);
+    assert(wl_count_alive(&wl_buffer_interface) == 0u);
+    assert(wl_count_alive(&wl_shm_pool_interface) == 0u);
+    assert(wl_count_alive(&wl_surface_interface) == 0u);
+
+    // Defensive check: invoking the listener directly with destroyed/unknown pointers is a no-op.
+    uint32_t created_after = g_wl_bufs_created;
+    sb_sh_wl_guide_buf_release(&s, raw0);
+    sb_sh_wl_guide_buf_release(&s, raw1);
+    sb_sh_wl_guide_buf_release(NULL, raw0);
+    assert(g_wl_bufs_created == created_after && wl_count_alive(&wl_buffer_interface) == 0u);
+
+    // Also verify layer_surface.closed while a buffer is busy + pending cleans up safely.
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 500, 400, 1.0, 50.0, 106.0);
+    wl_send_layer_cfg(g->layer, 10u, 3u, 400u);
+    assert(g->bufs[0].busy);
+    FakeWl *csurf = wl_as(g->surf);
+    FakeWl *cbuf = wl_as(g->bufs[0].buf);
+    const struct sb_zwlr_layer_surface_v1_listener *ll = wl_as(g->layer)->listener;
+    ll->closed(&s, g->layer);
+    assert(!csurf->alive && !cbuf->alive && csurf->destroy_seq < cbuf->destroy_seq);
+    assert(wl_count_alive(&wl_buffer_interface) == 0u && wl_count_alive(&wl_surface_interface) == 0u);
+
+    free(snap0); free(snap1); free(expect);
 }
 
 // ---- 5. Wayland xdg-toplevel: interactive move with serial, no persistence, honest reset failure ----
@@ -1057,6 +1222,7 @@ int main(void) {
     test_persistence_store();
     test_x11_drag_lifecycle();
     test_wayland_layer_shell_placement();
+    test_wayland_guide_delayed_release();
     test_wayland_xdg_toplevel();
     printf("panel_placement_linux_test: ok\n");
     return 0;

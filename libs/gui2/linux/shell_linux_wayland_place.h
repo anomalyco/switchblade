@@ -136,13 +136,42 @@ static inline void sb_sh_wl_layer_apply_saved(LinuxShell *s, bool commit) {
 
 // ---- Wayland layer-shell dashed alignment-guide strips (LAYER_TOP, click-through) ----
 
+static inline void sb_sh_wl_guide_buf_destroy(SbWlGuideBuf *b) {
+    if (!b) return;
+    if (b->buf) { wl_buffer_destroy(b->buf); b->buf = NULL; }
+    if (b->data && b->data_bytes > 0u) munmap(b->data, b->data_bytes);
+    memset(b, 0, sizeof(*b));
+}
+
+static inline bool sb_sh_wl_guide_strip_has_proxies(const SbWlGuideStrip *g) {
+    if (!g) return false;
+    if (g->surf || g->layer || g->viewport) return true;
+    for (uint32_t i = 0u; i < SB_WL_GUIDE_BUFS; i++) {
+        if (g->bufs[i].buf) return true;
+    }
+    return false;
+}
+
 static inline void sb_sh_wl_guide_strip_destroy(SbWlGuideStrip *g) {
+    if (!g) return;
+    // Destroy viewport, role object, and surface strictly before their wl_buffers so no
+    // buffer is destroyed while attached to a live surface. Each slot owns a dedicated
+    // memfd whose fd is already closed and never reused or mutated after teardown, so
+    // destroying the proxy (which suppresses in-flight wl_buffer.release events in
+    // libwayland) and unmapping is safe even when release is still pending.
     if (g->viewport) { sb_wp_viewport_destroy(g->viewport); g->viewport = NULL; }
     if (g->layer) { sb_zwlr_layer_surface_v1_destroy(g->layer); g->layer = NULL; }
     if (g->surf) { wl_surface_destroy(g->surf); g->surf = NULL; }
-    if (g->buf) { wl_buffer_destroy(g->buf); g->buf = NULL; }
-    if (g->data && g->data_bytes > 0u) munmap(g->data, g->data_bytes);
+    for (uint32_t i = 0u; i < SB_WL_GUIDE_BUFS; i++) {
+        sb_sh_wl_guide_buf_destroy(&g->bufs[i]);
+    }
     memset(g, 0, sizeof(*g));
+}
+
+static inline void sb_sh_wl_guide_strip_destroy_flush(LinuxShell *s, SbWlGuideStrip *g) {
+    bool had = sb_sh_wl_guide_strip_has_proxies(g);
+    sb_sh_wl_guide_strip_destroy(g);
+    if (had && s && s->wl_dpy) wl_display_flush(s->wl_dpy);
 }
 
 static inline void sb_sh_wl_drag_sync_clear(LinuxShell *s) {
@@ -185,10 +214,174 @@ static inline void sb_sh_wl_drag_arm_sync(LinuxShell *s) {
 
 static inline void sb_sh_wl_guides_destroy(LinuxShell *s) {
     if (!s) return;
-    bool had = s->wl_guide_x.surf || s->wl_guide_y.surf;
+    bool had = sb_sh_wl_guide_strip_has_proxies(&s->wl_guide_x) ||
+               sb_sh_wl_guide_strip_has_proxies(&s->wl_guide_y);
     sb_sh_wl_guide_strip_destroy(&s->wl_guide_x);
     sb_sh_wl_guide_strip_destroy(&s->wl_guide_y);
     if (had && s->wl_dpy) wl_display_flush(s->wl_dpy);
+}
+
+typedef enum {
+    SB_WL_GUIDE_BUF_OK = 0,
+    SB_WL_GUIDE_BUF_BUSY,
+    SB_WL_GUIDE_BUF_ERR,
+} SbWlGuideBufStatus;
+
+static inline bool sb_sh_wl_guide_flush(LinuxShell *s, SbWlGuideStrip *g);
+
+static inline void sb_sh_wl_guide_buf_release(void *d, struct wl_buffer *buf) {
+    LinuxShell *s = (LinuxShell *)d;
+    if (!s || !buf) return;
+    SbWlGuideStrip *strips[2] = { &s->wl_guide_x, &s->wl_guide_y };
+    for (uint32_t si = 0u; si < 2u; si++) {
+        SbWlGuideStrip *g = strips[si];
+        for (uint32_t i = 0u; i < SB_WL_GUIDE_BUFS; i++) {
+            SbWlGuideBuf *b = &g->bufs[i];
+            if (b->buf != buf) continue;
+            b->busy = false;
+            if (g->pending) {
+                (void)sb_sh_wl_guide_flush(s, g);
+            }
+            if (b->buf && !b->busy && (b->px_w != g->px_w || b->px_h != g->px_h)) {
+                sb_sh_wl_guide_buf_destroy(b);
+                if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+            }
+            return;
+        }
+    }
+}
+
+static const struct wl_buffer_listener sb_sh_wl_guide_buf_l = {
+    .release = sb_sh_wl_guide_buf_release,
+};
+
+// Bounded double-buffered acquisition: never mutates or destroys a busy slot, and never
+// allocates past SB_WL_GUIDE_BUFS. Prefers an idle matching slot, then replaces an idle
+// stale-sized slot, then lazily allocates an empty slot.
+static inline SbWlGuideBufStatus sb_sh_wl_guide_acquire_buf(
+    LinuxShell *s, SbWlGuideStrip *g, int32_t px_w, int32_t px_h, SbWlGuideBuf **out
+) {
+    *out = NULL;
+    if (!s || !s->wl_shm || !g || px_w <= 0 || px_h <= 0) return SB_WL_GUIDE_BUF_ERR;
+    if ((size_t)px_w > ((size_t)INT32_MAX / 4u) / (size_t)px_h) return SB_WL_GUIDE_BUF_ERR;
+    SbWlGuideBuf *stale = NULL;
+    SbWlGuideBuf *empty = NULL;
+    for (uint32_t i = 0u; i < SB_WL_GUIDE_BUFS; i++) {
+        SbWlGuideBuf *b = &g->bufs[i];
+        if (b->busy) continue;
+        if (b->buf && b->data && b->px_w == px_w && b->px_h == px_h) {
+            *out = b;
+            return SB_WL_GUIDE_BUF_OK;
+        }
+        if (b->buf) {
+            if (!stale) stale = b;
+        } else if (!empty) {
+            empty = b;
+        }
+    }
+    SbWlGuideBuf *slot = stale ? stale : empty;
+    if (!slot) return SB_WL_GUIDE_BUF_BUSY;
+
+    sb_sh_wl_guide_buf_destroy(slot);
+    size_t bytes = (size_t)px_w * (size_t)px_h * 4u;
+    int fd = memfd_create("switchblade-guide", MFD_CLOEXEC);
+    if (fd < 0) return SB_WL_GUIDE_BUF_ERR;
+    if (ftruncate(fd, (off_t)bytes) != 0) { close(fd); return SB_WL_GUIDE_BUF_ERR; }
+    void *mem = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mem == MAP_FAILED) { close(fd); return SB_WL_GUIDE_BUF_ERR; }
+    struct wl_shm_pool *pool = wl_shm_create_pool(s->wl_shm, fd, (int32_t)bytes);
+    close(fd);
+    if (!pool) { munmap(mem, bytes); return SB_WL_GUIDE_BUF_ERR; }
+    struct wl_buffer *buf = wl_shm_pool_create_buffer(
+        pool, 0, px_w, px_h, px_w * 4, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    if (!buf) { munmap(mem, bytes); return SB_WL_GUIDE_BUF_ERR; }
+    if (wl_buffer_add_listener(buf, &sb_sh_wl_guide_buf_l, s) != 0) {
+        wl_buffer_destroy(buf);
+        munmap(mem, bytes);
+        return SB_WL_GUIDE_BUF_ERR;
+    }
+    slot->buf = buf;
+    slot->data = (uint32_t *)mem;
+    slot->data_bytes = bytes;
+    slot->px_w = px_w;
+    slot->px_h = px_h;
+    slot->busy = false;
+    *out = slot;
+    return SB_WL_GUIDE_BUF_OK;
+}
+
+static inline bool sb_sh_wl_guide_pixels_dirty(const SbWlGuideStrip *g) {
+    return !g->has_committed_buf ||
+           g->drawn_px_w != g->px_w || g->drawn_px_h != g->px_h ||
+           fabs(g->drawn_scale - g->scale) > 0.001 ||
+           fabs(g->drawn_band_lo - g->band_lo) > 0.5 ||
+           fabs(g->drawn_band_hi - g->band_hi) > 0.5;
+}
+
+static inline bool sb_sh_wl_guide_flush(LinuxShell *s, SbWlGuideStrip *g) {
+    if (!s || s->headless || !g || !g->pending || !g->configured || !g->surf || !g->layer) return false;
+    if (g->px_w <= 0 || g->px_h <= 0 || g->log_w <= 0 || g->log_h <= 0) return false;
+
+    bool size_changed = (g->sent_log_w != g->log_w || g->sent_log_h != g->log_h);
+    bool margin_changed = (g->sent_margin_top != g->margin_top || g->sent_margin_left != g->margin_left);
+    bool pixels_changed = sb_sh_wl_guide_pixels_dirty(g);
+
+    if (!pixels_changed && !size_changed) {
+        g->pending = false;
+        if (!margin_changed) return false;
+        sb_zwlr_layer_surface_v1_set_margin(g->layer, g->margin_top, 0, 0, g->margin_left);
+        g->sent_margin_top = g->margin_top;
+        g->sent_margin_left = g->margin_left;
+        wl_surface_commit(g->surf);
+        if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+        return true;
+    }
+
+    SbWlGuideBuf *slot = NULL;
+    SbWlGuideBufStatus st = sb_sh_wl_guide_acquire_buf(s, g, g->px_w, g->px_h, &slot);
+    if (st == SB_WL_GUIDE_BUF_BUSY) return false; // keep g->pending until wl_buffer.release
+    if (st != SB_WL_GUIDE_BUF_OK || !slot) {
+        sb_sh_wl_guide_strip_destroy_flush(s, g);
+        return false;
+    }
+
+    int32_t span_px = g->vertical ? g->px_h : g->px_w;
+    int32_t thick_px = g->vertical ? g->px_w : g->px_h;
+    sb_lin_guide_render_strip_argb32(slot->data, span_px, thick_px, g->vertical,
+                                     g->scale, g->band_lo, g->band_hi);
+
+    if (size_changed) {
+        sb_zwlr_layer_surface_v1_set_size(g->layer, (uint32_t)g->log_w, (uint32_t)g->log_h);
+        g->sent_log_w = g->log_w;
+        g->sent_log_h = g->log_h;
+    }
+    if (margin_changed) {
+        sb_zwlr_layer_surface_v1_set_margin(g->layer, g->margin_top, 0, 0, g->margin_left);
+        g->sent_margin_top = g->margin_top;
+        g->sent_margin_left = g->margin_left;
+    }
+    if (g->viewport) sb_wp_viewport_set_destination(g->viewport, g->log_w, g->log_h);
+
+    // Mark busy and clear pending before commit/flush so a synchronous release is not lost.
+    slot->busy = true;
+    g->has_committed_buf = true;
+    g->pending = false;
+    g->drawn_px_w = g->px_w;
+    g->drawn_px_h = g->px_h;
+    g->drawn_scale = g->scale;
+    g->drawn_band_lo = g->band_lo;
+    g->drawn_band_hi = g->band_hi;
+
+    wl_surface_attach(g->surf, slot->buf, 0, 0);
+    if (wl_surface_get_version(g->surf) >= 4u) {
+        wl_surface_damage_buffer(g->surf, 0, 0, g->px_w, g->px_h);
+    } else {
+        wl_surface_damage(g->surf, 0, 0, g->log_w, g->log_h);
+    }
+    wl_surface_commit(g->surf);
+    if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+    return true;
 }
 
 static inline void sb_sh_wl_guide_cfg(
@@ -197,20 +390,21 @@ static inline void sb_sh_wl_guide_cfg(
     (void)w; (void)h;
     LinuxShell *s = (LinuxShell *)d;
     sb_zwlr_layer_surface_v1_ack_configure(ls, serial);
+    if (!s) return;
     SbWlGuideStrip *g = (s->wl_guide_x.layer == ls) ? &s->wl_guide_x
                       : (s->wl_guide_y.layer == ls) ? &s->wl_guide_y : NULL;
     if (!g || !g->surf) return;
     g->configured = true;
-    if (g->buf && g->px_w > 0 && g->px_h > 0) {
-        if (g->viewport && g->log_w > 0 && g->log_h > 0) {
-            sb_wp_viewport_set_destination(g->viewport, g->log_w, g->log_h);
+    if (!g->pending) {
+        if (g->has_committed_buf) {
+            // Commit ack_configure without re-attaching or mutating an in-flight buffer.
+            wl_surface_commit(g->surf);
+            if (s->wl_dpy) wl_display_flush(s->wl_dpy);
         }
-        wl_surface_attach(g->surf, g->buf, 0, 0);
-        if (wl_surface_get_version(g->surf) >= 4u) {
-            wl_surface_damage_buffer(g->surf, 0, 0, g->px_w, g->px_h);
-        } else {
-            wl_surface_damage(g->surf, 0, 0, g->log_w, g->log_h);
-        }
+        return;
+    }
+    if (!sb_sh_wl_guide_flush(s, g) && g->surf && g->has_committed_buf) {
+        // All buffers are busy; still commit ack_configure on the existing frame.
         wl_surface_commit(g->surf);
         if (s->wl_dpy) wl_display_flush(s->wl_dpy);
     }
@@ -218,8 +412,9 @@ static inline void sb_sh_wl_guide_cfg(
 
 static inline void sb_sh_wl_guide_closed(void *d, struct sb_zwlr_layer_surface_v1 *ls) {
     LinuxShell *s = (LinuxShell *)d;
-    if (s->wl_guide_x.layer == ls) sb_sh_wl_guide_strip_destroy(&s->wl_guide_x);
-    else if (s->wl_guide_y.layer == ls) sb_sh_wl_guide_strip_destroy(&s->wl_guide_y);
+    if (!s) return;
+    if (s->wl_guide_x.layer == ls) sb_sh_wl_guide_strip_destroy_flush(s, &s->wl_guide_x);
+    else if (s->wl_guide_y.layer == ls) sb_sh_wl_guide_strip_destroy_flush(s, &s->wl_guide_y);
 }
 
 static const struct sb_zwlr_layer_surface_v1_listener sb_sh_wl_guide_l = {
@@ -227,41 +422,13 @@ static const struct sb_zwlr_layer_surface_v1_listener sb_sh_wl_guide_l = {
     .closed    = sb_sh_wl_guide_closed,
 };
 
-static inline bool sb_sh_wl_guide_alloc_buf(
-    struct wl_shm *shm, SbWlGuideStrip *g, int32_t px_w, int32_t px_h
-) {
-    if (g->buf && g->px_w == px_w && g->px_h == px_h && g->data) return true;
-    if (g->buf) { wl_buffer_destroy(g->buf); g->buf = NULL; }
-    if (g->data && g->data_bytes > 0u) { munmap(g->data, g->data_bytes); g->data = NULL; g->data_bytes = 0u; }
-    size_t bytes = (size_t)px_w * (size_t)px_h * 4u;
-    if (bytes == 0u || bytes > (size_t)INT32_MAX) return false;
-    int fd = memfd_create("switchblade-guide", MFD_CLOEXEC);
-    if (fd < 0) return false;
-    if (ftruncate(fd, (off_t)bytes) != 0) { close(fd); return false; }
-    void *mem = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (mem == MAP_FAILED) { close(fd); return false; }
-    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)bytes);
-    close(fd);
-    if (!pool) { munmap(mem, bytes); return false; }
-    struct wl_buffer *buf = wl_shm_pool_create_buffer(
-        pool, 0, px_w, px_h, px_w * 4, WL_SHM_FORMAT_ARGB8888);
-    wl_shm_pool_destroy(pool);
-    if (!buf) { munmap(mem, bytes); return false; }
-    g->buf = buf;
-    g->data = (uint32_t *)mem;
-    g->data_bytes = bytes;
-    g->px_w = px_w;
-    g->px_h = px_h;
-    return true;
-}
-
 static inline void sb_sh_wl_guide_strip_update(
     LinuxShell *s, SbWlGuideStrip *g, bool show, bool vertical,
     int32_t margin_top, int32_t margin_left, int32_t span_pt,
     double scale, double band_lo_pt, double band_hi_pt
 ) {
     if (!show || !s->wl_comp || !s->wl_layer_shell || !s->wl_shm || span_pt <= 0) {
-        sb_sh_wl_guide_strip_destroy(g);
+        sb_sh_wl_guide_strip_destroy_flush(s, g);
         return;
     }
     double sc = (s->wl_viewporter && scale >= 1.0) ? fmin(scale, 4.0) : 1.0;
@@ -269,7 +436,7 @@ static inline void sb_sh_wl_guide_strip_update(
     int32_t thick_pt = (int32_t)fmax(1.0, ceil((double)thick_px / sc));
     int32_t span_px = (int32_t)lround((double)span_pt * sc);
     if (span_px <= 0 || span_px > SB_WL_GUIDE_MAX_SPAN_PX) {
-        sb_sh_wl_guide_strip_destroy(g);
+        sb_sh_wl_guide_strip_destroy_flush(s, g);
         return;
     }
     int32_t log_w = vertical ? thick_pt : span_pt;
@@ -297,43 +464,46 @@ static inline void sb_sh_wl_guide_strip_update(
         g->layer = sb_zwlr_layer_shell_v1_get_layer_surface(
             s->wl_layer_shell, g->surf, sb_sh_wl_active_output_proxy(s),
             SB_WLR_LAYER_TOP, "switchblade-guide");
-        if (!g->layer) { sb_sh_wl_guide_strip_destroy(g); return; }
+        if (!g->layer) { sb_sh_wl_guide_strip_destroy_flush(s, g); return; }
         sb_zwlr_layer_surface_v1_add_listener(g->layer, &sb_sh_wl_guide_l, s);
         sb_zwlr_layer_surface_v1_set_anchor(g->layer, SB_WLR_ANCHOR_TOP | SB_WLR_ANCHOR_LEFT);
         // Match the panel's exclusive_zone (0) so guide margins share the same usable-area origin.
         sb_zwlr_layer_surface_v1_set_exclusive_zone(g->layer, 0);
         sb_zwlr_layer_surface_v1_set_keyboard_interactivity(g->layer, SB_WLR_KBD_NONE);
-        g->margin_top = -1; g->margin_left = -1;
-        g->band_lo = -1e9; g->band_hi = -1e9;
+        g->sent_log_w = 0; g->sent_log_h = 0;
+        g->sent_margin_top = -1; g->sent_margin_left = -1;
+        g->drawn_band_lo = -1e9; g->drawn_band_hi = -1e9;
     }
 
-    if (!sb_sh_wl_guide_alloc_buf(s->wl_shm, g, px_w, px_h)) {
-        sb_sh_wl_guide_strip_destroy(g);
+    g->vertical = vertical;
+    g->log_w = log_w; g->log_h = log_h;
+    g->px_w = px_w; g->px_h = px_h;
+    g->margin_top = margin_top; g->margin_left = margin_left;
+    g->scale = sc;
+    g->band_lo = band_lo_pt; g->band_hi = band_hi_pt;
+
+    bool geom_changed = (g->sent_log_w != log_w || g->sent_log_h != log_h ||
+                         g->sent_margin_top != margin_top || g->sent_margin_left != margin_left);
+    if (!g->configured) {
+        // Defer buffer allocation/attach until initial configure; coalesce band-only edits.
+        g->pending = true;
+        if (geom_changed) {
+            sb_zwlr_layer_surface_v1_set_size(g->layer, (uint32_t)log_w, (uint32_t)log_h);
+            sb_zwlr_layer_surface_v1_set_margin(g->layer, margin_top, 0, 0, margin_left);
+            g->sent_log_w = log_w; g->sent_log_h = log_h;
+            g->sent_margin_top = margin_top; g->sent_margin_left = margin_left;
+            wl_surface_commit(g->surf);
+            if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+        }
         return;
     }
-    bool geom_changed = (g->log_w != log_w || g->log_h != log_h ||
-                         g->margin_top != margin_top || g->margin_left != margin_left);
-    bool band_changed = fabs(g->band_lo - band_lo_pt) > 0.5 || fabs(g->band_hi - band_hi_pt) > 0.5;
-    if (geom_changed) {
-        sb_zwlr_layer_surface_v1_set_size(g->layer, (uint32_t)log_w, (uint32_t)log_h);
-        sb_zwlr_layer_surface_v1_set_margin(g->layer, margin_top, 0, 0, margin_left);
-        g->log_w = log_w; g->log_h = log_h;
-        g->margin_top = margin_top; g->margin_left = margin_left;
-    }
-    if (geom_changed || band_changed) {
-        sb_lin_guide_render_strip_argb32(g->data, span_px, thick_px, vertical, sc, band_lo_pt, band_hi_pt);
-        g->band_lo = band_lo_pt; g->band_hi = band_hi_pt;
-        if (g->configured) {
-            if (g->viewport) sb_wp_viewport_set_destination(g->viewport, log_w, log_h);
-            wl_surface_attach(g->surf, g->buf, 0, 0);
-            if (wl_surface_get_version(g->surf) >= 4u) {
-                wl_surface_damage_buffer(g->surf, 0, 0, px_w, px_h);
-            } else {
-                wl_surface_damage(g->surf, 0, 0, log_w, log_h);
-            }
-        }
-        wl_surface_commit(g->surf);
-        if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+
+    if (geom_changed || sb_sh_wl_guide_pixels_dirty(g)) {
+        g->pending = true;
+        (void)sb_sh_wl_guide_flush(s, g);
+    } else {
+        // Latest request matches the already-committed state; drop any superseded update.
+        g->pending = false;
     }
 }
 
