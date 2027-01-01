@@ -4,20 +4,27 @@
 
 A small, sharp launcher for macOS, Windows and Linux, written in [Blood](https://github.com/anomalyco/blood). Press a key to open apps, find files, search your clipboard and get quick answers.
 
-[Try it in your browser](https://anoma.ly/switchblade/), no install needed. · [Watch the 18-second tour](docs/tour.mp4)
+[Try it in your browser](https://anoma.ly/switchblade/) · [Download the 18-second tour (MP4)](docs/tour.mp4?raw=true)
 
 [![Switchblade demo: search for apps, open Actions, browse clipboard history, explore disk usage, check the weather and see upcoming events](docs/tour.webp)](https://anoma.ly/switchblade/)
 
 <details>
-<summary>View individual screenshots with sample data</summary>
+<summary>Screenshots</summary>
 
-| [Search](site/assets/search.webp) | [Actions](site/assets/actions.webp) |
-| --- | --- |
-| ![Pinned apps and suggestions](site/assets/search.webp) | ![Actions for Notes](site/assets/actions.webp) |
-| [Clipboard](site/assets/clipboard.webp) | [Storage](site/assets/storage.webp) |
-| ![Clipboard history with a code preview](site/assets/clipboard.webp) | ![Disk usage by folder](site/assets/storage.webp) |
-| [Weather](site/assets/weather.webp) | [Schedule](site/assets/schedule.webp) |
-| ![San Francisco forecast](site/assets/weather.webp) | ![Upcoming events and meeting links](site/assets/schedule.webp) |
+<table>
+  <tr>
+    <td width="50%"><strong>Search</strong><br><img src="site/assets/search.webp" alt="Pinned apps and suggestions"></td>
+    <td width="50%"><strong>Actions</strong><br><img src="site/assets/actions.webp" alt="Actions for Notes"></td>
+  </tr>
+  <tr>
+    <td><strong>Clipboard</strong><br><img src="site/assets/clipboard.webp" alt="Clipboard history with a code preview"></td>
+    <td><strong>Storage</strong><br><img src="site/assets/storage.webp" alt="Disk usage by folder"></td>
+  </tr>
+  <tr>
+    <td><strong>Weather</strong><br><img src="site/assets/weather.webp" alt="San Francisco forecast"></td>
+    <td><strong>Schedule</strong><br><img src="site/assets/schedule.webp" alt="Upcoming events and meeting links"></td>
+  </tr>
+</table>
 
 </details>
 
