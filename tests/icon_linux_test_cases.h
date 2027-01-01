@@ -299,6 +299,165 @@ static void case_icon_xpm_lookup(void) {
     rm_rf(base);
 }
 
+static void backdate_mtime(const char *path, time_t age_sec) {
+    struct timespec now;
+    assert(clock_gettime(CLOCK_REALTIME, &now) == 0);
+    struct timespec ts[2] = {
+        { .tv_sec = now.tv_sec - age_sec, .tv_nsec = 0 },
+        { .tv_sec = now.tv_sec - age_sec, .tv_nsec = 0 },
+    };
+    assert(utimensat(AT_FDCWD, path, ts, 0) == 0);
+}
+
+// Directory-entry lookup cache: settled dirs (empty, hash-list, and >256-entry Bloom),
+// immediate discovery in existing and brand-new subdirs (including 3-segment index.theme
+// paths), deletion/truncation/replacement, extension precedence, dangling symlinks,
+// and cache teardown via gui2_linux_icon_destroy().
+static void case_icon_lookup_cache_invalidation(void) {
+    char base[] = "/tmp/sb-iccache-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char home[512], data[512], empty[512], hi[512], p[640], desk[640], out[1024];
+    char d48[640], d48_apps[640], d48_cat[640], d128_apps[640], dstock[640], dicons[640], dpix[640];
+    snprintf(home, sizeof(home), "%s/home", base);
+    snprintf(data, sizeof(data), "%s/share", base);
+    snprintf(empty, sizeof(empty), "%s/empty", base);
+    snprintf(dicons, sizeof(dicons), "%s/icons", data);
+    snprintf(dpix, sizeof(dpix), "%s/pixmaps", empty);
+    snprintf(hi, sizeof(hi), "%s/hicolor", dicons);
+    snprintf(d48, sizeof(d48), "%s/48x48", hi);
+    snprintf(d48_apps, sizeof(d48_apps), "%s/48x48/apps", hi);
+    snprintf(d48_cat, sizeof(d48_cat), "%s/48x48/categories", hi);
+    snprintf(d128_apps, sizeof(d128_apps), "%s/128x128/apps", hi);
+    snprintf(dstock, sizeof(dstock), "%s/48x48/stock/code", hi);
+
+    snprintf(p, sizeof(p), "%s/.config/gtk-3.0", home);
+    assert(os_lin_mkdir_p_0700(p) && os_lin_mkdir_p_0700(dpix));
+    snprintf(p, sizeof(p), "%s/.config/gtk-3.0/settings.ini", home);
+    write_file(p, "[Settings]\ngtk-icon-theme-name=hicolor\n");
+
+    assert(os_lin_mkdir_p_0700(d48_apps) && os_lin_mkdir_p_0700(d48_cat));
+    snprintf(p, sizeof(p), "%s/index.theme", hi);
+    write_file(p,
+        "[Icon Theme]\nName=Hicolor\n"
+        "Directories=48x48/apps,48x48/categories,48x48/stock/code,64x64/missing\n"
+        "[48x48/apps]\nSize=48\nType=Fixed\n"
+        "[48x48/categories]\nSize=48\nType=Fixed\n"
+        "[48x48/stock/code]\nSize=48\nType=Fixed\n"
+        "[64x64/missing]\nSize=64\nType=Fixed\n");
+
+    char svg48[700], png48[700], xpm48[700], png128[700], cat_png[700], stock_png[700];
+    char link_png[700], link_tgt[700], pix_png[700];
+    snprintf(svg48, sizeof(svg48), "%s/sb-app.svg", d48_apps);
+    snprintf(png48, sizeof(png48), "%s/sb-app.png", d48_apps);
+    snprintf(xpm48, sizeof(xpm48), "%s/sb-app.xpm", d48_apps);
+    snprintf(png128, sizeof(png128), "%s/sb-app.png", d128_apps);
+    snprintf(cat_png, sizeof(cat_png), "%s/sb-cat.png", d48_cat);
+    snprintf(stock_png, sizeof(stock_png), "%s/sb-stock.png", dstock);
+    snprintf(link_png, sizeof(link_png), "%s/sb-link.png", d48_apps);
+    snprintf(link_tgt, sizeof(link_tgt), "%s/target.png", base);
+    snprintf(pix_png, sizeof(pix_png), "%s/sb-pix.png", dpix);
+
+    write_file(svg48, "<svg/>");
+    write_stub_xpm(xpm48);
+    assert(symlink(link_tgt, link_png) == 0); // dangling initially
+
+    // Backdate all directories past the 2 s settle window so snapshots are cached.
+    backdate_mtime(d48_apps, 60);
+    backdate_mtime(d48_cat, 60);
+    backdate_mtime(d48, 60);
+    backdate_mtime(hi, 60);
+    backdate_mtime(dicons, 60);
+    backdate_mtime(dpix, 60);
+
+    set_or_unset("HOME", home);
+    set_or_unset("XDG_CONFIG_HOME", NULL);
+    set_or_unset("XDG_DATA_HOME", data);
+    set_or_unset("XDG_DATA_DIRS", empty);
+
+    snprintf(desk, sizeof(desk), "%s/probe.desktop", base);
+
+    // Warm cache with misses and hits (svg beats xpm; dangling symlink misses).
+    write_desktop_icon(desk, "sb-cat");
+    assert(!gui2_linux_find_desktop_icon(desk, out, sizeof(out)));
+    write_desktop_icon(desk, "sb-stock");
+    assert(!gui2_linux_find_desktop_icon(desk, out, sizeof(out)));
+    write_desktop_icon(desk, "sb-pix");
+    assert(!gui2_linux_find_desktop_icon(desk, out, sizeof(out)));
+    write_desktop_icon(desk, "sb-app");
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, svg48) == 0);
+    write_desktop_icon(desk, "sb-link");
+    assert(!gui2_linux_find_desktop_icon(desk, out, sizeof(out)));
+
+    // Dangling symlink target appears without changing d48_apps mtime -> found immediately.
+    write_stub_png(link_tgt);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, link_png) == 0);
+    unlink(link_tgt);
+    assert(!gui2_linux_find_desktop_icon(desk, out, sizeof(out)));
+
+    // New file in previously cached-empty subdir (48x48/categories) and pixmaps.
+    write_stub_png(cat_png);
+    write_desktop_icon(desk, "sb-cat");
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, cat_png) == 0);
+    write_stub_png(pix_png);
+    write_desktop_icon(desk, "sb-pix");
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, pix_png) == 0);
+
+    // Higher-precedence .png added to cached-non-empty 48x48/apps beats .svg.
+    write_stub_png(png48);
+    write_desktop_icon(desk, "sb-app");
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png48) == 0);
+
+    // Brand-new fixed subdir (128x128/apps) beats 48x48/apps immediately.
+    assert(os_lin_mkdir_p_0700(d128_apps));
+    write_stub_png(png128);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png128) == 0);
+
+    // Brand-new 3-segment index.theme subdir (48x48/stock/code) discovered immediately.
+    assert(os_lin_mkdir_p_0700(dstock));
+    write_stub_png(stock_png);
+    write_desktop_icon(desk, "sb-stock");
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, stock_png) == 0);
+
+    // Re-settle, then test truncation (0-byte rejected) and deletion fallback chain.
+    backdate_mtime(d128_apps, 60);
+    backdate_mtime(d48_apps, 60);
+    write_desktop_icon(desk, "sb-app");
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png128) == 0);
+    write_file(png128, ""); // 0 bytes: must fall back to 48x48/apps/sb-app.png
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, png48) == 0);
+    unlink(png48);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, svg48) == 0);
+    unlink(svg48);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, xpm48) == 0);
+    unlink(xpm48);
+    assert(!gui2_linux_find_desktop_icon(desk, out, sizeof(out)));
+
+    // >256 entries in a settled directory exercises the Bloom filter representation.
+    for (int i = 0; i < 300; i++) {
+        char bf[700];
+        snprintf(bf, sizeof(bf), "%s/sb-bulk-%03d.png", d48_apps, i);
+        write_stub_png(bf);
+    }
+    backdate_mtime(d48_apps, 60);
+    char want_bulk[700];
+    snprintf(want_bulk, sizeof(want_bulk), "%s/sb-bulk-277.png", d48_apps);
+    write_desktop_icon(desk, "sb-bulk-277");
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, want_bulk) == 0);
+    write_desktop_icon(desk, "sb-bulk-999");
+    assert(!gui2_linux_find_desktop_icon(desk, out, sizeof(out)));
+    snprintf(want_bulk, sizeof(want_bulk), "%s/sb-bulk-999.png", d48_apps);
+    write_stub_png(want_bulk);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, want_bulk) == 0);
+
+    // Destroying a Gui2LinuxIcon frees the lookup cache; later lookups still succeed.
+    Gui2LinuxIcon *ic = gui2_linux_icon_create();
+    assert(ic != NULL);
+    gui2_linux_icon_destroy(ic);
+    assert(gui2_linux_find_desktop_icon(desk, out, sizeof(out)) && strcmp(out, want_bulk) == 0);
+
+    rm_rf(base);
+}
+
 static void test_desktop_icon_lookup_fixes(void) {
     char parsed[128];
     assert(sb_icon_parse_gsettings_str("'breeze'\n", parsed, sizeof(parsed)) && strcmp(parsed, "breeze") == 0);
@@ -315,4 +474,5 @@ static void test_desktop_icon_lookup_fixes(void) {
     run_icon_case_in_child(case_icon_theme_inherits);
     run_icon_case_in_child(case_icon_late_user_dir);
     run_icon_case_in_child(case_icon_xpm_lookup);
+    run_icon_case_in_child(case_icon_lookup_cache_invalidation);
 }
