@@ -1,0 +1,287 @@
+/// Redaction tests for inline Root `weather <place>` queries and rows (#2221):
+/// `build_ui_snapshot`, `ctl inspect`, `ctl screenshot`, `ctl search`, `ctl run`, and `dev.set`
+/// across live, headless non-demo, `--allow-private`, and `--demo` states.
+namespace switchblade
+
+priv fn wxp_ready_forecast(place: str, label: str, now_s: i64) -> WeatherInlineForecast {
+    WeatherInlineForecast {
+        status: WeatherInlineStatus.Ready,
+        place: place.clone(),
+        location_label: label.clone(),
+        alt_labels: ["Rivendell, Gondor"],
+        units: WeatherUnits.Metric,
+        temp_x10: 210,
+        feels_x10: 190,
+        code: 0,
+        is_day: true,
+        humidity: 44,
+        wind_x10: 120,
+        wind_dir: 90,
+        has_hilo: true,
+        hi_x10: 240,
+        lo_x10: 110,
+        fetched_s: now_s,
+    }
+}
+
+priv fn wxp_assert_snapshot_cases(mut st: LauncherState, want_redacted: bool) {
+    let cases: Vec<(str, WeatherInlineForecast, str, str)> = [
+        (
+            "weather Rivendell",
+            wxp_ready_forecast("Rivendell", "Rivendell, Eriador", SNAP_NOW_S),
+            "21°C Sunny",
+            "Feels 19°C · H:24°C L:11°C · Also: Rivendell, Gondor",
+        ),
+        (
+            "weather Rivendell",
+            WeatherInlineForecast { status: WeatherInlineStatus.Pending, place: "Rivendell", fetched_s: SNAP_NOW_S },
+            "…",
+            "Fetching forecast…",
+        ),
+        (
+            "weather Rivendell",
+            WeatherInlineForecast { status: WeatherInlineStatus.Loading, place: "Rivendell", fetched_s: SNAP_NOW_S },
+            "…",
+            "Fetching forecast…",
+        ),
+        (
+            "weather Rivendell",
+            WeatherInlineForecast { status: WeatherInlineStatus.Error, place: "Rivendell", error_msg: "Location not found: Rivendell", fetched_s: SNAP_NOW_S },
+            "—",
+            "Location not found: Rivendell",
+        ),
+        (
+            "weather codename",
+            WeatherInlineForecast { status: WeatherInlineStatus.Error, place: "codename", error_msg: "Lookup blocked by privacy filter", fetched_s: SNAP_NOW_S },
+            "—",
+            "Lookup blocked by privacy filter",
+        ),
+    ]
+    st.scope = SearchScope.Root
+    st.input.active_arg = .None
+    st.live.root_widgets = []
+    for (q, fc, want_title, want_sub) in cases {
+        let place = fc.place.clone()
+        st.query = q.clone()
+        st.rows = [weather_inline_build_row(fc, place, WeatherUnits.Metric)]
+        let snap = snap_render(mut st, ViewMode.Root)
+        assert snap.query == if want_redacted { REDACTED_CLIP } else { q.clone() }
+        if snap_find(snap, "chrome:search") is .Some(sb) {
+            assert sb.value == snap.query
+        } else { assert false }
+        if snap_find(snap, "row:0") is .Some(r0) {
+            assert r0.label == if want_redacted { REDACTED_CLIP } else { want_title.clone() }
+            assert r0.subtitle == if want_redacted { REDACTED_CLIP } else { want_sub.clone() }
+            assert r0.uri_key == ""
+            assert r0.value == ""
+        } else { assert false }
+        if want_redacted {
+            let raw = ui_snapshot_json(snap)
+            assert !raw.contains("Rivendell") && !raw.contains("Eriador") && !raw.contains("Gondor")
+            assert !raw.contains("codename") && !raw.contains("21°C") && !raw.contains("Sunny")
+            assert !raw.contains("Location not found") && !raw.contains("privacy filter")
+            assert !raw.contains("Fetching forecast")
+        }
+    }
+
+    // Idle weather row and query-only state (e.g. before rebuild or when the row is suppressed)
+    // still redact the query, plus any fallback or parameterized quicklink echoing it.
+    st.query = "weather Rivendell"
+    let idle_row = weather_inline_build_row(WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Rivendell" }, "Rivendell", WeatherUnits.Metric)
+    st.rows = [idle_row]
+    let idle_snap = snap_render(mut st, ViewMode.Root)
+    assert idle_snap.query == if want_redacted { REDACTED_CLIP } else { "weather Rivendell" }
+    if snap_find(idle_snap, "row:0") is .Some(ir) {
+        assert ir.label == if want_redacted { REDACTED_CLIP } else { "—" }
+        assert if want_redacted { ir.subtitle == REDACTED_CLIP } else { ir.subtitle.contains("fetch forecast") }
+    } else { assert false }
+
+    st.rows = [
+        DisplayRow {
+            kind: DisplayRowKind.Command,
+            title: "Search Files for \"weather Rivendell\"",
+            subtitle: "Files",
+            kind_label: "Search Files",
+            copy_text: "weather Rivendell",
+            files_query: "weather Rivendell",
+        },
+        DisplayRow {
+            kind: DisplayRowKind.Quicklink,
+            title: "Search Google for \"weather Rivendell\"",
+            subtitle: "https://example.invalid/?q=weather%20Rivendell",
+            kind_label: "Search Web",
+            copy_text: "https://example.invalid/?q=weather%20Rivendell",
+            url: "https://example.invalid/?q=weather%20Rivendell",
+        },
+    ]
+    let fb_snap = snap_render(mut st, ViewMode.Root)
+    assert fb_snap.query == if want_redacted { REDACTED_CLIP } else { "weather Rivendell" }
+    for ri: u64 in 0..2 {
+        if snap_find(fb_snap, "row:$ri") is .Some(fr) {
+            if want_redacted {
+                assert fr.label == REDACTED_CLIP && fr.subtitle == REDACTED_CLIP && fr.value == ""
+            } else {
+                assert fr.label.contains("Rivendell")
+            }
+        } else { assert false }
+    }
+    if want_redacted {
+        assert !ui_snapshot_json(fb_snap).contains("Rivendell")
+    }
+
+    // Plain `weather` (no place) is a normal command search and stays unredacted.
+    st.query = "weather"
+    st.rows = []
+    let plain = snap_render(mut st, ViewMode.Root)
+    assert plain.query == "weather"
+}
+
+test "inline Root weather snapshot redacts query, results, and statuses unless allow_private or demo" {
+    let st = snap_demo_state()
+    st.platform = Platform.MacOS
+
+    // Live (non-demo, non-headless) without --allow-private.
+    st.demo = false
+    st.headless = false
+    st.rt.allow_private = false
+    assert st.is_live() && st.redacts_private()
+    wxp_assert_snapshot_cases(mut st, true)
+
+    // Headless non-demo without --allow-private.
+    st.headless = true
+    assert st.redacts_private()
+    wxp_assert_snapshot_cases(mut st, true)
+
+    // Live with --allow-private.
+    st.headless = false
+    st.rt.allow_private = true
+    assert !st.redacts_private()
+    wxp_assert_snapshot_cases(mut st, false)
+
+    // Demo mode without --allow-private.
+    st.rt.allow_private = false
+    st.demo = true
+    st.headless = true
+    assert !st.redacts_private()
+    wxp_assert_snapshot_cases(mut st, false)
+}
+
+test "ctl inspect, screenshot, search, run, and dev.set redact inline weather with no cache or ignore-pattern oracle" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.demo = false
+        st.headless = false
+        st.rt.allow_private = false
+        st.visible = true
+        st.catalog.cmds = builtin_commands()
+        st.overrides.ignored_patterns = ["*codename*"]
+        st.weather.units = WeatherUnits.Imperial
+        let now_s = now_epoch_s()
+
+        // Seed a cached forecast and an active blocked/error/loading state.
+        weather_inline_cache_put(mut st.live.wx_inline, "rivendell", wxp_ready_forecast("Rivendell", "Rivendell, Eriador", now_s))
+        st.live.wx_inline.key = "gondolin"
+        st.live.wx_inline.place = "Gondolin"
+        st.live.wx_inline.current = WeatherInlineForecast {
+            status: WeatherInlineStatus.Error,
+            place: "Gondolin",
+            error_msg: "Location not found: Gondolin",
+            fetched_s: now_s,
+        }
+
+        // 1. Live `ctl search` (and headless non-demo) withholds inline weather rows and returns
+        // identical results for cached, active-error, ignored-pattern, and uncached queries.
+        for headless in [false, true] {
+            st.headless = headless
+            assert st.redacts_private()
+            let r_cached = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"search\",\"query\":\"weather Rivendell\"}", 100)
+            let r_err = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"search\",\"query\":\"weather Gondolin\"}", 101)
+            let r_blocked = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"search\",\"query\":\"weather codename\"}", 102)
+            let r_miss = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"search\",\"query\":\"weather Lothlorien\"}", 103)
+            let replies: Vec<str> = [r_cached.clone(), r_err.clone(), r_blocked.clone(), r_miss.clone()]
+            for r in replies {
+                assert ctl_response_is_ok(r)
+                assert !r.contains("\"kind\":\"weather\"")
+                assert !r.contains("Eriador") && !r.contains("Sunny") && !r.contains("°F") && !r.contains("°C")
+                assert !r.contains("privacy filter") && !r.contains("Location not found")
+                assert !r.contains("fetch forecast") && !r.contains("Fetching")
+            }
+            assert r_cached == r_miss && r_err == r_miss && r_blocked == r_miss
+
+            // `ctl run` must not resolve the cached/blocked inline weather row into a reply oracle either.
+            let run_cached = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"run\",\"command\":\"weather Rivendell\"}", 104)
+            let run_blocked = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"run\",\"command\":\"weather codename\"}", 105)
+            assert !ctl_response_is_ok(run_cached) && !run_cached.contains("Sunny") && !run_cached.contains("Eriador")
+            assert !ctl_response_is_ok(run_blocked) && !run_blocked.contains("privacy filter")
+        }
+
+        // 2. Live `ctl inspect`, `ctl screenshot`, and `dev.set` protect ready, error, blocked, and query-only states.
+        st.headless = false
+        let shot_req = "{\"op\":\"screenshot\",\"path\":\"/tmp/sb-wx-priv-gate.png\"}"
+        for q in ["weather Rivendell", "weather Gondolin", "weather codename"] {
+            let ds = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"dev.set\",\"mode\":\"root\",\"query\":${jstr(q)}}", 200)
+            assert ctl_response_is_ok(ds) && ds.contains(REDACTED_CLIP)
+            assert !ds.contains("Rivendell") && !ds.contains("Gondolin") && !ds.contains("codename")
+
+            let ins = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"inspect\"}", 201)
+            assert ctl_response_is_ok(ins) && ins.contains(REDACTED_CLIP)
+            assert !ins.contains("Rivendell") && !ins.contains("Eriador") && !ins.contains("Gondolin")
+            assert !ins.contains("codename") && !ins.contains("privacy filter") && !ins.contains("Sunny")
+
+            let shot = ctl_dispatch_live(mut st, mut vs, host, shot_req, 202)
+            assert !ctl_response_is_ok(shot) && shot.contains("privacy_gate")
+        }
+
+        // Also check an active `Location not found` error row through `ctl inspect` and `ctl screenshot`.
+        st.query = "weather Gondolin"
+        let err_fc = WeatherInlineForecast { status: WeatherInlineStatus.Error, place: "Gondolin", error_msg: "Location not found: Gondolin", fetched_s: now_s }
+        st.rows = [weather_inline_build_row(err_fc, "Gondolin", WeatherUnits.Metric)]
+        st.dirty = true
+        let ins_err = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"inspect\"}", 205)
+        assert ctl_response_is_ok(ins_err) && ins_err.contains(REDACTED_CLIP)
+        assert !ins_err.contains("Gondolin") && !ins_err.contains("Location not found")
+        let shot_err = ctl_dispatch_live(mut st, mut vs, host, shot_req, 206)
+        assert !ctl_response_is_ok(shot_err) && shot_err.contains("privacy_gate")
+
+        // Even with `st.rows` empty, an inline weather query in Root gates `ctl screenshot` and `ctl inspect`.
+        st.query = "weather Rivendell"
+        st.rows = []
+        st.dirty = true
+        let shot_empty = ctl_dispatch_live(mut st, mut vs, host, shot_req, 203)
+        assert !ctl_response_is_ok(shot_empty) && shot_empty.contains("privacy_gate")
+        let ins_empty = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"inspect\"}", 204)
+        assert ctl_response_is_ok(ins_empty) && ins_empty.contains(REDACTED_CLIP) && !ins_empty.contains("Rivendell")
+
+        // 3. `--allow-private` exposes cached and blocked inline weather rows and lifts the screenshot gate.
+        st.rt.allow_private = true
+        assert !st.redacts_private()
+        let r_allow_cached = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"search\",\"query\":\"weather Rivendell\"}", 300)
+        assert ctl_response_is_ok(r_allow_cached) && r_allow_cached.contains("\"kind\":\"weather\"")
+        assert r_allow_cached.contains("70°F Sunny") && r_allow_cached.contains("Rivendell, Eriador")
+        let r_allow_blocked = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"search\",\"query\":\"weather codename\"}", 301)
+        assert ctl_response_is_ok(r_allow_blocked) && r_allow_blocked.contains("Lookup blocked by privacy filter")
+        let ds_allow = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"dev.set\",\"mode\":\"root\",\"query\":\"weather Rivendell\"}", 302)
+        assert ctl_response_is_ok(ds_allow) && ds_allow.contains("weather Rivendell")
+        let shot_allow = ctl_dispatch_live(mut st, mut vs, host, shot_req, 303)
+        assert !shot_allow.contains("privacy_gate")
+
+        // 4. `--demo` (without `--allow-private`) stays unredacted for proofs and offline inspection.
+        let demo_vs = LauncherViewState.new()
+        let demo = test_launcher(ViewMode.Root, true)
+        demo.headless = true
+        demo.rt.allow_private = false
+        demo.visible = true
+        demo.catalog.cmds = builtin_commands()
+        assert !demo.redacts_private()
+        let r_demo_search = ctl_dispatch_live(mut demo, mut demo_vs, host, "{\"op\":\"search\",\"query\":\"weather Tokyo\"}", 400)
+        assert ctl_response_is_ok(r_demo_search) && r_demo_search.contains("\"kind\":\"weather\"") && r_demo_search.contains("Tokyo, Japan")
+        let ds_demo = ctl_dispatch_live(mut demo, mut demo_vs, host, "{\"op\":\"dev.set\",\"mode\":\"root\",\"query\":\"weather Tokyo\"}", 401)
+        assert ctl_response_is_ok(ds_demo) && ds_demo.contains("weather Tokyo") && !ds_demo.contains(REDACTED_CLIP)
+        let ins_demo = ctl_dispatch_live(mut demo, mut demo_vs, host, "{\"op\":\"inspect\"}", 402)
+        assert ctl_response_is_ok(ins_demo) && ins_demo.contains("weather Tokyo") && ins_demo.contains("14°C Sunny") && !ins_demo.contains(REDACTED_CLIP)
+        let shot_demo = ctl_dispatch_live(mut demo, mut demo_vs, host, shot_req, 403)
+        assert !shot_demo.contains("privacy_gate")
+    }
+}

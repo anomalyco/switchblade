@@ -548,7 +548,7 @@ test "ctl live privacy withholds selection transforms, memoized passwords, templ
         assert ctl_dispatch_live(mut st, mut vs, host, shot_req, 3009).contains("privacy_gate")
         st.live.plugin.grants.sensitive = false
         st.mode = ViewMode.Root
-        for rk in [DisplayRowKind.Bookmark, DisplayRowKind.SshHost, DisplayRowKind.RecentProject, DisplayRowKind.OpenCodeSession] {
+        for rk in [DisplayRowKind.Bookmark, DisplayRowKind.SshHost, DisplayRowKind.RecentProject, DisplayRowKind.OpenCodeSession, DisplayRowKind.Weather] {
             st.rows = [DisplayRow { kind: rk, title: "priv_row_canary", subtitle: "", kind_label: "", copy_text: "" }]
             assert ctl_dispatch_live(mut st, mut vs, host, shot_req, 3009).contains("privacy_gate")
         }
