@@ -223,6 +223,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
                 pthread_mutex_lock(&d->ax_mu);
                 if (d->ax.pid && d->ax.pid != apid) d->ax.displaced = true;
                 pthread_mutex_unlock(&d->ax_mu);
+                switchblade_input_source_on_app_activated((int32_t)apid);
                 if (![app.bundleIdentifier isEqualToString:@"com.apple.loginwindow"])
                     atomic_store(&d->last_external_pid, (int32_t)apid);
             }

@@ -19,6 +19,7 @@ pub service Input {
     fn input_sources_list(host: HostHandle) -> str
     fn input_source_prepare(host: HostHandle, pref: str) -> bool
     fn input_source_commit(host: HostHandle) -> InputSourceCommit
+    fn input_source_cancel_pending(host: HostHandle) -> InputSourceCommit
     fn input_source_restore(host: HostHandle) -> bool
     fn ax_is_trusted() -> bool
     fn open_accessibility_settings()
@@ -149,6 +150,15 @@ pub layer Input.Live: Input needs { ui.WindowHost, switchblade_host.DesktopHost 
         }
     }
 
+    fn input_source_cancel_pending(host: HostHandle) -> InputSourceCommit {
+        if host.raw == 0 { return InputSourceCommit.Idle }
+        if switchblade_host.DesktopHost.input_source_cancel_pending(host.raw) == switchblade_host.INPUT_SOURCE_ACTIVE {
+            InputSourceCommit.Active
+        } else {
+            InputSourceCommit.Idle
+        }
+    }
+
     fn input_source_restore(host: HostHandle) -> bool {
         host.raw != 0 && switchblade_host.DesktopHost.input_source_restore(host.raw) != 0
     }
@@ -249,6 +259,7 @@ pub layer Input.Demo: Input {
     fn input_sources_list(host: HostHandle) -> str { let _ = host; "" }
     fn input_source_prepare(host: HostHandle, pref: str) -> bool { let _ = host; let _ = pref; false }
     fn input_source_commit(host: HostHandle) -> InputSourceCommit { let _ = host; InputSourceCommit.Idle }
+    fn input_source_cancel_pending(host: HostHandle) -> InputSourceCommit { let _ = host; InputSourceCommit.Idle }
     fn input_source_restore(host: HostHandle) -> bool { let _ = host; false }
     fn ax_is_trusted() -> bool { true }
     fn open_accessibility_settings() { () }

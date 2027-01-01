@@ -39,35 +39,40 @@ static void test_two_phase_prepare_commit_restore(void) {
     const char *ru = "com.apple.keylayout.Russian";
     const char *abc = "com.apple.keylayout.ABC";
     const char *de = "com.apple.keylayout.German";
+    const int32_t app_a = 100;
+    const int32_t app_b = 200;
+    const int32_t self_pid = 999;
     SbInputSourceSession s;
     sb_input_source_reset(&s);
     char pref[SB_INPUT_SOURCE_ID_MAX];
     char out[SB_INPUT_SOURCE_ID_MAX];
     bool want_replay = false;
+    bool still_active = false;
 
-    // Idle restore and commit are no-ops.
+    // Idle restore, cancel_pending, and commit are no-ops.
     assert(!sb_input_source_is_pending(&s));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_NOOP);
-    assert(!sb_input_source_take_restore(&s, ru, out));
+    assert(!sb_input_source_cancel_pending(&s, &still_active) && !still_active);
+    assert(!sb_input_source_take_restore(&s, ru, app_a, self_pid, out));
     assert(out[0] == '\0');
 
     // `keep`, empty, and overlong IDs cannot prepare.
-    assert(!sb_input_source_prepare(&s, "keep", ru));
-    assert(!sb_input_source_prepare(&s, "", ru));
-    assert(!sb_input_source_prepare(&s, "latin", ""));
-    assert(!sb_input_source_prepare(&s, "latin", NULL));
+    assert(!sb_input_source_prepare(&s, "keep", ru, app_a));
+    assert(!sb_input_source_prepare(&s, "", ru, app_a));
+    assert(!sb_input_source_prepare(&s, "latin", "", app_a));
+    assert(!sb_input_source_prepare(&s, "latin", NULL, app_a));
     char huge[SB_INPUT_SOURCE_ID_MAX + 4u];
     memset(huge, 'x', sizeof(huge) - 1u);
     huge[sizeof(huge) - 1u] = '\0';
-    assert(!sb_input_source_prepare(&s, huge, ru));
-    assert(!sb_input_source_prepare(&s, "latin", huge));
+    assert(!sb_input_source_prepare(&s, huge, ru, app_a));
+    assert(!sb_input_source_prepare(&s, "latin", huge, app_a));
     assert(s.phase == SB_IS_IDLE);
 
     // Prepare holds off synchronous NSWindowDidBecomeKeyNotification (from_show_return == false)
     // until host_set_visible(1) finishes firstResponder + inputContext activation.
-    assert(sb_input_source_prepare(&s, "latin", ru));
-    assert(s.phase == SB_IS_PREPARED && sb_input_source_is_pending(&s));
-    assert(!sb_input_source_prepare(&s, de, de));
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
+    assert(s.phase == SB_IS_PREPARED && sb_input_source_is_pending(&s) && s.origin_pid == app_a);
+    assert(!sb_input_source_prepare(&s, de, de, app_b));
     assert(sb_input_source_begin_commit(&s, false, true, pref) == SB_IS_STEP_WAIT);
     assert(s.phase == SB_IS_PREPARED);
     assert(!sb_input_source_should_switch(&s, ru, abc));
@@ -82,33 +87,36 @@ static void test_two_phase_prepare_commit_restore(void) {
     // Failed select does not arm restore or replay translation.
     assert(sb_input_source_should_switch(&s, ru, abc));
     assert(!sb_input_source_finish_commit(&s, ru, abc, true, false, &want_replay));
-    assert(!want_replay && s.phase == SB_IS_IDLE);
-    assert(!sb_input_source_take_restore(&s, abc, out));
+    assert(!want_replay && s.phase == SB_IS_IDLE && s.origin_pid == 0);
+    assert(!sb_input_source_take_restore(&s, abc, app_a, self_pid, out));
 
     // Successful switch: PREPARED -> RUN -> ACTIVE; duplicate prepare/commit ignored; restores ru.
-    assert(sb_input_source_prepare(&s, "latin", ru));
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
     assert(sb_input_source_finish_commit(&s, ru, abc, true, true, &want_replay));
     assert(want_replay && s.phase == SB_IS_ACTIVE && !sb_input_source_is_pending(&s));
-    assert(!sb_input_source_prepare(&s, "latin", de));
+    assert(!sb_input_source_prepare(&s, "latin", de, app_b));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_NOOP);
-    assert(sb_input_source_take_restore(&s, abc, out));
-    assert(strcmp(out, ru) == 0 && s.phase == SB_IS_IDLE);
-    assert(!sb_input_source_take_restore(&s, abc, out));
+    // cancel_pending must leave an already-ACTIVE session untouched so early Cmd+K keeps it.
+    assert(!sb_input_source_cancel_pending(&s, &still_active) && still_active);
+    assert(s.phase == SB_IS_ACTIVE && s.origin_pid == app_a);
+    assert(sb_input_source_take_restore(&s, abc, app_a, self_pid, out));
+    assert(strcmp(out, ru) == 0 && s.phase == SB_IS_IDLE && s.origin_pid == 0);
+    assert(!sb_input_source_take_restore(&s, abc, app_a, self_pid, out));
 
     // Per-document input source: macOS moved ru -> de on activation, we switch de -> abc;
     // restore returns to the pre-show source (ru), not de.
-    assert(sb_input_source_prepare(&s, "latin", ru));
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
     assert(sb_input_source_should_switch(&s, de, abc));
     assert(sb_input_source_finish_commit(&s, de, abc, true, true, &want_replay));
     assert(want_replay && s.phase == SB_IS_ACTIVE);
-    assert(sb_input_source_take_restore(&s, abc, out));
+    assert(sb_input_source_take_restore(&s, abc, app_a, self_pid, out));
     assert(strcmp(out, ru) == 0);
 
     // Per-document input source: macOS already moved ru -> abc on activation. No TISSelect needed,
     // no forced restore on close (macOS owns the switch), yet buffered pre-show keys still replay as abc.
-    assert(sb_input_source_prepare(&s, "latin", ru));
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
     assert(!sb_input_source_should_switch(&s, abc, abc));
     assert(!sb_input_source_finish_commit(&s, abc, abc, false, false, &want_replay));
@@ -116,52 +124,125 @@ static void test_two_phase_prepare_commit_restore(void) {
 
     // Per-document input source: pre-show was abc, macOS switched panel to ru, we switch back to abc;
     // no restore owed because previous == target, yet replay uses abc.
-    assert(sb_input_source_prepare(&s, "latin", abc));
+    assert(sb_input_source_prepare(&s, "latin", abc, app_a));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
     assert(sb_input_source_should_switch(&s, ru, abc));
     assert(!sb_input_source_finish_commit(&s, ru, abc, true, true, &want_replay));
     assert(want_replay && s.phase == SB_IS_IDLE);
 
     // Already on target before and after show: no switch, no replay rewrite, no restore.
-    assert(sb_input_source_prepare(&s, "latin", abc));
+    assert(sb_input_source_prepare(&s, "latin", abc, app_a));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
     assert(!sb_input_source_finish_commit(&s, abc, abc, false, false, &want_replay));
     assert(!want_replay && s.phase == SB_IS_IDLE);
 
     // Cancelling while PREPARED or AWAITING_KEY resets without restoring.
-    assert(sb_input_source_prepare(&s, "latin", ru));
-    assert(!sb_input_source_take_restore(&s, ru, out));
-    assert(s.phase == SB_IS_IDLE && out[0] == '\0');
-    assert(sb_input_source_prepare(&s, "latin", ru));
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
+    assert(sb_input_source_cancel_pending(&s, &still_active) && !still_active);
+    assert(s.phase == SB_IS_IDLE && s.origin_pid == 0);
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
     assert(sb_input_source_begin_commit(&s, true, false, pref) == SB_IS_STEP_WAIT);
-    assert(!sb_input_source_take_restore(&s, ru, out));
+    assert(sb_input_source_cancel_pending(&s, &still_active) && !still_active);
+    assert(s.phase == SB_IS_IDLE);
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
+    assert(!sb_input_source_take_restore(&s, ru, app_a, self_pid, out));
+    assert(s.phase == SB_IS_IDLE && out[0] == '\0');
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
+    assert(sb_input_source_begin_commit(&s, true, false, pref) == SB_IS_STEP_WAIT);
+    assert(!sb_input_source_take_restore(&s, ru, app_a, self_pid, out));
     assert(s.phase == SB_IS_IDLE);
 
     // Manual layout change while open (to a third layout or back to original) is preserved.
-    assert(sb_input_source_prepare(&s, "latin", ru));
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
     assert(sb_input_source_finish_commit(&s, ru, abc, true, true, NULL));
-    assert(!sb_input_source_take_restore(&s, de, out));
+    assert(!sb_input_source_take_restore(&s, de, app_a, self_pid, out));
     assert(out[0] == '\0' && s.phase == SB_IS_IDLE);
 
-    assert(sb_input_source_prepare(&s, "latin", ru));
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
     assert(sb_input_source_finish_commit(&s, ru, abc, true, true, NULL));
-    assert(!sb_input_source_take_restore(&s, ru, out));
+    assert(!sb_input_source_take_restore(&s, ru, app_a, self_pid, out));
     assert(s.phase == SB_IS_IDLE);
 
     // Unreadable current source clears the session without restoring blindly.
-    assert(sb_input_source_prepare(&s, "latin", ru));
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
     assert(sb_input_source_finish_commit(&s, ru, abc, true, true, NULL));
-    assert(!sb_input_source_take_restore(&s, NULL, out));
+    assert(!sb_input_source_take_restore(&s, NULL, app_a, self_pid, out));
     assert(s.phase == SB_IS_IDLE);
 
     // Missing target resets cleanly.
-    assert(sb_input_source_prepare(&s, "com.apple.keylayout.Missing", ru));
+    assert(sb_input_source_prepare(&s, "com.apple.keylayout.Missing", ru, app_a));
     assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
     assert(!sb_input_source_finish_commit(&s, ru, NULL, false, false, &want_replay));
     assert(!want_replay && s.phase == SB_IS_IDLE);
+}
+
+static void test_origin_app_restore_guard(void) {
+    const char *ru = "com.apple.keylayout.Russian";
+    const char *abc = "com.apple.keylayout.ABC";
+    const int32_t app_a = 100;
+    const int32_t app_b = 200;
+    const int32_t self_pid = 999;
+    SbInputSourceSession s;
+    sb_input_source_reset(&s);
+    char pref[SB_INPUT_SOURCE_ID_MAX];
+    char out[SB_INPUT_SOURCE_ID_MAX];
+
+    // Idle external activation is ignored.
+    sb_input_source_on_external_app(&s, app_b, self_pid);
+    assert(!s.displaced);
+
+    // Click-away to app B (even when app B also uses abc) skips restore and resets.
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
+    assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
+    assert(sb_input_source_finish_commit(&s, ru, abc, true, true, NULL));
+    assert(!sb_input_source_can_restore_to(&s, app_b, self_pid));
+    assert(!sb_input_source_take_restore(&s, abc, app_b, self_pid, out));
+    assert(out[0] == '\0' && s.phase == SB_IS_IDLE && !s.displaced);
+
+    // Switchblade itself frontmost (e.g. activated panel or modal) still restores when undisplaced;
+    // re-activating app A or self does not displace.
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
+    assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
+    assert(sb_input_source_finish_commit(&s, ru, abc, true, true, NULL));
+    sb_input_source_on_external_app(&s, app_a, self_pid);
+    sb_input_source_on_external_app(&s, self_pid, self_pid);
+    assert(!s.displaced && sb_input_source_can_restore_to(&s, self_pid, self_pid));
+    assert(sb_input_source_take_restore(&s, abc, self_pid, self_pid, out));
+    assert(strcmp(out, ru) == 0);
+
+    // App B activation notification blocks restore even if front_pid lags at app A or is self.
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
+    assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
+    assert(sb_input_source_finish_commit(&s, ru, abc, true, true, NULL));
+    sb_input_source_on_external_app(&s, app_b, self_pid);
+    assert(s.displaced);
+    assert(!sb_input_source_can_restore_to(&s, app_a, self_pid));
+    assert(!sb_input_source_can_restore_to(&s, self_pid, self_pid));
+    assert(!sb_input_source_take_restore(&s, abc, app_a, self_pid, out));
+    assert(out[0] == '\0' && s.phase == SB_IS_IDLE && !s.displaced);
+
+    // Disallowed target (loginwindow -> -1) and unreadable front_pid (0) skip restore for known origin.
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
+    assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
+    assert(sb_input_source_finish_commit(&s, ru, abc, true, true, NULL));
+    assert(!sb_input_source_take_restore(&s, abc, -1, self_pid, out));
+    assert(sb_input_source_prepare(&s, "latin", ru, app_a));
+    assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
+    assert(sb_input_source_finish_commit(&s, ru, abc, true, true, NULL));
+    assert(!sb_input_source_take_restore(&s, abc, 0, self_pid, out));
+
+    // Unknown origin (0 or negative clamped to 0) refuses external app B, allows self or 0.
+    assert(sb_input_source_prepare(&s, "latin", ru, -5));
+    assert(s.origin_pid == 0);
+    assert(sb_input_source_begin_commit(&s, true, true, pref) == SB_IS_STEP_RUN);
+    assert(sb_input_source_finish_commit(&s, ru, abc, true, true, NULL));
+    assert(!sb_input_source_can_restore_to(&s, app_b, self_pid));
+    assert(sb_input_source_can_restore_to(&s, self_pid, self_pid));
+    assert(sb_input_source_can_restore_to(&s, 0, self_pid));
+    assert(!sb_input_source_take_restore(&s, abc, app_b, self_pid, out));
 }
 
 static void test_replay_safety_filter(void) {
@@ -264,6 +345,7 @@ static void test_append_tsv(void) {
 int main(void) {
     test_pref_and_id_validation();
     test_two_phase_prepare_commit_restore();
+    test_origin_app_restore_guard();
     test_replay_safety_filter();
     test_append_tsv();
     printf("input_source_core_test: ok\n");

@@ -13,7 +13,7 @@ priv const INPUT_SOURCE_ID_MAX: u64 = 255
 priv const INPUT_SOURCE_LIST_TOP: f32 = 64.0
 priv const INPUT_SOURCE_DETAIL_W: f32 = 240.0
 
-/// Outcome of `Input.input_source_commit` (mirrors `SWITCHBLADE_INPUT_SOURCE_*`).
+/// Outcome of `Input.input_source_commit` and `Input.input_source_cancel_pending` (mirrors `SWITCHBLADE_INPUT_SOURCE_*`).
 @derive(Eq, Copy)
 pub enum InputSourceCommit {
     Idle,
@@ -233,14 +233,23 @@ priv fn app_input_source_prepare(mut st: LauncherState, host: HostHandle) needs 
 }
 
 /// Cancel a prepared/awaiting-key switch (e.g. an overlay opened before the panel became key)
-/// without resetting `input_source_checked` for the current open session.
+/// without resetting `input_source_checked` for the current open session. If the native host
+/// already committed on key focus before Blood received `Focus`, keep the active switch and
+/// record `input_source_applied` so it still restores on dismissal or blur.
 priv fn app_input_source_cancel_pending(mut st: LauncherState, host: HostHandle) needs { Input } {
     if !st.panel.input_source_pending { return () }
     st.panel.input_source_pending = false
-    st.panel.input_source_applied = false
-    if st.platform.is_macos() && st.is_live() {
-        let _ = host_input_source_restore(host)
+    if !st.platform.is_macos() || !st.is_live() {
+        st.panel.input_source_applied = false
+        return ()
     }
+    if !st.visible {
+        st.panel.input_source_applied = false
+        st.panel.input_source_checked = false
+        let _ = host_input_source_restore(host)
+        return ()
+    }
+    st.panel.input_source_applied = host_input_source_cancel_pending(host) is InputSourceCommit.Active
 }
 
 /// Phase 2 (after `host_set_visible(host, true)`, and on `Focus` / `FocusCheck` if still pending):
@@ -291,7 +300,8 @@ priv fn app_input_source_on_blur(mut st: LauncherState, host: HostHandle) needs 
 }
 
 /// Cancel a pending switch or restore the pre-summon keyboard layout on dismissal or shutdown
-/// (the host restores only if the selected source is still active and Secure Input is off).
+/// (the host restores only if the selected source is still active, focus stayed on the originating
+/// app, and Secure Input is off, and never pumps held summon keys).
 priv fn app_input_source_on_hide(mut st: LauncherState, host: HostHandle) needs { Input } {
     app_input_source_on_blur(mut st, host)
     st.panel.input_source_checked = false

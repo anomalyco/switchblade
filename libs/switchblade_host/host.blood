@@ -121,7 +121,7 @@ pub const HYPERKEY_PENDING: u64 = 5
 pub const HYPERKEY_READY: u64 = 6
 pub const HYPERKEY_NO_KEYBOARD: u64 = 7
 
-/// Return values for `DesktopHost.input_source_commit`.
+/// Return values for `DesktopHost.input_source_commit` and `input_source_cancel_pending`.
 pub const INPUT_SOURCE_IDLE: u64 = 0
 pub const INPUT_SOURCE_ACTIVE: u64 = 1
 pub const INPUT_SOURCE_PENDING: u64 = 2
@@ -382,7 +382,9 @@ pub extern service DesktopHost {
     fn input_source_prepare(host: u64, pref: [u8]) -> u64 = "switchblade_mac_input_source_prepare"
     /// Apply a prepared macOS input source once the panel is key and its inputContext is active (`INPUT_SOURCE_*`).
     fn input_source_commit(host: u64) -> u64 = "switchblade_mac_input_source_commit"
-    /// Cancel a pending switch or restore the pre-summon macOS input source if still active; 1 when restored.
+    /// Cancel a still-pending switch without reverting an already-active one (`INPUT_SOURCE_ACTIVE` or `IDLE`).
+    fn input_source_cancel_pending(host: u64) -> u64 = "switchblade_mac_input_source_cancel_pending"
+    /// Cancel a pending switch or restore the pre-summon macOS input source if still active over the origin app; 1 when restored.
     fn input_source_restore(host: u64) -> u64 = "switchblade_mac_input_source_restore"
 
     fn camera_start(host: u64) -> u64 = "switchblade_mac_camera_start"

@@ -9,6 +9,7 @@
 #import <Carbon/Carbon.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "desktop_internal.h"
 #include "input_source_core.h"
@@ -60,6 +61,22 @@ static void is_activate_input_context(NSWindow *win) {
     }
 }
 #define SB_IS_ACTIVATE_IC is_activate_input_context
+#endif
+#ifndef SB_IS_FRONT_PID
+static int32_t is_front_pid(bool *out_loginwindow) {
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (out_loginwindow) {
+        *out_loginwindow = front && [front.bundleIdentifier isEqualToString:@"com.apple.loginwindow"];
+    }
+    return front ? (int32_t)front.processIdentifier : 0;
+}
+#define SB_IS_FRONT_PID is_front_pid
+#endif
+#ifndef SB_IS_SELF_PID
+static int32_t is_self_pid(void) {
+    return (int32_t)getpid();
+}
+#define SB_IS_SELF_PID is_self_pid
 #endif
 
 static SbInputSourceSession g_is_session;
@@ -284,9 +301,26 @@ static uint64_t is_list_on_main(uint8_t *buf, uint64_t cap) {
     return (uint64_t)pos;
 }
 
-static uint64_t is_prepare_on_main(const char *pref) {
+static int32_t is_origin_pid_on_main(SwitchbladeDesktop *d, bool *out_loginwindow) {
+    bool loginwindow = false;
+    int32_t front = SB_IS_FRONT_PID(&loginwindow);
+    if (out_loginwindow) *out_loginwindow = loginwindow;
+    if (loginwindow) return 0;
+    int32_t self_pid = SB_IS_SELF_PID();
+    if (front > 0 && front != self_pid) return front;
+    if (d) {
+        int32_t last = atomic_load(&d->last_external_pid);
+        if (last > 0 && last != self_pid) return last;
+    }
+    return 0;
+}
+
+static uint64_t is_prepare_on_main(SwitchbladeDesktop *d, const char *pref) {
     if (sb_input_source_pref_is_keep(pref) || g_is_session.phase != SB_IS_IDLE) return 0uLL;
     if (SB_IS_SECURE_INPUT()) return 0uLL;
+    bool loginwindow = false;
+    int32_t origin_pid = is_origin_pid_on_main(d, &loginwindow);
+    if (loginwindow) return 0uLL;
     is_clear_replay_ref();
     TISInputSourceRef cur = SB_TIS_COPY_CURRENT();
     if (!cur) {
@@ -295,7 +329,7 @@ static uint64_t is_prepare_on_main(const char *pref) {
     }
     char cur_id[SB_INPUT_SOURCE_ID_MAX];
     if (!is_copy_prop_utf8(cur, kTISPropertyInputSourceID, cur_id, sizeof(cur_id)) ||
-        !sb_input_source_prepare(&g_is_session, pref, cur_id)) {
+        !sb_input_source_prepare(&g_is_session, pref, cur_id, origin_pid)) {
         CFRelease(cur);
         is_sync_has_session();
         return 0uLL;
@@ -361,20 +395,38 @@ static uint64_t is_commit_on_main(NSWindow *win, bool from_show_return, bool pum
     return active ? SWITCHBLADE_INPUT_SOURCE_ACTIVE : SWITCHBLADE_INPUT_SOURCE_IDLE;
 }
 
+static uint64_t is_cancel_pending_on_main(SwitchbladeDesktop *d) {
+    bool still_active = false;
+    bool cancelled = sb_input_source_cancel_pending(&g_is_session, &still_active);
+    if (still_active) return SWITCHBLADE_INPUT_SOURCE_ACTIVE;
+    if (cancelled) {
+        is_clear_prev_ref();
+        is_clear_replay_ref();
+        is_sync_has_session();
+        // Only unblock summon-key replay when the panel is still visible and key; an awaiting-key
+        // panel was not held by ready_for_replay and drains on its own key/click/timeout path.
+        if (d && !d->headless && atomic_load(&d->visible) && SB_IS_PANEL_KEY(desktop_window(d))) {
+            switchblade_summon_keys_pump();
+        }
+    }
+    return SWITCHBLADE_INPUT_SOURCE_IDLE;
+}
+
 static uint64_t is_restore_on_main(void) {
     is_clear_replay_ref();
-    bool was_pending = sb_input_source_is_pending(&g_is_session);
     if (g_is_session.phase != SB_IS_ACTIVE) {
+        // Never pump summon keys here: restore runs on hide (before on_set_visible(0) clears
+        // d->visible and drops held keys), blur, modal entry, and shutdown.
         sb_input_source_reset(&g_is_session);
         is_clear_prev_ref();
         is_sync_has_session();
-        if (was_pending) {
-            SwitchbladeDesktop *d = desktop_current();
-            if (d && !d->headless && atomic_load(&d->visible)) switchblade_summon_keys_pump();
-        }
         return 0uLL;
     }
-    if (SB_IS_SECURE_INPUT()) {
+    bool loginwindow = false;
+    int32_t front_pid = SB_IS_FRONT_PID(&loginwindow);
+    if (loginwindow) front_pid = -1;
+    int32_t self_pid = SB_IS_SELF_PID();
+    if (SB_IS_SECURE_INPUT() || !sb_input_source_can_restore_to(&g_is_session, front_pid, self_pid)) {
         sb_input_source_reset(&g_is_session);
         is_clear_prev_ref();
         is_sync_has_session();
@@ -386,7 +438,9 @@ static uint64_t is_restore_on_main(void) {
     if (cur) CFRelease(cur);
 
     char prev_id[SB_INPUT_SOURCE_ID_MAX];
-    bool want = sb_input_source_take_restore(&g_is_session, has_cur ? cur_id : NULL, prev_id);
+    bool want = sb_input_source_take_restore(
+        &g_is_session, has_cur ? cur_id : NULL, front_pid, self_pid, prev_id
+    );
     TISInputSourceRef saved = g_is_prev_ref;
     g_is_prev_ref = NULL;
     is_sync_has_session();
@@ -432,6 +486,13 @@ void switchblade_input_source_on_key(void) {
             (void)is_commit_on_main(desktop_window(d), false, true);
         });
     }
+}
+
+void switchblade_input_source_on_app_activated(int32_t pid) {
+    if (!atomic_load_explicit(&g_is_has_session, memory_order_acquire)) return;
+    is_on_main(^{
+        sb_input_source_on_external_app(&g_is_session, pid, SB_IS_SELF_PID());
+    });
 }
 
 void switchblade_input_source_translate_replay(NSEvent *raw, NSString *__autoreleasing *chars, NSString *__autoreleasing *ign) {
@@ -554,8 +615,9 @@ uint64_t switchblade_mac_input_source_prepare(uint64_t host, const uint8_t *pref
     __block uint64_t armed = 0uLL;
     @autoreleasepool {
         is_on_main(^{
-            if (!is_live_desktop_on_main(host)) return;
-            armed = is_prepare_on_main(pref_ptr);
+            SwitchbladeDesktop *d = is_live_desktop_on_main(host);
+            if (!d) return;
+            armed = is_prepare_on_main(d, pref_ptr);
         });
     }
     return armed;
@@ -569,6 +631,20 @@ uint64_t switchblade_mac_input_source_commit(uint64_t host) {
             SwitchbladeDesktop *d = is_live_desktop_on_main(host);
             if (!d) return;
             res = is_commit_on_main(desktop_window(d), true, true);
+        });
+    }
+    return res;
+}
+
+uint64_t switchblade_mac_input_source_cancel_pending(uint64_t host) {
+    if (host == 0uLL) return SWITCHBLADE_INPUT_SOURCE_IDLE;
+    if (!atomic_load_explicit(&g_is_has_session, memory_order_acquire)) return SWITCHBLADE_INPUT_SOURCE_IDLE;
+    __block uint64_t res = SWITCHBLADE_INPUT_SOURCE_IDLE;
+    @autoreleasepool {
+        is_on_main(^{
+            SwitchbladeDesktop *d = is_live_desktop_on_main(host);
+            if (!d) return;
+            res = is_cancel_pending_on_main(d);
         });
     }
     return res;

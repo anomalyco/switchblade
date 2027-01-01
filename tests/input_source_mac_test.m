@@ -24,6 +24,9 @@ static NSDictionary *g_fake_fail_ref = nil;
 static OSStatus g_fake_select_status = noErr;
 static bool g_fake_secure_input = false;
 static bool g_fake_panel_key = true;
+static int32_t g_fake_front_pid = 100;
+static bool g_fake_loginwindow = false;
+static const int32_t kFakeSelfPid = 999;
 static unsigned g_fake_select_calls = 0;
 static unsigned g_fake_list_calls = 0;
 static unsigned g_fake_list_unfiltered = 0;
@@ -71,6 +74,15 @@ static void fake_activate_ic(NSWindow *win) {
     g_fake_ic_calls++;
     [g_trace addObject:@"ic"];
     if (g_fake_on_ic_switch) g_fake_current = g_fake_on_ic_switch;
+}
+
+static int32_t fake_front_pid(bool *out_loginwindow) {
+    if (out_loginwindow) *out_loginwindow = g_fake_loginwindow;
+    return g_fake_front_pid;
+}
+
+static int32_t fake_self_pid(void) {
+    return kFakeSelfPid;
 }
 
 static TISInputSourceRef fake_copy_current(void) {
@@ -151,6 +163,8 @@ static OSStatus fake_uc_translate(
 #define SB_IS_DESKTOP_FOR   fake_desktop_for
 #define SB_IS_PANEL_KEY     fake_panel_key
 #define SB_IS_ACTIVATE_IC   fake_activate_ic
+#define SB_IS_FRONT_PID     fake_front_pid
+#define SB_IS_SELF_PID      fake_self_pid
 
 #include "input_source_mac.m"
 
@@ -189,6 +203,8 @@ static void reset_trace(void) {
     g_fake_select_status = noErr;
     g_fake_secure_input = false;
     g_fake_panel_key = true;
+    g_fake_front_pid = 100;
+    g_fake_loginwindow = false;
 }
 
 int main(void) {
@@ -218,6 +234,7 @@ int main(void) {
         assert(switchblade_mac_input_sources_list(42, buf, sizeof(buf)) == 0);
         assert(prep_str(42, "latin") == 0);
         assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_IDLE);
+        assert(switchblade_mac_input_source_cancel_pending(42) == SWITCHBLADE_INPUT_SOURCE_IDLE);
         assert(switchblade_mac_input_source_restore(42) == 0);
         assert(g_fake_select_calls == 0 && g_fake_list_calls == 0);
 
@@ -225,6 +242,8 @@ int main(void) {
         assert(switchblade_mac_input_sources_list(99, buf, sizeof(buf)) == 0);
         assert(prep_str(0, "latin") == 0 && prep_str(99, "latin") == 0);
         assert(switchblade_mac_input_source_commit(99) == SWITCHBLADE_INPUT_SOURCE_IDLE);
+        assert(switchblade_mac_input_source_cancel_pending(0) == SWITCHBLADE_INPUT_SOURCE_IDLE);
+        assert(switchblade_mac_input_source_cancel_pending(99) == SWITCHBLADE_INPUT_SOURCE_IDLE);
 
         // List returns enabled selectable sources only.
         uint64_t n = switchblade_mac_input_sources_list(42, buf, sizeof(buf));
@@ -308,6 +327,108 @@ int main(void) {
         assert(([g_trace isEqualToArray:@[@"ic", @"select:com.apple.keylayout.ABC", @"invalidate"]]));
         assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
         assert(switchblade_mac_input_source_restore(42) == 1 && g_fake_current == ru);
+
+        // Hiding while PREPARED or AWAITING_KEY (even with d->visible still true) never pumps summon keys.
+        reset_trace();
+        atomic_store(&d->visible, true);
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_restore(42) == 0 && g_fake_pump_calls == 0);
+        g_fake_panel_key = false;
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_PENDING);
+        assert(switchblade_mac_input_source_restore(42) == 0 && g_fake_pump_calls == 0);
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_PENDING);
+        g_fake_panel_key = true;
+        assert(switchblade_mac_input_source_restore(42) == 0 && g_fake_pump_calls == 0);
+        assert(g_fake_select_calls == 0 && g_fake_current == ru);
+
+        // cancel_pending cancels only pending sessions (pumping only when visible and key), and
+        // preserves an already-ACTIVE switch (and its replay source) committed before Blood noticed.
+        reset_trace();
+        g_fake_panel_key = false;
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_PENDING);
+        assert(switchblade_mac_input_source_cancel_pending(42) == SWITCHBLADE_INPUT_SOURCE_IDLE);
+        assert(g_fake_pump_calls == 0 && g_fake_select_calls == 0);
+        g_fake_panel_key = true;
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_cancel_pending(42) == SWITCHBLADE_INPUT_SOURCE_IDLE);
+        assert(g_fake_pump_calls == 1u && g_fake_select_calls == 0);
+
+        reset_trace();
+        g_fake_panel_key = false;
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_PENDING);
+        g_fake_panel_key = true;
+        assert(switchblade_input_source_ready_for_replay(nil));
+        assert(g_fake_current == abc && g_fake_select_calls == 1u);
+        assert(switchblade_mac_input_source_cancel_pending(99) == SWITCHBLADE_INPUT_SOURCE_IDLE);
+        assert(switchblade_mac_input_source_cancel_pending(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
+        assert(g_fake_current == abc && g_fake_select_calls == 1u && g_fake_pump_calls == 0);
+        ch = @"е"; ign = @"е";
+        switchblade_input_source_translate_replay(make_key(NSEventTypeKeyDown, kVK_ANSI_T, 0, @"е"), &ch, &ign);
+        assert([ch isEqualToString:@"t"]);
+        assert(switchblade_mac_input_source_restore(42) == 1 && g_fake_current == ru);
+
+        // Click-away to app B (200) does not restore app A's (100) layout into app B, whether seen
+        // via frontmostApplication or NSWorkspaceDidActivateApplicationNotification displacement.
+        reset_trace();
+        g_fake_front_pid = 100;
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
+        g_fake_front_pid = 200;
+        inv_before = g_fake_invalidate_calls;
+        assert(switchblade_mac_input_source_restore(42) == 0);
+        assert(g_fake_current == abc && g_fake_select_calls == 1u && g_fake_invalidate_calls == inv_before);
+        g_fake_current = ru;
+
+        reset_trace();
+        g_fake_front_pid = 100;
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
+        switchblade_input_source_on_app_activated(100);
+        switchblade_input_source_on_app_activated(kFakeSelfPid);
+        switchblade_input_source_on_app_activated(200);
+        // Even if frontmostApplication still lags at app A (100), displacement blocks restore.
+        assert(switchblade_mac_input_source_restore(42) == 0 && g_fake_current == abc && g_fake_select_calls == 1u);
+        g_fake_current = ru;
+
+        // Preparing while Switchblade is frontmost falls back to last_external_pid; self still restores,
+        // app B and loginwindow and unreadable frontmost (0) do not.
+        reset_trace();
+        atomic_store(&d->last_external_pid, 100);
+        g_fake_front_pid = kFakeSelfPid;
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
+        assert(switchblade_mac_input_source_restore(42) == 1 && g_fake_current == ru);
+
+        reset_trace();
+        g_fake_front_pid = kFakeSelfPid;
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
+        g_fake_front_pid = 200;
+        assert(switchblade_mac_input_source_restore(42) == 0 && g_fake_current == abc);
+        g_fake_current = ru;
+
+        reset_trace();
+        g_fake_loginwindow = true;
+        assert(prep_str(42, "latin") == 0);
+        g_fake_loginwindow = false;
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
+        g_fake_loginwindow = true;
+        assert(switchblade_mac_input_source_restore(42) == 0 && g_fake_current == abc);
+        g_fake_loginwindow = false;
+        g_fake_current = ru;
+
+        reset_trace();
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
+        g_fake_front_pid = 0;
+        assert(switchblade_mac_input_source_restore(42) == 0 && g_fake_current == abc);
+        g_fake_current = ru;
+        atomic_store(&d->last_external_pid, 0);
 
         // Per-document input source changes ru -> de during inputContext activation: we still
         // switch de -> abc and restore the pre-show ru.
@@ -418,6 +539,7 @@ int main(void) {
             (void)switchblade_mac_input_sources_list(42, tmp, sizeof(tmp));
             assert(prep_str(42, "latin") == 1);
             assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
+            assert(switchblade_mac_input_source_cancel_pending(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
             assert(switchblade_mac_input_source_restore(42) == 1);
             dispatch_async(dispatch_get_main_queue(), ^{ bg_done = true; });
         });
@@ -426,7 +548,7 @@ int main(void) {
             [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
         }
         assert(bg_done);
-        assert(atomic_load(&g_desktop_for_calls) == 4u);
+        assert(atomic_load(&g_desktop_for_calls) == 5u);
         assert(atomic_load(&g_desktop_for_off_main) == 0u);
 
         // Blur suppression distinguishes external/unfocused guards from 180 ms grace and still-key file drags.

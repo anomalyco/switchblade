@@ -226,6 +226,7 @@ void switchblade_summon_keys_pump(void);
 // Preferred keyboard layout on summon (input_source_mac.m): main-thread replay coordination and restore.
 bool switchblade_input_source_ready_for_replay(NSWindow *win);
 void switchblade_input_source_on_key(void);
+void switchblade_input_source_on_app_activated(int32_t pid);
 void switchblade_input_source_translate_replay(NSEvent *raw, NSString *__autoreleasing *chars, NSString *__autoreleasing *ign);
 void switchblade_input_source_finish_replay(void);
 void switchblade_input_source_restore(void);
