@@ -29,7 +29,7 @@ priv fn sp_weighted_width(text: str, size_x16: u64, weight: u64) -> f32 {
 /// Deterministic width layer giving each `(size, weight)` a distinct advance so any caller that
 /// falls back to plain `TrLine.width_to` / `TrLine.nearest` drifts by multiple characters.
 /// Grapheme clusters of 4+ UTF-8 bytes (including 8-byte flag pairs) advance 20 pt.
-priv layer TextMeasure.SpWeighted: TextMeasure {
+pub layer TextMeasure.SpWeighted: TextMeasure {
     fn width_pt(text: str, size_x16: u64, weight: u64) -> f32 {
         sp_weighted_width(text, size_x16, weight)
     }
