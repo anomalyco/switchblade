@@ -254,7 +254,8 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
         ViewMode.Plugin => app_plugin_on_query(mut st, host, now_ns)
         ViewMode.Weather => weather_suggest_tick(mut st, host, now_ns)
         ViewMode.Chat => app_chat_file_picker_sync(mut st)
-        ViewMode.Uninstall | ViewMode.Speedtest | ViewMode.Camera | ViewMode.Settings | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Timers | ViewMode.Onboarding => ()
+        ViewMode.Settings => app_ensure_input_sources(mut st, host)
+        ViewMode.Uninstall | ViewMode.Speedtest | ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Timers | ViewMode.Onboarding => ()
     }
     if st.query.len() > 0 || !(st.mode is ViewMode.Root) || !(st.scope is SearchScope.Root) || (st.input.active_arg is .Some) {
         st.live.strip_sel = Option<u64>.None
@@ -396,6 +397,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ViewMode.Snippets => app_snippets_refresh_clip(mut st, host)
         ViewMode.Settings => {
             app_refresh_permissions(mut st, host, std.sys.Clock.now())
+            app_refresh_input_sources_if_needed(mut st, host)
             if st.platform.is_macos() && st.is_live() { media_request_refresh(host, st.home, st.run_mode()) }
         }
         ViewMode.AppIcon => ()
@@ -490,6 +492,8 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     DevInspectState.close(mut st.overlay.dev_inspect)
     ActionsMenuState.close(mut st.overlay.actions)
     app_resume_hotkeys_after_recorder(mut st, host)
+    // Restore any summon-switched layout on hide; also mark cached Settings sources stale.
+    st.panel.input_sources_loaded = false
     app_input_source_on_hide(mut st, host)
     host_set_visible(host, false)
 }

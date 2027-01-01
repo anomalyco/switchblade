@@ -226,7 +226,10 @@ priv fn app_post_summon_refresh(mut st: LauncherState, mut vs: LauncherViewState
     let bm_changed = app_bookmarks_refresh(mut st)
     let ssh_changed = app_ssh_hosts_refresh(mut st)
     let proj_changed = app_projects_refresh(mut st)
-    if st.mode is ViewMode.Settings { app_refresh_permissions(mut st, host, now_ns) }
+    if st.mode is ViewMode.Settings {
+        app_refresh_permissions(mut st, host, now_ns)
+        app_refresh_input_sources_if_needed(mut st, host)
+    }
     if SummonFingerprint.capture(st) != before {
         app_refresh_catalog_targets(mut st, host, now_ns)
         if !(st.mode is ViewMode.Root) { app_rebuild_rows(mut st, host) }

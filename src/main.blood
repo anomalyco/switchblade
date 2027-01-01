@@ -464,9 +464,11 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if st.overlay.actions.recording() { RecorderDoubleTap.reset(mut st.overlay.actions.rec.dt) }
             app_refresh_reduced_motion(mut st)
             st.panel.blur_deferred = false
+            app_input_source_commit(mut st, host)
             app_check_ax_primer(mut st, host, latest_t)
             if st.mode is ViewMode.Settings {
                 app_refresh_permissions(mut st, host, latest_t)
+                app_refresh_input_sources_if_needed(mut st, host)
                 app_oc_sync_password(mut st)
                 st.dirty = true
             }
@@ -522,6 +524,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     if was_translate && !(st.mode is ViewMode.Translate) { app_tr_leave(mut st, host) }
     if was_scratchpad && !(st.mode is ViewMode.Scratchpad) { app_scratchpad_leave(mut st, host) }
     if !app_query_ime_target(st) { app_discard_query_preedit(mut st, host) }
+    if st.panel.input_source_pending && !app_input_source_eligible(st) { app_input_source_cancel_pending(mut st, host) }
     if was_onboarding != (st.mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
     if was_camera != (st.mode is ViewMode.Camera) {
         if was_camera {
@@ -671,10 +674,8 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
     app_flush_import_undo_unlinks(mut st)
     app_clip_crypto_clear(mut st)
     app_system_shutdown(mut st)
-    if close_host {
-        app_input_source_on_hide(mut st, host)
-        host_close(host)
-    }
+    app_input_source_on_hide(mut st, host)
+    if close_host { host_close(host) }
 }
 
 priv fn app_boot_and_run(host: HostHandle, args: Vec<str>, options: CliOptions) -> u8 needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {

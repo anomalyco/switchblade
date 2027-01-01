@@ -1,36 +1,60 @@
 /// Tests for opt-in preferred macOS keyboard layout on Root search summon (#430):
-/// preference normalization, TSV persistence, source list parsing, picker UI, `ctl config`,
-/// and summon/dismissal lifecycle gating (including manual override and missing-source behavior).
+/// ABI constants, preference normalization, TSV persistence, source list parsing, picker UI,
+/// `ctl config`, two-phase prepare/commit ordering, overlay/staged-arg gating, non-hiding blur,
+/// shutdown/update restore, and avoiding unrelated TIS enumerations.
 namespace switchblade
+
+/// Keep the input-source commit return constants next to their behavior tests.
+priv fn input_source_abi_codes() -> Vec<AbiCode> {
+    [
+        AbiCode { name: "SWITCHBLADE_INPUT_SOURCE_IDLE", code: switchblade_host.INPUT_SOURCE_IDLE.to_i32() },
+        AbiCode { name: "SWITCHBLADE_INPUT_SOURCE_ACTIVE", code: switchblade_host.INPUT_SOURCE_ACTIVE.to_i32() },
+        AbiCode { name: "SWITCHBLADE_INPUT_SOURCE_PENDING", code: switchblade_host.INPUT_SOURCE_PENDING.to_i32() },
+    ]
+}
 
 priv struct IsSimState {
     sources_tsv: str = ""
     current: str = "com.apple.keylayout.Russian"
     ascii: str = "com.apple.keylayout.ABC"
     enabled: Vec<str> = []
+    ascii_enabled: Vec<str> = []
+    pending_pref: str = ""
     previous: str = ""
     selected: str = ""
+    panel_key: bool = true
+    secure_input: bool = false
     fail_select: bool = false
-    apply_calls: Vec<str> = []
+    fail_saved_ref: bool = false
+    prepare_calls: Vec<str> = []
+    commit_calls: u64 = 0
     restore_calls: u64 = 0
     list_calls: u64 = 0
+    trace: Vec<str> = []
 }
 
 /// Stateful control handle paired with `InputSourceSim`.
 pub shareable service InputSourceSimControl {
     fn configure(tsv: str, enabled: Vec<str>, current: str, ascii: str)
+    fn set_ascii_enabled(ids: Vec<str>)
     fn set_current(id: str)
+    fn set_panel_key(v: bool)
+    fn set_secure_input(v: bool)
     fn set_fail_select(v: bool)
+    fn set_fail_saved_ref(v: bool)
     fn current() -> str
-    fn apply_calls() -> Vec<str>
+    fn prepare_calls() -> Vec<str>
+    fn commit_calls() -> u64
     fn restore_calls() -> u64
     fn list_calls() -> u64
+    fn trace() -> Vec<str>
     fn do_list() -> str
-    fn do_apply(pref: str) -> bool
+    fn do_prepare(pref: str) -> bool
+    fn do_commit() -> InputSourceCommit
     fn do_restore() -> bool
 }
 
-/// Fresh per-`provide` mutex-backed store simulating `input_source_mac.m` semantics.
+/// Fresh per-`provide` mutex-backed store simulating `input_source_mac.m` two-phase semantics.
 pub layer InputSourceSimStore(): InputSourceSimControl {
     let state: std.sync.Shared<std.sync.Mutex<IsSimState>> = std.sync.Shared.new_mutex<IsSimState>(IsSimState {})
 
@@ -38,31 +62,55 @@ pub layer InputSourceSimStore(): InputSourceSimControl {
         std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
             s.sources_tsv = tsv.clone()
             s.enabled = enabled.clone()
+            s.ascii_enabled = []
             s.current = current.clone()
             s.ascii = ascii.clone()
+            s.pending_pref = ""
             s.previous = ""
             s.selected = ""
+            s.panel_key = true
+            s.secure_input = false
             s.fail_select = false
-            s.apply_calls = []
+            s.fail_saved_ref = false
+            s.prepare_calls = []
+            s.commit_calls = 0
             s.restore_calls = 0
             s.list_calls = 0
+            s.trace = []
         })
+    }
+    fn set_ascii_enabled(ids: Vec<str>) {
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => s.ascii_enabled = ids.clone() })
     }
     fn set_current(id: str) {
         std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => s.current = id.clone() })
     }
+    fn set_panel_key(v: bool) {
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => s.panel_key = v })
+    }
+    fn set_secure_input(v: bool) {
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => s.secure_input = v })
+    }
     fn set_fail_select(v: bool) {
         std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => s.fail_select = v })
+    }
+    fn set_fail_saved_ref(v: bool) {
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => s.fail_saved_ref = v })
     }
     fn current() -> str {
         let out = ""
         std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => out = s.current.clone() })
         out
     }
-    fn apply_calls() -> Vec<str> {
+    fn prepare_calls() -> Vec<str> {
         let out: Vec<str> = []
-        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => out = s.apply_calls.clone() })
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => out = s.prepare_calls.clone() })
         out
+    }
+    fn commit_calls() -> u64 {
+        let n: u64 = 0
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => n = s.commit_calls })
+        n
     }
     fn restore_calls() -> u64 {
         let n: u64 = 0
@@ -74,6 +122,11 @@ pub layer InputSourceSimStore(): InputSourceSimControl {
         std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => n = s.list_calls })
         n
     }
+    fn trace() -> Vec<str> {
+        let out: Vec<str> = []
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => out = s.trace.clone() })
+        out
+    }
     fn do_list() -> str {
         let out = ""
         std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
@@ -82,35 +135,77 @@ pub layer InputSourceSimStore(): InputSourceSimControl {
         })
         out
     }
-    fn do_apply(pref: str) -> bool {
+    fn do_prepare(pref: str) -> bool {
         let ok = false
         std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
-            s.apply_calls.push(pref.clone())
-            if s.selected.len() == 0 && pref != "keep" && !s.fail_select {
-                let target = if pref == "latin" { s.ascii.clone() } else { pref.clone() }
-                if target.len() > 0 && s.enabled.contains(target) && target != s.current {
-                    s.previous = s.current.clone()
-                    s.selected = target.clone()
-                    s.current = target
-                    ok = true
-                }
+            s.prepare_calls.push(pref.clone())
+            s.trace.push("prepare")
+            if s.pending_pref.len() == 0 && s.selected.len() == 0 && pref != "keep" && !s.secure_input && s.current.len() > 0 {
+                s.pending_pref = pref.clone()
+                s.previous = s.current.clone()
+                ok = true
             }
         })
         ok
+    }
+    fn do_commit() -> InputSourceCommit {
+        let res = InputSourceCommit.Idle
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
+            s.commit_calls = s.commit_calls + 1
+            s.trace.push("commit")
+            if s.selected.len() > 0 {
+                res = InputSourceCommit.Active
+            } else if s.pending_pref.len() > 0 {
+                if !s.panel_key {
+                    res = InputSourceCommit.Pending
+                } else {
+                    let pref = s.pending_pref.clone()
+                    s.pending_pref = ""
+                    let target = if pref == "latin" {
+                        if s.ascii.len() > 0 && s.enabled.contains(s.ascii) {
+                            s.ascii.clone()
+                        } else {
+                            for id in s.ascii_enabled {
+                                if s.enabled.contains(id) { break id.clone() }
+                            } else { "" }
+                        }
+                    } else {
+                        pref
+                    }
+                    if !s.secure_input && !s.fail_select && target.len() > 0 && s.enabled.contains(target) && target != s.current {
+                        s.current = target.clone()
+                        if s.previous != target {
+                            s.selected = target
+                            res = InputSourceCommit.Active
+                        } else {
+                            s.previous = ""
+                        }
+                    } else {
+                        s.previous = ""
+                    }
+                }
+            }
+        })
+        res
     }
     fn do_restore() -> bool {
         let ok = false
         std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
             s.restore_calls = s.restore_calls + 1
+            s.trace.push("restore")
+            s.pending_pref = ""
             if s.selected.len() > 0 {
                 let prev = s.previous.clone()
                 let sel = s.selected.clone()
                 s.previous = ""
                 s.selected = ""
-                if s.current == sel && s.enabled.contains(prev) {
+                if !s.secure_input && s.current == sel && s.enabled.contains(prev) {
+                    if s.fail_saved_ref { s.trace.push("restore-retry-id") }
                     s.current = prev
                     ok = true
                 }
+            } else {
+                s.previous = ""
             }
         })
         ok
@@ -132,7 +227,8 @@ pub layer InputSourceSim: Input needs { InputSourceSimControl } {
     fn set_spotlight_cmd_space(enabled: bool) -> bool { let _ = enabled; true }
     fn open_keyboard_shortcuts() { () }
     fn input_sources_list(host: HostHandle) -> str { let _ = host; InputSourceSimControl.do_list() }
-    fn input_source_apply(host: HostHandle, pref: str) -> bool { let _ = host; InputSourceSimControl.do_apply(pref) }
+    fn input_source_prepare(host: HostHandle, pref: str) -> bool { let _ = host; InputSourceSimControl.do_prepare(pref) }
+    fn input_source_commit(host: HostHandle) -> InputSourceCommit { let _ = host; InputSourceSimControl.do_commit() }
     fn input_source_restore(host: HostHandle) -> bool { let _ = host; InputSourceSimControl.do_restore() }
     fn ax_is_trusted() -> bool { true }
     fn open_accessibility_settings() { () }
@@ -156,9 +252,19 @@ priv fn is_live_mac(pref: str) -> LauncherState {
     st.platform = Platform.MacOS
     st.demo = false
     st.headless = false
-    st.visible = false
+    st.visible = true
     st.overrides.input_source = pref.clone()
     st
+}
+
+priv fn is_fixture() -> (str, str, str, str, str, Vec<str>) {
+    let abc = "com.apple.keylayout.ABC"
+    let us = "com.apple.keylayout.US"
+    let ru = "com.apple.keylayout.Russian"
+    let de = "com.apple.keylayout.German"
+    let tsv = "$abc\tABC\n$us\tU.S.\n$ru\tRussian\n$de\tGerman\n"
+    let enabled: Vec<str> = [abc.clone(), us.clone(), ru.clone(), de.clone()]
+    (abc, us, ru, de, tsv, enabled)
 }
 
 test "input_source defaults to keep, normalizes preferences, and persists KL only when opted in (#430)" {
@@ -229,70 +335,93 @@ test "input_sources_parse_tsv deduplicates, filters sentinels and invalid rows, 
     assert opts[6].value == "com.apple.keylayout.Dvorak" && opts[6].title == "Dvorak" && opts[6].detail == "Unavailable"
 }
 
-test "summon switches keyboard layout on live macOS Root search and restores unless manually changed (#430)" {
-    let abc = "com.apple.keylayout.ABC"
-    let us = "com.apple.keylayout.US"
-    let ru = "com.apple.keylayout.Russian"
-    let de = "com.apple.keylayout.German"
-    let tsv = "$abc\tABC\n$us\tU.S.\n$ru\tRussian\n$de\tGerman\n"
-    let enabled: Vec<str> = [abc.clone(), us.clone(), ru.clone(), de.clone()]
+test "two-phase summon prepares, commits on key focus, handles TIS failures, and restores cleanly (#430)" {
+    let (abc, us, ru, de, tsv, enabled) = is_fixture()
     let host = HostHandle { raw: 7 }
 
     provide { std.sys.Host, InputSourceSimStore, AppTest } { provide { InputSourceSim } {
-        // Default `keep` never calls apply or restore.
+        // Default `keep` never calls prepare, commit, or restore.
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
         let st_keep = is_live_mac("keep")
-        st_keep.visible = true
         app_show_panel(mut st_keep, host)
         app_hide(mut st_keep, host)
-        assert InputSourceSimControl.apply_calls().len() == 0
-        assert InputSourceSimControl.restore_calls() == 0
-        assert InputSourceSimControl.current() == ru
+        assert InputSourceSimControl.trace().len() == 0 && InputSourceSimControl.current() == ru
 
-        // `latin` switches Russian -> ABC on show, ignores duplicate show while open, and restores on hide.
+        // `latin` prepares before show, commits after show, ignores duplicate show, restores on hide.
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
         let st = is_live_mac("latin")
-        st.visible = true
         app_show_panel(mut st, host)
-        assert InputSourceSimControl.current() == abc && st.panel.input_source_applied
+        assert InputSourceSimControl.current() == abc && st.panel.input_source_applied && !st.panel.input_source_pending
         app_show_panel(mut st, host)
-        assert InputSourceSimControl.apply_calls() == ["latin"]
+        assert InputSourceSimControl.prepare_calls() == ["latin"] && InputSourceSimControl.commit_calls() == 1
         app_hide(mut st, host)
         assert InputSourceSimControl.current() == ru
-        assert InputSourceSimControl.restore_calls() == 1
-        assert !st.panel.input_source_applied && !st.panel.input_source_checked
+        assert InputSourceSimControl.trace() == ["prepare", "commit", "restore"]
+        assert !st.panel.input_source_applied && !st.panel.input_source_pending && !st.panel.input_source_checked
 
-        // Launching a command/app calls app_record_and_hide -> app_hide, restoring Russian.
+        // Delayed key focus: stays pending after show, commits on Focus event, restores on hide.
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
-        let st_cmd = is_live_mac(us)
-        st_cmd.visible = true
-        app_show_panel(mut st_cmd, host)
-        assert InputSourceSimControl.current() == us
-        app_record_and_hide(mut st_cmd, host, "app:/Applications/Telegram.app", true)
+        InputSourceSimControl.set_panel_key(false)
+        let vs = LauncherViewState.new()
+        let st_late = is_live_mac("latin")
+        app_show_panel(mut st_late, host)
+        assert st_late.panel.input_source_pending && !st_late.panel.input_source_applied
         assert InputSourceSimControl.current() == ru
+        InputSourceSimControl.set_panel_key(true)
+        app_dispatch_event(mut st_late, mut vs, host, ui.HostEvent { kind: 13u32, ..host_event_zero() }, 100)
+        assert !st_late.panel.input_source_pending && st_late.panel.input_source_applied
+        assert InputSourceSimControl.current() == abc
+        app_hide(mut st_late, host)
+        assert InputSourceSimControl.current() == ru
+
+        // Delayed key focus also commits via MENU_FOCUS_CHECK; hiding while still pending cancels.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        InputSourceSimControl.set_panel_key(false)
+        let st_fc = is_live_mac("latin")
+        app_show_panel(mut st_fc, host)
+        assert st_fc.panel.input_source_pending
+        InputSourceSimControl.set_panel_key(true)
+        app_on_focus_check(mut st_fc, host)
+        assert st_fc.panel.input_source_applied && InputSourceSimControl.current() == abc
+        app_hide(mut st_fc, host)
+
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        InputSourceSimControl.set_panel_key(false)
+        let st_cancel = is_live_mac("latin")
+        app_show_panel(mut st_cancel, host)
+        app_hide(mut st_cancel, host)
+        assert InputSourceSimControl.restore_calls() == 1 && !st_cancel.panel.input_source_pending
+        assert InputSourceSimControl.current() == ru
+
+        // ASCII fallback when current ASCII source is unavailable, plus saved-ref failure retry by ID.
+        InputSourceSimControl.configure(tsv, enabled, ru, "com.apple.keylayout.Disabled")
+        InputSourceSimControl.set_ascii_enabled([us.clone()])
+        InputSourceSimControl.set_fail_saved_ref(true)
+        let st_fb = is_live_mac("latin")
+        app_show_panel(mut st_fb, host)
+        assert InputSourceSimControl.current() == us
+        app_record_and_hide(mut st_fb, host, "app:/Applications/Telegram.app", true)
+        assert InputSourceSimControl.current() == ru
+        assert InputSourceSimControl.trace().contains("restore-retry-id")
 
         // Manual switch while panel is open is preserved on dismissal.
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
         let st_man = is_live_mac("latin")
-        st_man.visible = true
         app_show_panel(mut st_man, host)
-        assert InputSourceSimControl.current() == abc
         InputSourceSimControl.set_current(de)
         app_hide(mut st_man, host)
         assert InputSourceSimControl.current() == de
 
-        // Already on target, unavailable target, or failed selection: leaves current alone, no restore call.
+        // Already on target, unavailable target, failed select, and Secure Input: no restore owed.
         InputSourceSimControl.configure(tsv, enabled, abc, abc)
         let st_same = is_live_mac("latin")
-        st_same.visible = true
         app_show_panel(mut st_same, host)
-        assert !st_same.panel.input_source_applied
+        assert !st_same.panel.input_source_applied && !st_same.panel.input_source_pending
         app_hide(mut st_same, host)
-        assert InputSourceSimControl.restore_calls() == 0 && InputSourceSimControl.current() == abc
+        assert InputSourceSimControl.restore_calls() == 0
 
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
         let st_missing = is_live_mac("com.apple.keylayout.Missing")
-        st_missing.visible = true
         app_show_panel(mut st_missing, host)
         assert !st_missing.panel.input_source_applied && InputSourceSimControl.current() == ru
         app_hide(mut st_missing, host)
@@ -301,63 +430,178 @@ test "summon switches keyboard layout on live macOS Root search and restores unl
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
         InputSourceSimControl.set_fail_select(true)
         let st_fail = is_live_mac("latin")
-        st_fail.visible = true
         app_show_panel(mut st_fail, host)
         assert !st_fail.panel.input_source_applied && InputSourceSimControl.current() == ru
         app_hide(mut st_fail, host)
         assert InputSourceSimControl.restore_calls() == 0
 
-        // Non-Root mode (e.g. Clipboard, Chat, Settings) and non-Root scope skip switching.
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
-        let st_clip = is_live_mac("latin")
-        st_clip.mode = ViewMode.Clipboard
-        st_clip.visible = true
-        app_show_panel(mut st_clip, host)
-        assert InputSourceSimControl.apply_calls().len() == 0 && InputSourceSimControl.current() == ru
-        app_hide(mut st_clip, host)
+        InputSourceSimControl.set_secure_input(true)
+        let st_sec = is_live_mac("latin")
+        app_show_panel(mut st_sec, host)
+        assert !st_sec.panel.input_source_pending && !st_sec.panel.input_source_applied
+        assert InputSourceSimControl.commit_calls() == 0 && InputSourceSimControl.current() == ru
 
-        let st_files = is_live_mac("latin")
-        st_files.scope = SearchScope.Files
-        st_files.visible = true
-        app_show_panel(mut st_files, host)
-        assert InputSourceSimControl.apply_calls().len() == 0
-
-        // Demo, headless, Linux, and Windows never switch.
-        for p in [Platform.Linux, Platform.Windows] {
-            let other = is_live_mac("latin")
-            other.platform = p
-            other.visible = true
-            app_show_panel(mut other, host)
-        }
-        let demo = is_live_mac("latin")
-        demo.demo = true
-        demo.visible = true
-        app_show_panel(mut demo, host)
-        let headless = is_live_mac("latin")
-        headless.headless = true
-        headless.visible = true
-        app_show_panel(mut headless, host)
-        assert InputSourceSimControl.apply_calls().len() == 0
-
-        // Navigating to Settings after opening Root still restores on dismissal, and changing
-        // preference to `keep` while open still restores the active switch once.
+        // Navigating to Settings and flipping pref to `keep` still restores the active switch once.
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
         let st_nav = is_live_mac("latin")
-        st_nav.visible = true
         app_show_panel(mut st_nav, host)
-        assert InputSourceSimControl.current() == abc
         st_nav.mode = ViewMode.Settings
         st_nav.overrides.input_source = "keep"
         app_hide(mut st_nav, host)
         assert InputSourceSimControl.current() == ru
+    } }
+}
 
-        // Live Settings refresh reads enabled sources from the host and populates the picker.
-        let st_list = is_live_mac(us)
-        st_list.mode = ViewMode.Settings
-        app_open_input_source_page(mut st_list, host)
+test "input_source gates out non-search Root overlays, staged args, other modes, and restores on non-hiding blur and shutdown (#430)" {
+    let (abc, _, ru, _, tsv, enabled) = is_fixture()
+    let host = HostHandle { raw: 7 }
+
+    provide { std.sys.Host, InputSourceSimStore, AppTest } { provide { InputSourceSim } {
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let ql = builtin_quicklinks()[0].clone()
+        for case_i: u64 in 0..13 {
+            let st = is_live_mac("latin")
+            match case_i {
+                0 => st.mode = ViewMode.Clipboard
+                1 => st.scope = SearchScope.Files
+                2 => st.screenshots.active = true
+                3 => st.input.active_arg = .Some(StagedRootArg.Quicklink { ql: ql.clone() })
+                4 => st.input.active_arg = .Some(StagedRootArg.CreateEvent { origin: .None, preview: CalendarPreview {} })
+                5 => st.overlay.tpl_form.open = true
+                6 => st.overlay.script_out.open = true
+                7 => st.overlay.whats_new.open = true
+                8 => st.overlay.dev_inspect.open = true
+                9 => st.overlay.actions.open = true
+                10 => st.overlay.card = PanelCard.OpenWith { shown: 0 }
+                11 => st.overlay.card = PanelCard.AxPrimer { copied: "", emoji: false, window_mgmt: false }
+                _ => st.overlay.actions.rec.active = true
+            }
+            assert !app_input_source_eligible(st)
+            app_show_panel(mut st, host)
+            assert !app_input_source_has_session(st)
+        }
+        // Demo, headless, Linux, and Windows never prepare.
+        for p in [Platform.Linux, Platform.Windows] {
+            let other = is_live_mac("latin")
+            other.platform = p
+            app_show_panel(mut other, host)
+        }
+        let demo = is_live_mac("latin"); demo.demo = true; app_show_panel(mut demo, host)
+        let headless = is_live_mac("latin"); headless.headless = true; app_show_panel(mut headless, host)
+        assert InputSourceSimControl.prepare_calls().len() == 0 && InputSourceSimControl.current() == ru
+
+        // Opening an overlay while a switch is still awaiting key cancels it before commit.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        InputSourceSimControl.set_panel_key(false)
+        let vs = LauncherViewState.new()
+        let st_ov = is_live_mac("latin")
+        app_show_panel(mut st_ov, host)
+        assert st_ov.panel.input_source_pending
+        st_ov.overlay.tpl_form.open = true
+        InputSourceSimControl.set_panel_key(true)
+        app_dispatch_event(mut st_ov, mut vs, host, ui.HostEvent { kind: 13u32, ..host_event_zero() }, 50)
+        assert !app_input_source_has_session(st_ov) && InputSourceSimControl.current() == ru
+        assert InputSourceSimControl.restore_calls() == 1
+
+        // Non-hiding blur (pin_dev, Camera, active Storage scan, Onboarding) restores while keeping panel open.
+        for blur_i: u64 in 0..4 {
+            InputSourceSimControl.configure(tsv, enabled, ru, abc)
+            let st_b = is_live_mac("latin")
+            app_show_panel(mut st_b, host)
+            let _ = app_on_focus_check_with(mut st_b, host, true)
+            match blur_i {
+                0 => st_b.rt.pin_dev = true
+                1 => st_b.mode = ViewMode.Camera
+                2 => { st_b.mode = ViewMode.Storage; st_b.storage.request = 7 }
+                _ => st_b.mode = ViewMode.Onboarding
+            }
+            app_apply_blur(mut st_b, host, false)
+            assert st_b.visible && !app_input_source_has_session(st_b)
+            assert InputSourceSimControl.current() == ru && InputSourceSimControl.restore_calls() == 1
+        }
+
+        // Suppressed blur after focus check (e.g. import panel / Quick Look / TCC prompt) restores
+        // without hiding; while focus check is still owed, a pending switch is NOT cancelled early.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_sup = is_live_mac("latin")
+        app_show_panel(mut st_sup, host)
+        let _ = app_on_focus_check_with(mut st_sup, host, true)
+        app_apply_blur(mut st_sup, host, true)
+        assert st_sup.visible && st_sup.panel.blur_deferred && InputSourceSimControl.current() == ru
+
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        InputSourceSimControl.set_panel_key(false)
+        let st_owed = is_live_mac("latin")
+        app_show_panel(mut st_owed, host)
+        app_apply_blur(mut st_owed, host, false)
+        assert st_owed.visible && st_owed.panel.input_source_pending && InputSourceSimControl.restore_calls() == 0
+
+        // Non-hiding focus loss detected by app_recheck_focus restores too.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_rc = is_live_mac("latin")
+        app_show_panel(mut st_rc, host)
+        let _ = app_on_focus_check_with(mut st_rc, host, true)
+        st_rc.rt.pin_dev = true
+        app_recheck_focus(mut st_rc, host, suppressed: false, has_key_focus: false)
+        assert st_rc.visible && InputSourceSimControl.current() == ru
+
+        // Shutdown with close_host = false (hot reload) and true both restore.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_sd = is_live_mac("latin")
+        app_show_panel(mut st_sd, host)
+        provide { ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc } {
+            app_shutdown(host, mut st_sd, vs, false)
+        }
+        assert InputSourceSimControl.current() == ru && !app_input_source_has_session(st_sd)
+    } }
+}
+
+test "input_sources_list is skipped on unrelated refreshes and loaded only when needed (#430)" {
+    let (abc, us, ru, _, tsv, enabled) = is_fixture()
+    let host = HostHandle { raw: 7 }
+
+    provide { std.sys.Host, InputSourceSimStore, AppTest } { provide { InputSourceSim } {
+        let vs = LauncherViewState.new()
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st = is_live_mac("keep")
+        // Widgets, Settings root, permissions refresh, and General > More with `keep` or `latin` never enumerate TIS.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Widgets)
+        app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
+        app_refresh_permissions(mut st, host, 10)
+        app_return_to_settings(mut st, mut vs, host, SettingRow.InputSource)
+        st.overrides.input_source = "latin"
+        app_refresh_input_sources_if_needed(mut st, host)
+        assert InputSourceSimControl.list_calls() == 0
+
+        // Specific ID in General > More loads once so the localized label renders.
+        st.overrides.input_source = us.clone()
+        app_apply_input_source_config(mut st, host)
         assert InputSourceSimControl.list_calls() == 1
-        assert st_list.panel.input_sources.len() == 4
-        assert settings_snapshot(st_list).input_source_label == "U.S."
+        assert settings_snapshot(st).input_source_label == "U.S."
+
+        // Unrelated permission refresh while in More does not re-enumerate.
+        app_refresh_permissions(mut st, host, 20)
+        assert InputSourceSimControl.list_calls() == 1
+
+        // Filtering Settings with a specific ID loads once when the row matches, not on unrelated queries.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
+        app_set_query_plain(mut st, "accent")
+        app_refresh_results(mut st, mut vs, host)
+        assert InputSourceSimControl.list_calls() == 1
+        app_set_query_plain(mut st, "keyboard")
+        app_refresh_results(mut st, mut vs, host)
+        assert InputSourceSimControl.list_calls() == 2
+        app_set_query_plain(mut st, "keyboard layout")
+        app_refresh_results(mut st, mut vs, host)
+        assert InputSourceSimControl.list_calls() == 2
+
+        // Opening the picker always refreshes enabled sources (even when pref is `keep`).
+        st.overrides.input_source = "keep"
+        app_open_input_source_page(mut st, host)
+        assert InputSourceSimControl.list_calls() == 3
+        assert st.panel.input_sources.len() == 4
     } }
 }
 
@@ -396,7 +640,6 @@ test "Keyboard Layout on Open picker sits in General > More on macOS, audits cle
         assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.InputSource)
         assert tabs_snapshot(mut vs, st).elements.any(|e: UiElement| -> bool { e.ref_id == "setting:input_source" && e.value == "Keep current" })
 
-        // Open picker: audits clean, no search box, inactive IME cursor, Keep current checked.
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
         assert st.panel.settings.page is SettingsPage.InputSource { sel: 0, .. }
         let page = tabs_snapshot(mut vs, st)
@@ -408,18 +651,15 @@ test "Keyboard Layout on Open picker sits in General > More on macOS, audits cle
         let ime = provide { TextMeasure.Fixed } { app_ime_cursor_for(st) }
         assert ime.active == 0
 
-        // Live config set updates the checkmark on the open picker.
         assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("input_source", "\"com.apple.keylayout.US\""), 110))
         assert st.overrides.input_source == "com.apple.keylayout.US"
         assert tabs_snapshot(mut vs, st).elements.any(|e: UiElement| -> bool { e.ref_id == "settings:input-source:com.apple.keylayout.US" && e.checked is .Some(true) })
 
-        // Esc cancels and returns to General > More with InputSource selected.
         app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 120)
         assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.More, .. }
         assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.InputSource)
         assert settings_snapshot(st).input_source_label == "U.S."
 
-        // Re-open lands on U.S.; choose Latin layout via keyboard.
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 130)
         assert st.panel.settings.page is SettingsPage.InputSource { sel: 4, .. }
         app_handle_key(mut st, mut vs, host, KEY_HOME, 0, 140)
@@ -429,22 +669,45 @@ test "Keyboard Layout on Open picker sits in General > More on macOS, audits cle
         assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.More, .. }
         assert st.overlay.toast == "Keyboard layout on open: Latin layout"
 
-        // Re-open and pick ABC by pointer click.
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 170)
         let lv = input_source_page_viewport(5)
         tabs_click(mut st, mut vs, host, ui.Rect { x: ROW_PILL_X, y: lv.row_y(0.0, 2), w: 200.0, h: ROW_H }, 180)
         assert st.overrides.input_source == "com.apple.keylayout.ABC"
         assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.More, .. }
 
-        // Live config reset restores keep.
         let rst = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("config.reset", CtlConfigResetArgs { key: "input_source" }), 190)
         assert ctl_response_is_ok(rst) && st.overrides.input_source == "keep"
 
         // Null-host live guards stay safe without touching TIS.
         provide { ui.WindowHost, switchblade_host.DesktopHost, Input.Live } {
             assert host_input_sources_list(host) == ""
-            assert !host_input_source_apply(host, "latin")
+            assert !host_input_source_prepare(host, "latin")
+            assert host_input_source_commit(host) == InputSourceCommit.Idle
             assert !host_input_source_restore(host)
         }
+
+        // Native seam checks: updater restores before relaunch exit, paste-back resolves V inside
+        // the delayed block immediately before posting, and summon_keys gates/translates replay.
+        let upd: str = std.sys.Fs.read_text("libs/switchblade_host/mac/update_mac.m")?
+        let rel_at = upd.find("static BOOL upd_relaunch_and_exit(")?
+        let rel_end = upd.find("static NSString *upd_stage_work(")?
+        let rel = upd[rel_at..rel_end]
+        assert std.text.count(rel, "switchblade_input_source_restore();") == 2
+
+        let dm: str = std.sys.Fs.read_text("libs/switchblade_host/mac/desktop_mac.m")?
+        let ps_at = dm.find("static void desktop_schedule_paste_cmd_v(")?
+        let ps_end = dm.find("bool desktop_paste_tx_write(")?
+        let ps = dm[ps_at..ps_end]
+        let after_at = ps.find("dispatch_after(")?
+        let v_at = ps.find("layout_cmd_keycode_for_char((unichar)'v'")?
+        let post_at = ps.find("desktop_post_synth_key(src, v_kc")?
+        assert after_at < v_at && v_at < post_at
+
+        let sk: str = std.sys.Fs.read_text("libs/switchblade_host/mac/summon_keys_mac.m")?
+        assert sk.contains("switchblade_input_source_ready_for_replay(win)")
+        assert sk.contains("switchblade_input_source_translate_replay(raw, &chars, &ign)")
+        assert sk.contains("switchblade_input_source_finish_replay()")
+        let ax: str = std.sys.Fs.read_text("libs/switchblade_host/mac/desktop_ax_mac.m")?
+        assert ax.contains("void layout_keycode_cache_invalidate(void)")
     }
 }

@@ -60,8 +60,13 @@ uint64_t switchblade_mac_input_sources_list(uint64_t host, uint8_t *buf, uint64_
     return 0u;
 }
 
-uint64_t switchblade_mac_input_source_apply(uint64_t host, const uint8_t *pref, uint64_t pref_len) {
+uint64_t switchblade_mac_input_source_prepare(uint64_t host, const uint8_t *pref, uint64_t pref_len) {
     (void)host; (void)pref; (void)pref_len;
+    return 0u;
+}
+
+uint64_t switchblade_mac_input_source_commit(uint64_t host) {
+    (void)host;
     return 0u;
 }
 

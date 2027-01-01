@@ -197,6 +197,9 @@ void switchblade_clip_on_console(bool active) {
 bool switchblade_hyperkey_consuming(void) { return atomic_load(&hk_consuming); }
 void switchblade_hyperkey_toggle_caps_lock(void) { abort(); }
 void switchblade_hyperkey_shutdown(void) {}
+bool switchblade_input_source_ready_for_replay(NSWindow *win) { (void)win; return true; }
+void switchblade_input_source_translate_replay(NSEvent *raw, NSString *__autoreleasing *chars, NSString *__autoreleasing *ign) { (void)raw; (void)chars; (void)ign; }
+void switchblade_input_source_finish_replay(void) {}
 
 static void refresh(bool value) {
     atomic_store(&granted, value);

@@ -13,6 +13,14 @@ priv const INPUT_SOURCE_ID_MAX: u64 = 255
 priv const INPUT_SOURCE_LIST_TOP: f32 = 64.0
 priv const INPUT_SOURCE_DETAIL_W: f32 = 240.0
 
+/// Outcome of `Input.input_source_commit` (mirrors `SWITCHBLADE_INPUT_SOURCE_*`).
+@derive(Eq, Copy)
+pub enum InputSourceCommit {
+    Idle,
+    Active,
+    Pending,
+}
+
 /// One enabled, selectable macOS keyboard input source (`<id>\t<name>`).
 @derive(Eq)
 pub struct InputSourceInfo {
@@ -140,10 +148,32 @@ priv fn input_source_options(sources: Vec<InputSourceInfo>, saved_raw: str) -> V
     out
 }
 
-/// Refresh the cached enabled macOS input sources when entering or focusing Settings.
+/// True when `pref_raw` names a specific TIS source ID whose display label requires the source list.
+priv fn input_source_is_specific(pref_raw: str) -> bool {
+    let pref = input_source_canonical_pref(pref_raw)
+    pref != INPUT_SOURCE_KEEP && pref != INPUT_SOURCE_LATIN
+}
+
+/// True when the current Settings view actually needs enabled input sources: either the picker is
+/// open, or `SettingRow.InputSource` is visible with a specific saved source ID (since `keep` and
+/// `latin` have static labels). Avoids unrelated TIS enumerations on Widgets, permissions, or other tabs.
+priv fn app_input_sources_needed(st: LauncherState) -> bool {
+    if !st.platform.is_macos() || !(st.mode is ViewMode.Settings) { return false }
+    if st.panel.settings.page is SettingsPage.InputSource { .. } { return true }
+    if !input_source_is_specific(st.overrides.input_source) { return false }
+    if st.panel.settings.page is SettingsPage.Group { group, .. } {
+        return group is SettingsGroup.More
+    }
+    (st.panel.settings.page is SettingsPage.None)
+        && !settings_query_is_blank(st.query)
+        && settings_state_rows(st).contains(SettingRow.InputSource)
+}
+
+/// Refresh the cached enabled macOS input sources from the host (or demo fixtures).
 priv fn app_refresh_input_sources(mut st: LauncherState, host: HostHandle) needs { Input } {
     if !st.platform.is_macos() {
         st.panel.input_sources = []
+        st.panel.input_sources_loaded = false
         return ()
     }
     st.panel.input_sources = if st.is_live() {
@@ -151,31 +181,110 @@ priv fn app_refresh_input_sources(mut st: LauncherState, host: HostHandle) needs
     } else {
         input_sources_demo()
     }
+    st.panel.input_sources_loaded = true
     app_sync_input_source_page(mut st)
 }
 
-/// Apply the preferred keyboard layout when showing Root search on a live macOS panel.
-/// Called at most once per open panel session (before `host_set_visible(host, true)` so the
-/// layout is active before the first keystroke and before `summon_keys_mac.m` drains held keys).
-priv fn app_input_source_on_show(mut st: LauncherState, host: HostHandle) needs { Input } {
-    if !st.platform.is_macos() || !st.is_live() { return () }
-    if st.panel.input_source_checked { return () }
-    st.panel.input_source_checked = true
-    if !(st.mode is ViewMode.Root) || !(st.scope is SearchScope.Root) { return () }
-    let pref = input_source_canonical_pref(st.overrides.input_source)
-    if pref == INPUT_SOURCE_KEEP { return () }
-    if host_input_source_apply(host, pref) {
-        st.panel.input_source_applied = true
+/// Refresh cached input sources only when the current Settings view actually displays them.
+priv fn app_refresh_input_sources_if_needed(mut st: LauncherState, host: HostHandle) needs { Input } {
+    if app_input_sources_needed(st) { app_refresh_input_sources(mut st, host) }
+}
+
+/// Load cached input sources once per Settings visit when filtering brings the row into view.
+priv fn app_ensure_input_sources(mut st: LauncherState, host: HostHandle) needs { Input } {
+    if !st.panel.input_sources_loaded && app_input_sources_needed(st) {
+        app_refresh_input_sources(mut st, host)
     }
 }
 
-/// Restore the pre-summon keyboard layout on dismissal or shutdown, if this session switched it
-/// and the user did not manually switch away (enforced by the host).
-priv fn app_input_source_on_hide(mut st: LauncherState, host: HostHandle) needs { Input } {
-    let was_applied = st.panel.input_source_applied
-    st.panel.input_source_checked = false
+/// Sync Settings after a live `input_source` config change, loading sources only if newly needed.
+priv fn app_apply_input_source_config(mut st: LauncherState, host: HostHandle) needs { Input } {
+    if !st.panel.input_sources_loaded && app_input_sources_needed(st) {
+        app_refresh_input_sources(mut st, host)
+    } else {
+        app_sync_input_source_page(mut st)
+    }
+}
+
+/// True when the panel is showing plain Root search — excluding secondary modes, Files/Screenshots
+/// scope, staged argument chips (Quicklink, Script, Ext, Create Event), and non-search overlays
+/// (template form, script output, What's New, DevTools inspector, modal cards, Actions, recorder).
+priv fn app_input_source_eligible(st: LauncherState) -> bool {
+    st.mode is ViewMode.Root
+        && st.scope is SearchScope.Root
+        && !st.screenshots.active
+        && st.input.active_arg is .None
+        && !st.overlay.dev_inspect.open
+        && app_query_ime_target(st)
+}
+
+/// Phase 1 (before `host_set_visible(host, true)`): capture the pre-show input source and hold
+/// buffered summon-key replay until `app_input_source_commit` runs after key + inputContext activation.
+priv fn app_input_source_prepare(mut st: LauncherState, host: HostHandle) needs { Input } {
+    if !st.platform.is_macos() || !st.is_live() { return () }
+    if st.panel.input_source_checked { return () }
+    st.panel.input_source_checked = true
+    if !app_input_source_eligible(st) { return () }
+    let pref = input_source_canonical_pref(st.overrides.input_source)
+    if pref == INPUT_SOURCE_KEEP { return () }
+    if host_input_source_prepare(host, pref) {
+        st.panel.input_source_pending = true
+    }
+}
+
+/// Cancel a prepared/awaiting-key switch (e.g. an overlay opened before the panel became key)
+/// without resetting `input_source_checked` for the current open session.
+priv fn app_input_source_cancel_pending(mut st: LauncherState, host: HostHandle) needs { Input } {
+    if !st.panel.input_source_pending { return () }
+    st.panel.input_source_pending = false
     st.panel.input_source_applied = false
-    if was_applied && st.platform.is_macos() && st.is_live() {
+    if st.platform.is_macos() && st.is_live() {
+        let _ = host_input_source_restore(host)
+    }
+}
+
+/// Phase 2 (after `host_set_visible(host, true)`, and on `Focus` / `FocusCheck` if still pending):
+/// apply the prepared input source once the panel is key and its inputContext is active, then pump
+/// held summon keys.
+priv fn app_input_source_commit(mut st: LauncherState, host: HostHandle) needs { Input } {
+    if !st.panel.input_source_pending { return () }
+    if !st.platform.is_macos() || !st.is_live() {
+        st.panel.input_source_pending = false
+        return ()
+    }
+    if !app_input_source_eligible(st) {
+        app_input_source_cancel_pending(mut st, host)
+        return ()
+    }
+    match host_input_source_commit(host) {
+        InputSourceCommit.Idle => {
+            st.panel.input_source_pending = false
+            st.panel.input_source_applied = false
+        }
+        InputSourceCommit.Active => {
+            st.panel.input_source_pending = false
+            st.panel.input_source_applied = true
+        }
+        InputSourceCommit.Pending => {
+            st.panel.input_source_pending = true
+        }
+    }
+}
+
+/// True when `st` is actively holding or awaiting a preferred input-source switch.
+@budget(max_heap_allocs: 0)
+priv fn app_input_source_has_session(st: LauncherState) -> bool {
+    st.panel.input_source_pending || st.panel.input_source_applied
+}
+
+/// Cancel a pending switch or restore the pre-summon keyboard layout on dismissal, non-hiding blur,
+/// or shutdown (the host restores only if the selected source is still active and Secure Input is off).
+priv fn app_input_source_on_hide(mut st: LauncherState, host: HostHandle) needs { Input } {
+    let had_session = st.panel.input_source_pending || st.panel.input_source_applied
+    st.panel.input_source_checked = false
+    st.panel.input_source_pending = false
+    st.panel.input_source_applied = false
+    if had_session && st.platform.is_macos() && st.is_live() {
         let _ = host_input_source_restore(host)
     }
 }
