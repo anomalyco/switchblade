@@ -281,6 +281,18 @@ priv fn idx_normalize_roots_for(raw_roots: Vec<str>, win: bool) -> Vec<str> {
     idx_normalize_roots_impl(raw_roots, win, true)
 }
 
+/// Indices into `keys` ordered shortest-first so every ancestor precedes its descendants;
+/// coverage is bounded by `INDEX_MAX_DEPTH`, so a dropped root must not cover a deeper child.
+priv fn idx_root_order(keys: Vec<str>) -> Vec<u64> {
+    let order: Vec<u64> = [i for i: u64 in 0..keys.len()]
+    order.sort_by(|a: u64, b: u64| -> std.Ordering {
+        let la = keys[a].len()
+        let lb = keys[b].len()
+        if la != lb { std.Ord.cmp(la, lb) } else { std.Ord.cmp(a, b) }
+    })
+    order
+}
+
 priv fn idx_normalize_roots_impl(raw_roots: Vec<str>, win: bool, drop_covered: bool) -> Vec<str> {
     if raw_roots.len() == 0 { return [] }
     let keys: Vec<str> = []
@@ -298,16 +310,14 @@ priv fn idx_normalize_roots_impl(raw_roots: Vec<str>, win: bool, drop_covered: b
         }
     }
     if !drop_covered || kept.len() <= 1 { return kept }
-    let out: Vec<str> = []
-    for i: u64 in 0..kept.len() {
+    let alive: Vec<bool> = [false for _ in 0..kept.len()]
+    for i in idx_root_order(keys) {
         let covered = for j: u64 in 0..kept.len() {
-            if i != j && idx_root_covers(keys[j], keys[i], win) { break true }
-        } else {
-            false
-        }
-        if !covered { out.push(kept[i].clone()) }
+            if alive[j] && idx_root_covers(keys[j], keys[i], win) { break true }
+        } else { false }
+        alive[i] = !covered
     }
-    out
+    [kept[i].clone() for i: u64 in 0..kept.len() if alive[i]]
 }
 
 /// True when an existing segment below `parent` on the way to `child` (including `child`) is a
@@ -332,16 +342,16 @@ priv fn idx_normalize_roots_fs(raw_roots: Vec<str>) -> Vec<str> needs { std.sys.
     let kept = idx_normalize_roots_impl(raw_roots, win, false)
     if kept.len() <= 1 { return kept }
     let keys: Vec<str> = [idx_root_key(r, idx_is_win_like(r, win)) for r in kept]
-    let out: Vec<str> = []
-    for i: u64 in 0..kept.len() {
+    let alive: Vec<bool> = [false for _ in 0..kept.len()]
+    for i in idx_root_order(keys) {
         let covered = for j: u64 in 0..kept.len() {
-            if i != j && idx_root_covers(keys[j], keys[i], win) && !idx_root_path_has_symlink(keys[j], keys[i], win) {
+            if alive[j] && idx_root_covers(keys[j], keys[i], win) && !idx_root_path_has_symlink(keys[j], keys[i], win) {
                 break true
             }
         } else { false }
-        if !covered { out.push(kept[i].clone()) }
+        alive[i] = !covered
     }
-    out
+    [kept[i].clone() for i: u64 in 0..kept.len() if alive[i]]
 }
 
 /// Picks the most specific (longest) configured root containing `abs_path`, or `home` when no
