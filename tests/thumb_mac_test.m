@@ -477,6 +477,61 @@ static void test_encrypted_clip_blobs(NSString *dir) {
     assert((resolve_preview(tc, sel, 2.0f) & 0xFFFFFFFFuLL) != 0uLL);
     assert(atomic_load(&g_img_src_calls) == 0);
 
+    // 3. Zero-copy NSData sharing across two retained readers and safe wrap failure path.
+    {
+        uint64_t s1 = 0u, s2 = 0u;
+        NSData *a = sb_clip_blob_retain_data((const uint8_t *)sel, strlen(sel), &s1);
+        NSData *b = sb_clip_blob_retain_data((const uint8_t *)sel, strlen(sel), &s2);
+        assert(a != nil && b != nil && a.bytes == b.bytes && s1 != 0u && s1 == s2);
+        assert(sb_clip_blob_remove(sel, strlen(sel)));
+        assert(a.length == large_png.length && memcmp(a.bytes, large_png.bytes, 64) == 0);
+        assert(sb_clip_blob_wrap_ref(NULL, NULL, 0u) == nil);
+    }
+
+    // 4. Pending retained blob bytes stay bounded by THUMB_PENDING_BLOB_MAX_BYTES without
+    //    marking deferred jobs failed, and hide-during-decode releases pending bytes cleanly.
+    sb_clip_blob_clear();
+    const size_t max_item = SB_CLIP_BLOB_MAX_ITEM_BYTES;
+    NSMutableData *padded = [NSMutableData dataWithLength:max_item];
+    memcpy(padded.mutableBytes, large_png.bytes, large_png.length);
+    dispatch_suspend(tc->q);
+    for (int i = 0; i < 6; i++) {
+        NSString *p = [clip_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"cap-%d.png", i]];
+        const char *fs = p.fileSystemRepresentation;
+        assert(sb_clip_blob_put(fs, strlen(fs), (const uint8_t *)padded.bytes, padded.length));
+        assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)fs, strlen(fs), 420 * 16, 220 * 16, 160, 2.0f) == 0);
+    }
+    NSString *over = [clip_dir stringByAppendingPathComponent:@"cap-over.png"];
+    const char *ofs = over.fileSystemRepresentation;
+    assert(sb_clip_blob_put_persisted(ofs, strlen(ofs), (const uint8_t *)large_png.bytes, large_png.length));
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)ofs, strlen(ofs), 320, 320, 0, 2.0f) == 0);
+    pthread_mutex_lock(&tc->mu);
+    assert(tc->pending_blob_bytes == THUMB_PENDING_BLOB_MAX_BYTES);
+    assert(tc->inflight_count == 6u);
+    assert(tc->failed_count == 0u);
+    assert(tc->blob_budget_deferred);
+    pthread_mutex_unlock(&tc->mu);
+
+    // Cancel all 6 queued previews via hide while they are still queued, then drain.
+    switchblade_thumbs_release_previews(tc);
+    dispatch_resume(tc->q);
+    dispatch_sync(tc->q, ^{});
+    pthread_mutex_lock(&tc->mu);
+    assert(tc->pending_blob_bytes == 0u);
+    assert(tc->inflight_count == 0u);
+    assert(tc->failed_count == 0u);
+    assert(!tc->blob_budget_deferred);
+    pthread_mutex_unlock(&tc->mu);
+
+    // Deferred job now retries and decodes cleanly; trimming after enqueue keeps it alive.
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)ofs, strlen(ofs), 320, 320, 0, 2.0f) == 0);
+    assert(sb_clip_blob_trim_persisted() == 1u);
+    wait_thumbs_idle(tc);
+    assert((switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)ofs, strlen(ofs), 320, 320, 0, 2.0f) & 0xFFFFFFFFuLL) != 0uLL);
+    pthread_mutex_lock(&tc->mu);
+    assert(tc->pending_blob_bytes == 0u);
+    pthread_mutex_unlock(&tc->mu);
+
     switchblade_thumbs_destroy(tc);
     sb_clip_blob_clear();
     sb_clip_blob_set_capture(false);

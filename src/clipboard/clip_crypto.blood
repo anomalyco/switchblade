@@ -355,30 +355,34 @@ priv fn app_clip_persist_captured_image(st: LauncherState, path: str) -> bool ne
     }
     let key = st.rt.clip_enc_key.view_of()
     let name = clip_enc_basename(path)
-    match KeyStore.blob_get(path) {
-        .Some(plain) => {
+    let seq = KeyStore.blob_get_seq(path)
+    if seq != 0 {
+        if KeyStore.blob_get(path) is .Some(plain) {
+            if KeyStore.blob_get_seq(path) != seq {
+                std.crypto.Wipe.wipe_in_place(mut plain)
+                return false
+            }
             let sealed = match clip_enc_seal(key, CLIP_ENC_KIND_IMAGE, name, plain.view_of()) {
                 .Ok(s) => s
                 .Err(_) => {
                     std.crypto.Wipe.wipe_in_place(mut plain)
-                    KeyStore.blob_remove(path)
+                    if KeyStore.blob_get_seq(path) == seq { KeyStore.blob_remove(path) }
                     return false
                 }
             }
             std.crypto.Wipe.wipe_in_place(mut plain)
             if !Store.write_private_bytes(path, sealed.view_of()) {
-                KeyStore.blob_remove(path)
+                if KeyStore.blob_get_seq(path) == seq { KeyStore.blob_remove(path) }
                 return false
             }
-            true
+            let _ = KeyStore.blob_mark_persisted(path, seq)
+            return true
         }
-        .None => {
-            // Content-addressed duplicate already on disk: accept only if it is already encrypted.
-            match Store.read_private_bytes(path) {
-                BytesRead.Data { bytes } => clip_is_encrypted_v1(bytes.view_of())
-                _ => false
-            }
-        }
+    }
+    // Content-addressed duplicate already on disk: accept only if it is already encrypted.
+    match Store.read_private_bytes(path) {
+        BytesRead.Data { bytes } => clip_is_encrypted_v1(bytes.view_of())
+        _ => false
     }
 }
 
@@ -405,7 +409,7 @@ priv fn app_clip_stage_image_bytes(st: LauncherState, path: str) -> Option<u64> 
         .Err(_) => return .None
     }
     let n = plain.len()
-    let ok = KeyStore.blob_put(path, plain.view_of())
+    let ok = KeyStore.blob_put_persisted(path, plain.view_of())
     std.crypto.Wipe.wipe_in_place(mut plain)
     if ok { .Some(n) } else { .None }
 }

@@ -15,6 +15,9 @@
 #define THUMB_SLOT_CAP     240u
 #define THUMB_READY_CAP    128u
 #define THUMB_INFLIGHT_CAP 256u
+// Bound staged-blob bytes retained by queued async decode jobs so evicted blobs held by pending
+// work cannot grow unboundedly.
+#define THUMB_PENDING_BLOB_MAX_BYTES SB_CLIP_BLOB_MAX_TOTAL
 // Retry failed favicon fetches after a cooldown so offline misses recover without per-frame loops.
 #define THUMB_FAVICON_RETRY_NS (30uLL * 1000000000uLL)
 // Short retry cooldown for missing/evicted encrypted clipboard blobs; re-staging clears it immediately.
@@ -75,6 +78,8 @@ struct SwitchbladeThumbCache {
     uint64_t         inflight_keys[THUMB_INFLIGHT_CAP];
     uint64_t         inflight_phashes[THUMB_INFLIGHT_CAP];
     uint32_t         inflight_count;
+    size_t           pending_blob_bytes;
+    bool             blob_budget_deferred;
     ReadyThumb       ready[THUMB_READY_CAP];
     uint32_t         ready_count;
 };
@@ -610,6 +615,21 @@ static void commit_ready_dims_ex(SwitchbladeThumbCache *tc, uint64_t key, uint64
     pthread_mutex_unlock(&tc->mu);
     free(dropped);
     free(rgba);
+    if (wake && tc->host != 0) {
+        (void)blood_ui_post_event(tc->host, SWITCHBLADE_EV_TICK, 0u, SWITCHBLADE_TICK_ANIMATION, 0);
+    }
+}
+
+static void thumb_release_pending_blob_bytes(SwitchbladeThumbCache *tc, size_t blob_len) {
+    if (blob_len == 0u) return;
+    bool wake = false;
+    pthread_mutex_lock(&tc->mu);
+    tc->pending_blob_bytes = (tc->pending_blob_bytes >= blob_len) ? (tc->pending_blob_bytes - blob_len) : 0u;
+    if (tc->blob_budget_deferred && !atomic_load(&tc->shutdown)) {
+        tc->blob_budget_deferred = false;
+        wake = true;
+    }
+    pthread_mutex_unlock(&tc->mu);
     if (wake && tc->host != 0) {
         (void)blood_ui_post_event(tc->host, SWITCHBLADE_EV_TICK, 0u, SWITCHBLADE_TICK_ANIMATION, 0);
     }

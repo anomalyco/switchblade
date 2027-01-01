@@ -242,11 +242,15 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_SECRET_OP_SET      2u
 
 // In-memory encrypted clipboard image cache operations for switchblade_mac_clip_blob_op.
-#define SWITCHBLADE_BLOB_OP_SET_CAPTURE 1u
-#define SWITCHBLADE_BLOB_OP_PUT         2u
-#define SWITCHBLADE_BLOB_OP_GET         3u
-#define SWITCHBLADE_BLOB_OP_REMOVE      4u
-#define SWITCHBLADE_BLOB_OP_CLEAR       5u
+#define SWITCHBLADE_BLOB_OP_SET_CAPTURE    1u
+#define SWITCHBLADE_BLOB_OP_PUT            2u
+#define SWITCHBLADE_BLOB_OP_GET            3u
+#define SWITCHBLADE_BLOB_OP_REMOVE         4u
+#define SWITCHBLADE_BLOB_OP_CLEAR          5u
+#define SWITCHBLADE_BLOB_OP_PUT_PERSISTED  6u
+#define SWITCHBLADE_BLOB_OP_GET_SEQ        7u
+#define SWITCHBLADE_BLOB_OP_MARK_PERSISTED 8u
+#define SWITCHBLADE_BLOB_OP_TRIM_PERSISTED 9u
 
 // Config bits for switchblade_mac_set_cmd_tab_switcher; 0 disables.
 #define SWITCHBLADE_CMD_TAB_ON            1u

@@ -58,6 +58,10 @@ pub const BLOB_OP_PUT: u64 = 2
 pub const BLOB_OP_GET: u64 = 3
 pub const BLOB_OP_REMOVE: u64 = 4
 pub const BLOB_OP_CLEAR: u64 = 5
+pub const BLOB_OP_PUT_PERSISTED: u64 = 6
+pub const BLOB_OP_GET_SEQ: u64 = 7
+pub const BLOB_OP_MARK_PERSISTED: u64 = 8
+pub const BLOB_OP_TRIM_PERSISTED: u64 = 9
 
 /// `HostEvent.a` Menu event code fired once `emoji_semantic_init` has warmed the offline emoji matcher (`SWITCHBLADE_MENU_EMOJI_SEMANTIC_READY`).
 pub const MENU_EMOJI_SEMANTIC_READY: i32 = 411
