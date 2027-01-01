@@ -144,7 +144,7 @@ static uint32_t upload_into_cache(SwitchbladeThumbCache *tc, uint64_t key, uint6
                                   uint64_t file_sig, ThumbDims d, const uint8_t *rgba) {
     if (d.w == 0 || d.h == 0) return 0;
     uint32_t need = sb_tcache_bytes(d.w, d.h);
-    if (sb_tcache_is_preview(key)) {
+    if (sb_tcache_release_on_hide(key)) {
         // A cancelled decode and its replacement can both land; keep one copy.
         for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
             if (tc->slots[i].used && tc->slots[i].key == key) release_thumb_slot(tc, i);
@@ -313,17 +313,17 @@ static CGImageSourceRef contact_thumb_source(const uint8_t *bytes, size_t len) {
     return contact_image_source(token == CONTACT_DEMO_TOKEN ? demo_contact_image() : switchblade_contact_thumbnail(token));
 }
 
-// Drops cached, ready and in-flight previews when the panel hides. Row icons, favicons and cards
-// stay warm. Later requests decode normally: the next summon resolves its first frame before
-// the panel is marked visible again.
+// Drops cached, ready and in-flight previews and cards when the panel hides. Row icons, favicons
+// and contacts stay warm. Later requests decode normally: the next summon resolves its first frame
+// before the panel is marked visible again.
 void switchblade_thumbs_release_previews(SwitchbladeThumbCache *tc) {
     if (!tc || tc->headless) return;
     for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
-        if (tc->slots[i].used && sb_tcache_is_preview(tc->slots[i].key)) release_thumb_slot(tc, i);
+        if (tc->slots[i].used && sb_tcache_release_on_hide(tc->slots[i].key)) release_thumb_slot(tc, i);
     }
     pthread_mutex_lock(&tc->mu);
     for (uint32_t i = 0; i < tc->ready_count; ) {
-        if (sb_tcache_is_preview(tc->ready[i].key)) {
+        if (sb_tcache_release_on_hide(tc->ready[i].key)) {
             free(tc->ready[i].rgba);
             tc->ready_count--;
             tc->ready[i] = tc->ready[tc->ready_count];
@@ -333,7 +333,7 @@ void switchblade_thumbs_release_previews(SwitchbladeThumbCache *tc) {
         }
     }
     for (uint32_t i = 0; i < tc->inflight_count; ) {
-        if (sb_tcache_is_preview(tc->inflight_keys[i])) clear_inflight_locked(tc, tc->inflight_keys[i]);
+        if (sb_tcache_release_on_hide(tc->inflight_keys[i])) clear_inflight_locked(tc, tc->inflight_keys[i]);
         else i++;
     }
     pthread_mutex_unlock(&tc->mu);

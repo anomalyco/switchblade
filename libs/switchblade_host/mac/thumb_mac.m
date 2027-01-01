@@ -379,7 +379,7 @@ uint64_t switchblade_thumbs_resolve(
     }
 
     uint64_t key = token ? CONTACT_KEY | token
-        : sb_tcache_tag_key(thumb_cache_key(kind, pw, ph, rad_key, spec, (size_t)spec_len), kind == SWITCHBLADE_THUMB_PREVIEW, sc);
+        : sb_tcache_tag_key(thumb_cache_key(kind, pw, ph, rad_key, spec, (size_t)spec_len), kind, sc);
     bool stale = false;
     uint64_t hit = thumb_lookup_slot(tc, key, kind, spec, (size_t)spec_len, &stale);
     if (hit != 0) return hit;
@@ -512,8 +512,8 @@ uint64_t switchblade_thumbs_resolve(
         dispatch_async(tc->q, ^{
             @autoreleasepool {
                 if (atomic_load(&tc->shutdown)) return;
-                if (sb_tcache_is_preview(key)) {
-                    // Skip previews cancelled (e.g. by hiding the panel) while still queued.
+                if (sb_tcache_release_on_hide(key)) {
+                    // Skip previews and cards cancelled (e.g. by hiding the panel) while still queued.
                     pthread_mutex_lock(&tc->mu);
                     bool wanted = is_inflight_locked(tc, key);
                     pthread_mutex_unlock(&tc->mu);
