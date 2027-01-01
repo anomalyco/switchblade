@@ -562,20 +562,28 @@ typedef struct FakeWl {
     int32_t excl_zone;
     uint32_t kbd_mode;
     uint32_t acked_serial;
+    uint32_t ack_seq;
     uint32_t commits;
+    uint32_t last_commit_seq;
     uint32_t attaches;
     void *attached_buf;
+    void *output_arg;
     bool has_empty_input_region;
     uint32_t move_calls;
     void *move_seat;
     uint32_t move_serial;
 } FakeWl;
 
-static FakeWl   g_wl[MAX_WL_PROXIES];
-static uint32_t g_nwl = 0u;
-static uint32_t g_wl_seq = 0u;
-static uint32_t g_wl_bufs_created = 0u;
-static bool     g_wl_auto_sync = false;
+static FakeWl      g_wl[MAX_WL_PROXIES];
+static uint32_t    g_nwl = 0u;
+static uint32_t    g_wl_seq = 0u;
+static uint32_t    g_wl_bufs_created = 0u;
+static bool        g_wl_auto_sync = false;
+static bool        g_wl_fail_get_viewport = false;
+static bool        g_wl_fail_create_region = false;
+static int         g_wl_prepare_read_busy = 0;
+static LinuxShell *g_wl_dispatch_sync_shell = NULL;
+static LinuxShell *g_wl_cancel_on_flush_shell = NULL;
 
 static void wl_fake_reset(void) {
     memset(g_wl, 0, sizeof(g_wl));
@@ -583,6 +591,11 @@ static void wl_fake_reset(void) {
     g_wl_seq = 0u;
     g_wl_bufs_created = 0u;
     g_wl_auto_sync = false;
+    g_wl_fail_get_viewport = false;
+    g_wl_fail_create_region = false;
+    g_wl_prepare_read_busy = 0;
+    g_wl_dispatch_sync_shell = NULL;
+    g_wl_cancel_on_flush_shell = NULL;
     g_nev = 0u;
 }
 static FakeWl *wl_alloc(const struct wl_interface *iface, uint32_t ver) {
@@ -612,6 +625,23 @@ static void wl_fire_sync(LinuxShell *s) {
     l->done(cb->ldata, s->wl_drag_sync, 1u);
 }
 
+static void wl_fire_rel_sync(LinuxShell *s) {
+    if (!s->wl_rel_sync) return;
+    FakeWl *cb = wl_as(s->wl_rel_sync);
+    assert(cb->alive && cb->listener);
+    const struct wl_callback_listener *l = cb->listener;
+    l->done(cb->ldata, s->wl_rel_sync, 1u);
+}
+
+static void wl_send_rel_motion(LinuxShell *s, double dx, double dy) {
+    assert(s->wl_rel_ptr != NULL);
+    FakeWl *rp = wl_as(s->wl_rel_ptr);
+    assert(rp->alive && rp->listener);
+    const struct sb_zwp_relative_pointer_v1_listener *l = rp->listener;
+    wl_fixed_t fx = wl_fixed_from_double(dx), fy = wl_fixed_from_double(dy);
+    l->relative_motion(rp->ldata, s->wl_rel_ptr, 0u, 1u, fx, fy, fx, fy);
+}
+
 static void wl_fire_buf_release(struct wl_buffer *buf) {
     FakeWl *f = wl_as(buf);
     assert(f->alive && f->listener);
@@ -631,8 +661,30 @@ int wl_proxy_add_listener(struct wl_proxy *p, void (**impl)(void), void *d) {
 void wl_proxy_destroy(struct wl_proxy *p) {
     FakeWl *f = wl_as(p); assert(f->alive); f->alive = false; f->destroy_seq = ++g_wl_seq;
 }
-int wl_display_flush(struct wl_display *d) { (void)d; return 0; }
-int wl_display_dispatch_pending(struct wl_display *d) { (void)d; return 0; }
+int wl_display_flush(struct wl_display *d) {
+    (void)d;
+    if (g_wl_cancel_on_flush_shell) {
+        LinuxShell *cs = g_wl_cancel_on_flush_shell;
+        g_wl_cancel_on_flush_shell = NULL;
+        sb_sh_drag_cancel(cs);
+    }
+    return 0;
+}
+int wl_display_prepare_read(struct wl_display *d) {
+    (void)d;
+    if (g_wl_prepare_read_busy > 0) { g_wl_prepare_read_busy--; return -1; }
+    return 0;
+}
+void wl_display_cancel_read(struct wl_display *d) { (void)d; }
+int wl_display_dispatch_pending(struct wl_display *d) {
+    (void)d;
+    if (g_wl_dispatch_sync_shell) {
+        LinuxShell *ds = g_wl_dispatch_sync_shell;
+        g_wl_dispatch_sync_shell = NULL;
+        wl_fire_sync(ds);
+    }
+    return 0;
+}
 
 struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t op,
                                         const struct wl_interface *iface,
@@ -644,12 +696,19 @@ struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t op,
     if (p->iface == &sb_zwlr_layer_shell_v1_interface && op == SB_WLR_LAYER_SHELL_GET_LAYER_SURFACE) {
         (void)va_arg(ap, void *);
         (void)va_arg(ap, void *);
-        (void)va_arg(ap, void *);
+        void *out = va_arg(ap, void *);
         uint32_t layer = va_arg(ap, uint32_t);
         const char *ns = va_arg(ap, const char *);
         ret = wl_alloc(iface, ver);
+        ret->output_arg = out;
         ret->layer = layer;
         snprintf(ret->ns, sizeof(ret->ns), "%s", ns ? ns : "");
+    } else if (p->iface == &sb_wp_viewporter_interface && op == SB_WP_VIEWPORTER_GET_VIEWPORT &&
+               g_wl_fail_get_viewport) {
+        ret = NULL;
+    } else if (p->iface == &wl_compositor_interface && op == WL_COMPOSITOR_CREATE_REGION &&
+               g_wl_fail_create_region) {
+        ret = NULL;
     } else if (iface != NULL) {
         ret = wl_alloc(iface, ver);
     } else if (p->iface == &sb_zwlr_layer_surface_v1_interface) {
@@ -668,10 +727,11 @@ struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t op,
             p->kbd_mode = va_arg(ap, uint32_t);
         } else if (op == SB_WLR_LAYER_SURFACE_ACK_CONFIGURE) {
             p->acked_serial = va_arg(ap, uint32_t);
+            p->ack_seq = ++g_wl_seq;
         }
     } else if (p->iface == &wl_surface_interface) {
         if (op == WL_SURFACE_ATTACH) { p->attached_buf = va_arg(ap, void *); p->attaches++; }
-        else if (op == WL_SURFACE_COMMIT) p->commits++;
+        else if (op == WL_SURFACE_COMMIT) { p->commits++; p->last_commit_seq = ++g_wl_seq; }
         else if (op == WL_SURFACE_SET_INPUT_REGION) p->has_empty_input_region = (va_arg(ap, void *) != NULL);
     } else if (p->iface == &xdg_toplevel_interface && op == XDG_TOPLEVEL_MOVE) {
         p->move_calls++;
@@ -1596,7 +1656,7 @@ static void test_x11_multimon_and_struts(void) {
 
 // ---- 4. Wayland layer-shell: anchors/margins, configure verify, sync, fractional, output removal, reset ----
 
-static void init_wl_layer_shell(LinuxShell *s, const char *store_path) {
+static void init_wl_layer_shell_ex(LinuxShell *s, const char *store_path, bool with_rel_ptr) {
     memset(s, 0, sizeof(*s));
     s->kind = GUI2_LINUX_SURFACE_WAYLAND;
     s->daemon_mode = true; s->visible = true;
@@ -1611,10 +1671,19 @@ static void init_wl_layer_shell(LinuxShell *s, const char *store_path) {
     s->wl_comp = (struct wl_compositor *)wl_alloc(&wl_compositor_interface, 4u);
     s->wl_shm = (struct wl_shm *)wl_alloc(&wl_shm_interface, 1u);
     s->wl_seat = (struct wl_seat *)wl_alloc(&wl_seat_interface, 7u);
+    s->wl_ptr = (struct wl_pointer *)wl_alloc(&wl_pointer_interface, 7u);
     s->wl_viewporter = (struct sb_wp_viewporter *)wl_alloc(&sb_wp_viewporter_interface, 1u);
     s->wl_frac_mgr = (struct sb_wp_fractional_scale_manager_v1 *)wl_alloc(&sb_wp_fractional_scale_manager_v1_interface, 1u);
     s->wl_layer_shell = (struct sb_zwlr_layer_shell_v1 *)wl_alloc(&sb_zwlr_layer_shell_v1_interface, 4u);
     s->wl_layer_shell_ver = 4u;
+    if (with_rel_ptr) {
+        sb_sh_wl_bind_ext_global(s, s->wl_reg, 99u, "zwp_relative_pointer_manager_v1", 1u);
+        assert(s->wl_rel_ptr_mgr != NULL);
+    }
+}
+
+static void init_wl_layer_shell(LinuxShell *s, const char *store_path) {
+    init_wl_layer_shell_ex(s, store_path, true);
 }
 
 static void wl_send_layer_cfg(struct sb_zwlr_layer_surface_v1 *ls, uint32_t ser, uint32_t w, uint32_t h) {
@@ -1623,7 +1692,30 @@ static void wl_send_layer_cfg(struct sb_zwlr_layer_surface_v1 *ls, uint32_t ser,
     l->configure(f->ldata, ls, ser, w, h);
 }
 
+static void wl_create_and_map_single(LinuxShell *s, uint32_t out_w, uint32_t out_h) {
+    s->visible = true;
+    s->configured = false;
+    s->wl_surf = wl_compositor_create_surface(s->wl_comp);
+    int32_t lw = 0, lh = 0;
+    sb_sh_wl_setup_surface_scale(s, &lw, &lh);
+    assert(sb_sh_wl_attach_layer_role(s, lw, lh, true));
+    sb_sh_wl_initial_commit(s);
+    wl_send_layer_cfg(s->wl_backdrops[0].layer, 1u, out_w, out_h);
+    wl_send_layer_cfg(s->wl_layer_surf, 2u, (uint32_t)lw, (uint32_t)lh);
+    sb_sh_display_flush_present(s);
+    const struct wl_surface_listener *sl = wl_as(s->wl_surf)->listener;
+    if (s->wl_outputs[0].proxy) sl->enter(s, s->wl_surf, s->wl_outputs[0].proxy);
+}
+
 static void test_wayland_layer_shell_placement(void) {
+    // Verify zwp_relative_pointer_v1 protocol descriptor wire metadata.
+    assert(strcmp(sb_zwp_relative_pointer_manager_v1_interface.name, "zwp_relative_pointer_manager_v1") == 0);
+    assert(sb_zwp_relative_pointer_manager_v1_interface.method_count == 2);
+    assert(strcmp(sb_zwp_relative_pointer_manager_v1_interface.methods[1].signature, "no") == 0);
+    assert(strcmp(sb_zwp_relative_pointer_v1_interface.name, "zwp_relative_pointer_v1") == 0);
+    assert(sb_zwp_relative_pointer_v1_interface.event_count == 1);
+    assert(strcmp(sb_zwp_relative_pointer_v1_interface.events[0].signature, "uuffff") == 0);
+
     char tmpl[] = "/tmp/sb_wl_place_XXXXXX";
     char *dir = mkdtemp(tmpl);
     assert(dir);
@@ -1640,9 +1732,15 @@ static void test_wayland_layer_shell_placement(void) {
     int32_t lw = 0, lh = 0;
     sb_sh_wl_setup_surface_scale(&s, &lw, &lh);
     assert(sb_sh_wl_attach_layer_role(&s, lw, lh, true));
+    sb_sh_wl_initial_commit(&s);
     FakeWl *pls = wl_as(s.wl_layer_surf);
+    FakeWl *psurf = wl_as(s.wl_surf);
+    // Consistent full-output coordinate system: backdrop and panel both use exclusive_zone = -1.
+    assert(pls->excl_zone == -1);
+    assert(wl_as(s.wl_backdrops[0].layer)->excl_zone == -1);
     // Default before first drag is unanchored (0) with zero margins.
     assert(pls->anchor == 0u && pls->margin_top == 0 && pls->margin_left == 0);
+    assert(psurf->commits == 1u);
 
     // Configure backdrops and panel on output 10 (fractional scale 1.5 -> 180/120).
     wl_send_layer_cfg(s.wl_backdrops[0].layer, 1u, 1920u, 1080u);
@@ -1655,48 +1753,72 @@ static void test_wayland_layer_shell_placement(void) {
     assert(fabsf(s.base_scale - 1.5f) < 0.001f);
     wl_send_layer_cfg(s.wl_layer_surf, 3u, 750u, 56u);
     assert(s.wl_layer_place.verified);
+    // No extra wl_surface_commit before first presented buffer!
+    assert(psurf->commits == 1u && !s.wl_has_buffer);
     // Centered origin on 1920x1080: ((1920-750)/2 = 585, (1080-56)/2 = 512).
     assert(s.wl_layer_place.origin_x == 585.0 && s.wl_layer_place.origin_y == 512.0);
+    // Present frame 0 (marks buffer attached and clears deferred resize from preferred_scale).
+    sb_sh_display_flush_present(&s);
+    assert(s.wl_has_buffer && !s.wl_resize_deferred);
 
-    // Drag to a free position (1000, 100): pointer starts at surface-local (100, 20) -> output (685, 532).
+    // Live drag via zwp_relative_pointer_v1 to (1000, 100): delta (+415, -412).
     ptr_l.enter(&s, NULL, 10u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
     ptr_l.button(&s, NULL, 11u, 1u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
     assert(sb_sh_display_start_drag(&s));
-    // Move +415, -412 in pre-commit surface-local coords -> (515, -392).
-    ptr_l.motion(&s, NULL, 2u, wl_fixed_from_int(515), wl_fixed_from_int(-392));
+    assert(s.wl_rel_ptr != NULL && s.wl_rel_sync != NULL);
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, 415.0, -412.0);
     assert(pls->anchor == (SB_WLR_ANCHOR_TOP | SB_WLR_ANCHOR_LEFT));
     assert(pls->margin_left == 1000 && pls->margin_top == 100);
     assert(s.wl_drag_sync != NULL);
-    // Second motion before sync.done is queued without double-counting the 415 px shift!
-    ptr_l.motion(&s, NULL, 3u, wl_fixed_from_int(525), wl_fixed_from_int(-392));
+    // Second relative motion while sync is in flight is queued/coalesced.
+    wl_send_rel_motion(&s, 10.0, 0.0);
     assert(pls->margin_left == 1000 && s.wl_drag_has_queued);
+    // Dispatching sync.done inside sb_sh_wayland_prepare_read flushes queued motion immediately
+    // (no stall across poll()).
+    g_wl_prepare_read_busy = 1;
+    g_wl_dispatch_sync_shell = &s;
+    assert(sb_sh_wayland_prepare_read(&s));
+    assert(pls->margin_left == 1010 && pls->margin_top == 100 && !s.wl_drag_has_queued);
+    assert(s.wl_drag_sync != NULL);
     wl_fire_sync(&s);
-    sb_sh_display_pump(&s);
+    // Stale pre-move surface-local wl_pointer.motion after sync.done MUST NOT feed back!
+    ptr_l.motion(&s, NULL, 3u, wl_fixed_from_int(525), wl_fixed_from_int(-392));
+    ptr_l.motion(&s, NULL, 4u, wl_fixed_from_int(525), wl_fixed_from_int(-392));
     assert(pls->margin_left == 1010 && pls->margin_top == 100);
-    wl_fire_sync(&s);
-    ptr_l.button(&s, NULL, 12u, 4u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
-    assert(!s.drag_active && s.saved_placement.valid && !s.saved_placement.snap_x);
+    ptr_l.button(&s, NULL, 12u, 5u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(!s.drag_active && s.wl_rel_ptr == NULL && s.wl_drag_sync == NULL);
+    assert(s.saved_placement.valid && !s.saved_placement.snap_x);
     assert(s.saved_placement.offset_x == 1010.0 && s.saved_placement.top_inset == 100.0);
 
-    // Configure verification: if compositor configures a wider surface (1200) at left=1010 on 1920,
-    // verify_configure reclamps margin_left to 1920 - 1200 = 720 and re-sends set_margin.
+    // Configure verification: wider configure (1200) at left=1010 on 1920 acks, reclamps to 720,
+    // and commits ack_configure + new margin; follow-up configure commits ack and marks verified.
+    uint32_t c_before = psurf->commits;
     wl_send_layer_cfg(s.wl_layer_surf, 4u, 1200u, 56u);
+    assert(pls->acked_serial == 4u && pls->ack_seq < psurf->last_commit_seq);
+    assert(psurf->commits == c_before + 1u);
     assert(pls->margin_left == 720 && s.wl_layer_place.pending_cfg && !s.wl_layer_place.verified);
     wl_send_layer_cfg(s.wl_layer_surf, 5u, 1200u, 56u);
+    assert(pls->acked_serial == 5u && pls->ack_seq < psurf->last_commit_seq);
+    assert(psurf->commits == c_before + 2u);
     assert(s.wl_layer_place.verified && pls->margin_left == 720);
 
-    // Drag to horizontal center + upper third (360 -> top 332) shows LAYER_TOP click-through guides.
-    g_wl_auto_sync = true;
+    // Drag to horizontal center + upper third (360 -> top 332) shows LAYER_TOP click-through guides
+    // with exclusive_zone = -1 on the active output, then hide mid-drag with sync in flight.
     sb_sh_wl_layer_apply_saved(&s, true);
     assert(pls->margin_left == 1010 && pls->margin_top == 100);
     ptr_l.enter(&s, NULL, 20u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
     ptr_l.button(&s, NULL, 21u, 10u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
     assert(sb_sh_display_start_drag(&s));
-    // From (1010, 100) to (585, 332): dx = -425, dy = +232 -> local (-325, 252).
-    ptr_l.motion(&s, NULL, 11u, wl_fixed_from_int(-325), wl_fixed_from_int(252));
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, -425.0, 232.0);
     assert(pls->anchor == SB_WLR_ANCHOR_TOP && pls->margin_left == 0 && pls->margin_top == 332);
+    assert(s.wl_drag_sync != NULL);
     assert(s.wl_guide_x.layer && s.wl_guide_y.layer);
     assert(wl_as(s.wl_guide_x.layer)->layer == SB_WLR_LAYER_TOP);
+    assert(wl_as(s.wl_guide_x.layer)->excl_zone == -1);
+    assert(wl_as(s.wl_guide_y.layer)->excl_zone == -1);
+    assert(wl_as(s.wl_guide_x.layer)->output_arg == s.wl_outputs[0].proxy);
     assert(wl_as(s.wl_guide_x.layer)->kbd_mode == SB_WLR_KBD_NONE);
     assert(wl_as(s.wl_guide_x.surf)->has_empty_input_region);
     // Guide attaches buffer only after configure.
@@ -1704,41 +1826,68 @@ static void test_wayland_layer_shell_placement(void) {
     wl_send_layer_cfg(s.wl_guide_x.layer, 6u, 3u, 1080u);
     assert(s.wl_guide_x.bufs[0].buf != NULL && s.wl_guide_x.bufs[0].busy);
     assert(wl_as(s.wl_guide_x.surf)->attached_buf == s.wl_guide_x.bufs[0].buf);
-    // Hide mid-drag destroys both guides, sync callback, and buffers, leaving prior saved (1010, 100).
+    // Queue another motion behind the in-flight sync, then hide.
+    wl_send_rel_motion(&s, 50.0, 0.0);
+    assert(s.wl_drag_has_queued);
+    struct wl_callback *stale_sync = s.wl_drag_sync;
+    struct sb_zwp_relative_pointer_v1 *stale_rp = s.wl_rel_ptr;
     s.visible = false;
     sb_sh_display_hide(&s);
-    assert(!s.drag_active && s.wl_guide_x.surf == NULL && s.wl_guide_y.surf == NULL);
+    assert(!s.drag_active && !s.wl_drag_has_queued && s.wl_active_output_name == 0u);
+    assert(s.wl_guide_x.surf == NULL && s.wl_guide_y.surf == NULL);
     assert(wl_count_alive(&wl_surface_interface) == 0u);
     assert(wl_count_alive(&wl_buffer_interface) == 0u);
     assert(wl_count_alive(&wl_callback_interface) == 0u);
+    assert(wl_count_alive(&sb_zwp_relative_pointer_v1_interface) == 0u);
+    // Stale callbacks after hide are safe no-ops.
+    sb_sh_wl_drag_sync_done(&s, stale_sync, 99u);
+    sb_sh_wl_rel_motion(&s, stale_rp, 0u, 0u, wl_fixed_from_int(10), 0, 0, 0);
     assert(s.saved_placement.offset_x == 1010.0 && !s.saved_placement.snap_x);
 
-    // Also test Escape cancellation on Wayland layer-shell and restart restore from disk.
+    // Re-create window (hide/show + reload from disk): active output is NOT stale (0u), so on
+    // 2 outputs it stays centered until wl_surface.enter identifies the hosting output.
     s.saved_placement = (SbLinSavedPlacement){ 0 };
     s.placement_loaded = false;
-    // Re-create window (hide/show + reload) and verify Escape restores (1010, 100), then remove output 10.
     s.visible = true;
+    s.configured = false;
     s.wl_surf = wl_compositor_create_surface(s.wl_comp);
     sb_sh_wl_setup_surface_scale(&s, &lw, &lh);
     assert(sb_sh_wl_attach_layer_role(&s, lw, lh, true));
+    sb_sh_wl_initial_commit(&s);
     pls = wl_as(s.wl_layer_surf);
     wl_send_layer_cfg(s.wl_backdrops[0].layer, 7u, 1920u, 1080u);
     wl_send_layer_cfg(s.wl_backdrops[1].layer, 8u, 1000u, 600u);
+    assert(s.wl_active_output_name == 0u && pls->anchor == 0u);
+    assert(sb_sh_wl_active_output_proxy(&s) == NULL);
+    wl_send_layer_cfg(s.wl_layer_surf, 9u, 750u, 56u);
+    sb_sh_display_flush_present(&s);
+    // Refuses drag until wl_surface.enter disambiguates the 2 outputs.
+    ptr_l.enter(&s, NULL, 24u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
+    ptr_l.button(&s, NULL, 25u, 14u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(!sb_sh_display_start_drag(&s));
+    ptr_l.button(&s, NULL, 26u, 14u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    // Enter output 10 -> saved (1010, 100) applies.
+    sl = wl_as(s.wl_surf)->listener;
+    sl->enter(&s, s.wl_surf, s.wl_outputs[0].proxy);
     assert(pls->margin_left == 1010 && pls->margin_top == 100);
-    ptr_l.enter(&s, NULL, 25u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
-    ptr_l.button(&s, NULL, 26u, 15u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+
+    // Escape restores (1010, 100) and does not save.
+    g_wl_auto_sync = true;
+    ptr_l.button(&s, NULL, 27u, 15u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
     assert(sb_sh_display_start_drag(&s));
-    ptr_l.motion(&s, NULL, 16u, wl_fixed_from_int(0), wl_fixed_from_int(200));
+    wl_send_rel_motion(&s, -100.0, 180.0);
     assert(pls->margin_left == 910 && pls->margin_top == 280);
     g_nev = 0u;
-    kbd_l.key(&s, NULL, 27u, 17u, KEY_ESC, WL_KEYBOARD_KEY_STATE_PRESSED);
+    kbd_l.key(&s, NULL, 28u, 17u, KEY_ESC, WL_KEYBOARD_KEY_STATE_PRESSED);
     assert(!s.drag_active && g_nev == 0u && pls->margin_left == 1010 && pls->margin_top == 100);
-    ptr_l.button(&s, NULL, 28u, 18u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    ptr_l.button(&s, NULL, 29u, 18u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
     assert(s.saved_placement.offset_x == 1010.0 && s.saved_placement.top_inset == 100.0);
+
+    // Remove output 10 -> only output 20 (1000x600) remains, reclamps to (250, 100).
     sb_sh_wl_output_remove(&s, 10u);
     assert(s.wl_active_output_name == 0u);
     assert(pls->anchor == (SB_WLR_ANCHOR_TOP | SB_WLR_ANCHOR_LEFT));
-    assert(pls->margin_left == 250 && pls->margin_top == 100); // 1000 - 750 = 250
+    assert(pls->margin_left == 250 && pls->margin_top == 100);
 
     // Reset clears saved file and restores unanchored centered default.
     assert(sb_sh_display_reset_position(&s));
@@ -1753,6 +1902,8 @@ static void test_wayland_layer_shell_placement(void) {
 
     s.visible = false;
     sb_sh_display_hide(&s);
+    sb_sh_wl_destroy_ext_globals(&s);
+    assert(wl_count_alive(&sb_zwp_relative_pointer_manager_v1_interface) == 0u);
     rmdir(dir);
 }
 
@@ -1904,6 +2055,489 @@ static void test_wayland_guide_delayed_release(void) {
     free(snap0); free(snap1); free(expect);
 }
 
+// ---- 4c. Wayland stable-surface fallback, predispatch motion, and rel_sync barrier ----
+
+static void test_wayland_stable_fallback_and_predispatch(void) {
+    // 1. Without zwp_relative_pointer_manager_v1: wl_surf stays stationary during drag (no
+    //    feedback), guides show live when snapped, and release applies placement once.
+    wl_fake_reset();
+    LinuxShell s;
+    init_wl_layer_shell_ex(&s, NULL, false);
+    sb_sh_wl_output_add(&s, s.wl_reg, 10u, 3u);
+    wl_create_and_map_single(&s, 1920u, 1080u);
+    FakeWl *pls = wl_as(s.wl_layer_surf);
+    FakeWl *psurf = wl_as(s.wl_surf);
+    uint32_t c0 = psurf->commits;
+
+    // Predispatch motion: press at (100, 20), move to (100, -160) -> centered X, upper-third Y (332)
+    // BEFORE start_drag runs.
+    ptr_l.enter(&s, NULL, 1u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
+    ptr_l.button(&s, NULL, 2u, 1u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    ptr_l.motion(&s, NULL, 2u, wl_fixed_from_int(100), wl_fixed_from_int(-160));
+    assert(sb_sh_display_start_drag(&s));
+    assert(s.drag_snap.moved && s.drag_cur_frame.x == 585.0 && s.drag_cur_frame.y == 332.0);
+    assert(s.wl_guide_x.layer != NULL && s.wl_guide_y.layer != NULL);
+    assert(pls->anchor == 0u && psurf->commits == c0); // panel stayed stationary!
+    // Releasing immediately with no further motion commits the predispatch placement.
+    ptr_l.button(&s, NULL, 3u, 3u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(!s.drag_active && pls->anchor == SB_WLR_ANCHOR_TOP && pls->margin_top == 332);
+    assert(psurf->commits == c0 + 1u && s.saved_placement.snap_x && s.saved_placement.snap_y == SB_LIN_SNAP_Y_THIRD);
+
+    // Repeated surface-local motions on stable surface do not compound/run away.
+    c0 = psurf->commits;
+    ptr_l.enter(&s, NULL, 4u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
+    ptr_l.button(&s, NULL, 5u, 4u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    ptr_l.motion(&s, NULL, 5u, wl_fixed_from_int(515), wl_fixed_from_int(-212)); // +415, -232 -> (1000, 100)
+    ptr_l.motion(&s, NULL, 6u, wl_fixed_from_int(515), wl_fixed_from_int(-212));
+    assert(psurf->commits == c0 && pls->margin_top == 332);
+    ptr_l.button(&s, NULL, 7u, 7u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(pls->anchor == (SB_WLR_ANCHOR_TOP | SB_WLR_ANCHOR_LEFT));
+    assert(pls->margin_left == 1000 && pls->margin_top == 100 && psurf->commits == c0 + 1u);
+
+    // Configure reclamp during a stable-surface drag aborts the drag without reverting or saving.
+    ptr_l.enter(&s, NULL, 8u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
+    ptr_l.button(&s, NULL, 9u, 8u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    ptr_l.motion(&s, NULL, 9u, wl_fixed_from_int(-315), wl_fixed_from_int(20)); // would snap X
+    assert(s.wl_guide_x.layer != NULL);
+    wl_send_layer_cfg(s.wl_layer_surf, 10u, 1200u, 56u); // reclamps 1000 -> 720
+    assert(!s.drag_active && s.wl_guide_x.layer == NULL && pls->margin_left == 720);
+    ptr_l.button(&s, NULL, 10u, 10u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(s.saved_placement.offset_x == 1000.0 && !s.saved_placement.snap_x);
+    s.visible = false; sb_sh_display_hide(&s);
+
+    // 2. With zwp_relative_pointer_manager_v1: predispatch + pre-barrier wl_pointer.motion +
+    //    post-barrier (wl_pointer.motion, relative_motion) in either order never double-counts.
+    wl_fake_reset();
+    init_wl_layer_shell_ex(&s, NULL, true);
+    sb_sh_wl_output_add(&s, s.wl_reg, 10u, 3u);
+    wl_create_and_map_single(&s, 1920u, 1080u); // start (585, 512)
+    pls = wl_as(s.wl_layer_surf);
+    ptr_l.enter(&s, NULL, 1u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
+    ptr_l.button(&s, NULL, 2u, 1u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    ptr_l.motion(&s, NULL, 2u, wl_fixed_from_int(120), wl_fixed_from_int(20)); // +20 predispatch
+    assert(sb_sh_display_start_drag(&s));
+    assert(s.wl_rel_sync != NULL && !s.wl_drag_rel_ready && pls->anchor == 0u);
+    ptr_l.motion(&s, NULL, 3u, wl_fixed_from_int(130), wl_fixed_from_int(20)); // +10 in-flight before barrier
+    wl_fire_rel_sync(&s);
+    assert(s.wl_drag_rel_ready && !s.wl_drag_use_rel);
+    // Post-barrier: wl_pointer.motion(+50) arrives BEFORE relative_motion(+50) -> total +80, NOT +130!
+    ptr_l.motion(&s, NULL, 4u, wl_fixed_from_int(180), wl_fixed_from_int(20));
+    assert(pls->anchor == 0u);
+    wl_send_rel_motion(&s, 50.0, -100.0);
+    assert(s.wl_drag_use_rel && pls->margin_left == 585 + 80 && pls->margin_top == 512 - 100);
+    ptr_l.button(&s, NULL, 5u, 5u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(s.saved_placement.offset_x == 665.0 && s.saved_placement.top_inset == 412.0);
+
+    // Absolute-only device with rel_ptr_mgr bound (never sends relative_motion) still commits on release.
+    ptr_l.enter(&s, NULL, 6u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
+    ptr_l.button(&s, NULL, 7u, 6u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    ptr_l.motion(&s, NULL, 7u, wl_fixed_from_int(200), wl_fixed_from_int(20)); // +100 -> 765
+    assert(!s.wl_drag_use_rel && pls->margin_left == 665);
+    ptr_l.button(&s, NULL, 8u, 8u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(pls->margin_left == 765 && s.saved_placement.offset_x == 765.0);
+    s.visible = false; sb_sh_display_hide(&s);
+}
+
+// ---- 4d. Commit guards (pre-buffer & deferred resize), release flush cancel, in-flight sync hide ----
+
+static void test_wayland_commit_guards_and_release_cancel(void) {
+    char tmpl[] = "/tmp/sb_wl_guard_XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    assert(dir);
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/panel-placement.tsv", dir);
+
+    SbLinSavedPlacement seed = sb_lin_placement_capture(
+        (SbLinRect){ 1010, 100, 750, 56 }, (SbLinRect){ 0, 0, 1920, 1080 }, false, SB_LIN_SNAP_Y_NONE, 56.0);
+    assert(sb_lin_store_save(path, &seed));
+
+    // 1. Before first buffer: backdrop_cfg, layer_cfg (reclamp), apply_size(false), reset never commit.
+    wl_fake_reset();
+    LinuxShell s;
+    init_wl_layer_shell(&s, path);
+    sb_sh_wl_output_add(&s, s.wl_reg, 10u, 3u);
+    s.wl_surf = wl_compositor_create_surface(s.wl_comp);
+    int32_t lw = 0, lh = 0;
+    sb_sh_wl_setup_surface_scale(&s, &lw, &lh);
+    assert(sb_sh_wl_attach_layer_role(&s, lw, lh, true));
+    sb_sh_wl_initial_commit(&s);
+    FakeWl *psurf = wl_as(s.wl_surf);
+    FakeWl *pls = wl_as(s.wl_layer_surf);
+    assert(psurf->commits == 1u);
+
+    wl_send_layer_cfg(s.wl_backdrops[0].layer, 1u, 1920u, 1080u);
+    assert(pls->margin_left == 1010 && s.wl_place_uncommitted && psurf->commits == 1u);
+    // Stale configure predating uncommitted placement must NOT mark verified or commit.
+    wl_send_layer_cfg(s.wl_layer_surf, 2u, 750u, 56u);
+    assert(!s.wl_layer_place.verified && s.wl_layer_place.pending_cfg && psurf->commits == 1u);
+    // Reclamping configure before first buffer stages margin without committing.
+    wl_send_layer_cfg(s.wl_layer_surf, 3u, 1200u, 56u);
+    assert(pls->margin_left == 720 && psurf->commits == 1u);
+    sb_sh_display_apply_size(&s, false, false);
+    assert(psurf->commits == 1u);
+    // start_drag refused before first buffer.
+    ptr_l.enter(&s, NULL, 1u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
+    ptr_l.button(&s, NULL, 2u, 1u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(!sb_sh_display_start_drag(&s));
+    ptr_l.button(&s, NULL, 3u, 2u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+
+    // Frame 0 present unlocks commits and clears wl_place_uncommitted.
+    sb_sh_display_flush_present(&s);
+    assert(s.wl_has_buffer && !s.wl_place_uncommitted);
+    sb_sh_wl_layer_apply_saved(&s, true);
+    assert(pls->margin_left == 1010 && psurf->commits == 2u);
+
+    // 2. During deferred resize: layer_cfg, reclamp, and live drag motion emit zero commits;
+    //    queued motion flushes once sb_sh_display_flush_present completes.
+    ptr_l.button(&s, NULL, 4u, 3u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    uint32_t c_def = psurf->commits;
+    s.h_pt = 200u;
+    sb_sh_display_apply_size(&s, false, true);
+    assert(s.wl_resize_deferred && psurf->commits == c_def);
+    wl_send_rel_motion(&s, -110.0, 50.0); // target (900, 150), queued behind deferred resize
+    assert(s.wl_drag_has_queued && pls->margin_left == 1010 && psurf->commits == c_def);
+    wl_send_layer_cfg(s.wl_layer_surf, 4u, 750u, 200u);
+    assert(psurf->commits == c_def); // ack_configure waits for present
+    sb_sh_display_flush_present(&s);
+    assert(!s.wl_resize_deferred && !s.wl_drag_has_queued);
+    assert(pls->margin_left == 900 && pls->margin_top == 150 && psurf->commits == c_def + 1u);
+    assert(s.wl_drag_sync != NULL);
+
+    // 3. Mid-drag configure reclamp during live relative drag preserves wl_rel_ptr + queued motion
+    //    and re-arms wl_drag_sync.
+    struct wl_callback *old_sync = s.wl_drag_sync;
+    wl_send_rel_motion(&s, -50.0, 0.0); // queued (850, 150)
+    assert(s.wl_drag_has_queued);
+    wl_send_layer_cfg(s.wl_layer_surf, 5u, 1200u, 200u); // 900 -> 720
+    assert(s.drag_active && s.wl_rel_ptr != NULL && s.wl_drag_has_queued);
+    assert(pls->margin_left == 720 && s.wl_drag_sync != NULL && s.wl_drag_sync != old_sync);
+    assert(!wl_as(old_sync)->alive);
+
+    // 4. Release with queued motion while sync is in flight flushes and saves cleanly.
+    ptr_l.button(&s, NULL, 5u, 4u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(!s.drag_active && s.wl_drag_sync == NULL && s.wl_rel_ptr == NULL);
+    assert(pls->margin_left == 850 && s.saved_placement.offset_x == 850.0);
+
+    // 5. Release flush cancel #1: output rect becomes empty before release -> cancels, does NOT save.
+    ptr_l.button(&s, NULL, 6u, 5u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, -200.0, 0.0); // 650, sync in flight
+    wl_send_rel_motion(&s, -50.0, 0.0);  // queued 600
+    assert(s.wl_drag_has_queued);
+    s.wl_backdrops[0].cfg_w = 0u; // simulate output geometry vanishing before flush
+    ptr_l.button(&s, NULL, 7u, 6u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(!s.drag_active && s.wl_drag_sync == NULL && s.saved_placement.offset_x == 850.0);
+    SbLinSavedPlacement disk = { 0 };
+    assert(sb_lin_store_load(path, &disk) && disk.offset_x == 850.0);
+    s.wl_backdrops[0].cfg_w = 1920u;
+    sb_sh_wl_layer_apply_saved(&s, true);
+
+    // 6. Release flush cancel #2: cancel triggered during flush commit -> does NOT save.
+    ptr_l.button(&s, NULL, 8u, 7u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, -200.0, 0.0);
+    wl_send_rel_motion(&s, -50.0, 0.0);
+    assert(s.wl_drag_has_queued);
+    g_wl_cancel_on_flush_shell = &s;
+    ptr_l.button(&s, NULL, 9u, 8u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(!s.drag_active && s.saved_placement.offset_x == 850.0 && pls->margin_left == 850);
+    assert(sb_lin_store_load(path, &disk) && disk.offset_x == 850.0);
+
+    // 7. Release during deferred resize stages final margin without committing wl_surf.
+    ptr_l.button(&s, NULL, 10u, 9u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    s.h_pt = 56u;
+    sb_sh_display_apply_size(&s, false, true);
+    c_def = psurf->commits;
+    wl_send_rel_motion(&s, -100.0, 0.0); // queued 750
+    ptr_l.button(&s, NULL, 11u, 10u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(!s.drag_active && pls->margin_left == 750 && s.wl_place_uncommitted && psurf->commits == c_def);
+    assert(s.saved_placement.offset_x == 750.0);
+    sb_sh_display_flush_present(&s);
+    assert(!s.wl_place_uncommitted && !s.wl_resize_deferred);
+
+    // 8. Hide while wl_rel_sync is in flight (and s.visible still true): no stray commit, zero leaks.
+    ptr_l.button(&s, NULL, 12u, 11u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    assert(s.wl_rel_sync != NULL);
+    struct wl_callback *stale_rel_sync = s.wl_rel_sync;
+    c_def = psurf->commits;
+    sb_sh_display_hide(&s); // intentionally called with s.visible == true
+    assert(psurf->commits == c_def && !s.drag_active);
+    assert(wl_count_alive(&wl_callback_interface) == 0u);
+    assert(wl_count_alive(&sb_zwp_relative_pointer_v1_interface) == 0u);
+    sb_sh_wl_rel_sync_done(&s, stale_rel_sync, 1u);
+    assert(!s.wl_drag_rel_ready);
+
+    // 9. Hide with s.visible still true while wl_drag_sync is in flight after moving: no stray restore commit.
+    wl_create_and_map_single(&s, 1920u, 1080u);
+    psurf = wl_as(s.wl_surf);
+    ptr_l.enter(&s, NULL, 13u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
+    ptr_l.button(&s, NULL, 14u, 12u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, -300.0, 0.0);
+    assert(s.wl_drag_sync != NULL);
+    c_def = psurf->commits;
+    sb_sh_display_hide(&s);
+    assert(psurf->commits == c_def && s.saved_placement.offset_x == 750.0);
+    assert(wl_count_alive(&wl_callback_interface) == 0u);
+    assert(wl_count_alive(&sb_zwp_relative_pointer_v1_interface) == 0u);
+
+    unlink(path); rmdir(dir);
+}
+
+// ---- 4e. Output removal/scale cancellation, stale active output, exact Escape, onboarding ----
+
+static void test_wayland_output_scale_and_onboarding(void) {
+    char tmpl[] = "/tmp/sb_wl_onb_XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    assert(dir);
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/panel-placement.tsv", dir);
+
+    // 1. Output removal mid-drag with NO saved placement restores default anchor=0 (not stranded).
+    wl_fake_reset();
+    LinuxShell s;
+    init_wl_layer_shell(&s, path);
+    sb_sh_wl_output_add(&s, s.wl_reg, 10u, 3u);
+    sb_sh_wl_output_add(&s, s.wl_reg, 20u, 3u);
+    sb_sh_wl_output_add(&s, s.wl_reg, 30u, 3u);
+    s.wl_surf = wl_compositor_create_surface(s.wl_comp);
+    int32_t lw = 0, lh = 0;
+    sb_sh_wl_setup_surface_scale(&s, &lw, &lh);
+    assert(sb_sh_wl_attach_layer_role(&s, lw, lh, true));
+    sb_sh_wl_initial_commit(&s);
+    FakeWl *pls = wl_as(s.wl_layer_surf);
+    FakeWl *psurf = wl_as(s.wl_surf);
+    // Only output 20 configured; entering output 10 must NOT fall through to output 20's rect.
+    wl_send_layer_cfg(s.wl_backdrops[1].layer, 1u, 1000u, 600u);
+    const struct wl_surface_listener *sl = wl_as(s.wl_surf)->listener;
+    sl->enter(&s, s.wl_surf, s.wl_outputs[0].proxy);
+    assert(sb_lin_rect_empty(sb_sh_wl_active_output_rect(&s)));
+    wl_send_layer_cfg(s.wl_backdrops[0].layer, 2u, 1920u, 1080u);
+    wl_send_layer_cfg(s.wl_backdrops[2].layer, 3u, 1600u, 900u);
+    wl_send_layer_cfg(s.wl_layer_surf, 4u, 750u, 56u);
+    sb_sh_display_flush_present(&s);
+
+    ptr_l.enter(&s, NULL, 1u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
+    ptr_l.button(&s, NULL, 2u, 1u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, 300.0, -200.0);
+    assert(pls->anchor == (SB_WLR_ANCHOR_TOP | SB_WLR_ANCHOR_LEFT) && pls->margin_left == 885);
+    // Removing unrelated output 30 leaves active drag on output 10 intact.
+    sb_sh_wl_output_remove(&s, 30u);
+    assert(s.drag_active && s.wl_active_output_name == 10u);
+    // Removing active output 10 cancels drag and restores default anchor=0 without saving.
+    sb_sh_wl_output_remove(&s, 10u);
+    assert(!s.drag_active && s.wl_drag_sync == NULL && s.wl_rel_ptr == NULL);
+    assert(pls->anchor == 0u && pls->margin_left == 0 && pls->margin_top == 0);
+    assert(!s.saved_placement.valid && access(path, F_OK) != 0);
+    ptr_l.button(&s, NULL, 3u, 2u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+
+    // 2. Scale/mode/backdrop changes mid-drag cancel and restore without saving.
+    //    (Only output 20 = 1000x600 remains.)
+    const struct sb_wp_fractional_scale_v1_listener *fl = wl_as(s.wl_frac_scale)->listener;
+    ptr_l.button(&s, NULL, 4u, 3u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, 80.0, -100.0);
+    assert(pls->anchor != 0u);
+    uint32_t c_sc = psurf->commits;
+    fl->preferred_scale(&s, s.wl_frac_scale, 180u); // 1.5x -> deferred resize, no extra commit!
+    assert(!s.drag_active && pls->anchor == 0u && s.wl_resize_deferred && psurf->commits == c_sc);
+    assert(!s.saved_placement.valid);
+    sb_sh_display_flush_present(&s);
+    ptr_l.button(&s, NULL, 5u, 4u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+
+    // preferred_scale with gpu == NULL still cancels and restores immediately.
+    ptr_l.button(&s, NULL, 6u, 5u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, 80.0, -100.0);
+    s.gpu = NULL;
+    fl->preferred_scale(&s, s.wl_frac_scale, 120u);
+    assert(!s.drag_active && pls->anchor == 0u && !s.wl_place_uncommitted);
+    s.gpu = &g_fake_gpu;
+    ptr_l.button(&s, NULL, 7u, 6u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+
+    // wl_output.scale change mid-drag cancels and restores.
+    ptr_l.button(&s, NULL, 8u, 7u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, 80.0, -100.0);
+    const struct wl_output_listener *ol = wl_as(s.wl_outputs[1].proxy)->listener;
+    ol->scale(&s, s.wl_outputs[1].proxy, 2);
+    assert(!s.drag_active && pls->anchor == 0u);
+    ptr_l.button(&s, NULL, 9u, 8u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+
+    // Backdrop resize mid-drag cancels and restores; grow output 20 to 1920x1080.
+    ptr_l.button(&s, NULL, 10u, 9u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_fire_rel_sync(&s);
+    wl_send_rel_motion(&s, 80.0, -100.0);
+    wl_send_layer_cfg(s.wl_backdrops[1].layer, 5u, 1920u, 1080u);
+    assert(!s.drag_active && pls->anchor == 0u);
+    ptr_l.button(&s, NULL, 11u, 10u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+
+    // 3. wl_surface.leave tracks entered outputs and cancels only when leaving the active output.
+    sb_sh_wl_output_add(&s, s.wl_reg, 40u, 3u);
+    const struct wl_output_listener *ol40 = wl_as(s.wl_outputs[0].proxy)->listener;
+    ol40->mode(&s, s.wl_outputs[0].proxy, WL_OUTPUT_MODE_CURRENT, 1280, 720, 60000);
+    ol40->done(&s, s.wl_outputs[0].proxy);
+    sl->enter(&s, s.wl_surf, s.wl_outputs[0].proxy); // 40
+    sl->enter(&s, s.wl_surf, s.wl_outputs[1].proxy); // 20 (now active)
+    assert(s.wl_active_output_name == 20u);
+    ptr_l.button(&s, NULL, 12u, 11u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    sl->leave(&s, s.wl_surf, s.wl_outputs[0].proxy); // non-active 40
+    assert(s.drag_active && s.wl_active_output_name == 20u);
+    sl->leave(&s, s.wl_surf, s.wl_outputs[1].proxy); // active 20 -> 0u, cancels drag
+    assert(!s.drag_active && s.wl_active_output_name == 0u);
+    ptr_l.button(&s, NULL, 13u, 12u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    sb_sh_wl_output_remove(&s, 40u);
+    sl->enter(&s, s.wl_surf, s.wl_outputs[1].proxy);
+
+    // 4. Onboarding (UI_WINDOW_LEVEL_NORMAL) with NO prior saved placement:
+    //    moves panel without saving, 2nd drag + Escape restores exact unsaved (200, 150),
+    //    and hide/re-show returns to default anchor=0.
+    g_wl_auto_sync = true;
+    s.window_level = UI_WINDOW_LEVEL_NORMAL;
+    ptr_l.button(&s, NULL, 14u, 13u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_send_rel_motion(&s, 200.0 - 585.0, 150.0 - 512.0);
+    ptr_l.button(&s, NULL, 15u, 14u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(pls->margin_left == 200 && pls->margin_top == 150);
+    assert(!s.saved_placement.valid && s.wl_place_ephemeral && access(path, F_OK) != 0);
+    // 2nd drag + Escape restores exact (200, 150), NOT default (0, 0).
+    ptr_l.button(&s, NULL, 16u, 15u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_send_rel_motion(&s, 300.0, 200.0);
+    assert(pls->margin_left == 500 && pls->margin_top == 350);
+    kbd_l.key(&s, NULL, 17u, 16u, KEY_ESC, WL_KEYBOARD_KEY_STATE_PRESSED);
+    assert(!s.drag_active && pls->margin_left == 200 && pls->margin_top == 150);
+    ptr_l.button(&s, NULL, 18u, 17u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    // Hide + re-show returns to default.
+    s.visible = false; sb_sh_display_hide(&s);
+    s.visible = true; s.configured = false;
+    s.wl_surf = wl_compositor_create_surface(s.wl_comp);
+    sb_sh_wl_setup_surface_scale(&s, &lw, &lh);
+    assert(sb_sh_wl_attach_layer_role(&s, lw, lh, true));
+    sb_sh_wl_initial_commit(&s);
+    pls = wl_as(s.wl_layer_surf);
+    wl_send_layer_cfg(s.wl_backdrops[1].layer, 6u, 1920u, 1080u);
+    wl_send_layer_cfg(s.wl_layer_surf, 7u, 750u, 56u);
+    sb_sh_display_flush_present(&s);
+    assert(pls->anchor == 0u && !s.wl_place_ephemeral);
+
+    // 5. Exact pre-drag restore on Escape for compact panel at y=700 (below free_y = 1080-460 = 620).
+    s.window_level = UI_WINDOW_LEVEL_FLOATING;
+    ptr_l.enter(&s, NULL, 19u, s.wl_surf, wl_fixed_from_int(100), wl_fixed_from_int(20));
+    ptr_l.button(&s, NULL, 20u, 18u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_send_rel_motion(&s, 400.0 - 585.0, 700.0 - 512.0);
+    ptr_l.button(&s, NULL, 21u, 19u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(pls->margin_left == 400 && pls->margin_top == 700 && s.saved_placement.top_inset == 700.0);
+    ptr_l.button(&s, NULL, 22u, 20u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_send_rel_motion(&s, -100.0, -500.0);
+    assert(pls->margin_left == 300 && pls->margin_top == 200);
+    kbd_l.key(&s, NULL, 23u, 21u, KEY_ESC, WL_KEYBOARD_KEY_STATE_PRESSED);
+    assert(pls->margin_left == 400 && pls->margin_top == 700); // exact 700, NOT clamped 620!
+    ptr_l.button(&s, NULL, 24u, 22u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+
+    // 6. Onboarding WITH prior saved placement: does not overwrite saved file; Escape restores
+    //    onboarding position; output shrink clamps ephemeral position; re-show restores saved.
+    s.window_level = UI_WINDOW_LEVEL_NORMAL;
+    ptr_l.button(&s, NULL, 25u, 23u, 272u, WL_POINTER_BUTTON_STATE_PRESSED);
+    assert(sb_sh_display_start_drag(&s));
+    wl_send_rel_motion(&s, 500.0, -550.0); // (900, 150)
+    ptr_l.button(&s, NULL, 26u, 24u, 272u, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(pls->margin_left == 900 && pls->margin_top == 150);
+    assert(s.saved_placement.offset_x == 400.0 && s.saved_placement.top_inset == 700.0);
+    wl_send_layer_cfg(s.wl_backdrops[1].layer, 8u, 1000u, 600u);
+    assert(pls->margin_left == 250 && pls->margin_top == 150); // clamped ephemeral, not saved
+    s.visible = false; sb_sh_display_hide(&s);
+    s.window_level = UI_WINDOW_LEVEL_FLOATING;
+    s.visible = true; s.configured = false;
+    s.wl_surf = wl_compositor_create_surface(s.wl_comp);
+    sb_sh_wl_setup_surface_scale(&s, &lw, &lh);
+    assert(sb_sh_wl_attach_layer_role(&s, lw, lh, true));
+    sb_sh_wl_initial_commit(&s);
+    pls = wl_as(s.wl_layer_surf);
+    wl_send_layer_cfg(s.wl_backdrops[1].layer, 9u, 1920u, 1080u);
+    assert(pls->margin_left == 400 && pls->margin_top == 620); // saved (400, 700) resolved on summon
+
+    s.visible = false; sb_sh_display_hide(&s);
+    unlink(path); rmdir(dir);
+}
+
+// ---- 4f. Viewport / input-region failures and single pre-configure guide commit ----
+
+static void test_wayland_viewport_failures(void) {
+    wl_fake_reset();
+    LinuxShell s;
+    init_wl_layer_shell(&s, NULL);
+    SbWlGuideStrip *g = &s.wl_guide_x;
+
+    // Guide get_viewport() returning NULL falls back to 1:1 buffer:logical dims (not 1.5x!).
+    g_wl_fail_get_viewport = true;
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 500, 400, 1.5, 40.0, 96.0);
+    assert(g->surf != NULL && g->viewport == NULL && g->scale == 1.0);
+    assert(g->px_w == g->log_w && g->px_h == g->log_h && g->px_h == 400 && g->px_w == 3);
+    FakeWl *gsurf = wl_as(g->surf);
+    FakeWl *glayer = wl_as(g->layer);
+    assert(gsurf->commits == 1u);
+    // Second pre-configure update changing geometry does NOT emit a second bufferless commit.
+    g_wl_fail_get_viewport = false;
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 520, 500, 2.0, 60.0, 116.0);
+    assert(gsurf->commits == 1u && g->scale == 1.0 && g->px_h == 500 && g->log_h == 500);
+    wl_send_layer_cfg(g->layer, 1u, 3u, 400u);
+    assert(gsurf->attaches == 1u && gsurf->commits == 2u);
+    assert(glayer->size_h == 500u && glayer->margin_left == 519);
+    assert(g->bufs[0].px_w == 3 && g->bufs[0].px_h == 500);
+    sb_sh_wl_guides_destroy(&s);
+    assert(wl_count_alive(&wl_surface_interface) == 0u && wl_count_alive(&wl_buffer_interface) == 0u);
+
+    // Guide create_region() returning NULL fails closed (never maps a clickable guide).
+    g_wl_fail_create_region = true;
+    sb_sh_wl_guide_strip_update(&s, g, true, true, 0, 500, 400, 1.0, 40.0, 96.0);
+    assert(g->surf == NULL && g->layer == NULL && wl_count_alive(&wl_surface_interface) == 0u);
+    g_wl_fail_create_region = false;
+
+    // Panel get_viewport() returning NULL ignores stale wl_frac_scale_120 and uses integer scale.
+    sb_sh_wl_output_add(&s, s.wl_reg, 10u, 3u);
+    const struct wl_output_listener *ol = wl_as(s.wl_outputs[0].proxy)->listener;
+    ol->scale(&s, s.wl_outputs[0].proxy, 2);
+    ol->mode(&s, s.wl_outputs[0].proxy, WL_OUTPUT_MODE_CURRENT, 3840, 2160, 60000);
+    ol->done(&s, s.wl_outputs[0].proxy);
+    s.wl_frac_scale_120 = 180u; // stale 1.5x from an earlier show
+    s.wl_surf = wl_compositor_create_surface(s.wl_comp);
+    g_wl_fail_get_viewport = true;
+    int32_t lw = 0, lh = 0;
+    sb_sh_wl_setup_surface_scale(&s, &lw, &lh);
+    assert(s.wl_viewport == NULL && s.wl_frac_scale == NULL && fabsf(s.base_scale - 2.0f) < 0.001f);
+    SbLinRect r = sb_sh_wl_active_output_rect(&s);
+    assert(r.w == 1920.0 && r.h == 1080.0); // 3840/2, NOT 3840/1.5
+    g_wl_fail_get_viewport = false;
+
+    // Backdrop configure with width > INT32_MAX is rejected cleanly.
+    assert(sb_sh_wl_attach_layer_role(&s, lw, lh, true));
+    wl_send_layer_cfg(s.wl_backdrops[0].layer, 1u, (uint32_t)INT32_MAX + 1u, 1080u);
+    assert(!s.wl_backdrops[0].configured);
+    s.visible = false; sb_sh_display_hide(&s);
+}
+
 // ---- 5. Wayland xdg-toplevel: interactive move with serial, no persistence, honest reset failure ----
 
 static void test_wayland_xdg_toplevel(void) {
@@ -1960,6 +2594,10 @@ int main(void) {
     test_x11_multimon_and_struts();
     test_wayland_layer_shell_placement();
     test_wayland_guide_delayed_release();
+    test_wayland_stable_fallback_and_predispatch();
+    test_wayland_commit_guards_and_release_cancel();
+    test_wayland_output_scale_and_onboarding();
+    test_wayland_viewport_failures();
     test_wayland_xdg_toplevel();
     printf("panel_placement_linux_test: ok\n");
     return 0;

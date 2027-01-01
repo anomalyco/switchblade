@@ -1,18 +1,26 @@
-// Wayland layer-shell placement, output geometry tracking, and dashed alignment-guide
-// strip overlays. Included by shell_linux_wayland.h (after shell_linux_wayland_proto.h)
-// so both shell_linux_display.c and standalone shell_linux_wayland.h tests stay self-contained.
+// Wayland layer-shell placement, output geometry tracking, and feedback-free drag engine.
+// Included by shell_linux_wayland.h (after shell_linux_wayland_proto.h) so both
+// shell_linux_display.c and standalone shell_linux_wayland.h tests stay self-contained.
+//
+// Coordinate system: backdrop, panel, and guide strips all use exclusive_zone = -1 so
+// anchors, margins, backdrop configure sizes, and wl_output mode/scale fallbacks share one
+// consistent full-output logical coordinate space (0, 0, w, h). zwlr_layer_shell_v1 does
+// not expose other clients' exclusive-zone insets or offsets.
+//
+// Drag tracking: wl_display.sync only guarantees request receipt, not that the compositor
+// has already moved the surface in its pointer scene graph. To prevent surface-local
+// feedback loops, live mid-drag movement is driven exclusively by zwp_relative_pointer_v1
+// deltas (with wl_display.sync used solely to pace/coalesce commits). Without relative
+// motion (missing global or absolute-only pointer), wl_surf stays stationary at its
+// pre-drag origin as a stable coordinate frame while snap guides update live, and the
+// final anchor/margin placement is applied once on button release.
 #pragma once
 
 #include "panel_placement_store_linux.h"
 #include "shell_linux_internal.h"
 #include "shell_linux_wayland_proto.h"
 #include <math.h>
-#include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <unistd.h>
-
-#define SB_WL_GUIDE_MAX_SPAN_PX 8192
 
 static inline const SbWlOutput *sb_sh_wl_find_output_by_name(const LinuxShell *s, uint32_t name) {
     if (!s || name == 0u) return NULL;
@@ -22,58 +30,144 @@ static inline const SbWlOutput *sb_sh_wl_find_output_by_name(const LinuxShell *s
     return NULL;
 }
 
-static inline struct wl_output *sb_sh_wl_active_output_proxy(const LinuxShell *s) {
-    const SbWlOutput *o = sb_sh_wl_find_output_by_name(s, s->wl_active_output_name);
-    if (o) return o->proxy;
-    for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
-        if (s->wl_outputs[i].proxy) return s->wl_outputs[i].proxy;
+static inline uint32_t sb_sh_wl_output_count(const LinuxShell *s, const SbWlOutput **out_only) {
+    uint32_t n = 0u;
+    const SbWlOutput *only = NULL;
+    if (s) {
+        for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
+            if (s->wl_outputs[i].proxy) { n++; only = &s->wl_outputs[i]; }
+        }
     }
-    return NULL;
+    if (out_only) *out_only = (n == 1u) ? only : NULL;
+    return n;
 }
 
-// Logical rect (0, 0, w, h) of the output hosting the layer-shell panel.
-// Prefers the configured fullscreen backdrop size (already in compositor logical units,
-// including fractional scale and output transform), falling back to wl_output mode/scale.
-static inline SbLinRect sb_sh_wl_active_output_rect(const LinuxShell *s) {
-    if (!s) return (SbLinRect){ 0, 0, 0, 0 };
-    if (s->wl_active_output_name != 0u) {
-        for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
-            const SbWlBackdrop *b = &s->wl_backdrops[i];
-            if (b->configured && b->has_output && b->output_name == s->wl_active_output_name &&
-                b->cfg_w > 0u && b->cfg_h > 0u) {
-                return (SbLinRect){ 0.0, 0.0, (double)b->cfg_w, (double)b->cfg_h };
-            }
-        }
-        const SbWlOutput *o = sb_sh_wl_find_output_by_name(s, s->wl_active_output_name);
-        if (o && o->mode_w > 0 && o->mode_h > 0) {
-            double frac = (s->wl_viewport && s->wl_frac_scale_120 > 0u)
-                ? ((double)s->wl_frac_scale_120 / 120.0) : 0.0;
-            return sb_lin_wl_output_logical_rect(o->mode_w, o->mode_h, o->transform, o->scale, frac);
+static inline uint32_t sb_sh_wl_pick_entered_output(const LinuxShell *s) {
+    if (!s) return 0u;
+    for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
+        if ((s->wl_entered_outputs_mask & (1u << i)) && s->wl_outputs[i].proxy) {
+            return s->wl_outputs[i].name;
         }
     }
+    return 0u;
+}
+
+static inline bool sb_sh_wl_is_active_output(const LinuxShell *s, bool has_output, uint32_t name) {
+    if (!s) return false;
+    if (s->wl_active_output_name != 0u) {
+        return has_output && name == s->wl_active_output_name;
+    }
+    const SbWlOutput *only = NULL;
+    uint32_t n = sb_sh_wl_output_count(s, &only);
+    if (n == 0u) return !has_output;
+    if (n == 1u) return has_output && only && only->name == name;
+    return false;
+}
+
+static inline struct wl_output *sb_sh_wl_active_output_proxy(const LinuxShell *s) {
+    if (!s) return NULL;
+    if (s->wl_active_output_name != 0u) {
+        const SbWlOutput *o = sb_sh_wl_find_output_by_name(s, s->wl_active_output_name);
+        return o ? o->proxy : NULL;
+    }
+    const SbWlOutput *only = NULL;
+    (void)sb_sh_wl_output_count(s, &only);
+    // On multi-output setups before wl_surface.enter, return NULL so the compositor picks.
+    return only ? only->proxy : NULL;
+}
+
+static inline SbLinRect sb_sh_wl_output_rect_for(const LinuxShell *s, const SbWlOutput *o) {
+    if (!s || !o || !o->proxy) return (SbLinRect){ 0, 0, 0, 0 };
     for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
         const SbWlBackdrop *b = &s->wl_backdrops[i];
-        if (b->configured && b->cfg_w > 0u && b->cfg_h > 0u) {
+        if (b->configured && b->has_output && b->output_name == o->name &&
+            b->cfg_w > 0u && b->cfg_h > 0u) {
             return (SbLinRect){ 0.0, 0.0, (double)b->cfg_w, (double)b->cfg_h };
         }
     }
-    double frac = (s->wl_viewport && s->wl_frac_scale_120 > 0u)
-        ? ((double)s->wl_frac_scale_120 / 120.0) : 0.0;
-    for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
-        const SbWlOutput *o = &s->wl_outputs[i];
-        if (o->proxy && o->mode_w > 0 && o->mode_h > 0) {
-            return sb_lin_wl_output_logical_rect(o->mode_w, o->mode_h, o->transform, o->scale, frac);
+    if (o->mode_w > 0 && o->mode_h > 0) {
+        double frac = (s->wl_viewport && s->wl_frac_scale_120 > 0u)
+            ? ((double)s->wl_frac_scale_120 / 120.0) : 0.0;
+        return sb_lin_wl_output_logical_rect(o->mode_w, o->mode_h, o->transform, o->scale, frac);
+    }
+    return (SbLinRect){ 0, 0, 0, 0 };
+}
+
+// Full-output logical rect (0, 0, w, h) of the output hosting the layer-shell panel.
+// Never falls through to an unrelated output when wl_active_output_name is set or when
+// multiple outputs exist without a wl_surface.enter yet.
+static inline SbLinRect sb_sh_wl_active_output_rect(const LinuxShell *s) {
+    if (!s) return (SbLinRect){ 0, 0, 0, 0 };
+    if (s->wl_active_output_name != 0u) {
+        return sb_sh_wl_output_rect_for(s, sb_sh_wl_find_output_by_name(s, s->wl_active_output_name));
+    }
+    const SbWlOutput *only = NULL;
+    uint32_t n = sb_sh_wl_output_count(s, &only);
+    if (n == 1u) return sb_sh_wl_output_rect_for(s, only);
+    if (n == 0u) {
+        for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
+            const SbWlBackdrop *b = &s->wl_backdrops[i];
+            if (b->configured && !b->has_output && b->cfg_w > 0u && b->cfg_h > 0u) {
+                return (SbLinRect){ 0.0, 0.0, (double)b->cfg_w, (double)b->cfg_h };
+            }
         }
     }
     return (SbLinRect){ 0, 0, 0, 0 };
 }
 
-static inline void sb_sh_wl_layer_set_place(
+#include "shell_linux_wayland_guide.h"
+
+// True only when a standalone wl_surface_commit on the panel surface is safe: after the
+// initial configure and first presented buffer, and never while a deferred resize is
+// waiting for the next swapchain present to commit size/viewport + buffer atomically.
+static inline bool sb_sh_wl_can_commit(const LinuxShell *s) {
+    return s && !s->closed && s->wl_surf && s->configured && s->wl_has_buffer && !s->wl_resize_deferred;
+}
+
+static inline void sb_sh_wl_initial_commit(LinuxShell *s) {
+    if (!s || !s->wl_surf) return;
+    wl_surface_commit(s->wl_surf);
+    s->wl_place_uncommitted = false;
+}
+
+static inline void sb_sh_wl_layer_dims(
+    const LinuxShell *s, int32_t *out_lw, int32_t *out_lh, double *out_eff_sc
+) {
+    uint32_t bs = 1u;
+    if (!s->wl_viewport) {
+        int sc_i = (int)roundf(s->base_scale > 0.0f ? s->base_scale : 1.0f);
+        if (sc_i > 1 && s->wl_surf && wl_surface_get_version(s->wl_surf) >= 3u) bs = (uint32_t)sc_i;
+    }
+    int32_t lw = 0, lh = 0;
+    sb_sh_wayland_surface_dims_ex(s->w_pt, s->h_pt, s->ui_scale, s->scale, bs,
+                                  s->wl_viewport != NULL, &lw, &lh, NULL, NULL);
+    double ui_sc = s->ui_scale > 0.0f ? (double)s->ui_scale : 1.0;
+    double eff_sc = s->wl_viewport
+        ? ui_sc
+        : ((s->scale > 0.0f) ? ((double)s->scale / (double)bs) : ui_sc);
+    if (out_lw) *out_lw = lw;
+    if (out_lh) *out_lh = lh;
+    if (out_eff_sc) *out_eff_sc = eff_sc;
+}
+
+static inline SbLinPoint sb_sh_wl_clamp_origin(
+    SbLinPoint pos, double w, double h, SbLinRect out_r, double eff_sc
+) {
+    SbLinPoint cl = sb_lin_clamp_drag_origin(pos, w, h, out_r, eff_sc);
+    if (cl.x < out_r.x) cl.x = out_r.x;
+    if (w <= out_r.w && cl.x + w > out_r.x + out_r.w) cl.x = out_r.x + out_r.w - w;
+    return cl;
+}
+
+// Stages anchor/margin on wl_layer_surf and commits when `commit` is true and
+// sb_sh_wl_can_commit(s) holds. Returns true iff wl_surface_commit was issued.
+static inline bool sb_sh_wl_layer_set_place(
     LinuxShell *s, bool has_custom, uint32_t anchor, int32_t top, int32_t left,
     uint32_t req_w, uint32_t req_h, SbLinRect out_r, bool commit
 ) {
-    if (!s || !s->wl_layer_surf) return;
+    if (!s || !s->wl_layer_surf) return false;
     SbLinLayerPlace *lp = &s->wl_layer_place;
+    bool initial = (lp->req_w == 0u && lp->req_h == 0u);
     bool changed = (lp->has_custom != has_custom) || (lp->anchor != anchor) ||
                    (lp->margin_top != top) || (lp->margin_left != left);
     lp->has_custom = has_custom;
@@ -87,98 +181,130 @@ static inline void sb_sh_wl_layer_set_place(
         lp->origin_x = pos.x;
         lp->origin_y = pos.y;
     }
-    if (!changed && commit) return;
-    lp->pending_cfg = true;
-    lp->verified = false;
-    sb_zwlr_layer_surface_v1_set_anchor(s->wl_layer_surf, anchor);
-    sb_zwlr_layer_surface_v1_set_margin(s->wl_layer_surf, top, 0, 0, left);
-    if (commit && s->wl_surf) {
-        wl_surface_commit(s->wl_surf);
-        if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+    if (changed || initial) {
+        lp->pending_cfg = true;
+        lp->verified = false;
+        sb_zwlr_layer_surface_v1_set_anchor(s->wl_layer_surf, anchor);
+        sb_zwlr_layer_surface_v1_set_margin(s->wl_layer_surf, top, 0, 0, left);
+        s->wl_place_uncommitted = true;
     }
+    if (commit && s->wl_place_uncommitted && sb_sh_wl_can_commit(s)) {
+        wl_surface_commit(s->wl_surf);
+        s->wl_place_uncommitted = false;
+        if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+        return true;
+    }
+    return false;
 }
 
 static inline void sb_sh_wl_layer_apply_saved_dims(LinuxShell *s, int32_t lw, int32_t lh, bool commit) {
     if (!s || !s->wl_layer_surf) return;
+    s->wl_place_ephemeral = false;
     sb_lin_store_ensure_loaded(&s->saved_placement, &s->placement_loaded, s->placement_path);
     SbLinRect out_r = sb_sh_wl_active_output_rect(s);
     uint32_t rw = lw > 0 ? (uint32_t)lw : s->w_pt;
     uint32_t rh = lh > 0 ? (uint32_t)lh : s->h_pt;
     if (s->saved_placement.valid && !sb_lin_rect_empty(out_r)) {
-        double ui_sc = s->ui_scale > 0.0f ? (double)s->ui_scale : 1.0;
+        double eff_sc = 1.0;
+        sb_sh_wl_layer_dims(s, NULL, NULL, &eff_sc);
         double w_pt = s->w_pt > 0u ? (double)s->w_pt : (double)rw;
         double h_pt = s->h_pt > 0u ? (double)s->h_pt : (double)rh;
         SbLinRect res = { 0 };
-        if (sb_lin_placement_resolve_saved(out_r, out_r, w_pt, h_pt, ui_sc, &s->saved_placement, &res)) {
+        if (sb_lin_placement_resolve_saved(out_r, out_r, w_pt, h_pt, eff_sc, &s->saved_placement, &res)) {
             uint32_t anchor = 0u;
             int32_t mt = 0, ml = 0;
             sb_lin_layer_anchor_for_rect(res, out_r, s->saved_placement.snap_x, &anchor, &mt, &ml);
-            sb_sh_wl_layer_set_place(s, true, anchor, mt, ml, rw, rh, out_r, commit);
+            (void)sb_sh_wl_layer_set_place(s, true, anchor, mt, ml, rw, rh, out_r, commit);
             return;
         }
     }
-    // Preserve the existing unanchored centered default until the first committed drag.
-    sb_sh_wl_layer_set_place(s, false, 0u, 0, 0, rw, rh, out_r, commit);
+    // Preserve the unanchored centered default until the first committed drag (or until
+    // wl_surface.enter identifies the hosting output on a multi-output setup).
+    (void)sb_sh_wl_layer_set_place(s, false, 0u, 0, 0, rw, rh, out_r, commit);
 }
 
 static inline void sb_sh_wl_layer_apply_saved(LinuxShell *s, bool commit) {
     if (!s || !s->wl_layer_surf) return;
-    uint32_t bs = 1u;
-    if (!s->wl_viewport) {
-        int sc_i = (int)roundf(s->base_scale > 0.0f ? s->base_scale : 1.0f);
-        if (sc_i > 1 && s->wl_surf && wl_surface_get_version(s->wl_surf) >= 3u) bs = (uint32_t)sc_i;
-    }
     int32_t lw = 0, lh = 0;
-    sb_sh_wayland_surface_dims_ex(s->w_pt, s->h_pt, s->ui_scale, s->scale, bs,
-                                  s->wl_viewport != NULL, &lw, &lh, NULL, NULL);
+    sb_sh_wl_layer_dims(s, &lw, &lh, NULL);
     sb_sh_wl_layer_apply_saved_dims(s, lw, lh, commit);
 }
 
-// ---- Wayland layer-shell dashed alignment-guide strips (LAYER_TOP, click-through) ----
-
-static inline void sb_sh_wl_guide_buf_destroy(SbWlGuideBuf *b) {
-    if (!b) return;
-    if (b->buf) { wl_buffer_destroy(b->buf); b->buf = NULL; }
-    if (b->data && b->data_bytes > 0u) munmap(b->data, b->data_bytes);
-    memset(b, 0, sizeof(*b));
-}
-
-static inline bool sb_sh_wl_guide_strip_has_proxies(const SbWlGuideStrip *g) {
-    if (!g) return false;
-    if (g->surf || g->layer || g->viewport) return true;
-    for (uint32_t i = 0u; i < SB_WL_GUIDE_BUFS; i++) {
-        if (g->bufs[i].buf) return true;
+// Restore an exact prior layer-shell placement (e.g. pre-drag snapshot on Escape or an
+// unsaved onboarding position), clamping only if the output/size changed so the drag
+// handle would no longer be reachable.
+static inline void sb_sh_wl_layer_restore_place(
+    LinuxShell *s, const SbLinLayerPlace *target, bool commit
+) {
+    if (!s || !s->wl_layer_surf || !target) return;
+    int32_t lw = 0, lh = 0;
+    double eff_sc = 1.0;
+    sb_sh_wl_layer_dims(s, &lw, &lh, &eff_sc);
+    uint32_t rw = lw > 0 ? (uint32_t)lw : s->w_pt;
+    uint32_t rh = lh > 0 ? (uint32_t)lh : s->h_pt;
+    SbLinRect out_r = sb_sh_wl_active_output_rect(s);
+    if (!target->has_custom || sb_lin_rect_empty(out_r)) {
+        (void)sb_sh_wl_layer_set_place(s, false, 0u, 0, 0, rw, rh, out_r, commit);
+        return;
     }
-    return false;
+    uint32_t anchor = target->anchor;
+    int32_t mt = target->margin_top;
+    int32_t ml = (anchor & SB_WLR_ANCHOR_LEFT) ? target->margin_left : 0;
+    SbLinPoint pos = sb_lin_layer_effective_origin(anchor, mt, ml, (double)rw, (double)rh, out_r);
+    SbLinPoint cl = sb_sh_wl_clamp_origin(pos, (double)rw, (double)rh, out_r, eff_sc);
+    mt = (int32_t)lround(fmax(0.0, cl.y - out_r.y));
+    if (anchor & SB_WLR_ANCHOR_LEFT) ml = (int32_t)lround(fmax(0.0, cl.x - out_r.x));
+    (void)sb_sh_wl_layer_set_place(s, true, anchor, mt, ml, rw, rh, out_r, commit);
 }
 
-static inline void sb_sh_wl_guide_strip_destroy(SbWlGuideStrip *g) {
-    if (!g) return;
-    // Destroy viewport, role object, and surface strictly before their wl_buffers so no
-    // buffer is destroyed while attached to a live surface. Each slot owns a dedicated
-    // memfd whose fd is already closed and never reused or mutated after teardown, so
-    // destroying the proxy (which suppresses in-flight wl_buffer.release events in
-    // libwayland) and unmapping is safe even when release is still pending.
-    if (g->viewport) { sb_wp_viewport_destroy(g->viewport); g->viewport = NULL; }
-    if (g->layer) { sb_zwlr_layer_surface_v1_destroy(g->layer); g->layer = NULL; }
-    if (g->surf) { wl_surface_destroy(g->surf); g->surf = NULL; }
-    for (uint32_t i = 0u; i < SB_WL_GUIDE_BUFS; i++) {
-        sb_sh_wl_guide_buf_destroy(&g->bufs[i]);
+static inline void sb_sh_wl_layer_reapply_or_clamp_dims(LinuxShell *s, int32_t lw, int32_t lh, bool commit) {
+    if (!s || !s->wl_layer_surf) return;
+    sb_lin_store_ensure_loaded(&s->saved_placement, &s->placement_loaded, s->placement_path);
+    if ((s->wl_place_ephemeral || !s->saved_placement.valid) && s->wl_layer_place.has_custom) {
+        SbLinLayerPlace cur = s->wl_layer_place;
+        sb_sh_wl_layer_restore_place(s, &cur, commit);
+        return;
     }
-    memset(g, 0, sizeof(*g));
+    sb_sh_wl_layer_apply_saved_dims(s, lw, lh, commit);
 }
 
-static inline void sb_sh_wl_guide_strip_destroy_flush(LinuxShell *s, SbWlGuideStrip *g) {
-    bool had = sb_sh_wl_guide_strip_has_proxies(g);
-    sb_sh_wl_guide_strip_destroy(g);
-    if (had && s && s->wl_dpy) wl_display_flush(s->wl_dpy);
+static inline void sb_sh_wl_layer_reapply_or_clamp(LinuxShell *s, bool commit) {
+    if (!s || !s->wl_layer_surf) return;
+    int32_t lw = 0, lh = 0;
+    sb_sh_wl_layer_dims(s, &lw, &lh, NULL);
+    sb_sh_wl_layer_reapply_or_clamp_dims(s, lw, lh, commit);
 }
+
+// ---- Wayland layer-shell drag state, sync pacing, and relative-pointer tracking ----
 
 static inline void sb_sh_wl_drag_sync_clear(LinuxShell *s) {
     if (!s) return;
     if (s->wl_drag_sync) { wl_callback_destroy(s->wl_drag_sync); s->wl_drag_sync = NULL; }
+    if (s->wl_rel_sync) { wl_callback_destroy(s->wl_rel_sync); s->wl_rel_sync = NULL; }
+    if (s->wl_rel_ptr) { sb_zwp_relative_pointer_v1_destroy(s->wl_rel_ptr); s->wl_rel_ptr = NULL; }
     s->wl_drag_has_queued = false;
+    s->wl_drag_rel_ready = false;
+    s->wl_drag_use_rel = false;
 }
+
+static inline void sb_sh_wl_drag_teardown(LinuxShell *s) {
+    if (!s) return;
+    s->drag_active = false;
+    sb_sh_wl_drag_sync_clear(s);
+    sb_sh_wl_guides_destroy(s);
+}
+
+static inline void sb_sh_wl_drag_cancel_restore(LinuxShell *s, bool commit) {
+    if (!s) return;
+    bool was_active = s->drag_active;
+    SbLinLayerPlace start = s->wl_drag_start_place;
+    sb_sh_wl_drag_teardown(s);
+    if (was_active && s->wl_layer_surf && s->wl_surf && s->visible) {
+        sb_sh_wl_layer_restore_place(s, &start, commit);
+    }
+}
+
+static inline void sb_sh_wl_drag_flush_queued(LinuxShell *s);
 
 static inline void sb_sh_wl_drag_sync_done(void *d, struct wl_callback *cb, uint32_t serial) {
     (void)serial;
@@ -186,341 +312,344 @@ static inline void sb_sh_wl_drag_sync_done(void *d, struct wl_callback *cb, uint
     if (!s || s->wl_drag_sync != cb) return;
     wl_callback_destroy(cb);
     s->wl_drag_sync = NULL;
-    s->wl_drag_ack_x = s->wl_layer_place.origin_x;
-    s->wl_drag_ack_y = s->wl_layer_place.origin_y;
+    // Flush immediately so a sync.done dispatched inside prepare_read or drain_nonblock
+    // never leaves queued motion stalled across poll().
+    sb_sh_wl_drag_flush_queued(s);
 }
 
 static const struct wl_callback_listener sb_sh_wl_drag_sync_l = {
     .done = sb_sh_wl_drag_sync_done,
 };
 
+// Arms (or re-arms) the commit-pacing sync callback without disturbing wl_rel_ptr or
+// any queued drag motion.
 static inline void sb_sh_wl_drag_arm_sync(LinuxShell *s) {
-    if (!s) return;
-    sb_sh_wl_drag_sync_clear(s);
-    if (!s->wl_dpy) {
-        s->wl_drag_ack_x = s->wl_layer_place.origin_x;
-        s->wl_drag_ack_y = s->wl_layer_place.origin_y;
+    if (!s || !s->wl_dpy) return;
+    if (s->wl_drag_sync) { wl_callback_destroy(s->wl_drag_sync); s->wl_drag_sync = NULL; }
+    s->wl_drag_sync = wl_display_sync(s->wl_dpy);
+    if (!s->wl_drag_sync) return;
+    if (wl_callback_add_listener(s->wl_drag_sync, &sb_sh_wl_drag_sync_l, s) != 0) {
+        wl_callback_destroy(s->wl_drag_sync);
+        s->wl_drag_sync = NULL;
         return;
     }
-    s->wl_drag_sync = wl_display_sync(s->wl_dpy);
-    if (s->wl_drag_sync) {
-        wl_callback_add_listener(s->wl_drag_sync, &sb_sh_wl_drag_sync_l, s);
-        wl_display_flush(s->wl_dpy);
-    } else {
-        s->wl_drag_ack_x = s->wl_layer_place.origin_x;
-        s->wl_drag_ack_y = s->wl_layer_place.origin_y;
+    wl_display_flush(s->wl_dpy);
+}
+
+static inline void sb_sh_wl_drag_apply_mouse(
+    LinuxShell *s, SbLinPoint mouse, bool live_move, bool update_guides, bool arm_sync
+) {
+    if (!s || s->closed || !s->drag_active || !s->wl_layer_surf || !s->wl_surf) return;
+    SbLinRect out_r = sb_sh_wl_active_output_rect(s);
+    if (sb_lin_rect_empty(out_r)) {
+        sb_sh_wl_drag_cancel_restore(s, true);
+        return;
+    }
+    int32_t lw = 0, lh = 0;
+    double eff_sc = 1.0;
+    sb_sh_wl_layer_dims(s, &lw, &lh, &eff_sc);
+    if (lw <= 0 || lh <= 0) return;
+
+    if (live_move && arm_sync && (s->wl_drag_sync != NULL || !sb_sh_wl_can_commit(s))) {
+        s->wl_drag_has_queued = true;
+        s->wl_drag_queued_x = mouse.x;
+        s->wl_drag_queued_y = mouse.y;
+        return;
+    }
+    if (live_move) s->wl_drag_has_queued = false;
+
+    SbLinDragSnapResult res = sb_lin_drag_step(&s->drag_snap, mouse, (double)lw, (double)lh, out_r, out_r);
+    if (!res.moved) return;
+    SbLinPoint origin = sb_sh_wl_clamp_origin(res.origin, (double)lw, (double)lh, out_r, eff_sc);
+    if (res.show_x && fabs(origin.x - res.origin.x) > 0.5) { res.show_x = false; s->drag_snap.snapped_x = false; }
+    if (res.show_y && fabs(origin.y - res.origin.y) > 0.5) { res.show_y = false; s->drag_snap.snapped_y = SB_LIN_SNAP_Y_NONE; }
+    SbLinRect next_f = { origin.x, origin.y, (double)lw, (double)lh };
+    s->drag_cur_frame = next_f;
+
+    if (live_move) {
+        uint32_t anchor = 0u;
+        int32_t mt = 0, ml = 0;
+        sb_lin_layer_anchor_for_rect(next_f, out_r, res.show_x, &anchor, &mt, &ml);
+        bool committed = sb_sh_wl_layer_set_place(s, true, anchor, mt, ml, (uint32_t)lw, (uint32_t)lh, out_r, true);
+        if (committed && arm_sync && s->drag_active) sb_sh_wl_drag_arm_sync(s);
+    }
+    if (update_guides && s->drag_active) {
+        sb_sh_wl_guides_update(s, out_r, next_f, &res);
     }
 }
 
-static inline void sb_sh_wl_guides_destroy(LinuxShell *s) {
-    if (!s) return;
-    bool had = sb_sh_wl_guide_strip_has_proxies(&s->wl_guide_x) ||
-               sb_sh_wl_guide_strip_has_proxies(&s->wl_guide_y);
-    sb_sh_wl_guide_strip_destroy(&s->wl_guide_x);
-    sb_sh_wl_guide_strip_destroy(&s->wl_guide_y);
-    if (had && s->wl_dpy) wl_display_flush(s->wl_dpy);
+static inline void sb_sh_wl_drag_flush_queued(LinuxShell *s) {
+    if (!s || s->kind != GUI2_LINUX_SURFACE_WAYLAND) return;
+    if (s->closed || !s->drag_active || !s->wl_drag_has_queued) return;
+    if (s->wl_drag_sync || !sb_sh_wl_can_commit(s)) return;
+    SbLinPoint q = { s->wl_drag_queued_x, s->wl_drag_queued_y };
+    s->wl_drag_has_queued = false;
+    sb_sh_wl_drag_apply_mouse(s, q, true, true, true);
 }
 
-typedef enum {
-    SB_WL_GUIDE_BUF_OK = 0,
-    SB_WL_GUIDE_BUF_BUSY,
-    SB_WL_GUIDE_BUF_ERR,
-} SbWlGuideBufStatus;
-
-static inline bool sb_sh_wl_guide_flush(LinuxShell *s, SbWlGuideStrip *g);
-
-static inline void sb_sh_wl_guide_buf_release(void *d, struct wl_buffer *buf) {
+static inline void sb_sh_wl_rel_sync_done(void *d, struct wl_callback *cb, uint32_t serial) {
+    (void)serial;
     LinuxShell *s = (LinuxShell *)d;
-    if (!s || !buf) return;
-    SbWlGuideStrip *strips[2] = { &s->wl_guide_x, &s->wl_guide_y };
-    for (uint32_t si = 0u; si < 2u; si++) {
-        SbWlGuideStrip *g = strips[si];
-        for (uint32_t i = 0u; i < SB_WL_GUIDE_BUFS; i++) {
-            SbWlGuideBuf *b = &g->bufs[i];
-            if (b->buf != buf) continue;
-            b->busy = false;
-            if (g->pending) {
-                (void)sb_sh_wl_guide_flush(s, g);
-            }
-            if (b->buf && !b->busy && (b->px_w != g->px_w || b->px_h != g->px_h)) {
-                sb_sh_wl_guide_buf_destroy(b);
-                if (s->wl_dpy) wl_display_flush(s->wl_dpy);
-            }
-            return;
-        }
-    }
+    if (!s || s->wl_rel_sync != cb) return;
+    wl_callback_destroy(cb);
+    s->wl_rel_sync = NULL;
+    s->wl_drag_rel_ready = true;
 }
 
-static const struct wl_buffer_listener sb_sh_wl_guide_buf_l = {
-    .release = sb_sh_wl_guide_buf_release,
+static const struct wl_callback_listener sb_sh_wl_rel_sync_l = {
+    .done = sb_sh_wl_rel_sync_done,
 };
 
-// Bounded double-buffered acquisition: never mutates or destroys a busy slot, and never
-// allocates past SB_WL_GUIDE_BUFS. Prefers an idle matching slot, then replaces an idle
-// stale-sized slot, then lazily allocates an empty slot.
-static inline SbWlGuideBufStatus sb_sh_wl_guide_acquire_buf(
-    LinuxShell *s, SbWlGuideStrip *g, int32_t px_w, int32_t px_h, SbWlGuideBuf **out
+static inline void sb_sh_wl_rel_motion(
+    void *d, struct sb_zwp_relative_pointer_v1 *rp,
+    uint32_t utime_hi, uint32_t utime_lo,
+    wl_fixed_t dx, wl_fixed_t dy, wl_fixed_t dx_unaccel, wl_fixed_t dy_unaccel
 ) {
-    *out = NULL;
-    if (!s || !s->wl_shm || !g || px_w <= 0 || px_h <= 0) return SB_WL_GUIDE_BUF_ERR;
-    if ((size_t)px_w > ((size_t)INT32_MAX / 4u) / (size_t)px_h) return SB_WL_GUIDE_BUF_ERR;
-    SbWlGuideBuf *stale = NULL;
-    SbWlGuideBuf *empty = NULL;
-    for (uint32_t i = 0u; i < SB_WL_GUIDE_BUFS; i++) {
-        SbWlGuideBuf *b = &g->bufs[i];
-        if (b->busy) continue;
-        if (b->buf && b->data && b->px_w == px_w && b->px_h == px_h) {
-            *out = b;
-            return SB_WL_GUIDE_BUF_OK;
-        }
-        if (b->buf) {
-            if (!stale) stale = b;
-        } else if (!empty) {
-            empty = b;
-        }
-    }
-    SbWlGuideBuf *slot = stale ? stale : empty;
-    if (!slot) return SB_WL_GUIDE_BUF_BUSY;
-
-    sb_sh_wl_guide_buf_destroy(slot);
-    size_t bytes = (size_t)px_w * (size_t)px_h * 4u;
-    int fd = memfd_create("switchblade-guide", MFD_CLOEXEC);
-    if (fd < 0) return SB_WL_GUIDE_BUF_ERR;
-    if (ftruncate(fd, (off_t)bytes) != 0) { close(fd); return SB_WL_GUIDE_BUF_ERR; }
-    void *mem = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (mem == MAP_FAILED) { close(fd); return SB_WL_GUIDE_BUF_ERR; }
-    struct wl_shm_pool *pool = wl_shm_create_pool(s->wl_shm, fd, (int32_t)bytes);
-    close(fd);
-    if (!pool) { munmap(mem, bytes); return SB_WL_GUIDE_BUF_ERR; }
-    struct wl_buffer *buf = wl_shm_pool_create_buffer(
-        pool, 0, px_w, px_h, px_w * 4, WL_SHM_FORMAT_ARGB8888);
-    wl_shm_pool_destroy(pool);
-    if (!buf) { munmap(mem, bytes); return SB_WL_GUIDE_BUF_ERR; }
-    if (wl_buffer_add_listener(buf, &sb_sh_wl_guide_buf_l, s) != 0) {
-        wl_buffer_destroy(buf);
-        munmap(mem, bytes);
-        return SB_WL_GUIDE_BUF_ERR;
-    }
-    slot->buf = buf;
-    slot->data = (uint32_t *)mem;
-    slot->data_bytes = bytes;
-    slot->px_w = px_w;
-    slot->px_h = px_h;
-    slot->busy = false;
-    *out = slot;
-    return SB_WL_GUIDE_BUF_OK;
+    (void)utime_hi; (void)utime_lo; (void)dx_unaccel; (void)dy_unaccel;
+    LinuxShell *s = (LinuxShell *)d;
+    if (!s || s->wl_rel_ptr != rp || s->closed || !s->drag_active) return;
+    if (!s->wl_layer_surf || !s->wl_surf || s->wl_ptr_surf != s->wl_surf) return;
+    SbLinRect out_r = sb_sh_wl_active_output_rect(s);
+    if (sb_lin_rect_empty(out_r)) { sb_sh_wl_drag_cancel_restore(s, true); return; }
+    double ddx = wl_fixed_to_double(dx), ddy = wl_fixed_to_double(dy);
+    if (!isfinite(ddx) || !isfinite(ddy)) return;
+    s->wl_drag_rel_ready = true;
+    s->wl_drag_use_rel = true;
+    // Clamp accumulated pointer to the hosting output so pushing against an edge does not wind up.
+    s->wl_drag_rel_x = fmin(fmax(s->wl_drag_rel_x + ddx, out_r.x), out_r.x + out_r.w);
+    s->wl_drag_rel_y = fmin(fmax(s->wl_drag_rel_y + ddy, out_r.y), out_r.y + out_r.h);
+    sb_sh_wl_drag_apply_mouse(s, (SbLinPoint){ s->wl_drag_rel_x, s->wl_drag_rel_y }, true, true, true);
 }
 
-static inline bool sb_sh_wl_guide_pixels_dirty(const SbWlGuideStrip *g) {
-    return !g->has_committed_buf ||
-           g->drawn_px_w != g->px_w || g->drawn_px_h != g->px_h ||
-           fabs(g->drawn_scale - g->scale) > 0.001 ||
-           fabs(g->drawn_band_lo - g->band_lo) > 0.5 ||
-           fabs(g->drawn_band_hi - g->band_hi) > 0.5;
+static const struct sb_zwp_relative_pointer_v1_listener sb_sh_wl_rel_ptr_l = {
+    .relative_motion = sb_sh_wl_rel_motion,
+};
+
+static inline void sb_sh_wl_drag_motion(LinuxShell *s, double surf_x, double surf_y) {
+    if (!s || s->closed || !s->drag_active || !s->wl_layer_surf || !s->wl_surf) return;
+    // Once relative_motion drives the drag, ignore surface-local wl_pointer.motion so
+    // delayed or animated compositor placement cannot create a feedback loop.
+    if (s->wl_drag_use_rel) return;
+    if (!isfinite(surf_x) || !isfinite(surf_y)) return;
+    // While !wl_drag_use_rel, wl_surf remains pinned at start_frame.
+    SbLinPoint mouse = { s->drag_snap.start_frame.x + surf_x, s->drag_snap.start_frame.y + surf_y };
+    if (!s->wl_drag_rel_ready) {
+        s->wl_drag_rel_x = mouse.x;
+        s->wl_drag_rel_y = mouse.y;
+    }
+    sb_sh_wl_drag_apply_mouse(s, mouse, false, true, false);
 }
 
-static inline bool sb_sh_wl_guide_flush(LinuxShell *s, SbWlGuideStrip *g) {
-    if (!s || s->headless || !g || !g->pending || !g->configured || !g->surf || !g->layer) return false;
-    if (g->px_w <= 0 || g->px_h <= 0 || g->log_w <= 0 || g->log_h <= 0) return false;
-
-    bool size_changed = (g->sent_log_w != g->log_w || g->sent_log_h != g->log_h);
-    bool margin_changed = (g->sent_margin_top != g->margin_top || g->sent_margin_left != g->margin_left);
-    bool pixels_changed = sb_sh_wl_guide_pixels_dirty(g);
-
-    if (!pixels_changed && !size_changed) {
-        g->pending = false;
-        if (!margin_changed) return false;
-        sb_zwlr_layer_surface_v1_set_margin(g->layer, g->margin_top, 0, 0, g->margin_left);
-        g->sent_margin_top = g->margin_top;
-        g->sent_margin_left = g->margin_left;
-        wl_surface_commit(g->surf);
-        if (s->wl_dpy) wl_display_flush(s->wl_dpy);
-        return true;
-    }
-
-    SbWlGuideBuf *slot = NULL;
-    SbWlGuideBufStatus st = sb_sh_wl_guide_acquire_buf(s, g, g->px_w, g->px_h, &slot);
-    if (st == SB_WL_GUIDE_BUF_BUSY) return false; // keep g->pending until wl_buffer.release
-    if (st != SB_WL_GUIDE_BUF_OK || !slot) {
-        sb_sh_wl_guide_strip_destroy_flush(s, g);
+static inline bool sb_sh_wl_drag_start_layer(LinuxShell *s) {
+    if (!s || !s->wl_layer_surf || !s->configured || !s->wl_has_buffer || s->wl_place_uncommitted) {
         return false;
     }
+    SbLinRect out_r = sb_sh_wl_active_output_rect(s);
+    if (sb_lin_rect_empty(out_r)) return false;
+    int32_t lw = 0, lh = 0;
+    sb_sh_wl_layer_dims(s, &lw, &lh, NULL);
+    if (lw <= 0 || lh <= 0) return false;
 
-    int32_t span_px = g->vertical ? g->px_h : g->px_w;
-    int32_t thick_px = g->vertical ? g->px_w : g->px_h;
-    sb_lin_guide_render_strip_argb32(slot->data, span_px, thick_px, g->vertical,
-                                     g->scale, g->band_lo, g->band_hi);
+    sb_sh_wl_drag_sync_clear(s);
+    SbLinPoint orig = sb_lin_layer_effective_origin(
+        s->wl_layer_place.anchor, s->wl_layer_place.margin_top, s->wl_layer_place.margin_left,
+        (double)lw, (double)lh, out_r);
+    SbLinRect start_f = { orig.x, orig.y, (double)lw, (double)lh };
+    SbLinPoint start_m = { orig.x + s->wl_press_x, orig.y + s->wl_press_y };
+    SbLinPoint cur_m = { orig.x + s->ptr_x, orig.y + s->ptr_y };
 
-    if (size_changed) {
-        sb_zwlr_layer_surface_v1_set_size(g->layer, (uint32_t)g->log_w, (uint32_t)g->log_h);
-        g->sent_log_w = g->log_w;
-        g->sent_log_h = g->log_h;
+    s->wl_layer_place.origin_x = orig.x;
+    s->wl_layer_place.origin_y = orig.y;
+    s->wl_drag_start_place = s->wl_layer_place;
+    s->drag_snap = sb_lin_drag_begin(start_f, start_m);
+    s->drag_cur_frame = start_f;
+    s->drag_nscreens = 1u;
+    s->drag_screens[0] = out_r;
+    s->drag_works[0] = out_r;
+    s->wl_drag_rel_x = cur_m.x;
+    s->wl_drag_rel_y = cur_m.y;
+    s->drag_active = true;
+
+    if (s->wl_rel_ptr_mgr && s->wl_ptr) {
+        s->wl_rel_ptr = sb_zwp_relative_pointer_manager_v1_get_relative_pointer(s->wl_rel_ptr_mgr, s->wl_ptr);
+        if (s->wl_rel_ptr) {
+            if (sb_zwp_relative_pointer_v1_add_listener(s->wl_rel_ptr, &sb_sh_wl_rel_ptr_l, s) != 0) {
+                sb_zwp_relative_pointer_v1_destroy(s->wl_rel_ptr);
+                s->wl_rel_ptr = NULL;
+            } else if (s->wl_dpy) {
+                // Barrier so wl_pointer.motion already on the wire before get_relative_pointer
+                // updates wl_drag_rel_{x,y}, while post-barrier motion is not double-counted.
+                s->wl_rel_sync = wl_display_sync(s->wl_dpy);
+                if (!s->wl_rel_sync ||
+                    wl_callback_add_listener(s->wl_rel_sync, &sb_sh_wl_rel_sync_l, s) != 0) {
+                    if (s->wl_rel_sync) { wl_callback_destroy(s->wl_rel_sync); s->wl_rel_sync = NULL; }
+                    s->wl_drag_rel_ready = true;
+                }
+                wl_display_flush(s->wl_dpy);
+            } else {
+                s->wl_drag_rel_ready = true;
+            }
+        }
     }
-    if (margin_changed) {
-        sb_zwlr_layer_surface_v1_set_margin(g->layer, g->margin_top, 0, 0, g->margin_left);
-        g->sent_margin_top = g->margin_top;
-        g->sent_margin_left = g->margin_left;
-    }
-    if (g->viewport) sb_wp_viewport_set_destination(g->viewport, g->log_w, g->log_h);
 
-    // Mark busy and clear pending before commit/flush so a synchronous release is not lost.
-    slot->busy = true;
-    g->has_committed_buf = true;
-    g->pending = false;
-    g->drawn_px_w = g->px_w;
-    g->drawn_px_h = g->px_h;
-    g->drawn_scale = g->scale;
-    g->drawn_band_lo = g->band_lo;
-    g->drawn_band_hi = g->band_hi;
-
-    wl_surface_attach(g->surf, slot->buf, 0, 0);
-    if (wl_surface_get_version(g->surf) >= 4u) {
-        wl_surface_damage_buffer(g->surf, 0, 0, g->px_w, g->px_h);
-    } else {
-        wl_surface_damage(g->surf, 0, 0, g->log_w, g->log_h);
+    // Apply any pointer motion delivered between BTN_LEFT press and Blood calling start_drag.
+    // Keep wl_surf stationary until relative_motion (or release) so in-flight wl_pointer.motion
+    // stays in start_frame's coordinate frame.
+    if (s->drag_active && (s->ptr_x != s->wl_press_x || s->ptr_y != s->wl_press_y)) {
+        sb_sh_wl_drag_apply_mouse(s, cur_m, false, true, false);
     }
-    wl_surface_commit(g->surf);
+    return s->drag_active;
+}
+
+// Finishes a layer-shell drag on button release. Returns true iff the drag completed with
+// movement (not cancelled during flush/commit) and populates the placement to persist.
+static inline bool sb_sh_wl_drag_finish_layer(
+    LinuxShell *s, SbLinRect *out_frame, SbLinRect *out_work, bool *out_snap_x, uint8_t *out_snap_y
+) {
+    if (!s || !s->drag_active) return false;
+    if (s->closed || !s->visible || !s->wl_layer_surf || !s->wl_surf) {
+        sb_sh_wl_drag_teardown(s);
+        return false;
+    }
+    SbLinRect out_r = sb_sh_wl_active_output_rect(s);
+    if (sb_lin_rect_empty(out_r)) {
+        sb_sh_wl_drag_cancel_restore(s, true);
+        return false;
+    }
+    if (s->wl_drag_has_queued) {
+        SbLinPoint q = { s->wl_drag_queued_x, s->wl_drag_queued_y };
+        s->wl_drag_has_queued = false;
+        sb_sh_wl_drag_apply_mouse(s, q, true, false, false);
+        if (!s->drag_active || s->closed || !s->visible || !s->wl_layer_surf || !s->wl_surf) {
+            sb_sh_wl_drag_teardown(s);
+            return false;
+        }
+        out_r = sb_sh_wl_active_output_rect(s);
+        if (sb_lin_rect_empty(out_r)) {
+            sb_sh_wl_drag_cancel_restore(s, true);
+            return false;
+        }
+    } else if (!s->wl_drag_use_rel && s->drag_snap.moved) {
+        // Stable-surface fallback: apply the deferred final placement once on release.
+        int32_t lw = 0, lh = 0;
+        double eff_sc = 1.0;
+        sb_sh_wl_layer_dims(s, &lw, &lh, &eff_sc);
+        if (lw > 0 && lh > 0) {
+            SbLinPoint origin = sb_sh_wl_clamp_origin(
+                (SbLinPoint){ s->drag_cur_frame.x, s->drag_cur_frame.y },
+                (double)lw, (double)lh, out_r, eff_sc);
+            if (s->drag_snap.snapped_x && fabs(origin.x - s->drag_cur_frame.x) > 0.5) {
+                s->drag_snap.snapped_x = false;
+            }
+            if (s->drag_snap.snapped_y != SB_LIN_SNAP_Y_NONE && fabs(origin.y - s->drag_cur_frame.y) > 0.5) {
+                s->drag_snap.snapped_y = SB_LIN_SNAP_Y_NONE;
+            }
+            s->drag_cur_frame = (SbLinRect){ origin.x, origin.y, (double)lw, (double)lh };
+            uint32_t anchor = 0u;
+            int32_t mt = 0, ml = 0;
+            sb_lin_layer_anchor_for_rect(s->drag_cur_frame, out_r, s->drag_snap.snapped_x, &anchor, &mt, &ml);
+            (void)sb_sh_wl_layer_set_place(s, true, anchor, mt, ml, (uint32_t)lw, (uint32_t)lh, out_r, true);
+            if (!s->drag_active || s->closed || !s->visible || !s->wl_layer_surf || !s->wl_surf) {
+                sb_sh_wl_drag_teardown(s);
+                return false;
+            }
+        }
+    }
+    bool moved = s->drag_snap.moved;
+    if (moved) {
+        *out_frame = s->drag_cur_frame;
+        *out_work = out_r;
+        *out_snap_x = s->drag_snap.snapped_x;
+        *out_snap_y = (uint8_t)s->drag_snap.snapped_y;
+        s->wl_place_ephemeral = !sb_lin_drag_should_persist(s->window_level);
+    }
+    sb_sh_wl_drag_teardown(s);
+    return moved;
+}
+
+static inline void sb_sh_wl_on_present(LinuxShell *s) {
+    if (!s) return;
+    if (s->visible && s->wl_surf && s->configured) {
+        bool had_uncommitted = s->wl_place_uncommitted;
+        s->wl_has_buffer = true;
+        s->wl_resize_deferred = false;
+        s->wl_place_uncommitted = false;
+        if (s->drag_active && had_uncommitted && s->wl_drag_use_rel && !s->wl_drag_sync) {
+            sb_sh_wl_drag_arm_sync(s);
+        }
+        sb_sh_wl_drag_flush_queued(s);
+    }
     if (s->wl_dpy) wl_display_flush(s->wl_dpy);
-    return true;
 }
 
-static inline void sb_sh_wl_guide_cfg(
-    void *d, struct sb_zwlr_layer_surface_v1 *ls, uint32_t serial, uint32_t w, uint32_t h
+static inline void sb_sh_wl_on_output_changed(LinuxShell *s, bool commit) {
+    if (!s) return;
+    bool was_dragging = s->drag_active;
+    if (was_dragging) {
+        // Stage the pre-drag placement without committing so reapply_or_clamp resolves
+        // saved placement (or clamps an ephemeral/default pre-drag position) in one commit.
+        sb_sh_wl_drag_cancel_restore(s, false);
+    }
+    if (s->wl_layer_surf && (was_dragging || s->saved_placement.valid || s->wl_layer_place.has_custom)) {
+        sb_sh_wl_layer_reapply_or_clamp(s, commit);
+    }
+}
+
+static inline void sb_sh_wl_on_layer_cfg(
+    LinuxShell *s, struct sb_zwlr_layer_surface_v1 *ls, uint32_t serial, uint32_t w, uint32_t h
 ) {
-    (void)w; (void)h;
-    LinuxShell *s = (LinuxShell *)d;
     sb_zwlr_layer_surface_v1_ack_configure(ls, serial);
-    if (!s) return;
-    SbWlGuideStrip *g = (s->wl_guide_x.layer == ls) ? &s->wl_guide_x
-                      : (s->wl_guide_y.layer == ls) ? &s->wl_guide_y : NULL;
-    if (!g || !g->surf) return;
-    g->configured = true;
-    if (!g->pending) {
-        if (g->has_committed_buf) {
-            // Commit ack_configure without re-attaching or mutating an in-flight buffer.
-            wl_surface_commit(g->surf);
-            if (s->wl_dpy) wl_display_flush(s->wl_dpy);
+    if (!s || ls != s->wl_layer_surf) return;
+    s->configured = true;
+    bool was_uncommitted = s->wl_place_uncommitted;
+    double prev_ox = s->wl_layer_place.origin_x;
+    double prev_oy = s->wl_layer_place.origin_y;
+    SbLinRect out_r = sb_sh_wl_active_output_rect(s);
+    double eff_sc = 1.0;
+    sb_sh_wl_layer_dims(s, NULL, NULL, &eff_sc);
+    bool reclamped = sb_lin_layer_verify_configure(&s->wl_layer_place, serial, w, h, out_r, eff_sc);
+    if (sb_lin_rect_empty(out_r) && s->wl_layer_place.has_custom) {
+        s->wl_layer_place.pending_cfg = true;
+        s->wl_layer_place.verified = false;
+    }
+    if (reclamped) {
+        sb_zwlr_layer_surface_v1_set_anchor(s->wl_layer_surf, s->wl_layer_place.anchor);
+        sb_zwlr_layer_surface_v1_set_margin(
+            s->wl_layer_surf, s->wl_layer_place.margin_top, 0, 0, s->wl_layer_place.margin_left);
+        s->wl_place_uncommitted = true;
+    } else if (was_uncommitted) {
+        // This configure predates a staged, not-yet-committed anchor/margin update.
+        s->wl_layer_place.pending_cfg = true;
+        s->wl_layer_place.verified = false;
+    }
+    // Commit ack_configure (and any reclamped margins) only once a buffer is attached and
+    // no deferred resize is pending; otherwise the next swapchain present commits them.
+    bool committed = false;
+    if (sb_sh_wl_can_commit(s)) {
+        wl_surface_commit(s->wl_surf);
+        s->wl_place_uncommitted = false;
+        committed = true;
+    }
+    if (reclamped && s->drag_active) {
+        if (!s->wl_drag_use_rel) {
+            // Reclamping moves the surface underneath a stable-surface drag; abort without
+            // reverting the reclamped margins or saving.
+            sb_sh_wl_drag_teardown(s);
+        } else {
+            if (fabs(s->wl_layer_place.origin_x - prev_ox) > 0.5) {
+                s->drag_snap.snapped_x = false;
+                sb_sh_wl_guide_strip_destroy_flush(s, &s->wl_guide_x);
+            }
+            if (fabs(s->wl_layer_place.origin_y - prev_oy) > 0.5) {
+                s->drag_snap.snapped_y = SB_LIN_SNAP_Y_NONE;
+                sb_sh_wl_guide_strip_destroy_flush(s, &s->wl_guide_y);
+            }
+            s->drag_cur_frame.x = s->wl_layer_place.origin_x;
+            s->drag_cur_frame.y = s->wl_layer_place.origin_y;
+            if (committed) sb_sh_wl_drag_arm_sync(s);
         }
-        return;
     }
-    if (!sb_sh_wl_guide_flush(s, g) && g->surf && g->has_committed_buf) {
-        // All buffers are busy; still commit ack_configure on the existing frame.
-        wl_surface_commit(g->surf);
-        if (s->wl_dpy) wl_display_flush(s->wl_dpy);
-    }
-}
-
-static inline void sb_sh_wl_guide_closed(void *d, struct sb_zwlr_layer_surface_v1 *ls) {
-    LinuxShell *s = (LinuxShell *)d;
-    if (!s) return;
-    if (s->wl_guide_x.layer == ls) sb_sh_wl_guide_strip_destroy_flush(s, &s->wl_guide_x);
-    else if (s->wl_guide_y.layer == ls) sb_sh_wl_guide_strip_destroy_flush(s, &s->wl_guide_y);
-}
-
-static const struct sb_zwlr_layer_surface_v1_listener sb_sh_wl_guide_l = {
-    .configure = sb_sh_wl_guide_cfg,
-    .closed    = sb_sh_wl_guide_closed,
-};
-
-static inline void sb_sh_wl_guide_strip_update(
-    LinuxShell *s, SbWlGuideStrip *g, bool show, bool vertical,
-    int32_t margin_top, int32_t margin_left, int32_t span_pt,
-    double scale, double band_lo_pt, double band_hi_pt
-) {
-    if (!show || !s->wl_comp || !s->wl_layer_shell || !s->wl_shm || span_pt <= 0) {
-        sb_sh_wl_guide_strip_destroy_flush(s, g);
-        return;
-    }
-    double sc = (s->wl_viewporter && scale >= 1.0) ? fmin(scale, 4.0) : 1.0;
-    int32_t thick_px = sb_lin_guide_strip_thickness_px(sc);
-    int32_t thick_pt = (int32_t)fmax(1.0, ceil((double)thick_px / sc));
-    int32_t span_px = (int32_t)lround((double)span_pt * sc);
-    if (span_px <= 0 || span_px > SB_WL_GUIDE_MAX_SPAN_PX) {
-        sb_sh_wl_guide_strip_destroy_flush(s, g);
-        return;
-    }
-    int32_t log_w = vertical ? thick_pt : span_pt;
-    int32_t log_h = vertical ? span_pt : thick_pt;
-    int32_t px_w = vertical ? thick_px : span_px;
-    int32_t px_h = vertical ? span_px : thick_px;
-    if (vertical) margin_left -= thick_pt / 2;
-    else margin_top -= thick_pt / 2;
-    if (margin_left < 0) margin_left = 0;
-    if (margin_top < 0) margin_top = 0;
-
-    if (!g->surf) {
-        g->surf = wl_compositor_create_surface(s->wl_comp);
-        if (!g->surf) return;
-        // Empty input region so the guide never intercepts pointer or touch events.
-        struct wl_region *empty = wl_compositor_create_region(s->wl_comp);
-        if (empty) {
-            wl_surface_set_input_region(g->surf, empty);
-            wl_region_destroy(empty);
-        }
-        if (s->wl_viewporter) {
-            g->viewport = sb_wp_viewporter_get_viewport(s->wl_viewporter, g->surf);
-        }
-        // LAYER_TOP sits strictly beneath the panel's LAYER_OVERLAY so guides never cover the bar.
-        g->layer = sb_zwlr_layer_shell_v1_get_layer_surface(
-            s->wl_layer_shell, g->surf, sb_sh_wl_active_output_proxy(s),
-            SB_WLR_LAYER_TOP, "switchblade-guide");
-        if (!g->layer) { sb_sh_wl_guide_strip_destroy_flush(s, g); return; }
-        sb_zwlr_layer_surface_v1_add_listener(g->layer, &sb_sh_wl_guide_l, s);
-        sb_zwlr_layer_surface_v1_set_anchor(g->layer, SB_WLR_ANCHOR_TOP | SB_WLR_ANCHOR_LEFT);
-        // Match the panel's exclusive_zone (0) so guide margins share the same usable-area origin.
-        sb_zwlr_layer_surface_v1_set_exclusive_zone(g->layer, 0);
-        sb_zwlr_layer_surface_v1_set_keyboard_interactivity(g->layer, SB_WLR_KBD_NONE);
-        g->sent_log_w = 0; g->sent_log_h = 0;
-        g->sent_margin_top = -1; g->sent_margin_left = -1;
-        g->drawn_band_lo = -1e9; g->drawn_band_hi = -1e9;
-    }
-
-    g->vertical = vertical;
-    g->log_w = log_w; g->log_h = log_h;
-    g->px_w = px_w; g->px_h = px_h;
-    g->margin_top = margin_top; g->margin_left = margin_left;
-    g->scale = sc;
-    g->band_lo = band_lo_pt; g->band_hi = band_hi_pt;
-
-    bool geom_changed = (g->sent_log_w != log_w || g->sent_log_h != log_h ||
-                         g->sent_margin_top != margin_top || g->sent_margin_left != margin_left);
-    if (!g->configured) {
-        // Defer buffer allocation/attach until initial configure; coalesce band-only edits.
-        g->pending = true;
-        if (geom_changed) {
-            sb_zwlr_layer_surface_v1_set_size(g->layer, (uint32_t)log_w, (uint32_t)log_h);
-            sb_zwlr_layer_surface_v1_set_margin(g->layer, margin_top, 0, 0, margin_left);
-            g->sent_log_w = log_w; g->sent_log_h = log_h;
-            g->sent_margin_top = margin_top; g->sent_margin_left = margin_left;
-            wl_surface_commit(g->surf);
-            if (s->wl_dpy) wl_display_flush(s->wl_dpy);
-        }
-        return;
-    }
-
-    if (geom_changed || sb_sh_wl_guide_pixels_dirty(g)) {
-        g->pending = true;
-        (void)sb_sh_wl_guide_flush(s, g);
-    } else {
-        // Latest request matches the already-committed state; drop any superseded update.
-        g->pending = false;
-    }
-}
-
-static inline void sb_sh_wl_guides_update(
-    LinuxShell *s, SbLinRect out_r, SbLinRect panel_r, const SbLinDragSnapResult *res
-) {
-    if (!s || s->headless || !res || sb_lin_rect_empty(out_r) || (!res->show_x && !res->show_y)) {
-        sb_sh_wl_guides_destroy(s);
-        return;
-    }
-    double sc = s->base_scale >= 1.0f ? (double)s->base_scale : 1.0;
-    sb_sh_wl_guide_strip_update(s, &s->wl_guide_x, res->show_x, true,
-                                0, (int32_t)lround(res->guide_x - out_r.x), (int32_t)lround(out_r.h),
-                                sc, panel_r.y - out_r.y, panel_r.y + panel_r.h - out_r.y);
-    sb_sh_wl_guide_strip_update(s, &s->wl_guide_y, res->show_y, false,
-                                (int32_t)lround(res->guide_y - out_r.y), 0, (int32_t)lround(out_r.w),
-                                sc, panel_r.x - out_r.x, panel_r.x + panel_r.w - out_r.x);
+    if (committed && s->wl_dpy) wl_display_flush(s->wl_dpy);
 }
 
 static inline void sb_sh_wl_surf_enter(void *d, struct wl_surface *sf, struct wl_output *out) {
@@ -528,11 +657,12 @@ static inline void sb_sh_wl_surf_enter(void *d, struct wl_surface *sf, struct wl
     if (!s || sf != s->wl_surf || !out) return;
     for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
         if (s->wl_outputs[i].proxy == out) {
+            s->wl_entered_outputs_mask |= (1u << i);
             uint32_t prev = s->wl_active_output_name;
+            bool same_only = (prev == 0u && sb_sh_wl_output_count(s, NULL) == 1u);
             s->wl_active_output_name = s->wl_outputs[i].name;
-            if (prev != s->wl_active_output_name && s->wl_layer_surf &&
-                s->saved_placement.valid && !s->drag_active) {
-                sb_sh_wl_layer_apply_saved(s, true);
+            if (prev != s->wl_active_output_name && !same_only) {
+                sb_sh_wl_on_output_changed(s, true);
             }
             return;
         }
@@ -540,7 +670,18 @@ static inline void sb_sh_wl_surf_enter(void *d, struct wl_surface *sf, struct wl
 }
 
 static inline void sb_sh_wl_surf_leave(void *d, struct wl_surface *sf, struct wl_output *out) {
-    (void)d; (void)sf; (void)out;
+    LinuxShell *s = (LinuxShell *)d;
+    if (!s || sf != s->wl_surf || !out) return;
+    for (uint32_t i = 0u; i < SB_MAX_WL_OUTPUTS; i++) {
+        if (s->wl_outputs[i].proxy == out) {
+            s->wl_entered_outputs_mask &= ~(1u << i);
+            if (s->wl_active_output_name == s->wl_outputs[i].name) {
+                s->wl_active_output_name = sb_sh_wl_pick_entered_output(s);
+                sb_sh_wl_on_output_changed(s, true);
+            }
+            return;
+        }
+    }
 }
 
 static const struct wl_surface_listener sb_sh_wl_surf_l = {

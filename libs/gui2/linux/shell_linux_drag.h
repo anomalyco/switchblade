@@ -57,7 +57,8 @@ static inline void sb_sh_drag_cancel(LinuxShell *s) {
     bool was_active = s->drag_active, was_moved = s->drag_snap.moved;
     SbLinRect start_f = s->drag_snap.start_frame;
     int32_t ext_left = s->drag_xcb_ext_left, ext_top = s->drag_xcb_ext_top;
-    bool restore_wl = was_active && was_moved && s->kind == GUI2_LINUX_SURFACE_WAYLAND &&
+    SbLinLayerPlace start_wl = s->wl_drag_start_place;
+    bool restore_wl = was_active && s->kind == GUI2_LINUX_SURFACE_WAYLAND &&
                       s->wl_layer_surf && s->wl_surf && s->visible;
     bool restore_x11 = was_active && was_moved && s->kind == GUI2_LINUX_SURFACE_XCB &&
                        s->xcb_conn && s->xcb_win && s->visible;
@@ -72,7 +73,7 @@ static inline void sb_sh_drag_cancel(LinuxShell *s) {
                              sb_sh_round_px(start_f.y * base), ext_left, ext_top);
         xcb_flush(s->xcb_conn);
     } else if (restore_wl) {
-        sb_sh_wl_layer_apply_saved(s, true);
+        sb_sh_wl_layer_restore_place(s, &start_wl, true);
     } else if (was_active && s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn) {
         xcb_flush(s->xcb_conn);
     }
@@ -287,37 +288,14 @@ static inline void sb_sh_xcb_drag_on_unmap(LinuxShell *s, const xcb_unmap_notify
 }
 
 // Wayland drag start:
-//   - layer-shell: client-driven anchor/margin drag with snapping and optional guide strips.
-//     Requires a known logical output rect; returns false instead of silently doing nothing.
+//   - layer-shell: client-driven anchor/margin drag with snapping and optional guide strips
+//     (live via zwp_relative_pointer_v1, or stable-surface deferred placement on release).
+//     Requires a mapped surface and known logical output rect.
 //   - xdg-toplevel: compositor-controlled interactive move using the button-press serial.
 //     Does not persist placement because xdg-shell never exposes global window coordinates.
 static inline bool sb_sh_wl_drag_start(LinuxShell *s) {
-    if (!s->visible || !s->wl_surf || !s->wl_ptr_down) return false;
-    if (s->wl_layer_surf) {
-        SbLinRect out_r = sb_sh_wl_active_output_rect(s);
-        if (sb_lin_rect_empty(out_r)) return false;
-        uint32_t bs = sb_sh_wl_buffer_scale(s);
-        int32_t lw = 0, lh = 0;
-        sb_sh_wayland_surface_dims_ex(s->w_pt, s->h_pt, s->ui_scale, s->scale, bs,
-                                      s->wl_viewport != NULL, &lw, &lh, NULL, NULL);
-        SbLinPoint orig = sb_lin_layer_effective_origin(
-            s->wl_layer_place.anchor, s->wl_layer_place.margin_top, s->wl_layer_place.margin_left,
-            (double)lw, (double)lh, out_r);
-        SbLinRect start_f = { orig.x, orig.y, (double)lw, (double)lh };
-        // Surface-local pointer plus current surface origin gives output-local pointer coords.
-        SbLinPoint start_m = { orig.x + s->wl_press_x, orig.y + s->wl_press_y };
-        s->drag_snap = sb_lin_drag_begin(start_f, start_m);
-        s->drag_cur_frame = start_f;
-        s->drag_nscreens = 1u;
-        s->drag_screens[0] = out_r;
-        s->drag_works[0] = out_r;
-        s->drag_active = true;
-        s->wl_layer_place.origin_x = orig.x;
-        s->wl_layer_place.origin_y = orig.y;
-        s->wl_drag_ack_x = orig.x;
-        s->wl_drag_ack_y = orig.y;
-        return true;
-    }
+    if (!s->visible || !s->wl_surf || !s->wl_ptr_down || s->wl_ptr_surf != s->wl_surf) return false;
+    if (s->wl_layer_surf) return sb_sh_wl_drag_start_layer(s);
     if (s->xdg_top && s->wl_seat && s->wl_has_press_serial) {
         xdg_toplevel_move(s->xdg_top, s->wl_seat, s->wl_press_serial);
         // Compositor takes over the implicit pointer grab and may omit button release.
@@ -329,72 +307,12 @@ static inline bool sb_sh_wl_drag_start(LinuxShell *s) {
     return false;
 }
 
-static inline void sb_sh_wl_drag_motion(LinuxShell *s, double surf_x, double surf_y) {
-    if (!s->drag_active || !s->wl_layer_surf || !s->wl_surf) return;
-    SbLinRect out_r = sb_sh_wl_active_output_rect(s);
-    if (sb_lin_rect_empty(out_r)) { sb_sh_drag_cancel(s); return; }
-    // Reconstruct output-local pointer from the last compositor-synced surface origin plus
-    // surface-local coords. Using wl_display.sync (rather than waiting for configure, which
-    // compositors may omit for margin-only commits) ensures queued pre-commit motion events
-    // do not double-count an in-flight margin shift. Any motion arriving before sync.done
-    // was produced in the pre-commit coordinate frame (wl_drag_ack_{x,y}), so store its
-    // output-local position and skip committing until sync.done completes.
-    if (s->wl_drag_sync) {
-        s->wl_drag_has_queued = true;
-        s->wl_drag_queued_x = s->wl_drag_ack_x + surf_x;
-        s->wl_drag_queued_y = s->wl_drag_ack_y + surf_y;
-        return;
-    }
-    if (s->wl_drag_has_queued && !s->wl_drag_sync) s->wl_drag_has_queued = false;
-    SbLinPoint mouse = { s->wl_drag_ack_x + surf_x, s->wl_drag_ack_y + surf_y };
-    uint32_t bs = sb_sh_wl_buffer_scale(s);
-    int32_t lw = 0, lh = 0;
-    sb_sh_wayland_surface_dims_ex(s->w_pt, s->h_pt, s->ui_scale, s->scale, bs,
-                                  s->wl_viewport != NULL, &lw, &lh, NULL, NULL);
-    double ui_sc = s->ui_scale > 0.0f ? (double)s->ui_scale : 1.0;
-    SbLinDragSnapResult res = sb_lin_drag_step(&s->drag_snap, mouse, (double)lw, (double)lh, out_r, out_r);
-    if (!res.moved) return;
-    SbLinPoint origin = sb_lin_clamp_drag_origin(res.origin, (double)lw, (double)lh, out_r, ui_sc);
-    if (origin.x < out_r.x) origin.x = out_r.x;
-    if ((double)lw <= out_r.w && origin.x + (double)lw > out_r.x + out_r.w) {
-        origin.x = out_r.x + out_r.w - (double)lw;
-    }
-    if (res.show_x && fabs(origin.x - res.origin.x) > 0.5) { res.show_x = false; s->drag_snap.snapped_x = false; }
-    if (res.show_y && fabs(origin.y - res.origin.y) > 0.5) { res.show_y = false; s->drag_snap.snapped_y = SB_LIN_SNAP_Y_NONE; }
-    SbLinRect next_f = { origin.x, origin.y, (double)lw, (double)lh };
-    s->drag_cur_frame = next_f;
-    uint32_t anchor = 0u;
-    int32_t mt = 0, ml = 0;
-    sb_lin_layer_anchor_for_rect(next_f, out_r, res.show_x, &anchor, &mt, &ml);
-    double prev_ox = s->wl_layer_place.origin_x, prev_oy = s->wl_layer_place.origin_y;
-    sb_sh_wl_layer_set_place(s, true, anchor, mt, ml, (uint32_t)lw, (uint32_t)lh, out_r, true);
-    if (s->wl_layer_place.origin_x != prev_ox || s->wl_layer_place.origin_y != prev_oy) {
-        sb_sh_wl_drag_arm_sync(s);
-    } else {
-        s->wl_drag_ack_x = s->wl_layer_place.origin_x;
-        s->wl_drag_ack_y = s->wl_layer_place.origin_y;
-    }
-    sb_sh_wl_guides_update(s, out_r, next_f, &res);
-}
-
 static inline void sb_sh_wl_drag_finish(LinuxShell *s) {
-    if (!s->drag_active) return;
-    if (s->wl_drag_has_queued) {
-        double qx = s->wl_drag_queued_x, qy = s->wl_drag_queued_y;
-        sb_sh_wl_drag_sync_clear(s);
-        s->wl_drag_ack_x = s->wl_layer_place.origin_x;
-        s->wl_drag_ack_y = s->wl_layer_place.origin_y;
-        sb_sh_wl_drag_motion(s, qx - s->wl_drag_ack_x, qy - s->wl_drag_ack_y);
-    }
-    bool moved = s->drag_snap.moved;
-    bool snap_x = s->drag_snap.snapped_x;
-    uint8_t snap_y = (uint8_t)s->drag_snap.snapped_y;
-    SbLinRect frame = s->drag_cur_frame;
-    SbLinRect work = !sb_lin_rect_empty(s->drag_snap.last_work)
-        ? s->drag_snap.last_work
-        : sb_sh_wl_active_output_rect(s);
-    sb_sh_drag_teardown(s);
-    if (moved && s->visible && s->wl_layer_surf) sb_sh_placement_save(s, frame, work, snap_x, snap_y);
+    SbLinRect frame = { 0 }, work = { 0 };
+    bool snap_x = false;
+    uint8_t snap_y = 0u;
+    if (!sb_sh_wl_drag_finish_layer(s, &frame, &work, &snap_x, &snap_y)) return;
+    sb_sh_placement_save(s, frame, work, snap_x, snap_y);
 }
 
 static inline bool sb_sh_key_is_escape(LinuxShell *s, uint32_t kc_xkb) {
