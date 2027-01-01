@@ -143,7 +143,7 @@ directory — and all of it is off-limits:
 | `calc-history.tsv` | Calculator history: what you computed |
 | `rates-cache.tsv` | Cached currency and crypto rates |
 | `price-cache.tsv` | Last successful equity price for the Price widget |
-| `translator.tsv` | The Translator's last source and target languages, plus optional OpenCode-only flag |
+| `translator.tsv` | The Translator's last source and target languages, plus optional provider policy (`opencode-only`, `apple-on-device`, or `apple-on-device+opencode-only`) |
 | `hyperkey-restore.json` | The undo for a live Caps Lock remap, replayed after a crash; on another machine it would restore the wrong thing |
 | `chat-gen.txt` | Local Chat session generation counter |
 | `chat-quick-sids.txt` | Local list of un-graduated server-minted quick OpenCode session IDs |

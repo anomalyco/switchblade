@@ -318,7 +318,7 @@ priv fn tr_ime_off(mut st: LauncherState, host: HostHandle) needs { Panel } {
 priv fn app_tr_leave(mut st: LauncherState, host: HostHandle) needs { AppServices } {
     st.live.translator.awaiting_context = false
     tr_ime_off(mut st, host)
-    app_tr_cancel(mut st, host)
+    app_tr_cancel_all(mut st, host)
 }
 
 /// AppKit selection offsets count UTF-16 code units, while the editor uses UTF-8 bytes.

@@ -183,6 +183,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_MENU_FILES_DROPPED 415
 // Async Ask AI screen capture finished; read via switchblade_mac_screen_capture_read.
 #define SWITCHBLADE_MENU_SCREEN_CAPTURE_READY 416
+// Async offline Apple Translation finished; read via switchblade_mac_translate_read.
+#define SWITCHBLADE_MENU_TRANSLATE_READY 417
 
 // HostEvent.a codes on a Tick event (SWITCHBLADE_EV_TICK == 1u).
 #define SWITCHBLADE_TICK_CAMERA_FRAME 2
@@ -339,6 +341,12 @@ uint64_t switchblade_mac_screenshots_read(uint64_t host, uint8_t *buf, uint64_t 
 uint64_t switchblade_mac_dict_lookup(const uint8_t *query, uint64_t query_len, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_dict_request(uint64_t host, const uint8_t *query, uint64_t query_len);
 uint64_t switchblade_mac_dict_read(uint64_t host, uint8_t *buf, uint64_t cap);
+
+// Offline on-device translation (macOS 26+ Translation.framework; 0/no-op elsewhere).
+// Passing seq == 0 cancels any in-flight request and clears the unread reply slot.
+uint64_t switchblade_mac_translate_available(void);
+uint64_t switchblade_mac_translate_request(uint64_t host, uint64_t seq, const uint8_t *src, uint64_t src_len, const uint8_t *dst, uint64_t dst_len, const uint8_t *text, uint64_t text_len);
+uint64_t switchblade_mac_translate_read(uint64_t host, uint8_t *buf, uint64_t cap);
 
 // Notifications.
 uint64_t switchblade_mac_notify_ask(uint64_t host);

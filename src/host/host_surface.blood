@@ -73,6 +73,7 @@ pub enum HostReadOp {
     EmojiSemanticQuery
     DictLookup
     DictRead
+    TranslateRead
     WeatherLocale
     ScheduleRead
     ContactsRead
@@ -113,7 +114,7 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
         HostReadOp.AppsForFile | HostReadOp.AudioRead | HostReadOp.AudioReadPassive | HostReadOp.DropRead => 16384
         HostReadOp.AxReadContext => 20480
         HostReadOp.RunningApps => 32768
-        HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.ScanScripts | HostReadOp.ScreenOcrRead => 65536
+        HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.TranslateRead | HostReadOp.ScanScripts | HostReadOp.ScreenOcrRead => 65536
         HostReadOp.CtlTake => CTL_TAKE_MAX_CAP
         HostReadOp.ScriptRead => 73728
         HostReadOp.WatchDrainFiles => 131072
@@ -141,7 +142,7 @@ priv fn HostReadOp.is_single_line(op: HostReadOp) -> bool {
         | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger | HostReadOp.HotkeyTrigger { .. } | HostReadOp.MenuItemsRequest { .. } => true
         HostReadOp.ScanApps | HostReadOp.WatchDrainApps | HostReadOp.WatchDrainFiles | HostReadOp.RunningApps | HostReadOp.AppsForFile
         | HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste | HostReadOp.DropRead | HostReadOp.AxReadContext
-        | HostReadOp.DictLookup | HostReadOp.DictRead
+        | HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.TranslateRead
         | HostReadOp.ScheduleRead | HostReadOp.ScanScripts | HostReadOp.ScriptRead | HostReadOp.ScreenOcrRead | HostReadOp.ScreenCaptureRead
         | HostReadOp.StorageRead | HostReadOp.AudioRead | HostReadOp.AudioReadPassive | HostReadOp.CameraDevices | HostReadOp.MediaRead | HostReadOp.TabsRead | HostReadOp.WindowsRead | HostReadOp.UninstallRead | HostReadOp.BluetoothRead
         | HostReadOp.MenuItemsRead | HostReadOp.HyperkeyMapping
@@ -196,6 +197,7 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
         HostReadOp.EmojiSemanticQuery => { let ab = std.bytes.of_str(a); switchblade_host.DesktopHost.emoji_semantic_query(ab.view_of(), mut buf) }
         HostReadOp.DictLookup => { let ab = std.bytes.of_str(a); switchblade_host.DesktopHost.dict_lookup(ab.view_of(), mut buf) }
         HostReadOp.DictRead => switchblade_host.DesktopHost.dict_read(host, mut buf)
+        HostReadOp.TranslateRead => switchblade_host.DesktopHost.translate_read(host, mut buf)
         HostReadOp.WeatherLocale => switchblade_host.DesktopHost.weather_locale(mut buf)
         HostReadOp.ScheduleRead => switchblade_host.DesktopHost.schedule_read(host, mut buf)
         HostReadOp.ContactsRead => switchblade_host.DesktopHost.contacts_read(host, mut buf)
