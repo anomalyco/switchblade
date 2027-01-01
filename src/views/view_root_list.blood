@@ -237,6 +237,11 @@ priv fn root_viewport(st: LauncherState) -> ListViewport {
                     lv.extra_h = CAL_PREVIEW_H - ROOT_ROW_H
                     break ()
                 }
+                if row_is_timer_preview(row) {
+                    lv.expanded_row = i
+                    lv.extra_h = TIMER_PREVIEW_H - ROOT_ROW_H
+                    break ()
+                }
                 if !row_is_answer(row) && !(row.kind is DisplayRowKind.Quicklink) { break () }
             }
         }
