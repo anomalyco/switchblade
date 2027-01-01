@@ -9,6 +9,7 @@ static atomic_bool g_sc_busy = false;
 
 // Resolves the app that was frontmost before the Switchblade panel was summoned (main thread).
 static pid_t sc_resolve_target_pid(SwitchbladeDesktop *d) {
+    if (desktop_targets_sibling(d)) return 0;
     pid_t self_pid = getpid();
     pid_t target = 0;
     pthread_mutex_lock(&d->ax_mu);

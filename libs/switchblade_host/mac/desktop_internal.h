@@ -13,10 +13,12 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <unistd.h>
 #include "switchblade_color.h"
 #include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
 #include "panel_placement_store_mac.h"
+#include "desktop_sibling_core.h"
 
 #define DESKTOP_INTERNAL __attribute__((visibility("hidden")))
 #define SWITCHBLADE_AX_SEL_CAP 16384u
@@ -30,7 +32,8 @@ typedef struct {
     pid_t          pid;
     uint64_t       parent_seq; // palette refresh may inherit only this summon's constraints
     bool           command;
-    bool           displaced; // a different external app became active during this invocation
+    bool           displaced;    // a different external app became active during this invocation
+    bool           over_sibling; // summoned/captured while a detached standard sibling was key
     uint8_t        status; // AxResult in ax_selection.h (0 = none)
     char           bundle[128];
     char           app[128];
@@ -58,6 +61,10 @@ typedef struct SwitchbladeDesktop {
     uint64_t           summon_gen;
     // Bumped by every show and hide, so a focus check queued for an earlier show never posts.
     uint64_t           focus_check_gen;
+    // Detached standard sibling holding key when the panel was shown (0 if none), and whether
+    // the panel itself has already become key during this show (main thread only).
+    uintptr_t          show_sibling;
+    bool               panel_saw_key;
     mach_timebase_info_data_t tb;
 
     const char        *headless_query;
@@ -170,6 +177,64 @@ static inline NSWindow *desktop_window(const SwitchbladeDesktop *d) {
     if (!d || d->headless || d->host == 0) return nil;
     void *raw = blood_mac_nswindow(d->host);
     return raw ? (__bridge NSWindow *)raw : nil;
+}
+
+// Opaque token for the currently key detached Blood UI standard sibling window while NSApp is
+// active (0 when none or off the main thread).
+static inline uintptr_t desktop_key_sibling_window(const SwitchbladeDesktop *d) {
+    if (!d || d->headless || ![NSThread isMainThread] || !NSApp || !NSApp.isActive) return 0u;
+    NSWindow *kw = NSApp.keyWindow;
+    if (!kw || !kw.isVisible || kw == desktop_window(d)) return 0u;
+    void *raw = (__bridge void *)kw;
+    return blood_mac_is_standard_window(raw) != 0u ? (uintptr_t)raw : 0u;
+}
+
+// True when a detached standard sibling currently holds key focus, or the visible panel was
+// summoned over one. Callers must fail closed instead of targeting last_external_pid.
+static inline bool desktop_targets_sibling(SwitchbladeDesktop *d) {
+    if (!d || d->headless) return false;
+    if (desktop_key_sibling_window(d) != 0u) return true;
+    if (!atomic_load(&d->visible)) return false;
+    pthread_mutex_lock(&d->ax_mu);
+    bool over = d->ax.over_sibling;
+    pthread_mutex_unlock(&d->ax_mu);
+    return over;
+}
+
+static inline bool desktop_may_reassert_panel_key(SwitchbladeDesktop *d) {
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    pthread_mutex_lock(&d->ax_mu);
+    pid_t ax_pid = d->ax.pid;
+    bool displaced = d->ax.displaced;
+    pthread_mutex_unlock(&d->ax_mu);
+    return sb_mac_may_reassert_panel_key((SbMacReassertInput){
+        .self_pid = (int32_t)getpid(),
+        .ax_pid = (int32_t)ax_pid,
+        .active_pid = front ? (int32_t)front.processIdentifier : 0,
+        .app_active = NSApp != nil && NSApp.isActive,
+        .ax_displaced = displaced,
+        .show_sibling = d->show_sibling,
+        .cur_sibling = desktop_key_sibling_window(d),
+        .panel_saw_key = d->panel_saw_key,
+    });
+}
+
+static inline pid_t desktop_resolve_paste_pid(SwitchbladeDesktop *d, bool panel_visible, uint64_t *out_seq) {
+    pthread_mutex_lock(&d->ax_mu);
+    pid_t ax_pid = d->ax.pid;
+    bool over_sib = d->ax.over_sibling;
+    if (out_seq) *out_seq = d->ax.seq;
+    pthread_mutex_unlock(&d->ax_mu);
+    NSRunningApplication *front = panel_visible ? nil : NSWorkspace.sharedWorkspace.frontmostApplication;
+    return (pid_t)sb_mac_resolve_paste_target_pid((SbMacPasteTargetInput){
+        .panel_visible = panel_visible,
+        .ax_over_sibling = over_sib,
+        .sibling_is_key = desktop_key_sibling_window(d) != 0u,
+        .self_pid = (int32_t)getpid(),
+        .ax_pid = (int32_t)ax_pid,
+        .front_pid = front ? (int32_t)front.processIdentifier : 0,
+        .last_external_pid = atomic_load(&d->last_external_pid),
+    });
 }
 
 static inline void desktop_post_menu(SwitchbladeDesktop *d, int32_t a, int32_t b) {

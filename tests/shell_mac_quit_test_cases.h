@@ -27,14 +27,26 @@ static void reset_quit_test_state(void) {
     atomic_store_explicit(&g_launch_ae_checked, false, memory_order_release);
 }
 
-static uint32_t drain_quit_events(uint64_t h) {
+static uint32_t drain_quit_events_with_mods(uint64_t h, uint32_t *last_mods_out) {
     HostEvent ev[16];
     uint32_t quits = 0u;
+    uint32_t last_mods = 0u;
     for (uint64_t n; (n = blood_ui_poll(h, 0, ev, 16)) > 0;) {
         for (uint64_t i = 0; i < n; i++) {
-            if (ev[i].kind == 10u) quits++;
+            if (ev[i].kind == 10u) {
+                quits++;
+                last_mods = ev[i].mods;
+            }
         }
     }
+    if (last_mods_out) *last_mods_out = last_mods;
+    return quits;
+}
+
+static uint32_t drain_quit_events(uint64_t h) {
+    uint32_t mods = 0u;
+    uint32_t quits = drain_quit_events_with_mods(h, &mods);
+    if (quits > 0u) assert((mods & UI_QUIT_APP) != 0u);
     return quits;
 }
 
@@ -348,14 +360,174 @@ static void test_quit_lifecycle(void) {
     [NSApp setMainMenu:prev_menu];
     [key_panel close];
 
-    // 6. cmdQuit: delivers Quit (10) and blood_ui_close tears down cleanly.
+    // 6. cmdQuit: delivers Quit (10) tagged with UI_QUIT_APP; on_unix_quit_signal does too.
     reset_quit_test_state();
     s->window = nil;
     s->headless = true;
     [del cmdQuit:nil];
     assert(atomic_load_explicit(&g_quit_requested, memory_order_acquire));
     assert(drain_quit_events(h) == 1u);
+
+    reset_quit_test_state();
+    on_unix_quit_signal();
+    assert(atomic_load_explicit(&g_quit_requested, memory_order_acquire));
+    assert(drain_quit_events(h) == 1u);
+
+    // 6b. Sticky quit_pending preserves EV_QUIT and OR-merges UI_QUIT_APP when inbox is full,
+    //     delivering all prior queued events before the latched quit.
+    reset_quit_test_state();
+    pthread_mutex_lock(&s->mu);
+    for (uint32_t i = 0; i < INBOX_CAP - 1u; i++) {
+        assert(inbox_push_locked(s, (HostEvent){ .kind = 7u, .a = (int32_t)('a' + (i % 26u)), .t_ns = i + 1u }));
+    }
+    assert(!inbox_push_locked(s, (HostEvent){ .kind = 7u, .a = 'z', .t_ns = 999u }));
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 10u, .mods = 0u, .t_ns = 1000u }));
+    assert(s->quit_pending && s->quit_pending_mods == 0u);
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 10u, .mods = UI_QUIT_APP, .t_ns = 1005u }));
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 10u, .mods = 0u, .t_ns = 1002u }));
+    assert(s->quit_pending && s->quit_pending_mods == UI_QUIT_APP && s->quit_pending_ns == 1005u);
+    pthread_mutex_unlock(&s->mu);
+    {
+        HostEvent dev[16];
+        uint32_t keys = 0u, quits = 0u, qmods = 0u;
+        uint64_t qts = 0u;
+        for (uint64_t n; (n = blood_ui_poll(h, 0, dev, 16)) > 0;) {
+            for (uint64_t i = 0; i < n; i++) {
+                if (dev[i].kind == 7u) {
+                    assert(quits == 0u);
+                    keys++;
+                } else if (dev[i].kind == 10u) {
+                    quits++;
+                    qmods = dev[i].mods;
+                    qts = dev[i].t_ns;
+                }
+            }
+        }
+        assert(keys == INBOX_CAP - 1u && quits == 1u && qmods == UI_QUIT_APP && qts == 1005u);
+        assert(!s->quit_pending);
+    }
+    // any_live_inbox_pending sees a latched quit even when the ring itself is empty.
+    s->headless = false;
+    pthread_mutex_lock(&s->mu);
+    s->quit_pending = true;
+    s->quit_pending_mods = UI_QUIT_APP;
+    pthread_mutex_unlock(&s->mu);
+    assert(any_live_inbox_pending());
+    s->headless = true;
+    assert(drain_quit_events(h) == 1u);
     blood_ui_close(h);
+
+    // 6c. Detached standard sibling lifecycle, windowWillClose:, activation release predicates,
+    //     and stale EV_RESIZE patching across set_ui_scale + set_min_size / set_logical_size (#1188).
+    reset_quit_test_state();
+    {
+        assert(should_release_app_activation(false, true, false, false));
+        assert(!should_release_app_activation(true, true, false, false));
+        assert(!should_release_app_activation(false, false, false, false));
+        assert(!should_release_app_activation(false, true, true, false));
+        assert(!should_release_app_activation(false, true, false, true));
+
+        assert(should_yield_panel_to_prev_app(true, false, 200, 3u, 3u));
+        assert(!should_yield_panel_to_prev_app(false, false, 200, 3u, 3u));
+        assert(!should_yield_panel_to_prev_app(true, true, 200, 3u, 3u));
+        assert(!should_yield_panel_to_prev_app(true, false, 0, 3u, 3u));
+        assert(!should_yield_panel_to_prev_app(true, false, 200, 3u, 4u));
+
+        uint64_t ph = blood_ui_open(200, 120, (const uint8_t *)"pan", 3,
+                                    UI_WINDOW_FLOATING_PANEL | UI_WINDOW_HEADLESS_DAEMON | UI_WINDOW_SCALE_1X | UI_WINDOW_START_HIDDEN);
+        uint64_t sh = blood_ui_open(420, 360, (const uint8_t *)"std", 3,
+                                    UI_WINDOW_STANDARD | UI_WINDOW_HEADLESS_DAEMON | UI_WINDOW_SCALE_1X | UI_WINDOW_START_HIDDEN);
+        assert(ph != 0 && sh != 0);
+        MacShell *ps = shell_for_handle(ph);
+        MacShell *ss = shell_for_handle(sh);
+        QuitSpyPanel *pwin = make_quit_spy_panel();
+        NSWindowStyleMask smask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                  NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
+        NSWindow *swin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 420, 360)
+                                                     styleMask:smask
+                                                       backing:NSBackingStoreBuffered
+                                                         defer:NO];
+        swin.releasedWhenClosed = NO;
+        UiMetalView *smv = [[UiMetalView alloc] initWithFrame:NSMakeRect(0, 0, 420, 360)];
+        smv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [swin.contentView addSubview:smv];
+        smv.shellHandle = sh;
+
+        ps->headless = false;
+        ps->is_panel = true;
+        ps->window = pwin;
+        ss->headless = false;
+        ss->is_panel = false;
+        ss->is_overlay = false;
+        ss->window = swin;
+        ss->metal_view = smv;
+
+        // blood_mac_is_standard_window distinguishes standard shells from panels and unknown windows.
+        assert(blood_mac_is_standard_window(NULL) == 0u);
+        assert(blood_mac_is_standard_window((__bridge void *)pwin) == 0u);
+        assert(blood_mac_is_standard_window((__bridge void *)swin) == 1u);
+
+        // set_ui_scale queues a zoom-in-place EV_RESIZE; set_logical_size patches it to (420, 360).
+        assert(blood_ui_set_ui_scale(sh, 1300uLL) == 1u);
+        blood_ui_set_logical_size(sh, 420u, 360u);
+        {
+            HostEvent rev[8];
+            pthread_mutex_lock(&ss->mu);
+            uint64_t rn = inbox_drain_locked(ss, rev, 8);
+            pthread_mutex_unlock(&ss->mu);
+            assert(rn == 1u && rev[0].kind == 2u);
+            assert(rev[0].a == 420 * 16 && rev[0].b == 360 * 16);
+        }
+
+        // set_min_size growing a zoomed-in-place window also patches the stale queued EV_RESIZE.
+        assert(blood_ui_set_ui_scale(sh, 1000uLL) == 1u);
+        blood_ui_set_logical_size(sh, 300u, 220u);
+        pthread_mutex_lock(&ss->mu);
+        inbox_drop_resize_locked(ss);
+        pthread_mutex_unlock(&ss->mu);
+        assert(blood_ui_set_ui_scale(sh, 1300uLL) == 1u);
+        assert(blood_ui_set_min_size(sh, 280.0f, 200.0f) == 1u);
+        {
+            HostEvent rev[8];
+            pthread_mutex_lock(&ss->mu);
+            uint64_t rn = inbox_drain_locked(ss, rev, 8);
+            pthread_mutex_unlock(&ss->mu);
+            assert(rn == 1u && rev[0].kind == 2u);
+            assert(rev[0].a == 280 * 16 && rev[0].b == 200 * 16);
+        }
+
+        // windowWillClose: clears visible immediately (so sibling checks see it gone) and posts
+        // a per-window Quit with mods == 0 (not UI_QUIT_APP).
+        atomic_store_explicit(&ps->visible, true, memory_order_release);
+        atomic_store_explicit(&ss->visible, true, memory_order_release);
+        assert(any_other_visible_standard_shell(ps));
+        assert(any_other_visible_key_shell(ss));
+        UiWinDelegate *wdel = [[UiWinDelegate alloc] init];
+        wdel.shellHandle = sh;
+        [wdel windowWillClose:[NSNotification notificationWithName:NSWindowWillCloseNotification object:swin]];
+        assert(!atomic_load_explicit(&ss->visible, memory_order_acquire));
+        assert(!any_other_visible_standard_shell(ps));
+        assert(any_other_visible_key_shell(NULL));
+        atomic_store_explicit(&ps->visible, false, memory_order_release);
+        assert(!any_other_visible_key_shell(NULL));
+        {
+            HostEvent cev[8];
+            pthread_mutex_lock(&ss->mu);
+            uint64_t cn = inbox_drain_locked(ss, cev, 8);
+            pthread_mutex_unlock(&ss->mu);
+            assert(cn == 1u && cev[0].kind == 10u && cev[0].mods == 0u);
+        }
+
+        smv.shellHandle = 0uLL;
+        ss->metal_view = nil;
+        ss->window = nil;
+        ss->headless = true;
+        ps->window = nil;
+        ps->headless = true;
+        [swin close];
+        blood_ui_close(sh);
+        blood_ui_close(ph);
+    }
 
     // 7. Real kAEQuitApplication stays suspended until process exit (no early userCanceledErr).
     reset_quit_test_state();

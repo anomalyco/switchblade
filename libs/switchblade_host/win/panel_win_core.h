@@ -83,14 +83,17 @@ typedef struct {
     bool fg_is_ours;
     bool show_fg_is_shell_launcher;
     bool fg_is_shell_handoff;
+    bool sibling_handoff;
 } SbPanelReassertState;
 
 // True when the panel's single post-show key retry may claim foreground over `fg_hwnd`.
 // Extends ui_win_may_reassert_foreground for summons made while Start/Search was open: Windows
 // can hand foreground between StartMenuExperienceHost, SearchHost/SearchApp, and the taskbar or
 // desktop while the flyout reacts or dismisses. Never steals focus from an unrelated user app,
-// and never pulls focus back if the user summoned over a normal app and then clicked Start/tray.
+// a detached sibling that was just shown or clicked after the panel held foreground, or a
+// Start/tray click after summoning over a normal app.
 static inline bool sb_panel_may_reassert_foreground(SbPanelReassertState st) {
+    if (st.sibling_handoff) return false;
     if (ui_win_may_reassert_foreground(st.hwnd, st.fg_hwnd, st.show_fg_hwnd, st.fg_is_ours)) {
         return true;
     }
@@ -107,15 +110,26 @@ typedef struct {
     uintptr_t cur_fg;
     uintptr_t panel_hwnd;
     bool cur_fg_is_ours;
+    // Detached-sibling handoff context (zero-default preserves prior callers).
+    bool cur_fg_is_sibling;
+    bool pre_hide_fg_was_panel;
+    bool pre_hide_fg_was_sibling;
+    bool sibling_handoff;
 } SbPanelRestoreState;
 
 // True when hiding the panel should restore foreground to the window it was summoned over.
 // Skips Start/Search flyout hosts because Windows keeps their windows alive and cloaked after
-// dismissal; restoring them would hand focus back to a hidden shell flyout.
+// dismissal; restoring them would hand focus back to a hidden shell flyout. Also preserves
+// foreground on an intentional handoff to a detached sibling (shown before hide or clicked),
+// while still restoring the original target if ShowWindow(SW_HIDE) auto-activated a visible
+// topmost sibling while the panel itself held foreground.
 static inline bool sb_panel_should_restore_foreground(SbPanelRestoreState st) {
-    if (st.suppressed || st.prev_hwnd == 0u || !st.prev_is_valid) return false;
+    if (st.suppressed || st.sibling_handoff || st.pre_hide_fg_was_sibling) return false;
+    if (st.prev_hwnd == 0u || !st.prev_is_valid) return false;
     if (st.prev_is_ours || st.prev_is_shell_launcher) return false;
-    return st.cur_fg == 0u || st.cur_fg == st.panel_hwnd || st.cur_fg_is_ours;
+    if (st.cur_fg == st.prev_hwnd) return false;
+    if (st.cur_fg == 0u || st.cur_fg == st.panel_hwnd || st.cur_fg_is_ours) return true;
+    return st.cur_fg_is_sibling && st.pre_hide_fg_was_panel;
 }
 
 // Bounded, non-blocking Start/Search dismiss-and-claim state machine (#546).
