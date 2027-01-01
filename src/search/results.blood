@@ -139,7 +139,7 @@ priv fn res_build_empty_suggestions(
     scope: SearchScope,
     ctx: RootQueryContext,
 ) -> Vec<DisplayRow> {
-    let out: Vec<DisplayRow> = Vec.with_capacity(std.num.min(ctx.limit, 16))
+    let out: Vec<DisplayRow> = Vec.with_capacity(ctx.limit)
     if scope is SearchScope.Files {
         let seen: Map<str, bool> = Map.new()
         let recent_i: u64 = 0
@@ -392,7 +392,7 @@ priv fn build_root_rows_borrowed(
     let pinned_inline: Vec<DisplayRow> = []
     let ql_pin_n: u64 = 0
     let emitted_qls: Vec<u32> = []
-    let ranked: Vec<DisplayRow> = Vec.with_capacity(std.num.min(limit, 16))
+    let ranked: Vec<DisplayRow> = Vec.with_capacity(limit)
     let sel_hits: u64 = if scope is SearchScope.Root && ctx.context_sel.len() > 0 {
         rank_selection_transforms(mut ranked, ctx.context_sel, q_trim, terms, limit)
     } else {
