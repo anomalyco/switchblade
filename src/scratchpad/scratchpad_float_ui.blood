@@ -201,8 +201,9 @@ priv fn sp_float_handle_key(
         sp_float_ime_off(mut st)
         st.live.scratchpad.float.dirty = true
     }
-    // Active IME composition owns keys (including Escape) so cancelling composition never hides.
-    if st.live.scratchpad.marked.len() > 0 {
+    // Keep application quit and window close available while composing.
+    let close_chord = m.only_cmd() && (key == 'q' || key == 'w')
+    if st.live.scratchpad.marked.len() > 0 && !close_chord {
         if key == KEY_ESCAPE && !m.cmd && !m.ctrl && !m.alt {
             sp_float_ime_off(mut st)
             st.live.scratchpad.float.dirty = true

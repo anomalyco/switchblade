@@ -759,6 +759,11 @@ priv fn app_exec_ctl_root_row(
         st.input.query_cursor = prev_cursor
         st.input.query_anchor = prev_anchor
         st.input.query_sel_all = prev_sel_all
+        // A failed hidden detach may have reloaded a newer note while ctl borrowed the query.
+        if sp_detached && prev_mode is ViewMode.Scratchpad && st.query != st.live.scratchpad.text {
+            sp_float_sync_hidden_docked_query(mut st)
+            sp_ensure_layout(mut st)
+        }
         st.selected = prev_selected
         st.scroll_y = prev_scroll_y
         if prev_mode is ViewMode.Root {

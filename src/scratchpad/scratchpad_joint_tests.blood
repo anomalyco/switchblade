@@ -4,6 +4,43 @@
 /// protection across IME commits, detach, and dock.
 namespace switchblade
 
+test "floating refocus, dock and late blur respect composition ownership" {
+    provide { std.sys.Host, AppTest } {
+        provide { FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy } {
+            let st = test_launcher(ViewMode.Root, true)
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: 0 }
+            st.platform = Platform.MacOS
+            st.headless = false
+            assert app_scratchpad_detach(mut st, mut vs, host, 100)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(13, 0, 0, 0), 110)
+            sp_float_handle_ime(mut st, false, "か")
+            assert app_scratchpad_float_focus(mut st, mut vs, host, 120)
+            assert st.live.scratchpad.marked == "か"
+            FloatSpyCtl.set_fail_extra(true, false, false)
+            assert !app_scratchpad_float_focus(mut st, mut vs, host, 130)
+            assert st.live.scratchpad.marked == ""
+            FloatSpyCtl.set_fail_extra(false, false, false)
+            st.visible = true
+            st.panel.blur_deferred = true
+            app_scratchpad_dock(mut st, mut vs, host, 140)
+            assert st.panel.pending_show && !st.panel.blur_deferred && st.mode is ViewMode.Scratchpad
+            app_scratchpad_ime(mut st, mut vs, host, false, "日本")
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(12, 0, 0, 0), 150)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(10, 0, 0, 0), 160)
+            assert st.live.scratchpad.marked == "日本"
+            assert app_scratchpad_detach(mut st, mut vs, host, 170)
+            sp_float_handle_ime(mut st, false, "文")
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD, 'w', 0), 180)
+            assert !st.live.scratchpad.float.visible && !st.should_quit
+            assert app_scratchpad_float_focus(mut st, mut vs, host, 190)
+            sp_float_handle_ime(mut st, false, "文")
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD, 'q', 0), 200)
+            assert st.should_quit
+        }
+    }
+}
+
 priv fn sp_joint_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, x: f32, y: f32, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let ix = (x * 16.0).round().to_i32()
     let iy = (y * 16.0).round().to_i32()

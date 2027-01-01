@@ -133,7 +133,15 @@ priv fn app_scratchpad_flush(mut st: LauncherState) -> bool needs { Store } {
                 ScratchpadDiskState.Text { text: base } => text == base
                 ScratchpadDiskState.Missing | ScratchpadDiskState.Unknown => false
             }
-            if !matches_base && text != st.live.scratchpad.text {
+            if !matches_base && tr_normalize(text) == st.live.scratchpad.text {
+                // The editor saved the same note, possibly with native line endings.
+                st.live.scratchpad.disk = ScratchpadDiskState.Text { text }
+                st.live.scratchpad.dirty = false
+                st.live.scratchpad.disk_conflict = false
+                st.live.scratchpad.save_failed = false
+                return true
+            }
+            if !matches_base {
                 st.live.scratchpad.disk_conflict = true
                 st.live.scratchpad.save_failed = true
                 return false
@@ -307,7 +315,7 @@ priv fn app_scratchpad_on_enter(mut st: LauncherState, now_ns: u64) needs { Stor
 priv fn sp_ime_off(mut st: LauncherState, host: HostHandle) needs { Panel } {
     if st.live.scratchpad.ime_active { host_tr_ime_cursor(host, ui.ImeCursor.inactive()) }
     st.live.scratchpad.ime_active = false
-    sp_clear_preedit(mut st.live.scratchpad)
+    if !st.live.scratchpad.float.detached { sp_clear_preedit(mut st.live.scratchpad) }
 }
 
 /// Save any pending edits, remember the caret, and deactivate IME when leaving, hiding, or quitting.
@@ -461,7 +469,8 @@ priv fn build_scratchpad_actions(sp: ScratchpadState, query: str, can_open_edito
         out.push(act_make(RowActionKind.ScratchpadDetach, "Detach to Floating Window", "rectangle.on.rectangle", "⌘D"))
     }
     if can_open_editor {
-        out.push(act_make(RowActionKind.OpenInEditor, "Open in Editor", "arrow.up.forward.square", "⌘E"))
+        let label = if sp.disk_conflict { "Open Recovery Copy in Editor" } else { "Open in Editor" }
+        out.push(act_make(RowActionKind.OpenInEditor, label, "arrow.up.forward.square", "⌘E"))
     }
     if !sp.read_failed && sp.undo.len() > 0 {
         out.push(act_make(RowActionKind.ScratchpadUndo, "Undo", "arrow.uturn.backward", "⌘Z"))
@@ -474,6 +483,23 @@ priv fn build_scratchpad_actions(sp: ScratchpadState, query: str, can_open_edito
     out
 }
 
+/// Keep both versions on a conflict. Reuse an identical copy; never replace a prior recovery.
+priv fn sp_recovery_copy(st: LauncherState) -> Option<str> needs { Store } {
+    if !st.is_live() || st.home.len() == 0 || !st.live.scratchpad.dirty { return .None }
+    for i: u64 in 1..101 {
+        let path = host_data_path(st.home, "scratchpad-recovery-$i.md")
+        match Store.read_private_checked(path) {
+            ConfigRead.Text { text } => if text == st.live.scratchpad.text { return .Some(path) }
+            ConfigRead.Failed => continue
+            ConfigRead.Missing => {
+                if Store.write_private(path, st.live.scratchpad.text) { return .Some(path) }
+                return .None
+            }
+        }
+    }
+    .None
+}
+
 /// Flush (or create an empty) `scratchpad.md` and open it in the user's editor.
 /// Returns an error message on failure, or `""` when launched.
 priv fn app_scratchpad_open_in_editor(mut st: LauncherState) -> str needs { Store, Shell } {
@@ -484,7 +510,11 @@ priv fn app_scratchpad_open_in_editor(mut st: LauncherState) -> str needs { Stor
     if !st.live.scratchpad.read_failed {
         if st.live.scratchpad.dirty {
             if !app_scratchpad_flush(mut st) {
-                return if st.live.scratchpad.disk_conflict { "Note changed on disk · unsaved" } else { "Could not save note" }
+                if st.live.scratchpad.disk_conflict && sp_recovery_copy(st) is .Some(copy) {
+                    open_in_editor(copy)
+                    return ""
+                }
+                return "Could not save note"
             }
         } else if Store.read_private_checked(path) is ConfigRead.Missing {
             if !host_write_private_data(st.home, SCRATCHPAD_FILE, st.live.scratchpad.text) {

@@ -194,6 +194,17 @@ test "scratchpad reloads clean note on hidden docked detach and focus return, pr
             app_scratchpad_leave(mut st, host)
             assert std.sys.Fs.read_text(note_path)? == "v2\r\nfrom disk"
 
+            // ctl borrows the query while running a command. A failed show must not
+            // restore the old query against the just-refreshed disk baseline.
+            std.sys.Fs.write(note_path, std.bytes.of_str("external"))?
+            st.platform = Platform.MacOS
+            st.catalog.cmds = builtin_commands_for(Platform.MacOS)
+            let req = "{\"op\":\"run\",\"command\":\"cmd:toggle_floating_scratchpad\"}"
+            let _ = ctl_dispatch_live(mut st, mut vs, host, req, 250)
+            assert st.query == "external" && !st.live.scratchpad.query_detached
+            app_scratchpad_leave(mut st, host)
+            assert std.sys.Fs.read_text(note_path)? == "external"
+
             std.sys.Fs.write(note_path, std.bytes.of_str("v3\r\nhidden"))?
             FloatSpyCtl.set_fail(false, false, false)
             assert app_scratchpad_detach(mut st, mut vs, host, 300)
@@ -239,7 +250,12 @@ test "scratchpad reloads clean note on hidden docked detach and focus return, pr
             assert st.live.scratchpad.dirty && st.live.scratchpad.save_failed && st.live.scratchpad.disk_conflict
             assert sp_status_caption(st.live.scratchpad, "x").0 == "Changed on disk · Unsaved"
             assert std.sys.Fs.read_text(note_path)? == "v7 concurrent"
-            assert app_scratchpad_open_in_editor(mut st) == "Note changed on disk · unsaved"
+            assert host_write_private_data(home, "scratchpad-recovery-1.md", "older recovery")
+            assert app_scratchpad_open_in_editor(mut st) == ""
+            let recovered = host_data_path(home, "scratchpad-recovery-2.md")
+            assert std.sys.Fs.read_text(recovered)? == "v6 repaired!"
+            assert std.sys.Fs.read_text(host_data_path(home, "scratchpad-recovery-1.md"))? == "older recovery"
+            assert sp_recovery_copy(st) == .Some(recovered)
 
             // Focus return and hide both keep the dirty buffer and refuse to clobber disk.
             FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
@@ -247,6 +263,12 @@ test "scratchpad reloads clean note on hidden docked detach and focus return, pr
             assert st.live.scratchpad.text == "v6 repaired!" && st.live.scratchpad.dirty
             app_scratchpad_float_hide(mut st, mut vs)
             assert std.sys.Fs.read_text(note_path)? == "v7 concurrent"
+
+            std.sys.Fs.write(note_path, std.bytes.of_str("merged\r\n"))?
+            st.live.scratchpad.text = "merged\n"
+            assert app_scratchpad_flush(mut st)
+            assert !st.live.scratchpad.disk_conflict && !st.live.scratchpad.dirty
+            assert std.sys.Fs.read_text(note_path)? == "merged\r\n"
 
             // 5. Missing baseline vs newly created external file and unreadable file during flush.
             let _ = std.sys.Fs.remove(note_path) ?? ()

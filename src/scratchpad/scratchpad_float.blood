@@ -412,7 +412,7 @@ priv fn sp_float_ime_off(mut st: LauncherState) needs { FloatingWindow } {
         FloatingWindow.ime_cursor(win, ui.ImeCursor.inactive())
     }
     st.live.scratchpad.float.ime_active = false
-    sp_clear_preedit(mut st.live.scratchpad)
+    if st.live.scratchpad.float.detached { sp_clear_preedit(mut st.live.scratchpad) }
 }
 
 /// Lazily open the secondary standard window (hidden) and apply saved geometry, pin, and chrome.
@@ -560,7 +560,7 @@ priv fn app_scratchpad_detach(
     let a = ti_clamp(st.live.scratchpad.text, st.live.scratchpad.anchor)
     st.live.scratchpad.cursor = c
     st.live.scratchpad.anchor = a
-    sp_clear_preedit(mut st.live.scratchpad)
+    if !was_visible || !was_focused || read_err { sp_clear_preedit(mut st.live.scratchpad) }
     st.live.scratchpad.upstream = false
     st.live.scratchpad.goal_x = -1.0
     let text_snap = st.live.scratchpad.text.clone()
@@ -591,7 +591,7 @@ priv fn app_scratchpad_detach(
         if !keep_vis || !was_focused {
             sp_float_ime_off(mut st)
         }
-        if st.live.scratchpad.read_failed || prev_marked.len() == 0 {
+        if !was_docked || st.live.scratchpad.read_failed || prev_marked.len() == 0 {
             sp_clear_preedit(mut st.live.scratchpad)
         } else {
             st.live.scratchpad.marked = prev_marked
@@ -692,12 +692,18 @@ priv fn app_scratchpad_dock(
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
     if !st.live.scratchpad.float.detached { return () }
+    if st.visible && (st.mode is ViewMode.Onboarding || !(st.overlay.card is PanelCard.None)) {
+        sp_float_set_toast(mut st, "Finish the open dialog before docking", now_ns)
+        return ()
+    }
     app_scratchpad_float_hide(mut st, mut vs)
     st.live.scratchpad.float.detached = false
     if !st.visible {
         app_summon_mode(mut st, mut vs, host, ViewMode.Scratchpad, now_ns)
     } else {
         app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+        st.panel.blur_deferred = false
+        st.panel.pending_show = true
     }
     app_clear_root_back(mut st)
     st.dirty = true
