@@ -255,15 +255,21 @@ priv fn root_selected_kind(st: LauncherState) -> Option<DisplayRowKind> {
     }
 }
 
-/// True when the active plugin view (or its open Actions menu) binds `(key, m)` to an action,
-/// so global `⌘⇧` view-switch chords yield to the shortcut shown for that action.
+/// True when the active plugin view or selected inline Root result (or its open Actions menu)
+/// binds `(key, m)` to an action, so global `⌘⇧` view-switch chords yield to that shortcut.
 priv fn plugin_claims_global_chord(st: LauncherState, key: u32, m: KeyMods) -> bool {
-    if !(st.mode is ViewMode.Plugin) || (st.live.plugin.pending_confirm is .Some) { return false }
+    let in_plugin = st.mode is ViewMode.Plugin && (st.live.plugin.pending_confirm is .None)
+    let in_inline = !st.overlay.dev_inspect.open && (root_selected_kind(st) is .Some(DisplayRowKind.PluginInline))
+    if !in_plugin && !in_inline { return false }
     if st.overlay.actions.open {
         let label = actions_shortcut_label(key, m)
         return label.len() > 0 && (actions_find_shortcut(st.overlay.actions, label) is .Some)
     }
-    plugin_shortcut_action(st.live.plugin, st.selected, key, m) is .Some
+    if in_plugin {
+        return plugin_shortcut_action(st.live.plugin, st.selected, key, m) is .Some
+    }
+    let row = st.rows[st.selected]
+    plugin_inline_shortcut_action(st.live.plugin_root, row.plugin_uri, row.plugin_item_id, key, m) is .Some
 }
 
 priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, m: KeyMods, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
