@@ -459,6 +459,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     // Keep an in-flight Storage scan running while hidden; clear any deferred TCC blur flag.
     st.storage.awaiting_focus = false
     st.panel.last_hidden_ns = std.sys.Clock.now()
+    st.panel.session_seq = st.panel.session_seq + 1
     if st.mode is ViewMode.Camera {
         if st.uses_camera_host() { host_camera_stop(host) }
         CameraState.reset(mut st.live.cam)

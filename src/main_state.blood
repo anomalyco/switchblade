@@ -77,6 +77,9 @@ pub struct PanelSessionState {
     pub hyperkey_poll_ns: u64 = 0
     pub app_icon_paths: Vec<str> = []
     pub last_hidden_ns: u64 = 0
+    /// Monotonic counter bumped on every hide and summon so deferred actions only close the panel
+    /// session that started them.
+    pub session_seq: u64 = 0
     /// Transient Focused Search override: flips true when pressing ↓ from empty compact Root to browse.
     pub labs_root_expanded: bool = false
     pub announced_running_uri: str = ""
