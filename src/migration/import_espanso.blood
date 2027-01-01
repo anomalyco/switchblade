@@ -3,8 +3,9 @@
 /// Supports `trigger:` / `triggers:` (inline flow list or block sequence), `replace:` (unquoted,
 /// single-quoted, double-quoted, and `|` / `>` block scalars with `-` / `+` chomping), and optional
 /// `label:`. Maps `{{clipboard}}` -> `{clipboard}`, `{{date}}` -> `{date}`, `{{time}}` -> `{time}`,
-/// and `$|$` -> `{cursor}`. Skips matches using `vars:`, shell/script keys, `regex:`, `form:`,
-/// `image_path:`, `html:`/`markdown:`-only, YAML anchors/aliases/tags, or unmapped `{{...}}`
+/// and `$|$` -> `{cursor}`. Skips matches using `vars:`, shell/script keys, `regex:`,
+/// `word:`/`left_word:`/`right_word:` triggers, `form:`, `image_path:`, `html:`/`markdown:`-only,
+/// YAML anchors/aliases/tags, or unmapped `{{...}}`
 /// variables with a clear warning count so nothing executes or imports broken.
 namespace switchblade
 
@@ -430,6 +431,14 @@ priv fn esp_rewrite_replace(raw: str, global_vars: Vec<str>) -> Result<str, str>
     .Ok(bytes_into_str(buf))
 }
 
+/// Parse an unquoted YAML boolean scalar for Espanso's optional boolean flags (empty/null is false).
+priv fn esp_parse_bool(raw: str) -> Option<bool> {
+    let low = std.text.lower(std.text.trim(raw))
+    if low == "true" || low == "yes" || low == "on" { return .Some(true) }
+    if low.len() == 0 || low == "false" || low == "no" || low == "off" { return .Some(false) }
+    .None
+}
+
 priv fn esp_read_field_scalar(val: str, key_indent: u64, lines: Vec<str>, next_i: u64, trailing_nl: bool) -> (Option<str>, u64) {
     if esp_parse_block_header(val) is .Some(spec) {
         let (body, after) = esp_read_block_scalar(lines, next_i, key_indent, spec, trailing_nl)
@@ -505,6 +514,25 @@ priv fn esp_apply_field(mut m: EspansoMatch, key: str, val: str, key_indent: u64
     if key == "regex" {
         if m.unsafe_reason.len() == 0 { m.unsafe_reason = "uses regex trigger" }
         return next_i
+    }
+    if key == "word" || key == "left_word" || key == "right_word" {
+        let tv = std.text.trim(val)
+        let quoted = tv.len() > 0 && (tv.byte(0) == '"' || tv.byte(0) == '\'')
+        let (parsed, after) = esp_read_field_scalar(val, key_indent, lines, next_i, trailing_nl)
+        let flag: Option<bool> = if quoted {
+            .None
+        } else {
+            match parsed {
+                .Some(v) => esp_parse_bool(v)
+                .None => .None
+            }
+        }
+        match flag {
+            .Some(true) => if m.unsafe_reason.len() == 0 { m.unsafe_reason = "uses word-boundary trigger ($key: true)" }
+            .Some(false) => ()
+            .None => if m.invalid_reason.len() == 0 { m.invalid_reason = "Invalid $key value" }
+        }
+        return after
     }
     if key == "form" || key == "form_fields" {
         if m.unsafe_reason.len() == 0 { m.unsafe_reason = "uses interactive form" }

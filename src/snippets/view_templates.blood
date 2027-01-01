@@ -157,7 +157,8 @@ priv fn render_template_form_view(mut vs: LauncherViewState, st: LauncherState, 
 /// Discoverable named-field syntax hint rendered beneath the Quicklink editor's preview line.
 priv fn view_emit_ql_template_hint(mut vs: LauncherViewState, clip: ui.Rect) needs { TextMeasure } {
     let tip = "Named fields: {argument name=\"Name\" default=\"…\"}"
-    view_text(mut vs, ui.Rect { x: QL_FORM_INPUT_X, y: 334.0, w: QL_FORM_INPUT_W, h: 18.0 }, clip, view_fit_text(tip, QL_FORM_INPUT_W, TYPE_MICRO, 0), size: TYPE_MICRO, ink: Ink.Faint)
+    let r = ql_editor_template_hint_rect()
+    view_text(mut vs, r, clip, view_fit_text(tip, r.w, TYPE_MICRO, 0), size: TYPE_MICRO, ink: Ink.Faint)
 }
 
 /// Emit semantic UI snapshot controls for the open template form (redacting values in live mode).
