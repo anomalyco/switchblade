@@ -335,6 +335,7 @@ test "keycaps, scope pills and row symbol tiles draw on the layer they are asked
     let in_x: f32 = provide { TextMeasure.Fixed } { view_emit_scope_pill(mut scope, "folder.fill", "Files", vt_full()) }
     let pill = vt_rect(scope.buffers.quads[0].rect)
     assert pill == ui.Rect { x: HEADER_INSET_X, y: HEADER_PILL_Y, w: 35.0 + 38.0, h: HEADER_PILL_H } && in_x == pill.x + pill.w + 10.0
+    assert (scope.buffers.quads[0].flags & ui.QUAD_OVERLAY) != 0 && (scope.icons[0].kind & RUN_OV) != 0 && (scope.buffers.runs[0].align & RUN_OV) != 0
 
     let tiles = LauncherViewState.new()
     let slot = row_icon_rect(LIST_TOP)

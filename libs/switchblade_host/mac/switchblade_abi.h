@@ -201,6 +201,10 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_THUMB_CARD    3u
 #define SWITCHBLADE_THUMB_PREVIEW 4u
 #define SWITCHBLADE_THUMB_CONTACT 5u
+// Flag bit OR'd into kind: probe without decoding, queuing, or marking failed.
+// Returns the cached packed handle on a fresh hit, (1uLL << 63) (slot 0) when an
+// in-flight or pending-upload decode already retains a staged blob, or 0 on a miss.
+#define SWITCHBLADE_THUMB_PEEK    256u
 
 // Application lifecycle operations for switchblade_mac_app_lifecycle.
 #define SWITCHBLADE_APP_OP_QUIT       1u
@@ -242,11 +246,15 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_SECRET_OP_SET      2u
 
 // In-memory encrypted clipboard image cache operations for switchblade_mac_clip_blob_op.
-#define SWITCHBLADE_BLOB_OP_SET_CAPTURE 1u
-#define SWITCHBLADE_BLOB_OP_PUT         2u
-#define SWITCHBLADE_BLOB_OP_GET         3u
-#define SWITCHBLADE_BLOB_OP_REMOVE      4u
-#define SWITCHBLADE_BLOB_OP_CLEAR       5u
+#define SWITCHBLADE_BLOB_OP_SET_CAPTURE    1u
+#define SWITCHBLADE_BLOB_OP_PUT            2u
+#define SWITCHBLADE_BLOB_OP_GET            3u
+#define SWITCHBLADE_BLOB_OP_REMOVE         4u
+#define SWITCHBLADE_BLOB_OP_CLEAR          5u
+#define SWITCHBLADE_BLOB_OP_PUT_PERSISTED  6u
+#define SWITCHBLADE_BLOB_OP_GET_SEQ        7u
+#define SWITCHBLADE_BLOB_OP_MARK_PERSISTED 8u
+#define SWITCHBLADE_BLOB_OP_TRIM_PERSISTED 9u
 
 // Config bits for switchblade_mac_set_cmd_tab_switcher; 0 disables.
 #define SWITCHBLADE_CMD_TAB_ON            1u
