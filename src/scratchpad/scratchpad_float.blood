@@ -473,7 +473,7 @@ priv fn sp_float_capture_docked(mut st: LauncherState) needs { Store } {
     if st.mode is ViewMode.Scratchpad && !st.live.scratchpad.query_detached && !st.live.scratchpad.float.detached {
         st.live.scratchpad.cursor = ti_clamp(st.query, st.input.query_cursor)
         st.live.scratchpad.anchor = ti_clamp(st.query, st.input.query_anchor)
-        if !st.live.scratchpad.read_failed && st.live.scratchpad.text != st.query {
+        if !sp_is_read_only(st.live.scratchpad) && st.live.scratchpad.text != st.query {
             st.live.scratchpad.text = st.query.clone()
             if st.is_live() { st.live.scratchpad.dirty = true }
         }
@@ -536,7 +536,7 @@ priv fn app_scratchpad_detach(
     }
     if !sp_float_privacy_ok(st) {
         sp_float_ime_off(mut st)
-        if was_docked && !st.live.scratchpad.read_failed && prev_marked.len() > 0 {
+        if was_docked && !sp_is_read_only(st.live.scratchpad) && prev_marked.len() > 0 {
             st.live.scratchpad.marked = prev_marked
             sp_ensure_render_layout(mut st)
         }
@@ -591,7 +591,7 @@ priv fn app_scratchpad_detach(
         if !keep_vis || !was_focused {
             sp_float_ime_off(mut st)
         }
-        if !was_docked || st.live.scratchpad.read_failed || prev_marked.len() == 0 {
+        if !was_docked || sp_is_read_only(st.live.scratchpad) || prev_marked.len() == 0 {
             sp_clear_preedit(mut st.live.scratchpad)
         } else {
             st.live.scratchpad.marked = prev_marked

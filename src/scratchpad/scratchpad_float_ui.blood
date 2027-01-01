@@ -33,7 +33,7 @@ priv fn sp_float_editing(st: LauncherState) -> bool {
     st.live.scratchpad.float.detached
         && st.live.scratchpad.float.visible
         && st.live.scratchpad.float.focused
-        && !st.live.scratchpad.read_failed
+        && !sp_is_read_only(st.live.scratchpad)
 }
 
 priv fn sp_float_snapshot(sp: ScratchpadState) -> TrEdit {
@@ -80,7 +80,7 @@ priv fn sp_float_place(mut st: LauncherState, target: u64, extend: bool, upstrea
 
 /// Commit a `(text, cursor, anchor)` edit directly to `st.live.scratchpad` and autosave (`0600`).
 priv fn sp_float_commit_edit(mut st: LauncherState, move edit: (str, u64, u64)) needs { Store, TextMeasure } {
-    if st.live.scratchpad.read_failed { return () }
+    if sp_is_read_only(st.live.scratchpad) { return () }
     let (ns, nc, na) = edit
     let changed = ns != st.live.scratchpad.text
     if changed {
@@ -103,7 +103,7 @@ priv fn sp_float_commit_edit(mut st: LauncherState, move edit: (str, u64, u64)) 
 }
 
 priv fn sp_float_history(mut st: LauncherState, redo: bool) needs { Store, TextMeasure } {
-    if st.live.scratchpad.read_failed { return () }
+    if sp_is_read_only(st.live.scratchpad) { return () }
     let current = sp_float_snapshot(st.live.scratchpad)
     let edit = if redo {
         let next = st.live.scratchpad.redo.pop() ?? return ()
@@ -150,14 +150,14 @@ priv fn sp_float_copy(mut st: LauncherState, host: HostHandle, text: str, ok_msg
 }
 
 priv fn sp_float_handle_text(mut st: LauncherState, ch: i32) needs { Store, TextMeasure } {
-    if ch < ' ' || st.live.scratchpad.read_failed { return () }
+    if ch < ' ' || sp_is_read_only(st.live.scratchpad) { return () }
     let ins = std.text.from_scalar(ch.to_u32())
     let edit = ti_replace_sel(st.live.scratchpad.text, st.live.scratchpad.cursor, st.live.scratchpad.anchor, ins)
     sp_float_commit_edit(mut st, move edit)
 }
 
 priv fn sp_float_handle_ime(mut st: LauncherState, commit: bool, text: str) needs { Store, TextMeasure, FloatingWindow } {
-    if st.live.scratchpad.read_failed {
+    if sp_is_read_only(st.live.scratchpad) {
         let had = st.live.scratchpad.marked.len() > 0
         let was_active = st.live.scratchpad.float.ime_active
         sp_float_ime_off(mut st)
@@ -197,7 +197,7 @@ priv fn sp_float_handle_key(
     let win = st.platform.is_windows()
     // On Windows MOD_CTRL is the physical Windows key; never fire macOS/Emacs ctrl bindings for it.
     if win && m.ctrl && !m.cmd { return () }
-    if st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() > 0 {
+    if sp_is_read_only(st.live.scratchpad) && st.live.scratchpad.marked.len() > 0 {
         sp_float_ime_off(mut st)
         st.live.scratchpad.float.dirty = true
     }
@@ -243,7 +243,7 @@ priv fn sp_float_handle_key(
     } else if m.only_cmd() && (key == 'c' || key == 'x') {
         if has_sel {
             let picked = ti_selected_text(st.live.scratchpad.text, c, a)
-            if key == 'x' && !st.live.scratchpad.read_failed {
+            if key == 'x' && !sp_is_read_only(st.live.scratchpad) {
                 if sp_float_copy(mut st, host, picked, "Cut", now_ns) {
                     let edit = ti_replace_sel(st.live.scratchpad.text, c, a, "")
                     sp_float_commit_edit(mut st, move edit)
@@ -254,7 +254,7 @@ priv fn sp_float_handle_key(
             }
         }
     } else if m.only_cmd() && key == 'v' {
-        if !st.live.scratchpad.read_failed {
+        if !sp_is_read_only(st.live.scratchpad) {
             let pasted = if !st.is_live() { app_demo_clip_text(st) } else { host_read_paste_text(host) }
             if pasted.len() > 0 {
                 let edit = ti_replace_sel(st.live.scratchpad.text, c, a, tr_normalize(pasted))
@@ -719,7 +719,7 @@ priv fn render_scratchpad_float_view(
     view_rule(mut fvs, ui.Rect { x: 0.0, y: SP_FLOAT_HEADER_H - RULE_W, w, h: RULE_W }, full_clip, view_glass_themed(fvs.th, GlassTone.Hairline))
 
     let r = sp_float_text_rect(w, h)
-    let show_caret = st.live.scratchpad.float.focused && !st.live.scratchpad.read_failed
+    let show_caret = st.live.scratchpad.float.focused && !sp_is_read_only(st.live.scratchpad)
     let counts = sp_emit_editor_body(mut fvs, st.live.scratchpad, r, w, st.live.scratchpad.text, st.live.scratchpad.cursor, st.live.scratchpad.anchor, show_caret, full_clip)
 
     let foot_y = h - SP_FLOAT_FOOTER_H

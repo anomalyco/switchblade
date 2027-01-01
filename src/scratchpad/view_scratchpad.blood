@@ -213,7 +213,9 @@ priv fn sp_emit_rows_in(
 }
 
 priv fn sp_status_caption(sp: ScratchpadState, counts: str) -> (str, Ink) {
-    if sp.read_failed {
+    if sp.install_locked {
+        ("Installing update · Read-only", Ink.Warn)
+    } else if sp.read_failed {
         ("Unreadable · Read-only", Ink.Warn)
     } else if sp.disk_conflict {
         ("Changed on disk · Unsaved", Ink.Warn)
@@ -290,7 +292,7 @@ priv fn render_scratchpad_view(
     view_text(mut vs, ui.Rect { x: MODE_SEARCH_X, y: 17.0, w: 300.0, h: 22.0 }, full_clip, "Scratchpad", size: TYPE_HEADLINE, weight: 1, ink: Ink.Title, state: State.Selected)
 
     let r = sp_text_rect()
-    let counts = sp_emit_editor_body(mut vs, sp, r, PANEL_W, query, cursor, anchor, !actions_open, full_clip)
+    let counts = sp_emit_editor_body(mut vs, sp, r, PANEL_W, query, cursor, anchor, !actions_open && !sp.install_locked, full_clip)
 
     let (caption, cap_ink) = sp_status_caption(sp, counts)
     let cap_w: f32 = 280.0

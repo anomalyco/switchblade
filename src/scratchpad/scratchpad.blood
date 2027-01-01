@@ -7,6 +7,8 @@ priv const SCRATCHPAD_SYMBOL: str = "square.and.pencil"
 priv const SCRATCHPAD_UNDO_MAX: u64 = 64
 priv const SP_TOP_PAD: f32 = 6.0
 priv const SP_BOT_PAD: f32 = 8.0
+priv const SP_RECOVERY_SLOTS: u64 = 100
+priv const SP_RECOVERY_HASH_PROBES: u64 = 16
 
 /// Last-observed on-disk state of `scratchpad.md`, used to avoid clobbering concurrent external edits.
 @derive(Eq)
@@ -35,6 +37,13 @@ pub struct ScratchpadState {
     pub read_failed: bool = false
     /// True when a flush refused to overwrite a concurrent external change to `scratchpad.md`.
     pub disk_conflict: bool = false
+    /// True while an async native updater install is in flight (it exits via `_exit`/`ExitProcess`
+    /// bypassing `app_shutdown`). Keeps both editors read-only until `INSTALL_ERR` or failed dispatch.
+    pub install_locked: bool = false
+    /// Recovery file created by this session and the exact text last written to it, so repeated
+    /// saves of one evolving unsaved draft reuse one slot without clobbering prior or edited copies.
+    pub recovery_path: str = ""
+    pub recovery_text: str = ""
     /// Last-known disk baseline for optimistic concurrency checks before flushing.
     pub disk: ScratchpadDiskState = ScratchpadDiskState.Unknown
     /// True while `st.query` temporarily holds a synthetic query (such as `ctl run`) instead of the note.
@@ -96,7 +105,7 @@ priv fn sp_push_undo(mut st: LauncherState) {
 }
 
 priv fn sp_history(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, redo: bool) needs { AppServices, std.sys.Clock } {
-    if st.live.scratchpad.read_failed { return () }
+    if sp_is_read_only(st.live.scratchpad) { return () }
     let current = tr_snapshot(st)
     let edit = if redo {
         let next = st.live.scratchpad.redo.pop() ?? return ()
@@ -139,6 +148,8 @@ priv fn app_scratchpad_flush(mut st: LauncherState) -> bool needs { Store } {
                 st.live.scratchpad.dirty = false
                 st.live.scratchpad.disk_conflict = false
                 st.live.scratchpad.save_failed = false
+                st.live.scratchpad.recovery_path = ""
+                st.live.scratchpad.recovery_text = ""
                 return true
             }
             if !matches_base {
@@ -154,6 +165,8 @@ priv fn app_scratchpad_flush(mut st: LauncherState) -> bool needs { Store } {
         st.live.scratchpad.dirty = false
         st.live.scratchpad.save_failed = false
         st.live.scratchpad.disk_conflict = false
+        st.live.scratchpad.recovery_path = ""
+        st.live.scratchpad.recovery_text = ""
         true
     } else {
         st.live.scratchpad.save_failed = true
@@ -170,7 +183,7 @@ priv fn app_scratchpad_sync(mut st: LauncherState) needs { Store, TextMeasure } 
     if st.live.scratchpad.marked.len() == 0 {
         sp_clear_preedit(mut st.live.scratchpad)
     }
-    if st.live.scratchpad.read_failed || st.live.scratchpad.text == st.query {
+    if sp_is_read_only(st.live.scratchpad) || st.live.scratchpad.text == st.query {
         sp_ensure_layout(mut st)
         return ()
     }
@@ -215,6 +228,8 @@ priv fn app_scratchpad_load(mut st: LauncherState) -> bool needs { Store } {
                 st.live.scratchpad.dirty = false
                 st.live.scratchpad.save_failed = false
                 st.live.scratchpad.disk_conflict = false
+                st.live.scratchpad.recovery_path = ""
+                st.live.scratchpad.recovery_text = ""
                 if !st.live.scratchpad.loaded || norm != st.live.scratchpad.text {
                     st.live.scratchpad.cursor = norm.len()
                     st.live.scratchpad.anchor = norm.len()
@@ -230,6 +245,8 @@ priv fn app_scratchpad_load(mut st: LauncherState) -> bool needs { Store } {
                 st.live.scratchpad.dirty = false
                 st.live.scratchpad.save_failed = false
                 st.live.scratchpad.disk_conflict = false
+                st.live.scratchpad.recovery_path = ""
+                st.live.scratchpad.recovery_text = ""
                 if !st.live.scratchpad.loaded {
                     st.live.scratchpad.text = ""
                     st.live.scratchpad.cursor = 0
@@ -323,7 +340,7 @@ priv fn app_scratchpad_leave(mut st: LauncherState, host: HostHandle) needs { St
     if st.mode is ViewMode.Scratchpad && !st.live.scratchpad.query_detached && !st.live.scratchpad.float.detached {
         st.live.scratchpad.cursor = ti_clamp(st.query, st.input.query_cursor)
         st.live.scratchpad.anchor = ti_clamp(st.query, st.input.query_anchor)
-        if !st.live.scratchpad.read_failed && st.live.scratchpad.text != st.query {
+        if !sp_is_read_only(st.live.scratchpad) && st.live.scratchpad.text != st.query {
             st.live.scratchpad.text = st.query.clone()
             if st.is_live() { st.live.scratchpad.dirty = true }
         }
@@ -333,12 +350,45 @@ priv fn app_scratchpad_leave(mut st: LauncherState, host: HostHandle) needs { St
 }
 
 @budget(max_heap_allocs: 0)
+priv fn sp_is_read_only(sp: ScratchpadState) -> bool {
+    sp.read_failed || sp.install_locked
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_has_unsynced_docked_query(st: LauncherState) -> bool {
+    st.mode is ViewMode.Scratchpad
+        && !st.live.scratchpad.query_detached
+        && !st.live.scratchpad.float.detached
+        && !sp_is_read_only(st.live.scratchpad)
+        && st.query != st.live.scratchpad.text
+}
+
+/// True when an unattended update install must wait so it neither closes a visible/pending
+/// Scratchpad nor interrupts active editing or unsaved edits.
+@budget(max_heap_allocs: 0)
+priv fn app_scratchpad_blocks_auto_install(st: LauncherState) -> bool {
+    let docked_open = st.mode is ViewMode.Scratchpad
+        && !st.live.scratchpad.float.detached
+        && (st.visible || st.panel.pending_show || st.live.scratchpad.query_detached)
+    st.live.scratchpad.float.visible
+        || st.live.scratchpad.float.pending_show
+        || st.live.scratchpad.dirty
+        || st.live.scratchpad.install_locked
+        || st.live.scratchpad.marked.len() > 0
+        || st.live.scratchpad.ime_active
+        || st.live.scratchpad.float.ime_active
+        || app_scratchpad_editing(st)
+        || docked_open
+        || sp_has_unsynced_docked_query(st)
+}
+
+@budget(max_heap_allocs: 0)
 priv fn app_scratchpad_editing(st: LauncherState) -> bool {
-    st.visible && st.mode is ViewMode.Scratchpad && !st.live.scratchpad.read_failed && !st.overlay.actions.open && st.overlay.card is PanelCard.None
+    st.visible && st.mode is ViewMode.Scratchpad && !sp_is_read_only(st.live.scratchpad) && !st.overlay.actions.open && st.overlay.card is PanelCard.None
 }
 
 priv fn app_scratchpad_ime(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, commit: bool, text: str) needs { AppServices, std.sys.Clock, std.sys.Random } {
-    if st.live.scratchpad.read_failed {
+    if sp_is_read_only(st.live.scratchpad) {
         let had = st.live.scratchpad.marked.len() > 0
         let was_active = st.live.scratchpad.ime_active
         sp_ime_off(mut st, host)
@@ -401,7 +451,7 @@ priv fn app_scratchpad_editor_key(
     is_repeat: bool,
     now_ns: u64,
 ) -> bool needs { AppServices, std.sys.Clock, std.sys.Random } {
-    if st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() > 0 {
+    if sp_is_read_only(st.live.scratchpad) && st.live.scratchpad.marked.len() > 0 {
         sp_ime_off(mut st, host)
         st.dirty = true
     }
@@ -447,7 +497,7 @@ priv fn app_scratchpad_editor_key(
     } else if key == KEY_TAB && !m.cmd && !m.ctrl && !m.alt && !m.shift {
         app_commit_query_edit(mut st, mut vs, host, ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, "  "))
     } else if m.only_cmd() && key == 'v' {
-        if !st.live.scratchpad.read_failed {
+        if !sp_is_read_only(st.live.scratchpad) {
             let text = if !st.is_live() { app_demo_clip_text(st) } else { host_read_paste_text(host) }
             if text.len() > 0 {
                 app_commit_query_edit(mut st, mut vs, host, ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, tr_normalize(text)))
@@ -469,13 +519,13 @@ priv fn build_scratchpad_actions(sp: ScratchpadState, query: str, can_open_edito
         out.push(act_make(RowActionKind.ScratchpadDetach, "Detach to Floating Window", "rectangle.on.rectangle", "⌘D"))
     }
     if can_open_editor {
-        let label = if sp.disk_conflict { "Open Recovery Copy in Editor" } else { "Open in Editor" }
+        let label = if sp.disk_conflict || (sp.dirty && (sp.save_failed || sp.read_failed)) { "Open Recovery Copy in Editor" } else { "Open in Editor" }
         out.push(act_make(RowActionKind.OpenInEditor, label, "arrow.up.forward.square", "⌘E"))
     }
-    if !sp.read_failed && sp.undo.len() > 0 {
+    if !sp_is_read_only(sp) && sp.undo.len() > 0 {
         out.push(act_make(RowActionKind.ScratchpadUndo, "Undo", "arrow.uturn.backward", "⌘Z"))
     }
-    if !sp.read_failed && query.len() > 0 {
+    if !sp_is_read_only(sp) && query.len() > 0 {
         let g = out.len()
         out.push(act_make(RowActionKind.ScratchpadClear, "Clear Note", "trash", ""))
         if g > 0 { act_mark_group(mut out, g) }
@@ -483,21 +533,179 @@ priv fn build_scratchpad_actions(sp: ScratchpadState, query: str, can_open_edito
     out
 }
 
-/// Keep both versions on a conflict. Reuse an identical copy; never replace a prior recovery.
+/// Locate an existing identical recovery copy or write `draft` into the first missing slot.
+/// Returns `(path, created)` where `created` is true only when a `ConfigRead.Missing` slot was
+/// newly written. Scans past missing gaps before writing, skips `ConfigRead.Failed` slots without
+/// touching them, and falls back to content-hashed names when numbered slots 1..100 are full.
+priv fn sp_recovery_find_or_write(home: str, draft: str, owned_path: str) -> Option<(str, bool)> needs { Store } {
+    if owned_path.len() > 0 {
+        if Store.read_private_checked(owned_path) is ConfigRead.Text { text } && text == draft {
+            return .Some((owned_path.clone(), false))
+        }
+    }
+    let first_missing: Option<str> = .None
+    for i: u64 in 1..(SP_RECOVERY_SLOTS + 1) {
+        let path = host_data_path(home, "scratchpad-recovery-$i.md")
+        match Store.read_private_checked(path) {
+            ConfigRead.Text { text } => if text == draft { return .Some((path, false)) }
+            ConfigRead.Failed => continue
+            ConfigRead.Missing => if first_missing is .None { first_missing = .Some(path) }
+        }
+    }
+    let bytes = std.bytes.of_str(draft)
+    let digest = std.crypto.sha256(bytes.view_of())
+    let hex = std.enc.hex_str(digest[0..8])
+    for p: u64 in 0..(SP_RECOVERY_HASH_PROBES + 1) {
+        let name = if p == 0 { "scratchpad-recovery-$hex.md" } else { "scratchpad-recovery-$hex-$p.md" }
+        let path = host_data_path(home, name)
+        match Store.read_private_checked(path) {
+            ConfigRead.Text { text } => if text == draft { return .Some((path, false)) }
+            ConfigRead.Failed => continue
+            ConfigRead.Missing => if first_missing is .None { first_missing = .Some(path) }
+        }
+    }
+    let target = first_missing ?? return .None
+    if Store.write_private(target, draft) { .Some((target, true)) } else { .None }
+}
+
+/// Keep both versions on a conflict or unreadable note. Reuse an identical copy; never replace a prior recovery.
 priv fn sp_recovery_copy(st: LauncherState) -> Option<str> needs { Store } {
     if !st.is_live() || st.home.len() == 0 || !st.live.scratchpad.dirty { return .None }
-    for i: u64 in 1..101 {
-        let path = host_data_path(st.home, "scratchpad-recovery-$i.md")
-        match Store.read_private_checked(path) {
-            ConfigRead.Text { text } => if text == st.live.scratchpad.text { return .Some(path) }
-            ConfigRead.Failed => continue
-            ConfigRead.Missing => {
-                if Store.write_private(path, st.live.scratchpad.text) { return .Some(path) }
-                return .None
+    let (path, _) = sp_recovery_find_or_write(st.home, st.live.scratchpad.text, st.live.scratchpad.recovery_path) ?? return .None
+    .Some(path)
+}
+
+/// Persist a dirty buffer to a recovery copy, updating this session's own untouched recovery slot
+/// in place so repeated saves of one evolving draft neither exhaust slots nor clobber other copies.
+priv fn sp_save_recovery_copy(mut st: LauncherState) -> Option<str> needs { Store } {
+    if !st.is_live() || st.home.len() == 0 || !st.live.scratchpad.dirty { return .None }
+    let draft = st.live.scratchpad.text.clone()
+    let owned = st.live.scratchpad.recovery_path.clone()
+    if owned.len() > 0 {
+        match Store.read_private_checked(owned) {
+            ConfigRead.Text { text } => {
+                if text == draft { return .Some(owned) }
+                if text == st.live.scratchpad.recovery_text {
+                    if Store.write_private(owned, draft) {
+                        st.live.scratchpad.recovery_text = draft
+                        return .Some(owned)
+                    }
+                    return .None
+                }
+                st.live.scratchpad.recovery_path = ""
+                st.live.scratchpad.recovery_text = ""
+            }
+            ConfigRead.Failed | ConfigRead.Missing => {
+                st.live.scratchpad.recovery_path = ""
+                st.live.scratchpad.recovery_text = ""
             }
         }
     }
-    .None
+    let (path, created) = sp_recovery_find_or_write(st.home, draft, "") ?? return .None
+    if created {
+        st.live.scratchpad.recovery_path = path.clone()
+        st.live.scratchpad.recovery_text = draft
+    }
+    .Some(path)
+}
+
+@derive(Eq)
+priv enum ScratchpadInstallPrep {
+    Ready { recovery_copy: str },
+    Blocked { reason: str },
+}
+
+/// Persist floating Scratchpad geometry without overwriting `scratchpad-window.tsv` when the
+/// floating window was never opened in this session.
+priv fn app_scratchpad_save_float_geom(mut st: LauncherState) needs { Store, FloatingWindow } {
+    if st.live.scratchpad.float.handle.raw == 0 { return () }
+    sp_float_save_geom(mut st, st.live.scratchpad.float.visible)
+    if st.is_live() && st.home.len() > 0 && st.live.scratchpad.float.saved_geom != .Some(st.live.scratchpad.float.geom) {
+        host_log(mut st.logs, "switchblade: could not save floating Scratchpad geometry before update")
+    }
+}
+
+/// Lock or unlock both Scratchpad editors around an async native updater install.
+priv fn app_scratchpad_set_install_locked(mut st: LauncherState, host: HostHandle, locked: bool) needs { Panel, FloatingWindow } {
+    if st.live.scratchpad.install_locked == locked { return () }
+    st.live.scratchpad.install_locked = locked
+    if locked {
+        sp_ime_off(mut st, host)
+        sp_float_ime_off(mut st)
+    }
+    if st.live.scratchpad.float.visible {
+        st.live.scratchpad.float.dirty = true
+    }
+    st.dirty = true
+}
+
+/// Drain queued floating-window events before flushing and locking for an update install so edits,
+/// IME commits, or resizes queued earlier in the same frame are not dropped.
+priv fn app_scratchpad_drain_float_for_install(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock } {
+    if st.live.scratchpad.float.handle.raw == 0 { return () }
+    provide { Arena } {
+        let ev_buf: [ui.HostEvent] = std.slice.new<ui.HostEvent>(64, host_event_zero())
+        app_scratchpad_float_pump(mut st, mut vs, host, mut ev_buf, now_ns)
+    }
+}
+
+/// Flush/recover Scratchpad edits and save floating geometry before dispatching `UpdateAction.Install`.
+/// Automatic installs fail closed whenever Scratchpad is visible/pending, editing, or dirty.
+/// Manual installs block on active IME composition, an already-running install, or an unsaveable
+/// dirty draft (when neither `scratchpad.md` nor a recovery copy can be written).
+priv fn app_scratchpad_prepare_install(mut st: LauncherState, manual: bool) -> ScratchpadInstallPrep needs { Store, FloatingWindow } {
+    if st.should_quit { return ScratchpadInstallPrep.Blocked { reason: "" } }
+    if st.live.scratchpad.install_locked {
+        return ScratchpadInstallPrep.Blocked { reason: "update install is already in progress" }
+    }
+    if !manual && app_scratchpad_blocks_auto_install(st) {
+        return ScratchpadInstallPrep.Blocked { reason: "" }
+    }
+    if st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() > 0 {
+        sp_clear_preedit(mut st.live.scratchpad)
+    }
+    if st.mode is ViewMode.Scratchpad && !st.live.scratchpad.query_detached && !st.live.scratchpad.float.detached {
+        st.live.scratchpad.cursor = ti_clamp(st.query, st.input.query_cursor)
+        st.live.scratchpad.anchor = ti_clamp(st.query, st.input.query_anchor)
+        if !st.live.scratchpad.read_failed && st.live.scratchpad.text != st.query {
+            st.live.scratchpad.text = st.query.clone()
+            if st.is_live() { st.live.scratchpad.dirty = true }
+        }
+    }
+    if st.live.scratchpad.marked.len() > 0 {
+        return ScratchpadInstallPrep.Blocked { reason: "finish typing in Scratchpad first" }
+    }
+    let recovery_copy = ""
+    if st.is_live() && st.live.scratchpad.dirty {
+        let _ = app_scratchpad_flush(mut st)
+        if st.live.scratchpad.dirty {
+            match sp_save_recovery_copy(mut st) {
+                .Some(copy) => {
+                    let leaf = path_basename(copy, st.platform)
+                    host_log(mut st.logs, "switchblade: saved Scratchpad recovery copy $leaf before update")
+                    recovery_copy = copy
+                }
+                .None => {
+                    host_log(mut st.logs, "switchblade: blocked update install; could not save Scratchpad recovery copy")
+                    let reason = if st.live.scratchpad.disk_conflict {
+                        "Scratchpad changed on disk and couldn't save a recovery copy"
+                    } else if st.live.scratchpad.read_failed {
+                        "Scratchpad is unreadable and couldn't save a recovery copy"
+                    } else {
+                        "couldn't save Scratchpad"
+                    }
+                    return ScratchpadInstallPrep.Blocked { reason }
+                }
+            }
+        }
+    }
+    app_scratchpad_save_float_geom(mut st)
+    ScratchpadInstallPrep.Ready { recovery_copy }
 }
 
 /// Flush (or create an empty) `scratchpad.md` and open it in the user's editor.
@@ -506,23 +714,27 @@ priv fn app_scratchpad_open_in_editor(mut st: LauncherState) -> str needs { Stor
     if !st.is_live() || st.home.len() == 0 {
         return "Unavailable in preview"
     }
-    let path = host_data_path(st.home, SCRATCHPAD_FILE)
-    if !st.live.scratchpad.read_failed {
-        if st.live.scratchpad.dirty {
-            if !app_scratchpad_flush(mut st) {
-                if st.live.scratchpad.disk_conflict && sp_recovery_copy(st) is .Some(copy) {
-                    open_in_editor(copy)
-                    return ""
-                }
-                return "Could not save note"
-            }
-        } else if Store.read_private_checked(path) is ConfigRead.Missing {
-            if !host_write_private_data(st.home, SCRATCHPAD_FILE, st.live.scratchpad.text) {
-                st.live.scratchpad.save_failed = true
-                return "Could not save note"
-            }
-            st.live.scratchpad.disk = ScratchpadDiskState.Text { text: st.live.scratchpad.text.clone() }
+    if st.mode is ViewMode.Scratchpad && !st.live.scratchpad.query_detached && !st.live.scratchpad.float.detached {
+        if !sp_is_read_only(st.live.scratchpad) && st.live.scratchpad.text != st.query {
+            st.live.scratchpad.text = st.query.clone()
+            st.live.scratchpad.dirty = true
         }
+    }
+    let path = host_data_path(st.home, SCRATCHPAD_FILE)
+    if st.live.scratchpad.dirty {
+        if st.live.scratchpad.read_failed || !app_scratchpad_flush(mut st) {
+            if sp_save_recovery_copy(mut st) is .Some(copy) {
+                open_in_editor(copy)
+                return ""
+            }
+            return "Could not save note"
+        }
+    } else if !st.live.scratchpad.read_failed && Store.read_private_checked(path) is ConfigRead.Missing {
+        if !host_write_private_data(st.home, SCRATCHPAD_FILE, st.live.scratchpad.text) {
+            st.live.scratchpad.save_failed = true
+            return "Could not save note"
+        }
+        st.live.scratchpad.disk = ScratchpadDiskState.Text { text: st.live.scratchpad.text.clone() }
     }
     open_in_editor(path)
     ""
@@ -546,7 +758,7 @@ priv fn app_exec_scratchpad_action(
             let _ = app_scratchpad_detach(mut st, mut vs, host, now_ns)
         }
         RowActionKind.ScratchpadUndo => sp_history(mut st, mut vs, host, false)
-        RowActionKind.ScratchpadClear => if !st.live.scratchpad.read_failed && st.query.len() > 0 {
+        RowActionKind.ScratchpadClear => if !sp_is_read_only(st.live.scratchpad) && st.query.len() > 0 {
             sp_push_undo(mut st)
             st.query = ""
             st.input.query_cursor = 0

@@ -540,7 +540,9 @@ priv fn ctl_dispatch_live(
             let snap = top.clone()
             let prev_toast_gen = st.overlay.feedback.generation
             app_exec_ctl_root_row(mut st, mut vs, host, top, aff_q, now_ns)
-            if snap.uri_key == "cmd:lock_screen" && st.overlay.feedback.generation != prev_toast_gen && st.overlay.feedback.phase is ToastPhase.Failure {
+            if (snap.uri_key == "cmd:lock_screen" || snap.uri_key == "cmd:update_install" || snap.uri_key == "cmd:update_check")
+                && st.overlay.feedback.generation != prev_toast_gen
+                && st.overlay.feedback.phase is ToastPhase.Failure {
                 return ctl_err_json(st.overlay.toast)
             }
             ctl_run_reply_json(snap, st.visible)
