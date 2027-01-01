@@ -149,11 +149,10 @@ static inline bool sb_win_snap_y_fits(double target_y, int32_t panel_h,
     return top >= work.top && top <= work.bottom - handle_h;
 }
 
-// Default optical anchor on `work` at `target_dpi_scale`, preserving the existing
-// Windows default (reserving 460 pt * target_dpi_scale even for a compact one-line bar).
+// Reserve the scaled expanded height even for a compact one-line bar.
 static inline bool sb_win_placement_default(SbWinRect work, int32_t cur_w, int32_t cur_h,
                                             double cur_dpi_scale, double target_dpi_scale,
-                                            SbWinRect *out) {
+                                            double ui_scale, SbWinRect *out) {
     if (!out || sb_win_rect_empty(work) || cur_w <= 0 || cur_h <= 0) return false;
     double mw = sb_win_rect_w(work);
     double mh = sb_win_rect_h(work);
@@ -164,7 +163,8 @@ static inline bool sb_win_placement_default(SbWinRect work, int32_t cur_w, int32
     int32_t th = sb_win_round_i32((double)cur_h * ratio);
     if (tw <= 0 || th <= 0) return false;
     double free_x = fmax(0.0, mw - (double)tw);
-    double free_y = fmax(0.0, mh - round(SB_WIN_PANEL_EXPANDED_H_PT * ts));
+    double us = sb_win_norm_scale(ui_scale, 1.0);
+    double free_y = fmax(0.0, mh - round(SB_WIN_PANEL_EXPANDED_H_PT * us * ts));
     double top_gap = round(fmin(free_y * 0.40, mh * 0.22));
     int32_t x = work.left + sb_win_round_i32(free_x / 2.0);
     int32_t y = work.top + sb_win_round_i32(top_gap);
@@ -264,7 +264,7 @@ static inline bool sb_win_placement_resolve(
     SbWinRect *out
 ) {
     if (!sb_win_placement_is_valid(saved)) {
-        return sb_win_placement_default(work, cur_w, cur_h, cur_dpi_scale, target_dpi_scale, out);
+        return sb_win_placement_default(work, cur_w, cur_h, cur_dpi_scale, target_dpi_scale, ui_scale, out);
     }
     if (!out || sb_win_rect_empty(work) || cur_w <= 0 || cur_h <= 0) return false;
     double cs = sb_win_norm_scale(cur_dpi_scale, 1.0);

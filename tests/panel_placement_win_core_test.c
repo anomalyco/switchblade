@@ -24,19 +24,19 @@ static void test_default_placement(void) {
     SbWinRect out = { 0 };
     // Untouched default matches previous panel_compute_placement and macOS optical anchor.
     SbWinRect w1280 = { 0, 0, 1280, 800 };
-    assert(sb_win_placement_default(w1280, 750, 460, 1.0, 1.0, &out));
+    assert(sb_win_placement_default(w1280, 750, 460, 1.0, 1.0, 1.0, &out));
     assert_rect_eq(out, 265, 136, 1015, 596);
-    assert(sb_win_placement_default(w1280, 750, 56, 1.0, 1.0, &out));
+    assert(sb_win_placement_default(w1280, 750, 56, 1.0, 1.0, 1.0, &out));
     assert_rect_eq(out, 265, 136, 1015, 192); // same top edge as expanded
 
     // Large display caps top gap at 22% of work height.
     SbWinRect w1920 = { 20, 42, 1940, 1482 };
-    assert(sb_win_placement_default(w1920, 750, 460, 1.0, 1.0, &out));
+    assert(sb_win_placement_default(w1920, 750, 460, 1.0, 1.0, 1.0, &out));
     assert_rect_eq(out, 605, 359, 1355, 819); // 42 + round(1440 * 0.22) = 359
 
     // Cross-DPI default: 100% -> 150% on a 2880x1800 monitor with 72 px bottom taskbar.
     SbWinRect w150 = { 1920, 0, 4800, 1728 };
-    assert(sb_win_placement_default(w150, 750, 56, 1.0, 1.5, &out));
+    assert(sb_win_placement_default(w150, 750, 56, 1.0, 1.5, 1.0, &out));
     // tw = 1125, th = 84, free_x = 1755 -> 878, free_y = 1728 - 690 = 1038,
     // min(415.2, 380.16) = 380.
     assert_rect_eq(out, 1920 + 878, 380, 1920 + 878 + 1125, 464);
@@ -49,10 +49,16 @@ static void test_default_placement(void) {
     assert(sb_win_placement_resolve(w1280, w1280, 750, 56, 1.0, 1.0, 1.0, &inv, &resolved));
     assert_rect_eq(resolved, 265, 136, 1015, 192);
 
+    // At 125% UI scale reserve 575 px, leaving a 90 px optical top gap in both modes.
+    assert(sb_win_placement_resolve(w1280, w1280, 938, 70, 1.0, 1.0, 1.25, NULL, &resolved));
+    assert_rect_eq(resolved, 171, 90, 1109, 160);
+    assert(sb_win_placement_resolve(w1280, w1280, 938, 575, 1.0, 1.0, 1.25, NULL, &resolved));
+    assert_rect_eq(resolved, 171, 90, 1109, 665);
+
     // Invalid inputs rejected.
-    assert(!sb_win_placement_default((SbWinRect){ 0, 0, 0, 800 }, 750, 56, 1.0, 1.0, &out));
-    assert(!sb_win_placement_default(w1280, 0, 56, 1.0, 1.0, &out));
-    assert(!sb_win_placement_default(w1280, 750, 56, 1.0, 1.0, NULL));
+    assert(!sb_win_placement_default((SbWinRect){ 0, 0, 0, 800 }, 750, 56, 1.0, 1.0, 1.0, &out));
+    assert(!sb_win_placement_default(w1280, 0, 56, 1.0, 1.0, 1.0, &out));
+    assert(!sb_win_placement_default(w1280, 750, 56, 1.0, 1.0, 1.0, NULL));
 }
 
 static void test_snap_thresholds_and_hysteresis(void) {

@@ -2,8 +2,7 @@
 // Stored at %SWITCHBLADE_HOME%\share\panel-placement.tsv (or
 // %USERPROFILE%\.local\share\switchblade\panel-placement.tsv, matching
 // src/host/host_store.blood's host_data_dir and macOS panel_placement_store_mac.h)
-// with an owner-only DACL (via os_win.c's switchblade_win_owner_sd when available,
-// or a local SDDL helper in standalone builds). Disabled in demo and headless runs.
+// with an owner-only DACL via switchblade_win_owner_sd. Disabled in demo and headless runs.
 #pragma once
 
 #include <windows.h>

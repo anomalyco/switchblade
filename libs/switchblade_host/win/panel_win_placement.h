@@ -544,6 +544,10 @@ static bool panel_placement_pre_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             }
             panel_drag_on_exit(hwnd);
             return false;
+        case WM_CAPTURECHANGED:
+            // Normal drops release capture to NULL. Only cancel a transfer to another window.
+            if (lp && (HWND)lp != hwnd) panel_drag_cancel();
+            return false;
         case WM_CANCELMODE:
         case WM_CLOSE:
             panel_drag_cancel();
@@ -645,7 +649,7 @@ static uint64_t panel_start_native_drag(uint64_t host) {
     (void)SendMessageW(hwnd, WM_NCLBUTTONDOWN, (WPARAM)HTCAPTION, MAKELPARAM(pt.x, pt.y));
     // If the user clicked and released without crossing Windows' drag threshold,
     // WM_EXITSIZEMOVE never fires; always clean up state, hook, and guides here.
-    panel_drag_on_exit(hwnd);
+    if (panel_placement_is_active_hwnd(hwnd)) panel_drag_on_exit(hwnd);
     panel_drag_abort();
     return 1u;
 }
