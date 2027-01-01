@@ -479,7 +479,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             let row = st.rows[row_idx]
             let ruri = root_binding_key(row)
             if ruri.len() == 0 { return () }
-            let rtitle = if row.uri_key.len() == 0 { let (title, _, _) = alias_item_label(st, ruri); title } else { row.title.clone() }
+            let rtitle = if row.uri_key.len() == 0 || (row.kind is DisplayRowKind.Quicklink && root_has_staged_ql(st)) { let (title, _, _) = alias_item_label(st, ruri); title } else { row.title.clone() }
             if action is RowActionKind.ClearAlias {
                 app_clear_alias(mut st, mut vs, host, ruri, rtitle, now_ns)
                 return ()

@@ -1,0 +1,327 @@
+/// Tests for Set Hotkey discoverability on apps and Quicklinks (#2219): platform-appropriate
+/// Actions → Set Hotkey routes, first-page Actions placement, recorder target hints, Quicklinks
+/// detail metadata, Settings › Hotkeys guidance, and keyboard-only bind/change/remove flows.
+namespace switchblade
+
+priv fn hd_launcher(platform: Platform, mode: ViewMode) -> LauncherState {
+    let st = test_launcher(mode, true)
+    st.platform = platform
+    st.visible = true
+    st.catalog.cat = CatalogIndex.demo_for(platform)
+    st.catalog.cmds = builtin_commands_for(platform)
+    st.catalog.quicklinks = builtin_quicklinks()
+    st.overrides = OverrideStore.new_unseeded()
+    st.panel.active_summon_hotkey = SummonHotkey.OptSpace
+    st.panel.active_hotkey_registered = true
+    st
+}
+
+priv fn hd_render(mut vs: LauncherViewState, st: LauncherState) -> UiSnapshot {
+    vs.linux_keys = !st.platform.is_macos()
+    LauncherViewState.settle_motion(mut vs)
+    provide { TextMeasure.Proportional } {
+        render_launcher(mut vs, st, FrameOptions { mode: st.mode, platform: st.platform, scope: st.scope, headless: true }, 1764590400, 1_000_000_000)
+        build_ui_snapshot(st, vs)
+    }
+}
+
+priv fn hd_action_index(acts: Vec<RowAction>, kind: RowActionKind) -> Option<u64> {
+    for i: u64 in 0..acts.len() {
+        if acts[i].kind == kind { return .Some(i) }
+    }
+    .None
+}
+
+priv fn hd_find_el(snap: UiSnapshot, want_ref: str) -> Option<UiElement> {
+    for el in snap.elements {
+        if el.ref_id == want_ref { return .Some(el.clone()) }
+    }
+    .None
+}
+
+priv fn hd_step_to_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, kind: RowActionKind, t0: u64) -> u64 needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let target = hd_action_index(st.overlay.actions.filtered, kind) ?? 999
+    assert target < st.overlay.actions.filtered.len()
+    let t = t0
+    while st.overlay.actions.selected < target {
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, t)
+        t = t + 1
+    }
+    assert st.overlay.actions.selected == target
+    t
+}
+
+priv fn hd_select_root_uri(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, query: str, uri: str) needs { AppServices, std.sys.Clock } {
+    app_set_query_plain(mut st, query)
+    app_refresh_results(mut st, mut vs, host)
+    for i: u64 in 0..st.rows.len() {
+        if st.rows[i].uri_key == uri {
+            st.selected = i
+            return ()
+        }
+    }
+    assert false
+}
+
+priv fn hd_rec_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, a: i32, kc: i32, mods: u32, t: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 7, mods, a, b: kc, t_ns: t }, t)
+}
+
+priv fn hd_assert_no_mac_leak_runs(vs: LauncherViewState) {
+    let txt = bytes_into_str(vs.text)
+    for i: u64 in 0..vs.buffers.runs.len() {
+        let r = vs.buffers.runs[i]
+        let s = txt[r.byte_off.to_u64()..(r.byte_off.to_u64() + r.byte_len.to_u64())]
+        assert !has_macos_leak(s)
+    }
+}
+
+test "Set Hotkey routes use platform labels and stay off empty Root and default bindings (#2219)" {
+    assert hotkey_actions_route(Platform.MacOS, false) == "Actions (⌘K) → Set Hotkey"
+    assert hotkey_actions_route(Platform.Linux, true) == "Actions (Ctrl+K) → Set Hotkey"
+    assert hotkey_actions_route(Platform.Windows, true) == "Actions (Ctrl+K) → Set Hotkey"
+    assert hotkey_actions_route(Platform.Linux, false) == "Actions (Ctrl+K) → Set Hotkey"
+    assert hotkey_actions_route(Platform.MacOS, true) == "Actions (Ctrl+K) → Set Hotkey"
+
+    // No new default shortcuts are added for browsers or Google search.
+    let fresh = OverrideStore.new_unseeded()
+    assert fresh.hotkeys.len() == 0
+    let demo = OverrideStore.demo()
+    assert OverrideStore.get_hotkey(demo, "app:/Applications/Safari.app") is .None
+    assert OverrideStore.get_hotkey(demo, "ql:g") is .None
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        for plat in [Platform.MacOS, Platform.Linux, Platform.Windows] {
+            let route = if plat.is_macos() { "Actions (⌘K) → Set Hotkey" } else { "Actions (Ctrl+K) → Set Hotkey" }
+            let vs = LauncherViewState.new()
+            let st = hd_launcher(plat, ViewMode.Root)
+
+            // Empty Root keeps the resting footer free of the hint.
+            app_refresh_results(mut st, mut vs, host)
+            let empty_snap = hd_render(mut vs, st)
+            assert empty_snap.audit_warnings.len() == 0
+            assert !bytes_into_str(vs.text).contains("Set Hotkey")
+
+            // Unbound app result shows the route and launch-or-focus hint.
+            let app_title = st.catalog.cat.apps[0].title.clone()
+            let app_uri = st.catalog.cat.apps[0].uri_key.clone()
+            hd_select_root_uri(mut st, mut vs, host, app_title, app_uri)
+            let app_snap = hd_render(mut vs, st)
+            assert app_snap.audit_warnings.len() == 0
+            let app_txt = bytes_into_str(vs.text)
+            assert app_txt.contains("$route · launch or focus")
+            if !plat.is_macos() { assert !app_txt.contains("⌘") }
+
+            // Unbound {query} Quicklink shows the route and query-prompt hint.
+            hd_select_root_uri(mut st, mut vs, host, "google", "ql:g")
+            let ql_snap = hd_render(mut vs, st)
+            assert ql_snap.audit_warnings.len() == 0
+            let ql_txt = bytes_into_str(vs.text)
+            assert ql_txt.contains("$route · prompts for query")
+            if !plat.is_macos() { assert !ql_txt.contains("⌘") }
+
+            // Quicklinks view detail pane shows the Hotkey row and query-prompt note (also with a custom label).
+            app_enter_mode(mut st, mut vs, host, ViewMode.Quicklinks)
+            app_refilter_quicklinks(mut st, "g")
+            let qv_snap = hd_render(mut vs, st)
+            assert qv_snap.audit_warnings.len() == 0
+            let qv_txt = bytes_into_str(vs.text)
+            assert qv_txt.contains("Hotkey") && qv_txt.contains(route)
+            assert qv_txt.contains("A hotkey opens Switchblade and prompts for a query.")
+            if !plat.is_macos() { hd_assert_no_mac_leak_runs(vs) }
+            let gi = quicklink_find_idx(st.catalog.quicklinks, "g") ?? 0
+            st.catalog.quicklinks[gi].label = "Search Google"
+            assert hd_render(mut vs, st).audit_warnings.len() == 0
+
+            // Settings › Hotkeys shows the route on macOS/Windows without overwriting Linux's portal note.
+            app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
+            st.panel.settings.tab = SettingsSection.Hotkeys
+            let set_snap = hd_render(mut vs, st)
+            assert set_snap.audit_warnings.len() == 0
+            let set_txt = bytes_into_str(vs.text)
+            if plat.is_linux() {
+                assert set_txt.contains("GlobalShortcuts")
+                hd_assert_no_mac_leak_runs(vs)
+            } else {
+                assert set_txt.contains("Apps & Quicklinks: $route")
+            }
+        }
+    }
+}
+
+test "Set Hotkey sits on the first visible Actions page for stopped/running apps and Quicklinks (#2219)" {
+    let idx = SearchIndex.from_entries([])
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new_unseeded()
+    for plat in [Platform.MacOS, Platform.Linux, Platform.Windows] {
+        let path = if plat.is_windows() { "C:\\Program Files\\Browser\\browser.exe" } else if plat.is_linux() { "/usr/share/applications/browser.desktop" } else { "/Applications/Browser.app" }
+        for running in [false, true] {
+            let row = DisplayRow {
+                kind: DisplayRowKind.App,
+                title: "Browser",
+                subtitle: "",
+                kind_label: "Application",
+                copy_text: path.clone(),
+                uri_key: "app:$path",
+                is_running: running,
+                can_run_as_admin: plat.is_windows(),
+            }
+            let acts = build_actions_for_row(row, idx, usage, ov, "browser", 1000, plat)
+            let pos = hd_action_index(acts, RowActionKind.ConfigureHotkey) ?? 999
+            assert pos < ACT_POP_MAX_VISIBLE
+            assert acts[pos].title == "Set Hotkey"
+            if plat.is_windows() {
+                assert acts[1].kind is RowActionKind.RunAsAdmin
+            }
+        }
+        let ql = DisplayRow {
+            kind: DisplayRowKind.Quicklink,
+            title: "Google",
+            subtitle: "google.com",
+            kind_label: "Quicklink",
+            copy_text: "https://www.google.com/search?q={query}",
+            uri_key: "ql:g",
+            quicklink_takes_arg: true,
+            url: "https://www.google.com/search?q={query}",
+        }
+        let ql_acts = build_actions_for_row(ql, idx, usage, ov, "google", 1000, plat)
+        let ql_pos = hd_action_index(ql_acts, RowActionKind.ConfigureHotkey) ?? 999
+        assert ql_pos < ACT_POP_MAX_VISIBLE && ql_acts[ql_pos].title == "Set Hotkey"
+    }
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = hd_launcher(Platform.MacOS, ViewMode.Quicklinks)
+        app_refilter_quicklinks(mut st, "g")
+        app_open_actions(mut st, host)
+        let pos = hd_action_index(st.overlay.actions.filtered, RowActionKind.ConfigureHotkey) ?? 999
+        assert pos < ACT_POP_MAX_VISIBLE && st.overlay.actions.filtered[pos].title == "Set Hotkey"
+        let snap = hd_render(mut vs, st)
+        assert snap.audit_warnings.len() == 0
+    }
+}
+
+test "keyboard flow binds, conflicts, changes, and removes an app hotkey from Root (#2219)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = hd_launcher(Platform.MacOS, ViewMode.Root)
+        let app_key = "app:/Applications/Safari.app"
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:clipboard", 9, MOD_CMD | MOD_SHIFT, "⌘⇧V")
+        hd_select_root_uri(mut st, mut vs, host, "safari", app_key)
+
+        // Open Actions via ⌘K, arrow down to Set Hotkey (without scrolling past page 1), press Return.
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 100)
+        assert st.overlay.actions.open
+        let t = hd_step_to_action(mut st, mut vs, host, RowActionKind.ConfigureHotkey, 101)
+        assert st.overlay.actions.scroll == 0
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t)
+        assert st.overlay.actions.recording() && st.overlay.actions.rec.key == app_key
+        assert st.overlay.actions.rec.hint == "Launches or focuses this app"
+        let rec_snap = hd_render(mut vs, st)
+        assert rec_snap.audit_warnings.len() == 0
+        let rec_txt = bytes_into_str(vs.text)
+        assert rec_txt.contains("Press a shortcut") && rec_txt.contains("Launches or focuses this app")
+        assert hd_find_el(rec_snap, "popover:hotkey") is .Some(UiElement { subtitle: "Launches or focuses this app", .. })
+
+        // Existing conflict handling overrides the quiet hint until a free chord is pressed.
+        hd_rec_key(mut st, mut vs, host, 'v', 9, MOD_CMD | MOD_SHIFT, t + 1)
+        assert st.overlay.actions.rec.note == "Used by Clipboard"
+        let clash_snap = hd_render(mut vs, st)
+        assert clash_snap.audit_warnings.len() == 0
+        assert bytes_into_str(vs.text).contains("Used by Clipboard")
+        assert !bytes_into_str(vs.text).contains("Launches or focuses this app")
+
+        // Bind ⌃⌥B and verify persistence round-trip; bound app drops the unbound footer prompt.
+        hd_rec_key(mut st, mut vs, host, 'b', 11, MOD_CTRL | MOD_ALT, t + 2)
+        assert !st.overlay.actions.open
+        let saved = OverrideStore.decode_tsv(OverrideStore.encode_tsv(st.overrides))
+        assert OverrideStore.get_hotkey(saved, app_key) is .Some(hk1) && hk1.mac_keycode == 11 && hk1.mods == (MOD_CTRL | MOD_ALT)
+        assert OverrideStore.get_hotkey(saved, "cmd:clipboard") is .Some
+        app_clear_toast(mut st)
+        let bound_snap = hd_render(mut vs, st)
+        assert bound_snap.audit_warnings.len() == 0
+        assert !bytes_into_str(vs.text).contains("launch or focus")
+
+        // Change binding via ⌘K → Change Hotkey → ⌃⌥S.
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 200)
+        let t2 = hd_step_to_action(mut st, mut vs, host, RowActionKind.ConfigureHotkey, 201)
+        assert st.overlay.actions.filtered[st.overlay.actions.selected].title == "Change Hotkey"
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t2)
+        assert st.overlay.actions.recording()
+        hd_rec_key(mut st, mut vs, host, 's', 1, MOD_CTRL | MOD_ALT, t2 + 1)
+        assert !st.overlay.actions.open
+        assert OverrideStore.get_hotkey(st.overrides, app_key) is .Some(hk2) && hk2.mac_keycode == 1 && hk2.mods == (MOD_CTRL | MOD_ALT)
+
+        // Remove binding via ⌘K → Delete Hotkey.
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 300)
+        let t3 = hd_step_to_action(mut st, mut vs, host, RowActionKind.ClearHotkey, 301)
+        assert st.overlay.actions.filtered[st.overlay.actions.selected].title == "Delete Hotkey"
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t3)
+        assert !st.overlay.actions.open
+        assert OverrideStore.get_hotkey(st.overrides, app_key) is .None
+    }
+}
+
+test "keyboard flow binds, prompts, changes, and removes a query Quicklink hotkey in Root and Quicklinks (#2219)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = hd_launcher(Platform.MacOS, ViewMode.Root)
+        hd_select_root_uri(mut st, mut vs, host, "google", "ql:g")
+
+        // Root: ⌘K → arrow to Set Hotkey → Return → shows query-prompt hint → bind ⌃⌥G.
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 100)
+        let t = hd_step_to_action(mut st, mut vs, host, RowActionKind.ConfigureHotkey, 101)
+        assert st.overlay.actions.scroll == 0
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t)
+        assert st.overlay.actions.recording() && st.overlay.actions.rec.key == "ql:g"
+        assert st.overlay.actions.rec.hint == "Prompts for a query when pressed"
+        let rec_snap = hd_render(mut vs, st)
+        assert rec_snap.audit_warnings.len() == 0
+        assert bytes_into_str(vs.text).contains("Prompts for a query when pressed")
+        hd_rec_key(mut st, mut vs, host, 'g', 5, MOD_CTRL | MOD_ALT, t + 1)
+        assert !st.overlay.actions.open
+        assert OverrideStore.get_hotkey(st.overrides, "ql:g") is .Some(qhk1) && qhk1.mac_keycode == 5 && qhk1.mods == (MOD_CTRL | MOD_ALT)
+
+        // Bound Root row notes that the hotkey prompts for a query.
+        app_clear_toast(mut st)
+        let bound_snap = hd_render(mut vs, st)
+        assert bound_snap.audit_warnings.len() == 0
+        assert bytes_into_str(vs.text).contains("Hotkey prompts for a query")
+
+        // Quicklinks view displays the bound chord with the query note; change via ⌘K → Change Hotkey.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Quicklinks)
+        app_refilter_quicklinks(mut st, "g")
+        let qv_snap = hd_render(mut vs, st)
+        assert qv_snap.audit_warnings.len() == 0
+        assert bytes_into_str(vs.text).contains("⌃⌥G · prompts for query")
+
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 200)
+        let t2 = hd_step_to_action(mut st, mut vs, host, RowActionKind.ConfigureHotkey, 201)
+        assert st.overlay.actions.scroll == 0
+        assert st.overlay.actions.filtered[st.overlay.actions.selected].title == "Change Hotkey"
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t2)
+        assert st.overlay.actions.recording() && st.overlay.actions.rec.hint == "Prompts for a query when pressed"
+        hd_rec_key(mut st, mut vs, host, 'f', 3, MOD_CTRL | MOD_ALT, t2 + 1)
+        assert !st.overlay.actions.open
+        let rt = OverrideStore.decode_tsv(OverrideStore.encode_tsv(st.overrides))
+        assert OverrideStore.get_hotkey(rt, "ql:g") is .Some(qhk2) && qhk2.mac_keycode == 3 && qhk2.mods == (MOD_CTRL | MOD_ALT)
+
+        // Firing the bound hotkey summons Root with the Google query chip staged.
+        st.visible = false
+        app_run_custom_hotkey(mut st, mut vs, host, 0, 250)
+        assert st.visible && st.mode is ViewMode.Root && root_has_staged_ql(st) && st.query == ""
+
+        // Opening the recorder from the staged Quicklink uses its clean name; bare ⌫ removes the binding.
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 300)
+        let t3 = hd_step_to_action(mut st, mut vs, host, RowActionKind.ConfigureHotkey, 301)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t3)
+        assert st.overlay.actions.recording() && st.overlay.actions.rec.title == "Google"
+        hd_rec_key(mut st, mut vs, host, KEY_BACKSPACE.to_i32(), 51, 0, t3 + 1)
+        assert !st.overlay.actions.open
+        assert OverrideStore.get_hotkey(st.overrides, "ql:g") is .None
+    }
+}

@@ -120,7 +120,7 @@ prompt = "Polish this text. Reply with only the revised text.\n\n{selection}"
 ```
 
 Summon Switchblade again and search for **Polish Text**, **Writing** or **AI Commands**.
-Use **⌘K › Configure Hotkey** on the result, then **Settings › Hotkeys** to change it.
+Use **⌘K › Set Hotkey** on the result, then **Settings › Hotkeys** to change it.
 Existing packs need no edits. Keep your slug and command name stable: shortcuts and aliases
 still refer to `ext:writing/polish`. Use a unique slug; `ai` replaces the built-ins.
 
