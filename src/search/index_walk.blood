@@ -318,6 +318,41 @@ pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, cu
     SearchIndex.apply_delta_tsv_filtered(mut idx, raw, home, custom_roots, max_depth, FileIgnoreFilter {})
 }
 
+/// Minimum missing `D` rows in a consecutive delete run before collecting indexed ancestor
+/// prefixes once to skip full-slot descendant scans.
+priv const IDX_DELETE_BURST_MIN: u64 = 16
+
+/// Returns the second tab-separated column of `raw_line` (ignoring a trailing CR) when its first
+/// column is the single ASCII byte `tag`, or `""` otherwise.
+@budget(max_heap_allocs: 0)
+priv fn idx_delta_path(raw_line: str, tag: u8) -> view str from { raw_line } {
+    let n = if raw_line.len() > 0 && raw_line.byte(raw_line.len() - 1) == '\r' { raw_line.len() - 1 } else { raw_line.len() }
+    if n < 3 || raw_line.byte(0) != tag || raw_line.byte(1) != '\t' { return "" }
+    let end: u64 = 2
+    while end < n && raw_line.byte(end) != '\t' { end = end + 1 }
+    raw_line[2..end]
+}
+
+/// True when `lines[start..]` holds at least `IDX_DELETE_BURST_MIN` currently missing `D` paths
+/// before the next `U` or `L` upsert row.
+@budget(max_heap_allocs: 0)
+priv fn idx_has_delete_miss_burst(idx: SearchIndex, lines: [str], start: u64) -> bool {
+    let misses: u64 = 0
+    for k: u64 in start..lines.len() {
+        let raw_line = lines[k]
+        let del = idx_delta_path(raw_line, 'D')
+        if del.len() > 0 {
+            if idx_lookup(idx, del) is .None {
+                misses = misses + 1
+                if misses >= IDX_DELETE_BURST_MIN { return true }
+            }
+        } else if idx_delta_path(raw_line, 'U').len() > 0 || idx_delta_path(raw_line, 'L').len() > 0 {
+            return false
+        }
+    }
+    false
+}
+
 /// Applies a C watcher delta while skipping upserts excluded by `filter`.
 pub fn SearchIndex.apply_delta_tsv_filtered(mut idx: SearchIndex, raw: str, home: str, custom_roots: Vec<str>, max_depth: u32, filter: FileIgnoreFilter) -> (bool, bool) needs { std.sys.Fs } {
     let changed = false
@@ -328,7 +363,14 @@ pub fn SearchIndex.apply_delta_tsv_filtered(mut idx: SearchIndex, raw: str, home
     let cache = ParentDirCache {}
     let saw_upsert = false
     let has_filter = !filter.is_empty()
-    for raw_line in std.text.split(raw, "\n") {
+    let lines: Vec<str> = std.text.split(raw, "\n")
+    // Kept outside Option so borrowing `ancestors` on each miss never clones the set.
+    let ancestors: Set<str> = Set.new()
+    let has_ancestors = false
+    let checked_run = false
+    let run_misses: u64 = 0
+    for li: u64 in 0..lines.len() {
+        let raw_line = lines[li]
         let line = strip_cr(raw_line)
         if line.len() == 0 { continue }
         let cols: Vec<str> = std.text.split(line, "\t")
@@ -337,6 +379,7 @@ pub fn SearchIndex.apply_delta_tsv_filtered(mut idx: SearchIndex, raw: str, home
         } else if cols.len() >= 2 && cols[1].len() > 0 {
             if cols[0] == "U" || cols[0] == "L" {
                 let descend = cols[0] == "U"
+                checked_run = false
                 if idx_match_root(cols[1], roots, home) is .Some(root) {
                     let ok = if descend && !has_filter && !saw_upsert && (std.text.find_byte_from(raw, raw_line.len() + 1, |b: u8| -> bool { b == 'U' }) is .None) {
                         SearchIndex.upsert_path(mut idx, cols[1], home, root, max_depth)
@@ -344,10 +387,40 @@ pub fn SearchIndex.apply_delta_tsv_filtered(mut idx: SearchIndex, raw: str, home
                         idx_upsert_cached(mut idx, cols[1], home, root, max_depth, filter, mut cache, descend)
                     }
                     saw_upsert = true
+                    // An upsert can add new ancestor folders (even at capacity when len stays flat).
+                    if has_ancestors {
+                        ancestors.clear()
+                        has_ancestors = false
+                    }
+                    run_misses = 0
                     if ok { changed = true }
                 }
             } else if cols[0] == "D" {
-                if SearchIndex.remove_path(mut idx, cols[1]) { changed = true }
+                let path = cols[1]
+                if idx_lookup(idx, path) is .Some {
+                    let free_before = idx.free_slots.len()
+                    if SearchIndex.remove_path(mut idx, path) {
+                        changed = true
+                        // Removing a directory subtree can turn later known D rows into misses.
+                        if !has_ancestors && idx.free_slots.len() > free_before + 1 {
+                            checked_run = false
+                        }
+                    }
+                } else {
+                    if !has_ancestors {
+                        if (!checked_run && idx_has_delete_miss_burst(idx, lines.view_of(), li)) || run_misses >= IDX_DELETE_BURST_MIN {
+                            ancestors = idx_collect_ancestors(idx)
+                            has_ancestors = true
+                        } else {
+                            checked_run = true
+                            run_misses = run_misses + 1
+                        }
+                    }
+                    if (!has_ancestors || idx_may_have_descendants(ancestors, path)) && SearchIndex.remove_path(mut idx, path) {
+                        changed = true
+                        if !has_ancestors { checked_run = false }
+                    }
+                }
             }
         }
     }

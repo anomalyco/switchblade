@@ -46,6 +46,8 @@ priv struct IndexStore {
     /// Open-addressed table of `slot + 1` (0 is empty), a power of two long.
     table: Vec<u32> = []
     live: u64 = 0
+    /// Live split slots whose `name` contains `/` or `\`, so ancestor collection covers them too.
+    sep_names: u32 = 0
 }
 
 @inline
@@ -411,6 +413,7 @@ priv fn idx_encode(mut idx: SearchIndex, e: FileEntry) -> IndexSlot {
         idx.store.text.push(e.name)
         let lower_len: u64 = if e.name == e.name_lower { 0 } else { e.name_lower.len() }
         if lower_len > 0 { idx.store.text.push(e.name_lower) }
+        if idx_has_path_sep(e.name) { idx.store.sep_names = idx.store.sep_names + 1 }
         return IndexSlot {
             text_at: at.to_u32(), link, depth: e.depth, name_len: e.name.len().to_u16(),
             lower_len: lower_len.to_u16(), kind: e.kind, form: IDX_FORM_SPLIT,
@@ -430,6 +433,7 @@ priv fn idx_encode(mut idx: SearchIndex, e: FileEntry) -> IndexSlot {
 priv fn idx_release(mut idx: SearchIndex, i: u64) {
     let s = idx.entries[i]
     if s.form == IDX_FORM_SPLIT {
+        if idx_has_path_sep(idx_name(idx, i)) { idx.store.sep_names = idx.store.sep_names - 1 }
         idx.store.dead_bytes = idx.store.dead_bytes + s.name_len.to_u64() + s.lower_len.to_u64()
         idx_folder_release(mut idx, s.link)
     } else if s.form == IDX_FORM_WHOLE {
@@ -469,5 +473,65 @@ priv fn idx_row_entry(idx: SearchIndex, id: EntryId) -> FileEntry {
         kind_label: "",
         kind: s.kind,
         depth: s.depth,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn idx_has_path_sep(s: str) -> bool {
+    for i: u64 in 0..s.len() {
+        if is_path_sep(s.byte(i)) { return true }
+    }
+    false
+}
+
+/// Inserts every prefix of `path` strictly before a `/` or `\` separator into `out`, walking from
+/// deepest to shallowest and stopping once an ancestor is already recorded.
+priv fn idx_collect_ancestors_of(path: str, mut out: Set<str>) {
+    let i = path.len()
+    while i > 0 {
+        i = i - 1
+        if is_path_sep(path.byte(i)) {
+            if !out.insert_str_view(path[0..i]) { return () }
+        }
+    }
+}
+
+/// Collects every prefix that could match a descendant scan in `idx_remove_descendants`.
+/// Walks live interned folders and whole entries directly, plus any split slots whose name holds
+/// a path separator (such as `a\b.txt` on POSIX).
+priv fn idx_collect_ancestors(idx: SearchIndex) -> Set<str> {
+    let live_folders = idx.store.folders.len() - idx.store.free_folders.len()
+    let live_whole = idx.store.whole.len() - idx.store.free_whole.len()
+    let out: Set<str> = Set.with_capacity(live_folders + live_whole)
+    for f in idx.store.folders {
+        if f.refs > 0 { idx_collect_ancestors_of(f.prefix, mut out) }
+    }
+    for e in idx.store.whole {
+        if e.path.len() > 0 { idx_collect_ancestors_of(e.path, mut out) }
+    }
+    if idx.store.sep_names > 0 {
+        let left = idx.store.sep_names
+        let buf = ""
+        for i: u64 in 0..idx.entries.len() {
+            if idx.entries[i].form == IDX_FORM_SPLIT && idx_has_path_sep(idx_name(idx, i)) {
+                idx_path_into(mut buf, idx, i)
+                idx_collect_ancestors_of(buf, mut out)
+                left = left - 1
+                if left == 0 { break () }
+            }
+        }
+    }
+    out
+}
+
+/// True when non-empty `abs_path` could have an indexed descendant under a superset `ancestors`
+/// built by `idx_collect_ancestors`.
+@budget(max_heap_allocs: 0)
+priv fn idx_may_have_descendants(ancestors: Set<str>, abs_path: str) -> bool {
+    let n = abs_path.len()
+    if is_path_sep(abs_path.byte(n - 1)) {
+        ancestors.contains_str(abs_path[0..(n - 1)])
+    } else {
+        ancestors.contains_str(abs_path)
     }
 }
