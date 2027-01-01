@@ -178,6 +178,7 @@ priv struct ConfigSnapshot {
     platform: Platform
     login_item: bool
     oc_password_set: bool
+    locale_currency: str = ""
     gif_provider: GifProvider = GifProvider.Off
     gif_klipy_key_set: bool = false
     gif_giphy_key_set: bool = false
@@ -425,7 +426,12 @@ priv fn config_entry_json(idx: u64, snap: ConfigSnapshot) -> str {
     let out = std.bytes.Bytes.with_capacity(224)
     out.push_str("{\"key\":${jstr(spec.key)},\"type\":${jstr(config_type_name(spec.kind))}")
     out.push_str(",\"value\":${config_value_json(spec.id, snap)}")
-    out.push_str(",\"default\":${config_default_json(spec.id, snap.platform)}")
+    let def_json = if spec.id is ConfigKey.DefaultCurrency && rates_is_fiat_code(snap.locale_currency) {
+        jstr(snap.locale_currency)
+    } else {
+        config_default_json(spec.id, snap.platform)
+    }
+    out.push_str(",\"default\":$def_json")
     if spec.kind is ConfigType.Enum {
         out.push_str(",\"allowed\":${std.json.encode<Vec<str>>(config_allowed(spec.id, snap.platform))}")
     }

@@ -340,6 +340,7 @@ priv fn ctl_enter_named_mode(
         let m = ViewMode.parse(raw_mode) ?? return .None
         if reveal && !st.visible { app_summon_mode(mut st, mut vs, host, m, now_ns) }
         else { app_enter_mode(mut st, mut vs, host, m) }
+        if dict_tab_for_mode_alias(low) is .Some(tab) { app_dict_select_tab(mut st, tab) }
         .Some(ctl_mode_name(st.mode))
     }
 }

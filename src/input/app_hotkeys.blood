@@ -15,6 +15,7 @@ priv fn app_hotkey_missing(st: LauncherState, key: str) -> bool {
     if key.starts_with("ext:") { return st.catalog.exts.find_id(key) is .None }
     if key.starts_with("ql:") { return quicklink_find_idx(st.catalog.quicklinks, key[3..key.len()]) is .None }
     if key.starts_with("snip:") { return !snippet_has_key(st.catalog.snippets, key) }
+    if key.starts_with("script:") { return !script_has_key(st.catalog.scripts, key) }
     for k in st.catalog.missing_hotkey_apps { if k == key { return true } }
     false
 }

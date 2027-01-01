@@ -228,7 +228,7 @@ test "whats_new persistence: demo never writes, fresh install stays quiet, upgra
             demo_st.home = home.clone()
             demo_st.rt.updater.version = "0.1.99"
             demo_st.rt.whats_new_from = "0.1.16"
-            app_whats_new_open(mut demo_st, mut vs, host, 300)
+            app_whats_new_open(mut demo_st, host)
             assert whats_new_open(demo_st)
             assert std.text.trim(std.sys.Fs.read_text(state_path) ?? "") == "0.1.16"
         }
@@ -290,5 +290,35 @@ test "standalone What's New command ranks top, opens, scrolls, audits cleanly, a
         // Typing a non-space character closes What's New and starts a fresh Root search.
         app_handle_text(mut st, mut vs, host, 's', 170)
         assert !whats_new_open(st) && st.mode is ViewMode.Root && st.query == "s"
+    }
+}
+
+test "ctl run cmd:whats_new keeps a hidden panel hidden unless reveal is true (#2049)" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        let vs = LauncherViewState.new()
+        st.catalog.cmds = builtin_commands()
+        st.visible = false
+
+        // Omitted reveal defaults to false and leaves the panel hidden.
+        let r_omit = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"run\",\"command\":\"cmd:whats_new\"}", 100)
+        assert ctl_response_is_ok(r_omit)
+        let d_omit = json_get(json_parse(r_omit) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+        assert !json_bool(d_omit, "visible", true) && !st.visible && whats_new_open(st)
+
+        // Explicit reveal: false also leaves the panel hidden.
+        app_whats_new_close(mut st)
+        let r_false = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: "cmd:whats_new", reveal: false }), 200)
+        assert ctl_response_is_ok(r_false)
+        let d_false = json_get(json_parse(r_false) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+        assert !json_bool(d_false, "visible", true) && !st.visible && whats_new_open(st)
+
+        // Explicit reveal: true summons the panel with the reader open.
+        app_whats_new_close(mut st)
+        let r_true = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: "cmd:whats_new", reveal: true }), 300)
+        assert ctl_response_is_ok(r_true)
+        let d_true = json_get(json_parse(r_true) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+        assert json_bool(d_true, "visible", false) && st.visible && whats_new_open(st)
     }
 }

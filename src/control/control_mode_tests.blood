@@ -370,3 +370,42 @@ test "ctl run rejects unresolved explicit cmd: and ext: IDs without fallback or 
         }
     }
 }
+
+test "ctl mode and deep links select the Dictionary tab matching the requested alias (#2094)" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        for initial in [DictTab.Definitions, DictTab.Thesaurus, DictTab.Etymology] {
+            let st = test_launcher(ViewMode.Dictionary, true)
+            let vs = LauncherViewState.new()
+            st.dict = DictState.demo()
+            st.dict.tab = initial
+            st.visible = true
+
+            for (alias, want) in [
+                ("etymology", DictTab.Etymology),
+                ("thesaurus", DictTab.Thesaurus),
+                ("etym", DictTab.Etymology),
+                ("dictionary", DictTab.Definitions),
+                ("thesaurus", DictTab.Thesaurus),
+                ("define", DictTab.Definitions),
+            ] {
+                let req = ctl_req_json("mode", CtlModeArgs { mode: alias.clone(), reveal: false })
+                let resp = ctl_dispatch_live(mut st, mut vs, host, req, 100)
+                assert ctl_response_is_ok(resp)
+                let d = json_get(json_parse(resp) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+                assert json_str(d, "mode") == "dictionary"
+                assert st.mode is ViewMode.Dictionary && st.dict.tab == want
+            }
+
+            for (url, want) in [
+                ("switchblade://mode/thesaurus?q=ephemeral", DictTab.Thesaurus),
+                ("switchblade://mode/etymology?q=ephemeral", DictTab.Etymology),
+                ("switchblade://mode/dictionary?q=ephemeral", DictTab.Definitions),
+            ] {
+                let out = app_handle_deep_link_url(mut st, mut vs, host, url, 200)
+                assert out == .Ok(DeepLinkOutcome.Opened)
+                assert st.mode is ViewMode.Dictionary && st.dict.tab == want && st.query == "ephemeral"
+            }
+        }
+    }
+}

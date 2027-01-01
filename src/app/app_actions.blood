@@ -709,7 +709,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.OpenSettings => app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
         SystemAction.OpenAppIconStudio => app_enter_mode(mut st, mut vs, host, ViewMode.AppIcon)
         SystemAction.OpenOnboarding => app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding)
-        SystemAction.OpenWhatsNew => app_whats_new_open(mut st, mut vs, host, now_ns)
+        SystemAction.OpenWhatsNew => app_whats_new_open(mut st, host)
         SystemAction.CheckUpdates => app_check_updates(mut st, host, now_ns)
         SystemAction.InstallUpdate => app_install_update(mut st, host, now_ns)
         SystemAction.SendFeedback => app_send_feedback(mut st, host, now_ns)
