@@ -217,3 +217,22 @@ test "multi-term file search keeps deep filename substrings paired with a folder
     // Non-matching second term still yields no hits.
     assert search_files_two_phase(idx, split_query_terms("billing 9999"), true, 0, 10).hits.len() == 0
 }
+
+@budget(max_heap_allocs: 0)
+priv fn srch_zero_alloc_leaves(idx: SearchIndex, terms: Vec<str>, t_cm: Vec<u64>, t_bm: Vec<u64>) -> i64 {
+    let p = f2p_depth_prior(4)
+    let o = f2p_score_order(p, 900, 12)
+    let sub = if find_sub_from("shell_mac.m", "mac", 0) is .Some(i) { i.to_i64() } else { 0 }
+    let sep = if is_word_sep('_') && !is_word_sep('a') { 1 } else { 0 }
+    let ws = if f2p_word_start_has_byte_hi("shell_mac.m", 1 << 6, 'm') { 1 } else { 0 }
+    let ep = if is_explicit_path_query("~/code/main.blood") { 1 } else { 0 }
+    let hit = if f2p_match_entry(idx, 0, terms, t_cm, t_bm, t_cm[0], 210 * 4, false, true) is .Some { 1 } else { 0 }
+    o + sub + sep + ws + ep + hit
+}
+
+test "search hot leaves stay zero-alloc" {
+    let idx = SearchIndex.from_entries(demo_file_entries())
+    let terms: Vec<str> = ["main"]
+    let (cm, bm) = ascii_masks("main")
+    assert srch_zero_alloc_leaves(idx, terms, [cm], [bm]) > 0
+}

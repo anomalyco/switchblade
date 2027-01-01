@@ -230,3 +230,21 @@ test "query affinity folds Greek final sigma and decomposed accents via idx_lowe
     assert UsageStore.reset_query(mut u, key, "χάρτες")
     assert !UsageStore.has_query_affinity(u, key, folded, now + 30)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ut_zero_alloc_probe(u: UsageStore, ids: Vec<u64>, key: str, now_s: i64) -> u64 {
+    let g = UsageStore.suggestion_group(u, ids, now_s)
+    let s = usage_global_score_exact(u, key, now_s)
+    let a = usage_query_aff_exact(u, key, "ma", now_s)
+    let l = usage_log2(1.0 + s + a)
+    let p = usage_pow2(0.5)
+    let c = if usage_key_is_canonical(key) && !usage_key_needs_legacy_norm(key) { 1u64 } else { 0u64 }
+    g + suggestion_from_score(s) + (if l > 0.0 && p > 1.0 { 1u64 } else { 0u64 }) + c
+}
+
+test "usage scoring hot leaves stay zero-alloc" {
+    let u = UsageStore.new()
+    UsageStore.record_launch(mut u, "file:/tmp/main.blood", "main", 1000)
+    let groups = u.stat_keys.values_view()
+    assert ut_zero_alloc_probe(u, groups[0], "file:/tmp/main.blood", 1000) > 0
+}

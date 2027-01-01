@@ -63,7 +63,6 @@ priv fn usage_reindex(mut u: UsageStore) {
     for i: u64 in 0..u.affs.len() { usage_index_add(mut u.aff_keys, u.affs[i].key, i) }
 }
 
-@budget(max_heap_allocs: 0)
 priv fn usage_cmp_ranked(a: (u64, f64), b: (u64, f64)) -> std.Ordering {
     if a.1 > b.1 { std.Ordering.Less }
     else if a.1 < b.1 { std.Ordering.Greater }
@@ -99,7 +98,6 @@ priv fn usage_prune_affs(mut u: UsageStore) {
 }
 
 /// Pure Blood exp2(x) for any finite x via integer power + degree-8 Horner series on [0, ln 2) (no libm, 0 divisions).
-@budget(max_heap_allocs: 0)
 priv fn usage_pow2(x: f64) -> f64 {
     if x <= -64.0 {
         0.0
@@ -127,7 +125,6 @@ priv fn usage_pow2(x: f64) -> f64 {
 }
 
 /// Pure Blood log2(x) for x > 0 via range reduction to [1, 2) and atanh series (no libm).
-@budget(max_heap_allocs: 0)
 priv fn usage_log2(x: f64) -> f64 {
     if x <= 0.0 {
         -64.0
@@ -151,13 +148,12 @@ priv fn usage_log2(x: f64) -> f64 {
     }
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn usage_score_at(rank_ts: f64, now_s: i64, half_life_s: f64) -> f64 {
     let dt = rank_ts - now_s.to_f64()
     usage_pow2(dt / half_life_s)
 }
 
-@budget(max_heap_allocs: 0)
 priv fn usage_key_is_canonical(raw_key: str) -> bool {
     std.text.starts_with(raw_key, "app:")
         || std.text.starts_with(raw_key, "file:")
@@ -169,7 +165,6 @@ priv fn usage_key_is_canonical(raw_key: str) -> bool {
         || std.text.starts_with(raw_key, "snip:")
 }
 
-@budget(max_heap_allocs: 0)
 priv fn usage_key_needs_legacy_norm(raw_key: str) -> bool {
     !usage_key_is_canonical(raw_key) && (std.text.starts_with(raw_key, "quicklink:") || std.text.starts_with(raw_key, "/"))
 }
@@ -236,7 +231,6 @@ pub fn UsageStore.record_launch(mut u: UsageStore, raw_key: str, query: str, now
     }
 }
 
-@budget(max_heap_allocs: 0)
 priv fn usage_global_score_exact(u: UsageStore, key: str, now_s: i64) -> f64 {
     let ids = u.stat_keys.get_view_str(key) ?? return 0.0
     let score: f64 = 0.0
@@ -267,7 +261,6 @@ pub fn UsageStore.frecency_cb(u: UsageStore, raw_key: str, now_s: i64) -> i64 {
     }
 }
 
-@budget(max_heap_allocs: 0)
 priv fn usage_query_aff_exact(u: UsageStore, key: str, ql: str, now_s: i64) -> f64 {
     let ql_chars = ql.char_count()
     if ql_chars < USAGE_MIN_QUERY_LEN { return 0.0 }
@@ -344,14 +337,13 @@ pub fn UsageStore.suggestion_score(u: UsageStore, raw_key: str, now_s: i64) -> u
 }
 
 /// Score a known group without normalizing and hashing its key again.
-@budget(max_heap_allocs: 0)
 pub fn UsageStore.suggestion_group(u: UsageStore, ids: Vec<u64>, now_s: i64) -> u64 {
     let score: f64 = 0.0
     for i in ids { score = score + usage_score_at(u.stats[i].rank_ts, now_s, USAGE_H_GLOBAL_S) }
     suggestion_from_score(score)
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn suggestion_from_score(score: f64) -> u64 {
     if score >= USAGE_RECENT_THRESHOLD {
         let scaled = score * USAGE_SUGGESTION_SCALE

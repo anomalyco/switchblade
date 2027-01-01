@@ -689,3 +689,39 @@ test "short prefix command beats mid-word substring app on em while prefix apps 
         assert rows.len() >= 2 && rows[0].title == "Emacs"
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn rk_zero_alloc_probe(rows: Vec<DisplayRow>, a: AppRecord, terms: Vec<str>) -> i64 {
+    let w1 = if res_would_enter(rows, 1, 48) { 1 } else { 0 }
+    let w2 = if res_would_enter_entry(rows, 1, EntryId { raw: 0 }, 48) { 1 } else { 0 }
+    let mr = res_score_app(a, terms, false)
+    let p = res_app_prior_cb(mr.class, true, 0) + res_cmd_prior_cb(SystemAction.OpenSettings, "set")
+    w1 + w2 + mr.lexical_cb + p
+}
+
+test "ranking hot leaves stay zero-alloc and pinned+tied file suggestions stay exact" {
+    let cat = CatalogIndex.demo()
+    let terms: Vec<str> = ["ff"]
+    assert rk_zero_alloc_probe([], cat.apps[0], terms) > 0
+
+    // Pinned file in usage appears once at stratum 6; hidden pinned file is omitted; tied unpinned files break by entry_id.raw.
+    let entries: Vec<FileEntry> = []
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    for i: u64 in 0..8 {
+        let name = "f$i.txt"
+        entries.push(new_entry_prelowered(name, name, IndexDir { path: "/fx", lower: "/fx", disp: "/fx" }, false, 1))
+        UsageStore.record_launch(mut usage, "file:/fx/$name", "", 1000)
+    }
+    let _ = OverrideStore.toggle_pin(mut ov, "file:/fx/f5.txt")
+    let _ = OverrideStore.toggle_pin(mut ov, "file:/fx/f2.txt")
+    let _ = OverrideStore.hide(mut ov, "file:/fx/f2.txt")
+    let idx = SearchIndex.from_entries(entries)
+    let empty_cat = CatalogIndex.parse_tsv("", "/Users/alex")
+    let rows = build_root_rows(empty_cat, idx, [], [], [], [], [], [], usage, ov, "", SearchScope.Root, RootQueryContext { now_s: 1000, limit: 4 })
+    assert rows.len() == 4
+    assert rows[0].uri_key == "file:/fx/f5.txt" && rows[0].is_pinned && rows[0].receipt.stratum == 6
+    assert rows[1].uri_key == "file:/fx/f0.txt" && !rows[1].is_pinned
+    assert rows[2].uri_key == "file:/fx/f1.txt" && !rows[2].is_pinned
+    assert rows[3].uri_key == "file:/fx/f3.txt" && !rows[3].is_pinned
+}

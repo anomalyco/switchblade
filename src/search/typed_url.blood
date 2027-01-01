@@ -304,6 +304,13 @@ priv fn typed_url_finish(move p: TypedUrlParts) -> Option<TypedUrl> {
 
 /// Parse a trimmed Root search query into a normalized `http://` or `https://` URL, or `.None`.
 priv fn typed_url_parse(query: str) -> Option<TypedUrl> {
+    // Every accepted URL (scheme, bare domain, IPv4, [::1], or localhost with port/path) has '.', ':', or '/'.
+    let qb: [u8] = query
+    let has_delim = for i: u64 in 0..qb.len {
+        let b = qb[i]
+        if b == '.' || b == ':' || b == '/' { break true }
+    } else { false }
+    if !has_delim { return .None }
     let s = std.text.trim(query)
     if s.len() == 0 || s.len() >= OPEN_URL_MAX_BYTES || typed_url_has_bad_char(s) { return .None }
 

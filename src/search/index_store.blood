@@ -51,14 +51,12 @@ priv struct IndexStore {
 }
 
 @inline
-@budget(max_heap_allocs: 0)
 priv fn idx_name_len(idx: SearchIndex, i: u64) -> u64 {
     let s = idx.entries[i]
     if s.form == IDX_FORM_WHOLE { idx.store.whole[s.link.to_u64()].name.len() } else { s.name_len.to_u64() }
 }
 
 @inline
-@budget(max_heap_allocs: 0)
 priv fn idx_name(idx: SearchIndex, i: u64) -> view str from { idx } {
     let s = idx.entries[i]
     if s.form == IDX_FORM_WHOLE { return idx.store.whole[s.link.to_u64()].name }
@@ -67,7 +65,6 @@ priv fn idx_name(idx: SearchIndex, i: u64) -> view str from { idx } {
 }
 
 @inline
-@budget(max_heap_allocs: 0)
 priv fn idx_name_lower(idx: SearchIndex, i: u64) -> view str from { idx } {
     let s = idx.entries[i]
     if s.form == IDX_FORM_WHOLE { return idx.store.whole[s.link.to_u64()].name_lower }
@@ -77,19 +74,16 @@ priv fn idx_name_lower(idx: SearchIndex, i: u64) -> view str from { idx } {
 }
 
 /// Folders have no extension; a tombstone's empty name has none either.
-@budget(max_heap_allocs: 0)
 priv fn idx_kind_ext(kind: EntryKind, lower: str) -> view str from { lower } {
     if kind is EntryKind.Dir { "" } else { idx_ext_view(lower) }
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_ext(idx: SearchIndex, i: u64) -> view str from { idx } {
     let s = idx.entries[i]
     if s.form == IDX_FORM_WHOLE { return idx.store.whole[s.link.to_u64()].ext }
     idx_kind_ext(s.kind, idx_name_lower(idx, i))
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_dir_display(idx: SearchIndex, i: u64) -> view str from { idx } {
     let s = idx.entries[i]
     if s.form == IDX_FORM_WHOLE { idx.store.whole[s.link.to_u64()].dir_display }
@@ -99,7 +93,6 @@ priv fn idx_dir_display(idx: SearchIndex, i: u64) -> view str from { idx } {
 
 /// The two pieces whose concatenation is the slot's `path`.
 @inline
-@budget(max_heap_allocs: 0)
 priv fn idx_path_head(idx: SearchIndex, i: u64) -> view str from { idx } {
     let s = idx.entries[i]
     if s.form == IDX_FORM_WHOLE { idx.store.whole[s.link.to_u64()].path }
@@ -108,15 +101,16 @@ priv fn idx_path_head(idx: SearchIndex, i: u64) -> view str from { idx } {
 }
 
 @inline
-@budget(max_heap_allocs: 0)
 priv fn idx_path_tail(idx: SearchIndex, i: u64) -> view str from { idx } {
     if idx.entries[i].form == IDX_FORM_SPLIT { idx_name(idx, i) } else { "" }
 }
 
 @inline
-@budget(max_heap_allocs: 0)
 priv fn idx_path_len(idx: SearchIndex, i: u64) -> u64 {
-    idx_path_head(idx, i).len() + idx_path_tail(idx, i).len()
+    let s = idx.entries[i]
+    if s.form == IDX_FORM_SPLIT { idx.store.folders[s.link.to_u64()].prefix.len() + s.name_len.to_u64() }
+    else if s.form == IDX_FORM_WHOLE { idx.store.whole[s.link.to_u64()].path.len() }
+    else { 0 }
 }
 
 /// Replaces `out` with the slot's `path`, reusing its storage.
@@ -139,49 +133,72 @@ priv fn idx_usage_key(idx: SearchIndex, i: u64) -> str {
     "file:$head$tail"
 }
 
-@budget(max_heap_allocs: 0)
-priv fn idx_bytes_eq(a: str, a_at: u64, b: str, b_at: u64, n: u64) -> bool {
-    for k: u64 in 0..n {
-        if a.byte(a_at + k) != b.byte(b_at + k) { return false }
-    }
-    true
-}
-
-@budget(max_heap_allocs: 0)
+@inline
 priv fn idx_path_eq(idx: SearchIndex, i: u64, path: str) -> bool {
-    let head = idx_path_head(idx, i)
-    let tail = idx_path_tail(idx, i)
-    let h = head.len()
-    path.len() == h + tail.len() && idx_bytes_eq(path, h, tail, 0, tail.len()) && idx_bytes_eq(path, 0, head, 0, h)
+    let s = idx.entries[i]
+    if s.form == IDX_FORM_SPLIT {
+        // Slice `[u8]`, not `str`, so a mismatched `h` can never trap mid-UTF-8.
+        let hb: [u8] = idx.store.folders[s.link.to_u64()].prefix
+        let pb: [u8] = path
+        let h = hb.len
+        let t = s.name_len.to_u64()
+        let n = pb.len
+        if n != h + t { return false }
+        let at = s.text_at.to_u64()
+        let text: [u8] = idx.store.text
+        pb[h..n] == text[at..(at + t)] && pb[0..h] == hb
+    } else if s.form == IDX_FORM_WHOLE {
+        idx.store.whole[s.link.to_u64()].path == path
+    } else {
+        path.len() == 0
+    }
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn idx_path_starts_with(idx: SearchIndex, i: u64, prefix: str) -> bool {
-    let head = idx_path_head(idx, i)
-    let h = head.len()
-    let n = prefix.len()
-    if n <= h { return idx_bytes_eq(head, 0, prefix, 0, n) }
-    let tail = idx_path_tail(idx, i)
-    n - h <= tail.len() && idx_bytes_eq(head, 0, prefix, 0, h) && idx_bytes_eq(tail, 0, prefix, h, n - h)
+    let s = idx.entries[i]
+    if s.form == IDX_FORM_SPLIT {
+        let hb: [u8] = idx.store.folders[s.link.to_u64()].prefix
+        let pb: [u8] = prefix
+        let h = hb.len
+        let n = pb.len
+        if n <= h { return hb[0..n] == pb }
+        let rem = n - h
+        if rem > s.name_len.to_u64() || hb != pb[0..h] { return false }
+        let at = s.text_at.to_u64()
+        let text: [u8] = idx.store.text
+        text[at..(at + rem)] == pb[h..n]
+    } else if s.form == IDX_FORM_WHOLE {
+        let wb: [u8] = idx.store.whole[s.link.to_u64()].path
+        let pb: [u8] = prefix
+        pb.len <= wb.len && wb[0..pb.len] == pb
+    } else {
+        prefix.len() == 0
+    }
 }
 
 /// True when `needle` occurs in `head` followed by `tail` and ends inside `tail`.
-@budget(max_heap_allocs: 0)
-priv fn idx_joined_tail_contains(head: str, tail: str, needle: str) -> bool {
+/// When `check_tail` is false the caller has already proven `needle` is absent from `tail`.
+/// When `may_have_slash` is false and `head` ends in `'/'`, no match can straddle the join.
+priv fn idx_joined_tail_contains(head: str, tail: str, needle: str, check_tail: bool, may_have_slash: bool) -> bool {
     let m = needle.len()
     let t = tail.len()
     if m == 0 { return true }
-    if m <= t && std.text.find_sub_in(tail, 0, t, needle) is .Some { return true }
+    if check_tail && m <= t && std.text.find_sub_in(tail, 0, t, needle) is .Some { return true }
     let h = head.len()
     if m < 2 || h == 0 || t == 0 { return false }
-    let last = head.byte(h - 1)
-    let first = tail.byte(0)
+    let hb: [u8] = head
+    let last = hb[h - 1]
+    if last == '/' && !may_have_slash { return false }
+    let tb: [u8] = tail
+    let nb: [u8] = needle
+    let first = tb[0]
     // `k` bytes of `needle` lie in `head` and the rest in `tail`.
     let k: u64 = if m > t { m - t } else { 1 }
     let k_end = std.num.min(m - 1, h)
     while k <= k_end {
-        if needle.byte(k - 1) == last && needle.byte(k) == first
-            && idx_bytes_eq(head, h - k, needle, 0, k - 1) && idx_bytes_eq(tail, 1, needle, k + 1, m - k - 1) {
+        if nb[k - 1] == last && nb[k] == first
+            && hb[(h - k)..(h - 1)] == nb[0..(k - 1)] && tb[1..(m - k)] == nb[(k + 1)..m] {
             return true
         }
         k = k + 1
@@ -190,7 +207,6 @@ priv fn idx_joined_tail_contains(head: str, tail: str, needle: str) -> bool {
 }
 
 /// True when the slot's `path_lower` contains `needle`.
-@budget(max_heap_allocs: 0)
 priv fn idx_path_lower_contains(idx: SearchIndex, i: u64, needle: str) -> bool {
     let s = idx.entries[i]
     if s.form != IDX_FORM_SPLIT {
@@ -198,7 +214,7 @@ priv fn idx_path_lower_contains(idx: SearchIndex, i: u64, needle: str) -> bool {
         return needle.len() == 0
     }
     let head = idx.store.folders[s.link.to_u64()].lower_prefix
-    find_sub_from(head, needle, 0) is .Some || idx_joined_tail_contains(head, idx_name_lower(idx, i), needle)
+    find_sub_from(head, needle, 0) is .Some || idx_joined_tail_contains(head, idx_name_lower(idx, i), needle, true, true)
 }
 
 /// Remembers whether one needle occurs in the folder prefix of the last slot asked about.
@@ -209,8 +225,12 @@ priv struct FolderMatch {
 }
 
 /// `idx_path_lower_contains` for a scan with one fixed `needle`; siblings share the folder result.
-@budget(max_heap_allocs: 0)
+@inline
 priv fn idx_path_lower_contains_memo(mut memo: FolderMatch, idx: SearchIndex, i: u64, needle: str) -> bool {
+    idx_path_lower_contains_memo_opt(mut memo, idx, i, needle, true, true)
+}
+
+priv fn idx_path_lower_contains_memo_opt(mut memo: FolderMatch, idx: SearchIndex, i: u64, needle: str, check_tail: bool, may_have_slash: bool) -> bool {
     let s = idx.entries[i]
     if s.form != IDX_FORM_SPLIT { return idx_path_lower_contains(idx, i, needle) }
     let f = s.link.to_u64()
@@ -219,7 +239,43 @@ priv fn idx_path_lower_contains_memo(mut memo: FolderMatch, idx: SearchIndex, i:
         memo.folder = f
         memo.found = find_sub_from(head, needle, 0) is .Some
     }
-    memo.found || idx_joined_tail_contains(head, idx_name_lower(idx, i), needle)
+    if memo.found { return true }
+    if !check_tail && !may_have_slash && head.len() > 0 && head.byte(head.len() - 1) == '/' { return false }
+    idx_joined_tail_contains(head, idx_name_lower(idx, i), needle, check_tail, may_have_slash)
+}
+
+/// Zero-allocation folder-prefix memo for up to 64 query terms across sibling split slots.
+@derive(Copy)
+priv struct FolderMatchMulti {
+    folder: u64 = 0xffff_ffff_ffff_ffff
+    valid: u64 = 0
+    found: u64 = 0
+}
+
+/// Multi-term `idx_path_lower_contains` for a caller that already ruled out `needle` inside `name_lower`.
+priv fn idx_path_lower_contains_multi(mut memo: FolderMatchMulti, idx: SearchIndex, i: u64, term_idx: u64, needle: str, may_have_slash: bool) -> bool {
+    let s = idx.entries[i]
+    if s.form != IDX_FORM_SPLIT { return idx_path_lower_contains(idx, i, needle) }
+    let f = s.link.to_u64()
+    let head = idx.store.folders[f].lower_prefix
+    let in_head = if term_idx < 64 {
+        if memo.folder != f {
+            memo.folder = f
+            memo.valid = 0
+            memo.found = 0
+        }
+        let bit: u64 = 1 << term_idx
+        if (memo.valid & bit) == 0 {
+            memo.valid = memo.valid | bit
+            if find_sub_from(head, needle, 0) is .Some { memo.found = memo.found | bit }
+        }
+        (memo.found & bit) != 0
+    } else {
+        find_sub_from(head, needle, 0) is .Some
+    }
+    if in_head { return true }
+    if !may_have_slash && head.len() > 0 && head.byte(head.len() - 1) == '/' { return false }
+    idx_joined_tail_contains(head, idx_name_lower(idx, i), needle, false, may_have_slash)
 }
 
 priv fn idx_empty_entry(kind: EntryKind, depth: u32) -> FileEntry {
@@ -248,29 +304,28 @@ priv fn idx_materialize(idx: SearchIndex, i: u64) -> FileEntry {
 }
 
 @inline
-@budget(max_heap_allocs: 0)
 priv fn idx_path_hash(head: str, tail: str) -> u64 {
-    std.hash.mix64(std.hash.fnv1a_from(std.hash.fnv1a(head), tail))
+    let h = std.hash.fnv1a(head)
+    std.hash.mix64(if tail.len() == 0 { h } else { std.hash.fnv1a_from(h, tail) })
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn idx_slot_hash(idx: SearchIndex, i: u64) -> u64 {
     idx_path_hash(idx_path_head(idx, i), idx_path_tail(idx, i))
 }
 
 /// Table position holding `path`, or the empty position where it would go. The table must be non-empty.
-@budget(max_heap_allocs: 0)
 priv fn idx_table_probe(idx: SearchIndex, path: str) -> u64 {
     let mask = idx.store.table.len() - 1
     let pos = idx_path_hash(path, "") & mask
-    while idx.store.table[pos] != 0 {
-        if idx_path_eq(idx, idx.store.table[pos].to_u64() - 1, path) { return pos }
+    loop {
+        let cell = idx.store.table[pos]
+        if cell == 0 || idx_path_eq(idx, cell.to_u64() - 1, path) { return pos }
         pos = (pos + 1) & mask
     }
-    pos
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn idx_lookup(idx: SearchIndex, path: str) -> Option<u32> {
     if idx.store.live == 0 { return .None }
     let cell = idx.store.table[idx_table_probe(idx, path)]
@@ -329,13 +384,11 @@ priv fn idx_table_remove(mut idx: SearchIndex, i: u64) {
     idx.store.live = idx.store.live - 1
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_joined_byte(head: str, tail: str, at: u64) -> u8 {
     if at < head.len() { head.byte(at) } else { tail.byte(at - head.len()) }
 }
 
 /// Compares two slots' paths even when they are split at different points.
-@budget(max_heap_allocs: 0)
 priv fn idx_paths_same(idx: SearchIndex, a: u64, b: u64) -> bool {
     let n = idx_path_len(idx, a)
     if n != idx_path_len(idx, b) { return false }
@@ -349,7 +402,6 @@ priv fn idx_paths_same(idx: SearchIndex, a: u64, b: u64) -> bool {
     true
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_folder_is(f: IndexFolder, prefix: str, lower_prefix: str, disp: str) -> bool {
     f.refs > 0 && f.prefix == prefix && f.lower_prefix == lower_prefix && f.disp == disp
 }
@@ -396,7 +448,6 @@ priv fn idx_folder_release(mut idx: SearchIndex, id: u32) {
 }
 
 /// True when every field of `e` can be rebuilt from a folder and its names.
-@budget(max_heap_allocs: 0)
 priv fn idx_can_split(e: FileEntry) -> bool {
     let n = e.name.len()
     let l = e.name_lower.len()
@@ -458,24 +509,6 @@ priv fn idx_compact(mut idx: SearchIndex) {
     idx.store.text = text
     idx.store.dead_bytes = 0
 }
-
-/// The fields of a slot that `row_from_entry_rc` reads; the lowercase copies stay empty.
-priv fn idx_row_entry(idx: SearchIndex, id: EntryId) -> FileEntry {
-    let i = id.raw.to_u64()
-    let s = idx.entries[i]
-    FileEntry {
-        name: idx_name(idx, i).to_owned(),
-        name_lower: "",
-        path: idx_path(idx, i),
-        path_lower: "",
-        dir_display: idx_dir_display(idx, i).to_owned(),
-        ext: idx_ext(idx, i).to_owned(),
-        kind_label: "",
-        kind: s.kind,
-        depth: s.depth,
-    }
-}
-
 @budget(max_heap_allocs: 0)
 priv fn idx_has_path_sep(s: str) -> bool {
     for i: u64 in 0..s.len() {

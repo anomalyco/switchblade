@@ -285,12 +285,12 @@ pub fn OverrideStore.synthetic_demo() -> OverrideStore {
     o
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn OverrideStore.is_pinned(o: OverrideStore, key: str) -> bool {
     o.pins.len() > 0 && o.pin_keys.contains_str(key)
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn OverrideStore.pin_index(o: OverrideStore, key: str) -> Option<u64> {
     if o.pins.len() == 0 { .None } else { o.pin_keys.lookup_str(key) }
 }
@@ -337,25 +337,23 @@ pub fn OverrideStore.place_pin(mut o: OverrideStore, key: str, prev: str) -> boo
 }
 
 /// Built-in commands that can never be hidden so users cannot lock themselves out.
-@budget(max_heap_allocs: 0)
+@inline
 pub fn cmd_key_is_protected_from_hide(key: str) -> bool {
     key == "cmd:settings" || key == "cmd:unhide_items" || key == "cmd:quit"
 }
 
 /// True for persistent built-in command keys (excludes transient update-install and device entries).
-@budget(max_heap_allocs: 0)
 pub fn cmd_key_is_builtin_manageable(key: str) -> bool {
     std.text.starts_with(key, "cmd:") && key != "cmd:update_install"
 }
 
 /// True for persistent Switchblade setting and OS pane keys shown in Root search.
-@budget(max_heap_allocs: 0)
 pub fn pane_key_is_manageable(key: str) -> bool {
     std.text.starts_with(key, "setting:") || std.text.starts_with(key, "pane:")
 }
 
-@budget(max_heap_allocs: 0)
 /// Root leaves `key` out when the user hid it.
+@inline
 pub fn OverrideStore.is_hidden(o: OverrideStore, key: str) -> bool {
     o.hidden.len() > 0 && !cmd_key_is_protected_from_hide(key) && o.hidden_keys.contains_str(key)
 }
