@@ -572,6 +572,10 @@ priv fn app_wait_ms_for(st: LauncherState, activity: WaitActivity, now_s: i64, n
     if usage_due > 0 {
         base = if now_ns >= usage_due { 1 } else { std.num.min(base, (usage_due - now_ns + 999_999) / 1_000_000) }
     }
+    if app_settings_perm_refresh_pending(st) {
+        let due = st.panel.perm_refresh_due_ns
+        base = if now_ns >= due { 1 } else { std.num.min(base, (due - now_ns + 999_999) / 1_000_000) }
+    }
     let w1 = if st.rt.dev_session.pending_save_ns > 0 {
         let rem_ms = if st.rt.dev_session.pending_save_ns > now_ns { (st.rt.dev_session.pending_save_ns - now_ns) / 1000000 + 2 } else { 10 }
         std.num.min(base, std.num.max(10, rem_ms))

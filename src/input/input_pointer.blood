@@ -688,7 +688,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
             app_refresh_widget_data(mut st, host, now_epoch_s(), false)
         }
         HostMenuEvent.ScheduleReady => {
-            if st.mode is ViewMode.Settings { app_refresh_permissions(mut st, host, now_ns); app_oc_sync_password(mut st); st.dirty = true }
+            if st.mode is ViewMode.Settings { app_refresh_settings_permissions(mut st, host, now_ns); app_oc_sync_password(mut st); st.dirty = true }
             let raw = host_schedule_read(host)
             let now_s: i64 = if raw.len() > 0 { now_epoch_s() } else { 0 }
             app_apply_schedule_ready(mut st, mut vs, host, raw, now_s, now_ns)
@@ -756,7 +756,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
                 st.dirty = true
             }
             if st.platform.is_macos() && st.is_live() && (st.mode is ViewMode.Settings || st.mode is ViewMode.Widgets) {
-                app_refresh_permissions(mut st, host, now_ns)
+                app_refresh_settings_permissions(mut st, host, now_ns)
                 st.dirty = true
             }
         }
