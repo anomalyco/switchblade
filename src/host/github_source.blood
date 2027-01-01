@@ -6,7 +6,8 @@ pub shareable service GithubRepos {
 
 pub layer GithubRepos.Live: GithubRepos needs { std.sys.Fs, std.sys.Process } {
     fn fetch(platform: Platform, vars: Vec<(str, str)>) -> Option<GithubRepoFetch> {
-        let cmd = gh_repo_command(platform, vars) ?? return .None
+        // With no CLI installed, leave the existing web Quicklink alone until refresh.
+        let cmd = gh_repo_command(platform, vars) ?? return .Some(GithubRepoFetch { names: [], partial: false })
         gh_fetch_repos(cmd)
     }
 }
