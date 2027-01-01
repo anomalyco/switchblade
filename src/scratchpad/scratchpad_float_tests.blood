@@ -38,6 +38,7 @@ pub struct FloatSpyState {
     a11y_calls: u64 = 0
     last_a11y_text: str = ""
     ime_active: bool = false
+    last_ime: ui.ImeCursor = ui.ImeCursor.inactive()
     ime_inactive_calls: u64 = 0
     ime_preedit: str = ""
     ime_commit: str = ""
@@ -69,7 +70,7 @@ pub shareable service FloatSpyCtl {
     fn on_poll(mut out: [ui.HostEvent]) -> u64
     fn on_present(flags: u64) -> bool
     fn on_a11y(text: str)
-    fn on_ime_cursor(active: bool)
+    fn on_ime_cursor(cursor: ui.ImeCursor)
     fn take_ime(commit: bool) -> str
 }
 
@@ -228,10 +229,11 @@ pub layer FloatSpyStore(): FloatSpyCtl {
             s.a11y_calls = s.a11y_calls + 1; s.last_a11y_text = t.clone()
         })
     }
-    fn on_ime_cursor(active: bool) {
+    fn on_ime_cursor(cursor: ui.ImeCursor) {
         std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
-            s.ime_active = active
-            if !active { s.ime_inactive_calls = s.ime_inactive_calls + 1 }
+            s.ime_active = cursor.active != 0
+            s.last_ime = cursor
+            if cursor.active == 0 { s.ime_inactive_calls = s.ime_inactive_calls + 1 }
         })
     }
     fn take_ime(commit: bool) -> str {
@@ -268,7 +270,7 @@ priv layer FloatSpyWindow: FloatingWindow needs { FloatSpyCtl } {
         FloatSpyCtl.on_a11y(s)
         true
     }
-    fn ime_cursor(_win: HostHandle, cursor: ui.ImeCursor) { FloatSpyCtl.on_ime_cursor(cursor.active != 0) }
+    fn ime_cursor(_win: HostHandle, cursor: ui.ImeCursor) { FloatSpyCtl.on_ime_cursor(cursor) }
     fn ime_text(_win: HostHandle, commit: bool, marked_len: u32) -> str {
         if !commit && marked_len == 0 { "" } else { FloatSpyCtl.take_ime(commit) }
     }
