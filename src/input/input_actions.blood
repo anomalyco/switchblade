@@ -177,9 +177,13 @@ priv fn app_finish_copy_shortcut(mut st: LauncherState, host: HostHandle, before
 /// Copying a Chat transcript text selection stays open so the user can keep reading or paste into the composer.
 priv fn app_dispatch_copy_shortcut(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, kind: RowActionKind, payload_idx: u64, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     let before_seq = st.overlay.copy_seq
+    let before_gif_seq = st.live.gif.online.media_seq
     app_dispatch_picked_action(mut st, mut vs, host, kind, payload_idx, now_ns)
     if !(kind is RowActionKind.ChatCopySelection) {
         app_finish_copy_shortcut(mut st, host, before_seq, now_ns)
+        if st.overlay.copy_seq == before_seq && st.mode is ViewMode.Gif {
+            app_gif_mark_pending_copy_shortcut(mut st, before_gif_seq)
+        }
     }
 }
 

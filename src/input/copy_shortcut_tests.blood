@@ -61,6 +61,7 @@ priv layer Notify.CopySim: Notify needs { NotifySimControl } {
     fn announce(host: HostHandle, msg: str) { let _ = host; NotifySimControl.record_announce(msg) }
     fn set_menu_bar_title(host: HostHandle, title: str) { let _ = host; let _ = title }
     fn set_menu_bar_meeting(host: HostHandle, line: str) { let _ = host; let _ = line }
+    fn set_floating_timer(host: HostHandle, snap: FloatingTimerSnapshot) { let _ = host; let _ = snap }
 }
 
 priv fn cst_live(mode: ViewMode) -> LauncherState {
@@ -361,6 +362,166 @@ test "text-input, Cmd+K query, and Chat transcript selections stay open on Cmd+C
             headless_st.headless = true
             app_handle_key(mut headless_st, mut vs, host, 'c', MOD_CMD, 410)
             assert headless_st.visible && headless_st.overlay.toast == "Copied clip"
+            assert NotifySimControl.hud_toasts().len() == 0
+        }
+    }
+}
+
+priv fn cst_cold_gif(home: str, user_home: str, id: str, name: str) -> LauncherState {
+    let st = cst_live(ViewMode.Gif)
+    st.home = home.clone()
+    st.rt.user_home = user_home.clone()
+    st.live.gif.loaded = true
+    st.live.gif.config.provider = GifProvider.Giphy
+    st.live.gif.config.giphy_key = GIF_TEST_KEY
+    st.query = "ship"
+    st.live.gif.online.last_query = "ship"
+    st.live.gif.online.has_fetched = true
+    st.live.gif.online.fetched_provider = GifProvider.Giphy
+    st.live.gif.online.fetched_query = "ship"
+    st.live.gif.online.items = [GifItem {
+        path: "",
+        name: name.clone(),
+        tags: "",
+        source: "https://giphy.com/gifs/$id",
+        hay: "ship",
+        width: 200,
+        height: 150,
+        provider: GifProvider.Giphy,
+        remote_id: id.clone(),
+        preview_url: "https://media1.giphy.com/media/$id/200w.gif",
+        full_url: "https://media1.giphy.com/media/$id/giphy-downsized.gif",
+        page_url: "https://giphy.com/gifs/$id",
+    }]
+    app_gif_rebuild_hits(mut st.live.gif, st.query)
+    st.selected = 0
+    st
+}
+
+priv fn cst_last_req_id() -> u64 needs { HttpSimControl } {
+    let reqs = HttpSimControl.requests()
+    reqs[reqs.len() - 1].req_id
+}
+
+test "cold online GIF Cmd+C closes with HUD only on same-session download and copy success" {
+    let host = HostHandle { raw: 1 }
+    provide { std.sys.Host, HttpSimStore, ClipboardSimStore, NotifySimStore, AppTest } {
+        provide { Http.Sim, Clipboard.Sim, Notify.CopySim, Windows.None, Apps.None } {
+            let tmp = "${std.sys.temp_dir()}/sb-gif-copy-sc-${std.sys.Process.pid()}"
+            let _ = (try std.sys.Fs.remove_tree(tmp)).ok()
+            defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
+            let home = resolve_store_home(tmp, "$tmp/sb")
+            let vs = LauncherViewState.new()
+
+            // 1. Success: stays open while downloading, then hides and shows the floating HUD.
+            let ok_st = cst_cold_gif(home, tmp, "ok1", "Ship It")
+            app_handle_key(mut ok_st, mut vs, host, 'c', MOD_CMD, 100)
+            assert ok_st.visible && ok_st.overlay.toast == "Downloading GIF…"
+            assert ok_st.live.gif.online.pending_action is .Some(pa) && pa.close_on_copy
+            assert NotifySimControl.hud_toasts().len() == 0
+            let ok_req = cst_last_req_id()
+            HttpSimControl.push_event(gif_test_bytes_resp(ok_req, 200, gif_make_single_frame(true)), false)
+            app_http_on_ready(mut ok_st, mut vs, host, 150)
+            assert !ok_st.visible && ok_st.live.gif.online.pending_action is .None
+            assert NotifySimControl.hud_toasts() == [HudToastRecord { msg: "Copied Ship It", ttl_ms: COPY_HUD_TOAST_MS }]
+
+            // 2. Failed download stays open with error toast and no HUD.
+            NotifySimControl.clear()
+            let dl_fail = cst_cold_gif(home, tmp, "dlfail", "Broken")
+            app_handle_key(mut dl_fail, mut vs, host, 'c', MOD_CMD, 200)
+            let dl_req = cst_last_req_id()
+            HttpSimControl.push_event(gif_test_bytes_resp(dl_req, 500, []), false)
+            app_http_on_ready(mut dl_fail, mut vs, host, 250)
+            assert dl_fail.visible && dl_fail.overlay.toast == "Couldn’t download GIF"
+            assert NotifySimControl.hud_toasts().len() == 0
+
+            // 3. Failed clipboard write stays open with error toast and no HUD.
+            let wr_fail = cst_cold_gif(home, tmp, "wrfail", "No Clip")
+            app_handle_key(mut wr_fail, mut vs, host, 'c', MOD_CMD, 300)
+            let wr_req = cst_last_req_id()
+            ClipboardSimControl.set_reject_writes(true)
+            HttpSimControl.push_event(gif_test_bytes_resp(wr_req, 200, gif_make_single_frame(true)), false)
+            app_http_on_ready(mut wr_fail, mut vs, host, 350)
+            ClipboardSimControl.set_reject_writes(false)
+            assert wr_fail.visible && wr_fail.overlay.toast == "Couldn’t copy No Clip"
+            assert NotifySimControl.hud_toasts().len() == 0
+
+            // 4. Esc cancels the pending download; a late response leaves the panel open.
+            HttpSimControl.reset()
+            let esc_st = cst_cold_gif(home, tmp, "esc1", "Cancelled")
+            app_handle_key(mut esc_st, mut vs, host, 'c', MOD_CMD, 400)
+            let esc_req = cst_last_req_id()
+            app_handle_key(mut esc_st, mut vs, host, KEY_ESCAPE, 0, 410)
+            assert esc_st.visible && esc_st.live.gif.online.pending_action is .None
+            HttpSimControl.push_event(gif_test_bytes_resp(esc_req, 200, gif_make_single_frame(true)), true)
+            app_http_on_ready(mut esc_st, mut vs, host, 420)
+            assert esc_st.visible && NotifySimControl.hud_toasts().len() == 0
+
+            // 5. Hidden and reopened panel (via app_hide, and even when re-summoned without app_hide) stays open.
+            HttpSimControl.reset()
+            let reopen = cst_cold_gif(home, tmp, "reopen1", "Late")
+            app_handle_key(mut reopen, mut vs, host, 'c', MOD_CMD, 500)
+            let reopen_req = cst_last_req_id()
+            app_hide(mut reopen, host)
+            app_summon_mode(mut reopen, mut vs, host, ViewMode.Gif, 510)
+            assert reopen.visible && reopen.live.gif.online.pending_action is .None
+            HttpSimControl.push_event(gif_test_bytes_resp(reopen_req, 200, gif_make_single_frame(true)), true)
+            app_http_on_ready(mut reopen, mut vs, host, 520)
+            assert reopen.visible && NotifySimControl.hud_toasts().len() == 0
+
+            HttpSimControl.reset()
+            let resummon = cst_cold_gif(home, tmp, "reopen2", "Late Session")
+            app_handle_key(mut resummon, mut vs, host, 'c', MOD_CMD, 530)
+            let resummon_req = cst_last_req_id()
+            resummon.visible = false
+            app_summon_mode(mut resummon, mut vs, host, ViewMode.Gif, 540)
+            HttpSimControl.push_event(gif_test_bytes_resp(resummon_req, 200, gif_make_single_frame(true)), true)
+            app_http_on_ready(mut resummon, mut vs, host, 550)
+            assert resummon.visible && resummon.live.gif.online.pending_action is .None
+            assert NotifySimControl.hud_toasts().len() == 0
+
+            // 6. Switched mode (via app_enter_mode, and even if mode changed directly) stays open.
+            HttpSimControl.reset()
+            let sw = cst_cold_gif(home, tmp, "mode1", "Switched")
+            app_handle_key(mut sw, mut vs, host, 'c', MOD_CMD, 600)
+            let sw_req = cst_last_req_id()
+            app_enter_mode(mut sw, mut vs, host, ViewMode.Root)
+            HttpSimControl.push_event(gif_test_bytes_resp(sw_req, 200, gif_make_single_frame(true)), true)
+            app_http_on_ready(mut sw, mut vs, host, 610)
+            assert sw.visible && sw.mode is ViewMode.Root && NotifySimControl.hud_toasts().len() == 0
+
+            HttpSimControl.reset()
+            let sw_direct = cst_cold_gif(home, tmp, "mode2", "Switched Direct")
+            app_handle_key(mut sw_direct, mut vs, host, 'c', MOD_CMD, 620)
+            let sw_direct_req = cst_last_req_id()
+            sw_direct.mode = ViewMode.Root
+            HttpSimControl.push_event(gif_test_bytes_resp(sw_direct_req, 200, gif_make_single_frame(true)), true)
+            app_http_on_ready(mut sw_direct, mut vs, host, 630)
+            assert sw_direct.visible && sw_direct.live.gif.online.pending_action is .None
+            assert NotifySimControl.hud_toasts().len() == 0
+
+            // 7. Cmd+K + Return and direct app_gif_action stay open without firing the HUD.
+            HttpSimControl.reset()
+            let menu_st = cst_cold_gif(home, tmp, "menu1", "Menu Copy")
+            app_open_actions(mut menu_st, host)
+            app_handle_key(mut menu_st, mut vs, host, KEY_DOWN, 0, 700)
+            assert ActionsMenuState.selected_action(menu_st.overlay.actions) is .Some(act) && act.kind is RowActionKind.CopyFile
+            app_handle_key(mut menu_st, mut vs, host, KEY_RETURN, 0, 710)
+            assert menu_st.live.gif.online.pending_action is .Some(mpa) && !mpa.close_on_copy
+            let menu_req = cst_last_req_id()
+            HttpSimControl.push_event(gif_test_bytes_resp(menu_req, 200, gif_make_single_frame(true)), false)
+            app_http_on_ready(mut menu_st, mut vs, host, 720)
+            assert menu_st.visible && menu_st.overlay.toast == "Copied Menu Copy"
+            assert NotifySimControl.hud_toasts().len() == 0
+
+            HttpSimControl.reset()
+            let direct_st = cst_cold_gif(home, tmp, "direct1", "Direct Copy")
+            app_gif_action(mut direct_st, host, RowActionKind.CopyFile, 800)
+            assert direct_st.live.gif.online.pending_action is .Some(dpa) && !dpa.close_on_copy
+            let direct_req = cst_last_req_id()
+            HttpSimControl.push_event(gif_test_bytes_resp(direct_req, 200, gif_make_single_frame(true)), false)
+            app_http_on_ready(mut direct_st, mut vs, host, 810)
+            assert direct_st.visible && direct_st.overlay.toast == "Copied Direct Copy"
             assert NotifySimControl.hud_toasts().len() == 0
         }
     }

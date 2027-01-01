@@ -459,6 +459,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     // Keep an in-flight Storage scan running while hidden; clear any deferred TCC blur flag.
     st.storage.awaiting_focus = false
     st.panel.last_hidden_ns = std.sys.Clock.now()
+    st.panel.session_seq = st.panel.session_seq + 1
     if st.mode is ViewMode.Camera {
         if st.uses_camera_host() { host_camera_stop(host) }
         CameraState.reset(mut st.live.cam)
@@ -472,7 +473,6 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     st.panel.pending_summon_refresh = false
     FocusRetry.reset(mut st.panel.focus_retry)
     st.visible = false
-    st.panel.knobs_open = false
     st.release_cmd()
     st.overlay.reset_all_armed_ns = 0
     st.overlay.confirm_action = Option<SystemAction>.None
@@ -491,6 +491,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     ActionsMenuState.close(mut st.overlay.actions)
     app_resume_hotkeys_after_recorder(mut st, host)
     host_set_visible(host, false)
+    app_usage_flush(mut st)
 }
 
 priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
@@ -561,7 +562,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
         }
         ViewMode.Weather => build_weather_actions(st.weather)
         ViewMode.Dictionary => build_dict_actions_for(st.dict, st.platform)
-        ViewMode.Timers => build_timers_view_actions(st.live.timers)
+        ViewMode.Timers => build_timers_view_actions_for(st.live.timers, st.platform, st.live.floating_timer_id)
         ViewMode.Gif => build_gif_actions(st)
         ViewMode.Tabs => build_tabs_view_actions(st.live.tabs)
         ViewMode.Storage => storage_actions(st)
@@ -786,7 +787,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
             else { app_set_toast(mut st, "No hidden items", now_ns) }
         }
         SystemAction.EjectAllDisks | SystemAction.ToggleMicMute | SystemAction.KeepAwake | SystemAction.ToggleHiddenFiles | SystemAction.HideOtherApps | SystemAction.UnhideAllApps | SystemAction.QuitFrontmostApp | SystemAction.RestartFrontmostApp | SystemAction.DismissNotifications => app_run_desktop_system_cmd(mut st, mut vs, host, act, now_ns)
-        SystemAction.WindowLeftHalf | SystemAction.WindowRightHalf | SystemAction.WindowTopHalf | SystemAction.WindowBottomHalf | SystemAction.WindowFirstThird | SystemAction.WindowCenterThird | SystemAction.WindowLastThird | SystemAction.WindowFirstTwoThirds | SystemAction.WindowLastTwoThirds | SystemAction.WindowTopLeftQuarter | SystemAction.WindowTopRightQuarter | SystemAction.WindowBottomLeftQuarter | SystemAction.WindowBottomRightQuarter | SystemAction.WindowMaximize | SystemAction.WindowAlmostMaximize | SystemAction.WindowMaximizeWidth | SystemAction.WindowMaximizeHeight | SystemAction.WindowCenter | SystemAction.WindowReasonableSize | SystemAction.WindowRestore | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay | SystemAction.WindowDisplayBelow | SystemAction.WindowMakeLarger | SystemAction.WindowMakeSmaller | SystemAction.WindowMoveUp | SystemAction.WindowMoveDown | SystemAction.WindowMoveLeft | SystemAction.WindowMoveRight | SystemAction.WindowCenterHalf | SystemAction.WindowFirstThreeFourths | SystemAction.WindowCenterThreeFourths | SystemAction.WindowLastThreeFourths | SystemAction.WindowTopCenterSixth | SystemAction.WindowMoveToLeftEdge | SystemAction.WindowMoveToRightEdge | SystemAction.WindowMoveToTopEdge | SystemAction.WindowMoveToBottomEdge | SystemAction.WindowToggleFullscreen => app_run_window_system_action(mut st, mut vs, host, act, now_ns)
+        SystemAction.WindowLeftHalf | SystemAction.WindowRightHalf | SystemAction.WindowTopHalf | SystemAction.WindowBottomHalf | SystemAction.WindowFirstThird | SystemAction.WindowCenterThird | SystemAction.WindowLastThird | SystemAction.WindowFirstTwoThirds | SystemAction.WindowCenterTwoThirds | SystemAction.WindowLastTwoThirds | SystemAction.WindowTopLeftQuarter | SystemAction.WindowTopRightQuarter | SystemAction.WindowBottomLeftQuarter | SystemAction.WindowBottomRightQuarter | SystemAction.WindowMaximize | SystemAction.WindowAlmostMaximize | SystemAction.WindowMaximizeWidth | SystemAction.WindowMaximizeHeight | SystemAction.WindowCenter | SystemAction.WindowReasonableSize | SystemAction.WindowRestore | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay | SystemAction.WindowDisplayAbove | SystemAction.WindowDisplayBelow | SystemAction.WindowMakeLarger | SystemAction.WindowMakeSmaller | SystemAction.WindowMoveUp | SystemAction.WindowMoveDown | SystemAction.WindowMoveLeft | SystemAction.WindowMoveRight | SystemAction.WindowCenterHalf | SystemAction.WindowFirstFourth | SystemAction.WindowSecondFourth | SystemAction.WindowThirdFourth | SystemAction.WindowLastFourth | SystemAction.WindowFirstThreeFourths | SystemAction.WindowCenterThreeFourths | SystemAction.WindowLastThreeFourths | SystemAction.WindowTopLeftSixth | SystemAction.WindowTopCenterSixth | SystemAction.WindowTopRightSixth | SystemAction.WindowBottomLeftSixth | SystemAction.WindowBottomCenterSixth | SystemAction.WindowBottomRightSixth | SystemAction.WindowMoveToLeftEdge | SystemAction.WindowMoveToRightEdge | SystemAction.WindowMoveToTopEdge | SystemAction.WindowMoveToBottomEdge | SystemAction.WindowToggleFullscreen => app_run_window_system_action(mut st, mut vs, host, act, now_ns)
         SystemAction.Restart | SystemAction.ShutDown | SystemAction.LogOut | SystemAction.Sleep | SystemAction.ShowDesktop | SystemAction.OpenTrash | SystemAction.SleepDisplays | SystemAction.LockScreen | SystemAction.StartScreenSaver | SystemAction.ToggleDarkMode | SystemAction.EmptyTrash => app_run_session_action(mut st, host, act, now_ns)
     }
 }

@@ -185,6 +185,14 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_MENU_SCREEN_CAPTURE_READY 416
 // Async offline Apple Translation finished; read via switchblade_mac_translate_read.
 #define SWITCHBLADE_MENU_TRANSLATE_READY 417
+// Floating timer pill button clicks (macOS): b carries the displayed u32 timer_id.
+#define SWITCHBLADE_MENU_FLOATING_TIMER_TOGGLE  418
+#define SWITCHBLADE_MENU_FLOATING_TIMER_DISMISS 419
+// Floating timer pill state codes for switchblade_mac_set_floating_timer.
+#define SWITCHBLADE_FLOAT_TIMER_HIDDEN  0
+#define SWITCHBLADE_FLOAT_TIMER_RUNNING 1
+#define SWITCHBLADE_FLOAT_TIMER_PAUSED  2
+#define SWITCHBLADE_FLOAT_TIMER_DONE    3
 
 // HostEvent.a codes on a Tick event (SWITCHBLADE_EV_TICK == 1u).
 #define SWITCHBLADE_TICK_CAMERA_FRAME 2
@@ -201,6 +209,10 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_THUMB_CARD    3u
 #define SWITCHBLADE_THUMB_PREVIEW 4u
 #define SWITCHBLADE_THUMB_CONTACT 5u
+// Flag bit OR'd into kind: probe without decoding, queuing, or marking failed.
+// Returns the cached packed handle on a fresh hit, (1uLL << 63) (slot 0) when an
+// in-flight or pending-upload decode already retains a staged blob, or 0 on a miss.
+#define SWITCHBLADE_THUMB_PEEK    256u
 
 // Application lifecycle operations for switchblade_mac_app_lifecycle.
 #define SWITCHBLADE_APP_OP_QUIT       1u
@@ -229,6 +241,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_SYS_OP_MIC_MUTE_TOGGLE       5u
 #define SWITCHBLADE_SYS_OP_EJECT_ALL_DISKS       6u
 #define SWITCHBLADE_SYS_OP_DISMISS_NOTIFICATIONS 7u
+#define SWITCHBLADE_SYS_OP_LOCK_SCREEN           8u
 #define SWITCHBLADE_SYS_OP_LOGIN_ITEM_STATUS     18u
 #define SWITCHBLADE_SYS_OP_LOGIN_ITEM_ENABLE     19u
 #define SWITCHBLADE_SYS_OP_LOGIN_ITEM_DISABLE    20u
@@ -256,7 +269,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_CMD_TAB_ON            1u
 #define SWITCHBLADE_CMD_TAB_GRAVE         2u
 
-// Hyperkey config bits for switchblade_mac_hyperkey_set; bits 2-3 are the quick press (SkQuick).
+// Hyperkey config bits for switchblade_mac_hyperkey_set; bits 2-3 are quick press (SkQuick), bits 4-7 are key index.
 #define SWITCHBLADE_HYPERKEY_ON           1u
 #define SWITCHBLADE_HYPERKEY_SHIFT        2u
 #define SWITCHBLADE_HYPERKEY_QUICK_ESCAPE 4u
@@ -267,7 +280,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_HYPERKEY_NEEDS_AX     2u
 #define SWITCHBLADE_HYPERKEY_FAILED       3u
 #define SWITCHBLADE_HYPERKEY_NEEDS_INPUT  4u
-#define SWITCHBLADE_HYPERKEY_POLL         64u
+#define SWITCHBLADE_HYPERKEY_POLL         256u
 #define SWITCHBLADE_HYPERKEY_PENDING      5u
 #define SWITCHBLADE_HYPERKEY_READY        6u
 #define SWITCHBLADE_HYPERKEY_NO_KEYBOARD  7u
@@ -306,6 +319,7 @@ uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode);
 uint64_t switchblade_mac_set_menu_bar_visible(uint64_t host, uint64_t visible);
 uint64_t switchblade_mac_set_menu_bar_title(uint64_t host, const uint8_t *title, uint64_t title_len);
 uint64_t switchblade_mac_set_menu_bar_meeting(uint64_t host, const uint8_t *line, uint64_t line_len);
+uint64_t switchblade_mac_set_floating_timer(uint64_t host, uint64_t timer_id, uint64_t state, const uint8_t *clock, uint64_t clock_len);
 uint64_t switchblade_mac_set_app_icon(const uint8_t *slug, uint64_t len);
 uint64_t switchblade_mac_app_icon_path(const uint8_t *slug, uint64_t slug_len, uint8_t *out, uint64_t out_cap);
 float    switchblade_mac_measure_text_active(const uint8_t *text, uint64_t text_len, float size_pt, uint64_t weight);
@@ -508,6 +522,7 @@ uint64_t switchblade_mac_hyperkey_set(uint64_t host, uint64_t config, const uint
 // Baseline UserKeyMapping array as JSON; bytes written, zero on failure.
 uint64_t switchblade_mac_hyperkey_read_mapping(uint64_t host, uint8_t *buf, uint64_t cap);
 // Open Windows switcher: enumerate real windows (WINS_V1 TSV -> SWITCHBLADE_MENU_WINDOWS_READY) and focus/close/minimize/quit.
+// Returns a non-zero scan sequence tag (1..=INT32_MAX) echoed in the event's `b` field, or 0 on failure.
 uint64_t switchblade_mac_windows_request(uint64_t host);
 uint64_t switchblade_mac_windows_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pid, uint64_t op);
