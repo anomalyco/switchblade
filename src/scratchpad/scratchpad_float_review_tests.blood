@@ -171,6 +171,33 @@ priv fn fl_pump(mut st: LauncherState, mut vs: LauncherViewState, host: HostHand
     }
 }
 
+test "ctl re-entry preserves an external Scratchpad edit equal to the command query" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-ctl-reload")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            st.platform = Platform.MacOS
+            assert host_write_private_data(home, SCRATCHPAD_FILE, "old")
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            assert st.query == "old"
+            for cmd in ["Scratchpad", "cmd:scratchpad"] {
+                let text = if cmd == "Scratchpad" { cmd.clone() } else { " " }
+                std.sys.Fs.write(note_path, std.bytes.of_str(text))?
+                let req = "{\"op\":\"run\",\"command\":${jstr(cmd)}}"
+                assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, req, 250))
+                assert st.query == text && st.live.scratchpad.text == text
+                app_scratchpad_leave(mut st, host)
+                assert std.sys.Fs.read_text(note_path)? == text
+            }
+        }
+    }
+}
+
 test "scratchpad reloads clean note on hidden docked detach and focus return, protecting dirty buffers from concurrent edits" {
     provide { std.sys.Host, AppTest } {
         provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy } {
