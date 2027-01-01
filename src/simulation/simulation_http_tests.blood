@@ -241,7 +241,6 @@ priv fn sim_http_valid_body_for(http: HttpRouter, owner: HttpOwner) -> str {
         HttpOwner.WeatherSuggest { .. } => "{\"results\":[{\"name\":\"Tokyo\",\"admin1\":\"Tokyo\",\"country\":\"Japan\",\"country_code\":\"JP\",\"latitude\":35.6762,\"longitude\":139.6503}]}"
         HttpOwner.WeatherInline { .. } => match http.wx_inline.wx.phase {
             WxPhase.GeoPrimary => "{\"results\":[{\"latitude\":35.6762,\"longitude\":139.6503,\"name\":\"Tokyo\",\"admin1\":\"Tokyo\",\"country\":\"Japan\",\"country_code\":\"JP\"}]}"
-            WxPhase.GeoFallback => "[{\"lat\":\"35.6762\",\"lon\":\"139.6503\",\"display_name\":\"Tokyo, Japan\"}]"
             WxPhase.ForecastOm => "{\"current\":{\"temperature_2m\":14.0}}"
             WxPhase.ForecastMetno => sim_http_metno_json()
             _ => "{}"

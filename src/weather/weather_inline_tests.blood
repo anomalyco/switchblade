@@ -47,6 +47,14 @@ priv fn wxi_has_weather_row(rows: Vec<DisplayRow>) -> bool {
     rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Weather })
 }
 
+priv fn wxi_assert_no_nominatim() needs { HttpSimControl } {
+    for req in HttpSimControl.requests() {
+        let low = std.text.lower(req.url)
+        assert !std.text.contains(low, "nominatim")
+        assert !std.text.contains(low, "openstreetmap")
+    }
+}
+
 test "weather_parse_root_query accepts explicit weather <place> and rejects plain or unrelated text" {
     assert weather_parse_root_query("") is .None
     assert weather_parse_root_query("weather") is .None
@@ -364,15 +372,23 @@ test "inline weather handles ambiguous, qualified, unknown, offline, and deep-li
                 WxGeoResult.Found { loc } => assert loc.label == "Springfield, Illinois"
                 _ => assert false
             }
-            // Unmatched region qualifier falls through to Nominatim instead of picking the wrong city.
+            // Unmatched region qualifier fails closed (NotFound) instead of picking the wrong city or falling back.
             let (miss_res, _) = wx_inline_pick_geo(sp_geo, "Springfield, OR")
-            assert miss_res is WxGeoResult.NetError
+            assert miss_res is WxGeoResult.NotFound
+            // 2-letter state code "MI" must not prefix-match "Missouri"; 3+ char prefix still matches.
+            let (mi_res, _) = wx_inline_pick_geo(sp_geo, "Springfield, MI")
+            assert mi_res is WxGeoResult.NotFound
+            let (ill_res, _) = wx_inline_pick_geo(sp_geo, "Springfield, Ill")
+            match ill_res {
+                WxGeoResult.Found { loc } => assert loc.label == "Springfield, Illinois"
+                _ => assert false
+            }
 
             // Built-in homonym "Portland" surfaces "Portland, Maine" as an alternate.
             let pdx_demo = weather_inline_demo_forecast("Portland", now_s)
             assert pdx_demo.location_label == "Portland, Oregon" && pdx_demo.alt_labels.len() == 1 && pdx_demo.alt_labels[0] == "Portland, Maine"
 
-            // Unknown place returns Location not found without falling through to Nominatim.
+            // Unknown place returns Location not found with no second geocoder call.
             st.query = "weather Zzqxvbnmville"
             app_weather_inline_prepare_root(mut st, host, now_s, t0 + 1_000_000_000)
             app_weather_inline_tick(mut st, host, now_s, t0 + 1_000_000_000 + WX_INLINE_DEBOUNCE_NS)
@@ -422,6 +438,75 @@ test "inline weather handles ambiguous, qualified, unknown, offline, and deep-li
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t0 + 5_100_000_000)
             assert HttpSimControl.requests().len() == before_dl + 1
             assert st.live.wx_inline.current.status is WeatherInlineStatus.Loading
+            wxi_assert_no_nominatim()
+        }
+    }
+}
+
+test "inline weather uses Open-Meteo geocoding only and never issues a second geocoder call" {
+    provide { std.sys.Host, HttpSimStore, AppTest } {
+        provide { Http.Sim } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            let now_s = now_epoch_s()
+            let t0: u64 = 9_000_000_000
+            let sp_geo = "{\"results\":[{\"name\":\"Springfield\",\"admin1\":\"Missouri\",\"country\":\"United States\",\"country_code\":\"US\",\"latitude\":37.209,\"longitude\":-93.2923},{\"name\":\"Springfield\",\"admin1\":\"Illinois\",\"country\":\"United States\",\"country_code\":\"US\",\"latitude\":39.7817,\"longitude\":-89.6501}]}"
+
+            // Unmatched qualifier fails closed after the single Open-Meteo geocode call.
+            st.query = "weather Springfield, OR"
+            app_weather_inline_prepare_root(mut st, host, now_s, t0)
+            app_weather_inline_tick(mut st, host, now_s, t0 + WX_INLINE_DEBOUNCE_NS)
+            let q_id = st.live.http.wx_inline.req_id
+            assert std.text.starts_with(sim_http_url_for(q_id), "https://geocoding-api.open-meteo.com/v1/search?name=Springfield&count=6")
+            let after_q = HttpSimControl.requests().len()
+            HttpSimControl.push_event(sim_http_resp(q_id, 200, sp_geo, 0), false)
+            app_http_on_ready(mut st, mut vs, host, t0 + 300_000_000)
+            assert HttpSimControl.requests().len() == after_q
+            assert !st.live.http.wx_inline.active && st.live.http.wx_inline.wx.phase == WxPhase.Idle
+            assert st.rows[0].title == "—" && st.rows[0].subtitle == "Location not found: Springfield, OR"
+            assert weather_inline_cache_get(st.live.wx_inline, "springfield, or", now_s) is .None
+
+            // Open-Meteo 500, truncated 200, malformed JSON, and network error all stop after 1 call.
+            let cases: [str; 4] = ["Rivendell", "Gondolin", "Bree", "Lothlorien"]
+            for i in 0..cases.len() {
+                let city = cases[i]
+                let base_t = t0 + (i + 1) * 1_000_000_000
+                st.query = "weather $city"
+                app_weather_inline_prepare_root(mut st, host, now_s, base_t)
+                app_weather_inline_tick(mut st, host, now_s, base_t + WX_INLINE_DEBOUNCE_NS)
+                let gid = st.live.http.wx_inline.req_id
+                assert gid != 0 && std.text.starts_with(sim_http_url_for(gid), "https://geocoding-api.open-meteo.com/v1/search?")
+                let count_before = HttpSimControl.requests().len()
+                let ev = match i {
+                    0 => sim_http_resp(gid, 500, "{}", 0)
+                    1 => sim_http_resp(gid, 200, sp_geo, HTTP_RFLAG_TRUNCATED)
+                    2 => sim_http_resp(gid, 200, "{bad json", 0)
+                    _ => sim_http_err(gid, "offline")
+                }
+                HttpSimControl.push_event(ev, false)
+                app_http_on_ready(mut st, mut vs, host, base_t + 400_000_000)
+                assert HttpSimControl.requests().len() == count_before
+                assert !st.live.http.wx_inline.active && st.live.http.wx_inline.wx.phase == WxPhase.Idle
+                assert st.rows[0].title == "—" && st.rows[0].subtitle == "Unable to look up $city"
+            }
+
+            // Even a manually seeded GeoFallback or IP-geo phase is ignored without parsing or sending.
+            let before_guard = HttpSimControl.requests().len()
+            let nom_body = "[{\"lat\":\"44.0462\",\"lon\":\"-123.022\",\"display_name\":\"Springfield, Oregon\"}]"
+            for bad_phase in [WxPhase.GeoFallback, WxPhase.IpPrimary, WxPhase.IpFallback] {
+                let router = HttpRouter {}
+                router.wx_inline = WeatherInlineNetState {
+                    seq: 7, req_id: 42, active: true, key: "springfield, or", place: "Springfield, OR",
+                    wx: WeatherNetState { seq: 7, req_id: 42, active: true, phase: bad_phase, city_arg: "Springfield, OR" },
+                }
+                let rep = weather_inline_net_on_event(mut router, host, 7, sim_http_resp(42, 200, nom_body, 0), now_s, 0)
+                assert rep is .None
+                assert !router.wx_inline.active && !router.wx_inline.wx.active && router.wx_inline.wx.phase == WxPhase.Idle
+            }
+            assert HttpSimControl.requests().len() == before_guard
+            wxi_assert_no_nominatim()
         }
     }
 }
