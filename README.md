@@ -57,6 +57,7 @@ Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage 
 Both previews use sample data. Select either preview for the MP4.
 
 - **Search:** apps, files, settings and commands, ranked by what you use most.
+- **GitHub:** sign in with `gh auth login`, then type `gh blood` to find repositories you can access on GitHub.com. Switchblade filters names locally and keeps GitHub web search below the matches.
 - **Answers:** type `20% off 150`, `72 F to C` or `3pm pst in est` and press Return to copy the result.
 - **Clipboard history:** find a clip by app or by day, or queue several and paste them together. It stays in files only your account can read, and skips password managers.
 - **Windows:** snap windows into place and switch between them.

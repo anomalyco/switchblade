@@ -15,7 +15,7 @@ priv fn primary_action_for_row_for(row: DisplayRow, cmd_mod: bool, clip_enter: C
         DisplayRowKind.Stock => if cmd_mod { RowActionKind.OpenUrl } else if row.copy_text.len() == 0 { RowActionKind.RefreshQuote } else { RowActionKind.CopyResult }
         DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.SshHost | DisplayRowKind.Contact => RowActionKind.Open
         DisplayRowKind.RecentProject => if cmd_mod { RowActionKind.RevealInFinder } else { RowActionKind.Open }
-        DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.Pane => RowActionKind.OpenUrl
+        DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.GithubRepo | DisplayRowKind.Pane => RowActionKind.OpenUrl
         DisplayRowKind.Process => if cmd_mod { RowActionKind.KillForce } else { RowActionKind.KillTerm }
         DisplayRowKind.Command => if row_is_typed_url(row) { RowActionKind.OpenUrl } else { RowActionKind.RunCommand }
         DisplayRowKind.Snippet => RowActionKind.PasteSnippet
