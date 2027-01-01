@@ -158,7 +158,7 @@ pub struct OverrideStore {
     pub window_cycling: WinHalfCycle = WinHalfCycle.Sizes
     /// Keep the panel out of screen shares and recordings (`NSWindowSharingNone`).
     pub screen_share_private: bool = false
-    /// Download and install signed release updates automatically when idle.
+    /// Check for release updates in the background, and download and install signed updates automatically when idle.
     pub auto_updates: bool = true
     pub auto_updates_set: bool = false
     /// Whether Clipboard History records new copies across restarts (`V` row; defaults to true).
