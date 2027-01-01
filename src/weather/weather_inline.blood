@@ -260,14 +260,43 @@ priv fn wx_inline_place_has_nonplace(place: str) -> bool {
     false
 }
 
+/// Count alphanumeric Unicode scalars in `s`, excluding punctuation, spaces, and combining marks.
+@budget(max_heap_allocs: 0)
+priv fn wx_inline_word_char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() {
+        let u: u32 = c
+        if u < 0x80 {
+            if std.text.is_ascii_alnum(u.to_u8()) { n = n + 1 }
+        } else if !(u >= 0x0300 && u <= 0x036f) && std.text.is_alphanumeric(c) {
+            n = n + 1
+        }
+    }
+    n
+}
+
+/// Bare city segment sent to Open-Meteo geocoding (before the first comma, if any), or `None`
+/// when that segment has fewer than `WX_INLINE_MIN_PLACE_CHARS` alphanumeric scalars.
+priv fn wx_inline_geo_query(place: str) -> Option<str> {
+    let trimmed = std.text.trim(place)
+    let geo_q = match (try std.text.find(trimmed, ",")).ok() {
+        .Some(ci) => std.text.trim(trimmed[0..ci])
+        .None => trimmed
+    }
+    if wx_inline_word_char_count(geo_q) < WX_INLINE_MIN_PLACE_CHARS { return .None }
+    .Some(geo_q)
+}
+
 /// Parse an explicit `weather <place>` Root query (case-insensitive keyword, whitespace separator,
-/// multi-word cities supported). Plain `weather`, `weather   `, `weathering`, `weather <1 char>`,
+/// multi-word cities supported). Plain `weather`, `weather   `, `weathering`, too-short city
+/// segments (`weather T`, `weather a, US`, `weather Å, NO`, `weather ,a`),
 /// URLs/paths/emails/filenames/domains/IPs/punctuation, and secrets return `None`.
 priv fn weather_parse_root_query(query: str) -> Option<str> {
-    if clip_contains_secret(query) { return .None }
-    let trimmed = std.text.trim(query)
-    if trimmed.len() <= 8 { return .None }
     let kw = "weather"
+    let min_len = kw.len() + 1 + WX_INLINE_MIN_PLACE_CHARS
+    if query.len() < min_len { return .None }
+    let trimmed = std.text.trim(query)
+    if trimmed.len() < min_len { return .None }
     for i in 0..kw.len() {
         if std.text.ascii_lower(trimmed.byte(i)) != kw.byte(i) { return .None }
     }
@@ -283,8 +312,9 @@ priv fn weather_parse_root_query(query: str) -> Option<str> {
     if place.len() == 0 || place.len() > WX_INLINE_MAX_PLACE_BYTES || place.len() >= WX_MAX_CITY_LEN {
         return .None
     }
-    if std.text.char_count(place) < WX_INLINE_MIN_PLACE_CHARS { return .None }
-    if !wx_inline_place_chars_ok(place) || wx_inline_place_has_nonplace(place) { return .None }
+    if !wx_inline_place_chars_ok(place) || (wx_inline_geo_query(place) is .None) { return .None }
+    // Run the secret and non-place scans only after the cheap prefix, length, and city-segment guards.
+    if clip_contains_secret(query) || wx_inline_place_has_nonplace(place) { return .None }
     .Some(place)
 }
 
@@ -585,7 +615,7 @@ priv fn wx_inline_status_row(place: str, title: str, subtitle: str) -> DisplayRo
 }
 
 /// Build the `DisplayRow` for an explicit `weather <place>` Root query.
-priv fn weather_inline_build_row(f: WeatherInlineForecast, place: str, units: WeatherUnits) -> DisplayRow {
+priv fn weather_inline_build_row(f: WeatherInlineForecast, place: str, units: WeatherUnits, platform: Platform) -> DisplayRow {
     match f.status {
         WeatherInlineStatus.Ready => {
             let (desc, sym, _) = weather_cond_info(f.code, f.is_day)
@@ -620,37 +650,38 @@ priv fn weather_inline_build_row(f: WeatherInlineForecast, place: str, units: We
             wx_inline_status_row(place, "—", msg)
         }
         WeatherInlineStatus.Idle => {
-            let enter = if std.os.windows() { "Enter" } else { "↵" }
+            let enter = if platform.is_windows() { "Enter" } else { "↵" }
             wx_inline_status_row(place, "—", "Press $enter to fetch forecast")
         }
     }
 }
 
-/// Insert an inline `weather <place>` row into Root search when allowed and not colliding:
-/// `Ready` forecasts pin as an inline answer (`pinned_inline`); non-answers (`Idle`, `Pending`,
-/// `Loading`, `Error`) enter `ranked` at stratum 2 so local matches stay ahead and Root keeps
-/// its trailing fallback actions (Search Files, Ask AI, web search).
+/// Collect an inline `weather <place>` row for Root search when allowed and not colliding:
+/// `Ready` forecasts pin as an inline answer (`pinned_inline`) and return `None`; non-answers
+/// (`Idle`, `Pending`, `Loading`, `Error`) are returned at stratum 2 so `res_append_root_tail`
+/// places them below local matches and ahead of trailing fallbacks without letting a file flood
+/// evict the explicit submit/retry row.
 priv fn weather_inline_collect_root_row(
     mut pinned_inline: Vec<DisplayRow>,
-    mut ranked: Vec<DisplayRow>,
     query: str,
     quicklinks: Vec<Quicklink>,
     snippets: Vec<Snippet>,
     exts: Vec<ExtCmd>,
     overrides: OverrideStore,
     ctx: RootQueryContext,
-) {
-    let place = weather_parse_root_query(query) ?? return ()
-    if weather_inline_suppressed_for(overrides, quicklinks, snippets, exts, ctx.platform, query) { return () }
+) -> Option<DisplayRow> {
+    let place = weather_parse_root_query(query) ?? return .None
+    if weather_inline_suppressed_for(overrides, quicklinks, snippets, exts, ctx.platform, query) { return .None }
     let f = if !weather_inline_allows_network(overrides, query, place) {
         WeatherInlineForecast { status: WeatherInlineStatus.Error, place: place.clone(), error_msg: "Lookup blocked by privacy filter" }
     } else {
         ctx.weather_inline.clone()
     }
-    let row = weather_inline_build_row(f, place, ctx.weather_units)
+    let row = weather_inline_build_row(f, place, ctx.weather_units, ctx.platform)
     if row.copy_text.len() > 0 {
         pinned_inline.push(row)
-    } else if ranked.len() < ctx.limit {
-        res_insert_ranked(mut ranked, row, ctx.limit)
+        .None
+    } else {
+        .Some(row)
     }
 }

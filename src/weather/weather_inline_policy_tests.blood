@@ -103,7 +103,7 @@ test "inline weather suppresses hidden/ctl dispatch, hidden cmd:weather, and ali
             assert HttpSimControl.requests().len() == 0
 
             // `ctl run` on an uncached inline weather row never dispatches HTTP (hidden or visible).
-            let idle_row = weather_inline_build_row(WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Tokyo" }, "Tokyo", WeatherUnits.Metric)
+            let idle_row = weather_inline_build_row(WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Tokyo" }, "Tokyo", WeatherUnits.Metric, st.platform)
             app_exec_ctl_root_row(mut st, mut vs, host, idle_row.clone(), "weather Tokyo", t0 + 20)
             assert HttpSimControl.requests().len() == 0
             st.visible = true
@@ -309,9 +309,11 @@ test "inline weather ignores repeat/spam refreshes and copies summary in active 
             assert st.rows[0].title == "68°F Sunny"
             assert st.rows[0].subtitle == "Feels 66°F · H:72°F L:50°F"
 
-            // Rapid ⌘R within cooldown and MOD_REPEAT are ignored.
+            // Rapid ⌘R within cooldown shows feedback without dispatching; MOD_REPEAT is ignored silently.
             app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, t0 + 500_000_000)
             assert HttpSimControl.requests().len() == 1
+            assert st.overlay.toast == "Wait 3s before refreshing"
+            assert !st.overlay.toast.contains("Tokyo")
             app_handle_key(mut st, mut vs, host, 'r', MOD_CMD | MOD_REPEAT, t0 + WX_INLINE_REFRESH_COOLDOWN_NS + 1_000_000_000)
             assert HttpSimControl.requests().len() == 1
 
@@ -333,9 +335,180 @@ test "inline weather ignores repeat/spam refreshes and copies summary in active 
             assert st.rows[0].copy_text == "Tokyo, Japan: 68°F Sunny (Feels like 66°F, Humidity 50%, Wind 10 mph E)"
             assert HttpSimControl.requests().len() == 1
 
-            // After cooldown, a non-repeat ⌘R refreshes once.
+            // Near the end of cooldown, toast reports 1s remaining; after cooldown, ⌘R clears it and refreshes once.
+            app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, t0 + WX_INLINE_DEBOUNCE_NS + 2_500_000_000)
+            assert HttpSimControl.requests().len() == 1
+            assert st.overlay.toast == "Wait 1s before refreshing"
             app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, t0 + WX_INLINE_DEBOUNCE_NS + WX_INLINE_REFRESH_COOLDOWN_NS + 1)
             assert HttpSimControl.requests().len() == 2
+            assert st.overlay.toast == ""
+        }
+    }
+}
+
+priv fn wxi_file(name: str, dir_path: str, home: str) -> FileEntry {
+    new_entry_prelowered(name, std.text.lower(name), IndexDir { path: dir_path.clone(), lower: std.text.lower(dir_path), disp: format_dir_display(dir_path, home) }, false, 2)
+}
+
+test "inline weather uses context platform for idle submit labels" {
+    let idle = WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Springfield" }
+    assert weather_inline_build_row(idle, "Springfield", WeatherUnits.Metric, Platform.Windows).subtitle == "Press Enter to fetch forecast"
+    assert weather_inline_build_row(idle, "Springfield", WeatherUnits.Metric, Platform.MacOS).subtitle == "Press ↵ to fetch forecast"
+    assert weather_inline_build_row(idle, "Springfield", WeatherUnits.Metric, Platform.Linux).subtitle == "Press ↵ to fetch forecast"
+
+    let cat = CatalogIndex.new()
+    let idx = SearchIndex.from_entries([])
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    for (plat, want) in [
+        (Platform.Windows, "Press Enter to fetch forecast"),
+        (Platform.MacOS, "Press ↵ to fetch forecast"),
+        (Platform.Linux, "Press ↵ to fetch forecast"),
+    ] {
+        let ctx = RootQueryContext { now_s: 1_798_800_000, limit: 12, platform: plat, weather_inline: idle.clone() }
+        let rows = build_root_rows(cat, idx, [], [], [], [], [], [], usage, ov, "weather Springfield", SearchScope.Root, ctx)
+        assert rows.len() >= 1 && rows[0].kind is DisplayRowKind.Weather && rows[0].subtitle == want
+    }
+}
+
+test "inline weather submit, loading, and retry rows survive 48+ file hits without leaking when excluded" {
+    let home = "/Users/demo"
+    let now_s: i64 = 1_798_800_000
+    let cat = CatalogIndex.new()
+    let cmds = builtin_commands()
+    let qls = builtin_quicklinks()
+    let ov = OverrideStore.new()
+    let cold_usage = UsageStore.new()
+    let warm_usage = UsageStore.new()
+    UsageStore.record_launch(mut warm_usage, "app:/Applications/Safari.app", "saf", now_s - 60)
+
+    // 60 non-exact file matches (exceeding MAX_RESULTS = 48).
+    let weak_entries: Vec<FileEntry> = []
+    for i: u64 in 0..60 {
+        weak_entries.push(wxi_file("weather_springfield_note_${i}.txt", "/Users/demo/Documents", home))
+    }
+    let weak_idx = SearchIndex.from_entries(weak_entries)
+
+    let states: Vec<WeatherInlineForecast> = [
+        WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Springfield" },
+        WeatherInlineForecast { status: WeatherInlineStatus.Loading, place: "Springfield", fetched_s: now_s },
+        WeatherInlineForecast { status: WeatherInlineStatus.Error, place: "Springfield", error_msg: "Unable to reach weather service", fetched_s: now_s },
+    ]
+    for fc in states {
+        let ctx = RootQueryContext { now_s, limit: MAX_RESULTS, weather_inline: fc.clone() }
+        for warm in [false, true] {
+            let rows = if warm {
+                build_root_rows(cat, weak_idx, cmds, [], qls, [], [], [], warm_usage, ov, "weather springfield", SearchScope.Root, ctx)
+            } else {
+                build_root_rows(cat, weak_idx, cmds, [], qls, [], [], [], cold_usage, ov, "weather springfield", SearchScope.Root, ctx)
+            }
+            assert rows.len() == MAX_RESULTS
+            assert rows[0].kind is DisplayRowKind.Entry
+            let wx_ix: Option<u64> = .None
+            let first_fb: Option<u64> = .None
+            for i in 0..rows.len() {
+                if rows[i].kind is DisplayRowKind.Weather {
+                    assert wx_ix is .None
+                    assert !row_is_answer(rows[i])
+                    wx_ix = .Some(i)
+                }
+                if first_fb is .None && (row_is_cmd_fallback(rows[i]) || row_is_quicklink_fallback(rows[i])) {
+                    first_fb = .Some(i)
+                }
+            }
+            let wi = wx_ix ?? { assert false; return () }
+            let fi = first_fb ?? { assert false; return () }
+            assert wi > 0 && wi < fi
+        }
+    }
+
+    // 60 multi-term exact-basename file matches (/weather/dir_i/springfield -> MatchClass.Exact):
+    // explicit weather submit/retry still keeps 1 tail slot while fallbacks do not displace exact files.
+    let exact_entries: Vec<FileEntry> = []
+    for i: u64 in 0..60 {
+        exact_entries.push(wxi_file("springfield", "/Users/demo/weather/dir_${i}", home))
+    }
+    let exact_idx = SearchIndex.from_entries(exact_entries)
+    let ctx_exact = RootQueryContext {
+        now_s, limit: MAX_RESULTS,
+        weather_inline: WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Springfield" },
+    }
+    let exact_rows = build_root_rows(cat, exact_idx, cmds, [], qls, [], [], [], cold_usage, ov, "weather springfield", SearchScope.Root, ctx_exact)
+    assert exact_rows.len() == MAX_RESULTS
+    for i in 0..(MAX_RESULTS - 1) {
+        assert exact_rows[i].kind is DisplayRowKind.Entry
+        assert exact_rows[i].receipt.class is MatchClass.Exact
+    }
+    assert exact_rows[MAX_RESULTS - 1].kind is DisplayRowKind.Weather
+
+    // Excluding weather (redacted `ctl search`) reserves no slot and keeps all 48 exact file rows.
+    let ctx_excl = RootQueryContext {
+        now_s, limit: MAX_RESULTS, include_weather: false,
+        weather_inline: WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Springfield" },
+    }
+    let excl_rows = build_root_rows(cat, exact_idx, cmds, [], qls, [], [], [], cold_usage, ov, "weather springfield", SearchScope.Root, ctx_excl)
+    assert excl_rows.len() == MAX_RESULTS
+    for r in excl_rows { assert r.kind is DisplayRowKind.Entry }
+
+    // Small limits: limit=2 keeps [Entry, Weather] ahead of fallbacks; limit=1 preserves slot 0.
+    let r2 = build_root_rows(cat, weak_idx, cmds, [], qls, [], [], [], cold_usage, ov, "weather springfield", SearchScope.Root, RootQueryContext {
+        now_s, limit: 2, weather_inline: WeatherInlineForecast { status: WeatherInlineStatus.Error, place: "Springfield", error_msg: "Weather unavailable" },
+    })
+    assert r2.len() == 2 && r2[0].kind is DisplayRowKind.Entry && r2[1].kind is DisplayRowKind.Weather
+    let r1 = build_root_rows(cat, weak_idx, cmds, [], qls, [], [], [], cold_usage, ov, "weather springfield", SearchScope.Root, RootQueryContext {
+        now_s, limit: 1, weather_inline: WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Springfield" },
+    })
+    assert r1.len() == 1 && r1[0].kind is DisplayRowKind.Entry
+
+    // Files scope stays strictly files even under a 60-file flood.
+    let files_rows = build_root_rows(cat, weak_idx, cmds, [], qls, [], [], [], cold_usage, ov, "weather springfield", SearchScope.Files, ctx_exact)
+    assert files_rows.len() == MAX_RESULTS
+    for r in files_rows { assert r.kind is DisplayRowKind.Entry }
+}
+
+test "inline weather cooldown reports retry wait, redacts toast live, and skips rejected local sends" {
+    provide { std.sys.Host, HttpSimStore, AppTest } {
+        provide { Http.Sim } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            let t0: u64 = 50_000_000_000
+
+            // Synchronous send rejection sends no HTTP and must not arm the 3s cooldown.
+            HttpSimControl.set_reject_sends(true)
+            st.query = "weather Springfield"
+            app_rebuild_rows(mut st, host)
+            app_weather_inline_refresh(mut st, host, t0)
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Error
+            assert HttpSimControl.requests().len() == 0
+            assert weather_inline_refresh_wait_s(st.live.wx_inline, "springfield", t0 + 10_000_000) == 0
+
+            // Immediate retry once sends recover dispatches without waiting.
+            HttpSimControl.set_reject_sends(false)
+            let t1 = t0 + 50_000_000
+            app_weather_inline_refresh(mut st, host, t1)
+            assert HttpSimControl.requests().len() == 1
+            let req_id = st.live.http.wx_inline.req_id
+
+            // Fast network error -> rapid Return retry shows "retrying" toast and sends no duplicate.
+            HttpSimControl.push_event(sim_http_err(req_id, "offline"), false)
+            app_http_on_ready(mut st, mut vs, host, t1 + 100_000_000)
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Error
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t1 + 200_000_000)
+            assert HttpSimControl.requests().len() == 1
+            assert st.overlay.toast == "Wait 3s before retrying"
+            assert !st.overlay.toast.contains("Springfield")
+
+            // Live non-demo snapshot redacts the cooldown toast alongside the weather query/row.
+            assert st.redacts_private()
+            let snap = snap_render(mut st, ViewMode.Root)
+            assert snap.toast == REDACTED_CLIP && snap.query == REDACTED_CLIP
+
+            // Once cooldown elapses, Return clears the stale toast and retries.
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, t1 + WX_INLINE_REFRESH_COOLDOWN_NS)
+            assert HttpSimControl.requests().len() == 2
+            assert st.overlay.toast == ""
         }
     }
 }

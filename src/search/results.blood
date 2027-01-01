@@ -409,6 +409,7 @@ priv fn build_root_rows_borrowed(
     let catalog_hits: u64 = sel_hits
 
     let typed_url: Option<TypedUrl> = if scope is SearchScope.Root { typed_url_parse_for_root(query, cat, overrides) } else { .None }
+    let wx_tail: Option<DisplayRow> = .None
     if scope is SearchScope.Root {
         if typed_url is .Some(tu) {
             if tu.explicit_scheme { pinned_inline.push(typed_url_row(tu)) }
@@ -431,7 +432,7 @@ priv fn build_root_rows_borrowed(
             non_pin_inline = true
         }
         if ctx.include_weather {
-            weather_inline_collect_root_row(mut pinned_inline, mut ranked, query, quicklinks, snippets, exts, overrides, ctx)
+            wx_tail = weather_inline_collect_root_row(mut pinned_inline, query, quicklinks, snippets, exts, overrides, ctx)
         }
         if parse_app_lifecycle_query(query) is .Some(alq) {
             let lhits = rank_root_app_lifecycle(mut ranked, cat, usage, overrides, alq, ctx)
@@ -622,7 +623,7 @@ priv fn build_root_rows_borrowed(
     pinned_inline.truncate(limit - out.len())
     out.append_move(move pinned_inline)
     let want_fallbacks = scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2
-    res_append_root_tail(mut out, move ranked, limit, want_fallbacks, typed_url, quicklinks, cmds, overrides, emitted_qls, query)
+    res_append_root_tail(mut out, move ranked, limit, want_fallbacks, typed_url, move wx_tail, quicklinks, cmds, overrides, emitted_qls, query)
     out
 }
 

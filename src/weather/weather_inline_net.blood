@@ -56,7 +56,9 @@ priv fn weather_inline_net_request(
     now_s: i64,
 ) -> bool needs { Http } {
     let trimmed = std.text.trim(place)
-    if trimmed.len() == 0 || trimmed.len() >= WX_MAX_CITY_LEN || key.len() == 0 { return false }
+    if trimmed.len() == 0 || trimmed.len() > WX_INLINE_MAX_PLACE_BYTES || trimmed.len() >= WX_MAX_CITY_LEN || key.len() == 0 {
+        return false
+    }
     if !wx_inline_place_chars_ok(trimmed) || wx_inline_place_has_nonplace(trimmed) || clip_contains_secret(query) {
         return false
     }
@@ -73,9 +75,7 @@ priv fn weather_inline_net_request(
         if !allow_geocode { return false }
         // Request count=6 on the bare city name so `wx_inline_pick_geo` can match ", region" and note homonyms.
         // Set `GeoPrimary` directly instead of calling `weather_net_begin` so IP-geo paths stay unreachable.
-        let (q_city, _) = wx_split_city_region(trimmed)
-        let geo_q = if q_city.len() > 0 { q_city } else { trimmed.clone() }
-        if std.text.char_count(geo_q) < WX_INLINE_MIN_PLACE_CHARS { return false }
+        let geo_q = wx_inline_geo_query(trimmed) ?? return false
         next_wx.imperial = (flags & WX_IMPERIAL) != 0
         next_wx.save_auto = false
         next_wx.city_arg = trimmed.clone()
@@ -343,10 +343,12 @@ priv fn app_weather_inline_dispatch(mut st: LauncherState, host: HostHandle, all
         return ()
     }
     st.live.wx_inline.awaiting_submit = false
-    st.live.wx_inline.last_dispatch_key = key.clone()
-    st.live.wx_inline.last_dispatch_ns = if now_ns > 0 { now_ns } else { 1 }
     let units = st.weather.units
     let sent = weather_inline_net_request(mut st.live.http, host, key, place, query, units, allow_geocode, now_s)
+    if sent {
+        st.live.wx_inline.last_dispatch_key = key.clone()
+        st.live.wx_inline.last_dispatch_ns = if now_ns > 0 { now_ns } else { 1 }
+    }
     st.live.wx_inline.current = if sent {
         WeatherInlineForecast { status: WeatherInlineStatus.Loading, place, fetched_s: now_s }
     } else {
@@ -401,16 +403,21 @@ priv fn app_weather_inline_prepare_root(mut st: LauncherState, host: HostHandle,
     st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Pending, place, fetched_s: now_s }
 }
 
+/// Remaining whole seconds (rounded up) before another manual fetch/refresh may dispatch for `key`,
+/// or `0` when the cooldown has elapsed.
 @budget(max_heap_allocs: 0)
-priv fn weather_inline_refresh_throttled(wi: WeatherInlineState, key: str, now_ns: u64) -> bool {
-    if wi.last_dispatch_ns == 0 || wi.last_dispatch_key != key { return false }
-    if wi.current.status is WeatherInlineStatus.Idle && wi.awaiting_submit { return false }
-    now_ns >= wi.last_dispatch_ns && now_ns - wi.last_dispatch_ns < WX_INLINE_REFRESH_COOLDOWN_NS
+priv fn weather_inline_refresh_wait_s(wi: WeatherInlineState, key: str, now_ns: u64) -> u64 {
+    if wi.last_dispatch_ns == 0 || wi.last_dispatch_key != key { return 0 }
+    if wi.current.status is WeatherInlineStatus.Idle && wi.awaiting_submit { return 0 }
+    if now_ns < wi.last_dispatch_ns { return 0 }
+    let elapsed = now_ns - wi.last_dispatch_ns
+    if elapsed >= WX_INLINE_REFRESH_COOLDOWN_NS { return 0 }
+    (WX_INLINE_REFRESH_COOLDOWN_NS - elapsed + 999_999_999) / 1_000_000_000
 }
 
 /// Immediately fetch or refresh the active inline `weather <place>` query (explicit Return on
 /// Idle/Error, or ⌘R). Refuses hidden panels, suppressed queries, in-flight duplicates, and rapid
-/// repeat refreshes within `WX_INLINE_REFRESH_COOLDOWN_NS`.
+/// repeat refreshes within `WX_INLINE_REFRESH_COOLDOWN_NS` (reporting the wait via footer toast).
 priv fn app_weather_inline_refresh(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !st.visible || !weather_inline_scope_ok(st) { return () }
     let place = weather_parse_root_query(st.query) ?? return ()
@@ -433,7 +440,14 @@ priv fn app_weather_inline_refresh(mut st: LauncherState, host: HostHandle, now_
         app_rebuild_root_keeping_selection(mut st, host)
         return ()
     }
-    if weather_inline_refresh_throttled(st.live.wx_inline, key, now_ns) { return () }
+    let wait_s = weather_inline_refresh_wait_s(st.live.wx_inline, key, now_ns)
+    if wait_s > 0 {
+        let is_ready = st.live.wx_inline.key == key && (st.live.wx_inline.current.status is WeatherInlineStatus.Ready)
+        let verb = if is_ready { "refreshing" } else { "retrying" }
+        app_set_toast(mut st, "Wait ${wait_s}s before $verb", now_ns)
+        return ()
+    }
+    app_clear_toast(mut st)
     st.live.wx_inline.key = key
     st.live.wx_inline.place = place
     app_weather_inline_dispatch(mut st, host, true, now_s, now_ns)

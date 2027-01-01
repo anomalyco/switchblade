@@ -90,13 +90,37 @@ test "weather_parse_root_query accepts explicit weather <place> and rejects plai
     assert weather_parse_root_query("weather $fake_short_sk") is .None
     let fake_key = cs_tok("sk-", "proj-", cs_alnum(48, 77))
     assert weather_parse_root_query("weather $fake_key") is .None
+    assert weather_parse_root_query("   WEATHER\t$fake_key  ") is .None
+    assert weather_parse_root_query("safari $fake_key") is .None
+    assert weather_parse_root_query("weathering $fake_key") is .None
+    // Secrets past the 64 KiB raw-query scan window are still rejected via the collapsed place.
+    let lead_pad = std.text.repeat(" ", 66_000)
+    assert weather_parse_root_query("${lead_pad}weather $fake_key") is .None
     let too_long = std.text.repeat("a", WX_INLINE_MAX_PLACE_BYTES + 1)
     assert weather_parse_root_query("weather $too_long") is .None
+    // Too-short or empty leading city segments (geo_q) are rejected before offering submit.
+    for short_q in [
+        "weather a, US", "weather Å, NO", "weather A\u{030A}, NO", "weather ,a",
+        "weather , US", "weather ,Tokyo", "weather a,", "weather a, ",
+        "weather -, US", "weather -a", "weather a-", "weather 'a",
+        "weather N.", "weather N., US", "weather 東, JP", "weather ,,",
+    ] {
+        assert weather_parse_root_query(short_q) is .None
+    }
+    assert wx_inline_geo_query("a, US") is .None
+    assert wx_inline_geo_query("Å, NO") is .None
+    assert wx_inline_geo_query("A\u{030A}, NO") is .None
+    assert wx_inline_geo_query(",a") is .None
+    assert wx_inline_geo_query("Springfield,") == Option<str>.Some("Springfield")
 
     assert weather_parse_root_query("weather Tokyo") == Option<str>.Some("Tokyo")
     assert weather_parse_root_query("  Weather   New   York  ") == Option<str>.Some("New York")
     assert weather_parse_root_query("WEATHER\tSan Francisco") == Option<str>.Some("San Francisco")
     assert weather_parse_root_query("weather Portland, ME") == Option<str>.Some("Portland, ME")
+    assert weather_parse_root_query("weather Ås, NO") == Option<str>.Some("Ås, NO")
+    assert weather_parse_root_query("weather A\u{030A}s, NO") == Option<str>.Some("A\u{030A}s, NO")
+    assert weather_parse_root_query("weather Bo, SL") == Option<str>.Some("Bo, SL")
+    assert weather_parse_root_query("weather 東京, JP") == Option<str>.Some("東京, JP")
     assert weather_parse_root_query("weather St. John's") == Option<str>.Some("St. John's")
     assert weather_parse_root_query("weather St. Louis") == Option<str>.Some("St. Louis")
     assert weather_parse_root_query("weather Washington, D.C.") == Option<str>.Some("Washington, D.C.")
@@ -118,14 +142,27 @@ test "inline weather keeps plain weather and unrelated queries off the network a
             let t0: u64 = 10_000_000_000
             let now_s: i64 = 1_798_800_000
 
-            for q in ["weather", "weather   ", "weather T", "tokyo", "my private note", "weather https://intranet.local"] {
+            for q in ["weather", "weather   ", "weather T", "weather a, US", "weather Å, NO", "weather ,a", "tokyo", "my private note", "weather https://intranet.local"] {
                 st.query = q.clone()
                 app_weather_inline_prepare_root(mut st, host, now_s, t0)
                 app_weather_inline_tick(mut st, host, now_s, t0 + WX_INLINE_DEBOUNCE_NS + 1)
+                app_weather_inline_refresh(mut st, host, t0 + WX_INLINE_DEBOUNCE_NS + 2)
+                app_rebuild_rows(mut st, host)
+                assert !wxi_has_weather_row(st.rows)
                 assert st.live.wx_inline.due_ns == 0
                 assert !st.live.http.wx_inline.active
                 assert HttpSimControl.requests().len() == 0
             }
+            // Direct net-request calls also reject too-short geo_q even when allow_geocode is true.
+            for bad_place in ["a, US", "Å, NO", "A\u{030A}, NO", ",a", ", US", "a,", "-a"] {
+                assert !weather_inline_net_request(mut st.live.http, host, weather_inline_key(bad_place), bad_place, "weather $bad_place", WeatherUnits.Metric, true, now_s)
+            }
+            // Trailing comma on a built-in city stays Idle (no new automatic query form).
+            st.query = "weather Portland,"
+            app_weather_inline_prepare_root(mut st, host, now_s, t0)
+            app_weather_inline_tick(mut st, host, now_s, t0 + WX_INLINE_DEBOUNCE_NS + 1)
+            assert st.live.wx_inline.current.status is WeatherInlineStatus.Idle
+            assert st.live.wx_inline.due_ns == 0 && HttpSimControl.requests().len() == 0
 
             // Plain "weather" keeps the built-in Weather command without injecting an inline row.
             st.query = "weather"

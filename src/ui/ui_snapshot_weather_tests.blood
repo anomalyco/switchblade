@@ -63,7 +63,7 @@ priv fn wxp_assert_snapshot_cases(mut st: LauncherState, want_redacted: bool) {
     for (q, fc, want_title, want_sub) in cases {
         let place = fc.place.clone()
         st.query = q.clone()
-        st.rows = [weather_inline_build_row(fc, place, WeatherUnits.Metric)]
+        st.rows = [weather_inline_build_row(fc, place, WeatherUnits.Metric, st.platform)]
         let snap = snap_render(mut st, ViewMode.Root)
         assert snap.query == if want_redacted { REDACTED_CLIP } else { q.clone() }
         if snap_find(snap, "chrome:search") is .Some(sb) {
@@ -87,7 +87,7 @@ priv fn wxp_assert_snapshot_cases(mut st: LauncherState, want_redacted: bool) {
     // Idle weather row and query-only state (e.g. before rebuild or when the row is suppressed)
     // still redact the query, plus any fallback or parameterized quicklink echoing it.
     st.query = "weather Rivendell"
-    let idle_row = weather_inline_build_row(WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Rivendell" }, "Rivendell", WeatherUnits.Metric)
+    let idle_row = weather_inline_build_row(WeatherInlineForecast { status: WeatherInlineStatus.Idle, place: "Rivendell" }, "Rivendell", WeatherUnits.Metric, st.platform)
     st.rows = [idle_row]
     let idle_snap = snap_render(mut st, ViewMode.Root)
     assert idle_snap.query == if want_redacted { REDACTED_CLIP } else { "weather Rivendell" }
@@ -240,7 +240,7 @@ test "ctl inspect, screenshot, search, run, and dev.set redact inline weather wi
         // Also check an active `Location not found` error row through `ctl inspect` and `ctl screenshot`.
         st.query = "weather Gondolin"
         let err_fc = WeatherInlineForecast { status: WeatherInlineStatus.Error, place: "Gondolin", error_msg: "Location not found: Gondolin", fetched_s: now_s }
-        st.rows = [weather_inline_build_row(err_fc, "Gondolin", WeatherUnits.Metric)]
+        st.rows = [weather_inline_build_row(err_fc, "Gondolin", WeatherUnits.Metric, st.platform)]
         st.dirty = true
         let ins_err = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"inspect\"}", 205)
         assert ctl_response_is_ok(ins_err) && ins_err.contains(REDACTED_CLIP)
