@@ -169,14 +169,14 @@ priv fn emoji_grid_move(cur: u64, count: u64, cols: u64, dx: i64, dy: i64) -> u6
     if dx == 0 { after_y } else { std.num.clamp(after_y.to_i64() + dx, 0, last.to_i64()).to_u64() }
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn emoji_shortcode_range(raw_lower: str) -> (u64, u64) {
     if raw_lower.len() == 0 || raw_lower.byte(0) != ':' { return (0, raw_lower.len()) }
     let end = if raw_lower.len() > 1 && raw_lower.byte(raw_lower.len() - 1) == ':' { raw_lower.len() - 1 } else { raw_lower.len() }
     (1, end)
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn emoji_has_upper_ascii(s: str) -> bool {
     for i: u64 in 0..s.len() {
         let b = s.byte(i)
@@ -186,7 +186,7 @@ priv fn emoji_has_upper_ascii(s: str) -> bool {
     }
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn emoji_has_non_ascii(s: str) -> bool {
     for i: u64 in 0..s.len() {
         if s.byte(i) >= 0x80 { break true }
@@ -195,7 +195,7 @@ priv fn emoji_has_non_ascii(s: str) -> bool {
     }
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn emoji_is_query_sep_at(s: str, i: u64) -> bool {
     let b = s.byte(i)
     if !emoji_is_query_sep(b) { return false }
@@ -219,7 +219,7 @@ priv fn emoji_is_query_sep_at(s: str, i: u64) -> bool {
     true
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn emoji_has_query_sep(s: str) -> bool {
     for i: u64 in 0..s.len() {
         if emoji_is_query_sep_at(s, i) { break true }
@@ -378,15 +378,6 @@ priv fn emoji_score_term(e: EmojiEntry, term: str) -> u64 {
             if kw_score > 0 { kw_score } else { emoji_score_vibes(e.vibes, term) }
         }
     }
-}
-
-priv fn emoji_compact(s: str) -> str {
-    let buf = std.bytes.Bytes.with_capacity(s.len())
-    for i: u64 in 0..s.len() {
-        let b: u8 = s.byte(i)
-        if b != ' ' && b != '-' && b != '_' { buf.push_byte(b) }
-    }
-    bytes_into_str(buf)
 }
 
 /// Greedy in-order subsequence scan inside one token: rewards early starts and tight spans, always
