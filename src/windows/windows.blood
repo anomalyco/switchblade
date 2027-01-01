@@ -300,10 +300,11 @@ priv fn windows_seq_tag(seq: u64) -> u64 {
 
 /// Return true and advance `w.request_seq` when a `MENU_WINDOWS_READY` tag is at least as new as
 /// the latest requested or accepted scan (wrap-safe across `1..=0x7fff_ffff`). Rejects non-positive
-/// and superseded tags so an older overlapping scan cannot consume `pending_step`.
+/// and superseded tags, as well as any reply arriving after a rejected refresh until a new scan is
+/// queued, so an older overlapping scan cannot consume `pending_step` or restore stale rows.
 @budget(max_heap_allocs: 0)
 priv fn windows_accept_ready_seq(mut w: WindowsState, seq: i32) -> bool {
-    if seq <= 0 { return false }
+    if seq <= 0 || (w.status is WindowsStatus.Unsupported) { return false }
     let reply = seq.to_u64()
     let expected = windows_seq_tag(w.request_seq)
     if expected != 0 {

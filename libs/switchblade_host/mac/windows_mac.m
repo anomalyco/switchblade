@@ -430,15 +430,12 @@ static int32_t wins_seq_tag(uint64_t seq) {
 }
 
 static uint64_t wins_queue_snapshot(uint64_t target) {
-    if (!target) return 0uLL;
+    if (target == 0uLL || switchblade_desktop_live_host(target) != target) return 0uLL;
     uint64_t seq = g2_tsv_slot_next_seq(&g_wins_slot);
     int32_t tag = wins_seq_tag(seq);
     dispatch_async(g_wins_enum_q, ^{
-        pthread_mutex_lock(&g_wins_slot.mu);
-        bool current = (g_wins_slot.seq == seq);
-        pthread_mutex_unlock(&g_wins_slot.mu);
-        if (!current) return;
-        if (wins_enumerate_into_slot(seq)) {
+        if (!g2_tsv_slot_is_current(&g_wins_slot, seq)) return;
+        if (wins_enumerate_into_slot(seq) || g2_tsv_slot_clear_if_current(&g_wins_slot, seq)) {
             switchblade_desktop_notify_b(target, SWITCHBLADE_MENU_WINDOWS_READY, tag);
         }
     });
@@ -448,10 +445,9 @@ static uint64_t wins_queue_snapshot(uint64_t target) {
 static void wins_publish_snapshot(uint64_t target) { (void)wins_queue_snapshot(target); }
 
 uint64_t switchblade_mac_windows_request(uint64_t host) {
+    if (host == 0uLL || switchblade_desktop_live_host(host) != host) return 0uLL;
     wins_ensure_init();
-    uint64_t target = switchblade_desktop_live_host(host);
-    if (!target) return 0uLL;
-    return wins_queue_snapshot(target);
+    return wins_queue_snapshot(host);
 }
 
 uint64_t switchblade_mac_windows_read(uint64_t host, uint8_t *buf, uint64_t cap) {
