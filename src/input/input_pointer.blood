@@ -225,7 +225,9 @@ priv fn app_handle_footer_hint_click_key(mut st: LauncherState, mut vs: Launcher
         ViewMode.Camera => return false
         ViewMode.Windows => if st.live.windows.cmd_tab_hold {
             if label == "Cancel" {
+                let prev = windows_state_layout(st)
                 app_cmd_tab_cancel(mut st, host)
+                app_windows_sync_layout_pointer(st, mut vs, prev)
                 return true
             }
             if label == "Search" {
@@ -510,7 +512,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             ViewMode.Gif => app_gif_click(mut st, host, px, py, now_ns)
             ViewMode.Tabs => app_tabs_handle_click(mut st, host, px, py, now_ns)
             ViewMode.Storage => app_storage_click(mut st, mut vs, host, px, py, (mods & MOD_CMD) != 0, now_ns)
-            ViewMode.Windows => app_windows_handle_click(mut st, host, px, py, now_ns)
+            ViewMode.Windows => app_windows_handle_click(mut st, mut vs, host, px, py, now_ns)
             ViewMode.Bluetooth => app_bluetooth_handle_click(mut st, host, px, py, now_ns)
             ViewMode.MenuItems => app_menu_items_handle_click(mut st, host, px, py, now_ns)
             ViewMode.CalcHistory => app_calc_history_handle_click(mut st, mut vs, host, px, py, mods, now_ns)
@@ -623,6 +625,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
 
 priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let menu = host_menu_event(ev)
+    let prev_win_layout = windows_state_layout(st)
     match menu {
         HostMenuEvent.GlassChanged | HostMenuEvent.GlassSave | HostMenuEvent.GlassCopy
         | HostMenuEvent.GlassPreset | HostMenuEvent.GlassNew | HostMenuEvent.GlassRename
@@ -768,6 +771,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
         HostMenuEvent.EmojiSemanticReady => app_emoji_semantic_on_ready(mut st, host)
         HostMenuEvent.Unknown => ()
     }
+    app_windows_sync_layout_pointer(st, mut vs, prev_win_layout)
 }
 
 /// Apply completed link-preview wire records (`OK\t...` / `ERR\t...`) to clipboard history.

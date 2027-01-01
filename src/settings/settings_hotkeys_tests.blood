@@ -161,12 +161,14 @@ test "conflicting chords show on both rows, on the Summon Hotkey row, in the not
             let text = bytes_into_str(vs.text)
             assert std.text.contains(text, "Same keys as Emoji") && std.text.contains(text, "Same keys as Summon Switchblade")
             assert std.text.contains(text, "Change Hotkey") && std.text.contains(text, "Delete Hotkey")
-            // Scroll to the last bound row so the Built-in Commands section header carrying the summary note enters view.
-            st.selected = 9
+            // Scroll to the first unbound row (row 10) so the Built-in Commands header and its summary note sit fully inside the crisp viewport.
+            st.selected = 10
             st.scroll_y = settings_state_viewport(st).reveal(st.scroll_y, st.selected)
             let snap_note = hk_snapshot(mut vs, st)
             assert snap_note.audit_warnings.len() == 0
             assert hk_find(snap_note, "hotkey:remove:3") is .Some(UiElement { scrollable: true, offscreen: false, .. })
+            let note_hy = settings_state_viewport(st).header_y(st.scroll_y, 0)
+            assert note_hy >= SETTINGS_LIST_TOP && note_hy + SECTION_HEADER_H <= LIST_BOTTOM - SCROLL_CRISP_PAD
             assert std.text.contains(bytes_into_str(vs.text), "4 hotkeys share their keys with another")
         }
     }

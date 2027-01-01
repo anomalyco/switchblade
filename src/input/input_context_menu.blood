@@ -69,11 +69,9 @@ priv fn app_select_context_target(
         }
         ViewMode.Windows => {
             let row_i = app_hit_mode_row(st, px, py) ?? return false
-            let was_hold = st.live.windows.cmd_tab_hold
-            st.live.windows.cmd_tab_hold = false
             st.live.windows.selected = row_i
             st.selected = row_i
-            if was_hold { app_windows_reveal_selected(mut st) }
+            let _ = app_windows_leave_hold(mut st)
             true
         }
         ViewMode.Timers => {
@@ -150,9 +148,11 @@ priv fn app_handle_context_click(
     if context_click_blocked_by_overlay(st) || st.mode is ViewMode.Onboarding {
         return ()
     }
+    let prev_win_layout = windows_state_layout(st)
     if !app_select_context_target(mut st, vs, host, px, py, now_ns) {
         return ()
     }
+    app_windows_sync_layout_pointer(st, mut vs, prev_win_layout)
     st.dirty = true
     if st.mode is ViewMode.Windows { app_win_layouts_ensure_loaded(mut st) }
     app_open_actions(mut st, host)
