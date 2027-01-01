@@ -80,6 +80,16 @@ void desktop_reassert_key(SwitchbladeDesktop *d, bool restore_status_level) {
     });
 }
 
+// Observe synchronously (queue:nil) so A -> detached sibling -> A latches d->ax.displaced immediately.
+static id desktop_observe_sibling_key(SwitchbladeDesktop *d, NSNotificationCenter *nc) {
+    return [nc addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
+                       usingBlock:^(NSNotification *note) {
+        if ([NSThread isMainThread] && desktop_current() == d) {
+            (void)desktop_note_sibling_key(d, (__bridge void *)note.object);
+        }
+    }];
+}
+
 // Asks the Blood loop, one main-runloop turn after a show, to confirm the panel took key.
 static void desktop_schedule_focus_check(SwitchbladeDesktop *d) {
     if (!d || d->headless || d->host == 0) return;
@@ -202,6 +212,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
                 if (w && !gui2_sys_quicklook_visible() && !launcher_import_panel_active() && !gui2_knobs_prompt_active()) w.level = NSStatusWindowLevel;
             }
         }];
+        d->sib_key_obs = desktop_observe_sibling_key(d, nc);
         NSNotificationCenter *wsnc = NSWorkspace.sharedWorkspace.notificationCenter;
         d->ws_wake_obs = [wsnc addObserverForName:NSWorkspaceDidWakeNotification
                                            object:nil
@@ -218,7 +229,9 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
             NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
             if (!app) return;
             pid_t apid = app.processIdentifier;
-            if (apid > 0 && apid != getpid()) {
+            if (apid == getpid()) {
+                (void)desktop_note_sibling_key(d, (void *)desktop_key_sibling_window(d));
+            } else if (apid > 0) {
                 pthread_mutex_lock(&d->ax_mu);
                 if ((d->ax.pid && d->ax.pid != apid) || d->ax.over_sibling) d->ax.displaced = true;
                 pthread_mutex_unlock(&d->ax_mu);
@@ -396,6 +409,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
             NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
             if (d->screen_obs) { [nc removeObserver:d->screen_obs]; d->screen_obs = nil; }
             if (d->key_obs) { [nc removeObserver:d->key_obs]; d->key_obs = nil; }
+            if (d->sib_key_obs) { [nc removeObserver:d->sib_key_obs]; d->sib_key_obs = nil; }
             if (d->ws_wake_obs) { [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:d->ws_wake_obs]; d->ws_wake_obs = nil; }
             if (d->ws_app_obs) { [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:d->ws_app_obs]; d->ws_app_obs = nil; }
             if (d->appearance_obs) { [[NSDistributedNotificationCenter defaultCenter] removeObserver:d->appearance_obs]; d->appearance_obs = nil; }
@@ -653,7 +667,7 @@ bool desktop_paste_verified_text(SwitchbladeDesktop *d, pid_t pid, uint64_t seq,
         return [pb setString:answer forType:NSPasteboardTypeString];
     });
     pthread_mutex_lock(&d->ax_mu);
-    ok = ok && d->ax.seq == seq;
+    ok = ok && d->ax.seq == seq && !d->ax.displaced && !d->ax.over_sibling;
     pthread_mutex_unlock(&d->ax_mu);
     ok = ok && desktop_target_still_focused(pid) && NSPasteboard.generalPasteboard.changeCount == written;
     if (ok) ok = desktop_post_synth_key(src, key, kCGEventFlagMaskCommand, NULL, 0);

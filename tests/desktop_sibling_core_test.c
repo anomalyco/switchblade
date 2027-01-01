@@ -188,10 +188,95 @@ static void test_mac_may_reassert_panel_key(void) {
     }));
 }
 
+static void test_mac_sibling_displace_and_ai_pin(void) {
+    const int32_t self_pid = 100;
+    const int32_t safari = 200;
+
+    // Sibling becoming key displaces any external-app snapshot (A -> sibling -> A stays latched),
+    // while leaving empty / over_sibling snapshots (ax_pid == 0) undisplaced so over_sibling
+    // cannot be dropped into a stale last_external_pid fallback on panel re-show.
+    assert(sb_mac_sibling_key_displaces_ax(safari));
+    assert(!sb_mac_sibling_key_displaces_ax(0));
+    assert(!sb_mac_sibling_key_displaces_ax(-1));
+
+    // Normal external target may be pinned.
+    assert(sb_mac_may_pin_ai_target((SbMacAiPinInput){
+        .self_pid = self_pid, .ax_pid = safari, .ax_status = 2u,
+    }));
+    // Rejected whenever desktop_targets_sibling, over_sibling, or displaced is set.
+    assert(!sb_mac_may_pin_ai_target((SbMacAiPinInput){
+        .self_pid = self_pid, .ax_pid = safari, .ax_status = 2u, .targets_sibling = true,
+    }));
+    assert(!sb_mac_may_pin_ai_target((SbMacAiPinInput){
+        .self_pid = self_pid, .ax_pid = safari, .ax_status = 2u, .ax_over_sibling = true,
+    }));
+    assert(!sb_mac_may_pin_ai_target((SbMacAiPinInput){
+        .self_pid = self_pid, .ax_pid = safari, .ax_status = 2u, .ax_displaced = true,
+    }));
+    // Rejected for missing, self, or AxSecure (4) targets.
+    assert(!sb_mac_may_pin_ai_target((SbMacAiPinInput){
+        .self_pid = self_pid, .ax_pid = 0, .ax_status = 2u,
+    }));
+    assert(!sb_mac_may_pin_ai_target((SbMacAiPinInput){
+        .self_pid = self_pid, .ax_pid = self_pid, .ax_status = 2u,
+    }));
+    assert(!sb_mac_may_pin_ai_target((SbMacAiPinInput){
+        .self_pid = self_pid, .ax_pid = safari, .ax_status = SB_MAC_AX_SECURE,
+    }));
+}
+
+static void test_mac_plan_cmd_capture(void) {
+    const int32_t safari = 200;
+
+    // Hidden panel always recaptures (whether or not a sibling is key).
+    assert(!sb_mac_cmd_capture_reuses_palette(false, false));
+    assert(!sb_mac_cmd_capture_reuses_palette(false, true));
+    assert(sb_mac_plan_cmd_capture((SbMacCmdCaptureInput){
+        .panel_visible = false, .sibling_is_key = false, .ax_pid = safari, .ax_status = 2u,
+    }) == SB_MAC_CMD_CAPTURE_RECAPTURE);
+
+    // Visible blur-exempt panel while a detached sibling is key MUST recapture (so
+    // ax_capture_metadata fails closed with pid == 0, over_sibling == true, AxNoFocus).
+    assert(!sb_mac_cmd_capture_reuses_palette(true, true));
+    assert(sb_mac_plan_cmd_capture((SbMacCmdCaptureInput){
+        .panel_visible = true, .sibling_is_key = true, .ax_pid = safari, .ax_status = 2u,
+    }) == SB_MAC_CMD_CAPTURE_RECAPTURE);
+
+    // Visible panel, sibling not key: normal external target reuses and goes AxPending.
+    assert(sb_mac_cmd_capture_reuses_palette(true, false));
+    assert(sb_mac_plan_cmd_capture((SbMacCmdCaptureInput){
+        .panel_visible = true, .sibling_is_key = false, .ax_pid = safari, .ax_status = 2u,
+    }) == SB_MAC_CMD_CAPTURE_REUSE_PENDING);
+
+    // Visible panel keeps AxSecure, AxChanged, and empty-pid snapshots without going pending.
+    assert(sb_mac_plan_cmd_capture((SbMacCmdCaptureInput){
+        .panel_visible = true, .ax_pid = safari, .ax_status = SB_MAC_AX_SECURE,
+    }) == SB_MAC_CMD_CAPTURE_REUSE_KEEP);
+    assert(sb_mac_plan_cmd_capture((SbMacCmdCaptureInput){
+        .panel_visible = true, .ax_pid = safari, .ax_status = SB_MAC_AX_CHANGED,
+    }) == SB_MAC_CMD_CAPTURE_REUSE_KEEP);
+    assert(sb_mac_plan_cmd_capture((SbMacCmdCaptureInput){
+        .panel_visible = true, .ax_pid = 0, .ax_status = 7u,
+    }) == SB_MAC_CMD_CAPTURE_REUSE_KEEP);
+
+    // Visible panel summoned over a sibling or displaced (e.g. A -> sibling -> A) fails closed.
+    assert(sb_mac_plan_cmd_capture((SbMacCmdCaptureInput){
+        .panel_visible = true, .ax_pid = 0, .ax_status = 7u, .ax_over_sibling = true,
+    }) == SB_MAC_CMD_CAPTURE_FAIL_SIBLING);
+    assert(sb_mac_plan_cmd_capture((SbMacCmdCaptureInput){
+        .panel_visible = true, .ax_pid = safari, .ax_status = 2u, .ax_over_sibling = true,
+    }) == SB_MAC_CMD_CAPTURE_FAIL_SIBLING);
+    assert(sb_mac_plan_cmd_capture((SbMacCmdCaptureInput){
+        .panel_visible = true, .ax_pid = safari, .ax_status = 2u, .ax_displaced = true,
+    }) == SB_MAC_CMD_CAPTURE_FAIL_CHANGED);
+}
+
 static void run_desktop_sibling_core_tests(void) {
     test_mac_plan_ax_capture();
     test_mac_resolve_paste_target_pid();
     test_mac_may_reassert_panel_key();
+    test_mac_sibling_displace_and_ai_pin();
+    test_mac_plan_cmd_capture();
 }
 
 #ifndef SB_DESKTOP_SIBLING_CORE_TEST_EMBED

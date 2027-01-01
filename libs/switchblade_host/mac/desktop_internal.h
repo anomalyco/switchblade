@@ -32,7 +32,7 @@ typedef struct {
     pid_t          pid;
     uint64_t       parent_seq; // palette refresh may inherit only this summon's constraints
     bool           command;
-    bool           displaced;    // a different external app became active during this invocation
+    bool           displaced;    // another external app or detached sibling took focus during this invocation
     bool           over_sibling; // summoned/captured while a detached standard sibling was key
     uint8_t        status; // AxResult in ax_selection.h (0 = none)
     char           bundle[128];
@@ -107,6 +107,7 @@ typedef struct SwitchbladeDesktop {
 
     id                 screen_obs;
     id                 key_obs;
+    id                 sib_key_obs;
     id                 ax_change_obs;
     id                 ax_active_obs;
     id                 ws_app_obs;
@@ -199,6 +200,19 @@ static inline bool desktop_targets_sibling(SwitchbladeDesktop *d) {
     bool over = d->ax.over_sibling;
     pthread_mutex_unlock(&d->ax_mu);
     return over;
+}
+
+// Marks an external-app AX snapshot displaced when a detached standard sibling becomes key,
+// so A -> sibling -> A cannot silently reuse a prior pin, capture, or open-dialog snapshot.
+static inline bool desktop_note_sibling_key(SwitchbladeDesktop *d, void *win_raw) {
+    if (!d || d->headless || !win_raw) return false;
+    if (blood_mac_is_standard_window(win_raw) == 0u) return false;
+    if (win_raw == (__bridge void *)desktop_window(d)) return false;
+    pthread_mutex_lock(&d->ax_mu);
+    bool displaced = sb_mac_sibling_key_displaces_ax((int32_t)d->ax.pid);
+    if (displaced) d->ax.displaced = true;
+    pthread_mutex_unlock(&d->ax_mu);
+    return displaced;
 }
 
 static inline bool desktop_may_reassert_panel_key(SwitchbladeDesktop *d) {

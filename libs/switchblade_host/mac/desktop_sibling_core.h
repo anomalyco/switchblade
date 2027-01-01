@@ -105,3 +105,71 @@ static inline bool sb_mac_may_reassert_panel_key(SbMacReassertInput in) {
     }
     return true;
 }
+
+// Numeric AxResult codes mirrored from ax_selection.h (verified by _Static_assert in desktop_ax_mac.m).
+enum {
+    SB_MAC_AX_SECURE  = 4u,
+    SB_MAC_AX_CHANGED = 9u,
+};
+
+// True when a detached standard sibling becoming key displaces the current AX snapshot.
+// Latches for any external-app snapshot (so A -> sibling -> A stays displaced because returning
+// to A never clears it). Leaves over_sibling snapshots (ax_pid == 0) undisplaced so a panel
+// re-show cannot drop over_sibling and fall back to last_external_pid or a stale front app.
+static inline bool sb_mac_sibling_key_displaces_ax(int32_t ax_pid) {
+    return ax_pid > 0;
+}
+
+typedef struct {
+    int32_t self_pid;
+    int32_t ax_pid;
+    uint8_t ax_status;
+    bool ax_displaced;
+    bool ax_over_sibling;
+    bool targets_sibling;
+} SbMacAiPinInput;
+
+// True when switchblade_mac_ai_pin_target may pin the current AX snapshot before checking the
+// password-manager bundle deny list.
+static inline bool sb_mac_may_pin_ai_target(SbMacAiPinInput in) {
+    if (in.targets_sibling || in.ax_over_sibling || in.ax_displaced) return false;
+    if (in.ax_pid <= 0 || in.ax_pid == in.self_pid) return false;
+    if (in.ax_status == SB_MAC_AX_SECURE) return false;
+    return true;
+}
+
+typedef enum {
+    SB_MAC_CMD_CAPTURE_RECAPTURE = 0, // Run ax_capture_metadata (hidden panel or sibling key).
+    SB_MAC_CMD_CAPTURE_REUSE_PENDING, // Reuse visible panel's external target and mark AxPending.
+    SB_MAC_CMD_CAPTURE_REUSE_KEEP,    // Reuse visible panel's snapshot and keep current status.
+    SB_MAC_CMD_CAPTURE_FAIL_SIBLING,  // Fail closed (drop selection, AxNoFocus unless AxSecure).
+    SB_MAC_CMD_CAPTURE_FAIL_CHANGED,  // Fail closed (drop selection, AxChanged unless AxSecure).
+} SbMacCmdCaptureAction;
+
+typedef struct {
+    bool panel_visible;
+    bool sibling_is_key;
+    int32_t ax_pid;
+    uint8_t ax_status;
+    bool ax_displaced;
+    bool ax_over_sibling;
+} SbMacCmdCaptureInput;
+
+// True when switchblade_mac_ai_capture_selection may reuse the visible panel's summon metadata.
+// When a detached standard sibling is key, always recapture (even if a blur-exempt panel stays
+// visible) so ax_capture_metadata fails closed with pid == 0, over_sibling == true, AxNoFocus.
+static inline bool sb_mac_cmd_capture_reuses_palette(bool panel_visible, bool sibling_is_key) {
+    return panel_visible && !sibling_is_key;
+}
+
+static inline SbMacCmdCaptureAction sb_mac_plan_cmd_capture(SbMacCmdCaptureInput in) {
+    if (!sb_mac_cmd_capture_reuses_palette(in.panel_visible, in.sibling_is_key)) {
+        return SB_MAC_CMD_CAPTURE_RECAPTURE;
+    }
+    if (in.ax_over_sibling) return SB_MAC_CMD_CAPTURE_FAIL_SIBLING;
+    if (in.ax_displaced) return SB_MAC_CMD_CAPTURE_FAIL_CHANGED;
+    if (in.ax_pid > 0 && in.ax_status != SB_MAC_AX_SECURE && in.ax_status != SB_MAC_AX_CHANGED) {
+        return SB_MAC_CMD_CAPTURE_REUSE_PENDING;
+    }
+    return SB_MAC_CMD_CAPTURE_REUSE_KEEP;
+}
