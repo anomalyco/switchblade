@@ -242,6 +242,9 @@ pub struct ChatSpan {
     pub ink: Ink
     pub is_code_chip: bool
     pub is_marker: bool = false
+    pub is_strike: bool = false
+    /// Validated `http://`, `https://`, or `mailto:` target when this span is a clickable link.
+    pub url: str = ""
 }
 
 pub struct ChatLine {
@@ -256,6 +259,16 @@ pub struct ChatLine {
     pub fence_lang: str
     /// True when the line's first strong character is RTL (spans are stored in visual LTR order).
     pub is_rtl: bool = false
+    /// ATX heading level (1..=6), or 0 for non-heading lines.
+    pub heading_level: u8 = 0
+    /// Blockquote nesting depth (1..=4), or 0 outside a blockquote.
+    pub quote_depth: u8 = 0
+    /// True when this line draws a 1 pt thematic break (horizontal rule) and has no text spans.
+    pub is_rule: bool = false
+    /// Task-list checkbox on the first visual line of a task item: 0 none, 1 unchecked, 2 checked.
+    pub task_state: u8 = 0
+    /// Left X of the task-list checkbox in transcript coordinates when `task_state > 0`.
+    pub task_x: f32 = 0.0
 }
 
 /// The calm card behind one turn's user prompt, in transcript coordinates.

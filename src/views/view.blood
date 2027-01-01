@@ -541,6 +541,7 @@ priv fn render_launcher(
     vs.text.clear()
     vs.hover_rects.clear()
     vs.footer_hits.clear()
+    vs.chat_links.clear()
     vs.scrollbar_hits.clear()
     vs.settings_tabs.clear()
     vs.alias_rows.clear()
