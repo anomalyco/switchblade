@@ -5,6 +5,7 @@ namespace switchblade
 
 priv const WX_IMPERIAL: u64 = 1
 priv const WX_BACKGROUND: u64 = 2
+priv const WX_NO_IP_GEO: u64 = 4
 
 priv const WX_USER_AGENT: str = "Switchblade/2.0 (https://github.com/anomalyco/switchblade)"
 priv const WX_TIMEOUT_GEO_MS: u64 = 4_000
@@ -25,6 +26,7 @@ priv const WX_ERR_SERVICE: str = "ERR\tUnable to reach weather service\n"
 @derive(Copy, Eq)
 pub enum WxPhase {
     Idle,
+    Locating,
     GeoPrimary,
     GeoFallback,
     IpPrimary,
@@ -44,6 +46,7 @@ pub struct WeatherNetState {
     pub om_cooldown_until: i64 = 0
     pub seq: u64 = 0
     pub req_id: u64 = 0
+    pub loc_seq: u64 = 0
     pub active: bool = false
     pub phase: WxPhase = WxPhase.Idle
     pub imperial: bool = false
@@ -365,6 +368,7 @@ priv fn weather_net_begin(mut wx: WeatherNetState, city: str, flags: u64, now_s:
     let reuse = (flags & WX_BACKGROUND) != 0 && city.len() == 0
     wx.active = false
     wx.phase = WxPhase.Idle
+    wx.loc_seq = 0
     wx.seq = wx.seq + 1
     if reuse && !wx_valid_location(wx.auto_lat, wx.auto_lon) { return .None }
     let city_arg = if city.len() == 0 && !reuse && wx.env_location.len() > 0 {
@@ -394,6 +398,10 @@ priv fn weather_net_begin(mut wx: WeatherNetState, city: str, flags: u64, now_s:
         wx.phase = WxPhase.GeoPrimary
         return .Some(wx_spec_geo_openmeteo(query))
     }
+    if (flags & WX_NO_IP_GEO) != 0 {
+        wx.active = false
+        return .None
+    }
     wx.phase = WxPhase.IpPrimary
     .Some(wx_spec_ip_geojs())
 }
@@ -405,6 +413,7 @@ priv fn weather_net_begin_place(mut wx: WeatherNetState, city: str, lat: f64, lo
     if trimmed.len() == 0 { return .None }
     wx.active = false
     wx.phase = WxPhase.Idle
+    wx.loc_seq = 0
     wx.seq = wx.seq + 1
     wx.imperial = (flags & WX_IMPERIAL) != 0
     wx.save_auto = false
@@ -519,6 +528,7 @@ priv fn weather_net_step(mut wx: WeatherNetState, seq: u64, ev: HttpEvent, now_s
                 .None => wx_finish_err(mut wx, WX_ERR_SERVICE)
             }
         }
+        WxPhase.Locating => WxStep.Ignore
         WxPhase.Idle => {
             wx.active = false
             WxStep.Ignore
@@ -537,6 +547,7 @@ priv fn wx_clone_state(wx: WeatherNetState) -> WeatherNetState {
         om_cooldown_until: wx.om_cooldown_until,
         seq: wx.seq,
         req_id: wx.req_id,
+        loc_seq: wx.loc_seq,
         active: wx.active,
         phase: wx.phase,
         imperial: wx.imperial,
@@ -616,6 +627,44 @@ priv fn weather_net_request_place(mut http: HttpRouter, host: HostHandle, city: 
     let next_wx = wx_clone_state(http.wx)
     let spec = weather_net_begin_place(mut next_wx, city, lat, lon, label, flags, now_s) ?? return false
     wx_net_commit(mut http, host, move next_wx, spec)
+}
+
+/// Clear cached automatic-location coordinates (e.g. after Core Location access is revoked).
+priv fn weather_net_clear_auto(mut wx: WeatherNetState) {
+    wx.auto_lat = 0.0
+    wx.auto_lon = 0.0
+    wx.auto_label = ""
+    wx.auto_tz_name = ""
+    wx.auto_tz_offset_s = .None
+}
+
+/// Enter `WxPhase.Locating` for a pending macOS Core Location one-shot request tagged with `loc_seq`.
+priv fn weather_net_begin_location(mut wx: WeatherNetState, flags: u64, loc_seq: u64) {
+    wx.seq = wx.seq + 1
+    wx.req_id = 0
+    wx.loc_seq = loc_seq
+    wx.active = true
+    wx.phase = WxPhase.Locating
+    wx.imperial = (flags & WX_IMPERIAL) != 0
+    wx.save_auto = true
+    wx.city_arg = ""
+    wx.lat = 0.0
+    wx.lon = 0.0
+    wx.label = "Current Location"
+    wx.tz_name = ""
+    wx.tz_offset_s = .None
+}
+
+/// Feed a rounded Core Location fix into `wx_enter_forecast` as an automatic location.
+/// Returns `.Some(err_tsv)` only if submitting the forecast HTTP request fails synchronously.
+priv fn weather_net_on_location_fix(mut http: HttpRouter, host: HostHandle, loc: WxLocation, now_s: i64) -> Option<str> needs { Http } {
+    match wx_start_forecast_step(mut http.wx, loc, now_s) {
+        WxStep.Send { spec, on_send_fail } => {
+            if wx_net_send(mut http, host, spec) { .None } else { .Some(on_send_fail) }
+        }
+        WxStep.Done { record } => .Some(record)
+        WxStep.Ignore => .None
+    }
 }
 
 /// Handle one routed HTTP event for `HttpOwner.Weather { seq }`, launching the next fallback hop

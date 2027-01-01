@@ -1,0 +1,430 @@
+/// Unit tests for macOS Core Location automatic Weather (#2236).
+/// Never invokes live `CLLocationManager`; uses deterministic in-memory `Location` and `Http.Sim` layers.
+namespace switchblade
+
+/// Minimal fixed-status `Location` stub for tests that only inspect non-prompting authorization.
+priv layer LocationAuthStub(auth: LocationAuth): Location {
+    fn auth_status(host: HostHandle) -> LocationAuth { let _ = host; auth }
+    fn request(host: HostHandle, allow_prompt: bool) -> u64 { let _ = host; let _ = allow_prompt; 0 }
+    fn read(host: HostHandle) -> str { let _ = host; "" }
+    fn cancel(host: HostHandle) { let _ = host }
+}
+
+priv struct LocSimState {
+    auth: LocationAuth = LocationAuth.Unavailable
+    next_seq: u64 = 1
+    auth_checks: u64 = 0
+    requests: Vec<bool> = []
+    cancels: u64 = 0
+    reply: str = ""
+    reject_request: bool = false
+}
+
+priv service LocSimCtl {
+    fn set_auth(auth: LocationAuth)
+    fn set_reply(raw: str)
+    fn set_reject(reject: bool)
+    fn check_auth() -> LocationAuth
+    fn record_request(allow_prompt: bool) -> u64
+    fn take_reply() -> str
+    fn record_cancel()
+    fn auth_checks() -> u64
+    fn requests() -> Vec<bool>
+    fn cancels() -> u64
+}
+
+priv layer LocSimStore: LocSimCtl {
+    let state: std.sync.Shared<std.sync.Mutex<LocSimState>> = std.sync.Shared.new_mutex<LocSimState>(LocSimState {})
+
+    fn set_auth(auth: LocationAuth) {
+        std.sync.Shared.with_mutex<LocSimState, ()>(state, { mut s: LocSimState => s.auth = auth })
+    }
+    fn set_reply(raw: str) {
+        let c = raw.clone()
+        std.sync.Shared.with_mutex<LocSimState, ()>(state, { mut s: LocSimState => s.reply = c.clone() })
+    }
+    fn set_reject(reject: bool) {
+        std.sync.Shared.with_mutex<LocSimState, ()>(state, { mut s: LocSimState => s.reject_request = reject })
+    }
+    fn check_auth() -> LocationAuth {
+        std.sync.Shared.with_mutex<LocSimState, LocationAuth>(state, { mut s: LocSimState =>
+            s.auth_checks = s.auth_checks + 1
+            s.auth
+        })
+    }
+    fn record_request(allow_prompt: bool) -> u64 {
+        std.sync.Shared.with_mutex<LocSimState, u64>(state, { mut s: LocSimState =>
+            s.requests.push(allow_prompt)
+            if s.reject_request { return 0 }
+            let seq = s.next_seq
+            s.next_seq = s.next_seq + 1
+            seq
+        })
+    }
+    fn take_reply() -> str {
+        std.sync.Shared.with_mutex<LocSimState, str>(state, { mut s: LocSimState => std.mem.take(mut s.reply) })
+    }
+    fn record_cancel() {
+        std.sync.Shared.with_mutex<LocSimState, ()>(state, { mut s: LocSimState => s.cancels = s.cancels + 1 })
+    }
+    fn auth_checks() -> u64 {
+        std.sync.Shared.with_mutex<LocSimState, u64>(state, { mut s: LocSimState => s.auth_checks })
+    }
+    fn requests() -> Vec<bool> {
+        std.sync.Shared.with_mutex<LocSimState, Vec<bool>>(state, { mut s: LocSimState => s.requests.clone() })
+    }
+    fn cancels() -> u64 {
+        std.sync.Shared.with_mutex<LocSimState, u64>(state, { mut s: LocSimState => s.cancels })
+    }
+}
+
+priv layer LocationSim: Location needs { LocSimCtl } {
+    fn auth_status(host: HostHandle) -> LocationAuth { let _ = host; LocSimCtl.check_auth() }
+    fn request(host: HostHandle, allow_prompt: bool) -> u64 { let _ = host; LocSimCtl.record_request(allow_prompt) }
+    fn read(host: HostHandle) -> str { let _ = host; LocSimCtl.take_reply() }
+    fn cancel(host: HostHandle) { let _ = host; LocSimCtl.record_cancel() }
+}
+
+priv fn wx_loc_has_ip_geo(reqs: Vec<HttpSimRequest>) -> bool {
+    for r in reqs {
+        if std.text.contains(r.url, "geojs") || std.text.contains(r.url, "ipwho") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn wx_loc_live_launcher(mode: ViewMode, platform: Platform) -> LauncherState {
+    let st = test_launcher(mode, false)
+    st.headless = false
+    st.visible = true
+    st.platform = platform
+    st
+}
+
+test "wx_round_location2 rounds to 2 decimals, normalizes -0.0, and rejects invalid coordinates (#2236)" {
+    let (lat1, lon1) = wx_round_location2(37.7749, -122.4194) ?? { assert false; (0.0, 0.0) }
+    assert (lat1 - 37.77).abs() < 0.000001 && (lon1 + 122.42).abs() < 0.000001
+    assert wx_fmt_coord4(lat1) == "37.7700" && wx_fmt_coord4(lon1) == "-122.4200"
+
+    // Halfway rounds away from zero; negative near-zero normalizes to +0.0 (no sign bit).
+    let (lat2, lon2) = wx_round_location2(51.505, -0.004) ?? { assert false; (0.0, 0.0) }
+    assert (lat2 - 51.51).abs() < 0.000001 && lon2 == 0.0 && lon2.to_bits() == 0
+    assert wx_fmt_coord4(lon2) == "0.0000"
+    let (lat3, lon3) = wx_round_location2(-0.004, 10.126) ?? { assert false; (0.0, 0.0) }
+    assert lat3 == 0.0 && lat3.to_bits() == 0 && (lon3 - 10.13).abs() < 0.000001
+
+    // Out-of-range, non-finite, and (0, 0) sentinel (before or after rounding) are rejected.
+    let inf = f64.from_bits(std.f64.INF)
+    let neg_inf = -inf
+    let nan = f64.from_bits(std.f64.INF | 1)
+    assert wx_round_location2(90.01, 0.0) is .None
+    assert wx_round_location2(-90.01, 0.0) is .None
+    assert wx_round_location2(0.0, 180.01) is .None
+    assert wx_round_location2(0.0, -180.01) is .None
+    assert wx_round_location2(inf, 10.0) is .None
+    assert wx_round_location2(10.0, neg_inf) is .None
+    assert wx_round_location2(nan, 10.0) is .None
+    assert wx_round_location2(0.0, 0.0) is .None
+    assert wx_round_location2(0.001, -0.001) is .None
+
+    // Boundary coordinates are accepted.
+    assert wx_round_location2(90.0, 180.0) is .Some
+    assert wx_round_location2(-90.0, -180.0) is .Some
+
+    // LOC_V1 parser re-applies rounding, defaults empty label, and handles error statuses.
+    match wx_parse_location_reply("LOC_V1\t7\tOK\t37.7749\t-122.4194\tSan Francisco, CA\tAmerica/Los_Angeles\n") {
+        .Some(WxLocReply.Ok { seq, lat, lon, label, tz_name }) => {
+            assert seq == 7 && (lat - 37.77).abs() < 0.000001 && (lon + 122.42).abs() < 0.000001
+            assert label == "San Francisco, CA" && tz_name == "America/Los_Angeles"
+        }
+        _ => assert false
+    }
+    match wx_parse_location_reply("LOC_V1\t8\tOK\t51.50\t-0.004\t\t\n") {
+        .Some(WxLocReply.Ok { seq, lon, label, tz_name, .. }) => {
+            assert seq == 8 && lon.to_bits() == 0 && label == "Current Location" && tz_name == ""
+        }
+        _ => assert false
+    }
+    assert wx_parse_location_reply("LOC_V1\t9\tOK\t999\t10\tBad\t\n") is .Some(WxLocReply.Unavailable { seq: 9 })
+    assert wx_parse_location_reply("LOC_V1\t3\tDENIED\n") is .Some(WxLocReply.Denied { seq: 3 })
+    assert wx_parse_location_reply("LOC_V1\t4\tTIMEOUT\n") is .Some(WxLocReply.Timeout { seq: 4 })
+    assert wx_parse_location_reply("LOC_V1\t5\tUNAVAILABLE\n") is .Some(WxLocReply.Unavailable { seq: 5 })
+    assert wx_parse_location_reply("LOC_V1\t0\tDENIED\n") is .None
+    assert wx_parse_location_reply("BOGUS\t1\tOK\t10\t20\n") is .None
+
+    // Error copy avoids generic "try again" wording.
+    for msg in [WX_ERR_LOC_DENIED, WX_ERR_LOC_TIMEOUT, WX_ERR_LOC_UNAVAILABLE] {
+        assert !std.text.contains(std.text.lower(msg), "try again")
+    }
+}
+
+test "macOS authorized Core Location fix rounds to 2 decimals and enters forecast (#2236)" {
+    provide { std.sys.Host, HttpSimStore, LocSimStore, AppTest } { provide { Http.Sim, LocationSim } {
+        let host = HostHandle { raw: 1 }
+        LocSimCtl.set_auth(LocationAuth.Authorized)
+        let st = wx_loc_live_launcher(ViewMode.Weather, Platform.MacOS)
+        st.weather.units = WeatherUnits.Imperial
+        let now_s: i64 = 1_800_000_000
+
+        app_start_weather(mut st, host, "", now_s, false)
+        assert st.weather.pending && st.live.http.wx.active && st.live.http.wx.phase == WxPhase.Locating
+        assert st.live.http.wx.loc_seq == 1 && st.live.http.wx.save_auto
+        assert LocSimCtl.requests() == [true]
+        assert HttpSimControl.requests().len() == 0
+
+        // Unrounded fix is rounded to 2 decimals before calling wx_enter_forecast and caching.
+        LocSimCtl.set_reply("LOC_V1\t1\tOK\t51.5049\t-0.0041\tLondon, England\tEurope/London\n")
+        app_weather_on_location_ready(mut st, host, 1, 100)
+        assert st.live.http.wx.loc_seq == 0 && st.live.http.wx.phase == WxPhase.ForecastOm
+        let reqs = HttpSimControl.requests()
+        assert reqs.len() == 1 && !wx_loc_has_ip_geo(reqs)
+        assert reqs[0].url.starts_with("https://api.open-meteo.com/v1/forecast?latitude=51.5000&longitude=0.0000&")
+        assert !std.text.contains(reqs[0].url, "-0.0000")
+
+        // Forecast completion caches the rounded coordinates in WeatherState and cache_tsv.
+        let seq = st.live.http.wx.seq
+        let om_ok = "{\"utc_offset_seconds\":0,\"current\":{\"temperature_2m\":55.0,\"apparent_temperature\":53.0,\"relative_humidity_2m\":65,\"weather_code\":1,\"is_day\":1,\"wind_speed_10m\":8.0,\"wind_direction_10m\":270}}"
+        let rec = weather_net_on_event(mut st.live.http, host, seq, wx_test_resp(200, om_ok, 0), now_s + 1, 0) ?? ""
+        app_weather_apply_record(mut st, rec, now_s + 1, 200)
+        assert !st.weather.pending && st.weather.status is WeatherStatus.Ready && st.weather.auto_resolved
+        assert st.weather.location_label == "London, England"
+        assert (st.weather.auto_lat - 51.50).abs() < 0.000001 && st.weather.auto_lon == 0.0 && st.weather.auto_lon.to_bits() == 0
+        assert st.weather.auto_tz == "Europe/London"
+        assert st.weather.cache_tsv(rec).starts_with("CITY\t\nAUTO\t51.5000\t0.0000\tLondon, England\tEurope/London\n")
+
+        // Open-Meteo cooldown is honored when feeding a Core Location fix into wx_enter_forecast.
+        st.live.http.wx.om_cooldown_until = now_s + 600
+        app_start_weather(mut st, host, "", now_s + 10, false)
+        assert st.live.http.wx.loc_seq == 2
+        app_weather_apply_location_reply(mut st, host, "LOC_V1\t2\tOK\t37.7749\t-122.4194\tSan Francisco, CA\tAmerica/Los_Angeles\n", now_s + 11, 300)
+        assert st.live.http.wx.phase == WxPhase.ForecastMetno
+        let reqs2 = HttpSimControl.requests()
+        assert reqs2.len() == 2 && reqs2[1].url == "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=37.7700&lon=-122.4200"
+
+        // Demo/headless never reads or applies a location callback.
+        let demo = test_launcher(ViewMode.Weather, true)
+        LocSimCtl.set_reply("LOC_V1\t99\tOK\t37.77\t-122.42\tDemo\t\n")
+        app_weather_on_location_ready(mut demo, host, 99, 400)
+        assert HttpSimControl.requests().len() == 2
+    } }
+}
+
+test "macOS denial, timeout, and unavailable never fall back to IP and keep city search usable (#2236)" {
+    provide { std.sys.Host, HttpSimStore, LocSimStore, AppTest } { provide { Http.Sim, LocationSim } {
+        let host = HostHandle { raw: 1 }
+        let now_s: i64 = 1_800_000_000
+
+        // Immediate denial clears cached auto coords, does not call Location.request or IP geo.
+        LocSimCtl.set_auth(LocationAuth.Denied)
+        let st = wx_loc_live_launcher(ViewMode.Weather, Platform.MacOS)
+        st.weather.auto_lat = 37.77
+        st.weather.auto_lon = -122.42
+        st.weather.auto_resolved = true
+        st.live.http.wx.auto_lat = 37.77
+        st.live.http.wx.auto_lon = -122.42
+        app_start_weather(mut st, host, "", now_s, false)
+        assert !st.weather.pending && st.weather.status is WeatherStatus.Error
+        assert st.weather.error_msg == WX_MSG_LOC_DENIED
+        assert !weather_has_auto_coords(st.weather) && !st.weather.auto_resolved
+        assert !wx_valid_location(st.live.http.wx.auto_lat, st.live.http.wx.auto_lon)
+        assert LocSimCtl.requests().len() == 0 && HttpSimControl.requests().len() == 0
+
+        // City search still works cleanly after denial without requesting location.
+        app_start_weather(mut st, host, "Portland", now_s + 5, false)
+        assert st.weather.pending && st.weather.query_city == "Portland"
+        assert LocSimCtl.requests().len() == 0
+        let reqs_city = HttpSimControl.requests()
+        assert reqs_city.len() == 1 && !wx_loc_has_ip_geo(reqs_city)
+
+        // Async denial after NotDetermined prompt, plus timeout and unavailable.
+        HttpSimControl.reset()
+        LocSimCtl.set_auth(LocationAuth.NotDetermined)
+        for status in ["DENIED", "TIMEOUT", "UNAVAILABLE"] {
+            let s = wx_loc_live_launcher(ViewMode.Weather, Platform.MacOS)
+            app_start_weather(mut s, host, "", now_s, false)
+            let lseq = s.live.http.wx.loc_seq
+            assert lseq > 0 && s.live.http.wx.phase == WxPhase.Locating
+            app_weather_apply_location_reply(mut s, host, "LOC_V1\t$lseq\t$status\n", now_s + 2, 100)
+            assert !s.weather.pending && s.weather.status is WeatherStatus.Error
+            assert !s.live.http.wx.active && s.live.http.wx.phase == WxPhase.Idle
+            if status == "DENIED" { assert s.weather.error_msg == WX_MSG_LOC_DENIED }
+            assert HttpSimControl.requests().len() == 0
+        }
+
+        // Synchronous request refusal (seq == 0) fails cleanly with no IP fallback.
+        LocSimCtl.set_reject(true)
+        let rej = wx_loc_live_launcher(ViewMode.Weather, Platform.MacOS)
+        app_start_weather(mut rej, host, "", now_s, false)
+        assert !rej.weather.pending && rej.weather.status is WeatherStatus.Error
+        assert HttpSimControl.requests().len() == 0
+    } }
+}
+
+test "macOS background refresh never prompts and stops reusing cached coords after revocation (#2236)" {
+    provide { std.sys.Host, HttpSimStore, LocSimStore, AppTest } { provide { Http.Sim, LocationSim } {
+        let host = HostHandle { raw: 1 }
+        let night_s: i64 = 1_800_000_000
+        let morning_s: i64 = night_s + 9 * 3600
+        let cached = "CITY\t\nAUTO\t37.7700\t-122.4200\tSan Francisco, CA\tAmerica/Los_Angeles\nNOW\tSan Francisco, CA\t140\t130\t0\t0\t70\t10\t270\t0\t$night_s\n"
+
+        // Revoked after a restart: skipped without prompting, no HTTP, cached auto coords cleared.
+        LocSimCtl.set_auth(LocationAuth.Denied)
+        let revoked = wx_loc_live_launcher(ViewMode.Root, Platform.MacOS)
+        revoked.live.widgets_cfg = WidgetConfig.from_slug_list("weather")
+        WeatherState.restore_cache(mut revoked.weather, cached)
+        assert weather_has_auto_coords(revoked.weather)
+        app_refresh_widget_data(mut revoked, host, morning_s, true)
+        assert !revoked.weather.pending && !weather_has_auto_coords(revoked.weather) && !revoked.weather.auto_resolved
+        assert LocSimCtl.requests().len() == 0 && HttpSimControl.requests().len() == 0
+
+        // NotDetermined and Unavailable on restart: never prompt, never reuse cached coords.
+        for auth in [LocationAuth.NotDetermined, LocationAuth.Unavailable] {
+            LocSimCtl.set_auth(auth)
+            let st = wx_loc_live_launcher(ViewMode.Root, Platform.MacOS)
+            st.live.widgets_cfg = WidgetConfig.from_slug_list("weather")
+            WeatherState.restore_cache(mut st.weather, cached)
+            app_refresh_widget_data(mut st, host, morning_s, true)
+            assert !st.weather.pending && st.weather.attempt_s == morning_s
+            assert LocSimCtl.requests().len() == 0 && HttpSimControl.requests().len() == 0
+        }
+
+        // Authorized on restart: reuses cached coords directly, never calls Location.request or IP geo.
+        LocSimCtl.set_auth(LocationAuth.Authorized)
+        let ok = wx_loc_live_launcher(ViewMode.Root, Platform.MacOS)
+        ok.live.widgets_cfg = WidgetConfig.from_slug_list("weather")
+        WeatherState.restore_cache(mut ok.weather, cached)
+        app_refresh_widget_data(mut ok, host, morning_s, true)
+        assert ok.weather.pending && ok.live.http.wx.phase == WxPhase.ForecastOm
+        assert LocSimCtl.requests().len() == 0
+        let reqs = HttpSimControl.requests()
+        assert reqs.len() == 1 && !wx_loc_has_ip_geo(reqs)
+        assert reqs[0].url.starts_with("https://api.open-meteo.com/v1/forecast?latitude=37.7700&longitude=-122.4200&")
+
+        // Mid-session revocation after completion stops subsequent background refreshes.
+        app_weather_apply_record(mut ok, "NOW\tSan Francisco, CA\t160\t160\t0\t1\t55\t12\t270\t0\t$morning_s\n", morning_s, 100)
+        assert ok.weather.auto_resolved
+        LocSimCtl.set_auth(LocationAuth.Denied)
+        app_refresh_widget_data(mut ok, host, morning_s + 1800, true)
+        assert !ok.weather.pending && !ok.weather.auto_resolved && !weather_has_auto_coords(ok.weather)
+        assert LocSimCtl.requests().len() == 0 && HttpSimControl.requests().len() == 1
+    } }
+}
+
+test "switching cities or re-requesting while a Core Location fix is pending ignores late callbacks (#2236)" {
+    provide { std.sys.Host, HttpSimStore, LocSimStore, AppTest } { provide { Http.Sim, LocationSim } {
+        let host = HostHandle { raw: 1 }
+        let now_s: i64 = 1_800_000_000
+        LocSimCtl.set_auth(LocationAuth.Authorized)
+
+        // 1. Switch to an explicit city via app_start_weather while fix #1 is pending.
+        let st = wx_loc_live_launcher(ViewMode.Weather, Platform.MacOS)
+        app_start_weather(mut st, host, "", now_s, false)
+        let seq1 = st.live.http.wx.loc_seq
+        assert seq1 == 1
+        app_start_weather(mut st, host, "Oslo", now_s + 1, false)
+        assert LocSimCtl.cancels() == 1 && st.live.http.wx.loc_seq == 0
+        assert st.weather.query_city == "Oslo"
+        let before = HttpSimControl.requests().len()
+        app_weather_apply_location_reply(mut st, host, "LOC_V1\t$seq1\tOK\t37.77\t-122.42\tSan Francisco, CA\tAmerica/Los_Angeles\n", now_s + 2, 100)
+        assert st.weather.query_city == "Oslo" && HttpSimControl.requests().len() == before
+        assert !wx_valid_location(st.weather.auto_lat, st.weather.auto_lon)
+        assert !wx_valid_location(st.live.http.wx.auto_lat, st.live.http.wx.auto_lon)
+
+        // 2. Switch via autocomplete place selection while fix #2 is pending.
+        app_start_weather(mut st, host, "", now_s + 3, false)
+        let seq2 = st.live.http.wx.loc_seq
+        assert seq2 == 2
+        let tokyo = WxPlace { name: "Tokyo", admin1: "Tokyo", country: "Japan", country_code: "JP", lat: 35.6762, lon: 139.6503, tz_name: "Asia/Tokyo" }
+        app_weather_select_place(mut st, host, tokyo)
+        assert LocSimCtl.cancels() == 2 && st.live.http.wx.loc_seq == 0
+        let before2 = HttpSimControl.requests().len()
+        app_weather_apply_location_reply(mut st, host, "LOC_V1\t$seq2\tOK\t37.77\t-122.42\tSan Francisco, CA\tAmerica/Los_Angeles\n", now_s + 4, 200)
+        assert st.weather.query_city == "Tokyo, Japan" && HttpSimControl.requests().len() == before2
+        assert !wx_valid_location(st.live.http.wx.auto_lat, st.live.http.wx.auto_lon)
+
+        // 3. Re-requesting after stale timeout supersedes earlier seq; late seq3 is dropped, seq4 wins.
+        let s2 = wx_loc_live_launcher(ViewMode.Weather, Platform.MacOS)
+        app_start_weather(mut s2, host, "", now_s, false)
+        let seq3 = s2.live.http.wx.loc_seq
+        app_start_weather(mut s2, host, "", now_s + 61, false)
+        let seq4 = s2.live.http.wx.loc_seq
+        assert seq4 > seq3
+        let before3 = HttpSimControl.requests().len()
+        app_weather_apply_location_reply(mut s2, host, "LOC_V1\t$seq3\tOK\t40.71\t-74.01\tNew York, NY\tAmerica/New_York\n", now_s + 62, 300)
+        assert s2.live.http.wx.phase == WxPhase.Locating && s2.live.http.wx.loc_seq == seq4
+        assert HttpSimControl.requests().len() == before3
+        app_weather_apply_location_reply(mut s2, host, "LOC_V1\t$seq4\tOK\t47.61\t-122.33\tSeattle, WA\tAmerica/Los_Angeles\n", now_s + 63, 400)
+        assert s2.live.http.wx.phase == WxPhase.ForecastOm && HttpSimControl.requests().len() == before3 + 1
+    } }
+}
+
+test "saved cities, explicit overrides, and env_location work on macOS without Location permission (#2236)" {
+    provide { std.sys.Host, HttpSimStore, LocSimStore, AppTest } { provide { Http.Sim, LocationSim } {
+        let host = HostHandle { raw: 1 }
+        let now_s: i64 = 1_800_000_000
+        LocSimCtl.set_auth(LocationAuth.Denied)
+
+        // Saved city with coordinates (both foreground and background).
+        let saved = wx_loc_live_launcher(ViewMode.Root, Platform.MacOS)
+        saved.live.widgets_cfg = WidgetConfig.from_slug_list("weather")
+        saved.weather.query_city = "Zurich, Switzerland"
+        saved.weather.saved_lat = 47.3769
+        saved.weather.saved_lon = 8.5417
+        app_refresh_widget_data(mut saved, host, now_s, true)
+        assert saved.weather.pending && saved.live.http.wx.phase == WxPhase.ForecastOm
+        assert LocSimCtl.auth_checks() == 0 && LocSimCtl.requests().len() == 0
+
+        // Explicit city name without saved coordinates.
+        let explicit_st = wx_loc_live_launcher(ViewMode.Weather, Platform.MacOS)
+        app_start_weather(mut explicit_st, host, "Bergen", now_s, false)
+        assert explicit_st.weather.pending && explicit_st.live.http.wx.phase == WxPhase.GeoPrimary
+        assert LocSimCtl.auth_checks() == 0 && LocSimCtl.requests().len() == 0
+
+        // Explicit SWITCHBLADE_WEATHER_LOCATION override bypasses Core Location and IP geo.
+        let env_st = wx_loc_live_launcher(ViewMode.Weather, Platform.MacOS)
+        env_st.live.http.wx.env_location = "Reykjavik"
+        app_start_weather(mut env_st, host, "", now_s, false)
+        assert env_st.weather.pending && env_st.live.http.wx.phase == WxPhase.GeoPrimary
+        assert LocSimCtl.auth_checks() == 0 && LocSimCtl.requests().len() == 0
+        assert !wx_loc_has_ip_geo(HttpSimControl.requests())
+    } }
+}
+
+test "WX_NO_IP_GEO blocks IP lookups while Linux and Windows keep #2023 GeoJS -> ipwho.is order (#2236)" {
+    let wx = WeatherNetState {}
+    assert weather_net_begin(mut wx, "", WX_NO_IP_GEO, 1000) is .None
+    assert !wx.active && wx.phase == WxPhase.Idle
+
+    provide { std.sys.Host, HttpSimStore, LocSimStore, AppTest } { provide { Http.Sim, LocationSim } {
+        let host = HostHandle { raw: 1 }
+        let now_s: i64 = 1_800_000_000
+        LocSimCtl.set_auth(LocationAuth.Unavailable)
+
+        for platform in [Platform.Linux, Platform.Windows] {
+            HttpSimControl.reset()
+            let st = wx_loc_live_launcher(ViewMode.Weather, platform)
+            app_start_weather(mut st, host, "", now_s, false)
+            assert st.weather.pending && st.live.http.wx.phase == WxPhase.IpPrimary
+            let reqs1 = HttpSimControl.requests()
+            assert reqs1.len() == 1 && reqs1[0].url == "https://get.geojs.io/v1/ip/geo.json"
+
+            let seq = st.live.http.wx.seq
+            assert weather_net_on_event(mut st.live.http, host, seq, wx_test_resp(503, "", 0), now_s + 1, 0) is .None
+            assert st.live.http.wx.phase == WxPhase.IpFallback
+            let reqs2 = HttpSimControl.requests()
+            assert reqs2.len() == 2 && reqs2[1].url == "https://ipwho.is/"
+
+            // Background refresh with cached AUTO coords still works without Core Location.
+            HttpSimControl.reset()
+            let bg = wx_loc_live_launcher(ViewMode.Root, platform)
+            bg.live.widgets_cfg = WidgetConfig.from_slug_list("weather")
+            let cached = "CITY\t\nAUTO\t30.2672\t-97.7431\tAustin, Texas\tAmerica/Chicago\nNOW\tAustin, Texas\t200\t200\t0\t1\t50\t10\t180\t0\t1000\n"
+            WeatherState.restore_cache(mut bg.weather, cached)
+            app_refresh_widget_data(mut bg, host, now_s, true)
+            assert bg.weather.pending && bg.live.http.wx.phase == WxPhase.ForecastOm
+            assert HttpSimControl.requests().len() == 1 && !wx_loc_has_ip_geo(HttpSimControl.requests())
+        }
+        assert LocSimCtl.auth_checks() == 0 && LocSimCtl.requests().len() == 0
+    } }
+}

@@ -658,6 +658,11 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if platform.is_macos() && options.proof_card.starts_with("contacts-") {
             app_contacts_proof(mut st, options.proof_card)
         }
+        if platform.is_macos() && st.mode is ViewMode.Weather && options.proof_card == "weather-location-denied" {
+            st.weather = WeatherState.new()
+            st.weather.status = WeatherStatus.Error
+            st.weather.error_msg = WX_MSG_LOC_DENIED
+        }
         if options.proof_strip && st.live.root_widgets.len() > 0 { st.live.strip_sel = .Some(0) }
         if options.proof_cmd_held {
             st.panel.cmd_held = true
