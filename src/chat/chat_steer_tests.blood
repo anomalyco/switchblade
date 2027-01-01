@@ -223,7 +223,7 @@ test "tools of the next turn are listed after a finished, stopped, or steered an
             if how != "finished" {
                 cst_sse(mut st, mut vs, host, "{\"type\":\"session.tool.input.started\",\"data\":{$sid,\"id\":\"call_untagged\",\"name\":\"bash\"}}", 6_200)
             }
-            assert ChatState.tool_summary(st.chat) == ""
+            assert chat_t_tally(st.chat) == ""
 
             for (id, name) in [("call_1", "glob"), ("call_2", "read")] {
                 cst_sse(mut st, mut vs, host, "{\"type\":\"session.tool.input.started\",\"data\":{$sid,\"assistantMessageID\":\"msg_2\",\"id\":\"$id\",\"name\":\"$name\"}}", 7_000)
@@ -235,7 +235,7 @@ test "tools of the next turn are listed after a finished, stopped, or steered an
             cst_sse(mut st, mut vs, host, "{\"type\":\"session.idle\",\"data\":{$sid}}", 8_500)
 
             assert ChatState.last_assistant_text(st.chat) == "Two files"
-            assert ChatState.tool_summary(st.chat) == "1 Find, 1 Read"
+            assert chat_t_tally(st.chat) == "1 find · 1 read"
             assert st.chat.phase == ChatPhase.Complete
         } }
     }

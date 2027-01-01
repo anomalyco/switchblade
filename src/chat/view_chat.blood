@@ -1,7 +1,7 @@
 /// Native macOS 26 Liquid Glass Agent Chat view as a calm editorial transcript on the glass: a
 /// borderless Context Chip, viewport-culled single-line Markdown (<= 80 B spans for 100% CoreText
 /// line-cache hits), a quiet tonal wash behind each prompt, assistant prose as pure type, borderless
-/// recessed code fences, one quiet status line (`1 Execute, 2 Web Search`), a 2 pt danger bar for
+/// recessed code fences, one quiet status line per turn (`chat_status.blood`), a 2 pt danger bar for
 /// errors, and the floating scroll-to-latest control. Text sits on the 19 pt spine, washes on 12 pt.
 namespace switchblade
 
@@ -446,51 +446,6 @@ priv fn chat_emit_lines(mut vs: LauncherViewState, chat: ChatState, vp_top: f32,
     vs.fade = base_fade
 }
 
-/// The one quiet status line, part of the transcript right under the newest line, on the spine. While
-/// live: three dots breathing on a calm 1.1 s sine (opacity and a whisper of size, each a third of a
-/// breath behind the last) and `Working…` pulsing softly, or `1 Execute, 2 Web Search`, which settles up
-/// 3 pt over 160 ms whenever a tool joins it. When the turn ends the dots cross-fade into a faint checkmark
-/// over 180 ms (or fade out with `Working…` when no tool ran). No pills, no raw tool names.
-priv fn chat_emit_status(mut vs: LauncherViewState, chat: ChatState, vp_top: f32, vp_clip: ui.Rect, scroll_y: f32, clock: ChatClock) {
-    let ty: f32 = vp_top + CHAT_VP_PAD_TOP + chat.total_h - snap_scroll_y(scroll_y) + 6.0
-    let live: bool = ChatState.is_live(chat)
-    let done_e: f32 = if live { 0.0 } else { chat_ease_out(chat_anim_p(chat.motion.done_ns, CHAT_DONE_NS, clock)) }
-    let fading_out: bool = !live && done_e < 1.0 && chat.turns.len() > 0
-    if (ChatState.status_h(chat) > 0.0 || fading_out) && ty <= CHAT_VP_BOTTOM && ty + 20.0 >= vp_top {
-        let base_fade = vs.fade
-        let summary: str = if chat.result_title.len() > 0 { "" } else { chat_clamp_80(ChatState.tool_summary(chat)) }
-        let live_a: f32 = 1.0 - done_e
-        if live_a > 0.01 {
-            for i: u64 in 0..3 {
-                let w = chat_breath(clock, i)
-                let d: f32 = 4.0 * (0.85 + 0.15 * w)
-                let cx: f32 = CHAT_PAD_X + 2.0 + i.to_f32() * 6.0
-                let dot = ui.Rect { x: cx - d * 0.5, y: ty + 10.25 - d * 0.5, w: d, h: d }
-                view_fill(mut vs, dot, vp_clip, d * 0.5, vs.th.ink_color(Ink.AccentSoft, State.Rest, (0.28 + 0.67 * w) * live_a))
-            }
-        }
-        if done_e > 0.01 && summary.len() > 0 {
-            vs.fade = base_fade * done_e
-            view_emit_icon(
-                mut vs, ui.Rect { x: CHAT_PAD_X, y: ty + 4.0, w: 12.0, h: 12.0 },
-                vp_clip, "checkmark", ICON_SF_SYMBOL, 1, 9.5,
-                IconTint.Role { ink: Ink.Faint, state: State.Rest },
-            )
-        }
-        let bump_e = chat_ease_out(chat_anim_p(chat.motion.tools_bump_ns, CHAT_BUMP_NS, clock))
-        let pulse: f32 = if live && summary.len() == 0 { 0.74 + 0.26 * chat_breath(clock, 0) } else { 1.0 }
-        let tail_a: f32 = if summary.len() == 0 { live_a } else { 1.0 }
-        vs.fade = base_fade * pulse * (0.55 + 0.45 * bump_e) * tail_a
-        let lbl: str = if live && chat.retry_note.len() > 0 { chat_clamp_80(chat.retry_note) } else if summary.len() > 0 { summary } else { "Working…" }
-        let limit_x: f32 = if !chat.auto_scroll { CHAT_LATEST_X - 10.0 } else { PANEL_W - CHAT_PAD_X }
-        view_ink_text(
-            mut vs, ui.Rect { x: CHAT_PAD_X + 20.0, y: ty + 3.0 * (1.0 - bump_e), w: limit_x - CHAT_PAD_X - 20.0, h: 20.0 },
-            vp_clip, lbl, TYPE_CHIP, 0, 0, if live { Ink.Quiet } else { Ink.Faint }, State.Rest,
-        )
-        vs.fade = base_fade
-    }
-}
-
 /// The failure notice as wrapped type on the glass beside a 2 pt danger bar: no card, no red frame.
 /// Positioned strictly below the transcript (accounted for by `ChatState.error_h`) so it never overlaps.
 priv fn chat_emit_error_card(mut vs: LauncherViewState, chat: ChatState, vp_top: f32, vp_clip: ui.Rect, scroll_y: f32) {
@@ -502,7 +457,7 @@ priv fn chat_emit_error_card(mut vs: LauncherViewState, chat: ChatState, vp_top:
     let base_y: f32 = if chat.turns.len() == 0 {
         vp_top + (CHAT_VP_BOTTOM - vp_top) * 0.5 - (bar_h + 8.0) * 0.5
     } else {
-        vp_top + CHAT_VP_PAD_TOP + chat.total_h + ChatState.status_h(chat) - snap_scroll_y(scroll_y) + 12.0
+        vp_top + CHAT_VP_PAD_TOP + chat.total_h - snap_scroll_y(scroll_y) + chat_error_lead(chat)
     }
     if base_y > CHAT_VP_BOTTOM || base_y + bar_h + 8.0 < vp_top { return () }
     view_fill(mut vs, ui.Rect { x: CHAT_PAD_X, y: base_y + 4.0, w: 2.0, h: bar_h }, vp_clip, 1.0, vs.th.ink_color(Ink.Danger, State.Rest, 0.85))
@@ -682,7 +637,7 @@ priv fn chat_emit_footer(mut vs: LauncherViewState, chat: ChatState, toast: str,
 }
 
 /// Render the full 750x460 Liquid Glass Chat view at `clock`; true while Chat still animates (a live turn,
-/// the send glide, or an entry, tool or completion fade), so a Chat at rest asks for no frames.
+/// the send glide, or an entry or completion fade), so a Chat at rest asks for no frames.
 priv fn render_chat_view(
     mut vs: LauncherViewState,
     chat: ChatState,
@@ -712,14 +667,12 @@ priv fn render_chat_view(
         chat_emit_fences(mut vs, chat, vp_top, vp_clip, sy, clock)
         chat_emit_tables(mut vs, chat, vp_top, vp_clip, sy, clock)
         chat_emit_lines(mut vs, chat, vp_top, vp_clip, sy, clock)
+        chat_emit_statuses(mut vs, chat, vp_top, vp_clip, sy, clock)
     }
     if chat.phase == ChatPhase.Failed && chat.error_msg.len() > 0 {
         chat_emit_error_card(mut vs, chat, vp_top, vp_clip, sy)
     }
     chat_emit_scrollbar(mut vs, chat, vp_top, full_clip, sy)
-    if !(chat.turns.len() == 0 && chat.phase == ChatPhase.Staged) {
-        chat_emit_status(mut vs, chat, vp_top, vp_clip, sy, clock)
-    }
     if !chat.auto_scroll && ChatState.max_scroll(chat, chat_viewport_h(chat)) > 0.0 {
         let latest = ui.Rect { x: CHAT_LATEST_X, y: CHAT_LATEST_Y, w: CHAT_LATEST_W, h: CHAT_LATEST_H }
         view_layer_box(mut vs, latest, full_clip, 5, 11.0, RULE_W, vs.th.surface_row(Surface.Popover, State.Rest).with_alpha(0.95), view_glass_themed(vs.th, GlassTone.ChipRim))

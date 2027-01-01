@@ -12,7 +12,6 @@ priv const CHAT_PARA_GAP: f32 = 8.0
 priv const CHAT_TURN_GAP: f32 = 22.0
 priv const CHAT_CARD_PAD_X: f32 = 14.0
 priv const CHAT_CARD_PAD_Y: f32 = 9.0
-priv const CHAT_CARD_GAP: f32 = 14.0
 priv const CHAT_FENCE_PAD_X: f32 = 14.0
 priv const CHAT_CHIP_PAD: f32 = 4.0
 priv const CHAT_LIST_X: f32 = 4.0
@@ -691,10 +690,11 @@ priv fn cx_layout_turn(mut cx: ChatLayoutCx, turn: ChatTurn, idx: u32) {
     }
     cx.y = cx.y + CHAT_CARD_PAD_Y
     cx.cards.push(ChatUserCard { turn_idx: idx, top_y: card_top, bot_y: cx.y })
+    // Always reserved, so the answer starts where it stays however the turn goes.
+    cx.y = cx.y + CHAT_STATUS_H
     cx.right = CHAT_CONTENT_W
     cx_flags(mut cx, false, false, false)
     if turn.raw_md.len() > 0 {
-        cx.y = cx.y + CHAT_CARD_GAP
         cx.at_answer_start = true
         cx.in_para = false
         cx.in_list = false
