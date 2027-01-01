@@ -24,6 +24,12 @@ priv fn trim_trailing_slash(raw: str) -> str {
     s[0..end].clone()
 }
 
+/// Strip trailing separators for the target platform (`\` only when `win`), keeping `/` and `C:\` intact.
+priv fn trim_trailing_slash_on(raw: str, win: bool) -> str {
+    let s = std.text.trim(raw)
+    s[0..path_trimmed_len_on(s, win)].clone()
+}
+
 /// Encode isolated `SWITCHBLADE_HOME` root when set, otherwise return `user_home`.
 priv fn resolve_store_home(user_home: str, sb_home: str) -> str {
     let custom = trim_trailing_slash(sb_home)

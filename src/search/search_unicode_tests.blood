@@ -141,6 +141,44 @@ test "full path of an indexed file inside home matches on macOS and Linux (#969)
     }
 }
 
+test "full path inside a home directory containing spaces still matches (#2151)" {
+    provide { std.sys.Host } {
+        let base = idxt_fixture_root("abs-home-space-2151")
+        defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
+        let home = "$base/First Last"
+        let sib_extra = "$base/First Last Extra"
+        let memo = "$home/Work Notes/memo.md"
+        let sib_file = "$sib_extra/Work Notes/memo.md"
+        idxt_write_files([memo.clone(), sib_file.clone()])
+
+        let idx = index_files_soa(home, [home.clone()], 7, 40000)
+        for p in [Platform.MacOS, Platform.Linux] {
+            for q in [memo.clone(), "~/Work Notes/memo.md", "memo.md", "work memo"] {
+                let res = search_files_two_phase_visible(idx, split_query_terms(q), false, 0, 5, [], [], p)
+                assert res.hits.len() == 1
+                assert idx_materialize(idx, res.hits[0].id.raw.to_u64()).path == memo
+            }
+            // Sibling folders sharing part or all of the home words must not rewrite to `~`.
+            for bad in ["${home}2/Work Notes/memo.md", "$base/First Other/Work Notes/memo.md", sib_file.clone()] {
+                let miss = search_files_two_phase_visible(idx, split_query_terms(bad), false, 0, 5, [], [], p)
+                assert miss.hits.len() == 0
+            }
+        }
+
+        // An indexed sibling folder sharing the home words keeps matching by its own absolute path.
+        let sib_idx = index_files_soa(home, [sib_extra.clone()], 7, 40000)
+        let sib_hit = search_files_two_phase_visible(sib_idx, split_query_terms(sib_file), false, 0, 5, [], [], Platform.Linux)
+        assert sib_hit.hits.len() == 1
+        assert idx_materialize(sib_idx, sib_hit.hits[0].id.raw.to_u64()).path == sib_file
+    }
+
+    // Windows home directory containing a space also matches both slash styles.
+    let win_home = "C:\\Users\\First Last"
+    let win = su_sample_index(win_home)
+    assert su_found_names(win, "C:\\Users\\First Last\\Documents\\roadmap.md", Platform.Windows).contains("roadmap.md")
+    assert su_found_names(win, "C:/Users/First Last/Documents/roadmap.md", Platform.Windows).contains("roadmap.md")
+}
+
 // --- #971: Greek final sigma case folding in search ---
 
 test "Greek final sigma matches uppercase and medial sigma in file search (#971)" {

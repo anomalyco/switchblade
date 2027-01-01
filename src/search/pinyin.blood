@@ -269,11 +269,22 @@ priv fn pinyin_score_term(
 
         let cm = match_contiguous(pk.full, pk.full, pk.full_ws, term)
         if cm.lexical_cb > 0 && !(cm.class is MatchClass.Substring) {
-            let scaled = (cm.lexical_cb * full_pct) / 100
+            // Drop the Exact and syllable-end (+180) bonuses so full pinyin matches stay strictly
+            // below literal title (100%) and alternate-name (88%) prefixes of the same length.
+            let (raw_cb, cls) = match cm.class {
+                MatchClass.Exact => {
+                    let tli = term.len().to_i64()
+                    (tli * 180 + (tli - 1) * 90 + 260, MatchClass.PrefixWord)
+                }
+                MatchClass.PrefixWord => (cm.lexical_cb - 180, MatchClass.Prefix)
+                MatchClass.WholeWord => (cm.lexical_cb - 180, MatchClass.WordPrefix)
+                _ => (cm.lexical_cb, cm.class)
+            }
+            let scaled = (raw_cb * full_pct) / 100
             if scaled > best_cb {
                 best_cb = scaled
                 best_hl = 0
-                t_cls = cm.class
+                t_cls = cls
             }
         } else if term.len() >= 2 && term.len() <= pk.full.len() {
             let am = match_acronym(pk.full, pk.full_ws, term)

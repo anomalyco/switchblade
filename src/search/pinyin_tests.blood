@@ -316,3 +316,32 @@ test "pinyin polyphone bigrams match Keychain Access and common app words (#1897
     assert py_has_title(py_rows(cat, "ditu"), "地图")
     assert py_has_title(py_rows(cat, "yinyue"), "音乐")
 }
+
+test "full pinyin stays below literal title and alternate-name prefixes (#2125)" {
+    let cat = CatalogIndex { apps: [
+        py_app("微信", "wx-zh", ""),
+        py_app("微信读书", "wx-read", ""),
+        py_app("Weixin Helper", "wx-helper", ""),
+        py_app("Weixinify", "wx-ify", ""),
+        py_app("ChatBox", "chatbox", "Weixin Desktop"),
+        py_app("Relay", "relay", "Weixinify"),
+        py_app("无", "wu-zh", ""),
+        py_app("Wunder", "wunder", ""),
+    ] }
+
+    for q in ["weix", "weixin"] {
+        let rows = py_rows(cat, q)
+        let zh = py_pos(rows, "微信") ?? 99
+        let read_pos = py_pos(rows, "微信读书") ?? 99
+        assert zh < 99 && read_pos < 99
+        assert (py_pos(rows, "Weixin Helper") ?? 99) < zh
+        assert (py_pos(rows, "Weixinify") ?? 99) < zh
+        assert (py_pos(rows, "ChatBox") ?? 99) < zh
+        assert (py_pos(rows, "Relay") ?? 99) < zh
+        assert zh < read_pos
+    }
+
+    let r_wu = py_rows(cat, "wu")
+    assert py_has_title(r_wu, "无")
+    assert (py_pos(r_wu, "Wunder") ?? 99) < (py_pos(r_wu, "无") ?? 99)
+}

@@ -427,3 +427,42 @@ test "intermediate --root keeps deep child files and respects symlinks (#2121)" 
         }
     }
 }
+
+test "explicit --root keeps a literal trailing backslash on POSIX (#2146)" {
+    assert idx_normalize_roots_for(["/tmp/base/East\\"], false) == ["/tmp/base/East\\"]
+    assert idx_normalize_roots_for(["/tmp/base/East\\/"], false) == ["/tmp/base/East\\"]
+    assert idx_normalize_roots_for(["/tmp/base/East\\", "/tmp/base/East"], false) == ["/tmp/base/East\\", "/tmp/base/East"]
+    assert idx_normalize_roots_for(["/tmp/base", "/tmp/base/East\\"], false) == ["/tmp/base"]
+    assert idx_normalize_roots_for(["C:\\Users\\x\\East\\"], true) == ["C:\\Users\\x\\East"]
+    assert idx_normalize_roots_for(["C:\\"], true) == ["C:\\"]
+
+    if std.os.windows() { return () }
+    assert idx_trim_root("/tmp/base/East\\", "") == "/tmp/base/East\\"
+
+    provide { std.sys.Host } {
+        let base = idxt_fixture_root("root-trailing-bs-2146")
+        defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
+        let home = "$base/home"
+        let bs_root = "$base/East\\"
+        let sib_root = "$base/East"
+        let inside = "$bs_root/inside.txt"
+        let sibling = "$sib_root/sibling.txt"
+        idxt_write_files([inside.clone()])
+
+        let before_sib = index_files_soa(home, host_resolve_custom_roots([bs_root.clone()]), INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES)
+        assert idxt_has(before_sib, inside)
+
+        idxt_write_files([sibling.clone()])
+        let only_bs = index_files_soa(home, host_resolve_custom_roots([bs_root.clone()]), INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES)
+        assert idxt_has(only_bs, inside)
+        assert !idxt_has(only_bs, sibling)
+
+        let only_sib = index_files_soa(home, host_resolve_custom_roots([sib_root.clone()]), INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES)
+        assert idxt_has(only_sib, sibling)
+        assert !idxt_has(only_sib, inside)
+
+        let both = index_files_soa(home, host_resolve_custom_roots([base.clone()]), INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES)
+        assert idxt_has(both, inside)
+        assert idxt_has(both, sibling)
+    }
+}
