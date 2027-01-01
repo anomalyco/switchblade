@@ -198,11 +198,8 @@ priv fn ctl_active_tab_wire(tab: Option<ActiveBrowserTab>) -> CtlActiveTabWire {
 }
 
 priv fn ctl_find_quicklink(links: Vec<Quicklink>, kw: str) -> Option<Quicklink> {
-    let low = std.text.lower(std.text.trim(kw))
-    for l in links {
-        if l.keyword_lower == low { return .Some(l.clone()) }
-    }
-    .None
+    let idx = quicklink_find_folded_idx(links, std.text.trim(kw)) ?? return .None
+    .Some(links[idx].clone())
 }
 
 /// Resolve a snippet selector for removal: prefer a case-insensitive keyword match over a name
@@ -287,21 +284,22 @@ priv fn ctl_mutate_quicklinks(
                 )
                 .None => (json_str(req, "name"), json_str(req, "symbol"), json_str(req, "app"), json_str(req, "label"))
             }
+            let orig_kw = match prev { .Some(old) => old.keyword.clone(), .None => orig.clone() }
             let nm = if std.text.trim(nm_in).len() > 0 { nm_in } else { kw.clone() }
-            let (nx, err) = quicklinks_upsert(links, orig, QuicklinkInput { keyword: kw.clone(), name: nm.clone(), url: json_str(req, "url"), symbol: sym_in, app: app_in, label: lbl_in })
+            let (nx, err) = quicklinks_upsert(links, orig_kw, QuicklinkInput { keyword: kw.clone(), name: nm.clone(), url: json_str(req, "url"), symbol: sym_in, app: app_in, label: lbl_in })
             if err.len() > 0 { return CtlQuicklinkMutation { reply: ctl_err_json(err) } }
-            if prev is .Some { renamed = quicklink_rename_pair(orig, kw) }
+            if prev is .Some { renamed = quicklink_rename_pair(orig_kw, kw) }
             let rep = ctl_ok_saved_quicklink(nx, kw)
             (nx, kw, "", rep)
         }
         ControlOp.QuicklinksRemove => {
             let kw = json_trimmed(req, "keyword")
             if kw.len() == 0 { return CtlQuicklinkMutation { reply: ctl_err_json("keyword is required") } }
-            if ctl_find_quicklink(links, kw) is .None {
+            let .Some(found) = ctl_find_quicklink(links, kw) else {
                 return CtlQuicklinkMutation { reply: ctl_err_json("quicklink not found: $kw") }
             }
-            removed_kw = kw.clone()
-            (quicklinks_delete(links, kw), "", "", ctl_ok_json("{\"removed\":${jstr(kw)}}"))
+            removed_kw = found.keyword.clone()
+            (quicklinks_delete(links, found.keyword), "", "", ctl_ok_json("{\"removed\":${jstr(kw)}}"))
         }
         ControlOp.QuicklinksSaveTab => {
             let tab = host_read_active_browser_tab(host, mode) ?? return CtlQuicklinkMutation { reply: ctl_err_json("no active browser tab found") }

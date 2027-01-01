@@ -221,7 +221,11 @@ priv fn app_ime_cursor_for(st: LauncherState) -> ui.ImeCursor needs { TextMeasur
         let anchor = if ed.sel_all { 0 } else { ed.draft.len() }
         return ime_field_cursor(win_layout_input_rect(), SETTINGS_FIELD_PAD_X, ed.draft, ed.draft.len(), anchor, TYPE_LABEL)
     }
-    if st.mode is ViewMode.Quicklinks && st.overlay.ql_editor.editing && !ql_picker_open(st) {
+    if ql_picker_open(st) {
+        let p = st.overlay.ql_editor.picker
+        return ime_field_cursor(mode_header_search_rect(0.0), 0.0, p.query, p.cursor, p.anchor, TYPE_SEARCH)
+    }
+    if st.mode is ViewMode.Quicklinks && st.overlay.ql_editor.editing {
         let ed = st.overlay.ql_editor
         let r = ql_editor_field_rect(ed.active_field)
         return match ed.active_field {

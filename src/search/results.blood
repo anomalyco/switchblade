@@ -366,7 +366,9 @@ priv fn build_root_rows_borrowed(
         let port_only = parse_port_query(query) is .Some
         let colon_port = port_only || (parse_any_colon_port(query) is .Some)
         let emoji_sc = !port_only && is_emoji_shortcode_query(query)
-        let has_ql_kw = (colon_port || emoji_sc) && quicklink_find_idx(quicklinks, q_low) is .Some && !OverrideStore.is_hidden(overrides, "ql:$q_low")
+        let has_ql_kw = if colon_port || emoji_sc {
+            if quicklink_find_folded_idx(quicklinks, q_trim) is .Some(qi) { !OverrideStore.is_hidden(overrides, "ql:${quicklinks[qi].keyword_lower}") } else { false }
+        } else { false }
         if (colon_port || emoji_sc) && !has_alias && !has_ql_kw {
             let out: Vec<DisplayRow> = []
             if colon_port {
@@ -469,9 +471,11 @@ priv fn build_root_rows_borrowed(
                 catalog_hits = catalog_hits + 1
             }
         }
-        for ql in quicklinks {
+        let exact_ql_idx: Option<u64> = if single_term { quicklink_find_folded_idx(quicklinks, q_trim) } else { .None }
+        for i: u64 in 0..quicklinks.len() {
+            let ql = quicklinks[i]
             if res_has_u32(emitted_qls, ql.id.raw) { continue }
-            let is_exact_kw = single_term && q_low == ql.keyword_lower
+            let is_exact_kw = if exact_ql_idx is .Some(qi) { qi == i } else { false }
             let mr = if is_exact_kw {
                 MatchReceipt { class: MatchClass.Exact, lexical_cb: 2500, hl_mask64: 0 }
             } else {
