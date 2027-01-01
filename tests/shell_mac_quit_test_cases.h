@@ -5,21 +5,23 @@
 #include <sys/wait.h>
 
 extern char **environ;
+extern uint64_t ui_metal_test_submit_elapsed_us(uint64_t t0_ns, uint64_t t1_ns);
 
 @interface QuitSpyPanel : NSPanel
 @property (nonatomic, assign) int orderFrontCount;
 @property (nonatomic, assign) int makeKeyCount;
+@property (nonatomic, assign) BOOL fakeKey;
 @end
 
 @implementation QuitSpyPanel
-- (void)orderFrontRegardless {
-    self.orderFrontCount++;
-}
-- (void)makeKeyAndOrderFront:(id)sender {
-    (void)sender;
-    self.makeKeyCount++;
-}
+- (void)orderFrontRegardless { self.orderFrontCount++; }
+- (void)makeKeyAndOrderFront:(id)sender { (void)sender; self.makeKeyCount++; }
+- (BOOL)isKeyWindow { return self.fakeKey; }
 @end
+
+static uint64_t noop_live_event_cb(uint64_t h, const HostEvent *ev, uint64_t ctx) {
+    (void)h; (void)ev; (void)ctx; return 0u;
+}
 
 static void reset_quit_test_state(void) {
     resume_suspended_quit_events();
@@ -415,6 +417,80 @@ static void test_quit_lifecycle(void) {
     assert(any_live_inbox_pending());
     s->headless = true;
     assert(drain_quit_events(h) == 1u);
+
+    // 6b-2. quit_pending preserves strict FIFO order across partial drains, resize drops, and
+    //       subsequent pushes (no coalescing across a latched quit, no starvation).
+    pthread_mutex_lock(&s->mu);
+    for (uint32_t i = 0; i < INBOX_CAP - 2u; i++)
+        assert(inbox_push_locked(s, (HostEvent){ .kind = 7u, .a = 'a', .t_ns = i + 1u }));
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 3u, .a = 11, .b = 22, .t_ns = 500u }));
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 10u, .mods = 0u, .t_ns = 600u }));
+    assert(s->quit_pending);
+    // Post-quit EV_MOVE must not coalesce into the pre-quit trailing EV_MOVE while full.
+    assert(!inbox_push_locked(s, (HostEvent){ .kind = 3u, .a = 99, .b = 88, .t_ns = 601u }));
+    assert(!inbox_push_locked(s, (HostEvent){ .kind = 7u, .a = '!', .t_ns = 602u }));
+    HostEvent part[16];
+    assert(inbox_drain_locked(s, part, 16) == 16u);
+    assert(!s->quit_pending); // flushed into the ring tail on partial drain
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 7u, .a = '!', .t_ns = 700u }));
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 3u, .a = 77, .b = 66, .t_ns = 701u }));
+    pthread_mutex_unlock(&s->mu);
+    {
+        uint32_t pre_keys = 16u, pre_moves = 0u, quits = 0u, post_keys = 0u, post_moves = 0u;
+        for (uint64_t n; (n = blood_ui_poll(h, 0, part, 16)) > 0;) {
+            for (uint64_t i = 0; i < n; i++) {
+                if (part[i].kind == 10u) { assert(quits == 0u && part[i].t_ns == 600u); quits++; }
+                else if (quits == 0u && part[i].kind == 7u) { assert(part[i].a == 'a'); pre_keys++; }
+                else if (quits == 0u && part[i].kind == 3u) { assert(part[i].a == 11 && part[i].b == 22); pre_moves++; }
+                else if (quits == 1u && part[i].kind == 7u) { assert(part[i].a == '!'); post_keys++; }
+                else if (quits == 1u && part[i].kind == 3u) { assert(part[i].a == 77 && part[i].b == 66); post_moves++; }
+            }
+        }
+        assert(pre_keys == INBOX_CAP - 2u && pre_moves == 1u && quits == 1u && post_keys == 1u && post_moves == 1u);
+    }
+    // Dropping a queued EV_RESIZE frees a slot and immediately flushes quit_pending before new pushes.
+    pthread_mutex_lock(&s->mu);
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 2u, .a = 160, .b = 160, .t_ns = 1u }));
+    for (uint32_t i = 0; i < INBOX_CAP - 2u; i++)
+        assert(inbox_push_locked(s, (HostEvent){ .kind = 7u, .a = 'b', .t_ns = i + 2u }));
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 10u, .mods = UI_QUIT_APP, .t_ns = 800u }));
+    assert(s->quit_pending);
+    inbox_drop_resize_locked(s);
+    assert(!s->quit_pending);
+    // Ring is full again with EV_QUIT at tail; a partial live poll keeps EV_QUIT ahead of later pushes.
+    pthread_mutex_unlock(&s->mu);
+    assert(blood_ui_poll_live(h, 0, part, 16, noop_live_event_cb, 0u) == 16u);
+    assert(blood_ui_post_event(h, 7u, 0u, '?', 0) == 1u);
+    {
+        uint32_t pre = 16u, quits = 0u, post = 0u;
+        for (uint64_t n; (n = blood_ui_poll_live(h, 0, part, 16, noop_live_event_cb, 0u)) > 0;) {
+            for (uint64_t i = 0; i < n; i++) {
+                if (part[i].kind == 10u) { assert(part[i].mods == UI_QUIT_APP); quits++; }
+                else if (quits == 0u) { assert(part[i].a == 'b'); pre++; }
+                else { assert(part[i].a == '?'); post++; }
+            }
+        }
+        assert(pre == INBOX_CAP - 2u && quits == 1u && post == 1u);
+    }
+    // Live poll also flushes an un-materialized quit_pending when the ring starts full.
+    pthread_mutex_lock(&s->mu);
+    for (uint32_t i = 0; i < INBOX_CAP - 1u; i++)
+        assert(inbox_push_locked(s, (HostEvent){ .kind = 7u, .a = 'c', .t_ns = i + 1u }));
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 10u, .mods = UI_QUIT_APP, .t_ns = 900u }));
+    pthread_mutex_unlock(&s->mu);
+    {
+        HostEvent big[INBOX_CAP];
+        uint64_t n = blood_ui_poll_live(h, 0, big, INBOX_CAP, noop_live_event_cb, 0u);
+        assert(n == INBOX_CAP && big[INBOX_CAP - 1u].kind == 10u && big[INBOX_CAP - 1u].mods == UI_QUIT_APP);
+        assert(!s->quit_pending);
+    }
+    // Pushing onto an empty ring with quit_pending set flushes EV_QUIT ahead of the new event.
+    pthread_mutex_lock(&s->mu);
+    s->quit_pending = true; s->quit_pending_mods = UI_QUIT_APP; s->quit_pending_ns = 950u;
+    assert(inbox_push_locked(s, (HostEvent){ .kind = 7u, .a = 'x', .t_ns = 951u }));
+    assert(!s->quit_pending && inbox_drain_locked(s, part, 16) == 2u);
+    assert(part[0].kind == 10u && part[0].mods == UI_QUIT_APP && part[1].kind == 7u && part[1].a == 'x');
+    pthread_mutex_unlock(&s->mu);
     blood_ui_close(h);
 
     // 6c. Detached standard sibling lifecycle, windowWillClose:, activation release predicates,
@@ -518,6 +594,91 @@ static void test_quit_lifecycle(void) {
             assert(cn == 1u && cev[0].kind == 10u && cev[0].mods == 0u);
         }
 
+        // 6d. Nonactivating panel origin preservation across reasserts vs actual focus transitions.
+        assert(should_capture_panel_origin(false, false, false, false, false, 200, false, 200, true));
+        assert(!should_capture_panel_origin(true, false, false, false, false, 200, false, 200, true));
+        assert(!should_capture_panel_origin(true, false, false, true, false, 200, false, 0, false));
+        assert(!should_capture_panel_origin(true, false, false, true, false, 200, false, 300, true));
+        assert(!should_capture_panel_origin(true, true, false, false, false, 200, false, 300, true));
+        assert(!should_capture_panel_origin(true, false, true, false, false, 200, false, 300, true));
+        assert(!should_capture_panel_origin(true, false, false, false, false, 200, false, 999, false));
+        assert(should_capture_panel_origin(true, false, false, true, true, 200, false, 0, false));
+        assert(should_capture_panel_origin(true, false, false, false, false, 200, false, 300, true));
+        assert(should_capture_panel_origin(true, false, false, false, false, 0, true, 200, true));
+
+        uint64_t gen0 = atomic_load_explicit(&g_std_show_gen, memory_order_acquire);
+        [wdel windowDidBecomeKey:[NSNotification notificationWithName:NSWindowDidBecomeKeyNotification object:swin]];
+        uint64_t gen1 = atomic_load_explicit(&g_std_show_gen, memory_order_acquire);
+        assert(gen1 == gen0 + 1uLL);
+        pthread_mutex_lock(&ss->mu);
+        { HostEvent tmp[4]; (void)inbox_drain_locked(ss, tmp, 4); }
+        pthread_mutex_unlock(&ss->mu);
+
+        // Reassert while panel is key or changing_policy preserves shown_over_* and shown_std_gen.
+        atomic_store_explicit(&ps->visible, true, memory_order_release);
+        ps->shown_over_pid = 424242;
+        ps->shown_over_self_active = false;
+        ps->shown_std_gen = gen0;
+        ps->shown_origin_valid = true;
+        pwin.fakeKey = YES;
+        focus_nonactivating_panel(ps);
+        assert(ps->shown_over_pid == 424242 && !ps->shown_over_self_active && ps->shown_std_gen == gen0);
+        pwin.fakeKey = NO;
+        ps->changing_policy = true;
+        focus_nonactivating_panel(ps);
+        ps->changing_policy = false;
+        assert(ps->shown_over_pid == 424242 && !ps->shown_over_self_active && ps->shown_std_gen == gen0);
+        // Hide clears origin validity and std_gen; next show recaptures cleanly.
+        assert(blood_ui_set_visible(ph, 0) == 1u);
+        assert(ps->shown_over_pid == 0 && !ps->shown_over_self_active && ps->shown_std_gen == 0uLL && !ps->shown_origin_valid);
+        assert(blood_ui_set_visible(ph, 1) == 1u);
+        assert(ps->shown_origin_valid && ps->shown_std_gen == gen1);
+        pid_t captured_pid = ps->shown_over_pid;
+        bool captured_self = ps->shown_over_self_active;
+        (void)atomic_fetch_add_explicit(&g_std_show_gen, 1uLL, memory_order_acq_rel);
+        // Reassert over the same frontmost app preserves the older shown_std_gen.
+        assert(blood_ui_set_visible(ph, 1) == 1u);
+        assert(ps->shown_over_pid == captured_pid && ps->shown_over_self_active == captured_self && ps->shown_std_gen == gen1);
+        assert(blood_ui_hide_to_app(ph, 0) == 1u);
+        assert(ps->shown_over_pid == 0 && !ps->shown_over_self_active && ps->shown_std_gen == 0uLL && !ps->shown_origin_valid);
+        remove_global_mouse_mon(ps);
+        cancel_hide_trim(ps);
+
+        // 6e. Late IME commits/preedits after windowWillClose:, hide, or during discardMarkedText
+        //     are dropped while pre-close queued commits stay aligned 1:1 with UI_EV_COMMIT.
+        atomic_store_explicit(&ss->visible, true, memory_order_release);
+        UiImeCursor icur = { .w = 1.0f, .h = 16.0f, .sel_start = 1u, .sel_end = 1u, .active = 1u };
+        assert(blood_ui_set_ime_cursor(sh, &icur, 1) == 1u);
+        [smv insertText:@"日" replacementRange:NSMakeRange(NSNotFound, 0)];
+        [smv setMarkedText:@"にほ" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+        assert([smv hasMarkedText]);
+        [wdel windowWillClose:[NSNotification notificationWithName:NSWindowWillCloseNotification object:swin]];
+        assert(![smv hasMarkedText] && !atomic_load_explicit(&ss->visible, memory_order_acquire));
+        [smv insertText:@"本" replacementRange:NSMakeRange(0, 1)];
+        [smv setMarkedText:@"あ" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(0, 1)];
+        assert(![smv hasMarkedText] && ss->ime_cursor.sel_start == 1u);
+        {
+            HostEvent iev[8];
+            pthread_mutex_lock(&ss->mu);
+            uint64_t in_n = inbox_drain_locked(ss, iev, 8);
+            pthread_mutex_unlock(&ss->mu);
+            assert(in_n == 3u && iev[0].kind == UI_EV_COMMIT && iev[1].kind == UI_EV_PREEDIT && iev[2].kind == 10u);
+            uint8_t cbuf[16] = { 0 };
+            assert(blood_ui_ime_commit(sh, cbuf, sizeof(cbuf)) == 3u && memcmp(cbuf, "\xE6\x97\xA5", 3) == 0);
+            assert(blood_ui_ime_commit(sh, cbuf, sizeof(cbuf)) == 0u);
+        }
+        // Re-entrant commit while ime_discarding is set is also dropped; normal visible input resumes.
+        atomic_store_explicit(&ss->visible, true, memory_order_release);
+        pthread_mutex_lock(&ss->mu); ss->ime_discarding = true; pthread_mutex_unlock(&ss->mu);
+        [smv insertText:@"X" replacementRange:NSMakeRange(0, 1)];
+        pthread_mutex_lock(&ss->mu); ss->ime_discarding = false; pthread_mutex_unlock(&ss->mu);
+        assert(ss->inbox_head == ss->inbox_tail && ss->ime_commits.count == 0u);
+        [smv setMarkedText:@"か" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+        assert(blood_ui_set_visible(sh, 0) == 1u && ![smv hasMarkedText]);
+        [smv insertText:@"Y" replacementRange:NSMakeRange(NSNotFound, 0)];
+        assert(ss->ime_commits.count == 0u);
+        cancel_hide_trim(ss);
+
         smv.shellHandle = 0uLL;
         ss->metal_view = nil;
         ss->window = nil;
@@ -584,6 +745,16 @@ static void test_quit_lifecycle(void) {
         char png_path[256];
         snprintf(png_path, sizeof(png_path), "%s/frame.png", dir);
         assert(blood_ui_screenshot(ch, (const uint8_t *)png_path, strlen(png_path)) == 1u);
+        // 8b. Successful Metal submissions clamp to >= 1 us so 0 stays reserved for dropped frames.
+        assert(ui_metal_test_submit_elapsed_us(1000uLL, 1000uLL) == 1uLL &&
+               ui_metal_test_submit_elapsed_us(1000uLL, 1999uLL) == 1uLL &&
+               ui_metal_test_submit_elapsed_us(1000uLL, 500uLL) == 1uLL &&
+               ui_metal_test_submit_elapsed_us(1000uLL, 2000uLL) == 1uLL &&
+               ui_metal_test_submit_elapsed_us(1000uLL, 3999uLL) == 2uLL);
+        assert(ui_metal_render_frame(NULL, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+                                     NULL, 0, NULL, 0, NULL, 0, false, 0.0f, UI_METAL_OFFSCREEN) == 0uLL);
+        assert(blood_ui_present_frame(ch, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+                                      NULL, 0, NULL, 0, NULL, 0, UI_PRESENT_PREWARM, 0) >= 1uLL);
         blood_ui_close(ch);
 
         CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)png_path, (CFIndex)strlen(png_path), false);

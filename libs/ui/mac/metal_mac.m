@@ -439,6 +439,13 @@ static inline uint64_t now_ns(const UiMetal *m) {
     return (uint64_t)(((__uint128_t)t * (__uint128_t)numer) / (__uint128_t)denom);
 }
 
+// Converts a successful encode+submit span to microseconds, clamping to >= 1 so 0 remains
+// reserved exclusively for dropped or failed frames (matching d3d12_win.c).
+static inline uint64_t submit_elapsed_us(uint64_t t0_ns, uint64_t t1_ns) {
+    uint64_t us = t1_ns > t0_ns ? (t1_ns - t0_ns) / 1000uLL : 0uLL;
+    return us > 0uLL ? us : 1uLL;
+}
+
 static inline float srgb_to_lin(uint8_t c) {
     float s = (float)c / 255.0f;
     return s <= 0.04045f ? s / 12.92f : powf((s + 0.055f) / 1.055f, 2.4f);
@@ -1317,6 +1324,7 @@ uint64_t ui_metal_test_label_trunc_builds(UiMetal *m) { return m->label_trunc_bu
 uint64_t ui_metal_test_raster_grows(UiMetal *m) { return m->txb_raster_grows; }
 uint32_t ui_metal_test_icon_atlas_height(UiMetal *m) { return (m && m->icon_atlas_tex) ? (uint32_t)m->icon_atlas_tex.height : 0u; }
 dispatch_semaphore_t ui_metal_test_inflight(UiMetal *m) { return m ? m->inflight : nil; }
+uint64_t ui_metal_test_submit_elapsed_us(uint64_t t0_ns, uint64_t t1_ns) { return submit_elapsed_us(t0_ns, t1_ns); }
 bool ui_metal_test_cached_frame_probe(UiMetal *m, double *out_trunc_w) {
     if (!m || !out_trunc_w) return false;
     *out_trunc_w = 0.0;
@@ -4364,7 +4372,7 @@ uint64_t ui_metal_render_frame(
             pthread_mutex_unlock(&m->icon_mu);
             if (wake) wake(wake_ctx);
         }
-        return (t_sub1 - t_sub0) / 1000uLL;
+        return submit_elapsed_us(t_sub0, t_sub1);
     }
 }
 
