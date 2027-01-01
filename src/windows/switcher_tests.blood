@@ -52,3 +52,103 @@ test "quick second Cmd+Tab or Alt+Tab waits for the fresh scan instead of commit
         } }
     }
 }
+
+test "Cmd+Tab selects row 0 when the active app has no on-screen window (#1815)" {
+    let host = HostHandle { raw: 0 }
+    let with_active = "WINS_V1\nWIN\t10\t100\tcom.example.mail\tMail\t\tInbox\t5\t0\nWIN\t20\t200\tcom.example.web\tBrowser\t\tDocs\t1\t1\nWIN\t30\t300\tcom.example.notes\tNotes\t\tTodo\t1\t2\n"
+    let no_active = "WINS_V1\nWIN\t20\t200\tcom.example.web\tBrowser\t\tDocs\t1\t0\nWIN\t30\t300\tcom.example.notes\tNotes\t\tTodo\t1\t1\n"
+    let min_active = "WINS_V1\nWIN\t20\t200\tcom.example.web\tBrowser\t\tDocs\t1\t0\nWIN\t30\t300\tcom.example.notes\tNotes\t\tTodo\t1\t1\nWIN\t10\t100\tcom.example.mail\tMail\t\tInbox\t6\t2\n"
+
+    // Control: active app has an on-screen window at row 0, so one step moves to row 1.
+    provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.MacOS
+        st.overrides.cmd_tab_switcher = true
+        WindowsSimControl.set_windows_tsv(with_active)
+        app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+        assert st.live.windows.selected == 1
+        app_windows_on_ready(mut st, host, 1000)
+        app_cmd_tab_commit(mut st, host)
+        assert WindowsSimControl.ops() == ["focus:20:200"]
+    } }
+
+    // Active app has no listed window or only a minimized window: one step focuses row 0.
+    for payload in [no_active.clone(), min_active] {
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.MacOS
+            st.overrides.cmd_tab_switcher = true
+            WindowsSimControl.set_windows_tsv(payload)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+            assert st.live.windows.selected == 0
+            app_windows_on_ready(mut st, host, 1000)
+            assert st.live.windows.selected == 0
+            app_cmd_tab_commit(mut st, host)
+            assert WindowsSimControl.ops() == ["focus:20:200"]
+        } }
+    }
+
+    // Two forward steps and one backward step when the active app has no window on screen.
+    provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.MacOS
+        st.overrides.cmd_tab_switcher = true
+        WindowsSimControl.set_windows_tsv(no_active)
+        app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+        app_cmd_tab_step(mut st, mut vs, host, 1, false, 110)
+        app_windows_on_ready(mut st, host, 1000)
+        app_cmd_tab_commit(mut st, host)
+        assert WindowsSimControl.ops() == ["focus:30:300"]
+
+        app_cmd_tab_step(mut st, mut vs, host, -1, false, 200)
+        app_windows_on_ready(mut st, host, 1001)
+        app_cmd_tab_commit(mut st, host)
+        assert WindowsSimControl.ops() == ["focus:30:300", "focus:30:300"]
+    } }
+}
+
+test "Windows Quit forwards selected wid and scopes toast for shared ApplicationFrameHost" {
+    let host = HostHandle { raw: 0 }
+    let frame_exe = "C:\\Windows\\System32\\ApplicationFrameHost.exe"
+    let calc = "WIN\t51\t200\tCalculator\tCalculator\t${frame_exe}\tCalculator\t2\t0\n"
+    let settings = "WIN\t52\t200\tSettings\tSettings\t${frame_exe}\tSettings\t2\t1\n"
+    provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+        let st = test_launcher(ViewMode.Windows, false)
+        st.platform = Platform.Windows
+        st.visible = true
+        WindowsSimControl.set_windows_tsv("WINS_V1\n${calc}${settings}")
+        windows_refresh(mut st.live.windows, host, st.run_mode(), "", 1000)
+        app_windows_on_ready(mut st, host, 1001)
+        assert st.live.windows.items.len() == 2
+
+        // #1862: Quit passes Calculator's wid (51), not 0, so only its frame is asked to close.
+        app_exec_window_action(mut st, host, RowActionKind.WinQuitApp, 100)
+        assert WindowsSimControl.ops() == ["quit:51:200"]
+        assert st.overlay.toast == "Quitting Calculator…"
+
+        // If Calculator is still in the snapshot, report it is still open.
+        app_windows_on_ready(mut st, host, 1002)
+        assert st.overlay.toast == "Calculator is still open"
+
+        // Once Calculator closes while Settings stays minimized under the same host PID (200),
+        // confirm Calculator quit instead of matching Settings.
+        app_exec_window_action(mut st, host, RowActionKind.WinQuitApp, 200)
+        WindowsSimControl.set_windows_tsv("WINS_V1\n${settings}")
+        app_windows_on_ready(mut st, host, 1003)
+        assert st.live.windows.items.len() == 1 && st.live.windows.items[0].wid == 52
+        assert st.overlay.toast == "Quit Calculator"
+
+        // #1863: A declined Close on a Store app whose PID shifted to ApplicationFrameHost.exe
+        // after minimizing still reports the window is open.
+        let calc_open = "WIN\t51\t300\tMicrosoft.WindowsCalculator!App\tCalculator\tC:\\Apps\\CalculatorApp.exe\tCalculator\t1\t0\n"
+        WindowsSimControl.set_windows_tsv("WINS_V1\n${calc_open}")
+        app_windows_on_ready(mut st, host, 1004)
+        app_exec_window_action(mut st, host, RowActionKind.WinClose, 300)
+        WindowsSimControl.set_windows_tsv("WINS_V1\n${calc}")
+        app_windows_on_ready(mut st, host, 1005)
+        assert st.overlay.toast == "Window is still open"
+    } }
+}

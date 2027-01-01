@@ -284,3 +284,26 @@ test "pinyin rejects mid-syllable substrings, mid-ASCII-token initials, and does
     pinyin_score_term(wx.pinyin, "微", mut cb, mut hl, mut cls)
     assert cb == 0 && hl == 0 && cls is MatchClass.None
 }
+
+test "pinyin polyphone bigrams match Keychain Access and common app words (#1897)" {
+    let cat = CatalogIndex { apps: [
+        py_app("钥匙串访问", "keychain", ""),
+        py_app("鑰匙圈", "keychain_tw", ""),
+        py_app("番茄时钟", "pomodoro", ""),
+        py_app("地下城", "dungeon", ""),
+        py_app("长江证券", "cjsc", ""),
+        py_app("長江", "cj_tw", ""),
+        py_app("地图", "maps", ""),
+        py_app("音乐", "music", ""),
+    ] }
+    assert py_has_title(py_rows(cat, "yaoshi"), "钥匙串访问")
+    assert py_has_title(py_rows(cat, "yaoshichuan"), "钥匙串访问")
+    assert py_has_title(py_rows(cat, "ysc"), "钥匙串访问")
+    assert py_has_title(py_rows(cat, "yaoshi"), "鑰匙圈")
+    assert py_has_title(py_rows(cat, "fanqie"), "番茄时钟")
+    assert py_has_title(py_rows(cat, "dixiacheng"), "地下城")
+    assert py_has_title(py_rows(cat, "changjiang"), "长江证券")
+    assert py_has_title(py_rows(cat, "changjiang"), "長江")
+    assert py_has_title(py_rows(cat, "ditu"), "地图")
+    assert py_has_title(py_rows(cat, "yinyue"), "音乐")
+}

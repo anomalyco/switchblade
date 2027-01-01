@@ -133,7 +133,7 @@ test "expand_include_folder_on, resolve_include_folders, and effective_watch_roo
         "/home/demo",
         Platform.Linux,
     )
-    assert resolved == ["/mnt/work", "/mnt/work/Pictures", "/home/demo/Pictures"]
+    assert resolved == ["/mnt/work", "/mnt/work/sub", "/mnt/work/Pictures", "/home/demo/Pictures"]
 
     // POSIX backslash sibling is not treated as a child of /mnt/work.
     let bs = resolve_include_folders(["/mnt/work", "/mnt/work\\sub"], "/home/demo", Platform.Linux)
@@ -426,9 +426,9 @@ test "Windows non-system drive roots normalize, block system drives, and dedupli
     assert include_folder_parent("D:\\Projects", true) == .Some("D:\\")
     assert expand_include_folder_on("d:/", "C:\\Users\\demo", w) == .Some("D:\\")
     assert resolve_include_folders(["D:\\", "d:/", "D:\\Projects", "D:\\Pictures", "D:\\Recovery"], "C:\\Users\\demo", w)
-        == ["D:\\", "D:\\Pictures", "D:\\Recovery"]
+        == ["D:\\", "D:\\Projects", "D:\\Pictures", "D:\\Recovery"]
     assert effective_watch_roots("C:\\Users\\demo", [], ["D:\\", "D:\\Projects"], w)
-        == ["C:\\Users\\demo", "D:\\"]
+        == ["C:\\Users\\demo", "D:\\", "D:\\Projects"]
     assert effective_watch_roots_with_sys("E:\\Users\\demo", [], ["E:\\", "C:\\", "D:\\"], w, sys_e)
         == ["E:\\Users\\demo", "D:\\"]
     assert merge_uncovered_delta_roots("C:\\Users\\demo", ["C:\\Users\\demo", "D:\\"], ["D:\\Documents"], w)
@@ -594,5 +594,119 @@ test "live watcher deltas index new files deep inside included folders under hom
         assert inc_idx_count(idx, added_pics, plat) == 1
         assert !inc_idx_has(idx, too_deep, plat)
         assert idx.entries.len() == idx.len()
+    }
+}
+
+test "Linux effective_watch_roots keeps included folder behind a symlinked ancestor under home" {
+    let roots = effective_watch_roots("/home/demo", [], ["~/Dropbox/Work"], Platform.Linux)
+    assert roots.len() == 2
+    assert roots[0] == "/home/demo"
+    assert roots[1] == "/home/demo/Dropbox/Work"
+
+    let ext = effective_watch_roots("/home/demo", [], ["/mnt/work"], Platform.Linux)
+    assert ext.len() == 2
+    assert ext[0] == "/home/demo"
+    assert ext[1] == "/mnt/work"
+}
+
+test "nested parent and child included folders keep full depth from the child without duplicates" {
+    provide { std.sys.Host } {
+        let plat = Platform.detect()
+        let base = inc_test_root("parent_child_depth")
+        provide { std.os.Libc } { idxt_reset(base) }
+        defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
+        let home = "$base/home"
+        let child = "$home/work/team/svc"
+        let deep_dir = "$child/d1/d2/d3/d4/d5"
+        let deep_file = "$deep_dir/handler.blood"
+        let shallow_file = "$child/README.md"
+        let sibling_file = "$home/work/notes.md"
+        let beyond_file = "$child/d1/d2/d3/d4/d5/d6/d7/too_deep.blood"
+        let ignored_file = "$deep_dir/debug.log"
+        let skipped_file = "$child/node_modules/dep.js"
+        idxt_write_files([
+            deep_file.clone(),
+            shallow_file.clone(),
+            sibling_file.clone(),
+            beyond_file.clone(),
+            ignored_file.clone(),
+            skipped_file.clone(),
+        ])
+        let filter = FileIgnoreFilter { patterns: ["*.log"], platform: plat }
+        let orders: Vec<Vec<str>> = [
+            ["~/work/team/svc", "~/work"],
+            ["~/work", "~/work/team/svc"],
+        ]
+        for oi: u64 in 0..orders.len() {
+            let includes = orders[oi].clone()
+            let idx = index_files_soa_configured(home, [], INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, WinEnv {}, filter, includes)
+            assert inc_idx_count(idx, deep_file, plat) == 1
+            assert inc_idx_count(idx, shallow_file, plat) == 1
+            assert inc_idx_count(idx, sibling_file, plat) == 1
+            assert inc_idx_count(idx, child, plat) == 1
+            assert !inc_idx_has(idx, beyond_file, plat)
+            assert !inc_idx_has(idx, ignored_file, plat)
+            assert !inc_idx_has(idx, skipped_file, plat)
+            assert idx.entries.len() == idx.len()
+
+            let live_file = "$deep_dir/added_$oi.blood"
+            idxt_write_files([live_file.clone()])
+            let roots = effective_delta_roots(home, [], includes, plat, WinEnv {}, filter)
+            let (changed, full) = SearchIndex.apply_delta_tsv_filtered(mut idx, "U\t$live_file\n", home, roots, INDEX_MAX_DEPTH, filter)
+            assert changed && !full
+            assert inc_idx_count(idx, live_file, plat) == 1
+            assert idx.entries.len() == idx.len()
+        }
+    }
+}
+
+test "Windows paths under home share watcher forward-slash spelling (#1865)" {
+    let w = Platform.Windows
+    let home = "C:\\Users\\demo"
+    assert win_format_home_child(home, "C:\\Users\\demo\\OneDrive\\Documents") == "C:\\Users\\demo/OneDrive/Documents"
+    assert win_format_home_child(home, "c:\\users\\demo\\OneDrive\\Desktop\\") == "C:\\Users\\demo/OneDrive/Desktop"
+    assert win_format_home_child("C:\\Users\\demo\\", "C:\\Users\\demo\\Pictures") == "C:\\Users\\demo/Pictures"
+    assert win_format_home_child(home, "C:\\Users\\demo") == "C:\\Users\\demo"
+    assert win_format_home_child(home, "C:\\Users\\demo2\\Documents") == "C:\\Users\\demo2\\Documents"
+    assert win_format_home_child(home, "D:\\OneDrive\\Documents") == "D:\\OneDrive\\Documents"
+
+    assert expand_include_folder_on("C:\\Users\\demo\\Pictures", home, w) == .Some("C:\\Users\\demo/Pictures")
+    assert expand_include_folder_on("C:\\Users\\demo\\Projects\\app", home, w) == .Some("C:\\Users\\demo/Projects/app")
+    assert expand_include_folder_on("D:\\Work", home, w) == .Some("D:\\Work")
+    assert resolve_include_folders(["C:\\Users\\demo\\Pictures", "~/Pictures", "C:\\Users\\demo\\Projects\\app", "D:\\Work"], home, w)
+        == ["C:\\Users\\demo/Pictures", "C:\\Users\\demo/Projects/app", "D:\\Work"]
+    assert effective_watch_roots(home, [], ["C:\\Users\\demo\\Pictures", "C:\\Users\\demo\\Projects\\app", "D:\\Work"], w)
+        == ["C:\\Users\\demo", "C:\\Users\\demo/Pictures", "C:\\Users\\demo/Projects/app", "D:\\Work"]
+
+    // End-to-end: a OneDrive-backed Known Folder given with backslashes indexes under the same
+    // `<home>/OneDrive/Documents/report.txt` key the Windows watcher emits on save and delete.
+    provide { std.sys.Host } {
+        let root = inc_test_root("win_onedrive_spelling")
+        provide { std.os.Libc } { idxt_reset(root) }
+        defer { let _ = std.sys.Fs.remove_tree(root) ?? () }
+        let tmp_home = "$root/home"
+        let report = "$tmp_home/OneDrive/Documents/report.txt"
+        idxt_write_files([report.clone()])
+        let known_bs = "$tmp_home\\OneDrive\\Documents"
+        if !std.os.windows() {
+            idxt_write_files(["$known_bs/report.txt"])
+        }
+        let vars: Map<str, str> = Map.new()
+        vars.insert("USERPROFILE", tmp_home.clone())
+        vars.insert("SWITCHBLADE_KNOWN_DOCUMENTS", known_bs)
+        let env = WinEnv { vars }
+        let filter = FileIgnoreFilter { platform: w }
+        let idx = index_files_soa_configured(tmp_home, [], INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, env, filter, [])
+        assert inc_idx_count(idx, report, w) == 1
+        assert SearchIndex.find_path(idx, report) is .Some
+
+        let roots = effective_delta_roots(tmp_home, [], [], w, env, filter)
+        let (_, full_u) = SearchIndex.apply_delta_tsv_filtered(mut idx, "U\t$report\n", tmp_home, roots, INDEX_MAX_DEPTH, filter)
+        assert !full_u
+        assert inc_idx_count(idx, report, w) == 1
+
+        let (removed, full_d) = SearchIndex.apply_delta_tsv_filtered(mut idx, "D\t$report\n", tmp_home, roots, INDEX_MAX_DEPTH, filter)
+        assert removed && !full_d
+        assert inc_idx_count(idx, report, w) == 0
     }
 }

@@ -167,7 +167,7 @@ priv fn app_run_custom_hotkey(mut st: LauncherState, mut vs: LauncherViewState, 
                     .Some(view) => {
                         let already_open = st.visible && (
                             hotkey_root_scope_active(st, act)
-                            || (st.mode == view && !(view is ViewMode.Root) && !(act is SystemAction.SaveCurrentPage) && !(act is SystemAction.CreateSnippet && !snip_editor_open(st)) && !(act is SystemAction.EditAiModel && !(st.panel.settings.page is SettingsPage.AiModel { .. })) && !(act is SystemAction.OpenPasteDeck && !st.overlay.paste_deck.open))
+                            || (st.mode == view && !(view is ViewMode.Root) && !(act is SystemAction.SaveCurrentPage) && !(act is SystemAction.CreateSnippet && !snip_editor_open(st)) && !(act is SystemAction.EditAiModel && !(st.panel.settings.page is SettingsPage.AiModel { .. })) && !(act is SystemAction.OpenPasteDeck && !st.overlay.paste_deck.open) && !(act is SystemAction.OpenClipboard && st.overlay.paste_deck.open))
                         )
                         if cmd_requires_confirm(act) && !app_is_confirm_armed(st, act, now_ns) {
                             app_show_confirm_command(mut st, mut vs, host, act, key, hotkey_item_title(st.catalog.cmds, key), now_ns)

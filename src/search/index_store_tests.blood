@@ -43,12 +43,20 @@ priv fn ist_live_folders(idx: SearchIndex) -> u64 {
 priv fn ist_scan(idx: SearchIndex, needle: str, path: str) -> u64 {
     let memo = FolderMatch {}
     let hits: u64 = 0
+    let has_slash = std.text.contains(needle, "/")
     for i: u64 in 0..idx.entries.len() {
         let found = idx_path_lower_contains(idx, i, needle)
         if found != idx_path_lower_contains_memo(mut memo, idx, i, needle) { return 1000000 }
+        if found != idx_path_lower_contains_memo_opt(mut memo, idx, i, needle, true, has_slash) { return 1000000 }
         if found { hits = hits + idx_name(idx, i).len() + idx_ext(idx, i).len() + idx_dir_display(idx, i).len() }
+        if idx_path_eq(idx, i, path) && !idx_path_starts_with(idx, i, path) { return 1000000 }
     }
-    if idx_lookup(idx, path) is .Some { hits + 1 } else { hits }
+    let (cm, bm) = ascii_masks(needle)
+    let _ = cm ^ bm ^ ascii_char_mask(needle) ^ idx_path_hash(path, "") ^ idx_path_hash("/x/", "a")
+    let _ = idx_classify("main.blood", "blood", false)
+    let _ = idx_kind_label(EntryKind.Code, "blood")
+    let _ = is_excluded_dir("node_modules")
+    if SearchIndex.find_path(idx, path) is .Some { hits + 1 } else { hits }
 }
 
 test "compact slots rebuild every field of walked, Windows, Unicode, app, and hand-built entries" {
@@ -83,9 +91,10 @@ test "compact slots rebuild every field of walked, Windows, Unicode, app, and ha
         assert idx_name_len(idx, i) == entries[i].name.len()
         assert idx_path_len(idx, i) == entries[i].path.len()
         assert idx_ext(idx, i) == entries[i].ext
-        let row = idx_row_entry(idx, EntryId { raw: i.to_u32() })
-        assert row.name == entries[i].name && row.dir_display == entries[i].dir_display
-        assert idx_entry_kind_label(row) == idx_entry_kind_label(entries[i])
+        let uk = idx_usage_key(idx, i)
+        let row = row_from_slot_rc(idx, EntryId { raw: i.to_u32() }, move uk, false, RankReceipt {})
+        assert row.title == entries[i].name && row.subtitle == entries[i].dir_display
+        assert row.copy_text == entries[i].path && row.kind_label == idx_entry_kind_label(entries[i])
     }
     for i: u64 in 0..12 { assert idx.entries[i].form == IDX_FORM_SPLIT }
     assert idx.entries[12].form == IDX_FORM_WHOLE
@@ -208,6 +217,26 @@ test "split path matching equals substring search over the joined path" {
     }
     assert idx_path_lower_contains(idx, 0, "")
     assert ist_scan(idx, "aab/a", "/x/aab/bab") > 1
+
+    // Mismatched folder split offset landing mid-UTF-8 must return false without trapping.
+    let u_idx = SearchIndex.from_entries([ist_entry("ab", "/x", "", false, 1)])
+    // Slot 0 has prefix "/x/" (3 bytes) + name "ab" (2 bytes) = 5 bytes.
+    // "/aéx" has bytes: '/' (0), 'a' (1), 0xc3 (2), 0xa9 (3), 'x' (4) -> offset 3 is mid-'é'.
+    assert !idx_path_eq(u_idx, 0, "/aéx")
+    assert !idx_path_starts_with(u_idx, 0, "/aéx")
+    assert !idx_path_starts_with(u_idx, 0, "/aé")
+    assert idx_path_eq(u_idx, 0, "/x/ab")
+    assert idx_path_hash("/x/", "ab") == idx_path_hash("/x/ab", "")
+
+    // Multi-term folder memo matches idx_path_lower_contains when needle is absent from tail.
+    let mm = FolderMatchMulti {}
+    for i: u64 in 0..entries.len() {
+        let want_aab = srch_ref_find_sub(entries[i].path_lower, "aab", 0) is .Some
+        let want_straddle = srch_ref_find_sub(entries[i].path_lower, "b/b", 0) is .Some
+        assert idx_path_lower_contains_multi(mut mm, idx, i, 0, "aab", false) == want_aab
+        assert idx_path_lower_contains_multi(mut mm, idx, i, 1, "b/b", true) == want_straddle
+        assert idx_path_lower_contains_multi(mut mm, idx, i, 64, "aab", false) == want_aab
+    }
 }
 
 test "churn compacts dead names without changing live entries" {

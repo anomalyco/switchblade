@@ -70,6 +70,8 @@ pub const MENU_HTTP_READY: i32 = 414
 pub const MENU_FILES_DROPPED: i32 = 415
 /// Async Ask AI screen capture finished (`SWITCHBLADE_MENU_SCREEN_CAPTURE_READY`).
 pub const MENU_SCREEN_CAPTURE_READY: i32 = 416
+/// Async offline Apple Translation finished (`SWITCHBLADE_MENU_TRANSLATE_READY`).
+pub const MENU_TRANSLATE_READY: i32 = 417
 
 /// Flags bitmask for `DesktopHost.http_send` (`SWITCHBLADE_HTTP_*` in `mac/switchblade_abi.h`).
 pub const HTTP_NO_REDIRECT: u64 = 1
@@ -230,6 +232,12 @@ pub extern service DesktopHost {
     fn dict_lookup(query: [u8], mut buf: [u8]) -> u64 = "switchblade_mac_dict_lookup"
     fn dict_request(host: u64, query: [u8]) -> u64 = "switchblade_mac_dict_request"
     fn dict_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_dict_read"
+    /// True (1) when offline on-device Apple Translation is available (macOS 26+).
+    fn translate_available() -> u64 = "switchblade_mac_translate_available"
+    /// Start or cancel (seq == 0) an async offline on-device translation; posts MENU_TRANSLATE_READY.
+    fn translate_request(host: u64, seq: u64, src: [u8], dst: [u8], text: [u8]) -> u64 = "switchblade_mac_translate_request"
+    /// Consume the latest offline translation TR_V1 payload into buf; 0 when none is ready.
+    fn translate_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_translate_read"
 
     fn notify_ask(host: u64) -> u64 = "switchblade_mac_notify_ask"
     fn notify(host: u64, title: [u8], body: [u8]) -> u64 = "switchblade_mac_notify"
@@ -284,6 +292,7 @@ pub extern service DesktopHost {
     fn stdin_readline(mut buf: [u8]) -> u64 = "switchblade_mac_stdin_readline"
 
     fn audio_read(mut buf: [u8]) -> u64 = "switchblade_mac_audio_read"
+    fn audio_read_passive(mut buf: [u8]) -> u64 = "switchblade_mac_audio_read_passive"
     fn audio_set_default(device_id: u64, is_input: u64) -> u64 = "switchblade_mac_audio_set_default"
     fn audio_set_volume(pct: u64) -> u64 = "switchblade_mac_audio_set_volume"
     fn audio_set_mute(muted: u64) -> u64 = "switchblade_mac_audio_set_mute"

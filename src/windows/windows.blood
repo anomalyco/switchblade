@@ -71,7 +71,15 @@ pub struct WindowsState {
 pub enum PendingWindowAction {
     None,
     Close { wid: u64, pid: u64 },
-    Quit { pid: u64, app: str },
+    /// `frame_wid` is non-zero when quitting a minimized Windows Store frame sharing
+    /// `ApplicationFrameHost.exe`'s PID, so sibling minimized Store apps do not look like a refusal.
+    Quit { pid: u64, app: str, frame_wid: u64 },
+}
+
+/// True when `app_path` names Windows' shared `ApplicationFrameHost.exe` host process.
+priv fn windows_is_shared_app_frame(app_path: str) -> bool {
+    if app_path.len() == 0 { return false }
+    std.text.eq_ignore_ascii_case(path_basename(app_path, Platform.Windows), "ApplicationFrameHost.exe")
 }
 
 /// Resolve a pending Close/Quit request against a fresh window snapshot, returning the toast to show.
@@ -80,13 +88,14 @@ priv fn windows_pending_action_toast(pending: PendingWindowAction, items: Vec<Op
         PendingWindowAction.None => Option<str>.None
         PendingWindowAction.Close { wid, pid } => {
             let open = for it in items {
-                if it.wid == wid && it.pid == pid { break true }
+                if it.wid == wid && (it.pid == pid || (wid != 0 && windows_is_shared_app_frame(it.app_path))) { break true }
             } else { false }
             Option<str>.Some(if open { "Window is still open" } else { "Closed window" })
         }
-        PendingWindowAction.Quit { pid, app } => {
+        PendingWindowAction.Quit { pid, app, frame_wid } => {
             let open = for it in items {
-                if it.pid == pid { break true }
+                let matched = if frame_wid != 0 { it.wid == frame_wid } else { it.pid == pid }
+                if matched { break true }
             } else { false }
             Option<str>.Some(if open { "${app} is still open" } else { "Quit ${app}" })
         }
@@ -232,11 +241,33 @@ priv fn windows_filter(items: Vec<OpenWindow>, query: str, same_app_pid: u64) ->
 }
 
 /// Cyclic selection step used by Cmd+Tab (+1) and Cmd+Shift+Tab (-1).
+@budget(max_heap_allocs: 0)
 priv fn windows_step_index(cur: u64, count: u64, delta: i64) -> u64 {
     if count == 0 { return 0 }
     let n = count.to_i64()
     let rem = ((cur.to_i64() + delta) % n + n) % n
     rem.to_u64()
+}
+
+/// True when row 0 is a visible on-screen window of the active app.
+@budget(max_heap_allocs: 0)
+priv fn windows_first_is_active(items: Vec<OpenWindow>, filtered: Vec<u64>) -> bool {
+    if filtered.len() == 0 { return false }
+    let idx = filtered[0]
+    if idx >= items.len() { return false }
+    let top = items[idx]
+    top.frontmost_app && top.on_screen && !top.minimized && !top.hidden_app
+}
+
+/// Initial selection for a Cmd+Tab / Alt+Tab gesture (or a deferred `pending_step` once a fresh
+/// scan lands). When the active app has no on-screen window at row 0, row 0 is already the most
+/// recent window to switch to, so the first forward step selects row 0 instead of skipping it.
+@budget(max_heap_allocs: 0)
+priv fn windows_initial_step_index(items: Vec<OpenWindow>, filtered: Vec<u64>, delta: i64) -> u64 {
+    let count = filtered.len()
+    if count == 0 { return 0 }
+    let adj = if delta > 0 && !windows_first_is_active(items, filtered) { delta - 1 } else { delta }
+    windows_step_index(0, count, adj)
 }
 
 /// The frontmost external process PID in `items` (for Cmd+` same-app filtering), or 0 when no

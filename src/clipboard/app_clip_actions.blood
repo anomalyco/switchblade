@@ -90,6 +90,31 @@ priv fn app_copy_selected_clip_and_hide(mut st: LauncherState, host: HostHandle,
     app_copy_clip(mut st, host, ci, true, now_ns)
 }
 
+/// Run the configured Return Key action on the selected Clipboard History row.
+priv fn app_activate_selected_clip(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    match st.overrides.clip_enter_action {
+        ClipEnterAction.Paste => app_exec_clip_action(mut st, host, RowActionKind.PasteClip, now_ns)
+        ClipEnterAction.Copy => app_copy_selected_clip_and_hide(mut st, host, now_ns)
+    }
+}
+
+/// Copy a Root search clipboard row's text and hide a live panel on success, matching Clipboard History.
+priv fn app_copy_root_clip_and_hide(mut st: LauncherState, host: HostHandle, row_i: u64, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let rcopy = st.rows[row_i].copy_text.clone()
+    if rcopy.len() == 0 { return () }
+    if !host_write_clipboard(host, rcopy) {
+        app_set_toast(mut st, "Couldn’t copy to clipboard", now_ns)
+        return ()
+    }
+    host_haptic(host, HapticKind.Alignment)
+    if st.is_live() {
+        st.panel.reset_to_root_on_show = true
+        app_hide(mut st, host)
+    } else {
+        app_set_toast(mut st, "Copied clip", now_ns)
+    }
+}
+
 /// Save as Snippet: open the snippet editor over Clipboard, prefilled from text clip `ci`.
 priv fn app_clip_save_snippet(mut st: LauncherState, ci: u64, now_ns: u64) {
     let e = st.clipboard.items[ci].clone()

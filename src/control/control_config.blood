@@ -116,7 +116,7 @@ priv const CONFIG_SPECS: [ConfigSpec; 60] = [
     ConfigSpec { id: ConfigKey.AlmostMaximizeSize, key: "almost_maximize_size", kind: ConfigType.Enum, store: ConfigStoreKind.Overrides, platform: "", desc: "Almost Maximize width and height as a percentage of the visible display (60, 70, 80, or 90)." },
     ConfigSpec { id: ConfigKey.WindowCycling, key: "window_cycling", kind: ConfigType.Enum, store: ConfigStoreKind.Overrides, platform: "", desc: "Behavior when repeating a half-window command: sizes (1/2, 2/3, 1/3), displays, or none." },
     ConfigSpec { id: ConfigKey.ScreenSharePrivate, key: "screen_share_private", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "macos,windows", desc: "Hide the launcher panel from screen shares and recordings." },
-    ConfigSpec { id: ConfigKey.AutoUpdates, key: "auto_updates", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "", desc: "Download and install signed release updates automatically when idle." },
+    ConfigSpec { id: ConfigKey.AutoUpdates, key: "auto_updates", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "", desc: "Check for release updates in the background, and download and install signed updates automatically when idle." },
 
     ConfigSpec { id: ConfigKey.Appearance, key: "appearance", kind: ConfigType.Enum, store: ConfigStoreKind.Overrides, platform: "", desc: "Color theme for the launcher panel." },
     ConfigSpec { id: ConfigKey.Accent, key: "accent", kind: ConfigType.Enum, store: ConfigStoreKind.Overrides, platform: "", desc: "Accent color preset." },

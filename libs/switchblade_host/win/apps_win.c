@@ -2526,23 +2526,22 @@ uint64_t switchblade_mac_list_processes(uint64_t host, uint8_t *buf, uint64_t ca
         uint64_t mem_mb = 0;
         HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p->pid);
         if (!h) continue; // system/protected process: mac filters other-uid processes the same way
-        if (h) {
-            FILETIME ct, et, kt, ut;
-            if (GetProcessTimes(h, &ct, &et, &kt, &ut)) {
-                ULARGE_INTEGER k, u;
-                k.LowPart = kt.dwLowDateTime; k.HighPart = kt.dwHighDateTime;
-                u.LowPart = ut.dwLowDateTime; u.HighPart = ut.dwHighDateTime;
-                cpu100 = k.QuadPart + u.QuadPart;
-            }
-            CloseHandle(h);
+        FILETIME ct, et, kt, ut;
+        if (GetProcessTimes(h, &ct, &et, &kt, &ut)) {
+            ULARGE_INTEGER k, u;
+            k.LowPart = kt.dwLowDateTime; k.HighPart = kt.dwHighDateTime;
+            u.LowPart = ut.dwLowDateTime; u.HighPart = ut.dwHighDateTime;
+            cpu100 = k.QuadPart + u.QuadPart;
         }
-        HANDLE hm = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, p->pid);
-        if (hm) {
-            PROCESS_MEMORY_COUNTERS pmc;
-            memset(&pmc, 0, sizeof(pmc));
-            if (GetProcessMemoryInfo(hm, &pmc, sizeof(pmc))) mem_mb = (uint64_t)pmc.WorkingSetSize / (1024ull * 1024ull);
-            CloseHandle(hm);
+        // GetProcessMemoryInfo only needs PROCESS_QUERY_LIMITED_INFORMATION on Windows 10/11, so
+        // reusing `h` reports memory for elevated (administrator) processes too (#1867).
+        PROCESS_MEMORY_COUNTERS pmc;
+        memset(&pmc, 0, sizeof(pmc));
+        pmc.cb = (DWORD)sizeof(pmc);
+        if (GetProcessMemoryInfo(h, &pmc, (DWORD)sizeof(pmc))) {
+            mem_mb = (uint64_t)pmc.WorkingSetSize / (1024ull * 1024ull);
         }
+        CloseHandle(h);
         uint32_t cpu_x10 = sb_cpu_delta(p->pid, cpu100, wall100);
         sb_u8_u64(&b, (uint64_t)p->pid); sb_u8_ch(&b, '\t');
         sb_u8_u64(&b, (uint64_t)cpu_x10); sb_u8_ch(&b, '\t');

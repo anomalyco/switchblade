@@ -119,6 +119,7 @@ pub struct RootQueryContext {
     pub stock_quote: StockQuote = StockQuote {}
     pub dt_memo: DevToolMemo = DevToolMemo {}
     pub crypto_in_flight: bool = false
+    pub has_calc_history: bool = false
     pub context_sel: str = ""
     pub oc_sessions: Vec<OpenCodeSession> = []
     pub exts: Vec<ExtCmd> = []
@@ -169,7 +170,7 @@ priv fn res_build_empty_suggestions(
             seen.insert(uk.clone(), true)
             let post: i64 = 5000 - std.num.min(i, 5000).to_i64()
             let rk = pack_rank_key(3, post, 0, 0, 0)
-            res_insert_ranked(mut out, row_from_entry_rc(idx_row_entry(idx, EntryId { raw: i.to_u32() }), EntryId { raw: i.to_u32() }, move uk, false, RankReceipt { rank_key: rk, stratum: 3 }), ctx.limit)
+            res_insert_ranked(mut out, row_from_slot_rc(idx, EntryId { raw: i.to_u32() }, move uk, false, RankReceipt { rank_key: rk, stratum: 3 }), ctx.limit)
         }
         return out
     }
@@ -193,7 +194,7 @@ priv fn res_build_empty_suggestions(
     let has_sug_state = usage.stats.len() > 0 || overrides.pins.len() > 0
     if has_sug_state {
         for i: u64 in 0..cmds.len() {
-            if !overrides.opencode_enabled && cmd_is_opencode(cmds[i].action) { continue }
+            if res_cmd_omitted(cmds[i].action, overrides, ctx) { continue }
             if res_suggestion_receipt(out, usage, overrides, cmds[i].slug, ctx) is .Some(rc) {
                 res_insert_ranked(mut out, row_from_cmd_rc(cmds, CmdId { raw: i.to_u32() }, rc.stratum == 6, rc), ctx.limit)
             }
@@ -208,19 +209,8 @@ priv fn res_build_empty_suggestions(
         suggest_root_extensions(mut out, exts, usage, overrides, ctx)
         suggest_root_panes(mut out, panes, usage, overrides, ctx)
         suggest_root_settings(mut out, usage, overrides, ctx)
-        let has_scripts = scripts.len() > 0
-        let groups = usage.stat_keys.values_view()
-        for gi: u64 in 0..groups.len() {
-            let id0 = groups[gi][0]
-            let uk = usage.stats[id0].key
-            if overrides.files_in_search && std.text.starts_with(uk, "file:") && (!has_scripts || !res_scripts_has_path(scripts, uk[5..uk.len()])) {
-                res_add_file_suggestion(mut out, idx, overrides, uk, UsageStore.suggestion_group(usage, groups[gi], ctx.now_s), 0, ctx)
-            }
-        }
-        for uk in overrides.pins {
-            if overrides.files_in_search && std.text.starts_with(uk, "file:") && !usage.stat_keys.contains_str(uk) && (!has_scripts || !res_scripts_has_path(scripts, uk[5..uk.len()])) {
-                res_add_file_suggestion(mut out, idx, overrides, uk, 0, 0, ctx)
-            }
+        if overrides.files_in_search {
+            res_suggest_root_files(mut out, idx, scripts, usage, overrides, ctx)
         }
     }
     inject_empty_selection_transforms(mut out, ctx.context_sel, ctx.limit)
@@ -392,7 +382,7 @@ priv fn build_root_rows_borrowed(
         }
     }
 
-    let terms = split_query_terms(q_low)
+    let terms = std.text.split_whitespace(q_low)
     if terms.len() == 0 { return [] }
     let sum_len: u64 = 0
     for t in terms { sum_len = sum_len + t.len() }
@@ -465,7 +455,7 @@ priv fn build_root_rows_borrowed(
         }
         for i: u64 in 0..cmds.len() {
             let c = cmds[i]
-            if OverrideStore.is_hidden(overrides, c.slug) || (!overrides.opencode_enabled && cmd_is_opencode(c.action)) { continue }
+            if OverrideStore.is_hidden(overrides, c.slug) || res_cmd_omitted(c.action, overrides, ctx) { continue }
             let alias_tier = OverrideStore.alias_match_tier(overrides, c.slug, q_low)
             let mr = res_score_titled_keywords(c.title, c.title_lower, c.ws_mask, c.kws_lower, c.kws_ws, terms)
             if alias_tier > 0 || mr.lexical_cb >= min_lex {
@@ -543,7 +533,7 @@ priv fn build_root_rows_borrowed(
         }
         for i: u64 in 0..cmds.len() {
             let c = cmds[i]
-            if OverrideStore.is_hidden(overrides, c.slug) || (!overrides.opencode_enabled && cmd_is_opencode(c.action)) { continue }
+            if OverrideStore.is_hidden(overrides, c.slug) || res_cmd_omitted(c.action, overrides, ctx) { continue }
             let already = for r in typo_rows { if r.uri_key == c.slug { break true } } else { false }
             if already { continue }
             let tm = match_typo_osa1(c.title_lower, q_low)
@@ -568,7 +558,7 @@ priv fn build_root_rows_borrowed(
         if cold_file_state {
             for fh in fres.hits {
                 let slot = fh.id.raw.to_u64()
-                if has_scripts && res_scripts_has_path(scripts, idx_path(idx, slot)) { continue }
+                if has_scripts && res_scripts_has_slot(scripts, idx, slot) { continue }
                 let lpen = std.num.min(idx_name_len(idx, slot), 40).to_i64()
                 let lex = if fh.lexical_cb > 0 { fh.lexical_cb } else { 2000 }
                 let post = fh.prior_cb + lex - lpen
@@ -584,7 +574,7 @@ priv fn build_root_rows_borrowed(
                     hl_mask64: fh.hl_mask64,
                     class: fh.class,
                 }
-                res_insert_ranked(mut ranked, row_from_entry_rc(idx_row_entry(idx, fh.id), fh.id, move uk, is_pin, rc), limit)
+                res_insert_ranked(mut ranked, row_from_slot_rc(idx, fh.id, move uk, is_pin, rc), limit)
             }
         } else {
             res_rank_file_hits(mut ranked, idx, fres, terms, in_files, file_cap, scripts, has_scripts, usage, overrides, q_low, ctx)
@@ -710,7 +700,7 @@ priv fn build_actions_for_row(
         DisplayRowKind.Extension => build_ext_row_actions(row.ext_arg_mode())
         DisplayRowKind.PluginInline => []
         DisplayRowKind.Pane => if row.setting_row is .Some { build_switchblade_setting_actions() } else { build_pane_actions() }
-        DisplayRowKind.Clipboard => build_root_clip_actions()
+        DisplayRowKind.Clipboard => build_root_clip_actions(overrides.clip_enter_action)
         DisplayRowKind.Transform => build_transform_actions(row_transform_pastes(row))
         DisplayRowKind.OpenCodeSession => build_oc_session_row_actions(row.oc_status)
         DisplayRowKind.CalendarCreate => build_calendar_create_root_actions()
@@ -752,6 +742,10 @@ priv fn build_actions_for_row(
 @budget(max_heap_allocs: 0)
 priv fn row_takes_hotkey(row: DisplayRow) -> bool {
     ((row.kind is DisplayRowKind.App && (row.app_lifecycle is .None)) || (row.kind is DisplayRowKind.Command && row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row)) || row.kind is DisplayRowKind.Snippet || row.kind is DisplayRowKind.Script || row.kind is DisplayRowKind.Extension || row.kind is DisplayRowKind.Quicklink) && row.uri_key.len() > 0
+}
+
+priv fn row_primary_label_for(row: DisplayRow, clip_enter: ClipEnterAction) -> str {
+    if row.kind is DisplayRowKind.Clipboard && clip_enter is ClipEnterAction.Copy { "Copy" } else { row_primary_label(row) }
 }
 
 priv fn row_primary_label(row: DisplayRow) -> str {
