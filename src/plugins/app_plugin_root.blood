@@ -2,22 +2,32 @@
 /// and Root widget strip refreshes (`[[widgets]]`).
 namespace switchblade
 
+priv fn plugin_read_clipboard_html(st: LauncherState, host: HostHandle) -> str needs { Clipboard } {
+    if !st.is_live() {
+        for c in st.clipboard.items { if !(c.kind is ClipKind.Image) { break c.html.clone() } } else { "" }
+    } else {
+        host_clipboard_read_rich(host, ClipRichFormat.Html)
+    }
+}
+
 priv fn plugin_root_make_turn(
     st: LauncherState,
     host: HostHandle,
     grants: plugin.Grants,
     now_ns: u64,
 ) -> plugin.host.TurnInput needs { Clipboard, std.sys.Clock } {
-    let clip_text: str = if grants.clipboard is .ReadWrite {
-        app_read_clipboard_context(st, host)
+    let (clip_text, clip_html): (str, str) = if grants.clipboard is .ReadWrite {
+        let text = app_read_clipboard_context(st, host)
+        let html = if text.len() > 0 { plugin_read_clipboard_html(st, host) } else { "" }
+        (text, html)
     } else {
-        ""
+        ("", "")
     }
     plugin.host.TurnInput {
         now_ms: now_epoch_ms(),
         mono_ms: now_ns / 1_000_000,
         clipboard_text: clip_text,
-        clipboard_html: "",
+        clipboard_html: clip_html,
     }
 }
 

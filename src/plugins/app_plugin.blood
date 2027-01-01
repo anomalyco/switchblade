@@ -18,19 +18,7 @@ priv fn plugin_abi_theme(st: LauncherState) -> plugin.Theme {
 }
 
 priv fn plugin_make_turn(st: LauncherState, host: HostHandle, now_ns: u64) -> plugin.host.TurnInput needs { Clipboard, std.sys.Clock } {
-    let now_ms: i64 = now_epoch_ms()
-    let mono_ms: u64 = now_ns / 1_000_000
-    let clip_text: str = if st.live.plugin.grants.clipboard is .ReadWrite {
-        app_read_clipboard_context(st, host)
-    } else {
-        ""
-    }
-    plugin.host.TurnInput {
-        now_ms,
-        mono_ms,
-        clipboard_text: clip_text,
-        clipboard_html: "",
-    }
+    plugin_root_make_turn(st, host, st.live.plugin.grants, now_ns)
 }
 
 
@@ -478,7 +466,9 @@ priv fn app_plugin_refresh_view(mut st: LauncherState, host: HostHandle, now_ns:
                 return ()
             }
             let was_detail = st.live.plugin.view is .Detail(_)
+            let prev_grid_cols: u64 = match st.live.plugin.view { .Grid(gv) => plugin_grid_cols(gv.columns), _ => 0 }
             st.live.plugin.view = move next_view
+            let next_grid_cols: u64 = match st.live.plugin.view { .Grid(gv) => plugin_grid_cols(gv.columns), _ => 0 }
             let explicit_sel = plugin_explicit_selected(st.live.plugin)
             plugin_rebuild_flat(mut st.live.plugin, st.query)
             plugin_sync_detail(mut st.live.plugin, was_detail)
@@ -498,7 +488,7 @@ priv fn app_plugin_refresh_view(mut st: LauncherState, host: HostHandle, now_ns:
                 } else if st.selected >= cnt {
                     st.selected = cnt - 1
                 }
-                st.scroll_y = if matched_explicit || st.selected != prev_sel {
+                st.scroll_y = if matched_explicit || st.selected != prev_sel || prev_grid_cols != next_grid_cols {
                     plugin_reveal_scroll(st.live.plugin, st.scroll_y, st.selected)
                 } else {
                     plugin_list_viewport(st.live.plugin).clamp(st.scroll_y)
