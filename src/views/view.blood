@@ -142,7 +142,6 @@ priv fn view_emit_root_footer(
     glass_label: str,
     clip_enter: ClipEnterAction,
     opts: FrameOptions,
-    hotkey_hint: str,
     toast: str,
     full_clip: ui.Rect,
 ) needs { TextMeasure } {
@@ -203,10 +202,7 @@ priv fn view_emit_root_footer(
         rx
     }
 
-    let label = if opts.knobs_open { "" } else {
-        let base = root_footer_label(query, opts, rows.len())
-        root_footer_left_text(base, if vs.actions_open || vs.pop_p > 0.01 || vs.card_open || (strip_idx is .Some) || is_ask { "" } else { hotkey_hint }, hints_l - 16.0 - (left_x + 20.0))
-    }
+    let label = if opts.knobs_open { "" } else { root_footer_label(query, opts, rows.len()) }
     view_emit_footer_left(
         mut vs,
         FooterLeft { symbol: "switchblade.mark", phase: feedback, label, symbol_pt: 18.0, mark_only: !opts.knobs_open, x: left_x },
@@ -548,8 +544,7 @@ priv fn view_emit_root_body(
         let prev_hint = vs.hint_alpha
         vs.fade = prev_fade * footer_alpha
         vs.hint_alpha = prev_hint * footer_alpha
-        let hk_hint = if selected < rows.len() { root_footer_hotkey_hint(st, query, opts, vs.linux_keys, rows[selected]) } else { "" }
-        view_emit_root_footer(mut vs, st.overlay.feedback.phase, rows, widgets, strip_sel, query, selected, tab_target, st.panel.glass_slots.preset_name(glass.preset), st.overrides.clip_enter_action, opts, hk_hint, toast, full_clip)
+        view_emit_root_footer(mut vs, st.overlay.feedback.phase, rows, widgets, strip_sel, query, selected, tab_target, st.panel.glass_slots.preset_name(glass.preset), st.overrides.clip_enter_action, opts, toast, full_clip)
         vs.fade = prev_fade
         vs.hint_alpha = prev_hint
     }

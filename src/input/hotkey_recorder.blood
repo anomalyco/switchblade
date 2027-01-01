@@ -276,13 +276,6 @@ priv fn quicklink_prompt_for_key(st: LauncherState, key: str) -> QuicklinkPrompt
     .None
 }
 
-priv fn quicklink_prompt_for_row(st: LauncherState, row: DisplayRow) -> QuicklinkPrompt {
-    if row.uri_key.starts_with("ql:") && quicklink_find_idx(st.catalog.quicklinks, row.uri_key[3..row.uri_key.len()]) is .Some(i) {
-        return quicklink_prompt_of(st.catalog.quicklinks[i])
-    }
-    quicklink_prompt_flags(row.quicklink_takes_arg || tpl_has_query(row.url), tpl_has_args(row.url))
-}
-
 @budget(max_heap_allocs: 0)
 priv fn quicklink_prompt_short(p: QuicklinkPrompt) -> str {
     match p {
@@ -326,76 +319,6 @@ priv fn hotkey_target_hint(st: LauncherState, key: str) -> str {
         }
     }
     ""
-}
-
-/// Quiet Root footer hint pointing from a selected app or prompting Quicklink (`{query}` or
-/// `{argument}`) to Actions → Set Hotkey. Kept off empty Root, non-Root scopes, and staged pills
-/// so the resting footer stays mark-only.
-priv fn root_footer_hotkey_hint(st: LauncherState, query: str, opts: FrameOptions, linux_keys: bool, row: DisplayRow) -> str {
-    if query.len() == 0 || !(opts.scope is SearchScope.Root) || opts.active_ql_name.len() > 0 || (st.input.active_arg is .Some) { return "" }
-    if !row_takes_hotkey(row) { return "" }
-    let has_hk = OverrideStore.get_hotkey(st.overrides, row.uri_key) is .Some
-    if row.kind is DisplayRowKind.App {
-        if has_hk { return "" }
-        let effect = if !st.platform.is_macos() { "launch app" }
-            else if app_hotkey_toggles_visibility(st, row.uri_key) { "launch, focus, or hide" }
-            else { "launch or focus" }
-        return "${hotkey_actions_route(st.platform, linux_keys)} · $effect"
-    }
-    if row.kind is DisplayRowKind.Quicklink {
-        let prompt = quicklink_prompt_for_row(st, row)
-        if prompt is QuicklinkPrompt.None { return "" }
-        if has_hk {
-            return match prompt {
-                QuicklinkPrompt.Query => "Hotkey prompts for a query"
-                QuicklinkPrompt.Fields => "Hotkey prompts for fields"
-                QuicklinkPrompt.QueryAndFields => "Hotkey prompts for a query and fields"
-                QuicklinkPrompt.None => ""
-            }
-        }
-        return "${hotkey_actions_route(st.platform, linux_keys)} · ${quicklink_prompt_short(prompt)}"
-    }
-    ""
-}
-
-/// Move `ConfigureHotkey` into the first visible page of an app or Quicklink Actions menu
-/// (`ACT_POP_MAX_VISIBLE` rows) so users see Set/Change Hotkey without scrolling past file or
-/// management actions. Carries any leading divider onto the item left behind and keeps
-/// `Delete Hotkey` in its destructive tail group.
-priv fn act_promote_hotkey(mut out: Vec<RowAction>, target: u64) {
-    let from = for i: u64 in 0..out.len() {
-        if out[i].kind is RowActionKind.ConfigureHotkey { break i }
-    } else { return () }
-    if from <= target || target >= out.len() { return () }
-    let moved = out[from].clone()
-    let had_div = moved.divider_before
-    let _ = (try out.remove(from)).ok()
-    if had_div && from < out.len() { out[from].divider_before = true }
-    moved.divider_before = false
-    let _ = (try out.insert(target, move moved)).ok()
-}
-
-/// Keep `Set Hotkey` / `Change Hotkey` in a consistent, above-the-fold slot for Root app and
-/// Quicklink rows: right after `Open` (or `Run as Administrator`) across all app states, and
-/// right before `Delete Quicklink` for Quicklinks.
-priv fn act_promote_root_hotkey(mut out: Vec<RowAction>, row: DisplayRow) {
-    if row.kind is DisplayRowKind.App && row.app_lifecycle is .None {
-        let after_open: u64 = if out.len() > 1 && out[1].kind is RowActionKind.RunAsAdmin { 2 } else { 1 }
-        act_promote_hotkey(mut out, after_open)
-    } else if row.kind is DisplayRowKind.Quicklink {
-        let slot = for i: u64 in 0..out.len() {
-            if out[i].kind is RowActionKind.DeleteQuicklink { break i }
-        } else { out.len() }
-        act_promote_hotkey(mut out, slot)
-    }
-}
-
-/// Root footer left text: preserves `root_footer_label` and appends a quiet hotkey discovery hint
-/// for a selected app or prompting Quicklink when the Actions popover is settled closed and it fits.
-priv fn root_footer_left_text(base: str, hint: str, max_w: f32) -> str needs { TextMeasure } {
-    if base.len() == 0 || hint.len() == 0 || max_w <= 0.0 { return base.clone() }
-    let full = "$base · $hint"
-    if view_text_w(full, TYPE_UI, 1) <= max_w { full } else { base.clone() }
 }
 
 /// The recorder a `--headless-card` proof name opens on `Switch Window`, with made-up state:

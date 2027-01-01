@@ -126,14 +126,13 @@ test "contextual Cmd+K actions match each unified row kind" {
 
     let r_app = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "safari", SearchScope.Root, ctx)
     let app_acts = build_actions_for_row(r_app[0], idx, usage, ov, "safari", 1000, Platform.MacOS)
-    assert app_acts.len() == 14 && app_acts[11].kind is RowActionKind.SetAlias
-    assert app_acts[1].kind is RowActionKind.ConfigureHotkey && !app_acts[1].divider_before
-    assert app_acts[2].kind is RowActionKind.HideApp && app_acts[2].divider_before && app_acts[4].kind is RowActionKind.QuitApp && app_acts[5].kind is RowActionKind.ForceQuitApp
-    assert app_acts[6].kind is RowActionKind.QuickLook && app_acts[6].divider_before
+    assert app_acts.len() == 14 && app_acts[10].kind is RowActionKind.SetAlias
+    assert app_acts[1].kind is RowActionKind.HideApp && app_acts[3].kind is RowActionKind.QuitApp && app_acts[4].kind is RowActionKind.ForceQuitApp
+    assert app_acts[11].kind is RowActionKind.ConfigureHotkey
     let r_notes = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "notes", SearchScope.Root, ctx)
     let notes_acts = build_actions_for_row(r_notes[0], idx, usage, ov, "notes", 1000, Platform.MacOS)
-    assert notes_acts.len() == 9 && notes_acts[7].kind is RowActionKind.SetAlias
-    assert notes_acts[1].kind is RowActionKind.ConfigureHotkey && !notes_acts[1].divider_before
+    assert notes_acts.len() == 9 && notes_acts[6].kind is RowActionKind.SetAlias
+    assert notes_acts[7].kind is RowActionKind.ConfigureHotkey
 
     let r_file = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "launcher.blood", SearchScope.Root, ctx)
     let file_acts = build_actions_for_row(r_file[0], idx, usage, ov, "launcher.blood", 1000, Platform.MacOS)

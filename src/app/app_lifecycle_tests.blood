@@ -459,10 +459,9 @@ test "Linux omits Hide from inline lifecycle rows and app action menus" {
 
     let app_row = row_from_app(cat.apps[0], 0, true, RankReceipt {})
     let lin_acts = build_actions_for_row(app_row, idx, usage, ov, "safari", 1000, Platform.Linux)
-    assert lin_acts[1].kind is RowActionKind.ConfigureHotkey && !lin_acts[1].divider_before
-    assert lin_acts[2].kind is RowActionKind.RestartApp && lin_acts[2].divider_before
-    assert lin_acts[3].kind is RowActionKind.QuitApp && !lin_acts[3].divider_before
-    assert lin_acts[4].kind is RowActionKind.ForceQuitApp && !lin_acts[4].divider_before
+    assert lin_acts[1].kind is RowActionKind.RestartApp && lin_acts[1].divider_before
+    assert lin_acts[2].kind is RowActionKind.QuitApp && !lin_acts[2].divider_before
+    assert lin_acts[3].kind is RowActionKind.ForceQuitApp && !lin_acts[3].divider_before
     for a in lin_acts { assert !(a.kind is RowActionKind.HideApp) }
 
     let lin_quit = build_app_lifecycle_row_actions(AppLifecycleVerb.Quit, false)
@@ -476,8 +475,7 @@ test "Linux omits Hide from inline lifecycle rows and app action menus" {
     for a in lin_restart { assert !(a.kind is RowActionKind.HideApp) }
 
     let win_acts = build_actions_for_row(app_row, idx, usage, ov, "safari", 1000, Platform.Windows)
-    assert win_acts[1].kind is RowActionKind.ConfigureHotkey && !win_acts[1].divider_before
-    assert win_acts[2].kind is RowActionKind.HideApp && win_acts[2].divider_before
+    assert win_acts[1].kind is RowActionKind.HideApp && win_acts[1].divider_before
 }
 
 test "Quit Frontmost App dispatches graceful quit and guards self, protected shells, and missing targets" {

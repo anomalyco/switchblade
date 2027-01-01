@@ -91,12 +91,6 @@ priv fn push_list_bindings(mut out: Vec<RowAction>, st: LauncherState, b: ItemBi
     }
     if b.alias.len() > 0 { out.push(RowAction { divider_before: !has_hotkey, ..act_delete_alias() }) }
     act_mark_group(mut out, start)
-    if st.mode is ViewMode.Quicklinks && (has_hotkey || can_add_hotkey) {
-        let slot = for i: u64 in 0..out.len() {
-            if out[i].kind is RowActionKind.EditQuicklink { break i + 1 }
-        } else { out.len() }
-        act_promote_hotkey(mut out, slot)
-    }
 }
 
 priv fn app_exec_list_binding_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, act: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
