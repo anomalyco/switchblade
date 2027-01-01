@@ -339,9 +339,9 @@ priv fn ui_emit_sections(lv: ListViewport, scroll_y: f32, mut els: Vec<UiElement
 priv fn ui_emit_hotkey_recorder(rec: HotkeyRecorderState, redact: bool, pop_r: ui.Rect, vs: LauncherViewState, mut els: Vec<UiElement>) {
     let lbl = if redact && rec.key.starts_with("snip:") { REDACTED_CLIP } else { rec.title.clone() }
     let sub = if rec.note.len() > 0 { rec.note.clone() }
-        else if rec.hint.len() > 0 { rec.hint.clone() }
-        else if rec.chord().len() == 0 { "Press a shortcut" }
-        else { "" }
+        else if rec.chord().len() == 0 {
+            if rec.hint.len() > 0 { "Press a shortcut · ${rec.hint}" } else { "Press a shortcut" }
+        } else { rec.hint.clone() }
     els.push(UiElement { ref_id: "popover:hotkey", role: UiRole.Popover, label: lbl, subtitle: sub, value: rec.chord(), rect: pop_r, layer: 1 })
     for h in vs.footer_hits {
         if h.label != "Cancel" && !(h.label == rec.confirm_label() && rec.pending is .Some) && !(h.label == rec.remove_label() && rec.can_remove()) { continue }

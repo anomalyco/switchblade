@@ -426,8 +426,8 @@ priv fn render_settings_view(
         view_text(mut vs, settings_match_count_rect(), full_clip, if cnt == 1 { "1 match" } else { "$cnt matches" }, size: TYPE_MICRO, align: 2, ink: Ink.Faint)
     }
     if cnt == 0 {
-        if !s.filtering && s.tab == SettingsSection.Hotkeys {
-            view_emit_empty_state(mut vs, EmptyState { symbol: "keyboard", headline: "No custom hotkeys", message: "Uses X11 or GlobalShortcuts; otherwise bind switchblade --toggle.", hint_label: "Add from an item", hint_keys: "⌘K" }, full_clip)
+        if s.tab == SettingsSection.Hotkeys {
+            view_emit_hotkeys_empty_state(mut vs, s, full_clip)
         } else {
             view_emit_empty_state(mut vs, EmptyState { symbol: "gearshape", headline: "No matching settings", message: "Try another word, like Clipboard or Accent" }, full_clip)
         }

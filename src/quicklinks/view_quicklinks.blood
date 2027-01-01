@@ -130,17 +130,18 @@ priv fn view_emit_ql_detail(mut vs: LauncherViewState, link: Quicklink, choice: 
         vm_emit_clip_meta_row(mut vs, row_y, "Label", view_fit_text(link.label, val_w, TYPE_MICRO, 0), full_clip)
         row_y = row_y + 20.0
     }
+    let prompt = quicklink_prompt_of(link)
     let hk_val = if hotkey_label.len() > 0 {
-        let shown = shortcut_text(platform, hotkey_label)
-        if takes_q { "$shown · prompts for query" } else { shown }
+        let short = quicklink_prompt_short(prompt)
+        if short.len() > 0 { "$hotkey_label · $short" } else { hotkey_label.clone() }
     } else {
         hotkey_actions_route(platform, vs.linux_keys)
     }
     vm_emit_clip_meta_row(mut vs, row_y, "Hotkey", view_fit_text(hk_val, val_w, TYPE_MICRO, 0), full_clip)
-    if takes_q && hotkey_label.len() == 0 {
+    let prompt_note = quicklink_prompt_note(prompt)
+    if prompt_note.len() > 0 && hotkey_label.len() == 0 {
         let note_r = ui.Rect { x: SPLIT_DETAIL_X, y: row_y + 20.0, w: SPLIT_DETAIL_W, h: 17.0 }
-        let note = "A hotkey opens Switchblade and prompts for a query."
-        view_ink_text(mut vs, note_r, full_clip, view_fit_text(note, note_r.w, TYPE_MICRO, 0), TYPE_MICRO, 0, 2, Ink.Faint, State.Rest)
+        view_ink_text(mut vs, note_r, full_clip, view_fit_text(prompt_note, note_r.w, TYPE_MICRO, 0), TYPE_MICRO, 0, 2, Ink.Faint, State.Rest)
     }
 }
 
@@ -283,7 +284,7 @@ priv fn render_quicklinks_view(mut vs: LauncherViewState, st: LauncherState, scr
             if selected < cnt {
                 let link = links[indices[selected]]
                 let hk_lbl = match OverrideStore.get_hotkey(st.overrides, quicklink_key(link)) {
-                    .Some(hk) => app_custom_hotkey_display_label(st, hk)
+                    .Some(hk) => app_custom_hotkey_text(st, hk)
                     .None => ""
                 }
                 view_emit_ql_detail(mut vs, link, ql_saved_app(st, link.app), hk_lbl, st.platform, full_clip)

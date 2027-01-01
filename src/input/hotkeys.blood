@@ -427,20 +427,34 @@ priv fn app_assigned_custom_trigger(st: LauncherState, hk: UserHotkey) -> str {
     ""
 }
 
-/// Displayed chord label for custom hotkey `hk`, preferring the compositor-assigned trigger when
-/// it differs from the requested chord (or cannot be parsed as a portable chord).
-priv fn app_custom_hotkey_display_label(st: LauncherState, hk: UserHotkey) -> str {
+/// Compositor-assigned trigger for `hk` when it differs from the requested chord (or cannot be
+/// parsed as a portable chord), else `""`.
+priv fn app_differing_custom_trigger(st: LauncherState, hk: UserHotkey) -> str {
     let trig = app_assigned_custom_trigger(st, hk)
     if trig.len() > 0 {
         if parse_summon_hotkey(trig, st.platform) is .Some(parsed) && !(parsed is SummonHotkey.Auto) {
             let (kc, mods) = summon_hotkey_chord(parsed)
             if hotkey_chords_match(st.platform, kc, mods, hk.mac_keycode, hk.mods) {
-                return app_hotkey_label(st, hk.label)
+                return ""
             }
         }
         return trig
     }
-    app_hotkey_label(st, hk.label)
+    ""
+}
+
+/// Displayed chord label for custom hotkey `hk`, preferring the compositor-assigned trigger when
+/// it differs from the requested chord (or cannot be parsed as a portable chord).
+priv fn app_custom_hotkey_display_label(st: LauncherState, hk: UserHotkey) -> str {
+    let trig = app_differing_custom_trigger(st, hk)
+    if trig.len() > 0 { trig } else { app_hotkey_label(st, hk.label) }
+}
+
+/// Plain-text display label for custom hotkey `hk`: keeps a differing compositor-assigned trigger
+/// (such as a Wayland portal description) verbatim, applying `shortcut_text` only to canonical chords.
+priv fn app_custom_hotkey_text(st: LauncherState, hk: UserHotkey) -> str {
+    let trig = app_differing_custom_trigger(st, hk)
+    if trig.len() > 0 { trig } else { shortcut_text(st.platform, app_hotkey_label(st, hk.label)) }
 }
 
 /// Effective chord for conflict checks, substituting a parseable compositor-assigned trigger.
