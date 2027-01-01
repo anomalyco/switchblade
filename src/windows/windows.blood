@@ -60,6 +60,9 @@ pub struct WindowsState {
     pub pending_step: Option<i64> = .None
     /// Deferred commit if Cmd was already released before the first enumeration finished.
     pub commit_on_ready: bool = false
+    /// Completed switcher gesture steps released while the same enumeration was still in flight,
+    /// replayed in MRU order before `pending_step`.
+    pub committed_steps: Vec<i64> = []
     /// True while a live `host_windows_request` is in flight awaiting `MENU_WINDOWS_READY`.
     pub refresh_pending: bool = false
     /// Pending live macOS/Windows Close/Quit request awaiting confirmation from the next `WINS_V1` snapshot.
@@ -270,6 +273,42 @@ priv fn windows_initial_step_index(items: Vec<OpenWindow>, filtered: Vec<u64>, d
     if count == 0 { return 0 }
     let adj = if delta > 0 && !windows_first_is_active(items, filtered) { delta - 1 } else { delta }
     windows_step_index(0, count, adj)
+}
+
+/// Reset all held Cmd+Tab / Alt+Tab gesture state, including deferred steps and commits.
+priv fn windows_clear_hold(mut w: WindowsState) {
+    w.cmd_tab_hold = false
+    w.pending_step = .None
+    w.commit_on_ready = false
+    w.committed_steps = []
+}
+
+/// Resolve `delta` after replaying any earlier `committed` switcher gestures that completed while
+/// the same enumeration was in flight. Each completed gesture promotes its chosen row to the front
+/// of the MRU order and makes row 0 active for the next gesture.
+priv fn windows_replay_steps(items: Vec<OpenWindow>, filtered: Vec<u64>, committed: Vec<i64>, delta: i64) -> u64 {
+    let count = filtered.len()
+    if count == 0 { return 0 }
+    if committed.len() == 0 { return windows_initial_step_index(items, filtered, delta) }
+    let order: Vec<u64> = Vec.with_capacity(count)
+    for i: u64 in 0..count { order.push(i) }
+    let first_active = windows_first_is_active(items, filtered)
+    for step in committed {
+        let adj = if step > 0 && !first_active { step - 1 } else { step }
+        let pick = windows_step_index(0, count, adj)
+        if pick > 0 {
+            let chosen = order[pick]
+            let j = pick
+            while j > 0 {
+                order[j] = order[j - 1]
+                j = j - 1
+            }
+            order[0] = chosen
+        }
+        first_active = true
+    }
+    let adj = if delta > 0 && !first_active { delta - 1 } else { delta }
+    order[windows_step_index(0, count, adj)]
 }
 
 /// The frontmost external process PID in `items` (for Cmd+` same-app filtering), or 0 when no

@@ -135,6 +135,27 @@ priv fn win_edge_bounds(displays: Vec<WinDisplay>, idx: u64, cur: ui.Rect, cmd: 
     ui.Rect { x: x_lo, y: vis.y, w: ui.nonneg_f32(x_hi - x_lo), h: vis.h }
 }
 
+/// Center `cur` on `displays[idx]` without resizing. When `cur` is wider or taller than that
+/// display and spans contiguous offset displays, clamps the cross axis into their shared visible
+/// band so the centered frame stays on the spanned displays instead of shrinking at the seam.
+@budget(max_heap_allocs: 0)
+priv fn win_center_rect(displays: Vec<WinDisplay>, idx: u64, cur: ui.Rect) -> ui.Rect {
+    let vis = displays[idx].visible
+    let x = (vis.x + (vis.w - cur.w) * 0.5).round()
+    let y = (vis.y + (vis.h - cur.h) * 0.5).round()
+    if displays.len() > 1 {
+        if cur.w > vis.w {
+            let yb = win_edge_bounds(displays, idx, cur, WinCommand.MoveToTopEdge)
+            y = std.num.clamp(y, yb.y, std.num.max(yb.y, yb.bottom() - cur.h)).round()
+        }
+        if cur.h > vis.h {
+            let xb = win_edge_bounds(displays, idx, cur, WinCommand.MoveToLeftEdge)
+            x = std.num.clamp(x, xb.x, std.num.max(xb.x, xb.right() - cur.w)).round()
+        }
+    }
+    ui.Rect { x, y, w: cur.w, h: cur.h }
+}
+
 /// Visible bounds for a move-without-resize or Restore of `r` anchored on `displays[idx]`.
 /// Starts at that display's visible rect and expands each axis independently across contiguous
 /// displays (touching or overlapping in `frame`) whose visible rect overlaps `r` on the other axis,
