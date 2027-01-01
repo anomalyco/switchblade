@@ -122,7 +122,8 @@ priv fn devtools_preview_meta(row: DisplayRow) -> (str, str) {
     (lead, char_lbl)
 }
 
-/// Emit the top metadata row: quiet lead label, faint tabular count, and right-aligned kind label.
+/// Emit the top metadata row: quiet lead label, faint tabular count, and right-aligned kind label
+/// (hidden while `show_cmd_num` displays the top-right `⌘1`–`⌘9` badge, matching Root rows).
 priv fn devtools_emit_meta(
     mut vs: LauncherViewState,
     inner: ui.Rect,
@@ -130,17 +131,23 @@ priv fn devtools_emit_meta(
     clip: ui.Rect,
     row: DisplayRow,
     state: State,
+    show_cmd_num: bool,
     ov: u8,
 ) needs { TextMeasure } {
-    let kind_w = if row.kind_label.len() > 0 { view_text_w(row.kind_label, TYPE_CHIP, 0) } else { 0.0 }
-    let kind_box_w = if kind_w > 0.0 { std.num.min(kind_w + 4.0, inner.w) } else { 0.0 }
-    if kind_box_w > 0.0 {
-        let kr = ui.Rect.new(inner.right() - kind_box_w, meta_y, kind_box_w, DEVTOOLS_META_H)
-        let ktxt = view_fit_text(row.kind_label, kind_box_w - 2.0, TYPE_CHIP, 0)
-        view_text(mut vs, kr, clip, ktxt, size: TYPE_CHIP, align: 2 | ov, ink: Ink.Faint, state: state)
+    let left_max_w = if show_cmd_num {
+        let badge_l = PANEL_W - SPINE_X - mini_keycaps_w_for("⌘9", vs.linux_keys)
+        std.num.max(std.num.min(inner.right(), badge_l - INSET_OUTER) - inner.x, 0.0)
+    } else {
+        let kind_w = if row.kind_label.len() > 0 { view_text_w(row.kind_label, TYPE_CHIP, 0) } else { 0.0 }
+        let kind_box_w = if kind_w > 0.0 { std.num.min(kind_w + 4.0, inner.w) } else { 0.0 }
+        if kind_box_w > 0.0 {
+            let kr = ui.Rect.new(inner.right() - kind_box_w, meta_y, kind_box_w, DEVTOOLS_META_H)
+            let ktxt = view_fit_text(row.kind_label, kind_box_w - 2.0, TYPE_CHIP, 0)
+            view_text(mut vs, kr, clip, ktxt, size: TYPE_CHIP, align: 2 | ov, ink: Ink.Faint, state: state)
+        }
+        let meta_gap = if kind_box_w > 0.0 { INSET_OUTER } else { 0.0 }
+        std.num.max(inner.w - kind_box_w - meta_gap, 0.0)
     }
-    let meta_gap = if kind_box_w > 0.0 { INSET_OUTER } else { 0.0 }
-    let left_max_w = std.num.max(inner.w - kind_box_w - meta_gap, 0.0)
     if left_max_w <= 8.0 { return () }
     let (lead_raw, stats) = devtools_preview_meta(row)
     let lead = devtools_sanitize_line(lead_raw)
@@ -207,6 +214,7 @@ priv fn view_emit_devtools_preview(
     row: DisplayRow,
     y: f32,
     selected: bool,
+    show_cmd_num: bool,
     ov: u8,
     clip: ui.Rect,
 ) needs { TextMeasure } {
@@ -216,7 +224,7 @@ priv fn view_emit_devtools_preview(
     let (line1, line2, mono_pt) = devtools_mono_lines(row.title, room)
     let two_lines = line2.len() > 0
     let meta_y = y + if two_lines { DEVTOOLS_META_Y_TWO } else { DEVTOOLS_META_Y_ONE }
-    devtools_emit_meta(mut vs, inner, meta_y, clip, row, state, ov)
+    devtools_emit_meta(mut vs, inner, meta_y, clip, row, state, show_cmd_num, ov)
     if two_lines {
         let r1 = ui.Rect.new(inner.x, y + DEVTOOLS_MONO_Y_TWO, inner.w, DEVTOOLS_MONO_H_TWO)
         let r2 = r1.offset(0.0, DEVTOOLS_MONO_H_TWO)

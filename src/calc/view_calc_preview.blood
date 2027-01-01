@@ -45,7 +45,7 @@ priv fn calc_preview_text(
     view_ink_text(mut vs, r, clip, text, size, weight, 1 | ov, ink, state)
 }
 
-priv fn view_emit_calc_preview(mut vs: LauncherViewState, row: DisplayRow, y: f32, selected: bool, ov: u8, clip: ui.Rect) needs { TextMeasure } {
+priv fn view_emit_calc_preview(mut vs: LauncherViewState, row: DisplayRow, y: f32, selected: bool, show_cmd_num: bool, ov: u8, clip: ui.Rect) needs { TextMeasure } {
     if row.dt_card is .Some(card) {
         view_emit_datetime_preview(mut vs, card, y, selected, ov, clip)
         return ()
@@ -67,7 +67,7 @@ priv fn view_emit_calc_preview(mut vs: LauncherViewState, row: DisplayRow, y: f3
         return ()
     }
     if row_is_devtools_preview(row) {
-        view_emit_devtools_preview(mut vs, row, y, selected, ov, clip)
+        view_emit_devtools_preview(mut vs, row, y, selected, show_cmd_num, ov, clip)
         return ()
     }
     let state = if selected { State.Selected } else { State.Rest }

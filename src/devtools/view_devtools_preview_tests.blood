@@ -1,7 +1,7 @@
 /// Regression coverage for Root's 76 pt stacked full-width monospace DevTools answer card.
 namespace switchblade
 
-priv fn dtp_row(kind_label: str, title: str, subtitle: str, copy_text: str) -> DisplayRow {
+priv fn devp_row(kind_label: str, title: str, subtitle: str, copy_text: str) -> DisplayRow {
     DisplayRow {
         kind: DisplayRowKind.Convert,
         title: title.clone(),
@@ -11,7 +11,7 @@ priv fn dtp_row(kind_label: str, title: str, subtitle: str, copy_text: str) -> D
     }
 }
 
-priv fn dtp_assert_runs_inside(vs: LauncherViewState, pill: ui.Rect) needs { TextMeasure } {
+priv fn devp_assert_runs_inside(vs: LauncherViewState, pill: ui.Rect) needs { TextMeasure } {
     let txt = bytes_into_str(vs.text)
     for r in vs.buffers.runs {
         if r.byte_len == 0 { continue }
@@ -77,7 +77,7 @@ test "long b64 expands to a 76 pt full-width mono card with exact metadata, hit-
                 } else {
                     assert false
                 }
-                dtp_assert_runs_inside(vs, preview)
+                devp_assert_runs_inside(vs, preview)
             }
         }
     }
@@ -105,21 +105,21 @@ test "short b64, uuid, transforms, cron and empty rows stay 40 pt while calc/con
 
     let exact40 = std.text.repeat("a", 40)
     let over40 = std.text.repeat("a", 41)
-    assert !row_is_devtools_preview(dtp_row("Base64", exact40, "Base64 encoded", exact40))
-    assert row_is_devtools_preview(dtp_row("Base64", over40, "Base64 encoded", over40))
-    assert !row_is_devtools_preview(dtp_row("UUID", over40, "UUID v4", over40))
-    assert !row_is_devtools_preview(dtp_row("Cron", "Every hour at :00, :07, :14, :21, :28, :35, :42, :49, :56", "", "Every hour at :00, :07, :14, :21, :28, :35, :42, :49, :56"))
-    assert !row_is_devtools_preview(dtp_row("Base64", "", "Base64 encoded", ""))
-    assert !row_is_devtools_preview(dtp_row("Base64", over40, "Base64 encoded", ""))
-    assert !row_is_devtools_preview(dtp_row("Base64", "…", "Base64 encoded", "…"))
-    assert !row_is_devtools_preview(dtp_row("Base64", "hi\n", "Base64 decoded", "hi\n"))
+    assert !row_is_devtools_preview(devp_row("Base64", exact40, "Base64 encoded", exact40))
+    assert row_is_devtools_preview(devp_row("Base64", over40, "Base64 encoded", over40))
+    assert !row_is_devtools_preview(devp_row("UUID", over40, "UUID v4", over40))
+    assert !row_is_devtools_preview(devp_row("Cron", "Every hour at :00, :07, :14, :21, :28, :35, :42, :49, :56", "", "Every hour at :00, :07, :14, :21, :28, :35, :42, :49, :56"))
+    assert !row_is_devtools_preview(devp_row("Base64", "", "Base64 encoded", ""))
+    assert !row_is_devtools_preview(devp_row("Base64", over40, "Base64 encoded", ""))
+    assert !row_is_devtools_preview(devp_row("Base64", "…", "Base64 encoded", "…"))
+    assert !row_is_devtools_preview(devp_row("Base64", "hi\n", "Base64 decoded", "hi\n"))
     let long_tr = DisplayRow { kind: DisplayRowKind.Transform, title: over40.clone(), subtitle: "", kind_label: "UPPERCASE", copy_text: over40.clone(), answer_from: over40.clone() }
     assert !row_is_devtools_preview(long_tr)
 
     for lbl in ["Convert", "Currency", "Crypto"] {
         let st = test_launcher(ViewMode.Root, true)
         st.query = "100"
-        let r = dtp_row(lbl, over40, "", over40)
+        let r = devp_row(lbl, over40, "", over40)
         assert !row_is_devtools_preview(r)
         st.rows = [r]
         assert root_viewport(st).row_height(0) == CALC_PREVIEW_H
@@ -139,11 +139,11 @@ test "hash, long url, multiline unb64, and 200+ char outputs fit inside the 76 p
     let huge = std.text.repeat("QUJDREVGR0hJSktMTU5PUA", 12)
     let multi = "first decoded line\nsecond decoded line"
     let cases: Vec<(DisplayRow, str, bool)> = [
-        (dtp_row("SHA-256", sha, "SHA-256 digest", sha), "64 chars", false),
-        (dtp_row("URL", url_enc, "URL percent-encoded", url_enc), "70 chars", false),
-        (dtp_row("Base64", multi, "Base64 decoded", multi), "38 chars", true),
-        (dtp_row("Base64", huge, "Base64 encoded", huge), "264 chars · from 198 bytes", true),
-        (dtp_row("JWT", "JWT · ${std.text.repeat("user_", 10)}", "Expires in 3h · ${std.text.repeat("payload_", 30)}", "{}"), "", false),
+        (devp_row("SHA-256", sha, "SHA-256 digest", sha), "64 chars", false),
+        (devp_row("URL", url_enc, "URL percent-encoded", url_enc), "70 chars", false),
+        (devp_row("Base64", multi, "Base64 decoded", multi), "38 chars", true),
+        (devp_row("Base64", huge, "Base64 encoded", huge), "264 chars · from 198 bytes", true),
+        (devp_row("JWT", "JWT · ${std.text.repeat("user_", 10)}", "Expires in 3h · ${std.text.repeat("payload_", 30)}", "{}"), "", false),
     ]
     provide { TextMeasure.Proportional } {
         for (row, want_stat, expect_two) in cases {
@@ -155,7 +155,7 @@ test "hash, long url, multiline unb64, and 200+ char outputs fit inside the 76 p
             render_launcher(mut vs, st, FrameOptions { mode: ViewMode.Root, headless: true }, MOTION_NOW_S, MOTION_T0_NS)
             let snap = build_ui_snapshot(st, vs)
             assert snap.audit_warnings.len() == 0
-            dtp_assert_runs_inside(vs, preview)
+            devp_assert_runs_inside(vs, preview)
             if want_stat.len() > 0 {
                 assert vt_find_run(vs, want_stat) is .Some
             }
@@ -182,4 +182,41 @@ test "hash, long url, multiline unb64, and 200+ char outputs fit inside the 76 p
     assert devtools_b64_source_bytes("YQ==") == Option<u64>.Some(1)
     assert devtools_b64_source_bytes("YWJj") == Option<u64>.Some(3)
     assert devtools_b64_source_bytes("abc") is .None
+}
+
+test "holding Cmd hides the devtools kind_label and keeps metadata clear of the ⌘1 keycap" {
+    let preview = ui.Rect.new(ROW_PILL_X, LIST_TOP + SECTION_HEADER_H, ROW_PILL_W, DEVTOOLS_PREVIEW_H)
+    let b64 = "aHR0cHM6Ly9vcGVuY29kZS5haS9kb2NzL3N3aXRjaGJsYWRl"
+    let long_jwt = devp_row("JWT", "JWT · ${std.text.repeat("user_", 10)}", "Expires in 3h · ${std.text.repeat("payload_", 30)}", "{}")
+    let cases: Vec<DisplayRow> = [
+        devp_row("Base64", b64, "Base64 encoded", b64),
+        long_jwt,
+    ]
+    provide { TextMeasure.Proportional } {
+        for row in cases {
+            let st = test_launcher(ViewMode.Root, true)
+            st.query = "b64"
+            st.rows = [row.clone()]
+            let vs = LauncherViewState.new()
+            render_launcher(mut vs, st, FrameOptions { mode: ViewMode.Root, headless: true, cmd_held: true }, MOTION_NOW_S, MOTION_T0_NS)
+            let snap = build_ui_snapshot(st, vs)
+            assert snap.audit_warnings.len() == 0
+            assert vt_find_run(vs, row.kind_label) is .None
+            let badge_l = PANEL_W - SPINE_X - mini_keycaps_w_for("⌘1", vs.linux_keys)
+            let badge_bottom = preview.y + PAD_INNER + 18.0
+            let seen_cap = false
+            for r in vs.buffers.runs {
+                if r.byte_len == 0 { continue }
+                let rr = vt_rect(r.rect)
+                if rr.bottom() <= preview.y || rr.y >= badge_bottom { continue }
+                if rr.x >= badge_l - 0.01 {
+                    seen_cap = true
+                } else {
+                    assert rr.right() <= badge_l - INSET_OUTER + 0.01
+                }
+            }
+            assert seen_cap
+            devp_assert_runs_inside(vs, preview)
+        }
+    }
 }

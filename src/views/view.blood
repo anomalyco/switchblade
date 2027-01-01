@@ -280,7 +280,7 @@ priv fn view_emit_root_row(
     view_emit_row_frame(mut vs, glass, ry, list_clip, row: row_idx, selected: is_sel, actions_open: actions_open, pill: false, h: row_h)
     let show_cmd_num = cmd_held && row_idx < 9 && !actions_open && !vs.card_open
     if row_h > ROOT_ROW_H {
-        view_emit_calc_preview(mut vs, row, ry, is_sel, ov, list_clip)
+        view_emit_calc_preview(mut vs, row, ry, is_sel, show_cmd_num, ov, list_clip)
         if show_cmd_num {
             let _ = view_emit_mini_keycaps(mut vs, PANEL_W - SPINE_X, ry + PAD_INNER, "⌘${row_idx + 1}", list_clip, layer, is_sel)
         }
