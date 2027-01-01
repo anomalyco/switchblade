@@ -1,7 +1,8 @@
 /// One-off inline `weather <place>` forecasts in Root search (#2221).
 /// Strictly isolated from `st.weather`, `http.wx`, `weather.tsv`, `weather-cache.tsv`, and IP geolocation:
-/// uses its own `HttpOwner.WeatherInline` slot, debounces typing, caches in memory only, and rejects
-/// unrelated launcher text, URLs/paths, and secrets before touching the network.
+/// resolves places using built-in cities and Open-Meteo geocoding only (never Nominatim), uses its own
+/// `HttpOwner.WeatherInline` slot, debounces typing, caches in memory only, and rejects unrelated
+/// launcher text, URLs/paths, and secrets before touching the network.
 namespace switchblade
 
 /// Debounce delay before issuing a live one-off `weather <place>` HTTP lookup.
@@ -244,10 +245,12 @@ priv fn weather_inline_known_place(place: str) -> Option<(WxPlace, Vec<str>)> {
     .None
 }
 
-/// Pick the best candidate from an Open-Meteo `count=6` response plus alternate homonym labels.
-/// When `place` includes a `, region` qualifier, prefers a candidate matching that region/country/state.
 priv fn wx_inline_no_alts() -> Vec<str> { [] }
 
+/// Pick the best candidate from an Open-Meteo `count=6` response plus alternate homonym labels.
+/// When `place` includes a `, region` qualifier, requires a matching region/country/state and fails
+/// closed (`NotFound`) otherwise. Short (1–2 char) qualifiers require an exact/code match so US state
+/// abbreviations such as `MI` never prefix-match `Missouri`.
 priv fn wx_inline_pick_geo(raw: str, place: str) -> (WxGeoResult, Vec<str>) {
     let root = json_parse(raw) ?? return (WxGeoResult.NetError, wx_inline_no_alts())
     if !(root is std.json.Value.Object { .. }) { return (WxGeoResult.NetError, wx_inline_no_alts()) }
@@ -260,14 +263,14 @@ priv fn wx_inline_pick_geo(raw: str, place: str) -> (WxGeoResult, Vec<str>) {
         for i in 0..items.len() {
             if wx_region_matches(items[i], q_region, true) { pick_idx = i; matched_region = true; break () }
         }
-        if !matched_region {
+        if !matched_region && std.text.char_count(q_region) >= 3 {
             for i in 0..items.len() {
                 if wx_region_matches(items[i], q_region, false) { pick_idx = i; matched_region = true; break () }
             }
         }
-        // None of Open-Meteo's top 6 bare-name hits matched the explicit region qualifier;
-        // fall through to Nominatim with the full "city, region" query instead of picking the wrong city.
-        if !matched_region { return (WxGeoResult.NetError, wx_inline_no_alts()) }
+        // Fail closed when none of Open-Meteo's candidates match the explicit qualifier;
+        // never fall back to a second geocoder or return the wrong city.
+        if !matched_region { return (WxGeoResult.NotFound, wx_inline_no_alts()) }
     }
     let chosen = items[pick_idx].clone()
     let label = wx_inline_place_label(chosen, items)
@@ -456,8 +459,8 @@ priv fn wx_inline_net_send(mut http: HttpRouter, host: HostHandle, spec: HttpSpe
     true
 }
 
-/// Start a one-off forecast fetch for `place` on `http.wx_inline`. Never falls back to IP
-/// geolocation (`place` must be non-empty) and never touches `http.wx`.
+/// Start a one-off forecast fetch for `place` on `http.wx_inline`. Uses built-in cities and
+/// Open-Meteo geocoding only (never Nominatim or IP geolocation) and never touches `http.wx`.
 priv fn weather_inline_net_request(mut http: HttpRouter, host: HostHandle, key: str, place: str, units: WeatherUnits, now_s: i64) -> bool needs { Http } {
     let trimmed = std.text.trim(place)
     if trimmed.len() == 0 || trimmed.len() >= WX_MAX_CITY_LEN || key.len() == 0 { return false }
@@ -471,10 +474,15 @@ priv fn weather_inline_net_request(mut http: HttpRouter, host: HostHandle, key: 
         if known.tz_name.len() > 0 { next_wx.tz_name = known.tz_name.clone() }
         sp
     } else {
-        let _ = weather_net_begin(mut next_wx, trimmed, flags, now_s) ?? return false
         // Request count=6 on the bare city name so `wx_inline_pick_geo` can match ", region" and note homonyms.
+        // Set `GeoPrimary` directly instead of calling `weather_net_begin` so IP-geo paths stay unreachable.
         let (q_city, _) = wx_split_city_region(trimmed)
         let geo_q = if q_city.len() > 0 { q_city } else { trimmed.clone() }
+        next_wx.imperial = (flags & WX_IMPERIAL) != 0
+        next_wx.save_auto = false
+        next_wx.city_arg = trimmed.clone()
+        next_wx.active = true
+        next_wx.phase = WxPhase.GeoPrimary
         wx_spec_geo_suggest(geo_q)
     }
     let req_id = HttpRouter.alloc_id(mut http)
@@ -496,30 +504,67 @@ priv fn weather_inline_net_request(mut http: HttpRouter, host: HostHandle, key: 
 }
 
 /// Pure step for one HTTP frame routed to `HttpOwner.WeatherInline { seq }`.
+/// Intentionally does not delegate to `weather_net_step` so Nominatim (`GeoFallback`) and IP
+/// geolocation (`IpPrimary`/`IpFallback`) are unreachable from inline weather, even indirectly.
 priv fn weather_inline_net_step(mut net: WeatherInlineNetState, seq: u64, ev: HttpEvent, now_s: i64, tz_offset_s: i64) -> WxStep {
     if !net.active || seq != net.seq { return WxStep.Ignore }
     if ev.kind is HttpEventKind.Headers || ev.kind is HttpEventKind.Chunk { return WxStep.Ignore }
     net.req_id = 0
-    if net.wx.phase is WxPhase.GeoPrimary {
-        net.wx.req_id = 0
-        let city = net.wx.city_arg.clone()
-        let empty_alts: Vec<str> = []
-        let (res, alts): (WxGeoResult, Vec<str>) = match wx_ok_body(ev) {
-            .Some(raw) => wx_inline_pick_geo(raw, city)
-            .None => (WxGeoResult.NetError, empty_alts)
-        }
-        return match res {
-            WxGeoResult.Found { loc } => { net.alt_labels = alts; wx_start_forecast_step(mut net.wx, loc, now_s) }
-            WxGeoResult.NotFound => { net.active = false; wx_finish_err(mut net.wx, wx_err_not_found(city)) }
-            WxGeoResult.NetError => {
-                net.wx.phase = WxPhase.GeoFallback
-                WxStep.Send { spec: wx_spec_geo_nominatim(city), on_send_fail: wx_err_lookup(city) }
+    net.wx.req_id = 0
+    let body_opt = wx_ok_body(ev)
+    let phase = net.wx.phase
+    match phase {
+        WxPhase.GeoPrimary => {
+            let city = net.wx.city_arg.clone()
+            let (res, alts): (WxGeoResult, Vec<str>) = match body_opt {
+                .Some(raw) => wx_inline_pick_geo(raw, city)
+                .None => (WxGeoResult.NetError, wx_inline_no_alts())
+            }
+            match res {
+                WxGeoResult.Found { loc } => { net.alt_labels = alts; wx_start_forecast_step(mut net.wx, loc, now_s) }
+                WxGeoResult.NotFound => { net.active = false; wx_finish_err(mut net.wx, wx_err_not_found(city)) }
+                WxGeoResult.NetError => { net.active = false; wx_finish_err(mut net.wx, wx_err_lookup(city)) }
             }
         }
+        WxPhase.ForecastOm => {
+            let label = net.wx.label.clone()
+            let imperial = net.wx.imperial
+            let tsv_opt: Option<str> = match body_opt {
+                .Some(raw) => wx_format_openmeteo(raw, label, imperial, now_s)
+                .None => Option<str>.None
+            }
+            match tsv_opt {
+                .Some(tsv) => { net.active = false; wx_finish_ok(mut net.wx, tsv) }
+                .None => {
+                    let lat = net.wx.lat
+                    let lon = net.wx.lon
+                    net.wx.om_cooldown_until = now_s + WX_OM_COOLDOWN_S
+                    net.wx.phase = WxPhase.ForecastMetno
+                    WxStep.Send { spec: wx_spec_metno(lat, lon), on_send_fail: WX_ERR_SERVICE }
+                }
+            }
+        }
+        WxPhase.ForecastMetno => {
+            let label = net.wx.label.clone()
+            let imperial = net.wx.imperial
+            let target_tz = wx_metno_tz_offset(net.wx, now_s, tz_offset_s)
+            let tsv_opt: Option<str> = match body_opt {
+                .Some(raw) => wx_format_metno(raw, label, imperial, now_s, target_tz)
+                .None => Option<str>.None
+            }
+            net.active = false
+            match tsv_opt {
+                .Some(tsv) => wx_finish_ok(mut net.wx, tsv)
+                .None => wx_finish_err(mut net.wx, WX_ERR_SERVICE)
+            }
+        }
+        WxPhase.GeoFallback | WxPhase.IpPrimary | WxPhase.IpFallback | WxPhase.Idle => {
+            net.active = false
+            net.wx.active = false
+            net.wx.phase = WxPhase.Idle
+            WxStep.Ignore
+        }
     }
-    let step = weather_net_step(mut net.wx, seq, ev, now_s, tz_offset_s)
-    if step is WxStep.Done { .. } { net.active = false }
-    step
 }
 
 /// Handle one routed HTTP frame for `HttpOwner.WeatherInline { seq }`, returning a completed reply
