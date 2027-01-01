@@ -167,10 +167,10 @@ priv fn conv_parse_number_in(s: str, at: u64, style: NumberStyle) -> Option<Conv
         i = i + 1
     }
     let span = calc_scan_decimal_in(s, i, false, true, style) ?? return .None
-    let mag = calc_parse_span(s, i, span, 0) ?? return .None
-    if !is_finite_f64(mag) { return .None }
+    let end = calc_scan_exp(s, span.end)
+    let mag = calc_parse_span(s, i, span, end, 0) ?? return .None
     let value: f64 = if negative { -mag } else { mag }
-    .Some(ConvNumber { value, end: span.end })
+    .Some(ConvNumber { value, end })
 }
 
 priv fn conv_parse_token(s: str, at: u64) -> Option<ConvToken> {
