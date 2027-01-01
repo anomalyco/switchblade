@@ -192,7 +192,7 @@ pub enum RowActionKind {
     SysMonOpenProcesses, SysMonCopySummary, SysMonRefresh,
     PastePlainClip, SaveClipSnippet, AskAiAboutClip,
     TranslateToggleFallback, TranslateToggleApple, TranslateRun, TranslateCopy, TranslatePaste, TranslateSwap, TranslatePickTarget, TranslatePickSource, TranslateSetTarget, TranslateSetSource,
-    ScratchpadCopyAll, ScratchpadUndo, ScratchpadClear,
+    ScratchpadCopyAll, ScratchpadDetach, ScratchpadUndo, ScratchpadClear,
     UseInOpenDialog, CopyForOpenDialog,
     PluginAction { index: u32 }, PluginReload, PluginResetData,
 }

@@ -600,6 +600,9 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
         if st.headless && !st.rt.headless_daemon && ev.t_ns > 0 { latest_t = ev.t_ns }
         app_dispatch_event(mut st, mut vs, host, ev, latest_t)
     }
+    if !st.should_quit {
+        app_scratchpad_float_pump(mut st, mut vs, host, mut ev_buf, latest_t)
+    }
     if st.mode is ViewMode.Onboarding {
         if st.visible { app_onboarding_tick(mut st, host, latest_t) }
     } else if app_wants_ax_watch(st) && app_sync_ax_trust(mut st, host, latest_t) && st.panel.ax_trusted {
@@ -657,6 +660,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
 pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewState, close_host: bool) needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc } {
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
     if st.mode is ViewMode.Scratchpad || st.live.scratchpad.dirty { app_scratchpad_leave(mut st, host) }
+    app_scratchpad_float_shutdown(mut st)
     app_plugin_hooks_close_all(mut st, host)
     app_gif_leave(mut st, host)
     if !st.storage.cleanup.moving { app_storage_stop(mut st, host) }

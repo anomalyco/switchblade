@@ -56,6 +56,13 @@ pub fn Platform.supports_bluetooth_control(p: Platform) -> bool {
     p is Platform.MacOS
 }
 
+/// True when `platform` supports a detached secondary Scratchpad window.
+/// Linux's `libs/gui2/linux` shell is single-window and lacks stacking/origin control.
+@budget(max_heap_allocs: 0)
+pub fn Platform.supports_floating_scratchpad(p: Platform) -> bool {
+    p is Platform.MacOS || p is Platform.Windows
+}
+
 pub fn Platform.unavailable(p: Platform) -> str {
     match p {
         Platform.MacOS => "Unavailable on macOS"

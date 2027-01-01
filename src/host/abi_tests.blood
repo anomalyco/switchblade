@@ -197,7 +197,7 @@ priv fn abi_seam_files() -> Vec<str> {
         "shell_service.blood", "input_service.blood", "calendar_service.blood",
         "contacts_service.blood", "tabs_service.blood", "devices_service.blood",
         "system_service.blood", "lookup_service.blood", "extensions_service.blood",
-        "updater_service.blood", "panel_service.blood", "control_service.blood",
+        "updater_service.blood", "panel_service.blood", "floating_window_service.blood", "control_service.blood",
     ]
 }
 

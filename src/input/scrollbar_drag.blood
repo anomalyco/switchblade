@@ -79,11 +79,11 @@ priv fn scrollbar_scroll_for_thumb_y(track_top: f32, track_h: f32, thumb_h: f32,
     frac * max_scroll
 }
 
-/// Expanded horizontal grab rect for a scrollbar track, clamped to `clip` and the panel.
+/// Expanded horizontal grab rect for a scrollbar track, clamped to `clip` (the active window/pane).
 @budget(max_heap_allocs: 0)
 priv fn scrollbar_hit_rect(track_x: f32, track_top: f32, track_h: f32, clip: ui.Rect) -> ui.Rect {
     let min_x = std.num.max(0.0, clip.x)
-    let max_x = std.num.min(PANEL_W, clip.right())
+    let max_x = std.num.max(min_x, clip.right())
     let x0 = std.num.max(min_x, track_x - SCROLLBAR_HIT_PAD_X)
     let x1 = std.num.min(max_x, track_x + SCROLLBAR_W + SCROLLBAR_HIT_PAD_X)
     let y0 = std.num.max(track_top, clip.y)
