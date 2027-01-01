@@ -352,3 +352,91 @@ test "clipboard preview overflow note counts measured-width wrapped rows for CJK
         assert code_notes[0].0 == want_code_note
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn cf_hidden_lines_no_alloc(text: str, max_lines: u64, cols: u64) -> u64 {
+    clip_preview_hidden_lines(text, max_lines, cols)
+}
+
+test "clip preview lazy scan matches trailing newline, CRLF, and tab semantics without allocating" {
+    assert clip_preview_lines("\n", 10, 20) == [""]
+    assert clip_preview_lines("a\n\n", 10, 20) == ["a", ""]
+    assert clip_preview_lines("a\r\nb\r\nc\r\n", 2, 20) == ["a", "b"]
+    assert clip_preview_lines("a\tb\rc\r\nd", 10, 20) == ["a  bc", "d"]
+    assert clip_preview_hidden_lines("\n", 1, 20) == 0
+    assert clip_preview_hidden_lines("\n", 0, 20) == 1
+    assert clip_preview_hidden_lines("a\n\n", 1, 20) == 1
+    assert clip_preview_hidden_lines("a\tb\rc\r\nd", 1, 20) == 1
+    assert clip_preview_hidden_lines("\t\t\t\t", 1, 4) == 1
+
+    let crlf = "alpha line\r\nbeta line\r\ngamma line\r\ndelta line\r\n"
+    assert cf_hidden_lines_no_alloc(crlf, 2, 20) == 2
+
+    provide { TextMeasure.Fixed } {
+        assert clip_preview_lines_w("\n", 10, 20, 200.0, TYPE_UI, 0) == [""]
+        assert clip_preview_lines_w("a\n\n", 10, 20, 200.0, TYPE_UI, 0) == ["a", ""]
+        assert clip_preview_lines_w("a\tb\rc\r\nd", 10, 20, 200.0, TYPE_UI, 0) == ["a  bc", "d"]
+        assert clip_preview_hidden_lines_w(crlf, 2, 20, 200.0, TYPE_UI, 0) == 2
+    }
+
+    assert clip_make_preview("") == ""
+    let exact_96 = std.text.repeat("a", 96)
+    let over_space = "$exact_96 b"
+    let got = clip_make_preview(over_space)
+    assert got.len() == 96
+    assert std.text.ends_with(got, "…")
+    assert got[0..93] == std.text.repeat("a", 93)
+}
+
+test "clip_preview_hidden_lines_cached hits, invalidates on every key field, and wraps cleanly" {
+    let vs = LauncherViewState.scratch()
+    let sample_a = "line1\nline2\nline3\nline4\nline5\n"
+    let sample_b = "line1 line2 line3 line4 line5 "
+    assert sample_a.len() == sample_b.len()
+    let wide = std.text.repeat("Wiii ", 20)
+
+    provide { TextMeasure.Fixed } {
+        assert clip_preview_hidden_lines_cached(mut vs, "", 2, 20, 200.0, TYPE_UI, 0) == 0
+        assert vs.clip_hidden_cache.next == 0
+
+        let h1 = clip_preview_hidden_lines_cached(mut vs, sample_a, 2, 20, 200.0, TYPE_UI, 0)
+        assert h1 == 3
+        assert vs.clip_hidden_cache.next == 1
+        // Repeat call hits slot 0 without advancing FIFO cursor.
+        assert clip_preview_hidden_lines_cached(mut vs, sample_a, 2, 20, 200.0, TYPE_UI, 0) == 3
+        assert vs.clip_hidden_cache.next == 1
+
+        // Same byte length, different content must miss.
+        let hb = clip_preview_hidden_lines_cached(mut vs, sample_b, 2, 20, 200.0, TYPE_UI, 0)
+        assert hb == clip_preview_hidden_lines_w(sample_b, 2, 20, 200.0, TYPE_UI, 0)
+        assert hb == 0
+        assert vs.clip_hidden_cache.next == 2
+
+        // Different max_lines, cols, max_w, size, weight each miss and stay exact.
+        assert clip_preview_hidden_lines_cached(mut vs, sample_a, 1, 20, 200.0, TYPE_UI, 0) == 4
+        assert clip_preview_hidden_lines_cached(mut vs, sample_a, 2, 3, 200.0, TYPE_UI, 0) == 8
+        let narrow = clip_preview_hidden_lines_cached(mut vs, wide, 1, 80, 70.0, TYPE_UI, 0)
+        assert narrow == clip_preview_hidden_lines_w(wide, 1, 80, 70.0, TYPE_UI, 0)
+        let wider = clip_preview_hidden_lines_cached(mut vs, wide, 1, 80, 210.0, TYPE_UI, 0)
+        assert wider == clip_preview_hidden_lines_w(wide, 1, 80, 210.0, TYPE_UI, 0)
+        assert narrow > wider
+        let _ = clip_preview_hidden_lines_cached(mut vs, wide, 1, 80, 210.0, 11.0, 0)
+        let _ = clip_preview_hidden_lines_cached(mut vs, wide, 1, 80, 210.0, 11.0, 4)
+        // 8 distinct inserts wrap `next` back to 0.
+        assert vs.clip_hidden_cache.next == 0
+
+        // Evict past capacity and verify exactness remains.
+        for k: u64 in 0..10 {
+            let t = std.text.repeat("x\n", k + 4)
+            assert clip_preview_hidden_lines_cached(mut vs, t, 2, 20, 200.0, TYPE_UI, 0) == k + 2
+        }
+        let _ = clip_preview_hidden_lines_cached(mut vs, wide, 1, 80, 120.0, TYPE_UI, 0)
+    }
+
+    // Switching TextMeasure layer on the same LauncherViewState must not return a stale count.
+    provide { TextMeasure.Proportional } {
+        let want = clip_preview_hidden_lines_w(wide, 1, 80, 120.0, TYPE_UI, 0)
+        let got = clip_preview_hidden_lines_cached(mut vs, wide, 1, 80, 120.0, TYPE_UI, 0)
+        assert got == want
+    }
+}

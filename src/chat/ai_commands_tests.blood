@@ -510,12 +510,12 @@ test "live AI results show working indicator while live and hide it once complet
     let chat = ChatState.new(1)
     chat.result_title = "Explain"
     let _ = ChatState.begin_turn(mut chat, "Explain", 10)
-    assert ChatState.is_live(chat) && ChatState.status_h(chat) > 0.0
+    assert ChatState.is_live(chat)
     let vs = LauncherViewState.new()
     provide { TextMeasure.Fixed } {
         let _ = render_chat_view(mut vs, chat, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, vt_full())
     }
-    assert vt_find_run(vs, "Working…") is .Some
+    assert vt_find_run(vs, "Thinking") is .Some
     assert vs.footer_hits.any(|h: FooterHit| -> bool { h.label == "Stop" })
     assert ChatState.apply_event(mut chat, OcEvent.Error { code: 500, msg: "Server unavailable" }, 20)
     let failed = LauncherViewState.new()
@@ -534,7 +534,7 @@ test "AI result footer and paste guard follow ChatPhase" {
     provide { TextMeasure.Fixed } {
         let _ = render_chat_view(mut streaming, chat, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, vt_full())
     }
-    assert vt_find_run(streaming, "Working…") is .Some
+    assert vt_find_run(streaming, "Writing") is .Some
     assert streaming.footer_hits.any(|h: FooterHit| -> bool { h.label == "Stop" })
     assert streaming.footer_hits.any(|h: FooterHit| -> bool { h.label == "Continue in Chat" })
     assert !streaming.footer_hits.any(|h: FooterHit| -> bool { h.label == "Paste" || h.label == "Copy" || h.label == "Retry" })
@@ -564,7 +564,7 @@ test "AI result footer and paste guard follow ChatPhase" {
     provide { TextMeasure.Fixed } {
         let _ = render_chat_view(mut done, chat, "", 0.0, FrameOptions { mode: ViewMode.Chat }, ActionsMenuState {}, "", ChatClock {}, vt_full())
     }
-    assert vt_find_run(done, "Working…") is .None
+    assert vt_find_run(done, "Writing") is .None
     assert done.footer_hits.any(|h: FooterHit| -> bool { h.label == "Paste" && h.key == "↵" })
     assert done.footer_hits.any(|h: FooterHit| -> bool { h.label == "Copy" })
     assert !done.footer_hits.any(|h: FooterHit| -> bool { h.label == "Retry" })

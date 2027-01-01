@@ -265,3 +265,50 @@ test "combos with skin-toned or differently qualified emoji are found by compone
     let back = EmojiComboStore.decode_tsv(EmojiComboStore.encode_tsv(store))
     assert back.items[0].glyphs == "🧑🏽‍🚀🚀" && back.items[1].glyphs == "👍🏽🔥"
 }
+
+priv fn ec_test_dup_base() -> Vec<EmojiEntry> {
+    [
+        emoji_make_entry(0, "🔥", "Old Fire", "fire", EmojiCategory.Nature),
+        emoji_make_entry(1, "🔥", "New Fire", "fire", EmojiCategory.Nature),
+        emoji_make_entry(2, "🚀", "Rocket", "rocket", EmojiCategory.Travel),
+        emoji_make_entry(3, "⭐", "Star", "star", EmojiCategory.Symbols),
+        emoji_make_entry(4, "❤️", "First Heart", "heart", EmojiCategory.Hearts),
+        emoji_make_entry(5, "❤️", "Second Heart", "heart", EmojiCategory.Hearts),
+        emoji_make_entry(6, "👍", "Thumbs Up", "thumbs", EmojiCategory.Gestures),
+    ]
+}
+
+test "emoji_catalog_set_combos scan path (<=16) matches map path (>16)" {
+    let small = EmojiComboStore {}
+    EmojiComboStore.put(mut small, "🔥", "Solo Fire")
+    EmojiComboStore.put(mut small, "🔥🚀", "Hot Launch")
+    EmojiComboStore.put(mut small, "🚀🛸", "Unknown Second")
+    EmojiComboStore.put(mut small, "❤👍🏽", "Base Match")
+    EmojiComboStore.put(mut small, "❤️", "Exact Heart")
+
+    let large = EmojiComboStore {}
+    for c in small.items { EmojiComboStore.put(mut large, c.glyphs, c.name) }
+    let extras = ["😀", "😄", "😁", "😅", "😂", "🤣", "😊", "😇", "🙃", "😉", "😍", "🥰", "😘", "😜", "🤨"]
+    for i: u64 in 0..extras.len() {
+        EmojiComboStore.put(mut large, "${extras[i]}⭐", "Extra $i")
+    }
+    assert small.items.len() <= EMOJI_COMBO_SCAN_MAX && large.items.len() > EMOJI_COMBO_SCAN_MAX
+
+    let cat_small = ec_test_dup_base()
+    let cat_large = ec_test_dup_base()
+    let base_n = cat_small.len()
+    emoji_catalog_set_combos(mut cat_small, small)
+    emoji_catalog_set_combos(mut cat_large, large)
+    assert cat_small.len() == base_n + small.items.len()
+    assert cat_large.len() == base_n + large.items.len()
+    for i: u64 in 0..small.items.len() {
+        let a = cat_small[base_n + i]
+        let b = cat_large[base_n + i]
+        assert a.id == b.id && a.glyph == b.glyph && a.name == b.name
+        assert a.keywords == b.keywords && a.search_mask == b.search_mask
+    }
+    assert cat_small[base_n + 1].keywords == "combo new fire rocket"
+    assert cat_small[base_n + 2].keywords == "combo rocket"
+    assert cat_small[base_n + 3].keywords == "combo first heart thumbs up"
+    assert cat_small[base_n + 4].keywords == "combo second heart"
+}

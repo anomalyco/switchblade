@@ -509,3 +509,32 @@ test "Espanso YAML unescapes literal double braces and keeps other backslashes (
     let plan = import_plan(b.items, true, "")
     assert plan.ready == 8 && plan.skipped == 0
 }
+
+test "Espanso YAML skips word-boundary triggers with warnings and keeps false/unset (#1855)" {
+    let yaml = "matches:\n  - trigger: teh\n    replace: the\n    word: true # whole word only\n  - trigger: adn\n    replace: and\n    word: TRUE\n  - trigger: hte\n    replace: the\n    right_word: true\n  - trigger: \":end\"\n    replace: done\n    left_word: true\n  - triggers: [\"dont\", \"dnt\"]\n    label: Contraction\n    replace: \"don't\"\n    word: true\n  - { trigger: cant, replace: \"can't\", word: true }\n  - trigger: \":ml\"\n    replace: multiline\n    word:\n      true\n  - trigger: \":yes\"\n    replace: yaml11\n    word: yes\n  - trigger: \":off\"\n    replace: allowed\n    word: false\n  - trigger: \":sides\"\n    replace: also allowed\n    left_word: false\n    right_word: False\n  - trigger: \":null\"\n    replace: unset\n    word: null\n  - { trigger: \":flowok\", replace: ok, word: false }\n  - trigger: \":plain\"\n    replace: normal\n  - trigger: \":quoted\"\n    replace: bad\n    word: \"true\"\n  - trigger: \":bogus\"\n    replace: bad\n    word: maybe\n  - trigger: \":alias\"\n    replace: bad\n    word: *flag\n"
+    let b = import_espanso_decode(yaml)
+    assert b.issue.len() == 0
+    assert b.items.len() == 5
+    assert b.items[0].keyword == ":off" && b.items[0].value == "allowed"
+    assert b.items[1].keyword == ":sides" && b.items[1].value == "also allowed"
+    assert b.items[2].keyword == ":null" && b.items[2].value == "unset"
+    assert b.items[3].keyword == ":flowok" && b.items[3].value == "ok"
+    assert b.items[4].keyword == ":plain" && b.items[4].value == "normal"
+    for item in b.items { assert item.warning.len() == 0 }
+    assert b.rejected == 11
+    assert b.skips.len() == 11
+    assert b.skips[0].contains("teh") && b.skips[0].contains("word: true")
+    assert b.skips[1].contains("adn") && b.skips[1].contains("word: true")
+    assert b.skips[2].contains("hte") && b.skips[2].contains("right_word: true")
+    assert b.skips[3].contains(":end") && b.skips[3].contains("left_word: true")
+    assert b.skips[4].contains("Contraction") && b.skips[4].contains("word: true")
+    assert b.skips[5].contains("cant") && b.skips[5].contains("word: true")
+    assert b.skips[6].contains(":ml") && b.skips[6].contains("word: true")
+    assert b.skips[7].contains(":yes") && b.skips[7].contains("word: true")
+    assert b.skips[8].contains(":quoted") && b.skips[8].contains("Invalid word value")
+    assert b.skips[9].contains(":bogus") && b.skips[9].contains("Invalid word value")
+    assert b.skips[10].contains(":alias") && b.skips[10].contains("Invalid word value")
+    assert b.warnings.len() == 1 && b.warnings[0].contains("Skipped 8 Espanso matches")
+    let plan = import_plan(b.items, true, "")
+    assert plan.ready == 5 && plan.skipped == 0
+}

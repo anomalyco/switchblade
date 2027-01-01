@@ -659,6 +659,7 @@ priv fn ctl_offline_search_rows(home: str, req: std.json.Value, platform: Platfo
         platform,
         limit: ctl_search_limit(req),
         dt_memo: memo,
+        has_calc_history: load_calc_history(home).items.len() > 0,
     }
     let ov = ctl_offline_search_overrides(load_override_store(home), loc_ccy)
     build_root_rows_borrowed(

@@ -11,6 +11,7 @@
 #include "os_linux_internal.h"
 #include "os_linux_desktop.h"
 #include "os_linux_procs.h"
+#include "os_linux_procs_cache.h"
 #include <assert.h>
 
 static int  g_spawn_calls = 0;
@@ -725,6 +726,8 @@ static void test_flatpak_hyphenated_cgroup_and_runtime_exe(void) {
     rm_rf(base);
 }
 
+#include "proc_desktop_cache_test_cases.h"
+
 int main(void) {
     test_proc_cpu_collisions_and_reuse();
     test_sysmon_stat_over_64_cpus();
@@ -733,6 +736,7 @@ int main(void) {
     test_desktop_dbus_activatable();
     test_desktop_only_not_show_in();
     test_flatpak_hyphenated_cgroup_and_runtime_exe();
+    test_desktop_target_cache();
     printf("proc_desktop_linux_test: ok\n");
     return 0;
 }

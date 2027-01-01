@@ -326,7 +326,9 @@ priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, no
         } else {
             app_chat_stop(mut st, host, now_ns)
         }
-        let sent: str = ChatState.begin_turn(mut st.chat, trimmed, now_ns)
+        let pending_quote = std.mem.replace(mut st.chat.quote, ChatPendingQuote {})
+        let expanded = chat_expand_pending_quote(pending_quote, trimmed)
+        let sent: str = ChatState.begin_turn(mut st.chat, expanded, now_ns)
         ChatState.follow_at(mut st.chat, chat_viewport_h(st.chat), now_ns, !st.headless && !st.panel.reduced_motion)
         let sid: str = ChatState.session_id(st.chat)
         if adopted {
@@ -692,6 +694,8 @@ priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_n
 
 priv fn app_exec_chat_action(mut st: LauncherState, host: HostHandle, act_kind: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
     match act_kind {
+        RowActionKind.ChatCopySelection => app_chat_copy_selection(mut st, host, now_ns)
+        RowActionKind.ChatQuoteSelection => app_chat_quote_selection(mut st, host)
         RowActionKind.ChatPasteAnswer => app_chat_paste_back(mut st, host, now_ns)
         RowActionKind.ChatCopyAnswer => app_chat_copy_or_attach(mut st, host, now_ns)
         RowActionKind.ChatOpenInOpenCode | RowActionKind.OcOpenInOpenCode => app_chat_graduate(mut st, host)

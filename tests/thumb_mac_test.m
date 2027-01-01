@@ -73,12 +73,24 @@ uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint
     return image;
 }
 
+static NSString *g_last_request_url = nil;
+static NSString *take_last_request_url(void) {
+    @synchronized ([NSFileManager class]) {
+        NSString *u = g_last_request_url;
+        g_last_request_url = nil;
+        return u;
+    }
+}
+
 @interface FakeFaviconProtocol : NSURLProtocol
 @end
 @implementation FakeFaviconProtocol
 + (BOOL)canInitWithRequest:(NSURLRequest *)r { (void)r; return YES; }
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
 - (void)startLoading {
+    @synchronized ([NSFileManager class]) {
+        g_last_request_url = [self.request.URL.absoluteString copy];
+    }
     atomic_fetch_add(&g_requests, 1);
     if (!atomic_load(&g_online)) {
         NSError *err = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNotConnectedToInternet userInfo:nil];
@@ -153,6 +165,12 @@ static void test_favicon_retry(NSString *home) {
     assert(atomic_load(&g_requests) == 3);
     uint64_t slot = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f);
     assert((slot & 0xFFFFFFFFuLL) != 0);
+
+    // Hiding the panel keeps cached favicons warm.
+    atomic_store(&g_releases, 0);
+    switchblade_thumbs_release_previews(tc);
+    assert(atomic_load(&g_releases) == 0);
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f) == slot);
 
     switchblade_thumbs_destroy(tc);
 }
@@ -283,19 +301,53 @@ static void test_preview_sizing_and_hide(NSString *dir) {
     assert(rgba[3] == 0u && rgba[(12u * 400u + 12u) * 4u + 3u] == 255u);
     free(rgba);
 
-    // Hiding drops previews, including queued ones, and keeps row thumbnails.
+    // Hiding drops previews and cards (including queued and late-completing ones),
+    // and keeps mini row thumbnails and contacts.
     uint64_t mini = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)p, strlen(p), 320, 320, 0, 2.0f);
     assert(mini == 0);
     wait_thumbs_idle(tc);
     mini = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)p, strlen(p), 320, 320, 0, 2.0f);
     assert(handle_is(mini, 64, 64));
+
+    uint64_t card = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_CARD, (const uint8_t *)p, strlen(p), 160 * 16, 100 * 16, 128, 2.0f);
+    assert(card == 0);
+    wait_thumbs_idle(tc);
+    card = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_CARD, (const uint8_t *)p, strlen(p), 160 * 16, 100 * 16, 128, 2.0f);
+    assert(handle_is(card, 320, 200) && texture_is(320, 200));
+
+    uint8_t *cpx = calloc(96u * 96u, 4u);
+    assert(cpx != NULL);
+    ThumbDims cd = { .w = 96, .h = 96, .logical_w = 96, .logical_h = 96 };
+    assert(upload_into_cache(tc, CONTACT_KEY | CONTACT_DEMO_TOKEN, 0, 0, cd, cpx) != 0u);
+    free(cpx);
+    uint64_t contact = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_CONTACT, (const uint8_t *)"1", 1, 336, 336, 0, 2.0f);
+    assert(handle_is(contact, 96, 96));
+
     assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)p, strlen(p), 420 * 16, 220 * 16, 160, 1.5f) == 0);
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_CARD, (const uint8_t *)p, strlen(p), 120 * 16, 80 * 16, 128, 2.0f) == 0);
+    uint64_t late_key = sb_tcache_tag_key(
+        thumb_cache_key(SWITCHBLADE_THUMB_CARD, 80, 60, 0, (const uint8_t *)p, strlen(p)),
+        SWITCHBLADE_THUMB_CARD, 1.0f);
+    pthread_mutex_lock(&tc->mu);
+    assert(mark_inflight_locked(tc, late_key, 1u));
+    pthread_mutex_unlock(&tc->mu);
+
+    const uint64_t kept_bytes = 64u * 64u * 4u + 96u * 96u * 4u;
     atomic_store(&g_releases, 0);
     switchblade_thumbs_release_previews(tc);
-    assert(atomic_load(&g_releases) == 2);
+    assert(atomic_load(&g_releases) == 3);
+    // A card decode finishing after hide must be discarded instead of repopulating the cache.
+    uint8_t *late_px = calloc(80u * 60u, 4u);
+    assert(late_px != NULL);
+    commit_ready_thumb(tc, late_key, 1u, 0, 80, 60, late_px);
     wait_thumbs_idle(tc);
-    assert(cached_bytes(tc) == 64u * 64u * 4u);
+    assert(cached_bytes(tc) == kept_bytes);
     assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI, (const uint8_t *)p, strlen(p), 320, 320, 0, 2.0f) == mini);
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_CONTACT, (const uint8_t *)"1", 1, 336, 336, 0, 2.0f) == contact);
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_CARD, (const uint8_t *)p, strlen(p), 160 * 16, 100 * 16, 128, 2.0f) == 0);
+    wait_thumbs_idle(tc);
+    card = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_CARD, (const uint8_t *)p, strlen(p), 160 * 16, 100 * 16, 128, 2.0f);
+    assert(handle_is(card, 320, 200) && texture_is(320, 200));
     assert(handle_is(resolve_preview(tc, p, 2.0f), 1536, 768) && texture_is(800, 400));
     switchblade_thumbs_destroy(tc);
 
@@ -430,6 +482,74 @@ static void test_encrypted_clip_blobs(NSString *dir) {
     sb_clip_blob_set_capture(false);
 }
 
+static void test_favicon_host_sanitization(NSString *home) {
+    // Valid ASCII and IDN hosts convert to exact lowercase ASCII / Punycode A-labels.
+    NSDictionary<NSString *, NSString *> *valid = @{
+        @"example.com": @"example.com",
+        @"Example.COM": @"example.com",
+        @"xn--bcher-kva.example": @"xn--bcher-kva.example",
+        @"bücher.example": @"xn--bcher-kva.example",
+        @"BÜCHER.EXAMPLE": @"xn--bcher-kva.example",
+        @"пример.example.com": @"xn--e1afmkfd.example.com",
+        @"xn--e1afmkfd.xn--p1ai": @"xn--e1afmkfd.xn--p1ai",
+        @"пример.рф": @"xn--e1afmkfd.xn--p1ai",
+    };
+    for (NSString *in_host in valid) {
+        NSString *got = favicon_sanitize_host(in_host);
+        assert([got isEqualToString:valid[in_host]]);
+    }
+
+    // Invalid hosts, underscores, placeholders, and private suffixes are rejected, never stripped.
+    NSArray<NSString *> *invalid = @[
+        @"", @"localhost", @"my_team.example.com", @"{query}.example.com",
+        @"bücher_1.example", @"a\u00a0b.example", @"example.xn--", @"example.xn---a",
+        @"example.xn--a-", @"-bad.example.com", @"bad-.example.com", @"a..b.com",
+        @".example.com", @"example.com.", @"user@example.com", @"example.com/path",
+        @"example.com:8080", @"../etc/passwd", @"a%20b.example.com",
+        @"127.0.0.1", @"[::1]", @"foo.local", @"foo.ts.net",
+    ];
+    for (NSString *bad in invalid) {
+        assert(favicon_sanitize_host(bad) == nil);
+    }
+
+    // End-to-end cache resolve: IDN fetches its Punycode host; '_' and '{query}' send nothing.
+    NSString *sub = [home stringByAppendingPathComponent:@"fav-idn"];
+    setenv("SWITCHBLADE_HOME", sub.fileSystemRepresentation, 1);
+    unsetenv("SWITCHBLADE_DEMO");
+    SwitchbladeThumbCache *tc = switchblade_thumbs_create(1, false);
+    assert(tc != NULL);
+    [tc->favicon_sess invalidateAndCancel];
+    NSOperationQueue *oq = [NSOperationQueue new];
+    oq.maxConcurrentOperationCount = 1;
+    oq.underlyingQueue = tc->q;
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.protocolClasses = @[ FakeFaviconProtocol.class ];
+    tc->favicon_sess = [NSURLSession sessionWithConfiguration:cfg delegate:nil delegateQueue:oq];
+
+    atomic_store(&g_online, true);
+    atomic_store(&g_requests, 0);
+    (void)take_last_request_url();
+
+    const char *idn = "bücher.example";
+    (void)switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)idn, strlen(idn), 320, 320, 0, 2.0f);
+    wait_thumbs_idle(tc);
+    assert(atomic_load(&g_requests) == 1);
+    assert([take_last_request_url() isEqualToString:@"https://icons.duckduckgo.com/ip3/xn--bcher-kva.example.ico"]);
+    assert((switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)idn, strlen(idn), 320, 320, 0, 2.0f) & 0xFFFFFFFFuLL) != 0);
+
+    const char *blocked[] = { "my_team.example.com", "{query}.example.com" };
+    for (size_t i = 0; i < 2; i++) {
+        atomic_store(&g_requests, 0);
+        (void)take_last_request_url();
+        (void)switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)blocked[i], strlen(blocked[i]), 320, 320, 0, 2.0f);
+        wait_thumbs_idle(tc);
+        assert(atomic_load(&g_requests) == 0);
+        assert(take_last_request_url() == nil);
+    }
+
+    switchblade_thumbs_destroy(tc);
+}
+
 int main(void) {
     @autoreleasepool {
         char tmpl[] = "/private/tmp/sb_thumb_mac_test.XXXXXX";
@@ -437,6 +557,7 @@ int main(void) {
         assert(base != NULL);
         NSString *dir = @(base);
         test_favicon_retry(dir);
+        test_favicon_host_sanitization(dir);
         test_edited_file_refreshes(dir);
         test_preview_sizing_and_hide(dir);
         test_byte_budget();

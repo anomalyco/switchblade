@@ -116,7 +116,7 @@ priv fn app_copy_shortcut_action(st: LauncherState, shift: bool) -> Option<RowAc
         ViewMode.Uninstall | ViewMode.Windows | ViewMode.MenuItems | ViewMode.Plugin => .None
         ViewMode.Storage => act_when(st.selected < st.storage.page.visible.len(), RowActionKind.CopyPath)
         ViewMode.Schedule => act_when(shift, RowActionKind.ScheduleCopyLink)
-        ViewMode.Chat => if !shift && ChatState.is_adopted(st.chat) { .Some(RowActionKind.OcCopySessionId) } else { act_when(shift, RowActionKind.ChatCopyAnswer) }
+        ViewMode.Chat => if !shift && chat_sel_non_empty(st.chat.sel) { .Some(RowActionKind.ChatCopySelection) } else if !shift && ChatState.is_adopted(st.chat) { .Some(RowActionKind.OcCopySessionId) } else { act_when(shift, RowActionKind.ChatCopyAnswer) }
         ViewMode.Timers => timers_copy_shortcut_action(st.live.timers, shift)
         ViewMode.Widgets | ViewMode.Audio | ViewMode.Bluetooth | ViewMode.Settings | ViewMode.AppIcon | ViewMode.Onboarding => .None
         ViewMode.CalcHistory => act_when(st.selected < st.calc_history.filtered.len(), if shift { RowActionKind.CopyName } else { RowActionKind.CopyResult })

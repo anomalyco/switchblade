@@ -250,26 +250,27 @@ priv fn load_clipboard_history_with_key(home: str, expect_encrypted: bool) -> (C
                     SecretRead.Unavailable => return (clip_locked_history(CLIP_ENC_ERR_LOCKED_UNAVAIL), [])
                 }
                 let plain = match clip_enc_open(key.view_of(), CLIP_ENC_KIND_HISTORY, "clipboard.tsv", bytes.view_of()) {
-                    .Ok(p) => p.clone()
-                    .Err(ClipEncError.UnsupportedVersion) => {
+                    .Ok(p) => p
+                    .Err(e) => {
+                        let reason = if e is ClipEncError.UnsupportedVersion { CLIP_ENC_ERR_LOCKED_VERSION } else { CLIP_ENC_ERR_LOCKED_AUTH }
                         std.crypto.Wipe.wipe_in_place(mut key)
-                        return (clip_locked_history(CLIP_ENC_ERR_LOCKED_VERSION), [])
-                    }
-                    .Err(_) => {
-                        std.crypto.Wipe.wipe_in_place(mut key)
-                        return (clip_locked_history(CLIP_ENC_ERR_LOCKED_AUTH), [])
+                        return (clip_locked_history(reason), [])
                     }
                 }
-                let text = match try std.text.from_utf8_slice(plain.view_of()) {
+                if (try std.bytes.validate_utf8(plain.view_of())).is_err() {
+                    std.crypto.Wipe.wipe_in_place(mut plain)
+                    std.crypto.Wipe.wipe_in_place(mut key)
+                    return (clip_locked_history(CLIP_ENC_ERR_LOCKED_AUTH), [])
+                }
+                let text = match try std.bytes.Bytes.from_vec(move plain).into_str() {
                     .Ok(s) => s
                     .Err(_) => {
-                        std.crypto.Wipe.wipe_in_place(mut plain)
                         std.crypto.Wipe.wipe_in_place(mut key)
                         return (clip_locked_history(CLIP_ENC_ERR_LOCKED_AUTH), [])
                     }
                 }
-                std.crypto.Wipe.wipe_in_place(mut plain)
                 let h = if text.len() > 0 { ClipboardHistory.decode_tsv(text) } else { ClipboardHistory.new() }
+                std.text.zeroize(mut text)
                 clip_clear_link_preview_paths(mut h)
                 h.encrypted_on_disk = true
                 (h, key)
@@ -278,7 +279,7 @@ priv fn load_clipboard_history_with_key(home: str, expect_encrypted: bool) -> (C
                 if bytes.len() > STORE_PRIVATE_MAX_BYTES {
                     return (ClipboardHistory { items: Vec.new(), read_failed: true }, [])
                 }
-                let text = match try std.text.from_utf8(bytes) {
+                let text = match try std.bytes.Bytes.from_vec(move bytes).into_str() {
                     .Ok(s) => s
                     .Err(_) => return (ClipboardHistory { items: Vec.new(), read_failed: true }, [])
                 }
@@ -315,10 +316,8 @@ priv fn clip_enc_write_history_bytes(home: str, key: [u8], plain: [u8], verify: 
 
 /// Seal `tsv` and verify it opens back cleanly before writing atomically (`0600`) to `clipboard.tsv`.
 priv fn clip_enc_write_history(home: str, key: [u8], tsv: str, verify: bool) -> bool needs { Store, KeyStore, crypto.Crypto } {
-    let plain = std.bytes.of_str(tsv)
-    let ok = clip_enc_write_history_bytes(home, key, plain.view_of(), verify)
-    std.crypto.Wipe.wipe_in_place(mut plain)
-    ok
+    let plain: [u8] = tsv
+    clip_enc_write_history_bytes(home, key, plain, verify)
 }
 
 /// Save `clipboard.tsv` encrypted when `encrypt` is true (failing closed if no valid key is held),
@@ -417,8 +416,8 @@ priv fn app_clip_ensure_image_staged(st: LauncherState, path: str) -> bool needs
     app_clip_stage_image_bytes(st, path).is_some()
 }
 
-/// Stage decrypted PNGs for currently visible Clipboard rows (and the selected preview / Paste Deck)
-/// into the bounded native in-memory cache right before presenting a frame.
+/// Stage decrypted PNGs for currently visible Clipboard rows, the selected preview, the Latest Clip
+/// widget, and Paste Deck into the bounded native in-memory cache right before presenting a frame.
 priv fn app_clip_stage_visible_images(st: LauncherState) needs { Store, KeyStore, crypto.Crypto } {
     if !st.is_live() || !clip_encrypt_active(st) || st.rt.clip_enc_key.len() != CLIP_ENC_KEY_LEN { return () }
     if st.mode is ViewMode.Clipboard {
@@ -442,6 +441,13 @@ priv fn app_clip_stage_visible_images(st: LauncherState) needs { Store, KeyStore
                 if ci < st.clipboard.items.len() && (st.clipboard.items[ci].kind is ClipKind.Image) {
                     let _ = app_clip_ensure_image_staged(st, st.clipboard.items[ci].image_path)
                 }
+            }
+        }
+    }
+    if root_widgets_visible(st) {
+        for aw in st.live.root_widgets {
+            if aw.kind is WidgetKind.Clipboard && aw.icon_kind == ICON_IMAGE_FILE && aw.symbol.len() > 0 {
+                let _ = app_clip_ensure_image_staged(st, aw.symbol)
             }
         }
     }

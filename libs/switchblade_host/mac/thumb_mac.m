@@ -35,22 +35,61 @@ static void unpremultiply_rgba8(uint8_t *rgba, uint32_t w, uint32_t h) {
     }
 }
 
+static bool favicon_is_ascii_host_char(unichar c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '.' || c == '-';
+}
+
 static NSString *favicon_sanitize_host(NSString *raw) {
     if (raw.length == 0 || raw.length > 180) return nil;
-    NSMutableString *out = [NSMutableString stringWithCapacity:raw.length];
-    NSString *low = raw.lowercaseString;
-    for (NSUInteger i = 0; i < low.length; i++) {
-        unichar c = [low characterAtIndex:i];
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') {
-            [out appendFormat:@"%C", c];
+    bool has_non_ascii = false;
+    for (NSUInteger i = 0; i < raw.length; i++) {
+        unichar c = [raw characterAtIndex:i];
+        if (c >= 0x80) {
+            has_non_ascii = true;
+        } else if (!favicon_is_ascii_host_char(c)) {
+            // Reject invalid ASCII (such as '_', '{', '}', '/', '@', ':', '%') instead of
+            // stripping it, which would fetch and cache a different site's icon.
+            return nil;
         }
     }
-    if (out.length < 4 || ![out containsString:@"."] || [out containsString:@".."] || [out hasPrefix:@"."] || [out hasSuffix:@"."]) return nil;
+    NSString *ascii = raw;
+    if (has_non_ascii) {
+        NSURLComponents *comp = [[NSURLComponents alloc] init];
+        comp.scheme = @"https";
+        comp.host = raw;
+        ascii = comp.encodedHost;
+        if (ascii.length == 0) return nil;
+    }
+    NSString *out = ascii.lowercaseString;
+    if (out.length < 4 || out.length > 240) return nil;
+    if (![out containsString:@"."] || [out containsString:@".."] ||
+        [out hasPrefix:@"."] || [out hasSuffix:@"."]) return nil;
+    NSUInteger label_start = 0;
+    for (NSUInteger i = 0; i <= out.length; i++) {
+        unichar c = (i < out.length) ? [out characterAtIndex:i] : '.';
+        if (c == '.') {
+            NSUInteger label_len = i - label_start;
+            if (label_len == 0 || label_len > 63) return nil;
+            if ([out characterAtIndex:label_start] == '-' || [out characterAtIndex:i - 1] == '-') {
+                return nil;
+            }
+            label_start = i + 1;
+        } else if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) {
+            return nil;
+        }
+    }
     NSRange lastDot = [out rangeOfString:@"." options:NSBackwardsSearch];
-    if (lastDot.location == NSNotFound || out.length - lastDot.location - 1 < 2) return nil;
-    for (NSUInteger i = lastDot.location + 1; i < out.length; i++) {
-        unichar c = [out characterAtIndex:i];
-        if (c < 'a' || c > 'z') return nil;
+    if (lastDot.location == NSNotFound) return nil;
+    NSString *tld = [out substringFromIndex:lastDot.location + 1];
+    if (tld.length < 2) return nil;
+    if ([tld hasPrefix:@"xn--"]) {
+        if (tld.length < 5 || [tld characterAtIndex:4] == '-') return nil;
+    } else {
+        for (NSUInteger i = 0; i < tld.length; i++) {
+            unichar c = [tld characterAtIndex:i];
+            if (c < 'a' || c > 'z') return nil;
+        }
     }
     NSArray<NSString *> *bad = @[
         @".local", @".localhost", @".localdomain", @".internal", @".intranet",
@@ -379,7 +418,7 @@ uint64_t switchblade_thumbs_resolve(
     }
 
     uint64_t key = token ? CONTACT_KEY | token
-        : sb_tcache_tag_key(thumb_cache_key(kind, pw, ph, rad_key, spec, (size_t)spec_len), kind == SWITCHBLADE_THUMB_PREVIEW, sc);
+        : sb_tcache_tag_key(thumb_cache_key(kind, pw, ph, rad_key, spec, (size_t)spec_len), kind, sc);
     bool stale = false;
     uint64_t hit = thumb_lookup_slot(tc, key, kind, spec, (size_t)spec_len, &stale);
     if (hit != 0) return hit;
@@ -518,8 +557,8 @@ uint64_t switchblade_thumbs_resolve(
         dispatch_async(tc->q, ^{
             @autoreleasepool {
                 if (atomic_load(&tc->shutdown)) return;
-                if (sb_tcache_is_preview(key)) {
-                    // Skip previews cancelled (e.g. by hiding the panel) while still queued.
+                if (sb_tcache_release_on_hide(key)) {
+                    // Skip previews and cards cancelled (e.g. by hiding the panel) while still queued.
                     pthread_mutex_lock(&tc->mu);
                     bool wanted = is_inflight_locked(tc, key);
                     pthread_mutex_unlock(&tc->mu);

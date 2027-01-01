@@ -232,7 +232,8 @@ static float sb_text_emit_split_cluster(
 #include "text_linux_bidi.h"
 
 static float sb_text_shape_segment(
-    Gui2LinuxText *t, FontSlot *fs, FontSlot *fb, uint16_t size_milli, float scale,
+    Gui2LinuxText *t, FontSlot *fs, FontSlot **io_fb, bool *io_fb_tried,
+    uint16_t size_milli, float scale,
     const uint8_t *utf8, uint32_t len, uint32_t seg_lo, uint32_t seg_hi,
     hb_direction_t seg_dir, uint32_t *io_n, SbShapedRun *fast_out
 ) {
@@ -273,6 +274,13 @@ static float sb_text_shape_segment(
         return adv;
     }
 
+    // Resolve the static fallback slot only when a glyph is missing from the primary font.
+    // FONT_SLOTS (96) > 1 + 1 + DYN_FB_MAX (16), so this cannot evict fs or earlier run slots.
+    if (!*io_fb_tried) {
+        *io_fb = get_font(t, size_milli, 0u, scale, true);
+        *io_fb_tried = true;
+    }
+    FontSlot *fb = *io_fb;
     bool rtl = (dir == HB_DIRECTION_RTL);
     uint32_t n = io_n ? *io_n : 0u;
     adv = 0.0f;
@@ -356,16 +364,17 @@ static float sb_text_shape_run(
     SbBidiRun stack_runs[SB_BIDI_STACK_RUNS];
     SbBidiRun *runs = NULL, *heap_runs = NULL;
     uint8_t base = 0u;
+    bool fb_tried = (fb != NULL);
     uint32_t nruns = sb_bidi_visual_runs(utf8, len, stack_runs, &runs, &heap_runs, &base);
     if (nruns == 0u) {
-        return sb_text_shape_segment(t, fs, fb, size_milli, scale, utf8, len,
+        return sb_text_shape_segment(t, fs, &fb, &fb_tried, size_milli, scale, utf8, len,
                                      0u, len, HB_DIRECTION_LTR, NULL, out);
     }
     hb_direction_t base_dir = base ? HB_DIRECTION_RTL : HB_DIRECTION_LTR;
     if (nruns == 1u) {
         hb_direction_t d = (runs[0].level & 1u) ? HB_DIRECTION_RTL : HB_DIRECTION_LTR;
         free(heap_runs);
-        float adv = sb_text_shape_segment(t, fs, fb, size_milli, scale, utf8, len,
+        float adv = sb_text_shape_segment(t, fs, &fb, &fb_tried, size_milli, scale, utf8, len,
                                           0u, len, d, NULL, out);
         if (out) out->dir = base_dir;
         return adv;
@@ -374,7 +383,7 @@ static float sb_text_shape_run(
     float total = 0.0f;
     for (uint32_t r = 0u; r < nruns; r++) {
         hb_direction_t d = (runs[r].level & 1u) ? HB_DIRECTION_RTL : HB_DIRECTION_LTR;
-        total += sb_text_shape_segment(t, fs, fb, size_milli, scale, utf8, len,
+        total += sb_text_shape_segment(t, fs, &fb, &fb_tried, size_milli, scale, utf8, len,
                                        runs[r].lo, runs[r].hi, d, &n, NULL);
     }
     free(heap_runs);

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
 #include "text_linux_atlas.h"
+#include "text_linux_cache.h"
 #include "emoji_linux.h"
 #include <math.h>
 #include <stdio.h>
@@ -61,6 +62,9 @@ typedef struct {
     float              line_h_px;
     float              cap_px;
     float              bitmap_scale;
+    float              ell_w;
+    FT_UInt            ell_gid;
+    bool               ell_ready;
     bool               is_color;
     // Shape with the OpenType `tnum` feature so every figure takes one advance.
     bool               tnum;
@@ -108,6 +112,7 @@ struct Gui2LinuxText {
     hb_buffer_t    *hb_fb_buf;
     SbShapedGlyph  *shaped;
     uint32_t        shaped_cap;
+    SbTextWidthCache width_cache;
 };
 
 static bool fc_find(const char *pat_str, FontSpec *out) {
@@ -272,11 +277,7 @@ static inline bool face_is_italic(uint8_t face) {
 
 static FontSlot *get_font_slot(Gui2LinuxText *t, uint16_t size_milli, uint8_t weight, float scale, uint8_t wkey_override, const char *path_override, int face_index) {
     bool fallback = (path_override != NULL);
-    float pt = (float)size_milli / 16.0f;
-    if (pt < 6.0f) pt = 6.0f;
-    float sc = (isfinite(scale) && scale > 0.0f) ? scale : 1.0f;
-    // Quarter-pixel font size (16 q4 = 4 px floor so 1x and 0.9x UI text keeps its real pt size).
-    uint32_t px_q4 = (uint32_t)fmaxf(16.0f, roundf(pt * sc * 4.0f));
+    uint32_t px_q4 = sb_text_font_px_q4(size_milli, sb_text_norm_scale(scale));
     uint8_t wkey = fallback ? wkey_override : (weight < DYN_FB_WKEY ? weight : 0u);
     uint64_t key = ((uint64_t)px_q4 << 8) | (uint64_t)wkey;
 
@@ -502,13 +503,20 @@ bool gui2_linux_text_metrics(Gui2LinuxText *t, uint16_t size_milli, uint8_t face
 
 uint64_t gui2_linux_text_measure_milli(Gui2LinuxText *t, const uint8_t *utf8, uint32_t len, uint16_t size_milli, uint8_t weight, float scale) {
     if (!t || !utf8 || len == 0) return 0;
-    FontSlot *fs = get_font(t, size_milli, weight, scale, false);
-    if (!fs) return 0;
-    FontSlot *fb = get_font(t, size_milli, weight, scale, true);
-    float sc = (isfinite(scale) && scale > 0.0f) ? fmaxf(scale, 0.25f) : 1.0f;
-    float px = sb_text_shape_run(t, fs, fb, size_milli, sc, utf8, len, NULL);
-    float pt = px / sc;
-    return (uint64_t)fmaxf(0.0f, roundf(pt * 16.0f));
+    float raw_sc = sb_text_norm_scale(scale), sc = fmaxf(raw_sc, 0.25f);
+    uint32_t px_q4 = sb_text_font_px_q4(size_milli, raw_sc), hash = 0u;
+    uint8_t wkey = weight < DYN_FB_WKEY ? weight : 0u;
+    // Skip caching when raw_sc < 0.25 so dynamic fallback's clamped scale matches px_q4.
+    bool cacheable = (len <= SB_TEXT_WIDTH_MAX_BYTES && sc == raw_sc);
+    float px = 0.0f;
+    if (!cacheable || !sb_text_width_lookup(&t->width_cache, px_q4, wkey, utf8, len, &hash, &px)) {
+        FontSlot *fs = get_font(t, size_milli, weight, scale, false);
+        if (!fs) return 0;
+        FontSlot *fb = (sc == raw_sc) ? NULL : get_font(t, size_milli, 0u, scale, true);
+        px = sb_text_shape_run(t, fs, fb, size_milli, sc, utf8, len, NULL);
+        if (cacheable) sb_text_width_store(&t->width_cache, hash, px_q4, wkey, utf8, len, px);
+    }
+    return (uint64_t)fmaxf(0.0f, roundf((px / sc) * 16.0f));
 }
 
 static bool text_is_uniform_rtl(const uint8_t *utf8, uint32_t len) {
@@ -550,9 +558,9 @@ uint64_t gui2_linux_text_field_offsets(
     if (!text_is_uniform_rtl(utf8, len)) return 0;
     FontSlot *fs = get_font(t, size_milli, weight, scale, false);
     if (!fs) return 0;
-    FontSlot *fb = get_font(t, size_milli, weight, scale, true);
+    float raw_sc = sb_text_norm_scale(scale), sc = fmaxf(raw_sc, 0.25f);
+    FontSlot *fb = (sc == raw_sc) ? NULL : get_font(t, size_milli, 0u, scale, true);
     SbShapedRun run = { 0 };
-    float sc = (isfinite(scale) && scale > 0.0f) ? fmaxf(scale, 0.25f) : 1.0f;
     (void)sb_text_shape_run(t, fs, fb, size_milli, sc, utf8, len, &run);
     if (run.count == 0u || run.dir != HB_DIRECTION_RTL) return 0;
     float inv_scale = 1.0f / sc;
@@ -609,7 +617,7 @@ static uint32_t push_glyph_inst(
 }
 
 static uint32_t emit_shaped(
-    Gui2LinuxText *t, FontSlot *fs, FontSlot *fb, uint16_t size_milli, float scale,
+    Gui2LinuxText *t, FontSlot *fs, uint16_t size_milli, float scale,
     const uint8_t *utf8, uint32_t len,
     float box_x_px, float box_w_px, float baseline_px,
     uint8_t align, blood_f16x4 col,
@@ -618,17 +626,21 @@ static uint32_t emit_shaped(
 ) {
     if (len == 0) return gn;
     SbShapedRun run = { 0 };
-    float total_w_px = sb_text_shape_run(t, fs, fb, size_milli, scale, utf8, len, &run);
+    float total_w_px = sb_text_shape_run(t, fs, NULL, size_milli, scale, utf8, len, &run);
 
     // Ellipsis truncation when single-line text overflows rect.w (matches CoreText CTLineCreateTruncatedLine!)
     bool need_trunc = truncate && box_w_px > 20.0f && total_w_px > box_w_px + 2.0f;
     float ell_w = 0.0f;
     FT_UInt ell_gid = 0;
     if (need_trunc) {
-        ell_gid = FT_Get_Char_Index(fs->ft_face, 0x2026u); // '…'
-        if (ell_gid && FT_Load_Glyph(fs->ft_face, ell_gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
-            ell_w = (float)fs->ft_face->glyph->advance.x / 64.0f;
+        if (!fs->ell_ready) {
+            fs->ell_gid = FT_Get_Char_Index(fs->ft_face, 0x2026u); // '…'
+            if (fs->ell_gid && FT_Load_Glyph(fs->ft_face, fs->ell_gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+                fs->ell_w = (float)fs->ft_face->glyph->advance.x / 64.0f;
+            }
+            fs->ell_ready = true;
         }
+        ell_gid = fs->ell_gid; ell_w = fs->ell_w;
     }
 
     float pen_x = box_x_px;
@@ -730,7 +742,6 @@ uint32_t gui2_linux_text_shape_runs(
         if (tr->byte_len == 0 || (uint64_t)tr->byte_off + tr->byte_len > text_len) continue;
         FontSlot *fs = get_font(t, tr->size_milli, tr->face, scale, false);
         if (!fs) continue;
-        FontSlot *fb = get_font(t, tr->size_milli, tr->face, scale, true);
 
         float dx = isfinite(tr->shift[0]) ? tr->shift[0] : 0.0f;
         float dy = isfinite(tr->shift[1]) ? tr->shift[1] : 0.0f;
@@ -756,7 +767,7 @@ uint32_t gui2_linux_text_shape_runs(
         bool can_trunc = (tr->byte_len > 3u && tr->rect[2] >= 48.0f);
 
         gn = emit_shaped(
-            t, fs, fb, tr->size_milli, scale, text_bytes + tr->byte_off, tr->byte_len,
+            t, fs, tr->size_milli, scale, text_bytes + tr->byte_off, tr->byte_len,
             box_x_px, box_w_px, baseline_px, al, col,
             clip_ix, can_trunc, out_glyphs, glyph_start, gn, glyph_cap
         );

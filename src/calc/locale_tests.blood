@@ -195,6 +195,8 @@ test "datetime, schedule, and calendar draft formatting follow date order and 12
     assert lt_dt("3pm pst to est", us).title == "6:00 PM EST"
     assert lt_dt("3pm pst to est", de).title == "18:00 EST"
     assert lt_dt("3pm pst to est", de).subtitle == "15:00 PST  →  EST (+3h)"
+    assert lt_dt("5:30pm est", de).title == "14:30 Local"
+    assert lt_dt("5:30pm est", de).subtitle == "17:30 EST  →  Local (-3h)"
 
     // Date cards, shifts, and natural date queries.
     assert lt_dt("2026-12-09", us).title == "Wed Dec 9, 2026"

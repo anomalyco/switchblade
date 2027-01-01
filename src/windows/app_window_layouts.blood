@@ -296,11 +296,9 @@ priv fn app_win_layout_editor_key(mut st: LauncherState, host: HostHandle, key: 
         let note = st.live.windows.layout_ed.note.clone()
         app_win_layout_set_draft(mut st, d, false, note)
     } else if key == KEY_BACKSPACE {
-        if sel_all || m.cmd {
-            app_win_layout_set_draft(mut st, "", false, "")
-        } else {
-            app_win_layout_set_draft(mut st, alias_draft_backspace(d), false, "")
-        }
+        let anchor = if sel_all { 0 } else { d.len() }
+        let (next, _, _) = ti_backspace_at(d, d.len(), anchor, 0, m, !st.platform.is_macos())
+        app_win_layout_set_draft(mut st, next, false, "")
     }
     true
 }

@@ -488,7 +488,7 @@ priv fn app_chat_picker_key(mut st: LauncherState, host: HostHandle, key: u32, m
     } else if key == KEY_BACKSPACE {
         let q = st.chat.picker.query.clone()
         if q.len() > 0 {
-            let next = if m.cmd { "" } else { q[0..utf8_floor(q, q.len() - 1)].clone() }
+            let (next, _, _) = ti_backspace_at(q, q.len(), q.len(), 0, m, !st.platform.is_macos())
             app_chat_picker_set_query(mut st, next)
         }
     } else if m.cmd && key == 'v' {

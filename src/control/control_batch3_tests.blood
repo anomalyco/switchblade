@@ -191,3 +191,41 @@ test "offline switchblade search respects opencode_enabled and hidden commands (
         }
     }
 }
+
+test "offline switchblade search omits Calculator History only when recording is off and empty (#1708)" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let td = std.r#test.TempDir.with_prefix("sb-cb3-calchist")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+
+            let ov = OverrideStore.new()
+            ov.record_calc_history = false
+            save_override_store(home, ov)
+
+            let empty_keys = cb3_reply_keys(ctl_dispatch_offline(home, "{\"op\":\"search\",\"query\":\"calculator history\"}"))
+            assert !empty_keys.contains("cmd:calc_history")
+
+            let h = CalcHistory.new()
+            CalcHistory.record(mut h, 1000, CalcHistoryEntry { category: "Calculator", expr: "6 * 7", title: "42", copy_text: "42" })
+            assert save_calc_history(home, h)
+            let saved_keys = cb3_reply_keys(ctl_dispatch_offline(home, "{\"op\":\"search\",\"query\":\"calculator history\"}"))
+            assert saved_keys.contains("cmd:calc_history")
+
+            assert save_calc_history(home, CalcHistory.new())
+            let cleared_keys = cb3_reply_keys(ctl_dispatch_offline(home, "{\"op\":\"search\",\"query\":\"calculator history\"}"))
+            assert !cleared_keys.contains("cmd:calc_history")
+
+            let ov_on = load_override_store(home)
+            ov_on.record_calc_history = true
+            save_override_store(home, ov_on)
+            let on_keys = cb3_reply_keys(ctl_dispatch_offline(home, "{\"op\":\"search\",\"query\":\"calculator history\"}"))
+            assert on_keys.contains("cmd:calc_history")
+
+            assert OverrideStore.hide(mut ov_on, "cmd:calc_history")
+            save_override_store(home, ov_on)
+            let hidden_keys = cb3_reply_keys(ctl_dispatch_offline(home, "{\"op\":\"search\",\"query\":\"calculator history\"}"))
+            assert !hidden_keys.contains("cmd:calc_history")
+        }
+    }
+}
