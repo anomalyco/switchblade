@@ -151,7 +151,7 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
             app_refresh_root_after_config(mut st, host)
         }
         ConfigKey.CmdTabSwitcher | ConfigKey.CmdGraveSwitcher => { let _ = host_set_cmd_tab_switcher(host, st.overrides.cmd_tab_switcher, st.overrides.cmd_grave_switcher) }
-        ConfigKey.CmdTabLayout => if st.mode is ViewMode.Windows && !win_layout_editor_open(st) {
+        ConfigKey.CmdTabLayout => if st.mode is ViewMode.Windows && st.live.windows.cmd_tab_hold {
             app_windows_reveal_selected(mut st)
         }
         ConfigKey.HyperkeyEnabled | ConfigKey.HyperkeyKey | ConfigKey.HyperkeyShift | ConfigKey.HyperkeyQuickPress => {
