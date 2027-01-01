@@ -233,3 +233,35 @@ test "combos starting with the hash keycap survive TSV reload and later saves wh
     assert with_comments.items.len() == 1
     assert with_comments.items[0].glyphs == "#️⃣🚀" && with_comments.items[0].name == "Kept"
 }
+
+test "combos with skin-toned or differently qualified emoji are found by component names (#1918)" {
+    let store = EmojiComboStore {}
+    EmojiComboStore.put(mut store, "🧑🏽‍🚀🚀", "Liftoff")
+    EmojiComboStore.put(mut store, "👍🏽🔥", "Nice")
+    EmojiComboStore.put(mut store, "❤✔\u{FE0F}", "Approved")
+    let cat = emoji_catalog_with_combos(store)
+    let usage = UsageStore.new()
+
+    let astro = search_emojis(cat, "astronaut", usage, 1000, 20)
+    let astro_at = for i: u64 in 0..astro.len() { if cat[astro[i].emoji_idx].glyph == "🧑🏽‍🚀🚀" { break i } } else { 99 }
+    assert astro_at > 0 && astro_at < astro.len()
+
+    let thumbs = search_emojis(cat, "thumbs up", usage, 1000, 20)
+    let has_thumbs = for h in thumbs { if cat[h.emoji_idx].glyph == "👍🏽🔥" { break true } } else { false }
+    assert has_thumbs
+
+    let heart = search_emojis(cat, "heart", usage, 1000, 100)
+    let has_heart = for h in heart { if cat[h.emoji_idx].glyph == "❤✔\u{FE0F}" { break true } } else { false }
+    assert has_heart
+    let check = search_emojis(cat, "heavy check", usage, 1000, 20)
+    let has_check = for h in check { if cat[h.emoji_idx].glyph == "❤✔\u{FE0F}" { break true } } else { false }
+    assert has_check
+
+    // Stored and rendered combo glyphs keep their saved skin tone untouched.
+    let liftoff = cat[cat.len() - 3]
+    assert liftoff.glyph == "🧑🏽‍🚀🚀"
+    assert emoji_entry_glyph(liftoff, EmojiSkinTone.Default) == "🧑🏽‍🚀🚀"
+    assert emoji_entry_glyph(liftoff, EmojiSkinTone.Dark) == "🧑🏽‍🚀🚀"
+    let back = EmojiComboStore.decode_tsv(EmojiComboStore.encode_tsv(store))
+    assert back.items[0].glyphs == "🧑🏽‍🚀🚀" && back.items[1].glyphs == "👍🏽🔥"
+}

@@ -63,7 +63,7 @@ priv fn view_emit_tpl_field(mut vs: LauncherViewState, index: u64, fld: Template
         let x0 = inner_x - sx + view_text_w(shown[0..lo].clone(), TYPE_LABEL, 0)
         let x1 = inner_x - sx + view_text_w(shown[0..hi].clone(), TYPE_LABEL, 0)
         if x1 - x0 > 0.5 {
-            view_fill(mut vs, ui.Rect { x: x0 - 1.5, y: r.y + pad_y, w: x1 - x0 + 3.0, h: 20.0 }, text_clip, 4.0, view_glass_themed(vs.th, GlassTone.AccentFill))
+            view_fill(mut vs, ui.Rect { x: x0 - 1.5, y: r.y + pad_y, w: x1 - x0 + 3.0, h: 20.0 }, text_clip, 4.0, view_glass_themed(vs.th, GlassTone.TextSelection))
         }
     }
     view_text(mut vs, ui.Rect { x: inner_x - sx, y: r.y + pad_y, w: full_w + 16.0, h: 20.0 }, text_clip, shown, size: TYPE_LABEL, ink: Ink.Title)

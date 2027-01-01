@@ -161,7 +161,7 @@ priv fn alias_field(mut vs: LauncherViewState, ed: AliasEditorState, lay: PopLay
     let x = alias_prefix_w(ed.draft, lo)
     if hi > lo {
         let sel = line.offset(x - sx - 1.0, 0.0).with_w(alias_prefix_w(ed.draft, hi) - x + 2.0)
-        view_layer_box(mut vs, sel, text_clip, LAYER_OV, 3.0, 0.0, view_glass_themed(vs.th, GlassTone.AccentFill), ui.Color.clear())
+        view_layer_box(mut vs, sel, text_clip, LAYER_OV, 3.0, 0.0, view_glass_themed(vs.th, GlassTone.TextSelection), ui.Color.clear())
     } else {
         let caret = line.inset_xy(0.0, 2.0).offset(if lo == 0 { -2.0 } else { x - sx + 1.0 }, 0.0).with_w(1.5)
         view_layer_box(mut vs, caret, text_clip, LAYER_OV, 0.75, 0.0, view_glass_themed(vs.th, GlassTone.Caret), ui.Color.clear())

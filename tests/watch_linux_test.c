@@ -659,6 +659,86 @@ static void test_watch_symlink_ancestor_and_min_depth(void) {
     rm_rf(base);
 }
 
+// #1929: Missing ~/.local/share/applications still attaches and triggers a rescan when
+// ~/.local/share or ~/.local is a symlink.
+static void test_watch_app_symlinked_ancestors(void) {
+    char base[] = "/tmp/sb_watch_appsym_XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char home[WL_PATH_CAP], local[WL_PATH_CAP], share[WL_PATH_CAP], apps[WL_PATH_CAP];
+    char ext_share[WL_PATH_CAP], ext_local[WL_PATH_CAP], p[WL_PATH_CAP];
+
+    // Case 1: ~/.local/share is a symlink, applications/ does not exist yet.
+    snprintf(home, sizeof(home), "%s/home1", base);
+    snprintf(local, sizeof(local), "%s/home1/.local", base);
+    snprintf(share, sizeof(share), "%s/home1/.local/share", base);
+    snprintf(apps, sizeof(apps), "%s/home1/.local/share/applications", base);
+    snprintf(ext_share, sizeof(ext_share), "%s/ext_share", base);
+    assert(mkdir(home, 0700) == 0 && mkdir(local, 0700) == 0 && mkdir(ext_share, 0700) == 0);
+    assert(symlink(ext_share, share) == 0);
+
+    LinuxWatch *w1 = make_test_watch(home, true);
+    snprintf(w1->app_dir[0], WL_PATH_CAP, "%s", apps);
+    w1->app_dir_count = 1;
+    sb_watch_app_attach(w1, 0);
+    int anc1 = w1->app_anchor_wd[0];
+    assert(w1->app_wd[0] < 0 && anc1 >= 0);
+
+    w1->apps_dirty = false;
+    assert(mkdir(apps, 0700) == 0);
+    snprintf(p, sizeof(p), "%s/first.desktop", apps);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=First\nExec=/bin/true\n");
+    sb_watch_read_events(w1);
+    assert(w1->apps_dirty && w1->app_wd[0] >= 0 && w1->app_anchor_wd[0] < 0);
+    assert(sb_watch_wd_find(w1, anc1) == -1);
+
+    w1->apps_dirty = false;
+    w1->evict_count = 0;
+    snprintf(p, sizeof(p), "%s/second.desktop", apps);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Second\nExec=/bin/true\n");
+    sb_watch_read_events(w1);
+    assert(w1->apps_dirty && w1->evict_count >= 1);
+    free_test_watch(w1);
+
+    // Case 2: ~/.local is a symlink, share/applications/ does not exist yet.
+    snprintf(home, sizeof(home), "%s/home2", base);
+    snprintf(local, sizeof(local), "%s/home2/.local", base);
+    snprintf(share, sizeof(share), "%s/home2/.local/share", base);
+    snprintf(apps, sizeof(apps), "%s/home2/.local/share/applications", base);
+    snprintf(ext_local, sizeof(ext_local), "%s/ext_local", base);
+    assert(mkdir(home, 0700) == 0 && mkdir(ext_local, 0700) == 0);
+    assert(symlink(ext_local, local) == 0);
+
+    LinuxWatch *w2 = make_test_watch(home, true);
+    snprintf(w2->app_dir[0], WL_PATH_CAP, "%s", apps);
+    w2->app_dir_count = 1;
+    sb_watch_app_attach(w2, 0);
+    int loc_wd = w2->app_anchor_wd[0];
+    assert(w2->app_wd[0] < 0 && loc_wd >= 0);
+
+    // Creating share/ steps the ancestor watch down and releases the old ~/.local watch.
+    assert(mkdir(share, 0700) == 0);
+    sb_watch_read_events(w2);
+    int sh_wd = w2->app_anchor_wd[0];
+    assert(w2->app_wd[0] < 0 && sh_wd >= 0 && sh_wd != loc_wd);
+    assert(sb_watch_wd_find(w2, loc_wd) == -1);
+
+    w2->apps_dirty = false;
+    assert(mkdir(apps, 0700) == 0);
+    sb_watch_read_events(w2);
+    assert(w2->apps_dirty && w2->app_wd[0] >= 0 && w2->app_anchor_wd[0] < 0);
+    assert(sb_watch_wd_find(w2, sh_wd) == -1);
+
+    w2->apps_dirty = false;
+    w2->evict_count = 0;
+    snprintf(p, sizeof(p), "%s/third.desktop", apps);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Third\nExec=/bin/true\n");
+    sb_watch_read_events(w2);
+    assert(w2->apps_dirty && w2->evict_count >= 1);
+    free_test_watch(w2);
+
+    rm_rf(base);
+}
+
 int main(void) {
     test_wd_map_churn_and_collisions();
     test_inotify_high_wd_file_churn();
@@ -667,6 +747,7 @@ int main(void) {
     test_watch_bfs_xdg_localized_priority();
     test_watch_overflow_rewalks();
     test_watch_symlink_ancestor_and_min_depth();
+    test_watch_app_symlinked_ancestors();
     printf("watch_linux_test: ok\n");
     return 0;
 }
