@@ -1028,6 +1028,18 @@ int main(void) {
             switchblade_win_icon_free(rgba);
         }
 
+        // #1934: bare icon filenames (e.g. "shell32.dll", "notepad.exe") resolve locally.
+        static const wchar_t *const bare_locs[] = { L"shell32.dll", L"notepad.exe", L"explorer.exe" };
+        for (size_t i = 0u; i < sizeof(bare_locs) / sizeof(bare_locs[0]); i++) {
+            write_test_lnk(lnk_misc, shared_exe, NULL, bare_locs[i], 0);
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false, avoid_io = false;
+            assert(sbw_test_lnk_icon_wide(lnk_misc, 32u, true, &rgba, &w, &h, &unsafe, &avoid_io));
+            assert(!unsafe && !avoid_io && rgba != NULL && w > 0u && h > 0u);
+            switchblade_win_icon_free(rgba);
+        }
+
         // Shortcut without an explicit icon location defers to shell first and still extracts.
         {
             write_test_lnk(lnk_misc, shared_exe, NULL, NULL, 0);

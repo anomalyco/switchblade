@@ -604,6 +604,8 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
     run_win_suite(cc, mut counts, "frame_pacing_win_test", "frame_pacing_win_test", ["-Ilibs/ui/win", "tests/frame_pacing_win_test.c"], [])?
     run_win_core(cc, mut counts, "sysmon_win_core_test")?
     run_win_core(cc, mut counts, "media_win_core_test")?
+    run_win_core(cc, mut counts, "menu_items_win_core_test")?
+    run_win_core(cc, mut counts, "dict_win_core_test")?
     run_win_core(cc, mut counts, "windows_win_core_test")?
     run_win_core(cc, mut counts, "keys_win_core_test")?
     run_win_core(cc, mut counts, "keys_win_override_test")?

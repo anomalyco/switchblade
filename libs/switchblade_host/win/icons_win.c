@@ -1192,6 +1192,85 @@ static bool sbw_expand_local_icon_path(const wchar_t *file_raw, wchar_t *expande
     return sbw_drive_type_is_local((uint32_t)GetDriveTypeW(root));
 }
 
+static bool sbw_try_local_icon_in_dir(const wchar_t *dir, size_t dir_len,
+                                      const wchar_t *name, wchar_t *out, size_t cap) {
+    if (!dir || dir_len == 0u) return false;
+    if (dir_len >= 2u && dir[0] == L'"' && dir[dir_len - 1u] == L'"') {
+        dir++;
+        dir_len -= 2u;
+    }
+    wchar_t dir_buf[1024];
+    if (dir_len < 3u || dir_len >= sizeof(dir_buf) / sizeof(dir_buf[0])) return false;
+    wmemcpy(dir_buf, dir, dir_len);
+    dir_buf[dir_len] = 0;
+    // Reject UNC, relative, drive-relative ("C:"), ADS, and mapped network drives before any I/O.
+    if (!sbw_wide_is_local_drive(dir_buf)) return false;
+    if (!sbw_join_dir_file_wide(dir_buf, dir_len, name, out, cap)) return false;
+    if (!sbw_wide_is_local_drive(out)) return false;
+    DWORD attrs = GetFileAttributesW(out);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u;
+}
+
+static bool sbw_try_local_icon_beside(const wchar_t *file_path, const wchar_t *name,
+                                      wchar_t *out, size_t cap) {
+    if (!file_path || !file_path[0]) return false;
+    const wchar_t *last = NULL;
+    for (const wchar_t *p = file_path; *p; p++) {
+        if (*p == L'\\' || *p == L'/') last = p;
+    }
+    if (!last) return false;
+    return sbw_try_local_icon_in_dir(file_path, (size_t)(last - file_path) + 1u, name, out, cap);
+}
+
+// Resolve a bare .lnk icon filename (such as "notepad.exe" or "shell32.dll") against strictly
+// local directories only, never probing UNC or mapped-network PATH entries or the process CWD.
+static bool sbw_resolve_bare_icon_local(const wchar_t *name, const wchar_t *target_local,
+                                        const wchar_t *lnk_local, wchar_t *out, size_t cap) {
+    if (!sbw_is_bare_icon_name_wide(name) || !out || cap < 4u) return false;
+    wchar_t sysdir[1024];
+    UINT sn = GetSystemDirectoryW(sysdir, (UINT)(sizeof(sysdir) / sizeof(sysdir[0])));
+    if (sn > 0u && sn < sizeof(sysdir) / sizeof(sysdir[0]) &&
+        sbw_try_local_icon_in_dir(sysdir, (size_t)sn, name, out, cap)) {
+        return true;
+    }
+    UINT wn = GetWindowsDirectoryW(sysdir, (UINT)(sizeof(sysdir) / sizeof(sysdir[0])));
+    if (wn > 0u && wn < sizeof(sysdir) / sizeof(sysdir[0]) &&
+        sbw_try_local_icon_in_dir(sysdir, (size_t)wn, name, out, cap)) {
+        return true;
+    }
+    if (sbw_try_local_icon_beside(target_local, name, out, cap)) return true;
+    if (sbw_try_local_icon_beside(lnk_local, name, out, cap)) return true;
+
+    DWORD need = GetEnvironmentVariableW(L"PATH", NULL, 0u);
+    if (need > 1u && need <= 32768u) {
+        wchar_t *env = (wchar_t *)malloc((size_t)need * sizeof(wchar_t));
+        if (env) {
+            DWORD got = GetEnvironmentVariableW(L"PATH", env, need);
+            bool found = false;
+            if (got > 0u && got < need) {
+                const wchar_t *p = env;
+                unsigned scanned = 0u;
+                while (*p && scanned < 64u) {
+                    const wchar_t *semi = wcschr(p, L';');
+                    size_t seg_len = semi ? (size_t)(semi - p) : wcslen(p);
+                    if (seg_len > 0u) {
+                        scanned++;
+                        if (sbw_try_local_icon_in_dir(p, seg_len, name, out, cap)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!semi) break;
+                    p = semi + 1;
+                }
+            }
+            free(env);
+            if (found) return true;
+        }
+    }
+    return false;
+}
+
 static bool sbw_extract_icon_location(const wchar_t *file_raw, int index, uint32_t want,
                                       uint8_t **out, uint32_t *ow, uint32_t *oh) {
     wchar_t expanded[1024];
@@ -1268,24 +1347,43 @@ static bool sbw_lnk_icon_wide(const wchar_t *path, uint32_t want, bool explicit_
         int idx = 0;
         bool has_loc = SUCCEEDED(IShellLinkW_GetIconLocation(
                            link, loc, (int)(sizeof(loc) / sizeof(loc[0])), &idx)) && loc[0] != 0;
-        wchar_t expanded[1024];
+        wchar_t loc_expanded[1024];
+        loc_expanded[0] = 0;
+        const wchar_t *loc_use = loc;
         bool loc_local = has_loc &&
-            sbw_expand_local_icon_path(loc, expanded, sizeof(expanded) / sizeof(expanded[0]));
+            sbw_expand_local_icon_path(loc, loc_expanded,
+                                       sizeof(loc_expanded) / sizeof(loc_expanded[0]));
 
         wchar_t target[1024];
         target[0] = 0;
         bool has_target = (IShellLinkW_GetPath(
                                link, target, (int)(sizeof(target) / sizeof(target[0])),
                                NULL, SLGP_RAWPATH) == S_OK) && target[0] != 0;
+        wchar_t target_expanded[1024];
+        target_expanded[0] = 0;
         bool target_local = has_target &&
-            sbw_expand_local_icon_path(target, expanded, sizeof(expanded) / sizeof(expanded[0]));
+            sbw_expand_local_icon_path(target, target_expanded,
+                                       sizeof(target_expanded) / sizeof(target_expanded[0]));
+
+        if (has_loc && !loc_local) {
+            wchar_t loc_raw_exp[1024];
+            DWORD en = ExpandEnvironmentStringsW(
+                loc, loc_raw_exp, (DWORD)(sizeof(loc_raw_exp) / sizeof(loc_raw_exp[0])));
+            if (en > 0u && en <= sizeof(loc_raw_exp) / sizeof(loc_raw_exp[0]) &&
+                sbw_resolve_bare_icon_local(loc_raw_exp, target_local ? target_expanded : NULL,
+                                            path, loc_expanded,
+                                            sizeof(loc_expanded) / sizeof(loc_expanded[0]))) {
+                loc_local = true;
+                loc_use = loc_expanded;
+            }
+        }
 
         SbwLnkIconAction act = sbw_lnk_icon_action(
             true, has_loc, loc_local, has_target, target_local, explicit_only);
         if (act == SBW_LNK_ICON_SKIP_UNSAFE) {
             if (out_unsafe) *out_unsafe = true;
         } else if (act == SBW_LNK_ICON_USE_EXPLICIT) {
-            ok = sbw_extract_icon_location(loc, idx, want, out, ow, oh);
+            ok = sbw_extract_icon_location(loc_use, idx, want, out, ow, oh);
             if (!ok && sbw_lnk_icon_action(true, false, false, has_target, target_local, true) ==
                            SBW_LNK_ICON_SKIP_UNSAFE) {
                 if (out_unsafe) *out_unsafe = true;
