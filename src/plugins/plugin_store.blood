@@ -189,3 +189,70 @@ priv fn plugin_root_persist_dirty(
     }
     ok
 }
+
+/// Maximum lines and bytes kept in a plugin's persistent `ext logs` file across runs.
+priv const PLUGIN_LOG_MAX_LINES: u64 = 256
+priv const PLUGIN_LOG_MAX_BYTES: u64 = 262_144
+
+priv fn plugin_log_level_tag(level: plugin.LogLevel) -> str {
+    match level {
+        .Debug => "DEBUG"
+        .Info => "INFO"
+        .Warn => "WARN"
+        .Error => "ERROR"
+    }
+}
+
+/// Append `entries[from..]` onto `existing` log text, keeping only the newest bounded tail.
+priv fn plugin_merge_log_text(existing: str, entries: Vec<plugin.host.LogEntry>, from: u64) -> str {
+    let lines: Vec<str> = []
+    if existing.len() > 0 {
+        for line in existing.split("\n") {
+            if line.len() > 0 { lines.push(line.clone()) }
+        }
+    }
+    for i: u64 in from..entries.len() {
+        let e = entries[i]
+        let tag = plugin_log_level_tag(e.level)
+        lines.push("${e.at_ms} [$tag] ${e.message}")
+    }
+    let start: u64 = if lines.len() > PLUGIN_LOG_MAX_LINES { lines.len() - PLUGIN_LOG_MAX_LINES } else { 0 }
+    let total_bytes: u64 = 0
+    for i: u64 in start..lines.len() { total_bytes += lines[i].len() + 1 }
+    while start < lines.len() && total_bytes > PLUGIN_LOG_MAX_BYTES {
+        total_bytes -= lines[start].len() + 1
+        start += 1
+    }
+    let buf = std.bytes.Bytes.with_capacity(total_bytes)
+    for i: u64 in start..lines.len() {
+        buf.push_str(lines[i])
+        buf.push_byte('\n')
+    }
+    bytes_into_str(buf)
+}
+
+/// Append log entries pushed after `flushed_seq` to the plugin's shared log file.
+/// Returns the updated flushed sequence number (unchanged when nothing was written).
+priv fn plugin_flush_logs_since(home: str, slug: str, inst: plugin.host.PluginInstance, flushed_seq: u64) -> u64 needs { Store } {
+    if home.len() == 0 || slug.len() == 0 { return flushed_seq }
+    let total = inst.log_seq()
+    if total <= flushed_seq { return flushed_seq }
+    let entries = inst.logs()
+    if entries.len() == 0 { return flushed_seq }
+    let path = plugin_log_path(home, slug)
+    if path.len() == 0 { return flushed_seq }
+    let existing = match Store.read_private_checked(path) {
+        ConfigRead.Missing => ""
+        ConfigRead.Text { text } => text
+        ConfigRead.Failed => return flushed_seq
+    }
+    let new_count = std.num.min(total - flushed_seq, entries.len())
+    let from = entries.len() - new_count
+    let merged = plugin_merge_log_text(existing, entries, from)
+    if Store.write_private(path, merged) { total } else { flushed_seq }
+}
+
+/// Append all retained log entries from a closing plugin instance to its shared log file.
+priv fn plugin_flush_logs(home: str, slug: str, inst: plugin.host.PluginInstance) needs { Store } {
+    let _ = plugin_flush_logs_since(home, slug, inst, 0)
+}

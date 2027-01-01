@@ -611,13 +611,25 @@ priv fn cal_parse_input(raw: str, now_s: i64, tz_offset_s: i64, mut spans: CalSp
         if !after_on && cal_is_slash_pair(lows[di]) { di = di + 1; continue }
         match cal_date_at(lows, taken, di, today_z, earliest) {
             CalDate.Bad => {
+                // Keep a trailing title number (e.g. "Dinner for 2 april 2", "Flight UA 120 april 2")
+                // when the next word starts a valid month-first date; weekday mismatches stay invalid.
+                if !after_on && di + 1 < lows.len() && !taken[di + 1]
+                    && dt_weekday_from_name(lows[di]) is .None
+                    && dt_month_from_name(lows[di + 1]) is .Some
+                    && cal_calendar_date_at(lows, taken, di + 1, earliest) is .Hit
+                {
+                    di = di + 1
+                    continue
+                }
                 spans.invalid_date = true
                 return .None
             }
             CalDate.Miss => {
                 // Don't offer a default date while editing "on 31 Dec…" or "on April".
                 if after_on {
-                    let day_after = di + 1 < lows.len() && !taken[di + 1] && dt_parse_ordinal_day(lows[di + 1]) is .Some
+                    let day_after = di + 1 < lows.len() && !taken[di + 1]
+                        && dt_parse_ordinal_day(lows[di + 1]) is .Some
+                        && !(cal_calendar_date_at(lows, taken, di + 1, earliest) is .Hit)
                     if day_after || std.text.is_ascii_digit(lows[di].byte(0)) || dt_month_from_name(lows[di]) is .Some {
                         spans.invalid_date = true
                         return .None

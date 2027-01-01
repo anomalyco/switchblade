@@ -480,6 +480,11 @@ pub fn PluginInstance.logs(inst: PluginInstance) -> Vec<LogEntry> {
     inst.logs.entries()
 }
 
+/// Return the total number of log entries pushed to this instance (including evicted ones).
+pub fn PluginInstance.log_seq(inst: PluginInstance) -> u64 {
+    inst.logs.seq()
+}
+
 /// Return the earliest active timer deadline in monotonic milliseconds, if any.
 pub fn PluginInstance.next_timer_ms(inst: PluginInstance) -> Option<u64> {
     inst.timers.next_deadline_ms()

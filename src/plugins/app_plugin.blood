@@ -14,7 +14,7 @@ priv fn plugin_abi_platform(p: Platform) -> plugin.Platform {
 }
 
 priv fn plugin_abi_theme(st: LauncherState) -> plugin.Theme {
-    if st.panel.system_dark { .Dark } else { .Light }
+    if st.overrides.appearance.theme(st.panel.system_dark) is Theme.Dark { .Dark } else { .Light }
 }
 
 priv fn plugin_make_turn(st: LauncherState, host: HostHandle, now_ns: u64) -> plugin.host.TurnInput needs { Clipboard, std.sys.Clock } {
@@ -33,32 +33,6 @@ priv fn plugin_make_turn(st: LauncherState, host: HostHandle, now_ns: u64) -> pl
     }
 }
 
-priv fn plugin_log_level_tag(level: plugin.LogLevel) -> str {
-    match level {
-        .Debug => "DEBUG"
-        .Info => "INFO"
-        .Warn => "WARN"
-        .Error => "ERROR"
-    }
-}
-
-priv fn plugin_flush_logs(home: str, slug: str, inst: plugin.host.PluginInstance) needs { Store } {
-    if home.len() == 0 || slug.len() == 0 { return () }
-    let entries = inst.logs()
-    if entries.len() == 0 { return () }
-    let path = plugin_log_path(home, slug)
-    if path.len() == 0 { return () }
-    let buf = std.bytes.Bytes.with_capacity(entries.len() * 64)
-    for e in entries {
-        buf.push_i64(e.at_ms)
-        buf.push_str(" [")
-        buf.push_str(plugin_log_level_tag(e.level))
-        buf.push_str("] ")
-        buf.push_str(e.message)
-        buf.push_byte('\n')
-    }
-    let _ = Store.write_private(path, bytes_into_str(buf))
-}
 
 priv fn app_plugin_toast(mut st: LauncherState, host: HostHandle, message: str, now_ns: u64) needs { Notify } {
     let title = if st.live.plugin.title.len() > 0 { st.live.plugin.title.clone() } else { st.live.plugin.slug.clone() }
@@ -107,9 +81,11 @@ priv fn app_plugin_close(mut st: LauncherState, host: HostHandle) needs { Http, 
     st.live.plugin.pending_confirm = .None
     st.live.plugin.yield_pending = false
     st.live.plugin.next_timer_ms = .None
+    let flushed = st.live.plugin.logs_flushed
+    st.live.plugin.logs_flushed = 0
     let taken = std.mem.replace(mut st.live.plugin.inst, Option<plugin.host.PluginInstance>.None)
     if taken is .Some(inst) {
-        plugin_flush_logs(st.home, st.live.plugin.slug, inst)
+        let _ = plugin_flush_logs_since(st.home, st.live.plugin.slug, inst, flushed)
         inst.close()
     }
 }
@@ -137,7 +113,7 @@ priv fn app_plugin_suspend(mut st: LauncherState, host: HostHandle, now_ns: u64)
     let taken = std.mem.replace(mut st.live.plugin.inst, Option<plugin.host.PluginInstance>.None)
     let .Some(inst) = taken else { return () }
     let res = inst.send_event(.Suspend, turn)
-    plugin_flush_logs(st.home, st.live.plugin.slug, inst)
+    st.live.plugin.logs_flushed = plugin_flush_logs_since(st.home, st.live.plugin.slug, inst, st.live.plugin.logs_flushed)
     match res {
         .Ok(outcome) => {
             st.live.plugin.next_timer_ms = inst.next_timer_ms()

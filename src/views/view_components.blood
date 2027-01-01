@@ -215,7 +215,8 @@ priv fn view_emit_favicon_tile(
         sheen: 0.30, corner: 0.22, gradient: 0.06,
     )
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
-    view_emit_icon(mut vs, tile, clip, host, ICON_FAVICON | ov, 0, tile.w * 0.24, IconTint.Native)
+    let tint = IconTint.Role { ink: Ink.Quiet, state: if is_sel { State.Selected } else { State.Rest } }
+    view_emit_icon(mut vs, tile, clip, host, ICON_FAVICON | ov, 0, tile.w * 0.24, tint)
 }
 
 /// The symbol's tint: crisp accent when accented, bright Title when selected or lit, crisp Text at rest.
