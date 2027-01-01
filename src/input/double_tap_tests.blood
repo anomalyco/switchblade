@@ -172,10 +172,10 @@ test "double-tap modifier actions, persistence, rollback, recorder, and ctl conf
             wst.overrides.summon_hotkey = SummonHotkey.Auto
 
             let win_acts = build_settings_actions(wst)
-            assert win_acts.len() == 7
-            assert win_acts[4].kind is RowActionKind.SummonDoubleCmd && win_acts[4].title == "Use Double-Tap Ctrl" && win_acts[4].divider_before
-            assert win_acts[5].kind is RowActionKind.SummonDoubleOpt && win_acts[5].title == "Use Double-Tap Alt"
-            assert win_acts[6].kind is RowActionKind.SummonDoubleShift && win_acts[6].title == "Use Double-Tap Shift"
+            assert win_acts.len() == 8
+            assert win_acts[5].kind is RowActionKind.SummonDoubleCmd && win_acts[5].title == "Use Double-Tap Ctrl" && win_acts[5].divider_before
+            assert win_acts[6].kind is RowActionKind.SummonDoubleOpt && win_acts[6].title == "Use Double-Tap Alt"
+            assert win_acts[7].kind is RowActionKind.SummonDoubleShift && win_acts[7].title == "Use Double-Tap Shift"
             assert !win_acts.any(|a: RowAction| -> bool { a.kind is RowActionKind.SummonDoubleCtrl })
             assert app_apply_summon_hotkey(mut wst, host, SummonHotkey.DoubleTap { mods: MOD_CTRL }, false) == .Err("Double-Tap Win is not supported on Windows")
 

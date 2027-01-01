@@ -11,23 +11,24 @@ priv fn register_preferred_hotkey_with_override(host: HostHandle, platform: Plat
     let from_cli = !(opts.cli_hotkey is SummonHotkey.Auto)
     let chosen = if from_cli { opts.cli_hotkey } else { preferred }
     let allow_ov = !from_cli && pref_override && !(pref is SummonHotkey.Auto)
-    if chosen is SummonHotkey.CtrlSpace | SummonHotkey.Copilot | SummonHotkey.DoubleTap { .. } | SummonHotkey.Custom { .. } {
+    if chosen is SummonHotkey.CtrlSpace | SummonHotkey.Copilot | SummonHotkey.WinTap | SummonHotkey.DoubleTap { .. } | SummonHotkey.Custom { .. } {
         let (kc, mods) = summon_hotkey_chord(chosen)
         let wire = hotkey_register_mods(platform, kc, mods, allow_ov)
         let lbl = summon_hotkey_boot_label(platform, chosen)
         if !hotkey_os_reserved(platform, kc, mods) && host_register_summon_hotkey(host, kc.to_u64(), wire) {
             return (chosen, lbl)
         }
+        let why = if chosen is SummonHotkey.WinTap { "unavailable" } else { "taken" }
         let fb = summon_resolve_target(platform, SummonHotkey.Auto, spotlight_active)
         let (fb_kc, fb_mods) = summon_hotkey_chord(fb)
         if host_register_summon_hotkey(host, fb_kc.to_u64(), fb_mods) {
-            return (fb, "${summon_hotkey_boot_label(platform, fb)} ($lbl taken)")
+            return (fb, "${summon_hotkey_boot_label(platform, fb)} ($lbl $why)")
         }
         if fb is SummonHotkey.CmdSpace && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_ALT) {
-            return (SummonHotkey.OptSpace, "Opt+Space ($lbl taken)")
+            return (SummonHotkey.OptSpace, "Opt+Space ($lbl $why)")
         }
         if pc && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) {
-            return (SummonHotkey.CmdSpace, "Ctrl+Space ($lbl taken)")
+            return (SummonHotkey.CmdSpace, "Ctrl+Space ($lbl $why)")
         }
         return (SummonHotkey.OptSpace, "Hotkey unavailable")
     }

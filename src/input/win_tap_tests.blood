@@ -1,0 +1,166 @@
+/// Tests for the solo Windows-key tap Summon Hotkey (#389).
+namespace switchblade
+
+priv fn wt_tap(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, t: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    rec_mods(mut st, mut vs, host, MOD_CTRL, t)
+    app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 11, mods: 0, a: HOTKEY_RECORDER_WIN_TAP_ID, b: 0, t_ns: t + 1 }, t + 1)
+    rec_mods(mut st, mut vs, host, 0, t + 2)
+}
+
+test "solo Win tap parsing, labels, persistence, and platform gating (#389)" {
+    assert SUMMON_KEY_WIN_TAP == 0xFFFC
+    assert SUMMON_KEY_WIN_TAP != SUMMON_KEY_COPILOT && SUMMON_KEY_WIN_TAP != SUMMON_KEY_DOUBLE_TAP && SUMMON_KEY_WIN_TAP != SUMMON_KEYS_OFF
+    assert HOTKEY_RECORDER_WIN_TAP_ID.to_u64() > HOTKEY_TOGGLE_ID && HOTKEY_RECORDER_WIN_TAP_ID.to_u64() < HOTKEY_CUSTOM_BASE
+    let hk = SummonHotkey.WinTap
+    let (kc, mods) = summon_hotkey_chord(hk)
+    assert kc == SUMMON_KEY_WIN_TAP.to_u32() && mods == MOD_CTRL
+    assert summon_hotkey_from_chord(kc, mods) == hk
+    assert !hotkey_win_can_override(Platform.Windows, kc, mods) && !hotkey_os_reserved(Platform.Windows, kc, mods)
+
+    assert parse_summon_hotkey("win", Platform.Windows) == .Some(hk)
+    assert parse_summon_hotkey(" WIN ", Platform.Windows) == .Some(hk)
+    assert parse_summon_hotkey("win+space", Platform.Windows) == .Some(SummonHotkey.CtrlSpace)
+    for bad in ["win+", "ctrl+win", "win+win", "super"] {
+        assert parse_summon_hotkey(bad, Platform.Windows) is .None
+    }
+    for p in [Platform.MacOS, Platform.Linux] { assert parse_summon_hotkey("win", p) is .None }
+    assert cli_test("--hotkey", "win").cli_hotkey == (if Platform.detect().is_windows() { hk } else { SummonHotkey.Auto })
+
+    assert shortcut_text(Platform.Windows, summon_hotkey_raw_label(hk)) == "Win"
+    assert summon_hotkey_compact_label(Platform.Windows, hk) == "Windows Key"
+    assert summon_hotkey_display_label(Platform.Windows, hk) == "Windows Key"
+    assert summon_hotkey_slug_for(hk, Platform.Windows) == "win"
+    assert summon_hotkey_encode_tsv(hk) == "win"
+    let ov = OverrideStore.decode_tsv("K\twin\nKO\t1\n")
+    assert ov.summon_hotkey == hk && !ov.summon_hotkey_override
+
+    assert startup_summon_pref(Platform.Windows, hk) == hk
+    assert startup_summon_pref(Platform.Windows, SummonHotkey.Auto) == SummonHotkey.OptSpace
+    assert startup_summon_pref(Platform.MacOS, hk) == SummonHotkey.Auto
+    assert startup_summon_pref(Platform.Linux, hk) == SummonHotkey.OptSpace
+    assert !resolve_summon_hotkey(hk, false) && !startup_wants_cmd_space(hk, SummonHotkey.CmdSpace, false)
+    assert SettingRow.SummonHotkey.meta().keywords_on(Platform.Windows).contains("windows key")
+}
+
+test "solo Win tap preset, rollback, startup, and ctl config (#389)" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let hk = SummonHotkey.WinTap
+        let null_reg = provide { ui.WindowHost, switchblade_host.DesktopHost, Input.Live } {
+            host_register_summon_hotkey(host, SUMMON_KEY_WIN_TAP, MOD_CTRL)
+        }
+        assert !null_reg
+
+        for p in [Platform.MacOS, Platform.Linux] {
+            let other = test_launcher(ViewMode.Settings, true)
+            other.platform = p
+            assert !build_summon_hotkey_actions(other).any(|a: RowAction| -> bool { a.kind is RowActionKind.SummonWinTap })
+            assert app_apply_summon_hotkey(mut other, host, hk, false) == .Err("Windows Key is only supported on Windows")
+            assert !ctl_response_is_ok(ctl_dispatch_live(mut other, mut vs, host, cfg_test_set_req("summon_hotkey", "\"win\""), 10))
+        }
+
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_win_tap")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let home = resolve_store_home("/Users/demo", tmp)
+            let st = ov_win_launcher(home)
+            st.overrides.summon_hotkey = SummonHotkey.Auto
+            assert build_settings_actions(st).any(|a: RowAction| -> bool { a.kind is RowActionKind.SummonWinTap && a.title == "Use Windows Key" })
+
+            // A hook that fails to start leaves Alt+Space active.
+            provide { Input.Stub(InputStubConfig { summon: InputSummonPolicy.OnlyChord { keycode: KEYCODE_SPACE, mods: MOD_ALT } }) } {
+                assert app_apply_summon_hotkey(mut st, host, hk, false) == .Err("Couldn’t start the keyboard hook for Windows Key")
+                assert st.panel.active_summon_hotkey == SummonHotkey.OptSpace && st.panel.active_hotkey_registered
+                assert st.overrides.summon_hotkey == SummonHotkey.Auto
+                let (fb, fb_note) = register_preferred_hotkey(host, Platform.Windows, CliOptions {}, hk, false)
+                assert fb == SummonHotkey.OptSpace && fb_note == "Alt+Space (Windows Key unavailable)"
+            }
+
+            app_exec_settings_action(mut st, mut vs, host, RowActionKind.SummonWinTap, 100)
+            assert st.panel.active_summon_hotkey == hk && st.overrides.summon_hotkey == hk
+            assert settings_snapshot(st).summon_hotkey == "Windows Key"
+            assert st.overlay.toast == "Summon hotkey set to Windows Key (inactive in administrator windows)"
+            assert OverrideStore.decode_tsv(host_read_config_text(home, "overrides.tsv")).summon_hotkey == hk
+            let (boot_hk, boot_note) = register_preferred_hotkey(host, Platform.Windows, CliOptions {}, hk, false)
+            assert boot_hk == hk && boot_note == "Windows Key"
+
+            assert json_str(cfg_test_data(ctl_dispatch_live(mut st, mut vs, host, cfg_test_get_req("summon_hotkey"), 200)), "value") == "win"
+            assert json_str(cfg_test_data(ctl_dispatch_live(mut st, mut vs, host, ctl_op_req_json("status"), 210)), "summon_hotkey") == "win"
+            assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("summon_hotkey", "\"alt+space\""), 220))
+            assert st.panel.active_summon_hotkey == SummonHotkey.OptSpace
+            assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("summon_hotkey", "\"win\""), 230))
+            assert st.panel.active_summon_hotkey == hk
+        }
+    }
+}
+
+test "solo Win tap in the recorder confirms before binding and leaves Win chords alone (#389)" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let hk = SummonHotkey.WinTap
+        let st = rec_launcher()
+        st.platform = Platform.Windows
+        st.overrides.hotkeys = []
+        st.panel.active_summon_hotkey = SummonHotkey.OptSpace
+        st.panel.active_hotkey_registered = true
+        st.overrides.summon_hotkey = SummonHotkey.Auto
+
+        // A late tap after the recorder closed never toggles the panel.
+        wt_tap(mut st, mut vs, host, 10)
+        assert st.visible
+
+        // Per-item recorders ignore a tap while another summon chord is active.
+        app_open_hotkey_recorder(mut st, host, "cmd:clipboard", "Clipboard")
+        wt_tap(mut st, mut vs, host, 20)
+        assert st.overlay.actions.recording() && st.overlay.actions.rec.pending is .None && st.overlay.actions.rec.note == ""
+        app_recorder_close(mut st, host)
+
+        // The first tap only offers; Esc cancels and a Win chord still records.
+        app_open_summon_hotkey_recorder(mut st, host)
+        wt_tap(mut st, mut vs, host, 30)
+        assert st.overlay.actions.rec.pending_override() && st.overlay.actions.rec.confirm_label() == "Override"
+        assert st.panel.active_summon_hotkey == SummonHotkey.OptSpace
+        hk_key(mut st, mut vs, host, KEY_ESCAPE, 53, 0, 40)
+        assert st.overrides.summon_hotkey == SummonHotkey.Auto
+        app_open_summon_hotkey_recorder(mut st, host)
+        wt_tap(mut st, mut vs, host, 50)
+        rec_mods(mut st, mut vs, host, MOD_CTRL, 60)
+        rec_mods(mut st, mut vs, host, MOD_CTRL | MOD_ALT, 61)
+        hk_key(mut st, mut vs, host, 'k', 40, MOD_CTRL | MOD_ALT, 62)
+        assert !st.overlay.actions.open && st.overrides.summon_hotkey == SummonHotkey.Custom { mac_keycode: 40, mods: MOD_CTRL | MOD_ALT }
+
+        // Enter confirms.
+        app_open_summon_hotkey_recorder(mut st, host)
+        wt_tap(mut st, mut vs, host, 70)
+        hk_key(mut st, mut vs, host, KEY_RETURN, 36, 0, 80)
+        assert !st.overlay.actions.open && st.panel.active_summon_hotkey == hk && st.overrides.summon_hotkey == hk
+        assert !st.overrides.summon_hotkey_override
+
+        app_open_summon_hotkey_recorder(mut st, host)
+        assert st.overlay.actions.rec.existing == "⌃"
+        wt_tap(mut st, mut vs, host, 90)
+        assert st.overlay.actions.rec.note == "Already your summon shortcut"
+        app_recorder_close(mut st, host)
+
+        // With Win active, a per-item recorder refuses the tap but still records Win chords.
+        app_open_hotkey_recorder(mut st, host, "cmd:clipboard", "Clipboard")
+        wt_tap(mut st, mut vs, host, 100)
+        assert st.overlay.actions.rec.note == "Reserved for Summon Switchblade"
+        rec_mods(mut st, mut vs, host, MOD_CTRL | MOD_ALT, 110)
+        hk_key(mut st, mut vs, host, 'j', 38, MOD_CTRL | MOD_ALT, 111)
+        assert !st.overlay.actions.open
+        assert OverrideStore.get_hotkey(st.overrides, "cmd:clipboard") is .Some(c) && c.mac_keycode == 38 && c.mods == (MOD_CTRL | MOD_ALT)
+        assert st.panel.active_summon_hotkey == hk
+
+        // Backspace resets; a second tap confirms.
+        app_open_summon_hotkey_recorder(mut st, host)
+        hk_key(mut st, mut vs, host, KEY_BACKSPACE, 51, 0, 120)
+        assert st.panel.active_summon_hotkey == SummonHotkey.OptSpace
+        app_open_summon_hotkey_recorder(mut st, host)
+        wt_tap(mut st, mut vs, host, 130)
+        wt_tap(mut st, mut vs, host, 140)
+        assert !st.overlay.actions.open && st.panel.active_summon_hotkey == hk
+    }
+}

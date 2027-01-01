@@ -147,7 +147,7 @@ pub fn SettingMeta.keywords_on(m: SettingMeta, platform: Platform) -> str {
     if platform.is_windows() {
         match m.row {
             .GlassKnobs => return "backdrop mica acrylic tabbed transparency blur glass appearance"
-            .SummonHotkey => return "summon hotkey shortcut keybind ctrl alt shift double tap modifier space copilot f23 hotkeys"
+            .SummonHotkey => return "summon hotkey shortcut keybind ctrl alt shift double tap modifier space copilot f23 win windows key start menu hotkeys"
             .MenuBarIcon => return "tray icon notification area hide show general"
             .CmdTabSwitcher => return "alt tab window switcher app replace hotkeys"
             .Hyperkey => return "hyper key caps lock capslock control alt shift win win key modifier remap chord escape hotkeys"

@@ -56,6 +56,16 @@ static HWND fake_fg_hwnd;
 static HWND fake_fg(void) {
     return fake_fg_hwnd;
 }
+static HHOOK fake_hook(int id, HOOKPROC fn, HINSTANCE mod, DWORD tid) {
+    (void)fn; (void)mod; (void)tid;
+    return (HHOOK)(uintptr_t)id;
+}
+static BOOL fake_unhook(HHOOK h) {
+    (void)h;
+    return TRUE;
+}
+#define SetWindowsHookExW fake_hook
+#define UnhookWindowsHookEx fake_unhook
 #define SendInput fake_send
 #define GetAsyncKeyState fake_state
 #define CallNextHookEx fake_next

@@ -64,7 +64,7 @@ settings to follow you, but read the diff before you commit, and know which rows
 
 | Tag | Row | Portable? |
 | --- | --- | --- |
-| `K` | Summon hotkey: chord slug (`cmd+space`, `opt+space`, `ctrl+space`, `cmd+shift+space`, `f13`, and so on), double-tap modifier (`double-cmd`, `double-opt`, `double-ctrl`, `double-shift`), `copilot`, or `custom` with mods and keycode | Machine-specific (depends on OS, layout, and Spotlight) |
+| `K` | Summon hotkey: chord slug (`cmd+space`, `opt+space`, `ctrl+space`, `cmd+shift+space`, `f13`, and so on), double-tap modifier (`double-cmd`, `double-opt`, `double-ctrl`, `double-shift`), `copilot`, `win`, or `custom` with mods and keycode | Machine-specific (depends on OS, layout, and Spotlight) |
 | `KO` | Override a Windows-owned summon hotkey (`1` when on; omitted when off) | Machine-specific (Windows only) |
 | `D`, `B` | Dock icon / menu bar icon | Yes |
 | `MN` | Meeting reminders | Yes |

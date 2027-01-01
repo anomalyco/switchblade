@@ -167,7 +167,7 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
     }
     if !(o.summon_hotkey is SummonHotkey.Auto) {
         buf.push_str("K\t${summon_hotkey_encode_tsv(o.summon_hotkey)}\n")
-        if o.summon_hotkey_override && !(o.summon_hotkey is SummonHotkey.Copilot | SummonHotkey.DoubleTap { .. }) {
+        if o.summon_hotkey_override && !(o.summon_hotkey is SummonHotkey.Copilot | SummonHotkey.WinTap | SummonHotkey.DoubleTap { .. }) {
             buf.push_str("KO\t1\n")
         }
     }
@@ -354,7 +354,7 @@ pub fn OverrideStore.decode_tsv_on(raw: str, platform: Platform, sys_drive: u8) 
             _ => ()
         }
     }
-    if o.summon_hotkey is SummonHotkey.Auto | SummonHotkey.Copilot | SummonHotkey.DoubleTap { .. } {
+    if o.summon_hotkey is SummonHotkey.Auto | SummonHotkey.Copilot | SummonHotkey.WinTap | SummonHotkey.DoubleTap { .. } {
         o.summon_hotkey_override = false
     }
     if o.app_icon_blood && !has_edition { o.app_icon = DEFAULT_APP_ICON }
