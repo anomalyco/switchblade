@@ -141,7 +141,6 @@ priv fn floating_timer_abi_codes() -> Vec<AbiCode> {
         AbiCode { name: "SWITCHBLADE_FLOAT_TIMER_RUNNING", code: switchblade_host.FLOAT_TIMER_RUNNING.to_i32() },
         AbiCode { name: "SWITCHBLADE_FLOAT_TIMER_PAUSED", code: switchblade_host.FLOAT_TIMER_PAUSED.to_i32() },
         AbiCode { name: "SWITCHBLADE_FLOAT_TIMER_DONE", code: switchblade_host.FLOAT_TIMER_DONE.to_i32() },
-        AbiCode { name: "SWITCHBLADE_FLOAT_TIMER_NO_PROGRESS", code: switchblade_host.FLOAT_TIMER_NO_PROGRESS.to_i32() },
     ]
 }
 

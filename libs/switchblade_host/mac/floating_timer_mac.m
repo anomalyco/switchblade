@@ -16,8 +16,6 @@ static BOOL g_ft_setting_frame;
 
 static uint32_t g_ft_last_timer_id;
 static uint64_t g_ft_last_state;
-static uint64_t g_ft_last_progress;
-static NSString *g_ft_last_label;
 static NSString *g_ft_last_clock;
 
 @interface SBFloatingTimerActionTarget : NSObject
@@ -88,7 +86,7 @@ static void ft_ensure_panel(void) {
                 }];
 }
 
-static void ft_apply_on_main(uint64_t host, uint32_t timer_id, uint64_t state, NSString *label, NSString *clock, uint64_t progress) {
+static void ft_apply_on_main(uint64_t host, uint32_t timer_id, uint64_t state, NSString *clock) {
     g_ft_host = host;
     if (timer_id == 0 || state == SWITCHBLADE_FLOAT_TIMER_HIDDEN ||
         (state != SWITCHBLADE_FLOAT_TIMER_RUNNING &&
@@ -96,8 +94,6 @@ static void ft_apply_on_main(uint64_t host, uint32_t timer_id, uint64_t state, N
          state != SWITCHBLADE_FLOAT_TIMER_DONE)) {
         g_ft_last_timer_id = 0;
         g_ft_last_state = SWITCHBLADE_FLOAT_TIMER_HIDDEN;
-        g_ft_last_progress = 0;
-        g_ft_last_label = nil;
         g_ft_last_clock = nil;
         if (g_ft_panel) [g_ft_panel orderOut:nil];
         return;
@@ -107,18 +103,14 @@ static void ft_apply_on_main(uint64_t host, uint32_t timer_id, uint64_t state, N
     g_ft_last_timer_id = timer_id;
     BOOL same = (g_ft_panel != nil && g_ft_panel.visible &&
                  g_ft_last_state == state &&
-                 g_ft_last_progress == progress &&
-                 [g_ft_last_label isEqualToString:label] &&
                  [g_ft_last_clock isEqualToString:clock]);
     if (same) return;
 
     ft_ensure_panel();
     g_ft_last_state = state;
-    g_ft_last_progress = progress;
-    g_ft_last_label = [label copy];
     g_ft_last_clock = [clock copy];
 
-    CGFloat w = [g_ft_pill applyState:state label:label clock:clock progressPermille:progress];
+    CGFloat w = [g_ft_pill applyState:state clock:clock];
     NSScreen *screen = g_ft_has_custom_pos
         ? ft_screen_for_point(g_ft_anchor_center)
         : (NSScreen.mainScreen ?: NSScreen.screens.firstObject);
@@ -138,22 +130,18 @@ static void ft_apply_on_main(uint64_t host, uint32_t timer_id, uint64_t state, N
 
 uint64_t switchblade_mac_set_floating_timer(
     uint64_t host, uint64_t timer_id, uint64_t state,
-    const uint8_t *label, uint64_t label_len,
-    const uint8_t *clock, uint64_t clock_len,
-    uint64_t progress_permille
+    const uint8_t *clock, uint64_t clock_len
 ) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || d->headless) return 0;
     uint32_t tid = (uint32_t)timer_id;
-    NSString *lbl = (label && label_len > 0) ? g2_ns_from_utf8(label, label_len) : @"";
     NSString *clk = (clock && clock_len > 0) ? g2_ns_from_utf8(clock, clock_len) : @"";
-    if (!lbl) lbl = @"";
     if (!clk) clk = @"";
     if ([NSThread isMainThread]) {
-        ft_apply_on_main(host, tid, state, lbl, clk, progress_permille);
+        ft_apply_on_main(host, tid, state, clk);
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
-            ft_apply_on_main(host, tid, state, lbl, clk, progress_permille);
+            ft_apply_on_main(host, tid, state, clk);
         });
     }
     return 1uLL;

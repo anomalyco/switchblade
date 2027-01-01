@@ -12,9 +12,7 @@ pub enum FloatingTimerPhase { Hidden, Running, Paused, Done }
 pub struct FloatingTimerSnapshot {
     pub timer_id: u32 = 0
     pub phase: FloatingTimerPhase = FloatingTimerPhase.Hidden
-    pub label: str = ""
     pub clock: str = ""
-    pub progress_permille: u64 = 0
 }
 
 /// Whether a timer item can be newly pinned to the floating pill (running or paused countdowns
@@ -31,21 +29,13 @@ priv fn timer_shows_float_action(it: TimerItem, floating_id: u32) -> bool {
     timer_can_float(it) || (floating_id != 0 && it.id == floating_id)
 }
 
-/// Compact pill label: omits empty strings and default kind labels ("Timer", "Stopwatch") so
-/// unnamed timers read as a bare countdown (e.g. "04:59").
-priv fn floating_timer_label(it: TimerItem) -> str {
-    let trimmed = std.text.trim(it.label)
-    if trimmed.len() == 0 || trimmed == it.kind.default_label() { "" } else { trimmed }
-}
-
-/// Build the desired floating pill snapshot for `floating_id` at `now_s`, or `Hidden` when
-/// nothing is pinned or the timer was removed/cleared.
+/// Build the desired time-only floating pill snapshot for `floating_id` at `now_s`, or `Hidden`
+/// when nothing is pinned or the timer was removed/cleared.
 priv fn floating_timer_snapshot(timers: TimersState, floating_id: u32, now_s: i64) -> FloatingTimerSnapshot {
     if floating_id == 0 { return FloatingTimerSnapshot {} }
     for it in timers.items {
         if it.id != floating_id { continue }
         if it.kind.is_scheduled() { return FloatingTimerSnapshot {} }
-        let label = floating_timer_label(it)
         if it.kind == TimerKind.Stopwatch {
             let phase = match it.run {
                 TimerRun.Running => FloatingTimerPhase.Running
@@ -55,33 +45,21 @@ priv fn floating_timer_snapshot(timers: TimersState, floating_id: u32, now_s: i6
             return FloatingTimerSnapshot {
                 timer_id: it.id,
                 phase,
-                label,
                 clock: timer_format_clock(timer_item_elapsed(it, now_s)),
-                progress_permille: switchblade_host.FLOAT_TIMER_NO_PROGRESS,
             }
         }
         if it.run == TimerRun.Done {
             return FloatingTimerSnapshot {
                 timer_id: it.id,
                 phase: FloatingTimerPhase.Done,
-                label,
                 clock: "Done",
-                progress_permille: 0,
             }
         }
-        let left = timer_item_left(it, now_s)
         let phase = if it.run == TimerRun.Paused { FloatingTimerPhase.Paused } else { FloatingTimerPhase.Running }
-        let pm: u64 = if it.total_s <= 0 {
-            0
-        } else {
-            std.num.clamp((left * 1000) / it.total_s, 0, 1000).to_u64()
-        }
         return FloatingTimerSnapshot {
             timer_id: it.id,
             phase,
-            label,
-            clock: timer_format_clock(left),
-            progress_permille: pm,
+            clock: timer_format_clock(timer_item_left(it, now_s)),
         }
     }
     FloatingTimerSnapshot {}
