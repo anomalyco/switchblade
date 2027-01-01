@@ -48,9 +48,10 @@ HWND switchblade_win_previous_window(void);
 // Last-wins TSV slot (non-destructive read, row-aligned + UTF-8-floored on read).
 // ---------------------------------------------------------------------------------------------
 
-static SRWLOCK g_wins_lock = SRWLOCK_INIT;
-static char    g_wins_buf[WINS_MAX_BYTES];
-static size_t  g_wins_len = 0u;
+static SRWLOCK  g_wins_lock = SRWLOCK_INIT;
+static char     g_wins_buf[WINS_MAX_BYTES];
+static size_t   g_wins_len = 0u;
+static uint64_t g_wins_seq = 0u;
 
 static size_t win_utf8_floor(const char *bytes, size_t len, size_t max_len) {
     if (max_len >= len) return len;
@@ -69,13 +70,32 @@ static size_t win_utf8_floor_rows(const char *bytes, size_t len, size_t max_len)
     return n;
 }
 
-static void win_slot_store(const char *payload, size_t len) {
-    if (!payload || len == 0u || len >= sizeof(g_wins_buf)) return;
+static uint64_t win_slot_next_seq(void) {
     AcquireSRWLockExclusive(&g_wins_lock);
-    memcpy(g_wins_buf, payload, len);
-    g_wins_buf[len] = 0;
-    g_wins_len = len;
+    uint64_t seq = wm_scan_seq_next(&g_wins_seq);
     ReleaseSRWLockExclusive(&g_wins_lock);
+    return seq;
+}
+
+static int win_slot_is_current(uint64_t seq) {
+    AcquireSRWLockShared(&g_wins_lock);
+    int cur = wm_scan_seq_is_current(g_wins_seq, seq);
+    ReleaseSRWLockShared(&g_wins_lock);
+    return cur;
+}
+
+static int win_slot_store(uint64_t seq, const char *payload, size_t len) {
+    if (!payload || len == 0u || len >= sizeof(g_wins_buf)) return 0;
+    int stored = 0;
+    AcquireSRWLockExclusive(&g_wins_lock);
+    if (wm_scan_seq_is_current(g_wins_seq, seq)) {
+        memcpy(g_wins_buf, payload, len);
+        g_wins_buf[len] = 0;
+        g_wins_len = len;
+        stored = 1;
+    }
+    ReleaseSRWLockExclusive(&g_wins_lock);
+    return stored;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -598,24 +618,34 @@ static size_t win_encode(const WinEntry *rows, size_t n, char *out, size_t out_c
 
 typedef struct {
     uint64_t host;
+    uint64_t seq;
     HWND     fg_hwnd;
     DWORD    fg_pid;
 } WinRequest;
 
-static void win_publish_snapshot(uint64_t host, HWND snap_fg, DWORD snap_fg_pid) {
+static void win_publish_snapshot_seq(uint64_t host, uint64_t seq, HWND snap_fg, DWORD snap_fg_pid) {
+    if (!win_slot_is_current(seq)) return;
     WinEntry *rows = (WinEntry *)calloc(WINS_MAX_ROWS, sizeof(WinEntry));
     char *out = (char *)malloc(WINS_MAX_BYTES);
+    int notify = 0;
     if (rows && out) {
         size_t n = win_enum_rows(rows, WINS_MAX_ROWS, snap_fg, snap_fg_pid);
         size_t len = win_encode(rows, n, out, WINS_MAX_BYTES);
-        if (len > 0u) win_slot_store(out, len);
+        notify = (len > 0u) ? win_slot_store(seq, out, len) : win_slot_is_current(seq);
+    } else {
+        notify = win_slot_is_current(seq);
     }
     free(out);
     free(rows);
-    if (host != 0u) {
+    if (notify && host != 0u) {
         (void)blood_ui_post_event(host, (uint64_t)SWITCHBLADE_EV_MENU, 0u,
-                                  (int64_t)SWITCHBLADE_MENU_WINDOWS_READY, 0);
+                                  (int64_t)SWITCHBLADE_MENU_WINDOWS_READY,
+                                  (int64_t)wm_scan_seq_tag(seq));
     }
+}
+
+static void win_publish_snapshot(uint64_t host, HWND snap_fg, DWORD snap_fg_pid) {
+    win_publish_snapshot_seq(host, win_slot_next_seq(), snap_fg, snap_fg_pid);
 }
 
 static DWORD WINAPI win_enum_thread(LPVOID param) {
@@ -623,15 +653,18 @@ static DWORD WINAPI win_enum_thread(LPVOID param) {
     uint64_t host = req ? req->host : 0u;
     HWND fg_hwnd = req ? req->fg_hwnd : NULL;
     DWORD fg_pid = req ? req->fg_pid : 0u;
+    uint64_t seq = req ? req->seq : 0u;
     free(req);
-    win_publish_snapshot(host, fg_hwnd, fg_pid);
+    win_publish_snapshot_seq(host, seq, fg_hwnd, fg_pid);
     return 0u;
 }
 
 uint64_t switchblade_mac_windows_request(uint64_t host) {
     WinRequest *req = (WinRequest *)malloc(sizeof(WinRequest));
     if (!req) return 0u;
+    uint64_t seq = win_slot_next_seq();
     req->host = host;
+    req->seq = seq;
     // Snapshot the foreground window synchronously on the UI thread before app_present shows and
     // activates the panel; GetForegroundWindow() can return NULL or our panel once the worker runs.
     req->fg_hwnd = GetForegroundWindow();
@@ -643,7 +676,7 @@ uint64_t switchblade_mac_windows_request(uint64_t host) {
         return 0u;
     }
     CloseHandle(t);
-    return 1u;
+    return (uint64_t)wm_scan_seq_tag(seq);
 }
 
 uint64_t switchblade_mac_windows_read(uint64_t host, uint8_t *buf, uint64_t cap) {

@@ -67,3 +67,25 @@ static inline void wm_seq_release(WmSeqTable *t, uint64_t key, uint64_t seq) {
         }
     }
 }
+
+// Monotonic sequence helpers for the WINS_V1 snapshot slot (windows_win.c).
+// Callers synchronize `latest_seq` with an external lock (g_wins_lock in windows_win.c).
+#define WM_SCAN_SEQ_TAG_MAX 0x7FFFFFFFuLL
+
+static inline uint64_t wm_scan_seq_next(uint64_t *latest_seq) {
+    if (!latest_seq) return 0u;
+    uint64_t seq = ++(*latest_seq);
+    if (seq == 0u) seq = ++(*latest_seq);
+    return seq;
+}
+
+static inline int wm_scan_seq_is_current(uint64_t latest_seq, uint64_t seq) {
+    return (seq != 0u && seq == latest_seq) ? 1 : 0;
+}
+
+// Map a non-zero 64-bit scan sequence into a positive int32_t HostEvent.b tag (1..=INT32_MAX)
+// without returning 0 (reserved for rejected/unsupported requests) or a negative value.
+static inline int32_t wm_scan_seq_tag(uint64_t seq) {
+    if (seq == 0u) return 0;
+    return (int32_t)(((seq - 1u) % WM_SCAN_SEQ_TAG_MAX) + 1u);
+}

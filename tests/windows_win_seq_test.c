@@ -117,12 +117,50 @@ static void test_invalid_inputs_and_wrap(void) {
     assert(s == 1u && wm_seq_is_current(&t, 0x42u, s));
 }
 
+static void test_scan_seq_supersedes_and_wraps(void) {
+    uint64_t latest = 0u;
+    assert(wm_scan_seq_next(NULL) == 0u);
+    assert(!wm_scan_seq_is_current(0u, 0u));
+    assert(!wm_scan_seq_is_current(1u, 0u));
+    assert(wm_scan_seq_tag(0u) == 0);
+
+    // Overlapping scans: s2 supersedes s1 whether s1 completes before or after s2 stores.
+    const char *slot = "init";
+    uint64_t s1 = wm_scan_seq_next(&latest);
+    assert(s1 == 1u && wm_scan_seq_is_current(latest, s1));
+    uint64_t s2 = wm_scan_seq_next(&latest);
+    assert(s2 == 2u && !wm_scan_seq_is_current(latest, s1) && wm_scan_seq_is_current(latest, s2));
+    if (wm_scan_seq_is_current(latest, s1)) slot = "stale_before";
+    assert(slot[0] == 'i');
+    if (wm_scan_seq_is_current(latest, s2)) slot = "fresh_s2";
+    if (wm_scan_seq_is_current(latest, s1)) slot = "stale_after";
+    assert(slot[0] == 'f');
+
+    // A later Close/Quit mutation snapshot supersedes an in-flight request.
+    uint64_t s3 = wm_scan_seq_next(&latest);
+    assert(s3 == 3u && !wm_scan_seq_is_current(latest, s2) && wm_scan_seq_is_current(latest, s3));
+
+    // Positive int32_t tag mapping wraps across INT32_MAX without returning 0 or negative values.
+    assert(wm_scan_seq_tag(1u) == 1);
+    assert(wm_scan_seq_tag(2u) == 2);
+    assert(wm_scan_seq_tag(WM_SCAN_SEQ_TAG_MAX) == INT32_MAX);
+    assert(wm_scan_seq_tag(WM_SCAN_SEQ_TAG_MAX + 1u) == 1);
+    assert(wm_scan_seq_tag(WM_SCAN_SEQ_TAG_MAX + 2u) == 2);
+    assert(wm_scan_seq_tag(2uLL * WM_SCAN_SEQ_TAG_MAX) == INT32_MAX);
+    assert(wm_scan_seq_tag(2uLL * WM_SCAN_SEQ_TAG_MAX + 1u) == 1);
+
+    latest = UINT64_MAX;
+    uint64_t wrapped = wm_scan_seq_next(&latest);
+    assert(wrapped == 1u && wm_scan_seq_is_current(latest, wrapped));
+}
+
 int main(void) {
     test_delayed_restore_superseded_by_direct_snap();
     test_two_overlapping_restore_workers();
     test_single_restore_and_distinct_windows();
     test_full_table_evicts_oldest_and_fails_closed();
     test_invalid_inputs_and_wrap();
+    test_scan_seq_supersedes_and_wraps();
     printf("windows_win_seq_test: ok\n");
     return 0;
 }
