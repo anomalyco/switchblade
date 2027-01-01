@@ -243,7 +243,7 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         | SystemAction.AudioToggleMute | SystemAction.AudioVolumeUp | SystemAction.AudioVolumeDown
         | SystemAction.AudioNextOutput | SystemAction.AudioNextInput
         | SystemAction.MediaPlayPause | SystemAction.MediaNext | SystemAction.MediaPrev
-        | SystemAction.ReindexFiles | SystemAction.ReloadApps | SystemAction.ResetWindowPosition | SystemAction.ToggleFloatingScratchpad => DeepLinkPolicy.RunBackground
+        | SystemAction.ReindexFiles | SystemAction.ReloadApps | SystemAction.ResetWindowPosition => DeepLinkPolicy.RunBackground
 
         // Power, session, destructive, mic, clipboard, capture, external-launch, and persistent-setting
         // commands: reveal Root with the command selected so the user must press Return.
@@ -257,7 +257,7 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         | SystemAction.ImportLauncher | SystemAction.JoinNextMeeting | SystemAction.SendFeedback
         | SystemAction.OpenTrash | SystemAction.OpenScriptsFolder | SystemAction.ReloadScripts
         | SystemAction.ToggleSummonHotkey | SystemAction.RestoreSpotlightHotkey
-        | SystemAction.ToggleDockIcon | SystemAction.ToggleMenuBarIcon | SystemAction.CheckUpdates => {
+        | SystemAction.ToggleDockIcon | SystemAction.ToggleMenuBarIcon | SystemAction.ToggleFloatingScratchpad | SystemAction.CheckUpdates => {
             DeepLinkPolicy.Stage
         }
 

@@ -18,7 +18,7 @@ priv fn sp_emit_rows_in(
     let cx1 = std.num.min(r.right() + 5.0, clip.right())
     let pane_clip = ui.Rect { x: cx0, y: clip.y, w: std.num.max(cx1 - cx0, 0.0), h: clip.h }
     let first = p.first_line()
-    let last = std.num.min(p.lines.len(), first + (r.h / TR_LINE_H).floor().to_u64())
+    let last = std.num.min(p.lines.len(), first + sp_visible_rows_in(r))
     let (lo, hi) = ti_sel_range(text, cursor, anchor)
     for i: u64 in first..last {
         let line = p.lines[i]
@@ -40,12 +40,15 @@ priv fn sp_emit_rows_in(
         }
     }
     let max_y = sp_max_scroll_in(p, r)
-    view_emit_overlay_scrollbar(mut vs, viewport_w - SCROLLBAR_X_INSET, r.y, r.h, p.scroll, max_y, r.h / (r.h + max_y), 1.0, clip)
+    let vis_h = sp_visible_h_in(r)
+    view_emit_overlay_scrollbar(mut vs, viewport_w - SCROLLBAR_X_INSET, r.y, r.h, p.scroll, max_y, vis_h / (vis_h + max_y), 1.0, clip)
 }
 
 priv fn sp_status_caption(sp: ScratchpadState, counts: str) -> (str, Ink) {
     if sp.read_failed {
         ("Unreadable · Read-only", Ink.Warn)
+    } else if sp.disk_conflict {
+        ("Changed on disk · Unsaved", Ink.Warn)
     } else if sp.save_failed {
         ("Save failed", Ink.Warn)
     } else {

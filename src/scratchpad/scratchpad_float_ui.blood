@@ -7,6 +7,7 @@ priv const SP_FLOAT_PILL_H: f32 = 24.0
 priv const SP_FLOAT_PILL_GAP: f32 = 6.0
 priv const SP_FLOAT_PILL_Y: f32 = (SP_FLOAT_HEADER_H - SP_FLOAT_PILL_H) * 0.5
 priv const SP_FLOAT_A11Y_ID: u64 = 0x5342_0101
+priv const SP_FLOAT_DRAIN_ROUNDS: u64 = 64
 
 @budget(max_heap_allocs: 0)
 priv fn sp_float_text_rect(w: f32, h: f32) -> ui.Rect {
@@ -133,7 +134,7 @@ priv fn sp_float_move_vertical(mut st: LauncherState, key: u32, m: KeyMods) need
         return ()
     }
     let step: u64 = if key == KEY_PAGEUP || key == KEY_PAGEDOWN {
-        std.num.max(1, (r.h / TR_LINE_H).floor().to_u64())
+        sp_visible_rows_in(r)
     } else {
         1
     }
@@ -163,9 +164,16 @@ priv fn sp_float_handle_text(mut st: LauncherState, ch: i32) needs { Store, Text
     sp_float_commit_edit(mut st, move edit)
 }
 
-priv fn sp_float_handle_ime(mut st: LauncherState, commit: bool, text: str) needs { Store, TextMeasure } {
+priv fn sp_float_handle_ime(mut st: LauncherState, commit: bool, text: str) needs { Store, TextMeasure, FloatingWindow } {
     if st.live.scratchpad.read_failed {
-        st.live.scratchpad.marked = ""
+        let had = st.live.scratchpad.marked.len() > 0
+        let was_active = st.live.scratchpad.float.ime_active
+        sp_float_ime_off(mut st)
+        let win = st.live.scratchpad.float.handle
+        if !was_active && !commit && text.len() > 0 && win.raw != 0 {
+            FloatingWindow.ime_cursor(win, ui.ImeCursor.inactive())
+        }
+        if had { st.live.scratchpad.float.dirty = true }
         return ()
     }
     st.live.scratchpad.marked = if commit { "" } else { text.clone() }
@@ -189,6 +197,10 @@ priv fn sp_float_handle_key(
     let win = st.platform.is_windows()
     // On Windows MOD_CTRL is the physical Windows key; never fire macOS/Emacs ctrl bindings for it.
     if win && m.ctrl && !m.cmd { return () }
+    if st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() > 0 {
+        sp_float_ime_off(mut st)
+        st.live.scratchpad.float.dirty = true
+    }
     // Active IME composition owns keys (including Escape) so cancelling composition never hides.
     if st.live.scratchpad.marked.len() > 0 {
         if key == KEY_ESCAPE && !m.cmd && !m.ctrl && !m.alt {
@@ -206,13 +218,13 @@ priv fn sp_float_handle_key(
     if m.only_cmd() && key == 'q' {
         st.should_quit = true
     } else if key == KEY_ESCAPE || (m.only_cmd() && key == 'w') || (emacs_ctrl && key == 'c') {
-        app_scratchpad_float_hide(mut st, mut vs)
+        if !st.should_quit { app_scratchpad_float_hide(mut st, mut vs) }
     } else if m.cmd && m.shift && !m.alt && !m.ctrl && key == 'p' {
-        if !is_repeat { app_scratchpad_float_toggle_pin(mut st, now_ns) }
+        if !is_repeat && !st.should_quit { app_scratchpad_float_toggle_pin(mut st, now_ns) }
     } else if m.only_cmd() && key == 'd' {
-        if !is_repeat { app_scratchpad_dock(mut st, mut vs, host, now_ns) }
+        if !is_repeat && !st.should_quit { app_scratchpad_dock(mut st, mut vs, host, now_ns) }
     } else if m.only_cmd() && key == 'e' {
-        if !is_repeat {
+        if !is_repeat && !st.should_quit {
             let err = app_scratchpad_open_in_editor(mut st)
             if err.len() > 0 { sp_float_set_toast(mut st, err, now_ns) }
         }
@@ -241,10 +253,12 @@ priv fn sp_float_handle_key(
             }
         }
     } else if m.only_cmd() && key == 'v' {
-        let pasted = if !st.is_live() { app_demo_clip_text(st) } else { host_read_paste_text(host) }
-        if pasted.len() > 0 {
-            let edit = ti_replace_sel(st.live.scratchpad.text, c, a, tr_normalize(pasted))
-            sp_float_commit_edit(mut st, move edit)
+        if !st.live.scratchpad.read_failed {
+            let pasted = if !st.is_live() { app_demo_clip_text(st) } else { host_read_paste_text(host) }
+            if pasted.len() > 0 {
+                let edit = ti_replace_sel(st.live.scratchpad.text, c, a, tr_normalize(pasted))
+                sp_float_commit_edit(mut st, move edit)
+            }
         }
     } else if key == KEY_UP || key == KEY_DOWN || key == KEY_PAGEUP || key == KEY_PAGEDOWN {
         sp_float_move_vertical(mut st, key, m)
@@ -329,11 +343,11 @@ priv fn sp_float_handle_down(
     let h = st.live.scratchpad.float.view_h
     let (pin_r, dock_r) = sp_float_header_pills(w, st.live.scratchpad.float.geom.pinned)
     if hit_test_rect(pin_r, 2.0, px, py) {
-        app_scratchpad_float_toggle_pin(mut st, now_ns)
+        if !st.should_quit { app_scratchpad_float_toggle_pin(mut st, now_ns) }
         return ()
     }
     if hit_test_rect(dock_r, 2.0, px, py) {
-        app_scratchpad_dock(mut st, mut vs, host, now_ns)
+        if !st.should_quit { app_scratchpad_dock(mut st, mut vs, host, now_ns) }
         return ()
     }
     let fvs = sp_float_take_vs(mut vs, st.platform)
@@ -364,7 +378,7 @@ priv fn sp_float_handle_down(
             sp_float_place(mut st, 0, false, false)
         } else {
             let (pos, upstream) = sp_pointer_pos_in(mut st.live.scratchpad, text, r, px, py)
-            let word_pos = tr_pane_word_pos(st.live.scratchpad.pane, r, text, pos, px, py)
+            let word_pos = sp_word_pos_in(st.live.scratchpad.pane, r, text, pos, px, py)
             let (nc, na) = app_text_click_at(
                 st, mut fvs, TextDragTarget.Scratchpad, text,
                 st.live.scratchpad.cursor, st.live.scratchpad.anchor,
@@ -445,10 +459,11 @@ priv fn app_scratchpad_float_dispatch(
     match kind {
         HostEventKind.Quit => {
             // App-wide quit (`UI_QUIT_APP` on Windows; on macOS `fan_out_quit` also posts Quit to
-            // the primary launcher shell, which sets `st.should_quit`). A per-window close hides.
+            // the primary launcher shell, which sets `st.should_quit`). While already quitting,
+            // keep `visible` intact so any remaining queued edits in the inbox still drain.
             if (ev.mods & SP_FLOAT_QUIT_APP) != 0 {
                 st.should_quit = true
-            } else {
+            } else if !st.should_quit {
                 app_scratchpad_float_hide(mut st, mut vs)
             }
         }
@@ -471,14 +486,10 @@ priv fn app_scratchpad_float_dispatch(
             }
         }
         HostEventKind.Focus => {
-            if st.live.scratchpad.float.visible {
+            if st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
                 st.live.scratchpad.float.focused = true
                 st.live.scratchpad.float.dirty = true
-                // Clicking into the floating note dismisses an open launcher panel (unless it is
-                // pinned/Camera/Onboarding), matching clicking another app.
-                if st.visible && !st.panel.pending_show && st.should_hide_on_blur() {
-                    app_hide(mut st, host)
-                }
+                sp_float_on_focus_reload(mut st, now_ns)
             }
         }
         HostEventKind.Blur => {
@@ -541,8 +552,8 @@ priv fn app_scratchpad_float_dispatch(
     }
 }
 
-/// Non-blocking drain of the floating window's inbox, plus toast expiry and chrome sync.
-/// Zero cost when the floating window has never been opened (`handle.raw == 0`).
+/// Non-blocking drain of the floating window's inbox, plus toast expiry, chrome sync, and guarded
+/// launcher dismissal. Zero cost when the floating window has never been opened (`handle.raw == 0`).
 priv fn app_scratchpad_float_pump(
     mut st: LauncherState,
     mut vs: LauncherViewState,
@@ -552,20 +563,64 @@ priv fn app_scratchpad_float_pump(
 ) needs { AppServices, std.sys.Clock } {
     let win = st.live.scratchpad.float.handle
     if win.raw == 0 { return () }
-    // Drain even while hidden so a stale close/resize/blur event never leaves
-    // `any_live_inbox_pending()` returning true and spinning the primary poll loop.
-    let n = FloatingWindow.poll(win, mut ev_buf)
-    for i: u64 in 0..n {
-        if st.should_quit { break () }
-        app_scratchpad_float_dispatch(mut st, mut vs, host, ev_buf[i], now_ns)
+    // Drain the full inbox even while hidden or quitting so queued edits flush before shutdown
+    // and stale events never leave `any_live_inbox_pending()` spinning the primary poll loop.
+    let cap = ev_buf.len()
+    let saw_focus = false
+    let rounds: u64 = 0
+    while cap > 0 && rounds < SP_FLOAT_DRAIN_ROUNDS {
+        let n = FloatingWindow.poll(win, mut ev_buf)
+        if n == 0 { break () }
+        let count = std.num.min(n, cap)
+        for i: u64 in 0..count {
+            let ev = ev_buf[i]
+            let kind = host_event_kind(ev)
+            if kind is HostEventKind.Focus && st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
+                saw_focus = true
+            } else if kind is HostEventKind.Blur {
+                saw_focus = false
+            }
+            app_scratchpad_float_dispatch(mut st, mut vs, host, ev, now_ns)
+        }
+        rounds = rounds + 1
+        if n < cap { break () }
     }
-    if st.should_quit { return () }
+    if st.should_quit {
+        let _ = app_scratchpad_flush(mut st)
+        return ()
+    }
     if st.live.scratchpad.float.toast_until_ns > 0 && now_ns >= st.live.scratchpad.float.toast_until_ns {
         sp_float_clear_toast(mut st)
     }
     app_scratchpad_float_sync_chrome(mut st)
-    if st.live.scratchpad.float.visible && (st.live.scratchpad.float.dirty || st.live.scratchpad.float.pending_show) {
-        app_scratchpad_float_present(mut st, mut vs)
+    if !st.live.scratchpad.float.visible {
+        let _ = sp_float_cancel_drags(mut vs, true)
+    }
+    // Dismiss an open launcher only after draining the full batch, through the normal guarded blur
+    // path, ignoring stale Focus events superseded by Blur/hide/dock or a still-key launcher.
+    if saw_focus
+        && st.live.scratchpad.float.detached
+        && st.live.scratchpad.float.visible
+        && st.live.scratchpad.float.focused
+        && st.visible
+        && !st.panel.pending_show {
+        if host_panel_has_key_focus(host) {
+            st.live.scratchpad.float.focused = false
+            sp_float_ime_off(mut st)
+            st.live.scratchpad.float.dirty = true
+        } else {
+            if st.overlay.actions.recording() { RecorderDoubleTap.reset(mut st.overlay.actions.rec.dt) }
+            app_pin_drag_cancel(mut st, mut vs, now_ns)
+            app_apply_blur(mut st, host, host_should_suppress_blur(host))
+            if !st.visible {
+                st.scenery.drag = .None
+                vs.pop_scroll_acc = 0.0
+                LauncherViewState.clear_pointer(mut vs)
+            }
+        }
+    }
+    if !st.should_quit && st.live.scratchpad.float.visible && (st.live.scratchpad.float.dirty || st.live.scratchpad.float.pending_show) {
+        let _ = app_scratchpad_float_present(mut st, mut vs)
     }
 }
 
@@ -677,27 +732,49 @@ priv fn render_scratchpad_float_view(
 }
 
 /// Present the floating Scratchpad window frame (never sets `PRESENT_FLAG_ACTIVE` — zero idle ticks).
-priv fn app_scratchpad_float_present(mut st: LauncherState, mut vs: LauncherViewState) needs { FloatingWindow, TextMeasure, std.sys.Clock } {
+/// Fails closed while quitting, when screen-share privacy is unsynced, or when a pending-show
+/// present or `set_visible(true)` fails.
+priv fn app_scratchpad_float_present(mut st: LauncherState, mut vs: LauncherViewState) -> bool needs { Store, FloatingWindow, TextMeasure, std.sys.Clock } {
+    if st.should_quit { return false }
     let win = st.live.scratchpad.float.handle
-    if win.raw == 0 || !st.live.scratchpad.float.visible { return () }
+    if win.raw == 0 || !st.live.scratchpad.float.visible { return false }
+    if !sp_float_privacy_ok(st) {
+        sp_float_hide_for_privacy(mut st, win)
+        return false
+    }
     let r0 = std.sys.Clock.now()
     let w = st.live.scratchpad.float.view_w
     let h = st.live.scratchpad.float.view_h
     let r = sp_float_text_rect(w, h)
-    sp_float_sync_ime(mut st, win, r)
-    sp_float_sync_a11y(mut st, win, r)
     let fvs = sp_float_take_vs(mut vs, st.platform)
     render_scratchpad_float_view(mut fvs, st, w, h)
     let p0 = std.sys.Clock.now()
     let r_us = if p0 > r0 { (p0 - r0) / 1000 } else { 0 }
-    let _ = FloatingWindow.present(win, fvs.buffers, fvs.icons, fvs.text, pack_present_flags(false, r_us))
+    let ok = FloatingWindow.present(win, fvs.buffers, fvs.icons, fvs.text, pack_present_flags(false, r_us))
     sp_float_put_vs(mut vs, move fvs)
+    if !ok {
+        if st.live.scratchpad.float.pending_show {
+            st.live.scratchpad.float.pending_show = false
+            st.live.scratchpad.float.visible = false
+            st.live.scratchpad.float.focused = false
+            st.live.scratchpad.float.dirty = false
+            sp_float_ime_off(mut st)
+        } else {
+            st.live.scratchpad.float.dirty = true
+        }
+        return false
+    }
     st.live.scratchpad.float.dirty = false
     if st.live.scratchpad.float.pending_show {
         st.live.scratchpad.float.pending_show = false
         if !FloatingWindow.set_visible(win, true) {
             st.live.scratchpad.float.visible = false
             st.live.scratchpad.float.focused = false
+            sp_float_ime_off(mut st)
+            return false
         }
     }
+    sp_float_sync_a11y(mut st, win, r)
+    sp_float_sync_ime(mut st, win, r)
+    true
 }

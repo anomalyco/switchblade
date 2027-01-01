@@ -478,6 +478,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             }
             app_contacts_on_focus(mut st, host)
             app_menu_items_on_focus(mut st, host, now_epoch_s())
+            app_scratchpad_on_focus(mut st, host, latest_t)
         }
         HostEventKind.Mods => {
             let held = (ev.mods & MOD_CMD) != 0 && (ev.mods & (MOD_SHIFT | MOD_ALT | MOD_CTRL)) == 0
@@ -549,6 +550,7 @@ priv fn app_run(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewSta
             let wait_ms = app_next_wait_ms(st, vs)
             app_step_frame(host, mut st, mut vs, wait_ms, mut ev_buf, mut clip_buf)
         }
+        app_scratchpad_float_pump(mut st, mut vs, host, mut ev_buf, std.sys.Clock.now())
     }
     app_shutdown(host, mut st, vs, true)
 }
@@ -600,9 +602,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
         if st.headless && !st.rt.headless_daemon && ev.t_ns > 0 { latest_t = ev.t_ns }
         app_dispatch_event(mut st, mut vs, host, ev, latest_t)
     }
-    if !st.should_quit {
-        app_scratchpad_float_pump(mut st, mut vs, host, mut ev_buf, latest_t)
-    }
+    app_scratchpad_float_pump(mut st, mut vs, host, mut ev_buf, latest_t)
     if st.mode is ViewMode.Onboarding {
         if st.visible { app_onboarding_tick(mut st, host, latest_t) }
     } else if app_wants_ax_watch(st) && app_sync_ax_trust(mut st, host, latest_t) && st.panel.ax_trusted {

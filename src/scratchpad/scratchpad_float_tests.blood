@@ -9,6 +9,9 @@ pub struct FloatSpyState {
     fail_open: bool = false
     fail_show: bool = false
     fail_level: bool = false
+    fail_present: bool = false
+    fail_private: bool = false
+    fail_scale: bool = false
     opens: u64 = 0
     closes: u64 = 0
     polls: u64 = 0
@@ -25,7 +28,7 @@ pub struct FloatSpyState {
     last_min_h: f32 = 0.0
     origin_val: Option<(f32, f32)> = .None
     set_origins: Vec<(f32, f32)> = []
-    work_area: Option<ui.Rect> = .Some(ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 })
+    work_area: Option<FloatingWorkArea> = .Some(FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }, top_left: false })
     private_on: bool = false
     private_calls: u64 = 0
     scale_milli: u64 = 0
@@ -35,17 +38,22 @@ pub struct FloatSpyState {
     a11y_calls: u64 = 0
     last_a11y_text: str = ""
     ime_active: bool = false
+    ime_inactive_calls: u64 = 0
     ime_preedit: str = ""
     ime_commit: str = ""
+    ops: Vec<str> = []
     queue: Vec<ui.HostEvent> = []
 }
 
 pub shareable service FloatSpyCtl {
     fn reset()
     fn set_fail(open: bool, show: bool, level: bool)
+    fn set_fail_extra(present: bool, priv_fail: bool, scale_fail: bool)
     fn set_origin_val(xy: Option<(f32, f32)>)
-    fn set_work_area(r: Option<ui.Rect>)
+    fn set_work_area(r: Option<FloatingWorkArea>)
     fn set_ime(preedit: str, commit: str)
+    fn record_op(op: str)
+    fn clear_ops()
     fn push_ev(ev: ui.HostEvent)
     fn snap() -> FloatSpyState
     fn on_open(w: u64, h: u64, min_w: f32, min_h: f32) -> Option<HostHandle>
@@ -56,10 +64,10 @@ pub shareable service FloatSpyCtl {
     fn on_min_size(w: f32, h: f32)
     fn on_set_origin(x: f32, y: f32) -> bool
     fn on_glass(k: ui.GlassKnobs) -> bool
-    fn on_scale(m: u64)
-    fn on_private(h: bool)
+    fn on_scale(m: u64) -> bool
+    fn on_private(h: bool) -> bool
     fn on_poll(mut out: [ui.HostEvent]) -> u64
-    fn on_present(flags: u64)
+    fn on_present(flags: u64) -> bool
     fn on_a11y(text: str)
     fn on_ime_cursor(active: bool)
     fn take_ime(commit: bool) -> str
@@ -76,10 +84,15 @@ pub layer FloatSpyStore(): FloatSpyCtl {
             s.fail_open = open; s.fail_show = show; s.fail_level = level
         })
     }
+    fn set_fail_extra(present: bool, priv_fail: bool, scale_fail: bool) {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.fail_present = present; s.fail_private = priv_fail; s.fail_scale = scale_fail
+        })
+    }
     fn set_origin_val(xy: Option<(f32, f32)>) {
         std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.origin_val = xy })
     }
-    fn set_work_area(r: Option<ui.Rect>) {
+    fn set_work_area(r: Option<FloatingWorkArea>) {
         std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.work_area = r })
     }
     fn set_ime(preedit: str, commit: str) {
@@ -88,6 +101,13 @@ pub layer FloatSpyStore(): FloatSpyCtl {
         std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
             s.ime_preedit = p.clone(); s.ime_commit = c.clone()
         })
+    }
+    fn record_op(op: str) {
+        let o = op.clone()
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.ops.push(o.clone()) })
+    }
+    fn clear_ops() {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.ops.clear() })
     }
     fn push_ev(ev: ui.HostEvent) {
         std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.queue.push(ev) })
@@ -123,9 +143,11 @@ pub layer FloatSpyStore(): FloatSpyCtl {
         std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
             if v {
                 s.show_calls = s.show_calls + 1
+                s.ops.push("float_show")
                 if s.fail_show { ok = false } else { s.visible = true }
             } else {
                 s.hide_calls = s.hide_calls + 1
+                s.ops.push("float_hide")
                 s.visible = false
             }
         })
@@ -161,13 +183,20 @@ pub layer FloatSpyStore(): FloatSpyCtl {
         })
         ok
     }
-    fn on_scale(m: u64) {
-        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.scale_milli = m })
-    }
-    fn on_private(h: bool) {
+    fn on_scale(m: u64) -> bool {
+        let ok = true
         std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
-            s.private_on = h; s.private_calls = s.private_calls + 1
+            if s.fail_scale { ok = false } else { s.scale_milli = m }
         })
+        ok
+    }
+    fn on_private(h: bool) -> bool {
+        let ok = true
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.private_calls = s.private_calls + 1
+            if s.fail_private { ok = false } else { s.private_on = h }
+        })
+        ok
     }
     fn on_poll(mut out: [ui.HostEvent]) -> u64 {
         let taken: Vec<ui.HostEvent> = []
@@ -183,10 +212,15 @@ pub layer FloatSpyStore(): FloatSpyCtl {
         for i: u64 in 0..taken.len() { out[i] = taken[i] }
         taken.len()
     }
-    fn on_present(flags: u64) {
+    fn on_present(flags: u64) -> bool {
+        let ok = true
         std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
-            s.presents = s.presents + 1; s.last_present_flags = flags
+            s.presents = s.presents + 1
+            s.last_present_flags = flags
+            s.ops.push("float_present")
+            if s.fail_present { ok = false }
         })
+        ok
     }
     fn on_a11y(text: str) {
         let t = text.clone()
@@ -195,7 +229,10 @@ pub layer FloatSpyStore(): FloatSpyCtl {
         })
     }
     fn on_ime_cursor(active: bool) {
-        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.ime_active = active })
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.ime_active = active
+            if !active { s.ime_inactive_calls = s.ime_inactive_calls + 1 }
+        })
     }
     fn take_ime(commit: bool) -> str {
         let out = ""
@@ -218,13 +255,13 @@ priv layer FloatSpyWindow: FloatingWindow needs { FloatSpyCtl } {
     fn set_min_size(_win: HostHandle, min_w_pt: f32, min_h_pt: f32) -> bool { FloatSpyCtl.on_min_size(min_w_pt, min_h_pt); true }
     fn origin(_win: HostHandle) -> Option<(f32, f32)> { FloatSpyCtl.snap().origin_val }
     fn set_origin(_win: HostHandle, x: f32, y: f32) -> bool { FloatSpyCtl.on_set_origin(x, y) }
-    fn display_visible(_win: HostHandle) -> Option<ui.Rect> { FloatSpyCtl.snap().work_area }
+    fn display_visible(_win: HostHandle) -> Option<FloatingWorkArea> { FloatSpyCtl.snap().work_area }
     fn set_glass(_win: HostHandle, knobs: ui.GlassKnobs) -> bool { FloatSpyCtl.on_glass(knobs) }
-    fn set_ui_scale(_win: HostHandle, scale_milli: u64) -> bool { FloatSpyCtl.on_scale(scale_milli); true }
-    fn set_screen_share_private(_win: HostHandle, hidden: bool) -> bool { FloatSpyCtl.on_private(hidden); true }
+    fn set_ui_scale(_win: HostHandle, scale_milli: u64) -> bool { FloatSpyCtl.on_scale(scale_milli) }
+    fn set_screen_share_private(_win: HostHandle, hidden: bool) -> bool { FloatSpyCtl.on_private(hidden) }
     fn poll(_win: HostHandle, mut ev_buf: [ui.HostEvent]) -> u64 { FloatSpyCtl.on_poll(mut ev_buf) }
     fn present(_win: HostHandle, _fb: ui.FrameBuffers, _icons: Vec<ui.IconRun>, _text: std.bytes.Bytes, flags: u64) -> bool {
-        FloatSpyCtl.on_present(flags); true
+        FloatSpyCtl.on_present(flags)
     }
     fn a11y_update(_win: HostHandle, _nodes: [ui.slab.A11yNode], _removed: [u64], text_bytes: [u8]) -> bool {
         let s = match (try std.bytes.to_str(text_bytes)).ok() { .Some(v) => v.clone(), .None => "" }
@@ -276,18 +313,18 @@ test "floating scratchpad geometry TSV round-trips strictly and clamps origins/s
     assert sp_float_origin_usable(Platform.MacOS, -1440.0, 120.0) == .Some((-1440, 120))
 
     let work = ui.Rect { x: 0.0, y: 25.0, w: 1280.0, h: 720.0 }
-    assert sp_float_clamp_size(2000, 1000, .Some(work)) == (1280, 720)
-    assert sp_float_clamp_size(100, 100, .Some(work)) == (280, 200)
-    let (cx, cy) = sp_float_clamp_origin(5000.0, -5000.0, 420.0, 360.0, work)
+    assert sp_float_clamp_size(2000, 1000, .Some(work), 1000) == (1280, 720)
+    assert sp_float_clamp_size(100, 100, .Some(work), 1000) == (280, 200)
+    let (cx, cy) = sp_float_clamp_origin(5000.0, -5000.0, 420.0, 360.0, work, 1000, false)
     assert cx == 1280.0 - SP_FLOAT_MIN_VIS_W
-    assert cy == 25.0 + SP_FLOAT_MIN_VIS_H - 360.0
+    assert cy == 25.0 + SP_FLOAT_HEADER_H - 360.0
 }
 
 test "toggle floating scratchpad command is MacAndWindows, background-bindable, and leaves Linux unchanged" {
     assert cmd_slug(SystemAction.ToggleFloatingScratchpad) == "cmd:toggle_floating_scratchpad"
     assert cmd_support(SystemAction.ToggleFloatingScratchpad) is PlatformSupport.MacAndWindows
     assert system_action_view(SystemAction.ToggleFloatingScratchpad) is .None
-    assert deep_link_action_policy(SystemAction.ToggleFloatingScratchpad) == DeepLinkPolicy.RunBackground
+    assert deep_link_action_policy(SystemAction.ToggleFloatingScratchpad) == DeepLinkPolicy.Stage
     assert Platform.MacOS.supports_floating_scratchpad()
     assert Platform.Windows.supports_floating_scratchpad()
     assert !Platform.Linux.supports_floating_scratchpad()
@@ -330,7 +367,7 @@ test "toggle floating scratchpad command is MacAndWindows, background-bindable, 
 
 test "floating scratchpad detaches cleanly, stays independent of launcher, persists geometry/pin, and docks without data loss" {
     provide { std.sys.Host, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy } {
             let host = HostHandle { raw: 0 }
             let tmp = "${std.sys.temp_dir()}/sb-sp-float-${std.sys.Process.pid()}-${std.perf.now_ns()}"
             let _ = std.sys.Fs.remove_tree(tmp) ?? ()
@@ -366,7 +403,7 @@ test "floating scratchpad detaches cleanly, stays independent of launcher, persi
             assert s1.last_glass_radius == 0.0
             // Accessibility label never leaks note text.
             assert s1.last_a11y_text == "Scratchpad"
-            assert st.live.scratchpad.float.detached && st.live.scratchpad.float.visible
+            assert st.live.scratchpad.float.detached && st.live.scratchpad.float.visible && !st.live.scratchpad.float.focused
             assert !st.visible && st.mode is ViewMode.Root && st.query == ""
 
             // Launcher can be summoned and typed into without touching the floating note.
@@ -375,9 +412,14 @@ test "floating scratchpad detaches cleanly, stays independent of launcher, persi
             app_handle_text(mut st, mut vs, host, 'a', 420)
             assert st.query == "sa" && st.live.scratchpad.text == "first line"
 
-            // Focusing the floating note dismisses the open launcher panel.
+            // Focusing the floating note dismisses the open launcher panel after draining the batch.
             st.panel.pending_show = false
-            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(13, 0, 0, 0), 430)
+            FloatHostSpyCtl.set_focus(false, false)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            provide { Arena } {
+                let buf: [ui.HostEvent] = std.slice.new<ui.HostEvent>(16, host_event_zero())
+                app_scratchpad_float_pump(mut st, mut vs, host, mut buf, 430)
+            }
             assert !st.visible && st.live.scratchpad.float.focused
 
             // Edit in floating window; autosaves 0600 and leaves st.query untouched.
