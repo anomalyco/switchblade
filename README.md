@@ -25,7 +25,9 @@ The Mac app is signed and notarized, the Windows builds are Authenticode-signed,
 
 Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage or executable runnable with `chmod +x` and start `switchblade --background`. The built-in Summon Hotkey defaults to `Alt+Space` on X11 and on Wayland compositors whose `GlobalShortcuts` portal assigns keys (configurable in onboarding and Settings › Hotkeys). On Hyprland, the portal registers the shortcut without assigning a key, so add a bind in your Hyprland config for `switchblade --toggle` (or bind the `global` dispatcher to `switchblade:sb-1`); on compositors without the portal, bind a shortcut to `switchblade --toggle`.
 
-Dragging the launcher's header or footer band snaps with dashed alignment guides (horizontal center, upper work-area third, and display midpoint) and remembers placement across hide/show and restarts on X11 and on Wayland compositors supporting `zwlr_layer_shell_v1` (run **Reset Switchblade Window Position** to restore the default). On Wayland compositors without layer-shell (or with `SWITCHBLADE_WAYLAND_LAYER_SHELL=0`, one-shot and `--demo` runs), Switchblade uses `xdg-toplevel`: dragging requests a compositor-driven interactive move, while snapping, alignment guides, saved placement, and position reset are unavailable because `xdg-shell` keeps window coordinates compositor-controlled (**Reset Switchblade Window Position** reports that the position could not be reset).
+Drag the launcher by its header or footer. On X11 and Wayland layer-shell, dashed guides show where it snaps to the horizontal center, upper third or vertical midpoint. Switchblade remembers the position across restarts. Run **Reset Switchblade Window Position** to return to the default.
+
+On Wayland, layer-shell uses the full display, so the launcher can overlap a dock or panel. Without relative pointer motion, guides update as you drag and the launcher moves on release. With `xdg-toplevel` (including one-shot and `--demo` runs), the compositor controls movement. Snapping, guides, saved positions and reset are unavailable.
 
 
 ## What’s inside

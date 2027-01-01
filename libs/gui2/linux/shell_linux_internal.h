@@ -42,6 +42,8 @@ struct sb_zwp_text_input_manager_v3;
 struct sb_zwp_text_input_v3;
 struct sb_wp_cursor_shape_manager_v1;
 struct sb_wp_cursor_shape_device_v1;
+struct sb_zwp_relative_pointer_manager_v1;
+struct sb_zwp_relative_pointer_v1;
 struct wl_cursor_theme;
 struct xkb_context;
 struct xkb_keymap;
@@ -52,6 +54,7 @@ struct SbWlClipState;
 
 #define INBOX_CAP 256u
 #define SB_MAX_WL_OUTPUTS 16u
+_Static_assert(SB_MAX_WL_OUTPUTS <= 32u, "wl_entered_outputs_mask is 32 bits");
 
 typedef struct SbWlOutput {
     uint32_t          name;
@@ -60,6 +63,7 @@ typedef struct SbWlOutput {
     int32_t           mode_w;
     int32_t           mode_h;
     int32_t           transform;
+    bool              geom_dirty;
 } SbWlOutput;
 
 typedef struct SbWlBackdrop {
@@ -198,6 +202,8 @@ typedef struct LinuxShell {
     bool                                      wl_has_data_control;
     struct sb_wp_cursor_shape_manager_v1     *wl_cursor_shape_mgr;
     struct sb_wp_cursor_shape_device_v1      *wl_cursor_shape_dev;
+    struct sb_zwp_relative_pointer_manager_v1 *wl_rel_ptr_mgr;
+    struct sb_zwp_relative_pointer_v1         *wl_rel_ptr;
     struct wl_surface                        *wl_cursor_surf;
     struct wl_cursor_theme                   *wl_cursor_theme;
     int                                       wl_cursor_theme_size;
@@ -214,10 +220,19 @@ typedef struct LinuxShell {
     uint32_t              wl_press_serial;
     bool                  wl_has_press_serial;
     bool                  wl_ptr_down;
+    bool                  wl_has_buffer;
+    bool                  wl_resize_deferred;
+    bool                  wl_place_uncommitted;
+    bool                  wl_place_ephemeral;
     uint32_t              wl_active_output_name;
+    uint32_t              wl_entered_outputs_mask;
     SbLinLayerPlace       wl_layer_place;
+    SbLinLayerPlace       wl_drag_start_place;
     struct wl_callback   *wl_drag_sync;
-    double                wl_drag_ack_x, wl_drag_ack_y;
+    struct wl_callback   *wl_rel_sync;
+    double                wl_drag_rel_x, wl_drag_rel_y;
+    bool                  wl_drag_rel_ready;
+    bool                  wl_drag_use_rel;
     double                wl_drag_queued_x, wl_drag_queued_y;
     bool                  wl_drag_has_queued;
     SbWlGuideStrip        wl_guide_x;

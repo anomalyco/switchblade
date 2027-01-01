@@ -2,6 +2,8 @@
 //   - wp_viewporter / wp_viewport (stable, v1)
 //   - wp_fractional_scale_manager_v1 / wp_fractional_scale_v1 (staging, v1)
 //   - zwlr_layer_shell_v1 / zwlr_layer_surface_v1 (wlr-protocols unstable v1, up to v4)
+//   - wp_cursor_shape_manager_v1 / wp_cursor_shape_device_v1 (staging, v1)
+//   - zwp_relative_pointer_manager_v1 / zwp_relative_pointer_v1 (unstable, v1)
 //
 // All C types and wl_interface symbols carry the sb_ prefix so they never collide with
 // system headers or symbols linked from Vulkan WSI / wgpu-native. Wire names, opcodes,
@@ -29,7 +31,7 @@ enum {
     SB_WP_VIEWPORT_SET_DEST       = 2,
 };
 
-static const struct wl_interface *const sb_wl_null_types[4] = { NULL, NULL, NULL, NULL };
+static const struct wl_interface *const sb_wl_null_types[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
 
 static const struct wl_message sb_wp_viewport_requests[] = {
     { "destroy",         "",     (const struct wl_interface **)sb_wl_null_types },
@@ -373,4 +375,78 @@ static inline void sb_wp_cursor_shape_device_v1_set_shape(
 ) {
     wl_proxy_marshal_flags((struct wl_proxy *)dev, SB_WP_CURSOR_SHAPE_DEV_SET_SHAPE, NULL,
                            wl_proxy_get_version((struct wl_proxy *)dev), 0, serial, shape);
+}
+
+// ---- zwp_relative_pointer_manager_v1 / zwp_relative_pointer_v1 (unstable, v1) ----
+
+struct sb_zwp_relative_pointer_manager_v1;
+struct sb_zwp_relative_pointer_v1;
+
+enum {
+    SB_ZWP_REL_PTR_MGR_DESTROY              = 0,
+    SB_ZWP_REL_PTR_MGR_GET_RELATIVE_POINTER = 1,
+    SB_ZWP_REL_PTR_DESTROY                  = 0,
+};
+
+struct sb_zwp_relative_pointer_v1_listener {
+    void (*relative_motion)(void *data, struct sb_zwp_relative_pointer_v1 *rp,
+                            uint32_t utime_hi, uint32_t utime_lo,
+                            wl_fixed_t dx, wl_fixed_t dy,
+                            wl_fixed_t dx_unaccel, wl_fixed_t dy_unaccel);
+};
+
+static const struct wl_message sb_zwp_relative_pointer_v1_requests[] = {
+    { "destroy", "", (const struct wl_interface **)sb_wl_null_types },
+};
+
+static const struct wl_message sb_zwp_relative_pointer_v1_events[] = {
+    { "relative_motion", "uuffff", (const struct wl_interface **)sb_wl_null_types },
+};
+
+static const struct wl_interface sb_zwp_relative_pointer_v1_interface = {
+    "zwp_relative_pointer_v1", 1,
+    1, sb_zwp_relative_pointer_v1_requests,
+    1, sb_zwp_relative_pointer_v1_events,
+};
+
+static const struct wl_interface *const sb_zwp_rel_ptr_mgr_get_types[] = {
+    &sb_zwp_relative_pointer_v1_interface,
+    &wl_pointer_interface,
+};
+
+static const struct wl_message sb_zwp_relative_pointer_manager_v1_requests[] = {
+    { "destroy",              "",   (const struct wl_interface **)sb_wl_null_types },
+    { "get_relative_pointer", "no", (const struct wl_interface **)sb_zwp_rel_ptr_mgr_get_types },
+};
+
+static const struct wl_interface sb_zwp_relative_pointer_manager_v1_interface = {
+    "zwp_relative_pointer_manager_v1", 1,
+    2, sb_zwp_relative_pointer_manager_v1_requests,
+    0, NULL,
+};
+
+static inline void sb_zwp_relative_pointer_manager_v1_destroy(struct sb_zwp_relative_pointer_manager_v1 *mgr) {
+    wl_proxy_marshal_flags((struct wl_proxy *)mgr, SB_ZWP_REL_PTR_MGR_DESTROY, NULL,
+                           wl_proxy_get_version((struct wl_proxy *)mgr), WL_MARSHAL_FLAG_DESTROY);
+}
+
+static inline struct sb_zwp_relative_pointer_v1 *sb_zwp_relative_pointer_manager_v1_get_relative_pointer(
+    struct sb_zwp_relative_pointer_manager_v1 *mgr, struct wl_pointer *pointer
+) {
+    return (struct sb_zwp_relative_pointer_v1 *)wl_proxy_marshal_flags(
+        (struct wl_proxy *)mgr, SB_ZWP_REL_PTR_MGR_GET_RELATIVE_POINTER,
+        &sb_zwp_relative_pointer_v1_interface,
+        wl_proxy_get_version((struct wl_proxy *)mgr), 0, NULL, pointer);
+}
+
+static inline int sb_zwp_relative_pointer_v1_add_listener(
+    struct sb_zwp_relative_pointer_v1 *rp,
+    const struct sb_zwp_relative_pointer_v1_listener *listener, void *data
+) {
+    return wl_proxy_add_listener((struct wl_proxy *)rp, (void (**)(void))listener, data);
+}
+
+static inline void sb_zwp_relative_pointer_v1_destroy(struct sb_zwp_relative_pointer_v1 *rp) {
+    wl_proxy_marshal_flags((struct wl_proxy *)rp, SB_ZWP_REL_PTR_DESTROY, NULL,
+                           wl_proxy_get_version((struct wl_proxy *)rp), WL_MARSHAL_FLAG_DESTROY);
 }
