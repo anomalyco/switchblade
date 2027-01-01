@@ -468,3 +468,109 @@ test "command, Cmd+Shift+V, and widget usage writes only on live runs" {
         }
     }
 }
+
+/// Test `Store` layer that writes `usage.tsv` via `std.sys.Fs` and counts each write in `${path}.count`.
+priv layer Store.CountUsageWrites: Store needs { std.sys.Fs } {
+    fn write_config(_home: str, _name: str, _text: str) -> bool { false }
+    fn read_private(path: str) -> str { std.sys.Fs.read_text(path) ?? "" }
+    fn read_private_checked(path: str) -> ConfigRead { store_read_private_checked(path) }
+    fn read_private_bytes(path: str) -> BytesRead { store_read_private_bytes_checked(path) }
+    fn write_private(path: str, text: str) -> bool {
+        if !(try std.sys.Fs.write(path, std.bytes.of_str(text))).is_ok() { return false }
+        let count_path = "${path}.count"
+        let prev = std.sys.Fs.read_text(count_path) ?? ""
+        (try std.sys.Fs.write(count_path, std.bytes.of_str("${prev}1"))).is_ok()
+    }
+    fn write_private_bytes(_path: str, _data: [u8]) -> bool { false }
+    fn unlink(_path: str) {}
+}
+
+priv fn ut_write_count(usage_path: str) -> u64 needs { std.sys.Fs } {
+    (std.sys.Fs.read_text("${usage_path}.count") ?? "").len()
+}
+
+test "rapid panel-less cmd hotkeys coalesce usage.tsv writes and flush on deadline, hide, and shutdown" {
+    provide { std.sys.Host, AppTest } {
+        provide { Store.CountUsageWrites } {
+            let tmp = "${std.sys.temp_dir()}/sb-cmd-usage-batch-${std.sys.Process.pid()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            let home = resolve_store_home("/fixture", tmp)
+            std.sys.Fs.make_dir_all(host_data_dir(home))?
+            let usage_path = host_data_path(home, "usage.tsv")
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.headless = false
+            st.home = home.clone()
+            st.visible = false
+            st.catalog.cmds = builtin_commands()
+            OverrideStore.set_hotkey(mut st.overrides, "cmd:audio_vol_up", 126, MOD_ALT, "⌥↑")
+            OverrideStore.set_hotkey(mut st.overrides, "cmd:window_move_right", 124, MOD_ALT, "⌥→")
+            OverrideStore.set_hotkey(mut st.overrides, "cmd:clipboard", 9, MOD_CMD | MOD_SHIFT, "⌘⇧V")
+
+            // 5 rapid volume steps within 80 ms update memory immediately with 0 disk writes.
+            let t0: u64 = 1_000_000_000
+            for i: u64 in 0..5 {
+                app_run_custom_hotkey(mut st, mut vs, host, 0, t0 + i * 20_000_000)
+            }
+            let now_s = now_epoch_s()
+            let vol_sc = UsageStore.global_score(st.catalog.usage, "cmd:audio_vol_up", now_s)
+            assert vol_sc > 4.95 && vol_sc < 5.05 && st.catalog.usage.affs.len() == 0
+            assert ut_write_count(usage_path) == 0
+            assert st.catalog.usage_save_due_ns == t0 + USAGE_SAVE_DEBOUNCE_NS
+
+            // Sleep ladder wakes for the pending flush, and ticking before the deadline stays quiet.
+            let wait_ms = app_wait_ms_for(st, WaitActivity {}, now_s, t0 + 100_000_000)
+            assert wait_ms <= 1900
+            app_usage_save_tick(mut st, t0 + USAGE_SAVE_DEBOUNCE_NS - 1)
+            assert ut_write_count(usage_path) == 0
+
+            // Reaching the deadline writes once and clears the pending marker.
+            app_usage_save_tick(mut st, t0 + USAGE_SAVE_DEBOUNCE_NS)
+            assert ut_write_count(usage_path) == 1 && st.catalog.usage_save_due_ns == 0
+            let saved1 = load_usage_store(home)
+            let saved_vol = UsageStore.global_score(saved1, "cmd:audio_vol_up", now_s)
+            assert saved_vol > 4.95 && saved_vol < 5.05
+            app_usage_save_tick(mut st, t0 + USAGE_SAVE_DEBOUNCE_NS * 2)
+            assert ut_write_count(usage_path) == 1
+
+            // Pending window nudges flush cleanly on shutdown via app_usage_flush.
+            let t1 = t0 + 10_000_000_000
+            app_run_custom_hotkey(mut st, mut vs, host, 1, t1)
+            app_run_custom_hotkey(mut st, mut vs, host, 1, t1 + 20_000_000)
+            assert ut_write_count(usage_path) == 1 && st.catalog.usage_save_due_ns == t1 + USAGE_SAVE_DEBOUNCE_NS
+            app_usage_flush(mut st)
+            assert ut_write_count(usage_path) == 2 && st.catalog.usage_save_due_ns == 0
+            let saved2 = load_usage_store(home)
+            let saved_win = UsageStore.global_score(saved2, "cmd:window_move_right", now_epoch_s())
+            assert saved_win > 1.95 && saved_win < 2.05
+
+            // Hiding the panel also flushes a pending deferred write.
+            st.visible = true
+            let t2 = t1 + 10_000_000_000
+            app_run_custom_hotkey(mut st, mut vs, host, 1, t2)
+            assert ut_write_count(usage_path) == 2 && st.catalog.usage_save_due_ns > 0
+            app_hide(mut st, host)
+            assert ut_write_count(usage_path) == 3 && st.catalog.usage_save_due_ns == 0
+
+            // An immediate save (view-opening hotkey) clears any pending deferred write.
+            let t3 = t2 + 10_000_000_000
+            app_run_custom_hotkey(mut st, mut vs, host, 0, t3)
+            assert ut_write_count(usage_path) == 3 && st.catalog.usage_save_due_ns > 0
+            app_run_custom_hotkey(mut st, mut vs, host, 2, t3 + 10_000_000)
+            assert ut_write_count(usage_path) == 4 && st.catalog.usage_save_due_ns == 0
+            app_usage_save_tick(mut st, t3 + USAGE_SAVE_DEBOUNCE_NS)
+            assert ut_write_count(usage_path) == 4
+
+            // Demo runs never arm a deferred save deadline or write to disk.
+            let demo = test_launcher(ViewMode.Root, true)
+            demo.home = home.clone()
+            demo.catalog.cmds = builtin_commands()
+            OverrideStore.set_hotkey(mut demo.overrides, "cmd:audio_vol_up", 126, MOD_ALT, "⌥↑")
+            app_run_custom_hotkey(mut demo, mut vs, host, 0, t3)
+            assert UsageStore.has_item(demo.catalog.usage, "cmd:audio_vol_up")
+            assert demo.catalog.usage_save_due_ns == 0 && ut_write_count(usage_path) == 4
+        }
+    }
+}

@@ -492,6 +492,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     ActionsMenuState.close(mut st.overlay.actions)
     app_resume_hotkeys_after_recorder(mut st, host)
     host_set_visible(host, false)
+    app_usage_flush(mut st)
 }
 
 priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
