@@ -85,6 +85,11 @@ pub struct PanelSessionState {
     pub announced_running_uri: str = ""
     pub pending_show: bool = false
     pub pending_summon_refresh: bool = false
+    /// Monotonic deadline for a deferred Settings permission refresh after a summon, so
+    /// synchronous TCC and login-item checks run once after the opening lift finishes.
+    pub perm_refresh_due_ns: u64 = 0
+    /// `session_seq` that armed `perm_refresh_due_ns`, ignoring stale deadlines after hide.
+    pub perm_refresh_seq: u64 = 0
     pub reset_to_root_on_show: bool = false
     /// True when the current non-Root view (or Files/Screenshots scope) was opened directly by a
     /// custom global hotkey from a hidden panel, so Esc closes instead of returning to Root and the
