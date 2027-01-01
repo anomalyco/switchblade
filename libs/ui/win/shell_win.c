@@ -751,6 +751,7 @@ typedef struct WinShell {
     size_t            icon_clips_cap;
     UiWinIconAtlas   *icon_atlas;
     uint64_t          icon_atlas_dev_gen;
+    uint32_t          icon_atlas_dim;
     bool              icon_atlas_uploaded;
     ImageInst        *icon_imgs;
     size_t            icon_imgs_cap;
@@ -3794,6 +3795,8 @@ static void destroy_shell(WinShell *s, bool save_png) {
     if (s->icon_atlas) {
         blood_win_icon_atlas_destroy(s->icon_atlas);
         s->icon_atlas = NULL;
+        s->icon_atlas_dim = 0u;
+        s->icon_atlas_uploaded = false;
     }
     free(s->icon_imgs);
     free(s->icon_fallback);
@@ -4602,7 +4605,19 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
         if (s->is_panel) s->has_presented = false;
         if (s->cloaked) set_shell_cloaked(s, false);
         s->hidden_trim_pending = false;
-        if (s->gpu && !s->in_present) ui_gpu_trim(s->gpu);
+        if (!s->in_present) {
+            // Once the icon atlas grows past its initial 1024x1024 (4 MiB CPU + 4 MiB GPU) to
+            // 2048x2048 (16 MiB + 16 MiB), release it while hidden so the next frame starts fresh
+            // at 1024x1024. Keep the initial 1024x1024 atlas warm across ordinary hides.
+            if (s->icon_atlas && s->icon_atlas_dim > 1024u) {
+                blood_win_icon_atlas_destroy(s->icon_atlas);
+                s->icon_atlas = NULL;
+                s->icon_atlas_dim = 0u;
+                s->icon_atlas_uploaded = false;
+                if (s->gpu) (void)ui_gpu_clear_external_texture(s->gpu, UI_WIN_ICON_ATLAS_SLOT);
+            }
+            if (s->gpu) ui_gpu_trim(s->gpu);
+        }
         return 1uLL;
     }
 
@@ -4849,7 +4864,16 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
         // clears hidden_trim_pending without dropping its targets.
         if (s->hidden_trim_pending && !s->in_present) {
             s->hidden_trim_pending = false;
-            if (s->hidden && s->gpu) ui_gpu_trim(s->gpu);
+            if (s->hidden) {
+                if (s->icon_atlas && s->icon_atlas_dim > 1024u) {
+                    blood_win_icon_atlas_destroy(s->icon_atlas);
+                    s->icon_atlas = NULL;
+                    s->icon_atlas_dim = 0u;
+                    s->icon_atlas_uploaded = false;
+                    if (s->gpu) (void)ui_gpu_clear_external_texture(s->gpu, UI_WIN_ICON_ATLAS_SLOT);
+                }
+                if (s->gpu) ui_gpu_trim(s->gpu);
+            }
         }
         // Honor longer idle waits (e.g. 10 s / 60 s while hidden) instead of waking every 2 s;
         // hotkeys, messages, cross-thread events and close all signal MsgWaitForMultipleObjectsEx.
@@ -5445,6 +5469,7 @@ static void win_lower_icons_atlas(
     if (!blood_win_icon_provider_present()) return;
     if (!s->icon_atlas) {
         s->icon_atlas = blood_win_icon_atlas_create();
+        s->icon_atlas_dim = 0u;
         s->icon_atlas_uploaded = false;
         if (!s->icon_atlas) return;
     }
@@ -5555,6 +5580,7 @@ static void win_lower_icons_atlas(
         bool full = false;
         const uint8_t *px = blood_win_icon_atlas_take_dirty_rect(
             s->icon_atlas, force_upload, &dim, &dx, &dy, &dw, &dh, &full);
+        if (dim > 0u) s->icon_atlas_dim = dim;
         if (px && dim > 0u && dw > 0u && dh > 0u) {
             uint32_t rx = (force_upload || full) ? 0u : dx;
             uint32_t ry = (force_upload || full) ? 0u : dy;
