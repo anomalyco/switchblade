@@ -380,6 +380,8 @@ uint64_t switchblade_thumbs_resolve(
     float scale
 ) {
     if (!tc || tc->host == 0 || !spec || spec_len == 0 || spec_len > 2048) return 0;
+    bool peek = (kind & SWITCHBLADE_THUMB_PEEK) != 0u;
+    kind &= ~(uint64_t)SWITCHBLADE_THUMB_PEEK;
     // sync_frame drains uploads before resolving any icons. Draining here
     // could recycle a slot already referenced by an earlier icon this frame.
     uint64_t token = 0;
@@ -423,6 +425,13 @@ uint64_t switchblade_thumbs_resolve(
     uint64_t hit = thumb_lookup_slot(tc, key, kind, spec, (size_t)spec_len, &stale);
     if (hit != 0) return hit;
     if (stale) (void)switchblade_thumbs_evict(tc, spec, spec_len);
+    if (peek) {
+        if (stale) return 0;
+        pthread_mutex_lock(&tc->mu);
+        bool held = is_inflight_with_blob_locked(tc, key);
+        pthread_mutex_unlock(&tc->mu);
+        return held ? THUMB_PEEK_INFLIGHT_BLOB : 0;
+    }
 
     if (kind == SWITCHBLADE_THUMB_FAVICON && tc->no_network) {
         return 0;
@@ -465,7 +474,7 @@ uint64_t switchblade_thumbs_resolve(
         sb_clip_blob_release(blob_ref);
         return 0;
     }
-    if (!mark_inflight_locked(tc, key, phash)) {
+    if (!mark_inflight_ex_locked(tc, key, phash, blob_ref != NULL)) {
         pthread_mutex_unlock(&tc->mu);
         sb_clip_blob_release(blob_ref);
         return 0;
@@ -663,6 +672,7 @@ uint64_t switchblade_thumbs_evict(SwitchbladeThumbCache *tc, const uint8_t *path
             tc->inflight_count--;
             tc->inflight_keys[i] = tc->inflight_keys[tc->inflight_count];
             tc->inflight_phashes[i] = tc->inflight_phashes[tc->inflight_count];
+            tc->inflight_has_blob[i] = tc->inflight_has_blob[tc->inflight_count];
         } else {
             i++;
         }

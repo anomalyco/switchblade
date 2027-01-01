@@ -422,36 +422,56 @@ priv fn app_clip_ensure_image_staged(st: LauncherState, path: str) -> bool needs
 
 /// Stage decrypted PNGs for currently visible Clipboard rows, the selected preview, the Latest Clip
 /// widget, and Paste Deck into the bounded native in-memory cache right before presenting a frame.
-priv fn app_clip_stage_visible_images(st: LauncherState) needs { Store, KeyStore, crypto.Crypto } {
+/// Rows, previews, and widgets whose exact thumbnail is already ready (or in-flight with a retained
+/// staged blob) are skipped without reading disk or consuming the per-frame staging budget.
+priv fn app_clip_stage_visible_images(host: HostHandle, st: LauncherState) needs { Store, KeyStore, Panel, crypto.Crypto } {
+    app_clip_stage_visible_images_budget(host, st, CLIP_STAGE_FRAME_BYTES)
+}
+
+priv fn app_clip_stage_visible_images_budget(host: HostHandle, st: LauncherState, frame_bytes: u64) needs { Store, KeyStore, Panel, crypto.Crypto } {
     if !st.is_live() || !clip_encrypt_active(st) || st.rt.clip_enc_key.len() != CLIP_ENC_KEY_LEN { return () }
     if st.mode is ViewMode.Clipboard {
         let cnt = st.input.clip_indices.len()
         if cnt > 0 {
             let lv = clip_list_viewport(cnt)
+            let first = lv.first_row(st.scroll_y)
+            let end = lv.end_row(st.scroll_y)
+            let row_req = clip_row_thumb_req()
             let staged: u64 = 0
             let new_bytes: u64 = 0
-            for ri: u64 in lv.first_row(st.scroll_y)..lv.end_row(st.scroll_y) {
-                if staged >= 12 || new_bytes >= CLIP_STAGE_FRAME_BYTES { break }
+            for ri: u64 in first..end {
+                if staged >= 12 || new_bytes >= frame_bytes { break }
                 let ci = st.input.clip_indices[ri]
                 if ci < st.clipboard.items.len() && (st.clipboard.items[ci].kind is ClipKind.Image) {
-                    if app_clip_stage_image_bytes(st, st.clipboard.items[ci].image_path) is .Some(n) {
-                        new_bytes = new_bytes + n
+                    let path = st.clipboard.items[ci].image_path
+                    if path.len() > 0 && !Panel.peek_thumb(host, row_req, path) {
+                        if app_clip_stage_image_bytes(st, path) is .Some(n) {
+                            new_bytes = new_bytes + n
+                        }
+                        staged = staged + 1
                     }
-                    staged = staged + 1
                 }
             }
             if st.selected < cnt {
                 let ci = st.input.clip_indices[st.selected]
                 if ci < st.clipboard.items.len() && (st.clipboard.items[ci].kind is ClipKind.Image) {
-                    let _ = app_clip_ensure_image_staged(st, st.clipboard.items[ci].image_path)
+                    let path = st.clipboard.items[ci].image_path
+                    let sel_vis = st.selected >= first && st.selected < end
+                    if path.len() > 0 && (!Panel.peek_thumb(host, clip_preview_thumb_req(), path)
+                        || (sel_vis && !Panel.peek_thumb(host, row_req, path))) {
+                        let _ = app_clip_ensure_image_staged(st, path)
+                    }
                 }
             }
         }
     }
     if root_widgets_visible(st) {
+        let widget_req = widget_clip_thumb_req()
         for aw in st.live.root_widgets {
             if aw.kind is WidgetKind.Clipboard && aw.icon_kind == ICON_IMAGE_FILE && aw.symbol.len() > 0 {
-                let _ = app_clip_ensure_image_staged(st, aw.symbol)
+                if !Panel.peek_thumb(host, widget_req, aw.symbol) {
+                    let _ = app_clip_ensure_image_staged(st, aw.symbol)
+                }
             }
         }
     }
