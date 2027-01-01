@@ -593,6 +593,8 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ()
     } else if st.mode is ViewMode.Weather && weather_scene_key(mut st, key, m) {
         ()
+    } else if app_try_accept_inline_ghost(mut st, mut vs, host, key, m) {
+        ()
     } else if app_try_query_edit_key(mut st, mut vs, host, key, m, now_ns) {
         ()
     } else if key == KEY_TAB && !(st.mode is ViewMode.Dictionary || st.mode is ViewMode.Translate || st.mode is ViewMode.Scratchpad || st.mode is ViewMode.Plugin) {
@@ -610,6 +612,17 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
     } else {
         app_handle_mode_nav(mut st, mut vs, host, key, m, is_repeat, now_ns)
     }
+}
+
+/// Accept Root's visible inline ghost completion on plain Right Arrow at the end of the query.
+priv fn app_try_accept_inline_ghost(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, m: KeyMods) -> bool needs { AppServices, std.sys.Clock, std.sys.Random } {
+    if key != KEY_RIGHT || m.cmd || m.ctrl || m.alt || m.shift { return false }
+    if st.overlay.actions.open || !(st.overlay.card is PanelCard.None) || !(st.live.strip_sel is .None) { return false }
+    let suffix = app_root_inline_ghost(st)
+    if suffix.len() == 0 { return false }
+    let n = st.query.len()
+    app_commit_query_edit(mut st, mut vs, host, ti_replace_sel(st.query, n, n, suffix))
+    true
 }
 
 /// Activate a selected Root item that continues into typing on an exact alias or Quicklink keyword + Space.
