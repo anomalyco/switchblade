@@ -297,7 +297,7 @@ priv fn ai_cmd_wants_selection(cmd: ExtCmd) -> bool {
 /// The persistent floating HUD label while a background paste command is running.
 priv fn ai_paste_running_toast(title: str) -> str {
     let t = std.text.trim(title)
-    if t.len() > 0 { "$t…" } else { "Running AI command…" }
+    if t.len() > 0 { t.clone() } else { "Running AI command" }
 }
 
 /// The brief confirmation toast after a background paste command pastes its answer.
