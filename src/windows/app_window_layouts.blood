@@ -150,9 +150,7 @@ priv fn app_win_layout_begin_save(mut st: LauncherState, host: HostHandle, now_n
     let suggested = win_layout_suggest_name(st.live.win_layout.saved, cap.slots)
     let summary = win_layout_summary_apps(cap.slots)
     ActionsMenuState.close(mut st.overlay.actions)
-    st.live.windows.cmd_tab_hold = false
-    st.live.windows.pending_step = .None
-    st.live.windows.commit_on_ready = false
+    windows_clear_hold(mut st.live.windows)
     st.live.windows.layout_ed = WinLayoutEditorState {
         open: true,
         draft: suggested,

@@ -275,7 +275,7 @@ priv fn app_refresh_results(mut st: LauncherState, mut vs: LauncherViewState, ho
         st.selected = 0; st.scroll_y = 0.0
     }
     if st.mode is ViewMode.Tabs { st.live.tabs.selected = 0 }
-    else if st.mode is ViewMode.Windows { st.live.windows.selected = 0; st.live.windows.pending_step = .None }
+    else if st.mode is ViewMode.Windows { st.live.windows.selected = 0; st.live.windows.pending_step = .None; st.live.windows.committed_steps = [] }
     vs.hover_row = .None
     vs.row_flip = RootRowFlip {}
     vs.pin_drag = PinDrag {}
@@ -359,10 +359,8 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         }
         ViewMode.Tabs => tabs_refresh(mut st.live.tabs, host, st.run_mode(), st.query, now_epoch_s())
         ViewMode.Windows => {
-            st.live.windows.cmd_tab_hold = false
+            windows_clear_hold(mut st.live.windows)
             st.live.windows.same_app_pid = 0
-            st.live.windows.pending_step = .None
-            st.live.windows.commit_on_ready = false
             windows_refresh(mut st.live.windows, host, st.run_mode(), st.query, now_epoch_s())
         }
         ViewMode.MenuItems => menu_items_refresh(mut st.live.menu_items, host, st.run_mode(), st.query, false, now_epoch_s())
@@ -467,9 +465,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
         st.mode = ViewMode.Root
         app_sync_panel_resizable(st, host)
     }
-    st.live.windows.cmd_tab_hold = false
-    st.live.windows.pending_step = .None
-    st.live.windows.commit_on_ready = false
+    windows_clear_hold(mut st.live.windows)
     st.live.windows.same_app_pid = 0
     st.panel.blur_deferred = false
     st.panel.pending_show = false

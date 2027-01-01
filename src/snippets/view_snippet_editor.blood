@@ -94,7 +94,7 @@ priv fn view_emit_snip_ed_line(mut vs: LauncherViewState, line: str, line_start:
 priv fn snip_ed_scroll(fld: SnipEdField, start: u64, width: f32, focused: bool) -> (f32, f32) needs { TextMeasure } {
     if !focused { return (0.0, 0.0) }
     let x = view_text_w(fld.text[start..fld.cursor], TYPE_LABEL, 0)
-    let end = find_byte_at(fld.text, '\n', start) ?? fld.text.len()
+    let end = snip_ed_line_end(fld.text, start)
     let w = view_text_w(fld.text[start..end], TYPE_LABEL, 0)
     (ti_scroll_x(w, x, width), x)
 }
@@ -114,7 +114,7 @@ priv fn snip_ed_caret_at(fld: SnipEdField, field: SnippetField, focused: bool, p
             if from == fld.text.len() { break () }
         }
     }
-    let end = find_byte_at(fld.text, '\n', from) ?? fld.text.len()
+    let end = snip_ed_line_end(fld.text, from)
     from + ti_caret_at_x_pt(fld.text[from..end], x, TYPE_LABEL)
 }
 
@@ -158,7 +158,7 @@ priv fn view_emit_snip_ed_text(mut vs: LauncherViewState, f: SnippetField, fld: 
     while has_more && line_i < last {
         let next_nl: Option<u64> = if line_start < fld.text.len() { find_byte_at(fld.text, '\n', line_start) } else { Option<u64>.None }
         let (line_end, next_start) = match next_nl {
-            .Some(nl) => (nl, nl + 1)
+            .Some(nl) => (if nl > line_start && fld.text.byte(nl - 1) == '\r' { nl - 1 } else { nl }, nl + 1)
             .None => {
                 has_more = false
                 (fld.text.len(), fld.text.len())

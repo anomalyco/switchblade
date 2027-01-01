@@ -2,7 +2,7 @@
 // - Local timezone UTC offset (localtime_r), atomic 0600 private file write, unlink
 // - libproc fast process + listening TCP port snapshot (<2ms, zero shell forks) with delta % CPU
 // - Safe SIGTERM / SIGKILL process signaling
-// - App catalog discovery (Finder, 5 roots, Cryptex .app symlinks, catalog.tsv v4 cache) & running-apps snapshot
+// - App catalog discovery (Finder, 5 roots, Cryptex .app symlinks, catalog.tsv v5 cache) & running-apps snapshot
 #if !__has_feature(objc_arc)
 #error "libs/switchblade_host/mac requires -fobjc-arc"
 #endif
@@ -226,7 +226,7 @@ uint64_t switchblade_mac_kill_process(uint64_t host, uint64_t pid_u64, uint64_t 
 }
 
 // -----------------------------------------------------------------------------
-// Native macOS App Catalog Discovery (5 roots, Cryptex .app symlinks, catalog.tsv v4 cache)
+// Native macOS App Catalog Discovery (5 roots, Cryptex .app symlinks, catalog.tsv v5 cache)
 // -----------------------------------------------------------------------------
 
 static inline void append_sanitized_ns(NSMutableString *dst, NSString *s) {
@@ -440,7 +440,7 @@ static NSArray<NSString *> *app_dir_names(NSString *dirPath) {
     return names;
 }
 
-static NSString *const kCatalogCacheHeader = @"# switchblade-catalog v4\n";
+static NSString *const kCatalogCacheHeader = @"# switchblade-catalog v5\n";
 
 static void collect_app_bundles(
     NSString *dirPath,
@@ -550,7 +550,7 @@ static void collect_app_bundles(
                          (bid.length > 0 && [runBids containsObject:bid] && ![stem containsString:@"fix-"]);
 
         [newCacheTsv appendFormat:@"C\t%@\t%lld\t%@\t%@\t%@\t%@\t%@\t%d\t%@\n",
-            canon, mtime, fp, bid, g2_tsv_field_ns(title, 120), altsStr, kwsStr, hasIcon, locDeps];
+            canon, mtime, fp, bid, g2_tsv_field_ns(title, PATH_MAX - 1u), altsStr, kwsStr, hasIcon, locDeps];
 
         append_sanitized_ns(outTsv, full);       [outTsv appendString:@"\t"];
         append_sanitized_ns(outTsv, canon);      [outTsv appendString:@"\t"];
@@ -595,7 +595,7 @@ static uint64_t scan_app_roots_for_langs(
                     for (NSString *line in [rawCache componentsSeparatedByString:@"\n"]) {
                         if (![line hasPrefix:@"C\t"]) continue;
                         NSArray<NSString *> *cols = [line componentsSeparatedByString:@"\t"];
-                        // v4 rows: C canon mtime fp bid title alts kws hasIcon locDeps
+                        // v5 rows: C canon mtime fp bid title alts kws hasIcon locDeps
                         if (cols.count >= 10) {
                             cacheMap[cols[1]] = @[cols[2], cols[3], cols[4], cols[5], cols[6], cols[7], cols[8], cols[9]];
                         }

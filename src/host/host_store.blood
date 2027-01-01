@@ -226,9 +226,8 @@ priv fn load_weather_prefs(home: str, mut w: WeatherState, locale_raw: str) need
     }
 }
 
-priv fn save_weather_prefs(home: str, w: WeatherState) needs { Store } {
-    if w.prefs_read_failed { return () }
-    let _ = host_write_config_text(home, "weather.tsv", WeatherState.prefs_tsv(w))
+priv fn save_weather_prefs(home: str, w: WeatherState) -> bool needs { Store } {
+    !w.prefs_read_failed && host_write_config_text(home, "weather.tsv", WeatherState.prefs_tsv(w))
 }
 
 priv fn load_weather_cache_tsv(home: str) -> str needs { std.sys.Fs } {
@@ -271,9 +270,8 @@ priv fn load_widget_config(home: str) -> WidgetConfig needs { std.sys.Fs } {
     }
 }
 
-priv fn save_widget_config(home: str, config: WidgetConfig) needs { Store } {
-    if config.read_failed { return () }
-    let _ = host_write_config_text(home, "widgets.tsv", WidgetConfig.encode_tsv(config))
+priv fn save_widget_config(home: str, config: WidgetConfig) -> bool needs { Store } {
+    !config.read_failed && host_write_config_text(home, "widgets.tsv", WidgetConfig.encode_tsv(config))
 }
 
 priv const GLASS_PRESETS_FILE: str = "glass-presets.tsv"

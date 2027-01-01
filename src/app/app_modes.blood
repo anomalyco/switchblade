@@ -509,7 +509,7 @@ priv fn app_weather_select_city(mut st: LauncherState, host: HostHandle, city: s
     st.scenery.hour = 0
     st.scenery.gpu.dirty = true
     app_request_weather(mut st, host, city)
-    save_weather_prefs(st.home, st.weather)
+    let _ = save_weather_prefs(st.home, st.weather)
 }
 
 priv fn app_exec_weather_action(mut st: LauncherState, host: HostHandle, act_kind: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
@@ -517,9 +517,10 @@ priv fn app_exec_weather_action(mut st: LauncherState, host: HostHandle, act_kin
         RowActionKind.WeatherToggleUnits => {
             WeatherState.convert_units(mut st.weather)
             st.weather.units_picked = true
-            save_weather_prefs(st.home, st.weather)
+            let saved = !st.is_live() || save_weather_prefs(st.home, st.weather)
             st.dirty = true
-            app_set_toast(mut st, if st.weather.units is WeatherUnits.Imperial { "Switched to °F" } else { "Switched to °C" }, now_ns)
+            let ok_msg = if st.weather.units is WeatherUnits.Imperial { "Switched to °F" } else { "Switched to °C" }
+            app_set_toast(mut st, if saved { ok_msg } else { "Couldn't save settings" }, now_ns)
         }
         RowActionKind.WeatherUseCurrentLocation => {
             app_weather_select_city(mut st, host, "")
@@ -590,18 +591,18 @@ priv fn app_toggle_widget(mut st: LauncherState, idx: u64, now_ns: u64) needs { 
     let slot_i = widget_visible_slot_at(st, idx) ?? return ()
     let now_on = WidgetConfig.toggle(mut st.live.widgets_cfg, slot_i)
     st.live.widget_checked_s = 0
-    if st.is_live() {
-        save_widget_config(st.home, st.live.widgets_cfg)
-        if st.live.widgets_cfg.slots[slot_i].kind is WidgetKind.Price {
-            st.live.price.loading = false
-            if now_on && widgets_follow_stock(st.live.widgets_cfg) && st.live.price.symbol != st.live.widgets_cfg.price_symbol {
-                st.live.price = load_price_cache(st.home, st.live.widgets_cfg.price_symbol)
-            }
+    let saved = !st.is_live() || save_widget_config(st.home, st.live.widgets_cfg)
+    if st.is_live() && st.live.widgets_cfg.slots[slot_i].kind is WidgetKind.Price {
+        st.live.price.loading = false
+        if now_on && widgets_follow_stock(st.live.widgets_cfg) && st.live.price.symbol != st.live.widgets_cfg.price_symbol {
+            st.live.price = load_price_cache(st.home, st.live.widgets_cfg.price_symbol)
         }
     }
     app_sync_live_widgets(mut st, now_epoch_s())
     let name = widget_slot_title(st, slot_i)
-    let msg = if !now_on {
+    let msg = if !saved {
+        "Couldn't save settings"
+    } else if !now_on {
         "Hidden $name widget"
     } else if st.live.widgets_cfg.slots[slot_i].kind is WidgetKind.NowPlaying && now_playing_needs_perm_hint(st) {
         "Enabled $name · Allow in Settings › Permissions"
@@ -621,10 +622,10 @@ priv fn app_move_widget(mut st: LauncherState, idx: u64, up: bool, now_ns: u64) 
     WidgetConfig.swap_slots(mut st.live.widgets_cfg, vis[idx], vis[next])
     st.selected = next
     st.scroll_y = widgets_list_viewport(vis.len()).reveal(st.scroll_y, next)
-    if st.is_live() { save_widget_config(st.home, st.live.widgets_cfg) }
+    let saved = !st.is_live() || save_widget_config(st.home, st.live.widgets_cfg)
     app_sync_live_widgets(mut st, now_epoch_s())
     let name = widget_slot_title(st, vis[next])
-    app_set_toast(mut st, "Moved $name", now_ns)
+    app_set_toast(mut st, if saved { "Moved $name" } else { "Couldn't save settings" }, now_ns)
 }
 
 priv fn app_ensure_processes(mut st: LauncherState, host: HostHandle, now_ns: u64, fetch: ProcFetch) needs { System } {

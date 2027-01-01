@@ -269,3 +269,149 @@ test "pinning the held switcher to search keeps the typed selection when the sca
         } }
     }
 }
+
+test "Tab after list navigation keeps the selected window when the scan finishes late (#2127)" {
+    let host = HostHandle { raw: 0 }
+    let three = "WINS_V1\nWIN\t51\t501\tcom.example.one\tOne\t\tW1\t5\t0\nWIN\t52\t502\tcom.example.two\tTwo\t\tW2\t1\t1\nWIN\t53\t503\tcom.example.three\tThree\t\tW3\t1\t2\n"
+    for platform in [Platform.MacOS, Platform.Windows] {
+        let hold_mods = if platform.is_macos() { KeyMods { cmd: true } } else { KeyMods { alt: true } }
+        // Tab -> End -> Tab wraps to row 0 (One) whether the scan arrives before End or after release.
+        for scan_first in [true, false] {
+            provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = platform
+                st.overrides.cmd_tab_switcher = true
+                WindowsSimControl.set_windows_tsv(three)
+                app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+                if scan_first { app_windows_on_ready(mut st, host, 1000) }
+                assert st.live.windows.selected == 1
+                app_windows_handle_key(mut st, mut vs, host, KEY_END, hold_mods, false, 110)
+                assert st.live.windows.selected == 2 && st.live.windows.pending_step is .None
+                app_cmd_tab_step(mut st, mut vs, host, 1, false, 120)
+                assert st.live.windows.selected == 0 && st.live.windows.pending_step is .None
+                app_cmd_tab_commit(mut st, host)
+                if !scan_first { app_windows_on_ready(mut st, host, 1000) }
+                assert !st.visible && WindowsSimControl.ops() == ["focus:51:501"]
+            } }
+        }
+        // Tab -> End -> release without another Tab still focuses Three (row 2).
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            WindowsSimControl.set_windows_tsv(three)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 200)
+            app_windows_handle_key(mut st, mut vs, host, KEY_END, hold_mods, false, 210)
+            app_cmd_tab_commit(mut st, host)
+            app_windows_on_ready(mut st, host, 1001)
+            assert WindowsSimControl.ops() == ["focus:53:503"]
+        } }
+        // Tab -> Down -> Tab also stays anchored to the wrapped row 0 instead of replaying from 0.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            WindowsSimControl.set_windows_tsv(three)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 300)
+            app_windows_handle_key(mut st, mut vs, host, KEY_DOWN, hold_mods, false, 310)
+            assert st.live.windows.selected == 2
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 320)
+            assert st.live.windows.selected == 0
+            app_cmd_tab_commit(mut st, host)
+            app_windows_on_ready(mut st, host, 1002)
+            assert WindowsSimControl.ops() == ["focus:51:501"]
+        } }
+    }
+}
+
+test "separate quick switcher taps before the scan returns flip back in MRU order (#2152)" {
+    let host = HostHandle { raw: 0 }
+    let order_123 = "WINS_V1\nWIN\t61\t601\tcom.example.one\tOne\t\tW1\t5\t0\nWIN\t62\t602\tcom.example.two\tTwo\t\tW2\t1\t1\nWIN\t63\t603\tcom.example.three\tThree\t\tW3\t1\t2\n"
+    let order_213 = "WINS_V1\nWIN\t62\t602\tcom.example.two\tTwo\t\tW2\t5\t0\nWIN\t61\t601\tcom.example.one\tOne\t\tW1\t1\t1\nWIN\t63\t603\tcom.example.three\tThree\t\tW3\t1\t2\n"
+    for platform in [Platform.MacOS, Platform.Windows] {
+        // Two complete taps before the first scan finishes return to One, not Three.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            WindowsSimControl.set_windows_tsv(order_123)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+            app_cmd_tab_commit(mut st, host)
+            assert st.live.windows.commit_on_ready && WindowsSimControl.ops().len() == 0
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 200)
+            assert !st.live.windows.commit_on_ready && st.live.windows.selected == 0
+            app_cmd_tab_commit(mut st, host)
+            app_windows_on_ready(mut st, host, 1000)
+            assert !st.visible && !st.live.windows.cmd_tab_hold && st.live.windows.committed_steps.len() == 0
+            assert WindowsSimControl.ops() == ["focus:61:601"]
+        } }
+        // Control: scan landing between the two taps focuses Two then returns to One.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            WindowsSimControl.set_windows_tsv(order_123)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+            app_cmd_tab_commit(mut st, host)
+            app_windows_on_ready(mut st, host, 1000)
+            WindowsSimControl.set_windows_tsv(order_213)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 200)
+            app_cmd_tab_commit(mut st, host)
+            app_windows_on_ready(mut st, host, 1001)
+            assert WindowsSimControl.ops() == ["focus:62:602", "focus:61:601"]
+        } }
+        // Three separate taps before the scan returns land on Two; one tap then a double-step hold lands on Three.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            WindowsSimControl.set_windows_tsv(order_123)
+            let tap_times: Vec<u64> = [100, 200, 300]
+            for t in tap_times {
+                app_cmd_tab_step(mut st, mut vs, host, 1, false, t)
+                app_cmd_tab_commit(mut st, host)
+            }
+            app_windows_on_ready(mut st, host, 1000)
+            assert WindowsSimControl.ops() == ["focus:62:602"]
+
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 400)
+            app_cmd_tab_commit(mut st, host)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 500)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 510)
+            assert st.live.windows.selected == 2
+            app_cmd_tab_commit(mut st, host)
+            app_windows_on_ready(mut st, host, 1001)
+            assert WindowsSimControl.ops() == ["focus:62:602", "focus:63:603"]
+
+            // Double-step tap (to Three) followed by a single tap flips back to One.
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 600)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 610)
+            app_cmd_tab_commit(mut st, host)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 700)
+            app_cmd_tab_commit(mut st, host)
+            app_windows_on_ready(mut st, host, 1002)
+            assert WindowsSimControl.ops() == ["focus:62:602", "focus:63:603", "focus:61:601"]
+        } }
+    }
+    // With cmd_grave_switcher off, a standalone same-app step after release does not hijack a deferred commit.
+    provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.MacOS
+        st.overrides.cmd_tab_switcher = true
+        st.overrides.cmd_grave_switcher = false
+        WindowsSimControl.set_windows_tsv(order_123)
+        app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+        app_cmd_tab_commit(mut st, host)
+        app_cmd_tab_step(mut st, mut vs, host, 1, true, 150)
+        assert st.live.windows.commit_on_ready && st.live.windows.same_app_pid == 0
+        app_windows_on_ready(mut st, host, 1000)
+        assert WindowsSimControl.ops() == ["focus:62:602"]
+    } }
+}

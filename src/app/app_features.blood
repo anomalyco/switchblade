@@ -213,6 +213,10 @@ priv fn app_exec_tab_action(mut st: LauncherState, host: HostHandle, act: RowAct
                 }
             }
             RowActionKind.TabClose => {
+                if live_io && !tab.stable_id && st.live.tabs.status is TabsStatus.Loading {
+                    app_set_toast(mut st, "Refreshing tabs · Try again", now_ns)
+                    return ()
+                }
                 if live_io && !host_tab_close(host, tab.bundle, tab.win_idx, tab.tab_idx) {
                     app_set_toast(mut st, "Tab unavailable · Refresh the list", now_ns)
                     return ()

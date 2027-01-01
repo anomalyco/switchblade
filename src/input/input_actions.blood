@@ -189,7 +189,9 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
     } else if mods.cmd && !mods.alt && !mods.ctrl && key == 'c' && app_copy_shortcut_action(st, mods.shift) is .Some(copy_act) {
         actions_close_dispatch(mut st, mut vs, host, copy_act, actions_clip_payload(st), now_ns)
     } else if !(win && mods.ctrl) && !st.overlay.paste_deck.open && (!(st.mode is ViewMode.Root) || (sel_kind is .Some)) && root_chord_action(key, mods, st.mode, sel_kind) is .Some(chord_act) {
-        actions_close_dispatch(mut st, mut vs, host, chord_act, actions_clip_payload(st), now_ns)
+        if !(is_repeat && chord_act is RowActionKind.ToggleFavorite) {
+            actions_close_dispatch(mut st, mut vs, host, chord_act, actions_clip_payload(st), now_ns)
+        }
     } else if mods.only_cmd() && key == 's' && st.mode is ViewMode.Camera {
         ActionsMenuState.close(mut st.overlay.actions)
         app_snap_camera(mut st, host, CameraSnapMode.SaveAndCopy, now_ns)
@@ -210,7 +212,7 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
         actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
     } else if shortcut.len() > 0 {
         if actions_find_shortcut(st.overlay.actions, shortcut) is .Some(act) {
-            if !(is_repeat && act.kind is RowActionKind.PinClip) {
+            if !(is_repeat && (act.kind is RowActionKind.PinClip || act.kind is RowActionKind.ToggleFavorite)) {
                 actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
             }
         }
