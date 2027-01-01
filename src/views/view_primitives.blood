@@ -190,7 +190,7 @@ priv const ROW_PILL_W: f32 = PANEL_W - ROW_PILL_X * 2.0
 pub fn LauncherViewState.new() -> LauncherViewState {
     LauncherViewState {
         buffers: ui.FrameBuffers.new(),
-        slab_fb: ui.FrameBuffers.new(),
+        slab_fb: ui.FrameBuffers.empty(),
         icons: reserved(256, icon_run_zero()),
         text: std.bytes.Bytes.with_capacity(16384),
         fx: Tracks.new(),
