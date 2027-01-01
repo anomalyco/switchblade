@@ -3,6 +3,7 @@
 // in the parent process so each scenario starts with a clean icon search cache.
 #pragma once
 
+#include "icon_linux_lookup.h"
 #include "icon_linux_theme.h"
 #include <sys/wait.h>
 
@@ -458,6 +459,180 @@ static void case_icon_lookup_cache_invalidation(void) {
     rm_rf(base);
 }
 
+static SbIconDirStatus probe_dir_state(const char *path, const SbIconDirSlot **out_slot) {
+    size_t len = strlen(path);
+    return sb_icon_dir_state(path, len, sb_icon_name_hash(path, len), out_slot);
+}
+
+static bool dir_is_cached(const char *path) {
+    size_t len = strlen(path);
+    return sb_icon_bucket_find(g_icon_lookup, path, len, sb_icon_name_hash(path, len)) >= 0;
+}
+
+// Same-generation eviction guard (slot cap and heap cap), later-generation LRU eviction
+// with backward-shift bucket removal, and negative pre-epoch st_mtim.tv_sec handling.
+static void case_icon_lookup_cache_eviction_and_mtime(void) {
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    struct timespec now = { .tv_sec = 1700000000, .tv_nsec = 0 };
+    st.st_mtim.tv_sec = -1;
+    assert(sb_icon_dir_is_settled(&st, &now));
+    st.st_mtim.tv_sec = (sizeof(time_t) >= 8u) ? (time_t)INT64_MIN : (time_t)INT32_MIN;
+    assert(sb_icon_dir_is_settled(&st, &now));
+    now.tv_sec = (sizeof(time_t) >= 8u) ? (time_t)INT64_MAX : (time_t)INT32_MAX;
+    st.st_mtim.tv_sec = -1;
+    assert(sb_icon_dir_is_settled(&st, &now));
+    now.tv_sec = 0;
+    assert(!sb_icon_dir_is_settled(&st, &now));
+
+    char base[] = "/tmp/sb-icevict-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    const uint32_t overflow = 32u;
+    const uint32_t total = SB_ICON_DIR_SLOTS + overflow;
+    char p[128], tail_png[160], out[1024];
+    for (uint32_t i = 0; i < total; i++) {
+        snprintf(p, sizeof(p), "%s/d%04u", base, i);
+        assert(mkdir(p, 0700) == 0);
+        if (i == SB_ICON_DIR_SLOTS + 16u) {
+            snprintf(tail_png, sizeof(tail_png), "%s/tail.png", p);
+            write_stub_png(tail_png);
+        }
+        backdate_mtime(p, 60);
+    }
+    backdate_mtime(base, 60);
+
+    // Fill all 1024 slots in one batch; the overflow tail must stay uncached without thrashing.
+    sb_icon_lookup_batch_begin();
+    sb_icon_lookup_begin();
+    assert(g_icon_lookup != NULL && g_icon_lookup->gen == 1u);
+    const SbIconDirSlot *slot = NULL;
+    for (uint32_t i = 0; i < SB_ICON_DIR_SLOTS; i++) {
+        snprintf(p, sizeof(p), "%s/d%04u", base, i);
+        assert(probe_dir_state(p, &slot) == SB_ICON_DS_CACHED && slot != NULL);
+    }
+    assert(g_icon_lookup->used == SB_ICON_DIR_SLOTS);
+    for (uint32_t i = SB_ICON_DIR_SLOTS; i < total; i++) {
+        snprintf(p, sizeof(p), "%s/d%04u", base, i);
+        assert(probe_dir_state(p, &slot) == SB_ICON_DS_UNCACHED && slot == NULL);
+    }
+    for (uint32_t i = 0; i < SB_ICON_DIR_SLOTS; i++) {
+        snprintf(p, sizeof(p), "%s/d%04u", base, i);
+        assert(dir_is_cached(p));
+    }
+    for (uint32_t i = SB_ICON_DIR_SLOTS; i < total; i++) {
+        snprintf(p, sizeof(p), "%s/d%04u", base, i);
+        assert(!dir_is_cached(p));
+    }
+
+    // Overflow tail directories still resolve icons via stat() fallback.
+    static const char *const exts[] = { ".png", ".svg", ".xpm", NULL };
+    SbIconLookupQuery q;
+    sb_icon_query_init(&q, "tail", exts);
+    snprintf(p, sizeof(p), "%s/d%04u", base, SB_ICON_DIR_SLOTS + 16u);
+    assert(sb_icon_lookup_in_dir(p, &q, NULL, out, sizeof(out)) && strcmp(out, tail_png) == 0);
+    char sub[16];
+    snprintf(sub, sizeof(sub), "d%04u", SB_ICON_DIR_SLOTS + 16u);
+    size_t base_len = strlen(base);
+    uint64_t base_fnv = sb_icon_fnv_cont(SB_ICON_FNV_OFFSET, base, base_len);
+    assert(sb_icon_lookup_in_subdir(base, base_len, base_fnv, sub, &q, out, sizeof(out)) &&
+           strcmp(out, tail_png) == 0);
+
+    // Another begin() inside the same batch keeps the same generation and pinned prefix.
+    sb_icon_lookup_begin();
+    assert(g_icon_lookup->gen == 1u);
+    snprintf(p, sizeof(p), "%s/d%04u", base, SB_ICON_DIR_SLOTS);
+    assert(probe_dir_state(p, &slot) == SB_ICON_DS_UNCACHED);
+    sb_icon_lookup_batch_end();
+
+    // Next generation: promote d0000, then insert the 32 tail dirs to evict stale d0001..d0032.
+    sb_icon_lookup_begin();
+    assert(g_icon_lookup->gen == 2u);
+    snprintf(p, sizeof(p), "%s/d0000", base);
+    assert(probe_dir_state(p, &slot) == SB_ICON_DS_CACHED);
+    for (uint32_t i = SB_ICON_DIR_SLOTS; i < total; i++) {
+        snprintf(p, sizeof(p), "%s/d%04u", base, i);
+        assert(probe_dir_state(p, &slot) == SB_ICON_DS_CACHED && slot != NULL);
+    }
+    assert(g_icon_lookup->used == SB_ICON_DIR_SLOTS);
+    snprintf(p, sizeof(p), "%s/d0000", base);
+    assert(dir_is_cached(p));
+    for (uint32_t i = 1u; i <= overflow; i++) {
+        snprintf(p, sizeof(p), "%s/d%04u", base, i);
+        assert(!dir_is_cached(p));
+    }
+    for (uint32_t i = overflow + 1u; i < total; i++) {
+        snprintf(p, sizeof(p), "%s/d%04u", base, i);
+        assert(dir_is_cached(p));
+    }
+
+    // Defensive check: gen == 0 must not block eviction of checked_gen == 0 slots.
+    g_icon_lookup->gen = 0u;
+    for (uint32_t i = 0; i < SB_ICON_DIR_SLOTS; i++) g_icon_lookup->slots[i].checked_gen = 0u;
+    assert(sb_icon_dir_evict_one(g_icon_lookup, -1));
+    sb_icon_lookup_free();
+
+    // Heap cap: 2 KiB Bloom entries evict a stale-gen slot, then fail cleanly without
+    // evicting any current-generation Bloom slot (and empty dirs hit the pre-scan cap).
+    char bsrc[128];
+    snprintf(bsrc, sizeof(bsrc), "%s/bloom_src", base);
+    assert(mkdir(bsrc, 0700) == 0);
+    for (uint32_t i = 0; i < SB_ICON_DIR_HASH_MAX + 4u; i++) {
+        snprintf(tail_png, sizeof(tail_png), "%s/f%03u.png", bsrc, i);
+        write_stub_png(tail_png);
+    }
+    backdate_mtime(bsrc, 60);
+
+    sb_icon_lookup_begin();
+    char stale_dir[128];
+    snprintf(stale_dir, sizeof(stale_dir), "%s/d0000", base);
+    assert(probe_dir_state(stale_dir, &slot) == SB_ICON_DS_CACHED);
+
+    sb_icon_lookup_begin();
+    uint32_t cached_bloom = 0u;
+    const uint32_t bloom_max = 90u;
+    for (uint32_t i = 0; i < bloom_max; i++) {
+        snprintf(p, sizeof(p), "%s/b%03u", base, i);
+        assert(symlink(bsrc, p) == 0);
+        SbIconDirStatus ds = probe_dir_state(p, &slot);
+        if (ds == SB_ICON_DS_CACHED) {
+            assert(slot != NULL && slot->kind == SB_ICON_DIR_BLOOM);
+            cached_bloom++;
+        } else {
+            assert(ds == SB_ICON_DS_UNCACHED && slot == NULL);
+            break;
+        }
+    }
+    assert(cached_bloom > 0u && cached_bloom < bloom_max);
+    assert(g_icon_lookup->used < SB_ICON_DIR_SLOTS);
+    assert(g_icon_lookup->heap_bytes <= SB_ICON_DIR_HEAP_MAX);
+    assert(!dir_is_cached(stale_dir));
+    for (uint32_t i = 0; i < cached_bloom; i++) {
+        snprintf(p, sizeof(p), "%s/b%03u", base, i);
+        assert(dir_is_cached(p));
+    }
+    snprintf(p, sizeof(p), "%s/b%03u", base, cached_bloom);
+    assert(!dir_is_cached(p));
+
+    bool hit_prescan_heap_cap = false;
+    for (uint32_t i = 1u; i < SB_ICON_DIR_SLOTS; i++) {
+        snprintf(p, sizeof(p), "%s/d%04u", base, i);
+        if (probe_dir_state(p, &slot) == SB_ICON_DS_UNCACHED) {
+            assert(g_icon_lookup->used < SB_ICON_DIR_SLOTS);
+            assert(g_icon_lookup->heap_bytes + strlen(p) + 1u > SB_ICON_DIR_HEAP_MAX);
+            hit_prescan_heap_cap = true;
+            break;
+        }
+    }
+    assert(hit_prescan_heap_cap);
+    for (uint32_t i = 0; i < cached_bloom; i++) {
+        snprintf(p, sizeof(p), "%s/b%03u", base, i);
+        assert(dir_is_cached(p));
+    }
+
+    sb_icon_lookup_free();
+    rm_rf(base);
+}
+
 static void test_desktop_icon_lookup_fixes(void) {
     char parsed[128];
     assert(sb_icon_parse_gsettings_str("'breeze'\n", parsed, sizeof(parsed)) && strcmp(parsed, "breeze") == 0);
@@ -475,4 +650,5 @@ static void test_desktop_icon_lookup_fixes(void) {
     run_icon_case_in_child(case_icon_late_user_dir);
     run_icon_case_in_child(case_icon_xpm_lookup);
     run_icon_case_in_child(case_icon_lookup_cache_invalidation);
+    run_icon_case_in_child(case_icon_lookup_cache_eviction_and_mtime);
 }

@@ -215,6 +215,7 @@ static void sb_icon_lookup_begin(void) {
 
 static inline bool sb_icon_dir_is_settled(const struct stat *st, const struct timespec *now) {
     if (now->tv_sec <= 0 || st->st_mtim.tv_sec > now->tv_sec) return false;
+    if (st->st_mtim.tv_sec < 0) return true;
     int64_t dsec = (int64_t)now->tv_sec - (int64_t)st->st_mtim.tv_sec;
     if (dsec > SB_ICON_DIR_SETTLE_SEC) return true;
     if (dsec < SB_ICON_DIR_SETTLE_SEC) return false;
@@ -296,11 +297,24 @@ static void sb_icon_slot_clear(SbIconLookupCache *c, uint16_t idx) {
     c->free_hint = idx;
 }
 
+static inline bool sb_icon_slot_evictable(const SbIconLookupCache *c, uint32_t i, int protect_idx) {
+    return (int)i != protect_idx &&
+           c->slots[i].kind != SB_ICON_DIR_FREE &&
+           (c->gen == 0u || c->slots[i].checked_gen != c->gen);
+}
+
+static bool sb_icon_dir_has_evictable(const SbIconLookupCache *c, int protect_idx) {
+    for (uint32_t i = 0; i < SB_ICON_DIR_SLOTS; i++) {
+        if (sb_icon_slot_evictable(c, i, protect_idx)) return true;
+    }
+    return false;
+}
+
 static bool sb_icon_dir_evict_one(SbIconLookupCache *c, int protect_idx) {
     int best = -1;
     uint32_t best_age = 0u;
     for (uint32_t i = 0; i < SB_ICON_DIR_SLOTS; i++) {
-        if ((int)i == protect_idx || c->slots[i].kind == SB_ICON_DIR_FREE) continue;
+        if (!sb_icon_slot_evictable(c, i, protect_idx)) continue;
         uint32_t age = c->use_clock - c->slots[i].last_use;
         if (best < 0 || age > best_age) {
             best = (int)i;
@@ -409,6 +423,12 @@ static SbIconDirStatus sb_icon_dir_state(const char *path, size_t len, uint64_t 
         c->slots[idx].last_use = ++c->use_clock;
         *out_slot = &c->slots[idx];
         return SB_ICON_DS_CACHED;
+    }
+
+    if (idx < 0 &&
+        (c->used >= SB_ICON_DIR_SLOTS || c->heap_bytes + len + 1u > SB_ICON_DIR_HEAP_MAX) &&
+        !sb_icon_dir_has_evictable(c, -1)) {
+        return SB_ICON_DS_UNCACHED;
     }
 
     uint8_t kind = SB_ICON_DIR_FREE;
