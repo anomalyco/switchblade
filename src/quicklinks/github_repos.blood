@@ -92,7 +92,7 @@ priv fn app_github_rows(mut st: LauncherState, now_ns: u64) {
         let name = st.rt.github.names[hit.0]
         let url = "https://github.com/$name"
         let row = DisplayRow {
-            kind: DisplayRowKind.GithubRepo, title: name.clone(), subtitle: "GitHub",
+            kind: DisplayRowKind.GithubRepo, title: name.clone(), subtitle: if root_has_staged_ql(st) { "" } else { "GitHub" },
             kind_label: "Repository", sf_symbol: if st.platform.is_linux() { "chevron.left.forwardslash.chevron.right" } else { "arrow.triangle.branch" },
             copy_text: url.clone(), url,
         }

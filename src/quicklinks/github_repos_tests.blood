@@ -94,6 +94,13 @@ test "GitHub completion keeps the Actions target and hides the query in inspect"
         ActionsMenuState.close(mut st.overlay.actions)
         let json = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"inspect\"}", 200)
         assert ctl_response_is_ok(json) && !json.contains("privatecanary")
+        app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 201)
+        assert st.rt.github.pending && st.rows[0].kind is DisplayRowKind.Quicklink
+        assert st.rows[0].subtitle == "Loading repositories…"
+        app_finish_github_fetch(mut st, mut vs, host, .None, std.sys.Clock.now())
+        assert !st.rt.github.pending && st.rows[0].subtitle.contains("gh auth status")
+        app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 202)
+        assert st.rt.github.pending
         app_set_query_plain(mut st, "other")
         app_clear_staged_root_args(mut st)
         app_refresh_results(mut st, mut vs, host)
