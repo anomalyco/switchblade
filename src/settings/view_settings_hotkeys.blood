@@ -28,7 +28,7 @@ priv fn hotkeys_tab_note(rows: Vec<HotkeyListRow>, summon_conflict: str, mod_k: 
         let total = if summon_conflict.len() > 0 { n + 1 } else { n }
         "$total hotkeys share their keys with another, so only one of each works"
     } else if hotkey_bound_count(rows) == 0 {
-        "Press $mod_k on an app or command and choose Configure Hotkey to add one"
+        "Press $mod_k on an app, Quicklink or command and choose Set Hotkey to add one"
     } else {
         ""
     }
@@ -91,31 +91,36 @@ priv fn view_emit_settings_hotkey_row(mut vs: LauncherViewState, row: HotkeyList
     }
 }
 
-/// Footer hints for a selected hotkey row: bound rows offer Delete and Change; unbound rows offer Configure.
+/// Footer hints for a selected hotkey row: bound rows offer Delete and Change; unbound rows offer Set.
 priv fn push_settings_hotkey_footer_hints(mut hints: Vec<FooterHint>, row: HotkeyListRow, platform: Platform) {
     if !row.unbound {
         hints.push(FooterHint { label: "Delete Hotkey", keys: ["⌘", "⌫"] })
     }
-    hints.push(FooterHint { label: if row.unbound { "Configure Hotkey" } else { "Change Hotkey" }, keys: ["↵"], primary: true })
+    hints.push(FooterHint { label: if row.unbound { "Set Hotkey" } else { "Change Hotkey" }, keys: ["↵"], primary: true })
     hints.push(footer_actions_hint_for(platform))
 }
 
-/// The Hotkeys tab's note: right-aligned on the `Built-in Commands` header when chords collide above
-/// the unbound section (so it stays visible without scrolling past every command), or one row's pitch
-/// under the last row when there is no unbound section.
-priv fn view_emit_hotkeys_tab_note(mut vs: LauncherViewState, rows: Vec<HotkeyListRow>, summon_conflict: str, lv: ListViewport, scroll_y: f32, clip: ui.Rect) {
+/// The Hotkeys tab's note: right-aligned on the `Built-in Commands` header (conflicts first, or a
+/// quiet route for apps and Quicklinks on macOS and Windows where Linux's portal note isn't shown),
+/// or one row's pitch under the last row when there is no unbound section.
+priv fn view_emit_hotkeys_tab_note(mut vs: LauncherViewState, rows: Vec<HotkeyListRow>, summon_conflict: str, platform: Platform, lv: ListViewport, scroll_y: f32, clip: ui.Rect) {
     let conflicts = hotkey_conflict_count(rows)
+    let mod_k = actions_menu_chord_label(platform, vs.linux_keys)
     if lv.sections.len() > 0 {
-        if conflicts == 0 { return () }
+        if conflicts == 0 && platform.is_linux() { return () }
         let hy = lv.header_y(scroll_y, 0)
         if hy + SECTION_HEADER_H <= clip.y || hy >= clip.y + clip.h { return () }
-        let note = hotkeys_tab_note(rows, summon_conflict, if vs.linux_keys { "Ctrl+K" } else { "⌘K" })
+        let note = if conflicts > 0 {
+            hotkeys_tab_note(rows, summon_conflict, mod_k)
+        } else {
+            "Apps & Quicklinks: ${hotkey_actions_route(platform, vs.linux_keys)}"
+        }
         let left = SPINE_X + 160.0
         let r = ui.Rect { x: left, y: hy + 5.0, w: PANEL_W - SPINE_X - left, h: 16.0 }
-        view_text(mut vs, r, clip, note, size: TYPE_CHIP, align: 2, ink: Ink.Warn)
+        view_text(mut vs, r, clip, note, size: TYPE_CHIP, align: 2, ink: if conflicts > 0 { Ink.Warn } else { Ink.Faint })
         return ()
     }
-    let note = hotkeys_tab_note(rows, summon_conflict, if vs.linux_keys { "Ctrl+K" } else { "⌘K" })
+    let note = hotkeys_tab_note(rows, summon_conflict, mod_k)
     if note.len() == 0 { return () }
     let next_ry = lv.row_y(scroll_y, lv.count)
     let r = ui.Rect { x: ROW_TEXT_X, y: next_ry + (ROW_H - 18.0) * 0.5, w: PANEL_W - SPINE_X - ROW_TEXT_X, h: 18.0 }

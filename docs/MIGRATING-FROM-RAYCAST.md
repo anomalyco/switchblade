@@ -60,7 +60,7 @@ keywords can expand automatically. You can still find every snippet by name.
 | Quicklinks | Quicklinks | `~/.config/switchblade/quicklinks.tsv` or `switchblade quicklinks add` |
 | Script Commands | Script Commands | `~/.config/switchblade/scripts/` (flat, executable) |
 | Command aliases | Aliases | `overrides.tsv` `A` rows, or `⌘K` → **Set Alias** |
-| Command hotkeys | Global shortcuts | Settings › **Hotkeys**, `⌘K` → **Configure Hotkey**, or `overrides.tsv` `H` rows |
+| Command hotkeys | Global shortcuts | Settings › **Hotkeys**, `⌘K` → **Set Hotkey**, or `overrides.tsv` `H` rows |
 | Summon hotkey | Summon chord | Settings › **Hotkeys**, `switchblade config set summon_hotkey <chord>`, or `overrides.tsv` `K` row |
 | Toggle app visibility | Toggle App Visibility (macOS, off by default) | Settings › **Hotkeys**, or `switchblade config set hotkey_toggle_visibility true` |
 | AI Commands | `prompt` commands in an extension pack (OpenCode) | `~/.config/switchblade/extensions/<slug>/switchblade.toml` |
@@ -390,7 +390,7 @@ prompt = "Translate to Spanish. Reply with only the translation.\n\n{selection}"
 
 Summon Switchblade again. Personal prompts appear under **Settings › Extensions › AI Commands**
 and keep their original keys (here, `ext:my-ai/translate-to-spanish`). Find the command by title
-or search for **AI Commands**, then use **⌘K › Configure Hotkey** to bind it.
+or search for **AI Commands**, then use **⌘K › Set Hotkey** to bind it.
 
 Prompts take `{selection}`, `{clipboard}`, `{date}` and one declared argument (`{arg}`); other
 Raycast placeholders (`{browser-tab}`, a second argument, …) need a human. An optional `model` takes
@@ -404,10 +404,10 @@ boot** (the summon hotkey and `hotkey_toggle_visibility` can be changed live wit
 `switchblade config set`). The app also rewrites the whole file from memory on any setting
 toggle, pin, alias or hotkey change, so edit it with Switchblade quit (Phase A) or you will lose the
 edit. For a handful of entries, the app's own editors are simpler: `⌘K` → **Set Alias** and `⌘K` →
-**Configure Hotkey** on a Root row, with Settings › Search › **Aliases** listing aliases and
+**Set Hotkey** on a Root row, with Settings › Search › **Aliases** listing aliases and
 Settings › **Hotkeys** listing bound hotkeys plus unbound **Built-in Commands** marked `Unset` below
 them. Filter the Hotkeys tab by name, then click an `Unset` row, press Return, or choose `⌘K` →
-**Configure Hotkey** to record a chord. On a bound item, open ⌘K and choose **Edit Alias** or
+**Set Hotkey** to record a chord. On a bound item, open ⌘K and choose **Edit Alias** or
 **Change Hotkey**. **Delete Alias** and **Delete Hotkey** remove just that binding immediately,
 including from either Settings list.
 
@@ -533,7 +533,7 @@ F11 103  F12 111  F13 105  F14 107  F15 113  F16 106  F17 64   F18 79   F19 80  
 ```
 
 **Unsupported chords** — do not force these into `H` rows; report them so the user can pick
-another chord, or record one in `⌘K` → **Configure Hotkey**: Tab, Escape, media keys, and `⌘` alone
+another chord, or record one in `⌘K` → **Set Hotkey**: Tab, Escape, media keys, and `⌘` alone
 with a reserved key. The reserved `⌘` keys are `q w h m c v x z a k p y t f r d n e s o u j g ,` and
 `1`–`9`.
 
