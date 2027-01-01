@@ -338,11 +338,12 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
                 }
             }
             RowActionKind.WinQuitApp => {
-                if !host_window_quit_app(host, win.pid) {
+                if !host_window_quit_app(host, win.wid, win.pid) {
                     app_set_toast(mut st, "Couldn't quit ${win.app}", now_ns)
                 } else if windows_confirms_async(st) {
                     // Quit is asynchronous and may be declined; wait for the worker's snapshot.
-                    st.live.windows.pending_action = PendingWindowAction.Quit { pid: win.pid, app: win.app.clone() }
+                    let frame_wid = if st.platform.is_windows() && windows_is_shared_app_frame(win.app_path) { win.wid } else { 0 }
+                    st.live.windows.pending_action = PendingWindowAction.Quit { pid: win.pid, app: win.app.clone(), frame_wid }
                     app_set_toast(mut st, "Quitting ${win.app}…", now_ns)
                 } else {
                     WindowsState.remove_app(mut st.live.windows, win.pid)

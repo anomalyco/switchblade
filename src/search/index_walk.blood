@@ -649,7 +649,10 @@ priv fn idx_files_soa_impl(home: str, custom_roots: Vec<str>, max_depth: u32, ma
             prio = [node.clone() for node in queue if idx_priority_dir(node.dir)]
             rest = [node.clone() for node in queue if !idx_priority_dir(node.dir)]
             if walk_platform.is_windows() && max_depth > 1 {
-                for kd in win_known_priority_dirs(base_home, win_env) {
+                for raw_kd in win_known_priority_dirs(base_home, win_env) {
+                    // Match watch_win.c's `<home>/<rel with '/'>` spelling for Known Folders moved
+                    // under the profile (such as OneDrive-backed Desktop/Documents, #1865).
+                    let kd = win_format_home_child(base_home, raw_kd)
                     let in_prio = for n in prio { if path_eq_win_trimmed(n.dir, kd) { break true } } else { false }
                     if !in_prio {
                         prio.push(WalkNode { dir: kd.clone(), depth: 1 })
