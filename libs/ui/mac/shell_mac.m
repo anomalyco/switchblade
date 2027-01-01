@@ -339,6 +339,25 @@ static MacShell *release_shell_slot(uint64_t host) {
     return s;
 }
 
+// True when another live, non-overlay, non-panel (standard) shell is currently visible.
+// Used to avoid calling [NSApp hide:nil] when hiding a panel, which would also hide an
+// independent sibling document window (e.g. a detached floating window).
+static bool any_other_visible_standard_shell(const MacShell *self) {
+    bool found = false;
+    pthread_mutex_lock(&g_shells_mu);
+    for (uint32_t i = 0; i < UI_MAX_WINDOWS; i++) {
+        MacShell *cand = g_shells[i];
+        if (!cand || cand == self || g_shell_closing[i] || cand->headless) continue;
+        if (!cand->is_panel && !cand->is_overlay &&
+            atomic_load_explicit(&cand->visible, memory_order_acquire)) {
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_shells_mu);
+    return found;
+}
+
 static bool any_live_inbox_pending(void) {
     bool pending = false;
     pthread_mutex_lock(&g_shells_mu);
@@ -2850,8 +2869,11 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
             }
             // Hiding a key panel while this app is active hands focus back to the app the user
             // came from; a non-activating panel that never activated it needs no more than orderOut.
+            // Skip [NSApp hide:nil] while a sibling standard window is visible so it stays on screen.
             if (was_visible && s->is_panel && !s->no_key && NSApp.isActive) {
-                [NSApp hide:nil];
+                if (!any_other_visible_standard_shell(s)) {
+                    [NSApp hide:nil];
+                }
             }
             schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS, true);
         } else if (s->no_key) {
@@ -4364,9 +4386,22 @@ uint64_t blood_ui_panel_has_key_focus(uint64_t host) {
     bool focused = true;
     @autoreleasepool {
         if (s->window && s->window.isVisible) {
+            NSWindow *kw = NSApp.keyWindow;
+            bool other_key = false;
+            if (NSApp.isActive && kw != nil && kw != s->window) {
+                // Auxiliary panels (e.g. NSColorPanel, Quick Look, alerts) keep the panel focused,
+                // while a separate Blood UI shell (e.g. a detached standard window) does not.
+                uint64_t kw_handle = 0uLL;
+                MacShell *kw_shell = borrow_shell_for_nswindow(kw, &kw_handle);
+                if (kw_shell) {
+                    end_shell_borrow(kw_shell);
+                } else {
+                    other_key = true;
+                }
+            }
             focused = s->activating
-                ? (NSApp.isActive && (s->window.isKeyWindow || NSApp.keyWindow != nil))
-                : (s->window.isKeyWindow || (NSApp.isActive && NSApp.keyWindow != nil));
+                ? (NSApp.isActive && (s->window.isKeyWindow || other_key))
+                : (s->window.isKeyWindow || other_key);
         } else if (s->window && !s->no_key) {
             // Shown but not on screen: the panel never ordered front, so it cannot hold key.
             focused = false;
@@ -4674,7 +4709,7 @@ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) {
                 }
             }
             (void)[target activateWithOptions:0];
-        } else if (s->is_panel && NSApp.isActive) {
+        } else if (s->is_panel && NSApp.isActive && !any_other_visible_standard_shell(s)) {
             [NSApp hide:nil];
         }
         schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS, true);

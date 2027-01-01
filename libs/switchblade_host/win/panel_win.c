@@ -103,6 +103,21 @@ static bool window_is_ours(HWND hwnd) {
     return pid != 0u && pid == GetCurrentProcessId();
 }
 
+// True when `hwnd` is a separate top-level Blood UI standard window owned by this process
+// (such as the detached floating Scratchpad), distinct from the launcher panel itself and from
+// its auxiliary tool/popup/dialog windows (preview, tray, OCR, modal prompts).
+static bool window_is_detached_sibling(HWND hwnd, HWND panel_hwnd) {
+    if (!hwnd || hwnd == panel_hwnd || !window_is_ours(hwnd)) return false;
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if ((style & WS_POPUP) != 0 || (style & WS_CHILD) != 0) return false;
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if ((ex & WS_EX_TOOLWINDOW) != 0) return false;
+    wchar_t cls[64];
+    cls[0] = 0;
+    if (GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0]))) <= 0) return false;
+    return _wcsicmp(cls, L"BloodUiWindowClass") == 0;
+}
+
 static bool is_shell_desktop_window(HWND hwnd) {
     if (!hwnd) return false;
     wchar_t cls[64];
@@ -501,15 +516,17 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             switchblade_win_camera_shutdown(host);
             if (hwnd) switchblade_win_thumbs_release_previews();
             HWND cur_fg = GetForegroundWindow();
+            bool prev_is_sibling = window_is_detached_sibling(prev, hwnd);
+            bool cur_is_sibling = window_is_detached_sibling(cur_fg, hwnd);
             SbPanelRestoreState restore = {
                 .suppressed = (suppressed != 0),
                 .prev_hwnd = (uintptr_t)prev,
-                .prev_is_valid = (prev != NULL && IsWindow(prev) != FALSE),
-                .prev_is_ours = window_is_ours(prev),
+                .prev_is_valid = (prev != NULL && IsWindow(prev) != FALSE && (!prev_is_sibling || IsWindowVisible(prev) != FALSE)),
+                .prev_is_ours = window_is_ours(prev) && !prev_is_sibling,
                 .prev_is_shell_launcher = prev_is_shell_launcher,
                 .cur_fg = (uintptr_t)cur_fg,
                 .panel_hwnd = (uintptr_t)hwnd,
-                .cur_fg_is_ours = window_is_ours(cur_fg),
+                .cur_fg_is_ours = window_is_ours(cur_fg) && !cur_is_sibling,
             };
             if (sb_panel_should_restore_foreground(restore)) {
                 (void)SetForegroundWindow(prev);
@@ -557,8 +574,9 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
 
 uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
     if (host == 0u || host != g_active_host) return 0u;
+    HWND panel_hwnd = ui_win_hwnd_for_host(host);
     HWND fg = GetForegroundWindow();
-    if (fg && (window_is_ours(fg) || is_ime_window(fg))) return 1u;
+    if (fg && ((window_is_ours(fg) && !window_is_detached_sibling(fg, panel_hwnd)) || is_ime_window(fg))) return 1u;
     ULONGLONG now = GetTickCount64();
     if ((g_show_tick_ms != 0u && now >= g_show_tick_ms && (now - g_show_tick_ms) < 180u) ||
         panel_dismiss_suppresses_blur(now)) {
@@ -650,7 +668,7 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     if (!hwnd || !IsWindowVisible(hwnd)) return 0u;
     HWND fg = GetForegroundWindow();
     if (fg == hwnd) return panel_ensure_keyboard_focus(hwnd) ? 1u : 0u;
-    bool fg_is_ours = window_is_ours(fg);
+    bool fg_is_ours = window_is_ours(fg) && !window_is_detached_sibling(fg, hwnd);
     bool fg_is_shell_launcher = !fg_is_ours && is_shell_launcher_window(fg);
     bool fg_is_shell_handoff = fg_is_shell_launcher || (!fg_is_ours && is_shell_desktop_window(fg));
     SbPanelReassertState st = {

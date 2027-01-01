@@ -6692,6 +6692,7 @@ uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
     BORROW_SHELL(s, host);
     if (!s || !xy_out || xy_cap < 2uLL) return 0uLL;
     if (!s->headless && s->hwnd) {
+        if (IsIconic(s->hwnd)) return 0uLL;
         RECT r = { 0 };
         if (GetWindowRect(s->hwnd, &r)) {
             win_phys_to_logical_origin(s->hwnd, s->scale, r.left, r.top, &xy_out[0], &xy_out[1]);
