@@ -231,6 +231,7 @@ static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     LRESULT res = prev ? CallWindowProcW(prev, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
     if (destroying) {
+        panel_drag_abort();
         g_panel_hwnd = NULL;
         g_prev_wndproc = NULL;
         return res;
@@ -249,8 +250,7 @@ static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static void panel_detach_wndproc(void) {
     panel_dismiss_cancel();
-    panel_drag_cancel();
-    panel_drag_unhook();
+    panel_drag_abort();
     if (!g_panel_hwnd) return;
     if (!IsWindow(g_panel_hwnd)) {
         g_panel_hwnd = NULL;
@@ -404,7 +404,9 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             }
         } else if (g_active_host == host) {
             panel_dismiss_cancel();
-            panel_drag_cancel();
+            // Clear drag state and hook on hide so a missing WM_EXITSIZEMOVE cannot
+            // leave g_drag.active stuck across the next summon.
+            panel_drag_abort();
             LONG suppressed = InterlockedExchange(&g_suppress_focus_restore, 0);
             HWND prev = g_show_foreground;
             bool prev_is_shell_launcher = g_show_fg_is_shell_launcher;
@@ -610,18 +612,7 @@ uint64_t switchblade_mac_start_file_drag(uint64_t host, const uint8_t *path, uin
 // Clear saved placement and re-center the panel at its default optical anchor on the active
 // monitor (cursor, then window).
 uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
-    if (host == 0u) return 0u;
-    // Handle re-entrant or post-close cleanup; if a host-level reset runs on a live
-    // headless host, clear in-memory placement cleanly.
-    if (host == g_active_host && g_placement_headless) {
-        panel_placement_reset();
-        return 1u;
-    }
-    HWND hwnd = ui_win_hwnd_for_host(host);
-    if (!hwnd || !IsWindow(hwnd)) return 0u;
-    panel_placement_reset();
-    panel_position_on_active_monitor(host, hwnd, NULL);
-    return 1u;
+    return panel_reset_position_for_host(host);
 }
 
 uint64_t switchblade_mac_headless_step(uint64_t host) {

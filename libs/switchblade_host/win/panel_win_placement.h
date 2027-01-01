@@ -3,27 +3,10 @@
 // Keeps panel_win.c under the 800-line cap while sharing its UI-thread subclass and DPI helpers.
 #pragma once
 
-#include "panel_guide_win_core.h"
 #include "panel_placement_store_win.h"
+#include "panel_win_core.h"
 
-#ifndef WDA_EXCLUDEFROMCAPTURE
-#define WDA_EXCLUDEFROMCAPTURE 0x00000011u
-#endif
-
-#define SB_WIN_GUIDE_CLASS L"SwitchbladeDragSnapGuide"
-#define SB_WIN_GUIDE_MAX_SPAN 16384
 #define SB_WIN_MAX_MONITORS 32u
-
-typedef struct {
-    HWND      hwnd;
-    bool      visible;
-    bool      topmost;
-    SbWinRect last_rect;
-    double    last_center;
-    double    last_band_lo;
-    double    last_band_hi;
-    double    last_scale;
-} SbWinGuideStrip;
 
 static SbWinSavedPlacement g_saved_placement = { 0 };
 static bool                g_placement_loaded = false;
@@ -36,10 +19,6 @@ static SbWinDragState      g_drag = { 0 };
 static bool                g_drag_armed = false;
 static bool                g_drag_from_pointer = false;
 static HHOOK               g_drag_msg_hook = NULL;
-
-static bool                g_guide_class_ready = false;
-static SbWinGuideStrip     g_guide_x = { 0 }; // vertical line for horizontal-center snap
-static SbWinGuideStrip     g_guide_y = { 0 }; // horizontal line for vertical snap
 
 static inline SbWinRect sb_win_rect_from_win(RECT r) {
     return (SbWinRect){ (int32_t)r.left, (int32_t)r.top, (int32_t)r.right, (int32_t)r.bottom };
@@ -125,167 +104,15 @@ static bool panel_pick_drag_monitor(HWND hwnd, SbWinRect unsnapped, SbWinPoint m
     return true;
 }
 
-// --- Thin layered, click-through, non-activating dashed alignment guide strips ---
+#include "panel_win_guides.h"
 
-static LRESULT CALLBACK panel_guide_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
-    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
-    if (msg == WM_ERASEBKGND) return 1;
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static bool panel_guide_ensure_class(void) {
-    if (g_guide_class_ready) return true;
-    WNDCLASSEXW wc;
-    memset(&wc, 0, sizeof(wc));
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = panel_guide_wndproc;
-    wc.hInstance = GetModuleHandleW(NULL);
-    wc.lpszClassName = SB_WIN_GUIDE_CLASS;
-    if (RegisterClassExW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-        return false;
-    }
-    g_guide_class_ready = true;
-    return true;
-}
-
-static void panel_guide_strip_hide(SbWinGuideStrip *s) {
-    if (!s) return;
-    if (s->hwnd && s->visible && IsWindow(s->hwnd)) {
-        (void)ShowWindow(s->hwnd, SW_HIDE);
-    }
-    s->visible = false;
-}
-
-static void panel_guide_strip_destroy(SbWinGuideStrip *s) {
-    if (!s) return;
-    HWND h = s->hwnd;
-    *s = (SbWinGuideStrip){ 0 };
-    if (h && IsWindow(h)) (void)DestroyWindow(h);
-}
-
-static void panel_guides_release(void) {
-    panel_guide_strip_destroy(&g_guide_x);
-    panel_guide_strip_destroy(&g_guide_y);
-}
-
-static void panel_guide_strip_update(SbWinGuideStrip *s, HWND panel, bool panel_topmost,
-                                     bool show, bool vertical, double guide_coord,
-                                     SbWinRect work, double band_lo, double band_hi,
-                                     double dpi_scale) {
-    if (!s) return;
-    if (!show || g_placement_headless || !panel || !IsWindow(panel) || !IsWindowVisible(panel)) {
-        panel_guide_strip_hide(s);
-        return;
-    }
-    SbWinRect rc = { 0 };
-    double local_center = 0.0;
-    if (!sb_win_guide_strip_rect(vertical, guide_coord, work, dpi_scale, &rc, &local_center)) {
-        panel_guide_strip_hide(s);
-        return;
-    }
-    int32_t w = rc.right - rc.left;
-    int32_t h = rc.bottom - rc.top;
-    if (w <= 0 || h <= 0 || w > SB_WIN_GUIDE_MAX_SPAN || h > SB_WIN_GUIDE_MAX_SPAN) {
-        panel_guide_strip_hide(s);
-        return;
-    }
-
-    if (!s->hwnd || !IsWindow(s->hwnd)) {
-        *s = (SbWinGuideStrip){ 0 };
-        if (!panel_guide_ensure_class()) return;
-        DWORD ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-        if (panel_topmost) ex |= WS_EX_TOPMOST;
-        // Unowned popup: an owned window is always stacked above its owner in Win32,
-        // whereas alignment guides must sit directly behind the launcher panel.
-        HWND hwin = CreateWindowExW(ex, SB_WIN_GUIDE_CLASS, L"", WS_POPUP,
-                                    rc.left, rc.top, w, h,
-                                    NULL, NULL, GetModuleHandleW(NULL), NULL);
-        if (!hwin) return;
-        (void)SetWindowDisplayAffinity(hwin, WDA_EXCLUDEFROMCAPTURE);
-        s->hwnd = hwin;
-        s->topmost = panel_topmost;
-    }
-
-    bool rect_changed = !sb_win_rect_eq(s->last_rect, rc);
-    bool paint_dirty = !s->visible || rect_changed ||
-                       fabs(s->last_center - local_center) > 0.01 ||
-                       fabs(s->last_band_lo - band_lo) > 0.5 ||
-                       fabs(s->last_band_hi - band_hi) > 0.5 ||
-                       fabs(s->last_scale - dpi_scale) > 0.001;
-
-    if (paint_dirty) {
-        BITMAPINFO bmi;
-        memset(&bmi, 0, sizeof(bmi));
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = w;
-        bmi.bmiHeader.biHeight = -h; // top-down DIB
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        void *bits = NULL;
-        HDC memdc = CreateCompatibleDC(NULL);
-        HBITMAP bmp = memdc ? CreateDIBSection(memdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0u) : NULL;
-        if (!memdc || !bmp || !bits) {
-            if (bmp) DeleteObject(bmp);
-            if (memdc) DeleteDC(memdc);
-            panel_guide_strip_hide(s);
-            return;
-        }
-        sb_win_guide_render_strip((uint8_t *)bits, w, h, vertical,
-                                  local_center, band_lo, band_hi, dpi_scale);
-        HGDIOBJ old_bmp = SelectObject(memdc, bmp);
-        POINT dst_pt = { rc.left, rc.top };
-        SIZE dst_sz = { w, h };
-        POINT src_pt = { 0, 0 };
-        BLENDFUNCTION bf = { AC_SRC_OVER, 0u, 255u, AC_SRC_ALPHA };
-        BOOL ok = UpdateLayeredWindow(s->hwnd, NULL, &dst_pt, &dst_sz, memdc, &src_pt,
-                                      0, &bf, ULW_ALPHA);
-        if (old_bmp) (void)SelectObject(memdc, old_bmp);
-        DeleteObject(bmp);
-        DeleteDC(memdc);
-        if (!ok) {
-            panel_guide_strip_hide(s);
-            return;
-        }
-        s->last_rect = rc;
-        s->last_center = local_center;
-        s->last_band_lo = band_lo;
-        s->last_band_hi = band_hi;
-        s->last_scale = dpi_scale;
-    }
-
-    bool band_changed = (s->topmost != panel_topmost);
-    if (band_changed) {
-        (void)SetWindowPos(s->hwnd, panel_topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
-                           0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        s->topmost = panel_topmost;
-    }
-    if (!s->visible || band_changed || rect_changed) {
-        // Place directly behind `panel` within the same topmost/normal z-order band.
-        UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        if (!s->visible) flags |= SWP_SHOWWINDOW;
-        (void)SetWindowPos(s->hwnd, panel, 0, 0, 0, 0, flags);
-        s->visible = true;
-    }
-}
-
-static void panel_guides_update(HWND panel, SbWinRect work, SbWinRect panel_rect,
-                                const SbWinDragResult *res, double dpi_scale) {
-    if (!res || g_placement_headless || !panel || (!res->show_x && !res->show_y)) {
-        panel_guide_strip_hide(&g_guide_x);
-        panel_guide_strip_hide(&g_guide_y);
-        return;
-    }
-    bool topmost = panel_is_topmost(panel);
-    double y_lo = (double)(panel_rect.top - work.top);
-    double y_hi = (double)(panel_rect.bottom - work.top);
-    double x_lo = (double)(panel_rect.left - work.left);
-    double x_hi = (double)(panel_rect.right - work.left);
-    panel_guide_strip_update(&g_guide_x, panel, topmost, res->show_x, true,
-                             res->guide_x, work, y_lo, y_hi, dpi_scale);
-    panel_guide_strip_update(&g_guide_y, panel, topmost, res->show_y, false,
-                             res->guide_y, work, x_lo, x_hi, dpi_scale);
+// Move `hwnd` while suppressing re-entrant WM_DPICHANGED reclamping in
+// panel_reclamp_for_display_change (e.g. when a clamp crosses a mixed-DPI seam).
+static void panel_set_window_pos_guarded(HWND hwnd, int x, int y, int cx, int cy, UINT flags) {
+    bool prev_applying = g_placement_applying;
+    g_placement_applying = true;
+    (void)SetWindowPos(hwnd, NULL, x, y, cx, cy, flags);
+    g_placement_applying = prev_applying;
 }
 
 // --- Modal move-loop hook and drag lifecycle ---
@@ -301,16 +128,29 @@ static void panel_drag_unhook(void) {
 static void panel_drag_cancel(void) {
     sb_win_drag_cancel(&g_drag);
     g_drag_armed = false;
+    panel_drag_unhook();
     panel_guides_release();
 }
 
-// Thread-local WH_MSGFILTER sees VK_ESCAPE inside DefWindowProc's modal SC_MOVE loop
-// before user32 consumes it and restores the window to its starting position.
-static LRESULT CALLBACK panel_drag_msg_filter(int code, WPARAM wp, LPARAM lp) {
-    if (code >= 0 && lp != 0 && g_drag.active) {
+// Cancel, unhook, and clear drag state on hide/destroy/detach so a stale hook or
+// active drag can never outlive the panel's visible lifecycle. (If called from
+// inside panel_drag_get_msg_hook, user32 defers freeing the hook until return.)
+static void panel_drag_abort(void) {
+    panel_drag_cancel();
+    g_drag = (SbWinDragState){ 0 };
+    g_drag_from_pointer = false;
+}
+
+// Thread-local WH_GETMESSAGE observes VK_ESCAPE as user32 removes it from the queue
+// inside DefWindowProc's modal SC_MOVE loop (WH_MSGFILTER is not reliably invoked for
+// SC_MOVE across Windows builds). Only act on HC_ACTION with PM_REMOVE so peeks do
+// not cancel a drag prematurely, and ignore our own injected Start/Search dismiss Esc.
+static LRESULT CALLBACK panel_drag_get_msg_hook(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && wp == PM_REMOVE && lp != 0 && g_drag.active) {
         const MSG *m = (const MSG *)lp;
         if ((m->message == WM_KEYDOWN || m->message == WM_SYSKEYDOWN) &&
-            m->wParam == VK_ESCAPE) {
+            m->wParam == VK_ESCAPE &&
+            (ULONG_PTR)GetMessageExtraInfo() != (ULONG_PTR)SB_PANEL_ESC_INJECT_TAG) {
             panel_drag_cancel();
         }
     }
@@ -319,7 +159,7 @@ static LRESULT CALLBACK panel_drag_msg_filter(int code, WPARAM wp, LPARAM lp) {
 
 static void panel_drag_install_hook(void) {
     if (g_drag_msg_hook) return;
-    g_drag_msg_hook = SetWindowsHookExW(WH_MSGFILTER, panel_drag_msg_filter,
+    g_drag_msg_hook = SetWindowsHookExW(WH_GETMESSAGE, panel_drag_get_msg_hook,
                                         NULL, GetCurrentThreadId());
 }
 
@@ -332,10 +172,7 @@ static void panel_placement_ensure_loaded(void) {
 }
 
 static void panel_placement_init(bool headless) {
-    panel_drag_cancel();
-    panel_drag_unhook();
-    g_drag = (SbWinDragState){ 0 };
-    g_drag_from_pointer = false;
+    panel_drag_abort();
     g_saved_placement = (SbWinSavedPlacement){ 0 };
     g_placement_loaded = false;
     g_placement_headless = headless;
@@ -346,10 +183,8 @@ static void panel_placement_init(bool headless) {
 }
 
 static void panel_placement_shutdown(void) {
-    panel_drag_cancel();
-    panel_drag_unhook();
-    g_drag = (SbWinDragState){ 0 };
-    g_drag_from_pointer = false;
+    panel_drag_abort();
+    panel_guides_shutdown();
     g_saved_placement = (SbWinSavedPlacement){ 0 };
     g_placement_loaded = false;
     g_placement_headless = false;
@@ -373,10 +208,15 @@ static void panel_placement_save(SbWinRect frame, SbWinRect work,
     }
 }
 
-static void panel_placement_reset(void) {
+static bool panel_placement_reset(void) {
     panel_drag_cancel();
-    sb_win_placement_store_reset(&g_saved_placement, &g_placement_loaded, g_placement_path);
+    return sb_win_placement_store_reset(&g_saved_placement, &g_placement_loaded, g_placement_path);
 }
+
+// Clear saved placement and re-center the active host's panel at its default optical anchor.
+// Rejects 0 or non-active hosts so a secondary/stale host cannot wipe the launcher's store,
+// and returns 0 when removing the persisted file fails.
+static uint64_t panel_reset_position_for_host(uint64_t host);
 
 static void panel_apply_rect_on_monitor(uint64_t host, HWND hwnd, HMONITOR mon) {
     if (!hwnd || !mon || !IsWindow(hwnd)) return;
@@ -445,11 +285,12 @@ static void panel_reclamp_for_display_change(HWND hwnd) {
     if (!mon) mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
     if (!mon) return;
     panel_placement_ensure_loaded();
-    if (g_saved_placement.valid || panel_is_topmost(hwnd)) {
+    if (panel_is_topmost(hwnd)) {
         panel_apply_rect_on_monitor(g_active_host, hwnd, mon);
         return;
     }
-    // Non-topmost (e.g. onboarding) without saved placement: only keep the drag handle reachable.
+    // Non-topmost (transient onboarding / system-UI yield): preserve the user's temporary
+    // position instead of snapping to any prior saved placement, keeping the drag band reachable.
     MONITORINFO mi;
     memset(&mi, 0, sizeof(mi));
     mi.cbSize = sizeof(mi);
@@ -459,16 +300,17 @@ static void panel_reclamp_for_display_change(HWND hwnd) {
     SbWinRect clamped = sb_win_clamp_drag_handle(
         cur, sb_win_rect_from_win(mi.rcWork), (double)panel_window_scale(hwnd), true);
     if (!sb_win_rect_eq(cur, clamped)) {
-        (void)SetWindowPos(hwnd, NULL, clamped.left, clamped.top, 0, 0,
-                           SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        panel_set_window_pos_guarded(hwnd, clamped.left, clamped.top, 0, 0,
+                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
-// Re-position a visible panel horizontally when a size-only SetWindowPos (such as
-// blood_ui_set_ui_scale's SWP_NOMOVE resize) changes its width. Preserves saved
-// placement (or re-centers in rcWork by default) without a one-frame jump.
+// Re-position a visible panel when a size-only SetWindowPos (such as
+// blood_ui_set_ui_scale's SWP_NOMOVE resize) changes its width. Re-resolves both saved
+// axes at the new UI scale (reserving scaled 460 pt) for topmost panels, preserves
+// transient non-topmost onboarding placement, and otherwise re-centers in rcWork.
 static void panel_recenter_on_width_change(HWND hwnd, WINDOWPOS *pos) {
-    if (!hwnd || !pos || !IsWindowVisible(hwnd) || g_drag.active) return;
+    if (!hwnd || !pos || !IsWindowVisible(hwnd) || g_drag.active || g_placement_applying) return;
     if ((pos->flags & SWP_NOSIZE) != 0 || (pos->flags & SWP_NOMOVE) == 0) return;
     if (pos->cx <= 0) return;
     RECT wr = { 0 };
@@ -481,10 +323,12 @@ static void panel_recenter_on_width_change(HWND hwnd, WINDOWPOS *pos) {
     if (!mon || !GetMonitorInfoW(mon, &mi)) return;
     panel_placement_ensure_loaded();
     float sc = panel_monitor_scale(mon, panel_window_scale(hwnd));
+    double us = panel_ui_scale(g_active_host);
+    bool topmost = panel_is_topmost(hwnd);
     SbWinPoint pt = sb_win_placement_on_width_change(
         sb_win_rect_from_win(mi.rcMonitor), sb_win_rect_from_win(mi.rcWork),
-        sb_win_rect_from_win(wr), (int32_t)pos->cx, (int32_t)pos->cy, (double)sc,
-        g_saved_placement.valid ? &g_saved_placement : NULL);
+        sb_win_rect_from_win(wr), (int32_t)pos->cx, (int32_t)pos->cy, (double)sc, us,
+        topmost, g_saved_placement.valid ? &g_saved_placement : NULL);
     pos->x = pt.x;
     pos->y = pt.y;
     pos->flags &= ~SWP_NOMOVE;
@@ -492,6 +336,8 @@ static void panel_recenter_on_width_change(HWND hwnd, WINDOWPOS *pos) {
 
 static void panel_drag_on_enter(HWND hwnd) {
     if (g_placement_headless || !hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) return;
+    // Keep a cancelled pre-seeded drag cancelled until panel_start_native_drag exits;
+    // only start a fresh drag when no drag is currently active (e.g. keyboard SC_MOVE).
     if (g_drag.active) return;
     RECT wr = { 0 };
     if (!GetWindowRect(hwnd, &wr)) return;
@@ -507,7 +353,14 @@ static void panel_drag_on_enter(HWND hwnd) {
 
 static bool panel_drag_on_moving(HWND hwnd, RECT *prc) {
     if (!prc || g_placement_headless || !hwnd || !IsWindow(hwnd)) return false;
-    if (!g_drag.active) panel_drag_on_enter(hwnd);
+    if (!IsWindowVisible(hwnd)) {
+        panel_drag_abort();
+        return false;
+    }
+    // Track whether this call is inside a live WM_NCLBUTTONDOWN/SC_MOVE loop; if the
+    // panel was hidden and re-shown while the modal loop was still unwinding, guard
+    // against a stale exit committing by clearing g_drag in panel_drag_abort and only
+    // starting drags from panel_start_native_drag or WM_ENTERSIZEMOVE.
     if (!g_drag.active || g_drag.cancelled) {
         panel_guides_release();
         return false;
@@ -527,7 +380,10 @@ static bool panel_drag_on_moving(HWND hwnd, RECT *prc) {
                             : (SbWinPoint){ (int32_t)prc->left, (int32_t)prc->top };
     SbWinRect unsnapped = have_pt
         ? sb_win_drag_unsnapped_rect(&g_drag, mp, pw, ph, win_sc)
-        : sb_win_rect_from_win(*prc);
+        : sb_win_drag_unsnapped_from_proposed(&g_drag, sb_win_rect_from_win(*prc));
+    if (!have_pt) {
+        mp = (SbWinPoint){ unsnapped.left, unsnapped.top };
+    }
 
     HMONITOR mon = NULL;
     SbWinRect mon_rc = { 0 }, work_rc = { 0 };
@@ -541,8 +397,10 @@ static bool panel_drag_on_moving(HWND hwnd, RECT *prc) {
     SbWinDragResult res = sb_win_drag_step_rect(
         &g_drag, unsnapped, mp, mon_rc, work_rc, mon_sc, false);
     if (!res.moved) {
+        // Hold *prc at the anchor rect so sub-deadzone jitter does not nudge the window.
+        *prc = sb_win_rect_to_win(res.rect);
         panel_guides_update(hwnd, work_rc, res.rect, NULL, mon_sc);
-        return false;
+        return true;
     }
     *prc = sb_win_rect_to_win(res.rect);
     panel_guides_update(hwnd, work_rc, res.rect, &res, mon_sc);
@@ -595,18 +453,49 @@ static void panel_drag_on_exit(HWND hwnd) {
     double mon_sc = (double)panel_monitor_scale(mon, panel_window_scale(hwnd));
 
     // Keep the top drag handle reachable inside the destination monitor's work area.
+    // Guard SetWindowPos against re-entrant WM_DPICHANGED reclamping (which would snap
+    // back to the previous saved placement before we save the new drop), then re-read
+    // the actual window rect, monitor, and DPI in case WM_DPICHANGED resized it.
     SbWinRect clamped = sb_win_clamp_drag_handle(final_rc, work_rc, mon_sc, true);
     if (!sb_win_rect_eq(clamped, final_rc)) {
-        (void)SetWindowPos(hwnd, NULL, clamped.left, clamped.top, 0, 0,
-                           SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        final_rc = clamped;
+        panel_set_window_pos_guarded(hwnd, clamped.left, clamped.top, 0, 0,
+                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!IsWindow(hwnd) || !IsWindowVisible(hwnd)) return;
+        RECT after = { 0 };
+        if (!GetWindowRect(hwnd, &after)) return;
+        final_rc = sb_win_rect_from_win(after);
+        if (!panel_pick_drag_monitor(hwnd, final_rc, mp, &mon, &mon_rc, &work_rc)) return;
+        mon_sc = (double)panel_monitor_scale(mon, panel_window_scale(hwnd));
+        // A cross-DPI resize inside SetWindowPos can change width; re-clamp once if needed.
+        SbWinRect reclamped = sb_win_clamp_drag_handle(final_rc, work_rc, mon_sc, true);
+        if (!sb_win_rect_eq(reclamped, final_rc)) {
+            panel_set_window_pos_guarded(hwnd, reclamped.left, reclamped.top, 0, 0,
+                                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            if (!IsWindow(hwnd) || !IsWindowVisible(hwnd)) return;
+            if (!GetWindowRect(hwnd, &after)) return;
+            final_rc = sb_win_rect_from_win(after);
+            if (!panel_pick_drag_monitor(hwnd, final_rc, mp, &mon, &mon_rc, &work_rc)) return;
+            mon_sc = (double)panel_monitor_scale(mon, panel_window_scale(hwnd));
+        }
     }
-    if (!commit) return;
+    if (!commit || !panel_is_topmost(hwnd)) return;
 
     bool snap_x = st.snapped_x;
     uint8_t snap_y = st.snapped_y;
     sb_win_drag_reconcile_snap(final_rc, mon_rc, work_rc, mon_sc, &snap_x, &snap_y);
     panel_placement_save(final_rc, work_rc, mon_sc, snap_x, snap_y);
+}
+
+static void panel_drag_reanchor_after_dpi(HWND hwnd) {
+    if (!g_drag.active || g_drag.cancelled || !hwnd || !IsWindow(hwnd)) return;
+    RECT wr = { 0 };
+    if (!GetWindowRect(hwnd, &wr)) return;
+    POINT pt = { 0, 0 };
+    bool have_pt = g_drag_from_pointer && (GetCursorPos(&pt) != FALSE);
+    SbWinPoint mp = have_pt ? (SbWinPoint){ (int32_t)pt.x, (int32_t)pt.y }
+                            : (SbWinPoint){ 0, 0 };
+    sb_win_drag_reanchor(&g_drag, sb_win_rect_from_win(wr), mp, have_pt,
+                         (double)panel_window_scale(hwnd));
 }
 
 // Handle drag/guide/placement messages before chaining to shell_win.c's WNDPROC.
@@ -628,13 +517,14 @@ static bool panel_placement_pre_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return false;
         case WM_CANCELMODE:
         case WM_CLOSE:
+            panel_drag_cancel();
+            return false;
         case WM_DESTROY:
         case WM_NCDESTROY:
-            panel_drag_cancel();
-            if (msg == WM_NCDESTROY) panel_drag_unhook();
+            panel_drag_abort();
             return false;
         case WM_SHOWWINDOW:
-            if (wp == FALSE) panel_drag_cancel();
+            if (wp == FALSE) panel_drag_abort();
             return false;
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) panel_drag_cancel();
@@ -646,7 +536,19 @@ static bool panel_placement_pre_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             panel_drag_cancel();
             return false;
         case WM_WINDOWPOSCHANGING:
-            if (lp != 0) panel_recenter_on_width_change(hwnd, (WINDOWPOS *)lp);
+            if (lp != 0) {
+                WINDOWPOS *pos = (WINDOWPOS *)lp;
+                if ((pos->flags & SWP_HIDEWINDOW) != 0u) {
+                    panel_drag_abort();
+                } else {
+                    panel_recenter_on_width_change(hwnd, pos);
+                }
+            }
+            return false;
+        case WM_WINDOWPOSCHANGED:
+            if (lp != 0 && (((const WINDOWPOS *)lp)->flags & SWP_HIDEWINDOW) != 0u) {
+                panel_drag_abort();
+            }
             return false;
         default:
             return false;
@@ -661,19 +563,35 @@ static void panel_placement_post_wndproc(HWND hwnd, UINT msg, WPARAM wp) {
         msg == WM_DPICHANGED) {
         if (g_drag.active) {
             panel_guides_release();
+            if (msg == WM_DPICHANGED) panel_drag_reanchor_after_dpi(hwnd);
         } else {
             panel_reclamp_for_display_change(hwnd);
         }
     }
 }
 
+static uint64_t panel_reset_position_for_host(uint64_t host) {
+    if (host == 0u || host != g_active_host) return 0u;
+    if (g_placement_headless) {
+        return panel_placement_reset() ? 1u : 0u;
+    }
+    HWND hwnd = ui_win_hwnd_for_host(host);
+    if (!hwnd || !IsWindow(hwnd)) return 0u;
+    bool cleared = panel_placement_reset();
+    panel_position_on_active_monitor(host, hwnd, NULL);
+    return cleared ? 1u : 0u;
+}
+
 // Hand the current left-button press to DefWindowProc's native caption move loop,
 // preserving native movement, mixed-DPI WM_DPICHANGED handling, and Escape cancellation.
 static uint64_t panel_start_native_drag(uint64_t host) {
-    if (host == 0u || g_placement_headless) return 0u;
+    if (host == 0u || host != g_active_host || g_placement_headless) return 0u;
     HWND hwnd = ui_win_hwnd_for_host(host);
     if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) return 0u;
     if ((GetKeyState(VK_LBUTTON) & 0x8000) == 0) return 0u;
+    if (g_drag.active && g_drag.cancelled) {
+        panel_drag_abort();
+    }
     if (g_drag.active) return 0u;
     POINT pt;
     if (!GetCursorPos(&pt)) return 0u;
@@ -698,5 +616,6 @@ static uint64_t panel_start_native_drag(uint64_t host) {
     // If the user clicked and released without crossing Windows' drag threshold,
     // WM_EXITSIZEMOVE never fires; always clean up state, hook, and guides here.
     panel_drag_on_exit(hwnd);
+    panel_drag_abort();
     return 1u;
 }
