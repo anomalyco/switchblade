@@ -13,12 +13,39 @@
 #include <time.h>
 
 #include "watch_linux_scan.c"
+#include "watch_linux.c"
 
-// Minimal link stub for sb_watch_app_dirs_init (unused by these tests).
+// Minimal link stubs for watch_linux*.c (no display or real shell).
+static const char *g_stub_apps_tsv = "";
+static int g_stub_evict_calls = 0;
+static int g_stub_evict_all = 0;
+static char g_stub_last_evict[WL_PATH_CAP];
+
 int gui2_linux_collect_app_dirs(const char *home, bool include_missing,
                                 Gui2LinuxAppDir *out, int cap) {
     (void)home; (void)include_missing; (void)out; (void)cap;
     return 0;
+}
+void gui2_linux_shell_post_menu(uint64_t host, int32_t a, int32_t b) {
+    (void)host; (void)a; (void)b;
+}
+bool gui2_linux_shell_is_headless(uint64_t host) {
+    (void)host;
+    return false;
+}
+void gui2_linux_shell_evict_icons(uint64_t host, const uint8_t *path, uint32_t len, bool all) {
+    (void)host;
+    g_stub_evict_calls++;
+    if (all) { g_stub_evict_all++; return; }
+    size_t n = len < sizeof(g_stub_last_evict) - 1u ? len : sizeof(g_stub_last_evict) - 1u;
+    if (path && n > 0) memcpy(g_stub_last_evict, path, n);
+    g_stub_last_evict[n] = 0;
+}
+uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
+    size_t n = strlen(g_stub_apps_tsv);
+    if (n > cap) n = (size_t)cap;
+    if (n > 0) memcpy(buf, g_stub_apps_tsv, n);
+    return (uint64_t)n;
 }
 
 static void write_file(const char *path, const char *text) {
@@ -59,13 +86,8 @@ static LinuxWatch *make_test_watch(const char *root, bool open_inotify) {
     w->ent_cap = WL_ENT_CAP;
     w->ents = (WatchEnt *)calloc((size_t)w->ent_cap, sizeof(WatchEnt));
     w->wd_map = (int *)malloc((size_t)WL_WD_MAP_CAP * sizeof(int));
-    w->pending = (uint8_t *)malloc(WL_PENDING_CAP);
-    assert(w->ents && w->wd_map && w->pending);
+    assert(w->ents && w->wd_map);
     for (int i = 0; i < WL_WD_MAP_CAP; i++) w->wd_map[i] = -1;
-    for (int i = 0; i < w->ent_cap; i++) {
-        w->ents[i].wd = -1;
-        w->ents[i].app_index = -1;
-    }
     for (int i = 0; i < WL_APP_DIRS; i++) {
         w->app_wd[i] = -1;
         w->app_anchor_wd[i] = -1;
@@ -77,8 +99,13 @@ static LinuxWatch *make_test_watch(const char *root, bool open_inotify) {
 static void free_test_watch(LinuxWatch *w) {
     if (w->ino_fd >= 0) close(w->ino_fd);
     sb_watch_free_roots(w);
-    free(w->ents);
+    sb_watch_free_ents(w);
+    sb_watch_clear_evict(w);
     free(w->wd_map);
+    free(w->apps_buf);
+    free(w->files_buf);
+    free(w->apps_scratch);
+    free(w->files_scratch);
     free(w->pending);
     pthread_mutex_destroy(&w->mu);
     free(w);
@@ -94,8 +121,8 @@ static int count_map_slots(const LinuxWatch *w) {
 
 static int count_live_ents(const LinuxWatch *w) {
     int n = 0;
-    for (int i = 0; i < w->ent_cap; i++) {
-        if (w->ents[i].wd >= 0) n++;
+    for (int i = 0; i < w->ent_high; i++) {
+        if (w->ents[i].wd > 0) n++;
     }
     return n;
 }
@@ -113,8 +140,8 @@ static uint32_t max_probe_len(const LinuxWatch *w) {
 }
 
 static int find_ent_by_path(const LinuxWatch *w, const char *path) {
-    for (int i = 0; i < w->ent_cap; i++) {
-        if (w->ents[i].wd >= 0 && strcmp(w->ents[i].path, path) == 0) return i;
+    for (int i = 0; i < w->ent_high; i++) {
+        if (w->ents[i].wd > 0 && strcmp(w->ents[i].path, path) == 0) return i;
     }
     return -1;
 }
@@ -157,8 +184,10 @@ static int advance_inotify_wd(LinuxWatch *w, const char *scratch_dir, int target
 static void test_wd_map_churn_and_collisions(void) {
     LinuxWatch *w = make_test_watch(NULL, false);
 
+    assert(sb_watch_wd_find(w, 0) == -1);
     assert(sb_watch_wd_find(w, -1) == -1);
     assert(sb_watch_wd_find(w, INT_MIN) == -1);
+    assert(!wd_map_put(w, 0, 0));
     assert(!wd_map_put(w, -1, 0));
     assert(!wd_map_put(w, 1, -1));
     assert(!wd_map_put(w, 1, w->ent_cap));
@@ -167,7 +196,7 @@ static void test_wd_map_churn_and_collisions(void) {
     const int total = 100000;
     for (int wd = 1; wd <= total; wd++) {
         int ix = (wd - 1) % WL_ENT_CAP;
-        if (w->ents[ix].wd >= 0) {
+        if (w->ents[ix].wd > 0) {
             int old_wd = w->ents[ix].wd;
             assert(sb_watch_wd_find(w, old_wd) == ix);
             wd_map_remove(w, old_wd);
@@ -194,8 +223,8 @@ static void test_wd_map_churn_and_collisions(void) {
     }
     assert(count_map_slots(w) == 0);
 
-    // Boundary and INT_MAX wrap-around descriptors, plus power-of-two-strided keys.
-    const int edge[] = { 0, 1, 65535, 65536, 65537, INT_MAX - 2, INT_MAX - 1, INT_MAX };
+    // Boundary and INT_MAX wrap-around descriptors (Linux inotify wds are >= 1).
+    const int edge[] = { 1, 65535, 65536, 65537, INT_MAX - 2, INT_MAX - 1, INT_MAX };
     const int n_edge = (int)(sizeof(edge) / sizeof(edge[0]));
     for (int i = 0; i < n_edge; i++) {
         w->ents[i].wd = edge[i];
@@ -378,7 +407,7 @@ static void test_inotify_high_wd_app_anchor_and_merge(void) {
     assert(w->apps_dirty && w->live_app_sub_watches == 1);
 
     w->apps_dirty = false;
-    w->evict_count = 0;
+    sb_watch_clear_evict(w);
     snprintf(p, sizeof(p), "%s/demo.desktop", sub);
     write_file(p, "[Desktop Entry]\nType=Application\nName=Demo\nExec=/bin/true\n");
     sb_watch_read_events(w);
@@ -526,6 +555,7 @@ static void test_watch_overflow_rewalks(void) {
         snprintf(f_late, sizeof(f_late), "%s/after.pdf", late);
         write_file(f_late, "ok");
         sb_watch_read_events(w);
+        assert(w->pending != NULL && w->pending_len > 0);
         w->pending[w->pending_len] = '\0';
         assert(strstr((const char *)w->pending, f_late) != NULL);
     }
@@ -692,7 +722,7 @@ static void test_watch_app_symlinked_ancestors(void) {
     assert(sb_watch_wd_find(w1, anc1) == -1);
 
     w1->apps_dirty = false;
-    w1->evict_count = 0;
+    sb_watch_clear_evict(w1);
     snprintf(p, sizeof(p), "%s/second.desktop", apps);
     write_file(p, "[Desktop Entry]\nType=Application\nName=Second\nExec=/bin/true\n");
     sb_watch_read_events(w1);
@@ -729,7 +759,7 @@ static void test_watch_app_symlinked_ancestors(void) {
     assert(sb_watch_wd_find(w2, sh_wd) == -1);
 
     w2->apps_dirty = false;
-    w2->evict_count = 0;
+    sb_watch_clear_evict(w2);
     snprintf(p, sizeof(p), "%s/third.desktop", apps);
     write_file(p, "[Desktop Entry]\nType=Application\nName=Third\nExec=/bin/true\n");
     sb_watch_read_events(w2);
@@ -738,6 +768,8 @@ static void test_watch_app_symlinked_ancestors(void) {
 
     rm_rf(base);
 }
+
+#include "watch_linux_perf_test_cases.h"
 
 int main(void) {
     test_wd_map_churn_and_collisions();
@@ -748,6 +780,9 @@ int main(void) {
     test_watch_overflow_rewalks();
     test_watch_symlink_ancestor_and_min_depth();
     test_watch_app_symlinked_ancestors();
+    test_ancestor_filter_and_symlink_root();
+    test_slot_freelist_and_dtype_walk();
+    test_lazy_buffers_and_evict_lifecycle();
     printf("watch_linux_test: ok\n");
     return 0;
 }

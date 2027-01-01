@@ -143,7 +143,8 @@ static LinuxWatch *make_test_watch(const char *root) {
 static void free_test_watch(LinuxWatch *w) {
     close(w->ino_fd);
     sb_watch_free_roots(w);
-    free(w->ents);
+    sb_watch_free_ents(w);
+    sb_watch_clear_evict(w);
     free(w->wd_map);
     free(w->pending);
     pthread_mutex_destroy(&w->mu);
