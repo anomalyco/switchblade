@@ -75,7 +75,7 @@ pub enum OcOpKind {
     CreateSession { ask: OcAskSpec, is_retry_404: bool, retried_ep: bool = false },
     Prompt { ask: OcAskSpec },
     GenerateText { seq: u64, legacy: bool, retried_ep: bool },
-    Interrupt { sid: str, notify: bool = false, label: str = "" },
+    Interrupt { sid: str, notify: bool = false, label: str = "", from_stop: bool = false },
     Delete { sid: str },
     Unrestrict,
     GradInterrupt { sid: str, title: str, dir: str },

@@ -408,23 +408,33 @@ priv fn chat_emit_lines(mut vs: LauncherViewState, chat: ChatState, vp_top: f32,
                 let wt: u8 = sp.weight
                 if prev_marker { sx = rail + sp.x_pt }
                 let at_line_start: bool = si == 0
-                if sp.is_code_chip && !at_line_start { sx = sx + CHAT_PILL_INSET }
-                let need_w: bool = si + 1 < ns || sp.is_code_chip
-                let w_pt: f32 = if need_w { TextMeasure.width_pt(sp.text, (fsz * 16.0).to_u64(), wt.to_u64()) } else { sp.w_pt }
-                if sp.is_code_chip {
-                    view_fill(mut vs, ui.Rect { x: sx - CHAT_PILL_INSET, y: ly + 2.0, w: w_pt + CHAT_PILL_INSET * 2.0, h: 18.0 }, vp_clip, 5.0, view_glass_themed(vs.th, GlassTone.ChipActive))
-                }
                 let draw_y: f32 = if line.is_fence_header { ly + 4.0 }
                     else if sp.is_code_chip || line.in_fence { ly + 0.5 }
                     else { ly }
                 let draw_h: f32 = if line.is_fence_header { 20.0 } else { line.h_pt }
-                let box_w = std.num.max(PANEL_W - sx, w_pt + 12.0)
-                view_ink_text(
-                    mut vs, ui.Rect { x: sx, y: draw_y, w: box_w, h: draw_h },
-                    vp_clip, sp.text, fsz, wt, 0, sp.ink,
-                    if line.is_user_header { State.Selected } else { State.Rest },
-                )
-                sx = if sp.is_code_chip { sx + w_pt + CHAT_PILL_TAIL } else { sx + w_pt }
+                let ink_state = if line.is_user_header { State.Selected } else { State.Rest }
+                if line.is_rtl && ns > 1 && !sp.is_marker && !sp.is_code_chip {
+                    let (left_n, core, right_n) = chat_rtl_edge_spaces(sp)
+                    let sp_w = if left_n > 0 || right_n > 0 { chat_space_w(fsz, wt) } else { 0.0 }
+                    if left_n > 0 && !prev_marker { sx = sx + left_n.to_f32() * sp_w }
+                    if core.len() > 0 {
+                        let cw = TextMeasure.width_pt(core, (fsz * 16.0).to_u64(), wt.to_u64())
+                        let box_w = std.num.max(PANEL_W - sx, cw + 12.0)
+                        view_ink_text(mut vs, ui.Rect { x: sx, y: draw_y, w: box_w, h: draw_h }, vp_clip, core, fsz, wt, 0, sp.ink, ink_state)
+                        sx = sx + cw
+                    }
+                    if right_n > 0 { sx = sx + right_n.to_f32() * sp_w }
+                } else {
+                    if sp.is_code_chip && !at_line_start { sx = sx + CHAT_PILL_INSET }
+                    let need_w: bool = si + 1 < ns || sp.is_code_chip
+                    let w_pt: f32 = if need_w { TextMeasure.width_pt(sp.text, (fsz * 16.0).to_u64(), wt.to_u64()) } else { sp.w_pt }
+                    if sp.is_code_chip {
+                        view_fill(mut vs, ui.Rect { x: sx - CHAT_PILL_INSET, y: ly + 2.0, w: w_pt + CHAT_PILL_INSET * 2.0, h: 18.0 }, vp_clip, 5.0, view_glass_themed(vs.th, GlassTone.ChipActive))
+                    }
+                    let box_w = std.num.max(PANEL_W - sx, w_pt + 12.0)
+                    view_ink_text(mut vs, ui.Rect { x: sx, y: draw_y, w: box_w, h: draw_h }, vp_clip, sp.text, fsz, wt, 0, sp.ink, ink_state)
+                    sx = if sp.is_code_chip { sx + w_pt + CHAT_PILL_TAIL } else { sx + w_pt }
+                }
                 prev_marker = sp.is_marker
             }
         }

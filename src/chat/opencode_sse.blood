@@ -30,6 +30,7 @@ pub enum OcEvent {
     Reasoning,
     Tool { state: ToolState, call_id: str, name: str, msg_id: str = "" },
     ModelSelected { sid: str, model: str },
+    ModelSelectFailed { sid: str, msg: str },
     Retry { attempt: u64, message: str },
     Idle,
     Error { code: u64, msg: str },
@@ -37,7 +38,7 @@ pub enum OcEvent {
     GraduateFailed { sid: str, msg: str },
     PermReplied { sid: str, perm_id: str, approve: bool, label: str },
     PermReplyFailed { sid: str, msg: str },
-    Interrupted { sid: str, label: str },
+    Interrupted { sid: str, label: str, from_stop: bool = false },
     InterruptFailed { sid: str, msg: str },
     ServerStatus { status: OcServerStatus },
     GenerateResult { seq: u64, outcome: OcGenerateOutcome },
@@ -288,6 +289,7 @@ priv fn oc_event_is_shared(ev: OcEvent) -> bool {
         | OcEvent.SessionSnapshot { .. }
         | OcEvent.SessionLifecycle { .. }
         | OcEvent.ModelSelected { .. }
+        | OcEvent.ModelSelectFailed { .. }
         | OcEvent.Graduated { .. }
         | OcEvent.GraduateFailed { .. }
         | OcEvent.PermReplied { .. }
