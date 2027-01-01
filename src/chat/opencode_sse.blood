@@ -507,6 +507,7 @@ pub struct OcListRow {
     pub perm_id: str = ""
     pub perm_action: str = ""
     pub queued_perms: Vec<OcPendingPerm> = []
+    pub perm_probed: bool = false
     pub model: str = ""
 }
 
@@ -532,9 +533,10 @@ priv fn oc_parse_json_items(raw: str) -> Option<Vec<std.json.Value>> {
 }
 
 /// Extract all distinct valid pending permissions from a `/permission` JSON response, in list order.
-priv fn oc_parse_perms(raw: str) -> Vec<OcPendingPerm> {
+/// Returns `.None` when the payload is not a valid JSON array or `{ "data": [...] }` envelope.
+priv fn oc_parse_perms(raw: str) -> Option<Vec<OcPendingPerm>> {
+    let items = oc_parse_json_items(raw) ?? return .None
     let out: Vec<OcPendingPerm> = []
-    let items = oc_parse_json_items(raw) ?? return out
     for i in 0..items.len() {
         let r = items[i]
         if !(r is std.json.Value.Object { .. }) { continue }
@@ -544,12 +546,12 @@ priv fn oc_parse_perms(raw: str) -> Vec<OcPendingPerm> {
         if out.any(|p: OcPendingPerm| -> bool { p.id == id }) { continue }
         out.push(OcPendingPerm { id, action: oc_tsv_sanitize(json_str(r, "action"), 63) })
     }
-    out
+    .Some(out)
 }
 
 /// Extract the first valid `(perm_id, action)` pair from a `/permission` JSON response.
 priv fn oc_parse_first_perm(raw: str) -> Option<(str, str)> {
-    let perms = oc_parse_perms(raw)
+    let perms = oc_parse_perms(raw) ?? return .None
     if perms.len() == 0 { .None } else { .Some((perms[0].id.clone(), perms[0].action.clone())) }
 }
 
@@ -669,6 +671,7 @@ priv fn oc_list_rows_to_sessions(mut rows: Vec<OcListRow>) -> Vec<OpenCodeSessio
             perm_id: pid,
             perm_action: r.perm_action.clone(),
             queued_perms: queued,
+            perm_probed: r.perm_probed,
             model: r.model.clone(),
         })
     }

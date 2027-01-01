@@ -345,6 +345,13 @@ priv fn app_chat_stop(mut st: LauncherState, host: HostHandle, now_ns: u64) need
     }
 }
 
+/// Stop a live Chat-owned turn on the server, leaving an adopted external session running untouched.
+priv fn app_chat_stop_owned(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
+    if !ChatState.is_adopted(st.chat) {
+        app_chat_stop(mut st, host, now_ns)
+    }
+}
+
 priv fn app_chat_retry(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
     if !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns); return () }
     if ChatState.retry_last_turn(mut st.chat, now_ns) is .Some(prompt) {

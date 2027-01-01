@@ -119,7 +119,11 @@ priv fn app_ai_start(mut st: LauncherState, mut vs: LauncherViewState, host: Hos
     let prompt = ai_expand_prompt(template, ctx, input)
     let model = ai_command_model(st.catalog.exts, cmd, st.overrides.ai_model)
     app_ai_cancel_paste(mut st, host)
-    app_chat_stop(mut st, host, now_ns)
+    if ChatState.is_adopted(st.chat) {
+        ChatState.finalize_for_steer(mut st.chat, now_ns)
+    } else {
+        app_chat_stop(mut st, host, now_ns)
+    }
     st.live.ai.seq = st.live.ai.seq + 1
     let chat = ChatState.new(st.chat.gen)
     chat.run_sid = ai_run_sid(now_epoch_s().to_u64(), st.live.ai.seq)

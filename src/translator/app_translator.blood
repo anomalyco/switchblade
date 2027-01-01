@@ -245,7 +245,7 @@ priv fn app_tr_translate(mut st: LauncherState, host: HostHandle, now_ns: u64, a
     if st.live.translator.status == TrStatus.Translating && tr_matches_pending(st.live.translator, text) { return () }
     app_clear_toast(mut st)
     app_ai_cancel_paste(mut st, host)
-    app_chat_stop(mut st, host, now_ns)
+    app_chat_stop_owned(mut st, host, now_ns)
     st.live.translator.seq = st.live.translator.seq + 1
     st.live.translator.automatic = automatic
     st.live.translator.pending = req.clone()
@@ -293,6 +293,7 @@ priv fn app_tr_start_session(mut st: LauncherState, host: HostHandle, now_ns: u6
     let dir = st_user_home(st)
     let model = ai_resolve_model("", st.overrides.ai_model)
     if host_ai_prompt(mut st, host, OcPrompt { sid: sid.clone(), dir: dir.clone(), prompt: tr_prompt(req.text, req.src, req.dst), model: model.clone() }) {
+        if ChatState.is_adopted(st.chat) { ChatState.finalize_for_steer(mut st.chat, now_ns) }
         st.live.translator.ai_live = true
     } else {
         st.live.translator.ai_chat = ChatState {}

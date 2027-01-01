@@ -645,3 +645,27 @@ test "date minus a span or date resolves across New Year like before and between
         if got is .Some(a) { assert a.copy_text == want }
     }
 }
+
+test "weekday questions follow past and future tense across year boundaries (#1820)" {
+    let fmt = LocaleFormat {}
+    let late_dec = days_from_civil(2026, 12, 31) * DT_DAY_S + 12 * 3600
+    let early_jan = days_from_civil(2027, 1, 2) * DT_DAY_S + 12 * 3600
+    let checks: [(i64, str, str, str); 9] = [
+        // Past tense rolls backward when this year's date has not arrived yet.
+        (early_jan, "what day was christmas", "Friday", "December 25, 2026"),
+        (early_jan, "what day was dec 30", "Wednesday", "December 30, 2026"),
+        (late_dec, "what day was christmas", "Friday", "December 25, 2026"),
+        // Future tense rolls forward when this year's date already passed.
+        (late_dec, "what day will christmas be", "Saturday", "December 25, 2027"),
+        (late_dec, "what day will jan 3 be", "Sunday", "January 3, 2027"),
+        (early_jan, "what day will christmas be", "Saturday", "December 25, 2027"),
+        // Explicit years and neutral "is" queries stay anchored as before.
+        (early_jan, "what day was christmas 2027", "Saturday", "December 25, 2027"),
+        (late_dec, "what day will jan 3 2026 be", "Saturday", "January 3, 2026"),
+        (early_jan, "what day is july 4", "Sunday", "July 4, 2027"),
+    ]
+    for (now_s, q, want_day, want_date) in checks {
+        let ans = eval_datetime_in(q, now_s, 0, .None, fmt) ?? { assert false; return () }
+        assert ans.title == want_day && ans.subtitle.starts_with(want_date)
+    }
+}
