@@ -535,3 +535,108 @@ test "unpinning at the History Size limit enforces the cap in memory and on disk
         }
     }
 }
+
+test "stale Delete Entry and per-entry Cmd+K actions do not hit another clip after expiry (#2123)" {
+    let sample = clip_make_entry(ClipId { raw: 42 }, "https://example.com/?utm_source=x", 100)
+    for mode in [ClipEnterAction.Paste, ClipEnterAction.Copy] {
+        let acts = build_clipboard_actions_full_for(sample, 2, Platform.MacOS, mode)
+        for a in acts {
+            if clip_action_targets_entry(a.kind) {
+                assert a.payload_idx == 42
+            } else {
+                assert a.payload_idx == 0
+            }
+        }
+    }
+
+    provide { std.sys.Host, ClipboardSimStore, AppTest } {
+        let td = std.r#test.TempDir.with_prefix("sb-del-expire")?
+        defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+        provide { Clipboard.Sim, switchblade_host.DesktopHost, Store.Live } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Clipboard, false)
+            st.home = resolve_store_home("/fixture", td.path().clone())
+            st.clipboard = clip_test_history()
+            st.clipboard.retention = ClipRetention.Hour
+            st.overrides.clip_retention = ClipRetention.Hour
+            let base_s = now_epoch_s()
+
+            assert ClipboardHistory.record(mut st.clipboard, "anchor", base_s - 5_000)
+            let anchor_id = st.clipboard.items[0].id
+            assert ClipboardHistory.toggle_pin(mut st.clipboard, anchor_id)
+            assert ClipboardHistory.record(mut st.clipboard, "fleeting", base_s - 3_595)
+            let fleeting_id = st.clipboard.items[0].id
+            app_refresh_clip_keep(mut st, .Some(fleeting_id))
+            assert app_save_clipboard(st)
+
+            // Open Cmd+K on fleeting, filter to Delete Entry, expire fleeting, then press Return.
+            app_open_actions(mut st, host)
+            app_set_actions_query(mut st, host, "delete entry")
+            assert st.overlay.actions.open && st.overlay.actions.filtered[0].kind is RowActionKind.DeleteClip
+            assert st.overlay.actions.filtered[0].payload_idx == fleeting_id.raw.to_u64()
+            app_clip_prune_tick(mut st, host, base_s + 5)
+            assert st.clipboard.items.len() == 1 && app_selected_clip_id(st) == .Some(anchor_id)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 5_000_000_000)
+            assert !st.overlay.actions.open
+            assert st.overlay.toast != "Deleted"
+            let disk = load_clipboard_history(st.home)
+            assert !disk.read_failed && !disk.index_missing && disk.skipped_rows == 0
+            assert disk.items.len() == 1 && disk.items[0].pinned && disk.items[0].text == "anchor"
+
+            // Stale Cmd+Backspace, Cmd+C, Add to Paste Stack, and Save as Snippet also ignore anchor.
+            assert host_write_clipboard(host, "sentinel")
+            let t2 = base_s + 100
+            assert ClipboardHistory.record(mut st.clipboard, "gone-a", t2 - 3_595)
+            let ga = st.clipboard.items[0].id
+            app_refresh_clip_keep(mut st, .Some(ga))
+            app_open_actions(mut st, host)
+            app_clip_prune_tick(mut st, host, t2 + 10)
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 6_000_000_000)
+            assert st.clipboard.items.len() == 1 && st.clipboard.items[0].id == anchor_id
+
+            let t3 = base_s + 200
+            assert ClipboardHistory.record(mut st.clipboard, "gone-b", t3 - 3_595)
+            let gb = st.clipboard.items[0].id
+            app_refresh_clip_keep(mut st, .Some(gb))
+            app_open_actions(mut st, host)
+            app_clip_prune_tick(mut st, host, t3 + 10)
+            app_handle_key(mut st, mut vs, host, 'c', MOD_CMD, 7_000_000_000)
+            assert ClipboardSimControl.read_text() == "sentinel"
+
+            let t4 = base_s + 300
+            assert ClipboardHistory.record(mut st.clipboard, "gone-c", t4 - 3_595)
+            let gc = st.clipboard.items[0].id
+            app_refresh_clip_keep(mut st, .Some(gc))
+            app_open_actions(mut st, host)
+            app_set_actions_query(mut st, host, "add to paste stack")
+            app_clip_prune_tick(mut st, host, t4 + 10)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 8_000_000_000)
+            assert st.clipboard.paste_stack.len() == 0
+
+            let t5 = base_s + 400
+            assert ClipboardHistory.record(mut st.clipboard, "gone-d", t5 - 3_595)
+            let gd = st.clipboard.items[0].id
+            app_refresh_clip_keep(mut st, .Some(gd))
+            app_open_actions(mut st, host)
+            app_set_actions_query(mut st, host, "save as snippet")
+            app_clip_prune_tick(mut st, host, t5 + 10)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 9_000_000_000)
+            assert !snip_editor_open(st)
+
+            // Control: Delete Entry before expiry deletes its target and keeps anchor pinned on disk.
+            let t6 = base_s + 500
+            assert ClipboardHistory.record(mut st.clipboard, "timely", t6 - 3_500)
+            let timely_id = st.clipboard.items[0].id
+            app_refresh_clip_keep(mut st, .Some(timely_id))
+            assert app_save_clipboard(st)
+            app_open_actions(mut st, host)
+            app_set_actions_query(mut st, host, "delete entry")
+            app_clip_prune_tick(mut st, host, t6 + 20)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 10_000_000_000)
+            assert st.overlay.toast == "Deleted"
+            let after = load_clipboard_history(st.home)
+            assert !after.read_failed && after.items.len() == 1 && after.items[0].pinned && after.items[0].text == "anchor"
+        }
+    }
+}

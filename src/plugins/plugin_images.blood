@@ -614,9 +614,9 @@ priv fn plugin_apply_clip_paste(
     }
     let label = if ctx.title.len() > 0 { ctx.title.clone() } else { "plugin text" }
     if clip.html.len() > 0 {
-        app_paste_back_rich_text(mut st, host, RichPasteText { text: clip.text.clone(), html: clip.html.clone() }, label, hide, now_ns)
+        let _ = app_paste_back_rich_text(mut st, host, RichPasteText { text: clip.text.clone(), html: clip.html.clone() }, label, hide, now_ns)
     } else {
-        app_paste_back_text_hide(mut st, host, clip.text, label, false, hide, now_ns)
+        let _ = app_paste_back_text_hide(mut st, host, clip.text, label, false, hide, now_ns)
     }
     let want_hide = hide && st.visible && st.is_live() && (st.overlay.card is PanelCard.None)
     (.Some(.PasteDone { id: req_id, result: .Ok(()) }), want_hide)

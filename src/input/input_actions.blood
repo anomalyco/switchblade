@@ -7,6 +7,16 @@ priv fn app_set_actions_query(mut st: LauncherState, host: HostHandle, nq: str) 
     st.dirty = true
 }
 
+/// The `ClipId` raw payload bound to an open Clipboard History Cmd+K menu, or 0 when none applies.
+@budget(max_heap_allocs: 0)
+priv fn actions_clip_payload(st: LauncherState) -> u64 {
+    if !(st.mode is ViewMode.Clipboard) || st.overlay.paste_deck.open { return 0 }
+    for a in st.overlay.actions.all_items {
+        if clip_action_targets_entry(a.kind) && a.payload_idx > 0 { return a.payload_idx }
+    }
+    0
+}
+
 priv fn actions_find_shortcut(actions: ActionsMenuState, want: str) -> Option<RowAction> {
     // Some platform-aware actions (Contacts, Schedule) already store the displayed Ctrl+ chord.
     let ctrl = if want.starts_with("⌘") { std.text.replace(want, "⌘", "Ctrl+") } else { want.clone() }
@@ -177,16 +187,15 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
         let q = st.overlay.actions.query.clone()
         app_copy_to_clipboard(mut st, host, q, "Copied query", now_ns)
     } else if mods.cmd && !mods.alt && !mods.ctrl && key == 'c' && app_copy_shortcut_action(st, mods.shift) is .Some(copy_act) {
-        actions_close_dispatch(mut st, mut vs, host, copy_act, 0, now_ns)
+        actions_close_dispatch(mut st, mut vs, host, copy_act, actions_clip_payload(st), now_ns)
     } else if !(win && mods.ctrl) && !st.overlay.paste_deck.open && (!(st.mode is ViewMode.Root) || (sel_kind is .Some)) && root_chord_action(key, mods, st.mode, sel_kind) is .Some(chord_act) {
-        actions_close_dispatch(mut st, mut vs, host, chord_act, 0, now_ns)
+        actions_close_dispatch(mut st, mut vs, host, chord_act, actions_clip_payload(st), now_ns)
     } else if mods.only_cmd() && key == 's' && st.mode is ViewMode.Camera {
         ActionsMenuState.close(mut st.overlay.actions)
         app_snap_camera(mut st, host, CameraSnapMode.SaveAndCopy, now_ns)
         st.dirty = true
     } else if mods.only_cmd() && key == 'o' && st.mode is ViewMode.Clipboard && !st.overlay.paste_deck.open {
-        ActionsMenuState.close(mut st.overlay.actions)
-        app_exec_clip_action(mut st, host, RowActionKind.OpenUrl, now_ns)
+        actions_close_dispatch(mut st, mut vs, host, RowActionKind.OpenUrl, actions_clip_payload(st), now_ns)
     } else if clip_can_clear_unpinned_shortcut(st) && is_clip_clear_unpinned_chord(st.platform, key, mods) {
         if !is_repeat { actions_close_dispatch(mut st, mut vs, host, RowActionKind.ClearClips, 0, now_ns) }
     } else if mods.cmd && mods.shift && !mods.alt && !mods.ctrl && key == KEY_BACKSPACE && actions_find_shortcut(st.overlay.actions, "⌘⇧⌫") is .Some(act) {
@@ -281,13 +290,21 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
         return ()
     }
     match st.mode {
-        ViewMode.Clipboard => if act_kind is RowActionKind.AskAiAboutClip {
-            app_clip_ask_selected(mut st, mut vs, host, now_ns)
-        } else if act_kind is RowActionKind.PinClip {
-            if payload_idx > 0 { app_toggle_clip_pin_id(mut st, mut vs, host, ClipId { raw: payload_idx.to_u32() }, now_ns) }
-            else { app_toggle_clip_pin(mut st, mut vs, host, now_ns) }
-        } else {
-            app_exec_clip_action(mut st, host, act_kind, now_ns)
+        ViewMode.Clipboard => {
+            let target: Option<ClipId> = if payload_idx > 0 && clip_action_targets_entry(act_kind) {
+                .Some(ClipId { raw: payload_idx.to_u32() })
+            } else {
+                .None
+            }
+            if act_kind is RowActionKind.AskAiAboutClip {
+                if target is .Some(cid) { app_clip_ask_id(mut st, mut vs, host, cid, now_ns) }
+                else { app_clip_ask_selected(mut st, mut vs, host, now_ns) }
+            } else if act_kind is RowActionKind.PinClip {
+                if target is .Some(cid) { app_toggle_clip_pin_id(mut st, mut vs, host, cid, now_ns) }
+                else { app_toggle_clip_pin(mut st, mut vs, host, now_ns) }
+            } else {
+                app_exec_clip_action_for(mut st, host, act_kind, target, now_ns)
+            }
         }
         ViewMode.Emoji => {
             vs.hover_row = .None

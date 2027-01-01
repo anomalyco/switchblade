@@ -646,8 +646,9 @@ priv fn app_ax_primer_if_untrusted(mut st: LauncherState, host: HostHandle, text
     if host_ax_is_trusted() {
         false
     } else {
-        let _ = host_write_clipboard(host, text)
-        st.overlay.card = PanelCard.AxPrimer { copied: if emoji { text.clone() } else { "it" }, emoji, window_mgmt: false }
+        let ok = host_write_clipboard(host, text)
+        let copied = if !ok { "" } else if emoji { text.clone() } else { "it" }
+        st.overlay.card = PanelCard.AxPrimer { copied, emoji: ok && emoji, window_mgmt: false }
         st.dirty = true
         true
     }
@@ -658,8 +659,8 @@ priv fn app_ax_primer_if_untrusted_image(mut st: LauncherState, host: HostHandle
     if host_ax_is_trusted() {
         false
     } else {
-        let _ = host_write_clipboard_image(host, path)
-        st.overlay.card = PanelCard.AxPrimer { copied: "the image", emoji: false, window_mgmt: false }
+        let ok = host_write_clipboard_image(host, path)
+        st.overlay.card = PanelCard.AxPrimer { copied: if ok { "the image" } else { "" }, emoji: false, window_mgmt: false }
         st.dirty = true
         true
     }

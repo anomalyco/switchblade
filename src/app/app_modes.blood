@@ -82,6 +82,10 @@ priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, ho
 }
 
 priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    app_exec_clip_action_for(mut st, host, action, .None, now_ns)
+}
+
+priv fn app_exec_clip_action_for(mut st: LauncherState, host: HostHandle, action: RowActionKind, target: Option<ClipId>, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let live_io = st.is_live()
     if !(action is RowActionKind.ClearClips) && (st.overlay.confirm_clear_clips is .Some) {
         let _ = app_clear_system_confirm(mut st)
@@ -120,7 +124,10 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
         }
         _ => ()
     }
-    let ci = clip_selected_item_idx(st) ?? return ()
+    let ci = match target {
+        .Some(tid) => clip_find_id(st.clipboard.items, tid) ?? return ()
+        .None => clip_selected_item_idx(st) ?? return ()
+    }
     let cid = st.clipboard.items[ci].id
     let ckind = st.clipboard.items[ci].kind
     match action {
@@ -131,7 +138,7 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
             if app_paste_clip(mut st, host, ci, style, if plain { "plain text" } else { "clip" }, now_ns) {
                 host_haptic(host, HapticKind.Alignment)
                 app_after_clip_used(mut st, cid, "", now_ns)
-            } else {
+            } else if ckind is ClipKind.Image && !(st.overlay.card is PanelCard.AxPrimer { .. }) {
                 app_set_toast(mut st, "Image file missing", now_ns)
             }
         }
