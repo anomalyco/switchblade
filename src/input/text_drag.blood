@@ -200,7 +200,7 @@ priv fn app_text_click_word_pos(st: LauncherState, vs: LauncherViewState, target
             ti_field_word_pos(s, caret, pos, r.x + SETTINGS_FIELD_PAD_X, r.w - SETTINGS_FIELD_PAD_X * 2.0, px, TYPE_LABEL)
         }
         TextDragTarget.Translate => tr_pane_word_pos(st.live.translator.left, tr_text_rect(false), s, pos, px, py)
-        TextDragTarget.Scratchpad => tr_pane_word_pos(st.live.scratchpad.pane, sp_text_rect(), s, pos, px, py)
+        TextDragTarget.Scratchpad => sp_word_pos_in(st.live.scratchpad.pane, sp_text_rect(), s, pos, px, py)
     }
 }
 

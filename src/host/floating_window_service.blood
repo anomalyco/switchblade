@@ -4,6 +4,13 @@
 /// Linux always refuses `open` so `libs/gui2/linux` is never asked to create a second live window.
 namespace switchblade
 
+/// Usable display work area in OS screen points and its vertical coordinate origin.
+@derive(Eq, Copy)
+pub struct FloatingWorkArea {
+    pub rect: ui.Rect
+    pub top_left: bool = false
+}
+
 /// Secondary window lifecycle, placement, stacking, privacy, IME, and frame presentation.
 pub service FloatingWindow {
     fn open(title: str, w_pt: u64, h_pt: u64, min_w_pt: f32, min_h_pt: f32) -> Option<HostHandle>
@@ -14,7 +21,7 @@ pub service FloatingWindow {
     fn set_min_size(win: HostHandle, min_w_pt: f32, min_h_pt: f32) -> bool
     fn origin(win: HostHandle) -> Option<(f32, f32)>
     fn set_origin(win: HostHandle, x: f32, y: f32) -> bool
-    fn display_visible(win: HostHandle) -> Option<ui.Rect>
+    fn display_visible(win: HostHandle) -> Option<FloatingWorkArea>
     fn set_glass(win: HostHandle, knobs: ui.GlassKnobs) -> bool
     fn set_ui_scale(win: HostHandle, scale_milli: u64) -> bool
     fn set_screen_share_private(win: HostHandle, hidden: bool) -> bool
@@ -70,7 +77,7 @@ pub layer FloatingWindow.Live: FloatingWindow needs { ui.WindowHost } {
         win.raw != 0 && ui.WindowHost.set_panel_origin(win.raw, x, y) != 0
     }
 
-    fn display_visible(win: HostHandle) -> Option<ui.Rect> {
+    fn display_visible(win: HostHandle) -> Option<FloatingWorkArea> {
         if win.raw == 0 { return .None }
         let slot: buf<ui.DisplayMetrics> = std.buf.filled<ui.DisplayMetrics>(1, ui.DisplayMetrics.zero())
         let ok = {
@@ -78,9 +85,10 @@ pub layer FloatingWindow.Live: FloatingWindow needs { ui.WindowHost } {
             ui.WindowHost.window_display(win.raw, mut out) == 1 || ui.WindowHost.display_at_pointer(win.raw, mut out) == 1
         }
         if !ok { return .None }
-        let vis = std.simd.f32x4.to_array(slot.get(0).visible)
-        if vis[2] >= 100.0 && vis[3] >= 100.0 {
-            .Some(ui.Rect { x: vis[0], y: vis[1], w: vis[2], h: vis[3] })
+        let dm = slot.get(0)
+        let r = dm.visible_rect()
+        if r.w >= 100.0 && r.h >= 100.0 {
+            .Some(FloatingWorkArea { rect: r, top_left: dm.top_left_origin() })
         } else {
             .None
         }
@@ -144,7 +152,7 @@ pub layer FloatingWindow.None: FloatingWindow {
     fn set_min_size(_win: HostHandle, _min_w_pt: f32, _min_h_pt: f32) -> bool { false }
     fn origin(_win: HostHandle) -> Option<(f32, f32)> { .None }
     fn set_origin(_win: HostHandle, _x: f32, _y: f32) -> bool { false }
-    fn display_visible(_win: HostHandle) -> Option<ui.Rect> { .None }
+    fn display_visible(_win: HostHandle) -> Option<FloatingWorkArea> { .None }
     fn set_glass(_win: HostHandle, _knobs: ui.GlassKnobs) -> bool { false }
     fn set_ui_scale(_win: HostHandle, _scale_milli: u64) -> bool { false }
     fn set_screen_share_private(_win: HostHandle, _hidden: bool) -> bool { false }
