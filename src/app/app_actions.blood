@@ -302,6 +302,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
     if st.mode is ViewMode.Gif && !(next_mode is ViewMode.Gif) {
         app_gif_leave(mut st, host)
     }
+    if st.mode is ViewMode.Windows && !(next_mode is ViewMode.Windows) { st.live.windows.hover = SwitcherHover.Unanchored }
     app_back_on_enter(mut st, next_mode)
     let from_root = st.mode is ViewMode.Root
     let to_root = next_mode is ViewMode.Root
