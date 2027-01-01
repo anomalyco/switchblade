@@ -167,7 +167,7 @@ priv fn wx_inline_dotted_token_ok(tok: str) -> bool {
         }
     }
     if dots == 1 {
-        let stem = std.text.ascii_lower_str(tok[0..(n - 1)])
+        let stem = std.text.ascii_lower_str(tok[0..(n - 1)].clone())
         match stem {
             "st" | "ste" | "mt" | "ft" | "pt" | "n" | "s" | "e" | "w" | "no" | "so" | "dr" | "ave" | "sta" => true
             _ => false
