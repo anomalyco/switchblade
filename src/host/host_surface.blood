@@ -429,9 +429,9 @@ priv fn host_poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) ->
     Panel.poll(host, wait_ms, mut ev_buf)
 }
 
-/// True while a TCC prompt, Quick Look, the color panel or the summon grace period must keep the
-/// panel from blur-hiding.
-priv fn host_should_suppress_blur(host: HostHandle) -> bool needs { Panel } {
+/// Current blur-suppression reason: an external/auxiliary UI guard (TCC prompt, Quick Look, modal,
+/// color panel, unfocused file drag), the 180 ms show/reassert grace (or still-key file drag), or `None`.
+priv fn host_should_suppress_blur(host: HostHandle) -> BlurSuppress needs { Panel } {
     Panel.should_suppress_blur(host)
 }
 

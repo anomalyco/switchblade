@@ -273,6 +273,11 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_INPUT_SOURCE_ACTIVE   1u
 #define SWITCHBLADE_INPUT_SOURCE_PENDING  2u
 
+// Return values for switchblade_mac_should_suppress_blur.
+#define SWITCHBLADE_BLUR_ALLOW            0u
+#define SWITCHBLADE_BLUR_SUPPRESS_GUARD   1u
+#define SWITCHBLADE_BLUR_SUPPRESS_GRACE   2u
+
 // Hyperkey config bits for switchblade_mac_hyperkey_set; bits 2-3 are the quick press (SkQuick).
 #define SWITCHBLADE_HYPERKEY_ON           1u
 #define SWITCHBLADE_HYPERKEY_SHIFT        2u

@@ -429,6 +429,18 @@ int main(void) {
         assert(atomic_load(&g_desktop_for_calls) == 4u);
         assert(atomic_load(&g_desktop_for_off_main) == 0u);
 
+        // Blur suppression distinguishes external/unfocused guards from 180 ms grace and still-key file drags.
+        const uint64_t t0 = 1000000000uLL;
+        assert(desktop_blur_suppress_reason(true, false, true, t0, t0) == SWITCHBLADE_BLUR_SUPPRESS_GUARD);
+        assert(desktop_blur_suppress_reason(true, true, true, t0, t0) == SWITCHBLADE_BLUR_SUPPRESS_GUARD);
+        assert(desktop_blur_suppress_reason(false, true, true, t0 + DESKTOP_SHOW_GRACE_NS, t0) == SWITCHBLADE_BLUR_SUPPRESS_GRACE);
+        assert(desktop_blur_suppress_reason(false, true, false, t0, t0) == SWITCHBLADE_BLUR_SUPPRESS_GUARD);
+        assert(desktop_blur_suppress_reason(false, false, false, t0, t0) == SWITCHBLADE_BLUR_SUPPRESS_GRACE);
+        assert(desktop_blur_suppress_reason(false, false, false, t0 + DESKTOP_SHOW_GRACE_NS - 1uLL, t0) == SWITCHBLADE_BLUR_SUPPRESS_GRACE);
+        assert(desktop_blur_suppress_reason(false, false, false, t0 + DESKTOP_SHOW_GRACE_NS, t0) == SWITCHBLADE_BLUR_ALLOW);
+        assert(desktop_blur_suppress_reason(false, false, false, 100uLL, 0uLL) == SWITCHBLADE_BLUR_ALLOW);
+        assert(desktop_blur_suppress_reason(false, false, false, t0 - 1uLL, t0) == SWITCHBLADE_BLUR_ALLOW);
+
         atomic_store(&g_desktop, NULL);
         free(d);
         printf("input_source_mac_test: ok\n");

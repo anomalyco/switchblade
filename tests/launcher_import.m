@@ -44,6 +44,8 @@ static BOOL g_seen_layout_before_modal = NO;
 static bool g_seen_guard_active = false;
 static int g_reassert_calls = 0;
 static bool g_guard_active_on_reassert = true;
+static int g_restore_calls = 0;
+static int g_seen_restore_before_modal = 0;
 static NSString *g_fake_password = nil;
 static NSString *g_seen_informative = nil;
 static BOOL g_seen_secure_field = NO;
@@ -63,6 +65,8 @@ static uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     if (g_fake_panel && !g_guard_active_on_reassert) g_fake_panel.level = NSStatusWindowLevel;
     return 1u;
 }
+
+static void switchblade_input_source_restore(void) { g_restore_calls++; }
 
 @interface FakeImportAlert : NSObject
 @property (nonatomic, copy) NSString *messageText;
@@ -88,6 +92,7 @@ static uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     self.fakeWindow.level = NSModalPanelWindowLevel;
 }
 - (NSModalResponse)runModal {
+    g_seen_restore_before_modal = g_restore_calls;
     g_seen_layout_before_modal = self.laidOut;
     g_seen_guard_active = launcher_import_panel_active();
     g_seen_panel_level = g_fake_panel ? g_fake_panel.level : -1;
@@ -122,10 +127,13 @@ static void test_import_review_window_level(void) {
         g_fake_panel.visible = YES;
         g_fake_choice = NSAlertSecondButtonReturn;
         g_reassert_calls = 0;
+        g_restore_calls = 0;
+        g_seen_restore_before_modal = 0;
 
         const uint8_t plan[] = "+ ;hi -> Hello";
         uint64_t accepted = launcher_import_review(1u, plan, sizeof(plan) - 1u, 1u, 0u, 0u);
         assert(accepted == 1u);
+        assert(g_seen_restore_before_modal == 1 && g_restore_calls == 1);
         assert(g_seen_layout_before_modal);
         assert(g_seen_guard_active);
         assert(g_seen_alert_ordered_front);
@@ -145,10 +153,11 @@ static void test_import_review_window_level(void) {
         assert(launcher_import_review(1u, plan, sizeof(plan) - 1u, 1u, 0u, 0u) == 0u);
         assert(g_fake_panel.level == NSStatusWindowLevel);
 
-        // Re-entrant call while another import modal is active fails without lowering the panel.
+        // Re-entrant call while another import modal is active fails without lowering the panel or restoring.
+        int restores_before = g_restore_calls;
         assert(launcher_import_begin());
         assert(launcher_import_review(1u, plan, sizeof(plan) - 1u, 1u, 0u, 0u) == 0u);
-        assert(g_fake_panel.level == NSStatusWindowLevel);
+        assert(g_fake_panel.level == NSStatusWindowLevel && g_restore_calls == restores_before);
         launcher_import_end();
         g_fake_panel = nil;
     }
@@ -162,6 +171,8 @@ static void test_import_password_modal(void) {
         g_fake_panel.level = NSStatusWindowLevel;
         g_fake_panel.visible = YES;
         g_reassert_calls = 0;
+        g_restore_calls = 0;
+        g_seen_restore_before_modal = 0;
 
         uint8_t buf[32];
         memset(buf, 0xaa, sizeof(buf));
@@ -169,6 +180,7 @@ static void test_import_password_modal(void) {
         g_fake_choice = NSAlertFirstButtonReturn;
         int64_t n = launcher_import_password(1u, 0u, buf, sizeof(buf));
         assert(n == 16);
+        assert(g_seen_restore_before_modal == 1 && g_restore_calls == 1);
         assert(memcmp(buf, "correct-horse-99", 16u) == 0);
         assert(g_seen_secure_field);
         assert(g_seen_first_responder_is_field);
@@ -202,10 +214,11 @@ static void test_import_password_modal(void) {
         assert(launcher_import_password(1u, 0u, tiny, sizeof(tiny)) == -1);
         for (size_t i = 0; i < sizeof(tiny); i++) assert(tiny[i] == 0u);
 
-        // Re-entrant call while another import modal is active returns 0 without lowering panel.
+        // Re-entrant call while another import modal is active returns 0 without lowering panel or restoring.
+        int restores_before = g_restore_calls;
         assert(launcher_import_begin());
         assert(launcher_import_password(1u, 0u, buf, sizeof(buf)) == 0);
-        assert(g_fake_panel.level == NSStatusWindowLevel);
+        assert(g_fake_panel.level == NSStatusWindowLevel && g_restore_calls == restores_before);
         launcher_import_end();
 
         g_fake_password = nil;

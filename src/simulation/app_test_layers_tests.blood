@@ -9,7 +9,7 @@ pub layer Panel.None: Panel {
     fn set_height(host: HostHandle, h_pt: u64, sync_tx: bool) { let _ = host; let _ = h_pt; let _ = sync_tx }
     fn set_resizable(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64 { let _ = host; let _ = wait_ms; let _ = ev_buf.len(); 0 }
-    fn should_suppress_blur(host: HostHandle) -> bool { let _ = host; false }
+    fn should_suppress_blur(host: HostHandle) -> BlurSuppress { let _ = host; BlurSuppress.None }
     fn has_key_focus(host: HostHandle) -> bool { let _ = host; true }
     fn reassert_key(host: HostHandle) -> bool { let _ = host; true }
     fn start_drag(host: HostHandle) -> bool { let _ = host; false }

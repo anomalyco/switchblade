@@ -2,6 +2,28 @@
 /// path service, plus its live `ui.WindowHost` / `switchblade_host.DesktopHost` implementation.
 namespace switchblade
 
+/// Why the native host is currently suppressing blur-dismissal.
+@derive(Eq, Copy)
+pub enum BlurSuppress {
+    None,
+    /// An external or auxiliary UI guard (TCC prompt, Quick Look, modal, color panel, or unfocused file drag).
+    Guard,
+    /// Transient 180 ms post-show/reassert grace window, or a file drag while the panel is still key.
+    Grace,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn BlurSuppress.is_suppressed(s: BlurSuppress) -> bool {
+    !(s is BlurSuppress.None)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn blur_suppress_from_raw(raw: u64) -> BlurSuppress {
+    if raw == switchblade_host.BLUR_ALLOW { BlurSuppress.None }
+    else if raw == switchblade_host.BLUR_SUPPRESS_GRACE { BlurSuppress.Grace }
+    else { BlurSuppress.Guard }
+}
+
 /// Floating panel lifecycle, rendering, glass knobs, IME, confetti overlay, measurement, and icon-path ops.
 pub service Panel {
     fn set_visible(host: HostHandle, visible: bool)
@@ -9,7 +31,7 @@ pub service Panel {
     fn set_height(host: HostHandle, h_pt: u64, sync_tx: bool)
     fn set_resizable(host: HostHandle, enabled: bool)
     fn poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64
-    fn should_suppress_blur(host: HostHandle) -> bool
+    fn should_suppress_blur(host: HostHandle) -> BlurSuppress
     fn has_key_focus(host: HostHandle) -> bool
     fn reassert_key(host: HostHandle) -> bool
     fn start_drag(host: HostHandle) -> bool
@@ -67,8 +89,8 @@ pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost 
         ui.WindowHost.poll(host.raw, wait_ms, mut ev_buf)
     }
 
-    fn should_suppress_blur(host: HostHandle) -> bool {
-        switchblade_host.DesktopHost.should_suppress_blur(host.raw) != 0
+    fn should_suppress_blur(host: HostHandle) -> BlurSuppress {
+        blur_suppress_from_raw(switchblade_host.DesktopHost.should_suppress_blur(host.raw))
     }
 
     fn has_key_focus(host: HostHandle) -> bool {

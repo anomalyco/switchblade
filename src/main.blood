@@ -328,7 +328,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         HostEventKind.Blur => {
             if st.overlay.actions.recording() { RecorderDoubleTap.reset(mut st.overlay.actions.rec.dt) }
             app_pin_drag_cancel(mut st, mut vs, latest_t)
-            app_apply_blur(mut st, host, host_should_suppress_blur(host))
+            app_apply_blur_with(mut st, host, host_should_suppress_blur(host), host_panel_has_key_focus(host))
         }
         HostEventKind.Move => {
             if st.visible {
@@ -611,7 +611,8 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     app_poll_snippet_candidate(mut st, host)
     app_sync_cmd_badges(mut st, latest_t)
     if !st.should_quit && st.visible && !st.panel.pending_show {
-        app_recheck_focus(mut st, host, suppressed: host_should_suppress_blur(host), has_key_focus: host_panel_has_key_focus(host))
+        let sup = host_should_suppress_blur(host)
+        app_recheck_focus(mut st, host, suppressed: sup.is_suppressed(), has_key_focus: host_panel_has_key_focus(host), grace: sup is BlurSuppress.Grace)
     }
     // Drain the whole batch first: a commit or hide at the deadline wins over the wake.
     if st.live.translator.due_ns > 0 { app_tr_tick(mut st, host, latest_t) }

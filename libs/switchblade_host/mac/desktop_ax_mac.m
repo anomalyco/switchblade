@@ -601,6 +601,7 @@ void switchblade_desktop_expand_snippet_for_pid(pid_t expected_pid, NSUInteger b
         return;
     }
 
+    CGKeyCode v_kc = layout_cmd_keycode_for_char((unichar)'v', (CGKeyCode)0x09);
     NSRunningApplication *front_now = [NSWorkspace sharedWorkspace].frontmostApplication;
     if (IsSecureEventInputEnabled() || !front_now || front_now.processIdentifier != target_pid) {
         CFRelease(src);
@@ -608,7 +609,6 @@ void switchblade_desktop_expand_snippet_for_pid(pid_t expected_pid, NSUInteger b
         return;
     }
 
-    CGKeyCode v_kc = layout_cmd_keycode_for_char((unichar)'v', (CGKeyCode)0x09);
     desktop_post_synth_key(src, v_kc, kCGEventFlagMaskCommand, NULL, 0);
     CFRelease(src);
 

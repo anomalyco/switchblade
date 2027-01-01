@@ -208,7 +208,8 @@ static void sk_pump_main(void) {
         SwitchbladeDesktop *d = desktop_current();
         NSWindow *win = d ? desktop_window(d) : nil;
         bool shown = d && atomic_load(&d->visible) && win && win.isVisible;
-        bool panel_key = shown && win.isKeyWindow && switchblade_input_source_ready_for_replay(win);
+        bool panel_key = shown && win.isKeyWindow;
+        if (panel_key && !switchblade_input_source_ready_for_replay(win)) return;
         // A non-activating key panel (#74) owns the keyboard while another app stays active, so key
         // alone ends the capture; waiting for NSApp.isActive would hold keys until SK_MAX_NS.
         bool nonactivating = win && (win.styleMask & NSWindowStyleMaskNonactivatingPanel) != 0;

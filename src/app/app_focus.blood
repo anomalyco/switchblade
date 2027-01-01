@@ -95,19 +95,32 @@ pub fn LauncherState.should_hide_on_blur(st: LauncherState) -> bool {
 /// Apply a `Blur` event: hide immediately when unsuppressed, or arm `blur_deferred` while a guard
 /// holds or the show still owes its focus check (#74).
 priv fn app_apply_blur(mut st: LauncherState, host: HostHandle, suppressed: bool) needs { AppServices, std.sys.Clock } {
+    let suppress = if suppressed { BlurSuppress.Guard } else { BlurSuppress.None }
+    app_apply_blur_with(mut st, host, suppress, host_panel_has_key_focus(host))
+}
+
+/// Apply a `Blur` event with the host's suppression reason and live key-focus state.
+/// Restores/cancels a summon-switched input source only on actual focus loss: never during the
+/// 180 ms post-show/reassert grace window, a still-key file drag, or a stale suppressed `Blur`
+/// delivered while the panel still holds key focus.
+priv fn app_apply_blur_with(mut st: LauncherState, host: HostHandle, suppress: BlurSuppress, has_key_focus: bool) needs { AppServices, std.sys.Clock } {
     if st.panel.cmd_held { st.release_cmd() }
     if st.mode is ViewMode.Storage && st.storage.request != 0 { st.storage.awaiting_focus = true }
+    let suppressed = suppress.is_suppressed()
+    let owed = app_focus_check_owed(st)
+    let guard_lost_key = (suppress is BlurSuppress.Guard) && !has_key_focus && !owed
     if st.panel.pending_show || !st.should_hide_on_blur() {
         if !st.panel.pending_show {
             if !suppressed { app_discard_query_preedit(mut st, host) }
-            if app_input_source_has_session(st) && (!app_focus_check_owed(st) || (!suppressed && st.panel.input_source_applied)) {
-                app_input_source_on_hide(mut st, host)
+            let unsuppressed_loss = !suppressed && (!owed || st.panel.input_source_applied)
+            if unsuppressed_loss || guard_lost_key {
+                app_input_source_on_blur(mut st, host)
             }
         }
         st.panel.blur_deferred = false
-    } else if suppressed || app_focus_check_owed(st) {
-        if app_input_source_has_session(st) && !app_focus_check_owed(st) {
-            app_input_source_on_hide(mut st, host)
+    } else if suppressed || owed {
+        if guard_lost_key {
+            app_input_source_on_blur(mut st, host)
         }
         st.panel.blur_deferred = true
     } else {
@@ -120,26 +133,30 @@ priv fn app_apply_blur(mut st: LauncherState, host: HostHandle, suppressed: bool
 pub struct FocusSnapshot {
     pub suppressed: bool = false
     pub has_key_focus: bool = true
+    pub grace: bool = false
 }
 
 /// Re-check focus once blur suppression clears and the show's focus check has run: hide if an
-/// earlier `Blur` was deferred or key focus was lost.
+/// earlier `Blur` was deferred or key focus was lost. Grace suppression (180 ms post-show/reassert
+/// or a still-key file drag) never cancels an awaiting-key or active input-source switch.
 priv fn app_recheck_focus(mut st: LauncherState, host: HostHandle, snap: FocusSnapshot) needs { AppServices, std.sys.Clock } {
+    let suppressed = snap.suppressed || snap.grace
+    let owed = app_focus_check_owed(st)
     // A privacy sheet can outlast the last directory read. Do not defer a
     // dismissal into the frame after completion, or claim focus from macOS.
     if st.mode is ViewMode.Storage {
-        if snap.has_key_focus && !snap.suppressed { st.storage.awaiting_focus = false }
+        if snap.has_key_focus && !suppressed { st.storage.awaiting_focus = false }
         else if st.storage.request != 0 { st.storage.awaiting_focus = true }
     }
     if st.panel.pending_show || !st.should_hide_on_blur() {
-        if !st.panel.pending_show && !snap.has_key_focus && !app_focus_check_owed(st) {
-            app_input_source_on_hide(mut st, host)
+        if !st.panel.pending_show && !snap.has_key_focus && !snap.grace && !owed {
+            app_input_source_on_blur(mut st, host)
         }
         st.panel.blur_deferred = false
-    } else if !snap.suppressed && !app_focus_check_owed(st) && (st.panel.blur_deferred || !snap.has_key_focus) {
+    } else if !suppressed && !owed && (st.panel.blur_deferred || !snap.has_key_focus) {
         st.panel.blur_deferred = false
         app_hide(mut st, host)
-    } else if snap.suppressed && !snap.has_key_focus && !app_focus_check_owed(st) && app_input_source_has_session(st) {
-        app_input_source_on_hide(mut st, host)
+    } else if suppressed && !snap.grace && !snap.has_key_focus && !owed {
+        app_input_source_on_blur(mut st, host)
     }
 }

@@ -5,6 +5,38 @@
 #include <string.h>
 #include "knobs_presets.h"
 
+static int g_restore_calls = 0;
+static int g_seen_restore_before_modal = 0;
+void switchblade_input_source_restore(void) { g_restore_calls++; }
+
+@interface FakeKnobWindow : NSObject
+@property (nonatomic) NSWindowLevel level;
+@property (nonatomic) NSWindowCollectionBehavior collectionBehavior;
+@property (nonatomic) BOOL hidesOnDeactivate;
+@property (nonatomic, weak) NSResponder *initialFirstResponder;
+@end
+@implementation FakeKnobWindow
+- (BOOL)makeFirstResponder:(NSResponder *)r { (void)r; return YES; }
+- (void)orderFrontRegardless {}
+@end
+
+@interface FakeKnobAlert : NSObject
+@property (nonatomic, strong) FakeKnobWindow *fakeWindow;
+@end
+@implementation FakeKnobAlert
+- (instancetype)init {
+    self = [super init];
+    if (self) _fakeWindow = [[FakeKnobWindow alloc] init];
+    return self;
+}
+- (NSWindow *)window { return (NSWindow *)self.fakeWindow; }
+- (void)layout {}
+- (NSModalResponse)runModal {
+    g_seen_restore_before_modal = g_restore_calls;
+    return NSAlertFirstButtonReturn;
+}
+@end
+
 @implementation Gui2KnobSavedPreset
 @end
 
@@ -90,6 +122,17 @@ int main(void) {
         assert(knobs_saved_scroll_height(8) == 96.0);
         assert(knobs_saved_scroll_height(15) == 96.0);
         assert(knobs_saved_content_height(15) > knobs_saved_scroll_height(15));
+
+        // Modal alert restores any summon-switched input source before entering runModal; re-entrant skips.
+        atomic_bool prompt_flag = false;
+        FakeKnobAlert *fake_alert = [[FakeKnobAlert alloc] init];
+        g_restore_calls = 0;
+        g_seen_restore_before_modal = 0;
+        assert(knobs_run_modal_alert((NSAlert *)fake_alert, nil, nil, &prompt_flag) == NSAlertFirstButtonReturn);
+        assert(g_seen_restore_before_modal == 1 && g_restore_calls == 1 && !atomic_load(&prompt_flag));
+        atomic_store(&prompt_flag, true);
+        assert(knobs_run_modal_alert((NSAlert *)fake_alert, nil, nil, &prompt_flag) == NSModalResponseCancel);
+        assert(g_restore_calls == 1);
 
         printf("knobs_mac_test: OK\n");
     }

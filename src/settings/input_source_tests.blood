@@ -4,12 +4,15 @@
 /// shutdown/update restore, and avoiding unrelated TIS enumerations.
 namespace switchblade
 
-/// Keep the input-source commit return constants next to their behavior tests.
+/// Keep the input-source commit and blur-suppression return constants next to their behavior tests.
 priv fn input_source_abi_codes() -> Vec<AbiCode> {
     [
         AbiCode { name: "SWITCHBLADE_INPUT_SOURCE_IDLE", code: switchblade_host.INPUT_SOURCE_IDLE.to_i32() },
         AbiCode { name: "SWITCHBLADE_INPUT_SOURCE_ACTIVE", code: switchblade_host.INPUT_SOURCE_ACTIVE.to_i32() },
         AbiCode { name: "SWITCHBLADE_INPUT_SOURCE_PENDING", code: switchblade_host.INPUT_SOURCE_PENDING.to_i32() },
+        AbiCode { name: "SWITCHBLADE_BLUR_ALLOW", code: switchblade_host.BLUR_ALLOW.to_i32() },
+        AbiCode { name: "SWITCHBLADE_BLUR_SUPPRESS_GUARD", code: switchblade_host.BLUR_SUPPRESS_GUARD.to_i32() },
+        AbiCode { name: "SWITCHBLADE_BLUR_SUPPRESS_GRACE", code: switchblade_host.BLUR_SUPPRESS_GRACE.to_i32() },
     ]
 }
 
@@ -508,7 +511,8 @@ test "input_source gates out non-search Root overlays, staged args, other modes,
         assert !app_input_source_has_session(st_ov) && InputSourceSimControl.current() == ru
         assert InputSourceSimControl.restore_calls() == 1
 
-        // Non-hiding blur (pin_dev, Camera, active Storage scan, Onboarding) restores while keeping panel open.
+        // Non-hiding blur (pin_dev, Camera, active Storage scan, Onboarding) restores while keeping
+        // the panel open and `input_source_checked` true so a later raise cannot re-apply mid-session.
         for blur_i: u64 in 0..4 {
             InputSourceSimControl.configure(tsv, enabled, ru, abc)
             let st_b = is_live_mac("latin")
@@ -521,34 +525,78 @@ test "input_source gates out non-search Root overlays, staged args, other modes,
                 _ => st_b.mode = ViewMode.Onboarding
             }
             app_apply_blur(mut st_b, host, false)
-            assert st_b.visible && !app_input_source_has_session(st_b)
+            assert st_b.visible && !app_input_source_has_session(st_b) && st_b.panel.input_source_checked
             assert InputSourceSimControl.current() == ru && InputSourceSimControl.restore_calls() == 1
         }
 
-        // Suppressed blur after focus check (e.g. import panel / Quick Look / TCC prompt) restores
-        // without hiding; while focus check is still owed, a pending switch is NOT cancelled early.
+        // StatusSettings and StatusOpenSchedule on a visible blurred Root panel must not re-apply;
+        // hiding resets `input_source_checked` so the next summon applies again.
+        for menu_i: u64 in 0..2 {
+            InputSourceSimControl.configure(tsv, enabled, ru, abc)
+            let st_m = is_live_mac("latin"); st_m.rt.pin_dev = true
+            app_show_panel(mut st_m, host)
+            let _ = app_on_focus_check_with(mut st_m, host, true)
+            app_apply_blur_with(mut st_m, host, BlurSuppress.None, false)
+            if menu_i == 0 {
+                app_handle_menu(mut st_m, mut vs, host, ui.HostEvent { kind: 9u32, a: MENU_STATUS_SETTINGS, ..host_event_zero() }, 60)
+            } else {
+                app_status_open_schedule(mut st_m, mut vs, host, 60)
+            }
+            assert InputSourceSimControl.prepare_calls().len() == 1 && InputSourceSimControl.current() == ru
+            app_hide(mut st_m, host)
+            assert !st_m.panel.input_source_checked
+        }
+
+        // Blur suppression mapping, grace / still-key drag, and stale suppressed Blur while key.
+        assert blur_suppress_from_raw(switchblade_host.BLUR_ALLOW) == BlurSuppress.None
+        assert blur_suppress_from_raw(switchblade_host.BLUR_SUPPRESS_GUARD) == BlurSuppress.Guard
+        assert blur_suppress_from_raw(switchblade_host.BLUR_SUPPRESS_GRACE) == BlurSuppress.Grace
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
         let st_sup = is_live_mac("latin")
         app_show_panel(mut st_sup, host)
         let _ = app_on_focus_check_with(mut st_sup, host, true)
-        app_apply_blur(mut st_sup, host, true)
-        assert st_sup.visible && st_sup.panel.blur_deferred && InputSourceSimControl.current() == ru
+        app_apply_blur_with(mut st_sup, host, BlurSuppress.Grace, true)
+        app_apply_blur_with(mut st_sup, host, BlurSuppress.Grace, false)
+        app_apply_blur_with(mut st_sup, host, BlurSuppress.Guard, true)
+        app_recheck_focus(mut st_sup, host, suppressed: true, has_key_focus: true, grace: false)
+        app_recheck_focus(mut st_sup, host, suppressed: true, has_key_focus: false, grace: true)
+        assert st_sup.visible && st_sup.panel.blur_deferred && InputSourceSimControl.current() == abc && InputSourceSimControl.restore_calls() == 0
+        // Actual focus loss under an external UI guard restores without hiding and keeps checked.
+        app_apply_blur_with(mut st_sup, host, BlurSuppress.Guard, false)
+        assert st_sup.visible && st_sup.panel.blur_deferred && st_sup.panel.input_source_checked && InputSourceSimControl.current() == ru
 
+        // While focus check is owed, or on a same-frame grace-suppressed recheck after an async
+        // reassert (Retried { key_after: false }), an awaiting-key switch is NOT cancelled early.
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
         InputSourceSimControl.set_panel_key(false)
         let st_owed = is_live_mac("latin")
         app_show_panel(mut st_owed, host)
         app_apply_blur(mut st_owed, host, false)
         assert st_owed.visible && st_owed.panel.input_source_pending && InputSourceSimControl.restore_calls() == 0
+        assert app_focus_check_wants_retry(mut st_owed, false)
+        app_focus_retry_finished(mut st_owed, false)
+        app_recheck_focus(mut st_owed, host, suppressed: true, has_key_focus: false, grace: true)
+        assert st_owed.visible && st_owed.panel.input_source_pending && InputSourceSimControl.restore_calls() == 0
+        InputSourceSimControl.set_panel_key(true)
+        app_dispatch_event(mut st_owed, mut vs, host, ui.HostEvent { kind: 13u32, ..host_event_zero() }, 70)
+        assert st_owed.panel.input_source_applied && InputSourceSimControl.current() == abc
+        app_recheck_focus(mut st_owed, host, suppressed: true, has_key_focus: false, grace: false)
+        assert st_owed.visible && st_owed.panel.input_source_checked && InputSourceSimControl.current() == ru
 
-        // Non-hiding focus loss detected by app_recheck_focus restores too.
+        // Guard-suppressed unfocused recheck cancels/restores; pin_dev grace holds until grace clears;
+        // no-session non-hiding recheck leaves `input_source_checked` true without calling restore.
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
         let st_rc = is_live_mac("latin")
         app_show_panel(mut st_rc, host)
         let _ = app_on_focus_check_with(mut st_rc, host, true)
         st_rc.rt.pin_dev = true
+        app_apply_blur_with(mut st_rc, host, BlurSuppress.Guard, true)
+        app_recheck_focus(mut st_rc, host, suppressed: true, has_key_focus: false, grace: true)
+        assert InputSourceSimControl.current() == abc && InputSourceSimControl.restore_calls() == 0
         app_recheck_focus(mut st_rc, host, suppressed: false, has_key_focus: false)
-        assert st_rc.visible && InputSourceSimControl.current() == ru
+        assert st_rc.visible && st_rc.panel.input_source_checked && InputSourceSimControl.current() == ru
+        app_recheck_focus(mut st_rc, host, suppressed: false, has_key_focus: false)
+        assert st_rc.panel.input_source_checked && InputSourceSimControl.restore_calls() == 1
 
         // Shutdown with close_host = false (hot reload) and true both restore.
         InputSourceSimControl.configure(tsv, enabled, ru, abc)
@@ -690,28 +738,45 @@ test "Keyboard Layout on Open picker sits in General > More on macOS, audits cle
             assert !host_input_source_restore(host)
         }
 
-        // Native seam checks: updater restores before relaunch exit, paste-back resolves V inside
-        // the delayed block immediately before posting, and summon_keys gates/translates replay.
+        // Native seam checks: updater and modal dialogs restore before exit/runModal, V lookup stays
+        // fresh before final focus/Secure Input/changeCount checks, and summon_keys returns early while prepared.
         let upd: str = std.sys.Fs.read_text("libs/switchblade_host/mac/update_mac.m")?
-        let rel_at = upd.find("static BOOL upd_relaunch_and_exit(")?
-        let rel_end = upd.find("static NSString *upd_stage_work(")?
-        let rel = upd[rel_at..rel_end]
+        let rel = upd[upd.find("static BOOL upd_relaunch_and_exit(")?..upd.find("static NSString *upd_stage_work(")?]
         assert std.text.count(rel, "switchblade_input_source_restore();") == 2
 
         let dm: str = std.sys.Fs.read_text("libs/switchblade_host/mac/desktop_mac.m")?
-        let ps_at = dm.find("static void desktop_schedule_paste_cmd_v(")?
-        let ps_end = dm.find("bool desktop_paste_tx_write(")?
-        let ps = dm[ps_at..ps_end]
-        let after_at = ps.find("dispatch_after(")?
-        let v_at = ps.find("layout_cmd_keycode_for_char((unichar)'v'")?
-        let post_at = ps.find("desktop_post_synth_key(src, v_kc")?
-        assert after_at < v_at && v_at < post_at
+        assert dm.contains("desktop_blur_suppress_reason(false, drag, win && win.isKeyWindow, now, atomic_load(&d->last_show_ns))")
+        let pi = dm[dm.find("int64_t switchblade_mac_pick_import(")?..dm.find("void on_async_data_ready(")?]
+        assert pi.find("switchblade_input_source_restore();")? < pi.find("launcher_import_pick_modal(")?
+        let vp = dm[dm.find("bool desktop_paste_verified_text(")?..dm.find("int32_t desktop_paste_ticket(")?]
+        let vp_v = vp.find("layout_cmd_keycode_for_char((unichar)'v'")?
+        let vp_f = vp.find("desktop_target_still_focused(pid)")?
+        let vp_c = vp.find("changeCount == written")?
+        assert vp_v < vp_f && vp_f < vp_c && vp_c < vp.find("desktop_post_synth_key(src, v_kc")?
+        let ps = dm[dm.find("static void desktop_schedule_paste_cmd_v(")?..dm.find("bool desktop_paste_tx_write(")?]
+        let ps_v = ps.find("layout_cmd_keycode_for_char((unichar)'v'")?
+        let ps_f = ps.find("desktop_target_still_focused(prev_pid)")?
+        let ps_c = ps.find("changeCount == written_cc")?
+        assert ps.find("dispatch_after(")? < ps_v && ps_v < ps_f && ps_f < ps_c && ps_c < ps.find("desktop_post_synth_key(src, v_kc")?
+
+        let ir: str = std.sys.Fs.read_text("libs/switchblade_host/mac/import_review.h")?
+        let ir_pw_at = ir.find("static int64_t launcher_import_password(")?
+        let ir_rev = ir[0..ir_pw_at]
+        let ir_pw = ir[ir_pw_at..ir.len()]
+        assert ir_rev.find("switchblade_input_source_restore();")? < ir_rev.find("[a runModal]")?
+        assert ir_pw.find("switchblade_input_source_restore();")? < ir_pw.find("[a runModal]")?
+        let kp: str = std.sys.Fs.read_text("libs/switchblade_host/mac/knobs_presets.h")?
+        assert kp.find("switchblade_input_source_restore();")? < kp.find("[alert runModal]")?
 
         let sk: str = std.sys.Fs.read_text("libs/switchblade_host/mac/summon_keys_mac.m")?
-        assert sk.contains("switchblade_input_source_ready_for_replay(win)")
+        assert sk.contains("if (panel_key && !switchblade_input_source_ready_for_replay(win)) return;")
         assert sk.contains("switchblade_input_source_translate_replay(raw, &chars, &ign)")
         assert sk.contains("switchblade_input_source_finish_replay()")
         let ax: str = std.sys.Fs.read_text("libs/switchblade_host/mac/desktop_ax_mac.m")?
         assert ax.contains("void layout_keycode_cache_invalidate(void)")
+        let ex = ax[ax.find("void switchblade_desktop_expand_snippet_for_pid(")?..ax.len()]
+        let ex_v = ex.find("layout_cmd_keycode_for_char((unichar)'v'")?
+        let ex_s = ex.find("IsSecureEventInputEnabled()")?
+        assert ex_v < ex_s && ex_s < ex.find("desktop_post_synth_key(src, v_kc")?
     }
 }

@@ -56,6 +56,7 @@ static uint64_t launcher_import_review(uint64_t host, const uint8_t *lines, uint
             accept.keyEquivalentModifierMask = NSEventModifierFlagCommand;
         }
         if (!launcher_import_begin()) return 0;
+        switchblade_input_source_restore();
         NSWindow *panel = desktop_window(d);
         [a layout];
         launcher_import_prepare_modal(panel, atomic_load(&d->visible), a.window);
@@ -96,6 +97,7 @@ static int64_t launcher_import_password(uint64_t host, uint64_t retry, uint8_t *
         NSButton *cancel = [a addButtonWithTitle:@"Cancel"];
         cancel.keyEquivalent = @"\x1b";
         if (!launcher_import_begin()) return 0;
+        switchblade_input_source_restore();
         NSWindow *panel = desktop_window(d);
         [a layout];
         launcher_import_prepare_modal(panel, atomic_load(&d->visible), a.window);

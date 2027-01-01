@@ -277,16 +277,24 @@ priv fn app_input_source_has_session(st: LauncherState) -> bool {
     st.panel.input_source_pending || st.panel.input_source_applied
 }
 
-/// Cancel a pending switch or restore the pre-summon keyboard layout on dismissal, non-hiding blur,
-/// or shutdown (the host restores only if the selected source is still active and Secure Input is off).
-priv fn app_input_source_on_hide(mut st: LauncherState, host: HostHandle) needs { Input } {
-    let had_session = st.panel.input_source_pending || st.panel.input_source_applied
-    st.panel.input_source_checked = false
+/// Cancel a pending switch or restore the pre-summon keyboard layout on a non-hiding blur.
+/// Only acts when a session is active or pending, and keeps `input_source_checked` true while the
+/// panel stays visible so `StatusSettings` / `StatusOpenSchedule` cannot re-apply mid-session.
+priv fn app_input_source_on_blur(mut st: LauncherState, host: HostHandle) needs { Input } {
+    if !app_input_source_has_session(st) { return () }
     st.panel.input_source_pending = false
     st.panel.input_source_applied = false
-    if had_session && st.platform.is_macos() && st.is_live() {
+    if !st.visible { st.panel.input_source_checked = false }
+    if st.platform.is_macos() && st.is_live() {
         let _ = host_input_source_restore(host)
     }
+}
+
+/// Cancel a pending switch or restore the pre-summon keyboard layout on dismissal or shutdown
+/// (the host restores only if the selected source is still active and Secure Input is off).
+priv fn app_input_source_on_hide(mut st: LauncherState, host: HostHandle) needs { Input } {
+    app_input_source_on_blur(mut st, host)
+    st.panel.input_source_checked = false
 }
 
 @budget(max_heap_allocs: 0)
