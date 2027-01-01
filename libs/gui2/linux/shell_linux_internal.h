@@ -73,18 +73,37 @@ typedef struct SbWlBackdrop {
     struct sb_wp_viewport           *viewport;
 } SbWlBackdrop;
 
+#define SB_WL_GUIDE_BUFS 2u
+
+typedef struct SbWlGuideBuf {
+    struct wl_buffer *buf;
+    uint32_t         *data;
+    size_t            data_bytes;
+    int32_t           px_w, px_h;
+    bool              busy;
+} SbWlGuideBuf;
+
 typedef struct SbWlGuideStrip {
     bool                             configured;
+    bool                             has_committed_buf;
+    bool                             pending;
+    bool                             vertical;
+    // Latest requested state (also holds the single coalesced update while all buffers are busy).
     int32_t                          log_w, log_h;
     int32_t                          px_w, px_h;
     int32_t                          margin_top, margin_left;
+    double                           scale;
     double                           band_lo, band_hi;
+    // Last geometry sent to zwlr_layer_surface_v1 and last committed buffer parameters.
+    int32_t                          sent_log_w, sent_log_h;
+    int32_t                          sent_margin_top, sent_margin_left;
+    int32_t                          drawn_px_w, drawn_px_h;
+    double                           drawn_scale;
+    double                           drawn_band_lo, drawn_band_hi;
     struct wl_surface               *surf;
     struct sb_zwlr_layer_surface_v1 *layer;
     struct sb_wp_viewport           *viewport;
-    struct wl_buffer                *buf;
-    uint32_t                        *data;
-    size_t                           data_bytes;
+    SbWlGuideBuf                     bufs[SB_WL_GUIDE_BUFS];
 } SbWlGuideStrip;
 
 typedef struct SbXcbGuideStrip {
