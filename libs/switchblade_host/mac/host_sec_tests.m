@@ -74,6 +74,10 @@ void switchblade_desktop_notify_b(uint64_t host, int32_t menu_a, int32_t b) {
     (void)b;
 }
 // No UI loop is linked here. A rejected headless screenshot query must never post a tick.
+// The standalone host tests do not link the UI shell or create desktop windows.
+void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
+uint64_t blood_mac_is_standard_window(void *nswindow) { (void)nswindow; return 0u; }
+
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     (void)host; (void)kind; (void)mods; (void)a; (void)b;
     abort();
