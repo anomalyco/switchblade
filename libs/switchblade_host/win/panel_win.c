@@ -27,6 +27,7 @@ extern uint64_t switchblade_win_camera_sync(uint64_t host);
 extern void switchblade_win_camera_shutdown(uint64_t host);
 extern void switchblade_win_preview_close(void);
 extern void switchblade_win_thumbs_release_previews(void);
+extern void switchblade_win_icons_set_light_theme(bool light);
 extern void switchblade_win_preview_destroy(void);
 extern void switchblade_win_preview_set_panel(void *panel);
 
@@ -711,6 +712,7 @@ uint64_t switchblade_mac_set_glass_knobs(uint64_t host, const SwitchbladeGlassKn
     uint32_t r = (rgb >> 16) & 0xFFu, g = (rgb >> 8) & 0xFFu, b = rgb & 0xFFu;
     uint32_t luma = (r * 2126u + g * 7152u + b * 722u) / 10000u;
     (void)blood_ui_set_theme(host, luma >= 140u ? 1u : 0u);
+    switchblade_win_icons_set_light_theme(sb_panel_decode_light_appearance(g_last_knobs.preset_id));
     HWND hwnd = (HWND)ui_win_hwnd_for_host(host);
     return apply_glass_backdrop(hwnd, &g_last_knobs);
 }

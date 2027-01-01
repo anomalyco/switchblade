@@ -335,6 +335,32 @@ static void test_lnk_icon_action_policy(void) {
     assert(sbw_lnk_icon_action(true, false, false, false, false, false) == SBW_LNK_ICON_USE_SHELL);
 }
 
+static bool is_store_spec(const char *s) {
+    return sbw_spec_is_store_app_utf8((const uint8_t *)s, strlen(s));
+}
+
+static void test_store_app_theme_key_policy(void) {
+    assert(!sbw_spec_is_store_app_utf8(NULL, 0u));
+    assert(!is_store_spec(""));
+    assert(is_store_spec("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+    assert(is_store_spec("SHELL:APPSFOLDER/Microsoft.WindowsStore_8wekyb3d8bbwe!App"));
+    assert(is_store_spec("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"));
+    assert(!is_store_spec("shell:AppsFolder"));
+    assert(!is_store_spec("shell:RecycleBinFolder"));
+    assert(!is_store_spec("C:\\Program Files\\App!1\\app.exe"));
+    assert(!is_store_spec("https://example.com/a!b"));
+    assert(!is_store_spec("ms-settings:display"));
+    assert(!is_store_spec("notepad.exe"));
+    const uint8_t nul_aumid[] = { 'A', 0u, '!', 'B' };
+    assert(!sbw_spec_is_store_app_utf8(nul_aumid, sizeof(nul_aumid)));
+
+    const uint64_t base = 0x123456789ABCDEF0uLL;
+    assert(sbw_icon_key_with_theme(base, false, false) == base);
+    assert(sbw_icon_key_with_theme(base, false, true) == base);
+    assert(sbw_icon_key_with_theme(base, true, false) == base);
+    assert(sbw_icon_key_with_theme(base, true, true) != base);
+}
+
 int main(void) {
     test_dirty_rect_basic_and_union();
     test_queue_lifo_dedup_and_promote();
@@ -343,6 +369,7 @@ int main(void) {
     test_failed_set_single_path_evict_multi_size();
     test_row_image_thumb_policy();
     test_lnk_icon_action_policy();
+    test_store_app_theme_key_policy();
     test_embedded_app_icons();
     printf("icons_win_core_test: ok\n");
     return 0;

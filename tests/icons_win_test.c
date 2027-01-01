@@ -82,6 +82,8 @@ void switchblade_win_thumbs_release_previews(void);
 uint64_t sbw_test_thumb_insert(uint64_t host, uint64_t n, uint16_t w, uint16_t h);
 bool sbw_test_materialize_embedded_icon(const wchar_t *icons_dir, const wchar_t *stem,
                                         uint8_t *out, uint64_t out_cap);
+void switchblade_win_icons_set_light_theme(bool light);
+bool sbw_test_is_light_theme(void);
 
 typedef struct UiWinIconAtlas UiWinIconAtlas;
 typedef struct UiWinIconTile {
@@ -371,6 +373,9 @@ int main(void) {
         DeleteObject(f);
         DeleteDC(dc);
         assert(missing == 0u);
+        assert(sbw_glyph_symbol_cp("cup.and.saucer.fill", 19u) == 0xEC32u);
+        assert(sbw_glyph_symbol_cp("dollarsign.circle", 17u) == 0xE8C7u);
+        assert(sbw_glyph_symbol_cp("arrow.up.forward.square", 23u) == 0xE8A7u);
         printf("  symbol map ok: %zu entries (fluent=%d)\n", n, have_fluent ? 1 : 0);
     }
 
@@ -1193,6 +1198,37 @@ int main(void) {
         free(jpg);
         if (SUCCEEDED(com_hr)) CoUninitialize();
         printf("  JPEG EXIF & XMP orientation ok\n");
+    }
+
+    // Effective panel appearance overrides Windows AppsUseLightTheme and invalidates the atlas on flip (#1778).
+    {
+        switchblade_win_icons_set_light_theme(false);
+        assert(!sbw_test_is_light_theme());
+        UiWinIconAtlas *ta = blood_win_icon_atlas_create();
+        assert(ta != NULL);
+        uint32_t dim = 0u, dx = 0u, dy = 0u, dw = 0u, dh = 0u;
+        bool full = false;
+        assert(blood_win_icon_atlas_take_dirty_rect(ta, false, &dim, &dx, &dy, &dw, &dh, &full) != NULL);
+
+        // Repeating the same appearance is a no-op (no atlas invalidation).
+        switchblade_win_icons_set_light_theme(false);
+        blood_win_icon_atlas_begin_frame(ta);
+        assert(blood_win_icon_atlas_take_dirty_rect(ta, false, &dim, &dx, &dy, &dw, &dh, &full) == NULL);
+
+        // Flipping Dark -> Light overrides the theme and marks the atlas fully dirty on begin_frame.
+        switchblade_win_icons_set_light_theme(true);
+        assert(sbw_test_is_light_theme());
+        blood_win_icon_atlas_begin_frame(ta);
+        assert(blood_win_icon_atlas_take_dirty_rect(ta, false, &dim, &dx, &dy, &dw, &dh, &full) != NULL);
+        assert(full);
+
+        // Flipping Light -> Dark invalidates again.
+        switchblade_win_icons_set_light_theme(false);
+        assert(!sbw_test_is_light_theme());
+        blood_win_icon_atlas_begin_frame(ta);
+        assert(blood_win_icon_atlas_take_dirty_rect(ta, false, &dim, &dx, &dy, &dw, &dh, &full) != NULL);
+        assert(full);
+        blood_win_icon_atlas_destroy(ta);
     }
 
     test_preview_budget();

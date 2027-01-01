@@ -183,7 +183,27 @@ static bool sbw_is_bare_token(const wchar_t *w) {
     return !wcschr(w, L'\\') && !wcschr(w, L'/') && !wcschr(w, L':') && !wcschr(w, L'!');
 }
 
+// Effective Switchblade panel appearance pushed from panel_win.c:
+// -1 = unset (fall back to Windows AppsUseLightTheme), 0 = Dark, 1 = Light.
+static volatile LONG g_sbw_light_override = -1;
+static volatile LONG g_sbw_theme_gen = 0;
+
+void switchblade_win_icons_set_light_theme(bool light) {
+    LONG next = light ? 1 : 0;
+    LONG prev = InterlockedExchange(&g_sbw_light_override, next);
+    if (prev != next) {
+        (void)InterlockedIncrement(&g_sbw_theme_gen);
+    }
+}
+
+static LONG sbw_theme_gen(void) {
+    return InterlockedCompareExchange(&g_sbw_theme_gen, 0, 0);
+}
+
 static bool sbw_is_light_theme(void) {
+    LONG ov = InterlockedCompareExchange(&g_sbw_light_override, 0, 0);
+    if (ov == 0) return false;
+    if (ov == 1) return true;
     DWORD val = 0u;
     DWORD cb = sizeof(val);
     LSTATUS st = RegGetValueW(
@@ -744,7 +764,7 @@ static bool sbw_shell_image_wide_ex(const wchar_t *parse, bool icon_only, bool t
         ok = sbw_hbitmap_to_rgba(hbm, out, ow, oh);
         DeleteObject(hbm);
     }
-    // Keep white-on-transparent UWP/MSIX glyphs legible when Windows is in Light mode.
+    // Keep white-on-transparent UWP/MSIX glyphs legible when the panel is in Light mode.
     if (ok && icon_only && sbw_has_prefix_ci(parse, L"shell:AppsFolder\\") &&
         sbw_is_light_theme() && sbw_is_white_on_transparent(*out, *ow, *oh)) {
         HBITMAP hbm_bg = NULL;
@@ -2240,6 +2260,7 @@ struct Gui2LinuxIcon {
     bool reset_pending;
     bool grow_pending;
     bool async_enabled;
+    LONG theme_gen;
     uint64_t async_host;
     SbwIconAsync *async;
 };
@@ -2955,9 +2976,13 @@ static IconEntry *atlas_get_or_raster(
         if (px_h > 256u) px_h = 256u;
     }
 
-    uint64_t sh = sbw_kind_is_path(base_kind) ? sbw_fnv1a_path(str, slen) : sbw_fnv1a(str, slen);
+    bool is_path = sbw_kind_is_path(base_kind);
+    uint64_t sh = is_path ? sbw_fnv1a_path(str, slen) : sbw_fnv1a(str, slen);
     uint64_t key = sh ^ ((uint64_t)base_kind << 56) ^ ((uint64_t)weight << 48) ^
                    ((uint64_t)size_milli << 32) ^ ((uint64_t)px_w << 16) ^ (uint64_t)px_h;
+    if (is_path && sbw_spec_is_store_app_utf8(str, (size_t)slen)) {
+        key = sbw_icon_key_with_theme(key, true, sbw_is_light_theme());
+    }
 
     bool has_victim = false;
     IconEntry *hit = atlas_probe(ic, key, NULL, &has_victim);
@@ -3005,6 +3030,7 @@ Gui2LinuxIcon *gui2_linux_icon_create(void) {
     ic->pen_x = 1u;
     ic->pen_y = 1u;
     ic->shelf_h = 0u;
+    ic->theme_gen = sbw_theme_gen();
     sbw_dirty_mark_full(&ic->dirty, ic->dim);
     return ic;
 }
@@ -3047,6 +3073,14 @@ void gui2_linux_icon_invalidate_all(Gui2LinuxIcon *ic) {
     if (ic->async) sbw_icon_async_invalidate_all(ic->async);
 }
 
+static void sbw_icon_atlas_sync_theme(Gui2LinuxIcon *ic) {
+    LONG gen = sbw_theme_gen();
+    if (ic->theme_gen != gen) {
+        ic->theme_gen = gen;
+        gui2_linux_icon_invalidate_all(ic);
+    }
+}
+
 static blood_f32x4 sbw_rect_intersect(blood_f32x4 a, blood_f32x4 b) {
     if (b[2] <= 0.0f || b[3] <= 0.0f) return a;
     float x0 = fmaxf(a[0], b[0]), y0 = fmaxf(a[1], b[1]);
@@ -3071,6 +3105,7 @@ uint32_t gui2_linux_icon_shape_runs(
 ) {
     if (!ic) return 0;
     if (!overlay_layer && inst_start == 0) {
+        sbw_icon_atlas_sync_theme(ic);
         if (ic->reset_pending) gui2_linux_icon_invalidate_all(ic);
         else if (ic->grow_pending) sbw_icon_atlas_grow(ic);
     }
@@ -3187,6 +3222,7 @@ void blood_win_icon_atlas_set_async(UiWinIconAtlas *a, uint64_t host, bool enabl
 void blood_win_icon_atlas_begin_frame(UiWinIconAtlas *a) {
     Gui2LinuxIcon *ic = (Gui2LinuxIcon *)a;
     if (!ic) return;
+    sbw_icon_atlas_sync_theme(ic);
     if (ic->reset_pending) gui2_linux_icon_invalidate_all(ic);
     else if (ic->grow_pending) sbw_icon_atlas_grow(ic);
     if (ic->async) sbw_icon_async_drain(ic);
@@ -3295,6 +3331,9 @@ static bool sbw_icon_cache_png(const char *utf8_spec, uint64_t len, const wchar_
     }
     uint64_t h = sbw_fnv1a_path((const uint8_t *)utf8_spec, len);
     h = (h ^ mtime) * SBW_FNV_PRIME;
+    if (sbw_spec_is_store_app_utf8((const uint8_t *)utf8_spec, (size_t)len)) {
+        h = sbw_icon_key_with_theme(h, true, sbw_is_light_theme());
+    }
     wchar_t name[24];
     sbw_hex_file_name(name, sizeof(name) / sizeof(name[0]), h);
     if (!sbw_wcat(dir, sizeof(dir) / sizeof(dir[0]), L"\\")) return false;
@@ -3439,6 +3478,9 @@ static bool sbw_materialize_embedded_icon(const wchar_t *icons_dir, const wchar_
 bool sbw_test_materialize_embedded_icon(const wchar_t *icons_dir, const wchar_t *stem,
                                         uint8_t *out, uint64_t out_cap) {
     return sbw_materialize_embedded_icon(icons_dir, stem, out, out_cap);
+}
+bool sbw_test_is_light_theme(void) {
+    return sbw_is_light_theme();
 }
 #endif
 

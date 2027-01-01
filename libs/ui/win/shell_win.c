@@ -5157,7 +5157,10 @@ static const WinIconMap k_win_icon_map[] = {
     { "tray",                       "\xEE\xA3\xB1", "=", true },               // E8F1 Library / =
     { "arrow.triangle.2.circlepath",              "\xEE\xA2\x95", "\xE2\x86\xBB", true }, // E895 Sync / ↻
     { "arrow.up.and.down",                        "\xEE\xA3\x8B", "\xE2\x86\x95", true }, // E8CB Sort / ↕
+    { "arrow.up.forward.square",                  "\xEE\xA2\xA7", "\xE2\x86\x97", true }, // E8A7 OpenInNewWindow / ↗
     { "arrow.up.right.square",                    "\xEE\xA2\xA7", "\xE2\x86\x97", true }, // E8A7 OpenInNewWindow / ↗
+    { "cup.and.saucer.fill",                      "\xEE\xB0\xB2", "\xE2\x98\x95", true }, // EC32 Cafe / cup
+    { "dollarsign.circle",                        "\xEE\xA3\x87", "$",            true }, // E8C7 PaymentCard / $
     { "arrow.uturn.backward",                     "\xEE\x9E\xA7", "\xE2\x86\xA9", true }, // E7A7 Undo / ↩
     { "arrow.uturn.backward.square",              "\xEE\xA5\x84", "\xE2\x86\xA9", true }, // E944 ReturnToWindow / ↩
     { "return",                                   "\xEE\x9D\x91", "\xE2\x86\xB5", true }, // E751 ReturnKey / ↵

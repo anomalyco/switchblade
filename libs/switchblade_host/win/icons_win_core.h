@@ -419,3 +419,40 @@ static inline SbwLnkIconAction sbw_lnk_icon_action(
     if (has_target) return SBW_LNK_ICON_USE_TARGET;
     return SBW_LNK_ICON_USE_SHELL;
 }
+
+// ----------------------------------------------------------------------------
+// Store / UWP (shell:AppsFolder) appearance-dependent icon cache policy
+// ----------------------------------------------------------------------------
+
+// True when a UTF-8 icon spec resolves to a shell:AppsFolder\ entry (either an
+// explicit "shell:AppsFolder\..." / "shell:AppsFolder/..." prefix, or a bare
+// AUMID "Publisher!App" with no path separators or colon). Matches sbw_spec_wide.
+static inline bool sbw_spec_is_store_app_utf8(const uint8_t *s, size_t len) {
+    if (!s || len == 0u) return false;
+    static const char k_prefix[] = "shell:appsfolder";
+    const size_t plen = sizeof(k_prefix) - 1u;
+    if (len > plen && (s[plen] == '\\' || s[plen] == '/')) {
+        bool match = true;
+        for (size_t i = 0u; i < plen; i++) {
+            uint8_t c = s[i];
+            if (c >= 'A' && c <= 'Z') c = (uint8_t)(c - 'A' + 'a');
+            if (c != (uint8_t)k_prefix[i]) { match = false; break; }
+        }
+        if (match) return true;
+    }
+    bool has_bang = false;
+    for (size_t i = 0u; i < len; i++) {
+        uint8_t c = s[i];
+        if (c == '\\' || c == '/' || c == ':' || c == 0u) return false;
+        if (c == '!') has_bang = true;
+    }
+    return has_bang;
+}
+
+// Mixes the effective Light-theme bit into an atlas or disk cache key for Store
+// app icons so white-on-transparent glyphs never reuse a dark-theme entry on a
+// light panel (or vice versa). Non-Store specs keep their key unchanged.
+static inline uint64_t sbw_icon_key_with_theme(uint64_t key, bool is_store_app, bool light_theme) {
+    if (!is_store_app || !light_theme) return key;
+    return key ^ 0x9E3779B97F4A7C15uLL;
+}
