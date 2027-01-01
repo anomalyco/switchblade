@@ -43,6 +43,16 @@ pub fn hit_test_footer_hint(vs: LauncherViewState, px: f32, py: f32) -> Option<s
     Option<str>.None
 }
 
+/// The `(label, first_key)` of the rendered footer hint under `(px, py)`, or None.
+pub fn hit_test_footer_hit(vs: LauncherViewState, px: f32, py: f32) -> Option<(str, str)> {
+    for h in vs.footer_hits {
+        if hit_test_rect(h.rect, 0.0, px, py) {
+            return .Some((h.label.clone(), h.key.clone()))
+        }
+    }
+    .None
+}
+
 /// One footer hint ending at `right_x`, on the overlay layer, cross-fading out (`vs.hint_alpha`) while
 /// the ⌘K popover grows over the corner. Returns the label's left edge either way.
 priv fn footer_keycap_w(k: str) -> f32 needs { TextMeasure } {

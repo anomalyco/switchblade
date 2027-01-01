@@ -46,6 +46,7 @@ priv fn app_settings_select_ext(mut st: LauncherState, key: str) {
 /// argument chip, re-sync user hotkeys, and refresh the open view.
 priv fn app_apply_extensions_disabled(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
     app_plugin_hooks_prune(mut st, host)
+    app_plugin_bg_prune(mut st, host)
     if !st.live.plugin_root.inline_providers.is_empty() {
         app_plugin_inline_sync_providers(mut st, host)
     }

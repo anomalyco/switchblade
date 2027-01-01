@@ -149,8 +149,54 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
     }
 }
 
+/// True when a clicked footer hint in `Plugin` or `Root` is the primary `↵` action,
+/// even if a plugin named its action after a built-in label such as Cancel, Back, or Complete.
+priv fn footer_hint_is_return(st: LauncherState, vs: LauncherViewState, label: str, hint_key: str) -> bool {
+    if !(st.mode is ViewMode.Plugin) && !(st.mode is ViewMode.Root && !st.overlay.dev_inspect.open) {
+        return false
+    }
+    if hint_key.len() > 0 {
+        return hint_key == "↵"
+    }
+    let seen = false
+    for h in vs.footer_hits {
+        if h.label == label {
+            seen = true
+            if h.key == "↵" { return true }
+        }
+    }
+    if seen { return false }
+    if st.mode is ViewMode.Plugin {
+        let ps = st.live.plugin
+        if ps.pending_confirm is .Some || ps.last_trap is .Some || ps.error_msg.len() > 0 {
+            return false
+        }
+        if ps.view is .Form(fv) {
+            let submit = if fv.submit_label.len() > 0 { fv.submit_label.clone() } else { "Submit" }
+            return label == submit
+        }
+        if plugin_primary_action(ps, st.selected) is .Some((_, _, act_title)) {
+            return label == act_title
+        }
+        return false
+    }
+    if st.live.strip_sel is .None && st.selected < st.rows.len() && st.rows[st.selected].kind is DisplayRowKind.PluginInline {
+        return label == row_primary_label(st.rows[st.selected])
+    }
+    false
+}
+
 /// Dispatch a click on a rendered footer hint by label; returns true when handled.
 priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, label: str, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    app_handle_footer_hint_click_key(mut st, mut vs, host, label, "", now_ns)
+}
+
+/// Dispatch a click on a rendered footer hint using its label and first keycap glyph (when known).
+priv fn app_handle_footer_hint_click_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, label: str, hint_key: str, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if footer_hint_is_return(st, vs, label, hint_key) {
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, now_ns)
+        return true
+    }
     if st.mode is ViewMode.Storage {
         if label == "Mark" || label == "Unmark" {
             app_handle_key(mut st, mut vs, host, 'd', MOD_CMD, now_ns)
@@ -344,8 +390,8 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
         ()
     } else if !(st.mode is ViewMode.Camera) && in_panel_drag_band(px, py) && !drag_band_hit_control(st, vs, px, py) && host_start_drag(host) {
         ()
-    } else if hit_test_footer_hint(vs, px, py) is .Some(hint_lbl) {
-        let _ = app_handle_footer_hint_click(mut st, mut vs, host, hint_lbl, now_ns)
+    } else if hit_test_footer_hit(vs, px, py) is .Some((hint_lbl, hint_key)) {
+        let _ = app_handle_footer_hint_click_key(mut st, mut vs, host, hint_lbl, hint_key, now_ns)
     } else if app_scrollbar_drag_down(mut st, mut vs, px, py, now_ns) {
         ()
     } else {

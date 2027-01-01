@@ -214,6 +214,10 @@ priv fn app_plugin_fail_launch(
     msg: str,
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
+    if meta.no_view && plugin_has_open_view(st) {
+        plugin_root_toast(mut st, host, meta.title, meta.slug, msg, now_ns)
+        return ()
+    }
     app_plugin_close(mut st, host)
     st.live.plugin = PluginState {
         slug: meta.slug.clone(),
@@ -246,6 +250,10 @@ priv fn app_plugin_spawn_bytes(
     wasm_bytes: [u8],
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
+    if meta.no_view && plugin_has_open_view(st) {
+        app_plugin_bg_spawn(mut st, host, meta, wasm_bytes, now_ns)
+        return ()
+    }
     let prev_trap: Option<plugin.TrapInfo> = if st.live.plugin.slug == meta.slug { st.live.plugin.last_trap.clone() } else { .None }
     app_plugin_close(mut st, host)
     let no_view = meta.no_view
@@ -370,8 +378,7 @@ priv fn app_plugin_apply_outcome(
             _ => ()
         }
     }
-    if store_dirty { app_plugin_persist_store(mut st, false) }
-    if secrets_dirty { app_plugin_persist_store(mut st, true) }
+    let save_failed = !app_plugin_persist_dirty(mut st, host, store_dirty, secrets_dirty, now_ns)
     let follow_ups: Vec<plugin.Event> = []
     let open_failed = false
     let clip_failed = false
@@ -419,10 +426,10 @@ priv fn app_plugin_apply_outcome(
                 let cctx = PluginClipContext { slug: st.live.plugin.slug.clone(), title: st.live.plugin.title.clone(), instance_id: st.live.plugin.instance_id, grants: st.live.plugin.grants.clone(), is_root: false }
                 let (done, want_hide) = plugin_apply_clip_paste(mut st, host, cctx, req_id, clip, hide, now_ns)
                 if done is .Some(.PasteDone { result: .Err(_), .. }) { clip_failed = true }
-                if want_hide && !clip_failed && !st.live.plugin.suspended { app_hide(mut st, host) }
+                if want_hide && !clip_failed && !save_failed && !st.live.plugin.suspended { app_hide(mut st, host) }
                 if done is .Some(ev) { follow_ups.push(ev) }
             }
-            .Toast { message } => if !clip_failed { app_plugin_toast(mut st, host, message, now_ns) }
+            .Toast { message } => if !clip_failed && !save_failed { app_plugin_toast(mut st, host, message, now_ns) }
             .OpenUrl { url } => {
                 if !Extensions.open_url(url) {
                     open_failed = true
@@ -434,7 +441,7 @@ priv fn app_plugin_apply_outcome(
             .YieldRequested => st.live.plugin.yield_pending = true
         }
     }
-    if want_close && !open_failed && !clip_failed && st.visible && !st.live.plugin.suspended {
+    if want_close && !open_failed && !clip_failed && !save_failed && st.visible && !st.live.plugin.suspended {
         app_hide(mut st, host)
     }
     for ev in outcome.pending_events {
@@ -736,6 +743,7 @@ priv fn app_plugin_dispatch_action(
 priv fn app_plugin_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     app_plugin_root_tick(mut st, host, now_ns)
     app_plugin_hooks_tick(mut st, host, now_ns)
+    app_plugin_bg_tick(mut st, host, now_ns)
     if st.live.plugin.inst is .None || (st.live.plugin.suspended && !st.live.plugin.no_view) { return () }
     if st.live.plugin.yield_pending {
         st.live.plugin.yield_pending = false
@@ -764,7 +772,7 @@ priv fn app_plugin_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) ne
 /// Earliest wakeup delay in milliseconds for active or inline plugins, or `.None` when idle.
 @budget(max_heap_allocs: 0)
 priv fn app_plugin_next_wait_ms(st: LauncherState, now_ns: u64) -> Option<u64> {
-    let inline_w = plugin_min_wait_ms(plugin_inline_next_wait_ms(st, now_ns), plugin_hooks_next_wait_ms(st, now_ns))
+    let inline_w = plugin_min_wait_ms(plugin_min_wait_ms(plugin_inline_next_wait_ms(st, now_ns), plugin_hooks_next_wait_ms(st, now_ns)), plugin_bg_next_wait_ms(st, now_ns))
     let active_w: Option<u64> = if st.live.plugin.suspended && !st.live.plugin.no_view {
         .None
     } else if st.live.plugin.yield_pending {
@@ -775,10 +783,5 @@ priv fn app_plugin_next_wait_ms(st: LauncherState, now_ns: u64) -> Option<u64> {
     } else {
         .None
     }
-    match (active_w, inline_w) {
-        (.Some(a), .Some(b)) => .Some(std.num.min(a, b))
-        (.Some(a), .None) => .Some(a)
-        (.None, .Some(b)) => .Some(b)
-        (.None, .None) => .None
-    }
+    plugin_min_wait_ms(active_w, inline_w)
 }
