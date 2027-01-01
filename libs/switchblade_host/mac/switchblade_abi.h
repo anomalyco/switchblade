@@ -512,6 +512,7 @@ uint64_t switchblade_mac_hyperkey_set(uint64_t host, uint64_t config, const uint
 // Baseline UserKeyMapping array as JSON; bytes written, zero on failure.
 uint64_t switchblade_mac_hyperkey_read_mapping(uint64_t host, uint8_t *buf, uint64_t cap);
 // Open Windows switcher: enumerate real windows (WINS_V1 TSV -> SWITCHBLADE_MENU_WINDOWS_READY) and focus/close/minimize/quit.
+// Returns a non-zero scan sequence tag (1..=INT32_MAX) echoed in the event's `b` field, or 0 on failure.
 uint64_t switchblade_mac_windows_request(uint64_t host);
 uint64_t switchblade_mac_windows_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pid, uint64_t op);

@@ -410,7 +410,8 @@ pub extern service DesktopHost {
     fn hyperkey_set(host: u64, config: u64, apply: [u8], restore: [u8], marker: [u8]) -> u64 = "switchblade_mac_hyperkey_set"
     /// macOS baseline UserKeyMapping array in JSON; bytes written. Windows returns 0.
     fn hyperkey_read_mapping(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_hyperkey_read_mapping"
-    /// Queue a fast window enumeration (WINS_V1 TSV -> MENU_WINDOWS_READY); 1 when queued.
+    /// Queue a fast window enumeration (WINS_V1 TSV -> MENU_WINDOWS_READY); returns a non-zero
+    /// sequence tag (`1..=INT32_MAX`) echoed in `HostEvent.b`, or 0 when rejected/unsupported.
     fn windows_request(host: u64) -> u64 = "switchblade_mac_windows_request"
     /// Read the latest WINS_V1 TSV payload into `buf`; returns bytes written.
     fn windows_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_windows_read"

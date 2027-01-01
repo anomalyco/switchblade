@@ -24,7 +24,9 @@ priv fn windows_refresh(mut w: WindowsState, host: HostHandle, run_mode: RunMode
         w.filtered = []
         w.selected = 0
     }
-    if host_windows_request(host) {
+    let seq = host_windows_request(host)
+    if seq != 0 {
+        w.request_seq = windows_seq_tag(seq)
         w.refresh_pending = true
         if w.items.len() == 0 || w.same_app_pid == WINDOWS_SAME_APP_PENDING {
             w.status = WindowsStatus.Loading
@@ -65,6 +67,13 @@ priv fn app_windows_resume(mut st: LauncherState, host: HostHandle, now_s: i64) 
     }
     st.selected = st.live.windows.selected
     st.scroll_y = windows_list_viewport(st.live.windows.filtered.len()).reveal(st.scroll_y, st.selected)
+}
+
+/// Apply a `MENU_WINDOWS_READY` event tagged with its host scan sequence `seq` (`ev.b`), dropping
+/// superseded replies so an overlapping stale scan cannot consume `pending_step` or commit early.
+priv fn app_windows_on_ready_seq(mut st: LauncherState, host: HostHandle, seq: i32, now_s: i64) needs { AppServices, std.sys.Clock } {
+    if !windows_accept_ready_seq(mut st.live.windows, seq) { return () }
+    app_windows_on_ready(mut st, host, now_s)
 }
 
 /// Apply a finished `MENU_WINDOWS_READY` pass; honours deferred Cmd+Tab steps and ultra-fast
@@ -352,7 +361,8 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
                 if !host_window_close(host, win.wid, win.pid) {
                     app_set_toast(mut st, "Couldn't close window", now_ns)
                     if async_confirm {
-                        let _ = host_windows_request(host)
+                        let seq = host_windows_request(host)
+                        if seq != 0 { st.live.windows.request_seq = windows_seq_tag(seq) }
                     }
                 } else if async_confirm {
                     // Close is asynchronous and may be declined; wait for the worker's snapshot.
@@ -372,7 +382,8 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
                 if !host_window_minimize(host, win.wid, win.pid) {
                     app_set_toast(mut st, "Couldn't update window", now_ns)
                     if windows_confirms_async(st) {
-                        let _ = host_windows_request(host)
+                        let seq = host_windows_request(host)
+                        if seq != 0 { st.live.windows.request_seq = windows_seq_tag(seq) }
                     }
                 } else {
                     WindowsState.toggle_minimized(mut st.live.windows, win.wid, win.pid)
