@@ -121,6 +121,11 @@ pub const HYPERKEY_PENDING: u64 = 5
 pub const HYPERKEY_READY: u64 = 6
 pub const HYPERKEY_NO_KEYBOARD: u64 = 7
 
+/// Return values for `DesktopHost.input_source_commit`.
+pub const INPUT_SOURCE_IDLE: u64 = 0
+pub const INPUT_SOURCE_ACTIVE: u64 = 1
+pub const INPUT_SOURCE_PENDING: u64 = 2
+
 /// The 16-field (64-byte) live Liquid Glass and shader tuning struct shared by `knobs_mac.m` and `GlassConfig`.
 @repr(C, nopad) @derive(abi.C, Copy)
 pub struct SwitchbladeGlassKnobs {
@@ -368,9 +373,11 @@ pub extern service DesktopHost {
     fn open_keyboard_shortcuts() -> u64 = "switchblade_mac_open_keyboard_shortcuts"
     /// Enabled, selectable macOS keyboard input sources as `<id>\t<name>\n` TSV rows; bytes written.
     fn input_sources_list(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_input_sources_list"
-    /// Switch to `"latin"` or an enabled macOS input source ID for the current summon; 1 when switched.
-    fn input_source_apply(host: u64, pref: [u8]) -> u64 = "switchblade_mac_input_source_apply"
-    /// Restore the pre-summon macOS input source if the applied source is still active; 1 when restored.
+    /// Capture the pre-show macOS input source and arm `"latin"` or an enabled TIS ID before showing; 1 when armed.
+    fn input_source_prepare(host: u64, pref: [u8]) -> u64 = "switchblade_mac_input_source_prepare"
+    /// Apply a prepared macOS input source once the panel is key and its inputContext is active (`INPUT_SOURCE_*`).
+    fn input_source_commit(host: u64) -> u64 = "switchblade_mac_input_source_commit"
+    /// Cancel a pending switch or restore the pre-summon macOS input source if still active; 1 when restored.
     fn input_source_restore(host: u64) -> u64 = "switchblade_mac_input_source_restore"
 
     fn camera_start(host: u64) -> u64 = "switchblade_mac_camera_start"

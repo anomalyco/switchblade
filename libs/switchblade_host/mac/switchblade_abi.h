@@ -268,6 +268,11 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_CMD_TAB_ON            1u
 #define SWITCHBLADE_CMD_TAB_GRAVE         2u
 
+// Return values for switchblade_mac_input_source_commit.
+#define SWITCHBLADE_INPUT_SOURCE_IDLE     0u
+#define SWITCHBLADE_INPUT_SOURCE_ACTIVE   1u
+#define SWITCHBLADE_INPUT_SOURCE_PENDING  2u
+
 // Hyperkey config bits for switchblade_mac_hyperkey_set; bits 2-3 are the quick press (SkQuick).
 #define SWITCHBLADE_HYPERKEY_ON           1u
 #define SWITCHBLADE_HYPERKEY_SHIFT        2u
@@ -472,10 +477,13 @@ uint64_t switchblade_mac_system_is_dark(void);
 uint64_t switchblade_mac_spotlight_cmd_space_active(void);
 uint64_t switchblade_mac_set_spotlight_cmd_space(uint64_t enabled);
 uint64_t switchblade_mac_open_keyboard_shortcuts(void);
-// macOS keyboard input sources: list enabled selectable `<id>\t<name>\n` rows, switch on summon
-// (`"latin"` or a TIS input source ID; `"keep"` is a no-op), and restore on dismissal if unchanged.
+// macOS keyboard input sources: list enabled selectable `<id>\t<name>\n` rows; prepare captures
+// the pre-show source and holds buffered summon-key replay (`"latin"` or a TIS ID; `"keep"` is a
+// no-op); commit applies once the panel is key after inputContext activation and pumps replay
+// (returns SWITCHBLADE_INPUT_SOURCE_*); restore cancels pending or restores if unchanged.
 uint64_t switchblade_mac_input_sources_list(uint64_t host, uint8_t *buf, uint64_t cap);
-uint64_t switchblade_mac_input_source_apply(uint64_t host, const uint8_t *pref, uint64_t pref_len);
+uint64_t switchblade_mac_input_source_prepare(uint64_t host, const uint8_t *pref, uint64_t pref_len);
+uint64_t switchblade_mac_input_source_commit(uint64_t host);
 uint64_t switchblade_mac_input_source_restore(uint64_t host);
 
 // Camera Mirror (external texture slot 1).

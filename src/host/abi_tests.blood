@@ -343,7 +343,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_BT_OP_CONNECT", code: switchblade_host.BT_OP_CONNECT.to_i32() },
             AbiCode { name: "SWITCHBLADE_BT_OP_DISCONNECT", code: switchblade_host.BT_OP_DISCONNECT.to_i32() },
         ]
-        for list in [cmd_tab_abi_codes(), hyperkey_abi_codes(), http_abi_codes(), secret_abi_codes(), glass_abi_codes(), floating_timer_abi_codes()] {
+        for list in [cmd_tab_abi_codes(), input_source_abi_codes(), hyperkey_abi_codes(), http_abi_codes(), secret_abi_codes(), glass_abi_codes(), floating_timer_abi_codes()] {
             for code in list { codes.push(code.clone()) }
         }
         assert std.text.count(abi, "\n#define SWITCHBLADE_") == codes.len()
@@ -360,7 +360,7 @@ test "switchblade_abi.h declares every switchblade_mac symbol the DesktopHost se
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert ops.len() == 199
+        assert ops.len() == 201
         for op in ops { assert abi.contains(" ${op.symbol}(") }
     }
 }
@@ -376,7 +376,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let desktop_m: str = abi_read_host_mac("desktop", true)?
         let c_ops: Vec<AbiSignature> = abi_c_signatures(abi, "switchblade_mac_")
         let blood_ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert blood_ops.len() == 199
+        assert blood_ops.len() == 201
         assert std.text.count(host, "= \"switchblade_mac_") == blood_ops.len()
         assert c_ops.len() == blood_ops.len()
         for i in 0..blood_ops.len() {
@@ -390,7 +390,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_camera_scan_read",
             "switchblade_mac_spotlight_cmd_space_active",
             "switchblade_mac_set_spotlight_cmd_space",
-            "switchblade_mac_open_keyboard_shortcuts", "switchblade_mac_input_sources_list", "switchblade_mac_input_source_apply", "switchblade_mac_input_source_restore",
+            "switchblade_mac_open_keyboard_shortcuts", "switchblade_mac_input_sources_list", "switchblade_mac_input_source_prepare", "switchblade_mac_input_source_commit", "switchblade_mac_input_source_restore",
             "switchblade_mac_set_app_icon",
             "switchblade_mac_app_icon_path",
             "switchblade_mac_ext_read_manifest",
@@ -480,7 +480,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let lin_tools: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_scripts_tools.c")?
         let win_stubs: str = std.sys.Fs.read_text("libs/switchblade_host/win/stubs_win.c")?
         assert lin_tools.contains(" switchblade_mac_screen_capture(") && lin_tools.contains(" switchblade_mac_screen_capture_read(")
-        assert win_stubs.contains(" switchblade_mac_screen_capture(") && win_stubs.contains(" switchblade_mac_screen_capture_read(") && win_stubs.contains(" switchblade_mac_input_sources_list(") && win_stubs.contains(" switchblade_mac_input_source_apply(") && win_stubs.contains(" switchblade_mac_input_source_restore(")
+        assert win_stubs.contains(" switchblade_mac_screen_capture(") && win_stubs.contains(" switchblade_mac_screen_capture_read(") && win_stubs.contains(" switchblade_mac_input_sources_list(") && win_stubs.contains(" switchblade_mac_input_source_prepare(") && win_stubs.contains(" switchblade_mac_input_source_commit(") && win_stubs.contains(" switchblade_mac_input_source_restore(")
         let win_audio: str = std.sys.Fs.read_text("libs/switchblade_host/win/audio_media_win.c")?
         assert lin_tools.contains(" switchblade_mac_audio_read_passive(") && win_audio.contains(" switchblade_mac_audio_read_passive(")
         for ui_sym in [

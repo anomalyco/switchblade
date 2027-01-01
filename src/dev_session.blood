@@ -296,6 +296,7 @@ priv fn app_dev_session_restore(
         app_show_panel(mut st, host)
     } else {
         FocusRetry.reset(mut st.panel.focus_retry)
+        app_input_source_on_hide(mut st, host)
         host_set_visible(host, false)
     }
     if snap.knobs_open != st.panel.knobs_open {

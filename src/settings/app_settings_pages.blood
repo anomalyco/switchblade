@@ -65,6 +65,7 @@ priv fn app_return_to_settings(mut st: LauncherState, mut vs: LauncherViewState,
         let grows = settings_group_rows(group, st.platform)
         let gsel: u64 = for i: u64 in 0..grows.len() { if grows[i] == row { break i } } else { 0 }
         app_open_settings_group_on_tab(mut st, group, gsel)
+        if group is SettingsGroup.More { app_refresh_input_sources_if_needed(mut st, host) }
         return ()
     }
     let target = if row is SettingRow.OpenCodeCliHint { SettingRow.OpenCodeUrl } else { row }
@@ -98,6 +99,7 @@ priv fn app_settings_leave(mut st: LauncherState) needs { Store, KeyStore, crypt
     app_settings_flush_clip_limits(mut st)
     app_reset_settings_page(mut st)
     st.panel.settings.return_row = .None
+    st.panel.input_sources_loaded = false
 }
 
 /// Open the ignored-apps editor with the current list.

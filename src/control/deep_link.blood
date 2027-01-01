@@ -708,6 +708,7 @@ pub fn app_dispatch_deep_link(
             if mode is ViewMode.Settings {
                 if settings_group is .Some(grp) {
                     app_open_settings_group_on_tab(mut st, grp, 0)
+                    if grp is SettingsGroup.More { app_refresh_input_sources_if_needed(mut st, host) }
                 } else if settings_tab is .Some(sec) {
                     st.panel.settings.tab = settings_effective_tab(sec, st.platform)
                     st.selected = 0

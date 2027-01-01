@@ -261,9 +261,14 @@ priv fn host_input_sources_list(host: HostHandle) -> str needs { Input } {
     Input.input_sources_list(host)
 }
 
-/// Switch to the preferred macOS keyboard input source for the current summon; true when switched.
-priv fn host_input_source_apply(host: HostHandle, pref: str) -> bool needs { Input } {
-    Input.input_source_apply(host, pref)
+/// Capture the pre-show macOS input source and arm `pref` before showing the panel; true when armed.
+priv fn host_input_source_prepare(host: HostHandle, pref: str) -> bool needs { Input } {
+    Input.input_source_prepare(host, pref)
+}
+
+/// Apply a prepared macOS input source once the panel is key and its inputContext is active.
+priv fn host_input_source_commit(host: HostHandle) -> InputSourceCommit needs { Input } {
+    Input.input_source_commit(host)
 }
 
 /// Restore the pre-summon macOS keyboard input source if the applied source is still active.

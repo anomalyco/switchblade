@@ -207,7 +207,12 @@ void switchblade_summon_keys_on_visible(bool visible);
 void switchblade_summon_keys_on_trust(bool trusted);
 void switchblade_summon_keys_on_console(bool on_console);
 void switchblade_summon_keys_shutdown(void);
-// Preferred keyboard layout on summon (input_source_mac.m): restore prior source if unchanged.
+void switchblade_summon_keys_pump(void);
+// Preferred keyboard layout on summon (input_source_mac.m): main-thread replay coordination and restore.
+bool switchblade_input_source_ready_for_replay(NSWindow *win);
+void switchblade_input_source_on_key(void);
+void switchblade_input_source_translate_replay(NSEvent *raw, NSString *__autoreleasing *chars, NSString *__autoreleasing *ign);
+void switchblade_input_source_finish_replay(void);
 void switchblade_input_source_restore(void);
 // HID worker: request the tap separately from consuming F18. No waiting under the core lock.
 void switchblade_summon_keys_request_hyper(bool on);
