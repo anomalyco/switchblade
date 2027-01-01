@@ -41,6 +41,7 @@ priv layer AiHudNotifySpy: Notify needs { AiHudLog } {
     fn announce(host: HostHandle, msg: str) { let _ = host; let _ = msg }
     fn set_menu_bar_title(host: HostHandle, title: str) { let _ = host; let _ = title }
     fn set_menu_bar_meeting(host: HostHandle, line: str) { let _ = host; let _ = line }
+    fn set_floating_timer(host: HostHandle, snap: FloatingTimerSnapshot) { let _ = host; let _ = snap }
 }
 
 priv fn aih_live_launcher(visible: bool) -> LauncherState {

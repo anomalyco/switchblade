@@ -61,6 +61,7 @@ priv layer Notify.CopySim: Notify needs { NotifySimControl } {
     fn announce(host: HostHandle, msg: str) { let _ = host; NotifySimControl.record_announce(msg) }
     fn set_menu_bar_title(host: HostHandle, title: str) { let _ = host; let _ = title }
     fn set_menu_bar_meeting(host: HostHandle, line: str) { let _ = host; let _ = line }
+    fn set_floating_timer(host: HostHandle, snap: FloatingTimerSnapshot) { let _ = host; let _ = snap }
 }
 
 priv fn cst_live(mode: ViewMode) -> LauncherState {

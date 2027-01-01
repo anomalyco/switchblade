@@ -260,6 +260,10 @@ pub struct LiveWidgetsState {
     pub media_attempt_s: i64 = 0
     pub menu_bar_title: str = ""
     pub menu_bar_meeting: str = ""
+    /// Session-only id of the single timer pinned to the macOS floating pill (0 when none).
+    pub floating_timer_id: u32 = 0
+    /// Last snapshot pushed to the native floating timer pill, skipping redundant updates.
+    pub floating_timer_sent: FloatingTimerSnapshot = FloatingTimerSnapshot {}
     pub pending_join_next: bool = false
     pub creating_event: bool = false
     pub creating_event_title: str = ""

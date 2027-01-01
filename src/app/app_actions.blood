@@ -562,7 +562,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
         }
         ViewMode.Weather => build_weather_actions(st.weather)
         ViewMode.Dictionary => build_dict_actions_for(st.dict, st.platform)
-        ViewMode.Timers => build_timers_view_actions(st.live.timers)
+        ViewMode.Timers => build_timers_view_actions_for(st.live.timers, st.platform, st.live.floating_timer_id)
         ViewMode.Gif => build_gif_actions(st)
         ViewMode.Tabs => build_tabs_view_actions(st.live.tabs)
         ViewMode.Storage => storage_actions(st)
