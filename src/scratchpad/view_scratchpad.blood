@@ -1,11 +1,136 @@
 /// Full-panel Scratchpad editor view and `ctl inspect` UI snapshot emission.
 namespace switchblade
 
+priv const SP_LINK_UNDERLINE_ALPHA: f32 = 0.36
+priv const SP_STRIKE_ALPHA: f32 = 0.72
+
+/// Emit inline code chip fills beneath the selection highlight on a selected row.
+priv fn sp_emit_row_chips(
+    mut vs: LauncherViewState,
+    line: TrLine,
+    text: str,
+    spans: Vec<SpSpan>,
+    x0: f32,
+    y: f32,
+    clip: ui.Rect,
+) needs { TextMeasure } {
+    if !sp_row_has_chip(line, spans) { return () }
+    let pill_y = y + (TR_LINE_H - SP_CHIP_H) * 0.5
+    let fill = view_glass_themed(vs.th, GlassTone.ChipActive)
+    let i = sp_first_span(spans, line.start)
+    let cur = line.start
+    let adv: f32 = 0.0
+    while i < spans.len() && cur < line.end {
+        let sp = spans[i]
+        if sp.start >= line.end { break }
+        if sp.start > cur {
+            adv += view_text_w(text[cur..sp.start], TYPE_HEADLINE, 0)
+            cur = sp.start
+        }
+        let b = std.num.min(sp.end, line.end)
+        if b > cur {
+            let seg_w = view_text_w(text[cur..b], sp.style.size, sp.style.weight.to_u64())
+            if sp.style.chip && seg_w > 0.0 {
+                view_fill(mut vs, ui.Rect { x: x0 + adv - 1.0, y: pill_y, w: seg_w + 2.0, h: SP_CHIP_H }, clip, 4.0, fill)
+            }
+            adv += seg_w
+            cur = b
+        }
+        i += 1
+    }
+}
+
+/// Emit one styled slice of a Scratchpad row and return its measured advance width.
+priv fn sp_emit_seg(
+    mut vs: LauncherViewState,
+    seg: str,
+    style: SpStyle,
+    x: f32,
+    y: f32,
+    row_right: f32,
+    is_last: bool,
+    draw_chip: bool,
+    clip: ui.Rect,
+) -> f32 needs { TextMeasure } {
+    let seg_w = view_text_w(seg, style.size, style.weight.to_u64())
+    if draw_chip && style.chip && seg_w > 0.0 {
+        let pill_y = y + (TR_LINE_H - SP_CHIP_H) * 0.5
+        view_fill(mut vs, ui.Rect { x: x - 1.0, y: pill_y, w: seg_w + 2.0, h: SP_CHIP_H }, clip, 4.0, view_glass_themed(vs.th, GlassTone.ChipActive))
+    }
+    let draw_y = if style.weight == ui.FACE_MONO { y + 0.5 } else { y }
+    // Pad run width slightly so italic overhang and 1/16 pt rounding never trigger ellipsis
+    // truncation or `ui.audit_frame` TextOverflow on short marker runs; `clip` bounds the pane.
+    let min_w = std.num.max(seg_w + 4.0, 1.0)
+    let run_w = if is_last { std.num.max(row_right - x, min_w) } else { min_w }
+    view_text(
+        mut vs,
+        ui.Rect { x, y: draw_y, w: run_w, h: TR_LINE_H },
+        clip,
+        seg,
+        size: style.size,
+        weight: style.weight,
+        ink: style.ink,
+        state: style.state,
+    )
+    if seg_w > 0.0 {
+        if style.underline {
+            let uy = snap_half_pt(y + (TR_LINE_H + style.size) * 0.5 + 0.5)
+            view_fill(mut vs, ui.Rect { x, y: uy, w: seg_w, h: RULE_W }, clip, 0.0, vs.th.ink_color(style.ink, State.Rest, SP_LINK_UNDERLINE_ALPHA))
+        }
+        if style.strike {
+            let sy = snap_half_pt(y + TR_LINE_H * 0.5 + 0.5)
+            view_fill(mut vs, ui.Rect { x, y: sy, w: seg_w, h: 1.0 }, clip, 0.0, vs.th.ink_color(style.ink, style.state, SP_STRIKE_ALPHA))
+        }
+    }
+    seg_w
+}
+
+/// Emit all styled spans covering `line`, accumulating `adv` from `0.0` to match `sp_width_to`.
+priv fn sp_emit_row_text(
+    mut vs: LauncherViewState,
+    line: TrLine,
+    text: str,
+    spans: Vec<SpSpan>,
+    x0: f32,
+    y: f32,
+    row_w: f32,
+    clip: ui.Rect,
+    draw_chips: bool,
+) -> f32 needs { TextMeasure } {
+    let row_right = x0 + row_w
+    let fallback = sp_style_body()
+    let i = sp_first_span(spans, line.start)
+    let cur = line.start
+    let adv: f32 = 0.0
+    while i < spans.len() && cur < line.end {
+        let sp = spans[i]
+        if sp.start >= line.end { break }
+        if sp.start > cur {
+            let sw = sp_emit_seg(mut vs, text[cur..sp.start], fallback, x0 + adv, y, row_right, false, draw_chips, clip)
+            adv += sw
+            cur = sp.start
+        }
+        let b = std.num.min(sp.end, line.end)
+        if b > cur {
+            let sw = sp_emit_seg(mut vs, text[cur..b], sp.style, x0 + adv, y, row_right, b == line.end, draw_chips, clip)
+            adv += sw
+            cur = b
+        }
+        i += 1
+    }
+    if cur < line.end {
+        let sw = sp_emit_seg(mut vs, text[cur..line.end], fallback, x0 + adv, y, row_right, true, draw_chips, clip)
+        adv += sw
+    }
+    adv
+}
+
 /// Draw whole soft-wrapped rows inside `sp_text_rect()` so the first and last editable lines stay
 /// crisp and match pointer hit-testing.
 priv fn sp_emit_rows(
     mut vs: LauncherViewState,
     p: TrPane,
+    md: SpMd,
     text: str,
     cursor: u64,
     anchor: u64,
@@ -21,20 +146,37 @@ priv fn sp_emit_rows(
     let (lo, hi) = ti_sel_range(text, cursor, anchor)
     for i: u64 in first..last {
         let line = p.lines[i]
+        let kind = if i < md.rows.len() { md.rows[i] } else { SpRowKind.Plain }
         let y = r.y + (i - first).to_f32() * TR_LINE_H
-        let row = ui.Rect { x: r.x, y, w: r.w, h: TR_LINE_H }
-        if hi > lo && hi > line.start && lo <= line.end {
-            let a = line.width_to(text, lo)
-            let b = line.width_to(text, hi) + (if hi > line.end { 4.0 } else { 0.0 })
+        if kind is SpRowKind.Code {
+            view_fill(mut vs, ui.Rect { x: r.x - 1.0, y, w: r.w + 2.0, h: TR_LINE_H }, pane_clip, 0.0, view_glass_themed(vs.th, GlassTone.Card))
+        }
+        let has_sel = hi > lo && hi > line.start && lo <= line.end
+        if has_sel && line.end > line.start {
+            sp_emit_row_chips(mut vs, line, text, md.spans, r.x, y, pane_clip)
+        }
+        if has_sel {
+            let a = sp_width_to(line, text, md.spans, lo)
+            let b = sp_width_to(line, text, md.spans, hi) + (if hi > line.end { 4.0 } else { 0.0 })
             if b > a {
                 view_fill(mut vs, ui.Rect { x: r.x + a - 1.0, y, w: b - a + 2.0, h: TR_LINE_H }, pane_clip, 3.0, view_glass_themed(vs.th, GlassTone.TextSelection))
             }
         }
-        if line.end > line.start {
-            view_text(mut vs, row, pane_clip, text[line.start..line.end].clone(), size: TYPE_HEADLINE, ink: Ink.Title, state: State.Selected)
+        let text_w = if line.end > line.start {
+            sp_emit_row_text(mut vs, line, text, md.spans, r.x, y, r.w, pane_clip, !has_sel)
+        } else {
+            0.0
+        }
+        if kind is SpRowKind.Rule {
+            let rx = r.x + text_w + SP_RULE_GAP
+            let rw = r.right() - rx
+            if rw > 0.0 {
+                let ry = snap_half_pt(y + TR_LINE_H * 0.5)
+                view_fill(mut vs, ui.Rect { x: rx, y: ry, w: rw, h: RULE_W }, pane_clip, 0.0, vs.th.border(Border.Subtle, State.Rest))
+            }
         }
         if caret is .Some(idx) && idx == i {
-            let x = snap_half_pt(r.x + line.width_to(text, cursor))
+            let x = snap_half_pt(r.x + sp_width_to(line, text, md.spans, cursor))
             view_fill(mut vs, ui.Rect { x: x - 1.0, y: y + 1.0, w: 1.5, h: TR_LINE_H - 2.0 }, pane_clip, 0.75, view_glass_themed(vs.th, GlassTone.Caret))
         }
     }
@@ -78,19 +220,19 @@ priv fn render_scratchpad_view(
     let r = sp_text_rect()
     let counts = if sp.marked.len() > 0 {
         let (preview, end, _) = ti_replace_sel(query, cursor, anchor, sp.marked)
-        let pane = sp_layout(preview)
+        let (pane, md) = sp_layout(preview)
         pane.scroll = std.num.min(sp.pane.scroll, sp_max_scroll(pane))
         let caret: Option<u64> = if actions_open { .None } else { .Some(pane.row(end, false)) }
-        sp_emit_rows(mut vs, pane, preview, end, end - sp.marked.len(), caret, full_clip)
+        sp_emit_rows(mut vs, pane, md, preview, end, end - sp.marked.len(), caret, full_clip)
         sp.pane.counts.clone()
     } else if sp_pane_matches(sp.pane, query) {
         let caret: Option<u64> = if actions_open { .None } else { .Some(sp.pane.row(cursor, sp.upstream)) }
-        sp_emit_rows(mut vs, sp.pane, query, cursor, anchor, caret, full_clip)
+        sp_emit_rows(mut vs, sp.pane, sp.md, query, cursor, anchor, caret, full_clip)
         sp.pane.counts.clone()
     } else {
-        let pane = sp_layout(query)
+        let (pane, md) = sp_layout(query)
         let caret: Option<u64> = if actions_open { .None } else { .Some(pane.row(cursor, sp.upstream)) }
-        sp_emit_rows(mut vs, pane, query, cursor, anchor, caret, full_clip)
+        sp_emit_rows(mut vs, pane, md, query, cursor, anchor, caret, full_clip)
         pane.counts.clone()
     }
 
