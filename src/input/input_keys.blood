@@ -291,7 +291,9 @@ priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, h
             return false
         }
         if m.shift && plugin_claims_global_chord(st, key, m) { return false }
+        let opening_clip = target is ViewMode.Clipboard && !(st.mode is ViewMode.Clipboard)
         app_toggle_mode(mut st, mut vs, host, target)
+        if opening_clip && st.mode is ViewMode.Clipboard { app_record_global_launch(mut st, "cmd:clipboard") }
     } else if m.shift && key == 'p' {
         if plugin_claims_global_chord(st, key, m) { return false }
         if st.rt.dev_mode || st.rt.pin_dev {
