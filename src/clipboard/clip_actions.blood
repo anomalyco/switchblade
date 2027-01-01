@@ -34,7 +34,7 @@ priv fn build_clipboard_actions(entry: ClipEntry) -> Vec<RowAction> {
         }
     }
     act_mark_group(mut out, g_ctx)
-    out.push(act_with_divider(act_make(RowActionKind.PinClip, pin_lbl, pin_sym, "⌘P")))
+    out.push(act_with_divider(act_make_idx(RowActionKind.PinClip, pin_lbl, pin_sym, "⌘P", entry.id.raw.to_u64())))
     out.push(act_with_divider(act_make(RowActionKind.DeleteClip, "Delete Entry", "trash", "⌘⌫")))
     out.push(act_make(RowActionKind.ClearClips, "Clear Unpinned", "xmark.bin", clip_clear_unpinned_shortcut(Platform.MacOS)))
     out

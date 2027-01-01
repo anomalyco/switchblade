@@ -207,3 +207,65 @@ test "Windows Quit forwards selected wid and scopes toast for shared Application
         assert st.overlay.toast == "Window is still open"
     } }
 }
+
+test "pinning the held switcher to search keeps the typed selection when the scan finishes (#2061)" {
+    let host = HostHandle { raw: 0 }
+    let snap = "WINS_V1\nWIN\t41\t401\tcom.example.alpha\tAlpha\t\tAlpha\t5\t0\nWIN\t42\t402\tcom.example.beta\tBeta\t\tBeta\t1\t1\n"
+    for platform in [Platform.MacOS, Platform.Windows] {
+        let pin_mods = if platform.is_macos() { KeyMods { cmd: true } } else { KeyMods { alt: true } }
+        for scan_first in [true, false] {
+            provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = platform
+                st.overrides.cmd_tab_switcher = true
+                WindowsSimControl.set_windows_tsv(snap)
+                app_cmd_tab_step(mut st, mut vs, host, 1, false, 100)
+                if scan_first { app_windows_on_ready(mut st, host, 1000) }
+                app_windows_handle_key(mut st, mut vs, host, 'f', pin_mods, false, 110)
+                assert !st.live.windows.cmd_tab_hold && st.live.windows.pending_step is .None
+                app_cmd_tab_commit(mut st, host)
+                assert st.visible && !st.live.windows.commit_on_ready
+                app_handle_text(mut st, mut vs, host, 'a', 120)
+                assert st.query == "a" && st.live.windows.filtered.len() == 2 && st.selected == 0
+                if !scan_first {
+                    app_windows_on_ready(mut st, host, 1000)
+                    assert st.selected == 0 && st.live.windows.selected == 0
+                }
+                app_windows_handle_key(mut st, mut vs, host, KEY_RETURN, KeyMods {}, false, 130)
+                assert WindowsSimControl.ops() == ["focus:41:401"]
+            } }
+        }
+        // Cold cache: typing before the first snapshot arrives also keeps row 0 selected.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            WindowsSimControl.set_windows_tsv("")
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 200)
+            app_windows_handle_key(mut st, mut vs, host, 'f', pin_mods, false, 210)
+            app_cmd_tab_commit(mut st, host)
+            app_handle_text(mut st, mut vs, host, 'a', 220)
+            WindowsSimControl.set_windows_tsv(snap)
+            app_windows_on_ready(mut st, host, 1001)
+            assert st.selected == 0 && st.live.windows.selected == 0
+            app_windows_handle_key(mut st, mut vs, host, KEY_RETURN, KeyMods {}, false, 230)
+            assert WindowsSimControl.ops() == ["focus:41:401"]
+        } }
+        // Query refresh without the pin shortcut also drops any deferred step.
+        provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.overrides.cmd_tab_switcher = true
+            WindowsSimControl.set_windows_tsv(snap)
+            app_cmd_tab_step(mut st, mut vs, host, 1, false, 300)
+            assert st.live.windows.pending_step == .Some(1)
+            app_handle_text(mut st, mut vs, host, 'a', 310)
+            assert st.live.windows.pending_step is .None
+            app_windows_on_ready(mut st, host, 1002)
+            assert st.selected == 0 && st.live.windows.selected == 0
+        } }
+    }
+}

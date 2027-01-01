@@ -35,7 +35,7 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                     app_activate_selected_clip(mut st, host, now_ns)
                 }
             } else if mods.cmd && key == 'p' {
-                app_toggle_clip_pin(mut st, mut vs, host, now_ns)
+                if !is_repeat { app_toggle_clip_pin(mut st, mut vs, host, now_ns) }
             } else if mods.cmd && key == 'y' {
                 app_exec_clip_action(mut st, host, RowActionKind.QuickLook, now_ns)
             } else if mods.cmd && mods.shift && key == 'm' {
