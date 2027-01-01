@@ -652,7 +652,7 @@ priv fn app_set_clip_encrypt(mut st: LauncherState, want: bool) -> Result<bool, 
     }
 }
 
-/// Queue OCR for clipboard images whose scan was skipped while encryption was on.
+/// Queue OCR for pending clipboard images in live, unencrypted sessions (after import or disabling encryption).
 priv fn app_clip_queue_pending_ocr(st: LauncherState, host: HostHandle) needs { Lookup } {
     if !st.is_live() || clip_encrypt_active(st) { return () }
     for p in ClipboardHistory.pending_ocr_paths(st.clipboard) {

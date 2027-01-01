@@ -174,6 +174,7 @@ uint64_t      gui2_linux_gpu_field_offsets(Gui2LinuxGpu *g, const uint8_t *utf8,
 uint64_t      gui2_linux_gpu_render(
     Gui2LinuxGpu *g,
     const QuadInst *quads, uint32_t quad_count,
+    const TriInst *tris, uint64_t tri_count,
     const IconRun *icons, uint32_t icon_count,
     const TextRun *runs, uint32_t run_count,
     const uint8_t *text_bytes, uint64_t text_len,

@@ -40,6 +40,27 @@ priv fn row_from_entry_rc(e: FileEntry, id: EntryId, move uk: str, pinned: bool,
     }
 }
 
+/// Build an Entry row directly from an index slot without materializing an intermediate `FileEntry`.
+/// `uk` must be the slot's `"file:<path>"` usage key.
+priv fn row_from_slot_rc(idx: SearchIndex, id: EntryId, move uk: str, pinned: bool, rc: RankReceipt) -> DisplayRow {
+    let i = id.raw.to_u64()
+    let s = idx.entries[i]
+    let copy_text = uk[5..uk.len()].clone()
+    DisplayRow {
+        kind: DisplayRowKind.Entry,
+        title: idx_name(idx, i).to_owned(),
+        subtitle: idx_dir_display(idx, i).to_owned(),
+        kind_label: idx_kind_label(s.kind, idx_ext(idx, i)),
+        copy_text,
+        uri_key: uk,
+        hl_mask64: rc.hl_mask64,
+        rank_key: rc.rank_key,
+        receipt: rc.clone(),
+        is_pinned: pinned,
+        entry_id: id,
+    }
+}
+
 priv fn row_from_cmd_rc(cmds: Vec<SystemCmd>, id: CmdId, pinned: bool, rc: RankReceipt) -> DisplayRow {
     let c = cmd_at(cmds, id)
     DisplayRow {

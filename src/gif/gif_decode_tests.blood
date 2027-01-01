@@ -170,6 +170,23 @@ priv fn gif_make_single_frame(with_loop: bool) -> Vec<u8> {
 // Decoder tests
 // ---------------------------------------------------------------------------------------------
 
+@budget(max_heap_allocs: 0)
+priv fn gif_test_emit_pixel_no_alloc(ct: [u8], mut canvas: Vec<u8>, t: GifFrameTarget, mut cur: GifPixelCursor) {
+    for i in 0..cur.total {
+        gif_emit_pixel(ct, mut canvas, t, mut cur, (i % 4).to_u8())
+    }
+    let _ = gif_interlace_step(0) + gif_interlace_start(1)
+}
+
+test "gif_emit_pixel and interlace helpers stay zero-alloc when inlined" {
+    let pal = gif_test_palette4()
+    let canvas: Vec<u8> = Vec.filled(1 * 10 * 4, 0)
+    let t = GifFrameTarget { cw: 1, ch: 10, left: 0, top: 0, iw: 1, ih: 10, interlaced: true, ct_len: 4, has_trans: false, trans_idx: 0 }
+    let cur = GifPixelCursor { total: 10 }
+    gif_test_emit_pixel_no_alloc(pal.view_of(), mut canvas, t, mut cur)
+    assert cur.written == 10 && canvas[0] == 255 && canvas[8 * 4 + 1] == 255
+}
+
 test "gif_probe_dims reads GIF87a/GIF89a 10-byte headers and rejects invalid or zero dims" {
     let g87: Vec<u8> = ['G', 'I', 'F', '8', '7', 'a', 0x40, 0x01, 0xf0, 0x00]
     let g89: Vec<u8> = ['G', 'I', 'F', '8', '9', 'a', 0xe0, 0x01, 0x0e, 0x01]
@@ -254,7 +271,7 @@ test "multi-frame GCT/LCT, transparency, sub-rect clipping, and disposal 0/1/2/3
     assert GifDecoder.next_frame(mut d, mut scratch) == .Ok(GifStepOutcome.Frame { index: 2, delay_ms: 80 })
     assert gif_px(d, 1, 0) == (0, 0, 0, 0) // frame 1 cleared by disposal 2
     assert gif_px(d, 0, 0) == (0, 0, 255, 255)
-    assert d.prev.len() == d.canvas.len() // allocated lazily for disposal 3
+    assert d.prev.len() == 4 // allocated lazily to clipped 1x1x4 for disposal 3
 
     assert GifDecoder.next_frame(mut d, mut scratch) == .Ok(GifStepOutcome.Frame { index: 3, delay_ms: 100 })
     assert gif_px(d, 0, 0) == (255, 0, 0, 255) // restored to red by disposal 3!
@@ -695,6 +712,7 @@ test "GIF playback lifecycle: slots 241..=256, Reduce Motion, zero idle wakeups,
                 let si = gif_anim_find(st.live.gif.anim, "$lib/still.gif") ?? 99
                 assert st.live.gif.anim.entries[ai].decoder.frame_index == 1
                 assert st.live.gif.anim.entries[si].decoder.done && st.live.gif.anim.entries[si].next_due_ns == 0
+                assert st.live.gif.anim.entries[si].decoder.data.len() == 0 && st.live.gif.anim.entries[si].decoder.canvas.len() == 0
 
                 // Hidden panel schedules 0 wakeups; app_hide releases every slot and clears all buffers.
                 st.visible = false

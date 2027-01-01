@@ -523,10 +523,10 @@ test "the Widgets row opens the Widgets view and Esc or the back chevron returns
 }
 
 test "--settings-tab and --settings-page parse, and each proof sub-view is made-up demo content that audits clean" {
-    let opts = parse_cli(["switchblade", "--demo", "--headless-mode", "settings", "--settings-tab", "clipboard", "--settings-page", "ignored-apps"])
+    let opts = parse_cli(["--demo", "--headless-mode", "settings", "--settings-tab", "clipboard", "--settings-page", "ignored-apps"])
     assert opts.problem is .None && opts.initial_mode is ViewMode.Settings
     assert opts.proof_settings_tab == "clipboard" && opts.proof_settings_page == "ignored-apps"
-    assert parse_cli(["switchblade", "--settings-tab"]).problem is .Some(CliProblem.MissingValue { .. })
+    assert parse_cli(["--settings-tab"]).problem is .Some(CliProblem.MissingValue { .. })
     assert proof_settings_page("nope") is SettingsPage.None && proof_card("ignored-apps") is PanelCard.None
     assert proof_settings_page("opencode-password") is SettingsPage.OpenCodePassword { has_existing: true, .. }
     let vs = LauncherViewState.new()

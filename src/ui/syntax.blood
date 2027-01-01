@@ -148,7 +148,7 @@ priv fn syntax_from_fence_lang(fence_lang: str) -> SyntaxDialect {
 
 /// Detect whether a code clip is JSON, SQL, Shell, or generic programming code.
 priv fn syntax_detect_dialect(text: str) -> SyntaxDialect {
-    let t: str = std.text.trim(text)
+    let t = std.text.trim_view(text)
     if t.len() == 0 { return SyntaxDialect.Generic }
     let b0: u8 = t.byte(0)
     if (b0 == '{' || b0 == '[') && std.text.contains(t, "\"") && std.text.contains(t, ":")
@@ -158,10 +158,12 @@ priv fn syntax_detect_dialect(text: str) -> SyntaxDialect {
     if std.text.starts_with(t, "#!/") { return SyntaxDialect.Shell }
     let i: u64 = 0
     while i < t.len() && !std.text.is_ascii_space(t.byte(i)) { i = i + 1 }
-    let fw: str = t[0..i]
-    let fwl: str = std.text.lower(fw)
-    if fwl == "select" || fwl == "insert" || fwl == "update" || fwl == "delete"
-        || fwl == "create" || fwl == "alter" || fwl == "drop" || fwl == "explain" { return SyntaxDialect.Sql }
+    let fw = t[0..i]
+    if fw.len() >= 4 && fw.len() <= 7 {
+        let fwl: str = std.text.lower(fw)
+        if fwl == "select" || fwl == "insert" || fwl == "update" || fwl == "delete"
+            || fwl == "create" || fwl == "alter" || fwl == "drop" || fwl == "explain" { return SyntaxDialect.Sql }
+    }
     if syn_is_shell_cmd(fw) { return SyntaxDialect.Shell }
     SyntaxDialect.Generic
 }

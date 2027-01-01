@@ -648,8 +648,8 @@ test "keycap labels strip trailing plus, translate Windows keys, and order Windo
     assert view_key_label(true, "⎋") == "Esc"
     assert view_key_label(false, "⎋") == "⎋"
     assert view_key_label(false, "⌘") == "⌘"
-    assert footer_actions_hint_for(Platform.Windows).keys[0] == "Ctrl"
-    assert footer_actions_hint_for(Platform.MacOS).keys[0] == "⌘"
+    assert footer_actions_hint_for(Platform.Windows).preset == FooterKeyPreset.CtrlK
+    assert footer_actions_hint_for(Platform.MacOS).preset == FooterKeyPreset.CmdK
     if std.os.windows() {
         assert view_key_label(true, "⇥") == "Tab"
         assert view_key_label(true, "↵") == "Enter"

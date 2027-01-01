@@ -106,7 +106,7 @@ priv fn app_windows_on_ready(mut st: LauncherState, host: HostHandle, now_s: i64
         st.live.windows.selected = 0
         st.live.windows.pending_step = 0
     } else if st.live.windows.pending_step != 0 {
-        st.live.windows.selected = windows_step_index(0, cnt, st.live.windows.pending_step)
+        st.live.windows.selected = windows_initial_step_index(st.live.windows.items, st.live.windows.filtered, st.live.windows.pending_step)
         st.live.windows.pending_step = 0
     } else if prev_sel_wid != 0 {
         // Keep the user's highlighted window selected across background refresh if still present.
@@ -191,7 +191,7 @@ priv fn app_cmd_tab_step(mut st: LauncherState, mut vs: LauncherViewState, host:
         }
         let cnt = st.live.windows.filtered.len()
         if cnt > 0 {
-            st.live.windows.selected = windows_step_index(0, cnt, delta)
+            st.live.windows.selected = windows_initial_step_index(st.live.windows.items, st.live.windows.filtered, delta)
             st.selected = st.live.windows.selected
             st.scroll_y = windows_list_viewport(cnt).reveal(0.0, st.selected)
         }
@@ -338,11 +338,12 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
                 }
             }
             RowActionKind.WinQuitApp => {
-                if !host_window_quit_app(host, win.pid) {
+                if !host_window_quit_app(host, win.wid, win.pid) {
                     app_set_toast(mut st, "Couldn't quit ${win.app}", now_ns)
                 } else if windows_confirms_async(st) {
                     // Quit is asynchronous and may be declined; wait for the worker's snapshot.
-                    st.live.windows.pending_action = PendingWindowAction.Quit { pid: win.pid, app: win.app.clone() }
+                    let frame_wid = if st.platform.is_windows() && windows_is_shared_app_frame(win.app_path) { win.wid } else { 0 }
+                    st.live.windows.pending_action = PendingWindowAction.Quit { pid: win.pid, app: win.app.clone(), frame_wid }
                     app_set_toast(mut st, "Quitting ${win.app}…", now_ns)
                 } else {
                     WindowsState.remove_app(mut st.live.windows, win.pid)
@@ -359,7 +360,7 @@ priv fn app_exec_window_action(mut st: LauncherState, host: HostHandle, act: Row
     }
 }
 
-priv fn app_windows_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: KeyMods, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+priv fn app_windows_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: KeyMods, is_repeat: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     let win_hold = st.platform.is_windows() && st.live.windows.cmd_tab_hold
     let only_alt = mods.alt && !mods.cmd && !mods.ctrl && !mods.shift
     let pin_mod = if st.platform.is_windows() { mods.alt && !mods.cmd && !mods.ctrl } else { mods.cmd }
@@ -370,17 +371,17 @@ priv fn app_windows_handle_key(mut st: LauncherState, mut vs: LauncherViewState,
     } else if mods.only_cmd() && key == 'r' {
         app_exec_window_action(mut st, host, RowActionKind.WinRefresh, now_ns)
     } else if (mods.only_cmd() || (win_hold && only_alt)) && key == 'w' {
-        app_exec_window_action(mut st, host, RowActionKind.WinClose, now_ns)
+        if !is_repeat { app_exec_window_action(mut st, host, RowActionKind.WinClose, now_ns) }
     } else if mods.only_cmd() && key == 'm' {
-        app_exec_window_action(mut st, host, RowActionKind.WinMinimize, now_ns)
+        if !is_repeat { app_exec_window_action(mut st, host, RowActionKind.WinMinimize, now_ns) }
     } else if mods.only_cmd() && key == 's' && st.platform.is_macos() && !st.live.windows.cmd_tab_hold {
         app_exec_window_layout_action(mut st, host, RowActionKind.WinLayoutSave, 0, now_ns)
     } else if mods.only_cmd() && key == 'j' && st.platform.is_macos() && !st.live.windows.cmd_tab_hold {
         app_exec_window_action(mut st, host, RowActionKind.WinPairCurrent, now_ns)
     } else if mods.only_cmd() && key == 'q' {
-        app_exec_window_action(mut st, host, RowActionKind.WinQuitApp, now_ns)
+        if !is_repeat { app_exec_window_action(mut st, host, RowActionKind.WinQuitApp, now_ns) }
     } else if key == KEY_RETURN {
-        app_exec_window_action(mut st, host, RowActionKind.WinFocus, now_ns)
+        if !is_repeat { app_exec_window_action(mut st, host, RowActionKind.WinFocus, now_ns) }
     } else {
         // Strip the held switcher modifier on Up/Down so arrows step one row instead of jumping to
         // Top/Bottom (macOS Cmd) or PageUp/PageDown (Windows Alt).
