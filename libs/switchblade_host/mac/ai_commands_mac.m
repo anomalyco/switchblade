@@ -95,6 +95,9 @@ static void ai_toast_show_on_main(NSString *text, uint64_t ttl_ms) {
     }
     ai_toast_ensure();
     BOOL spinning = (ttl_ms == 0);
+    // Set alignment before sizeToFit: centered NSTextField cells measure 4 pt wider than
+    // left-aligned ones, so flipping after sizing truncates the confirmation after a spinner.
+    g_ai_toast_label.alignment = spinning ? NSTextAlignmentLeft : NSTextAlignmentCenter;
     g_ai_toast_label.stringValue = text;
     [g_ai_toast_label sizeToFit];
     CGFloat lw = ceil(g_ai_toast_label.frame.size.width);
@@ -113,14 +116,12 @@ static void ai_toast_show_on_main(NSString *text, uint64_t ttl_ms) {
         CGFloat draw_lw = lw < max_lw ? lw : max_lw;
         CGFloat start_x = floor((w - (lead + draw_lw)) * 0.5);
         g_ai_toast_spinner.frame = NSMakeRect(start_x, (h - spin_sz) * 0.5, spin_sz, spin_sz);
-        g_ai_toast_label.alignment = NSTextAlignmentLeft;
         g_ai_toast_label.frame = NSMakeRect(start_x + lead, (h - lh) * 0.5, draw_lw, lh);
         g_ai_toast_spinner.hidden = NO;
         [g_ai_toast_spinner startAnimation:nil];
     } else {
         [g_ai_toast_spinner stopAnimation:nil];
         g_ai_toast_spinner.hidden = YES;
-        g_ai_toast_label.alignment = NSTextAlignmentCenter;
         g_ai_toast_label.frame = NSMakeRect(pad_x, (h - lh) * 0.5, avail_w, lh);
     }
 
