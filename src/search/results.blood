@@ -14,6 +14,7 @@ pub enum DisplayRowKind {
     Calc,
     Convert,
     Stock,
+    Weather,
     Color,
     DateTime,
     Dictionary,
@@ -117,6 +118,8 @@ pub struct RootQueryContext {
     pub dict_entry: DictEntry = DictEntry {}
     pub dict_loading: bool = false
     pub stock_quote: StockQuote = StockQuote {}
+    pub weather_inline: WeatherInlineForecast = WeatherInlineForecast {}
+    pub weather_units: WeatherUnits = WeatherUnits.Metric
     pub dt_memo: DevToolMemo = DevToolMemo {}
     pub crypto_in_flight: bool = false
     pub has_calc_history: bool = false
@@ -282,6 +285,9 @@ priv fn res_collect_inline_answers(
     }
     if stock_parse_query(query) is .Some(sym) {
         pinned_inline.push(stock_build_root_row_in(ctx.stock_quote, sym, ctx.locale))
+    }
+    if weather_parse_root_query(query) is .Some(place) {
+        pinned_inline.push(weather_inline_build_row(ctx.weather_inline, place, ctx.weather_units))
     }
     if timer_parse_entry_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(raw_entry) {
         if timer_entry_with_target_tz(raw_entry, ctx.now_s, ctx.tz_offset_s, ctx.timer_target_tz_offset_s) is .Some(entry) {
@@ -655,7 +661,7 @@ priv fn row_can_pin(row: DisplayRow) -> bool {
         DisplayRowKind.App => row.app_lifecycle is .None
         DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row)
         DisplayRowKind.Entry | DisplayRowKind.Quicklink | DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Pane => true
-        DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.SshHost | DisplayRowKind.RecentProject | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
+        DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Weather | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.SshHost | DisplayRowKind.RecentProject | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
     }
 }
 
@@ -689,6 +695,7 @@ priv fn build_actions_for_row(
             out
         }
         DisplayRowKind.Stock => build_stock_root_actions(row.copy_text.len() == 0)
+        DisplayRowKind.Weather => build_weather_root_actions(row.copy_text.len() == 0)
         DisplayRowKind.Color => build_color_actions(row.color_contrast)
         DisplayRowKind.DateTime => build_copy_actions()
         DisplayRowKind.Dictionary => build_dict_root_actions(row.copy_text.len() > 0)
@@ -761,7 +768,7 @@ priv fn row_primary_label(row: DisplayRow) -> str {
             .None => "Open"
         }
         DisplayRowKind.Entry => "Open"
-        DisplayRowKind.Stock => if row.copy_text.len() == 0 { "Fetch" } else { "Copy" }
+        DisplayRowKind.Stock | DisplayRowKind.Weather => if row.copy_text.len() == 0 { "Fetch" } else { "Copy" }
         DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Color | DisplayRowKind.DateTime => "Copy"
         DisplayRowKind.Dictionary => if row.answer_from.len() == 0 { "Define" } else { "Open" }
         DisplayRowKind.Timer => if row.answer_from == "Alarm" || row.answer_from == "Reminder" { "Set" } else { "Start" }

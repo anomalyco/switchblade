@@ -173,6 +173,7 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
     if st.mode is ViewMode.Root || st.mode is ViewMode.Clipboard || st.mode is ViewMode.Widgets {
         let _ = app_clip_prune_expired(mut st, now_s)
     }
+    if !weather_inline_scope_ok(st) { app_weather_inline_reset(mut st, host) }
     match st.mode {
         ViewMode.Root => {
             if st.input.active_arg is .Some(StagedRootArg.Quicklink { ql }) {
@@ -206,6 +207,7 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
                 }
                 app_dict_prepare_root(mut st, host)
                 app_stock_prepare_root(mut st, host, now_s)
+                app_weather_inline_prepare_root(mut st, host, now_s, now_ns)
                 app_rates_prepare_root(mut st, host, now_s)
                 let ctx = app_build_root_query_ctx(st, st.query, st.scope, MAX_RESULTS, now_s, st.input.dt_memo)
                 st.rows = build_root_rows_borrowed(st.catalog.cat, st.idx, st.catalog.cmds, st.catalog.emojis, st.catalog.quicklinks, st.catalog.snippets.items, st.catalog.scripts.items, st.live.procs, st.catalog.panes, st.live.oc_sessions, st.catalog.exts.items, st.live.rates.table, st.catalog.usage, st.overrides, st.query, st.scope, ctx)
@@ -318,6 +320,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
     if st.overlay.ql_editor.editing { QuicklinkEditorState.cancel(mut st.overlay.ql_editor) }
     st.live.proc_from_monitor = st.mode is ViewMode.SystemMonitor && next_mode is ViewMode.Processes
     if st.mode is ViewMode.Weather || next_mode is ViewMode.Weather { weather_suggest_reset(mut st, host) }
+    app_weather_inline_reset(mut st, host)
     if st.panel.win_quicklook_open { let _ = app_quicklook_close(mut st, host) }
     let was_onboarding = st.mode is ViewMode.Onboarding
     let was_camera = st.mode is ViewMode.Camera
@@ -455,6 +458,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     }
     app_plugin_hooks_on_hide(mut st, host, std.sys.Clock.now())
     app_plugin_root_on_hide(mut st, host)
+    app_weather_inline_reset(mut st, host)
     app_gif_leave(mut st, host)
     // Keep an in-flight Storage scan running while hidden; clear any deferred TCC blur flag.
     st.storage.awaiting_focus = false

@@ -224,6 +224,7 @@ pub struct LiveWidgetsState {
     pub plugin: PluginState = PluginState {}
     pub plugin_root: PluginRootState = PluginRootState {}
     pub stocks: StockState = StockState.new()
+    pub wx_inline: WeatherInlineState = WeatherInlineState {}
     pub price: PriceState = PriceState {}
     pub timers: TimersState = TimersState.new()
     pub tabs: TabsState = TabsState {}
