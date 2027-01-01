@@ -38,7 +38,7 @@ pub struct ScratchpadState {
 
 /// Tiny sample note shown in `--demo` runs; never written to disk.
 priv fn scratchpad_demo_text() -> str {
-    "Quick notes\n\n- Pick up coffee beans on the way home\n- Confirm Thursday standup time\n- Ship the keyboard shortcut tweak"
+    "# Quick notes\n\n## Thursday standup\n- [x] Confirm the **meeting time**\n- [ ] Review the *keyboard shortcut* changes\n- [ ] Run `switchblade --version`\n\n> Keep the release notes short.\n\n[Project notes](https://example.org/notes)"
 }
 
 @budget(max_heap_allocs: 0)

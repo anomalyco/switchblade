@@ -100,3 +100,10 @@ jobs:
           "$bin" --demo --headless-mode camera --headless-render "$RUNNER_TEMP/cam.png"
           test -s "$RUNNER_TEMP/cam.png"
           "$bin" --bench-json
+      - name: Render sample Markdown for design review
+        run: .build/Switchblade.app/Contents/MacOS/switchblade --demo --headless-mode scratchpad --headless-render "$RUNNER_TEMP/scratchpad.png"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: scratchpad-demo
+          path: ${{ runner.temp }}/scratchpad.png
+          if-no-files-found: error
