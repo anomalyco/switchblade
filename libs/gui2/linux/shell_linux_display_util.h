@@ -522,17 +522,24 @@ static inline float sb_sh_x11_detect_scale(xcb_connection_t *c, xcb_window_t roo
     return sb_sh_x11_pick_scale(NULL, NULL, 0u, mons, nmon);
 }
 
-static inline void sb_sh_xcb_set_normal_hints(
+static inline void sb_sh_xcb_set_normal_hints_ex(
     xcb_connection_t *c, xcb_window_t win,
-    int16_t x, int16_t y, uint32_t pw, uint32_t ph, bool with_pos
+    int16_t x, int16_t y, uint32_t pw, uint32_t ph, bool with_pos, bool user_pos
 ) {
-    // ICCCM WM_NORMAL_HINTS (18 uint32s): PPosition (4) | PMinSize (16) | PMaxSize (32).
+    // ICCCM WM_NORMAL_HINTS (18 uint32s): USPosition (1) | PPosition (4) | PMinSize (16) | PMaxSize (32).
     uint32_t h[18] = { 0 };
-    h[0] = (1u << 4) | (1u << 5) | (with_pos ? (1u << 2) : 0u);
+    h[0] = (1u << 4) | (1u << 5) | (with_pos ? ((1u << 2) | (user_pos ? (1u << 0) : 0u)) : 0u);
     if (with_pos) { h[1] = (uint32_t)(int32_t)x; h[2] = (uint32_t)(int32_t)y; }
     h[5] = pw; h[6] = ph;
     h[7] = pw; h[8] = ph;
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, h);
+}
+
+static inline void sb_sh_xcb_set_normal_hints(
+    xcb_connection_t *c, xcb_window_t win,
+    int16_t x, int16_t y, uint32_t pw, uint32_t ph, bool with_pos
+) {
+    sb_sh_xcb_set_normal_hints_ex(c, win, x, y, pw, ph, with_pos, false);
 }
 
 static inline void sb_sh_xcb_compute_panel_pos(

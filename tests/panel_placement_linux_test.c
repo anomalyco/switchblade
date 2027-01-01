@@ -55,17 +55,75 @@ enum {
     ATOM_NET_WM_CM_S0 = 52,
     ATOM_NET_CLIENT_LIST = 53,
     ATOM_NET_STRUT_PARTIAL = 54,
+    ATOM_NET_CLIENT_LIST_STACKING = 55,
+    ATOM_NET_STRUT = 56,
+    ATOM_NET_WM_DESKTOP = 57,
+    ATOM_NET_WM_STATE = 58,
+    ATOM_NET_WM_STATE_HIDDEN = 59,
+    ATOM_NET_FRAME_EXTENTS = 60,
+    ATOM_NET_ACTIVE_WINDOW = 61,
 };
+
+typedef struct {
+    xcb_window_t win;
+    bool         has_desk;
+    uint32_t     desk;
+    bool         has_sp;
+    uint32_t     sp[12];
+    bool         has_s;
+    uint32_t     s[4];
+    bool         hidden;
+} FakeX11Client;
+
+typedef enum {
+    FK_NONE = 0,
+    FK_INTERN,
+    FK_PROP,
+    FK_SEL,
+    FK_GEOM,
+    FK_PTR,
+    FK_TRANS,
+    FK_QTREE,
+    FK_GRAB,
+} FakeXcbReqKind;
+
+#define MAX_XCB_COOKIES 2048u
+typedef struct {
+    FakeXcbReqKind kind;
+    bool           pending;
+    uint32_t       a;
+    uint32_t       b;
+} FakeXcbCookie;
+
+#define MAX_XCB_GUIDE_TRACK 32u
+typedef struct {
+    xcb_window_t win;
+    uint32_t     last_stack_seq;
+    uint32_t     first_map_seq;
+} FakeXcbWinOrder;
 
 static OsLinMonitor g_mons[8];
 static uint32_t     g_nmon = 0u;
 static bool         g_has_workarea = false;
 static uint32_t     g_workarea[4] = { 0 };
+static bool         g_has_cur_desk = false;
+static uint32_t     g_cur_desk = 0u;
+static FakeX11Client g_clients[64];
+static uint32_t     g_nclients = 0u;
+static bool         g_clients_in_stacking_only = false;
+static xcb_window_t g_active_win = XCB_NONE;
+static int16_t      g_active_x = 0, g_active_y = 0;
+static uint16_t     g_active_w = 0, g_active_h = 0;
+static bool         g_has_frame_extents = false;
+static uint32_t     g_frame_extents[4] = { 0 };
+static uint16_t     g_root_geom_w = 1920u, g_root_geom_h = 1080u;
 static bool         g_has_compositor = true;
 static bool         g_has_shape = true;
+static uint16_t     g_shape_maj = 1u, g_shape_min = 1u;
 static bool         g_ptr_held = false;
 static int16_t      g_ptr_rx = 0, g_ptr_ry = 0;
 static int32_t      g_panel_x = 0, g_panel_y = 0;
+static int32_t      g_panel_cfg_x = 0, g_panel_cfg_y = 0;
 static xcb_window_t g_panel_parent = 0x100u;
 static uint32_t     g_next_xid = 0x1000u;
 static uint32_t     g_xcb_wins_alive = 0u;
@@ -76,17 +134,64 @@ static uint32_t     g_xcb_put_images = 0u;
 static uint32_t     g_xcb_shape_input_calls = 0u;
 static uint32_t     g_xcb_shape_bound_calls = 0u;
 static uint32_t     g_xcb_shape_bound_last_n = 0u;
+static uint32_t     g_xcb_grab_attempts = 0u;
 static uint32_t     g_xcb_grabs = 0u;
 static uint32_t     g_xcb_ungrabs = 0u;
+static uint8_t      g_xcb_grab_status = XCB_GRAB_STATUS_SUCCESS;
+static bool         g_xcb_release_on_grab = false;
+static xcb_timestamp_t g_xcb_last_grab_time = 0u;
+static uint32_t     g_xcb_last_create_bg = 0u;
+static uint32_t     g_xcb_intern_calls = 0u;
+static uint32_t     g_xcb_prop_calls = 0u;
+static uint32_t     g_xcb_pending_cookies = 0u;
+static uint32_t     g_xcb_roundtrips = 0u;
+static bool         g_xcb_sent_since_reply = false;
+static uint32_t     g_xcb_next_seq = 1u;
+static FakeXcbCookie g_xcb_cookies[MAX_XCB_COOKIES];
+static uint32_t     g_xcb_op_seq = 0u;
+static FakeXcbWinOrder g_xcb_order[MAX_XCB_GUIDE_TRACK];
+static uint32_t     g_xcb_norder = 0u;
+static bool         g_xcb_has_hints = false;
+static uint32_t     g_xcb_last_hints[18];
 static xcb_window_t g_xcb_last_stack_sib = 0u;
 static uint32_t     g_xcb_last_stack_mode = 0u;
 static uint32_t     g_xcb_default_pos_calls = 0u;
-static uint32_t     g_xcb_last_prop_atom = 0u;
-static uint32_t     g_xcb_last_intern_atom = 0u;
-static uint32_t     g_xcb_last_sel_atom = 0u;
-static xcb_window_t g_xcb_last_qt_win = 0u;
+static xcb_timestamp_t g_xcb_next_press_time = 1000u;
 static xcb_generic_event_t *g_xcb_q[128];
 static size_t       g_xcb_qh = 0u, g_xcb_qt = 0u;
+
+static unsigned int xcb_ck_push(FakeXcbReqKind kind, uint32_t a, uint32_t b) {
+    assert(g_xcb_next_seq < MAX_XCB_COOKIES);
+    unsigned int seq = g_xcb_next_seq++;
+    g_xcb_cookies[seq] = (FakeXcbCookie){ .kind = kind, .pending = true, .a = a, .b = b };
+    g_xcb_pending_cookies++;
+    g_xcb_sent_since_reply = true;
+    return seq;
+}
+
+static FakeXcbCookie xcb_ck_pop(unsigned int seq, FakeXcbReqKind kind) {
+    assert(seq > 0u && seq < g_xcb_next_seq);
+    FakeXcbCookie *ck = &g_xcb_cookies[seq];
+    assert(ck->pending && ck->kind == kind);
+    ck->pending = false;
+    assert(g_xcb_pending_cookies > 0u);
+    g_xcb_pending_cookies--;
+    if (g_xcb_sent_since_reply) {
+        g_xcb_roundtrips++;
+        g_xcb_sent_since_reply = false;
+    }
+    return *ck;
+}
+
+static FakeXcbWinOrder *xcb_order_for(xcb_window_t w) {
+    for (uint32_t i = 0u; i < g_xcb_norder; i++) {
+        if (g_xcb_order[i].win == w) return &g_xcb_order[i];
+    }
+    assert(g_xcb_norder < MAX_XCB_GUIDE_TRACK);
+    FakeXcbWinOrder *o = &g_xcb_order[g_xcb_norder++];
+    *o = (FakeXcbWinOrder){ .win = w };
+    return o;
+}
 
 static void xcb_fake_reset(void) {
     while (g_xcb_qh < g_xcb_qt) free(g_xcb_q[g_xcb_qh++]);
@@ -94,18 +199,41 @@ static void xcb_fake_reset(void) {
     memset(g_mons, 0, sizeof(g_mons));
     g_nmon = 0u;
     g_has_workarea = false;
+    g_has_cur_desk = false; g_cur_desk = 0u;
+    memset(g_clients, 0, sizeof(g_clients));
+    g_nclients = 0u;
+    g_clients_in_stacking_only = false;
+    g_active_win = XCB_NONE; g_active_x = g_active_y = 0; g_active_w = g_active_h = 0;
+    g_has_frame_extents = false; memset(g_frame_extents, 0, sizeof(g_frame_extents));
+    g_root_geom_w = 1920u; g_root_geom_h = 1080u;
     g_has_compositor = true;
-    g_has_shape = true;
+    g_has_shape = true; g_shape_maj = 1u; g_shape_min = 1u;
     g_ptr_held = false;
     g_ptr_rx = g_ptr_ry = 0;
     g_panel_x = g_panel_y = 0;
+    g_panel_cfg_x = g_panel_cfg_y = 0;
     g_panel_parent = 0x100u;
     g_next_xid = 0x1000u;
     g_xcb_wins_alive = g_xcb_wins_mapped = g_xcb_pixmaps_alive = g_xcb_gcs_alive = 0u;
     g_xcb_put_images = g_xcb_shape_input_calls = g_xcb_shape_bound_calls = g_xcb_shape_bound_last_n = 0u;
-    g_xcb_grabs = g_xcb_ungrabs = 0u;
+    g_xcb_grab_attempts = g_xcb_grabs = g_xcb_ungrabs = 0u;
+    g_xcb_grab_status = XCB_GRAB_STATUS_SUCCESS;
+    g_xcb_release_on_grab = false;
+    g_xcb_last_grab_time = 0u;
+    g_xcb_last_create_bg = 0u;
+    g_xcb_intern_calls = g_xcb_prop_calls = 0u;
+    g_xcb_pending_cookies = g_xcb_roundtrips = 0u;
+    g_xcb_sent_since_reply = false;
+    g_xcb_next_seq = 1u;
+    memset(g_xcb_cookies, 0, sizeof(g_xcb_cookies));
+    g_xcb_op_seq = 0u;
+    memset(g_xcb_order, 0, sizeof(g_xcb_order));
+    g_xcb_norder = 0u;
+    g_xcb_has_hints = false;
+    memset(g_xcb_last_hints, 0, sizeof(g_xcb_last_hints));
     g_xcb_last_stack_sib = 0u; g_xcb_last_stack_mode = 0u;
     g_xcb_default_pos_calls = 0u;
+    g_xcb_next_press_time = 1000u;
     g_nev = 0u;
 }
 
@@ -143,100 +271,166 @@ uint32_t xcb_generate_id(xcb_connection_t *c) { (void)c; return g_next_xid++; }
 int xcb_flush(xcb_connection_t *c) { (void)c; return 1; }
 void xcb_disconnect(xcb_connection_t *c) { (void)c; }
 
+static bool atom_name_eq(const char *name, uint16_t len, const char *lit) {
+    size_t ll = strlen(lit);
+    return (size_t)len == ll && memcmp(name, lit, ll) == 0;
+}
+
 xcb_intern_atom_cookie_t xcb_intern_atom(xcb_connection_t *c, uint8_t oie, uint16_t len, const char *name) {
     (void)c; (void)oie;
-    g_xcb_last_intern_atom = XCB_ATOM_NONE;
-    if (len == 13 && memcmp(name, "_NET_WORKAREA", 13) == 0) g_xcb_last_intern_atom = ATOM_NET_WORKAREA;
-    else if (len == 20 && memcmp(name, "_NET_CURRENT_DESKTOP", 20) == 0) g_xcb_last_intern_atom = ATOM_NET_CUR_DESK;
-    else if (len == 13 && memcmp(name, "_NET_WM_CM_S0", 13) == 0) g_xcb_last_intern_atom = ATOM_NET_WM_CM_S0;
-    return (xcb_intern_atom_cookie_t){ 1u };
+    g_xcb_intern_calls++;
+    xcb_atom_t a = XCB_ATOM_NONE;
+    if (atom_name_eq(name, len, "_NET_WORKAREA")) a = ATOM_NET_WORKAREA;
+    else if (atom_name_eq(name, len, "_NET_CURRENT_DESKTOP")) a = ATOM_NET_CUR_DESK;
+    else if (atom_name_eq(name, len, "_NET_WM_CM_S0")) a = ATOM_NET_WM_CM_S0;
+    else if (atom_name_eq(name, len, "_NET_CLIENT_LIST")) a = ATOM_NET_CLIENT_LIST;
+    else if (atom_name_eq(name, len, "_NET_CLIENT_LIST_STACKING")) a = ATOM_NET_CLIENT_LIST_STACKING;
+    else if (atom_name_eq(name, len, "_NET_WM_STRUT_PARTIAL")) a = ATOM_NET_STRUT_PARTIAL;
+    else if (atom_name_eq(name, len, "_NET_WM_STRUT")) a = ATOM_NET_STRUT;
+    else if (atom_name_eq(name, len, "_NET_WM_DESKTOP")) a = ATOM_NET_WM_DESKTOP;
+    else if (atom_name_eq(name, len, "_NET_WM_STATE")) a = ATOM_NET_WM_STATE;
+    else if (atom_name_eq(name, len, "_NET_WM_STATE_HIDDEN")) a = ATOM_NET_WM_STATE_HIDDEN;
+    else if (atom_name_eq(name, len, "_NET_FRAME_EXTENTS")) a = ATOM_NET_FRAME_EXTENTS;
+    else if (atom_name_eq(name, len, "_NET_ACTIVE_WINDOW")) a = ATOM_NET_ACTIVE_WINDOW;
+    return (xcb_intern_atom_cookie_t){ xcb_ck_push(FK_INTERN, a, 0u) };
 }
 xcb_intern_atom_reply_t *xcb_intern_atom_reply(xcb_connection_t *c, xcb_intern_atom_cookie_t ck, xcb_generic_error_t **e) {
-    (void)c; (void)ck; if (e) *e = NULL;
+    (void)c; if (e) *e = NULL;
+    FakeXcbCookie f = xcb_ck_pop(ck.sequence, FK_INTERN);
     xcb_intern_atom_reply_t *r = calloc(1, sizeof(*r));
-    r->atom = g_xcb_last_intern_atom;
+    r->atom = f.a;
     return r;
 }
 xcb_get_selection_owner_cookie_t xcb_get_selection_owner(xcb_connection_t *c, xcb_atom_t sel) {
-    (void)c; g_xcb_last_sel_atom = sel; return (xcb_get_selection_owner_cookie_t){ 1u };
+    (void)c; return (xcb_get_selection_owner_cookie_t){ xcb_ck_push(FK_SEL, sel, 0u) };
 }
 xcb_get_selection_owner_reply_t *xcb_get_selection_owner_reply(xcb_connection_t *c, xcb_get_selection_owner_cookie_t ck, xcb_generic_error_t **e) {
-    (void)c; (void)ck; if (e) *e = NULL;
+    (void)c; if (e) *e = NULL;
+    FakeXcbCookie f = xcb_ck_pop(ck.sequence, FK_SEL);
     xcb_get_selection_owner_reply_t *r = calloc(1, sizeof(*r));
-    r->owner = (g_xcb_last_sel_atom == ATOM_NET_WM_CM_S0 && g_has_compositor) ? 0x999u : XCB_NONE;
+    r->owner = (f.a == ATOM_NET_WM_CM_S0 && g_has_compositor) ? 0x999u : XCB_NONE;
+    return r;
+}
+static xcb_get_property_reply_t *make_prop32(const uint32_t *vals, uint32_t n) {
+    xcb_get_property_reply_t *r = calloc(1, sizeof(*r) + (size_t)n * 4u);
+    r->format = 32; r->value_len = n; r->length = n;
+    if (n > 0u) memcpy(r + 1, vals, (size_t)n * 4u);
     return r;
 }
 xcb_get_property_cookie_t xcb_get_property(xcb_connection_t *c, uint8_t del, xcb_window_t w, xcb_atom_t prop, xcb_atom_t type, uint32_t off, uint32_t len) {
-    (void)c; (void)del; (void)w; (void)type; (void)off; (void)len;
-    g_xcb_last_prop_atom = prop;
-    return (xcb_get_property_cookie_t){ 1u };
+    (void)c; (void)del; (void)type; (void)off; (void)len;
+    g_xcb_prop_calls++;
+    return (xcb_get_property_cookie_t){ xcb_ck_push(FK_PROP, w, prop) };
 }
 xcb_get_property_reply_t *xcb_get_property_reply(xcb_connection_t *c, xcb_get_property_cookie_t ck, xcb_generic_error_t **e) {
-    (void)c; (void)ck; if (e) *e = NULL;
-    if (g_xcb_last_prop_atom == ATOM_NET_WORKAREA && g_has_workarea) {
-        xcb_get_property_reply_t *r = calloc(1, sizeof(*r) + sizeof(g_workarea));
-        r->format = 32; r->value_len = 4; r->length = 4;
-        memcpy(r + 1, g_workarea, sizeof(g_workarea));
-        return r;
+    (void)c; if (e) *e = NULL;
+    FakeXcbCookie f = xcb_ck_pop(ck.sequence, FK_PROP);
+    xcb_window_t w = f.a;
+    xcb_atom_t prop = f.b;
+    if (prop == ATOM_NET_WORKAREA && g_has_workarea) return make_prop32(g_workarea, 4u);
+    if (prop == ATOM_NET_CUR_DESK && g_has_cur_desk) return make_prop32(&g_cur_desk, 1u);
+    if (prop == ATOM_NET_ACTIVE_WINDOW && g_active_win != XCB_NONE) return make_prop32(&g_active_win, 1u);
+    if (prop == ATOM_NET_FRAME_EXTENTS && w == 0x200u && g_has_frame_extents) return make_prop32(g_frame_extents, 4u);
+    if ((prop == ATOM_NET_CLIENT_LIST && !g_clients_in_stacking_only) ||
+        (prop == ATOM_NET_CLIENT_LIST_STACKING && g_clients_in_stacking_only)) {
+        if (g_nclients == 0u) return NULL;
+        uint32_t ids[64];
+        for (uint32_t i = 0u; i < g_nclients; i++) ids[i] = g_clients[i].win;
+        return make_prop32(ids, g_nclients);
+    }
+    for (uint32_t i = 0u; i < g_nclients; i++) {
+        const FakeX11Client *cl = &g_clients[i];
+        if (cl->win != w) continue;
+        if (prop == ATOM_NET_WM_DESKTOP && cl->has_desk) return make_prop32(&cl->desk, 1u);
+        if (prop == ATOM_NET_STRUT_PARTIAL && cl->has_sp) return make_prop32(cl->sp, 12u);
+        if (prop == ATOM_NET_STRUT && cl->has_s) return make_prop32(cl->s, 4u);
+        if (prop == ATOM_NET_WM_STATE && cl->hidden) {
+            uint32_t st = ATOM_NET_WM_STATE_HIDDEN;
+            return make_prop32(&st, 1u);
+        }
+        break;
     }
     return NULL;
 }
 xcb_get_geometry_cookie_t xcb_get_geometry(xcb_connection_t *c, xcb_drawable_t d) {
-    (void)c; (void)d; return (xcb_get_geometry_cookie_t){ 1u };
+    (void)c; return (xcb_get_geometry_cookie_t){ xcb_ck_push(FK_GEOM, d, 0u) };
 }
 xcb_get_geometry_reply_t *xcb_get_geometry_reply(xcb_connection_t *c, xcb_get_geometry_cookie_t ck, xcb_generic_error_t **e) {
-    (void)c; (void)ck; if (e) *e = NULL;
+    (void)c; if (e) *e = NULL;
+    FakeXcbCookie f = xcb_ck_pop(ck.sequence, FK_GEOM);
     xcb_get_geometry_reply_t *r = calloc(1, sizeof(*r));
-    r->width = 1920; r->height = 1080;
+    if (f.a == g_active_win && g_active_win != XCB_NONE) {
+        r->width = g_active_w; r->height = g_active_h;
+    } else {
+        r->width = g_root_geom_w; r->height = g_root_geom_h;
+    }
     return r;
 }
 xcb_query_pointer_cookie_t xcb_query_pointer(xcb_connection_t *c, xcb_window_t w) {
-    (void)c; (void)w; return (xcb_query_pointer_cookie_t){ 1u };
+    (void)c; return (xcb_query_pointer_cookie_t){ xcb_ck_push(FK_PTR, w, g_ptr_held ? 1u : 0u) };
 }
 xcb_query_pointer_reply_t *xcb_query_pointer_reply(xcb_connection_t *c, xcb_query_pointer_cookie_t ck, xcb_generic_error_t **e) {
-    (void)c; (void)ck; if (e) *e = NULL;
+    (void)c; if (e) *e = NULL;
+    FakeXcbCookie f = xcb_ck_pop(ck.sequence, FK_PTR);
     xcb_query_pointer_reply_t *r = calloc(1, sizeof(*r));
     r->same_screen = 1;
     r->root_x = g_ptr_rx; r->root_y = g_ptr_ry;
-    r->mask = g_ptr_held ? XCB_BUTTON_MASK_1 : 0u;
+    r->mask = f.b ? XCB_BUTTON_MASK_1 : 0u;
     return r;
 }
 xcb_translate_coordinates_cookie_t xcb_translate_coordinates(xcb_connection_t *c, xcb_window_t sw, xcb_window_t dw, int16_t sx, int16_t sy) {
-    (void)c; (void)sw; (void)dw; (void)sx; (void)sy; return (xcb_translate_coordinates_cookie_t){ 1u };
+    (void)c; (void)dw; (void)sx; (void)sy;
+    return (xcb_translate_coordinates_cookie_t){ xcb_ck_push(FK_TRANS, sw, 0u) };
 }
 xcb_translate_coordinates_reply_t *xcb_translate_coordinates_reply(xcb_connection_t *c, xcb_translate_coordinates_cookie_t ck, xcb_generic_error_t **e) {
-    (void)c; (void)ck; if (e) *e = NULL;
+    (void)c; if (e) *e = NULL;
+    FakeXcbCookie f = xcb_ck_pop(ck.sequence, FK_TRANS);
     xcb_translate_coordinates_reply_t *r = calloc(1, sizeof(*r));
     r->same_screen = 1;
-    r->dst_x = (int16_t)g_panel_x; r->dst_y = (int16_t)g_panel_y;
+    if (f.a == g_active_win && g_active_win != XCB_NONE) {
+        r->dst_x = g_active_x; r->dst_y = g_active_y;
+    } else {
+        r->dst_x = (int16_t)g_panel_x; r->dst_y = (int16_t)g_panel_y;
+    }
     return r;
 }
 xcb_query_tree_cookie_t xcb_query_tree(xcb_connection_t *c, xcb_window_t w) {
-    (void)c; g_xcb_last_qt_win = w; return (xcb_query_tree_cookie_t){ 1u };
+    (void)c; return (xcb_query_tree_cookie_t){ xcb_ck_push(FK_QTREE, w, 0u) };
 }
 xcb_query_tree_reply_t *xcb_query_tree_reply(xcb_connection_t *c, xcb_query_tree_cookie_t ck, xcb_generic_error_t **e) {
-    (void)c; (void)ck; if (e) *e = NULL;
+    (void)c; if (e) *e = NULL;
+    FakeXcbCookie f = xcb_ck_pop(ck.sequence, FK_QTREE);
     xcb_query_tree_reply_t *r = calloc(1, sizeof(*r));
     r->root = 0x100u;
-    r->parent = (g_xcb_last_qt_win == 0x200u) ? g_panel_parent : 0x100u;
+    r->parent = (f.a == 0x200u) ? g_panel_parent : 0x100u;
     return r;
 }
 xcb_grab_pointer_cookie_t xcb_grab_pointer(xcb_connection_t *c, uint8_t oe, xcb_window_t gw, uint16_t em, uint8_t pm, uint8_t km, xcb_window_t ct, xcb_cursor_t cur, xcb_timestamp_t t) {
-    (void)c; (void)oe; (void)gw; (void)em; (void)pm; (void)km; (void)ct; (void)cur; (void)t;
-    g_xcb_grabs++;
-    return (xcb_grab_pointer_cookie_t){ 1u };
+    (void)c; (void)oe; (void)gw; (void)em; (void)pm; (void)km; (void)ct; (void)cur;
+    g_xcb_grab_attempts++;
+    g_xcb_last_grab_time = t;
+    uint8_t st = g_xcb_grab_status;
+    if (st == XCB_GRAB_STATUS_SUCCESS) g_xcb_grabs++;
+    if (g_xcb_release_on_grab) { g_ptr_held = false; g_xcb_release_on_grab = false; }
+    return (xcb_grab_pointer_cookie_t){ xcb_ck_push(FK_GRAB, st, 0u) };
 }
 xcb_grab_pointer_reply_t *xcb_grab_pointer_reply(xcb_connection_t *c, xcb_grab_pointer_cookie_t ck, xcb_generic_error_t **e) {
-    (void)c; (void)ck; if (e) *e = NULL;
+    (void)c; if (e) *e = NULL;
+    FakeXcbCookie f = xcb_ck_pop(ck.sequence, FK_GRAB);
     xcb_grab_pointer_reply_t *r = calloc(1, sizeof(*r));
-    r->status = XCB_GRAB_STATUS_SUCCESS;
+    r->status = (uint8_t)f.a;
     return r;
 }
 xcb_void_cookie_t xcb_ungrab_pointer(xcb_connection_t *c, xcb_timestamp_t t) {
     (void)c; (void)t; g_xcb_ungrabs++; return (xcb_void_cookie_t){ 0 };
 }
 xcb_void_cookie_t xcb_create_window(xcb_connection_t *c, uint8_t d, xcb_window_t wid, xcb_window_t p, int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t bw, uint16_t cls, xcb_visualid_t vis, uint32_t vm, const void *vl) {
-    (void)c; (void)d; (void)wid; (void)p; (void)x; (void)y; (void)w; (void)h; (void)bw; (void)cls; (void)vis; (void)vm; (void)vl;
+    (void)c; (void)d; (void)wid; (void)p; (void)x; (void)y; (void)w; (void)h; (void)bw; (void)cls; (void)vis;
+    if ((vm & XCB_CW_BACK_PIXEL) && vl) {
+        const uint32_t *v = (const uint32_t *)vl;
+        size_t ix = (vm & XCB_CW_BACK_PIXMAP) ? 1u : 0u;
+        g_xcb_last_create_bg = v[ix];
+    }
     g_xcb_wins_alive++;
     return (xcb_void_cookie_t){ 0 };
 }
@@ -245,7 +439,13 @@ xcb_void_cookie_t xcb_destroy_window(xcb_connection_t *c, xcb_window_t w) {
     return (xcb_void_cookie_t){ 0 };
 }
 xcb_void_cookie_t xcb_map_window(xcb_connection_t *c, xcb_window_t w) {
-    (void)c; if (w != 0x200u) g_xcb_wins_mapped++; return (xcb_void_cookie_t){ 0 };
+    (void)c;
+    if (w != 0x200u) {
+        g_xcb_wins_mapped++;
+        FakeXcbWinOrder *o = xcb_order_for(w);
+        if (o->first_map_seq == 0u) o->first_map_seq = ++g_xcb_op_seq;
+    }
+    return (xcb_void_cookie_t){ 0 };
 }
 xcb_void_cookie_t xcb_unmap_window(xcb_connection_t *c, xcb_window_t w) {
     (void)c; if (w != 0x200u && g_xcb_wins_mapped > 0u) g_xcb_wins_mapped--; return (xcb_void_cookie_t){ 0 };
@@ -254,17 +454,35 @@ xcb_void_cookie_t xcb_configure_window(xcb_connection_t *c, xcb_window_t w, uint
     (void)c;
     const uint32_t *v = (const uint32_t *)vl;
     size_t i = 0u;
-    if (mask & XCB_CONFIG_WINDOW_X) { if (w == 0x200u) g_panel_x = (int32_t)v[i]; i++; }
-    if (mask & XCB_CONFIG_WINDOW_Y) { if (w == 0x200u) g_panel_y = (int32_t)v[i]; i++; }
+    int32_t ex = (g_panel_parent != 0x100u && g_has_frame_extents) ? (int32_t)g_frame_extents[0] : 0;
+    int32_t ey = (g_panel_parent != 0x100u && g_has_frame_extents) ? (int32_t)g_frame_extents[2] : 0;
+    if (mask & XCB_CONFIG_WINDOW_X) {
+        int32_t xv = (int32_t)v[i++];
+        assert(xv >= INT16_MIN && xv <= INT16_MAX);
+        if (w == 0x200u) { g_panel_cfg_x = xv; g_panel_x = xv + ex; }
+    }
+    if (mask & XCB_CONFIG_WINDOW_Y) {
+        int32_t yv = (int32_t)v[i++];
+        assert(yv >= INT16_MIN && yv <= INT16_MAX);
+        if (w == 0x200u) { g_panel_cfg_y = yv; g_panel_y = yv + ey; }
+    }
     if (mask & XCB_CONFIG_WINDOW_WIDTH) i++;
     if (mask & XCB_CONFIG_WINDOW_HEIGHT) i++;
     if (mask & XCB_CONFIG_WINDOW_BORDER_WIDTH) i++;
     if (mask & XCB_CONFIG_WINDOW_SIBLING) { g_xcb_last_stack_sib = v[i++]; }
-    if (mask & XCB_CONFIG_WINDOW_STACK_MODE) { g_xcb_last_stack_mode = v[i++]; }
+    if (mask & XCB_CONFIG_WINDOW_STACK_MODE) {
+        g_xcb_last_stack_mode = v[i++];
+        if (w != 0x200u) xcb_order_for(w)->last_stack_seq = ++g_xcb_op_seq;
+    }
     return (xcb_void_cookie_t){ 0 };
 }
 xcb_void_cookie_t xcb_change_property(xcb_connection_t *c, uint8_t m, xcb_window_t w, xcb_atom_t p, xcb_atom_t t, uint8_t f, uint32_t l, const void *d) {
-    (void)c; (void)m; (void)w; (void)p; (void)t; (void)f; (void)l; (void)d; return (xcb_void_cookie_t){ 0 };
+    (void)c; (void)m; (void)t;
+    if (w == 0x200u && p == XCB_ATOM_WM_NORMAL_HINTS && f == 32 && l == 18u && d) {
+        memcpy(g_xcb_last_hints, d, sizeof(g_xcb_last_hints));
+        g_xcb_has_hints = true;
+    }
+    return (xcb_void_cookie_t){ 0 };
 }
 xcb_void_cookie_t xcb_change_window_attributes(xcb_connection_t *c, xcb_window_t w, uint32_t m, const void *v) {
     (void)c; (void)w; (void)m; (void)v; return (xcb_void_cookie_t){ 0 };
@@ -320,7 +538,7 @@ unsigned int xcb_send_request(xcb_connection_t *c, int flags, struct iovec *vect
 void *xcb_wait_for_reply(xcb_connection_t *c, unsigned int req, xcb_generic_error_t **e) {
     (void)c; (void)req; if (e) *e = NULL;
     uint8_t *rep = calloc(1, 32);
-    uint16_t maj = 1u, min = 1u;
+    uint16_t maj = g_shape_maj, min = g_shape_min;
     memcpy(rep + 8, &maj, 2);
     memcpy(rep + 10, &min, 2);
     return rep;
@@ -543,11 +761,40 @@ static void test_geometry_and_hysteresis(void) {
     assert(sb_lin_pick_screen(pair, 2, (SbLinRect){ 1585, 100, 750, 56 }, (SbLinPoint){ 2010, 120 }) == 1);
     assert(sb_lin_pick_screen(pair, 2, (SbLinRect){ 1585, 100, 750, 56 }, (SbLinPoint){ 1950, 120 }) == -1);
 
-    // Drag-handle reachability clamp and saved-placement resolution across scale/output changes.
+    // Asymmetric drag-handle reachability clamp (header drag band is x 56..580 of 750 pt):
+    // at 1.0x, left edge keeps 290 pt visible (x 460..750, band 460..580 = 120 pt),
+    // right edge keeps 176 pt visible (x 0..176, band 56..176 = 120 pt).
     SbLinPoint cl = sb_lin_clamp_drag_origin((SbLinPoint){ -5000, -50 }, 750, 56, wrk, 1.0);
-    assert(cl.x == 80.0 + 120.0 - 750.0 && cl.y == 30.0);
+    assert(cl.x == 80.0 + 290.0 - 750.0 && cl.y == 30.0);
+    assert((cl.x + 580.0) - wrk.x == 120.0);
     cl = sb_lin_clamp_drag_origin((SbLinPoint){ 5000, 5000 }, 750, 56, wrk, 1.0);
-    assert(cl.x == 80.0 + 1360.0 - 120.0 && cl.y == 30.0 + 810.0 - 56.0);
+    assert(cl.x == 80.0 + 1360.0 - 176.0 && cl.y == 30.0 + 810.0 - 56.0);
+    assert((wrk.x + wrk.w) - (cl.x + 56.0) == 120.0);
+
+    // UI scale 1.25x (panel_w = round(750 * 1.25) = 938, band 70..725, grab 150) and 0.75x (563, band 42..435, grab 90).
+    cl = sb_lin_clamp_drag_origin((SbLinPoint){ -5000, -50 }, 938, 70, wrk, 1.25);
+    assert(cl.x == 80.0 + 363.0 - 938.0 && cl.y == 30.0);
+    assert((cl.x + 725.0) - wrk.x == 150.0);
+    cl = sb_lin_clamp_drag_origin((SbLinPoint){ 5000, 5000 }, 938, 70, wrk, 1.25);
+    assert(cl.x == 80.0 + 1360.0 - 220.0 && cl.y == 30.0 + 810.0 - 70.0);
+    assert((wrk.x + wrk.w) - (cl.x + 70.0) == 150.0);
+    cl = sb_lin_clamp_drag_origin((SbLinPoint){ -5000, 0 }, 563, 42, wrk, 0.75);
+    assert(cl.x == 80.0 + 218.0 - 563.0);
+    cl = sb_lin_clamp_drag_origin((SbLinPoint){ 5000, 0 }, 563, 42, wrk, 0.75);
+    assert(cl.x == 80.0 + 1360.0 - 132.0);
+
+    // Narrow work area (smaller than vis_left = 290 and even smaller than grab_w = 120)
+    // still keeps the header drag band inside `work` without inverting min_x > max_x.
+    SbLinRect narrow = { 10, 0, 200, 600 };
+    cl = sb_lin_clamp_drag_origin((SbLinPoint){ -5000, 0 }, 750, 56, narrow, 1.0);
+    assert(cl.x == 10.0 + 120.0 - 580.0); // band 460..580 visible inside [10, 210]
+    cl = sb_lin_clamp_drag_origin((SbLinPoint){ 5000, 0 }, 750, 56, narrow, 1.0);
+    assert(cl.x == 10.0 + 200.0 - 176.0); // band 56..176 visible inside [10, 210]
+    SbLinRect tiny_wrk = { 0, 0, 100, 600 };
+    cl = sb_lin_clamp_drag_origin((SbLinPoint){ -5000, 0 }, 750, 56, tiny_wrk, 1.0);
+    assert(cl.x == -480.0); // band 480..580 fills [0, 100]
+    cl = sb_lin_clamp_drag_origin((SbLinPoint){ 5000, 0 }, 750, 56, tiny_wrk, 1.0);
+    assert(cl.x == -56.0);  // band 56..156 fills [0, 100]
 
     // Fractional scale + rotation output helper.
     SbLinRect lr = sb_lin_wl_output_logical_rect(3840, 2160, 0, 2, 1.5);
@@ -633,8 +880,60 @@ static void test_persistence_store(void) {
     assert(sb_lin_store_decode(crlf, strlen(crlf), &out));
     assert(out.offset_x == -12.5 && out.top_inset == 40.25 && out.snap_y == SB_LIN_SNAP_Y_THIRD);
 
-    assert(symlink(path, linkp) == 0);
+    // Exact IEEE-754 decimal parsing (no 1-ULP drift) and -0.00 normalization.
+    const char *exact = "v1\t0\t0\t0.29\t-0.00\t4096.00\n";
+    assert(sb_lin_store_decode(exact, strlen(exact), &out));
+    assert(out.offset_x == 0.29 && out.top_inset == 0.0 && !signbit(out.top_inset) && out.anchor_h == 4096.0);
+    const char *edge = "v1\t0\t0\t-32768.00\t32768.00\t16.00\n";
+    assert(sb_lin_store_decode(edge, strlen(edge), &out));
+    assert(out.offset_x == -32768.0 && out.top_inset == 32768.0 && out.anchor_h == 16.0);
+
+    // Comma LC_NUMERIC locale (when installed on the host) must not alter encode/decode.
+    {
+        const char *prev = setlocale(LC_NUMERIC, NULL);
+        char *saved_loc = prev ? strdup(prev) : NULL;
+        const char *comma_locs[] = { "de_DE.UTF-8", "fr_FR.UTF-8", "es_ES.UTF-8", "de_DE.utf8", "fr_FR.utf8" };
+        for (size_t i = 0u; i < sizeof(comma_locs) / sizeof(comma_locs[0]); i++) {
+            if (setlocale(LC_NUMERIC, comma_locs[i]) != NULL) {
+                char lenc[128];
+                SbLinSavedPlacement lp = { .valid = true, .offset_x = 12.29, .top_inset = -3.5, .anchor_h = 56.0 };
+                assert(sb_lin_store_encode(&lp, lenc, sizeof(lenc)));
+                assert(strcmp(lenc, "v1\t0\t0\t12.29\t-3.50\t56.00\n") == 0);
+                assert(sb_lin_store_decode(lenc, strlen(lenc), &out));
+                assert(out.offset_x == 12.29 && out.top_inset == -3.5);
+                assert(!sb_lin_store_decode("v1\t0\t0\t12,29\t0\t56\n", 18u, &out));
+                break;
+            }
+        }
+        if (saved_loc) { (void)setlocale(LC_NUMERIC, saved_loc); free(saved_loc); }
+    }
+
+    // Symlink and FIFO handling: load refuses both (without blocking on FIFO via O_NONBLOCK);
+    // atomic save replaces the symlink/FIFO entry itself without touching the symlink target.
+    char targetp[PATH_MAX], fifop[PATH_MAX], dirp[PATH_MAX];
+    snprintf(targetp, sizeof(targetp), "%s/target.txt", dir);
+    snprintf(fifop, sizeof(fifop), "%s/fifo.tsv", dir);
+    snprintf(dirp, sizeof(dirp), "%s/as_dir.tsv", dir);
+    write_raw(targetp, "sentinel", 8u);
+    assert(symlink(targetp, linkp) == 0);
     assert(!sb_lin_store_load(linkp, &out));
+    assert(sb_lin_store_save(linkp, &cap));
+    struct stat lst;
+    assert(lstat(linkp, &lst) == 0 && S_ISREG(lst.st_mode) && (lst.st_mode & 0777) == 0600);
+    {
+        char tbuf[16] = { 0 };
+        int tfd = open(targetp, O_RDONLY | O_CLOEXEC);
+        assert(tfd >= 0 && read(tfd, tbuf, sizeof(tbuf)) == 8 && memcmp(tbuf, "sentinel", 8u) == 0);
+        close(tfd);
+    }
+    assert(mkfifo(fifop, 0600) == 0);
+    assert(!sb_lin_store_load(fifop, &out)); // must not block without a writer
+    assert(sb_lin_store_save(fifop, &cap));
+    assert(lstat(fifop, &lst) == 0 && S_ISREG(lst.st_mode) && (lst.st_mode & 0777) == 0600);
+    assert(sb_lin_store_load(fifop, &out) && out.valid && out.snap_y == SB_LIN_SNAP_Y_HALF);
+    unlink(fifop);
+    unlink(targetp);
+
     char huge[300]; memset(huge, '1', sizeof(huge));
     write_raw(path, huge, sizeof(huge));
     assert(!sb_lin_store_load(path, &out));
@@ -647,15 +946,66 @@ static void test_persistence_store(void) {
     bad_p = cap; bad_p.valid = false;
     assert(!sb_lin_store_save(path, &bad_p));
 
-    // Env path resolution & isolation.
+    // Streaming /proc/self/cmdline isolation: skips argv[0], stops at "--", handles >8 KiB and no trailing NUL.
+    {
+        int mfd = memfd_create("sb-cmdline-test", MFD_CLOEXEC);
+        assert(mfd >= 0);
+        const char c_argv0[] = "--demo\0--background\0";
+        assert(write(mfd, c_argv0, sizeof(c_argv0) - 1u) == (ssize_t)(sizeof(c_argv0) - 1u));
+        assert(lseek(mfd, 0, SEEK_SET) == 0 && !sb_lin_store_cmdline_fd_isolated(mfd));
+
+        assert(ftruncate(mfd, 0) == 0 && lseek(mfd, 0, SEEK_SET) == 0);
+        const char c_dd[] = "switchblade\0--\0--demo\0";
+        assert(write(mfd, c_dd, sizeof(c_dd) - 1u) == (ssize_t)(sizeof(c_dd) - 1u));
+        assert(lseek(mfd, 0, SEEK_SET) == 0 && !sb_lin_store_cmdline_fd_isolated(mfd));
+
+        assert(ftruncate(mfd, 0) == 0 && lseek(mfd, 0, SEEK_SET) == 0);
+        const char c_nonul[] = "switchblade\0--headless";
+        assert(write(mfd, c_nonul, sizeof(c_nonul) - 1u) == (ssize_t)(sizeof(c_nonul) - 1u));
+        assert(lseek(mfd, 0, SEEK_SET) == 0 && sb_lin_store_cmdline_fd_isolated(mfd));
+
+        assert(ftruncate(mfd, 0) == 0 && lseek(mfd, 0, SEEK_SET) == 0);
+        char pad[10240]; memset(pad, 'a', sizeof(pad) - 1u); pad[sizeof(pad) - 1u] = '\0';
+        assert(write(mfd, "sb\0", 3u) == 3);
+        assert(write(mfd, pad, sizeof(pad)) == (ssize_t)sizeof(pad));
+        assert(write(mfd, "--demo\0", 7u) == 7);
+        assert(lseek(mfd, 0, SEEK_SET) == 0 && sb_lin_store_cmdline_fd_isolated(mfd));
+        close(mfd);
+    }
+
+    // Env path resolution, HOME fallback, trailing slashes, "/" root, truncation, & isolation.
     char *oh = getenv("SWITCHBLADE_HOME") ? strdup(getenv("SWITCHBLADE_HOME")) : NULL;
+    char *ou = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
     char *od = getenv("SWITCHBLADE_DEMO") ? strdup(getenv("SWITCHBLADE_DEMO")) : NULL;
     char *ol = getenv("SWITCHBLADE_HEADLESS") ? strdup(getenv("SWITCHBLADE_HEADLESS")) : NULL;
-    char resolved[PATH_MAX];
+    char resolved[PATH_MAX], expected_home[PATH_MAX], slash_dir[PATH_MAX];
     setenv("SWITCHBLADE_HOME", dir, 1);
     unsetenv("SWITCHBLADE_DEMO");
     unsetenv("SWITCHBLADE_HEADLESS");
     assert(sb_lin_store_resolve_path(resolved, sizeof(resolved), false) && strcmp(resolved, path) == 0);
+    snprintf(slash_dir, sizeof(slash_dir), "%s///", dir);
+    setenv("SWITCHBLADE_HOME", slash_dir, 1);
+    assert(sb_lin_store_resolve_path(resolved, sizeof(resolved), false) && strcmp(resolved, path) == 0);
+    setenv("SWITCHBLADE_HOME", "/", 1);
+    assert(sb_lin_store_resolve_path(resolved, sizeof(resolved), false) &&
+           strcmp(resolved, "/share/panel-placement.tsv") == 0);
+    // Exact-fit buffer succeeds; one byte short fails and clears out.
+    char tiny[32];
+    size_t need = strlen("/share/panel-placement.tsv") + 1u;
+    assert(need <= sizeof(tiny));
+    assert(!sb_lin_store_resolve_path(tiny, need - 1u, false) && tiny[0] == '\0');
+    assert(sb_lin_store_resolve_path(tiny, need, false) && strcmp(tiny, "/share/panel-placement.tsv") == 0);
+    // HOME fallback when SWITCHBLADE_HOME is unset.
+    unsetenv("SWITCHBLADE_HOME");
+    setenv("HOME", dir, 1);
+    snprintf(expected_home, sizeof(expected_home), "%s/.local/share/switchblade/panel-placement.tsv", dir);
+    assert(sb_lin_store_resolve_path(resolved, sizeof(resolved), false) && strcmp(resolved, expected_home) == 0);
+    setenv("HOME", "/", 1);
+    assert(sb_lin_store_resolve_path(resolved, sizeof(resolved), false) &&
+           strcmp(resolved, "/.local/share/switchblade/panel-placement.tsv") == 0);
+    unsetenv("HOME");
+    assert(!sb_lin_store_resolve_path(resolved, sizeof(resolved), false) && resolved[0] == '\0');
+    setenv("SWITCHBLADE_HOME", dir, 1);
     assert(!sb_lin_store_resolve_path(resolved, sizeof(resolved), true) && resolved[0] == '\0');
     setenv("SWITCHBLADE_DEMO", "1", 1);
     assert(!sb_lin_store_resolve_path(resolved, sizeof(resolved), false));
@@ -666,11 +1016,31 @@ static void test_persistence_store(void) {
     assert(sb_lin_store_resolve_path(resolved, sizeof(resolved), false));
     assert(sb_lin_store_is_isolated_arg("--demo") && sb_lin_store_is_isolated_arg("--headless-daemon"));
     assert(!sb_lin_store_is_isolated_arg("--background"));
-    restore_env("SWITCHBLADE_HOME", oh); restore_env("SWITCHBLADE_DEMO", od); restore_env("SWITCHBLADE_HEADLESS", ol);
-    free(oh); free(od); free(ol);
+    restore_env("SWITCHBLADE_HOME", oh); restore_env("HOME", ou);
+    restore_env("SWITCHBLADE_DEMO", od); restore_env("SWITCHBLADE_HEADLESS", ol);
+    free(oh); free(ou); free(od); free(ol);
 
-    assert(sb_lin_store_clear(path));
+    // Reset failure propagation: EISDIR (works even as root) and EACCES (when non-root).
+    assert(mkdir(dirp, 0700) == 0);
+    SbLinSavedPlacement rstate = cap;
+    bool rloaded = false;
+    assert(!sb_lin_store_reset(&rstate, &rloaded, dirp));
+    assert(rstate.valid && !rloaded);
+    assert(rmdir(dirp) == 0);
+    assert(sb_lin_store_reset(&rstate, &rloaded, "") && !rstate.valid && rloaded);
+
+    assert(sb_lin_store_save(path, &cap));
+    if (geteuid() != 0) {
+        rstate = cap; rloaded = true;
+        assert(chmod(share, 0500) == 0);
+        assert(!sb_lin_store_reset(&rstate, &rloaded, path));
+        assert(rstate.valid && access(path, F_OK) == 0);
+        assert(chmod(share, 0700) == 0);
+    }
+    rstate = cap; rloaded = false;
+    assert(sb_lin_store_reset(&rstate, &rloaded, path) && !rstate.valid && rloaded);
     assert(access(path, F_OK) != 0);
+    assert(sb_lin_store_clear(path)); // ENOENT is success
     unlink(linkp); rmdir(share); rmdir(dir);
 }
 
@@ -687,7 +1057,8 @@ static void init_x11_shell(LinuxShell *s, const char *store_path, float base_sca
     s->window_level = UI_WINDOW_LEVEL_FLOATING;
     s->xcb_conn = (xcb_connection_t *)&conn_tag;
     s->xcb_root = 0x100u; s->xcb_win = 0x200u;
-    s->xcb_root_depth = 24u; s->xcb_argb_visual = 0x42u; s->xcb_cmap = 0x300u;
+    s->xcb_root_depth = 24u; s->xcb_white_pixel = 0x00FFFFFFu;
+    s->xcb_argb_visual = 0x42u; s->xcb_cmap = 0x300u;
     s->xcb_randr_event_base = 90u;
     if (store_path) snprintf(s->placement_path, sizeof(s->placement_path), "%s", store_path);
     s->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -696,14 +1067,17 @@ static void init_x11_shell(LinuxShell *s, const char *store_path, float base_sca
     s->xkb_st = xkb_state_new(s->xkb_map);
 }
 
-static void x11_press(LinuxShell *s, int16_t rx, int16_t ry) {
+static xcb_timestamp_t x11_press(LinuxShell *s, int16_t rx, int16_t ry) {
     g_ptr_held = true; g_ptr_rx = rx; g_ptr_ry = ry;
+    xcb_timestamp_t ts = g_xcb_next_press_time;
+    g_xcb_next_press_time += 17u;
     xcb_button_press_event_t bp = {
-        .response_type = XCB_BUTTON_PRESS, .detail = 1, .event = s->xcb_win,
+        .response_type = XCB_BUTTON_PRESS, .detail = 1, .time = ts, .event = s->xcb_win,
         .root_x = rx, .root_y = ry, .event_x = 100, .event_y = 20,
     };
     xcb_q_push(&bp, sizeof(bp));
     sb_sh_display_pump(s);
+    return ts;
 }
 
 static void x11_move(LinuxShell *s, int16_t rx, int16_t ry) {
@@ -744,9 +1118,10 @@ static void test_x11_drag_lifecycle(void) {
     LinuxShell s;
     init_x11_shell(&s, path, 1.5f);
 
-    // Default preserved until first drag.
+    // Default preserved until first drag (PPosition set, USPosition clear).
     assert(sb_sh_display_show(&s));
     assert(g_xcb_default_pos_calls == 1u);
+    assert(g_xcb_has_hints && (g_xcb_last_hints[0] & (1u << 2)) != 0u && (g_xcb_last_hints[0] & (1u << 0)) == 0u);
     assert(access(path, F_OK) != 0);
 
     // Cannot start drag when button is not pressed.
@@ -766,21 +1141,33 @@ static void test_x11_drag_lifecycle(void) {
     // and upper work-area third (320 pt -> y=292 pt = 438 px).
     s.window_level = UI_WINDOW_LEVEL_FLOATING;
     g_panel_x = 150; g_panel_y = 150; // logical (100, 100), center (475, 128)
-    x11_press(&s, 300, 180);
+    xcb_timestamp_t press_ts = x11_press(&s, 300, 180);
     assert(sb_sh_display_start_drag(&s));
+    assert(g_xcb_last_grab_time == press_ts);
+    assert(g_xcb_pending_cookies == 0u);
     // Target dx = 245 - 6 = 239 pt (359 px), dy = 192 + 5 = 197 pt (296 px) -> both within 8 pt!
     g_nev = 0u;
+    g_xcb_norder = 0u;
     x11_move(&s, 300 + 359, 180 + 296);
     assert(g_nev == 0u); // motion consumed during drag
     assert(g_panel_x == (int32_t)lround(345.0 * 1.5) && g_panel_y == (int32_t)lround(292.0 * 1.5));
     assert(g_xcb_wins_alive == 2u && g_xcb_put_images >= 2u);
     assert(g_xcb_shape_input_calls == 2u); // click-through via SHAPE Input
     assert(g_xcb_last_stack_sib == 0x250u && g_xcb_last_stack_mode == XCB_STACK_MODE_BELOW);
+    // Each guide strip must be restacked BELOW the WM frame strictly before its first map.
+    assert(g_xcb_norder == 2u);
+    for (uint32_t i = 0u; i < g_xcb_norder; i++) {
+        assert(g_xcb_order[i].last_stack_seq > 0u && g_xcb_order[i].first_map_seq > 0u);
+        assert(g_xcb_order[i].last_stack_seq < g_xcb_order[i].first_map_seq);
+    }
 
-    // Commit on release -> saves file, destroys all guide resources and ungrabs.
+    // Commit on release -> saves file, updates WM_NORMAL_HINTS with USPosition, destroys guides and ungrabs.
+    g_xcb_has_hints = false;
     x11_release(&s, 300 + 359, 180 + 296);
     assert(!s.drag_active && g_xcb_wins_alive == 0u && g_xcb_pixmaps_alive == 0u && g_xcb_gcs_alive == 0u);
     assert(g_xcb_grabs == g_xcb_ungrabs);
+    assert(g_xcb_has_hints && (g_xcb_last_hints[0] & ((1u << 0) | (1u << 2))) == ((1u << 0) | (1u << 2)));
+    assert((int32_t)g_xcb_last_hints[1] == g_panel_x && (int32_t)g_xcb_last_hints[2] == g_panel_y);
     assert(s.saved_placement.valid && s.saved_placement.snap_x && s.saved_placement.snap_y == SB_LIN_SNAP_Y_THIRD);
     assert(access(path, F_OK) == 0);
 
@@ -819,10 +1206,11 @@ static void test_x11_drag_lifecycle(void) {
     init_x11_shell(&s2, path, 1.0f);
     assert(sb_sh_display_show(&s2));
     assert(g_xcb_default_pos_calls == def_before); // used saved placement
+    assert(g_xcb_has_hints && (g_xcb_last_hints[0] & (1u << 0)) != 0u); // USPosition set for saved drag
     // 1280/2 - 375 = 265; 720/3 - 28 = 212 (fits in free_y = 720 - 460 = 260).
     assert(g_panel_x == 265 && g_panel_y == 212);
 
-    // Non-composited X11 uses SHAPE bounding rects instead of ARGB pixmaps.
+    // Non-composited 24-bit X11 uses SHAPE bounding rects and 0x00D8D8D8 instead of ARGB pixmaps.
     g_has_compositor = false;
     g_xcb_put_images = 0u;
     g_xcb_shape_bound_calls = 0u;
@@ -830,33 +1218,380 @@ static void test_x11_drag_lifecycle(void) {
     assert(sb_sh_display_start_drag(&s2));
     x11_move(&s2, 403, 230);
     assert(g_xcb_put_images == 0u && g_xcb_shape_bound_calls >= 1u && g_xcb_shape_bound_last_n > 5u);
-    // FocusOut cancels drag and destroys guide windows.
+    assert(g_xcb_last_create_bg == 0x00D8D8D8u);
+    // FocusOut cancels drag, clears xcb_ptr_down, ungrabs, and destroys guide windows.
     xcb_focus_out_event_t fo = {
         .response_type = XCB_FOCUS_OUT, .event = s2.xcb_win,
         .detail = XCB_NOTIFY_DETAIL_ANCESTOR, .mode = XCB_NOTIFY_MODE_NORMAL,
     };
     xcb_q_push(&fo, sizeof(fo));
     sb_sh_display_pump(&s2);
-    assert(!s2.drag_active && g_xcb_wins_alive == 0u);
+    assert(!s2.drag_active && !s2.xcb_ptr_down && g_xcb_wins_alive == 0u && g_xcb_grabs == g_xcb_ungrabs);
 
-    // Also verify RandR screen-change (output removal while visible) cancels drag and reclamps.
+    // RandR screen-change (output removal while visible) DURING an active drag cancels it,
+    // destroys guides, ungrabs, preserves prior saved placement, and reclamps to the new output.
+    x11_press(&s2, 400, 230);
+    assert(sb_sh_display_start_drag(&s2));
+    x11_move(&s2, 400, 230 + 180); // snapped on X (guide alive), moved off saved Y
+    assert(s2.drag_active && s2.drag_xcb_grabbed && g_xcb_wins_alive >= 1u && g_panel_y != 212);
     g_mons[0] = (OsLinMonitor){ 0, 0, 900, 600, 0, 0, true };
     xcb_generic_event_t rr = { .response_type = 90u };
     xcb_q_push(&rr, sizeof(rr));
     sb_sh_display_pump(&s2);
+    assert(!s2.drag_active && !s2.drag_xcb_grabbed && !s2.xcb_ptr_down);
+    assert(g_xcb_wins_alive == 0u && g_xcb_grabs == g_xcb_ungrabs);
+    assert(s2.saved_placement.valid && s2.saved_placement.snap_x && s2.saved_placement.snap_y == SB_LIN_SNAP_Y_THIRD);
     // 900/2 - 375 = 75; 600/3 - 28 = 172 clamped to free_y = 600 - 460 = 140.
     assert(g_panel_x == 75 && g_panel_y == 140);
+    x11_release(&s2, 400, 410);
+    assert(s2.saved_placement.snap_y == SB_LIN_SNAP_Y_THIRD);
     g_mons[0] = (OsLinMonitor){ 0, 0, 1280, 720, 0, 0, true };
 
-    // Reset clears saved file and restores default position immediately.
+    // Reset propagates unlink failure (even mid-drag: cancels drag, restores start pos, keeps saved).
+    if (geteuid() != 0) {
+        x11_press(&s2, 200, 160);
+        assert(sb_sh_display_start_drag(&s2));
+        x11_move(&s2, 200 + 80, 160 + 40);
+        assert(g_panel_x == 155 && g_panel_y == 180);
+        assert(chmod(dir, 0500) == 0);
+        def_before = g_xcb_default_pos_calls;
+        assert(!sb_sh_display_reset_position(&s2));
+        assert(!s2.drag_active && g_xcb_grabs == g_xcb_ungrabs && g_xcb_wins_alive == 0u);
+        assert(g_panel_x == 75 && g_panel_y == 140);
+        assert(s2.saved_placement.valid && g_xcb_default_pos_calls == def_before);
+        assert(access(path, F_OK) == 0);
+        assert(chmod(dir, 0700) == 0);
+        x11_release(&s2, 280, 200);
+    }
+
+    // Reset clears saved file and restores default position immediately (USPosition cleared).
     def_before = g_xcb_default_pos_calls;
     assert(sb_sh_display_reset_position(&s2));
     assert(!s2.saved_placement.valid && access(path, F_OK) != 0);
     assert(g_xcb_default_pos_calls == def_before + 1u);
     assert(g_panel_x == (1280 - 750) / 2 && g_panel_y == (720 - 56) / 3);
+    assert(g_xcb_has_hints && (g_xcb_last_hints[0] & (1u << 0)) == 0u);
+    assert(g_xcb_pending_cookies == 0u);
 
     sb_sh_display_cleanup(&s2);
     rmdir(dir);
+}
+
+static void test_x11_grab_and_events(void) {
+    char tmpl[] = "/tmp/sb_x11_grab_XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    assert(dir);
+    char path[PATH_MAX], dirp[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/panel-placement.tsv", dir);
+    snprintf(dirp, sizeof(dirp), "%s/blocked.tsv", dir);
+
+    xcb_fake_reset();
+    g_mons[0] = (OsLinMonitor){ 0, 0, 1440, 900, 0, 0, true };
+    g_nmon = 1u;
+    g_panel_parent = 0x250u;
+    g_panel_x = 100; g_panel_y = 100;
+
+    LinuxShell s;
+    init_x11_shell(&s, path, 1.0f);
+
+    // Grab failure (AlreadyGrabbed / InvalidTime) aborts without ungrabbing or leaving drag active.
+    const uint8_t fail_statuses[2] = { XCB_GRAB_STATUS_ALREADY_GRABBED, XCB_GRAB_STATUS_INVALID_TIME };
+    for (size_t i = 0u; i < 2u; i++) {
+        g_xcb_grab_status = fail_statuses[i];
+        uint32_t props_before = g_xcb_prop_calls;
+        x11_press(&s, 200, 120);
+        assert(!sb_sh_display_start_drag(&s));
+        assert(!s.drag_active && !s.drag_xcb_grabbed && g_xcb_grabs == 0u && g_xcb_ungrabs == 0u);
+        assert(g_xcb_prop_calls == props_before && g_xcb_pending_cookies == 0u);
+        x11_release(&s, 200, 120);
+    }
+    assert(g_xcb_grab_attempts == 2u);
+    g_xcb_grab_status = XCB_GRAB_STATUS_SUCCESS;
+
+    // Release-before-grab race: GrabPointer succeeds, pipelined QueryPointer sees button 1 up ->
+    // immediately ungrabs, clears xcb_ptr_down, skips property queries, returns false.
+    {
+        uint32_t props_before = g_xcb_prop_calls;
+        g_xcb_release_on_grab = true;
+        x11_press(&s, 200, 120);
+        assert(!sb_sh_display_start_drag(&s));
+        assert(!s.drag_active && !s.drag_xcb_grabbed && !s.xcb_ptr_down);
+        assert(g_xcb_grabs == 1u && g_xcb_ungrabs == 1u);
+        assert(g_xcb_prop_calls == props_before && g_xcb_pending_cookies == 0u);
+    }
+
+    // MotionNotify with button 1 released finishes drag, saves placement, and emits GUI2_EV_UP.
+    g_panel_x = 100; g_panel_y = 100;
+    x11_press(&s, 200, 120);
+    assert(sb_sh_display_start_drag(&s));
+    x11_move(&s, 250, 160);
+    assert(g_panel_x == 150 && g_panel_y == 140);
+    g_nev = 0u;
+    g_ptr_held = false;
+    xcb_motion_notify_event_t mn_up = {
+        .response_type = XCB_MOTION_NOTIFY, .event = s.xcb_win,
+        .root_x = 250, .root_y = 160, .event_x = 100, .event_y = 20, .state = 0u,
+    };
+    xcb_q_push(&mn_up, sizeof(mn_up));
+    sb_sh_display_pump(&s);
+    assert(!s.drag_active && !s.xcb_ptr_down && g_xcb_grabs == g_xcb_ungrabs);
+    assert(g_nev == 1u && g_evs[0].kind == GUI2_EV_UP && g_evs[0].a == 100 * 16 && g_evs[0].b == 20 * 16);
+    assert(s.saved_placement.valid && s.saved_placement.offset_x == 150.0 && s.saved_placement.top_inset == 140.0);
+
+    // LeaveNotify(NotifyUngrab) while button 1 is still held does NOT cancel;
+    // with button 1 up it cancels (restoring start pos, keeping saved) and emits GUI2_EV_UP + hover clear.
+    x11_press(&s, 250, 160);
+    assert(sb_sh_display_start_drag(&s));
+    x11_move(&s, 250 + 195, 160); // x = 345 (snapped on X -> guide alive)
+    assert(g_panel_x == 345 && g_xcb_wins_alive == 1u);
+    xcb_leave_notify_event_t ln_held = {
+        .response_type = XCB_LEAVE_NOTIFY, .event = s.xcb_win,
+        .detail = XCB_NOTIFY_DETAIL_ANCESTOR, .mode = XCB_NOTIFY_MODE_UNGRAB,
+        .state = XCB_BUTTON_MASK_1,
+    };
+    xcb_q_push(&ln_held, sizeof(ln_held));
+    sb_sh_display_pump(&s);
+    assert(s.drag_active && g_xcb_wins_alive == 1u);
+    g_nev = 0u;
+    xcb_leave_notify_event_t ln_up = {
+        .response_type = XCB_LEAVE_NOTIFY, .event = s.xcb_win,
+        .detail = XCB_NOTIFY_DETAIL_ANCESTOR, .mode = XCB_NOTIFY_MODE_UNGRAB,
+        .event_x = 12, .event_y = 8, .state = 0u,
+    };
+    xcb_q_push(&ln_up, sizeof(ln_up));
+    sb_sh_display_pump(&s);
+    assert(!s.drag_active && !s.xcb_ptr_down && g_xcb_wins_alive == 0u && g_xcb_grabs == g_xcb_ungrabs);
+    assert(g_panel_x == 150 && g_panel_y == 140 && s.saved_placement.offset_x == 150.0);
+    assert(g_nev == 2u && g_evs[0].kind == GUI2_EV_UP && g_evs[1].kind == GUI2_EV_MOVE && g_evs[1].a == -16);
+
+    // UnmapNotify on an unrelated window is ignored; on xcb_win it cancels drag and restores position.
+    x11_press(&s, 250, 160);
+    assert(sb_sh_display_start_drag(&s));
+    x11_move(&s, 250 + 195, 160);
+    assert(g_xcb_wins_alive == 1u);
+    xcb_unmap_notify_event_t un_other = { .response_type = XCB_UNMAP_NOTIFY, .event = s.xcb_win, .window = 0x777u };
+    xcb_q_push(&un_other, sizeof(un_other));
+    sb_sh_display_pump(&s);
+    assert(s.drag_active && g_xcb_wins_alive == 1u);
+    xcb_unmap_notify_event_t un_self = { .response_type = XCB_UNMAP_NOTIFY, .event = s.xcb_win, .window = s.xcb_win };
+    xcb_q_push(&un_self, sizeof(un_self));
+    sb_sh_display_pump(&s);
+    assert(!s.drag_active && !s.xcb_ptr_down && g_xcb_wins_alive == 0u && g_xcb_grabs == g_xcb_ungrabs);
+    assert(g_panel_x == 150 && s.saved_placement.offset_x == 150.0);
+
+    // Reparented WM with _NET_FRAME_EXTENTS = { left=2, right=2, top=20, bottom=2 }:
+    // ConfigureWindow receives outer frame origin (NorthWestGravity), avoiding drift on move/cancel/commit.
+    g_has_frame_extents = true;
+    g_frame_extents[0] = 2u; g_frame_extents[1] = 2u; g_frame_extents[2] = 20u; g_frame_extents[3] = 2u;
+    g_panel_x = 102; g_panel_y = 120; // client origin; outer frame at (100, 100)
+    x11_press(&s, 200, 140);
+    assert(sb_sh_display_start_drag(&s));
+    x11_move(&s, 210, 145);
+    assert(g_panel_cfg_x == 110 && g_panel_cfg_y == 105 && g_panel_x == 112 && g_panel_y == 125);
+    xcb_key_press_event_t esc = { .response_type = XCB_KEY_PRESS, .detail = KEY_ESC + 8u, .event = s.xcb_win };
+    xcb_q_push(&esc, sizeof(esc));
+    sb_sh_display_pump(&s);
+    assert(g_panel_cfg_x == 100 && g_panel_cfg_y == 100 && g_panel_x == 102 && g_panel_y == 120);
+    x11_release(&s, 210, 145);
+    x11_press(&s, 200, 140);
+    assert(sb_sh_display_start_drag(&s));
+    x11_move(&s, 210, 145);
+    x11_release(&s, 210, 145);
+    assert((int32_t)g_xcb_last_hints[1] == 110 && (int32_t)g_xcb_last_hints[2] == 105);
+    assert(s.saved_placement.offset_x == 112.0 && s.saved_placement.top_inset == 125.0);
+    g_has_frame_extents = false;
+
+    // INT16 clamping on ConfigureWindow when dragging near INT16_MAX.
+    g_mons[0] = (OsLinMonitor){ 32000, 0, 2000, 900, 0, 0, true };
+    g_panel_x = 32500; g_panel_y = 100;
+    x11_press(&s, 32000, 120);
+    assert(sb_sh_display_start_drag(&s));
+    x11_move(&s, 32700, 120); // target 33200 -> clamped to INT16_MAX (32767)
+    assert(g_panel_cfg_x == INT16_MAX);
+    // Cleanup mid-drag ungrabs, destroys guides, and resets cached atoms.
+    assert(s.drag_active && s.drag_xcb_grabbed && s.xcb_place_atoms.probed);
+    sb_sh_display_cleanup(&s);
+    assert(!s.drag_active && !s.drag_xcb_grabbed && !s.xcb_place_atoms.probed);
+    assert(g_xcb_grabs == g_xcb_ungrabs && g_xcb_wins_alive == 0u && g_xcb_pending_cookies == 0u);
+
+    // SHAPE 1.0 (no ShapeInput): snapping still works, but no non-click-through guide window is created.
+    g_mons[0] = (OsLinMonitor){ 0, 0, 1440, 900, 0, 0, true };
+    g_shape_maj = 1u; g_shape_min = 0u;
+    for (int comp = 0; comp < 2; comp++) {
+        g_has_compositor = (comp == 1);
+        LinuxShell s_noin;
+        init_x11_shell(&s_noin, NULL, 1.0f);
+        g_panel_x = 340; g_panel_y = 100;
+        x11_press(&s_noin, 400, 120);
+        assert(sb_sh_display_start_drag(&s_noin));
+        assert(s_noin.xcb_has_shape && !s_noin.xcb_has_shape_input);
+        x11_move(&s_noin, 404, 120); // snaps to 345
+        assert(g_panel_x == 345 && g_xcb_wins_alive == 0u);
+        x11_release(&s_noin, 404, 120);
+        sb_sh_display_cleanup(&s_noin);
+    }
+
+    // Non-composited 16-bit root uses xcb_white_pixel instead of 24-bit 0x00D8D8D8.
+    g_shape_maj = 1u; g_shape_min = 1u;
+    g_has_compositor = false;
+    {
+        LinuxShell s16;
+        init_x11_shell(&s16, NULL, 1.0f);
+        s16.xcb_root_depth = 16u;
+        s16.xcb_white_pixel = 0x0000FFFFu;
+        g_panel_x = 340; g_panel_y = 100;
+        x11_press(&s16, 400, 120);
+        assert(sb_sh_display_start_drag(&s16));
+        x11_move(&s16, 404, 120);
+        assert(g_xcb_wins_alive == 1u && g_xcb_last_create_bg == 0x0000FFFFu);
+        x11_release(&s16, 404, 120);
+        sb_sh_display_cleanup(&s16);
+    }
+
+    // Root-safe reset failure propagation on X11 and headless (EISDIR).
+    assert(mkdir(dirp, 0700) == 0);
+    {
+        LinuxShell sr;
+        init_x11_shell(&sr, dirp, 1.0f);
+        sr.saved_placement = (SbLinSavedPlacement){ .valid = true, .offset_x = 50.0, .top_inset = 60.0, .anchor_h = 56.0 };
+        sr.placement_loaded = true;
+        g_panel_x = 50; g_panel_y = 60;
+        assert(!sb_sh_display_reset_position(&sr) && sr.saved_placement.valid && g_panel_x == 50);
+        sr.headless = true;
+        assert(!sb_sh_display_reset_position(&sr) && sr.saved_placement.valid);
+        sr.headless = false;
+        sb_sh_display_cleanup(&sr);
+    }
+    assert(g_xcb_pending_cookies == 0u && g_xcb_grabs == g_xcb_ungrabs);
+    rmdir(dirp); unlink(path); rmdir(dir);
+}
+
+static void test_x11_multimon_and_struts(void) {
+    char tmpl[] = "/tmp/sb_x11_mm_XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    assert(dir);
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/panel-placement.tsv", dir);
+
+    // 3 monitors with gaps: Mon 0 [0,1920) primary, Mon 1 [2000,3920), Mon 2 [4020,5940).
+    xcb_fake_reset();
+    g_mons[0] = (OsLinMonitor){ 0, 0, 1920, 1080, 0, 0, true };
+    g_mons[1] = (OsLinMonitor){ 2000, 0, 1920, 1080, 0, 0, false };
+    g_mons[2] = (OsLinMonitor){ 4020, 0, 1920, 1080, 0, 0, false };
+    g_nmon = 3u;
+    g_root_geom_w = 5940u; g_root_geom_h = 1080u;
+    g_has_cur_desk = true; g_cur_desk = 1u;
+
+    // Client 0: 30 px top bar spanning Mon 1 only, on current desktop 1.
+    g_clients[0] = (FakeX11Client){
+        .win = 0x501u, .has_desk = true, .desk = 1u, .has_sp = true,
+        .sp = { 0, 0, 30, 0, 0, 0, 0, 0, 2000, 3919, 0, 0 },
+    };
+    // Client 1: hidden 200 px top bar on Mon 1 -> must be ignored.
+    g_clients[1] = (FakeX11Client){
+        .win = 0x502u, .has_desk = true, .desk = 0xFFFFFFFFu, .has_sp = true, .hidden = true,
+        .sp = { 0, 0, 200, 0, 0, 0, 0, 0, 2000, 3919, 0, 0 },
+    };
+    // Client 2: 150 px top bar on desktop 2 -> must be ignored.
+    g_clients[2] = (FakeX11Client){
+        .win = 0x503u, .has_desk = true, .desk = 2u, .has_sp = true,
+        .sp = { 0, 0, 150, 0, 0, 0, 0, 0, 2000, 3919, 0, 0 },
+    };
+    // Clients 3..15: 13 ordinary windows without struts (proves O(1) pipelined roundtrips).
+    for (uint32_t i = 3u; i < 16u; i++) {
+        g_clients[i] = (FakeX11Client){ .win = 0x510u + i, .has_desk = true, .desk = 1u };
+    }
+    g_nclients = 16u;
+
+    // Save snapped (center X, upper work-area third Y) placement.
+    SbLinSavedPlacement saved = {
+        .valid = true, .snap_x = true, .snap_y = SB_LIN_SNAP_Y_THIRD, .anchor_h = 56.0,
+    };
+    assert(sb_lin_store_save(path, &saved));
+
+    LinuxShell s;
+    init_x11_shell(&s, path, 1.0f);
+    s.xcb_net_active = ATOM_NET_ACTIVE_WINDOW;
+
+    // Pointer on Mon 1: work_y = 30, work_h = 1050 -> third = 30 + 350 = 380 -> y = 352; x = 2000 + 585 = 2585.
+    g_ptr_rx = 2500; g_ptr_ry = 500;
+    g_xcb_roundtrips = 0u; g_xcb_intern_calls = 0u;
+    assert(sb_sh_display_show(&s));
+    assert(g_panel_x == 2585 && g_panel_y == 352);
+    assert(g_xcb_pending_cookies == 0u);
+    assert(g_xcb_intern_calls == 11u);
+    // 1 (intern batch) + 1 (root props) + 1 (16 clients' struts) + 1 (pointer + active win) = 4 RTs.
+    assert(g_xcb_roundtrips <= 4u);
+
+    // Second show with pointer on Mon 2: 0 intern calls, <= 3 RTs, Mon 1's strut does NOT affect Mon 2.
+    // Mon 2: third = 1080/3 = 360 -> y = 332; x = 4020 + 585 = 4605.
+    g_ptr_rx = 4500; g_ptr_ry = 500;
+    g_xcb_roundtrips = 0u; g_xcb_intern_calls = 0u;
+    assert(sb_sh_display_show(&s));
+    assert(g_panel_x == 4605 && g_panel_y == 332);
+    assert(g_xcb_intern_calls == 0u && g_xcb_roundtrips <= 3u && g_xcb_pending_cookies == 0u);
+
+    // Pointer in gap [3920, 4020) falls back to _NET_ACTIVE_WINDOW on Mon 1; also test
+    // _NET_CLIENT_LIST_STACKING fallback when _NET_CLIENT_LIST is absent.
+    g_clients_in_stacking_only = true;
+    g_ptr_rx = 3960; g_ptr_ry = 500;
+    g_active_win = 0x600u; g_active_x = 2200; g_active_y = 200; g_active_w = 400; g_active_h = 300;
+    assert(sb_sh_display_show(&s));
+    assert(g_panel_x == 2585 && g_panel_y == 352 && g_xcb_pending_cookies == 0u);
+    // Active window == self falls back to primary (Mon 0: x = 585, y = 332).
+    g_active_win = s.xcb_win;
+    assert(sb_sh_display_show(&s));
+    assert(g_panel_x == 585 && g_panel_y == 332 && g_xcb_pending_cookies == 0u);
+    g_clients_in_stacking_only = false;
+    g_active_win = XCB_NONE;
+
+    // Legacy _NET_WM_STRUT (4 cardinals) is honored when _NET_WM_STRUT_PARTIAL is absent.
+    g_clients[0] = (FakeX11Client){ .win = 0x501u, .has_s = true, .s = { 0, 0, 60, 0 } };
+    g_ptr_rx = 4500; g_ptr_ry = 500;
+    assert(sb_sh_display_show(&s));
+    // work_y = 60, work_h = 1020 -> third = 60 + 340 = 400 -> y = 372.
+    assert(g_panel_x == 4605 && g_panel_y == 372 && g_xcb_pending_cookies == 0u);
+    // Restore Mon 1-only 30 px partial strut for drag-gap test.
+    g_clients[0] = (FakeX11Client){
+        .win = 0x501u, .has_desk = true, .desk = 1u, .has_sp = true,
+        .sp = { 0, 0, 30, 0, 0, 0, 0, 0, 2000, 3919, 0, 0 },
+    };
+
+    // Dragging from Mon 1 into the gap [3920, 4020) keeps Mon 1 (never teleports to Mon 0).
+    g_panel_x = 3400; g_panel_y = 200; // center 3775 (on Mon 1)
+    x11_press(&s, 3775, 220);
+    assert(sb_sh_display_start_drag(&s));
+    x11_move(&s, 3785, 220); // establishes last_screen = Mon 1
+    assert(g_panel_x == 3410);
+    x11_move(&s, 3960, 220); // both center (3960) and pointer (3960) in gap [3920, 4020)
+    assert(g_panel_x == 3960 - 375 && s.drag_snap.last_screen.x == 2000.0);
+    // Continuing into Mon 2 switches to Mon 2 and snaps using Mon 2's full 1080 height.
+    x11_move(&s, 4980, 220 + 132); // center 4980 == 4020 + 960; y = 332 (center 360)
+    assert(g_panel_x == 4605 && g_panel_y == 332 && s.drag_snap.last_screen.x == 4020.0);
+    x11_release(&s, 4980, 352);
+
+    // First motion jumping straight into the gap (last_screen empty) picks nearest monitor (Mon 2, not Mon 0).
+    g_panel_x = 3400; g_panel_y = 200;
+    x11_press(&s, 3775, 220);
+    assert(sb_sh_display_start_drag(&s));
+    x11_move(&s, 4000, 220); // 20 px from Mon 2, 80 px from Mon 1, 2080 px from Mon 0
+    assert(s.drag_snap.last_screen.x == 4020.0 && g_panel_x == 4000 - 375);
+    x11_release(&s, 4000, 220);
+
+    // Exceeding SB_X11_MAX_STRUTS (32) still drains every pipelined GetProperty cookie.
+    g_nclients = 40u;
+    for (uint32_t i = 0u; i < g_nclients; i++) {
+        g_clients[i] = (FakeX11Client){
+            .win = 0x700u + i, .has_desk = true, .desk = 1u, .has_sp = true,
+            .sp = { 0, 0, 24, 0, 0, 0, 0, 0, 2000, 3919, 0, 0 },
+        };
+    }
+    g_ptr_rx = 2500; g_ptr_ry = 500;
+    assert(sb_sh_display_show(&s));
+    assert(g_xcb_pending_cookies == 0u);
+
+    sb_sh_display_cleanup(&s);
+    unlink(path); rmdir(dir);
 }
 
 // ---- 4. Wayland layer-shell: anchors/margins, configure verify, sync, fractional, output removal, reset ----
@@ -1221,6 +1956,8 @@ int main(void) {
     test_geometry_and_hysteresis();
     test_persistence_store();
     test_x11_drag_lifecycle();
+    test_x11_grab_and_events();
+    test_x11_multimon_and_struts();
     test_wayland_layer_shell_placement();
     test_wayland_guide_delayed_release();
     test_wayland_xdg_toplevel();

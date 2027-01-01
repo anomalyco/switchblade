@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <locale.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,22 +37,51 @@ static inline bool sb_lin_store_is_isolated_arg(const char *arg) {
            strcmp(arg, "--motion-trace") == 0;
 }
 
+// Stream NUL-separated argv entries from `fd` (e.g. /proc/self/cmdline) without a fixed
+// total-length cap. Skips argv[0], stops at "--", and retries interrupted reads.
+static inline bool sb_lin_store_cmdline_fd_isolated(int fd) {
+    char buf[4096];
+    char tok[32];
+    size_t tlen = 0u;
+    bool over = false;
+    bool saw_argv0 = false;
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n; i++) {
+            char c = buf[i];
+            if (c != '\0') {
+                if (!over) {
+                    if (tlen + 1u < sizeof(tok)) tok[tlen++] = c;
+                    else over = true;
+                }
+                continue;
+            }
+            tok[tlen] = '\0';
+            if (!saw_argv0) {
+                saw_argv0 = true;
+            } else if (!over) {
+                if (strcmp(tok, "--") == 0) return false;
+                if (sb_lin_store_is_isolated_arg(tok)) return true;
+            }
+            tlen = 0u;
+            over = false;
+        }
+    }
+    if (saw_argv0 && !over && tlen > 0u) {
+        tok[tlen] = '\0';
+        if (sb_lin_store_is_isolated_arg(tok)) return true;
+    }
+    return false;
+}
+
 static inline bool sb_lin_store_cmdline_isolated(void) {
     int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
-    char buf[8192];
-    ssize_t n = read(fd, buf, sizeof(buf) - 1u);
+    bool isolated = sb_lin_store_cmdline_fd_isolated(fd);
     close(fd);
-    if (n <= 0) return false;
-    buf[n] = '\0';
-    size_t i = 0u;
-    size_t len = (size_t)n;
-    while (i < len) {
-        if (sb_lin_store_is_isolated_arg(buf + i)) return true;
-        while (i < len && buf[i] != '\0') i++;
-        i++;
-    }
-    return false;
+    return isolated;
 }
 
 // Resolve the live store path into `out`. Always clears `out` on failure or when disabled.
@@ -64,48 +94,31 @@ static inline bool sb_lin_store_resolve_path(char *out, size_t cap, bool headles
     }
     if (sb_lin_store_cmdline_isolated()) return false;
     const char *sb_home = getenv("SWITCHBLADE_HOME");
-    int n = 0;
-    if (sb_home && sb_home[0] != '\0') {
-        size_t sl = strlen(sb_home);
-        while (sl > 1u && sb_home[sl - 1u] == '/') sl--;
-        n = snprintf(out, cap, "%.*s/share/panel-placement.tsv", (int)sl, sb_home);
-    } else {
-        const char *home = getenv("HOME");
-        if (!home || home[0] == '\0') return false;
-        size_t hl = strlen(home);
-        while (hl > 1u && home[hl - 1u] == '/') hl--;
-        n = snprintf(out, cap, "%.*s/.local/share/switchblade/panel-placement.tsv", (int)hl, home);
-    }
-    if (n <= 0 || (size_t)n >= cap) {
-        out[0] = '\0';
-        return false;
-    }
+    bool use_sb_home = (sb_home && sb_home[0] != '\0');
+    const char *base = use_sb_home ? sb_home : getenv("HOME");
+    const char *suffix = use_sb_home
+        ? "/share/panel-placement.tsv"
+        : "/.local/share/switchblade/panel-placement.tsv";
+    if (!base || base[0] == '\0') return false;
+    size_t bl = strlen(base);
+    while (bl > 0u && base[bl - 1u] == '/') bl--;
+    size_t sl = strlen(suffix);
+    if (bl >= cap || sl >= cap - bl) return false;
+    if (bl > 0u) memcpy(out, base, bl);
+    memcpy(out + bl, suffix, sl + 1u);
     return true;
 }
 
-// Strict locale-independent plain-decimal parser (rejects NaN, Inf, hex, exponents, whitespace).
+// Strict plain-decimal parser in the C locale (rejects NaN, Inf, hex, exponents, whitespace).
 static inline bool sb_lin_parse_decimal(const char *s, size_t len, double *out) {
     if (!s || len == 0u || len > 32u || !out) return false;
-    size_t i = 0u;
-    bool neg = false;
-    if (s[0] == '-') { neg = true; i = 1u; }
+    size_t i = (s[0] == '-') ? 1u : 0u;
     bool saw_digit = false;
     bool saw_dot = false;
-    double int_part = 0.0;
-    double frac_part = 0.0;
-    double frac_scale = 0.1;
     for (; i < len; i++) {
         char c = s[i];
         if (c >= '0' && c <= '9') {
             saw_digit = true;
-            double d = (double)(c - '0');
-            if (!saw_dot) {
-                int_part = int_part * 10.0 + d;
-                if (int_part > 1e12) return false;
-            } else {
-                frac_part += d * frac_scale;
-                frac_scale *= 0.1;
-            }
         } else if (c == '.' && !saw_dot) {
             saw_dot = true;
         } else {
@@ -113,10 +126,18 @@ static inline bool sb_lin_parse_decimal(const char *s, size_t len, double *out) 
         }
     }
     if (!saw_digit) return false;
-    double v = int_part + frac_part;
-    if (!isfinite(v)) return false;
-    if (neg && v != 0.0) v = -v;
-    *out = v;
+    char tmp[33];
+    memcpy(tmp, s, len);
+    tmp[len] = '\0';
+    locale_t loc = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+    if (!loc) return false;
+    errno = 0;
+    char *end = NULL;
+    double v = strtod_l(tmp, &end, loc);
+    int err = errno;
+    freelocale(loc);
+    if (err != 0 || end != tmp + len || !isfinite(v)) return false;
+    *out = (v == 0.0) ? 0.0 : v;
     return true;
 }
 
@@ -227,7 +248,7 @@ static inline bool sb_lin_store_load(const char *path, SbLinSavedPlacement *out)
     if (!out) return false;
     *out = (SbLinSavedPlacement){ 0 };
     if (!path || path[0] == '\0') return false;
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return false;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
@@ -303,10 +324,13 @@ static inline void sb_lin_store_ensure_loaded(
     }
 }
 
-static inline void sb_lin_store_reset(
+// Clear the persisted placement file and in-memory state. Returns false and keeps the
+// in-memory state untouched when an existing file cannot be removed (e.g. EACCES/EISDIR).
+static inline bool sb_lin_store_reset(
     SbLinSavedPlacement *saved, bool *loaded, const char *path
 ) {
+    if (path && path[0] != '\0' && !sb_lin_store_clear(path)) return false;
     if (saved) *saved = (SbLinSavedPlacement){ 0 };
     if (loaded) *loaded = true;
-    if (path && path[0] != '\0') (void)sb_lin_store_clear(path);
+    return true;
 }
