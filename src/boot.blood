@@ -505,6 +505,23 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if options.demo && options.headless && start_mode is ViewMode.SystemMonitor {
             sysmon_demo_fixture(mut st.live.sysmon, options.proof_monitor)
         }
+        if options.demo && options.headless && start_mode is ViewMode.Windows {
+            let demo_wins = "WINS_V1\nWIN\t101\t2001\tcom.apple.Terminal\tTerminal\t/System/Applications/Utilities/Terminal.app\t~/projects/switchblade — zsh\t5\t0\nWIN\t102\t2002\tcom.apple.Safari\tSafari\t/Applications/Safari.app\tDesign Tokens & Typography — Documentation\t1\t1\nWIN\t103\t2003\tcom.apple.Notes\tNotes\t/System/Applications/Notes.app\tRelease Checklist — v0.1.36\t1\t2\nWIN\t104\t2001\tcom.apple.Terminal\tTerminal\t/System/Applications/Utilities/Terminal.app\tLogs — tail -f build.log\t1\t3\nWIN\t105\t2004\tcom.apple.Preview\tPreview\t/System/Applications/Preview.app\tArchitecture Overview — Switchblade Window Switcher Layout & Spatial Spec (Draft 4, Revised).pdf\t2\t4\nWIN\t106\t2005\tcom.apple.finder\tFinder\t/System/Library/CoreServices/Finder.app\tProjects\t1\t5\nWIN\t107\t2006\tcom.apple.iCal\tCalendar\t/System/Applications/Calendar.app\tJanuary 2027\t8\t6\nWIN\t108\t2007\tcom.apple.ActivityMonitor\tActivity Monitor\t/System/Applications/Utilities/Activity Monitor.app\tActivity Monitor\t1\t7\n"
+            let items = windows_parse_tsv(demo_wins)
+            let filtered = windows_filter(items, "", 0)
+            st.overrides.cmd_tab_switcher = true
+            st.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+            st.live.windows = WindowsState {
+                status: WindowsStatus.Ready,
+                items,
+                filtered,
+                selected: 1,
+                cmd_tab_hold: true,
+            }
+            st.selected = 1
+            st.scroll_y = 0.0
+            st.dirty = true
+        }
         if options.proof_timers.len() > 0 {
             let pt = std.text.lower(options.proof_timers)
             if pt == "empty" {
