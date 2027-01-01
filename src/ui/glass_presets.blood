@@ -549,7 +549,9 @@ priv fn app_glass_delete_preset(mut st: LauncherState, host: HostHandle, id: u64
         st.panel.glass_slots.has_presets_file = true
         st.panel.glass_slots.migrated_legacy = false
     }
-    if glass_preset_id(st.panel.glass.preset) == id {
+    let was_active = glass_preset_id(st.panel.glass.preset) == id
+        || (st.panel.glass.preset is GlassPreset.Custom && prev_slots.editing_id == id)
+    if was_active {
         st.panel.glass = GlassConfig { backdrop: st.panel.glass.backdrop, ..GlassConfig.for_preset_in(GlassPreset.Dusk, st.panel.glass_slots.theme) }
         st.panel.glass_slots.editing_id = 0
         if st.is_live() {

@@ -417,8 +417,8 @@ priv fn app_clip_ensure_image_staged(st: LauncherState, path: str) -> bool needs
     app_clip_stage_image_bytes(st, path).is_some()
 }
 
-/// Stage decrypted PNGs for currently visible Clipboard rows (and the selected preview / Paste Deck)
-/// into the bounded native in-memory cache right before presenting a frame.
+/// Stage decrypted PNGs for currently visible Clipboard rows, the selected preview, the Latest Clip
+/// widget, and Paste Deck into the bounded native in-memory cache right before presenting a frame.
 priv fn app_clip_stage_visible_images(st: LauncherState) needs { Store, KeyStore, crypto.Crypto } {
     if !st.is_live() || !clip_encrypt_active(st) || st.rt.clip_enc_key.len() != CLIP_ENC_KEY_LEN { return () }
     if st.mode is ViewMode.Clipboard {
@@ -442,6 +442,13 @@ priv fn app_clip_stage_visible_images(st: LauncherState) needs { Store, KeyStore
                 if ci < st.clipboard.items.len() && (st.clipboard.items[ci].kind is ClipKind.Image) {
                     let _ = app_clip_ensure_image_staged(st, st.clipboard.items[ci].image_path)
                 }
+            }
+        }
+    }
+    if root_widgets_visible(st) {
+        for aw in st.live.root_widgets {
+            if aw.kind is WidgetKind.Clipboard && aw.icon_kind == ICON_IMAGE_FILE && aw.symbol.len() > 0 {
+                let _ = app_clip_ensure_image_staged(st, aw.symbol)
             }
         }
     }

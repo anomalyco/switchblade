@@ -73,12 +73,24 @@ uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint
     return image;
 }
 
+static NSString *g_last_request_url = nil;
+static NSString *take_last_request_url(void) {
+    @synchronized ([NSFileManager class]) {
+        NSString *u = g_last_request_url;
+        g_last_request_url = nil;
+        return u;
+    }
+}
+
 @interface FakeFaviconProtocol : NSURLProtocol
 @end
 @implementation FakeFaviconProtocol
 + (BOOL)canInitWithRequest:(NSURLRequest *)r { (void)r; return YES; }
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
 - (void)startLoading {
+    @synchronized ([NSFileManager class]) {
+        g_last_request_url = [self.request.URL.absoluteString copy];
+    }
     atomic_fetch_add(&g_requests, 1);
     if (!atomic_load(&g_online)) {
         NSError *err = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNotConnectedToInternet userInfo:nil];
@@ -430,6 +442,74 @@ static void test_encrypted_clip_blobs(NSString *dir) {
     sb_clip_blob_set_capture(false);
 }
 
+static void test_favicon_host_sanitization(NSString *home) {
+    // Valid ASCII and IDN hosts convert to exact lowercase ASCII / Punycode A-labels.
+    NSDictionary<NSString *, NSString *> *valid = @{
+        @"example.com": @"example.com",
+        @"Example.COM": @"example.com",
+        @"xn--bcher-kva.example": @"xn--bcher-kva.example",
+        @"bücher.example": @"xn--bcher-kva.example",
+        @"BÜCHER.EXAMPLE": @"xn--bcher-kva.example",
+        @"пример.example.com": @"xn--e1afmkfd.example.com",
+        @"xn--e1afmkfd.xn--p1ai": @"xn--e1afmkfd.xn--p1ai",
+        @"пример.рф": @"xn--e1afmkfd.xn--p1ai",
+    };
+    for (NSString *in_host in valid) {
+        NSString *got = favicon_sanitize_host(in_host);
+        assert([got isEqualToString:valid[in_host]]);
+    }
+
+    // Invalid hosts, underscores, placeholders, and private suffixes are rejected, never stripped.
+    NSArray<NSString *> *invalid = @[
+        @"", @"localhost", @"my_team.example.com", @"{query}.example.com",
+        @"bücher_1.example", @"a\u00a0b.example", @"example.xn--", @"example.xn---a",
+        @"example.xn--a-", @"-bad.example.com", @"bad-.example.com", @"a..b.com",
+        @".example.com", @"example.com.", @"user@example.com", @"example.com/path",
+        @"example.com:8080", @"../etc/passwd", @"a%20b.example.com",
+        @"127.0.0.1", @"[::1]", @"foo.local", @"foo.ts.net",
+    ];
+    for (NSString *bad in invalid) {
+        assert(favicon_sanitize_host(bad) == nil);
+    }
+
+    // End-to-end cache resolve: IDN fetches its Punycode host; '_' and '{query}' send nothing.
+    NSString *sub = [home stringByAppendingPathComponent:@"fav-idn"];
+    setenv("SWITCHBLADE_HOME", sub.fileSystemRepresentation, 1);
+    unsetenv("SWITCHBLADE_DEMO");
+    SwitchbladeThumbCache *tc = switchblade_thumbs_create(1, false);
+    assert(tc != NULL);
+    [tc->favicon_sess invalidateAndCancel];
+    NSOperationQueue *oq = [NSOperationQueue new];
+    oq.maxConcurrentOperationCount = 1;
+    oq.underlyingQueue = tc->q;
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.protocolClasses = @[ FakeFaviconProtocol.class ];
+    tc->favicon_sess = [NSURLSession sessionWithConfiguration:cfg delegate:nil delegateQueue:oq];
+
+    atomic_store(&g_online, true);
+    atomic_store(&g_requests, 0);
+    (void)take_last_request_url();
+
+    const char *idn = "bücher.example";
+    (void)switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)idn, strlen(idn), 320, 320, 0, 2.0f);
+    wait_thumbs_idle(tc);
+    assert(atomic_load(&g_requests) == 1);
+    assert([take_last_request_url() isEqualToString:@"https://icons.duckduckgo.com/ip3/xn--bcher-kva.example.ico"]);
+    assert((switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)idn, strlen(idn), 320, 320, 0, 2.0f) & 0xFFFFFFFFuLL) != 0);
+
+    const char *blocked[] = { "my_team.example.com", "{query}.example.com" };
+    for (size_t i = 0; i < 2; i++) {
+        atomic_store(&g_requests, 0);
+        (void)take_last_request_url();
+        (void)switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)blocked[i], strlen(blocked[i]), 320, 320, 0, 2.0f);
+        wait_thumbs_idle(tc);
+        assert(atomic_load(&g_requests) == 0);
+        assert(take_last_request_url() == nil);
+    }
+
+    switchblade_thumbs_destroy(tc);
+}
+
 int main(void) {
     @autoreleasepool {
         char tmpl[] = "/private/tmp/sb_thumb_mac_test.XXXXXX";
@@ -437,6 +517,7 @@ int main(void) {
         assert(base != NULL);
         NSString *dir = @(base);
         test_favicon_retry(dir);
+        test_favicon_host_sanitization(dir);
         test_edited_file_refreshes(dir);
         test_preview_sizing_and_hide(dir);
         test_byte_budget();
