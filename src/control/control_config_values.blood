@@ -274,6 +274,10 @@ priv fn config_set_on_overrides_with_sys(mut ov: OverrideStore, idx: u64, val: s
     match id {
         ConfigKey.MenuBarIcon => { ov.show_menu_bar_icon = cfg_parse_bool(key, val)?; ov.show_menu_bar_icon_set = true }
         ConfigKey.DockIcon => { ov.show_dock_icon = cfg_parse_bool(key, val)?; ov.show_dock_icon_set = true }
+        ConfigKey.InputSource => {
+            let raw = json_as_str(val) ?? return .Err("invalid value for input_source: expected keep, latin, or a macOS input source ID")
+            ov.input_source = input_source_normalize_pref(raw) ?? return .Err("invalid value for input_source: expected keep, latin, or a single-line macOS input source ID (1-255 bytes)")
+        }
         ConfigKey.MeetingNotifications => { ov.meeting_notifications = cfg_parse_bool(key, val)?; ov.meeting_notifications_set = true }
         ConfigKey.MenuBarMeeting => ov.menu_bar_meeting.enabled = cfg_parse_bool(key, val)?
         ConfigKey.MenuBarMeetingLead => ov.menu_bar_meeting.lead_min = cfg_parse_u64_bounds(key, val, MENU_MEETING_LEAD_MIN, MENU_MEETING_LEAD_MAX)?
@@ -449,6 +453,7 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
     match id {
         ConfigKey.MenuBarIcon => { ov.show_menu_bar_icon = false; ov.show_menu_bar_icon_set = false }
         ConfigKey.DockIcon => { ov.show_dock_icon = false; ov.show_dock_icon_set = false }
+        ConfigKey.InputSource => ov.input_source = INPUT_SOURCE_KEEP
         ConfigKey.MeetingNotifications => { ov.meeting_notifications = false; ov.meeting_notifications_set = false }
         ConfigKey.MenuBarMeeting => ov.menu_bar_meeting.enabled = false
         ConfigKey.MenuBarMeetingLead => ov.menu_bar_meeting.lead_min = MENU_MEETING_LEAD_DEFAULT

@@ -292,6 +292,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
         } else {
             d->focus_check_gen++;
             switchblade_summon_keys_on_visible(false);
+            switchblade_input_source_restore();
             uint64_t gen = ++d->summon_gen;
             if (win) {
                 if (!win.isVisible) {
@@ -403,7 +404,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     (void)switchblade_mac_ctl_stop(host);
     switchblade_snippets_on_panel_visible(false);
     switchblade_snippets_shutdown();
-    if (!d->headless) switchblade_summon_keys_shutdown();
+    if (!d->headless) { switchblade_input_source_restore(); switchblade_summon_keys_shutdown(); }
     switchblade_contacts_shutdown();
     switchblade_confetti_shutdown(d->host);
     switchblade_http_shutdown(d->host);

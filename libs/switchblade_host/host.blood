@@ -350,6 +350,12 @@ pub extern service DesktopHost {
     fn spotlight_cmd_space_active() -> u64 = "switchblade_mac_spotlight_cmd_space_active"
     fn set_spotlight_cmd_space(enabled: u64) -> u64 = "switchblade_mac_set_spotlight_cmd_space"
     fn open_keyboard_shortcuts() -> u64 = "switchblade_mac_open_keyboard_shortcuts"
+    /// Enabled, selectable macOS keyboard input sources as `<id>\t<name>\n` TSV rows; bytes written.
+    fn input_sources_list(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_input_sources_list"
+    /// Switch to `"latin"` or an enabled macOS input source ID for the current summon; 1 when switched.
+    fn input_source_apply(host: u64, pref: [u8]) -> u64 = "switchblade_mac_input_source_apply"
+    /// Restore the pre-summon macOS input source if the applied source is still active; 1 when restored.
+    fn input_source_restore(host: u64) -> u64 = "switchblade_mac_input_source_restore"
 
     fn camera_start(host: u64) -> u64 = "switchblade_mac_camera_start"
     fn camera_stop(host: u64) -> u64 = "switchblade_mac_camera_stop"

@@ -459,6 +459,11 @@ uint64_t switchblade_mac_system_is_dark(void);
 uint64_t switchblade_mac_spotlight_cmd_space_active(void);
 uint64_t switchblade_mac_set_spotlight_cmd_space(uint64_t enabled);
 uint64_t switchblade_mac_open_keyboard_shortcuts(void);
+// macOS keyboard input sources: list enabled selectable `<id>\t<name>\n` rows, switch on summon
+// (`"latin"` or a TIS input source ID; `"keep"` is a no-op), and restore on dismissal if unchanged.
+uint64_t switchblade_mac_input_sources_list(uint64_t host, uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_input_source_apply(uint64_t host, const uint8_t *pref, uint64_t pref_len);
+uint64_t switchblade_mac_input_source_restore(uint64_t host);
 
 // Camera Mirror (external texture slot 1).
 uint64_t switchblade_mac_camera_start(uint64_t host);
