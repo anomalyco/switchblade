@@ -10,6 +10,7 @@ pub enum FloatingTimerPhase { Hidden, Running, Paused, Done }
 /// unchanged 1 Hz ticks never cross the native host bridge.
 @derive(Eq)
 pub struct FloatingTimerSnapshot {
+    pub timer_id: u32 = 0
     pub phase: FloatingTimerPhase = FloatingTimerPhase.Hidden
     pub label: str = ""
     pub clock: str = ""
@@ -52,6 +53,7 @@ priv fn floating_timer_snapshot(timers: TimersState, floating_id: u32, now_s: i6
                 TimerRun.Done => return FloatingTimerSnapshot {}
             }
             return FloatingTimerSnapshot {
+                timer_id: it.id,
                 phase,
                 label,
                 clock: timer_format_clock(timer_item_elapsed(it, now_s)),
@@ -60,6 +62,7 @@ priv fn floating_timer_snapshot(timers: TimersState, floating_id: u32, now_s: i6
         }
         if it.run == TimerRun.Done {
             return FloatingTimerSnapshot {
+                timer_id: it.id,
                 phase: FloatingTimerPhase.Done,
                 label,
                 clock: "Done",
@@ -74,6 +77,7 @@ priv fn floating_timer_snapshot(timers: TimersState, floating_id: u32, now_s: i6
             std.num.clamp((left * 1000) / it.total_s, 0, 1000).to_u64()
         }
         return FloatingTimerSnapshot {
+            timer_id: it.id,
             phase,
             label,
             clock: timer_format_clock(left),
@@ -127,9 +131,10 @@ priv fn app_toggle_floating_timer(mut st: LauncherState, host: HostHandle, id: u
 }
 
 /// Handle the floating pill's Pause/Resume button (`HostMenuEvent.FloatingTimerToggle`).
-priv fn app_floating_timer_toggle_run(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+/// Ignores queued clicks whose `event_timer_id` no longer matches the currently pinned timer.
+priv fn app_floating_timer_toggle_run(mut st: LauncherState, host: HostHandle, event_timer_id: u32, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let id = st.live.floating_timer_id
-    if !st.platform.is_macos() || id == 0 { return () }
+    if !st.platform.is_macos() || id == 0 || event_timer_id != id { return () }
     let active = st.live.timers.items.any(|it: TimerItem| -> bool { it.id == id && timer_can_float(it) })
     if !active { return () }
     app_exec_timer_action(mut st, host, RowActionKind.TimerPause, id.to_u64(), now_ns)
@@ -137,9 +142,10 @@ priv fn app_floating_timer_toggle_run(mut st: LauncherState, host: HostHandle, n
 
 /// Handle the floating pill's Close/Dismiss button (`HostMenuEvent.FloatingTimerDismiss`).
 /// Hides the pill without deleting a running/paused timer; dismisses (removes) a finished timer.
-priv fn app_floating_timer_dismiss(mut st: LauncherState, host: HostHandle, now_s: i64, now_ns: u64) needs { AppServices } {
+/// Ignores queued clicks whose `event_timer_id` no longer matches the currently pinned timer.
+priv fn app_floating_timer_dismiss(mut st: LauncherState, host: HostHandle, event_timer_id: u32, now_s: i64, now_ns: u64) needs { AppServices } {
     let id = st.live.floating_timer_id
-    if !st.platform.is_macos() || id == 0 { return () }
+    if !st.platform.is_macos() || id == 0 || event_timer_id != id { return () }
     let was_done = st.live.timers.items.any(|it: TimerItem| -> bool { it.id == id && it.run == TimerRun.Done })
     st.live.floating_timer_id = 0
     if was_done {
@@ -147,8 +153,10 @@ priv fn app_floating_timer_dismiss(mut st: LauncherState, host: HostHandle, now_
         if !app_timers_commit(mut st, host, now_s) {
             app_set_toast(mut st, timers_save_error_toast(st.live.timers), now_ns)
         }
-        let max_s = timers_max_scroll(st.live.timers.items.len())
-        if st.scroll_y > max_s { st.scroll_y = max_s }
+        if st.mode is ViewMode.Timers {
+            let max_s = timers_max_scroll(st.live.timers.items.len())
+            if st.scroll_y > max_s { st.scroll_y = max_s }
+        }
     } else {
         app_sync_floating_timer(mut st, host, now_s)
         st.dirty = true

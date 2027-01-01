@@ -75,7 +75,7 @@ pub layer Notify.Live: Notify needs { ui.WindowHost, switchblade_host.DesktopHos
         }
         let lb = std.bytes.of_str(snap.label[0..utf8_floor(snap.label, 64)])
         let cb = std.bytes.of_str(snap.clock[0..utf8_floor(snap.clock, 24)])
-        let _ = switchblade_host.DesktopHost.set_floating_timer(host.raw, code, lb.view_of(), cb.view_of(), snap.progress_permille)
+        let _ = switchblade_host.DesktopHost.set_floating_timer(host.raw, snap.timer_id.to_u64(), code, lb.view_of(), cb.view_of(), snap.progress_permille)
     }
 }
 

@@ -14,6 +14,7 @@ static BOOL g_ft_has_custom_pos;
 static NSPoint g_ft_anchor_center;
 static BOOL g_ft_setting_frame;
 
+static uint32_t g_ft_last_timer_id;
 static uint64_t g_ft_last_state;
 static uint64_t g_ft_last_progress;
 static NSString *g_ft_last_label;
@@ -29,15 +30,15 @@ static NSString *g_ft_last_clock;
 - (void)onToggle:(id)sender {
     (void)sender;
     SwitchbladeDesktop *d = desktop_for(g_ft_host);
-    if (!d || d != desktop_current() || d->headless) return;
-    desktop_post_menu(d, SWITCHBLADE_MENU_FLOATING_TIMER_TOGGLE, 0);
+    if (!d || d != desktop_current() || d->headless || g_ft_last_timer_id == 0) return;
+    desktop_post_menu(d, SWITCHBLADE_MENU_FLOATING_TIMER_TOGGLE, (int32_t)g_ft_last_timer_id);
 }
 
 - (void)onDismiss:(id)sender {
     (void)sender;
     SwitchbladeDesktop *d = desktop_for(g_ft_host);
-    if (!d || d != desktop_current() || d->headless) return;
-    desktop_post_menu(d, SWITCHBLADE_MENU_FLOATING_TIMER_DISMISS, 0);
+    if (!d || d != desktop_current() || d->headless || g_ft_last_timer_id == 0) return;
+    desktop_post_menu(d, SWITCHBLADE_MENU_FLOATING_TIMER_DISMISS, (int32_t)g_ft_last_timer_id);
 }
 
 @end
@@ -87,12 +88,13 @@ static void ft_ensure_panel(void) {
                 }];
 }
 
-static void ft_apply_on_main(uint64_t host, uint64_t state, NSString *label, NSString *clock, uint64_t progress) {
+static void ft_apply_on_main(uint64_t host, uint32_t timer_id, uint64_t state, NSString *label, NSString *clock, uint64_t progress) {
     g_ft_host = host;
-    if (state == SWITCHBLADE_FLOAT_TIMER_HIDDEN ||
+    if (timer_id == 0 || state == SWITCHBLADE_FLOAT_TIMER_HIDDEN ||
         (state != SWITCHBLADE_FLOAT_TIMER_RUNNING &&
          state != SWITCHBLADE_FLOAT_TIMER_PAUSED &&
          state != SWITCHBLADE_FLOAT_TIMER_DONE)) {
+        g_ft_last_timer_id = 0;
         g_ft_last_state = SWITCHBLADE_FLOAT_TIMER_HIDDEN;
         g_ft_last_progress = 0;
         g_ft_last_label = nil;
@@ -101,6 +103,8 @@ static void ft_apply_on_main(uint64_t host, uint64_t state, NSString *label, NSS
         return;
     }
 
+    // Always refresh the tagged timer ID even when a replacement pill renders identical text.
+    g_ft_last_timer_id = timer_id;
     BOOL same = (g_ft_panel != nil && g_ft_panel.visible &&
                  g_ft_last_state == state &&
                  g_ft_last_progress == progress &&
@@ -133,22 +137,23 @@ static void ft_apply_on_main(uint64_t host, uint64_t state, NSString *label, NSS
 }
 
 uint64_t switchblade_mac_set_floating_timer(
-    uint64_t host, uint64_t state,
+    uint64_t host, uint64_t timer_id, uint64_t state,
     const uint8_t *label, uint64_t label_len,
     const uint8_t *clock, uint64_t clock_len,
     uint64_t progress_permille
 ) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || d->headless) return 0;
+    uint32_t tid = (uint32_t)timer_id;
     NSString *lbl = (label && label_len > 0) ? g2_ns_from_utf8(label, label_len) : @"";
     NSString *clk = (clock && clock_len > 0) ? g2_ns_from_utf8(clock, clock_len) : @"";
     if (!lbl) lbl = @"";
     if (!clk) clk = @"";
     if ([NSThread isMainThread]) {
-        ft_apply_on_main(host, state, lbl, clk, progress_permille);
+        ft_apply_on_main(host, tid, state, lbl, clk, progress_permille);
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
-            ft_apply_on_main(host, state, lbl, clk, progress_permille);
+            ft_apply_on_main(host, tid, state, lbl, clk, progress_permille);
         });
     }
     return 1uLL;

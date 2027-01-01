@@ -199,8 +199,10 @@ priv fn app_exec_timer_action(mut st: LauncherState, host: HostHandle, act: RowA
     if !app_timers_commit(mut st, host, now_s) {
         app_set_toast(mut st, timers_save_error_toast(st.live.timers), now_ns)
     }
-    let max_s = timers_max_scroll(st.live.timers.items.len())
-    if st.scroll_y > max_s { st.scroll_y = max_s }
+    if st.mode is ViewMode.Timers {
+        let max_s = timers_max_scroll(st.live.timers.items.len())
+        if st.scroll_y > max_s { st.scroll_y = max_s }
+    }
 }
 
 priv fn app_exec_tab_action(mut st: LauncherState, host: HostHandle, act: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
