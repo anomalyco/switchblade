@@ -15,8 +15,11 @@
 #define SB_LIN_PANEL_ANCHOR_H_MIN_PT 16.0
 #define SB_LIN_PANEL_ANCHOR_H_MAX_PT 4096.0
 #define SB_LIN_PANEL_EXPANDED_H_PT   460.0
-#define SB_LIN_PANEL_HANDLE_H_PT     56.0
-#define SB_LIN_PANEL_HANDLE_MIN_W_PT 120.0
+#define SB_LIN_PANEL_HANDLE_H_PT        56.0
+#define SB_LIN_PANEL_HANDLE_MIN_W_PT    120.0
+// Header drag band x-range in unscaled panel pt (src/input/input_pointer.blood: in_panel_drag_band).
+#define SB_LIN_PANEL_DRAG_BAND_LEFT_PT  56.0
+#define SB_LIN_PANEL_DRAG_BAND_RIGHT_PT 580.0
 
 #define SB_LIN_DRAG_START_PT         2.0
 #define SB_LIN_DRAG_ENTER_PT         8.0
@@ -151,16 +154,24 @@ static inline bool sb_lin_snap_y_fits(double target_y, double panel_h, SbLinRect
     return origin_y >= work.y;
 }
 
-// Clamp a live-dragged origin so the top drag handle always remains reachable inside `work`.
+// Clamp a live-dragged origin so the top header drag band (x in [56, 580] pt of the
+// 750 pt panel) always keeps at least SB_LIN_PANEL_HANDLE_MIN_W_PT reachable inside `work`.
+// Because the band excludes the left 56 pt and right 170 pt, minimum visible panel widths
+// are asymmetric (at 750 pt, 1x: 290 pt on the left edge, 176 pt on the right edge).
 static inline SbLinPoint sb_lin_clamp_drag_origin(
     SbLinPoint origin, double panel_w, double panel_h, SbLinRect work, double ui_scale
 ) {
     (void)panel_h;
     if (sb_lin_rect_empty(work) || panel_w <= 0.0) return origin;
     double sc = (isfinite(ui_scale) && ui_scale > 0.0) ? ui_scale : 1.0;
-    double vis_w = fmin(panel_w, fmin(work.w, round(SB_LIN_PANEL_HANDLE_MIN_W_PT * sc)));
-    double min_x = work.x + vis_w - panel_w;
-    double max_x = work.x + work.w - vis_w;
+    double band_lo = round(SB_LIN_PANEL_DRAG_BAND_LEFT_PT * sc);
+    double band_hi = fmin(panel_w, round(SB_LIN_PANEL_DRAG_BAND_RIGHT_PT * sc));
+    if (band_hi <= band_lo) { band_lo = 0.0; band_hi = panel_w; }
+    double grab_w = fmin(band_hi - band_lo, fmin(work.w, round(SB_LIN_PANEL_HANDLE_MIN_W_PT * sc)));
+    double vis_left = (panel_w - band_hi) + grab_w;
+    double vis_right = band_lo + grab_w;
+    double min_x = work.x + vis_left - panel_w;
+    double max_x = work.x + work.w - vis_right;
     if (min_x > max_x) { min_x = work.x; max_x = work.x; }
     double handle_h = fmin(work.h, round(SB_LIN_PANEL_HANDLE_H_PT * sc));
     double min_y = work.y;
