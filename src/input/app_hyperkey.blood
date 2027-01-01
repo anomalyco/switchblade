@@ -113,9 +113,8 @@ priv fn hyperkey_settings_summary(st: LauncherState) -> str {
 
 priv fn hyperkey_page_note(st: LauncherState) -> str {
     let status = hyperkey_display_status(st)
-    if !st.overrides.hyperkey.enabled {
-        if status == HyperkeyStatus.Pending { return "Restoring your previous keyboard mapping" }
-        if status == HyperkeyStatus.Failed { return "Couldn’t restore the keyboard mapping. Press ⌘R to retry." }
+    if !st.overrides.hyperkey.enabled && status == HyperkeyStatus.Failed {
+        return "Couldn’t restore the keyboard mapping. Press ⌘R to retry."
     }
     hyperkey_status_note_for(st.platform, status)
 }
@@ -131,7 +130,8 @@ priv fn app_open_hyperkey_page(mut st: LauncherState) {
     app_hyperkey_page_show(mut st, 0)
 }
 
-/// ↵, ←, → or a click on row `sel`: change it, save, re-arm the host and say what changed.
+/// ↵, ←, → or a click on row `sel`: change it, save and re-arm the host. The editor shows the new
+/// value and any host error inline, so only a failed save raises a footer toast.
 priv fn app_hyperkey_change(mut st: LauncherState, host: HostHandle, sel: u64, forward: bool, now_ns: u64) needs { AppServices } {
     let row = HyperkeyRow.from_ix(sel)
     let next = hyperkey_apply_row_for(st.overrides.hyperkey, row, forward, st.platform)
@@ -142,11 +142,7 @@ priv fn app_hyperkey_change(mut st: LauncherState, host: HostHandle, sel: u64, f
     host_haptic(host, HapticKind.Alignment)
     if !saved {
         app_set_toast(mut st, "Couldn't save settings", now_ns)
-        return ()
     }
-    if st.panel.hyperkey_status == HyperkeyStatus.Pending { return () }
-    let note = hyperkey_page_note(st)
-    app_set_toast(mut st, if note.len() > 0 { note } else { hyperkey_change_toast_for(next, row, st.platform) }, now_ns)
 }
 
 /// Keys in the Hyperkey editor: ↑/↓ pick a row, ↵ flips or steps it, ←/→ step a list row (or flip a

@@ -37,7 +37,7 @@ priv fn view_emit_hyperkey_row(mut vs: LauncherViewState, glass: GlassConfig, cf
     let row = HyperkeyRow.from_ix(i)
     let ry = hyperkey_row_rect(i).y
     let cy = ry + ROW_H * 0.5
-    let cancel = row == HyperkeyRow.Enabled && cfg.enabled && status != HyperkeyStatus.Active
+    let cancel = hyperkey_row_is_cancel(row, cfg, status)
     let live = cfg.enabled || row == HyperkeyRow.Enabled
     view_emit_row_frame(mut vs, glass, ry, clip, row: i, selected: is_sel)
     view_emit_row_symbol_tile(mut vs, row_icon_rect(ry), RowSymbolTile { symbol: row.symbol(), selected: is_sel }, clip, LAYER_BASE)
@@ -61,15 +61,15 @@ priv fn render_settings_hyperkey_page(mut vs: LauncherViewState, glass: GlassCon
         view_emit_hyperkey_row(mut vs, glass, config, i, i == sel, clip, platform, status)
     }
     if note.len() > 0 {
-        view_text(mut vs, hyperkey_note_rect(), clip, note, size: TYPE_MICRO, weight: 1, ink: if status == HyperkeyStatus.Pending { Ink.Quiet } else { Ink.Warn })
+        view_text(mut vs, hyperkey_note_rect(), clip, note, size: TYPE_MICRO, weight: 1, ink: Ink.Warn)
     } else {
         view_text(mut vs, hyperkey_note_rect(), clip, hyperkey_tip_for(config, platform), size: TYPE_MICRO, ink: Ink.Faint)
     }
     let row = HyperkeyRow.from_ix(sel)
     let hints: Vec<FooterHint> = []
-    if note.len() > 0 && status != HyperkeyStatus.Pending { hints.push(FooterHint { label: "Retry", keys: ["⌘", "R"] }) }
+    if note.len() > 0 && hyperkey_status_is_issue(status) { hints.push(FooterHint { label: "Retry", keys: ["⌘", "R"] }) }
     if row.cycles() { hints.push(FooterHint { label: "Change", keys: ["←", "→"] }) }
     hints.push(FooterHint { label: "Done", keys: ["⎋"] })
-    hints.push(FooterHint { label: if row.cycles() { "Next" } else if row == HyperkeyRow.Enabled && config.enabled && status != HyperkeyStatus.Active { hyperkey_display_value(row, config, platform, status) } else { "Toggle" }, keys: ["↵"], primary: true })
+    hints.push(FooterHint { label: if row.cycles() { "Next" } else if hyperkey_row_is_cancel(row, config, status) { hyperkey_display_value(row, config, platform, status) } else { "Toggle" }, keys: ["↵"], primary: true })
     view_emit_footer(mut vs, FooterLeft { symbol: "capslock", label: "Hyperkey" }, toast, hints, clip)
 }

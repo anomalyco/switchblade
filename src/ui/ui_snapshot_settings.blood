@@ -139,7 +139,7 @@ priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool,
         SettingsPage.Hyperkey { config: cfg, sel, note, platform, status } => {
             for i: u64 in 0..HYPERKEY_ROW_COUNT {
                 let row = HyperkeyRow.from_ix(i)
-                let cancel = row == HyperkeyRow.Enabled && cfg.enabled && status != HyperkeyStatus.Active
+                let cancel = hyperkey_row_is_cancel(row, cfg, status)
                 let switch = !row.cycles() && !cancel
                 let value = hyperkey_display_value(row, cfg, platform, status)
                 els.push(UiElement {

@@ -85,21 +85,20 @@ test "Hyperkey is off by default, reads as the Hyper star with or without ⇧, a
     assert OverrideStore.decode_tsv("# switchblade-overrides v2\n").hyperkey.is_default()
 }
 
-test "editor rows flip switches, step the key and quick press both ways with wrap-around, and say what changed" {
+test "editor rows flip switches, step the key and quick press both ways with wrap-around, and format status notes" {
     let c = HyperkeyConfig {}
     assert HYPERKEY_ROW_COUNT == 4
     assert HyperkeyRow.from_ix(0) == HyperkeyRow.Enabled && HyperkeyRow.from_ix(3) == HyperkeyRow.Quick && HyperkeyRow.from_ix(9) == HyperkeyRow.Quick
     assert !HyperkeyRow.Enabled.cycles() && HyperkeyRow.Key.cycles() && !HyperkeyRow.Shift.cycles() && HyperkeyRow.Quick.cycles()
     let on = hyperkey_apply_row(c, HyperkeyRow.Enabled, false)
-    assert on.enabled && hyperkey_change_toast(on, HyperkeyRow.Enabled) == "Hyperkey on · Caps Lock → ${hk_star()}"
-    assert hyperkey_change_toast(c, HyperkeyRow.Enabled) == "Hyperkey off · Caps Lock restored"
+    assert on.enabled && !hyperkey_apply_row(on, HyperkeyRow.Enabled, true).enabled
     assert hyperkey_apply_row(c, HyperkeyRow.Key, true).key == HyperkeyKey.RightCmd
     assert hyperkey_apply_row(c, HyperkeyRow.Key, false).key == HyperkeyKey.RightShift
     assert HyperkeyKey.RightOpt.step(true) == HyperkeyKey.RightShift && HyperkeyKey.RightShift.step(true) == HyperkeyKey.CapsLock
     assert HyperkeyKey.RightShift.step(false) == HyperkeyKey.RightOpt && HyperkeyKey.RightCmd.step(false) == HyperkeyKey.CapsLock
     assert HyperkeyRow.Key.value(HyperkeyConfig { key: HyperkeyKey.RightShift }) == "Right ⇧"
     let sh = hyperkey_apply_row(c, HyperkeyRow.Shift, true)
-    assert sh.shift && hyperkey_change_toast(sh, HyperkeyRow.Shift) == "Hyper is ${hk_star()} (⌃⌥⌘⇧)"
+    assert sh.shift
     assert hyperkey_apply_row(c, HyperkeyRow.Quick, true).quick == HyperkeyQuick.Escape
     assert hyperkey_apply_row(c, HyperkeyRow.Quick, false).quick == HyperkeyQuick.Summon
     assert HyperkeyQuick.CapsLock.step(true) == HyperkeyQuick.Summon && HyperkeyQuick.Summon.step(true) == HyperkeyQuick.Nothing
@@ -108,13 +107,15 @@ test "editor rows flip switches, step the key and quick press both ways with wra
     assert HyperkeyQuick.Nothing.step_for(false, Platform.Windows) == HyperkeyQuick.CapsLock
     assert HyperkeyQuick.CapsLock.step_for(true, Platform.MacOS) == HyperkeyQuick.Summon
     assert HyperkeyQuick.Summon.label() == "Open Switchblade"
-    assert hyperkey_change_toast(HyperkeyConfig { quick: HyperkeyQuick.Escape }, HyperkeyRow.Quick) == "Quick press · Escape"
-    assert hyperkey_change_toast(HyperkeyConfig { quick: HyperkeyQuick.Summon }, HyperkeyRow.Quick) == "Quick press · Open Switchblade"
     assert HyperkeyRow.Key.value(HyperkeyConfig { key: HyperkeyKey.RightOpt }) == "Right ⌥" && HyperkeyRow.Shift.value(sh) == "On"
-    assert hyperkey_status_note(HyperkeyStatus.Active) == "" && hyperkey_status_note(HyperkeyStatus.Off) == ""
+    for quiet in [HyperkeyStatus.Active, HyperkeyStatus.Off, HyperkeyStatus.Pending, HyperkeyStatus.Ready] {
+        assert hyperkey_status_note(quiet) == "" && hyperkey_status_note_for(Platform.Windows, quiet) == ""
+        assert !hyperkey_status_is_issue(quiet)
+    }
     assert hyperkey_status_note(HyperkeyStatus.NeedsAccessibility).contains("Accessibility")
     assert hyperkey_status_note(HyperkeyStatus.Failed).len() > 0
     assert hyperkey_status_note(HyperkeyStatus.NeedsInputMonitoring).contains("Input Monitoring")
+    assert hyperkey_status_note(HyperkeyStatus.NoKeyboard).contains("keyboard")
     assert hyperkey_tip(HyperkeyConfig { key: HyperkeyKey.RightCmd }).starts_with("Hold Right ⌘ for ${hk_star()} (⌃⌥⌘)")
 }
 
@@ -340,27 +341,26 @@ test "Settings › General opens the Hyperkey editor, whose keys and clicks chan
             assert hk_find(snap, "settings:hyperkey:quick") is .Some(UiElement { value: "Nothing", .. })
             assert hk_find(snap, "settings:hyperkey:note") is Option.Some
 
-            // ↵ turns it on; demo keeps it in memory and reads as working.
+            // ↵ turns it on quietly (no footer toast); demo keeps it in memory and reads as working.
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 110)
             assert st.overrides.hyperkey.enabled && st.panel.hyperkey_status == HyperkeyStatus.Active
-            assert st.overlay.toast == "Hyperkey on · Caps Lock → ${hk_star()}"
+            assert st.overlay.toast == ""
             // ↓ then →/← step the key; ↓ and ↵ add ⇧; ↓ ↓ (clamped) and → → pick Caps Lock for a quick press.
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 120)
             app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 130)
-            assert hk_page_sel(st) == 1 && st.overrides.hyperkey.key == HyperkeyKey.RightCmd
+            assert hk_page_sel(st) == 1 && st.overrides.hyperkey.key == HyperkeyKey.RightCmd && st.overlay.toast == ""
             app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 140)
-            assert st.overrides.hyperkey.key == HyperkeyKey.CapsLock
+            assert st.overrides.hyperkey.key == HyperkeyKey.CapsLock && st.overlay.toast == ""
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 150)
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 160)
-            assert hk_page_sel(st) == 2 && st.overrides.hyperkey.shift && st.overlay.toast == "Hyper is ${hk_star()} (⌃⌥⌘⇧)"
+            assert hk_page_sel(st) == 2 && st.overrides.hyperkey.shift && st.overlay.toast == ""
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 170)
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 180)
             app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 190)
             app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 200)
-            assert hk_page_sel(st) == 3 && st.overrides.hyperkey.quick == HyperkeyQuick.CapsLock
+            assert hk_page_sel(st) == 3 && st.overrides.hyperkey.quick == HyperkeyQuick.CapsLock && st.overlay.toast == ""
             app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 205)
-            assert hk_page_sel(st) == 3 && st.overrides.hyperkey.quick == HyperkeyQuick.Summon
-            assert st.overlay.toast == "Quick press · Open Switchblade"
+            assert hk_page_sel(st) == 3 && st.overrides.hyperkey.quick == HyperkeyQuick.Summon && st.overlay.toast == ""
             assert hk_find(hk_snapshot(mut vs, st), "settings:hyperkey:quick") is .Some(UiElement { value: "Open Switchblade", .. })
             app_handle_key(mut st, mut vs, host, KEY_UP, 0, 210)
             assert hk_page_sel(st) == 2
@@ -424,13 +424,16 @@ test "Hyperkey distinguishes a persisted request from an active mapping, retries
             let st = hk_state()
             let vs = LauncherViewState.new()
             st.overrides.hyperkey = HyperkeyConfig.decode("1,caps,1,escape")
-            for status in [HyperkeyStatus.Pending, HyperkeyStatus.NoKeyboard, HyperkeyStatus.NeedsAccessibility, HyperkeyStatus.NeedsInputMonitoring, HyperkeyStatus.Failed] {
+            for status in [HyperkeyStatus.NoKeyboard, HyperkeyStatus.NeedsAccessibility, HyperkeyStatus.NeedsInputMonitoring, HyperkeyStatus.Failed] {
                 st.panel.hyperkey_status = status
                 app_open_hyperkey_page(mut st)
-                assert settings_snapshot(st).hyperkey == (if status == HyperkeyStatus.Pending { "Checking keyboard" } else { "Not active" })
+                assert settings_snapshot(st).hyperkey == "Not active"
                 let snap = hk_snapshot(mut vs, st)
                 assert snap.audit_warnings.len() == 0
-                assert hk_find(snap, "settings:hyperkey:enabled") is .Some(UiElement { role: UiRole.Button, checked: .None, .. })
+                assert hk_find(snap, "settings:hyperkey:enabled") is .Some(UiElement { role: UiRole.Button, value: "Turn Off", checked: .None, .. })
+                assert hk_find(snap, "settings:hyperkey:retry") is Option.Some
+                assert hk_has_footer_hint(vs, "Turn Off", "↵")
+                assert std.text.contains(bytes_into_str(vs.text), "Not active")
                 for i: u64 in 0..HYPERKEY_ROW_COUNT {
                     let r = hyperkey_row_rect(i)
                     assert app_hit_mode_row(st, r.x + 3.0, r.y + 4.0) == Option<u64>.Some(i)
@@ -459,8 +462,90 @@ test "Hyperkey distinguishes a persisted request from an active mapping, retries
             st.panel.hyperkey_status = HyperkeyStatus.Failed
             app_open_hyperkey_page(mut st)
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 20)
-            assert !st.overrides.hyperkey.enabled && settings_snapshot(st).hyperkey == "Off"
+            assert !st.overrides.hyperkey.enabled && settings_snapshot(st).hyperkey == "Off" && st.overlay.toast == ""
         }
+    }
+}
+
+priv fn hk_has_footer_hint(vs: LauncherViewState, label: str, key: str) -> bool {
+    for h in vs.footer_hits {
+        if h.label == label && h.key == key { return true }
+    }
+    false
+}
+
+test "Hyperkey keeps header, switch, note, footer hints and toast steady across transient states" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        // Use a live-flagged state (with AppTest, never touching the host) so `Off` while enabled is not rewritten to `Active`.
+        let st = test_launcher(ViewMode.Settings, false)
+        st.visible = true
+        st.platform = Platform.MacOS
+        st.panel.ax_trusted = true
+
+        let on_cfg = HyperkeyConfig.decode("1,caps,1,escape")
+        let on_tip = hyperkey_tip_for(on_cfg, Platform.MacOS)
+        let on_hdr = on_cfg.header_for(Platform.MacOS)
+        st.overrides.hyperkey = on_cfg
+        for status in [HyperkeyStatus.Pending, HyperkeyStatus.Ready, HyperkeyStatus.Off, HyperkeyStatus.Active] {
+            st.panel.hyperkey_status = status
+            app_open_hyperkey_page(mut st)
+            assert hyperkey_state_label(on_cfg, status) == ""
+            assert hyperkey_page_note(st) == ""
+            assert settings_snapshot(st).hyperkey == on_cfg.summary_for(Platform.MacOS)
+            let snap = hk_snapshot(mut vs, st)
+            assert snap.audit_warnings.len() == 0
+            assert hk_find(snap, "settings:hyperkey:enabled") is .Some(UiElement { role: UiRole.Switch, label: "Enabled", value: "On", checked: .Some(true), .. })
+            assert hk_find(snap, "settings:hyperkey:note") is .Some(UiElement { label, .. }) && label == on_tip
+            assert hk_find(snap, "settings:hyperkey:retry") is .None
+            assert hk_has_footer_hint(vs, "Toggle", "↵") && !hk_has_footer_hint(vs, "Cancel", "↵") && !hk_has_footer_hint(vs, "Turn Off", "↵")
+            let txt = bytes_into_str(vs.text)
+            assert std.text.contains(txt, on_hdr)
+            assert !std.text.contains(txt, "Checking keyboard") && !std.text.contains(txt, "Not active")
+            assert !std.text.contains(txt, "Checking the keyboard mapping")
+        }
+
+        let off_cfg = HyperkeyConfig { enabled: false, ..on_cfg }
+        let off_tip = hyperkey_tip_for(off_cfg, Platform.MacOS)
+        st.overrides.hyperkey = off_cfg
+        for status in [HyperkeyStatus.Pending, HyperkeyStatus.Ready, HyperkeyStatus.Active, HyperkeyStatus.Off] {
+            st.panel.hyperkey_status = status
+            app_open_hyperkey_page(mut st)
+            assert hyperkey_state_label(off_cfg, status) == ""
+            assert hyperkey_page_note(st) == ""
+            assert settings_snapshot(st).hyperkey == "Off"
+            let snap = hk_snapshot(mut vs, st)
+            assert snap.audit_warnings.len() == 0
+            assert hk_find(snap, "settings:hyperkey:enabled") is .Some(UiElement { role: UiRole.Switch, label: "Enabled", value: "Off", checked: .Some(false), .. })
+            assert hk_find(snap, "settings:hyperkey:note") is .Some(UiElement { label, .. }) && label == off_tip
+            assert hk_find(snap, "settings:hyperkey:retry") is .None
+            assert hk_has_footer_hint(vs, "Toggle", "↵")
+            let txt = bytes_into_str(vs.text)
+            assert !std.text.contains(txt, "Restoring keyboard") && !std.text.contains(txt, "Restore failed")
+            assert !std.text.contains(txt, "Restoring your previous keyboard mapping")
+        }
+
+        // A failed restore while disabled still surfaces cleanly with its Retry hint.
+        st.panel.hyperkey_status = HyperkeyStatus.Failed
+        app_open_hyperkey_page(mut st)
+        assert settings_snapshot(st).hyperkey == "Restore failed"
+        let restore_snap = hk_snapshot(mut vs, st)
+        assert restore_snap.audit_warnings.len() == 0
+        assert hk_find(restore_snap, "settings:hyperkey:note") is .Some(UiElement { label: "Couldn’t restore the keyboard mapping. Press ⌘R to retry.", .. })
+        assert hk_find(restore_snap, "settings:hyperkey:retry") is Option.Some
+        assert std.text.contains(bytes_into_str(vs.text), "Restore failed")
+
+        // Toggling on without Accessibility shows the warning inline without duplicating it as a footer toast.
+        let demo = hk_state()
+        demo.panel.ax_trusted = false
+        app_open_hyperkey_page(mut demo)
+        app_handle_key(mut demo, mut vs, host, KEY_RETURN, 0, 100)
+        assert demo.overrides.hyperkey.enabled && demo.panel.hyperkey_status == HyperkeyStatus.NeedsAccessibility
+        assert demo.overlay.toast == ""
+        assert hyperkey_page_note(demo).contains("Accessibility")
+        app_handle_key(mut demo, mut vs, host, KEY_RETURN, 0, 110)
+        assert !demo.overrides.hyperkey.enabled && demo.overlay.toast == ""
     }
 }
 

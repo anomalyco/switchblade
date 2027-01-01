@@ -323,31 +323,28 @@ priv fn hyperkey_apply_row_for(c: HyperkeyConfig, r: HyperkeyRow, forward: bool,
     }
 }
 
-/// What the toast says after row `r` changed `c`.
-priv fn hyperkey_change_toast(c: HyperkeyConfig, r: HyperkeyRow) -> str {
-    match r {
-        HyperkeyRow.Enabled => if c.enabled { "Hyperkey on · ${c.summary()}" } else { "Hyperkey off · ${c.key.label()} restored" }
-        HyperkeyRow.Key => "Hyperkey key · ${c.key.label()}"
-        HyperkeyRow.Shift => "Hyper is ${c.chord_label()} (${c.mods_label()})"
-        HyperkeyRow.Quick => "Quick press · ${c.quick.label()}"
+/// Whether the host reported a persistent problem (missing permission, no keyboard, or failed
+/// remap/restore), rather than `Off`, `Active`, or the transient `Pending`/`Ready` steps.
+@budget(max_heap_allocs: 0)
+priv fn hyperkey_status_is_issue(s: HyperkeyStatus) -> bool {
+    match s {
+        HyperkeyStatus.NeedsAccessibility | HyperkeyStatus.NeedsInputMonitoring | HyperkeyStatus.Failed | HyperkeyStatus.NoKeyboard => true
+        HyperkeyStatus.Off | HyperkeyStatus.Active | HyperkeyStatus.Pending | HyperkeyStatus.Ready => false
     }
 }
 
-priv fn hyperkey_change_toast_for(c: HyperkeyConfig, r: HyperkeyRow, platform: Platform) -> str {
-    if !platform.is_windows() { return hyperkey_change_toast(c, r) }
-    match r {
-        HyperkeyRow.Enabled => if c.enabled { "Hyperkey on · ${c.summary_for(platform)}" } else { "Hyperkey off · ${c.key.label_for(platform)} restored" }
-        HyperkeyRow.Key => "Hyperkey key · ${c.key.label_for(platform)}"
-        HyperkeyRow.Shift => "Hyper is ${c.chord_label_for(platform)}"
-        HyperkeyRow.Quick => "Quick press · ${c.quick.label()}"
-    }
+/// Whether the Enabled row swaps its switch for a "Turn Off" button because an enabled request hit
+/// a persistent failure. Transient `Pending`/`Ready` steps keep the switch steady.
+@budget(max_heap_allocs: 0)
+priv fn hyperkey_row_is_cancel(row: HyperkeyRow, config: HyperkeyConfig, status: HyperkeyStatus) -> bool {
+    row == HyperkeyRow.Enabled && config.enabled && hyperkey_status_is_issue(status)
 }
 
-/// The line under the editor's rows: why Hyperkey isn't working, or empty while it is (or is off).
+/// The line under the editor's rows: why Hyperkey isn't working, or empty while it is off, active,
+/// or applying/restoring a remap.
 priv fn hyperkey_status_note(s: HyperkeyStatus) -> str {
     match s {
-        HyperkeyStatus.Off | HyperkeyStatus.Active => ""
-        HyperkeyStatus.Pending | HyperkeyStatus.Ready => "Checking the keyboard mapping"
+        HyperkeyStatus.Off | HyperkeyStatus.Active | HyperkeyStatus.Pending | HyperkeyStatus.Ready => ""
         HyperkeyStatus.NoKeyboard => "Connect a keyboard. Switchblade will retry automatically."
         HyperkeyStatus.NeedsAccessibility => "Needs Accessibility: allow Switchblade in Settings › General › Permissions"
         HyperkeyStatus.NeedsInputMonitoring => "Enable Switchblade in System Settings › Privacy & Security › Input Monitoring."
@@ -359,8 +356,8 @@ priv fn hyperkey_status_note(s: HyperkeyStatus) -> str {
 priv fn hyperkey_status_note_for(platform: Platform, s: HyperkeyStatus) -> str {
     if platform.is_windows() {
         match s {
-            HyperkeyStatus.Off | HyperkeyStatus.Active => ""
-            HyperkeyStatus.Pending | HyperkeyStatus.Ready | HyperkeyStatus.NoKeyboard => hyperkey_status_note(s)
+            HyperkeyStatus.Off | HyperkeyStatus.Active | HyperkeyStatus.Pending | HyperkeyStatus.Ready => ""
+            HyperkeyStatus.NoKeyboard => hyperkey_status_note(s)
             HyperkeyStatus.NeedsAccessibility | HyperkeyStatus.NeedsInputMonitoring => "Keyboard access is unavailable"
             HyperkeyStatus.Failed => "Switchblade couldn't start the keyboard hook. Turn Hyperkey off and on."
         }
@@ -369,21 +366,15 @@ priv fn hyperkey_status_note_for(platform: Platform, s: HyperkeyStatus) -> str {
     }
 }
 
-/// A saved request is not a live remap. Only Active earns the chord and the
-/// checked switch. During setup or a failure, the same row cancels the request.
+/// Only persistent failures override the header and Settings summary; transient `Pending`/`Ready`
+/// steps and brief `Off`/`Active` lag stay quiet so toggling does not flicker the screen.
 priv fn hyperkey_state_label(c: HyperkeyConfig, status: HyperkeyStatus) -> str {
-    if status == HyperkeyStatus.Pending || status == HyperkeyStatus.Ready {
-        return if c.enabled { "Checking keyboard" } else { "Restoring keyboard" }
-    }
-    if c.enabled && status != HyperkeyStatus.Active { return "Not active" }
-    if !c.enabled && status != HyperkeyStatus.Off && status != HyperkeyStatus.Active { return "Restore failed" }
-    ""
+    if !hyperkey_status_is_issue(status) { return "" }
+    if c.enabled { "Not active" } else { "Restore failed" }
 }
 
 priv fn hyperkey_display_value(row: HyperkeyRow, config: HyperkeyConfig, platform: Platform, status: HyperkeyStatus) -> str {
-    if row == HyperkeyRow.Enabled && config.enabled && status != HyperkeyStatus.Active {
-        return if status == HyperkeyStatus.Pending { "Cancel" } else { "Turn Off" }
-    }
+    if hyperkey_row_is_cancel(row, config, status) { return "Turn Off" }
     row.value_for(config, platform)
 }
 
