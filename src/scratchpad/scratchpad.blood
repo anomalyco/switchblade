@@ -27,6 +27,7 @@ pub struct ScratchpadState {
     /// True while `st.query` temporarily holds a synthetic query (such as `ctl run`) instead of the note.
     pub query_detached: bool = false
     pub pane: TrPane = TrPane {}
+    pub md: SpMd = SpMd {}
     pub upstream: bool = false
     pub goal_x: f32 = -1.0
     pub marked: str = ""
@@ -51,11 +52,6 @@ priv fn sp_wrap_width() -> f32 {
     sp_text_rect().w - 2.0
 }
 
-priv fn sp_layout(text: str) -> TrPane needs { TextMeasure } {
-    let width = sp_wrap_width()
-    TrPane { lines: tr_wrap(text, width), counts: tr_counts(text), key_text: text.clone(), key_width: width }
-}
-
 priv fn sp_pane_matches(p: TrPane, text: str) -> bool {
     p.key_width == sp_wrap_width() && p.key_text == text
 }
@@ -68,7 +64,9 @@ priv fn sp_max_scroll(p: TrPane) -> f32 {
 priv fn sp_ensure_layout(mut st: LauncherState) needs { TextMeasure } {
     if !sp_pane_matches(st.live.scratchpad.pane, st.query) {
         let scroll = st.live.scratchpad.pane.scroll
-        st.live.scratchpad.pane = sp_layout(st.query)
+        let (pane, md) = sp_layout(st.query)
+        st.live.scratchpad.pane = pane
+        st.live.scratchpad.md = md
         st.live.scratchpad.pane.scroll = std.num.min(scroll, sp_max_scroll(st.live.scratchpad.pane))
     }
 }
@@ -109,8 +107,19 @@ priv fn sp_pointer_pos(mut st: LauncherState, px: f32, py: f32) -> (u64, bool) n
     let last = st.live.scratchpad.pane.lines.len() - 1
     let i = std.num.min((y / TR_LINE_H).floor().to_u64(), last)
     let line = st.live.scratchpad.pane.lines[i]
-    let pos = if y >= (i + 1).to_f32() * TR_LINE_H { st.query.len() } else { line.nearest(st.query, px - r.x) }
+    let pos = if y >= (i + 1).to_f32() * TR_LINE_H { st.query.len() } else { sp_nearest(line, st.query, st.live.scratchpad.md.spans, px - r.x) }
     (pos, pos == line.end)
+}
+
+/// Step `pos` back one grapheme when the pointer lies left of `pos`'s styled edge (for double-click).
+priv fn sp_pane_word_pos(sp: ScratchpadState, s: str, pos: u64, px: f32, py: f32) -> u64 needs { TextMeasure } {
+    if sp.pane.lines.len() == 0 { return pos }
+    let r = sp_text_rect()
+    let y = std.num.max(0.0, py - r.y + sp.pane.first_line().to_f32() * TR_LINE_H)
+    let i = std.num.min((y / TR_LINE_H).floor().to_u64(), sp.pane.lines.len() - 1)
+    if y >= (i + 1).to_f32() * TR_LINE_H { return pos }
+    let line = sp.pane.lines[i]
+    if pos > line.start && px - r.x < sp_width_to(line, s, sp.md.spans, pos) { ti_prev_char(s, pos) } else { pos }
 }
 
 priv fn sp_move_vertical(mut st: LauncherState, key: u32, m: KeyMods) needs { TextMeasure } {
@@ -129,9 +138,9 @@ priv fn sp_move_vertical(mut st: LauncherState, key: u32, m: KeyMods) needs { Te
     }
     let next = if down { std.num.min(last, row + step) } else { row - std.num.min(row, step) }
     let x = st.live.scratchpad.goal_x
-    if x < 0.0 { x = st.live.scratchpad.pane.lines[row].width_to(st.query, st.input.query_cursor) }
+    if x < 0.0 { x = sp_width_to(st.live.scratchpad.pane.lines[row], st.query, st.live.scratchpad.md.spans, st.input.query_cursor) }
     let line = st.live.scratchpad.pane.lines[next]
-    let pos = line.nearest(st.query, x)
+    let pos = sp_nearest(line, st.query, st.live.scratchpad.md.spans, x)
     sp_place(mut st, pos, extend: m.shift, upstream: pos == line.end)
     st.live.scratchpad.goal_x = x
 }
@@ -307,16 +316,21 @@ priv fn app_scratchpad_ime(mut st: LauncherState, mut vs: LauncherViewState, hos
     }
 }
 
+/// Caret rect reported to the native IME, measured with the same styled spans as `sp_emit_rows`.
+priv fn sp_ime_cursor_rect(sp: ScratchpadState, query: str, pos: u64) -> ui.Rect needs { TextMeasure } {
+    let r = sp_text_rect()
+    let i = sp.pane.row(pos, sp.upstream)
+    let x = sp_width_to(sp.pane.lines[i], query, sp.md.spans, pos)
+    let y = (i.to_f32() - sp.pane.first_line().to_f32()) * TR_LINE_H
+    ui.Rect { x: r.x + x, y: r.y + std.num.clamp(y, 0.0, r.h - TR_LINE_H), w: 1.5, h: TR_LINE_H }
+}
+
 /// Position the native IME candidate window at the measured Scratchpad caret.
 priv fn app_scratchpad_ime_cursor(mut st: LauncherState, host: HostHandle) needs { Panel, TextMeasure } {
     if !app_scratchpad_editing(st) { return sp_ime_off(mut st, host) }
     sp_ensure_layout(mut st)
-    let r = sp_text_rect()
     let pos = st.input.query_cursor
-    let i = st.live.scratchpad.pane.row(pos, st.live.scratchpad.upstream)
-    let x = st.live.scratchpad.pane.lines[i].width_to(st.query, pos)
-    let y = (i.to_f32() - st.live.scratchpad.pane.first_line().to_f32()) * TR_LINE_H
-    let rect = ui.Rect { x: r.x + x, y: r.y + std.num.clamp(y, 0.0, r.h - TR_LINE_H), w: 1.5, h: TR_LINE_H }
+    let rect = sp_ime_cursor_rect(st.live.scratchpad, st.query, pos)
     let (lo, hi) = ti_sel_range(st.query, pos, st.input.query_anchor)
     let start = tr_utf16_len(st.query[0..lo])
     let end = start + tr_utf16_len(st.query[lo..hi])
