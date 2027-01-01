@@ -1,0 +1,450 @@
+/// Tests for opt-in preferred macOS keyboard layout on Root search summon (#430):
+/// preference normalization, TSV persistence, source list parsing, picker UI, `ctl config`,
+/// and summon/dismissal lifecycle gating (including manual override and missing-source behavior).
+namespace switchblade
+
+priv struct IsSimState {
+    sources_tsv: str = ""
+    current: str = "com.apple.keylayout.Russian"
+    ascii: str = "com.apple.keylayout.ABC"
+    enabled: Vec<str> = []
+    previous: str = ""
+    selected: str = ""
+    fail_select: bool = false
+    apply_calls: Vec<str> = []
+    restore_calls: u64 = 0
+    list_calls: u64 = 0
+}
+
+/// Stateful control handle paired with `InputSourceSim`.
+pub shareable service InputSourceSimControl {
+    fn configure(tsv: str, enabled: Vec<str>, current: str, ascii: str)
+    fn set_current(id: str)
+    fn set_fail_select(v: bool)
+    fn current() -> str
+    fn apply_calls() -> Vec<str>
+    fn restore_calls() -> u64
+    fn list_calls() -> u64
+    fn do_list() -> str
+    fn do_apply(pref: str) -> bool
+    fn do_restore() -> bool
+}
+
+/// Fresh per-`provide` mutex-backed store simulating `input_source_mac.m` semantics.
+pub layer InputSourceSimStore(): InputSourceSimControl {
+    let state: std.sync.Shared<std.sync.Mutex<IsSimState>> = std.sync.Shared.new_mutex<IsSimState>(IsSimState {})
+
+    fn configure(tsv: str, enabled: Vec<str>, current: str, ascii: str) {
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
+            s.sources_tsv = tsv.clone()
+            s.enabled = enabled.clone()
+            s.current = current.clone()
+            s.ascii = ascii.clone()
+            s.previous = ""
+            s.selected = ""
+            s.fail_select = false
+            s.apply_calls = []
+            s.restore_calls = 0
+            s.list_calls = 0
+        })
+    }
+    fn set_current(id: str) {
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => s.current = id.clone() })
+    }
+    fn set_fail_select(v: bool) {
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => s.fail_select = v })
+    }
+    fn current() -> str {
+        let out = ""
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => out = s.current.clone() })
+        out
+    }
+    fn apply_calls() -> Vec<str> {
+        let out: Vec<str> = []
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => out = s.apply_calls.clone() })
+        out
+    }
+    fn restore_calls() -> u64 {
+        let n: u64 = 0
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => n = s.restore_calls })
+        n
+    }
+    fn list_calls() -> u64 {
+        let n: u64 = 0
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState => n = s.list_calls })
+        n
+    }
+    fn do_list() -> str {
+        let out = ""
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
+            s.list_calls = s.list_calls + 1
+            out = s.sources_tsv.clone()
+        })
+        out
+    }
+    fn do_apply(pref: str) -> bool {
+        let ok = false
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
+            s.apply_calls.push(pref.clone())
+            if s.selected.len() == 0 && pref != "keep" && !s.fail_select {
+                let target = if pref == "latin" { s.ascii.clone() } else { pref.clone() }
+                if target.len() > 0 && s.enabled.contains(target) && target != s.current {
+                    s.previous = s.current.clone()
+                    s.selected = target.clone()
+                    s.current = target
+                    ok = true
+                }
+            }
+        })
+        ok
+    }
+    fn do_restore() -> bool {
+        let ok = false
+        std.sync.Shared.with_mutex<IsSimState, ()>(state, { mut s: IsSimState =>
+            s.restore_calls = s.restore_calls + 1
+            if s.selected.len() > 0 {
+                let prev = s.previous.clone()
+                let sel = s.selected.clone()
+                s.previous = ""
+                s.selected = ""
+                if s.current == sel && s.enabled.contains(prev) {
+                    s.current = prev
+                    ok = true
+                }
+            }
+        })
+        ok
+    }
+}
+
+/// Deterministic `Input` layer forwarding input-source ops to `InputSourceSimControl`.
+pub layer InputSourceSim: Input needs { InputSourceSimControl } {
+    fn register_hotkey(host: HostHandle, keycode: u64, mods: u32, hotkey_id: u64) -> bool { let _ = host; let _ = keycode; let _ = mods; let _ = hotkey_id; true }
+    fn unregister_hotkey(host: HostHandle, hotkey_id: u64) { let _ = host; let _ = hotkey_id }
+    fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool { let _ = host; let _ = keycode; let _ = mods; true }
+    fn unregister_summon_hotkey(host: HostHandle) { let _ = host }
+    fn read_summon_hotkey(host: HostHandle) -> str { let _ = host; "" }
+    fn read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str { let _ = host; let _ = hotkey_id; "" }
+    fn hotkey_recorder(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
+    fn hyperkey_read_mapping(host: HostHandle) -> str { let _ = host; "" }
+    fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus { let _ = host; let _ = c; let _ = remap; let _ = marker; let _ = poll; HyperkeyStatus.Off }
+    fn spotlight_cmd_space_active() -> bool { false }
+    fn set_spotlight_cmd_space(enabled: bool) -> bool { let _ = enabled; true }
+    fn open_keyboard_shortcuts() { () }
+    fn input_sources_list(host: HostHandle) -> str { let _ = host; InputSourceSimControl.do_list() }
+    fn input_source_apply(host: HostHandle, pref: str) -> bool { let _ = host; InputSourceSimControl.do_apply(pref) }
+    fn input_source_restore(host: HostHandle) -> bool { let _ = host; InputSourceSimControl.do_restore() }
+    fn ax_is_trusted() -> bool { true }
+    fn open_accessibility_settings() { () }
+    fn ax_read_context(host: HostHandle) -> str { let _ = host; "" }
+    fn permissions_status() -> u64 { 1 }
+    fn request_permission(host: HostHandle, kind: PermissionKind) { let _ = host; let _ = kind }
+    fn snippets_sync(host: HostHandle, tsv: str) -> bool { let _ = host; let _ = tsv; true }
+    fn snippets_pending(host: HostHandle) -> bool { let _ = host; false }
+    fn snippets_take(host: HostHandle, mut buf: [u8]) -> u64 { let _ = host; let _ = buf.len(); 0 }
+    fn snippets_apply(host: HostHandle, text: str, cursor_back: u64) -> bool { let _ = host; let _ = text; let _ = cursor_back; true }
+    fn ai_capture_selection(host: HostHandle) -> u64 { let _ = host; 0 }
+    fn ai_pin_target(host: HostHandle) -> bool { let _ = host; true }
+    fn ai_paste_back(host: HostHandle, text: str) -> bool { let _ = host; let _ = text; true }
+    fn menu_items_request(host: HostHandle, reuse: u64, prefetch: bool) -> str { let _ = host; let _ = reuse; let _ = prefetch; "" }
+    fn menu_items_read(host: HostHandle) -> str { let _ = host; "" }
+    fn menu_items_press(host: HostHandle, pid: u64, spec: str) -> bool { let _ = host; let _ = pid; let _ = spec; true }
+}
+
+priv fn is_live_mac(pref: str) -> LauncherState {
+    let st = test_launcher(ViewMode.Root, false)
+    st.platform = Platform.MacOS
+    st.demo = false
+    st.headless = false
+    st.visible = false
+    st.overrides.input_source = pref.clone()
+    st
+}
+
+test "input_source defaults to keep, normalizes preferences, and persists KL only when opted in (#430)" {
+    let fresh = OverrideStore.new()
+    assert fresh.input_source == "keep"
+    assert !OverrideStore.encode_tsv(fresh).contains("\nKL\t")
+
+    assert input_source_normalize_pref("keep") == Option<str>.Some("keep")
+    assert input_source_normalize_pref(" KEEP ") == Option<str>.Some("keep")
+    assert input_source_normalize_pref(" Latin ") == Option<str>.Some("latin")
+    assert input_source_normalize_pref("com.apple.keylayout.ABC") == Option<str>.Some("com.apple.keylayout.ABC")
+    assert input_source_normalize_pref("") is .None
+    assert input_source_normalize_pref("   ") is .None
+    assert input_source_normalize_pref("com.apple\tbad") is .None
+    assert input_source_normalize_pref("com.apple\nbad") is .None
+    assert input_source_normalize_pref("com.apple\x7fbad") is .None
+
+    let long_buf = std.bytes.Bytes.with_capacity(260)
+    for _: u64 in 0..256 { long_buf.push_byte('a') }
+    let too_long = bytes_into_str(long_buf)
+    assert input_source_normalize_pref(too_long) is .None
+    assert input_source_normalize_pref(too_long[0..255]) is .Some
+
+    let o = OverrideStore.new()
+    o.input_source = "latin"
+    let enc_latin = OverrideStore.encode_tsv(o)
+    assert enc_latin.contains("\nKL\tlatin\n")
+    assert OverrideStore.decode_tsv(enc_latin).input_source == "latin"
+
+    o.input_source = "com.apple.keylayout.US"
+    let enc_us = OverrideStore.encode_tsv(o)
+    assert enc_us.contains("\nKL\tcom.apple.keylayout.US\n")
+    assert OverrideStore.decode_tsv(enc_us).input_source == "com.apple.keylayout.US"
+
+    assert OverrideStore.decode_tsv("# switchblade-overrides v2\nKL\tkeep\n").input_source == "keep"
+    assert OverrideStore.decode_tsv("# switchblade-overrides v2\nKL\t\n").input_source == "keep"
+    assert OverrideStore.decode_tsv("# switchblade-overrides v2\nKL\tbad\\tid\n").input_source == "keep"
+}
+
+test "input_sources_parse_tsv deduplicates, filters sentinels and invalid rows, sorts, and formats labels (#430)" {
+    let raw = std.text.join([
+        "com.apple.keylayout.US\tU.S.\r",
+        "com.apple.keylayout.Russian\tRussian",
+        "com.apple.keylayout.ABC\tABC",
+        "com.apple.keylayout.ABC\tDuplicate ABC",
+        "keep\tReserved",
+        "latin\tReserved",
+        "no-tab-line",
+        "\tEmpty ID",
+        "com.example.NoName\t",
+        "",
+    ], "\n")
+    let parsed = input_sources_parse_tsv(raw)
+    assert parsed.len() == 4
+    assert parsed[0] == InputSourceInfo { id: "com.apple.keylayout.ABC", name: "ABC" }
+    assert parsed[1] == InputSourceInfo { id: "com.example.NoName", name: "com.example.NoName" }
+    assert parsed[2] == InputSourceInfo { id: "com.apple.keylayout.Russian", name: "Russian" }
+    assert parsed[3] == InputSourceInfo { id: "com.apple.keylayout.US", name: "U.S." }
+
+    assert input_source_display_label("keep", parsed) == "Keep current"
+    assert input_source_display_label("latin", parsed) == "Latin layout"
+    assert input_source_display_label("com.apple.keylayout.US", parsed) == "U.S."
+    assert input_source_display_label("com.apple.keylayout.Dvorak", parsed) == "Dvorak (unavailable)"
+
+    let opts = input_source_options(parsed, "com.apple.keylayout.Dvorak")
+    assert opts.len() == 7
+    assert opts[0].value == "keep" && opts[1].value == "latin"
+    assert opts[6].value == "com.apple.keylayout.Dvorak" && opts[6].title == "Dvorak" && opts[6].detail == "Unavailable"
+}
+
+test "summon switches keyboard layout on live macOS Root search and restores unless manually changed (#430)" {
+    let abc = "com.apple.keylayout.ABC"
+    let us = "com.apple.keylayout.US"
+    let ru = "com.apple.keylayout.Russian"
+    let de = "com.apple.keylayout.German"
+    let tsv = "$abc\tABC\n$us\tU.S.\n$ru\tRussian\n$de\tGerman\n"
+    let enabled: Vec<str> = [abc.clone(), us.clone(), ru.clone(), de.clone()]
+    let host = HostHandle { raw: 7 }
+
+    provide { std.sys.Host, InputSourceSimStore, AppTest } { provide { InputSourceSim } {
+        // Default `keep` never calls apply or restore.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_keep = is_live_mac("keep")
+        st_keep.visible = true
+        app_show_panel(mut st_keep, host)
+        app_hide(mut st_keep, host)
+        assert InputSourceSimControl.apply_calls().len() == 0
+        assert InputSourceSimControl.restore_calls() == 0
+        assert InputSourceSimControl.current() == ru
+
+        // `latin` switches Russian -> ABC on show, ignores duplicate show while open, and restores on hide.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st = is_live_mac("latin")
+        st.visible = true
+        app_show_panel(mut st, host)
+        assert InputSourceSimControl.current() == abc && st.panel.input_source_applied
+        app_show_panel(mut st, host)
+        assert InputSourceSimControl.apply_calls() == ["latin"]
+        app_hide(mut st, host)
+        assert InputSourceSimControl.current() == ru
+        assert InputSourceSimControl.restore_calls() == 1
+        assert !st.panel.input_source_applied && !st.panel.input_source_checked
+
+        // Launching a command/app calls app_record_and_hide -> app_hide, restoring Russian.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_cmd = is_live_mac(us)
+        st_cmd.visible = true
+        app_show_panel(mut st_cmd, host)
+        assert InputSourceSimControl.current() == us
+        app_record_and_hide(mut st_cmd, host, "app:/Applications/Telegram.app", true)
+        assert InputSourceSimControl.current() == ru
+
+        // Manual switch while panel is open is preserved on dismissal.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_man = is_live_mac("latin")
+        st_man.visible = true
+        app_show_panel(mut st_man, host)
+        assert InputSourceSimControl.current() == abc
+        InputSourceSimControl.set_current(de)
+        app_hide(mut st_man, host)
+        assert InputSourceSimControl.current() == de
+
+        // Already on target, unavailable target, or failed selection: leaves current alone, no restore call.
+        InputSourceSimControl.configure(tsv, enabled, abc, abc)
+        let st_same = is_live_mac("latin")
+        st_same.visible = true
+        app_show_panel(mut st_same, host)
+        assert !st_same.panel.input_source_applied
+        app_hide(mut st_same, host)
+        assert InputSourceSimControl.restore_calls() == 0 && InputSourceSimControl.current() == abc
+
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_missing = is_live_mac("com.apple.keylayout.Missing")
+        st_missing.visible = true
+        app_show_panel(mut st_missing, host)
+        assert !st_missing.panel.input_source_applied && InputSourceSimControl.current() == ru
+        app_hide(mut st_missing, host)
+        assert InputSourceSimControl.restore_calls() == 0
+
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        InputSourceSimControl.set_fail_select(true)
+        let st_fail = is_live_mac("latin")
+        st_fail.visible = true
+        app_show_panel(mut st_fail, host)
+        assert !st_fail.panel.input_source_applied && InputSourceSimControl.current() == ru
+        app_hide(mut st_fail, host)
+        assert InputSourceSimControl.restore_calls() == 0
+
+        // Non-Root mode (e.g. Clipboard, Chat, Settings) and non-Root scope skip switching.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_clip = is_live_mac("latin")
+        st_clip.mode = ViewMode.Clipboard
+        st_clip.visible = true
+        app_show_panel(mut st_clip, host)
+        assert InputSourceSimControl.apply_calls().len() == 0 && InputSourceSimControl.current() == ru
+        app_hide(mut st_clip, host)
+
+        let st_files = is_live_mac("latin")
+        st_files.scope = SearchScope.Files
+        st_files.visible = true
+        app_show_panel(mut st_files, host)
+        assert InputSourceSimControl.apply_calls().len() == 0
+
+        // Demo, headless, Linux, and Windows never switch.
+        for p in [Platform.Linux, Platform.Windows] {
+            let other = is_live_mac("latin")
+            other.platform = p
+            other.visible = true
+            app_show_panel(mut other, host)
+        }
+        let demo = is_live_mac("latin")
+        demo.demo = true
+        demo.visible = true
+        app_show_panel(mut demo, host)
+        let headless = is_live_mac("latin")
+        headless.headless = true
+        headless.visible = true
+        app_show_panel(mut headless, host)
+        assert InputSourceSimControl.apply_calls().len() == 0
+
+        // Navigating to Settings after opening Root still restores on dismissal, and changing
+        // preference to `keep` while open still restores the active switch once.
+        InputSourceSimControl.configure(tsv, enabled, ru, abc)
+        let st_nav = is_live_mac("latin")
+        st_nav.visible = true
+        app_show_panel(mut st_nav, host)
+        assert InputSourceSimControl.current() == abc
+        st_nav.mode = ViewMode.Settings
+        st_nav.overrides.input_source = "keep"
+        app_hide(mut st_nav, host)
+        assert InputSourceSimControl.current() == ru
+
+        // Live Settings refresh reads enabled sources from the host and populates the picker.
+        let st_list = is_live_mac(us)
+        st_list.mode = ViewMode.Settings
+        app_open_input_source_page(mut st_list, host)
+        assert InputSourceSimControl.list_calls() == 1
+        assert st_list.panel.input_sources.len() == 4
+        assert settings_snapshot(st_list).input_source_label == "U.S."
+    } }
+}
+
+test "Keyboard Layout on Open picker sits in General > More on macOS, audits clean, saves, and syncs with ctl config (#430)" {
+    assert SettingRow.InputSource.support() == PlatformSupport.MacOnly
+    assert SettingRow.InputSource.section() == SettingsSection.General
+    assert SettingRow.InputSource.parent_group() == Option<SettingsGroup>.Some(SettingsGroup.More)
+    assert !SettingRow.InputSource.is_top_level_for(Platform.MacOS)
+    assert !SettingRow.InputSource.cycles()
+    assert settings_enter_label(SettingRow.InputSource) == "Choose"
+    assert settings_visible_rows_for("keyboard layout", Platform.MacOS) == [SettingRow.InputSource]
+    assert settings_visible_rows_for("input source", Platform.MacOS) == [SettingRow.InputSource]
+    assert settings_visible_rows_for("cyrillic", Platform.MacOS) == [SettingRow.InputSource]
+    assert settings_visible_rows_for("keyboard layout", Platform.Linux).len() == 0
+    assert settings_visible_rows_for("keyboard layout", Platform.Windows).len() == 0
+
+    let ix = config_find_idx("input_source") ?? 999
+    assert ix < CONFIG_SPEC_COUNT
+    assert CONFIG_SPECS[ix].platform == "macos" && CONFIG_SPECS[ix].kind is ConfigType.String
+
+    let ov = OverrideStore.new()
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Bool { value: true }, Platform.MacOS) is .Err
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "  " }, Platform.MacOS) is .Err
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "a\nb" }, Platform.MacOS) is .Err
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "LATIN" }, Platform.MacOS) is .Ok
+    assert ov.input_source == "latin"
+    config_reset_on_overrides(mut ov, ConfigKey.InputSource, Platform.MacOS)
+    assert ov.input_source == "keep"
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = tabs_state(Platform.MacOS)
+        app_return_to_settings(mut st, mut vs, host, SettingRow.InputSource)
+        assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.More, .. }
+        assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.InputSource)
+        assert tabs_snapshot(mut vs, st).elements.any(|e: UiElement| -> bool { e.ref_id == "setting:input_source" && e.value == "Keep current" })
+
+        // Open picker: audits clean, no search box, inactive IME cursor, Keep current checked.
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+        assert st.panel.settings.page is SettingsPage.InputSource { sel: 0, .. }
+        let page = tabs_snapshot(mut vs, st)
+        assert page.audit_warnings.len() == 0
+        assert tabs_has_ref(page, "chrome:back") && !tabs_has_ref(page, "chrome:search")
+        assert page.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:input-source:keep" && e.selected && e.checked is .Some(true) })
+        assert page.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:input-source:latin" && e.checked is .Some(false) })
+        assert page.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:input-source:com.apple.keylayout.ABC" && e.label == "ABC" })
+        let ime = provide { TextMeasure.Fixed } { app_ime_cursor_for(st) }
+        assert ime.active == 0
+
+        // Live config set updates the checkmark on the open picker.
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("input_source", "\"com.apple.keylayout.US\""), 110))
+        assert st.overrides.input_source == "com.apple.keylayout.US"
+        assert tabs_snapshot(mut vs, st).elements.any(|e: UiElement| -> bool { e.ref_id == "settings:input-source:com.apple.keylayout.US" && e.checked is .Some(true) })
+
+        // Esc cancels and returns to General > More with InputSource selected.
+        app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 120)
+        assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.More, .. }
+        assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.InputSource)
+        assert settings_snapshot(st).input_source_label == "U.S."
+
+        // Re-open lands on U.S.; choose Latin layout via keyboard.
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 130)
+        assert st.panel.settings.page is SettingsPage.InputSource { sel: 4, .. }
+        app_handle_key(mut st, mut vs, host, KEY_HOME, 0, 140)
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 150)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 160)
+        assert st.overrides.input_source == "latin"
+        assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.More, .. }
+        assert st.overlay.toast == "Keyboard layout on open: Latin layout"
+
+        // Re-open and pick ABC by pointer click.
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 170)
+        let lv = input_source_page_viewport(5)
+        tabs_click(mut st, mut vs, host, ui.Rect { x: ROW_PILL_X, y: lv.row_y(0.0, 2), w: 200.0, h: ROW_H }, 180)
+        assert st.overrides.input_source == "com.apple.keylayout.ABC"
+        assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.More, .. }
+
+        // Live config reset restores keep.
+        let rst = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("config.reset", CtlConfigResetArgs { key: "input_source" }), 190)
+        assert ctl_response_is_ok(rst) && st.overrides.input_source == "keep"
+
+        // Null-host live guards stay safe without touching TIS.
+        provide { ui.WindowHost, switchblade_host.DesktopHost, Input.Live } {
+            assert host_input_sources_list(host) == ""
+            assert !host_input_source_apply(host, "latin")
+            assert !host_input_source_restore(host)
+        }
+    }
+}

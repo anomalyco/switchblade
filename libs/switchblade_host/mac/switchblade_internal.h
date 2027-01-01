@@ -207,6 +207,8 @@ void switchblade_summon_keys_on_visible(bool visible);
 void switchblade_summon_keys_on_trust(bool trusted);
 void switchblade_summon_keys_on_console(bool on_console);
 void switchblade_summon_keys_shutdown(void);
+// Preferred keyboard layout on summon (input_source_mac.m): restore prior source if unchanged.
+void switchblade_input_source_restore(void);
 // HID worker: request the tap separately from consuming F18. No waiting under the core lock.
 void switchblade_summon_keys_request_hyper(bool on);
 bool switchblade_summon_keys_set_hyper(bool on, bool shift, uint32_t quick);

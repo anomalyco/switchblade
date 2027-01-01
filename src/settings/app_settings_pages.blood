@@ -504,6 +504,7 @@ priv fn app_settings_page_key(mut st: LauncherState, host: HostHandle, key: u32,
         SettingsPage.Applications { .. } => app_apps_page_key(mut st, host, key, KeyMods.from_bits(mods), now_ns)
         SettingsPage.Commands { .. } => app_cmds_page_key(mut st, host, key, KeyMods.from_bits(mods), now_ns)
         SettingsPage.Currency { query, sel, .. } => app_currency_page_key(mut st, host, query.clone(), sel, key, KeyMods.from_bits(mods), now_ns)
+        SettingsPage.InputSource { .. } => app_input_source_page_key(mut st, key, mods, now_ns)
         SettingsPage.Group { .. } => ()
     }
     true
@@ -561,6 +562,7 @@ priv fn app_settings_page_click(mut st: LauncherState, host: HostHandle, px: f32
         SettingsPage.Applications { .. } => app_apps_page_click(mut st, host, px, py, now_ns)
         SettingsPage.Commands { .. } => app_cmds_page_click(mut st, host, px, py, now_ns)
         SettingsPage.Currency { query, scroll, .. } => app_currency_page_click(mut st, query.clone(), scroll, px, py, now_ns)
+        SettingsPage.InputSource { .. } => app_input_source_page_click(mut st, px, py, now_ns)
         SettingsPage.Group { .. } | SettingsPage.None => ()
     }
 }

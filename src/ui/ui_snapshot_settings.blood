@@ -31,6 +31,7 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.ImportLauncher => (UiRole.Row, "", Option<bool>.None),
         SettingRow.LoginItem => (UiRole.Switch, "", Option<bool>.Some(snap.login_item)),
         SettingRow.DockIcon => (UiRole.Switch, "", Option<bool>.Some(snap.dock_icon)),
+        SettingRow.InputSource => (UiRole.Row, snap.input_source_label.clone(), Option<bool>.None),
         SettingRow.MenuBarIcon => (UiRole.Switch, "", Option<bool>.Some(snap.menu_bar_icon)),
         SettingRow.MeetingNotifications => (UiRole.Switch, "", Option<bool>.Some(snap.meeting_notifications)),
         SettingRow.MenuBarMeeting => (UiRole.Switch, "", Option<bool>.Some(snap.menu_bar_meeting)),
@@ -137,6 +138,7 @@ priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool,
         SettingsPage.Applications { items, sel, scroll, .. } => ui_emit_apps_page(items, sel, scroll, hover, mut els)
         SettingsPage.Commands { items, sel, scroll, .. } => ui_emit_cmds_page(items, sel, scroll, hover, mut els)
         SettingsPage.Currency { query, sel, scroll, saved, extra, .. } => ui_emit_currency_page(query, sel, scroll, saved, extra, hover, mut els)
+        SettingsPage.InputSource { items, sel, scroll, saved } => ui_emit_input_source_page(items, sel, scroll, saved, hover, mut els)
         SettingsPage.Hyperkey { config: cfg, sel, platform, status, needs_ax } => {
             if hyperkey_shows_ax_primer(platform, status, needs_ax) {
                 els.push(UiElement { ref_id: "perm:allow_btn", role: UiRole.Button, label: "Open Accessibility Settings", shortcut: "↵", rect: perm_primer_btn_rect() })

@@ -11,7 +11,7 @@ priv fn sn_has(rows: Vec<SettingRow>, want: SettingRow) -> bool {
 
 test "nested Settings keeps 7 tabs, every tab at or below the 9-row fold, and every leaf row reachable" {
     let cases: Vec<(Platform, Vec<u64>, u64, u64, u64, u64)> = [
-        (Platform.MacOS, [9, 7, 8, 6, 7, 1, 4], 42, 33, 67, 75),
+        (Platform.MacOS, [9, 7, 8, 6, 7, 1, 4], 42, 34, 68, 76),
         (Platform.Windows, [9, 7, 8, 4, 7, 1, 4], 40, 22, 55, 62),
         (Platform.Linux, [3, 7, 6, 1, 7, 1, 4], 29, 20, 43, 49),
     ]
@@ -59,7 +59,7 @@ test "nested Settings keeps 7 tabs, every tab at or below the 9-row fold, and ev
     assert !SettingsGroup.Permissions.support().supports(Platform.Linux)
     assert settings_group_rows(SettingsGroup.Permissions, Platform.MacOS).len() == 5
     assert settings_group_rows(SettingsGroup.Permissions, Platform.Windows).len() == 2
-    assert settings_group_rows(SettingsGroup.More, Platform.MacOS).len() == 5
+    assert settings_group_rows(SettingsGroup.More, Platform.MacOS).len() == 6
     assert settings_group_rows(SettingsGroup.More, Platform.Windows).len() == 3
     assert settings_group_rows(SettingsGroup.More, Platform.Linux).len() == 3
     assert settings_group_rows(SettingsGroup.GlassMotion, Platform.MacOS) == [SettingRow.GlassKnobs, SettingRow.LabsExpandMotion]

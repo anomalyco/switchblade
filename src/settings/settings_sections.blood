@@ -123,6 +123,8 @@ pub enum SettingsPage {
     /// Settings › Default Currency: the search text, the selected match, the list's scroll, the saved code,
     /// and a snapshot of sorted, deduplicated extra ISO fiat codes from the live FX feed.
     Currency { query: str, sel: u64, scroll: f32, saved: str, extra: Vec<str> = [], caret: u64 = 0, anchor: u64 = 0 },
+    /// Settings › Keyboard Layout on Open (macOS): Keep current, Latin layout, and enabled input sources.
+    InputSource { items: Vec<InputSourceOption>, sel: u64, scroll: f32, saved: str },
     /// A nested Settings group sub-page (Window Management, Permissions, Updates & Feedback, More,
     /// Indexing & Results, Limits & Ignore Rules, or Glass & Motion).
     Group { group: SettingsGroup, sel: u64, scroll: f32, platform: Platform = Platform.MacOS },
