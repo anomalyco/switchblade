@@ -333,17 +333,18 @@ priv fn win_effective_gap(vis: ui.Rect, gap: f32) -> f32 {
 }
 
 /// One axis of an exact N-cell grid: (start, width) for cells c0..c1 over [origin, origin+total]
-/// with outer margin gap and internal gutter gap, so adjacent spans never overlap or leave seams.
+/// with outer margin and gutter gap, collapsed to 0 when the grid cannot keep WIN_MIN_SPAN usable.
 @budget(max_heap_allocs: 0)
 priv fn win_grid_span(origin: f32, total: f32, cells: u64, c0: u64, c1: u64, gap: f32) -> (f32, f32) {
-    let work_o = origin + gap
-    let work_span = total - 2.0 * gap
-    let avail = work_span - (cells - 1).to_f32() * gap
     let fcells = cells.to_f32()
+    let raw_g = ui.nonneg_f32(gap)
+    let g = if total - (fcells + 1.0) * raw_g < std.num.max(WIN_MIN_SPAN, fcells) { 0.0 } else { raw_g }
+    let work_o = origin + g
+    let avail = total - (fcells + 1.0) * g
     let e0 = ((avail * c0.to_f32()) / fcells).round()
     let e1 = ((avail * c1.to_f32()) / fcells).round()
-    let start = work_o.round() + e0 + c0.to_f32() * gap
-    let end = work_o.round() + e1 + (c1 - 1).to_f32() * gap
+    let start = work_o.round() + e0 + c0.to_f32() * g
+    let end = work_o.round() + e1 + (c1 - 1).to_f32() * g
     (start, ui.nonneg_f32(end - start))
 }
 

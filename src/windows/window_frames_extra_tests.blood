@@ -145,6 +145,69 @@ test "new fourths, sixths, and Center Two Thirds scale gaps in Windows physical-
     assert plan_opts_rect(mut WindowLayoutState {}, WinCommand.BottomRightSixth, hidpi, 1, opts) == ui.Rect.new(2568.0, 1052.0, 1248.0, 1004.0)
 }
 
+test "grid gap collapses to zero when margins and gutters cannot leave WIN_MIN_SPAN" {
+    // 640x960 visible Windows work area at 200% with window_gaps=64 -> 128 px gap.
+    // win_effective_gap keeps 128 px (640 - 256 = 384), while 4-col needs 5*128 = 640 and 6-col needs 7*128 = 896.
+    let narrow = WinGeometry {
+        primary_h: 960.0,
+        displays: [
+            WinDisplay { index: 0, frame: ui.Rect.new(0.0, 0.0, 640.0, 960.0), visible: ui.Rect.new(0.0, 0.0, 640.0, 960.0), scale: 2.0 },
+        ],
+        target: Option<WinTarget>.Some(WinTarget { pid: 9, wid: 4, frame: ui.Rect.new(40.0, 40.0, 400.0, 500.0), app: "App" }),
+    }
+    let opts = WinPlanOptions { gap: 64.0, physical: true }
+    let lay = WindowLayoutState {}
+    let q1 = plan_opts_rect(mut lay, WinCommand.FirstFourth, narrow, 100, opts)
+    let q2 = plan_opts_rect(mut WindowLayoutState {}, WinCommand.SecondFourth, narrow, 1, opts)
+    let q3 = plan_opts_rect(mut WindowLayoutState {}, WinCommand.ThirdFourth, narrow, 1, opts)
+    let q4 = plan_opts_rect(mut WindowLayoutState {}, WinCommand.LastFourth, narrow, 1, opts)
+    assert q1 == ui.Rect.new(0.0, 128.0, 160.0, 704.0)
+    assert q2 == ui.Rect.new(160.0, 128.0, 160.0, 704.0)
+    assert q3 == ui.Rect.new(320.0, 128.0, 160.0, 704.0)
+    assert q4 == ui.Rect.new(480.0, 128.0, 160.0, 704.0)
+    assert plan_opts_rect(mut WindowLayoutState {}, WinCommand.FirstThreeFourths, narrow, 1, opts) == ui.Rect.new(0.0, 128.0, 480.0, 704.0)
+    assert plan_opts_rect(mut WindowLayoutState {}, WinCommand.LastThreeFourths, narrow, 1, opts) == ui.Rect.new(160.0, 128.0, 480.0, 704.0)
+    assert plan_opts_rect(mut lay, WinCommand.Restore, narrow, 1_000_000_000, opts) == ui.Rect.new(40.0, 40.0, 400.0, 500.0)
+
+    // Center Two Thirds (6-column grid) also collapses instead of computing negative available width.
+    let ctt = plan_opts_rect(mut WindowLayoutState {}, WinCommand.CenterTwoThirds, narrow, 1, opts)
+    let lc = WindowLayoutState {}
+    let _ = plan_opts_rect(mut lc, WinCommand.CenterHalf, narrow, 100, opts)
+    let ch1 = plan_opts_rect(mut lc, WinCommand.CenterHalf, narrow, 200, opts)
+    assert ctt == ui.Rect.new(107.0, 128.0, 426.0, 704.0) && ctt == ch1
+
+    // Barely positive remainder (644 - 5*128 = 4 < WIN_MIN_SPAN) collapses instead of producing 1 px slivers.
+    let sliver = WinGeometry {
+        primary_h: 960.0,
+        displays: [
+            WinDisplay { index: 0, frame: ui.Rect.new(0.0, 0.0, 644.0, 960.0), visible: ui.Rect.new(0.0, 0.0, 644.0, 960.0), scale: 2.0 },
+        ],
+        target: narrow.target.clone(),
+    }
+    assert plan_opts_rect(mut WindowLayoutState {}, WinCommand.FirstFourth, sliver, 1, opts) == ui.Rect.new(0.0, 128.0, 161.0, 704.0)
+
+    // 512x384 @ 200% with 128 px gap exhausts both 3-col (4*128=512) and 2-row (3*128=384) sixths axes.
+    let tight = WinGeometry {
+        primary_h: 384.0,
+        displays: [
+            WinDisplay { index: 0, frame: ui.Rect.new(0.0, 0.0, 512.0, 384.0), visible: ui.Rect.new(0.0, 0.0, 512.0, 384.0), scale: 2.0 },
+        ],
+        target: Option<WinTarget>.Some(WinTarget { pid: 9, wid: 5, frame: ui.Rect.new(10.0, 10.0, 300.0, 200.0), app: "App" }),
+    }
+    let tl = plan_opts_rect(mut WindowLayoutState {}, WinCommand.TopLeftSixth, tight, 1, opts)
+    let tc = plan_opts_rect(mut WindowLayoutState {}, WinCommand.TopCenterSixth, tight, 1, opts)
+    let tr = plan_opts_rect(mut WindowLayoutState {}, WinCommand.TopRightSixth, tight, 1, opts)
+    let bl = plan_opts_rect(mut WindowLayoutState {}, WinCommand.BottomLeftSixth, tight, 1, opts)
+    let bc = plan_opts_rect(mut WindowLayoutState {}, WinCommand.BottomCenterSixth, tight, 1, opts)
+    let br = plan_opts_rect(mut WindowLayoutState {}, WinCommand.BottomRightSixth, tight, 1, opts)
+    assert tl == ui.Rect.new(0.0, 0.0, 171.0, 192.0)
+    assert tc == ui.Rect.new(171.0, 0.0, 170.0, 192.0)
+    assert tr == ui.Rect.new(341.0, 0.0, 171.0, 192.0)
+    assert bl == ui.Rect.new(0.0, 192.0, 171.0, 192.0)
+    assert bc == ui.Rect.new(171.0, 192.0, 170.0, 192.0)
+    assert br == ui.Rect.new(341.0, 192.0, 171.0, 192.0)
+}
+
 test "new fourths, sixths, and Center Two Thirds map, rank in Root search, and run in the background" {
     let specs = [
         (SystemAction.WindowCenterTwoThirds, WinCommand.CenterTwoThirds, "Center Two Thirds", "window_center_two_thirds", "center two thirds"),
