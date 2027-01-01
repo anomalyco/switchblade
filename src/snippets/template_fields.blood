@@ -166,6 +166,27 @@ priv fn tpl_has_args(content: str) -> bool {
     false
 }
 
+/// True when `url` holds a `{query}` token outside any valid `{argument ...}` placeholder,
+/// matching the single-pass scan in [[tpl_expand_quicklink]].
+priv fn tpl_has_query(url: str) -> bool {
+    if !std.text.contains(url, QUICKLINK_QUERY_TOKEN) { return false }
+    let i: u64 = 0
+    while i < url.len() {
+        if url.byte(i) == '{' {
+            if snip_tag_at(url, i, QUICKLINK_QUERY_TOKEN) {
+                return true
+            } else if tpl_parse_arg(url, i) is .Some(a) {
+                i = a.end
+            } else {
+                i = i + 1
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    false
+}
+
 /// Collect up to `TPL_MAX_FIELDS` distinct named fields in first-appearance order.
 /// Repeated names share one slot (inheriting a later `default` or explicit `optional`/`required`
 /// when earlier occurrences omitted it). Distinct names past `TPL_MAX_FIELDS` set `overflow`.

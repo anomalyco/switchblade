@@ -57,10 +57,9 @@ priv fn quicklink_make(raw: u32, input: QuicklinkInput) -> Quicklink {
     }
 }
 
-/// True when the link's URL holds a `{query}` token.
-@budget(max_heap_allocs: 0)
+/// True when the link's URL holds a `{query}` token outside named `{argument ...}` fields.
 priv fn quicklink_takes_query(link: Quicklink) -> bool {
-    std.text.contains(link.url, QUICKLINK_QUERY_TOKEN)
+    tpl_has_query(link.url)
 }
 
 /// RFC 3986 percent-encoding: ASCII alnum and `-` `_` `.` `~` stay, every other UTF-8 byte

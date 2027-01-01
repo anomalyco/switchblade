@@ -222,9 +222,9 @@ pub fn CatalogIndex.refresh_running(mut cat: CatalogIndex, raw_running: str) {
     }
 }
 
-/// Lowercase app name with any trailing platform launcher extension dropped, for catalog lookups.
+/// Case-folded app name with any trailing platform launcher extension dropped, for catalog lookups.
 priv fn cat_app_key(name: str) -> str {
-    let low = std.text.lower(std.text.trim(name))
+    let low = idx_lower(std.text.trim(name))
     if low.ends_with(".appref-ms") {
         low[0..(low.len() - 10)].clone()
     } else if low.ends_with(".desktop") {

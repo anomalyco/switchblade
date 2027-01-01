@@ -411,3 +411,56 @@ test "fallback quicklink with a custom Action Label preserves the typed query in
         assert st_n.overlay.tpl_form.target is TemplateTarget.Quicklink { query: "", .. }
     }
 }
+
+test "quicklink_takes_query ignores literal query token inside a named field default" {
+    let inside = quicklink_make(0, QuicklinkInput {
+        keyword: "defq",
+        name: "Default Query",
+        url: "https://example.com/find?term={argument name=\"Term\" default=\"{query}\"}",
+    })
+    assert !quicklink_takes_query(inside) && quicklink_has_args(inside)
+
+    let escaped = quicklink_make(1, QuicklinkInput {
+        keyword: "escq",
+        name: "Escaped Default",
+        url: "https://example.com/find?term={argument name=\"Term\" default=\"a\\\"}{query}\"}",
+    })
+    assert !quicklink_takes_query(escaped) && quicklink_has_args(escaped)
+
+    let both = quicklink_make(2, QuicklinkInput {
+        keyword: "bothq",
+        name: "Both",
+        url: "https://example.com/find?term={argument name=\"Term\" default=\"{query}\"}&q={query}",
+    })
+    assert quicklink_takes_query(both) && quicklink_has_args(both)
+
+    let malformed = quicklink_make(3, QuicklinkInput {
+        keyword: "badq",
+        name: "Malformed",
+        url: "https://example.com/find?term={argument default=\"{query}\"}",
+    })
+    assert quicklink_takes_query(malformed) && !quicklink_has_args(malformed)
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = tf_launcher(ViewMode.Quicklinks)
+        let vs = LauncherViewState.new()
+        st.catalog.quicklinks = [inside.clone(), both.clone()]
+        app_refilter_quicklinks(mut st, "defq")
+        app_quicklinks_copy_selected(mut st, host, 10)
+        assert template_form_open(st)
+        assert st.overlay.tpl_form.fields.len() == 1
+        assert st.overlay.tpl_form.fields[0].name == "Term"
+        assert view_tpl_preview_text(st, st.overlay.tpl_form, 0) == "https://example.com/find?term=%7Bquery%7D"
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 20)
+        assert !template_form_open(st)
+        assert st.overlay.toast == "Copied URL"
+
+        // A real {query} outside the named field still adds the Search query prompt.
+        app_refilter_quicklinks(mut st, "bothq")
+        app_quicklinks_copy_selected(mut st, host, 30)
+        assert template_form_open(st)
+        assert st.overlay.tpl_form.fields.len() == 2
+        assert st.overlay.tpl_form.fields[1].name == "Search query"
+    }
+}
