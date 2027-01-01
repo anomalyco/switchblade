@@ -256,20 +256,16 @@ priv fn tpl_expand_quicklink(url: str, query: str, fields: Vec<TemplateField>, v
                 buf.push_str(q_enc[0..q_enc.len()])
                 i = i + 7
                 run = i
-            } else if fields.len() > 0 {
-                if tpl_parse_arg(url, i) is .Some(a) {
-                    if tpl_find_field(fields, a.name) is .Some(k) && k < values.len() {
-                        if i > run { buf.push_str(url[run..i]) }
-                        let v_trim = std.text.trim(values[k])
-                        let enc: str = if encode { quicklink_percent_encode(v_trim) } else { v_trim }
-                        buf.push_str(enc[0..enc.len()])
-                        i = a.end
-                        run = i
-                    } else {
-                        i = a.end
-                    }
+            } else if tpl_parse_arg(url, i) is .Some(a) {
+                if fields.len() > 0 && tpl_find_field(fields, a.name) is .Some(k) && k < values.len() {
+                    if i > run { buf.push_str(url[run..i]) }
+                    let v_trim = std.text.trim(values[k])
+                    let enc: str = if encode { quicklink_percent_encode(v_trim) } else { v_trim }
+                    buf.push_str(enc[0..enc.len()])
+                    i = a.end
+                    run = i
                 } else {
-                    i = i + 1
+                    i = a.end
                 }
             } else {
                 i = i + 1

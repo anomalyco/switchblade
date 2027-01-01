@@ -700,3 +700,49 @@ test "clicking inside the Quicklink editor URL field places the caret at start, 
         }
     }
 }
+
+test "ctl run staging a query quicklink clears open Root overlay sheets (#2128)" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        let vs = LauncherViewState.new()
+        st.catalog.cmds = builtin_commands()
+        st.catalog.quicklinks = builtin_quicklinks()
+        st.visible = true
+
+        let add = ctl_req_json("quicklinks.add", CtlQuicklinkAddArgs {
+            keyword: "proj",
+            url: "https://example.test/{argument name=\"Team\"}",
+            name: "Project",
+        })
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, add, 100))
+
+        // Open a named-argument form in Root, then stage GitHub over it.
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: "proj", reveal: true }), 200))
+        assert template_form_open(st)
+
+        let r_gh = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: "gh", reveal: true }), 300)
+        assert ctl_response_is_ok(r_gh)
+        assert !template_form_open(st) && root_has_staged_ql(st) && st.mode is ViewMode.Root
+        provide { TextMeasure.Proportional } {
+            render_launcher(mut vs, st, FrameOptions { mode: ViewMode.Root, headless: true }, 1000, 1000)
+            let snap = build_ui_snapshot(st, vs)
+            let has_search = for el in snap.elements { if el.ref_id == "chrome:search" { break true } } else { false }
+            let has_tpl = for el in snap.elements { if el.ref_id == "tpl:field:0" { break true } } else { false }
+            assert has_search && !has_tpl
+        }
+
+        // Open What's New in Root, then stage GitHub over it.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: "cmd:whats_new", reveal: true }), 400))
+        assert whats_new_open(st)
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: "gh", reveal: true }), 500))
+        assert !whats_new_open(st) && root_has_staged_ql(st)
+
+        // Open script output in Root, then stage GitHub over it.
+        app_script_output_open(mut st, mut vs, host, "Out", "terminal", "done", 0, false, 600)
+        assert script_output_open(st)
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: "gh", reveal: true }), 700))
+        assert !script_output_open(st) && root_has_staged_ql(st)
+    }
+}

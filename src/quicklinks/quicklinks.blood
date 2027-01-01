@@ -75,12 +75,11 @@ priv fn quicklink_has_args(link: Quicklink) -> bool {
     tpl_has_args(link.url)
 }
 
-/// The link's target with every `{query}` replaced by the trimmed argument (percent-encoded for
-/// URLs, literal for local filesystem paths).
+/// The link's target with every top-level `{query}` (outside named `{argument ...}` fields)
+/// replaced by the trimmed argument (percent-encoded for URLs, literal for local filesystem paths).
 priv fn quicklink_url_for(link: Quicklink, arg: str) -> str {
-    let trimmed = std.text.trim(arg)
-    let rep = if quicklink_is_path(link.url) { trimmed } else { quicklink_percent_encode(trimmed) }
-    std.text.replace(link.url, QUICKLINK_QUERY_TOKEN, rep)
+    if !std.text.contains(link.url, QUICKLINK_QUERY_TOKEN) { return link.url.clone() }
+    tpl_expand_quicklink(link.url, arg, [], [])
 }
 
 /// Single-pass target expansion for `{query}` and named `{argument ...}` fields (percent-encoded

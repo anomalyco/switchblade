@@ -91,6 +91,10 @@ priv fn app_stage_root_arg(mut st: LauncherState, mut vs: LauncherViewState, hos
     if !(st.mode is ViewMode.Root) {
         app_enter_mode(mut st, mut vs, host, ViewMode.Root)
         if !(st.mode is ViewMode.Root) { return () }
+    } else {
+        app_template_form_reset(mut st)
+        app_script_output_reset(mut st)
+        app_whats_new_reset(mut st)
     }
     st.input.active_arg = Option<StagedRootArg>.Some(arg)
     app_set_query_plain(mut st, "")

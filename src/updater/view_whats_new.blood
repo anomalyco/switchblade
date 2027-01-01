@@ -72,6 +72,8 @@ priv fn app_whats_new_open(mut st: LauncherState, host: HostHandle) needs { AppS
             app_rebuild_root_keeping_selection(mut st, host)
         }
     }
+    app_template_form_reset(mut st)
+    app_script_output_reset(mut st)
     ActionsMenuState.close(mut st.overlay.actions)
     let entries = embedded_changelog_entries()
     let chosen = whats_new_select_entries(entries, from_ver, cur)

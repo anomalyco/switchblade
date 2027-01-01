@@ -561,3 +561,59 @@ test "quicklink_takes_query ignores literal query token inside a named field def
         assert st.overlay.tpl_form.fields[1].name == "Search query"
     }
 }
+
+test "quicklink_url_for, search, and run keep literal query token inside a field default (#2129)" {
+    let mixed = quicklink_make(0, QuicklinkInput {
+        keyword: "mixq",
+        name: "Mixed",
+        url: "https://example.test/search?tag={argument name=\"Tag\" default=\"{query}\"}&q={query}",
+    })
+    let want = "https://example.test/search?tag={argument name=\"Tag\" default=\"{query}\"}&q=red%20fox"
+    assert quicklink_url_for(mixed, "  red fox  ") == want
+
+    let escaped = quicklink_make(1, QuicklinkInput {
+        keyword: "escq",
+        name: "Escaped",
+        url: "https://example.test/search?tag={argument name=\"Tag\" default=\"x\\\"}{query}\"}&q={query}",
+    })
+    assert quicklink_url_for(escaped, "red fox") == "https://example.test/search?tag={argument name=\"Tag\" default=\"x\\\"}{query}\"}&q=red%20fox"
+
+    let only_def = quicklink_make(2, QuicklinkInput {
+        keyword: "defonly",
+        name: "Default Only",
+        url: "https://example.test/search?tag={argument name=\"Tag\" default=\"{query}\"}",
+    })
+    assert quicklink_url_for(only_def, "red fox") == only_def.url
+
+    let plain = quicklink_make(3, QuicklinkInput {
+        keyword: "plainq",
+        name: "Plain",
+        url: "https://example.test/search?tag={argument name=\"Tag\" default=\"stable\"}&q={query}",
+    })
+    assert quicklink_url_for(plain, "red fox") == "https://example.test/search?tag={argument name=\"Tag\" default=\"stable\"}&q=red%20fox"
+
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        let vs = LauncherViewState.new()
+        st.catalog.quicklinks = [mixed, plain]
+        st.visible = true
+
+        let s_rep = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("search", CtlSearchArgs { query: "mixq red fox", limit: 5 }), 100)
+        assert ctl_response_is_ok(s_rep)
+        let first = match json_get(json_parse(s_rep) ?? std.json.Value.Null, "data") {
+            .Some(std.json.Value.List { items }) => if items.len() > 0 { items[0].clone() } else { std.json.Value.Null }
+            _ => std.json.Value.Null
+        }
+        assert json_str(first, "url") == want
+        assert json_str(first, "copy_text") == want
+
+        let r_rep = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: "mixq red fox", reveal: true }), 200)
+        assert ctl_response_is_ok(r_rep)
+        let r_data = json_get(json_parse(r_rep) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+        assert json_str(r_data, "url") == want
+        assert template_form_open(st)
+        assert st.overlay.tpl_form.fields.len() == 1
+        assert st.overlay.tpl_form.inputs[0].text == "{query}"
+    }
+}
