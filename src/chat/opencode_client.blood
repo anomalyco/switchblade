@@ -159,6 +159,9 @@ priv fn oc_read_env() -> OcEnv needs { std.sys.Env } {
         server_password: std.os.env("OPENCODE_SERVER_PASSWORD") ?? "",
         server_username: std.os.env("OPENCODE_SERVER_USERNAME") ?? "",
         path_env: std.os.env("PATH") ?? "",
+        pathext: if std.os.windows() { std.os.env("PATHEXT") ?? "" } else { "" },
+        appdata: if std.os.windows() { std.os.env("APPDATA") ?? "" } else { "" },
+        system_root: if std.os.windows() { std.os.env("SystemRoot") ?? (std.os.env("SYSTEMROOT") ?? "") } else { "" },
     }
 }
 
