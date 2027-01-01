@@ -61,6 +61,14 @@ test "GitHub repository search requests only live GitHub queries and drops expir
         app_rebuild_rows(mut st, host)
         assert st.rt.github.pending
         assert app_wait_ms_for(st, WaitActivity {}, 0, 100) == 1
+        st.rt.idx_scanning = true
+        assert !app_github_fetch_due(st)
+        st.rt.idx_scanning = false
+        assert app_github_fetch_due(st)
+        st.rt.idx_stale = true
+        st.rt.github.loading = true
+        assert !app_file_scan_due(st)
+        st.rt.idx_stale = false
         st.rt.github = github_cache(["org/blood"], 100)
         app_github_rows(mut st, 101)
         assert st.rows[0].kind is DisplayRowKind.GithubRepo
@@ -97,6 +105,10 @@ test "GitHub completion keeps the Actions target and hides the query in inspect"
         app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 201)
         assert st.rt.github.pending && st.rows[0].kind is DisplayRowKind.Quicklink
         assert st.rows[0].subtitle == "Loading repositories…"
+        app_finish_github_fetch(mut st, mut vs, host, .Some(GithubRepoFetch { names: [], partial: false }), std.sys.Clock.now())
+        assert st.rows[0].subtitle == "https://github.com/search?q=privatecanary"
+        assert !st.rt.github.pending && !st.rt.github.failed
+        app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 202)
         app_finish_github_fetch(mut st, mut vs, host, .None, std.sys.Clock.now())
         assert !st.rt.github.pending && st.rows[0].subtitle.contains("gh auth status")
         app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 202)
