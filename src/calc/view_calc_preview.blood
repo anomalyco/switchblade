@@ -46,6 +46,10 @@ priv fn calc_preview_text(
 }
 
 priv fn view_emit_calc_preview(mut vs: LauncherViewState, row: DisplayRow, y: f32, selected: bool, ov: u8, clip: ui.Rect) needs { TextMeasure } {
+    if row.dt_card is .Some(card) {
+        view_emit_datetime_preview(mut vs, card, y, selected, ov, clip)
+        return ()
+    }
     let state = if selected { State.Selected } else { State.Rest }
     let mid = y + CALC_PREVIEW_H * 0.5
     let cy = if row.subtitle.len() > 0 { mid - INSET_OUTER } else { mid }
