@@ -28,8 +28,8 @@ priv fn emoji_flag_keywords_lower(kw: str, a: u8, b: u8) -> str {
         let buf = std.text.Builder.with_capacity(total)
         buf.push_str(kw)
         buf.push_byte(' ')
-        buf.push_byte(a)
-        buf.push_byte(b)
+        if a < 128 { buf.push_byte(a) }
+        if b < 128 { buf.push_byte(b) }
         buf.finish()
     }
     if emoji_is_lower_ascii(joined) { joined } else { std.text.lower(joined) }
