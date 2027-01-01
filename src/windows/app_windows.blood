@@ -659,7 +659,11 @@ priv fn app_run_window_system_action(mut st: LauncherState, mut vs: LauncherView
         st.dirty = true
         return ()
     }
-    let raw = host_window_metrics_read(host)
+    let raw = if st.platform.is_macos() && (cmd is WinCommand.Center) {
+        host_window_metrics_read_center(host)
+    } else {
+        host_window_metrics_read(host)
+    }
     match win_geometry_parse_tsv(raw) {
         .Some(g) => {
             if !((cmd is WinCommand.Restore) && app_try_restore_window_group(mut st, host, raw, g, now_ns)) {
@@ -687,7 +691,12 @@ priv fn app_apply_window_plan(mut st: LauncherState, host: HostHandle, cmd: WinC
         WinPlan.NoTarget => app_notify_hud(mut st, host, "No active window to resize", AUDIO_TOAST_TTL_MS, now_ns)
         WinPlan.NoRestoreHistory => app_notify_hud(mut st, host, "No previous frame to restore", AUDIO_TOAST_TTL_MS, now_ns)
         WinPlan.SetFrame { rect, .. } => {
-            if host_window_set_frame(host, set_wid, set_pid, rect) {
+            let applied = if st.platform.is_macos() && (cmd is WinCommand.Center) {
+                host_window_set_frame_center(host, set_wid, set_pid, rect)
+            } else {
+                host_window_set_frame(host, set_wid, set_pid, rect)
+            }
+            if applied {
                 st.live.win_layout = next_layout
                 if st.visible { st.panel.reset_to_root_on_show = true; app_hide(mut st, host) }
             } else {

@@ -11,12 +11,15 @@ priv const WINDOW_METRICS_BUF_CAP: u64 = 262144
 /// Optional macOS window scans. Keep in sync with SB_WM_REQ_* in window_layouts.h.
 priv const WINDOW_SCAN_PAIRS: u64 = 1
 priv const WINDOW_SCAN_LAYOUTS: u64 = 2
+priv const WINDOW_SCAN_CENTER: u64 = 4
 
-/// `window_set_frame` op codes: set-frame, exit/enter/toggle fullscreen, and exact-wid layout set.
+/// `window_set_frame` op codes: set-frame, exit/enter/toggle fullscreen, exact-wid layout set, and
+/// macOS Center set-frame (matches a focused movable dialog without falling back to the main window).
 priv const WIN_FRAME_OP_SET: u64 = 0
 priv const WIN_FRAME_OP_EXIT_FS: u64 = 1
 priv const WIN_FRAME_OP_ENTER_FS: u64 = 2
 priv const WIN_FRAME_OP_SET_STRICT: u64 = 4
+priv const WIN_FRAME_OP_SET_CENTER: u64 = 5
 
 /// Encode `cmd_tab_switcher` and `cmd_grave_switcher` into `switchblade_host.CMD_TAB_*` bits.
 /// Always returns 0 when `enabled` is false so Windows and macOS both disarm the hook.
@@ -90,11 +93,24 @@ priv fn host_window_metrics_read_layouts(host: HostHandle) -> str needs { Window
     Windows.metrics_read_layouts(host)
 }
 
+/// Read a macOS WINFRAME_V1 snapshot using Center's target selector (accepts a focused,
+/// independently movable dialog and returns no target for attached or immovable focused panels).
+priv fn host_window_metrics_read_center(host: HostHandle) -> str needs { Windows } {
+    Windows.metrics_read_center(host)
+}
+
 /// Move/resize the previously focused window to `r` (top-left global points): Accessibility on macOS,
 /// SetWindowPos in physical pixels on Windows, EWMH or compositor IPC on Linux, where an X11 window may have no pid and is named by `wid` alone.
 priv fn host_window_set_frame(host: HostHandle, wid: u64, pid: u64, r: ui.Rect) -> bool needs { Windows } {
     if pid == 0 && wid == 0 { return false }
     Windows.set_frame(host, wid, pid, r)
+}
+
+/// Apply a macOS Center frame update without falling back to a standard sibling if the targeted
+/// dialog closed or lacks a CGWindowID.
+priv fn host_window_set_frame_center(host: HostHandle, wid: u64, pid: u64, r: ui.Rect) -> bool needs { Windows } {
+    if pid == 0 && wid == 0 { return false }
+    Windows.set_frame_center(host, wid, pid, r)
 }
 
 /// Synchronously move/resize the exact window `(wid, pid)` without fallback, fullscreen exit, or unminimize.
