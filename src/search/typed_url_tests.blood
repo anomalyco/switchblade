@@ -2,7 +2,7 @@
 namespace switchblade
 
 priv layer Shell.TypedUrlExpect: Shell {
-    fn open_url(url: str) -> bool { url == "https://github.com" || url == "http://localhost:3000" || url == "https://anoma.ly" }
+    fn open_url(url: str) -> bool { url == "https://github.com" || url == "http://localhost:3000" || url == "https://anoma.ly" || url == "https://github.com/org/blood-graphics" }
     fn open_path(path: str, reveal: bool) -> bool { let _ = path; let _ = reveal; false }
     fn open_in_editor(path: str) { let _ = path }
     fn open_in_terminal(path: str) -> bool { let _ = path; false }
