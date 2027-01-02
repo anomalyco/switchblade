@@ -26,6 +26,12 @@ priv struct MoneyVal {
     code: str,
     usd_per: f64,
     is_pct: bool,
+    scale: f64 = 0.0,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn conv_money_val_scale(v: MoneyVal) -> f64 {
+    std.num.max(v.value.abs(), v.scale)
 }
 
 priv struct MoneyParser {
@@ -357,8 +363,8 @@ priv fn conv_money_tokenize(raw: str, lower: str, rates: RateTable, style: Numbe
     .Some(tokens)
 }
 
-priv fn conv_money_scalar(value: f64, is_pct: bool) -> MoneyVal {
-    MoneyVal { value, code: "", usd_per: 0.0, is_pct }
+priv fn conv_money_scalar(value: f64, is_pct: bool, scale: f64) -> MoneyVal {
+    MoneyVal { value, code: "", usd_per: 0.0, is_pct, scale }
 }
 
 priv fn conv_money_convert(value: f64, from_code: str, from_usd: f64, to_code: str, to_usd: f64) -> Option<f64> {
@@ -379,7 +385,7 @@ priv fn conv_money_parse_primary(mut p: MoneyParser, rates: RateTable) -> Option
         }
         MoneyTok.Num { value } => {
             p.pos = p.pos + 1
-            .Some(conv_money_scalar(value, false))
+            .Some(conv_money_scalar(value, false, 0.0))
         }
         MoneyTok.LParen => {
             if p.depth >= MONEY_MAX_DEPTH { return .None }
@@ -402,7 +408,7 @@ priv fn conv_money_parse_postfix(mut p: MoneyParser, rates: RateTable) -> Option
         p.pos = p.pos + 1
         let frac = v.value / 100.0
         if !is_finite_f64(frac) { return .None }
-        return .Some(conv_money_scalar(frac, true))
+        return .Some(conv_money_scalar(frac, true, v.scale / 100.0))
     }
     .Some(v)
 }
@@ -418,7 +424,7 @@ priv fn conv_money_parse_unary(mut p: MoneyParser, rates: RateTable, allow_sign:
     let v = conv_money_parse_postfix(mut p, rates) ?? return .None
     if !neg { return .Some(v) }
     let nv = if v.value == 0.0 { 0.0 } else { -v.value }
-    .Some(MoneyVal { value: nv, code: v.code, usd_per: v.usd_per, is_pct: v.is_pct })
+    .Some(MoneyVal { value: nv, code: v.code, usd_per: v.usd_per, is_pct: v.is_pct, scale: v.scale })
 }
 
 priv fn conv_money_parse_term(mut p: MoneyParser, rates: RateTable, allow_lead_sign: bool) -> Option<MoneyVal> {
@@ -435,22 +441,26 @@ priv fn conv_money_parse_term(mut p: MoneyParser, rates: RateTable, allow_lead_s
         let rhs = conv_money_parse_unary(mut p, rates, true) ?? return .None
         let lm = acc.code.len() > 0
         let rm = rhs.code.len() > 0
+        let ls = conv_money_val_scale(acc)
+        let rs = conv_money_val_scale(rhs)
         if is_mul {
             if lm && rm { return .None }
             let val = acc.value * rhs.value
             if !is_finite_f64(val) { return .None }
+            let sc = if acc.value == 0.0 || rhs.value == 0.0 { 0.0 } else { ls * rs }
             if lm {
-                acc = MoneyVal { value: val, code: acc.code, usd_per: acc.usd_per, is_pct: false }
+                acc = MoneyVal { value: val, code: acc.code, usd_per: acc.usd_per, is_pct: false, scale: sc }
             } else if rm {
-                acc = MoneyVal { value: val, code: rhs.code, usd_per: rhs.usd_per, is_pct: false }
+                acc = MoneyVal { value: val, code: rhs.code, usd_per: rhs.usd_per, is_pct: false, scale: sc }
             } else {
-                acc = conv_money_scalar(val, false)
+                acc = conv_money_scalar(val, false, sc)
             }
         } else if is_div {
             if rhs.value == 0.0 || (!lm && rm) { return .None }
             if lm && rm {
-                let ratio = if acc.code == rhs.code {
-                    acc.value / rhs.value
+                let (ratio, sc) = if acc.code == rhs.code {
+                    let r = acc.value / rhs.value
+                    (r, std.num.max(ls, r.abs() * rs) / rhs.value.abs())
                 } else {
                     p.used_fx = true
                     p.min_day = conv_money_merge_day(p.min_day, acc.code, rates)
@@ -458,31 +468,38 @@ priv fn conv_money_parse_term(mut p: MoneyParser, rates: RateTable, allow_lead_s
                     let num_usd = acc.value * acc.usd_per
                     let den_usd = rhs.value * rhs.usd_per
                     if !is_finite_f64(num_usd) || !is_finite_f64(den_usd) || den_usd == 0.0 { return .None }
-                    num_usd / den_usd
+                    let r = num_usd / den_usd
+                    let s = std.num.max(ls * acc.usd_per, r.abs() * rs * rhs.usd_per) / den_usd.abs()
+                    (r, s)
                 }
                 if !is_finite_f64(ratio) { return .None }
-                acc = conv_money_scalar(ratio, false)
+                acc = conv_money_scalar(ratio, false, if ratio == 0.0 { 0.0 } else { sc })
             } else {
                 let val = acc.value / rhs.value
                 if !is_finite_f64(val) { return .None }
+                let sc = if val == 0.0 { 0.0 } else { std.num.max(ls, val.abs() * rs) / rhs.value.abs() }
                 acc = if lm {
-                    MoneyVal { value: val, code: acc.code, usd_per: acc.usd_per, is_pct: false }
+                    MoneyVal { value: val, code: acc.code, usd_per: acc.usd_per, is_pct: false, scale: sc }
                 } else {
-                    conv_money_scalar(val, false)
+                    conv_money_scalar(val, false, sc)
                 }
             }
         } else {
             if lm || !acc.is_pct { return .None }
-            let val = if is_off {
-                rhs.value * (1.0 - acc.value)
+            let (factor, factor_sc) = if is_off {
+                let fsc = std.num.max(1.0, ls)
+                (conv_money_add_sub(1.0, acc.value, false, fsc) ?? return .None, fsc)
             } else if is_on {
-                rhs.value * (1.0 + acc.value)
+                let fsc = std.num.max(1.0, ls)
+                (conv_money_add_sub(1.0, acc.value, true, fsc) ?? return .None, fsc)
             } else {
-                rhs.value * acc.value
+                (acc.value, ls)
             }
+            let val = rhs.value * factor
             if !is_finite_f64(val) { return .None }
+            let sc = if val == 0.0 { 0.0 } else { rs * factor_sc }
             let keep_pct = is_of && !rm && rhs.is_pct
-            acc = MoneyVal { value: val, code: rhs.code, usd_per: rhs.usd_per, is_pct: keep_pct }
+            acc = MoneyVal { value: val, code: rhs.code, usd_per: rhs.usd_per, is_pct: keep_pct, scale: sc }
         }
     }
     .Some(acc)
@@ -490,7 +507,7 @@ priv fn conv_money_parse_term(mut p: MoneyParser, rates: RateTable, allow_lead_s
 
 priv fn conv_money_parse_expr(mut p: MoneyParser, rates: RateTable) -> Option<MoneyVal> {
     let acc = conv_money_parse_term(mut p, rates, true) ?? return .None
-    let scale = acc.value.abs()
+    let scale = conv_money_val_scale(acc)
     while p.pos < p.tokens.len() {
         let is_plus = p.tokens[p.pos] is MoneyTok.Plus
         let is_minus = p.tokens[p.pos] is MoneyTok.Minus
@@ -500,12 +517,13 @@ priv fn conv_money_parse_expr(mut p: MoneyParser, rates: RateTable) -> Option<Mo
         let rhs = conv_money_parse_term(mut p, rates, false) ?? return .None
         let lm = acc.code.len() > 0
         let rm = rhs.code.len() > 0
+        let rs = conv_money_val_scale(rhs)
         if lm && rm {
             if acc.code == rhs.code {
-                scale = std.num.max(scale, rhs.value.abs())
+                scale = std.num.max(scale, rs)
                 let val = conv_money_add_sub(acc.value, rhs.value, is_plus, scale) ?? return .None
                 if val == 0.0 { scale = 0.0 }
-                acc = MoneyVal { value: val, code: acc.code, usd_per: acc.usd_per, is_pct: false }
+                acc = MoneyVal { value: val, code: acc.code, usd_per: acc.usd_per, is_pct: false, scale }
             } else {
                 p.used_fx = true
                 p.min_day = conv_money_merge_day(p.min_day, acc.code, rates)
@@ -522,29 +540,35 @@ priv fn conv_money_parse_expr(mut p: MoneyParser, rates: RateTable) -> Option<Mo
                 } else {
                     conv_money_convert(scale, acc.code, acc.usd_per, out_code, out_usd) ?? lv.abs()
                 }
-                scale = std.num.max(sc_l, std.num.max(lv.abs(), rv.abs()))
+                let sc_r = if out_code == rhs.code {
+                    rs
+                } else {
+                    conv_money_convert(rs, rhs.code, rhs.usd_per, out_code, out_usd) ?? rv.abs()
+                }
+                scale = std.num.max(sc_l, std.num.max(sc_r, std.num.max(lv.abs(), rv.abs())))
                 let val = conv_money_add_sub(lv, rv, is_plus, scale) ?? return .None
                 if val == 0.0 { scale = 0.0 }
-                acc = MoneyVal { value: val, code: out_code, usd_per: out_usd, is_pct: false }
+                acc = MoneyVal { value: val, code: out_code, usd_per: out_usd, is_pct: false, scale }
             }
         } else if lm && rhs.is_pct {
             let delta = acc.value * rhs.value
             if !is_finite_f64(delta) { return .None }
-            scale = std.num.max(scale, delta.abs())
+            scale = std.num.max(scale, scale * rs)
             let val = conv_money_add_sub(acc.value, delta, is_plus, scale) ?? return .None
             if val == 0.0 { scale = 0.0 }
-            acc = MoneyVal { value: val, code: acc.code, usd_per: acc.usd_per, is_pct: false }
+            acc = MoneyVal { value: val, code: acc.code, usd_per: acc.usd_per, is_pct: false, scale }
         } else if !lm && !rm {
-            let (delta, out_pct) = if rhs.is_pct && !acc.is_pct {
-                (acc.value * rhs.value, false)
+            let is_rel_pct = rhs.is_pct && !acc.is_pct
+            let (delta, d_scale, out_pct) = if is_rel_pct {
+                (acc.value * rhs.value, scale * rs, false)
             } else {
-                (rhs.value, acc.is_pct && rhs.is_pct)
+                (rhs.value, rs, acc.is_pct && rhs.is_pct)
             }
             if !is_finite_f64(delta) { return .None }
-            scale = std.num.max(scale, delta.abs())
+            scale = std.num.max(scale, d_scale)
             let val = conv_money_add_sub(acc.value, delta, is_plus, scale) ?? return .None
             if val == 0.0 { scale = 0.0 }
-            acc = conv_money_scalar(val, out_pct)
+            acc = conv_money_scalar(val, out_pct, scale)
         } else {
             return .None
         }
