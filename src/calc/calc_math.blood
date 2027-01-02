@@ -3,8 +3,10 @@ namespace switchblade
 
 @derive(Eq, Copy)
 pub enum CalcFn {
-    Sqrt, Cbrt, Abs, Sin, Cos, Tan, Asin, Acos, Atan, Deg, Rad, Log10, Log2, Ln, Exp, Floor, Ceil, Round,
-    Min, Max, Sum, Avg, Median,
+    Sqrt, Cbrt, Abs, Sin, Cos, Tan, Asin, Acos, Atan,
+    Sinh, Cosh, Tanh, Asinh, Acosh, Atanh,
+    Deg, Rad, Log10, Log2, Ln, Exp, Floor, Ceil, Round, Fact,
+    Min, Max, Sum, Avg, Median, Gcd, Hypot,
 }
 
 @derive(Eq, Copy)
@@ -116,6 +118,12 @@ priv fn calc_factorial(v: f64) -> Option<f64> {
 
 priv fn parse_f64(s: str) -> Option<f64> { (try std.num.parse_f64(s)).ok() }
 
+/// True when `s[at..end]` begins with UTF-8 `√` (U+221A: `0xE2 0x88 0x9A`).
+@budget(max_heap_allocs: 0)
+priv fn calc_is_sqrt_sym(s: str, at: u64, end: u64) -> bool {
+    at + 2 < end && s.byte(at) == 0xE2 && s.byte(at + 1) == 0x88 && s.byte(at + 2) == 0x9A
+}
+
 priv fn has_calc_op(s: str) -> bool {
     let start = skip_spaces(s, 0)
     if start >= s.len() { return false }
@@ -129,7 +137,8 @@ priv fn has_calc_op(s: str) -> bool {
         let b = s.byte(i)
         let ascii_op = b == '+' || b == '-' || b == '*' || b == '/' || b == '%'
             || b == '^' || b == '(' || b == ')' || b == '!' || b == 'x'
-        let utf8_op = b == 195 && i + 1 < end && (s.byte(i + 1) == 151 || s.byte(i + 1) == 183)
+        let utf8_op = (b == 195 && i + 1 < end && (s.byte(i + 1) == 151 || s.byte(i + 1) == 183))
+            || calc_is_sqrt_sym(s, i, end)
         let utf8_const = b == 207 && i + 1 < end && (s.byte(i + 1) == 128 || s.byte(i + 1) == 132)
         if ascii_op || utf8_op || utf8_const { return true }
         if std.text.is_ascii_space(b) { has_space = true }
@@ -545,6 +554,7 @@ priv fn calc_scan_word_tok(input: str, i: u64, prev_is_val: bool) -> Option<(Cal
         if w.eq_ignore_ascii_case("plus") { return .Some((CalcTok.Plus, end, false)) }
         if w.eq_ignore_ascii_case("minus") { return .Some((CalcTok.Minus, end, false)) }
         if w.eq_ignore_ascii_case("mod") { return .Some((CalcTok.Rem, end, false)) }
+        if w.eq_ignore_ascii_case("power") { return .Some((CalcTok.Pow, end, false)) }
     }
     if w.eq_ignore_ascii_case("divided") && prev_space {
         let by_at = skip_spaces(input, end)
@@ -582,7 +592,23 @@ priv fn calc_scan_word_tok(input: str, i: u64, prev_is_val: bool) -> Option<(Cal
             if calc_after_op_ok(input, end) { return .Some((CalcTok.Scale { kind: sc }, end, false)) }
             return .None
         }
-        if calc_fn_from_word(w) is .Some(fk) { return .Some((CalcTok.Func { kind: fk }, end, false)) }
+        if w.eq_ignore_ascii_case("square") {
+            let root_at = skip_spaces(input, end)
+            if root_at > end && calc_match_word_at(input, root_at, "root") {
+                let of_at = skip_spaces(input, root_at + 4)
+                if of_at > root_at + 4 && calc_match_word_at(input, of_at, "of") && calc_after_op_ok(input, of_at + 2) {
+                    return .Some((CalcTok.Func { kind: CalcFn.Sqrt }, of_at + 2, false))
+                }
+            }
+            return .None
+        }
+        if calc_fn_from_word(w) is .Some(fk) {
+            if fk is CalcFn.Fact {
+                let nx = skip_spaces(input, end)
+                if nx >= input.len() || input.byte(nx) != '(' { return .None }
+            }
+            return .Some((CalcTok.Func { kind: fk }, end, false))
+        }
     }
     .None
 }
@@ -647,8 +673,13 @@ priv fn tokenize_in(input: str, style: NumberStyle) -> Option<Vec<CalcTok>> {
                     i = i + 1
                 },
                 '*' => {
-                    tokens.push(CalcTok.Mul)
-                    i = i + 1
+                    if i + 1 < n && input.byte(i + 1) == '*' {
+                        tokens.push(CalcTok.Pow)
+                        i = i + 2
+                    } else {
+                        tokens.push(CalcTok.Mul)
+                        i = i + 1
+                    }
                 },
                 '/' => {
                     tokens.push(CalcTok.Div)
@@ -671,11 +702,11 @@ priv fn tokenize_in(input: str, style: NumberStyle) -> Option<Vec<CalcTok>> {
                     i = i + 1
                 },
                 '(' => {
-                    let is_variadic = tokens.len() > 0 && match tokens[tokens.len() - 1] {
-                        CalcTok.Func { kind } => calc_fn_is_variadic(kind),
+                    let uses_arg_commas = tokens.len() > 0 && match tokens[tokens.len() - 1] {
+                        CalcTok.Func { kind } => calc_fn_uses_arg_commas(kind),
                         _ => false,
                     }
-                    arg_list_stack.push(is_variadic)
+                    arg_list_stack.push(uses_arg_commas)
                     tokens.push(CalcTok.Open)
                     i = i + 1
                 },
@@ -687,6 +718,15 @@ priv fn tokenize_in(input: str, style: NumberStyle) -> Option<Vec<CalcTok>> {
                 ',' => {
                     tokens.push(CalcTok.Comma)
                     i = i + 1
+                },
+                0xE2 => {
+                    if calc_is_sqrt_sym(input, i, n) {
+                        tokens.push(CalcTok.Func { kind: CalcFn.Sqrt })
+                        i = i + 3
+                    } else {
+                        ok = false
+                        break ()
+                    }
                 },
                 0xC2 => {
                     if i + 1 < n && input.byte(i + 1) == 0xB0 {
