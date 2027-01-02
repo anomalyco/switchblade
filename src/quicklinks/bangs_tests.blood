@@ -25,7 +25,7 @@ test "bang searches use one configured web Quicklink and encode only the argumen
 }
 
 test "bang defaults follow fallback order and skip hidden, missing, static, app and dynamic-host links" {
-    let links = [
+    let links: Vec<Quicklink> = [
         quicklink_make(0, QuicklinkInput { keyword: "static", name: "Static", url: "https://example.com/" }),
         quicklink_make(1, QuicklinkInput { keyword: "app", name: "App", url: "app://open/{query}" }),
         quicklink_make(2, QuicklinkInput { keyword: "dynamic", name: "Dynamic", url: "https://{query}.example.com" }),
@@ -42,6 +42,26 @@ test "bang defaults follow fallback order and skip hidden, missing, static, app 
     assert bang_row(links, ov, "!docs a/b") is .Some
     let _ = OverrideStore.hide(mut ov, "ql:docs")
     assert bang_row(links, ov, "!docs a/b") is .None
+}
+
+test "bangs keep named Quicklink fields and prefill only the search terms for open and copy" {
+    provide { std.sys.Host, AppTest } {
+        for q in ["!tr good morning", "! good morning"] {
+            for copy_only in [false, true] {
+                let st = fb_launcher()
+                st.catalog.quicklinks = [quicklink_make(0, QuicklinkInput {
+                    keyword: "tr", name: "Translate", url: "https://example.org/{argument name=\"Language\"}?q={query}",
+                })]
+                OverrideStore.set_fallback_keys(mut st.overrides, ["ql:tr"])
+                app_set_query_plain(mut st, q)
+                app_rebuild_rows(mut st, HostHandle { raw: 0 })
+                assert st.rows.len() == 1 && st.rows[0].bang_host == "example.org"
+                assert app_try_open_root_quicklink_template(mut st, 0, copy_only, 10)
+                assert st.overlay.tpl_form.target is TemplateTarget.Quicklink { query: "good morning", .. }
+                assert st.overlay.tpl_form.fields.len() == 1
+            }
+        }
+    }
 }
 
 test "unknown and incomplete bangs stay local without web or AI fallback rows" {
