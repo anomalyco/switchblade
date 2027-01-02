@@ -4090,7 +4090,7 @@ static uint64_t blood_ui_poll_impl(
                     if (!dst->is_panel && !dst->is_overlay &&
                         (t == NSEventTypeKeyDown || t == NSEventTypeLeftMouseDown ||
                          t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown ||
-                         t == NSEventTypeScrollWheel)) {
+                         (t == NSEventTypeScrollWheel && e.momentumPhase == NSEventPhaseNone))) {
                         cancel_panel_yield_all();
                     }
                     uint64_t ts = shell_now_ns(dst);

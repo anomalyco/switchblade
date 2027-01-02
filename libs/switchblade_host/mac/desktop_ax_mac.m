@@ -261,6 +261,8 @@ static bool ax_capture_phase1(SwitchbladeDesktop *d, uint64_t my_seq) {
         // summon before its explicit refresh starts. Never publish old bytes
         // as a ready result or wake a newer command with a stale event.
         bool blocked = desktop_ax_blocked_locked(d);
+        // Preserve the interrupted read's anchor during a transient yield, never on displacement.
+        if (!current) blocked = d->ax.displaced || d->ax.over_sibling;
         if (status == AxReady && blocked) status = AxChanged;
         if (current) d->ax.status = status;
         if (current && !command) {
