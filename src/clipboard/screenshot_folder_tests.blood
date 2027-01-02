@@ -247,7 +247,8 @@ test "control_config screenshots.folder supports get, set, tilde, clear, reset, 
 
             // Set absolute path and reset via config.reset.
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("screenshots.folder", jstr(shots))))
-            assert load_override_store(home).screenshots_folder == shots
+            let expected = normalize_include_folder_on(shots, Platform.detect())
+            assert expected == .Some(load_override_store(home).screenshots_folder)
             assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"config.reset\",\"key\":\"screenshots.folder\"}"))
             assert load_override_store(home).screenshots_folder == ""
         }
