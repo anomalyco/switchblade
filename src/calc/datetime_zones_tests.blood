@@ -362,8 +362,6 @@ test "world clock rejects ordinary English phrases, mismatched qualifiers and no
     let bad = [
         "time in",
         "time in   ",
-        "time in 5 minutes",
-        "time in 2 hours",
         "time in a bottle",
         "time in my life",
         "time in general",
@@ -405,4 +403,7 @@ test "world clock rejects ordinary English phrases, mismatched qualifiers and no
     for q in bad {
         assert dtz_rejects(q)
     }
+    // Duration queries are answered by `dt_eval_time_in_duration`, never matched as world-clock places.
+    assert dt_eval_world_clock("time in 5 minutes", DTZ_JAN_2027, 0, LocaleFormat {}) is .None
+    assert dt_eval_world_clock("time in 2 hours", DTZ_JAN_2027, 0, LocaleFormat {}) is .None
 }

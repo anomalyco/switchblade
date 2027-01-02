@@ -569,6 +569,14 @@ priv fn dt_eval_relative_shifts(q: str, today: i64, fmt: LocaleFormat) -> Option
     .None
 }
 
+/// Parse a countdown target date, also allowing a bare month name (1st of the next or most-recent
+/// occurrence) for `days until december` / `days since march` without hijacking `jan-mar`.
+priv fn dt_parse_countdown_target(raw: str, today: i64, bias: DtYearBias) -> Option<i64> {
+    if dt_parse_date_expr(raw, today, bias) is .Some((z, _)) { return .Some(z) }
+    let m = dt_month_from_name(dt_clean_date_tok(raw)) ?? return .None
+    dt_resolve_md(m, 1, today, bias)
+}
+
 priv fn dt_eval_between_and_until(q: str, today: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
     let body = dt_suffix(q, "how many ") ?? q.clone()
     if std.text.find_sub_in(body, 0, body.len(), " between ") is .Some(bpos) {
@@ -603,7 +611,7 @@ priv fn dt_eval_between_and_until(q: str, today: i64, fmt: LocaleFormat) -> Opti
             if dt_diff_unit_from_str(std.text.trim(body[0..pos])) is .Some(u) {
                 if u is DtDiffUnit.Calendar { return .None }
                 let bias = if forward { DtYearBias.Forward } else { DtYearBias.Backward }
-                let (z, _) = dt_parse_date_expr(body[(pos + sep.len())..body.len()], today, bias) ?? return .None
+                let z = dt_parse_countdown_target(body[(pos + sep.len())..body.len()], today, bias) ?? return .None
                 let n: i64 = if forward { z - today } else { today - z }
                 let word = if (n >= 0) == forward { "until" } else { "since" }
                 if u is DtDiffUnit.Days {
@@ -701,7 +709,9 @@ priv fn dt_eval_natural(raw_q: str, now_s: i64, local_offset_s: i64, fmt: Locale
     }
     if q.len() == 0 { return .None }
     let today: i64 = dt_floor_div(now_s + local_offset_s, DT_DAY_S)
+    if dt_eval_days_left(q, today, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_info_queries(q, today, fmt) is .Some(a) { return .Some(a) }
+    if dt_eval_weekday_shift(q, today, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_relative_shifts(q, today, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_between_and_until(q, today, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_operators(q, today, fmt) is .Some(a) { return .Some(a) }

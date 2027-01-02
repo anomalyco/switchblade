@@ -179,8 +179,18 @@ test "DateTime preview truncates long city captions cleanly and keeps single-fac
         assert bytes_into_str(vs.text).contains("…")
     }
 
-    // Single-fact calendar info and standalone date queries stay compact 40 pt 1-rows.
-    for q in ["is 2026 a leap year", "week number", "day of year", "2027-01-15"] {
+    // New left -> right answers populate DateTimeCard cleanly.
+    for q in [
+        "9:30 + 1h 45m", "time in 4 hours", "time in brisbane + 4 hours",
+        "time diff Paris", "now in unix", "monday in 3 weeks",
+        "days left in this month", "days until december",
+    ] {
+        let r = dtp_row(q, DTP_NOW_S, 0)
+        assert row_is_datetime_preview(r) && !row_is_calc_history_candidate(r)
+    }
+
+    // Single-fact calendar info and standalone date/time queries stay compact 40 pt 1-rows.
+    for q in ["is 2026 a leap year", "week number", "day of year", "2027-01-15", "today", "now", "time", "tomorrow"] {
         let r = dtp_row(q, DTP_NOW_S, 0)
         assert !row_is_datetime_preview(r)
         let st_flat = test_launcher(ViewMode.Root, true)

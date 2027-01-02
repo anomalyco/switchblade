@@ -621,7 +621,7 @@ priv fn dt_world_clock_place(q: str) -> Option<str> {
 /// "time in <place>", "now in <place>", "<place> time": current time there, offset, and distance from local.
 priv fn dt_eval_world_clock(q: str, now_s: i64, local_offset_s: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
     let name = dt_world_clock_place(q) ?? return Option<DateTimeAnswer>.None
-    let z = dt_zone(name) ?? return Option<DateTimeAnswer>.None
+    let z = dt_query_zone(name) ?? return Option<DateTimeAnswer>.None
     let offset: i64 = dt_offset_at(z, now_s)
     let local: i64 = now_s + offset
     let day: i64 = dt_floor_div(local, DT_DAY_S)
@@ -711,8 +711,8 @@ priv fn dt_split_zones(rest: str) -> Option<DtZonePair> {
         if sep > 0 {
             let a_raw: str = rest[0..p].clone()
             let b_raw: str = rest[p + sep..rest.len()].clone()
-            let a: Option<DtZone> = dt_zone(std.text.trim(a_raw))
-            let b: Option<DtZone> = dt_zone(std.text.trim(b_raw))
+            let a: Option<DtZone> = dt_query_zone(std.text.trim(a_raw))
+            let b: Option<DtZone> = dt_query_zone(std.text.trim(b_raw))
             if a is .Some(from) {
                 if b is .Some(to) {
                     found = Option<DtZonePair>.Some(DtZonePair { from, to })
@@ -727,14 +727,14 @@ priv fn dt_split_zones(rest: str) -> Option<DtZonePair> {
 
 priv fn dt_local_convert_target(tail_q: str) -> Option<DtZone> {
     let target = dt_suffix(tail_q, "in ") ?? dt_suffix(tail_q, "to ") ?? dt_suffix(tail_q, "as ") ?? dt_suffix(tail_q, "->") ?? return .None
-    dt_zone(std.text.trim(target))
+    dt_query_zone(std.text.trim(target))
 }
 
 priv fn dt_local_convert_source(tail_q: str) -> Option<DtZone> {
     if tail_q.starts_with("in ") || tail_q.starts_with("to ") || tail_q.starts_with("as ") || tail_q.starts_with("->") {
         return .None
     }
-    dt_zone(tail_q)
+    dt_query_zone(tail_q)
 }
 
 /// UTC instant used to look up the local DST offset for an implicit-local zone conversion:
