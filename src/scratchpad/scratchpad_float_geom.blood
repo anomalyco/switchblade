@@ -173,6 +173,15 @@ priv fn sp_float_load_geom(mut st: LauncherState) needs { Store } {
     }
 }
 
+priv fn sp_float_special_placement(win: HostHandle) -> Option<FloatingRestore> needs { FloatingWindow } {
+    let .Some(r) = FloatingWindow.restore_placement(win) else { return .None }
+    if r.normal { .None } else { .Some(r) }
+}
+
+priv fn sp_float_valid_size(b: ui.Rect) -> bool {
+    b.w >= 10.0 && b.h >= 10.0 && b.w <= SP_FLOAT_COORD_LIMIT.to_f32() && b.h <= SP_FLOAT_COORD_LIMIT.to_f32()
+}
+
 /// Snapshot the live window's origin (when valid) into `float.geom` and persist if changed (`0600`).
 /// Clears any pending coalesced resize-save deadline (a failed write leaves `saved_geom` stale so
 /// the next save point retries without spinning the wake loop).
@@ -180,9 +189,9 @@ priv fn sp_float_save_geom(mut st: LauncherState, read_origin: bool) needs { Sto
     st.live.scratchpad.float.geom_save_due_ns = 0
     let win = st.live.scratchpad.float.handle
     if read_origin && win.raw != 0 {
-        let origin: Option<(f32, f32)> = if FloatingWindow.restore_placement(win) is .Some(r) {
+        let origin: Option<(f32, f32)> = if sp_float_special_placement(win) is .Some(r) {
             let b = r.bounds
-            if b.w >= 10.0 && b.h >= 10.0 && sp_float_origin_usable(st.platform, b.x, b.y) is .Some {
+            if sp_float_valid_size(b) && sp_float_origin_usable(st.platform, b.x, b.y) is .Some {
                 st.live.scratchpad.float.geom.w = b.w.round().to_u32()
                 st.live.scratchpad.float.geom.h = b.h.round().to_u32()
                 .Some((b.x, b.y))
@@ -248,7 +257,7 @@ priv fn sp_float_apply_resize(mut st: LauncherState, raw_w: i32, raw_h: i32, now
     st.live.scratchpad.float.view_w = std.num.max(SP_FLOAT_MIN_W, ew)
     st.live.scratchpad.float.view_h = std.num.max(SP_FLOAT_MIN_H, eh)
     // A maximized viewport is for layout only. Read the normal bounds at the save deadline.
-    if FloatingWindow.restore_placement(st.live.scratchpad.float.handle) is .Some {
+    if sp_float_special_placement(st.live.scratchpad.float.handle) is .Some {
         if st.live.scratchpad.float.visible { sp_float_schedule_geom_save(mut st, now_ns) }
         return st.live.scratchpad.float.visible
     }
@@ -333,11 +342,27 @@ priv fn sp_float_reclamp_origin(
     true
 }
 
+/// SW_RESTORE can change both DPI and frame size before its resize event reaches the editor.
+priv fn sp_float_recheck_shown(st: LauncherState, win: HostHandle) needs { FloatingWindow } {
+    let w = st.live.scratchpad.float.geom.w
+    let h = st.live.scratchpad.float.geom.h
+    if FloatingWindow.restore_placement(win) is .Some(r) {
+        if !r.normal { return () }
+        if sp_float_valid_size(r.bounds) {
+            w = r.bounds.w.round().to_u32()
+            h = r.bounds.h.round().to_u32()
+        }
+    }
+    if FloatingWindow.display_visible(win) is .Some(wa) {
+        let _ = sp_float_reclamp_origin(st.platform, win, w, h, wa, sp_float_active_scale(st))
+    }
+}
+
 /// Re-clamp an already-open floating window after a live `ui_scale` change or before re-showing a
 /// hidden window (e.g. after a monitor unplug) so its scaled frame fits the work area and stays
 /// reachable, centering when off-screen. Returns true when a usable live origin was inspected.
 priv fn sp_float_reclamp_to_work(mut st: LauncherState, win: HostHandle, prev_scale: u64, scale_milli: u64) -> bool needs { FloatingWindow } {
-    if FloatingWindow.restore_placement(win) is .Some(r) { return !r.minimized }
+    if sp_float_special_placement(win) is .Some(r) { return !r.minimized }
     let .Some(wa) = FloatingWindow.display_visible(win) else { return false }
     let gw = st.live.scratchpad.float.geom.w
     let gh = st.live.scratchpad.float.geom.h
