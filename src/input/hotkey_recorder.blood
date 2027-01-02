@@ -15,6 +15,8 @@ pub struct HotkeyRecorderState {
     pub symbol: str = "keyboard"
     /// The item's current chord label (`✦←`), empty when it has none.
     pub existing: str = ""
+    /// Quiet description of what the bound shortcut does (e.g. launching an app or prompting for a query).
+    pub hint: str = ""
     /// Why the last chord was refused (reserved, needs a modifier, already in use), shown inline.
     pub note: str = ""
     /// A chord awaiting confirmation (with its canonical `label` for persistence): an owner's
@@ -228,11 +230,95 @@ priv fn hotkey_recorder_pop_h() -> f32 {
     REC_LINE_H * 2.0 + REC_BODY_H
 }
 
-/// Top of the keycaps in popover coordinates. Only an inline warning shifts them up.
+/// Top of the keycaps in popover coordinates. An inline warning or target hint shifts them up.
 @budget(max_heap_allocs: 0)
 priv fn hotkey_recorder_caps_y(r: HotkeyRecorderState) -> f32 {
-    let stack_h = if r.note.len() > 0 { 18.0 + REC_BODY_STEP } else { 18.0 }
+    let stack_h = if r.note.len() > 0 || r.hint.len() > 0 { 18.0 + REC_BODY_STEP } else { 18.0 }
     REC_LINE_H + (REC_BODY_H - stack_h) * 0.5
+}
+
+/// Platform-appropriate shortcut label for opening the Actions menu (`⌘K` or `Ctrl+K`).
+@budget(max_heap_allocs: 0)
+priv fn actions_menu_chord_label(platform: Platform, linux_keys: bool) -> str {
+    if linux_keys || !platform.is_macos() { "Ctrl+K" } else { "⌘K" }
+}
+
+/// Short platform-appropriate route to `Set Hotkey` inside Actions.
+priv fn hotkey_actions_route(platform: Platform, linux_keys: bool) -> str {
+    "Actions (${actions_menu_chord_label(platform, linux_keys)}) → Set Hotkey"
+}
+
+/// What a Quicklink asks for before opening when triggered by a global hotkey.
+@derive(Eq, Copy)
+priv enum QuicklinkPrompt {
+    None,
+    Query,
+    Fields,
+    QueryAndFields,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quicklink_prompt_flags(takes_query: bool, has_args: bool) -> QuicklinkPrompt {
+    if takes_query && has_args { .QueryAndFields }
+    else if takes_query { .Query }
+    else if has_args { .Fields }
+    else { .None }
+}
+
+priv fn quicklink_prompt_of(link: Quicklink) -> QuicklinkPrompt {
+    quicklink_prompt_flags(quicklink_takes_query(link), quicklink_has_args(link))
+}
+
+priv fn quicklink_prompt_for_key(st: LauncherState, key: str) -> QuicklinkPrompt {
+    if key.starts_with("ql:") && quicklink_find_idx(st.catalog.quicklinks, key[3..key.len()]) is .Some(i) {
+        return quicklink_prompt_of(st.catalog.quicklinks[i])
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quicklink_prompt_short(p: QuicklinkPrompt) -> str {
+    match p {
+        QuicklinkPrompt.None => ""
+        QuicklinkPrompt.Query => "prompts for query"
+        QuicklinkPrompt.Fields => "prompts for fields"
+        QuicklinkPrompt.QueryAndFields => "prompts for query & fields"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quicklink_prompt_note(p: QuicklinkPrompt) -> str {
+    match p {
+        QuicklinkPrompt.None => ""
+        QuicklinkPrompt.Query => "A hotkey opens Switchblade and prompts for a query."
+        QuicklinkPrompt.Fields => "A hotkey opens Switchblade and prompts for fields."
+        QuicklinkPrompt.QueryAndFields => "A hotkey opens Switchblade and prompts for a query and fields."
+    }
+}
+
+/// True when pressing an app's global hotkey hides it if already frontmost (macOS opt-in).
+@budget(max_heap_allocs: 0)
+priv fn app_hotkey_toggles_visibility(st: LauncherState, key: str) -> bool {
+    st.platform.is_macos() && st.overrides.hotkey_toggle_visibility && key.starts_with("app:") && !key[4..key.len()].contains("://")
+}
+
+/// Quiet one-line explanation of what firing a global hotkey for `key` does.
+/// Missing targets stay dormant, so they omit the active launch or prompt hint.
+priv fn hotkey_target_hint(st: LauncherState, key: str) -> str {
+    if app_hotkey_missing(st, key) { return "" }
+    if key.starts_with("app:") {
+        if !st.platform.is_macos() { return "Launches this app" }
+        return if app_hotkey_toggles_visibility(st, key) { "Launches, focuses, or hides this app" } else { "Launches or focuses this app" }
+    }
+    if key.starts_with("ql:") {
+        return match quicklink_prompt_for_key(st, key) {
+            QuicklinkPrompt.Query => "Prompts for a query when pressed"
+            QuicklinkPrompt.Fields => "Prompts for fields when pressed"
+            QuicklinkPrompt.QueryAndFields => "Prompts for a query and fields"
+            QuicklinkPrompt.None => ""
+        }
+    }
+    ""
 }
 
 /// The recorder a `--headless-card` proof name opens on `Switch Window`, with made-up state:

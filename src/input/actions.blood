@@ -205,7 +205,7 @@ pub struct RowAction {
     pub symbol: str
     pub shortcut: str
     pub payload_idx: u64 = 0
-    /// Lowercase search aliases the filter also matches (`edit` finds Configure Hotkey).
+    /// Lowercase search aliases the filter also matches (`edit` and `configure` find Set Hotkey).
     pub keywords: str = ""
     pub divider_before: bool = false
 }

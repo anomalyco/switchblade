@@ -132,7 +132,7 @@ priv fn ql_hk_launcher(mode: ViewMode, demo: bool) -> LauncherState {
     st
 }
 
-test "quicklink ⌘K offers Configure/Change/Delete Hotkey in Root and Quicklinks, and Root draws the badge" {
+test "quicklink ⌘K offers Set/Change/Delete Hotkey in Root and Quicklinks, and Root draws the badge" {
     provide { std.sys.Host, AppTest } {
         let host = HostHandle { raw: 0 }
         let vs = LauncherViewState.new()
@@ -147,12 +147,12 @@ test "quicklink ⌘K offers Configure/Change/Delete Hotkey in Root and Quicklink
             assert row_takes_hotkey(st.rows[0])
             app_open_actions(mut st, host)
             let cfg = ql_hk_find_action(st.overlay.actions.all_items, RowActionKind.ConfigureHotkey)
-            assert cfg is .Some(a) && a.title == "Configure Hotkey"
+            assert cfg is .Some(a) && a.title == "Set Hotkey"
             assert ql_hk_find_action(st.overlay.actions.all_items, RowActionKind.ClearHotkey) is .None
             ActionsMenuState.close(mut st.overlay.actions)
         }
 
-        // Transient prefix-query row does not offer Configure Hotkey while unbound.
+        // Transient prefix-query row does not offer Set Hotkey while unbound.
         app_set_query_plain(mut st, "gh switchblade")
         app_refresh_results(mut st, mut vs, host)
         assert st.rows[0].uri_key == "" && st.rows[0].quicklink_key == "ql:gh"
@@ -194,13 +194,13 @@ test "quicklink ⌘K offers Configure/Change/Delete Hotkey in Root and Quicklink
         assert ql_hk_find_action(st.overlay.actions.all_items, RowActionKind.ClearHotkey) is .Some
         ActionsMenuState.close(mut st.overlay.actions)
 
-        // Quicklinks view: unbound row offers Configure Hotkey and opens recorder with its title & symbol.
+        // Quicklinks view: unbound row offers Set Hotkey and opens recorder with its title & symbol.
         app_enter_mode(mut st, mut vs, host, ViewMode.Quicklinks)
         app_refilter_quicklinks(mut st, "dl")
         assert selected_bindings(st).key == "ql:dl"
         app_open_actions(mut st, host)
         let ql_cfg = ql_hk_find_action(st.overlay.actions.all_items, RowActionKind.ConfigureHotkey)
-        assert ql_cfg is .Some(a) && a.title == "Configure Hotkey" && a.shortcut == ""
+        assert ql_cfg is .Some(a) && a.title == "Set Hotkey" && a.shortcut == ""
         assert ql_hk_find_action(st.overlay.actions.all_items, RowActionKind.ClearHotkey) is .None
         app_set_actions_query(mut st, host, "configure hotkey")
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)

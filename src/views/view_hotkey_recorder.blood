@@ -49,6 +49,9 @@ priv fn view_emit_hotkey_recorder(mut vs: LauncherViewState, rec: HotkeyRecorder
     if rec.note.len() > 0 {
         let note = lay.place(POP_SPINE_X, y + REC_BODY_STEP - 1.0, POP_W - POP_SPINE_X * 2.0, 20.0)
         view_text(mut vs, note, clip, view_fit_text(rec.note, note.w, TYPE_UI, 0), size: TYPE_UI, align: 1 | RUN_OV, ink: if rec.pending is .Some && !rec.pending_warn() { Ink.Text } else { Ink.Warn })
+    } else if rec.hint.len() > 0 {
+        let hint = lay.place(POP_SPINE_X, y + REC_BODY_STEP - 1.0, POP_W - POP_SPINE_X * 2.0, 20.0)
+        view_text(mut vs, hint, clip, view_fit_text(rec.hint, hint.w, TYPE_MICRO, 0), size: TYPE_MICRO, align: 1 | RUN_OV, ink: Ink.Faint)
     }
 
     let fy = REC_LINE_H + REC_BODY_H

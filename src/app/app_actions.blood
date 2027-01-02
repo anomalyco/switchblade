@@ -513,20 +513,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                 } else {
                     build_actions_for_row(row, st.idx, st.catalog.usage, st.overrides, q_low, now_s, st.platform)
                 }
-                if st.platform.is_windows() {
-                    let is_packaged = is_win_apps_folder_path(row.copy_text)
-                    let can_preview = (row.kind is DisplayRowKind.Entry) && !is_packaged && row.copy_text.len() > 0
-                    out.retain(|a: RowAction| -> bool {
-                        if a.kind is RowActionKind.QuickLook { can_preview }
-                        else if a.kind is RowActionKind.RevealInFinder { !is_packaged }
-                        else { true }
-                    })
-                }
-                if st.platform.is_linux() {
-                    out.retain(|a: RowAction| -> bool {
-                        !(a.kind is RowActionKind.OpenWith | RowActionKind.QuickLook | RowActionKind.UninstallApp)
-                    })
-                }
+                act_filter_root_platform(mut out, row, st.platform)
                 act_apply_platform_labels(mut out, st.platform)
                 if row.kind is DisplayRowKind.Command && audio_is_cmd_slug(row.uri_key) {
                     if audio_parse_cmd_slug(row.uri_key) is .Some(target) {

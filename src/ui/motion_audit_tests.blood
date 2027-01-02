@@ -135,7 +135,7 @@ test "Storage scan tracks the painted rows, fades and hit targets through an int
 
 test "Graphite keeps separate keycaps, group gaps and a neutral selection inside the dark Actions list" {
     let m = ActionsMenuState {}
-    let chord = act_make(.ConfigureHotkey, "Configure Hotkey", "keyboard", "⌘⇧H")
+    let chord = act_make(.ConfigureHotkey, "Set Hotkey", "keyboard", "⌘⇧H")
     m.open_with([act_make(.RunCommand, "Run Command", "play.fill", "↵"), act_with_divider(move chord)])
     let clip = ui.Rect.new(0.0, 0.0, PANEL_W, PANEL_H)
     let vs = LauncherViewState.new()

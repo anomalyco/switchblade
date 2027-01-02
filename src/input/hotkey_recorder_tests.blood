@@ -77,7 +77,7 @@ test "held modifiers read as keycaps with Hyper collapsed to ✦, and only inlin
     assert hotkey_recorder_proof("ax") is .None
 }
 
-test "Configure Hotkey in ⌘K swaps the popover's rows for the recorder at the same anchor, and Esc goes back to the unchanged list" {
+test "Set Hotkey in ⌘K swaps the popover's rows for the recorder at the same anchor, and Esc goes back to the unchanged list" {
     provide { std.sys.Host } {
         provide { AppTest } {
             let host = HostHandle { raw: 0 }

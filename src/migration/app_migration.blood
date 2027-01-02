@@ -11,6 +11,7 @@ priv fn import_actions(st: LauncherState, mut acts: Vec<RowAction>) {
         }
         return ()
     }
+    let start = acts.len()
     let snippets = st.mode is ViewMode.Snippets
     let label = if snippets { "Import Snippets…" } else { "Import Quicklinks…" }
     acts.push(act_make_kw(RowActionKind.ImportExport, ActionSpec { title: label.clone(), symbol: "square.and.arrow.down", shortcut: "", keywords: "raycast alfred espanso csv tsv plist textexpander json migrate" }))
@@ -18,6 +19,7 @@ priv fn import_actions(st: LauncherState, mut acts: Vec<RowAction>) {
     if st.catalog.last_import.file == file {
         acts.push(act_make(RowActionKind.UndoImport, "Undo Last Import", "arrow.uturn.backward", ""))
     }
+    act_mark_group(mut acts, start)
 }
 
 /// Replace `st.catalog.last_import`, unlinking cached clip files held only for the superseded

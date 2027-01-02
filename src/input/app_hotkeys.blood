@@ -25,6 +25,10 @@ priv fn app_hotkey_missing(st: LauncherState, key: str) -> bool {
 priv fn app_probe_hotkey_apps(mut st: LauncherState) needs { std.sys.Fs } {
     if !st.is_live() { return () }
     st.catalog.missing_hotkey_apps = hotkey_missing_apps(st.overrides.hotkeys, st.platform)
+    if st.overlay.actions.recording() {
+        let rec_key = st.overlay.actions.rec.key.clone()
+        st.overlay.actions.rec.hint = hotkey_target_hint(st, rec_key)
+    }
 }
 
 priv fn hotkey_missing_apps(bindings: Vec<UserHotkey>, platform: Platform) -> Vec<str> needs { std.sys.Fs } {
@@ -244,6 +248,7 @@ priv fn app_open_hotkey_recorder(mut st: LauncherState, host: HostHandle, key: s
     if !st.overlay.actions.open { ActionsMenuState.open_with(mut st.overlay.actions, []) }
     st.overlay.actions.rec = HotkeyRecorderState.for_item(HotkeyRecorderTarget { key: key.clone(), title: title.clone(), existing: existing.clone(), icon_path: icon_path.clone(), symbol: symbol.clone() })
     st.overlay.actions.rec.existing = shown_existing
+    st.overlay.actions.rec.hint = hotkey_target_hint(st, key)
     app_suspend_custom_hotkeys(host)
     host_hotkey_recorder(host, true)
     st.dirty = true
