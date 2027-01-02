@@ -2,8 +2,113 @@
 /// arithmetic, relative weekday shifts (`monday in 3 weeks`), and remaining-period day counts.
 namespace switchblade
 
-/// Max total minutes accepted by `dt_parse_duration_min` (~1000 years, keeping `mins * 60` safe).
+/// Max total minutes accepted by `dt_parse_duration` (~1000 years, keeping `mins * 60` safe).
 priv const DT_MAX_DUR_MIN: i64 = 525_600_000
+
+/// Parsed compound duration keeping calendar `days` separate from elapsed `sub_min` (hours + minutes)
+/// so `now + 1d 0m` and `now + 1d` agree across DST transitions.
+@derive(Copy)
+priv struct DtDuration {
+    pub days: i64,
+    pub sub_min: i64,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dt_dur_neg(d: DtDuration) -> DtDuration {
+    DtDuration { days: 0 - d.days, sub_min: 0 - d.sub_min }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dt_dur_total_min(d: DtDuration) -> i64 {
+    d.days * DT_DAY_MIN + d.sub_min
+}
+
+/// Map a lowercase 2–3-letter city shorthand or major IATA airport code to its canonical key in
+/// `dt_zone`. Excludes `ist` (shadows IST UTC+5:30), `van` (qualified-only Van, Turkey and
+/// rejected bare in `"time in van"`), and `aus` (ambiguous between Austin, TX and Australia).
+@budget(max_heap_allocs: 0)
+priv fn dt_zone_alias_target(key: str) -> str {
+    match key {
+        // Americas
+        "jfk" | "lga" => "new york"
+        "ewr" => "newark"
+        "iad" => "washington dc"
+        "bos" => "boston"
+        "atl" => "atlanta"
+        "mia" => "miami"
+        "ord" => "chicago"
+        "dfw" => "dallas"
+        "den" => "denver"
+        "lax" => "los angeles"
+        "sfo" => "san francisco"
+        "sea" => "seattle"
+        "yvr" => "vancouver"
+        "tor" | "yyz" => "toronto"
+        "mex" => "mexico city"
+        "gru" => "sao paulo"
+        "eze" => "buenos aires"
+        // Europe
+        "ldn" | "lhr" | "lgw" => "london"
+        "dub" => "dublin"
+        "cph" => "copenhagen"
+        "osl" => "oslo"
+        "arn" => "stockholm"
+        "hel" => "helsinki"
+        "lis" => "lisbon"
+        "mad" => "madrid"
+        "bcn" => "barcelona"
+        "par" | "cdg" => "paris"
+        "bru" => "brussels"
+        "ams" => "amsterdam"
+        "ber" => "berlin"
+        "muc" => "munich"
+        "fra" => "frankfurt"
+        "zrh" => "zurich"
+        "vie" => "vienna"
+        "rom" | "fco" => "rome"
+        "mil" | "mxp" => "milan"
+        "waw" => "warsaw"
+        "prg" => "prague"
+        "ath" => "athens"
+        // Middle East & Africa
+        "tlv" => "tel aviv"
+        "doh" => "doha"
+        "dxb" => "dubai"
+        "cai" => "cairo"
+        "jnb" => "johannesburg"
+        // Asia-Pacific
+        "del" => "delhi"
+        "bom" => "mumbai"
+        "blr" => "bangalore"
+        "bkk" => "bangkok"
+        "kul" => "kuala lumpur"
+        "sg" | "sin" => "singapore"
+        "hkg" => "hong kong"
+        "tpe" => "taipei"
+        "sel" | "icn" => "seoul"
+        "tyo" | "nrt" | "hnd" => "tokyo"
+        "syd" => "sydney"
+        "mel" => "melbourne"
+        "akl" => "auckland"
+        _ => ""
+    }
+}
+
+/// Resolve a zone for explicit datetime/timezone queries: checks `dt_zone` first (so existing TZ
+/// abbreviations, countries, regions, and places always win), then falls back to city shorthands
+/// and major IATA airport codes. Non-datetime callers such as Weather keep calling `dt_zone`
+/// directly so real place labels like `"Hel, Poland"` never match Helsinki.
+priv fn dt_query_zone(word: str) -> Option<DtZone> {
+    if dt_zone(word) is .Some(z) { return .Some(z) }
+    let t = std.text.trim(word)
+    if t.len() < 2 || t.len() > 3 { return .None }
+    for i: u64 in 0..t.len() {
+        if !std.text.is_ascii_alpha(t.byte(i)) { return .None }
+    }
+    let target = dt_zone_alias_target(std.text.lower(t))
+    if target.len() == 0 { return .None }
+    dt_zone(target)
+}
 
 /// Compact 40 pt answers for bare `today`, `now`, and `time` (matching `tomorrow` / `yesterday`).
 priv fn dt_eval_bare_keyword(q: str, now_s: i64, local_offset_s: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
@@ -52,12 +157,13 @@ priv fn dt_dur_unit_min(word: str) -> Option<(i64, u8)> {
 }
 
 /// Parse a compound duration such as `"4 hours"`, `"30 minutes"`, `"1h 45m"`, `"2h15m"`, or
-/// `"1d 2h 30m"` into total minutes. Rejects duplicate units, unknown units, and trailing text.
-priv fn dt_parse_duration_min(raw: str) -> Option<i64> {
+/// `"1d 2h 30m"` into `(days, sub_min)`. Rejects duplicate units, unknown units, and trailing text.
+priv fn dt_parse_duration(raw: str) -> Option<DtDuration> {
     let s = std.text.trim(raw)
     if s.len() == 0 { return .None }
     let i: u64 = 0
-    let total: i64 = 0
+    let days: i64 = 0
+    let sub_min: i64 = 0
     let seen: u8 = 0
     let parts: u64 = 0
     while i < s.len() {
@@ -74,30 +180,29 @@ priv fn dt_parse_duration_min(raw: str) -> Option<i64> {
         let (factor, bit) = dt_dur_unit_min(s[u_start..u_end]) ?? return .None
         if (seen & bit) != 0 { return .None }
         seen = seen | bit
-        total = total + num.value * factor
-        if total > DT_MAX_DUR_MIN { return .None }
+        if bit == 1 { days = days + num.value } else { sub_min = sub_min + num.value * factor }
+        if days * DT_DAY_MIN + sub_min > DT_MAX_DUR_MIN { return .None }
         parts = parts + 1
         i = u_end
     }
     if parts == 0 { return .None }
-    .Some(total)
+    .Some(DtDuration { days, sub_min })
 }
 
-/// Format a non-negative or signed minute count's magnitude as `"0m"`, `"45m"`, `"1h 45m"`, or `"1d 2h"`.
-priv fn dt_format_duration_min(mins: i64) -> str {
-    let mag = mins.abs()
-    if mag == 0 { return "0m" }
-    let d = mag / DT_DAY_MIN
-    let rem = mag % DT_DAY_MIN
+/// Format a duration's magnitude as `"0m"`, `"45m"`, `"1h 45m"`, `"24h"`, `"1d"`, or `"1d 2h"`.
+priv fn dt_format_duration(dur: DtDuration) -> str {
+    let d = dur.days.abs()
+    let rem = dur.sub_min.abs()
+    if d == 0 && rem == 0 { return "0m" }
     if d == 0 { return dt_duration_hm(rem * 60) }
     if rem == 0 { return "${d}d" }
     "${d}d ${dt_duration_hm(rem * 60)}"
 }
 
-/// Format a signed minute delta as `"+1h 45m"`, `"-45m"`, or `"+0m"`.
-priv fn dt_signed_duration_min(mins: i64) -> str {
-    let sign = if mins < 0 { "-" } else { "+" }
-    "$sign${dt_format_duration_min(mins)}"
+/// Format a signed duration as `"+1h 45m"`, `"-45m"`, `"+1d"`, or `"+0m"`.
+priv fn dt_signed_duration(dur: DtDuration) -> str {
+    let sign = if dur.days < 0 || dur.sub_min < 0 { "-" } else { "+" }
+    "$sign${dt_format_duration(dur)}"
 }
 
 priv fn dt_day_shift_badge(day_shift: i64) -> str {
@@ -139,17 +244,17 @@ priv fn dt_eval_clock_math(q: str, fmt: LocaleFormat) -> Option<DateTimeAnswer> 
     let lhs = std.text.trim(clean[0..op_pos])
     let rhs = std.text.trim(clean[(op_pos + 1)..clean.len()])
     let start_min = dt_parse_whole_clock(lhs) ?? return .None
-    let dur_min = dt_parse_duration_min(rhs) ?? return .None
-    let delta_min = if is_plus { dur_min } else { 0 - dur_min }
-    let total_min = start_min + delta_min
+    let dur = dt_parse_duration(rhs) ?? return .None
+    let signed_dur = if is_plus { dur } else { dt_dur_neg(dur) }
+    let total_min = start_min + dt_dur_total_min(signed_dur)
     let day_shift = dt_floor_div(total_min, DT_DAY_MIN)
     let end_min = dt_floor_mod(total_min, DT_DAY_MIN)
     let out_fmt = LocaleFormat { hour24: dt_clock_input_is_24h(lhs, start_min, fmt) }
     let from_lbl = dt_clock_in(start_min, out_fmt)
     let to_lbl = dt_clock_in(end_min, out_fmt)
     let op = if is_plus { "+" } else { "-" }
-    let dur_lbl = dt_format_duration_min(dur_min)
-    let delta_lbl = dt_signed_duration_min(delta_min)
+    let dur_lbl = dt_format_duration(dur)
+    let delta_lbl = dt_signed_duration(signed_dur)
     let badge = dt_day_shift_badge(day_shift)
     let day_note = if day_shift == 0 { "Same day" }
         else if day_shift == 1 { "next day" }
@@ -175,9 +280,12 @@ priv fn dt_eval_clock_math(q: str, fmt: LocaleFormat) -> Option<DateTimeAnswer> 
     })
 }
 
-/// Format `now +/- delta_min` in the local zone, honoring `target_offset_s` across DST changes.
-priv fn dt_now_plus_minutes_answer(
-    delta_min: i64,
+/// Format `now +/- dur` in the local zone: `dur.days` shifts calendar days (matching `now + 1d`),
+/// and `dur.sub_min` shifts elapsed minutes honoring `target_offset_s` across DST changes.
+/// When both `days` and `sub_min` are non-zero, `dt_query_target_offset_s` supplies
+/// `local_offset_s + (to_off - anchor_off)` so only a DST change inside the sub-day leg shifts wall time.
+priv fn dt_now_plus_duration_answer(
+    dur: DtDuration,
     now_s: i64,
     local_offset_s: i64,
     target_offset_s: i64,
@@ -186,13 +294,17 @@ priv fn dt_now_plus_minutes_answer(
     let local_now = now_s + local_offset_s
     let base_day = dt_floor_div(local_now, DT_DAY_S)
     let base_tod = dt_floor_mod(local_now, DT_DAY_S)
-    let result = now_s + delta_min * 60 + target_offset_s
+    let result = if dur.sub_min == 0 {
+        local_now + dur.days * DT_DAY_S
+    } else {
+        now_s + dur.days * DT_DAY_S + dur.sub_min * 60 + target_offset_s
+    }
     let day = dt_floor_div(result, DT_DAY_S)
     if day < dt_min_day() || day > dt_max_day() { return .None }
     let tod_s = dt_floor_mod(result, DT_DAY_S)
-    let op = if delta_min < 0 { "-" } else { "+" }
-    let dur_lbl = dt_format_duration_min(delta_min)
-    let delta_lbl = dt_signed_duration_min(delta_min)
+    let op = if dur.days < 0 || dur.sub_min < 0 { "-" } else { "+" }
+    let dur_lbl = dt_format_duration(dur)
+    let delta_lbl = dt_signed_duration(dur)
     let stamp = "${dt_ymd(day)} ${dt_hm24(tod_s)}"
     let title = "${dt_long_date_in(day, fmt)} ${dt_clock_in(tod_s / 60, fmt)}"
     let card = dt_now_shift_card(base_day, base_tod, day, tod_s, true, delta_lbl, fmt)
@@ -206,21 +318,34 @@ priv fn dt_now_plus_minutes_answer(
     })
 }
 
-/// Format a target city's local time at `now_s + delta_min * 60`, honoring the city's DST rule.
-priv fn dt_shifted_zone_answer(z: DtZone, delta_min: i64, now_s: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
+/// Format a target city's local time after `dur.days` calendar days and `dur.sub_min` elapsed
+/// minutes, honoring the city's DST rule (matching `now + 1d` and `now + 1d 0m`).
+priv fn dt_shifted_zone_answer(z: DtZone, dur: DtDuration, now_s: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
     let from_off = dt_offset_at(z, now_s)
     let from_local = now_s + from_off
     let from_day = dt_floor_div(from_local, DT_DAY_S)
     let from_min = dt_floor_mod(from_local, DT_DAY_S) / 60
-    let target_utc = now_s + delta_min * 60
-    let to_off = dt_offset_at(z, target_utc)
-    let to_local = target_utc + to_off
+    let (to_local, to_off): (i64, i64) = if dur.days == 0 {
+        let target_utc = now_s + dur.sub_min * 60
+        let off = dt_offset_at(z, target_utc)
+        (target_utc + off, off)
+    } else {
+        let anchor_wall = from_local + dur.days * DT_DAY_S
+        let anchor_off = dt_offset_at(z, anchor_wall - from_off)
+        if dur.sub_min == 0 {
+            (anchor_wall, anchor_off)
+        } else {
+            let target_utc = anchor_wall - anchor_off + dur.sub_min * 60
+            let off = dt_offset_at(z, target_utc)
+            (target_utc + off, off)
+        }
+    }
     let to_day = dt_floor_div(to_local, DT_DAY_S)
     if to_day < dt_min_day() || to_day > dt_max_day() { return .None }
     let to_min = dt_floor_mod(to_local, DT_DAY_S) / 60
     let day_shift = to_day - from_day
     let clock = dt_clock_in(to_min, fmt)
-    let delta_lbl = dt_signed_duration_min(delta_min)
+    let delta_lbl = dt_signed_duration(dur)
     let day_badge = dt_day_shift_badge(day_shift)
     let mark = if day_badge.len() > 0 { " $day_badge" } else { "" }
     let badge = if day_badge.len() > 0 { "$day_badge · $delta_lbl" } else { delta_lbl.clone() }
@@ -251,42 +376,60 @@ priv fn dt_time_in_body(clean: str) -> Option<str> {
     .None
 }
 
-/// Parse `now +/- <compound duration>` (e.g. `"now + 1h 45m"`), returning signed minutes.
-priv fn dt_parse_now_compound_min(q: str) -> Option<i64> {
+/// Parse `now +/- <compound duration>` (e.g. `"now + 1h 45m"`, `"now + 1d 2h"`), returning a signed `DtDuration`.
+priv fn dt_parse_now_compound_dur(q: str) -> Option<DtDuration> {
     let clean = dt_strip_question(q)
     if !std.text.starts_with(clean, "now") { return .None }
     let at = skip_spaces(clean, 3)
     if at >= clean.len() || (clean.byte(at) != '+' && clean.byte(at) != '-') { return .None }
     let neg = clean.byte(at) == '-'
-    let dur = dt_parse_duration_min(clean[(at + 1)..clean.len()]) ?? return .None
-    .Some(if neg { 0 - dur } else { dur })
+    let dur = dt_parse_duration(clean[(at + 1)..clean.len()]) ?? return .None
+    .Some(if neg { dt_dur_neg(dur) } else { dur })
 }
 
-/// Target UTC epoch second for local `time in <dur>` and compound `now +/- <dur>` queries.
-priv fn dt_time_in_duration_epoch_s(q: str, now_s: i64) -> Option<i64> {
+/// Parse the signed local `DtDuration` for `time in <dur>` or compound `now +/- <dur>`.
+priv fn dt_parse_local_duration_query(q: str) -> Option<DtDuration> {
     let clean = dt_strip_question(q)
     if dt_time_in_body(clean) is .Some(rest) {
-        if dt_parse_duration_min(rest) is .Some(dur_min) {
-            return .Some(now_s + dur_min * 60)
-        }
+        if dt_parse_duration(rest) is .Some(dur) { return .Some(dur) }
     }
-    if dt_parse_now_compound_min(clean) is .Some(delta_min) {
-        return .Some(now_s + delta_min * 60)
-    }
-    .None
+    dt_parse_now_compound_dur(clean)
+}
+
+/// Target UTC epoch second for purely sub-day local `time in <dur>` and compound `now +/- <dur>` queries.
+priv fn dt_time_in_duration_epoch_s(q: str, now_s: i64) -> Option<i64> {
+    let dur = dt_parse_local_duration_query(q) ?? return .None
+    if dur.days != 0 || dur.sub_min == 0 { return .None }
+    .Some(now_s + dur.sub_min * 60)
+}
+
+/// Effective `target_offset_s` for local `days + sub_min` queries (both non-zero): advances `days`
+/// as calendar days first, then applies `sub_min` as elapsed minutes across any DST transition.
+priv fn dt_mixed_duration_offset_s(query: str, now_s: i64, fallback_s: i64) -> Option<i64> needs { std.sys.Clock } {
+    if !dt_may_start(query) { return .None }
+    let q = dt_squash(query)
+    if q.len() == 0 || dt_digit(q.byte(0)) { return .None }
+    let dur = dt_parse_local_duration_query(q) ?? return .None
+    if dur.days == 0 || dur.sub_min == 0 { return .None }
+    if dt_local_offset_at(now_s, fallback_s) != fallback_s { return .None }
+    let anchor_wall = now_s + fallback_s + dur.days * DT_DAY_S
+    let anchor_off = dt_local_offset_at(anchor_wall - fallback_s, fallback_s)
+    let target_utc = anchor_wall - anchor_off + dur.sub_min * 60
+    let to_off = dt_local_offset_at(target_utc, fallback_s)
+    .Some(fallback_s + (to_off - anchor_off))
 }
 
 /// Split `"<place> +/- <dur>"`, checking every `+`/`-` so hyphenated place names still resolve.
-priv fn dt_parse_place_plus_dur(rest: str) -> Option<(DtZone, i64)> {
+priv fn dt_parse_place_plus_dur(rest: str) -> Option<(DtZone, DtDuration)> {
     if rest.len() < 4 { return .None }
     for p: u64 in 1..(rest.len() - 1) {
         let b = rest.byte(p)
         if b == '+' || b == '-' {
             let rhs = std.text.trim(rest[(p + 1)..rest.len()])
-            if dt_parse_duration_min(rhs) is .Some(dur_min) {
+            if dt_parse_duration(rhs) is .Some(dur) {
                 let lhs = std.text.trim(rest[0..p])
-                if dt_zone(lhs) is .Some(z) {
-                    return .Some((z, if b == '+' { dur_min } else { 0 - dur_min }))
+                if dt_query_zone(lhs) is .Some(z) {
+                    return .Some((z, if b == '+' { dur } else { dt_dur_neg(dur) }))
                 }
             }
         }
@@ -304,16 +447,16 @@ priv fn dt_eval_time_in_duration(
 ) -> Option<DateTimeAnswer> {
     let clean = dt_strip_question(q)
     if dt_time_in_body(clean) is .Some(rest) {
-        if dt_parse_duration_min(rest) is .Some(dur_min) {
-            return dt_now_plus_minutes_answer(dur_min, now_s, local_offset_s, target_offset_s, fmt)
+        if dt_parse_duration(rest) is .Some(dur) {
+            return dt_now_plus_duration_answer(dur, now_s, local_offset_s, target_offset_s, fmt)
         }
         let at: u64 = 0
         while at < rest.len() {
             if std.text.find_sub_in(rest, at, rest.len(), " in ") is .Some(pos) {
-                if dt_parse_duration_min(rest[0..pos]) is .Some(dur_min) {
+                if dt_parse_duration(rest[0..pos]) is .Some(dur) {
                     let place = std.text.trim(rest[(pos + 4)..rest.len()])
-                    if dt_zone(place) is .Some(z) {
-                        return dt_shifted_zone_answer(z, dur_min, now_s, fmt)
+                    if dt_query_zone(place) is .Some(z) {
+                        return dt_shifted_zone_answer(z, dur, now_s, fmt)
                     }
                 }
                 at = pos + 4
@@ -321,13 +464,13 @@ priv fn dt_eval_time_in_duration(
                 break ()
             }
         }
-        if dt_parse_place_plus_dur(rest) is .Some((z, delta_min)) {
-            return dt_shifted_zone_answer(z, delta_min, now_s, fmt)
+        if dt_parse_place_plus_dur(rest) is .Some((z, dur)) {
+            return dt_shifted_zone_answer(z, dur, now_s, fmt)
         }
     }
     if dt_suffix(clean, "now in ") is .Some(rest) {
-        if dt_parse_place_plus_dur(rest) is .Some((z, delta_min)) {
-            return dt_shifted_zone_answer(z, delta_min, now_s, fmt)
+        if dt_parse_place_plus_dur(rest) is .Some((z, dur)) {
+            return dt_shifted_zone_answer(z, dur, now_s, fmt)
         }
     }
     .None
@@ -341,12 +484,13 @@ priv fn dt_eval_now_compound_shift(
     target_offset_s: i64,
     fmt: LocaleFormat,
 ) -> Option<DateTimeAnswer> {
-    let delta_min = dt_parse_now_compound_min(q) ?? return .None
-    dt_now_plus_minutes_answer(delta_min, now_s, local_offset_s, target_offset_s, fmt)
+    let dur = dt_parse_now_compound_dur(q) ?? return .None
+    dt_now_plus_duration_answer(dur, now_s, local_offset_s, target_offset_s, fmt)
 }
 
-/// Evaluate `"monday in 3 weeks"`, `"friday in 10 days"`, `"monday 2 weeks ago"`, anchored on this
-/// ISO week's occurrence of the weekday (matching `"this <weekday>"`).
+/// Evaluate `"monday in 3 weeks"` and `"monday 2 weeks ago"` (`N >= 1`), anchored on this ISO
+/// week's occurrence of the weekday (matching `"this <weekday>"`). Day shifts and `0 weeks` are
+/// rejected because they can cross today's side of the week (e.g. `sunday 1 day ago` on Monday).
 priv fn dt_eval_weekday_shift(q: str, today: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
     let sp = std.text.find_sub_in(q, 0, q.len(), " ") ?? return .None
     let tw = dt_weekday_from_name(q[0..sp]) ?? return .None
@@ -359,7 +503,7 @@ priv fn dt_eval_weekday_shift(q: str, today: i64, fmt: LocaleFormat) -> Option<D
         return .None
     }
     let (n, u) = dt_parse_count_unit(cu) ?? return .None
-    if !(u is DtCalcUnit.Week || u is DtCalcUnit.Day) { return .None }
+    if !(u is DtCalcUnit.Week) || n < 1 { return .None }
     let iso_tw = dt_floor_mod(tw + 6, 7)
     let base = dt_week_start(today) + iso_tw
     let z = dt_apply_calc_shift(base, n * sign, u) ?? return .None

@@ -212,15 +212,20 @@ test "city shorthands and IATA airport codes resolve without shadowing TZ abbrev
     assert dtc("time in tlv").subtitle == "Israel (UTC+2)  ·  10h ahead"
     assert dtc("time in cai").subtitle == "Egypt (UTC+2)  ·  10h ahead"
 
-    // Every remaining added alias resolves to a zone.
+    // Every remaining added alias resolves via `dt_query_zone` without leaking into `dt_zone`.
     for code in [
         "lga", "ord", "sea", "bos", "mia", "atl", "dfw", "den", "iad", "tor", "mex",
         "lgw", "ams", "ber", "par", "fra", "muc", "zrh", "fco", "rom", "mxp", "mil",
         "dub", "lis", "cph", "arn", "osl", "hel", "vie", "bru", "waw", "prg", "ath",
         "doh", "icn", "sel", "tpe", "bkk", "kul", "del", "bom", "blr", "mel",
     ] {
-        assert dt_zone(code) is .Some
+        assert dt_query_zone(code) is .Some
+        assert dt_zone(code) is .None
     }
+    // Weather label lookup calls `dt_zone`, so "Hel, Poland" resolves to Poland (UTC+1), not Helsinki (UTC+2).
+    assert wx_label_offset_at("Hel, Poland", 18.8, DTC_NOW) == Option<i64>.Some(3600)
+    assert dt_zone("jfk") is .None && dt_zone("ldn") is .None && dt_zone("sg") is .None
+    assert dtc("time in HEL").subtitle == "Helsinki (UTC+2)  ·  10h ahead"
 
     // IST stays India Standard Time (UTC+5:30), never shadowed by Istanbul.
     assert dtc("time in ist").subtitle == "IST (UTC+5:30)  ·  13h 30m ahead"
@@ -257,16 +262,44 @@ test "single-place time diff, two-place time diff card, and now-to-unix phrasing
     let behind = dtc("time diff hawaii")
     assert behind.title == "Hawaii is 2h behind" && behind.copy_text == "-2h"
 
-    // Two-place concise phrasings.
+    // Two-place concise phrasings: sentence stays `a` vs `b`, card delta is always `right - left`.
     let lt = dtc("time diff london and tokyo")
     assert lt.title == "London is 9h behind Tokyo"
-    if lt.card is .Some(c) { assert c.right == "-9h" && c.right_badge == "9h behind" } else { assert false }
+    assert lt.copy_text == "London is 9h behind Tokyo"
+    if lt.card is .Some(c) {
+        assert c.left == "12:00 PM" && c.left_caption == "London · UTC"
+        assert c.right == "+9h" && c.right_badge == "9h ahead"
+        assert c.right_caption == "Tokyo · 9:00 PM · UTC+9"
+    } else { assert false }
+
+    // With Local = SF (UTC-8), `time diff sf to paris` matches `time diff Paris` (+9h), and reverses cleanly.
+    let sf_par = dtc("time diff sf to paris")
+    assert sf_par.title == "San Francisco is 9h behind Paris"
+    assert sf_par.copy_text == "San Francisco is 9h behind Paris"
+    if sf_par.card is .Some(c) {
+        assert c.left == "4:00 AM" && c.right == "+9h" && c.right_badge == "9h ahead"
+        assert c.right_caption == "Paris · 1:00 PM · UTC+1"
+    } else { assert false }
+
+    let par_sf = dtc("time diff paris to sf")
+    assert par_sf.title == "Paris is 9h ahead of San Francisco"
+    assert par_sf.copy_text == "Paris is 9h ahead of San Francisco"
+    if par_sf.card is .Some(c) {
+        assert c.left == "1:00 PM" && c.right == "-9h" && c.right_badge == "9h behind"
+        assert c.right_caption == "San Francisco · 4:00 AM · UTC-8"
+    } else { assert false }
+
     assert dtc("time diff nyc to sf").title == "New York is 3h ahead of San Francisco"
 
-    assert dtc_rejects("diff")
-    assert dtc_rejects("diff mars")
-    assert dtc_rejects("diff between paris")
-    assert dtc_rejects("time diff mars")
+    for bad in [
+        "diff", "diff mars", "diff between paris", "time diff mars",
+        "diff -Z", "diff -z", "diff -u", "diff --utc", "diff -la", "diff -sg",
+        "diff .utc", "diff _z", "diff –z", "diff z", "diff z.", "time diff -Z",
+    ] {
+        assert dtc_rejects(bad)
+    }
+    // Non-ASCII place names still work after `diff `.
+    assert dtc("diff Łódź").copy_text == "+9h"
 
     // `now in/to/as unix/epoch/timestamp` matches `unix`.
     let base = dtc("unix")
@@ -299,9 +332,22 @@ test "weekday shifts, days left in month/year, and bare-month countdowns" {
     assert dtc("friday in 3 weeks").copy_text == "2026-12-18"
     assert dtc("saturday in 1 week").copy_text == "2026-12-05"
     assert dtc("sunday in 1 week").copy_text == "2026-12-06"
-    assert dtc("monday in 10 days").copy_text == "2026-12-03"
     assert dtc("monday 2 weeks ago").copy_text == "2026-11-09"
-    assert dtc("friday 3 days ago").copy_text == "2026-11-24"
+
+    // Mon/Sun ISO-week boundaries stay strictly in the future (`in N weeks`) or past (`N weeks ago`).
+    let mon_nov23: i64 = days_from_civil(2026, 11, 23) * DT_DAY_S + 43200
+    let sun_nov29: i64 = days_from_civil(2026, 11, 29) * DT_DAY_S + 43200
+    assert dtc_in("sunday 1 week ago", mon_nov23, 0, LocaleFormat {}).copy_text == "2026-11-22"
+    assert dtc_in("monday in 3 weeks", mon_nov23, 0, LocaleFormat {}).copy_text == "2026-12-14"
+    assert dtc_in("monday in 1 week", sun_nov29, 0, LocaleFormat {}).copy_text == "2026-11-30"
+    assert dtc_in("monday 1 week ago", sun_nov29, 0, LocaleFormat {}).copy_text == "2026-11-16"
+
+    // Ambiguous weekday + day shifts and 0-week shifts are rejected.
+    assert eval_datetime("sunday 1 day ago", mon_nov23, 0) is .None
+    assert dtc_rejects("monday in 10 days")
+    assert dtc_rejects("friday 3 days ago")
+    assert dtc_rejects("monday in 0 weeks")
+    assert dtc_rejects("monday 0 weeks ago")
     assert dtc_rejects("monday")
     assert dtc_rejects("monday in 3 months")
 
@@ -348,8 +394,70 @@ test "weekday shifts, days left in month/year, and bare-month countdowns" {
     assert dtc_in("days until december", dec2_2026, 0, LocaleFormat {}).copy_text == "364"
     assert dtc_in("days since march", feb1_2026, 0, LocaleFormat {}).subtitle == "since Sat Mar 1, 2025  ·  2025-03-01"
 
-    // Standalone bare months remain rejected.
-    assert dtc_rejects("december")
-    assert dtc_rejects("march")
-    assert dtc_rejects("may")
+    // Standalone bare months and non-countdown bare-month expressions remain rejected.
+    for bad in ["december", "march", "may", "jan-mar", "jan - mar", "december - march", "may + 5 days"] {
+        assert dtc_rejects(bad)
+    }
+}
+
+test "compound day durations match now + 1d calendar-day semantics across DST transitions" {
+    let edt: i64 = -14400
+    let est: i64 = -18000
+    // NY fall-back: Sun Nov 1, 2026 00:30 EDT = 04:30 UTC (falls back at 06:00 UTC to 01:00 EST).
+    let nov1_0030_edt: i64 = days_from_civil(2026, 11, 1) * DT_DAY_S + 4 * 3600 + 1800
+    // Day before fall-back: Sat Oct 31, 2026 00:30 EDT = 04:30 UTC.
+    let oct31_0030_edt: i64 = days_from_civil(2026, 10, 31) * DT_DAY_S + 4 * 3600 + 1800
+    // Day after fall-back: Mon Nov 2, 2026 02:30 EST = 07:30 UTC.
+    let nov2_0230_est: i64 = days_from_civil(2026, 11, 2) * DT_DAY_S + 7 * 3600 + 1800
+    // NY spring-forward: Sun Mar 8, 2026 00:30 EST = 05:30 UTC (springs forward at 07:00 UTC to 03:00 EDT).
+    let mar8_0030_est: i64 = days_from_civil(2026, 3, 8) * DT_DAY_S + 5 * 3600 + 1800
+    // Day before spring-forward: Sat Mar 7, 2026 00:30 EST = 05:30 UTC.
+    let mar7_0030_est: i64 = days_from_civil(2026, 3, 7) * DT_DAY_S + 5 * 3600 + 1800
+
+    provide { DttNewYorkClock } {
+        // Fall-back: `now + 1d`, `now + 1d 0m`, and `time in 1d` all stay at 00:30 on Nov 2.
+        let fb_1d = eval_datetime_with_target("now + 1d", nov1_0030_edt, edt, dt_query_target_offset_s("now + 1d", nov1_0030_edt, edt)) ?? { assert false; return () }
+        let fb_1d0m = eval_datetime_with_target("now + 1d 0m", nov1_0030_edt, edt, dt_query_target_offset_s("now + 1d 0m", nov1_0030_edt, edt)) ?? { assert false; return () }
+        let fb_ti1d = eval_datetime_with_target("time in 1d", nov1_0030_edt, edt, dt_query_target_offset_s("time in 1d", nov1_0030_edt, edt)) ?? { assert false; return () }
+        assert fb_1d.copy_text == "2026-11-02 00:30"
+        assert fb_1d0m.copy_text == fb_1d.copy_text
+        assert fb_ti1d.copy_text == fb_1d.copy_text
+        assert dt_target_epoch_s("now + 1d 0m", nov1_0030_edt, edt) is .None
+
+        // Elapsed `24 hours` still matches `now + 24 hours` (23:30 EST on Nov 1).
+        let fb_24h = eval_datetime_with_target("now + 24 hours", nov1_0030_edt, edt, dt_query_target_offset_s("now + 24 hours", nov1_0030_edt, edt)) ?? { assert false; return () }
+        let fb_ti24h = eval_datetime_with_target("time in 24 hours", nov1_0030_edt, edt, dt_query_target_offset_s("time in 24 hours", nov1_0030_edt, edt)) ?? { assert false; return () }
+        assert fb_24h.copy_text == "2026-11-01 23:30"
+        assert fb_ti24h.copy_text == fb_24h.copy_text
+
+        // Mixed `days + sub_min`: calendar days first, then elapsed hours/minutes.
+        let fb_1d2h = eval_datetime_with_target("now + 1d 2h", nov1_0030_edt, edt, dt_query_target_offset_s("now + 1d 2h", nov1_0030_edt, edt)) ?? { assert false; return () }
+        assert fb_1d2h.copy_text == "2026-11-02 02:30"
+        let fb_cross = eval_datetime_with_target("now + 1d 2h", oct31_0030_edt, edt, dt_query_target_offset_s("now + 1d 2h", oct31_0030_edt, edt)) ?? { assert false; return () }
+        assert fb_cross.copy_text == "2026-11-01 01:30"
+        let fb_back = eval_datetime_with_target("now - 1d 2h", nov2_0230_est, est, dt_query_target_offset_s("now - 1d 2h", nov2_0230_est, est)) ?? { assert false; return () }
+        assert fb_back.copy_text == "2026-11-01 01:30"
+
+        // Spring-forward: `now + 1d` and `now + 1d 0m` both land on Mar 9 00:30; `Oct/Mar` sub-day leg jumps.
+        let sf_1d = eval_datetime_with_target("now + 1d", mar8_0030_est, est, dt_query_target_offset_s("now + 1d", mar8_0030_est, est)) ?? { assert false; return () }
+        let sf_1d0m = eval_datetime_with_target("now + 1d 0m", mar8_0030_est, est, dt_query_target_offset_s("now + 1d 0m", mar8_0030_est, est)) ?? { assert false; return () }
+        assert sf_1d.copy_text == "2026-03-09 00:30"
+        assert sf_1d0m.copy_text == sf_1d.copy_text
+        let sf_1d2h = eval_datetime_with_target("now + 1d 2h", mar8_0030_est, est, dt_query_target_offset_s("now + 1d 2h", mar8_0030_est, est)) ?? { assert false; return () }
+        assert sf_1d2h.copy_text == "2026-03-09 02:30"
+        let sf_cross = eval_datetime_with_target("now + 1d 2h", mar7_0030_est, est, dt_query_target_offset_s("now + 1d 2h", mar7_0030_est, est)) ?? { assert false; return () }
+        assert sf_cross.copy_text == "2026-03-08 03:30"
+    }
+
+    // Target-city `time in <place> +/- <dur>` follows the same calendar-day + elapsed-sub-day rule.
+    let ny_fb = dtc_in("time in nyc + 1d 0m", nov1_0030_edt, 0, LocaleFormat { hour24: true })
+    assert ny_fb.title == "00:30  ·  Mon Nov 2 +1d" && ny_fb.subtitle == "New York (UTC-5)  ·  +1d from now"
+    let ny_fb_24h = dtc_in("time in nyc + 24h", nov1_0030_edt, 0, LocaleFormat { hour24: true })
+    assert ny_fb_24h.title == "23:30  ·  Sun Nov 1" && ny_fb_24h.subtitle == "New York (UTC-5)  ·  +24h from now"
+    let ny_fb_cross = dtc_in("time in nyc + 1d 2h", oct31_0030_edt, 0, LocaleFormat { hour24: true })
+    assert ny_fb_cross.title == "01:30  ·  Sun Nov 1 +1d" && ny_fb_cross.subtitle == "New York (UTC-5)  ·  +1d 2h from now"
+    let ny_sf = dtc_in("time in nyc + 1d 0m", mar8_0030_est, 0, LocaleFormat { hour24: true })
+    assert ny_sf.title == "00:30  ·  Mon Mar 9 +1d" && ny_sf.subtitle == "New York (UTC-4)  ·  +1d from now"
+    let ny_sf_cross = dtc_in("time in nyc + 1d 2h", mar7_0030_est, 0, LocaleFormat { hour24: true })
+    assert ny_sf_cross.title == "03:30  ·  Sun Mar 8 +1d" && ny_sf_cross.subtitle == "New York (UTC-4)  ·  +1d 2h from now"
 }
