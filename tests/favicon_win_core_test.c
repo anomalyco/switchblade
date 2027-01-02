@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../libs/switchblade_host/mac/bundled_favicons.h"
 #include "../libs/switchblade_host/win/favicon_win_core.h"
 
 static void test_precheck_utf8(void) {
@@ -389,6 +390,58 @@ static void test_raster_rgba(void) {
     free(tile);
 }
 
+static void test_bundled_favicons(void) {
+    static const char *const hosts[SB_BUNDLED_FAVICON_COUNT] = {
+        "google.com", "github.com", "youtube.com", "maps.apple.com", "en.wikipedia.org",
+        "developer.mozilla.org", "npmjs.com", "docs.rs", "stackoverflow.com", "x.com",
+    };
+    static const uint8_t png_sig[8] = { 0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au };
+    for (size_t i = 0u; i < SB_BUNDLED_FAVICON_COUNT; i++) {
+        const SbBundledFavicon *b = sb_bundled_favicon_lookup((const uint8_t *)hosts[i], strlen(hosts[i]));
+        assert(b != NULL && strcmp(b->host, hosts[i]) == 0);
+        assert(sbw_fav_size_ok((uint64_t)b->len));
+        assert(memcmp(b->data, png_sig, sizeof(png_sig)) == 0);
+
+        char path[128];
+        int n = snprintf(path, sizeof(path), "assets/favicons/%s.png", hosts[i]);
+        assert(n > 0 && (size_t)n < sizeof(path));
+        FILE *fp = fopen(path, "rb");
+        assert(fp != NULL);
+        assert(fseek(fp, 0, SEEK_END) == 0);
+        long sz = ftell(fp);
+        assert(sz > 0 && (size_t)sz == b->len);
+        assert(fseek(fp, 0, SEEK_SET) == 0);
+        uint8_t *disk = (uint8_t *)malloc((size_t)sz);
+        assert(disk != NULL);
+        assert(fread(disk, 1u, (size_t)sz, fp) == (size_t)sz);
+        fclose(fp);
+        assert(memcmp(disk, b->data, b->len) == 0);
+        free(disk);
+    }
+
+    assert(sb_bundled_favicon_lookup((const uint8_t *)"WWW.GitHub.COM", 14u) ==
+           sb_bundled_favicon_lookup((const uint8_t *)"github.com", 10u));
+    assert(sb_bundled_favicon_lookup((const uint8_t *)"www.google.com", 14u) ==
+           sb_bundled_favicon_lookup((const uint8_t *)"google.com", 10u));
+    assert(sb_bundled_favicon_lookup((const uint8_t *)"MAPS.APPLE.COM", 14u) ==
+           sb_bundled_favicon_lookup((const uint8_t *)"maps.apple.com", 14u));
+
+    assert(sb_bundled_favicon_lookup(NULL, 0u) == NULL);
+    assert(sb_bundled_favicon_lookup((const uint8_t *)"", 0u) == NULL);
+    const char *const bad[] = {
+        "example.com", "www.www.google.com", "gist.github.com", "de.wikipedia.org",
+        "github.com.evil.com", "github.com/search", "github.com:443", "../google.com",
+        "github.com\tglobe", "www.", "apple.com", "wikipedia.org", "mozilla.org",
+    };
+    for (size_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        assert(sb_bundled_favicon_lookup((const uint8_t *)bad[i], strlen(bad[i])) == NULL);
+    }
+    assert(sb_bundled_favicon_lookup((const uint8_t *)"github.com", 11u) == NULL);
+    uint8_t too_long[185];
+    memset(too_long, 'a', sizeof(too_long));
+    assert(sb_bundled_favicon_lookup(too_long, sizeof(too_long)) == NULL);
+}
+
 int main(void) {
     test_precheck_utf8();
     test_validate_ascii_host();
@@ -396,6 +449,7 @@ int main(void) {
     test_http_and_redirect_guards();
     test_tracker_state_machine();
     test_raster_rgba();
+    test_bundled_favicons();
     printf("favicon_win_core_test: ok\n");
     return 0;
 }
