@@ -439,7 +439,7 @@ test "compound interest from principal, rate, and term (#2353)" {
         "1000 at 5 for 2 years compounded annually",
         "1000 at 5%% for 2 years compounded annually",
         "1000 at 5% for 2 months compounded monthly",
-        "1000 at 5% for 2 years",
+        "1000 at 5% for 2 months",
         "1000 at 50% for 2000 years compounded annually",
         "1000 at 100% for 2000 years compounded monthly",
         "1e308 at 50% for 2 years compounded annually",

@@ -299,6 +299,15 @@ priv fn calc_eval_nearest(trimmed: str, sq: str, style: NumberStyle) -> Option<C
 
 // --- #2343: Tip / discount and bill splitting ---------------------------------------------------
 
+/// Parse `<positive int> [way|ways]` for bill-splitting clauses; rejects `0`, signs, and decimals.
+priv fn calc_parse_split_ways(raw: str) -> Option<u64> {
+    let tail = raw
+    if tail.ends_with(" ways") { tail = tail[0..(tail.len() - 5)] }
+    else if tail.ends_with(" way") { tail = tail[0..(tail.len() - 4)] }
+    let ways = calc_parse_ascii_u64(tail) ?? return .None
+    if ways == 0 { .None } else { .Some(ways) }
+}
+
 /// Strip an optional trailing `split [by|between] <positive int> [way|ways]` clause.
 /// Returns `Some((body_end, ways, has_split))`, or `None` when a `split` clause is malformed.
 priv fn calc_parse_split_tail(sq: str) -> Option<(u64, u64, bool)> {
@@ -309,36 +318,29 @@ priv fn calc_parse_split_tail(sq: str) -> Option<(u64, u64, bool)> {
     let tail = sq[(pos + 7)..sq.len()]
     if std.text.starts_with(tail, "by ") { tail = tail[3..tail.len()] }
     else if std.text.starts_with(tail, "between ") { tail = tail[8..tail.len()] }
-    if tail.ends_with(" ways") { tail = tail[0..(tail.len() - 5)] }
-    else if tail.ends_with(" way") { tail = tail[0..(tail.len() - 4)] }
-    let ways = calc_parse_ascii_u64(tail) ?? return .None
-    if ways == 0 { return .None }
+    let ways = calc_parse_split_ways(tail) ?? return .None
     .Some((pos, ways, true))
 }
 
-/// Match `<rate><pct> (tip on | discount on | off | on) <amount>`, requiring `has_split` for bare
+/// Match `tip <rate><pct> on <amount>` or `<rate><pct> (tip on | discount on | off | on) <amount>`,
+/// returning `(rate_start, rate_end, amt_start, is_discount)`. Requires `has_split` for bare
 /// `off` / `on` so existing expressions like `20% off $1.5m` -> `1200000` stay unchanged.
-priv fn calc_find_bill_sep(body: str, has_split: bool) -> Option<(u64, u64, bool)> {
-    if std.text.find_sub_in(body, 0, body.len(), " tip on ") is .Some(p) { return .Some((p, p + 8, false)) }
-    if std.text.find_sub_in(body, 0, body.len(), " discount on ") is .Some(p) { return .Some((p, p + 13, true)) }
+priv fn calc_find_bill_sep(body: str, has_split: bool) -> Option<(u64, u64, u64, bool)> {
+    if std.text.starts_with(body, "tip ") {
+        let p = std.text.find_sub_in(body, 4, body.len(), " on ") ?? return .None
+        return .Some((4, p, p + 4, false))
+    }
+    if std.text.find_sub_in(body, 0, body.len(), " tip on ") is .Some(p) { return .Some((0, p, p + 8, false)) }
+    if std.text.find_sub_in(body, 0, body.len(), " discount on ") is .Some(p) { return .Some((0, p, p + 13, true)) }
     if has_split {
-        if std.text.find_sub_in(body, 0, body.len(), " off ") is .Some(p) { return .Some((p, p + 5, true)) }
-        if std.text.find_sub_in(body, 0, body.len(), " on ") is .Some(p) { return .Some((p, p + 4, false)) }
+        if std.text.find_sub_in(body, 0, body.len(), " off ") is .Some(p) { return .Some((0, p, p + 5, true)) }
+        if std.text.find_sub_in(body, 0, body.len(), " on ") is .Some(p) { return .Some((0, p, p + 4, false)) }
     }
     .None
 }
 
-priv fn calc_eval_bill(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
-    if !sq.contains(" tip on ") && !sq.contains(" discount on ") && !sq.contains(" split ") { return .None }
-    let (body_end, ways, has_split) = calc_parse_split_tail(sq) ?? return .None
-    let body = sq[0..body_end]
-    let (rate_end, amt_start, is_discount) = calc_find_bill_sep(body, has_split) ?? return .None
-    let rate = calc_parse_pct_rate(body[0..rate_end], style) ?? return .None
-    if is_discount && rate > 100.0 { return .None }
-    let (sym, amount) = calc_parse_money(body[amt_start..body.len()], style) ?? return .None
-    let factor = if is_discount { 1.0 - rate / 100.0 } else { 1.0 + rate / 100.0 }
-    let total = calc_clean_zero(amount * factor)
-    if !is_finite_f64(total) || total < 0.0 { return .None }
+priv fn calc_format_split_answer(trimmed: str, sym: str, total: f64, ways: u64) -> Option<CalcAnswer> {
+    if !is_finite_f64(total) || total < 0.0 || ways == 0 { return .None }
     if ways == 1 {
         return .Some(CalcAnswer { expr: trimmed.clone(), formatted: calc_format_money(sym, total), raw_value: total })
     }
@@ -353,6 +355,99 @@ priv fn calc_eval_bill(trimmed: str, sq: str, style: NumberStyle) -> Option<Calc
         return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: share })
     }
     .Some(CalcAnswer { expr: trimmed.clone(), formatted: "$sym${format_calc_number(share)} each", raw_value: share })
+}
+
+priv fn calc_eval_bill(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
+    if std.text.starts_with(sq, "split ") {
+        let rest = sq[6..sq.len()]
+        let (amt_end, ways_start): (u64, u64) = match (calc_find_last_sub(rest, " between "), calc_find_last_sub(rest, " by ")) {
+            (.Some(a), .Some(b)) => if a >= b { (a, a + 9) } else { (b, b + 4) },
+            (.Some(a), .None) => (a, a + 9),
+            (.None, .Some(b)) => (b, b + 4),
+            (.None, .None) => return .None,
+        }
+        let ways = calc_parse_split_ways(rest[ways_start..rest.len()]) ?? return .None
+        let (sym, total) = calc_parse_money(rest[0..amt_end], style) ?? return .None
+        return calc_format_split_answer(trimmed, sym, total, ways)
+    }
+    let starts_tip = std.text.starts_with(sq, "tip ")
+    if !starts_tip && !sq.contains(" tip on ") && !sq.contains(" discount on ") && !sq.contains(" split ") { return .None }
+    let (body_end, ways, has_split) = calc_parse_split_tail(sq) ?? return .None
+    let body = sq[0..body_end]
+    if calc_find_bill_sep(body, has_split) is .Some((rate_start, rate_end, amt_start, is_discount)) {
+        let rate = calc_parse_pct_rate(body[rate_start..rate_end], style) ?? return .None
+        if is_discount && rate > 100.0 { return .None }
+        let (sym, amount) = calc_parse_money(body[amt_start..body.len()], style) ?? return .None
+        let factor = if is_discount { 1.0 - rate / 100.0 } else { 1.0 + rate / 100.0 }
+        let total = calc_clean_zero(amount * factor)
+        return calc_format_split_answer(trimmed, sym, total, ways)
+    }
+    if !has_split || starts_tip { return .None }
+    let (sym, total) = calc_parse_money(body, style) ?? return .None
+    calc_format_split_answer(trimmed, sym, total, ways)
+}
+
+// --- Natural percentage and VAT-included phrases ------------------------------------------------
+
+/// Evaluate `<rate><pct> (decrease|increase) (from|on) <value>`.
+priv fn calc_eval_pct_delta(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
+    let (rate_end, val_start, is_dec): (u64, u64, bool) =
+        if std.text.find_sub_in(sq, 0, sq.len(), " decrease from ") is .Some(p) { (p, p + 15, true) }
+        else if std.text.find_sub_in(sq, 0, sq.len(), " increase from ") is .Some(p) { (p, p + 15, false) }
+        else if std.text.find_sub_in(sq, 0, sq.len(), " increase on ") is .Some(p) { (p, p + 13, false) }
+        else if std.text.find_sub_in(sq, 0, sq.len(), " decrease on ") is .Some(p) { (p, p + 13, true) }
+        else { return .None }
+    let rate = calc_parse_pct_rate(sq[0..rate_end], style) ?? return .None
+    let base = calc_eval_sub(sq[val_start..sq.len()], true, style) ?? return .None
+    if base.from_angle || base.from_pct { return .None }
+    let delta = base.value * (rate / 100.0)
+    let v = if is_dec { base.value - delta } else { base.value + delta }
+    if !is_finite_f64(v) { return .None }
+    let clean = calc_clean_zero(v)
+    .Some(CalcAnswer { expr: trimmed.clone(), formatted: format_calc_number(clean), raw_value: clean })
+}
+
+/// Evaluate `<expr> (is what | as [a]) <pct>[?]` and `<a> to <b> as [a] <pct>[?]`.
+priv fn calc_eval_as_pct(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
+    let end = calc_strip_trailing_q(sq)
+    let pct_start = calc_strip_pct_suffix(sq, end) ?? return .None
+    if pct_start == 0 { return .None }
+    // Require a space before `%` (word markers already stop on their leading space).
+    let head_end = if sq.byte(pct_start) == '%' {
+        if sq.byte(pct_start - 1) != ' ' { return .None }
+        pct_start - 1
+    } else {
+        pct_start
+    }
+    let head = sq[0..head_end]
+    let (lhs_end, allow_change): (u64, bool) =
+        if head.len() > 8 && head.ends_with(" is what") { (head.len() - 8, false) }
+        else if head.len() > 5 && head.ends_with(" as a") { (head.len() - 5, true) }
+        else if head.len() > 3 && head.ends_with(" as") { (head.len() - 3, true) }
+        else { return .None }
+    let lhs = head[0..lhs_end]
+    if allow_change && std.text.find_sub_in(lhs, 0, lhs.len(), " to ") is .Some(pos) {
+        let a = calc_eval_sub(lhs[0..pos], true, style) ?? return .None
+        let b = calc_eval_sub(lhs[(pos + 4)..lhs.len()], true, style) ?? return .None
+        return calc_pct_change_answer(trimmed, a, b)
+    }
+    let cv = calc_eval_sub(lhs, true, style) ?? return .None
+    if cv.from_pct || cv.from_angle { return .None }
+    let pct = calc_clean_zero(cv.value * 100.0)
+    if !is_finite_f64(pct) { return .None }
+    .Some(CalcAnswer { expr: trimmed.clone(), formatted: "${format_calc_number(pct)}%", raw_value: pct })
+}
+
+/// Evaluate `<rate><pct> vat in <gross>` (tax included in gross: `gross - gross / (1 + rate/100)`).
+priv fn calc_eval_vat_in(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
+    let pos = std.text.find_sub_in(sq, 0, sq.len(), " vat in ") ?? return .None
+    let rate = calc_parse_pct_rate(sq[0..pos], style) ?? return .None
+    let (sym, gross) = calc_parse_money(sq[(pos + 8)..sq.len()], style) ?? return .None
+    let denom = 1.0 + rate / 100.0
+    if !is_finite_f64(denom) || denom <= 0.0 { return .None }
+    let vat = calc_clean_zero(gross - gross / denom)
+    if !is_finite_f64(vat) || vat < 0.0 { return .None }
+    .Some(CalcAnswer { expr: trimmed.clone(), formatted: calc_format_money(sym, vat), raw_value: vat })
 }
 
 // --- #2353: Compound interest ------------------------------------------------------------------
@@ -377,12 +472,19 @@ priv fn calc_strip_year_unit(s: str) -> Option<u64> {
     .None
 }
 
-/// Evaluate `<principal> at <rate><pct> for <years> year(s) compounded <freq>` using nominal
+/// Evaluate `<principal> at <rate><pct> for <years> year(s) [compounded <freq>]` using nominal
 /// annual rate `r = rate / 100` and `P * (1 + r / n)^(n * years)` for whole compounding periods.
+/// Defaults to annual compounding (`n = 1`) when `compounded <freq>` is omitted.
 priv fn calc_eval_compound(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
-    let comp_pos = calc_find_last_sub(sq, " compounded ") ?? return .None
-    let n = calc_compound_freq(sq[(comp_pos + 12)..sq.len()]) ?? return .None
-    let before_comp = sq[0..comp_pos]
+    if !sq.contains(" for ") || !sq.contains(" at ") { return .None }
+    let (before_end, n): (u64, u64) = match calc_find_last_sub(sq, " compounded ") {
+        .Some(comp_pos) => {
+            let freq = calc_compound_freq(sq[(comp_pos + 12)..sq.len()]) ?? return .None
+            (comp_pos, freq)
+        },
+        .None => (sq.len(), 1),
+    }
+    let before_comp = sq[0..before_end]
     let for_pos = calc_find_last_sub(before_comp, " for ") ?? return .None
     let before_for = before_comp[0..for_pos]
     let at_pos = calc_find_last_sub(before_for, " at ") ?? return .None
@@ -421,6 +523,9 @@ priv fn calc_eval_compound(trimmed: str, sq: str, style: NumberStyle) -> Option<
 priv fn calc_eval_phrase(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
     if calc_eval_fraction(trimmed, sq, style) is .Some(ans) { return .Some(ans) }
     if calc_eval_nearest(trimmed, sq, style) is .Some(ans) { return .Some(ans) }
+    if calc_eval_pct_delta(trimmed, sq, style) is .Some(ans) { return .Some(ans) }
+    if calc_eval_as_pct(trimmed, sq, style) is .Some(ans) { return .Some(ans) }
+    if calc_eval_vat_in(trimmed, sq, style) is .Some(ans) { return .Some(ans) }
     if calc_eval_compound(trimmed, sq, style) is .Some(ans) { return .Some(ans) }
     calc_eval_bill(trimmed, sq, style)
 }
