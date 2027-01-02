@@ -517,6 +517,9 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
         ["Cocoa", "Carbon", "ApplicationServices", "QuartzCore", "CoreGraphics"], ["tests/open_file_with_mac_test.m"])?
     run_mac_suite(cc, mut counts, "running_app_pid_mac_test", cc.cflags,
         ["Cocoa", "ApplicationServices"], ["tests/running_app_pid_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "shell_glass_mac_test", cc.cflags,
+        ["Cocoa", "Metal", "QuartzCore", "CoreText", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"],
+        ["-DUI_METAL_TEST", "-Ilibs/ui", "libs/ui/mac/metal_mac.m", "libs/ui/mac/a11y_mac.m", "tests/shell_glass_mac_test.m"])?
     run_mac_suite(cc, mut counts, "shell_mac_test", cc.cflags,
         ["Cocoa", "Metal", "QuartzCore", "CoreText", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"],
         ["-DUI_METAL_TEST", "-Ilibs/ui", "libs/ui/mac/metal_mac.m", "libs/ui/mac/a11y_mac.m", "tests/shell_mac_test.m"])?
