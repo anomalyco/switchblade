@@ -719,6 +719,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
         HostMenuEvent.ControlReq => app_handle_control_requests(mut st, mut vs, host, now_ns)
         HostMenuEvent.DictReady => app_dict_on_ready(mut st, mut vs, host)
         HostMenuEvent.TranslateReady => app_tr_on_apple_ready(mut st, host)
+        HostMenuEvent.LocationReady => app_weather_on_location_ready(mut st, host, ev.b, now_ns)
         HostMenuEvent.HttpReady => app_http_on_ready(mut st, mut vs, host, now_ns)
         HostMenuEvent.FilesDropped => app_chat_handle_dropped_files(mut st, mut vs, host, Clipboard.read_dropped_files(host), now_ns)
         HostMenuEvent.ScreenCaptureReady => app_chat_finish_screen_capture(mut st, mut vs, host, host_screen_capture_read(host), now_ns)

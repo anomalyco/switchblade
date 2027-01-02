@@ -196,25 +196,36 @@ priv fn summon_hotkey_linux_label(hk: SummonHotkey) -> str {
     shortcut_text(Platform.Linux, summon_hotkey_raw_label(hk))
 }
 
-/// True on a Linux Wayland session under Hyprland, whose GlobalShortcuts portal registers shortcuts
-/// without assigning a key from `preferred_trigger` (#917).
-priv fn summon_is_hyprland_wayland(platform: Platform, wayland_display: str, hypr_sig: str, current_desktop: str) -> bool {
-    if !platform.is_linux() || wayland_display.len() == 0 { return false }
-    if hypr_sig.len() > 0 { return true }
+/// True when colon-separated `XDG_CURRENT_DESKTOP` contains `want` (lowercase, trimmed).
+priv fn summon_desktop_has(current_desktop: str, want: str) -> bool {
     let parts: Vec<str> = std.text.split(current_desktop, ":")
     for p in parts {
-        if std.text.lower(std.text.trim(p)) == "hyprland" { return true }
+        if std.text.lower(std.text.trim(p)) == want { return true }
     }
     false
 }
 
+/// True on a Linux Wayland session under Hyprland, whose GlobalShortcuts portal registers shortcuts
+/// without assigning a key from `preferred_trigger` (#917).
+priv fn summon_is_hyprland_wayland(platform: Platform, wayland_display: str, hypr_sig: str, current_desktop: str) -> bool {
+    if !platform.is_linux() || wayland_display.len() == 0 { return false }
+    hypr_sig.len() > 0 || summon_desktop_has(current_desktop, "hyprland")
+}
+
+/// True on a Linux Wayland session under GNOME, whose GlobalShortcuts portal needs a `.desktop` app ID (#2385).
+priv fn summon_is_gnome_wayland(platform: Platform, wayland_display: str, current_desktop: str) -> bool {
+    platform.is_linux() && wayland_display.len() > 0 && summon_desktop_has(current_desktop, "gnome")
+}
+
 /// Plain fallback note shown beneath Settings › Hotkeys on Linux.
 @budget(max_heap_allocs: 0)
-priv fn summon_hotkey_linux_note(registered: bool, hyprland: bool) -> str {
+priv fn summon_hotkey_linux_note(registered: bool, hyprland: bool, gnome: bool) -> str {
     if registered {
         "Uses X11 or the GlobalShortcuts portal. Otherwise bind switchblade --toggle."
     } else if hyprland {
         "Not bound. Hyprland requires a config bind for switchblade --toggle."
+    } else if gnome {
+        "Not bound. On GNOME Wayland, start from a .desktop entry or bind switchblade --toggle."
     } else {
         "Not bound. On compositors without GlobalShortcuts, bind switchblade --toggle."
     }

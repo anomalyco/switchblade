@@ -236,7 +236,7 @@ priv fn sim_http_valid_body_for(http: HttpRouter, owner: HttpOwner) -> str {
             WxPhase.IpPrimary | WxPhase.IpFallback => "{\"success\":true,\"latitude\":30.2672,\"longitude\":-97.7431,\"city\":\"Austin\",\"region\":\"Texas\"}"
             WxPhase.ForecastOm => "{\"current\":{\"temperature_2m\":20.0}}"
             WxPhase.ForecastMetno => sim_http_metno_json()
-            WxPhase.Idle => "{}"
+            WxPhase.Idle | WxPhase.Locating => "{}"
         }
         HttpOwner.WeatherSuggest { .. } => "{\"results\":[{\"name\":\"Tokyo\",\"admin1\":\"Tokyo\",\"country\":\"Japan\",\"country_code\":\"JP\",\"latitude\":35.6762,\"longitude\":139.6503}]}"
         HttpOwner.RatesFiatPrimary => "{\"result\":\"success\",\"time_last_update_unix\":1797000000,\"rates\":{\"EUR\":0.8}}"

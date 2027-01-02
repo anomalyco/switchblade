@@ -25,6 +25,7 @@ optdepends=(
   'xdg-utils: open files and URLs'
   'libnotify: desktop notifications'
   'libxkbcommon-x11: custom X11 keymaps (xmodmap, xkbcomp)'
+  'tesseract: Screen OCR and clipboard image text recognition'
 )
 provides=('switchblade')
 conflicts=('switchblade')

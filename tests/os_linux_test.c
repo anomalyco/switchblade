@@ -464,6 +464,7 @@ static void test_screen_ocr(const char *root) {
     unsetenv("WAYLAND_DISPLAY");
     unsetenv("XDG_SESSION_TYPE");
     unsetenv("XDG_CURRENT_DESKTOP");
+    unsetenv("DBUS_SESSION_BUS_ADDRESS");
     setenv("DISPLAY", ":99", 1);
 
     // Missing tesseract -> actionable ERROR.

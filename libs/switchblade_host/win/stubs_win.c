@@ -110,3 +110,23 @@ uint64_t switchblade_mac_set_floating_timer(
     (void)host; (void)timer_id; (void)state; (void)clock; (void)clock_len;
     return 0u;
 }
+
+uint64_t switchblade_mac_location_auth_status(uint64_t host) {
+    (void)host;
+    return 0u;
+}
+
+uint64_t switchblade_mac_location_request(uint64_t host, uint64_t allow_prompt) {
+    (void)host; (void)allow_prompt;
+    return 0u;
+}
+
+uint64_t switchblade_mac_location_read(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)buf; (void)cap;
+    return 0u;
+}
+
+uint64_t switchblade_mac_location_cancel(uint64_t host) {
+    (void)host;
+    return 0u;
+}
