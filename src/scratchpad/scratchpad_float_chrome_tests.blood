@@ -51,11 +51,13 @@ test "floating window open bits scope native titlebar and pinned all-Spaces stri
     let win_bits = floating_window_open_bits(SP_FLOAT_MIN_W, SP_FLOAT_MIN_H, false)
     assert FLOATING_WIN_NOTE == (1u64 << 34)
     assert win_bits == (std_base | FLOATING_WIN_NOTE)
+    assert (win_bits & low_mask) == ui.WINDOW_START_HIDDEN
     assert (win_bits & ui.WINDOW_UNIFIED_TOOLBAR) == 0
     assert (win_bits & (FLOATING_MAC_NATIVE_TITLEBAR | FLOATING_MAC_PIN_ALL_SPACES)) == 0
 
     let mac_bits = floating_window_open_bits(SP_FLOAT_MIN_W, SP_FLOAT_MIN_H, true)
     assert mac_bits == (std_base | FLOATING_MAC_NATIVE_TITLEBAR | FLOATING_MAC_PIN_ALL_SPACES)
+    assert (mac_bits & FLOATING_WIN_NOTE) == 0
     assert (mac_bits & kind_mask) == 0
     assert (mac_bits & ui.WINDOW_START_HIDDEN) != 0
     let forbidden = ui.WINDOW_UNIFIED_TOOLBAR | ui.WINDOW_NO_KEY | ui.WINDOW_IGNORES_MOUSE

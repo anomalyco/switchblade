@@ -480,15 +480,7 @@ priv fn app_scratchpad_detach(
         return false
     }
     // Windows omits `origin` while minimized (`IsIconic`); recheck once `set_visible(true)` restores it.
-    if recheck_origin && FloatingWindow.restore_placement(win) is .None {
-        if FloatingWindow.display_visible(win) is .Some(wa) {
-            let _ = sp_float_reclamp_origin(
-                st.platform, win,
-                st.live.scratchpad.float.geom.w, st.live.scratchpad.float.geom.h,
-                wa, sp_float_active_scale(st),
-            )
-        }
-    }
+    if recheck_origin { sp_float_recheck_shown(st, win) }
     if was_docked {
         sp_ime_off(mut st, host)
         app_enter_mode(mut st, mut vs, host, ViewMode.Root)

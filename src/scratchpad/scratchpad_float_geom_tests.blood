@@ -18,6 +18,7 @@ pub struct FloatGeomSpyState {
     attempts: Vec<(f32, f32)> = []
     restore_on_show: Option<(f32, f32)> = .None
     placement: Option<FloatingRestore> = .None
+    on_show: Option<FloatingRestore> = .None
     fail_geom_write: bool = false
     geom_writes: u64 = 0
 }
@@ -27,6 +28,7 @@ pub shareable service FloatGeomSpyCtl {
     fn set_monitors(mode: FloatOriginMode, mons: Vec<FloatingWorkArea>)
     fn set_restore_on_show(xy: Option<(f32, f32)>)
     fn set_placement(p: Option<FloatingRestore>)
+    fn set_on_show(p: FloatingRestore)
     fn set_fail_geom_write(fail: bool)
     fn clear_attempts()
     fn record_attempt(x: f32, y: f32)
@@ -53,6 +55,9 @@ pub layer FloatGeomSpyStore(): FloatGeomSpyCtl {
     }
     fn set_placement(p: Option<FloatingRestore>) {
         std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => s.placement = p })
+    }
+    fn set_on_show(p: FloatingRestore) {
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => s.on_show = .Some(p) })
     }
     fn set_fail_geom_write(fail: bool) {
         std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => s.fail_geom_write = fail })
@@ -132,6 +137,9 @@ priv layer FloatGeomSpyWindow: FloatingWindow needs { FloatSpyCtl, FloatGeomSpyC
     fn set_visible(_win: HostHandle, visible: bool) -> bool {
         let ok = FloatSpyCtl.on_visible(visible)
         if ok && visible {
+            if FloatGeomSpyCtl.snap().on_show is .Some(p) {
+                FloatGeomSpyCtl.set_placement(.Some(p))
+            }
             if FloatGeomSpyCtl.take_restore_on_show() is .Some(xy) {
                 FloatSpyCtl.set_origin_val(.Some(xy))
             }
@@ -518,25 +526,54 @@ test "Windows floating Scratchpad keeps normal bounds across maximize and restor
             let bounds = ui.Rect { x: 140.0, y: 120.0, w: 510.0, h: 430.0 }
             FloatGeomSpyCtl.set_placement(.Some(FloatingRestore { minimized: false, bounds }))
             assert sp_float_apply_resize(mut st, 1920 * 16, 1009 * 16, 200)
-            assert st.live.scratchpad.float.view_w == 1920.0
-            app_scratchpad_float_hide(mut st, mut vs)
+            assert st.live.scratchpad.float.view_w == 1920.0 && st.live.scratchpad.float.view_h == 1009.0
+            assert st.live.scratchpad.float.geom.w == 420 && st.live.scratchpad.float.geom.h == 360
+            let due = 200 + SP_FLOAT_GEOM_SAVE_DEBOUNCE_NS
+            assert st.live.scratchpad.float.geom_save_due_ns == due
+            sp_float_geom_save_tick(mut st, due)
             let normal = st.live.scratchpad.float.geom
             assert normal.has_origin && normal.x == 140 && normal.y == 120
             assert normal.w == 510 && normal.h == 430
+            assert st.live.scratchpad.float.saved_geom == .Some(normal)
+            app_scratchpad_float_hide(mut st, mut vs)
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.Windows, [
+                FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 0.0, w: 480.0, h: 400.0 }, top_left: true },
+            ])
             assert app_scratchpad_detach(mut st, mut vs, host, 300)
             assert FloatGeomSpyCtl.snap().attempts.len() == 0
-            FloatGeomSpyCtl.set_placement(.Some(FloatingRestore {
+            assert st.live.scratchpad.float.view_w == 1920.0 && st.live.scratchpad.float.geom == normal
+            let minimized = FloatingRestore {
                 minimized: true, bounds: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
-            }))
+            }
+            FloatGeomSpyCtl.set_placement(.Some(minimized))
+            assert sp_float_apply_resize(mut st, 1920 * 16, 1009 * 16, 350)
             sp_float_save_geom(mut st, true)
             assert st.live.scratchpad.float.geom == normal
+            FloatGeomSpyCtl.set_on_show(FloatingRestore { minimized: false, bounds })
             let shows = FloatSpyCtl.snap().show_calls
             app_scratchpad_float_toggle(mut st, mut vs, host, 400)
             assert st.live.scratchpad.float.visible && FloatSpyCtl.snap().show_calls == shows + 1
+            assert FloatGeomSpyCtl.snap().attempts.len() == 0
             let restarted = sp_test_live_state(home)
             restarted.platform = Platform.Windows
             sp_float_load_geom(mut restarted)
             assert restarted.live.scratchpad.float.geom == normal
+
+            // The native frame fit shrank the client before Resize arrived. The old width would
+            // falsely overlap the work area and leave the whole restored window off-screen.
+            let fitted = ui.Rect { x: -440.0, y: 40.0, w: 400.0, h: 320.0 }
+            FloatGeomSpyCtl.set_placement(.Some(minimized))
+            FloatGeomSpyCtl.set_on_show(FloatingRestore { normal: true, minimized: false, bounds: fitted })
+            FloatGeomSpyCtl.set_restore_on_show(.Some((fitted.x, fitted.y)))
+            app_scratchpad_float_toggle(mut st, mut vs, host, 500)
+            assert st.live.scratchpad.float.visible
+            assert FloatSpyCtl.snap().origin_val == .Some((40.0, 40.0))
+            app_scratchpad_float_toggle(mut st, mut vs, host, 600)
+            assert !st.live.scratchpad.float.visible
+            FloatGeomSpyCtl.set_placement(.Some(minimized))
+            FloatGeomSpyCtl.set_restore_on_show(.Some((600.0, 20.0)))
+            assert app_scratchpad_detach(mut st, mut vs, host, 700)
+            assert FloatSpyCtl.snap().origin_val == .Some((40.0, 40.0))
         }
     }
 }
