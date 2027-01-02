@@ -378,8 +378,7 @@ static inline id desktop_observe_app_resign(SwitchbladeDesktop *d, NSNotificatio
     }];
 }
 
-static inline bool desktop_may_reassert_panel_key(SwitchbladeDesktop *d) {
-    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+static inline bool desktop_may_reassert_panel_key(SwitchbladeDesktop *d, pid_t active) {
     pthread_mutex_lock(&d->ax_mu);
     pid_t ax_pid = d->ax.pid;
     bool displaced = desktop_ax_displaced_or_pending_locked(d);
@@ -387,7 +386,7 @@ static inline bool desktop_may_reassert_panel_key(SwitchbladeDesktop *d) {
     return sb_mac_may_reassert_panel_key((SbMacReassertInput){
         .self_pid = (int32_t)getpid(),
         .ax_pid = (int32_t)ax_pid,
-        .active_pid = front ? (int32_t)front.processIdentifier : 0,
+        .active_pid = (int32_t)active,
         .app_active = NSApp != nil && NSApp.isActive,
         .ax_displaced = displaced,
         .show_sibling = d->show_sibling,

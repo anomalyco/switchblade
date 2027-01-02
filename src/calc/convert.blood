@@ -6,12 +6,15 @@ pub enum ConvKind {
     Length,
     Mass,
     Data,
+    DataRate,
     Time,
     Temp,
     Speed,
     Volume,
     Area,
     Energy,
+    Power,
+    Pressure,
     Angle,
     Css,
     Money,
@@ -147,7 +150,7 @@ priv fn conv_lookup_with(word: str, rates: RateTable) -> Option<ConvUnit> {
     if conv_match_core_with(word, rates) is .Some(unit) {
         return Option<ConvUnit>.Some(unit)
     }
-    if word.len() > 1 && word.byte(word.len() - 1) == 's' && word != "ts" && !std.text.contains(word, "/") {
+    if word.len() > 1 && word.byte(word.len() - 1) == 's' && word != "ts" && word != "ws" && !std.text.contains(word, "/") {
         if conv_match_core_with(word[0..word.len() - 1].clone(), rates) is .Some(unit) {
             return Option<ConvUnit>.Some(unit)
         }
@@ -167,10 +170,10 @@ priv fn conv_parse_number_in(s: str, at: u64, style: NumberStyle) -> Option<Conv
         i = i + 1
     }
     let span = calc_scan_decimal_in(s, i, false, true, style) ?? return .None
-    let mag = calc_parse_span(s, i, span, 0) ?? return .None
-    if !is_finite_f64(mag) { return .None }
+    let end = calc_scan_exp(s, span.end)
+    let mag = calc_parse_span(s, i, span, end, 0) ?? return .None
     let value: f64 = if negative { -mag } else { mag }
-    .Some(ConvNumber { value, end: span.end })
+    .Some(ConvNumber { value, end })
 }
 
 priv fn conv_parse_token(s: str, at: u64) -> Option<ConvToken> {
@@ -285,10 +288,13 @@ priv fn conv_lookup_prefix(kind: ConvKind, raw: str) -> Option<ConvUnit> {
         ConvKind.Temp => conv_prefix_match_in(CONV_PFX_TEMP, raw)
         ConvKind.Volume => conv_prefix_match_in(CONV_PFX_VOLUME, raw)
         ConvKind.Data => conv_prefix_match_in(CONV_PFX_DATA, raw)
+        ConvKind.DataRate => conv_data_rate_prefix(raw)
         ConvKind.Time => conv_prefix_match_in(CONV_PFX_TIME, raw)
         ConvKind.Speed => conv_prefix_match_in(CONV_PFX_SPEED, raw)
         ConvKind.Area => conv_prefix_match_in(CONV_PFX_AREA, raw)
-        ConvKind.Energy => conv_prefix_match_in(CONV_PFX_ENERGY, raw)
+        ConvKind.Energy => conv_energy_prefix(raw)
+        ConvKind.Power => conv_prefix_match_in(CONV_PFX_POWER, raw)
+        ConvKind.Pressure => conv_prefix_match_in(CONV_PFX_PRESSURE, raw)
         ConvKind.Angle => conv_prefix_match_in(CONV_PFX_ANGLE, raw)
         ConvKind.Css => conv_prefix_match_in(CONV_PFX_CSS, raw)
         ConvKind.Money => conv_prefix_match_in(CONV_PFX_MONEY, raw)
@@ -464,11 +470,7 @@ priv fn conv_tail_query(raw: str, lower: str, num: ConvNumber, from_unit: ConvUn
     if skip_spaces(lower, dst.end) != lower.len() {
         return Option<ConvQuery>.None
     }
-    let dst_name = if from_unit.kind is ConvKind.Data {
-        conv_case_bit_unit(conv_raw_token_text(raw, lower, after_sep_sp)) ?? dst.text
-    } else {
-        dst.text
-    }
+    let dst_name = conv_case_target_name(from_unit.kind, conv_raw_token_text(raw, lower, after_sep_sp), dst.text)
     let to_unit = conv_resolve_target(from_unit, dst_name, rates, !need_explicit) ?? return Option<ConvQuery>.None
     conv_query(num.value, from_unit, to_unit, false)
 }
@@ -640,7 +642,8 @@ priv fn eval_convert_in(query: str, rates: RateTable, default_currency: str, fmt
         .None => match conv_parse_expr_query(text, lower, rates, fmt.numbers) {
             .Some(q) => (q, false, "")
             .None => {
-                let (q, tail) = conv_parse_post_tail(text, lower, rates, default_currency, fmt.numbers) ?? return .None
+                let (q, tail) = conv_parse_post_tail(text, lower, rates, default_currency, fmt.numbers)
+                    ?? return conv_eval_implicit_sum(text, lower, rates, fmt.numbers)
                 (q, false, tail)
             }
         }

@@ -1,6 +1,7 @@
 // Switchblade macOS panel lifecycle, screen placement, headless stepper & transient pasteboard transaction
 // (libs/switchblade_host/mac/desktop_mac.m).
 #include "desktop_internal.h"
+#include "running_app_pid_mac.h"
 #include "panel_placement.h"
 #include "launcher_import.h"
 #include "import_review.h"
@@ -126,6 +127,11 @@ void desktop_position_panel_on_active_screen(SwitchbladeDesktop *d) {
 // Panel Lifecycle, Blur Guards, Drag, Headless Step & Frame Sync
 // ============================================================================
 
+// The external-app resolver excludes self, but the sibling focus guards need to identify it.
+static pid_t desktop_activation_pid(NSRunningApplication *app) {
+    return app.processIdentifier == getpid() ? getpid() : sb_running_app_resolve_pid(app, getpid());
+}
+
 uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, uint64_t start_hidden) {
     if (host == 0) return 0;
     (void)g2_dataless_enter(); // Never block the main thread materializing offloaded cloud files.
@@ -229,7 +235,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
             if (desktop_current() != d) return;
             NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
             if (!app) return;
-            pid_t apid = app.processIdentifier;
+            pid_t apid = desktop_activation_pid(app);
             if (apid == getpid()) {
                 desktop_note_self_app_active(d);
             } else if (apid > 0) {
@@ -478,7 +484,9 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     if (atomic_load(&g_ax_perm_prompt_active) || launcher_import_panel_active() || gui2_knobs_prompt_active()) return 0uLL;
     @autoreleasepool {
         NSWindow *win = desktop_window(d);
-        if (!win || !desktop_may_reassert_panel_key(d)) return 0uLL;
+        if (!win) return 0uLL;
+        pid_t active = desktop_activation_pid(NSWorkspace.sharedWorkspace.frontmostApplication);
+        if (!desktop_may_reassert_panel_key(d, active)) return 0uLL;
         atomic_store(&d->last_show_ns, desktop_now_ns(d));
         win.level = NSStatusWindowLevel;
         (void)blood_ui_set_visible(host, 1uLL);
