@@ -406,6 +406,8 @@ typedef struct {
     // 256-bit bitmap of VKs whose key-down was swallowed by an override chord, so auto-repeats
     // are suppressed and the matching key-up is swallowed even if modifiers lifted first.
     uint64_t swallowed[4];
+    // One mask covers all matches while Win/Alt stay held, even if a key-up beats the pump.
+    bool mask_pending;
 } SbWinOverrideState;
 
 typedef struct {
@@ -464,6 +466,14 @@ static inline void sb_win_override_map_clear(SbWinOverrideMap *map) {
     map->count = 0u;
 }
 
+static inline bool sb_win_override_map_has_vk(const SbWinOverrideMap *map, uint32_t vk) {
+    if (!map) return false;
+    for (uint32_t i = 0u; i < map->count && i < SB_WIN_OVERRIDE_MAX; i++) {
+        if (map->slots[i].vk == vk) return true;
+    }
+    return false;
+}
+
 static inline uint32_t sb_win_override_map_find(const SbWinOverrideMap *map, uint32_t vk, uint32_t mods) {
     if (!map) return 0u;
     uint32_t n = map->count <= SB_WIN_OVERRIDE_MAX ? map->count : SB_WIN_OVERRIDE_MAX;
@@ -516,10 +526,13 @@ static inline bool sb_win_override_map_unbind(SbWinOverrideMap *map, uint32_t id
 }
 
 static inline void sb_win_override_reset(SbWinOverrideState *st) {
-    st->swallowed[0] = 0u;
-    st->swallowed[1] = 0u;
-    st->swallowed[2] = 0u;
-    st->swallowed[3] = 0u;
+    *st = (SbWinOverrideState){ 0 };
+}
+
+static inline bool sb_win_override_take_mask(SbWinOverrideState *st) {
+    bool pending = st->mask_pending;
+    st->mask_pending = false;
+    return pending;
 }
 
 static inline bool sb_win_override_has_pending(const SbWinOverrideState *st) {

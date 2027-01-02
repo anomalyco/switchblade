@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "../libs/ui/win/shortcut_win_core.h"
 
 typedef struct {
     WORD vk;
@@ -31,24 +32,33 @@ static size_t count_sent(WORD vk, bool up) {
 }
 
 static bool fake_down[256];
+static size_t state_reads;
 static SHORT fake_state(int vk) {
+    state_reads++;
     if (vk >= 0 && vk < 256 && fake_down[vk]) return (SHORT)0x8000;
     return 0;
 }
 static UINT fake_send(UINT count, INPUT *in, int size) {
-    assert(count == 1 && size == sizeof(INPUT));
-    assert(sent_n < sizeof(sent) / sizeof(sent[0]));
-    sent[sent_n++] = (SentKey){
-        .vk = in->ki.wVk,
-        .flags = in->ki.dwFlags,
-        .extra = in->ki.dwExtraInfo,
-    };
-    if (in->ki.dwFlags & KEYEVENTF_KEYUP) { assert(held); held--; }
-    else held++;
-    return 1;
+    assert((count == 1 || count == 2) && size == sizeof(INPUT));
+    assert(sent_n + count <= sizeof(sent) / sizeof(sent[0]));
+    for (UINT i = 0; i < count; i++) {
+        KEYBDINPUT k = in[i].ki;
+        assert(in[i].type == INPUT_KEYBOARD);
+        assert((k.wVk == UI_WIN_MASK_VK) == (count == 2));
+        sent[sent_n++] = (SentKey){ k.wVk, k.dwFlags, k.dwExtraInfo };
+        if (k.dwFlags & KEYEVENTF_KEYUP) { assert(held); held--; }
+        else held++;
+    }
+    return count;
+}
+static bool fail_post;
+static bool expect_mask;
+static BOOL fake_post(DWORD tid, UINT msg, WPARAM wp, LPARAM lp) {
+    return !fail_post && PostThreadMessageW(tid, msg, wp, lp);
 }
 static LRESULT fake_next(HHOOK h, int code, WPARAM wp, LPARAM lp) {
     (void)h; (void)code; (void)wp; (void)lp;
+    if (expect_mask) assert(sent_n == 2 && held == 0);
     return 0;
 }
 static HWND fake_panel_hwnd;
@@ -57,6 +67,7 @@ static HWND fake_fg(void) {
     return fake_fg_hwnd;
 }
 #define SendInput fake_send
+#define PostThreadMessageW fake_post
 #define GetAsyncKeyState fake_state
 #define CallNextHookEx fake_next
 #define GetForegroundWindow fake_fg
@@ -67,6 +78,7 @@ static int64_t last;
 static size_t post_n;
 uint64_t blood_ui_post_event(uint64_t h, uint64_t k, uint64_t m, int64_t a, int64_t b) {
     (void)h; (void)m; (void)b;
+    if (expect_mask) assert(sent_n == 2 && held == 0);
     last_kind = k;
     last = a;
     post_n++;
@@ -253,10 +265,11 @@ int main(void) {
     h_copilot.f23_down = true;
     h_double_tap.slots[0].phase = SB_DT_WAIT_SECOND;
     h_recorder.lwin_down = true;
+    h_override.mask_pending = true;
     rec_win_n = 0;
 
     hk_win_event_proc(NULL, EVENT_SYSTEM_FOREGROUND, NULL, 0, 0, 0, 0);
-    assert(!PeekMessageW(&msg, NULL, SB_HK_MSG_RESET_HYPER, SB_HK_MSG_RESET_RECORDER, PM_REMOVE));
+    assert(!PeekMessageW(&msg, NULL, SB_HK_MSG_RESET_HYPER, SB_HK_MSG_RESET_OVERRIDE, PM_REMOVE));
 
     hk_win_event_proc(NULL, EVENT_SYSTEM_DESKTOPSWITCH, NULL, 0, 0, 0, 0);
     bool got_hyper = false;
@@ -264,15 +277,16 @@ int main(void) {
     bool got_copilot = false;
     bool got_dt = false;
     bool got_rec = false;
-    while (PeekMessageW(&msg, NULL, SB_HK_MSG_RESET_HYPER, SB_HK_MSG_RESET_RECORDER, PM_REMOVE)) {
+    while (PeekMessageW(&msg, NULL, SB_HK_MSG_RESET_HYPER, SB_HK_MSG_RESET_OVERRIDE, PM_REMOVE)) {
         if (msg.message == SB_HK_MSG_RESET_HYPER) got_hyper = true;
         if (msg.message == SB_HK_MSG_RESET_CMD_TAB) got_cmd_tab = true;
         if (msg.message == SB_HK_MSG_RESET_COPILOT) got_copilot = true;
         if (msg.message == SB_HK_MSG_RESET_DOUBLE_TAP) got_dt = true;
         if (msg.message == SB_HK_MSG_RESET_RECORDER) got_rec = true;
-        assert(hk_handle_msg(msg.message));
+        assert(hk_handle_msg(&msg));
     }
     assert(got_hyper && got_cmd_tab && got_copilot && got_dt && got_rec);
+    assert(!h_override.mask_pending);
     assert(held == 0 && h_mods_down == 0u);
     assert(!h_hyper_held && !h_hyper_chorded && !h_cmd_tab_active && !h_tab_down && !h_copilot.f23_down);
     assert(h_double_tap.slots[0].phase == SB_DT_IDLE);
@@ -403,7 +417,7 @@ int main(void) {
     fake_fg_hwnd = fake_panel_hwnd;
     assert(press(VK_LWIN, WM_KEYDOWN, 0) && rec_win_last == 1u);
     g_hk_recorder_on = false;
-    assert(hk_handle_msg(SB_HK_MSG_DEACTIVATE_RECORDER));
+    assert(hk_handle_msg(&(MSG){ .message = SB_HK_MSG_DEACTIVATE_RECORDER }));
     assert(!sb_win_recorder_win_held(&h_recorder) && rec_win_last == 0u);
     assert(press(VK_LWIN, WM_KEYUP, 0) && !sb_win_recorder_has_pending(&h_recorder));
 
@@ -437,8 +451,15 @@ int main(void) {
     // Injected Win+V and tagged Win+V are ignored.
     assert(!press_ex('V', WM_KEYDOWN, LLKHF_INJECTED, 0) && post_n == 0 && sent_n == 0);
     assert(!press_ex('V', WM_KEYDOWN, 0, SB_HK_INJECT_TAG) && post_n == 0 && sent_n == 0);
-    // Physical Win+V swallows, sends 0xE8 mask down+up, and posts SWITCHBLADE_EV_HOTKEY(100).
+    // No async key state lookups on unrelated keys. A match swallows before injection or UI work.
+    state_reads = 0;
+    assert(!press('X', WM_KEYDOWN, 0) && !press('X', WM_KEYUP, 0) && state_reads == 0);
     assert(press('V', WM_KEYDOWN, 0));
+    assert(post_n == 0 && sent_n == 0 && h_override.mask_pending);
+    expect_mask = true;
+    assert(PeekMessageW(&msg, NULL, SB_HK_MSG_FIRE_OVERRIDE, SB_HK_MSG_FIRE_OVERRIDE, PM_REMOVE));
+    assert(hk_handle_msg(&msg));
+    expect_mask = false;
     assert(post_n == 1 && last_kind == SWITCHBLADE_EV_HOTKEY && last == 100);
     assert(count_sent(UI_WIN_MASK_VK, false) == 1 && count_sent(UI_WIN_MASK_VK, true) == 1 && held == 0);
     assert(sent[0].extra == SB_HK_INJECT_TAG && sent[1].extra == SB_HK_INJECT_TAG);
@@ -452,8 +473,10 @@ int main(void) {
     reset_sent();
     fake_down[VK_LCONTROL] = true;
     fake_down[VK_LSHIFT] = true;
-    assert(press('K', WM_KEYDOWN, 0) && post_n == 2 && last == 101 && sent_n == 0);
-    assert(hk_handle_msg(SB_HK_MSG_RESET_OVERRIDE) && !sb_win_override_has_pending(&h_override));
+    assert(press('K', WM_KEYDOWN, 0) && post_n == 1);
+    assert(PeekMessageW(&msg, NULL, SB_HK_MSG_FIRE_OVERRIDE, SB_HK_MSG_FIRE_OVERRIDE, PM_REMOVE));
+    assert(hk_handle_msg(&msg) && post_n == 2 && last == 101 && sent_n == 0);
+    assert(hk_handle_msg(&(MSG){ .message = SB_HK_MSG_RESET_OVERRIDE }) && !sb_win_override_has_pending(&h_override));
     assert(!press('K', WM_KEYUP, 0));
     // Recorder active skips overrides.
     g_hk_recorder_on = true;
@@ -464,6 +487,32 @@ int main(void) {
     g_hk_recorder_hwnd = NULL;
     fake_down[VK_LCONTROL] = false;
     fake_down[VK_LSHIFT] = false;
+    // Win or Alt can lift before the thread message runs. Mask exactly once and pass release on.
+    assert(sb_win_override_map_bind(&g_hk_overrides, 102u, 'N', SB_WIN_MOD_ALT));
+    for (int i = 0; i < 2; i++) {
+        WORD modifier = i ? VK_RMENU : VK_RWIN;
+        WORD vk = i ? 'N' : 'V';
+        fake_down[modifier] = true;
+        reset_sent();
+        post_n = 0;
+        assert(press(vk, WM_KEYDOWN, 0) && press(vk, WM_KEYUP, 0) && sent_n == 0);
+        expect_mask = true;
+        assert(!press(modifier, WM_SYSKEYUP, 0) && sent_n == 2 && post_n == 0);
+        fake_down[modifier] = false;
+        assert(PeekMessageW(&msg, NULL, SB_HK_MSG_FIRE_OVERRIDE, SB_HK_MSG_FIRE_OVERRIDE, PM_REMOVE));
+        assert(hk_handle_msg(&msg) && sent_n == 2 && post_n == 1 && last == (i ? 102 : 100));
+        expect_mask = false;
+    }
+    // A full thread queue must not lose an already swallowed action or leave a stale mask.
+    reset_sent();
+    fail_post = true;
+    expect_mask = true;
+    assert(press('N', WM_SYSKEYDOWN, LLKHF_ALTDOWN) && sent_n == 2 && post_n == 2 && last == 102);
+    expect_mask = false;
+    fail_post = false;
+    assert(!h_override.mask_pending && press('N', WM_SYSKEYUP, 0));
+    assert(!PeekMessageW(&msg, NULL, SB_HK_MSG_FIRE_OVERRIDE, SB_HK_MSG_FIRE_OVERRIDE, PM_REMOVE));
+    assert(sb_win_override_map_unbind(&g_hk_overrides, 102u));
     // Unbind of the last slot removes it cleanly without installing a hook.
     assert(sb_win_override_map_unbind(&g_hk_overrides, 101u));
     assert(blood_win_set_override_hotkey(1u, 100u, 0u, 0u) == 1u);

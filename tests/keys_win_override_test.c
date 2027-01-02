@@ -82,8 +82,11 @@ static void test_map_add_replace_remove_full_clear(void) {
     SbWinOverrideMap map = { 0 };
 
     // Bind summon (id 1) and custom (id 100), reject duplicate chord on another id.
+    assert(!sb_win_override_map_has_vk(&map, 'V'));
     assert(sb_win_override_map_bind(&map, 1u, ' ', win));
     assert(sb_win_override_map_bind(&map, 100u, 'V', win));
+    assert(sb_win_override_map_has_vk(&map, 'V'));
+    assert(!sb_win_override_map_has_vk(&map, 'X'));
     assert(map.count == 2u);
     assert(sb_win_override_map_find(&map, ' ', win) == 1u);
     assert(sb_win_override_map_find(&map, 'V', win) == 100u);
@@ -93,6 +96,8 @@ static void test_map_add_replace_remove_full_clear(void) {
     // Replace existing id in place (no count growth, old chord freed).
     assert(sb_win_override_map_bind(&map, 100u, 'N', win));
     assert(map.count == 2u);
+    assert(!sb_win_override_map_has_vk(&map, 'V'));
+    assert(sb_win_override_map_has_vk(&map, 'N'));
     assert(sb_win_override_map_find(&map, 'V', win) == 0u);
     assert(sb_win_override_map_find(&map, 'N', win) == 100u);
     assert(sb_win_override_map_bind(&map, 100u, 'N', win));
@@ -102,6 +107,8 @@ static void test_map_add_replace_remove_full_clear(void) {
     assert(!sb_win_override_map_unbind(&map, 999u));
     assert(sb_win_override_map_unbind(&map, 1u));
     assert(map.count == 1u);
+    assert(!sb_win_override_map_has_vk(&map, ' '));
+    assert(sb_win_override_map_has_vk(&map, 'N'));
     assert(sb_win_override_map_find(&map, ' ', win) == 0u);
     assert(sb_win_override_map_find(&map, 'N', win) == 100u);
 
@@ -127,6 +134,17 @@ static void test_map_add_replace_remove_full_clear(void) {
     sb_win_override_map_clear(&map);
     assert(map.count == 0u);
     assert(!sb_win_keys_hook_wanted(false, false, false, 0u, false, map.count != 0u));
+}
+
+static void test_mask_drain_and_reset(void) {
+    SbWinOverrideState st = { 0 };
+    assert(!sb_win_override_take_mask(&st));
+    st.mask_pending = true;
+    assert(sb_win_override_take_mask(&st));
+    assert(!sb_win_override_take_mask(&st));
+    st.mask_pending = true;
+    sb_win_override_reset(&st);
+    assert(!sb_win_override_take_mask(&st));
 }
 
 static void test_step_match_repeat_keyup_and_mask(void) {
@@ -308,6 +326,7 @@ int main(void) {
     test_hook_wanted_and_flag();
     test_hard_blocked_chords();
     test_map_add_replace_remove_full_clear();
+    test_mask_drain_and_reset();
     test_step_match_repeat_keyup_and_mask();
     test_step_guards();
     test_hyperkey_overrides();

@@ -1,6 +1,6 @@
-// Windows shortcut hooks: Hyperkey, Alt+Tab switcher, Copilot key, double-tap summon, and recorder.
+// Windows shortcut hooks: Hyperkey, Alt+Tab, Copilot, double-tap, recorder and hotkey overrides.
 //
-// One WH_KEYBOARD_LL hook serves all five features and exists only while at least one is on:
+// One WH_KEYBOARD_LL hook serves these features and exists only while at least one is on:
 // - Hyperkey turns Caps Lock (or Left/Right Ctrl, Alt, or Shift) into Ctrl+Alt+Win (optionally +Shift).
 //   Its own key is swallowed; pressing it injects the missing modifiers so the chord
 //   reaches the focused app, and releasing the Hyper key lifts them again. A quick tap can send
@@ -23,6 +23,7 @@
 #include <windows.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,6 +63,7 @@ extern uint64_t blood_win_post_recorder_key(uint64_t host, uint32_t vk, uint32_t
 #define SB_HK_MSG_RESET_RECORDER (WM_APP + 26)
 #define SB_HK_MSG_DEACTIVATE_RECORDER (WM_APP + 27)
 #define SB_HK_MSG_RESET_OVERRIDE (WM_APP + 28)
+#define SB_HK_MSG_FIRE_OVERRIDE (WM_APP + 29)
 #define SB_HK_HOTKEY_TOGGLE 1
 
 #define SB_HK_MOD_CTRL 1u
@@ -166,8 +168,13 @@ static void hk_send(WORD vk, bool up) {
 }
 
 static void hk_send_mask(void) {
-    hk_send(SB_HK_MASK_VK, false);
-    hk_send(SB_HK_MASK_VK, true);
+    INPUT pair[2] = { 0 };
+    pair[0].type = INPUT_KEYBOARD;
+    pair[0].ki.wVk = SB_HK_MASK_VK;
+    pair[0].ki.dwExtraInfo = SB_HK_INJECT_TAG;
+    pair[1] = pair[0];
+    pair[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    (void)SendInput(2u, pair, sizeof(INPUT));
 }
 
 static WORD hk_mod_vk(uint32_t bit) {
@@ -308,7 +315,9 @@ static void hk_post(uint64_t host, int64_t menu) {
     if (host != 0u) (void)blood_ui_post_event(host, SWITCHBLADE_EV_MENU, 0u, menu, 0);
 }
 
-static bool hk_step_override(const HkConfig *c, const KBDLLHOOKSTRUCT *k, bool down);
+static bool hk_refresh(void);
+#include "keys_win_override.h"
+
 static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
     if (code < 0) return CallNextHookEx(g_hk_hook, code, wp, lp);
     if (wp != WM_KEYDOWN && wp != WM_KEYUP && wp != WM_SYSKEYDOWN && wp != WM_SYSKEYUP) {
@@ -322,6 +331,7 @@ static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
 
     bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
     HkConfig c = hk_config();
+    if (!down && h_override.mask_pending) hk_override_before_release(&c, k->vkCode);
 
     bool rec_focused = c.recorder && c.recorder_hwnd != NULL
         && GetForegroundWindow() == c.recorder_hwnd;
@@ -458,7 +468,9 @@ static LRESULT CALLBACK hk_proc(int code, WPARAM wp, LPARAM lp) {
     return CallNextHookEx(g_hk_hook, code, wp, lp);
 }
 
-static bool hk_handle_msg(UINT msg) {
+static bool hk_handle_msg(const MSG *m) {
+    UINT msg = m->message;
+    if (msg == SB_HK_MSG_FIRE_OVERRIDE) { hk_fire_override(m); return true; }
     if (msg == SB_HK_MSG_RESET_HYPER) {
         hk_reset_hyper();
         return true;
@@ -511,17 +523,19 @@ static void CALLBACK hk_win_event_proc(HWINEVENTHOOK hook, DWORD event, HWND hwn
 
 static DWORD WINAPI hk_thread_proc(LPVOID param) {
     (void)param;
+    hk_prepare_thread();
     MSG msg;
     // Force this thread's input queue before the UI thread may PostThreadMessage WM_QUIT.
     (void)PeekMessageW(&msg, NULL, 0u, 0u, PM_NOREMOVE);
     g_hk_hook = SetWindowsHookExW(WH_KEYBOARD_LL, hk_proc, GetModuleHandleW(NULL), 0u);
     if (g_hk_hook) hk_sync_mouse_hook();
     (void)SetEvent(g_hk_ready);
+    if (h_hk_debug) OutputDebugStringA(g_hk_hook ? "switchblade: keyboard hook installed\n" : "switchblade: keyboard hook failed\n");
     if (!g_hk_hook) return 0u;
     HWINEVENTHOOK ev_hook = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH,
                                             NULL, hk_win_event_proc, 0u, 0u, WINEVENT_OUTOFCONTEXT);
     while (GetMessageW(&msg, NULL, 0u, 0u) > 0) {
-        if (hk_handle_msg(msg.message)) continue;
+        if (hk_handle_msg(&msg)) continue;
         (void)TranslateMessage(&msg);
         (void)DispatchMessageW(&msg);
     }
@@ -536,6 +550,7 @@ static DWORD WINAPI hk_thread_proc(LPVOID param) {
     hk_reset_double_tap();
     sb_win_recorder_reset(&h_recorder);
     sb_win_override_reset(&h_override);
+    if (h_hk_debug) OutputDebugStringA("switchblade: keyboard hook stopped\n");
     return 0u;
 }
 
@@ -778,5 +793,3 @@ uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled) {
     }
     return 1u;
 }
-
-#include "keys_win_override.h"
