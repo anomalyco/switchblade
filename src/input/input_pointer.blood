@@ -413,6 +413,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             ViewMode.Root => {
                 if hit_test_scope_pill(vs, px, py) {
                     st.panel.labs_root_expanded = false
+                    if root_has_staged_bang(st) { app_discard_query_preedit(mut st, host) }
                     app_set_query_plain(mut st, "")
                     let _ = app_pop_root_pill(mut st, mut vs, host)
                 } else if screenshots_is_active(st) && hit_test_screenshots_view_toggle(px, py) is .Some(want_grid) {

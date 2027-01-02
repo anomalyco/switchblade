@@ -123,29 +123,40 @@ priv fn bang_action_still_valid(st: LauncherState, row: DisplayRow) -> bool {
     i < st.catalog.quicklinks.len() && bang_web_host(st.catalog.quicklinks[i], st.overrides).len() > 0
 }
 
-/// Clear a staged bang chip (and its bare search terms, so they never trigger Root prefetches)
-/// once its Quicklink is hidden, deleted, edited, or reordered.
-priv fn app_prune_stale_staged_bang(mut st: LauncherState) -> bool {
+/// Discard active native IME preedit, clear bare bang search terms, and drop the staged bang chip
+/// so neither uncommitted text nor bare terms leak into Root or Files.
+priv fn app_clear_staged_bang(mut st: LauncherState, host: HostHandle) needs { Panel } {
+    if !root_has_staged_bang(st) { return () }
+    if st.mode is ViewMode.Root {
+        app_discard_query_preedit(mut st, host)
+        app_set_query_plain(mut st, "")
+    }
+    app_clear_staged_root_args(mut st)
+}
+
+/// Clear a staged bang chip (and its bare search terms and active IME preedit, so they never
+/// trigger Root prefetches) once its Quicklink is hidden, deleted, edited, or reordered.
+priv fn app_prune_stale_staged_bang(mut st: LauncherState, host: HostHandle) -> bool needs { Panel } {
     let stale = match st.input.active_arg {
         .Some(StagedRootArg.Bang { ql, .. }) => !bang_staged_still_valid(st.catalog.quicklinks, st.overrides, ql)
         _ => false
     }
     if !stale { return false }
-    app_clear_staged_root_args(mut st)
-    if st.mode is ViewMode.Root { app_set_query_plain(mut st, "") }
+    app_clear_staged_bang(mut st, host)
     true
 }
 
 /// Rebuild Root rows for a staged bang web search without running any Root prefetches.
-/// Returns false (after clearing a stale or non-Root-scope chip) to fall through to normal Root.
-priv fn app_rebuild_staged_bang(mut st: LauncherState) -> bool {
-    if app_prune_stale_staged_bang(mut st) { return false }
+/// Returns false (after clearing a stale or non-Root-scope chip, its query, and active IME preedit)
+/// to fall through to normal Root.
+priv fn app_rebuild_staged_bang(mut st: LauncherState, host: HostHandle) -> bool needs { Panel } {
+    if app_prune_stale_staged_bang(mut st, host) { return false }
     let ql = match st.input.active_arg {
         .Some(StagedRootArg.Bang { ql, .. }) => ql.clone()
         _ => return false
     }
     if !(st.scope is SearchScope.Root) {
-        app_clear_staged_root_args(mut st)
+        app_clear_staged_bang(mut st, host)
         return false
     }
     app_plugin_inline_clear(mut st)
@@ -161,6 +172,7 @@ priv fn app_backspace_staged_bang(mut st: LauncherState, mut vs: LauncherViewSta
         _ => return false
     }
     let n = restored.len()
+    app_discard_query_preedit(mut st, host)
     app_clear_staged_root_args(mut st)
     app_commit_query_edit(mut st, mut vs, host, (restored, n, n))
     true
