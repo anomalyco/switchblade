@@ -46,7 +46,7 @@ priv fn settings_page_list(page: SettingsPage) -> Option<(ListViewport, f32)> {
         SettingsPage.Currency { query, scroll, extra, .. } => .Some((currency_page_viewport(currency_matches(query, extra).len()), scroll))
         SettingsPage.InputSource { items, scroll, .. } => .Some((input_source_page_viewport(items.len()), scroll))
         SettingsPage.Group { group, scroll, platform, .. } => .Some((settings_group_viewport(settings_group_rows(group, platform).len()), scroll))
-        SettingsPage.None | SettingsPage.OpenCodeUrl { .. } | SettingsPage.OpenCodePassword { .. } | SettingsPage.Hyperkey { .. } => .None
+        SettingsPage.None | SettingsPage.ScreenshotFolder { .. } | SettingsPage.OpenCodeUrl { .. } | SettingsPage.OpenCodePassword { .. } | SettingsPage.Hyperkey { .. } => .None
     }
 }
 

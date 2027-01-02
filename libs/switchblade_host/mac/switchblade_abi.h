@@ -188,6 +188,13 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 // Floating timer pill button clicks (macOS): b carries the displayed u32 timer_id.
 #define SWITCHBLADE_MENU_FLOATING_TIMER_TOGGLE  418
 #define SWITCHBLADE_MENU_FLOATING_TIMER_DISMISS 419
+// One-shot Core Location fix finished (macOS); b carries seq & 0x7fffffff, read via switchblade_mac_location_read.
+#define SWITCHBLADE_MENU_LOCATION_READY 420
+// Non-prompting authorization status codes returned by switchblade_mac_location_auth_status.
+#define SWITCHBLADE_LOC_AUTH_UNAVAILABLE    0
+#define SWITCHBLADE_LOC_AUTH_NOT_DETERMINED 1
+#define SWITCHBLADE_LOC_AUTH_DENIED         2
+#define SWITCHBLADE_LOC_AUTH_AUTHORIZED     3
 // Floating timer pill state codes for switchblade_mac_set_floating_timer.
 #define SWITCHBLADE_FLOAT_TIMER_HIDDEN  0
 #define SWITCHBLADE_FLOAT_TIMER_RUNNING 1
@@ -379,6 +386,12 @@ uint64_t switchblade_mac_dict_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_translate_available(void);
 uint64_t switchblade_mac_translate_request(uint64_t host, uint64_t seq, const uint8_t *src, uint64_t src_len, const uint8_t *dst, uint64_t dst_len, const uint8_t *text, uint64_t text_len);
 uint64_t switchblade_mac_translate_read(uint64_t host, uint8_t *buf, uint64_t cap);
+
+// One-shot approximate location for Weather (macOS Core Location; 0/no-op elsewhere).
+uint64_t switchblade_mac_location_auth_status(uint64_t host);
+uint64_t switchblade_mac_location_request(uint64_t host, uint64_t allow_prompt);
+uint64_t switchblade_mac_location_read(uint64_t host, uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_location_cancel(uint64_t host);
 
 // Notifications.
 uint64_t switchblade_mac_notify_ask(uint64_t host);

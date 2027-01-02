@@ -1,0 +1,60 @@
+/// Swappable one-shot device location service and its live `DesktopHost` implementation.
+/// Used only by macOS automatic Weather (Core Location); demo/headless runs and tests
+/// stay deterministic without touching `CLLocationManager`.
+namespace switchblade
+
+/// Non-prompting Core Location authorization state.
+@derive(Copy, Eq)
+pub enum LocationAuth {
+    Unavailable,
+    NotDetermined,
+    Denied,
+    Authorized,
+}
+
+/// Map a raw `SWITCHBLADE_LOC_AUTH_*` code into `LocationAuth`.
+pub fn LocationAuth.from_code(code: u64) -> LocationAuth {
+    if code == switchblade_host.LOC_AUTH_NOT_DETERMINED { LocationAuth.NotDetermined }
+    else if code == switchblade_host.LOC_AUTH_DENIED { LocationAuth.Denied }
+    else if code == switchblade_host.LOC_AUTH_AUTHORIZED { LocationAuth.Authorized }
+    else { LocationAuth.Unavailable }
+}
+
+/// One-shot approximate location lookup (macOS Core Location; no-op elsewhere).
+pub service Location {
+    fn auth_status(host: HostHandle) -> LocationAuth
+    fn request(host: HostHandle, allow_prompt: bool) -> u64
+    fn read(host: HostHandle) -> str
+    fn cancel(host: HostHandle)
+}
+
+/// `Location` backed by the native `DesktopHost` Core Location bridge.
+pub layer Location.Live: Location needs { switchblade_host.DesktopHost } {
+    fn auth_status(host: HostHandle) -> LocationAuth {
+        if host.raw == 0 { return LocationAuth.Unavailable }
+        LocationAuth.from_code(switchblade_host.DesktopHost.location_auth_status(host.raw))
+    }
+
+    fn request(host: HostHandle, allow_prompt: bool) -> u64 {
+        if host.raw == 0 { return 0 }
+        switchblade_host.DesktopHost.location_request(host.raw, if allow_prompt { 1 } else { 0 })
+    }
+
+    fn read(host: HostHandle) -> str {
+        if host.raw == 0 { return "" }
+        HostReadOp.LocationRead.read(host.raw)
+    }
+
+    fn cancel(host: HostHandle) {
+        if host.raw == 0 { return () }
+        let _ = switchblade_host.DesktopHost.location_cancel(host.raw)
+    }
+}
+
+/// Demo/headless `Location` layer that never invokes `CLLocationManager` or prompts.
+pub layer Location.Demo: Location {
+    fn auth_status(host: HostHandle) -> LocationAuth { let _ = host; LocationAuth.Unavailable }
+    fn request(host: HostHandle, allow_prompt: bool) -> u64 { let _ = host; let _ = allow_prompt; 0 }
+    fn read(host: HostHandle) -> str { let _ = host; "" }
+    fn cancel(host: HostHandle) { let _ = host }
+}

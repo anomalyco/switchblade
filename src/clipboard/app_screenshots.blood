@@ -61,6 +61,7 @@ priv fn screenshots_wait_ms(st: LauncherState, base_ms: u64, now_ns: u64) -> u64
     } else {
         base_ms
     }
+    if st.screenshots.folder_scan_due && !st.screenshots.folder_scanning { return 1 }
     if st.screenshots.in_flight { std.num.min(w, SCREENSHOTS_POLL_WAIT_MS) } else { w }
 }
 
@@ -91,10 +92,11 @@ priv fn app_screenshots_dispatch(mut st: LauncherState, host: HostHandle, query:
 
 /// Cancel any pending Spotlight query and drop ephemeral screenshot results from memory.
 priv fn app_leave_screenshots(mut st: LauncherState, host: HostHandle) needs { Lookup } {
-    let had_active = st.platform.is_macos() && (st.screenshots.in_flight || st.screenshots.active)
-    let keep_seq = st.screenshots.req_seq
-    st.screenshots = ScreenshotsState { req_seq: keep_seq }
-    if had_active { let _ = host_screenshots_search(host, 0, "") }
+    let had_spotlight = st.platform.is_macos() && st.screenshots.custom_folder.len() == 0 && (st.screenshots.in_flight || st.screenshots.active)
+    let keep_seq = st.screenshots.req_seq + 1
+    let keep_scanning = st.screenshots.folder_scanning
+    st.screenshots = ScreenshotsState { req_seq: keep_seq, folder_scanning: keep_scanning }
+    if had_spotlight { let _ = host_screenshots_search(host, 0, "") }
 }
 
 /// Enter the Search Screenshots scope from an explicit user command.
@@ -112,9 +114,14 @@ priv fn app_enter_screenshots(mut st: LauncherState, mut vs: LauncherViewState, 
     app_set_query_plain(mut st, "")
     st.input.query_sel_all = false
     let keep_seq = st.screenshots.req_seq
-    st.screenshots = ScreenshotsState { active: true, req_seq: keep_seq }
+    let keep_scanning = st.screenshots.folder_scanning
+    st.screenshots = ScreenshotsState { active: true, req_seq: keep_seq, folder_scanning: keep_scanning }
     if st.is_live() {
-        app_screenshots_dispatch(mut st, host, "")
+        if st.overrides.screenshots_folder.len() > 0 {
+            app_screenshots_request_folder_scan(mut st)
+        } else {
+            app_screenshots_dispatch(mut st, host, "")
+        }
     } else {
         st.screenshots.loaded_recent = true
         st.screenshots.recent = screenshots_demo_items(now_epoch_s())
@@ -122,7 +129,7 @@ priv fn app_enter_screenshots(mut st: LauncherState, mut vs: LauncherViewState, 
     app_refresh_results(mut st, mut vs, host)
 }
 
-/// Explicitly re-query Spotlight for recent screenshots (⌘R).
+/// Explicitly re-query Spotlight (or rescan the custom screenshot folder) for recent screenshots (⌘R).
 priv fn app_refresh_screenshots(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !st.is_live() {
         st.screenshots.recent = screenshots_demo_items(now_epoch_s())
@@ -130,6 +137,12 @@ priv fn app_refresh_screenshots(mut st: LauncherState, mut vs: LauncherViewState
         st.screenshots.remote_query = ""
         app_refresh_results(mut st, mut vs, host)
         app_set_toast(mut st, "Refreshed screenshots", now_ns)
+        return ()
+    }
+    if st.overrides.screenshots_folder.len() > 0 {
+        st.screenshots.loaded_recent = false
+        app_screenshots_request_folder_scan(mut st)
+        st.dirty = true
         return ()
     }
     let q_trim = std.text.trim(st.query).clone()
@@ -189,7 +202,7 @@ priv fn app_trash_screenshot(mut st: LauncherState, host: HostHandle, row_idx: u
 /// Rebuild `st.rows` immediately in memory on typing and schedule debounced Spotlight text search.
 priv fn app_rebuild_screenshot_rows(mut st: LauncherState, host: HostHandle, now_s: i64, now_ns: u64) needs { Lookup } {
     let q_trim = std.text.trim(st.query)
-    if st.is_live() && st.platform.is_macos() {
+    if st.is_live() && st.platform.is_macos() && st.screenshots.custom_folder.len() == 0 {
         if q_trim.len() >= SCREENSHOTS_MIN_REMOTE_LEN {
             let q_low = std.text.lower(q_trim)
             if q_low == std.text.lower(st.screenshots.remote_query) {
@@ -222,6 +235,8 @@ priv fn app_screenshots_tick(mut st: LauncherState, host: HostHandle, now_s: i64
         if st.screenshots.in_flight || st.screenshots.due_ns > 0 { app_leave_screenshots(mut st, host) }
         return ()
     }
+    // Custom screenshot folders scan directly via `app_run_screenshot_folder_scan`, never Spotlight.
+    if st.screenshots.custom_folder.len() > 0 { return () }
     // Keep the file under a visible action menu fixed until the user chooses or cancels.
     if st.overlay.actions.open { return () }
     let changed = false

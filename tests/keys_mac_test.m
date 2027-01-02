@@ -263,6 +263,131 @@ static void test_input_source_key_routing(void) {
     assert(!ui_should_forward_key_to_appkit(kVK_ANSI_A, 0u, false));
 }
 
+static NSDictionary *make_symbolic_entry(id enabled, id type, id params) {
+    NSMutableDictionary *val = [NSMutableDictionary dictionary];
+    if (type) val[@"type"] = type;
+    if (params) val[@"parameters"] = params;
+    NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+    if (enabled) entry[@"enabled"] = enabled;
+    entry[@"value"] = val;
+    return entry;
+}
+
+// #2391: configured AppleSymbolicHotKeys 60/61 (including F-keys such as F16)
+// are parsed safely and forwarded to AppKit unless shortcut recording is active.
+static void test_symbolic_input_source_hotkeys(void) {
+    // F16 (keyCode 106) bound to 61 with NSEventModifierFlagFunction (0x800000),
+    // and F13 (keyCode 105) bound to 60 without the Function bit.
+    NSDictionary *fkeys = @{
+        @"60": make_symbolic_entry(@YES, @"standard", @[ @65535, @(kVK_F13), @0 ]),
+        @"61": make_symbolic_entry(@1, @"standard", @[ @65535, @(kVK_F16), @(0x800000) ]),
+    };
+    UiInputSourceHotkeys parsed = ui_parse_input_source_symbolic_hotkeys(fkeys);
+    assert(parsed.entries[0].enabled && parsed.entries[0].key_code == kVK_F13 && parsed.entries[0].mods == 0u);
+    assert(parsed.entries[1].enabled && parsed.entries[1].key_code == 106u && parsed.entries[1].mods == 0u);
+
+    // Matches F16 NSEvent both with and without NSEventModifierFlagFunction.
+    NSEvent *f16_fn = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:NSEventModifierFlagFunction timestamp:0 windowNumber:0 context:nil
+        characters:@"\uF713" charactersIgnoringModifiers:@"\uF713" isARepeat:NO keyCode:kVK_F16];
+    NSEvent *f16_plain = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil
+        characters:@"\uF713" charactersIgnoringModifiers:@"\uF713" isARepeat:NO keyCode:kVK_F16];
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(f16_fn.keyCode, translate_mods(f16_fn.modifierFlags), false, &parsed));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(f16_plain.keyCode, translate_mods(f16_plain.modifierFlags), false, &parsed));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_F13, 0u, false, &parsed));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_F16, UI_MOD_REPEAT, false, &parsed));
+
+    // Shortcut recorder still captures F16/F13 instead of forwarding them.
+    assert(!ui_should_forward_key_to_appkit_with_hotkeys(kVK_F16, 0u, true, &parsed));
+    assert(!ui_should_forward_key_to_appkit_with_hotkeys(kVK_F13, 0u, true, &parsed));
+
+    // Unbound F-keys and modified F16 stay in the panel's event queue.
+    assert(!ui_should_forward_key_to_appkit_with_hotkeys(kVK_F15, 0u, false, &parsed));
+    assert(!ui_should_forward_key_to_appkit_with_hotkeys(kVK_F16, UI_MOD_SHIFT, false, &parsed));
+    assert(!ui_should_forward_key_to_appkit_with_hotkeys(kVK_F16, UI_MOD_CMD, false, &parsed));
+    assert(!ui_should_forward_key_to_appkit_with_hotkeys(kVK_F16, 0u, false, NULL));
+    assert(!ui_matches_input_source_hotkey(NULL, kVK_F16, 0u));
+
+    // F16 stored without 0x800000 still matches an NSEvent carrying 0x800000.
+    NSDictionary *f16_no_fn = @{
+        @"61": make_symbolic_entry(@YES, @"standard", @[ @65535, @(kVK_F16), @0 ]),
+    };
+    UiInputSourceHotkeys parsed_no_fn = ui_parse_input_source_symbolic_hotkeys(f16_no_fn);
+    assert(ui_matches_input_source_hotkey(&parsed_no_fn, f16_fn.keyCode, translate_mods(f16_fn.modifierFlags)));
+
+    // Custom chords with Shift/Ctrl/Opt/Cmd (plus extraneous Function/CapsLock bits).
+    NSDictionary *chords = @{
+        @(60): make_symbolic_entry(@YES, @"standard", @[ @107, @(kVK_ANSI_K), @(0x40000 | 0x20000 | 0x10000) ]),
+        @"61": make_symbolic_entry(@YES, @"standard", @[ @32, @(kVK_Space), @(0x100000 | 0x80000 | 0x800000) ]),
+    };
+    UiInputSourceHotkeys pc = ui_parse_input_source_symbolic_hotkeys(chords);
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_ANSI_K, UI_MOD_CTRL | UI_MOD_SHIFT, false, &pc));
+    assert(!ui_should_forward_key_to_appkit_with_hotkeys(kVK_ANSI_K, UI_MOD_CTRL, false, &pc));
+    assert(!ui_should_forward_key_to_appkit_with_hotkeys(kVK_ANSI_K, UI_MOD_CTRL | UI_MOD_SHIFT, true, &pc));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_Space, UI_MOD_CMD | UI_MOD_OPT, false, &pc));
+    assert(!ui_should_forward_key_to_appkit_with_hotkeys(kVK_Space, UI_MOD_CMD, false, &pc));
+
+    // Existing dedicated keys and default Ctrl+Space / Ctrl+Opt+Space remain preserved.
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_CapsLock, 0u, false, &pc));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_CapsLock, 0u, true, &pc));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_Function, 0u, false, &pc));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(UI_MAC_KEY_GLOBE, 0u, false, &pc));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_JIS_Eisu, 0u, false, &pc));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_JIS_Kana, 0u, false, &pc));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_Space, UI_MOD_CTRL, false, &pc));
+    assert(ui_should_forward_key_to_appkit_with_hotkeys(kVK_Space, UI_MOD_CTRL | UI_MOD_OPT, false, &pc));
+    assert(!ui_should_forward_key_to_appkit_with_hotkeys(kVK_Space, UI_MOD_CTRL, true, &pc));
+
+    // Disabled, missing, unset keyCode (65535), non-standard type, and malformed entries.
+    assert(!ui_parse_input_source_symbolic_hotkeys(nil).entries[0].enabled);
+    assert(!ui_parse_input_source_symbolic_hotkeys(@"not-a-dict").entries[1].enabled);
+    assert(!ui_parse_input_source_symbolic_hotkeys(@{}).entries[0].enabled);
+    assert(!ui_parse_input_source_symbolic_hotkeys(@{}).entries[1].enabled);
+
+    NSArray *bad_entries = @[
+        @"not-a-dict",
+        @{},
+        make_symbolic_entry(@NO, @"standard", @[ @65535, @(kVK_F16), @0 ]),
+        make_symbolic_entry(@0, @"standard", @[ @65535, @(kVK_F16), @0 ]),
+        make_symbolic_entry(nil, @"standard", @[ @65535, @(kVK_F16), @0 ]),
+        make_symbolic_entry(@"yes", @"standard", @[ @65535, @(kVK_F16), @0 ]),
+        make_symbolic_entry(@YES, @"modifier", @[ @65535, @(kVK_F16), @0 ]),
+        make_symbolic_entry(@YES, nil, @[ @65535, @(kVK_F16), @0 ]),
+        make_symbolic_entry(@YES, @123, @[ @65535, @(kVK_F16), @0 ]),
+        make_symbolic_entry(@YES, @"standard", nil),
+        make_symbolic_entry(@YES, @"standard", @"bad"),
+        make_symbolic_entry(@YES, @"standard", @[ @65535, @(kVK_F16) ]),
+        make_symbolic_entry(@YES, @"standard", @[ @65535, @65535, @0 ]),
+        make_symbolic_entry(@YES, @"standard", @[ @65535, @70000, @0 ]),
+        make_symbolic_entry(@YES, @"standard", @[ @65535, @(-1), @0 ]),
+        make_symbolic_entry(@YES, @"standard", @[ @65535, @(kVK_F16), @(-1) ]),
+        make_symbolic_entry(@YES, @"standard", @[ @65535, @"106", @0 ]),
+        make_symbolic_entry(@YES, @"standard", @[ @65535, @(kVK_F16), @"0" ]),
+        make_symbolic_entry(@YES, @"standard", @[ @65535, @YES, @0 ]),
+        make_symbolic_entry(@YES, @"standard", @[ @65535, @(kVK_F16), @NO ]),
+        make_symbolic_entry(@YES, @"standard", @[ @65535, @(106.5), @0 ]),
+        @{ @"enabled": @YES, @"value": @"bad" },
+    ];
+    for (id bad in bad_entries) {
+        UiInputSourceHotkeys res = ui_parse_input_source_symbolic_hotkeys(@{ @"60": bad, @"61": bad });
+        assert(!res.entries[0].enabled);
+        assert(!res.entries[1].enabled);
+    }
+
+    // Unrelated symbolic hotkey IDs (e.g. Spotlight 64) are ignored.
+    UiInputSourceHotkeys other = ui_parse_input_source_symbolic_hotkeys(@{
+        @"64": make_symbolic_entry(@YES, @"standard", @[ @65535, @(kVK_F16), @0 ]),
+    });
+    assert(!ui_matches_input_source_hotkey(&other, kVK_F16, 0u));
+
+    // keyCode 0 (kVK_ANSI_A) is valid when explicitly configured with modifiers.
+    UiInputSourceHotkeys kc0 = ui_parse_input_source_symbolic_hotkeys(@{
+        @"60": make_symbolic_entry(@YES, @"standard", @[ @97, @(kVK_ANSI_A), @(0x40000 | 0x80000) ]),
+    });
+    assert(ui_matches_input_source_hotkey(&kc0, kVK_ANSI_A, UI_MOD_CTRL | UI_MOD_OPT));
+}
+
 static void test_nsevent_cmd_modifier_query(void) {
     NSEvent *ev = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:(NSEventModifierFlagCommand | NSEventModifierFlagShift) timestamp:0
@@ -303,6 +428,7 @@ int main(void) {
         test_ansi_fallback_and_current();
         test_number_row_digits_across_layouts(kbd_type);
         test_input_source_key_routing();
+        test_symbolic_input_source_hotkeys();
         test_nsevent_cmd_modifier_query();
         test_key_event_repeat_mods();
         printf("keys_mac_test=ok\n");

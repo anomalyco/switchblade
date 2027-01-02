@@ -74,6 +74,7 @@ pub enum HostReadOp {
     DictLookup
     DictRead
     TranslateRead
+    LocationRead
     WeatherLocale
     ScheduleRead
     ContactsRead
@@ -108,7 +109,7 @@ pub enum HostReadOp {
 pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
     match op {
         HostReadOp.ClipboardSource | HostReadOp.EmojiSemanticQuery | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger | HostReadOp.HotkeyTrigger { .. } => 260
-        HostReadOp.AppIconPath | HostReadOp.ClipboardPollImage | HostReadOp.ReadClipboardImage | HostReadOp.CameraSnap => 1024
+        HostReadOp.AppIconPath | HostReadOp.ClipboardPollImage | HostReadOp.ReadClipboardImage | HostReadOp.CameraSnap | HostReadOp.LocationRead => 1024
         HostReadOp.CameraDevices => 2048
         HostReadOp.CameraScanRead | HostReadOp.MediaRead | HostReadOp.UpdateEnv | HostReadOp.ScreenCaptureRead => 4096
         HostReadOp.ReadActiveBrowserTab | HostReadOp.WindowMetricsRead { .. } => WINDOW_METRICS_BUF_CAP
@@ -140,7 +141,7 @@ priv fn HostReadOp.is_single_line(op: HostReadOp) -> bool {
     match op {
         HostReadOp.AppIconPath | HostReadOp.ClipboardPollImage | HostReadOp.ReadClipboardImage | HostReadOp.ClipboardSource
         | HostReadOp.ReadActiveBrowserTab | HostReadOp.CameraScanRead | HostReadOp.EmojiSemanticQuery | HostReadOp.CameraSnap
-        | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger | HostReadOp.HotkeyTrigger { .. } | HostReadOp.MenuItemsRequest { .. } => true
+        | HostReadOp.LocationRead | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger | HostReadOp.HotkeyTrigger { .. } | HostReadOp.MenuItemsRequest { .. } => true
         HostReadOp.ScanApps | HostReadOp.WatchDrainApps | HostReadOp.WatchDrainFiles | HostReadOp.RunningApps | HostReadOp.AppsForFile
         | HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste | HostReadOp.DropRead | HostReadOp.AxReadContext
         | HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.TranslateRead
@@ -199,6 +200,7 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
         HostReadOp.DictLookup => { let ab = std.bytes.of_str(a); switchblade_host.DesktopHost.dict_lookup(ab.view_of(), mut buf) }
         HostReadOp.DictRead => switchblade_host.DesktopHost.dict_read(host, mut buf)
         HostReadOp.TranslateRead => switchblade_host.DesktopHost.translate_read(host, mut buf)
+        HostReadOp.LocationRead => switchblade_host.DesktopHost.location_read(host, mut buf)
         HostReadOp.WeatherLocale => switchblade_host.DesktopHost.weather_locale(mut buf)
         HostReadOp.ScheduleRead => switchblade_host.DesktopHost.schedule_read(host, mut buf)
         HostReadOp.ContactsRead => switchblade_host.DesktopHost.contacts_read(host, mut buf)

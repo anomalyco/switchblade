@@ -83,6 +83,10 @@ void     switchblade_contacts_shutdown(void);
 bool     gui2_contacts_perm_prompt_active(void);
 bool     gui2_contacts_perm_take_refocus(void);
 uint64_t gui2_contacts_perm_bits(void);
+
+// One-shot Core Location (location_mac.m).
+void     switchblade_location_shutdown(void);
+bool     gui2_location_perm_prompt_active(void);
 uint64_t gui2_contacts_manage_access(uint64_t host);
 
 // System Settings preference pane opener (desktop_chrome_mac.m).
@@ -127,7 +131,8 @@ static inline uint32_t desktop_perm_prompt_mask(void) {
            (gui2_contacts_perm_prompt_active()     ? (1u << 3) : 0u) |
            (gui2_bluetooth_perm_prompt_active()    ? (1u << 4) : 0u) |
            (gui2_tabs_perm_prompt_active()         ? (1u << 5) : 0u) |
-           (gui2_media_perm_prompt_active()        ? (1u << 6) : 0u);
+           (gui2_media_perm_prompt_active()        ? (1u << 6) : 0u) |
+           (gui2_location_perm_prompt_active()     ? (1u << 7) : 0u);
 }
 
 static inline void desktop_perm_prompt_reset_on_show(DesktopPermGuard *g, uint32_t active_mask) {

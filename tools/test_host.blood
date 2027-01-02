@@ -397,6 +397,18 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
         "tests/procs_net_linux_test.c", "libs/gui2/linux/os_linux_apps.c", "libs/gui2/linux/os_linux_procs.c",
         "libs/gui2/linux/os_linux_sysmon.c", "libs/gui2/linux/watch_linux_scan.c", "-lpthread",
     ])?
+    run_suite(cc, mut counts, "screenshot_portal_linux_test", [
+        "tests/screenshot_portal_linux_test.c", "libs/gui2/linux/os_linux.c",
+        "libs/gui2/linux/os_linux_scripts_tools.c", "-ldl", "-lpthread",
+    ])?
+    if env.has_dbus_dev && env.has_dbus_run {
+        run_linux_dbus_suite(cc, mut counts, "screenshot_portal_linux_dbus_test", [
+            "-DSB_TEST_DBUS", "tests/screenshot_portal_linux_test.c",
+            "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_scripts_tools.c",
+        ], fl, ["--dbus"])?
+    } else {
+        skip_suite(mut counts, "screenshot_portal_linux_dbus_test", "requires dbus-1 dev headers and dbus-run-session")
+    }
     run_suite(cc, mut counts, "scripts_trunc_linux_test",
         ["tests/scripts_trunc_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_scripts.c", "-lpthread"])?
     run_suite_parts(cc, mut counts, "selection_linux_test",
@@ -508,6 +520,7 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     run_mac_suite(cc, mut counts, "input_source_mac_test", cc.cflags, ["Cocoa", "Carbon"], ["tests/input_source_mac_test.m"])?
     run_mac_suite(cc, mut counts, "keys_mac_test", cc.cflags, ["Cocoa", "Carbon"], ["tests/keys_mac_test.m"])?
     run_mac_suite(cc, mut counts, "knobs_mac_test", cc.cflags, ["Cocoa", "QuartzCore"], ["tests/knobs_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "location_mac_test", cc.cflags, ["Cocoa", "CoreLocation", "MapKit"], ["tests/location_mac_test.m"])?
     run_mac_suite(cc, mut counts, "menu_items_mac_test", cc.cflags,
         ["Cocoa", "Carbon", "ApplicationServices"], ["-Wl,-dead_strip", "tests/menu_items_mac_test.m"])?
     run_mac_suite(cc, mut counts, "metal_atlas_mac_test", cc.cflags,
@@ -518,6 +531,11 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     run_mac_suite(cc, mut counts, "open_dialog", objc, ["Foundation", "ApplicationServices"], ["tests/open_dialog.m"])?
     run_mac_suite(cc, mut counts, "open_file_with_mac_test", cc.cflags,
         ["Cocoa", "Carbon", "ApplicationServices", "QuartzCore", "CoreGraphics"], ["tests/open_file_with_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "running_app_pid_mac_test", cc.cflags,
+        ["Cocoa", "ApplicationServices"], ["tests/running_app_pid_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "shell_glass_mac_test", cc.cflags,
+        ["Cocoa", "Metal", "QuartzCore", "CoreText", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"],
+        ["-DUI_METAL_TEST", "-Ilibs/ui", "libs/ui/mac/metal_mac.m", "libs/ui/mac/a11y_mac.m", "tests/shell_glass_mac_test.m"])?
     run_mac_suite(cc, mut counts, "shell_mac_test", cc.cflags,
         ["Cocoa", "Metal", "QuartzCore", "CoreText", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"],
         ["-DUI_METAL_TEST", "-Ilibs/ui", "libs/ui/mac/metal_mac.m", "libs/ui/mac/a11y_mac.m", "tests/shell_mac_test.m"])?
@@ -532,6 +550,7 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
         ["Foundation", "Security", "CoreGraphics", "IOKit"], ["tests/update_mac_test.m"])?
     run_mac_suite(cc, mut counts, "window_actions_mac_test", cc.cflags, ["Foundation", "ApplicationServices"], ["tests/window_actions_mac_test.m"])?
     run_mac_suite(cc, mut counts, "window_frame_write_test", cc.cflags, ["ApplicationServices", "CoreGraphics"], ["tests/window_frame_write_test.m"])?
+    run_mac_suite(cc, mut counts, "windows_mac_center_test", cc.cflags, ["ApplicationServices", "CoreGraphics"], ["tests/windows_mac_center_test.m"])?
     println("$MAC_TAG: all ${counts.passed} suites passed")
 }
 

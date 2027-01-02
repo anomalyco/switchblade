@@ -552,7 +552,7 @@ test "OpenCode widget uses singular for one turn and plural otherwise (#1368)" {
 }
 
 test "cached auto-location refreshes in background after restart without IP geolocation (#1556)" {
-    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim, LocationAuthStub(LocationAuth.Authorized) } {
         let host = HostHandle { raw: 1 }
         let night_s = days_from_civil(2026, 12, 14) * DT_DAY_S + 23 * 3600
         let night_rec = "NOW\tAustin, Texas\t480\t460\t0\t0\t60\t50\t180\t1\t$night_s\n"

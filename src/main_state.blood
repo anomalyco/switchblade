@@ -65,6 +65,8 @@ pub struct PanelSessionState {
     pub assigned_custom_triggers: Vec<AssignedHotkeyTrigger> = []
     /// True on a live Hyprland Wayland session, where GlobalShortcuts registers shortcuts without assigning a key (#917).
     pub summon_hyprland: bool = false
+    /// True on a live GNOME Wayland session, where GlobalShortcuts requires a `.desktop` app ID (#2385).
+    pub summon_gnome: bool = false
     pub spotlight_owns_cmd_space: bool = false
     /// Accessibility trust and packed Camera/Calendar TCC bits as Settings last read them.
     pub ax_trusted: bool = false
@@ -186,6 +188,7 @@ pub struct SearchInputState {
     /// When the last scroll event arrived, 0 before any; drives the auto-hide scrollbar.
     pub scroll_last_ns: u64 = 0
     pub active_arg: Option<StagedRootArg> = Option<StagedRootArg>.None
+    pub arg_recall: ArgRecallState = ArgRecallState {}
     pub context_sel: str = ""
     pub dt_memo: DevToolMemo = DevToolMemo {}
     pub clip_filter: ClipFilter = ClipFilter.All
@@ -200,6 +203,8 @@ pub struct CatalogRuntimeState {
     pub missing_hotkey_apps: Vec<str> = []
     pub cat: CatalogIndex = CatalogIndex.new()
     pub usage: UsageStore = UsageStore.new()
+    /// Per-command argument history for extension and script commands (`arg-history.tsv`).
+    pub arg_history: ArgHistory = ArgHistory.new()
     /// Monotonic deadline (ns) for flushing a deferred `usage.tsv` write, or 0 when clean.
     pub usage_save_due_ns: u64 = 0
     pub cmds: Vec<SystemCmd> = []

@@ -111,6 +111,7 @@ priv fn app_encode_frame(mut st: LauncherState, mut vs: LauncherViewState, t_ns:
         active_ql_name: ql_name,
         active_ql_symbol: ql_sym,
         active_arg_placeholder: arg_ph,
+        screenshots_partial: screenshots_is_active(st) && st.screenshots.truncated,
         query_sel_all: st.input.query_sel_all,
         cursor_at_end: st.input.query_cursor == st.query.len(),
         knobs_open: st.panel.knobs_open,
@@ -405,6 +406,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                             vs.storage.hit_row(st.storage.page, px, py, st.scroll_y)
                         } else { app_hit_mode_row(st, px, py) }
                         app_set_hover(mut st, mut vs, hr)
+                        app_windows_hover_move(mut st, vs, px, py, hr)
                     }
                 }
             }
@@ -564,6 +566,10 @@ priv fn app_next_wait_ms(st: LauncherState, vs: LauncherViewState) -> u64 needs 
 /// Keep one owner of scan scheduling across the normal and resident dev loops.
 pub fn app_step_frame(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, wait_ms: u64, mut ev_buf: [ui.HostEvent], mut clip_buf: [u8]) needs { AppServices, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
     app_pump_frame(host, mut st, mut vs, wait_ms, mut ev_buf, mut clip_buf)
+    if app_screenshot_scan_due(st) {
+        app_run_screenshot_folder_scan(host, mut st, mut vs, mut ev_buf, mut clip_buf)
+        if !st.should_quit && st.visible && st.dirty { app_present(host, mut st, mut vs, std.sys.Clock.now()) }
+    }
     if app_file_scan_due(st) {
         app_run_file_scan(host, mut st, mut vs, mut ev_buf, mut clip_buf)
         if !st.should_quit && st.visible && st.dirty { app_present(host, mut st, mut vs, std.sys.Clock.now()) }

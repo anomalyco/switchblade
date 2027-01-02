@@ -85,6 +85,14 @@ pub const MENU_TRANSLATE_READY: i32 = 417
 pub const MENU_FLOATING_TIMER_TOGGLE: i32 = 418
 /// Floating timer pill Close/Dismiss button clicked (`SWITCHBLADE_MENU_FLOATING_TIMER_DISMISS`).
 pub const MENU_FLOATING_TIMER_DISMISS: i32 = 419
+/// One-shot Core Location fix finished (`SWITCHBLADE_MENU_LOCATION_READY`).
+pub const MENU_LOCATION_READY: i32 = 420
+
+/// Authorization status codes for `DesktopHost.location_auth_status` (`SWITCHBLADE_LOC_AUTH_*`).
+pub const LOC_AUTH_UNAVAILABLE: u64 = 0
+pub const LOC_AUTH_NOT_DETERMINED: u64 = 1
+pub const LOC_AUTH_DENIED: u64 = 2
+pub const LOC_AUTH_AUTHORIZED: u64 = 3
 
 /// State codes for `DesktopHost.set_floating_timer` (`SWITCHBLADE_FLOAT_TIMER_*`).
 pub const FLOAT_TIMER_HIDDEN: u64 = 0
@@ -274,6 +282,14 @@ pub extern service DesktopHost {
     fn translate_request(host: u64, seq: u64, src: [u8], dst: [u8], text: [u8]) -> u64 = "switchblade_mac_translate_request"
     /// Consume the latest offline translation TR_V1 payload into buf; 0 when none is ready.
     fn translate_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_translate_read"
+    /// Non-prompting Core Location authorization status (`LOC_AUTH_*`; 0 when unavailable/headless).
+    fn location_auth_status(host: u64) -> u64 = "switchblade_mac_location_auth_status"
+    /// Start a one-shot Core Location request; returns non-zero seq and posts `MENU_LOCATION_READY`.
+    fn location_request(host: u64, allow_prompt: u64) -> u64 = "switchblade_mac_location_request"
+    /// Consume the latest `LOC_V1` payload into buf; 0 when none is ready.
+    fn location_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_location_read"
+    /// Cancel any in-flight Core Location request and clear the unread reply slot.
+    fn location_cancel(host: u64) -> u64 = "switchblade_mac_location_cancel"
 
     fn notify_ask(host: u64) -> u64 = "switchblade_mac_notify_ask"
     fn notify(host: u64, title: [u8], body: [u8]) -> u64 = "switchblade_mac_notify"
