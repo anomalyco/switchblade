@@ -338,6 +338,7 @@ priv fn build_color_actions(is_contrast: bool, format: ColorFormat) -> Vec<RowAc
         ColorFormat.Hsl => ("Copy HSL", "circle.lefthalf.filled"),
         ColorFormat.Hsla => ("Copy HSLA", "circle.lefthalf.filled"),
         ColorFormat.Oklch => ("Copy OKLCH", "paintpalette"),
+        ColorFormat.Cmyk => ("Copy CMYK", "paintpalette"),
     }
     let out: Vec<RowAction> = [act_make(RowActionKind.CopyResult, label, sym, "↵")]
     if !(format is ColorFormat.Hex) { out.push(act_make(RowActionKind.CopyHex, "Copy HEX", "number", "")) }

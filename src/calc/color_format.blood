@@ -386,7 +386,30 @@ priv fn color_oklch_text(r: u8, g: u8, b: u8, a: u8) -> str {
     out
 }
 
-/// Every notation for one colour; title and copy text use `format`, and subtitle shows the other three.
+/// cmyk(C%, M%, Y%, K%) with whole-number percentages using `k = 1 - max(r, g, b)`.
+priv fn color_cmyk_text(r: u8, g: u8, b: u8) -> str {
+    let hi = std.num.max(r, std.num.max(g, b))
+    if hi == 0 {
+        return "cmyk(0%, 0%, 0%, 100%)"
+    }
+    let hf = hi.to_f64()
+    let c: i64 = ((hi - r).to_f64() * 100.0 / hf + 0.5).to_i64()
+    let m: i64 = ((hi - g).to_f64() * 100.0 / hf + 0.5).to_i64()
+    let y: i64 = ((hi - b).to_f64() * 100.0 / hf + 0.5).to_i64()
+    let k: i64 = ((255 - hi).to_f64() * 100.0 / 255.0 + 0.5).to_i64()
+    let out: str = "cmyk("
+    std.text.push_i64(mut out, c)
+    out.push("%, ")
+    std.text.push_i64(mut out, m)
+    out.push("%, ")
+    std.text.push_i64(mut out, y)
+    out.push("%, ")
+    std.text.push_i64(mut out, k)
+    out.push("%)")
+    out
+}
+
+/// Every notation for one colour; title and copy text use `format`, and subtitle shows three others.
 priv fn color_from_rgba_as(r: u8, g: u8, b: u8, a: u8, format: ColorFormat) -> ColorAnswer {
     let hex: str = color_hex_text(r, g, b, a)
     let rgb_str: str = color_rgb_text(r, g, b, a)
@@ -399,6 +422,7 @@ priv fn color_from_rgba_as(r: u8, g: u8, b: u8, a: u8, format: ColorFormat) -> C
         ColorFormat.Hsl => (hsl_str.clone(), "${hex}  ·  ${rgb_str}  ·  ${oklch_str}"),
         ColorFormat.Hsla => (color_hsl_text_fmt(r, g, b, a, true), "${hex}  ·  ${rgb_str}  ·  ${oklch_str}"),
         ColorFormat.Oklch => (oklch_str.clone(), "${hex}  ·  ${rgb_str}  ·  ${hsl_str}"),
+        ColorFormat.Cmyk => (color_cmyk_text(r, g, b), "${hex}  ·  ${rgb_str}  ·  ${hsl_str}"),
     }
     let title: str = primary.clone()
     let copy_text: str = primary

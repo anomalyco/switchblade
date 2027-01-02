@@ -375,7 +375,8 @@ test "color target format suffix rejects partial, unknown, parenthesized, and in
         "#09f in",
         "#09f to foo",
         "#09f to rg",
-        "#09f to cmyk",
+        "#09f to hwb",
+        "red in",
         "to rgb",
         "as hex",
         "in oklch",
@@ -420,6 +421,78 @@ test "color actions match requested primary format without duplicating formats" 
             assert acts[1].kind is RowActionKind.CopyHex
         }
     }
+    let cmyk_acts = build_color_actions(false, ColorFormat.Cmyk)
+    assert cmyk_acts.len() == 5
+    assert cmyk_acts[0].kind is RowActionKind.CopyResult && cmyk_acts[0].title == "Copy CMYK" && cmyk_acts[0].shortcut == "↵"
+    assert cmyk_acts[1].kind is RowActionKind.CopyHex && cmyk_acts[1].title == "Copy HEX"
+    assert cmyk_acts[2].title == "Copy RGB" && cmyk_acts[3].title == "Copy HSL" && cmyk_acts[4].title == "Copy OKLCH"
     let contrast = build_color_actions(true, ColorFormat.Rgb)
     assert contrast.len() == 1 && contrast[0].title == "Copy Contrast Ratio"
+}
+
+test "color target format supports cmyk and audit phrasing examples" {
+    let mint = color_answer("#12F999")
+    let mint_rgb = color_answer("#12F999 as rgb")
+    assert mint_rgb.format == ColorFormat.Rgb && mint_rgb.copy_text == "rgb(18, 249, 153)"
+    let mint_ok = color_answer("#12F999 as oklch")
+    assert mint_ok.format == ColorFormat.Oklch && mint_ok.copy_text == mint.oklch_str
+    let mint_cmyk = color_answer("#12F999 as cmyk")
+    assert !mint_cmyk.is_contrast && mint_cmyk.format == ColorFormat.Cmyk
+    assert mint_cmyk.title == "cmyk(93%, 0%, 39%, 2%)" && mint_cmyk.copy_text == "cmyk(93%, 0%, 39%, 2%)"
+    assert mint_cmyk.subtitle == "${mint.hex}  ·  ${mint.rgb_str}  ·  ${mint.hsl_str}"
+
+    assert color_answer("rgb(255, 85, 0) to hex").copy_text == "#FF5500"
+    assert color_answer("tomato in hsl").copy_text == color_answer("tomato").hsl_str
+    assert color_answer("#09f to cmyk").copy_text == "cmyk(100%, 40%, 0%, 0%)"
+    assert color_answer("#000000 to cmyk").copy_text == "cmyk(0%, 0%, 0%, 100%)"
+    assert color_answer("black in CMYK").copy_text == "cmyk(0%, 0%, 0%, 100%)"
+    assert color_answer("#ffffff as cmyk").copy_text == "cmyk(0%, 0%, 0%, 0%)"
+    assert color_answer("#ff0000 to cmyk").copy_text == "cmyk(0%, 100%, 100%, 0%)"
+    assert color_answer("#00ffff to cmyk").copy_text == "cmyk(100%, 0%, 0%, 0%)"
+    assert color_answer("#ff00ff to cmyk").copy_text == "cmyk(0%, 100%, 0%, 0%)"
+    assert color_answer("#ffff00 to cmyk").copy_text == "cmyk(0%, 0%, 100%, 0%)"
+}
+
+test "leading contrast keyword matches existing WCAG contrast path and rejects false positives" {
+    let base = color_answer("#fff on #12F999")
+    assert base.is_contrast
+    for q in [
+        "contrast #fff on #12F999",
+        "contrast of #fff on #12F999",
+        "contrast #fff and #12F999",
+        "contrast #fff vs #12F999",
+        "contrast of #fff and #12F999",
+        "contrast of #fff vs #12F999",
+        "contrast #fff #12F999",
+        "  CONTRAST\tof  #FFF\ton  #12f999  ",
+    ] {
+        let ans = color_answer(q)
+        assert ans.is_contrast
+        assert ans.title == base.title && ans.subtitle == base.subtitle && ans.copy_text == base.copy_text
+        assert ans.r == base.r && ans.g == base.g && ans.b == base.b
+        assert ans.r2 == base.r2 && ans.g2 == base.g2 && ans.b2 == base.b2
+    }
+    assert color_answer("contrast rgb(255, 255, 255) and hsl(0, 0%, 0%)").copy_text == "21:1 (AAA)"
+    assert color_answer("contrast of white vs black").copy_text == "21:1 (AAA)"
+    assert color_answer("contrast rgba(255, 255, 255, 0.5) on #000").copy_text == "5.31:1 (AA)"
+
+    for bad in [
+        "contrast",
+        "contrast ",
+        "contrast of",
+        "contrast #fff",
+        "contrast of #fff",
+        "contrast #fff on",
+        "contrast #fff and",
+        "contrast #fff vs",
+        "contrast settings",
+        "contrast ratio",
+        "contrast of of #fff on #000",
+        "contrast #fff on #000 to rgb",
+        "contrast🎨 #fff on #000",
+        "contrast #fff and 🎨",
+        "#fff and #000",
+    ] {
+        assert color_rejects(bad)
+    }
 }
