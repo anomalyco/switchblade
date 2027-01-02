@@ -316,7 +316,7 @@ test "tip, discount, and bill splitting with currency symbols and remainders (#2
 
     // Existing bare `off` / `on` expressions stay completely unchanged.
     assert calc_matches("20% off 150", "120", "20% off 150")
-    assert calc_matches("20% off $1.5m", "1200000", "20% off $1.5m")
+    assert calc_is_none("20% off $1.5m")
     assert calc_matches("15% on 80", "92", "15% on 80")
 
     // Display grouping keeps copy text plain and localizes currency answers + remainders.

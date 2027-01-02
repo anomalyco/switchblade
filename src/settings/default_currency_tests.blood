@@ -23,7 +23,7 @@ test "rupiah and forints parse by code and name and print whole amounts" {
     assert dc_title("1 usd to huf", "USD").ends_with(" HUF") && !dc_title("1 usd to forints", "USD").contains(".")
     assert dc_title("5000 huf", "USD").starts_with("$") && dc_title("1 usd", "HUF") == dc_title("1 usd to huf", "USD")
     // A half-typed `i` still previews rupees, as it did before rupiah existed.
-    assert dc_title("1 usd to i", "USD").contains("INR")
+    assert dc_title("1 usd to i", "USD").starts_with("₹")
 }
 
 test "money without a target lands in the default currency, and an explicit target wins" {
