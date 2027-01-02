@@ -211,6 +211,7 @@ priv fn app_chat_file_picker_dismiss(mut st: LauncherState) {
 priv fn app_chat_file_picker_remove_token(mut st: LauncherState, host: HostHandle, start: u64, end: u64) needs { Panel } {
     let (next_q, next_cur) = chat_strip_at_token(st.query, start, end)
     app_clear_query_preedit(mut st)
+    QueryUndo.break_group(mut st.input.query_undo)
     st.query = next_q
     st.input.query_cursor = next_cur
     st.input.query_anchor = next_cur

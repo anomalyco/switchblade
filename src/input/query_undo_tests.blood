@@ -1,0 +1,357 @@
+/// Regression tests for undo and redo in the shared `st.query` search textbox (#2448).
+namespace switchblade
+
+priv fn qu_root(platform: Platform) -> LauncherState {
+    let st = test_launcher(ViewMode.Root, true)
+    st.platform = platform
+    st.visible = true
+    st.overrides.labs_focused_search = false
+    st.catalog.cat = CatalogIndex.demo()
+    st.catalog.cmds = builtin_commands()
+    st.catalog.emojis = builtin_emojis()
+    st
+}
+
+priv fn qu_type(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    text: str,
+    start_ns: u64,
+    step_ns: u64,
+) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let t = start_ns
+    for ch: u32 in text.chars() {
+        app_handle_text(mut st, mut vs, host, ch.to_i32(), t)
+        t = t + step_ns
+    }
+}
+
+priv fn qu_undo(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    app_handle_key(mut st, mut vs, host, 'z', MOD_CMD, now_ns)
+}
+
+priv fn qu_redo(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    app_handle_key(mut st, mut vs, host, 'z', MOD_CMD | MOD_SHIFT, now_ns)
+}
+
+test "search undo and redo work on macOS, Linux, and Windows and refresh results" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        // Linux and Windows shells map physical Ctrl to MOD_CMD.
+        for platform in [Platform.MacOS, Platform.Linux, Platform.Windows] {
+            let vs = LauncherViewState.new()
+            let st = qu_root(platform)
+            app_refresh_results(mut st, mut vs, host)
+            let empty_rows = st.rows.len()
+            assert empty_rows > 0
+
+            qu_type(mut st, mut vs, host, "safari", 1_000, 10_000_000)
+            assert st.query == "safari" && st.input.query_cursor == 6 && st.input.query_anchor == 6
+            let typed_rows = st.rows.len()
+            assert typed_rows > 0 && st.rows[0].title == "Safari"
+
+            // Extra Alt or Ctrl modifiers must not trigger undo.
+            app_handle_key(mut st, mut vs, host, 'z', MOD_CMD | MOD_ALT, 100_000_000)
+            app_handle_key(mut st, mut vs, host, 'z', MOD_CMD | MOD_CTRL, 100_000_001)
+            assert st.query == "safari"
+
+            st.panel.labs_root_expanded = true
+            app_set_toast(mut st, "Transient", 100_000_002)
+            qu_undo(mut st, mut vs, host, 100_000_003)
+            assert st.query == "" && st.input.query_cursor == 0 && st.input.query_anchor == 0
+            assert !st.input.query_sel_all
+            assert !st.panel.labs_root_expanded
+            assert st.overlay.toast == ""
+            assert st.rows.len() == empty_rows
+
+            qu_redo(mut st, mut vs, host, 100_000_004)
+            assert st.query == "safari" && st.input.query_cursor == 6 && st.input.query_anchor == 6
+            assert st.rows.len() == typed_rows && st.rows[0].title == "Safari"
+        }
+    }
+}
+
+test "search undo groups typing bursts by word boundary, pause gap, and caret movement" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = qu_root(Platform.MacOS)
+
+        // Trailing space joins the preceding word: "hello world" undoes in two steps.
+        qu_type(mut st, mut vs, host, "hello world", 100, 10_000_000)
+        assert st.query == "hello world"
+        qu_undo(mut st, mut vs, host, 200_000_000)
+        assert st.query == "hello " && st.input.query_cursor == 6
+        qu_undo(mut st, mut vs, host, 200_000_001)
+        assert st.query == "" && st.input.query_cursor == 0
+
+        // Pause gap > 1s starts a new undo step; <= 1s stays coalesced.
+        qu_type(mut st, mut vs, host, "ab", 1_000_000_000, 500_000_000)
+        qu_type(mut st, mut vs, host, "cd", 3_000_000_000, 100_000_000)
+        assert st.query == "abcd"
+        qu_undo(mut st, mut vs, host, 3_200_000_000)
+        assert st.query == "ab" && st.input.query_cursor == 2
+        qu_undo(mut st, mut vs, host, 3_200_000_001)
+        assert st.query == ""
+
+        // Omitted timestamps (now_ns == 0) still coalesce a typing burst cleanly.
+        qu_type(mut st, mut vs, host, "hello", 0, 0)
+        qu_undo(mut st, mut vs, host, 0)
+        assert st.query == ""
+
+        // Caret movement breaks the active group even within the pause window.
+        qu_type(mut st, mut vs, host, "ac", 10_000, 1_000)
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 12_000)
+        qu_type(mut st, mut vs, host, "b", 13_000, 1_000)
+        assert st.query == "abc" && st.input.query_cursor == 2
+        qu_undo(mut st, mut vs, host, 14_000)
+        assert st.query == "ac" && st.input.query_cursor == 1
+        qu_undo(mut st, mut vs, host, 15_000)
+        assert st.query == "" && st.input.query_cursor == 0
+    }
+}
+
+test "search undo coalesces single-char deletes and keeps paste, cut, replace, and word/line deletes atomic" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = qu_root(Platform.MacOS)
+
+        // Backspace burst coalesces separately from the preceding typing burst.
+        qu_type(mut st, mut vs, host, "hello", 1_000, 1_000)
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 10_000)
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 11_000)
+        assert st.query == "hel"
+        qu_undo(mut st, mut vs, host, 12_000)
+        assert st.query == "hello" && st.input.query_cursor == 5
+
+        // Forward Delete burst coalesces.
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_CMD, 13_000)
+        app_handle_key(mut st, mut vs, host, KEY_DELETE, 0, 14_000)
+        app_handle_key(mut st, mut vs, host, KEY_DELETE, 0, 15_000)
+        assert st.query == "llo" && st.input.query_cursor == 0
+        qu_undo(mut st, mut vs, host, 16_000)
+        assert st.query == "hello" && st.input.query_cursor == 0
+
+        // Multi-char paste (atomic commit) is its own step.
+        app_handle_key(mut st, mut vs, host, KEY_RIGHT, MOD_CMD, 17_000)
+        app_commit_query_edit(mut st, mut vs, host, ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, " there"))
+        assert st.query == "hello there"
+        qu_undo(mut st, mut vs, host, 18_000)
+        assert st.query == "hello" && st.input.query_cursor == 5
+
+        // Select-all + replace restores both prior text and selection; new edit clears redo.
+        assert st.input.query_undo.redo.len() == 1
+        app_handle_key(mut st, mut vs, host, 'a', MOD_CMD, 19_000)
+        qu_type(mut st, mut vs, host, "world", 20_000, 1_000)
+        assert st.query == "world" && st.input.query_undo.redo.len() == 0
+        qu_undo(mut st, mut vs, host, 30_000)
+        assert st.query == "hello" && st.input.query_anchor == 0 && st.input.query_cursor == 5
+
+        // Cmd+A + Backspace, Cmd+X, Opt+Backspace, Cmd+Backspace, and Ctrl+U are all undoable.
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 31_000)
+        assert st.query == ""
+        qu_undo(mut st, mut vs, host, 32_000)
+        assert st.query == "hello"
+
+        app_handle_key(mut st, mut vs, host, 'a', MOD_CMD, 33_000)
+        app_handle_key(mut st, mut vs, host, 'x', MOD_CMD, 34_000)
+        assert st.query == ""
+        qu_undo(mut st, mut vs, host, 35_000)
+        assert st.query == "hello"
+
+        app_set_query_plain(mut st, "one two three")
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_ALT, 40_000)
+        assert st.query == "one two "
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 41_000)
+        assert st.query == ""
+        qu_undo(mut st, mut vs, host, 42_000)
+        assert st.query == "one two "
+        qu_undo(mut st, mut vs, host, 43_000)
+        assert st.query == "one two three"
+
+        app_handle_key(mut st, mut vs, host, 'u', MOD_CTRL, 44_000)
+        assert st.query == ""
+        qu_undo(mut st, mut vs, host, 45_000)
+        assert st.query == "one two three"
+
+        app_handle_key(mut st, mut vs, host, 'w', MOD_CTRL, 46_000)
+        assert st.query == "one two "
+        qu_undo(mut st, mut vs, host, 47_000)
+        assert st.query == "one two three"
+
+        // Windows Ctrl+Backspace (MOD_CMD) word-delete is undoable.
+        let wvs = LauncherViewState.new()
+        let wst = qu_root(Platform.Windows)
+        app_set_query_plain(mut wst, "alpha beta")
+        app_handle_key(mut wst, mut wvs, host, KEY_BACKSPACE, MOD_CMD, 50_000)
+        assert wst.query == "alpha "
+        qu_undo(mut wst, mut wvs, host, 51_000)
+        assert wst.query == "alpha beta"
+    }
+}
+
+test "search undo handles empty stacks as no-ops, enforces 64-entry cap, and preserves UTF-8" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = qu_root(Platform.MacOS)
+        app_set_query_plain(mut st, "keep")
+        app_refresh_results(mut st, mut vs, host)
+        app_set_toast(mut st, "Stay", 10)
+        st.dirty = false
+
+        qu_undo(mut st, mut vs, host, 20)
+        assert st.query == "keep" && st.overlay.toast == "Stay" && !st.dirty
+        qu_redo(mut st, mut vs, host, 30)
+        assert st.query == "keep" && st.overlay.toast == "Stay" && !st.dirty
+
+        // 64-entry cap evicts the oldest snapshots.
+        app_set_query_plain(mut st, "")
+        for i: u64 in 1..81 {
+            let q = "step-$i"
+            app_commit_query_edit(mut st, mut vs, host, (q.clone(), q.len(), q.len()))
+        }
+        assert st.input.query_undo.undo.len() == 64
+        for i: u64 in 0..64 {
+            qu_undo(mut st, mut vs, host, 100 + i)
+        }
+        assert st.query == "step-16"
+        assert st.input.query_undo.undo.len() == 0
+        assert st.input.query_undo.redo.len() == 64
+
+        // UTF-8 and emoji edits plus mid-scalar snapshot clamping.
+        app_set_query_plain(mut st, "")
+        qu_type(mut st, mut vs, host, "café ☕", 1_000, 1_000)
+        assert st.query == "café ☕"
+        qu_undo(mut st, mut vs, host, 20_000)
+        assert st.query == "café " && st.input.query_cursor == "café ".len()
+        qu_redo(mut st, mut vs, host, 21_000)
+        assert st.query == "café ☕" && st.input.query_cursor == "café ☕".len()
+
+        // Manually inject a mid-codepoint cursor in "café" (byte 4 is inside 'é' at 3..5).
+        st.input.query_undo.undo.push(TrEdit { text: "café", cursor: 4, anchor: 4 })
+        qu_undo(mut st, mut vs, host, 22_000)
+        assert st.query == "café" && st.input.query_cursor == 3 && st.input.query_anchor == 3
+    }
+}
+
+test "search undo is isolated across modes, resets, overlays, non-search views, and dedicated editors" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = qu_root(Platform.MacOS)
+
+        // Mode switch clears undo so Root text cannot leak into Emoji.
+        qu_type(mut st, mut vs, host, "secret", 100, 100)
+        app_enter_mode(mut st, mut vs, host, ViewMode.Emoji)
+        assert st.input.query_undo.undo.len() == 0
+        qu_undo(mut st, mut vs, host, 500)
+        assert st.query == ""
+
+        // Shared search mode (Emoji) supports its own undo/redo.
+        qu_type(mut st, mut vs, host, "fox", 600, 100)
+        qu_undo(mut st, mut vs, host, 1_000)
+        assert st.query == ""
+        qu_redo(mut st, mut vs, host, 1_100)
+        assert st.query == "fox"
+
+        // Escape-clear and panel hide clear undo history.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        qu_type(mut st, mut vs, host, "token", 2_000, 100)
+        app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 2_500)
+        assert st.query == "" && st.input.query_undo.undo.len() == 0
+        qu_undo(mut st, mut vs, host, 2_600)
+        assert st.query == ""
+
+        qu_type(mut st, mut vs, host, "hidden", 3_000, 100)
+        app_hide(mut st, host)
+        assert st.input.query_undo.undo.len() == 0 && st.input.query_undo.redo.len() == 0
+
+        // Entering and leaving Files scope clears undo.
+        st.visible = true
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        qu_type(mut st, mut vs, host, "notes", 4_000, 100)
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 4_500)
+        app_handle_text(mut st, mut vs, host, ' ', 4_600)
+        assert st.scope is SearchScope.Files && st.input.query_undo.undo.len() == 0
+        qu_type(mut st, mut vs, host, "pdf", 4_700, 100)
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 5_000)
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 5_100)
+        assert st.scope is SearchScope.Root && st.input.query_undo.undo.len() == 0
+
+        // Direct mode mutation without app_enter_mode still cannot leak undo.
+        qu_type(mut st, mut vs, host, "leak", 6_000, 100)
+        st.mode = ViewMode.Tabs
+        qu_undo(mut st, mut vs, host, 6_500)
+        assert st.query == "leak" && st.input.query_undo.undo.len() == 0
+
+        // Non-search modes ignore Cmd+Z.
+        for mode in [ViewMode.AppIcon, ViewMode.SystemMonitor, ViewMode.Speedtest, ViewMode.Uninstall] {
+            let nvs = LauncherViewState.new()
+            let nst = qu_root(Platform.MacOS)
+            qu_type(mut nst, mut nvs, host, "abc", 10, 10)
+            nst.mode = mode
+            qu_undo(mut nst, mut nvs, host, 100)
+            assert nst.query == "abc"
+        }
+
+        // Open action menu does not undo the underlying search query.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        qu_type(mut st, mut vs, host, "safari", 7_000, 100)
+        app_open_actions(mut st, host)
+        assert st.overlay.actions.open
+        qu_undo(mut st, mut vs, host, 7_500)
+        assert st.query == "safari"
+
+        // Translate and Scratchpad keep their own undo stacks.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Translate)
+        app_set_query_plain(mut st, "")
+        qu_type(mut st, mut vs, host, "hi", 8_000, 100)
+        assert st.input.query_undo.undo.len() == 0 && st.live.translator.undo.len() == 2
+        qu_undo(mut st, mut vs, host, 8_500)
+        assert st.query == "h"
+
+        app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+        app_set_query_plain(mut st, "")
+        st.live.scratchpad.undo.clear()
+        qu_type(mut st, mut vs, host, "ok", 9_000, 100)
+        assert st.input.query_undo.undo.len() == 0 && st.live.scratchpad.undo.len() == 2
+        qu_undo(mut st, mut vs, host, 9_500)
+        assert st.query == "o"
+    }
+}
+
+test "search undo ignores uncommitted IME preedit and groups composed commits" {
+    provide { std.sys.Host, OnbPanelSpyStore, AppTest } {
+        provide { OnbPanelSpy } {
+            let host = HostHandle { raw: 1 }
+            let vs = LauncherViewState.new()
+            let st = qu_root(Platform.MacOS)
+            st.headless = false
+
+            qu_type(mut st, mut vs, host, "hi", 100, 10)
+            assert st.input.query_undo.undo.len() == 1
+
+            // Uncommitted preedit does not push history, and Cmd+Z keeps committed text intact.
+            ime_preedit_at(mut st, mut vs, host, "nihao", 5, 5, 200)
+            assert st.input.query_undo.undo.len() == 1
+            qu_undo(mut st, mut vs, host, 250)
+            assert st.query == "hi" && st.input.preedit.marked == "nihao"
+
+            // Committing composed text forms its own undo step after "hi".
+            ime_dispatch_commit(mut st, mut vs, host, "你好", true, 300)
+            assert st.query == "hi你好" && st.input.preedit.marked == ""
+            qu_undo(mut st, mut vs, host, 400)
+            assert st.query == "hi"
+            qu_undo(mut st, mut vs, host, 410)
+            assert st.query == ""
+
+            // Direct history apply clears any stale preedit state.
+            app_set_query_preedit(mut st, host, "x", 1)
+            assert app_query_history(mut st, mut vs, host, true)
+            assert st.query == "hi" && st.input.preedit.marked == ""
+        }
+    }
+}

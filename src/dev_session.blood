@@ -278,6 +278,7 @@ priv fn app_dev_session_restore(
     if !keep_cli_mode { app_enter_mode(mut st, mut vs, host, snap.mode) }
     st.scope = snap.scope
     st.input.clip_filter = snap.clip_filter
+    QueryUndo.clear(mut st.input.query_undo)
     st.query = snap.query.clone()
     if st.mode is ViewMode.Root { dt_sync_memo(mut st.input.dt_memo, st.query) }
     st.input.query_cursor = utf8_floor(st.query, snap.query_cursor)
@@ -504,6 +505,7 @@ priv fn ctl_apply_dev_set(
         }
     }
     if json_has(req, "query") {
+        QueryUndo.clear(mut st.input.query_undo)
         st.query = json_str(req, "query")
         st.input.query_cursor = st.query.len()
         st.input.query_anchor = st.input.query_cursor
