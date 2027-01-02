@@ -17,8 +17,7 @@
 /// - Captured region: only the offscreen GPU content/client surface `0..w_pt x 0..h_pt` logical pt
 ///   at `2.0 * (scale_milli / 1000.0)` pixels per logical point (default `420x360` logical pt ->
 ///   `840x720` px at 100%, `630x540` px at 75%).
-/// - macOS omissions: `NSThemeFrame` traffic-light buttons (close/minimize/zoom overlaid at top-left
-///   in fixed screen points; at 75% UI scale their logical-point footprint grows by 1 / 0.75),
+/// - macOS omissions: native titlebar and traffic-light buttons above the captured content,
 ///   any `NSToolbar` chrome, native rounded corners (content draws radius 0), outer frame rim, drop
 ///   shadow, and behind-window `NSGlassEffectView` / `NSVisualEffectView` Liquid Glass blur.
 ///   `blood_ui_set_glass` is a headless no-op returning 1, so `synced_glass_ok` is kept `false` to
@@ -203,8 +202,7 @@ priv fn sp_preview_omissions(platform: Platform) -> str {
     if platform.is_macos() {
         "Platform omissions (macOS):
 - No NSWindow / NSThemeFrame is created in headless mode (libs/ui/mac/shell_mac.m).
-- Omitted: native traffic-light buttons (close/minimize/zoom overlaid at top-left in fixed screen
-  points; at 75% UI scale their logical-point footprint grows by 1 / 0.75), any NSToolbar chrome,
+- Omitted: native titlebar and traffic-light buttons above the captured content at both scales,
   native rounded window corners (content renders with radius 0), outer frame rim, and drop shadow.
 - Omitted: behind-window NSGlassEffectView / NSVisualEffectView Liquid Glass blur and desktop
   backdrop. blood_ui_set_glass is a no-op returning 1 when headless, so synced_glass_ok is kept
