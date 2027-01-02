@@ -610,6 +610,66 @@ static inline uint8_t *decode_thumb_straight_rgba(
     return rgba;
 }
 
+// Rasterizes a bundled monochrome favicon PNG into a straight-alpha white RGBA8 mask
+// (pw x ph) with no padding, color transforms, or corner rounding. Every pixel keeps
+// RGB = 255 (including A = 0) so bilinear sampling before image_fs's straight-alpha
+// premultiply adds no dark fringe, leaving theme tinting to ImageInst.tint.
+static inline uint8_t *raster_favicon_mask_rgba(NSData *data, uint16_t pw, uint16_t ph) {
+    if (!data || data.length < 32u || pw < 8u || ph < 8u) return NULL;
+    NSDictionary *no_cache = @{
+        (__bridge NSString *)kCGImageSourceShouldCache: @NO,
+        (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @NO,
+    };
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, (__bridge CFDictionaryRef)no_cache);
+    if (!src) return NULL;
+    CGImageRef cg = CGImageSourceGetCount(src) > 0
+        ? CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef)no_cache) : NULL;
+    CFRelease(src);
+    if (!cg) return NULL;
+    size_t iw = CGImageGetWidth(cg);
+    size_t ih = CGImageGetHeight(cg);
+    if (iw < 8u || ih < 8u || iw > 1024u || ih > 1024u) {
+        CGImageRelease(cg);
+        return NULL;
+    }
+    size_t bpr = (size_t)pw * 4u;
+    uint8_t *rgba = calloc((size_t)ph, bpr);
+    CGColorSpaceRef cs = rgba ? CGColorSpaceCreateWithName(kCGColorSpaceSRGB) : NULL;
+    CGContextRef ctx = cs ? CGBitmapContextCreate(
+        rgba, pw, ph, 8, bpr, cs,
+        (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+    ) : NULL;
+    if (cs) CGColorSpaceRelease(cs);
+    if (!ctx) {
+        free(rgba);
+        CGImageRelease(cg);
+        return NULL;
+    }
+    bool exact = (iw == (size_t)pw && ih == (size_t)ph);
+    CGContextSetInterpolationQuality(ctx, exact ? kCGInterpolationNone : kCGInterpolationHigh);
+    CGFloat w = (CGFloat)pw, h = (CGFloat)ph;
+    CGFloat fit = fmin(w / (CGFloat)iw, h / (CGFloat)ih);
+    CGFloat dw = exact ? w : (CGFloat)iw * fit;
+    CGFloat dh = exact ? h : (CGFloat)ih * fit;
+    CGContextDrawImage(ctx, CGRectMake((w - dw) * 0.5, (h - dh) * 0.5, dw, dh), cg);
+    CGContextRelease(ctx);
+    CGImageRelease(cg);
+    size_t out_n = (size_t)pw * (size_t)ph;
+    uint64_t a_sum = 0u;
+    for (size_t i = 0u; i < out_n; i++) {
+        uint8_t *px = rgba + i * 4u;
+        if (px[3] >= 24u) a_sum += px[3];
+        px[0] = 255u;
+        px[1] = 255u;
+        px[2] = 255u;
+    }
+    if (a_sum < 255u) {
+        free(rgba);
+        return NULL;
+    }
+    return rgba;
+}
+
 static bool has_ready_key_locked(const SwitchbladeThumbCache *tc, uint64_t key) {
     for (uint32_t i = 0; i < tc->ready_count; i++) {
         if (tc->ready[i].key == key) return true;

@@ -104,6 +104,7 @@ static CGImageSourceRef fake_img_src_with_url(CFURLRef url, CFDictionaryRef opts
 static _Atomic bool g_online = false;
 static _Atomic int g_requests = 0;
 static _Atomic uint32_t g_last_rgb = 0;
+static _Atomic bool g_last_all_white_rgb = false;
 static _Atomic int g_uploads = 0;
 static _Atomic int g_releases = 0;
 static _Atomic uint64_t g_last_w = 0;
@@ -128,6 +129,12 @@ uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint
     const uint8_t *p = rgba + ((h / 2u) * w + (w / 2u)) * 4u;
     uint32_t rgb = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
     atomic_store(&g_last_rgb, rgb);
+    bool all_white = true;
+    for (size_t i = 0u; i < (size_t)(w * h); i++) {
+        const uint8_t *px = rgba + i * 4u;
+        if (px[0] != 255u || px[1] != 255u || px[2] != 255u) { all_white = false; break; }
+    }
+    atomic_store(&g_last_all_white_rgb, all_white);
     atomic_fetch_add(&g_uploads, 1);
     return image;
 }
@@ -779,6 +786,7 @@ static void test_favicon_cache_only(NSString *home) {
     assert(switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
     wait_thumbs_idle(tc_hit);
     assert((switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) & 0xFFFFFFFFuLL) != 0);
+    assert(!atomic_load(&g_last_all_white_rgb));
     assert(atomic_load(&g_open_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
     assert(atomic_load(&g_openat_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
     assert(atomic_load(&g_read_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
@@ -915,8 +923,10 @@ static void test_favicon_cache_only(NSString *home) {
                                           (const uint8_t *)"google.com", 10, 320, 320, 0, 2.0f) == 0);
         for (size_t b = 0; b < SB_BUNDLED_FAVICON_COUNT; b++) {
             const char *bh = k_sb_bundled_favicons[b].host;
+            atomic_store(&g_last_all_white_rgb, false);
             uint64_t bs = switchblade_thumbs_resolve(dc, co_kind, (const uint8_t *)bh, strlen(bh), 320, 320, 0, 2.0f);
             assert((bs & 0xFFFFFFFFuLL) != 0 && ((bs >> 32) & 0xFFFFu) == 64u && ((bs >> 48) & 0xFFFFu) == 64u);
+            assert(atomic_load(&g_last_all_white_rgb));
             assert(switchblade_thumbs_resolve(dc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)bh, strlen(bh), 320, 320, 0, 2.0f) == bs);
         }
         uint64_t g0 = switchblade_thumbs_resolve(dc, co_kind | SWITCHBLADE_THUMB_PEEK,
@@ -958,6 +968,70 @@ static void test_favicon_cache_only(NSString *home) {
     }
     unsetenv("SWITCHBLADE_HOME");
     unsetenv("SWITCHBLADE_DEMO");
+}
+
+static NSData *png_from_premul_64(const uint8_t *rgba) {
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL pixelsWide:64 pixelsHigh:64 bitsPerSample:8 samplesPerPixel:4
+        hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    assert(rep != nil);
+    size_t bpr = (size_t)rep.bytesPerRow;
+    uint8_t *bd = rep.bitmapData;
+    for (size_t y = 0u; y < 64u; y++) memcpy(bd + y * bpr, rgba + y * 64u * 4u, 64u * 4u);
+    return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+
+static void test_bundled_favicon_mask(void) {
+    uint8_t buf[64u * 64u * 4u];
+    memset(buf, 0, sizeof(buf));
+    NSData *blank_png = png_from_premul_64(buf);
+    assert(raster_favicon_mask_rgba(nil, 64, 64) == NULL);
+    assert(raster_favicon_mask_rgba(blank_png, 64, 64) == NULL);
+
+    // Premultiplied RGBA: opaque corners + top edge, partial alpha at (1, 1), dark pixel at (32, 32).
+    const size_t pts[][2] = { { 0u, 0u }, { 63u, 0u }, { 0u, 63u }, { 63u, 63u }, { 32u, 0u } };
+    for (size_t i = 0u; i < sizeof(pts) / sizeof(pts[0]); i++) {
+        uint8_t *p = buf + (pts[i][1] * 64u + pts[i][0]) * 4u;
+        p[0] = 255u; p[1] = 255u; p[2] = 255u; p[3] = 255u;
+    }
+    uint8_t *half = buf + (1u * 64u + 1u) * 4u;
+    half[0] = 128u; half[1] = 128u; half[2] = 128u; half[3] = 128u;
+    uint8_t *dark = buf + (32u * 64u + 32u) * 4u;
+    dark[0] = 0u; dark[1] = 0u; dark[2] = 0u; dark[3] = 255u;
+    NSData *mask_png = png_from_premul_64(buf);
+    assert(raster_favicon_mask_rgba(mask_png, 4, 64) == NULL);
+
+    uint8_t *m = raster_favicon_mask_rgba(mask_png, 64, 64);
+    assert(m != NULL);
+    for (size_t i = 0u; i < 64u * 64u; i++) {
+        assert(m[i * 4u + 0u] == 255u && m[i * 4u + 1u] == 255u && m[i * 4u + 2u] == 255u);
+    }
+    for (size_t i = 0u; i < sizeof(pts) / sizeof(pts[0]); i++) {
+        assert(m[(pts[i][1] * 64u + pts[i][0]) * 4u + 3u] == 255u);
+    }
+    assert(m[(1u * 64u + 1u) * 4u + 3u] == 128u);
+    assert(m[(32u * 64u + 32u) * 4u + 3u] == 255u);
+    assert(m[(10u * 64u + 10u) * 4u + 3u] == 0u);
+    free(m);
+
+    // Ordinary favicon path still pads transparent marks and clips solid tiles.
+    uint8_t *ord = raster_favicon_straight_rgba(mask_png, 64, 64);
+    assert(ord != NULL && ord[3] == 0u && ord[(0u * 64u + 32u) * 4u + 3u] == 0u);
+    free(ord);
+
+    for (size_t i = 0u; i < 64u * 64u; i++) {
+        uint8_t *p = buf + i * 4u;
+        p[0] = 30u; p[1] = 120u; p[2] = 220u; p[3] = 255u;
+    }
+    NSData *solid_png = png_from_premul_64(buf);
+    uint8_t *sm = raster_favicon_mask_rgba(solid_png, 64, 64);
+    assert(sm != NULL && sm[0] == 255u && sm[1] == 255u && sm[2] == 255u && sm[3] == 255u);
+    free(sm);
+    uint8_t *so = raster_favicon_straight_rgba(solid_png, 64, 64);
+    assert(so != NULL && so[3] == 0u);
+    const uint8_t *sc = so + (32u * 64u + 32u) * 4u;
+    assert(sc[3] == 255u && sc[0] < 100u && sc[2] > 150u);
+    free(so);
 }
 
 static void test_thumb_peek(NSString *dir) {
@@ -1093,6 +1167,7 @@ int main(void) {
         test_favicon_retry(dir);
         test_favicon_host_sanitization(dir);
         test_favicon_cache_only(dir);
+        test_bundled_favicon_mask();
         test_edited_file_refreshes(dir);
         test_preview_sizing_and_hide(dir);
         test_byte_budget();

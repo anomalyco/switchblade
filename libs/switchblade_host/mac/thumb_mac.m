@@ -372,7 +372,7 @@ done:
 
 static uint8_t *favicon_raster_bundled(const SbBundledFavicon *b, uint16_t pw, uint16_t ph) {
     @autoreleasepool {
-        return raster_favicon_straight_rgba([NSData dataWithBytes:b->data length:b->len], pw, ph);
+        return raster_favicon_mask_rgba([NSData dataWithBytes:b->data length:b->len], pw, ph);
     }
 }
 

@@ -608,7 +608,29 @@ static void test_wgpu_render(const char *dir) {
     ti.image = (uint32_t)(hf & 0xFFFFFFFFu);
     CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
-    CHECK(bgra[(64u * 128u + 64u) * 4u + 3u] >= 200u);
+    size_t fav_opaque = 0u;
+    for (uint32_t y = 32u; y < 96u; y++) {
+        for (uint32_t x = 32u; x < 96u; x++) {
+            const uint8_t *p = bgra + (y * 128u + x) * 4u;
+            if (p[3] >= 200u) fav_opaque++;
+            if (p[3] >= 250u) CHECK(p[0] >= 245u && p[1] >= 245u && p[2] >= 245u);
+        }
+    }
+    CHECK(fav_opaque >= 200u);
+    ti.tint = (blood_f16x4){ (_Float16)0.0f, (_Float16)1.0f, (_Float16)0.0f, (_Float16)1.0f };
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
+    size_t fav_tinted = 0u;
+    for (uint32_t y = 32u; y < 96u; y++) {
+        for (uint32_t x = 32u; x < 96u; x++) {
+            const uint8_t *p = bgra + (y * 128u + x) * 4u;
+            if (p[3] >= 250u) {
+                CHECK(p[1] >= 245u && p[0] <= 5u && p[2] <= 5u);
+                fav_tinted++;
+            }
+        }
+    }
+    CHECK(fav_tinted >= 100u);
 
     unlink(pg);
     free(bgra);
@@ -813,10 +835,39 @@ static void test_bundled_favicons(void) {
         uint16_t ow = 0, oh = 0;
         uint8_t *px = sb_image_decode_thumb_rgba(
             SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)hosts[i], strlen(hosts[i]), 64, 64, 0, 2.0f, &ow, &oh);
-        CHECK(px && ow == 64 && oh == 64 && px[3] == 0u);
+        CHECK(px && ow == 64 && oh == 64);
         size_t opaque = 0;
-        for (size_t k = 0; k < 64u * 64u; k++) if (px[k * 4u + 3u] >= 200u) opaque++;
+        for (size_t k = 0; k < 64u * 64u; k++) {
+            const uint8_t *p = px + k * 4u;
+            CHECK(p[0] == 255u && p[1] == 255u && p[2] == 255u);
+            if (p[3] >= 200u) opaque++;
+        }
         CHECK(opaque >= 200u);
+        // 64x64 bundled masks keep exact source alpha with no padding or corner rounding.
+        cairo_surface_t *raw = sb_png_decode_cairo(b->data, b->len);
+        CHECK(raw != NULL);
+        if (cairo_image_surface_get_width(raw) == 64 && cairo_image_surface_get_height(raw) == 64) {
+            cairo_surface_flush(raw);
+            cairo_format_t fmt = cairo_image_surface_get_format(raw);
+            const uint8_t *rd = cairo_image_surface_get_data(raw);
+            int stride = cairo_image_surface_get_stride(raw);
+            CHECK(fmt == CAIRO_FORMAT_ARGB32 || fmt == CAIRO_FORMAT_RGB24 || fmt == CAIRO_FORMAT_A8);
+            for (int y = 0; y < 64; y++) {
+                const uint8_t *row = rd + (size_t)y * (size_t)stride;
+                for (int x = 0; x < 64; x++) {
+                    uint8_t want_a = 255u;
+                    if (fmt == CAIRO_FORMAT_ARGB32) {
+                        uint32_t v;
+                        memcpy(&v, row + (size_t)x * 4u, 4u);
+                        want_a = (uint8_t)((v >> 24) & 0xFFu);
+                    } else if (fmt == CAIRO_FORMAT_A8) {
+                        want_a = row[x];
+                    }
+                    CHECK(px[((size_t)y * 64u + (size_t)x) * 4u + 3u] == want_a);
+                }
+            }
+        }
+        cairo_surface_destroy(raw);
         free(px);
     }
 

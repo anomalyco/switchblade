@@ -190,7 +190,7 @@ static uint8_t *decode_bundled_favicon(const SbBundledFavicon *b, uint16_t pw, u
     cairo_surface_destroy(dst);
     if (!ok) { free(src_rgba); return NULL; }
     argb_to_straight_rgba(src_rgba, count);
-    uint8_t *rgba = sbw_fav_raster_rgba(src_rgba, (uint32_t)sw, (uint32_t)sh, pw, ph);
+    uint8_t *rgba = sbw_fav_raster_mask_rgba(src_rgba, (uint32_t)sw, (uint32_t)sh, pw, ph);
     free(src_rgba);
     if (rgba) *dims = (ThumbDims){ .w = pw, .h = ph, .logical_w = pw, .logical_h = ph };
     return rgba;
