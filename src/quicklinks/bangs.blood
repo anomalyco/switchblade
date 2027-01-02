@@ -8,7 +8,8 @@ priv fn bang_web_host(link: Quicklink, overrides: OverrideStore) -> str {
     // Never derive an icon cache key from the user's argument, even for a custom template.
     let url = std.text.trim(link.url)
     let (start, end) = lp_authority_bounds(url)
-    let .Some((host, _)) = typed_url_split_authority(url[start..end]) else { return "" }
+    let authority = url[start..end].clone()
+    let .Some((host, _)) = typed_url_split_authority(authority) else { return "" }
     if !host.starts_with("[") && !typed_url_valid_ipv4(host) && !typed_url_valid_explicit_host(std.text.lower(host)) { return "" }
     quicklink_host(url)
 }
