@@ -254,7 +254,7 @@ priv fn calendar_time_label(d: CalendarDraft, end_shift_min: i64) -> str {
     let start = (d.hour * 60 + d.minute).to_i64()
     let end = start + d.duration_min.to_i64() + end_shift_min
     let range = "${dt_hm24(start * 60)}–${dt_hm24(dt_floor_mod(end, 1440) * 60)}"
-    if end >= 1440 { "$range (+1 day)" } else { range }
+    "$range${sched_day_offset_suffix(dt_floor_div(end, 1440))}"
 }
 
 priv fn calendar_fields(d: CalendarDraft, spans: CalSpans, platform: Platform, end_shift_min: i64, fmt: LocaleFormat) -> Vec<CalendarField> {

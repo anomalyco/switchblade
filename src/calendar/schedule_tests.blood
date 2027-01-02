@@ -706,7 +706,10 @@ test "rebuild_rows drops ended all-day events and keeps today and ongoing multi-
     }
     let sc2 = sched_test_sc([ongoing])
     ScheduleState.rebuild_rows(mut sc2, "", today_s + DT_DAY_S - 1, tz)
+    assert sc2.days.len() == 1 && sc2.days[0].title == "Today"
     assert sc2.rows.len() == 1 && sc2.events[sc2.rows[0].event_idx].title == "Ongoing summit"
+    assert schedule_time_range(sc2.events[0], tz) == "Mar 29–31 · All day"
+    assert sc2.root_preview(today_s + DT_DAY_S - 1, tz) == "Today · Mar 29–31 · Ongoing summit"
     // Once midnight rolls over to tomorrow, it disappears without needing a re-fetch.
     ScheduleState.rebuild_rows(mut sc2, "", today_s + DT_DAY_S, tz)
     assert sc2.rows.len() == 0

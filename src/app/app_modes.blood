@@ -566,7 +566,7 @@ priv fn app_exec_schedule_action(mut st: LauncherState, mut vs: LauncherViewStat
         }
         RowActionKind.ScheduleCopyDetails => if has_sel {
             let ev = st.live.schedule.events[st.live.schedule.rows[st.selected].event_idx]
-            let det = "${ev.title} (${schedule_time_range_in(ev, st.rt.tz_offset_s, st.rt.locale)})"
+            let det = schedule_event_details_in(ev, st.rt.tz_offset_s, st.rt.locale)
             app_copy_to_clipboard(mut st, host, det, "Copied event details", now_ns)
         }
         RowActionKind.ScheduleCreateEvent => if st.live.schedule.can_create_event(st.platform) {

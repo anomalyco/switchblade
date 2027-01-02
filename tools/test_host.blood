@@ -504,6 +504,8 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
         ["Cocoa", "ImageIO", "UniformTypeIdentifiers", "Quartz", "Vision"], ["tests/clip_image_mac_test.m"])?
     run_mac_suite(cc, mut counts, "clip_pasteback_mac_test", cc.cflags,
         ["Cocoa", "Carbon", "ApplicationServices", "QuartzCore"], ["-Wl,-dead_strip", "tests/clip_pasteback_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "color_pick_mac_test", cc.cflags,
+        ["Cocoa", "Carbon", "ApplicationServices", "QuartzCore", "CoreGraphics"], ["-Wl,-dead_strip", "tests/color_pick_mac_test.m"])?
     run_mac_suite(cc, mut counts, "confetti_mac_test", cc.cflags, ["Cocoa", "Metal", "QuartzCore"], ["tests/confetti_mac_test.m"])?
     run_mac_suite(cc, mut counts, "contacts_mac", objc, ["Cocoa", "Contacts", "ImageIO"], ["tests/contacts_mac.m"])?
     run_mac_suite(cc, mut counts, "ctl_mac_test", cc.cflags, ["Cocoa", "ApplicationServices", "CoreGraphics"], ["tests/ctl_mac_test.m"])?

@@ -146,9 +146,9 @@ uint64_t gui2_sys_quicklook(const uint8_t *path, uint64_t path_len, bool headles
     }
 }
 
-uint64_t gui2_sys_pick_color(void *ctx, Gui2ColorPickCb cb, bool headless) {
+uint64_t gui2_sys_pick_color(void *ctx, Gui2ColorPickCb cb, bool headless, NSInteger start_cc) {
     if (headless) {
-        if (cb) cb(ctx, true, 0x2Eu, 0x34u, 0x40u);
+        if (cb) cb(ctx, true, 0x2Eu, 0x34u, 0x40u, start_cc);
         return 1;
     }
     @autoreleasepool {
@@ -157,9 +157,9 @@ uint64_t gui2_sys_pick_color(void *ctx, Gui2ColorPickCb cb, bool headless) {
             if (!cb) return;
             uint8_t r = 0, g = 0, b = 0;
             if (selectedColor && g2_nscolor_to_srgb_u8(selectedColor, &r, &g, &b)) {
-                cb(ctx, true, r, g, b);
+                cb(ctx, true, r, g, b, start_cc);
             } else {
-                cb(ctx, false, 0, 0, 0);
+                cb(ctx, false, 0, 0, 0, start_cc);
             }
         }];
         return 1;

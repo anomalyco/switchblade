@@ -55,13 +55,13 @@ void                   switchblade_thumbs_release_previews(SwitchbladeThumbCache
 void                   switchblade_thumbs_destroy(SwitchbladeThumbCache *tc);
 
 // System helpers (sys_mac.m, sys_media_mac.m, sys_schedule_mac.m).
-typedef void (*Gui2ColorPickCb)(void *ctx, bool picked, uint8_t r, uint8_t g, uint8_t b);
+typedef void (*Gui2ColorPickCb)(void *ctx, bool picked, uint8_t r, uint8_t g, uint8_t b, NSInteger start_cc);
 typedef void (*Gui2QuickLookCloseCb)(void *ctx);
 typedef void (*Gui2AppPathCb)(void *ctx, const uint8_t *path, uint32_t path_len);
 uint64_t gui2_sys_quicklook(const uint8_t *path, uint64_t path_len, bool headless, void *ctx, Gui2QuickLookCloseCb on_close);
 bool     gui2_sys_quicklook_visible(void);
 void     gui2_sys_quicklook_close(void);
-uint64_t gui2_sys_pick_color(void *ctx, Gui2ColorPickCb cb, bool headless);
+uint64_t gui2_sys_pick_color(void *ctx, Gui2ColorPickCb cb, bool headless, NSInteger start_cc);
 uint64_t gui2_sys_save_pasteboard_image(NSPasteboard *pb, const uint8_t *dir, uint64_t dir_len, uint8_t *out_buf, uint64_t out_cap);
 uint64_t gui2_sys_write_pasteboard_image(const uint8_t *path, uint64_t path_len);
 uint64_t gui2_sys_scan_apps_ex(
