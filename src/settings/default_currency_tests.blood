@@ -156,17 +156,86 @@ test "the currency picker lists loaded extra FX currencies sorted, deduplicated 
         let tail = tabs_snapshot(mut vs, st)
         assert tail.audit_warnings.len() == 0
         assert tail.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:brl" && e.label == "Brazilian Real" })
-        assert tail.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:zar" && e.label == "ZAR" && e.value == "ZAR" && e.selected })
+        assert tail.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:zar" && e.label == "South African Rand" && e.value == "ZAR" && e.selected })
 
         let pln: Vec<i32> = ['p', 'l', 'n']
         for ch in pln { app_handle_text(mut st, mut vs, host, ch, 110) }
         assert dc_picker(st) == ("pln", 0, 0.0)
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 120)
-        assert !settings_has_page(st) && st.overrides.default_currency == "PLN" && st.overlay.toast == "Default currency: PLN"
+        assert !settings_has_page(st) && st.overrides.default_currency == "PLN" && st.overlay.toast == "Default currency: Polish Złoty"
 
         // Reopening lands directly on the saved extra currency.
         app_open_currency_page(mut st)
         assert dc_picker(st) == ("", 18, currency_page_viewport(21).reveal(0.0, 18))
+    }
+}
+
+priv fn dc_match_codes(query: str, extra: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for idx in currency_matches(query, extra) {
+        out.push(currency_entry_code(idx, extra))
+    }
+    out
+}
+
+test "the currency picker names, folds diacritics, ranks exact codes first, and keeps unknown codes selectable (#2423)" {
+    let extra: Vec<str> = [
+        "AED", "ANG", "AOA", "CAN", "CRC", "FOK", "GGP", "IMP", "ISK", "JEP",
+        "KID", "MAD", "NIO", "PLN", "PYG", "TOP", "TVD", "VES", "ZAR", "ZZQ",
+    ]
+    assert dc_match_codes("zloty", extra) == ["PLN"]
+    assert dc_match_codes("złoty", extra) == ["PLN"]
+    assert dc_match_codes("ZŁOTY", extra) == ["PLN"]
+    assert dc_match_codes("rand", extra) == ["ZAR"]
+    assert dc_match_codes("dirham", extra) == ["AED", "MAD"]
+    assert dc_match_codes("UAE dirham", extra) == ["AED"]
+    assert dc_match_codes("United Arab Emirates dirham", extra) == ["AED"]
+    assert dc_match_codes("Moroccan dirham", extra) == ["MAD"]
+    assert dc_match_codes("US dollar", extra)[0] == "USD"
+    assert dc_match_codes("naira", extra) == ["NGN"]
+    assert dc_match_codes("krona", extra) == ["SEK", "FOK", "ISK"]
+    assert dc_match_codes("króna", extra) == ["SEK", "FOK", "ISK"]
+    assert dc_match_codes("cordoba", extra) == ["NIO"] && dc_match_codes("córdoba", extra) == ["NIO"]
+    assert dc_match_codes("guarani", extra) == ["PYG"] && dc_match_codes("guaraní", extra) == ["PYG"]
+    assert dc_match_codes("colon", extra) == ["CRC"] && dc_match_codes("colón", extra) == ["CRC"]
+    assert dc_match_codes("bolivar", extra) == ["VES"] && dc_match_codes("bolívar", extra) == ["VES"]
+    assert dc_match_codes("paanga", extra) == ["TOP"] && dc_match_codes("paʻanga", extra) == ["TOP"]
+    assert dc_match_codes("...", extra).len() == 0
+
+    // Exact code matches rank ahead of name-prefix and inner matches, including unknown future codes.
+    assert dc_match_codes("ang", extra) == ["ANG", "AOA", "TOP"]
+    assert dc_match_codes("can", extra)[0] == "CAN"
+
+    // Common non-ISO territory codes have display names; unknown future codes stay empty-named.
+    for code in ["FOK", "GGP", "IMP", "JEP", "KID", "TVD"] {
+        assert currency_display_name(code).len() > 0
+    }
+    assert currency_display_name("ZZQ") == ""
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = tabs_state(Platform.MacOS)
+        st.live.rates.table.extra_fiat = [
+            ExtraFiatRate { code: "PLN", usd_per: 0.25 },
+            ExtraFiatRate { code: "ZZQ", usd_per: 1.5 },
+        ]
+        app_open_currency_page(mut st)
+        let zloty: Vec<i32> = ['z', 'l', 'o', 't', 'y']
+        for ch in zloty { app_handle_text(mut st, mut vs, host, ch, 100) }
+        let pln_snap = tabs_snapshot(mut vs, st)
+        assert pln_snap.audit_warnings.len() == 0
+        assert pln_snap.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:pln" && e.label == "Polish Złoty" && e.value == "PLN" && e.selected })
+        assert vt_find_run(vs, "Polish Złoty") is .Some
+
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 110)
+        let zzq: Vec<i32> = ['z', 'z', 'q']
+        for ch in zzq { app_handle_text(mut st, mut vs, host, ch, 120) }
+        let zzq_snap = tabs_snapshot(mut vs, st)
+        assert zzq_snap.audit_warnings.len() == 0
+        assert zzq_snap.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:zzq" && e.label == "ZZQ" && e.value == "ZZQ" && e.selected })
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 130)
+        assert !settings_has_page(st) && st.overrides.default_currency == "ZZQ" && st.overlay.toast == "Default currency: ZZQ"
     }
 }
 
