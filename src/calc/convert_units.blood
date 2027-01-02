@@ -416,17 +416,44 @@ priv fn conv_is_area_base(w: str) -> bool {
     w == "m" || w == "km" || w == "ft" || w == "mi"
 }
 
-/// Parse compound imperial height like `"5ft 10in"` or `"5'10\""`, optionally followed by a
-/// connector and target length unit (e.g. `"5 ft 11 in to cm"`, `"5'11\" -> mm"`). Bare and
-/// half-typed connector tails keep the rounded-centimetre height card; an explicit target
+/// Byte width of a feet mark (`'`, U+2032 `′`, or U+2019 `’`) at `at`, or 0 when absent.
+@budget(max_heap_allocs: 0)
+priv fn conv_foot_mark_len(s: str, at: u64) -> u64 {
+    if at >= s.len() { return 0 }
+    let b = s.byte(at)
+    if b == '\'' { return 1 }
+    if b == 0xE2 && at + 2 < s.len() && s.byte(at + 1) == 0x80
+        && (s.byte(at + 2) == 0xB2 || s.byte(at + 2) == 0x99) {
+        return 3
+    }
+    0
+}
+
+/// Byte width of an inches mark (`"`, U+2033 `″`, or U+201D `”`) at `at`, or 0 when absent.
+@budget(max_heap_allocs: 0)
+priv fn conv_inch_mark_len(s: str, at: u64) -> u64 {
+    if at >= s.len() { return 0 }
+    let b = s.byte(at)
+    if b == '"' { return 1 }
+    if b == 0xE2 && at + 2 < s.len() && s.byte(at + 1) == 0x80
+        && (s.byte(at + 2) == 0xB3 || s.byte(at + 2) == 0x9D) {
+        return 3
+    }
+    0
+}
+
+/// Parse compound imperial height like `"5ft 10in"`, `"5'10\""`, `"5′8″"`, or `"5’8”"`, optionally
+/// followed by a connector and target length unit (e.g. `"5 ft 11 in to cm"`, `"5'11\" -> mm"`).
+/// Bare and half-typed connector tails keep the rounded-centimetre height card; an explicit target
 /// matches the expanded single-unit conversion (e.g. `"71 in to cm"` -> `"180.34 cm"`).
 priv fn conv_parse_feet_inches(raw: str, lower: str, rates: RateTable, default_currency: str, style: NumberStyle) -> Option<ConvertAnswer> {
     let n1 = conv_parse_number_in(lower, 0, style) ?? return .None
     let pos = skip_spaces(lower, n1.end)
     if pos >= lower.len() { return .None }
-    let by_mark: bool = lower.byte(pos) == '\''
+    let ft_mark = conv_foot_mark_len(lower, pos)
+    let by_mark: bool = ft_mark > 0
     let after_ft: u64 = if by_mark {
-        pos + 1
+        pos + ft_mark
     } else {
         let tk = conv_parse_token(lower, pos) ?? return .None
         if tk.text != "ft" && tk.text != "foot" && tk.text != "feet" {
@@ -442,12 +469,14 @@ priv fn conv_parse_feet_inches(raw: str, lower: str, rates: RateTable, default_c
     let neg = n1.value < 0.0 || (lower.len() > 0 && lower.byte(0) == '-')
     let n2_signed = lower.byte(p2) == '+' || lower.byte(p2) == '-'
     let total_in = if neg && !n2_signed { n1.value * 12.0 - n2.value } else { n1.value * 12.0 + n2.value }
+    if !is_finite_f64(total_in) { return .None }
     let from_unit = conv_scale(ConvKind.Length, 0.0254, "in")
     let num = ConvNumber { value: total_in, end: after }
     let parts = conv_tail_query(raw, lower, num, from_unit, after, rates, default_currency, false) ?? return .None
     let subtitle = "${conv_display_num(conv_format(n1.value), style)} ft ${conv_display_num(conv_format(n2.value), style)} in"
     if parts.implicit {
         let cm = total_in * 2.54
+        if !is_finite_f64(cm) { return .None }
         let cm_s = fmt_decimal_trimmed(cm, 1)
         return .Some(ConvertAnswer {
             title: "${conv_display_num(cm_s, style)} cm",
@@ -458,9 +487,7 @@ priv fn conv_parse_feet_inches(raw: str, lower: str, rates: RateTable, default_c
         })
     }
     let result = total_in * parts.from.scale / parts.to.scale
-    if result != result || result == (1.0 / 0.0) || result == (-1.0 / 0.0) {
-        return .None
-    }
+    if !is_finite_f64(result) { return .None }
     let copy_text = conv_format(result)
     .Some(ConvertAnswer {
         title: "${conv_display_num(copy_text, style)} ${parts.to.label}",
@@ -472,13 +499,15 @@ priv fn conv_parse_feet_inches(raw: str, lower: str, rates: RateTable, default_c
 }
 
 /// Byte offset (after trailing spaces) where the inches part ends and an optional conversion tail
-/// begins: a `"` mark, an `in`/`inch`/`inches` token, or nothing at all when the feet used `'`.
+/// begins: an inches mark (`"`, `″`, `”`), an `in`/`inch`/`inches` token, or nothing at all when
+/// the feet used a prime or quote mark.
 priv fn conv_feet_inches_end(lower: str, p3: u64, by_mark: bool, spaced: bool) -> Option<u64> {
     if p3 == lower.len() {
         return if by_mark { .Some(p3) } else { .None }
     }
-    if lower.byte(p3) == '"' {
-        return .Some(skip_spaces(lower, p3 + 1))
+    let in_mark = conv_inch_mark_len(lower, p3)
+    if in_mark > 0 {
+        return .Some(skip_spaces(lower, p3 + in_mark))
     }
     if conv_parse_token(lower, p3) is .Some(tk) {
         if tk.text == "in" || tk.text == "inch" || tk.text == "inches" {
