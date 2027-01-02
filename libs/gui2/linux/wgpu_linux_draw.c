@@ -387,7 +387,9 @@ uint64_t gui2_linux_gpu_render(
     const ClipRect *clips, uint64_t clip_count,
     bool preview_backdrop
 ) {
-    if (!g || !sb_wgpu_configure_targets(g) || !sb_wgpu_ensure_draw_buffers(g)) return 0;
+    if (!g) return 0;
+    g->last_presented = false;
+    if (!sb_wgpu_configure_targets(g) || !sb_wgpu_ensure_draw_buffers(g)) return 0;
     uint64_t t0 = now_us();
 
     uint32_t frame_clips = clips ? (uint32_t)(clip_count < UI_CLIP_CAP ? clip_count : UI_CLIP_CAP) : 0;
@@ -740,8 +742,9 @@ uint64_t gui2_linux_gpu_render(
     if (!g->headless && g->surface) {
         WGPUSurfaceTexture stex = { 0 };
         wgpuSurfaceGetCurrentTexture(g->surface, &stex);
-        if (stex.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-            stex.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+        if (stex.texture &&
+            (stex.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal ||
+             stex.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
             uint32_t sw = wgpuTextureGetWidth(stex.texture);
             uint32_t sh = wgpuTextureGetHeight(stex.texture);
             uint32_t cw = g->px_w < sw ? g->px_w : sw;
@@ -752,7 +755,7 @@ uint64_t gui2_linux_gpu_render(
             if (cw > 0 && ch > 0) wgpuCommandEncoderCopyTextureToTexture(enc, &s, &d, &ext);
             WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
             wgpuQueueSubmit(g->queue, 1, &cb);
-            wgpuSurfacePresent(g->surface);
+            g->last_presented = (wgpuSurfacePresent(g->surface) == WGPUStatus_Success);
             wgpuCommandBufferRelease(cb);
             wgpuTextureRelease(stex.texture);
         } else {
@@ -775,4 +778,8 @@ uint64_t gui2_linux_gpu_render(
         wgpuDevicePoll(g->device, true, NULL);
     }
     return now_us() - t0;
+}
+
+bool gui2_linux_gpu_last_presented(const Gui2LinuxGpu *g) {
+    return g && g->last_presented;
 }

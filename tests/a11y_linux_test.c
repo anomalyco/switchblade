@@ -65,6 +65,7 @@ static atomic_uint_fast64_t g_last_ev_id = 0;
 
 // Minimal stubs for symbols referenced by window_host_linux.c.
 void gui2_linux_shell_set_logical_size(uint64_t h, uint32_t w, uint32_t ht) { (void)h; (void)w; (void)ht; }
+uint64_t gui2_linux_shell_set_window_level(uint64_t h, uint64_t lv) { (void)h; (void)lv; return 0; }
 uint64_t gui2_linux_shell_set_ime_cursor(uint64_t h, const UiImeCursor *c, uint64_t n) {
     (void)h; (void)c; (void)n; return 0;
 }

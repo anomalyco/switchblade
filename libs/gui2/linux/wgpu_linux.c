@@ -109,6 +109,7 @@ static void drop_surface(Gui2LinuxGpu *g) {
         g->surface = NULL;
     }
     g->surface_configured = false;
+    g->last_presented = false;
 }
 
 static void surface_configure(Gui2LinuxGpu *g, uint32_t pw, uint32_t ph) {
@@ -401,6 +402,7 @@ bool sb_wgpu_ensure_atlases(Gui2LinuxGpu *g, uint32_t glyph_dim, uint32_t icon_w
 
 void gui2_linux_gpu_release_hidden(Gui2LinuxGpu *g) {
     if (!g) return;
+    g->last_presented = false;
     // Uploads queued since the last frame pin their textures until a submit flushes them.
     if (g->queue) wgpuQueueSubmit(g->queue, 0, NULL);
     if (g->device) wgpuDevicePoll(g->device, true, NULL);
