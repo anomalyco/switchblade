@@ -1,8 +1,8 @@
 /// Tests for typed URL and bare-domain detection in Root search (#1628).
 namespace switchblade
 
-priv layer Shell.TypedUrlExpect: Shell {
-    fn open_url(url: str) -> bool { url == "https://github.com" || url == "http://localhost:3000" || url == "https://anoma.ly" }
+pub layer Shell.TypedUrlExpect: Shell {
+    fn open_url(url: str) -> bool { url == "https://github.com" || url == "http://localhost:3000" || url == "https://anoma.ly" || url == "https://github.com/org/blood-graphics" }
     fn open_path(path: str, reveal: bool) -> bool { let _ = path; let _ = reveal; false }
     fn open_in_editor(path: str) { let _ = path }
     fn open_in_terminal(path: str) -> bool { let _ = path; false }
@@ -17,7 +17,7 @@ priv layer Shell.TypedUrlExpect: Shell {
     fn image_to_png(host: HostHandle, req_id: u64, data: [u8], max_w: u64, max_h: u64, dest_path: str) -> bool { let _ = host; let _ = req_id; let _ = data.len(); let _ = max_w; let _ = max_h; let _ = dest_path; false }
 }
 
-priv layer Shell.TypedUrlFail: Shell {
+pub layer Shell.TypedUrlFail: Shell {
     fn open_url(url: str) -> bool { let _ = url; false }
     fn open_path(path: str, reveal: bool) -> bool { let _ = path; let _ = reveal; false }
     fn open_in_editor(path: str) { let _ = path }

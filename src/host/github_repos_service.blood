@@ -1,0 +1,550 @@
+/// Bounded, cancellable, noninteractive `gh` CLI lookup and repository-list fetch for the GitHub
+/// Quicklink. Snapshot the environment before `fork`. Resolve the executable and run the fixed
+/// command on the worker with no shell, logging, or persistence.
+namespace switchblade
+
+/// Validated `owner/name` entries returned by `gh_fetch_repos`. `partial` is true when the run
+/// timed out, hit `GH_MAX_OUTPUT_BYTES`, or dropped unique names past `GH_MAX_REPOS`.
+@derive(Eq)
+pub struct GithubRepoFetch {
+    pub names: Vec<str> = []
+    pub partial: bool = false
+}
+
+/// Wall-clock budget for a single paginated `gh api` run (45 s; cancellable via task scope).
+priv const GH_FETCH_TIMEOUT_NS: u64 = 45_000_000_000
+
+/// Maximum captured stdout bytes before `gh_run_bounded` kills the child tree (2 MiB, enough for
+/// 10,000 maximum-length `owner/name` lines).
+priv const GH_MAX_OUTPUT_BYTES: u64 = 2_097_152
+
+/// Maximum unique `owner/name` entries kept from one fetch to bound memory and search scans.
+priv const GH_MAX_REPOS: u64 = 10_000
+
+/// Maximum `PATH` entries probed before checking fixed platform fallback directories.
+priv const GH_MAX_PATH_DIRS: u64 = 64
+
+/// GitHub's maximum user/organization login and repository name lengths in ASCII bytes.
+priv const GH_MAX_OWNER_LEN: u64 = 39
+priv const GH_MAX_NAME_LEN: u64 = 100
+
+/// POSIX permission masks: execute bits (`0o111`) and world-writable bit (`0o002`).
+priv const GH_POSIX_EXEC_MASK: u16 = 0x49
+priv const GH_POSIX_WORLD_WRITE: u16 = 0x02
+
+/// Fixed `gh` CLI arguments (no user input, no `--cache`, pinned to `github.com`, most recently
+/// pushed first so large organizations keep active repositories when capped or timed out).
+priv const GH_REPOS_ARGS: [str; 7] = [
+    "api",
+    "--hostname",
+    "github.com",
+    "--paginate",
+    "/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&direction=desc&per_page=100",
+    "--jq",
+    ".[].full_name",
+]
+
+/// Inherited environment keys stripped before appending `GH_FIXED_ENV`.
+priv const GH_STRIPPED_ENV_KEYS: [str; 20] = [
+    "BLOOD_PROFILE_STATS_FD",
+    "BLOOD_PROFILE_ALLOC_SITES",
+    "BLOOD_PROFILE_STATS_PPID",
+    "GH_PROMPT_DISABLED",
+    "GH_NO_UPDATE_NOTIFIER",
+    "GH_NO_EXTENSION_UPDATE_NOTIFIER",
+    "GH_SPINNER_DISABLED",
+    "GH_FORCE_TTY",
+    "GH_DEBUG",
+    "DEBUG",
+    "GH_HOST",
+    "GH_REPO",
+    "GH_PAGER",
+    "PAGER",
+    "GH_BROWSER",
+    "GH_EDITOR",
+    "GIT_TERMINAL_PROMPT",
+    "NO_COLOR",
+    "CLICOLOR",
+    "CLICOLOR_FORCE",
+]
+
+/// Fixed environment overrides keeping `gh` noninteractive, uncolored, and free of update checks.
+priv const GH_FIXED_ENV: [str; 8] = [
+    "GH_PROMPT_DISABLED=1",
+    "GH_NO_UPDATE_NOTIFIER=1",
+    "GH_NO_EXTENSION_UPDATE_NOTIFIER=1",
+    "GH_SPINNER_DISABLED=1",
+    "GIT_TERMINAL_PROMPT=0",
+    "NO_COLOR=1",
+    "CLICOLOR=0",
+    "GH_PAGER=",
+]
+
+priv const GH_MAC_FALLBACK_DIRS: [str; 5] = [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/opt/local/bin",
+    "/run/current-system/sw/bin",
+    "/nix/var/nix/profiles/default/bin",
+]
+
+priv const GH_LINUX_FALLBACK_DIRS: [str; 7] = [
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+    "/snap/bin",
+    "/run/current-system/sw/bin",
+    "/nix/var/nix/profiles/default/bin",
+]
+
+priv fn gh_has_nul(s: str) -> bool {
+    std.text.find_byte_in(s, 0, s.len(), 0) < s.len()
+}
+
+priv fn gh_env_key_eq(a: str, b: str, fold_case: bool) -> bool {
+    if fold_case { std.text.eq_ignore_ascii_case(a, b) } else { a == b }
+}
+
+/// First-wins lookup of `name` in `vars`, treating empty values as absent.
+priv fn gh_env_get(vars: Vec<(str, str)>, name: str, fold_case: bool) -> Option<str> {
+    for pair in vars {
+        if gh_env_key_eq(pair.0, name, fold_case) {
+            return if pair.1.is_empty() { .None } else { .Some(pair.1.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn gh_env_is_stripped(key: str, fold_case: bool) -> bool {
+    for blocked in GH_STRIPPED_ENV_KEYS {
+        if gh_env_key_eq(key, blocked, fold_case) { return true }
+    }
+    false
+}
+
+/// Build the child environment from a snapshot of the caller's environment, keeping auth,
+/// keyring, proxy, TLS, and OS variables while forcing noninteractive `gh` settings.
+priv fn gh_build_child_env(platform: Platform, vars: Vec<(str, str)>) -> Vec<str> {
+    let fold_case = platform.is_windows()
+    let out: Vec<str> = Vec.with_capacity(vars.len() + GH_FIXED_ENV.len())
+    for pair in vars {
+        let key = pair.0
+        let val = pair.1
+        if key.is_empty() || gh_has_nul(key) || gh_has_nul(val) { continue }
+        if std.text.find_byte_in(key, 0, key.len(), '=') < key.len() { continue }
+        if gh_env_is_stripped(key, fold_case) { continue }
+        out.push("$key=$val")
+    }
+    for entry in GH_FIXED_ENV {
+        out.push(entry.clone())
+    }
+    out
+}
+
+/// True for a single `1..=max_len` ASCII `[A-Za-z0-9._-]` path segment other than `.` or `..`.
+priv fn gh_segment_is_safe(seg: [u8], max_len: u64) -> bool {
+    let n = seg.len()
+    if n == 0 || n > max_len { return false }
+    if seg[0] == '.' && (n == 1 || (n == 2 && seg[1] == '.')) { return false }
+    for b in seg {
+        if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn gh_path_flavor(is_win: bool) -> std.path.PathFlavor {
+    if is_win { std.path.PathFlavor.Windows } else { std.path.PathFlavor.Posix }
+}
+
+priv fn gh_posix_is_abs(path: str) -> bool {
+    !path.is_empty() && !gh_has_nul(path) && std.path.is_abs_in(std.path.PathFlavor.Posix, path)
+}
+
+/// True for a local drive-absolute Windows path (`C:\...`, `C:/...`, `\\?\C:\...`) with no
+/// control bytes, quotes, or NTFS Alternate Data Stream colons. Rejects UNC, device, rooted,
+/// drive-relative, and relative paths so resolution never touches CWD or a network share.
+priv fn gh_win_is_local_abs(path: str) -> bool {
+    let n = path.len()
+    if n == 0 { return false }
+    for i in 0..n {
+        let b = path.byte(i)
+        if b < 0x20 || b == '"' { return false }
+    }
+    if !std.path.is_fully_qualified_win(path) { return false }
+    let wp = std.path.parse_win_prefix(path)
+    if !(wp.kind is std.path.WinPrefixKind.DriveAbs | std.path.WinPrefixKind.VerbatimDrive) {
+        return false
+    }
+    std.text.find_byte_in(path, wp.prefix_end, n, ':') == n
+}
+
+priv fn gh_is_local_abs(path: str, is_win: bool) -> bool {
+    if is_win { gh_win_is_local_abs(path) } else { gh_posix_is_abs(path) }
+}
+
+priv fn gh_ends_with_ascii_ci(s: [u8], suffix: str) -> bool {
+    let n = s.len()
+    let m = suffix.len()
+    n >= m && std.bytes.eq_ignore_ascii_case(s, n - m, n, suffix)
+}
+
+priv fn gh_win_ends_with_gh_exe(path: str) -> bool {
+    gh_ends_with_ascii_ci(path, "\\gh.exe") || gh_ends_with_ascii_ci(path, "/gh.exe")
+}
+
+priv fn gh_push_dir(mut out: Vec<str>, mut seen: Set<str>, dir: str, is_win: bool) {
+    if !gh_is_local_abs(dir, is_win) { return }
+    let trimmed = std.path.trim_dir_in(gh_path_flavor(is_win), dir)
+    let key = if is_win { std.text.ascii_lower_str(trimmed) } else { trimmed.clone() }
+    if seen.insert(move key) {
+        out.push(trimmed)
+    }
+}
+
+priv fn gh_push_sub(mut out: Vec<str>, mut seen: Set<str>, base: str, rel: str, is_win: bool) {
+    if !gh_is_local_abs(base, is_win) { return }
+    let flavor = gh_path_flavor(is_win)
+    let trimmed = std.path.trim_dir_in(flavor, base)
+    gh_push_dir(mut out, mut seen, std.path.join_in(flavor, trimmed, rel), is_win)
+}
+
+/// Ordered, deduplicated, absolute candidate directories for `gh` (or `gh.exe` on Windows).
+/// Checks bounded `PATH` entries first, then standard GUI/package-manager install locations.
+priv fn gh_candidate_dirs(platform: Platform, vars: Vec<(str, str)>) -> Vec<str> {
+    let is_win = platform.is_windows()
+    let flavor = gh_path_flavor(is_win)
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+
+    if gh_env_get(vars, "PATH", is_win) is .Some(path_raw) {
+        for raw_dir in std.path.split_paths_in(flavor, path_raw) {
+            if out.len() >= GH_MAX_PATH_DIRS { break }
+            let dir = if is_win { std.text.trim(raw_dir) } else { raw_dir.clone() }
+            gh_push_dir(mut out, mut seen, dir, is_win)
+        }
+    }
+
+    if is_win {
+        let pf = match gh_env_get(vars, "ProgramFiles", true) {
+            .Some(v) if gh_win_is_local_abs(v) => v,
+            _ => "C:\\Program Files",
+        }
+        gh_push_sub(mut out, mut seen, pf, "GitHub CLI", true)
+        let pf86 = match gh_env_get(vars, "ProgramFiles(x86)", true) {
+            .Some(v) if gh_win_is_local_abs(v) => v,
+            _ => "C:\\Program Files (x86)",
+        }
+        gh_push_sub(mut out, mut seen, pf86, "GitHub CLI", true)
+        if gh_env_get(vars, "LOCALAPPDATA", true) is .Some(local) {
+            gh_push_sub(mut out, mut seen, local, "Programs\\GitHub CLI", true)
+            gh_push_sub(mut out, mut seen, local, "Microsoft\\WinGet\\Links", true)
+        }
+        if gh_env_get(vars, "USERPROFILE", true) is .Some(profile) {
+            gh_push_sub(mut out, mut seen, profile, "scoop\\shims", true)
+        }
+        if gh_env_get(vars, "ProgramData", true) is .Some(pdata) {
+            gh_push_sub(mut out, mut seen, pdata, "chocolatey\\bin", true)
+        }
+        return out
+    }
+
+    if gh_env_get(vars, "HOMEBREW_PREFIX", false) is .Some(brew) {
+        gh_push_sub(mut out, mut seen, brew, "bin", false)
+    }
+    if platform.is_macos() {
+        for dir in GH_MAC_FALLBACK_DIRS {
+            gh_push_dir(mut out, mut seen, dir, false)
+        }
+    } else {
+        for dir in GH_LINUX_FALLBACK_DIRS {
+            gh_push_dir(mut out, mut seen, dir, false)
+        }
+    }
+    if gh_env_get(vars, "USER", false) is .Some(user) && gh_segment_is_safe(user, 64) {
+        gh_push_dir(mut out, mut seen, "/etc/profiles/per-user/$user/bin", false)
+    }
+    if gh_env_get(vars, "HOME", false) is .Some(home) {
+        gh_push_sub(mut out, mut seen, home, ".nix-profile/bin", false)
+        gh_push_sub(mut out, mut seen, home, ".local/bin", false)
+    }
+    if platform.is_macos() {
+        gh_push_dir(mut out, mut seen, "/usr/bin", false)
+    }
+    out
+}
+
+priv fn gh_posix_dir_is_trusted(dir: str) -> bool needs { std.sys.Fs } {
+    if !gh_posix_is_abs(dir) { return false }
+    let st = (try std.sys.Fs.stat(dir)).ok() ?? return false
+    if st.kind is std.sys.FileKind.Symlink {
+        let resolved = (try std.sys.Fs.resolve(dir)).ok() ?? return false
+        if !gh_posix_is_abs(resolved) { return false }
+        st = (try std.sys.Fs.stat(resolved)).ok() ?? return false
+    }
+    if !(st.kind is std.sys.FileKind.Dir) { return false }
+    st.mode == 0 || (st.mode & GH_POSIX_WORLD_WRITE) == 0
+}
+
+priv fn gh_posix_file_is_trusted(st: std.sys.Stat) -> bool {
+    if !(st.kind is std.sys.FileKind.File) { return false }
+    // Virtual filesystems such as `MemFs` report mode 0; real POSIX `stat` always sets `S_IFMT`.
+    if st.mode == 0 { return true }
+    (st.mode & GH_POSIX_EXEC_MASK) != 0 && (st.mode & GH_POSIX_WORLD_WRITE) == 0
+}
+
+priv fn gh_posix_is_trusted_exec(dir: str, cand: str) -> bool needs { std.sys.Fs } {
+    // Probe the candidate first so missing directories cost only one `stat`.
+    let st = (try std.sys.Fs.stat(cand)).ok() ?? return false
+    if !(st.kind is std.sys.FileKind.File | std.sys.FileKind.Symlink) { return false }
+    if !gh_posix_dir_is_trusted(dir) { return false }
+    if st.kind is std.sys.FileKind.Symlink {
+        let resolved = (try std.sys.Fs.resolve(cand)).ok() ?? return false
+        if !gh_posix_is_abs(resolved) { return false }
+        let parent = (try std.path.parent_in(std.path.PathFlavor.Posix, resolved)).ok() ?? return false
+        if !gh_posix_dir_is_trusted(parent) { return false }
+        st = (try std.sys.Fs.stat(resolved)).ok() ?? return false
+    }
+    gh_posix_file_is_trusted(st)
+}
+
+priv fn gh_win_is_trusted_exe(cand: str) -> bool needs { std.sys.Fs } {
+    if !gh_win_is_local_abs(cand) || !gh_win_ends_with_gh_exe(cand) { return false }
+    let st = (try std.sys.Fs.stat(cand)).ok() ?? return false
+    if st.kind is std.sys.FileKind.Symlink {
+        let resolved = (try std.sys.Fs.resolve(cand)).ok() ?? return false
+        if !gh_win_is_local_abs(resolved) || !gh_ends_with_ascii_ci(resolved, ".exe") {
+            return false
+        }
+        st = (try std.sys.Fs.stat(resolved)).ok() ?? return false
+    }
+    st.kind is std.sys.FileKind.File
+}
+
+/// Locate a trusted `gh` executable without spawning a shell. Returns the candidate path itself
+/// (not a dereferenced symlink target) so multi-call shims such as `/snap/bin/gh` keep `argv[0]`.
+priv fn gh_find_binary(platform: Platform, vars: Vec<(str, str)>) -> Option<str> needs { std.sys.Fs } {
+    let is_win = platform.is_windows()
+    let flavor = gh_path_flavor(is_win)
+    let leaf = if is_win { "gh.exe" } else { "gh" }
+    for dir in gh_candidate_dirs(platform, vars) {
+        let cand = std.path.join_in(flavor, dir, leaf)
+        let ok = if is_win { gh_win_is_trusted_exe(cand) } else { gh_posix_is_trusted_exec(dir, cand) }
+        if ok { return .Some(cand) }
+    }
+    .None
+}
+
+priv fn gh_build_command(program: str, move env: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    for arg in GH_REPOS_ARGS {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd.env = .Some(move env)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Null
+    std.sys.timeout(mut cmd, GH_FETCH_TIMEOUT_NS)
+    cmd
+}
+
+priv fn gh_repo_command(platform: Platform, vars: Vec<(str, str)>) -> Option<std.sys.Command> needs { std.sys.Fs } {
+    if std.os.target() is .Wasm || std.tasks.scope_cancelled() { return .None }
+    let program = gh_find_binary(platform, vars) ?? return .None
+    let env = gh_build_child_env(platform, vars)
+    .Some(gh_build_command(program, move env))
+}
+
+priv fn gh_command_is_valid(cmd: std.sys.Command) -> bool {
+    if cmd.raw_win_args is .Some { return false }
+    if !(cmd.stdout is std.sys.Stream.Capture) || !(cmd.stderr is std.sys.Stream.Null) { return false }
+    if cmd.timeout_ns == 0 || cmd.timeout_ns > GH_FETCH_TIMEOUT_NS { return false }
+    if cmd.env is .None { return false }
+    if cmd.args.len() != GH_REPOS_ARGS.len() { return false }
+    for i in 0..GH_REPOS_ARGS.len() {
+        if cmd.args[i] != GH_REPOS_ARGS[i] { return false }
+    }
+    if std.os.windows() {
+        gh_win_is_local_abs(cmd.program) && gh_win_ends_with_gh_exe(cmd.program)
+    } else {
+        gh_posix_is_abs(cmd.program) && cmd.program.ends_with("/gh")
+    }
+}
+
+/// True for a safe GitHub owner login (user, org, or EMU `user_org`): 1..=39 ASCII bytes,
+/// alphanumeric start and end, interior `[A-Za-z0-9_-]` (no dots, slashes, or leading `-`).
+priv fn gh_owner_is_safe(owner: [u8]) -> bool {
+    let n = owner.len()
+    if n == 0 || n > GH_MAX_OWNER_LEN { return false }
+    if !std.text.is_ascii_alnum(owner[0]) || !std.text.is_ascii_alnum(owner[n - 1]) {
+        return false
+    }
+    for i in 1..n {
+        let b = owner[i]
+        if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+/// True for a safe GitHub repository name: 1..=100 ASCII `[A-Za-z0-9._-]` bytes, excluding `.`,
+/// `..`, and `.git`-suffixed names (case-insensitive). Allows dotfiles such as `.github`.
+priv fn gh_repo_name_is_safe(name: [u8]) -> bool {
+    gh_segment_is_safe(name, GH_MAX_NAME_LEN) && !gh_ends_with_ascii_ci(name, ".git")
+}
+
+/// True when `line` is a single safe ASCII `owner/name` segment pair suitable for direct
+/// interpolation into `https://github.com/<owner>/<name>`.
+priv fn gh_full_name_is_safe(line: [u8]) -> bool {
+    let n = line.len()
+    if n < 3 || n > GH_MAX_OWNER_LEN + 1 + GH_MAX_NAME_LEN { return false }
+    let slash = std.bytes.find_byte(line, 0, n, '/')
+    if slash == 0 || slash + 1 >= n { return false }
+    gh_owner_is_safe(line[0..slash]) && gh_repo_name_is_safe(line[slash + 1..n])
+}
+
+/// Parse newline-delimited (`LF` or `CRLF`) `owner/name` stdout bytes from `gh api --jq`.
+/// Skips blank lines and unsafe lines, deduplicates case-insensitively while preserving first-seen
+/// casing and order, caps at `GH_MAX_REPOS` (setting `partial` when a further unique name is
+/// dropped), and returns `.None` if `raw` exceeds `GH_MAX_OUTPUT_BYTES` or contains only invalid
+/// non-empty lines.
+priv fn gh_parse_repos(raw: [u8]) -> Option<GithubRepoFetch> {
+    let n = raw.len()
+    if n > GH_MAX_OUTPUT_BYTES { return .None }
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let saw_invalid = false
+    let partial = false
+    let start: u64 = 0
+    while start < n {
+        let nl = std.bytes.find_byte(raw, start, n, '\n')
+        let end = if nl > start && raw[nl - 1] == '\r' { nl - 1 } else { nl }
+        if end > start {
+            let line = raw[start..end]
+            if gh_full_name_is_safe(line) && (try std.bytes.to_str_ascii(line)).ok() is .Some(name) {
+                let key = std.text.ascii_lower_str(name)
+                if seen.insert(move key) {
+                    if out.len() >= GH_MAX_REPOS {
+                        partial = true
+                        break
+                    }
+                    out.push(name)
+                }
+            } else {
+                saw_invalid = true
+            }
+        }
+        if nl == n { break }
+        start = nl + 1
+    }
+    if saw_invalid && out.is_empty() { return .None }
+    .Some(GithubRepoFetch { names: out, partial })
+}
+
+/// Validate captured `gh` output before parsing stdout. Clean exit 0 parses all lines; timeout or
+/// truncation preserves only complete validated lines up through the last newline with
+/// `partial: true` (or `.None` when no valid line completed). Spawn errors, nonzero exits, and
+/// signals fail closed.
+priv fn gh_parse_output(out: std.sys.BytesOutput) -> Option<GithubRepoFetch> {
+    if out.spawn is .Some { return .None }
+    let raw = out.stdout.view_of()
+    if out.truncated || out.timed_out {
+        let capped = raw[0..std.num.min<u64>(raw.len(), GH_MAX_OUTPUT_BYTES)]
+        let last_nl = std.bytes.rfind_byte(capped, '\n') ?? return .None
+        let parsed = gh_parse_repos(capped[0..last_nl + 1]) ?? return .None
+        if parsed.names.is_empty() { return .None }
+        return .Some(GithubRepoFetch { names: parsed.names, partial: true })
+    }
+    if out.status != (std.sys.Exit.Code { code: 0 }) { return .None }
+    gh_parse_repos(raw)
+}
+
+/// Run `cmd` in its own process group (or Windows Job Object) via `std.sys.spawn_io` with null
+/// stdin/stderr, bounded stdout capture, `cmd.timeout_ns` deadline, and task-scope cancellation.
+/// Kills and reaps the child tree on cancellation, timeout, truncation, or I/O error. Returns
+/// `.None` when cancelled, refused by a non-native `Process` layer, or on spawn/I/O failure.
+priv fn gh_run_bounded(cmd: std.sys.Command, max_bytes: u64) -> Option<std.sys.BytesOutput> needs { std.sys.Process } {
+    if std.tasks.scope_cancelled() { return .None }
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let child = match try std.sys.spawn_io(cmd, opts) {
+        .Ok(c) => c,
+        .Err(_) => return .None,
+    }
+    let stdout: Vec<u8> = []
+    let chunk = std.bytes.Bytes.new()
+    let truncated = false
+    let timed_out = false
+    let aborted = false
+    loop {
+        if std.tasks.scope_cancelled() {
+            aborted = true
+            break
+        }
+        chunk.clear()
+        match try child.read_stdout_some(mut chunk) {
+            .Ok(0) => break,
+            .Ok(_) => {
+                let view = chunk.view_of()
+                let room = max_bytes - stdout.len()
+                if view.len() > room {
+                    if room > 0 { stdout.push_bytes(view[0..room]) }
+                    truncated = true
+                    break
+                }
+                stdout.push_bytes(view)
+            }
+            .Err(err) => {
+                if err.kind is std.sys.IoKind.TimedOut && !std.tasks.scope_cancelled() {
+                    timed_out = true
+                } else {
+                    aborted = true
+                }
+                break
+            }
+        }
+    }
+    if aborted || truncated || timed_out || std.tasks.scope_cancelled() {
+        std.sys.IoChild.abort(move child)
+        if aborted || std.tasks.scope_cancelled() { return .None }
+        return .Some(std.sys.BytesOutput {
+            status: std.sys.Exit.Unknown,
+            stdout,
+            truncated,
+            timed_out,
+        })
+    }
+    let status = match try std.sys.IoChild.wait(move child) {
+        .Ok(exit) => exit,
+        .Err(err) => {
+            if err.kind is std.sys.IoKind.TimedOut && !std.tasks.scope_cancelled() {
+                return .Some(std.sys.BytesOutput {
+                    status: std.sys.Exit.Unknown,
+                    stdout,
+                    timed_out: true,
+                })
+            }
+            return .None
+        }
+    }
+    if std.tasks.scope_cancelled() { return .None }
+    .Some(std.sys.BytesOutput { status, stdout })
+}
+
+/// Execute a command built by `gh_repo_command` with bounded time, bounded stdout capture, and
+/// task-scope cancellation. Returns validated `owner/name` entries (marked `partial: true` when
+/// timed out, truncated at `GH_MAX_OUTPUT_BYTES`, or capped past `GH_MAX_REPOS`), or `.None` on
+/// cancellation, failure, empty partial output, non-native `Process`, or wasm.
+priv fn gh_fetch_repos(cmd: std.sys.Command) -> Option<GithubRepoFetch> needs { std.sys.Process } {
+    if std.os.target() is .Wasm || std.tasks.scope_cancelled() { return .None }
+    if !gh_command_is_valid(cmd) { return .None }
+    let out = gh_run_bounded(cmd, GH_MAX_OUTPUT_BYTES) ?? return .None
+    gh_parse_output(out)
+}

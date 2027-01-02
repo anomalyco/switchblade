@@ -1,0 +1,148 @@
+namespace switchblade
+
+priv fn github_search_fixture() -> LauncherState needs { std.sys.Clock } {
+    let st = as2030_state(true)
+    st.rt.github = github_cache(["blood/team", "org/blood-graphics", "personal/my-blood", "org/Blood", "org/other"], std.sys.Clock.now())
+    st
+}
+
+test "GitHub repository search ranks exact names above prefixes, infixes and owners and opens the chosen row" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = github_search_fixture()
+        let vs = LauncherViewState.new()
+        as2030_type(mut st, mut vs, host, "gh blood", 100)
+        assert st.rows.len() == 5
+        assert st.rows[0].title == "org/Blood"
+        assert st.rows[1].url == "https://github.com/org/blood-graphics"
+        assert st.rows[2].title == "personal/my-blood" && st.rows[3].title == "blood/team"
+        assert st.rows[4].url == "https://github.com/search?q=blood"
+        assert root_has_private_row(st) && ui_root_row_redacts(st.rows[0])
+        assert primary_action_for_row(st.rows[0], false) is RowActionKind.OpenUrl
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 200)
+        assert st.selected == 1
+        st.demo = false
+        st.headless = false
+        provide { Shell.TypedUrlFail } { app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 201) }
+        assert st.visible && st.overlay.toast == "Couldn't open repository"
+        provide { Shell.TypedUrlExpect } { app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 202) }
+        assert !st.visible && st.panel.reset_to_root_on_show
+    }
+}
+
+test "GitHub repository search handles a pasted owner path, misses, custom shortcuts and demo isolation" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = github_search_fixture()
+        app_set_query_plain(mut st, "gh ORG/blood")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].title == "org/Blood" && st.rows[1].title == "org/blood-graphics"
+        assert st.rows[2].kind is DisplayRowKind.Quicklink
+        app_set_query_plain(mut st, "gh missing")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].url == "https://github.com/search?q=missing"
+        let gh_idx = quicklink_find_idx(st.catalog.quicklinks, "gh") ?? 0
+        st.catalog.quicklinks[gh_idx].url = "https://example.com/{query}"
+        app_set_query_plain(mut st, "gh blood")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].url == "https://example.com/blood"
+        st.catalog.quicklinks = builtin_quicklinks()
+        st.rt.github = GithubRepoCache {}
+        app_rebuild_rows(mut st, host)
+        assert !st.rt.github.pending && st.rows[0].kind is DisplayRowKind.Quicklink
+    }
+}
+
+test "GitHub repository search requests only live GitHub queries and drops expired names" {
+    provide { std.sys.Host, AppTest } {
+        let st = as2030_state(false)
+        let host = HostHandle { raw: 0 }
+        app_set_query_plain(mut st, "gh blood")
+        app_rebuild_rows(mut st, host)
+        assert st.rt.github.pending
+        assert app_wait_ms_for(st, WaitActivity {}, 0, 100) == 1
+        st.rt.idx_scanning = true
+        assert !app_github_fetch_due(st)
+        assert app_wait_ms_for(st, WaitActivity {}, 0, 100) > 1
+        st.rt.idx_scanning = false
+        st.panel.pending_summon_refresh = true
+        assert !app_github_fetch_due(st)
+        st.panel.pending_summon_refresh = false
+        assert app_github_fetch_due(st)
+        st.rt.idx_stale = true
+        st.rt.github.loading = true
+        assert !app_file_scan_due(st) && !app_github_fetch_due(st)
+        st.rt.idx_stale = false
+        st.rt.github = github_cache(["org/blood"], 100)
+        app_github_rows(mut st, 101)
+        assert st.rows[0].kind is DisplayRowKind.GithubRepo
+        assert ui_redacted_query(st, true) == REDACTED_CLIP
+        st.rt.github.expires_ns = 0
+        app_rebuild_rows(mut st, host)
+        assert st.rt.github.pending && st.rows[0].kind is DisplayRowKind.Quicklink
+        st.rt.github.loading = true
+        app_rebuild_rows(mut st, host)
+        assert !st.rt.github.pending
+        st.rt.github.loading = false
+        app_set_query_plain(mut st, "blood")
+        app_rebuild_rows(mut st, host)
+        assert !st.rt.github.pending && !st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.GithubRepo })
+    }
+}
+
+test "GitHub fetch survives edits but yields to Search Screenshots, hide and quit" {
+    provide { std.sys.Host, AppTest } {
+        let st = as2030_state(false)
+        let host = HostHandle { raw: 0 }
+        for q in ["gh b", "gh blood"] {
+            app_set_query_plain(mut st, q)
+            app_rebuild_rows(mut st, host)
+            assert github_fetch_wanted(st)
+        }
+        st.visible = false
+        assert !github_fetch_wanted(st)
+        st.visible = true
+        st.should_quit = true
+        assert !github_fetch_wanted(st)
+        st.should_quit = false
+        st.scope = SearchScope.Files
+        st.screenshots = ScreenshotsState { active: true, folder_scan_due: true }
+        assert !github_fetch_wanted(st)
+    }
+}
+
+test "GitHub completion keeps the Actions target and hides the query in inspect" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = as2030_state(false)
+        as2030_type(mut st, mut vs, host, "gh privatecanary", 100)
+        assert st.rt.github.pending
+        app_open_actions(mut st, host)
+        assert st.overlay.actions.open
+        app_finish_github_fetch(mut st, mut vs, host, .Some(GithubRepoFetch { names: ["org/privatecanary"], partial: true }), std.sys.Clock.now())
+        assert st.rows[0].kind is DisplayRowKind.GithubRepo
+        assert st.selected == 1 && st.overlay.actions.open
+        assert st.rows[1].subtitle.contains("Partial repository list")
+        ActionsMenuState.close(mut st.overlay.actions)
+        let json = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"inspect\"}", 200)
+        assert ctl_response_is_ok(json) && !json.contains("privatecanary")
+        app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 201)
+        assert st.rt.github.pending && st.rows[0].kind is DisplayRowKind.Quicklink
+        assert st.rows[0].subtitle == "Loading repositories…"
+        app_finish_github_fetch(mut st, mut vs, host, .Some(GithubRepoFetch { names: [], partial: false }), std.sys.Clock.now())
+        assert st.rows[0].subtitle == "https://github.com/search?q=privatecanary"
+        assert !st.rt.github.pending && !st.rt.github.failed
+        app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 202)
+        app_finish_github_fetch(mut st, mut vs, host, .None, std.sys.Clock.now())
+        assert !st.rt.github.pending && st.rows[0].subtitle.contains("gh auth status")
+        app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 202)
+        assert st.rt.github.pending
+        app_set_query_plain(mut st, "other")
+        app_clear_staged_root_args(mut st)
+        app_refresh_results(mut st, mut vs, host)
+        app_finish_github_fetch(mut st, mut vs, host, .None, std.sys.Clock.now())
+        assert st.query == "other" && !github_search_visible(st)
+        assert st.rt.github.failed && !st.rt.github.pending
+    }
+}

@@ -3,6 +3,7 @@ namespace switchblade
 
 /// Process paths, timezone, dev-loop reload, control socket, filesystem watcher, and auto-updater runtime.
 pub struct HostRuntimeState {
+    pub github: GithubRepoCache = GithubRepoCache {}
     pub stale_actions_in_batch: bool = false
     pub pending_paste: PendingPaste = PendingPaste {}
     pub user_home: str = ""

@@ -36,6 +36,7 @@ pub enum DisplayRowKind {
     OpenCodeSession,
     CalendarCreate,
     Contact,
+    GithubRepo,
 }
 
 pub struct DisplayRow {
@@ -654,6 +655,7 @@ priv fn row_can_pin(row: DisplayRow) -> bool {
     match row.kind {
         DisplayRowKind.App => row.app_lifecycle is .None
         DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row)
+        DisplayRowKind.GithubRepo => false
         DisplayRowKind.Entry | DisplayRowKind.Quicklink | DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Pane => true
         DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.SshHost | DisplayRowKind.RecentProject | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
     }
@@ -694,7 +696,7 @@ priv fn build_actions_for_row(
         DisplayRowKind.Dictionary => build_dict_root_actions(row.copy_text.len() > 0)
         DisplayRowKind.Timer => build_timer_root_actions(row.answer_from)
         DisplayRowKind.BrowserTab => build_tab_root_actions()
-        DisplayRowKind.Bookmark => build_bookmark_actions()
+        DisplayRowKind.Bookmark | DisplayRowKind.GithubRepo => build_bookmark_actions()
         DisplayRowKind.SshHost => build_ssh_host_actions()
         DisplayRowKind.RecentProject => build_recent_project_actions(row.run_label)
         DisplayRowKind.Quicklink => build_quicklink_actions(row.quicklink_takes_arg)
@@ -765,7 +767,7 @@ priv fn row_primary_label(row: DisplayRow) -> str {
         DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Color | DisplayRowKind.DateTime => "Copy"
         DisplayRowKind.Dictionary => if row.answer_from.len() == 0 { "Define" } else { "Open" }
         DisplayRowKind.Timer => if row.answer_from == "Alarm" || row.answer_from == "Reminder" { "Set" } else { "Start" }
-        DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.RecentProject => "Open"
+        DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.GithubRepo | DisplayRowKind.RecentProject => "Open"
         DisplayRowKind.SshHost => "Connect"
         DisplayRowKind.Emoji => "Paste"
         DisplayRowKind.Quicklink => if row.quicklink_takes_arg { "Focus" } else { "Open" }

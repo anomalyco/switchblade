@@ -220,6 +220,7 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
                     inject_root_whats_new_row(mut st.rows, st.rt.whats_new_from, st.rt.updater.version, st.query)
                 }
             }
+            app_github_rows(mut st, now_ns)
             app_sync_live_widgets(mut st, now_s)
         }
         ViewMode.Clipboard => {

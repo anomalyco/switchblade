@@ -1,0 +1,21 @@
+namespace switchblade
+
+pub shareable service GithubRepos {
+    fn fetch(platform: Platform, vars: Vec<(str, str)>) -> Option<GithubRepoFetch>
+}
+
+pub layer GithubRepos.Live: GithubRepos needs { std.sys.Fs, std.sys.Process } {
+    fn fetch(platform: Platform, vars: Vec<(str, str)>) -> Option<GithubRepoFetch> {
+        // With no CLI installed, leave the existing web Quicklink alone until refresh.
+        let cmd = gh_repo_command(platform, vars) ?? return .Some(GithubRepoFetch { names: [], partial: false })
+        gh_fetch_repos(cmd)
+    }
+}
+
+pub layer GithubRepos.None: GithubRepos {
+    fn fetch(platform: Platform, vars: Vec<(str, str)>) -> Option<GithubRepoFetch> {
+        let _ = platform
+        let _ = vars.len()
+        .None
+    }
+}
