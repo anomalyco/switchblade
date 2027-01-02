@@ -21,7 +21,7 @@ priv fn bang_match(links: Vec<Quicklink>, overrides: OverrideStore, query: str) 
     let arg = std.text.trim(q[sep..q.len()])
     if arg.len() == 0 { return .None }
     let literal = quicklink_find_folded_idx(links, q[0..sep])
-    if sep == 1 && literal is .None {
+    if sep == 1 && !bang_literal_takes_query(links, literal) {
         for key in OverrideStore.fallback_keys(overrides) {
             if !key.starts_with("ql:") { continue }
             let .Some(i) = quicklink_find_idx(links, key[3..key.len()]) else { continue }
@@ -35,6 +35,15 @@ priv fn bang_match(links: Vec<Quicklink>, overrides: OverrideStore, query: str) 
     let i = literal ?? quicklink_find_folded_idx(links, q[1..sep]) ?? return .None
     if bang_web_host(links[i], overrides).len() == 0 { return .None }
     .Some(quicklink_match_query(links[i], arg, false))
+}
+
+priv fn bang_literal_takes_query(links: Vec<Quicklink>, literal: Option<u64>) -> bool {
+    if literal is .Some(i) { return quicklink_takes_query(links[i]) }
+    false
+}
+
+priv fn bang_missing_alias(links: Vec<Quicklink>, owner: str) -> bool {
+    owner.starts_with("ql:") && quicklink_find_idx(links, owner[3..owner.len()]) is .None
 }
 
 priv fn bang_selected(rows: Vec<DisplayRow>) -> bool {

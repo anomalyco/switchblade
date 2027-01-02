@@ -286,7 +286,7 @@ priv fn view_emit_row_icon(mut vs: LauncherViewState, row: DisplayRow, st: Launc
         }
     } else if row.kind is DisplayRowKind.Process && row.url.len() > 0 {
         view_emit_icon(mut vs, rect, clip, row.url, ICON_FILE_PATH | ov, 0, 0.0, IconTint.Native)
-    } else if row.kind is DisplayRowKind.Quicklink && quicklink_host(row.url).len() > 0 {
+    } else if row.kind is DisplayRowKind.Quicklink && !row.local_quicklink && quicklink_host(row.url).len() > 0 {
         view_emit_favicon_tile(mut vs, cmd_icon_tile_rect(rect), clip, quicklink_host(row.url), is_sel, layer)
     } else {
         view_emit_jewel_tile(mut vs, rect, clip, row_jewel_ink(row), glyph, is_sel, layer)

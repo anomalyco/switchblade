@@ -25,6 +25,42 @@ test "ordinary GitHub searches use the repository worker and bang searches never
     }
 }
 
+test "Return confirms a bang without learning its terms" {
+    provide { std.sys.Host, AppTest } {
+        let st = fb_launcher()
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        st.catalog.usage = UsageStore.new()
+        OverrideStore.set_alias(mut st.overrides, "!gh", "cmd:weather")
+        as2030_type(mut st, mut vs, host, "!gh blood", 10)
+        assert st.mode is ViewMode.Root && st.visible && st.rows.len() == 1
+        assert st.rows[0].url == "https://github.com/search?q=blood"
+        assert st.catalog.usage.stats.len() == 0
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+        assert !st.visible && st.catalog.usage.stats.len() == 1
+        assert st.catalog.usage.stats[0].key == "ql:gh" && st.catalog.usage.affs.len() == 0
+    }
+}
+
+test "literal static Quicklinks and exact Quicklink aliases remain available locally" {
+    provide { std.sys.Host, AppTest } {
+        let st = fb_launcher()
+        st.catalog.quicklinks.push(quicklink_make(st.catalog.quicklinks.len().to_u32(), QuicklinkInput {
+            keyword: "!", name: "Home", url: "https://home.example.org/",
+        }))
+        OverrideStore.set_alias(mut st.overrides, "!gh foo", "ql:!")
+        for q in ["!", "!gh foo"] {
+            app_set_query_plain(mut st, q)
+            app_rebuild_rows(mut st, HostHandle { raw: 0 })
+            assert st.rows.len() > 0 && st.rows[0].local_quicklink
+            assert st.rows[0].url == "https://home.example.org/"
+        }
+        app_set_query_plain(mut st, "! coffee")
+        app_rebuild_rows(mut st, HostHandle { raw: 0 })
+        assert bang_selected(st.rows) && st.rows[0].bang_host == "google.com"
+    }
+}
+
 test "bang searches use one configured web Quicklink and encode only the argument" {
     provide { std.sys.Host, AppTest } {
         let st = fb_launcher()
