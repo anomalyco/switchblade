@@ -123,6 +123,7 @@ priv fn app_encode_frame(mut st: LauncherState, mut vs: LauncherViewState, t_ns:
         now_subsec_ms: wall_subsec_ms(wall_ns),
     }
     if st.mode is ViewMode.Root && st.overlay.dev_inspect.open { let _ = app_dev_inspect_ensure(mut st, now_s) }
+    if st.mode is ViewMode.Scratchpad { sp_ensure_render_layout(mut st) }
     render_launcher(mut vs, st, opts, now_s, t_ns)
 }
 
