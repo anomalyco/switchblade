@@ -404,6 +404,11 @@ priv fn conv_parse_expr_query(raw: str, lower: str, rates: RateTable, style: Num
     let (lhs_end, dst_at, dst) = conv_expr_split_target(lower) ?? return .None
     let lhs = lower[0..lhs_end]
     let raw_lhs = if raw.len() == lower.len() { raw[0..lhs_end] } else { "" }
+    if conv_agg_parse_for_target(raw_lhs, lhs, rates, dst.text, style) is .Some(agg) {
+        if conv_expr_resolve(raw, lower, agg.value, agg.unit, agg.src_name, false, dst_at, dst.text, rates) is .Some(q) {
+            return .Some(q)
+        }
+    }
     if conv_expr_parse_combined(raw_lhs, lhs, rates, dst.text, style) is .Some(hit) {
         if conv_expr_resolve(raw, lower, hit.value, hit.unit, hit.src_name, hit.need_explicit, dst_at, dst.text, rates) is .Some(q) {
             return .Some(q)
@@ -444,6 +449,8 @@ priv fn conv_expr_format_duration(base_s: f64, has_day: bool) -> Option<str> {
 /// skips bare/juxtaposed quantities, temperatures, currencies, and all-attached `k`/`m`/`b`/`t`
 /// calculator magnitude sums (`5m + 2m`, `1b + 2b`, `2t + 3t`).
 priv fn conv_eval_implicit_sum(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    if conv_eval_agg(raw, lower, rates, style) is .Some(ans) { return .Some(ans) }
+    if conv_eval_qty_pct(raw, lower, rates, style) is .Some(ans) { return .Some(ans) }
     let raw_lhs = if raw.len() == lower.len() { raw } else { "" }
     let hit = conv_expr_parse_combined(raw_lhs, lower, rates, "", style) ?? return .None
     if !hit.saw_op || hit.all_attached_mag { return .None }

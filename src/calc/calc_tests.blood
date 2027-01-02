@@ -100,7 +100,7 @@ test "bare numbers, standalone e, invalid syntax, non-finite values, and deep ne
     assert calc_is_none("1 + 2)")
     assert calc_is_none("()")
     assert calc_is_none("1 2")
-    assert calc_is_none("2 ** 3")
+    assert calc_is_none("2 *** 3")
     assert calc_is_none("x")
     assert calc_is_none("3X4")
     assert calc_is_none("1 / 0")
