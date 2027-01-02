@@ -477,10 +477,28 @@ test "targetless unit plus and minus percentage evaluates physical units without
         assert a.title == want_title && a.copy_text == want_copy
         assert eval_calc(q) is .None
     }
-    // Optional explicit target continues to convert through `conv_parse_expr_query`.
+    // Underscore-grouped literals match comma-grouped literals across unit and angle percentages.
+    assert conv_expr_ans("1_000m + 10%").title == conv_expr_ans("1,000m + 10%").title
+    assert conv_expr_ans("1_000m + 10%").title == "1100 m"
+    assert conv_expr_ans("1_000m plus 10%").title == "1100 m"
+    assert conv_expr_ans("1_000 deg + 10%").title == "1100 deg"
+    assert conv_expr_ans("1_000 m to km").title == "1 km"
+    assert eval_calc("1_000m + 10%") is .None && eval_calc("1_000 deg + 10%") is .None
+    assert eval_convert("1_000M + 10%") is .None
+    assert eval_calc("1_000M + 10%") is .Some(um) && um.formatted == "1100000000"
+
+    // Optional explicit target continues to convert through `conv_parse_expr_query`, including exact pow10 word ops.
     assert conv_expr_ans("19m + 47% in cm").title == "2793 cm"
     assert conv_expr_ans("19m plus 47% in cm").title == "2793 cm"
     assert conv_expr_ans("100 kg - 10% in g").title == "90000 g"
+    assert conv_expr_ans("0.3 TB plus 10% to B").title == conv_expr_ans("0.3 TB + 10% to B").title
+    assert conv_expr_ans("0.3 TB plus 10% to B").copy_text == "330000000000"
+    assert conv_expr_ans("0.3 TB minus 10% to B").copy_text == "270000000000"
+    assert conv_expr_ans("1.001 TB plus 10% to B").copy_text == "1101100000000"
+    assert conv_expr_ans("0.3 TB times 3 to B").copy_text == "900000000000"
+    assert conv_expr_ans("(0.1 plus 0.2) TB to B").copy_text == "300000000000"
+    assert conv_expr_ans("0.3 TB − 10%").copy_text == "0.27"
+    assert conv_expr_ans("1_000.3 TB plus 10% to B").copy_text == "1100330000000000"
 
     // Decimal-comma locale formatting keeps plain dot-decimal copy_text.
     let eu = LocaleFormat { numbers: NumberStyle.DotComma }
@@ -549,6 +567,14 @@ test "unit percentage, angle percentage, and Kelvin/k spellings emit one Root in
         ("300 °K", "Convert:26.85 °C"),
         ("300 K", "Convert:26.85 °C"),
         ("300K to C", "Convert:26.85 °C"),
+        ("1_000m + 10%", "Convert:1100 m"),
+        ("1,000m + 10%", "Convert:1100 m"),
+        ("1_000M + 10%", "Calc:1,100,000,000"),
+        ("1_000k", "Calc:1,000,000"),
+        ("1e3K", "Convert:726.85 °C"),
+        ("1e3k", "Convert:726.85 °C"),
+        ("1E3K", "Convert:726.85 °C"),
+        ("1e3K to C", "Convert:726.85 °C"),
     ]
     for (q, want) in cases {
         let rows = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, q, SearchScope.Root, ctx)
