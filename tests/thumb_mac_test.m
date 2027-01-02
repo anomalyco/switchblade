@@ -3,7 +3,9 @@
 //    then retry and succeed once the cooldown expires (offline -> online, zero real network).
 // 2. Cached file thumbnails refresh after atomic or in-place edits once THUMB_STAT_COOLDOWN_NS elapses.
 #import <Cocoa/Cocoa.h>
+#import <CoreGraphics/CoreGraphics.h>
 #include <assert.h>
+#include <fcntl.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -17,11 +19,54 @@ static _Atomic uint64_t g_fake_now_ns = 100uLL * 1000000000uLL;
 static uint64_t fake_mono_ns(void) { return atomic_load(&g_fake_now_ns); }
 
 static _Atomic bool g_fake_dataless = false;
+static _Atomic bool g_fake_dir_dataless = false;
+static _Atomic bool g_fake_fstatat_dataless = false;
+static _Atomic bool g_fake_fstat_dataless = false;
 static _Atomic int g_img_src_calls = 0;
 static _Atomic int g_img_src_policy = -1;
+static _Atomic int g_open_calls = 0;
+static _Atomic int g_open_policy = -1;
+static _Atomic int g_openat_calls = 0;
+static _Atomic int g_openat_policy = -1;
+static _Atomic int g_read_calls = 0;
+static _Atomic int g_read_policy = -1;
 static bool fake_path_bytes_dataless(const uint8_t *bytes, size_t len) {
     if (atomic_load(&g_fake_dataless)) return true;
     return g2_path_bytes_dataless(bytes, len);
+}
+static bool fake_path_is_dataless(const char *path) {
+    if (atomic_load(&g_fake_dir_dataless)) return true;
+    return g2_path_is_dataless(path);
+}
+static int fake_open(const char *path, int flags) {
+    atomic_fetch_add(&g_open_calls, 1);
+    atomic_store(&g_open_policy,
+                 getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD));
+    return open(path, flags);
+}
+static int fake_openat(int dfd, const char *name, int flags) {
+    atomic_fetch_add(&g_openat_calls, 1);
+    atomic_store(&g_openat_policy,
+                 getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD));
+    return openat(dfd, name, flags);
+}
+static int fake_fstatat(int dfd, const char *name, struct stat *st, int flags) {
+    int rc = fstatat(dfd, name, st, flags);
+    if (rc == 0 && atomic_load(&g_fake_fstatat_dataless)) st->st_flags |= SF_DATALESS;
+    return rc;
+}
+static int fake_fstat(int fd, struct stat *st) {
+    int rc = fstat(fd, st);
+    if (rc == 0 && S_ISREG(st->st_mode) && atomic_load(&g_fake_fstat_dataless)) {
+        st->st_flags |= SF_DATALESS;
+    }
+    return rc;
+}
+static ssize_t fake_read(int fd, void *buf, size_t nbyte) {
+    atomic_fetch_add(&g_read_calls, 1);
+    atomic_store(&g_read_policy,
+                 getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD));
+    return read(fd, buf, nbyte);
 }
 static CGImageSourceRef fake_img_src_with_url(CFURLRef url, CFDictionaryRef opts) {
     atomic_fetch_add(&g_img_src_calls, 1);
@@ -30,17 +75,31 @@ static CGImageSourceRef fake_img_src_with_url(CFURLRef url, CFDictionaryRef opts
     return CGImageSourceCreateWithURL(url, opts);
 }
 
-#define g2_mono_ns fake_mono_ns
-#define g2_path_bytes_dataless fake_path_bytes_dataless
-#define CGImageSourceCreateWithURL fake_img_src_with_url
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
 #include "clip_blob_mem.c"
+#include "clip_blob_mem_mac.h"
+#include "thumb_budget_core.h"
+#define g2_mono_ns fake_mono_ns
+#define g2_path_bytes_dataless fake_path_bytes_dataless
+#define g2_path_is_dataless fake_path_is_dataless
+#define open fake_open
+#define openat fake_openat
+#define fstatat fake_fstatat
+#define fstat fake_fstat
+#define read fake_read
+#define CGImageSourceCreateWithURL fake_img_src_with_url
 #include "thumb_mac.m"
-#pragma clang diagnostic pop
 #undef CGImageSourceCreateWithURL
+#undef read
+#undef fstat
+#undef fstatat
+#undef openat
+#undef open
+#undef g2_path_is_dataless
 #undef g2_path_bytes_dataless
 #undef g2_mono_ns
+#pragma clang diagnostic pop
 
 static _Atomic bool g_online = false;
 static _Atomic int g_requests = 0;
@@ -644,16 +703,65 @@ static void test_favicon_cache_only(NSString *home) {
     assert((live_slot & 0xFFFFFFFFuLL) != 0);
     assert(switchblade_thumbs_resolve(tc, co_kind, (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f) == live_slot);
     assert(atomic_load(&g_requests) == 1);
+
+    // Overlapped miss: a live fetch queued while cache-only is in flight is tracked separately
+    // and must not be dropped when the cache-only lookup misses.
+    const char *ov_miss = "overlap-miss.example";
+    atomic_store(&g_requests, 0);
+    atomic_store(&g_uploads, 0);
+    dispatch_suspend(tc->q);
+    assert(switchblade_thumbs_resolve(tc, co_kind, (const uint8_t *)ov_miss, strlen(ov_miss), 320, 320, 0, 2.0f) == 0);
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)ov_miss, strlen(ov_miss), 320, 320, 0, 2.0f) == 0);
+    pthread_mutex_lock(&tc->mu);
+    assert(tc->inflight_count == 2u);
+    pthread_mutex_unlock(&tc->mu);
+    dispatch_resume(tc->q);
+    wait_thumbs_idle(tc);
+    assert(atomic_load(&g_requests) == 1 && atomic_load(&g_uploads) == 1);
+    uint64_t ov_slot = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)ov_miss, strlen(ov_miss), 320, 320, 0, 2.0f);
+    assert((ov_slot & 0xFFFFFFFFuLL) != 0);
+    assert(switchblade_thumbs_resolve(tc, co_kind, (const uint8_t *)ov_miss, strlen(ov_miss), 320, 320, 0, 2.0f) == ov_slot);
+
+    // Stale cache-only miss after eviction must not clear a newly queued live request.
+    const char *ev_host = "evict-race.example";
+    atomic_store(&g_requests, 0);
+    atomic_store(&g_uploads, 0);
+    dispatch_suspend(tc->q);
+    assert(switchblade_thumbs_resolve(tc, co_kind, (const uint8_t *)ev_host, strlen(ev_host), 320, 320, 0, 2.0f) == 0);
+    (void)switchblade_thumbs_evict(tc, NULL, 0);
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)ev_host, strlen(ev_host), 320, 320, 0, 2.0f) == 0);
+    dispatch_resume(tc->q);
+    wait_thumbs_idle(tc);
+    assert(atomic_load(&g_requests) == 1 && atomic_load(&g_uploads) == 1);
+    pthread_mutex_lock(&tc->mu);
+    assert(tc->failed_count == 0u);
+    pthread_mutex_unlock(&tc->mu);
+    assert((switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)ev_host, strlen(ev_host), 320, 320, 0, 2.0f) & 0xFFFFFFFFuLL) != 0);
+
+    // A cache-only request does not enqueue behind an already in-flight live fetch.
+    const char *lf_host = "live-first.example";
+    atomic_store(&g_requests, 0);
+    atomic_store(&g_uploads, 0);
+    dispatch_suspend(tc->q);
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)lf_host, strlen(lf_host), 320, 320, 0, 2.0f) == 0);
+    assert(switchblade_thumbs_resolve(tc, co_kind, (const uint8_t *)lf_host, strlen(lf_host), 320, 320, 0, 2.0f) == 0);
+    pthread_mutex_lock(&tc->mu);
+    assert(tc->inflight_count == 1u);
+    pthread_mutex_unlock(&tc->mu);
+    dispatch_resume(tc->q);
+    wait_thumbs_idle(tc);
+    assert(atomic_load(&g_requests) == 1 && atomic_load(&g_uploads) == 1);
     switchblade_thumbs_destroy(tc);
 
-    // Headless --demo with explicit SWITCHBLADE_HOME: preseeded cache hits synchronously,
-    // ordinary THUMB_FAVICON stays disabled, and traversal/symlinks are rejected.
     NSString *seeded = [fav_dir stringByAppendingPathComponent:@"google.com.img"];
     write_solid_png(seeded, 30, 120, 220, YES);
+    NSString *dedup_file = [fav_dir stringByAppendingPathComponent:@"dedup.example.img"];
+    write_solid_png(dedup_file, 40, 180, 90, YES);
     NSString *linked = [fav_dir stringByAppendingPathComponent:@"symlink.com.img"];
     assert([NSFileManager.defaultManager createSymbolicLinkAtPath:linked withDestinationPath:seeded error:nil]);
 
-    // Non-headless live cache-only also serves a preseeded disk hit with zero network requests.
+    // Non-headless live cache-only serves a preseeded disk hit with zero network requests,
+    // keeps dataless materialization disabled on the serial worker, and rejects symlinks/traversal.
     SwitchbladeThumbCache *tc_hit = switchblade_thumbs_create(1, false);
     assert(tc_hit != NULL);
     [tc_hit->favicon_sess invalidateAndCancel];
@@ -664,36 +772,146 @@ static void test_favicon_cache_only(NSString *home) {
     cfg2.protocolClasses = @[ FakeFaviconProtocol.class ];
     tc_hit->favicon_sess = [NSURLSession sessionWithConfiguration:cfg2 delegate:nil delegateQueue:oq2];
     atomic_store(&g_requests, 0);
+    atomic_store(&g_open_policy, -1);
+    atomic_store(&g_openat_policy, -1);
+    atomic_store(&g_read_policy, -1);
     const char *gh = "google.com";
     assert(switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
     wait_thumbs_idle(tc_hit);
     assert((switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) & 0xFFFFFFFFuLL) != 0);
+    assert(atomic_load(&g_open_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
+    assert(atomic_load(&g_openat_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
+    assert(atomic_load(&g_read_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
+    const char *rejected[] = { "symlink.com", "../google.com", "missing.org" };
+    for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
+        assert(switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)rejected[i], strlen(rejected[i]), 320, 320, 0, 2.0f) == 0);
+        wait_thumbs_idle(tc_hit);
+        assert(switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)rejected[i], strlen(rejected[i]), 320, 320, 0, 2.0f) == 0);
+    }
     assert(atomic_load(&g_requests) == 0);
+
+    // Overlapped cache-only + live disk hit deduplicates both ready[] and already-uploaded slots[].
+    const char *dh = "dedup.example";
+    uint64_t dedup_key = sb_tcache_tag_key(
+        thumb_cache_key(SWITCHBLADE_THUMB_FAVICON, 64, 64, 0, (const uint8_t *)dh, strlen(dh)),
+        SWITCHBLADE_THUMB_FAVICON, 2.0f);
+    atomic_store(&g_uploads, 0);
+    atomic_store(&g_releases, 0);
+    dispatch_suspend(tc_hit->q);
+    assert(switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)dh, strlen(dh), 320, 320, 0, 2.0f) == 0);
+    assert(switchblade_thumbs_resolve(tc_hit, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)dh, strlen(dh), 320, 320, 0, 2.0f) == 0);
+    pthread_mutex_lock(&tc_hit->mu);
+    assert(tc_hit->inflight_count == 2u);
+    pthread_mutex_unlock(&tc_hit->mu);
+    dispatch_resume(tc_hit->q);
+    dispatch_sync(tc_hit->q, ^{});
+    pthread_mutex_lock(&tc_hit->mu);
+    assert(tc_hit->ready_count == 1u && tc_hit->inflight_count == 1u);
+    pthread_mutex_unlock(&tc_hit->mu);
+    wait_thumbs_idle(tc_hit);
+    assert(atomic_load(&g_uploads) == 1 && atomic_load(&g_requests) == 0);
+
+    // A second commit landing after sync already uploaded the slot keeps the single slot.
+    pthread_mutex_lock(&tc_hit->mu);
+    assert(mark_inflight_locked(tc_hit, dedup_key, 0));
+    pthread_mutex_unlock(&tc_hit->mu);
+    uint8_t *dup_px = calloc(64u * 64u, 4u);
+    assert(dup_px != NULL);
+    commit_ready_thumb(tc_hit, dedup_key, 0, 0, 64, 64, dup_px);
+    switchblade_thumbs_sync(tc_hit);
+    assert(atomic_load(&g_uploads) == 1 && atomic_load(&g_releases) == 0);
+    pthread_mutex_lock(&tc_hit->mu);
+    assert(tc_hit->inflight_count == 0u && tc_hit->ready_count == 0u);
+    pthread_mutex_unlock(&tc_hit->mu);
+    uint32_t dedup_slots = 0u;
+    for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
+        if (tc_hit->slots[i].used && tc_hit->slots[i].key == dedup_key) dedup_slots++;
+    }
+    assert(dedup_slots == 1u);
     switchblade_thumbs_destroy(tc_hit);
 
-    setenv("SWITCHBLADE_DEMO", "1", 1);
-    setenv("SWITCHBLADE_HOME", sub.fileSystemRepresentation, 1);
-    atomic_store(&g_requests, 0);
-    SwitchbladeThumbCache *hl = switchblade_thumbs_create(1, true);
-    assert(hl != NULL && hl->favicon_sess == nil);
-    uint64_t hl_slot = switchblade_thumbs_resolve(hl, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f);
-    assert((hl_slot & 0xFFFFFFFFuLL) != 0);
-    assert(switchblade_thumbs_resolve(hl, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
-    const char *sym_host = "symlink.com";
-    assert(switchblade_thumbs_resolve(hl, co_kind, (const uint8_t *)sym_host, strlen(sym_host), 320, 320, 0, 2.0f) == 0);
-    const char *bad = "../google.com";
-    assert(switchblade_thumbs_resolve(hl, co_kind, (const uint8_t *)bad, strlen(bad), 320, 320, 0, 2.0f) == 0);
-    const char *miss = "missing.org";
-    assert(switchblade_thumbs_resolve(hl, co_kind, (const uint8_t *)miss, strlen(miss), 320, 320, 0, 2.0f) == 0);
-    assert(atomic_load(&g_requests) == 0);
-    switchblade_thumbs_destroy(hl);
+    // Cached favicon reads disable dataless materialization around open/read, restore the
+    // caller's thread policy, and reject SF_DATALESS directories and files before reading.
+    {
+        int orig = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD);
+        assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD,
+                              IOPOL_MATERIALIZE_DATALESS_FILES_ON) == 0);
 
-    // Headless --demo without explicit SWITCHBLADE_HOME never reads the user's real cache.
+        atomic_store(&g_open_calls, 0);
+        atomic_store(&g_openat_calls, 0);
+        atomic_store(&g_read_calls, 0);
+        atomic_store(&g_open_policy, -1);
+        atomic_store(&g_openat_policy, -1);
+        atomic_store(&g_read_policy, -1);
+        uint8_t *rgba = favicon_read_cached_rgba(fav_dir, @"google.com", 64, 64);
+        assert(rgba != NULL);
+        free(rgba);
+        assert(atomic_load(&g_open_calls) == 1 && atomic_load(&g_openat_calls) == 1 && atomic_load(&g_read_calls) >= 1);
+        assert(atomic_load(&g_open_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
+        assert(atomic_load(&g_openat_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
+        assert(atomic_load(&g_read_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) ==
+               IOPOL_MATERIALIZE_DATALESS_FILES_ON);
+
+        atomic_store(&g_open_calls, 0);
+        atomic_store(&g_fake_dir_dataless, true);
+        assert(favicon_read_cached_rgba(fav_dir, @"google.com", 64, 64) == NULL);
+        atomic_store(&g_fake_dir_dataless, false);
+        assert(atomic_load(&g_open_calls) == 0);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) ==
+               IOPOL_MATERIALIZE_DATALESS_FILES_ON);
+
+        atomic_store(&g_openat_calls, 0);
+        atomic_store(&g_read_calls, 0);
+        atomic_store(&g_fake_fstatat_dataless, true);
+        assert(favicon_read_cached_rgba(fav_dir, @"google.com", 64, 64) == NULL);
+        atomic_store(&g_fake_fstatat_dataless, false);
+        assert(atomic_load(&g_openat_calls) == 0 && atomic_load(&g_read_calls) == 0);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) ==
+               IOPOL_MATERIALIZE_DATALESS_FILES_ON);
+
+        atomic_store(&g_openat_calls, 0);
+        atomic_store(&g_read_calls, 0);
+        atomic_store(&g_fake_fstat_dataless, true);
+        assert(favicon_read_cached_rgba(fav_dir, @"google.com", 64, 64) == NULL);
+        atomic_store(&g_fake_fstat_dataless, false);
+        assert(atomic_load(&g_openat_calls) == 1 && atomic_load(&g_read_calls) == 0);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) ==
+               IOPOL_MATERIALIZE_DATALESS_FILES_ON);
+
+        assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, orig) == 0);
+    }
+
+    // Demo and headless modes must never read the favicon disk cache, even with a seeded
+    // explicit SWITCHBLADE_HOME.
+    setenv("SWITCHBLADE_HOME", sub.fileSystemRepresentation, 1);
+    const struct { bool demo; bool headless; } denied[] = {
+        { true, false },
+        { false, true },
+        { true, true },
+    };
+    for (size_t i = 0; i < sizeof(denied) / sizeof(denied[0]); i++) {
+        if (denied[i].demo) setenv("SWITCHBLADE_DEMO", "1", 1);
+        else unsetenv("SWITCHBLADE_DEMO");
+        atomic_store(&g_requests, 0);
+        atomic_store(&g_uploads, 0);
+        atomic_store(&g_open_calls, 0);
+        atomic_store(&g_openat_calls, 0);
+        atomic_store(&g_read_calls, 0);
+        SwitchbladeThumbCache *dc = switchblade_thumbs_create(1, denied[i].headless);
+        assert(dc != NULL && dc->no_network && dc->favicon_sess == nil);
+        assert(switchblade_thumbs_resolve(dc, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
+        assert(switchblade_thumbs_resolve(dc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
+        wait_thumbs_idle(dc);
+        assert(switchblade_thumbs_resolve(dc, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
+        pthread_mutex_lock(&dc->mu);
+        assert(dc->inflight_count == 0u && dc->ready_count == 0u && dc->failed_count == 0u);
+        pthread_mutex_unlock(&dc->mu);
+        assert(atomic_load(&g_requests) == 0 && atomic_load(&g_uploads) == 0);
+        assert(atomic_load(&g_open_calls) == 0 && atomic_load(&g_openat_calls) == 0 && atomic_load(&g_read_calls) == 0);
+        switchblade_thumbs_destroy(dc);
+    }
     unsetenv("SWITCHBLADE_HOME");
-    SwitchbladeThumbCache *hl_no_home = switchblade_thumbs_create(1, true);
-    assert(hl_no_home != NULL);
-    assert(switchblade_thumbs_resolve(hl_no_home, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
-    switchblade_thumbs_destroy(hl_no_home);
     unsetenv("SWITCHBLADE_DEMO");
 }
 
