@@ -10,6 +10,13 @@ extern "C" {
 // Capability mask returned by macOS blood_ui_capabilities() (all 15 UI_CAP_* bits).
 #define UI_CAP_MAC_ALL           0x7FFFuLL
 
+// macOS-only blood_ui_open `kind` extension bits for UI_WINDOW_STANDARD windows (bits 32+,
+// disjoint from upstream 32-bit UI_WINDOW_* flags in ../ui_host_abi.h and win/compat).
+// Ignored on floating panels and overlay HUDs; UI_MAC_WINDOW_NATIVE_TITLEBAR is also ignored
+// when UI_WINDOW_UNIFIED_TOOLBAR is set.
+#define UI_MAC_WINDOW_NATIVE_TITLEBAR (1uLL << 32)
+#define UI_MAC_WINDOW_PIN_ALL_SPACES  (1uLL << 33)
+
 // blood_mac_set_external_texture's flags: the texels are premultiplied already; an IOSurface or
 // CVPixelBuffer holds linear values rather than sRGB-encoded ones.
 #define UI_EXT_PREMULTIPLIED 1u

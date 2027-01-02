@@ -540,7 +540,10 @@ static void test_ime_inactive_preedit_cleanup(void) {
     blood_ui_close(sh);
 }
 
+#include "shell_mac_chrome_test_cases.h"
+
 static void test_panel_handoff_and_ime_cleanup(void) {
     test_panel_handoff_yield();
     test_ime_inactive_preedit_cleanup();
+    test_standard_native_titlebar_and_spaces();
 }
