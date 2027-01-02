@@ -344,7 +344,7 @@ priv fn view_emit_bang_icon(mut vs: LauncherViewState, site: str, symbol: str, r
     let sym = bang_fallback_symbol(symbol)
     let initial = bang_host_initial(host)
     let rgb = bang_fallback_rgb(vs.th, host, is_sel)
-    view_emit_cached_favicon_tile(mut vs, cmd_icon_tile_rect(rect), clip, host, sym, initial, rgb, is_sel, layer)
+    view_emit_cached_favicon_tile(mut vs, cmd_icon_tile_rect(rect), clip, host, sym, initial, rgb, layer)
 }
 
 /// Row icon on the base layer (`LAYER_BASE`) or the overlay layer (`LAYER_OV`, footer chrome).
@@ -400,7 +400,7 @@ priv fn view_emit_row_icon(mut vs: LauncherViewState, row: DisplayRow, st: Launc
     } else if row.kind is DisplayRowKind.Process && row.url.len() > 0 {
         view_emit_icon(mut vs, rect, clip, row.url, ICON_FILE_PATH | ov, 0, 0.0, IconTint.Native)
     } else if row.kind is DisplayRowKind.Quicklink && !row.local_quicklink && quicklink_host(row.url).len() > 0 {
-        view_emit_favicon_tile(mut vs, cmd_icon_tile_rect(rect), clip, quicklink_host(row.url), is_sel, layer)
+        view_emit_quicklink_favicon(mut vs, cmd_icon_tile_rect(rect), clip, quicklink_host(row.url), is_sel, layer)
     } else {
         view_emit_jewel_tile(mut vs, rect, clip, row_jewel_ink(row), glyph, is_sel, layer)
     }
