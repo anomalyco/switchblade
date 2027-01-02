@@ -44,6 +44,7 @@ typedef struct {
 
 typedef struct {
     uint64_t key;
+    uint64_t track_key; // in-flight key to clear on sync or drop
     uint64_t path_hash;
     uint64_t file_sig;
     uint16_t w;
@@ -159,6 +160,14 @@ static uint32_t upload_into_cache(SwitchbladeThumbCache *tc, uint64_t key, uint6
         // A cancelled decode and its replacement can both land; keep one copy.
         for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
             if (tc->slots[i].used && tc->slots[i].key == key) release_thumb_slot(tc, i);
+        }
+    } else if (phash == 0uLL && !(key & CONTACT_KEY)) {
+        // Overlapped cache-only and live favicon loads share one slot; keep the first upload.
+        for (uint32_t i = 0; i < THUMB_SLOT_CAP; i++) {
+            if (tc->slots[i].used && tc->slots[i].key == key) {
+                tc->slots[i].use.lru = ++tc->lru_clock;
+                return i + 1u;
+            }
         }
     }
     uint32_t ix = alloc_or_evict_slot(tc, need);
@@ -601,33 +610,52 @@ static inline uint8_t *decode_thumb_straight_rgba(
     return rgba;
 }
 
-static void commit_ready_dims_ex(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash,
-                                 uint64_t file_sig, ThumbDims d, uint8_t *rgba,
+static bool has_ready_key_locked(const SwitchbladeThumbCache *tc, uint64_t key) {
+    for (uint32_t i = 0; i < tc->ready_count; i++) {
+        if (tc->ready[i].key == key) return true;
+    }
+    return false;
+}
+
+static void commit_ready_dims_ex(SwitchbladeThumbCache *tc, uint64_t key, uint64_t track_key,
+                                 uint64_t phash, uint64_t file_sig, ThumbDims d, uint8_t *rgba,
                                  bool blob_miss, uint64_t blob_seq) {
     bool wake = false;
     uint8_t *dropped = NULL;
     pthread_mutex_lock(&tc->mu);
     if (!atomic_load(&tc->shutdown)) {
         if (!current_thumb(key, switchblade_contacts_generation())) {
-            clear_inflight_locked(tc, key);
-        } else if (!is_inflight_locked(tc, key)) {
+            clear_inflight_locked(tc, track_key);
+        } else if (!is_inflight_locked(tc, track_key)) {
             // Evicted while decoding; discard stale pixels or failure.
         } else if (rgba) {
-            if (tc->ready_count >= THUMB_READY_CAP) {
-                dropped = tc->ready[0].rgba;
-                clear_inflight_locked(tc, tc->ready[0].key);
-                memmove(&tc->ready[0], &tc->ready[1], (THUMB_READY_CAP - 1u) * sizeof(ReadyThumb));
-                tc->ready_count = THUMB_READY_CAP - 1u;
+            bool dup = false;
+            if (phash == 0uLL && !(key & CONTACT_KEY)) {
+                for (uint32_t i = 0; i < tc->ready_count; i++) {
+                    if (tc->ready[i].key == key) {
+                        if (tc->ready[i].track_key != track_key) clear_inflight_locked(tc, track_key);
+                        dup = true;
+                        break;
+                    }
+                }
             }
-            tc->ready[tc->ready_count++] = (ReadyThumb){
-                .key = key, .path_hash = phash, .file_sig = file_sig, .w = d.w, .h = d.h,
-                .logical_w = d.logical_w, .logical_h = d.logical_h, .rgba = rgba,
-            };
-            rgba = NULL;
-            wake = true;
+            if (!dup) {
+                if (tc->ready_count >= THUMB_READY_CAP) {
+                    dropped = tc->ready[0].rgba;
+                    clear_inflight_locked(tc, tc->ready[0].track_key);
+                    memmove(&tc->ready[0], &tc->ready[1], (THUMB_READY_CAP - 1u) * sizeof(ReadyThumb));
+                    tc->ready_count = THUMB_READY_CAP - 1u;
+                }
+                tc->ready[tc->ready_count++] = (ReadyThumb){
+                    .key = key, .track_key = track_key, .path_hash = phash, .file_sig = file_sig,
+                    .w = d.w, .h = d.h, .logical_w = d.logical_w, .logical_h = d.logical_h, .rgba = rgba,
+                };
+                rgba = NULL;
+                wake = true;
+            }
         } else {
-            clear_inflight_locked(tc, key);
-            mark_failed_ex_locked(tc, key, phash, blob_miss ? THUMB_BLOB_RETRY_NS : 0uLL, blob_miss ? 0uLL : blob_seq);
+            clear_inflight_locked(tc, track_key);
+            mark_failed_ex_locked(tc, track_key, phash, blob_miss ? THUMB_BLOB_RETRY_NS : 0uLL, blob_miss ? 0uLL : blob_seq);
         }
     }
     pthread_mutex_unlock(&tc->mu);
@@ -654,5 +682,5 @@ static void thumb_release_pending_blob_bytes(SwitchbladeThumbCache *tc, size_t b
 }
 
 static void commit_ready_thumb(SwitchbladeThumbCache *tc, uint64_t key, uint64_t phash, uint64_t file_sig, uint16_t w, uint16_t h, uint8_t *rgba) {
-    commit_ready_dims_ex(tc, key, phash, file_sig, (ThumbDims){ .w = w, .h = h, .logical_w = w, .logical_h = h }, rgba, false, 0uLL);
+    commit_ready_dims_ex(tc, key, key, phash, file_sig, (ThumbDims){ .w = w, .h = h, .logical_w = w, .logical_h = h }, rgba, false, 0uLL);
 }
