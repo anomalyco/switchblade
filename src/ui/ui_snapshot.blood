@@ -19,14 +19,30 @@ priv fn root_has_secret(st: LauncherState) -> bool {
     (st.mode is ViewMode.Root) && st.rows.any(|r: DisplayRow| -> bool { (r.sensitive && !(r.kind is DisplayRowKind.Extension)) || row_transform_pastes(r) })
 }
 
+/// True when Root shows an inline weather row or carries a `weather <place>` query.
+/// Checking the query directly also covers suppressed/blocked rows and states before a rebuild.
+priv fn root_has_weather(st: LauncherState) -> bool {
+    (st.mode is ViewMode.Root)
+        && (st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Weather })
+            || (weather_inline_scope_ok(st) && weather_parse_root_query(st.query) is .Some))
+}
+
 /// True when a Root row carries private user content hidden by inspect and screenshot without --allow-private.
 priv fn ui_root_row_redacts(r: DisplayRow) -> bool {
     r.kind is DisplayRowKind.Clipboard || r.kind is DisplayRowKind.Contact
         || r.kind is DisplayRowKind.Bookmark || r.kind is DisplayRowKind.SshHost
         || r.kind is DisplayRowKind.RecentProject || r.kind is DisplayRowKind.Snippet
-        || r.kind is DisplayRowKind.OpenCodeSession
+        || r.kind is DisplayRowKind.OpenCodeSession || r.kind is DisplayRowKind.Weather
         || (r.sensitive && !(r.kind is DisplayRowKind.Extension))
         || row_transform_pastes(r)
+}
+
+/// True when a Root row echoes the active query text (fallbacks or parameterized quicklinks)
+/// and must be masked while a private inline weather query is active.
+@budget(max_heap_allocs: 0)
+priv fn ui_root_row_echoes_query(r: DisplayRow) -> bool {
+    row_is_cmd_fallback(r) || row_is_quicklink_fallback(r)
+        || (r.kind is DisplayRowKind.Quicklink && r.uri_key.len() == 0)
 }
 
 priv fn root_has_private_row(st: LauncherState) -> bool {
@@ -61,7 +77,7 @@ priv fn ui_redacted_query(st: LauncherState, redact: bool) -> str {
     if st.mode is ViewMode.Contacts || root_has_contact(st) {
         REDACTED_CONTACT
     } else if ui_mode_redacts(st)
-        || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st)
+        || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st) || root_has_weather(st)
         || root_has_staged_create_event(st) || template_form_open(st) || script_output_open(st) || st.overlay.dev_inspect.open {
         REDACTED_CLIP
     } else {

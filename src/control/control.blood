@@ -158,7 +158,7 @@ priv fn ctl_row_kind_name(k: DisplayRowKind) -> str {
         DisplayRowKind.Pane => "settings_pane", DisplayRowKind.Quicklink => "quicklink",
         DisplayRowKind.Snippet => "snippet", DisplayRowKind.Script => "script",
         DisplayRowKind.Extension => "extension", DisplayRowKind.Calc => "calculator",
-        DisplayRowKind.Convert => "convert", DisplayRowKind.Stock => "stock",
+        DisplayRowKind.Convert => "convert", DisplayRowKind.Stock => "stock", DisplayRowKind.Weather => "weather",
         DisplayRowKind.DateTime => "datetime", DisplayRowKind.Dictionary => "dictionary",
         DisplayRowKind.Timer => "timer", DisplayRowKind.BrowserTab => "tab", DisplayRowKind.Bookmark => "bookmark",
         DisplayRowKind.SshHost => "ssh_host", DisplayRowKind.RecentProject => "recent_project",
@@ -343,7 +343,8 @@ priv fn ctl_live_root_rows(st: LauncherState, q: str, limit: u64, for_run: bool)
     let allow_priv = !st.redacts_private()
     let memo = if allow_priv { st.input.dt_memo.clone() } else { DevToolMemo {} }
     dt_sync_memo(mut memo, q)
-    let ctx = app_build_root_query_ctx(st, q, SearchScope.Root, limit, now_s, memo)
+    // Exclude weather before lookup and ranking so private rows cannot displace public results.
+    let ctx = app_root_query_ctx_with_weather(st, q, SearchScope.Root, limit, now_s, memo, allow_priv)
     if !allow_priv { ctx.context_sel = "" }
     let rows = if allow_priv {
         build_root_rows_borrowed(st.catalog.cat, st.idx, st.catalog.cmds, st.catalog.emojis, st.catalog.quicklinks, st.catalog.snippets.items, st.catalog.scripts.items, st.live.procs, st.catalog.panes, st.live.oc_sessions, st.catalog.exts.items, st.live.rates.table, st.catalog.usage, st.overrides, q, SearchScope.Root, ctx)
@@ -412,7 +413,7 @@ priv fn ctl_dispatch_live(
             let path = json_trimmed(req, "path")
             if path.len() == 0 { return ctl_err_json("path is required") }
             let redact = st.redacts_private()
-            if redact && (ui_mode_redacts(st) || root_has_private_row(st) || st.overlay.paste_deck.open || template_form_open(st) || script_output_open(st) || root_has_staged_create_event(st) || st.overlay.dev_inspect.open) {
+            if redact && (ui_mode_redacts(st) || root_has_private_row(st) || root_has_weather(st) || st.overlay.paste_deck.open || template_form_open(st) || script_output_open(st) || root_has_staged_create_event(st) || st.overlay.dev_inspect.open) {
                 return ctl_err_json("privacy_gate: pass --allow-private or use --demo")
             }
             let masked_root_clip = redact && (st.mode is ViewMode.Root || st.mode is ViewMode.Widgets)

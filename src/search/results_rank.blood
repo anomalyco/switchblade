@@ -63,15 +63,18 @@ priv fn res_reserve_typo_slots(mut ranked: Vec<DisplayRow>, typo_count: u64, ran
     res_reserve_weak_file_slots(mut ranked, res_typo_reserve_slots(typo_count, ranked_limit), ranked_limit)
 }
 
-/// Append `ranked` and Root's trailing bare-domain and fallback rows to `out` within `limit`,
-/// dropping only the weakest non-exact, unlatched file rows (at most half of the remaining slots)
-/// so a file flood cannot hide `Open in Browser` or configured fallbacks.
+/// Append `ranked` and Root's trailing explicit non-answer weather row, bare-domain row, and
+/// fallback rows to `out` within `limit`, dropping only the weakest non-exact, unlatched file rows
+/// (at most half of the remaining slots) so a file flood cannot hide them. When an explicit
+/// `weather <place>` submit/retry row would still be evicted by exact-term or latched file hits,
+/// drop at most one weakest file row (keeping slot 0 and all non-file matches intact).
 priv fn res_append_root_tail(
     mut out: Vec<DisplayRow>,
     move ranked: Vec<DisplayRow>,
     limit: u64,
     want_fallbacks: bool,
     typed_url: Option<TypedUrl>,
+    move weather_row: Option<DisplayRow>,
     quicklinks: Vec<Quicklink>,
     cmds: Vec<SystemCmd>,
     overrides: OverrideStore,
@@ -81,6 +84,11 @@ priv fn res_append_root_tail(
     let rem = if out.len() < limit { limit - out.len() } else { 0 }
     if rem == 0 { return () }
     let tail: Vec<DisplayRow> = []
+    let has_wx = false
+    match move weather_row {
+        .Some(wr) => { tail.push(move wr); has_wx = true }
+        .None => ()
+    }
     if want_fallbacks {
         if typed_url is .Some(tu) {
             if !tu.explicit_scheme { tail.push(typed_url_row(tu)) }
@@ -93,6 +101,17 @@ priv fn res_append_root_tail(
     }
     let reserve = if tail.len() == 0 || rem < 2 { 0 } else { std.num.min(tail.len(), rem / 2) }
     let avail = res_reserve_weak_file_slots(mut ranked, reserve, rem)
+    if has_wx && avail == 0 && rem >= 2 {
+        let i = ranked.len()
+        while i > 1 {
+            i = i - 1
+            if ranked[i].kind is DisplayRowKind.Entry {
+                let _ = (try ranked.remove(i)).ok()
+                break ()
+            }
+        }
+        avail = rem - ranked.len()
+    }
     out.append_move(move ranked)
     if avail > 0 && tail.len() > 0 {
         tail.truncate(avail)

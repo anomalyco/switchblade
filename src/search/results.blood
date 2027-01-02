@@ -14,6 +14,7 @@ pub enum DisplayRowKind {
     Calc,
     Convert,
     Stock,
+    Weather,
     Color,
     DateTime,
     Dictionary,
@@ -120,6 +121,9 @@ pub struct RootQueryContext {
     pub dict_entry: DictEntry = DictEntry {}
     pub dict_loading: bool = false
     pub stock_quote: StockQuote = StockQuote {}
+    pub weather_inline: WeatherInlineForecast = WeatherInlineForecast {}
+    pub include_weather: bool = true
+    pub weather_units: WeatherUnits = WeatherUnits.Metric
     pub dt_memo: DevToolMemo = DevToolMemo {}
     pub crypto_in_flight: bool = false
     pub has_calc_history: bool = false
@@ -405,6 +409,7 @@ priv fn build_root_rows_borrowed(
     let catalog_hits: u64 = sel_hits
 
     let typed_url: Option<TypedUrl> = if scope is SearchScope.Root { typed_url_parse_for_root(query, cat, overrides) } else { .None }
+    let wx_tail: Option<DisplayRow> = .None
     if scope is SearchScope.Root {
         if typed_url is .Some(tu) {
             if tu.explicit_scheme { pinned_inline.push(typed_url_row(tu)) }
@@ -425,6 +430,9 @@ priv fn build_root_rows_borrowed(
         }
         if res_collect_inline_answers(mut pinned_inline, query, q_low, procs, sel_hits, rates, overrides.default_currency, ctx) {
             non_pin_inline = true
+        }
+        if ctx.include_weather {
+            wx_tail = weather_inline_collect_root_row(mut pinned_inline, query, quicklinks, snippets, exts, overrides, ctx)
         }
         if parse_app_lifecycle_query(query) is .Some(alq) {
             let lhits = rank_root_app_lifecycle(mut ranked, cat, usage, overrides, alq, ctx)
@@ -615,7 +623,7 @@ priv fn build_root_rows_borrowed(
     pinned_inline.truncate(limit - out.len())
     out.append_move(move pinned_inline)
     let want_fallbacks = scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2
-    res_append_root_tail(mut out, move ranked, limit, want_fallbacks, typed_url, quicklinks, cmds, overrides, emitted_qls, query)
+    res_append_root_tail(mut out, move ranked, limit, want_fallbacks, typed_url, move wx_tail, quicklinks, cmds, overrides, emitted_qls, query)
     out
 }
 
@@ -655,7 +663,7 @@ priv fn row_can_pin(row: DisplayRow) -> bool {
         DisplayRowKind.App => row.app_lifecycle is .None
         DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row)
         DisplayRowKind.Entry | DisplayRowKind.Quicklink | DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Pane => true
-        DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.SshHost | DisplayRowKind.RecentProject | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
+        DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Weather | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.SshHost | DisplayRowKind.RecentProject | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
     }
 }
 
@@ -689,6 +697,7 @@ priv fn build_actions_for_row(
             out
         }
         DisplayRowKind.Stock => build_stock_root_actions(row.copy_text.len() == 0)
+        DisplayRowKind.Weather => build_weather_root_actions(row.copy_text.len() == 0)
         DisplayRowKind.Color => build_color_actions(row.color_contrast)
         DisplayRowKind.DateTime => build_copy_actions()
         DisplayRowKind.Dictionary => build_dict_root_actions(row.copy_text.len() > 0)
@@ -761,7 +770,7 @@ priv fn row_primary_label(row: DisplayRow) -> str {
             .None => "Open"
         }
         DisplayRowKind.Entry => "Open"
-        DisplayRowKind.Stock => if row.copy_text.len() == 0 { "Fetch" } else { "Copy" }
+        DisplayRowKind.Stock | DisplayRowKind.Weather => if row.copy_text.len() == 0 { "Fetch" } else { "Copy" }
         DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Color | DisplayRowKind.DateTime => "Copy"
         DisplayRowKind.Dictionary => if row.answer_from.len() == 0 { "Define" } else { "Open" }
         DisplayRowKind.Timer => if row.answer_from == "Alarm" || row.answer_from == "Reminder" { "Set" } else { "Start" }

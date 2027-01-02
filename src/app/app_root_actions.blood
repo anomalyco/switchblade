@@ -325,7 +325,9 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         RowActionKind.CopyRgb => { let v = st.rows[row_idx].color_rgb.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
         RowActionKind.CopyHsl => { let v = st.rows[row_idx].color_hsl.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
         RowActionKind.CopyOklch => { let v = st.rows[row_idx].color_oklch.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
-        RowActionKind.RefreshQuote => if rkind is DisplayRowKind.Stock {
+        RowActionKind.RefreshQuote => if rkind is DisplayRowKind.Weather {
+            app_weather_inline_refresh(mut st, host, now_ns)
+        } else if rkind is DisplayRowKind.Stock {
             if st.live.stocks.quote.status is StockStatus.Error {
                 st.live.stocks.quote.status = StockStatus.Idle
             }
@@ -341,7 +343,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 }
             }
         }
-        RowActionKind.CopyResult => if !st.rows[row_idx].is_quote_status() && !((rkind is DisplayRowKind.Stock | DisplayRowKind.Dictionary) && st.rows[row_idx].copy_text.len() == 0) {
+        RowActionKind.CopyResult => if !st.rows[row_idx].is_quote_status() && !((rkind is DisplayRowKind.Stock | DisplayRowKind.Weather | DisplayRowKind.Dictionary) && st.rows[row_idx].copy_text.len() == 0) {
             app_record_calc_history_row(mut st, st.rows[row_idx].clone(), now_epoch_s())
             let rcopy = st.rows[row_idx].copy_text.clone()
             if rkind is DisplayRowKind.Emoji {
@@ -618,12 +620,19 @@ priv fn app_prepare_root_sources(
 /// Canonical `RootQueryContext` builder shared by GUI `app_rebuild_rows` and `ctl search` / `ctl run`.
 /// Avoids deep-cloning panes, dictionary previews, stock quotes, and session vectors when `query` / `scope` cannot reach them.
 priv fn app_build_root_query_ctx(
+    st: LauncherState, query: str, scope: SearchScope, limit: u64, now_s: i64, dt_memo: DevToolMemo,
+) -> RootQueryContext needs { Lookup, std.sys.Clock } {
+    app_root_query_ctx_with_weather(st, query, scope, limit, now_s, dt_memo, true)
+}
+
+priv fn app_root_query_ctx_with_weather(
     st: LauncherState,
     query: str,
     scope: SearchScope,
     limit: u64,
     now_s: i64,
     dt_memo: DevToolMemo,
+    include_weather: bool,
 ) -> RootQueryContext needs { Lookup, std.sys.Clock } {
     let tz_offset_s = st.rt.tz_offset_s
     let platform = st.platform
@@ -678,6 +687,7 @@ priv fn app_build_root_query_ctx(
             }
         }
     }
+    let weather_inline = if include_weather { weather_inline_ctx_for(st, query, now_s) } else { WeatherInlineForecast {} }
     let memo = if dt_random_kind(q_trim) is .Some { dt_memo.clone() } else { DevToolMemo {} }
     RootQueryContext {
         now_s,
@@ -691,6 +701,9 @@ priv fn app_build_root_query_ctx(
         dict_entry,
         dict_loading,
         stock_quote,
+        weather_inline,
+        include_weather,
+        weather_units: st.weather.units,
         dt_memo: memo,
         crypto_in_flight: st.live.rates.crypto_in_flight,
         has_calc_history,
@@ -719,6 +732,10 @@ priv fn app_exec_ctl_root_row(
     let prev_audio = app_audio_selection(st)
     let prev_uri = root_selected_uri(st)
     let prev_scroll_y = st.scroll_y
+    let prev_wx_await = st.live.wx_inline.awaiting_submit
+    // Never fire an inline weather HTTP fetch from a transient `ctl run` (which restores `prev_query`
+    // immediately and may run while hidden or without user Return); cached `Ready` rows still copy.
+    if row.kind is DisplayRowKind.Weather && row.copy_text.len() == 0 { return () }
     if row.kind is DisplayRowKind.Command && !row_is_cmd_fallback(row) && row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row) {
         let cmd_act = cmd_at(st.catalog.cmds, row.cmd_id).action
         if cmd_requires_confirm(cmd_act) && !app_is_confirm_armed(st, cmd_act, now_ns) {
@@ -765,6 +782,7 @@ priv fn app_exec_ctl_root_row(
         st.input.query_sel_all = prev_sel_all
         st.selected = prev_selected
         st.scroll_y = prev_scroll_y
+        st.live.wx_inline.awaiting_submit = prev_wx_await
         if prev_mode is ViewMode.Root {
             app_refresh_root_selection(mut st, host, prev_uri)
         } else {

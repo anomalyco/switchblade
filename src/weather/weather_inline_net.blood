@@ -1,0 +1,508 @@
+/// Network state machine and `LauncherState` controller for one-off inline `weather <place>`
+/// forecasts in Root search (#2221). Strictly isolated from `st.weather`, `http.wx`, `weather.tsv`,
+/// `weather-cache.tsv`, Nominatim, and IP geolocation.
+///
+/// Automatic (debounced) dispatch is restricted to exact built-in cities (`WX_BUILTIN_CITIES`)
+/// whose coordinates are already local; every other plausible place stays `Idle` until an explicit
+/// user submit (Return / ⌘R) so arbitrary typed text is never sent to a geocoder.
+namespace switchblade
+
+/// Cancel any in-flight inline weather HTTP request and bump `seq` so late frames are dropped.
+priv fn weather_inline_net_cancel(mut http: HttpRouter, host: HostHandle) needs { Http } {
+    if http.wx_inline.req_id != 0 {
+        let old_id = http.wx_inline.req_id
+        http.wx_inline.req_id = 0
+        HttpRouter.remove(mut http, old_id)
+        let _ = host_http_cancel(host, old_id)
+    }
+    http.wx_inline.active = false
+    http.wx_inline.wx.active = false
+    http.wx_inline.wx.phase = WxPhase.Idle
+    http.wx_inline.wx.req_id = 0
+    http.wx_inline.seq = http.wx_inline.seq + 1
+    if http.wx_inline.seq == 0 { http.wx_inline.seq = 1 }
+    http.wx_inline.wx.seq = http.wx_inline.seq
+}
+
+priv fn wx_inline_net_send(mut http: HttpRouter, host: HostHandle, spec: HttpSpec) -> bool needs { Http } {
+    let cur_seq = http.wx_inline.seq
+    let req_id = HttpRouter.alloc_id(mut http)
+    let empty: Vec<u8> = []
+    if !host_http_send(host, req_id, spec, empty.view_of()) {
+        http.wx_inline.active = false
+        http.wx_inline.req_id = 0
+        http.wx_inline.wx.active = false
+        http.wx_inline.wx.phase = WxPhase.Idle
+        http.wx_inline.wx.req_id = 0
+        return false
+    }
+    HttpRouter.register(mut http, req_id, HttpOwner.WeatherInline { seq: cur_seq })
+    http.wx_inline.req_id = req_id
+    http.wx_inline.wx.req_id = req_id
+    true
+}
+
+/// Start a one-off forecast fetch for `place` on `http.wx_inline`. Uses built-in cities and
+/// Open-Meteo geocoding only (never Nominatim or IP geolocation) and never touches `http.wx`.
+/// When `allow_geocode` is false, refuses any place outside `WX_BUILTIN_CITIES`.
+priv fn weather_inline_net_request(
+    mut http: HttpRouter,
+    host: HostHandle,
+    key: str,
+    place: str,
+    query: str,
+    units: WeatherUnits,
+    allow_geocode: bool,
+    now_s: i64,
+) -> bool needs { Http } {
+    let trimmed = std.text.trim(place)
+    if trimmed.len() == 0 || trimmed.len() > WX_INLINE_MAX_PLACE_BYTES || trimmed.len() >= WX_MAX_CITY_LEN || key.len() == 0 {
+        return false
+    }
+    if !wx_inline_place_chars_ok(trimmed) || wx_inline_place_has_nonplace(trimmed) || clip_contains_secret(query) {
+        return false
+    }
+    let flags: u64 = if units is WeatherUnits.Imperial { WX_IMPERIAL } else { 0 }
+    let next_wx = WeatherNetState { om_cooldown_until: http.wx_inline.wx.om_cooldown_until }
+    let alts: Vec<str> = []
+    let spec = if weather_inline_known_place(trimmed) is .Some((known, known_alts)) {
+        alts = known_alts
+        let lbl = known.label()
+        let sp = weather_net_begin_place(mut next_wx, trimmed, known.lat, known.lon, lbl, flags, now_s) ?? return false
+        if known.tz_name.len() > 0 { next_wx.tz_name = known.tz_name.clone() }
+        sp
+    } else {
+        if !allow_geocode { return false }
+        // Request count=6 on the bare city name so `wx_inline_pick_geo` can match ", region" and note homonyms.
+        // Set `GeoPrimary` directly instead of calling `weather_net_begin` so IP-geo paths stay unreachable.
+        let geo_q = wx_inline_geo_query(trimmed) ?? return false
+        next_wx.imperial = (flags & WX_IMPERIAL) != 0
+        next_wx.save_auto = false
+        next_wx.city_arg = trimmed.clone()
+        next_wx.active = true
+        next_wx.phase = WxPhase.GeoPrimary
+        wx_spec_geo_suggest(geo_q)
+    }
+    let req_id = HttpRouter.alloc_id(mut http)
+    let empty: Vec<u8> = []
+    if !host_http_send(host, req_id, spec, empty.view_of()) { return false }
+    weather_inline_net_cancel(mut http, host)
+    let cur_seq = http.wx_inline.seq
+    next_wx.seq = cur_seq
+    next_wx.req_id = req_id
+    next_wx.save_auto = false
+    http.wx_inline.req_id = req_id
+    http.wx_inline.active = true
+    http.wx_inline.key = key.clone()
+    http.wx_inline.place = trimmed
+    http.wx_inline.query = query.clone()
+    http.wx_inline.alt_labels = alts
+    http.wx_inline.wx = move next_wx
+    HttpRouter.register(mut http, req_id, HttpOwner.WeatherInline { seq: cur_seq })
+    true
+}
+
+/// Pure step for one HTTP frame routed to `HttpOwner.WeatherInline { seq }`.
+/// Intentionally does not delegate to `weather_net_step` so Nominatim (`GeoFallback`) and IP
+/// geolocation (`IpPrimary`/`IpFallback`) are unreachable from inline weather, even indirectly.
+priv fn weather_inline_net_step(mut net: WeatherInlineNetState, seq: u64, ev: HttpEvent, now_s: i64, tz_offset_s: i64) -> WxStep {
+    if !net.active || seq != net.seq { return WxStep.Ignore }
+    if ev.kind is HttpEventKind.Headers || ev.kind is HttpEventKind.Chunk { return WxStep.Ignore }
+    net.req_id = 0
+    net.wx.req_id = 0
+    let body_opt = wx_ok_body(ev)
+    let phase = net.wx.phase
+    match phase {
+        WxPhase.GeoPrimary => {
+            let city = net.wx.city_arg.clone()
+            let (res, alts): (WxGeoResult, Vec<str>) = match body_opt {
+                .Some(raw) => wx_inline_pick_geo(raw, city)
+                .None => (WxGeoResult.NetError, wx_inline_no_alts())
+            }
+            match res {
+                WxGeoResult.Found { loc } => { net.alt_labels = alts; wx_start_forecast_step(mut net.wx, loc, now_s) }
+                WxGeoResult.NotFound => { net.active = false; wx_finish_err(mut net.wx, wx_err_not_found(city)) }
+                WxGeoResult.NetError => { net.active = false; wx_finish_err(mut net.wx, wx_err_lookup(city)) }
+            }
+        }
+        WxPhase.ForecastOm => {
+            let label = net.wx.label.clone()
+            let imperial = net.wx.imperial
+            let tsv_opt: Option<str> = match body_opt {
+                .Some(raw) => wx_format_openmeteo(raw, label, imperial, now_s)
+                .None => Option<str>.None
+            }
+            match tsv_opt {
+                .Some(tsv) => { net.active = false; wx_finish_ok(mut net.wx, tsv) }
+                .None => {
+                    let lat = net.wx.lat
+                    let lon = net.wx.lon
+                    net.wx.om_cooldown_until = now_s + WX_OM_COOLDOWN_S
+                    net.wx.phase = WxPhase.ForecastMetno
+                    WxStep.Send { spec: wx_spec_metno(lat, lon), on_send_fail: WX_ERR_SERVICE }
+                }
+            }
+        }
+        WxPhase.ForecastMetno => {
+            let label = net.wx.label.clone()
+            let imperial = net.wx.imperial
+            let target_tz = wx_metno_tz_offset(net.wx, now_s, tz_offset_s)
+            let tsv_opt: Option<str> = match body_opt {
+                .Some(raw) => wx_format_metno(raw, label, imperial, now_s, target_tz)
+                .None => Option<str>.None
+            }
+            net.active = false
+            match tsv_opt {
+                .Some(tsv) => wx_finish_ok(mut net.wx, tsv)
+                .None => wx_finish_err(mut net.wx, WX_ERR_SERVICE)
+            }
+        }
+        WxPhase.GeoFallback | WxPhase.IpPrimary | WxPhase.IpFallback | WxPhase.Idle => {
+            net.active = false
+            net.wx.active = false
+            net.wx.phase = WxPhase.Idle
+            WxStep.Ignore
+        }
+    }
+}
+
+/// Handle one routed HTTP frame for `HttpOwner.WeatherInline { seq }`, returning a completed reply
+/// only for the active generation (stale, cancelled, and non-terminal frames return `None`).
+priv fn weather_inline_net_on_event(mut http: HttpRouter, host: HostHandle, seq: u64, ev: HttpEvent, now_s: i64, tz_offset_s: i64) -> Option<WxInlineReply> needs { Http } {
+    let step = weather_inline_net_step(mut http.wx_inline, seq, ev, now_s, tz_offset_s)
+    match step {
+        WxStep.Ignore => .None
+        WxStep.Done { record } => .Some(WxInlineReply {
+            seq, key: http.wx_inline.key.clone(), place: http.wx_inline.place.clone(),
+            query: http.wx_inline.query.clone(), record,
+            alt_labels: wx_inline_clone_strs(http.wx_inline.alt_labels),
+        })
+        WxStep.Send { spec, on_send_fail } => if wx_inline_net_send(mut http, host, spec) {
+            .None
+        } else {
+            .Some(WxInlineReply {
+                seq, key: http.wx_inline.key.clone(), place: http.wx_inline.place.clone(),
+                query: http.wx_inline.query.clone(), record: on_send_fail,
+            })
+        }
+    }
+}
+
+/// True when Root is in plain search (no staged argument, not Files scope, not Screenshots).
+@budget(max_heap_allocs: 0)
+priv fn weather_inline_scope_ok(st: LauncherState) -> bool {
+    (st.mode is ViewMode.Root) && (st.scope is SearchScope.Root) && (st.input.active_arg is .None) && !screenshots_is_active(st)
+}
+
+/// True when `query` is suppressed for `st` (hidden `cmd:weather` or alias/keyword collision).
+priv fn weather_inline_suppressed(st: LauncherState, query: str) -> bool {
+    weather_inline_suppressed_for(st.overrides, st.catalog.quicklinks, st.catalog.snippets.items, st.catalog.exts.items, st.platform, query)
+}
+
+/// Revalidate that `st` may still send the next HTTP hop or cache/apply a reply for `key`/`place`/`orig_query`.
+priv fn weather_inline_hop_allowed(st: LauncherState, key: str, place: str, orig_query: str) -> bool {
+    if !st.visible || !st.is_live() || !weather_inline_scope_ok(st) { return false }
+    if st.live.wx_inline.awaiting_submit { return false }
+    if !(st.live.wx_inline.current.status is WeatherInlineStatus.Loading) { return false }
+    let cur_place = weather_parse_root_query(st.query) ?? return false
+    if key != st.live.wx_inline.key || key != weather_inline_key(cur_place) { return false }
+    if weather_inline_suppressed(st, st.query) { return false }
+    if !weather_inline_allows_network(st.overrides, st.query, cur_place) { return false }
+    if !weather_inline_allows_network(st.overrides, orig_query, place) { return false }
+    true
+}
+
+/// Entry point from `app_http_on_ready` for `HttpOwner.WeatherInline { seq }`: revalidates
+/// visibility, scope, active query, suppression, and privacy rules before launching any follow-up
+/// HTTP hop (e.g. Open-Meteo geocode -> forecast, or Open-Meteo -> MET Norway) or applying/caching.
+priv fn app_weather_inline_on_http(mut st: LauncherState, host: HostHandle, seq: u64, ev: HttpEvent, now_s: i64, tz_s: i64) needs { AppServices, std.sys.Clock } {
+    if !st.live.http.wx_inline.active || seq != st.live.http.wx_inline.seq { return () }
+    if ev.kind is HttpEventKind.Headers || ev.kind is HttpEventKind.Chunk { return () }
+    let key = st.live.http.wx_inline.key.clone()
+    let place = st.live.http.wx_inline.place.clone()
+    let orig_q = st.live.http.wx_inline.query.clone()
+    if !weather_inline_hop_allowed(st, key, place, orig_q) {
+        // Terminal frame was already removed from `http.active`; drop state without sending a next hop.
+        st.live.http.wx_inline.req_id = 0
+        weather_inline_net_cancel(mut st.live.http, host)
+        if st.live.wx_inline.key == key && (st.live.wx_inline.current.status is WeatherInlineStatus.Loading) {
+            if weather_inline_scope_ok(st) && !weather_inline_suppressed(st, st.query) {
+                if weather_parse_root_query(st.query) is .Some(cp) && !weather_inline_allows_network(st.overrides, st.query, cp) {
+                    st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Error, place: cp, error_msg: "Lookup blocked by privacy filter", fetched_s: now_s }
+                } else {
+                    st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Idle, place }
+                }
+            } else {
+                st.live.wx_inline.key = ""
+                st.live.wx_inline.place = ""
+                st.live.wx_inline.current = WeatherInlineForecast {}
+            }
+            if st.mode is ViewMode.Root { app_rebuild_root_keeping_selection(mut st, host) }
+        }
+        return ()
+    }
+    if weather_inline_net_on_event(mut st.live.http, host, seq, ev, now_s, tz_s) is .Some(rep) {
+        app_weather_inline_apply(mut st, host, move rep, now_s)
+    }
+}
+
+/// Cancel any pending or in-flight inline weather lookup and clear active display state,
+/// keeping the bounded in-memory session cache intact. When `keep_awaiting` is true, preserves
+/// `awaiting_submit` (for scope toggles, staged args, or temporary non-weather edits of a deep link).
+priv fn app_weather_inline_reset_ex(mut st: LauncherState, host: HostHandle, keep_awaiting: bool) needs { Http } {
+    if st.live.http.wx_inline.active || st.live.http.wx_inline.req_id != 0 {
+        weather_inline_net_cancel(mut st.live.http, host)
+    }
+    let next_await = keep_awaiting && st.live.wx_inline.awaiting_submit
+    if st.live.wx_inline.key.len() > 0 || st.live.wx_inline.due_ns > 0
+        || st.live.wx_inline.awaiting_submit != next_await
+        || !(st.live.wx_inline.current.status is WeatherInlineStatus.Idle) {
+        st.live.wx_inline.key = ""
+        st.live.wx_inline.place = ""
+        st.live.wx_inline.due_ns = 0
+        st.live.wx_inline.awaiting_submit = next_await
+        st.live.wx_inline.current = WeatherInlineForecast {}
+    }
+}
+
+/// Full reset on mode change or panel hide (clears `awaiting_submit`; `RootBackState` carries it across Back).
+priv fn app_weather_inline_reset(mut st: LauncherState, host: HostHandle) needs { Http } {
+    app_weather_inline_reset_ex(mut st, host, false)
+}
+
+/// Cancel pending/in-flight inline weather while staying in Root (e.g. toggling to Files scope,
+/// staging an argument, or temporarily hiding with a non-empty query), preserving `awaiting_submit`
+/// until the query is cleared, submitted, or replaced by a fresh mode entry.
+priv fn app_weather_inline_suspend(mut st: LauncherState, host: HostHandle) needs { Http } {
+    let keep = (st.mode is ViewMode.Root) && std.text.trim(st.query).len() > 0
+    app_weather_inline_reset_ex(mut st, host, keep)
+}
+
+/// Stage a deep-link Root query without firing or arming any HTTP lookup. Always marks live runs
+/// `awaiting_submit = true` (even on a cache hit or non-weather text that could be backspaced into
+/// `weather <city>`) so expiry, backspacing, scope toggles, and Back never auto-send deep-link text.
+priv fn app_weather_inline_stage_local(mut st: LauncherState, host: HostHandle, now_s: i64) needs { Http } {
+    app_weather_inline_reset(mut st, host)
+    if st.is_live() && st.query.len() > 0 {
+        st.live.wx_inline.awaiting_submit = true
+    }
+    if weather_parse_root_query(st.query) is .Some(place) {
+        if weather_inline_suppressed(st, st.query) { return () }
+        let key = weather_inline_key(place)
+        st.live.wx_inline.key = key.clone()
+        st.live.wx_inline.place = place.clone()
+        if !weather_inline_allows_network(st.overrides, st.query, place) {
+            st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Error, place, error_msg: "Lookup blocked by privacy filter", fetched_s: now_s }
+        } else if !st.is_live() {
+            st.live.wx_inline.current = weather_inline_demo_forecast(place, now_s)
+        } else if weather_inline_cache_get(st.live.wx_inline, key, now_s) is .Some(cached) {
+            st.live.wx_inline.current = cached
+        } else {
+            st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Idle, place }
+        }
+    }
+}
+
+/// Read-only snapshot of the inline forecast for `app_build_root_query_ctx` (never sends HTTP).
+priv fn weather_inline_ctx_for(st: LauncherState, query: str, now_s: i64) -> WeatherInlineForecast {
+    let place = weather_parse_root_query(query) ?? return WeatherInlineForecast {}
+    if weather_inline_suppressed(st, query) { return WeatherInlineForecast {} }
+    if !weather_inline_allows_network(st.overrides, query, place) {
+        return WeatherInlineForecast { status: WeatherInlineStatus.Error, place, error_msg: "Lookup blocked by privacy filter" }
+    }
+    let key = weather_inline_key(place)
+    if st.live.wx_inline.key == key {
+        let cur = st.live.wx_inline.current
+        if cur.status is WeatherInlineStatus.Pending || cur.status is WeatherInlineStatus.Loading
+            || cur.status is WeatherInlineStatus.Error || weather_inline_is_fresh(cur, now_s) {
+            return cur.clone()
+        }
+    }
+    if !st.is_live() { return weather_inline_demo_forecast(place, now_s) }
+    if weather_inline_cache_get(st.live.wx_inline, key, now_s) is .Some(cached) { return cached }
+    WeatherInlineForecast { status: WeatherInlineStatus.Idle, place }
+}
+
+priv fn app_weather_inline_dispatch(mut st: LauncherState, host: HostHandle, allow_geocode: bool, now_s: i64, now_ns: u64) needs { Http } {
+    st.live.wx_inline.due_ns = 0
+    if !st.visible || !st.is_live() || !weather_inline_scope_ok(st) { return () }
+    let query = st.query.clone()
+    let place = weather_parse_root_query(query) ?? return ()
+    let key = weather_inline_key(place)
+    if key != st.live.wx_inline.key { return () }
+    if weather_inline_suppressed(st, query) {
+        app_weather_inline_reset_ex(mut st, host, true)
+        return ()
+    }
+    if !weather_inline_allows_network(st.overrides, query, place) {
+        st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Error, place, error_msg: "Lookup blocked by privacy filter", fetched_s: now_s }
+        return ()
+    }
+    if !allow_geocode && (weather_inline_known_place(place) is .None) {
+        st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Idle, place }
+        return ()
+    }
+    st.live.wx_inline.awaiting_submit = false
+    let units = st.weather.units
+    let sent = weather_inline_net_request(mut st.live.http, host, key, place, query, units, allow_geocode, now_s)
+    if sent {
+        st.live.wx_inline.last_dispatch_key = key.clone()
+        st.live.wx_inline.last_dispatch_ns = if now_ns > 0 { now_ns } else { 1 }
+    }
+    st.live.wx_inline.current = if sent {
+        WeatherInlineForecast { status: WeatherInlineStatus.Loading, place, fetched_s: now_s }
+    } else {
+        WeatherInlineForecast { status: WeatherInlineStatus.Error, place, error_msg: "Weather unavailable", fetched_s: now_s }
+    }
+}
+
+/// Sync inline `weather <place>` state from `app_rebuild_rows`: uses demo fixtures or fresh
+/// in-memory cache immediately; arms debounced auto-dispatch only for recognized built-in cities
+/// when visible and not `awaiting_submit`. Other plausible places stay `Idle` until Return.
+priv fn app_weather_inline_prepare_root(mut st: LauncherState, host: HostHandle, now_s: i64, now_ns: u64) needs { Http } {
+    if !weather_inline_scope_ok(st) { app_weather_inline_suspend(mut st, host); return () }
+    if std.text.trim(st.query).len() == 0 { app_weather_inline_reset(mut st, host); return () }
+    let keep_await = st.live.wx_inline.awaiting_submit
+    let place = weather_parse_root_query(st.query) ?? { app_weather_inline_reset_ex(mut st, host, keep_await); return () }
+    if weather_inline_suppressed(st, st.query) { app_weather_inline_reset_ex(mut st, host, keep_await); return () }
+    let key = weather_inline_key(place)
+    if !weather_inline_allows_network(st.overrides, st.query, place) {
+        if st.live.http.wx_inline.active || st.live.http.wx_inline.req_id != 0 { weather_inline_net_cancel(mut st.live.http, host) }
+        st.live.wx_inline.key = key
+        st.live.wx_inline.place = place.clone()
+        st.live.wx_inline.due_ns = 0
+        st.live.wx_inline.awaiting_submit = keep_await
+        st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Error, place, error_msg: "Lookup blocked by privacy filter", fetched_s: now_s }
+        return ()
+    }
+    if st.live.wx_inline.key == key {
+        st.live.wx_inline.place = place.clone()
+        let status = st.live.wx_inline.current.status
+        if keep_await {
+            if (status is WeatherInlineStatus.Ready) && !weather_inline_is_fresh(st.live.wx_inline.current, now_s) {
+                st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Idle, place }
+            }
+            return ()
+        }
+        if status is WeatherInlineStatus.Pending && st.live.wx_inline.due_ns > 0 { return () }
+        if status is WeatherInlineStatus.Loading && st.live.http.wx_inline.active && st.live.http.wx_inline.key == key { return () }
+        if status is WeatherInlineStatus.Error || weather_inline_is_fresh(st.live.wx_inline.current, now_s) { return () }
+    }
+    if st.live.http.wx_inline.active || st.live.http.wx_inline.req_id != 0 { weather_inline_net_cancel(mut st.live.http, host) }
+    st.live.wx_inline.key = key.clone()
+    st.live.wx_inline.place = place.clone()
+    st.live.wx_inline.due_ns = 0
+    st.live.wx_inline.awaiting_submit = keep_await
+    if !st.is_live() { st.live.wx_inline.current = weather_inline_demo_forecast(place, now_s); return () }
+    if weather_inline_cache_get(st.live.wx_inline, key, now_s) is .Some(cached) { st.live.wx_inline.current = cached; return () }
+    if !st.visible || keep_await || (weather_inline_known_place(place) is .None) {
+        st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Idle, place }
+        return ()
+    }
+    st.live.wx_inline.due_ns = now_ns + WX_INLINE_DEBOUNCE_NS
+    st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Pending, place, fetched_s: now_s }
+}
+
+/// Remaining whole seconds (rounded up) before another manual fetch/refresh may dispatch for `key`,
+/// or `0` when the cooldown has elapsed.
+@budget(max_heap_allocs: 0)
+priv fn weather_inline_refresh_wait_s(wi: WeatherInlineState, key: str, now_ns: u64) -> u64 {
+    if wi.last_dispatch_ns == 0 || wi.last_dispatch_key != key { return 0 }
+    if wi.current.status is WeatherInlineStatus.Idle && wi.awaiting_submit { return 0 }
+    if now_ns < wi.last_dispatch_ns { return 0 }
+    let elapsed = now_ns - wi.last_dispatch_ns
+    if elapsed >= WX_INLINE_REFRESH_COOLDOWN_NS { return 0 }
+    (WX_INLINE_REFRESH_COOLDOWN_NS - elapsed + 999_999_999) / 1_000_000_000
+}
+
+/// Immediately fetch or refresh the active inline `weather <place>` query (explicit Return on
+/// Idle/Error, or ⌘R). Refuses hidden panels, suppressed queries, in-flight duplicates, and rapid
+/// repeat refreshes within `WX_INLINE_REFRESH_COOLDOWN_NS` (reporting the wait via footer toast).
+priv fn app_weather_inline_refresh(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !st.visible || !weather_inline_scope_ok(st) { return () }
+    let place = weather_parse_root_query(st.query) ?? return ()
+    if weather_inline_suppressed(st, st.query) { return () }
+    let now_s = now_epoch_s()
+    let key = weather_inline_key(place)
+    if !st.is_live() {
+        st.live.wx_inline.key = key
+        st.live.wx_inline.place = place.clone()
+        st.live.wx_inline.current = weather_inline_demo_forecast(place, now_s)
+        app_set_toast(mut st, "Demo forecast is fixed", now_ns)
+        return ()
+    }
+    if st.live.http.wx_inline.active && st.live.http.wx_inline.key == key { return () }
+    if !weather_inline_allows_network(st.overrides, st.query, place) {
+        st.live.wx_inline.key = key
+        st.live.wx_inline.place = place.clone()
+        st.live.wx_inline.due_ns = 0
+        st.live.wx_inline.current = WeatherInlineForecast { status: WeatherInlineStatus.Error, place, error_msg: "Lookup blocked by privacy filter", fetched_s: now_s }
+        app_rebuild_root_keeping_selection(mut st, host)
+        return ()
+    }
+    let wait_s = weather_inline_refresh_wait_s(st.live.wx_inline, key, now_ns)
+    if wait_s > 0 {
+        let is_ready = st.live.wx_inline.key == key && (st.live.wx_inline.current.status is WeatherInlineStatus.Ready)
+        let verb = if is_ready { "refreshing" } else { "retrying" }
+        app_set_toast(mut st, "Wait ${wait_s}s before $verb", now_ns)
+        return ()
+    }
+    app_clear_toast(mut st)
+    st.live.wx_inline.key = key
+    st.live.wx_inline.place = place
+    app_weather_inline_dispatch(mut st, host, true, now_s, now_ns)
+    app_rebuild_root_keeping_selection(mut st, host)
+}
+
+/// Fire a due debounced inline weather lookup (built-in cities only), or cancel stale work when hidden or out of Root.
+priv fn app_weather_inline_tick(mut st: LauncherState, host: HostHandle, now_s: i64, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !st.visible || !weather_inline_scope_ok(st) {
+        if st.live.wx_inline.due_ns > 0 || st.live.http.wx_inline.active || st.live.http.wx_inline.req_id != 0 {
+            app_weather_inline_suspend(mut st, host)
+        }
+        return ()
+    }
+    if st.live.wx_inline.due_ns == 0 || now_ns < st.live.wx_inline.due_ns { return () }
+    if st.input.preedit.marked.len() > 0 { return () }
+    let keep_await = st.live.wx_inline.awaiting_submit
+    let place = weather_parse_root_query(st.query) ?? { app_weather_inline_reset_ex(mut st, host, keep_await); return () }
+    if weather_inline_suppressed(st, st.query) { app_weather_inline_reset_ex(mut st, host, keep_await); return () }
+    if weather_inline_key(place) != st.live.wx_inline.key || !st.is_live() || keep_await {
+        st.live.wx_inline.due_ns = 0
+        return ()
+    }
+    let prev_status = st.live.wx_inline.current.status
+    app_weather_inline_dispatch(mut st, host, false, now_s, now_ns)
+    if st.live.wx_inline.current.status != prev_status && !(st.live.wx_inline.current.status is WeatherInlineStatus.Loading) {
+        app_rebuild_root_keeping_selection(mut st, host)
+    } else {
+        st.dirty = true
+    }
+}
+
+/// Clamp the event-loop wait timeout for an armed inline weather debounce deadline.
+@budget(max_heap_allocs: 0)
+priv fn weather_inline_wait_ms(st: LauncherState, base_ms: u64, now_ns: u64) -> u64 {
+    let due = st.live.wx_inline.due_ns
+    if due == 0 || !st.visible || !weather_inline_scope_ok(st) || st.live.wx_inline.awaiting_submit || st.input.preedit.marked.len() > 0 {
+        return base_ms
+    }
+    let d = if now_ns >= due { 1 } else { (due - now_ns + 999_999) / 1_000_000 }
+    std.num.min(base_ms, d)
+}
+
+/// Apply a completed `WxInlineReply` only when it matches the active generation, current query,
+/// and current privacy/suppression rules. Never touches `st.weather`, `st.live.http.wx`, widgets, or disk.
+priv fn app_weather_inline_apply(mut st: LauncherState, host: HostHandle, move rep: WxInlineReply, now_s: i64) needs { AppServices, std.sys.Clock } {
+    if rep.seq != st.live.http.wx_inline.seq { return () }
+    if !weather_inline_hop_allowed(st, rep.key, rep.place, rep.query) { return () }
+    let parsed = weather_inline_from_tsv(rep.place, rep.record, rep.alt_labels, now_s)
+    if parsed.status is WeatherInlineStatus.Ready
+        && weather_inline_allows_network(st.overrides, st.query, rep.place)
+        && weather_inline_allows_network(st.overrides, rep.query, rep.place) {
+        weather_inline_cache_put(mut st.live.wx_inline, rep.key, parsed)
+    }
+    st.live.wx_inline.current = parsed
+    app_rebuild_root_keeping_selection(mut st, host)
+    st.dirty = true
+}
