@@ -367,6 +367,12 @@ test "fiat aggregates and percentage phrases stay supported without dropping cur
     let rev = cm_ans("$14 is 7% of what")
     assert rev.title == "$200.00" && rev.copy_text == "200" && rev.category == "Currency"
     assert cm_ans("€14 is 7% of what?").title == "€200.00"
+    assert cm_ans("$30 is 20% off what").title == "$37.50"
+    assert cm_ans("$30 is 20% on what").title == "$25.00"
+    assert cm_ans("$30 is 0% off what").title == "$30.00"
+    for bad in ["$30 is 100% off what", "$30 is -100% on what", "$30 is 0% of what"] {
+        assert eval_convert_with(bad, cm_fx_table(), DEFAULT_CURRENCY) is .None
+    }
     let chg = cm_ans("% change from $80 to $100")
     assert chg.title == "+25%" && chg.copy_text == "+25%" && chg.category == "Currency"
     assert cm_ans("percent change from $100 to $80").title == "-20%"

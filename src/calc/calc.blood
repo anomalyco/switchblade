@@ -383,6 +383,18 @@ priv fn calc_strip_pct_suffix(sq: str, end: u64) -> Option<u64> {
 @derive(Copy)
 priv enum CalcRevPct { Of, Off, On }
 
+priv fn calc_reverse_whole(part: f64, rate: f64, mode: CalcRevPct) -> Option<f64> {
+    let denom = match mode {
+        CalcRevPct.Of => rate,
+        CalcRevPct.Off => 100.0 - rate,
+        CalcRevPct.On => 100.0 + rate,
+    }
+    if !is_finite_f64(denom) || denom == 0.0 { return .None }
+    let whole = (part / denom) * 100.0
+    if !is_finite_f64(whole) { return .None }
+    .Some(calc_clean_zero(whole))
+}
+
 /// Return `sq.len()` with a single optional trailing `?` (and any ASCII spaces before it) removed.
 @budget(max_heap_allocs: 0)
 priv fn calc_strip_trailing_q(sq: str) -> u64 {
@@ -462,15 +474,7 @@ priv fn calc_eval_special(trimmed: str, style: NumberStyle) -> Option<CalcAnswer
         let part = calc_eval_sub(sq[0..part_end], true, style) ?? return .None
         let rate = calc_eval_sub(sq[(part_end + 4)..rate_end], true, style) ?? return .None
         if part.from_angle || rate.from_angle || rate.from_pct { return .None }
-        let denom = match mode {
-            CalcRevPct.Of => rate.value,
-            CalcRevPct.Off => 100.0 - rate.value,
-            CalcRevPct.On => 100.0 + rate.value,
-        }
-        if !is_finite_f64(denom) || denom == 0.0 { return .None }
-        let whole = (part.value / denom) * 100.0
-        if !is_finite_f64(whole) { return .None }
-        let out = calc_clean_zero(whole)
+        let out = calc_reverse_whole(part.value, rate.value, mode) ?? return .None
         return .Some(CalcAnswer { expr: trimmed.clone(), formatted: format_calc_number(out), raw_value: out })
     }
     let chg_len = calc_chg_pct_pfx_len(sq)

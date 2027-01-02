@@ -435,14 +435,13 @@ priv fn conv_money_eval_phrase(raw: str, lower: str, rates: RateTable, style: Nu
     }
     let sq = conv_money_squash_spaces(lower)
     let sq_raw = if raw.len() == lower.len() { conv_money_squash_spaces(raw) } else { "" }
-    if calc_find_rev_pct(sq) is .Some((part_end, rate_end)) {
+    if calc_find_rev_pct(sq) is .Some((part_end, rate_end, mode)) {
         let part_raw = conv_money_raw_case(sq_raw, sq, 0, part_end)
         let part = conv_money_eval_value(part_raw, sq[0..part_end], rates, style, 0) ?? return .None
         if part.need_explicit { return .None }
         let rate = calc_eval_sub(sq[(part_end + 4)..rate_end], true, style) ?? return .None
-        if rate.from_angle || rate.from_pct || rate.value == 0.0 { return .None }
-        let whole = (part.value / rate.value) * 100.0
-        if !is_finite_f64(whole) { return .None }
+        if rate.from_angle || rate.from_pct { return .None }
+        let whole = calc_reverse_whole(part.value, rate.value, mode) ?? return .None
         let (title, copy_text) = conv_money_format_pair(whole, part.code, style)
         let note = if part.used_fx { conv_money_fx_note(part.min_day, rates) } else { "" }
         return .Some(ConvertAnswer { title, subtitle: raw.clone(), copy_text, category: "Currency", note })
