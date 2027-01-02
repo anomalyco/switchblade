@@ -111,14 +111,18 @@ jobs:
           mkdir -p "$icons" "$out"
           "$bin" --demo --headless-query '!gh blood' --headless-render "$out/github-cold.png"
           "$bin" --demo --headless-query '! coffee' --headless-render "$out/coffee-cold.png"
-          curl -fsSL --max-time 20 --retry 2 https://github.com/favicon.ico -o "$icons/github.com.img"
-          curl -fsSL --max-time 20 --retry 2 https://www.google.com/favicon.ico -o "$icons/google.com.img"
+          sips -z 32 32 "$RUNNER_TEMP/root.png" --out "$RUNNER_TEMP/fixture.png"
+          cp "$RUNNER_TEMP/fixture.png" "$icons/github.com.img"
+          cp "$icons/github.com.img" "$icons/google.com.img"
           "$bin" --demo --headless-query '!gh blood' --headless-render "$out/github.png"
           "$bin" --demo --headless-query '! coffee' --headless-render "$out/coffee.png"
           "$bin" --demo --headless-query '!unknown coffee' --headless-render "$out/unknown.png"
+          "$bin" --demo --headless-query '!gh ' --headless-render "$out/github-empty.png"
+          "$bin" --demo --headless-query '!wiki Kyoto' --headless-render "$out/wiki.png"
+          "$bin" --demo --headless-query 'gh blood' --headless-render "$out/ordinary-gh.png"
           for name in github coffee; do
             for variant in "$name" "$name-cold"; do
-              sips -c 96 96 --cropOffset 152 16 -s format bmp "$out/$variant.png" --out "$RUNNER_TEMP/$variant.bmp"
+              sips -c 80 96 --cropOffset 16 16 -s format bmp "$out/$variant.png" --out "$RUNNER_TEMP/$variant.bmp"
             done
             cmp "$RUNNER_TEMP/$name.bmp" "$RUNNER_TEMP/$name-cold.bmp"
           done
