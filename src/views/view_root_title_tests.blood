@@ -395,3 +395,252 @@ test "Root search keeps RTL and bidi highlighted titles in one intact text run" 
         }
     }
 }
+
+priv fn vrt_row_runs_at_size(vs: LauncherViewState, ry: f32, size_pt: f32) -> Vec<ui.TextRun> {
+    let out: Vec<ui.TextRun> = []
+    for run in vs.buffers.runs {
+        let r = vt_rect(run.rect)
+        if r.y >= ry && r.bottom() <= ry + ROOT_ROW_H && vt_size(run) == size_pt {
+            out.push(run)
+        }
+    }
+    out
+}
+
+priv fn vrt_row_lead_icon(vs: LauncherViewState, ry: f32) -> Option<ui.Rect> {
+    for ic in vs.icons {
+        let r = vt_rect(ic.rect)
+        if r.y >= ry && r.bottom() <= ry + ROOT_ROW_H && r.x < ROOT_BANG_TEXT_X {
+            break .Some(r)
+        }
+    } else {
+        .None
+    }
+}
+
+priv fn vrt_has_quad(vs: LauncherViewState, want: ui.Rect) -> bool {
+    for q in vs.buffers.quads {
+        if vt_rect(q.rect) == want { return true }
+    }
+    false
+}
+
+priv fn vrt_ql_row(title: str, subtitle: str, bang_host: str) -> DisplayRow {
+    DisplayRow {
+        kind: DisplayRowKind.Quicklink,
+        title: title.clone(),
+        subtitle: subtitle.clone(),
+        kind_label: "Quicklink",
+        copy_text: "https://github.com/search?q=blood",
+        url: "https://github.com/search?q=blood",
+        quicklink_key: "ql:gh",
+        sf_symbol: "globe",
+        bang_host: bang_host.clone(),
+    }
+}
+
+priv fn vrt_near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.001
+}
+
+priv fn vrt_render_single(row: DisplayRow, alias: str, hide_row_types: bool) -> (LauncherViewState, UiSnapshot, f32) needs { TextMeasure } {
+    let st = test_launcher(ViewMode.Root, true)
+    st.query = "blood"
+    if alias.len() > 0 {
+        st.overrides = OverrideStore.demo()
+        OverrideStore.set_alias(mut st.overrides, alias, "ql:gh")
+    }
+    st.rows = [row.clone()]
+    let ry = root_viewport(st).row_y(0.0, 0)
+    let (vs, snap) = vrt_render(st, FrameOptions { mode: ViewMode.Root, headless: true, hide_row_types })
+    (vs, snap, ry)
+}
+
+test "Root bang row shifts title, alias badge and subtitle 3 pt left and keeps icon separation" {
+    assert ROOT_TEXT_X == 54.0 && ROOT_BANG_TEXT_X == 51.0 && ROOT_TEXT_X - ROOT_BANG_TEXT_X == 3.0
+    provide { TextMeasure.Proportional } {
+        let title = "Search GitHub for \"blood\""
+        let plain = vrt_ql_row(title, "Docs", "")
+        let bang = vrt_ql_row(title, "Docs", "github.com")
+        let (vs_p, snap_p, ry_p) = vrt_render_single(plain, "repo", false)
+        let (vs_b, snap_b, ry_b) = vrt_render_single(bang, "repo", false)
+        assert ui_warnings_json(snap_p.audit_warnings) == "[]"
+        assert ui_warnings_json(snap_b.audit_warnings) == "[]"
+        assert ry_b == ry_p
+
+        // Icon slot is centered at x = 32 pt; a 19 pt mark spans 22.5..41.5 pt.
+        // Shifting the text-run origin 3 pt left (54 -> 51 pt) leaves 9.5 pt to the run box;
+        // with SF Pro's ~1 pt left sidebearing on 'S' (55 -> 52 pt visible ink),
+        // the visible gap is 10.5 pt, matching the 10.5 pt left pill inset (22.5 - 12.0).
+        let slot = root_row_icon_rect(ry_b)
+        let icon_cx = slot.x + slot.w * 0.5
+        assert icon_cx == 32.0
+        let .Some(ic) = vrt_row_lead_icon(vs_b, ry_b) else { assert false; return () }
+        assert ic.x + ic.w * 0.5 == 32.0
+        assert ic.w == 19.0 && ic.h == 19.0
+        let mark_right = ic.right()
+        assert mark_right == 41.5
+
+        let .Some(pt_run) = vrt_row_run_at_size(vs_p, ry_p, TYPE_ROW) else { assert false; return () }
+        let .Some(bt_run) = vrt_row_run_at_size(vs_b, ry_b, TYPE_ROW) else { assert false; return () }
+        let pt = vt_rect(pt_run.rect)
+        let bt = vt_rect(bt_run.rect)
+        assert pt.x == 54.0 && bt.x == 51.0 && pt.x - bt.x == 3.0 && bt.w == pt.w
+        assert bt.x - mark_right == 9.5 && bt.x > ic.right()
+
+        // Alias badge (text run and pill quad) and subtitle shift 3 pt left with the title,
+        // while the subtitle's right edge, kind label and selection pill stay fixed.
+        let .Some(pb_run) = vrt_row_run_text(vs_p, ry_p, "repo") else { assert false; return () }
+        let .Some(bb_run) = vrt_row_run_text(vs_b, ry_b, "repo") else { assert false; return () }
+        let pb = vt_rect(pb_run.rect)
+        let bb = vt_rect(bb_run.rect)
+        assert vrt_near(pb.x - bb.x, 3.0) && bb.w == pb.w && bb.h == ALIAS_BADGE_H
+        assert vrt_has_quad(vs_p, pb) && vrt_has_quad(vs_b, bb)
+        assert bt.right() <= bb.x
+
+        let meta_l = PANEL_W - SPINE_X - view_text_w("Quicklink", TYPE_UI, 0) - 10.0
+        let .Some(ps_run) = vrt_row_run_text(vs_p, ry_p, "Docs") else { assert false; return () }
+        let .Some(bs_run) = vrt_row_run_text(vs_b, ry_b, "Docs") else { assert false; return () }
+        let ps = vt_rect(ps_run.rect)
+        let bs = vt_rect(bs_run.rect)
+        assert vrt_near(ps.x - bs.x, 3.0) && vrt_near(bs.w - ps.w, 3.0)
+        assert vrt_near(bs.right(), ps.right()) && vrt_near(bs.right(), meta_l - 8.0)
+        assert bb.right() <= bs.x
+
+        let .Some(pk_run) = vrt_row_run_text(vs_p, ry_p, "Quicklink") else { assert false; return () }
+        let .Some(bk_run) = vrt_row_run_text(vs_b, ry_b, "Quicklink") else { assert false; return () }
+        assert vt_rect(bk_run.rect) == vt_rect(pk_run.rect)
+        assert vrt_near(vt_rect(bk_run.rect).right(), PANEL_W - SPINE_X)
+        let pill = ui.Rect { x: ROW_PILL_X, y: ry_b, w: ROW_PILL_W, h: ROOT_ROW_H }
+        assert vrt_has_quad(vs_p, pill) && vrt_has_quad(vs_b, pill)
+
+        // Real staged (empty and non-empty) and unstaged bang rows all start at 51 pt.
+        let links = builtin_quicklinks()
+        let .Some(gh_idx) = quicklink_find_idx(links, "gh") else { assert false; return () }
+        let ov = OverrideStore.new()
+        let empty_rows = bang_staged_rows(links[gh_idx], "")
+        let staged_rows = bang_staged_rows(links[gh_idx], "blood")
+        let .Some(direct_row) = bang_row(links, ov, "!gh blood") else { assert false; return () }
+        assert empty_rows.len() == 1 && staged_rows.len() == 1
+        for r in [empty_rows[0].clone(), staged_rows[0].clone(), direct_row] {
+            let (vs_r, snap_r, ry_r) = vrt_render_single(r, "repo", true)
+            assert ui_warnings_json(snap_r.audit_warnings) == "[]"
+            let .Some(tr) = vrt_row_run_at_size(vs_r, ry_r, TYPE_ROW) else { assert false; return () }
+            let .Some(br) = vrt_row_run_text(vs_r, ry_r, "repo") else { assert false; return () }
+            assert vt_rect(tr.rect).x == ROOT_BANG_TEXT_X
+            assert vrt_near(vt_rect(br.rect).x, ROOT_BANG_TEXT_X + view_text_w(vrt_run_text(vs_r, tr), TYPE_ROW, 0) + ALIAS_GAP)
+        }
+
+        // Non-bang rows stay on ROOT_TEXT_X (54 pt).
+        let st_other = test_launcher(ViewMode.Root, true)
+        st_other.query = "x"
+        st_other.rows = [
+            vrt_ql_row("GitHub", "github.com", ""),
+            DisplayRow { local_quicklink: true, ..vrt_ql_row("Local Link", "example.org", "") },
+            DisplayRow { kind: DisplayRowKind.App, title: "Safari", subtitle: "/Applications", kind_label: "Application", copy_text: "" },
+            DisplayRow { kind: DisplayRowKind.Command, title: "Clipboard History", subtitle: "", kind_label: "Command", copy_text: "", uri_key: "cmd:clipboard" },
+            vrt_file("notes.md", "Documents", "Markdown"),
+            DisplayRow { kind: DisplayRowKind.Snippet, title: "Greeting", subtitle: "Work", kind_label: "Snippet", copy_text: "hi" },
+        ]
+        let lv = root_viewport(st_other)
+        let (vs_o, snap_o) = vrt_render(st_other, FrameOptions { mode: ViewMode.Root, headless: true, hide_row_types: false })
+        assert ui_warnings_json(snap_o.audit_warnings) == "[]"
+        for i: u64 in 0..st_other.rows.len() {
+            assert root_row_text_x(st_other.rows[i]) == ROOT_TEXT_X
+            let .Some(tr) = vrt_row_run_at_size(vs_o, lv.row_y(0.0, i), TYPE_ROW) else { assert false; return () }
+            assert vt_rect(tr.rect).x == ROOT_TEXT_X
+        }
+    }
+}
+
+test "Root bang row preserves right edge, match highlights and truncation" {
+    let huge = "Search GitHub for \"quarterly sales report for the North America region, final approved executive revision with full appendix and notes - January 2026\""
+    let long_sub = "https://docs.example.org/organization/engineering/platform/search/reference/advanced-query-syntax"
+    provide { TextMeasure.Proportional } {
+        let meta_l = PANEL_W - SPINE_X - view_text_w("Quicklink", TYPE_UI, 0) - 10.0
+        let plain_no_sub = vrt_ql_row(huge, "", "")
+        let bang_no_sub = vrt_ql_row(huge, "", "github.com")
+        let p_lim = root_row_title_limit(plain_no_sub, "", false, meta_l)
+        let b_lim = root_row_title_limit(bang_no_sub, "", false, meta_l)
+        assert vrt_near(b_lim, p_lim + 3.0) && vrt_near(ROOT_BANG_TEXT_X + b_lim, ROOT_TEXT_X + p_lim)
+        assert vrt_near(
+            root_row_title_limit(vrt_ql_row(huge, "Docs", "github.com"), "", false, meta_l),
+            root_row_title_limit(vrt_ql_row(huge, "Docs", ""), "", false, meta_l) + 3.0,
+        )
+
+        // Fitting highlighted title shifts every span and its clip right edge 3 pt left intact.
+        let hl_mask: u64 = 0x0000_0000_0000_1f80
+        let (vs_ph, snap_ph, ry_ph) = vrt_render_single(DisplayRow { hl_mask64: hl_mask, ..vrt_ql_row("Search GitHub for \"blood\"", "Docs", "") }, "repo", false)
+        let (vs_bh, snap_bh, ry_bh) = vrt_render_single(DisplayRow { hl_mask64: hl_mask, ..vrt_ql_row("Search GitHub for \"blood\"", "Docs", "github.com") }, "repo", false)
+        assert ui_warnings_json(snap_ph.audit_warnings) == "[]"
+        assert ui_warnings_json(snap_bh.audit_warnings) == "[]"
+        let p_runs = vrt_row_runs_at_size(vs_ph, ry_ph, TYPE_ROW)
+        let b_runs = vrt_row_runs_at_size(vs_bh, ry_bh, TYPE_ROW)
+        let .Some(bh_badge) = vrt_row_run_text(vs_bh, ry_bh, "repo") else { assert false; return () }
+        assert b_runs.len() >= 2 && b_runs.len() == p_runs.len()
+        assert vt_rect(b_runs[0].rect).x == ROOT_BANG_TEXT_X
+        for i: u64 in 0..b_runs.len() {
+            let pr = vt_rect(p_runs[i].rect)
+            let br = vt_rect(b_runs[i].rect)
+            assert vrt_run_text(vs_bh, b_runs[i]) == vrt_run_text(vs_ph, p_runs[i])
+            assert vrt_near(pr.x - br.x, 3.0) && vrt_near(br.w, pr.w)
+            assert vrt_near(vt_rect(p_runs[i].clip).right() - vt_rect(b_runs[i].clip).right(), 3.0)
+            assert b_runs[i].rgba[0] == p_runs[i].rgba[0] && b_runs[i].rgba[1] == p_runs[i].rgba[1]
+            assert b_runs[i].rgba[2] == p_runs[i].rgba[2] && b_runs[i].rgba[3] == p_runs[i].rgba[3]
+            assert br.right() <= vt_rect(bh_badge.rect).x
+        }
+
+        // Overflowing title without subtitle tail-truncates to the same right edge.
+        let unhl_trunc = ""
+        for hide_types in [false, true] {
+            let cur_meta_l = if hide_types { PANEL_W - SPINE_X } else { meta_l }
+            let room = cur_meta_l - ROOT_BANG_TEXT_X - ALIAS_GAP
+            let (vs_p, snap_p, ry_p) = vrt_render_single(plain_no_sub, "", hide_types)
+            let (vs_b, snap_b, ry_b) = vrt_render_single(bang_no_sub, "", hide_types)
+            assert ui_warnings_json(snap_p.audit_warnings) == "[]"
+            assert ui_warnings_json(snap_b.audit_warnings) == "[]"
+            let .Some(pt_run) = vrt_row_run_at_size(vs_p, ry_p, TYPE_ROW) else { assert false; return () }
+            let .Some(bt_run) = vrt_row_run_at_size(vs_b, ry_b, TYPE_ROW) else { assert false; return () }
+            let pt = vt_rect(pt_run.rect)
+            let bt = vt_rect(bt_run.rect)
+            let btxt = vrt_run_text(vs_b, bt_run)
+            assert bt.x == ROOT_BANG_TEXT_X && pt.x == ROOT_TEXT_X
+            assert btxt.ends_with("…") && view_text_w(btxt, TYPE_ROW, 0) <= room + 0.001
+            assert bt.w >= pt.w && bt.w >= room - 16.0
+            assert bt.right() <= cur_meta_l - ALIAS_GAP + 4.001
+            if !hide_types {
+                let .Some(pk) = vrt_row_run_text(vs_p, ry_p, "Quicklink") else { assert false; return () }
+                let .Some(bk) = vrt_row_run_text(vs_b, ry_b, "Quicklink") else { assert false; return () }
+                assert vt_rect(bk.rect) == vt_rect(pk.rect) && bt.right() <= vt_rect(bk.rect).x
+                unhl_trunc = btxt
+            }
+        }
+
+        // Overflowing highlighted title matches the unhighlighted truncation and stays inside the right edge.
+        let (vs_oh, snap_oh, ry_oh) = vrt_render_single(DisplayRow { hl_mask64: 0x3f, ..bang_no_sub }, "", false)
+        assert ui_warnings_json(snap_oh.audit_warnings) == "[]"
+        let oh_runs = vrt_row_runs_at_size(vs_oh, ry_oh, TYPE_ROW)
+        assert oh_runs.len() == 2 && vt_rect(oh_runs[0].rect).x == ROOT_BANG_TEXT_X
+        let joined = ""
+        for run in oh_runs {
+            assert vt_rect(run.rect).right() <= meta_l - ALIAS_GAP + 4.001
+            assert vt_rect(run.clip).right() <= meta_l - ALIAS_GAP + 4.001
+            joined = "$joined${vrt_run_text(vs_oh, run)}"
+        }
+        assert joined == unhl_trunc
+
+        // Overflowing title with alias badge and overflowing subtitle stays non-overlapping at the same right edge.
+        let (vs_all, snap_all, ry_all) = vrt_render_single(vrt_ql_row(huge, long_sub, "github.com"), "repo", false)
+        assert ui_warnings_json(snap_all.audit_warnings) == "[]"
+        let .Some(ta) = vrt_row_run_at_size(vs_all, ry_all, TYPE_ROW) else { assert false; return () }
+        let .Some(ba) = vrt_row_run_text(vs_all, ry_all, "repo") else { assert false; return () }
+        let .Some(sa) = vrt_row_run_at_size(vs_all, ry_all, TYPE_BODY) else { assert false; return () }
+        let .Some(ka) = vrt_row_run_text(vs_all, ry_all, "Quicklink") else { assert false; return () }
+        let sa_txt = vrt_run_text(vs_all, sa)
+        assert vt_rect(ta.rect).x == ROOT_BANG_TEXT_X && vrt_run_text(vs_all, ta).ends_with("…")
+        assert sa_txt.ends_with("…") && view_text_w(sa_txt, TYPE_BODY, 0) <= vt_rect(sa.rect).w + 0.001
+        assert vt_rect(ta.rect).right() <= vt_rect(ba.rect).x
+        assert vt_rect(ba.rect).right() <= vt_rect(sa.rect).x
+        assert vrt_near(vt_rect(sa.rect).right(), meta_l - 8.0) && vt_rect(sa.rect).right() <= vt_rect(ka.rect).x
+    }
+}
