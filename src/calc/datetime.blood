@@ -629,6 +629,7 @@ priv fn dt_local_offset_at(epoch_s: i64, fallback_s: i64) -> i64 needs { std.sys
 /// Resolve the local UTC offset for `query`'s target instant when the active `Clock` matches
 /// `fallback_s` at `now_s` (so callers/tests supplying a synthetic `tz_offset_s` stay honored).
 priv fn dt_query_target_offset_s(query: str, now_s: i64, fallback_s: i64) -> Option<i64> needs { std.sys.Clock } {
+    if dt_mixed_duration_offset_s(query, now_s, fallback_s) is .Some(eff) { return .Some(eff) }
     let target_s = dt_target_epoch_s(query, now_s, fallback_s) ?? return .None
     if dt_local_offset_at(now_s, fallback_s) != fallback_s { return .None }
     .Some(dt_local_offset_at(target_s, fallback_s))

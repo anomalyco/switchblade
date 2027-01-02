@@ -220,8 +220,8 @@ priv fn dt_split_zone_pair_on(rest: str, sep: str) -> Option<(DtZone, DtZone)> {
         let lhs = std.text.trim(rest[0..pos])
         let rhs = std.text.trim(rest[(pos + sep.len())..rest.len()])
         if lhs.len() > 0 && rhs.len() > 0 {
-            if dt_zone(lhs) is .Some(a) {
-                if dt_zone(rhs) is .Some(b) {
+            if dt_query_zone(lhs) is .Some(a) {
+                if dt_query_zone(rhs) is .Some(b) {
                     return .Some((a, b))
                 }
             }
@@ -266,6 +266,15 @@ priv fn dt_parse_time_diff_zones(q: str) -> Option<(DtZone, DtZone)> {
     .None
 }
 
+/// True when `p` starts with a CLI flag dash or ASCII punctuation/digit (e.g. `"-Z"`, `"--utc"`, `".z"`).
+@budget(max_heap_allocs: 0)
+priv fn dt_starts_with_flag_or_punct(p: str) -> bool {
+    if p.len() == 0 { return true }
+    let b0 = p.byte(0)
+    if b0 < 0x80 { return !std.text.is_ascii_alpha(b0) }
+    p.starts_with("–") || p.starts_with("—") || p.starts_with("‐") || p.starts_with("‑")
+}
+
 /// Parse single-place `"time diff <place>"`, `"time difference <place>"`, or `"diff <place>"` (vs Local).
 priv fn dt_parse_single_time_diff_zone(q: str) -> Option<DtZone> {
     let clean = dt_strip_question(q)
@@ -273,8 +282,11 @@ priv fn dt_parse_single_time_diff_zone(q: str) -> Option<DtZone> {
     for pfx in pfxs {
         if dt_suffix(clean, pfx) is .Some(rest) {
             let p = std.text.trim(rest)
-            if p.len() == 0 || p.starts_with("between ") || p.starts_with("from ") { return .None }
-            return dt_zone(p)
+            if dt_starts_with_flag_or_punct(p) || p.starts_with("between ") || p.starts_with("from ") {
+                return .None
+            }
+            if pfx == "diff " && dt_norm_place(p).len() < 2 { return .None }
+            return dt_query_zone(p)
         }
     }
     .None
@@ -318,8 +330,9 @@ priv fn dt_eval_time_diff(q: str, now_s: i64, local_offset_s: i64, fmt: LocaleFo
         let a_clock = dt_clock_in(dt_floor_mod(now_s + a_off, DT_DAY_S) / 60, fmt)
         let b_clock = dt_clock_in(dt_floor_mod(now_s + b_off, DT_DAY_S) / 60, fmt)
         let subtitle = "${a.name} $a_clock (${dt_utc_label(a_off)})  ·  ${b.name} $b_clock (${dt_utc_label(b_off)})"
-        let rcap = "vs ${b.name} · $b_clock · ${dt_zone_offset_short(b_off)}"
-        let card = dt_time_diff_card(a_clock, a.name, a_off, rcap, gap)
+        let rcap = "${b.name} · $b_clock · ${dt_zone_offset_short(b_off)}"
+        // Card delta is always `right - left` (matching single-place `time diff` and `dt_clock_card`).
+        let card = dt_time_diff_card(a_clock, a.name, a_off, rcap, b_off - a_off)
         return .Some(DateTimeAnswer {
             title: title.clone(),
             subtitle,

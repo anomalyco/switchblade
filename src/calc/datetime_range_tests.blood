@@ -419,8 +419,8 @@ test "time difference: issue 2352 examples, phrasings, fractional offsets, and '
     assert ts.category == "Time Zone"
     if ts.card is .Some(c) {
         assert c.left == "9:00 PM" && c.left_caption == "Tokyo · UTC+9"
-        assert c.right == "+1h" && c.right_badge == "1h ahead"
-        assert c.right_caption == "vs Singapore · 8:00 PM · UTC+8"
+        assert c.right == "-1h" && c.right_badge == "1h behind"
+        assert c.right_caption == "Singapore · 8:00 PM · UTC+8"
     } else { assert false }
 
     let st = dtr_at("time difference between Singapore and Tokyo", DTR_JAN_2026, 0)
