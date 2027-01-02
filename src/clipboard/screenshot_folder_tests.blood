@@ -166,8 +166,9 @@ test "screenshots_scan_folder scans images without Spotlight, skips dotfiles/non
         sft_set_mtime_ns(p_nested, base + 9_000_000_000)?
         sft_set_mtime_ns(p_clean, base + 10_000_000_000)?
 
-        match screenshots_scan_folder(shots, 100) {
-            ScreenshotFolderScan.Ready { items } => {
+        match screenshots_scan_folder(shots, ScreenshotScanBudget { max_items: 100 }) {
+            ScreenshotFolderScan.Ready { items, truncated } => {
+                assert !truncated
                 assert items.len() == 10
                 assert items[0].name == "CleanShot 2027-01-01.png"
                 assert items[1].name == "nested.jpg"
@@ -182,24 +183,25 @@ test "screenshots_scan_folder scans images without Spotlight, skips dotfiles/non
                 assert !sft_has_name(items, "linked.png")
                 assert !sft_has_name(items, "secret.png")
             }
-            ScreenshotFolderScan.Failed { .. } => assert false
+            _ => assert false
         }
 
-        // Bounded count keeps the newest entries.
-        match screenshots_scan_configured_folder("~/My Screenshots", tmp, Platform.MacOS, 3) {
-            ScreenshotFolderScan.Ready { items } => {
+        // Bounded item count keeps the exact newest entries without marking the scan truncated.
+        match screenshots_scan_configured_folder("~/My Screenshots", tmp, Platform.MacOS, ScreenshotScanBudget { max_items: 3 }) {
+            ScreenshotFolderScan.Ready { items, truncated } => {
+                assert !truncated
                 assert items.len() == 3
                 assert items[0].name == "CleanShot 2027-01-01.png"
                 assert items[1].name == "nested.jpg"
                 assert items[2].name == "Shottr_02.webp"
             }
-            ScreenshotFolderScan.Failed { .. } => assert false
+            _ => assert false
         }
 
         // Missing folder and regular file return structured errors without falling back to home.
-        assert screenshots_scan_folder("$tmp/does-not-exist", 10) is ScreenshotFolderScan.Failed { reason: ScreenshotFolderError.Missing }
-        assert screenshots_scan_folder("$shots/notes.txt", 10) is ScreenshotFolderScan.Failed { reason: ScreenshotFolderError.NotDirectory }
-        assert screenshots_scan_configured_folder("~/My Screenshots", "", Platform.MacOS, 10) is ScreenshotFolderScan.Failed { reason: ScreenshotFolderError.Missing }
+        assert screenshots_scan_folder("$tmp/does-not-exist", ScreenshotScanBudget { max_items: 10 }) is ScreenshotFolderScan.Failed { reason: ScreenshotFolderError.Missing }
+        assert screenshots_scan_folder("$shots/notes.txt", ScreenshotScanBudget { max_items: 10 }) is ScreenshotFolderScan.Failed { reason: ScreenshotFolderError.NotDirectory }
+        assert screenshots_scan_configured_folder("~/My Screenshots", "", Platform.MacOS, ScreenshotScanBudget { max_items: 10 }) is ScreenshotFolderScan.Failed { reason: ScreenshotFolderError.Missing }
     }
 }
 
@@ -284,11 +286,11 @@ test "Search Screenshots with custom folder bypasses Spotlight, handles deletion
 
             // Stale sequence is ignored; matching sequence populates rows newest-first.
             let seq = st.screenshots.req_seq
-            app_apply_screenshot_folder_scan(mut st, seq - 1, ScreenshotFolderScan.Ready { items: [] }, 1_798_000_010)
+            app_apply_screenshot_folder_scan(mut st, seq - 1, ScreenshotFolderScan.Ready { items: [], truncated: false }, 1_798_000_010)
             assert st.screenshots.in_flight
-            let scan = screenshots_scan_configured_folder(st.screenshots.custom_folder, st_user_home(st), st.platform, SCREENSHOT_FOLDER_MAX_ITEMS)
+            let scan = screenshots_scan_configured_folder(st.screenshots.custom_folder, st_user_home(st), st.platform, ScreenshotScanBudget {})
             app_apply_screenshot_folder_scan(mut st, seq, move scan, 1_798_000_010)
-            assert !st.screenshots.in_flight && st.screenshots.loaded_recent
+            assert !st.screenshots.in_flight && st.screenshots.loaded_recent && !st.screenshots.truncated
             assert st.rows.len() == 2
             assert st.rows[0].title == "CleanShot 2027-01-01.png"
             assert st.rows[1].title == "invoice-q1.jpg"
@@ -305,7 +307,7 @@ test "Search Screenshots with custom folder bypasses Spotlight, handles deletion
             app_refresh_screenshots(mut st, mut vs, host, 400_000_000)
             assert app_screenshot_scan_due(st) && SftLookupLog.snapshot().searches == 0
             let seq2 = st.screenshots.req_seq
-            let miss = screenshots_scan_configured_folder(st.screenshots.custom_folder, st_user_home(st), st.platform, SCREENSHOT_FOLDER_MAX_ITEMS)
+            let miss = screenshots_scan_configured_folder(st.screenshots.custom_folder, st_user_home(st), st.platform, ScreenshotScanBudget {})
             app_apply_screenshot_folder_scan(mut st, seq2, move miss, 1_798_000_020)
             assert st.rows.len() == 0
             assert st.overrides.screenshots_folder == "~/Shots"
@@ -389,6 +391,159 @@ test "Screenshot Folder Settings page audits clean, saves/resets live, and never
             assert app_settings_page_key(mut live, host, 'r', MOD_CMD, 50)
             assert live.overrides.screenshots_folder == ""
             assert load_override_store(home).screenshots_folder == ""
+        }
+    }
+}
+
+priv fn sft_fail_scan() -> ScreenshotFolderScan fails { std.os.Errno } {
+    fail std.os.Errno { code: std.os.ENOENT }
+}
+
+priv fn sft_scan_in_cancelled_scope(dir: str) -> ScreenshotFolderScan needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    scope {
+        let trigger = fork { 1u64 }
+        std.tasks.Task.cancel(move trigger)
+        screenshots_scan_folder(dir, ScreenshotScanBudget {})
+    }
+}
+
+priv fn sft_pump_unnotified_fail(
+    host: HostHandle,
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    mut events: [ui.HostEvent],
+    mut clip: [u8],
+) -> Option<ScreenshotFolderScan> needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
+    let done = std.sync.WaitFlag.new()
+    let out = scope {
+        let job = fork { sft_fail_scan()? }
+        app_pump_screenshot_scan_task(host, mut st, mut vs, mut events, mut clip, done, move job)
+    }
+    std.sync.WaitFlag.close(move done)
+    out
+}
+
+priv fn sft_pump_unnotified_ok(
+    host: HostHandle,
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    mut events: [ui.HostEvent],
+    mut clip: [u8],
+) -> Option<ScreenshotFolderScan> needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
+    let done = std.sync.WaitFlag.new()
+    let out = scope {
+        let job = fork { ScreenshotFolderScan.Ready { items: [], truncated: false } }
+        app_pump_screenshot_scan_task(host, mut st, mut vs, mut events, mut clip, done, move job)
+    }
+    std.sync.WaitFlag.close(move done)
+    out
+}
+
+test "screenshots_scan_folder marks truncated on entry or directory budget and surfaces partial results" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let tmp = std.os.temp_dir("/tmp", "sb_ss_budget")?
+        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let flat = "$tmp/flat"
+        idxt_write_files(["$flat/a.png", "$flat/b.png", "$flat/c.png", "$flat/d.png"])
+
+        // Exact entry budget visits everything without marking truncated; one fewer truncates.
+        match screenshots_scan_folder(flat, ScreenshotScanBudget { max_visited: 4 }) {
+            ScreenshotFolderScan.Ready { items, truncated } => assert items.len() == 4 && !truncated
+            _ => assert false
+        }
+        match screenshots_scan_folder(flat, ScreenshotScanBudget { max_visited: 2 }) {
+            ScreenshotFolderScan.Ready { items, truncated } => assert items.len() == 2 && truncated
+            _ => assert false
+        }
+
+        // Directory budget includes the root folder (1 root + 3 subdirs = 4).
+        let tree = "$tmp/tree"
+        idxt_write_files(["$tree/d1/a.png", "$tree/d2/b.png", "$tree/d3/c.png"])
+        match screenshots_scan_folder(tree, ScreenshotScanBudget { max_dirs: 4 }) {
+            ScreenshotFolderScan.Ready { items, truncated } => assert items.len() == 3 && !truncated
+            _ => assert false
+        }
+        match screenshots_scan_folder(tree, ScreenshotScanBudget { max_dirs: 2 }) {
+            ScreenshotFolderScan.Ready { items, truncated } => assert items.len() == 1 && truncated
+            _ => assert false
+        }
+
+        // Footer label and empty-state copy surface partial results cleanly.
+        let full_opts = FrameOptions { scope: SearchScope.Files, active_ql_name: SCREENSHOTS_PILL_TITLE, screenshots_partial: false }
+        let part_opts = FrameOptions { scope: SearchScope.Files, active_ql_name: SCREENSHOTS_PILL_TITLE, screenshots_partial: true }
+        assert root_footer_label("", full_opts, 0) == "Screenshots"
+        assert root_footer_label("", full_opts, 2) == "Screenshots · 2"
+        assert root_footer_label("", part_opts, 0) == "Screenshots · Partial results"
+        assert root_footer_label("", part_opts, 2) == "Screenshots · 2 · Partial results"
+
+        let st = test_launcher(ViewMode.Root, false)
+        st.headless = false
+        st.visible = true
+        st.platform = Platform.MacOS
+        st.scope = SearchScope.Files
+        st.overrides.screenshots_folder = "~/Shots"
+        st.screenshots = ScreenshotsState { active: true, custom_folder: "~/Shots", req_seq: 1, in_flight: true }
+        app_apply_screenshot_folder_scan(mut st, 1, ScreenshotFolderScan.Ready { items: [], truncated: true }, 100)
+        assert st.screenshots.truncated
+        assert screenshots_empty_state(st.screenshots, "").message.contains("first $SCREENSHOT_FOLDER_MAX_VISITED entries")
+        assert screenshots_empty_state(st.screenshots, "zebra").message.contains("Partial scan")
+
+        // Cancelled scan clears in_flight without wiping prior results or setting an error.
+        st.screenshots.req_seq = 2
+        st.screenshots.in_flight = true
+        app_apply_screenshot_folder_scan(mut st, 2, ScreenshotFolderScan.Cancelled, 101)
+        assert !st.screenshots.in_flight && st.screenshots.folder_error == "" && st.screenshots.truncated
+    }
+}
+
+test "screenshot folder scan pump handles unnotified/failed tasks, quit cancellation, and avoids 1ms wait spin" {
+    provide { std.sys.Host, std.os.Libc, Arena, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let events: [ui.HostEvent] = std.slice.new<ui.HostEvent>(8, host_event_zero())
+        let clip: [u8] = std.slice.new<u8>(256, 0)
+        let tmp = std.os.temp_dir("/tmp", "sb_ss_pump")?
+        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let shots = "$tmp/Shots"
+        idxt_write_files(["$shots/one.png", "$shots/two.png"])
+
+        let st = test_launcher(ViewMode.Root, false)
+        st.headless = false
+        st.visible = true
+        st.platform = Platform.MacOS
+        st.home = tmp.clone()
+        st.scope = SearchScope.Files
+        st.overrides.screenshots_folder = "~/Shots"
+        st.screenshots = ScreenshotsState { active: true, custom_folder: "~/Shots", in_flight: true, folder_scan_due: true, folder_scanning: true }
+        st.rt.idx_stale = true
+        // While a screenshot folder scan is already running, wait must not spin at 1 ms.
+        assert app_wait_ms_for(st, WaitActivity {}, 1000, 1_000_000) > 1
+        st.rt.idx_stale = false
+        st.screenshots.folder_scanning = false
+
+        provide { std.tasks.PoolTasks } {
+            // 1. Failed task that never calls done.notify_all() still exits via Task.is_finished.
+            let fail_out = sft_pump_unnotified_fail(host, mut st, mut vs, mut events, mut clip)
+            assert fail_out is .Some(ScreenshotFolderScan.Failed { reason: ScreenshotFolderError.Unreadable })
+
+            // 2. Completed task that never calls done.notify_all() also exits via Task.is_finished.
+            let ok_out = sft_pump_unnotified_ok(host, mut st, mut vs, mut events, mut clip)
+            assert ok_out is .Some(ScreenshotFolderScan.Ready { truncated: false, .. })
+
+            // 3. Cancelled scope causes screenshots_scan_folder to return Cancelled immediately.
+            assert sft_scan_in_cancelled_scope(shots) is ScreenshotFolderScan.Cancelled
+
+            // 4. End-to-end app_run_screenshot_folder_scan populates rows and clears flags.
+            app_screenshots_request_folder_scan(mut st)
+            app_run_screenshot_folder_scan(host, mut st, mut vs, mut events, mut clip)
+            assert !st.screenshots.folder_scanning && !st.screenshots.in_flight && st.rows.len() == 2
+
+            // 5. Quitting cancels without applying results and clears folder_scanning.
+            st.rows = []
+            app_screenshots_request_folder_scan(mut st)
+            st.should_quit = true
+            app_run_screenshot_folder_scan(host, mut st, mut vs, mut events, mut clip)
+            assert !st.screenshots.folder_scanning && st.rows.len() == 0
         }
     }
 }

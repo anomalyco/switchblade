@@ -111,6 +111,7 @@ priv fn app_encode_frame(mut st: LauncherState, mut vs: LauncherViewState, t_ns:
         active_ql_name: ql_name,
         active_ql_symbol: ql_sym,
         active_arg_placeholder: arg_ph,
+        screenshots_partial: screenshots_is_active(st) && st.screenshots.truncated,
         query_sel_all: st.input.query_sel_all,
         cursor_at_end: st.input.query_cursor == st.query.len(),
         knobs_open: st.panel.knobs_open,

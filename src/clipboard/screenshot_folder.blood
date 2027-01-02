@@ -7,6 +7,20 @@ priv const SCREENSHOT_FOLDER_MAX_DEPTH: u32 = 2
 priv const SCREENSHOT_FOLDER_MAX_DIRS: u64 = 256
 priv const SCREENSHOT_FOLDER_MAX_VISITED: u64 = 4096
 priv const SCREENSHOT_FOLDER_MAX_ITEMS: u64 = 512
+priv const SCREENSHOT_FOLDER_CHUNK_BYTES: u64 = 32768
+priv const SCREENSHOT_FOLDER_CANCEL_MASK: u64 = 63
+/// Kernel `d_type` values reported by `std.os.RawDirent`.
+priv const SS_DT_DIR: u8 = 4
+priv const SS_DT_REG: u8 = 8
+priv const SS_DT_LNK: u8 = 10
+
+@derive(Copy)
+priv struct ScreenshotScanBudget {
+    max_items: u64 = SCREENSHOT_FOLDER_MAX_ITEMS
+    max_visited: u64 = SCREENSHOT_FOLDER_MAX_VISITED
+    max_dirs: u64 = SCREENSHOT_FOLDER_MAX_DIRS
+    max_depth: u32 = SCREENSHOT_FOLDER_MAX_DEPTH
+}
 
 @derive(Eq, Copy)
 pub enum ScreenshotFolderError {
@@ -40,8 +54,9 @@ pub fn ScreenshotFolderError.config_msg(e: ScreenshotFolderError, folder: str) -
 }
 
 pub enum ScreenshotFolderScan {
-    Ready { items: Vec<ScreenshotItem> },
+    Ready { items: Vec<ScreenshotItem>, truncated: bool },
     Failed { reason: ScreenshotFolderError },
+    Cancelled,
 }
 
 /// Draft editor for Settings › Search › Indexing & Results › Screenshot Folder.
@@ -69,6 +84,12 @@ priv struct ScreenshotWalkDir {
 
 priv fn settings_screenshot_folder_label(folder: str) -> str {
     if folder.len() == 0 { "Default" } else { folder.clone() }
+}
+
+/// Quiet left footer label for the Search Screenshots scope.
+priv fn screenshots_footer_label(row_count: u64, partial: bool) -> str {
+    let base = if row_count == 0 { "Screenshots" } else { "Screenshots · $row_count" }
+    if partial { "$base · Partial results" } else { base }
 }
 
 /// Validate and normalize a user-supplied screenshot folder path. Empty (or ASCII spaces only)
@@ -143,10 +164,40 @@ priv fn screenshot_is_image_name(name: str) -> bool {
     }
 }
 
-/// Directly scan `dir` for image files without Spotlight. Skips dotfiles, macOS bundles, and
-/// symlinks inside `dir` (preventing symlink loops and escaping the folder), sorts newest-first,
-/// and caps the returned list to `limit`.
-priv fn screenshots_scan_folder(dir: str, limit: u64) -> ScreenshotFolderScan needs { std.sys.Fs } {
+priv fn ss_errno_to_folder_error(code: i32) -> ScreenshotFolderError {
+    if code == std.os.ENOENT { .Missing }
+    else if code == std.os.ENOTDIR { .NotDirectory }
+    else { .Unreadable }
+}
+
+priv fn ss_enqueue_subdir(mut queue: Vec<ScreenshotWalkDir>, mut truncated: bool, child: str, name: str, cur_depth: u32, budget: ScreenshotScanBudget, already_checked: bool) needs { std.sys.Fs } {
+    if cur_depth >= budget.max_depth || idx_is_bundle(std.text.ascii_lower_str(name)) { return () }
+    if !already_checked {
+        let dm = (try std.sys.Fs.lstat(child)).ok() ?? return ()
+        if !(dm.kind is std.sys.FileKind.Dir) { return () }
+    }
+    if queue.len() >= budget.max_dirs {
+        truncated = true
+    } else {
+        queue.push(ScreenshotWalkDir { path: child.clone(), depth: cur_depth + 1 })
+    }
+}
+
+priv fn ss_push_image(mut found: Vec<ScannedScreenshot>, child: str, name: str, meta: std.sys.Stat) {
+    let mtime_s = if meta.modified.ns > 0 { (meta.modified.ns / 1_000_000_000).to_u64() } else { 0 }
+    found.push(ScannedScreenshot {
+        item: screenshot_make_item(child, name, mtime_s, 0, 0, meta.len, ""),
+        mtime_ns: meta.modified.ns,
+    })
+}
+
+/// Directly scan `dir` for image files without Spotlight using `std.os.DirCursor` so large
+/// directories stream in 32 KiB chunks and stop at `budget.max_visited` without collecting the
+/// whole directory (`std.sys.Fs` only offers full-directory `list` / `list_lossless`).
+/// Skips dotfiles, macOS bundles, and symlinks inside `dir`, checks `std.tasks.scope_cancelled()`,
+/// sets `truncated` when the entry or directory budget cuts scanning short, and sorts newest-first.
+priv fn screenshots_scan_folder(dir: str, budget: ScreenshotScanBudget) -> ScreenshotFolderScan needs { std.sys.Fs, std.os.Libc } {
+    if std.tasks.scope_cancelled() { return ScreenshotFolderScan.Cancelled }
     if dir.len() == 0 || include_folder_has_ctrl(dir) {
         return ScreenshotFolderScan.Failed { reason: .Missing }
     }
@@ -162,64 +213,71 @@ priv fn screenshots_scan_folder(dir: str, limit: u64) -> ScreenshotFolderScan ne
     }
     let queue: Vec<ScreenshotWalkDir> = [ScreenshotWalkDir { path: root, depth: 0 }]
     let found: Vec<ScannedScreenshot> = []
+    let scratch = std.bytes.Bytes.new()
     let visited: u64 = 0
     let qi: u64 = 0
-    while qi < queue.len() && visited < SCREENSHOT_FOLDER_MAX_VISITED {
+    let truncated = false
+    let cancelled = false
+    while qi < queue.len() && !cancelled {
+        if std.tasks.scope_cancelled() { cancelled = true; break () }
+        if visited >= budget.max_visited { truncated = true; break () }
         let cur_dir = queue[qi].path.clone()
         let cur_depth = queue[qi].depth
         qi = qi + 1
-        let entries = try { std.sys.Fs.list(cur_dir)? } catch {
-            std.sys.IoError { kind, .. } => {
+        let dir_fd = try { std.os.DirFd.open_dir_nofollow(cur_dir)? } catch {
+            std.os.Errno { code } => {
                 if cur_depth == 0 {
-                    return ScreenshotFolderScan.Failed {
-                        reason: if kind is std.sys.IoKind.NotFound { .Missing } else { .Unreadable },
-                    }
+                    return ScreenshotFolderScan.Failed { reason: ss_errno_to_folder_error(code) }
                 }
                 continue
             }
         }
-        for e in entries {
-            if visited >= SCREENSHOT_FOLDER_MAX_VISITED { break () }
+        let cur = std.os.DirCursor.new()
+        let root_err: Option<ScreenshotFolderError> = .None
+        loop {
+            if (visited & SCREENSHOT_FOLDER_CANCEL_MASK) == 0 && std.tasks.scope_cancelled() {
+                cancelled = true
+                break ()
+            }
+            let next_ent = try { cur.next(dir_fd, mut scratch, SCREENSHOT_FOLDER_CHUNK_BYTES)? } catch {
+                std.os.Errno { code } => {
+                    if cur_depth == 0 && visited == 0 { root_err = .Some(ss_errno_to_folder_error(code)) }
+                    break ()
+                }
+            }
+            let d = next_ent ?? break ()
+            if visited >= budget.max_visited {
+                truncated = true
+                break ()
+            }
             visited = visited + 1
-            if e.name.len() == 0 || e.name.byte(0) == '.' || include_folder_has_ctrl(e.name) { continue }
-            if e.kind is std.sys.FileKind.Symlink { continue }
-            let child = path_join_child_on(cur_dir, e.name, win)
-            if e.kind is std.sys.FileKind.Dir {
-                if cur_depth < SCREENSHOT_FOLDER_MAX_DEPTH && queue.len() < SCREENSHOT_FOLDER_MAX_DIRS {
-                    if !idx_is_bundle(std.text.ascii_lower_str(e.name)) {
-                        if (try std.sys.Fs.lstat(child)).ok() is .Some(dm) && (dm.kind is std.sys.FileKind.Dir) {
-                            queue.push(ScreenshotWalkDir { path: child, depth: cur_depth + 1 })
-                        }
-                    }
-                }
-                continue
-            }
-            if e.kind is std.sys.FileKind.File {
-                if !screenshot_is_image_name(e.name) { continue }
+            if d.name_len == 0 || scratch.byte(d.name_off) == '.' || d.dtype == SS_DT_LNK { continue }
+            let name = {
+                let raw = scratch.view_of()
+                (try std.bytes.to_str(raw[d.name_off..(d.name_off + d.name_len)])).ok()
+            } ?? continue
+            if include_folder_has_ctrl(name) { continue }
+            let child = path_join_child_on(cur_dir, name, win)
+            if d.dtype == SS_DT_DIR {
+                ss_enqueue_subdir(mut queue, mut truncated, child, name, cur_depth, budget, false)
+            } else if d.dtype == SS_DT_REG {
+                if !screenshot_is_image_name(name) { continue }
                 let meta = (try std.sys.Fs.lstat(child)).ok() ?? continue
-                if !(meta.kind is std.sys.FileKind.File) { continue }
-                let mtime_s = if meta.modified.ns > 0 { (meta.modified.ns / 1_000_000_000).to_u64() } else { 0 }
-                found.push(ScannedScreenshot {
-                    item: screenshot_make_item(child, e.name, mtime_s, 0, 0, meta.len, ""),
-                    mtime_ns: meta.modified.ns,
-                })
-                continue
-            }
-            // Filesystems that report an unknown d_type fall back to lstat without following links.
-            let meta = (try std.sys.Fs.lstat(child)).ok() ?? continue
-            if meta.kind is std.sys.FileKind.Dir {
-                if cur_depth < SCREENSHOT_FOLDER_MAX_DEPTH && queue.len() < SCREENSHOT_FOLDER_MAX_DIRS && !idx_is_bundle(std.text.ascii_lower_str(e.name)) {
-                    queue.push(ScreenshotWalkDir { path: child, depth: cur_depth + 1 })
+                if meta.kind is std.sys.FileKind.File { ss_push_image(mut found, child, name, meta) }
+            } else {
+                // Filesystems that report DT_UNKNOWN fall back to lstat without following links.
+                let meta = (try std.sys.Fs.lstat(child)).ok() ?? continue
+                if meta.kind is std.sys.FileKind.Dir {
+                    ss_enqueue_subdir(mut queue, mut truncated, child, name, cur_depth, budget, true)
+                } else if (meta.kind is std.sys.FileKind.File) && screenshot_is_image_name(name) {
+                    ss_push_image(mut found, child, name, meta)
                 }
-            } else if (meta.kind is std.sys.FileKind.File) && screenshot_is_image_name(e.name) {
-                let mtime_s = if meta.modified.ns > 0 { (meta.modified.ns / 1_000_000_000).to_u64() } else { 0 }
-                found.push(ScannedScreenshot {
-                    item: screenshot_make_item(child, e.name, mtime_s, 0, 0, meta.len, ""),
-                    mtime_ns: meta.modified.ns,
-                })
             }
         }
+        dir_fd.close_quiet()
+        if root_err is .Some(reason) { return ScreenshotFolderScan.Failed { reason } }
     }
+    if cancelled || std.tasks.scope_cancelled() { return ScreenshotFolderScan.Cancelled }
     found.sort_by(|a: ScannedScreenshot, b: ScannedScreenshot| -> std.Ordering {
         if a.mtime_ns != b.mtime_ns {
             std.Ord.cmp(b.mtime_ns, a.mtime_ns)
@@ -227,18 +285,18 @@ priv fn screenshots_scan_folder(dir: str, limit: u64) -> ScreenshotFolderScan ne
             std.Ord.cmp(a.item.name_lower, b.item.name_lower)
         }
     })
-    let keep = std.num.min(found.len(), limit)
+    let keep = std.num.min(found.len(), budget.max_items)
     let items: Vec<ScreenshotItem> = []
     for i: u64 in 0..keep {
         items.push(found[i].item.clone())
     }
-    ScreenshotFolderScan.Ready { items }
+    ScreenshotFolderScan.Ready { items, truncated }
 }
 
 /// Expand a configured `screenshots_folder` against `home` and scan it directly.
-priv fn screenshots_scan_configured_folder(raw_folder: str, home: str, platform: Platform, limit: u64) -> ScreenshotFolderScan needs { std.sys.Fs } {
+priv fn screenshots_scan_configured_folder(raw_folder: str, home: str, platform: Platform, budget: ScreenshotScanBudget) -> ScreenshotFolderScan needs { std.sys.Fs, std.os.Libc } {
     let expanded = expand_include_folder_on(raw_folder, home, platform) ?? return ScreenshotFolderScan.Failed { reason: .Missing }
-    screenshots_scan_folder(expanded, limit)
+    screenshots_scan_folder(expanded, budget)
 }
 
 @budget(max_heap_allocs: 0)
@@ -255,6 +313,7 @@ priv fn app_screenshots_request_folder_scan(mut st: LauncherState) {
     st.screenshots.remote_query = ""
     st.screenshots.unavailable = false
     st.screenshots.folder_error = ""
+    st.screenshots.truncated = false
     st.screenshots.req_seq = st.screenshots.req_seq + 1
     st.screenshots.in_flight = true
     st.screenshots.folder_scan_due = true
@@ -268,18 +327,21 @@ priv fn app_apply_screenshot_folder_scan(mut st: LauncherState, seq: u64, move s
     st.screenshots.remote = []
     st.screenshots.remote_query = ""
     match move scan {
-        ScreenshotFolderScan.Ready { items } => {
+        ScreenshotFolderScan.Ready { items, truncated } => {
             st.screenshots.loaded_recent = true
             st.screenshots.unavailable = false
             st.screenshots.folder_error = ""
+            st.screenshots.truncated = truncated
             st.screenshots.recent = items
         }
         ScreenshotFolderScan.Failed { reason } => {
             st.screenshots.loaded_recent = false
             st.screenshots.unavailable = false
             st.screenshots.folder_error = reason.headline()
+            st.screenshots.truncated = false
             st.screenshots.recent = []
         }
+        ScreenshotFolderScan.Cancelled => return ()
     }
     st.rows = screenshots_build_rows(st.screenshots, st.query, st_user_home(st), now_s, MAX_RESULTS, false)
     if st.rows.len() == 0 {
@@ -290,6 +352,32 @@ priv fn app_apply_screenshot_folder_scan(mut st: LauncherState, seq: u64, move s
         st.scroll_y = root_viewport(st).clamp(st.scroll_y)
     }
     st.dirty = true
+}
+
+/// Pump UI frames until `job` signals `done`, reports `Task.is_finished`, or `st.should_quit` is set.
+/// Cancels the enclosing scope instead of calling `Task.join` when quitting before completion.
+priv fn app_pump_screenshot_scan_task<E>(
+    host: HostHandle,
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    mut events: [ui.HostEvent],
+    mut clip: [u8],
+    done: std.sync.WaitFlag,
+    move job: std.tasks.Task<ScreenshotFolderScan, E>,
+) -> Option<ScreenshotFolderScan> needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
+    while !done.is_set() && !std.tasks.Task.is_finished(job) && !st.should_quit {
+        let cap: u64 = if st.visible { 8 } else { 50 }
+        let wait = std.num.min<u64>(app_next_wait_ms(st, vs), cap)
+        app_pump_frame(host, mut st, mut vs, wait, mut events, mut clip)
+    }
+    if st.should_quit && !std.tasks.Task.is_finished(job) {
+        std.tasks.Task.cancel(move job)
+        return .None
+    }
+    match std.tasks.Task.join(move job) {
+        .Ok(scan) => .Some(scan)
+        .Err => .Some(ScreenshotFolderScan.Failed { reason: .Unreadable })
+    }
 }
 
 /// Run a queued custom screenshot folder scan on a worker task while keeping the UI responsive.
@@ -307,24 +395,18 @@ priv fn app_run_screenshot_folder_scan(
     st.screenshots.folder_scan_due = false
     st.screenshots.folder_scanning = true
     let done = std.sync.WaitFlag.new()
-    let result = scope {
+    let outcome = scope {
         let job = fork {
-            let scan = provide { std.sys.SystemFs } { screenshots_scan_configured_folder(raw_folder, home, platform, SCREENSHOT_FOLDER_MAX_ITEMS) }
-            done.notify_all()
-            scan
+            defer { done.notify_all() }
+            provide { std.sys.SystemFs } { screenshots_scan_configured_folder(raw_folder, home, platform, ScreenshotScanBudget {}) }
         }
-        while !done.is_set() && !st.should_quit {
-            let wait = std.num.min<u64>(app_next_wait_ms(st, vs), 8)
-            app_pump_frame(host, mut st, mut vs, wait, mut events, mut clip)
-        }
-        std.tasks.Task.join(move job)
+        app_pump_screenshot_scan_task(host, mut st, mut vs, mut events, mut clip, done, move job)
     }
     std.sync.WaitFlag.close(move done)
     st.screenshots.folder_scanning = false
     if st.should_quit { return () }
-    match result {
-        .Ok(scan) => app_apply_screenshot_folder_scan(mut st, seq, move scan, now_epoch_s())
-        .Err => app_apply_screenshot_folder_scan(mut st, seq, ScreenshotFolderScan.Failed { reason: .Unreadable }, now_epoch_s())
+    if outcome is .Some(scan) {
+        app_apply_screenshot_folder_scan(mut st, seq, move scan, now_epoch_s())
     }
 }
 
