@@ -468,10 +468,12 @@ test "floating scratchpad detaches cleanly, stays independent of launcher, persi
             let (_, dock_r) = sp_float_header_pills(st.live.scratchpad.float.view_w, st.live.scratchpad.float.geom.pinned)
             let dx = ((dock_r.x + dock_r.w * 0.5) * 16.0).to_i32()
             let dy = ((dock_r.y + dock_r.h * 0.5) * 16.0).to_i32()
+            sp_float_apply_sel(mut st, 5, 1, false)
             app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(4, 0, dx, dy), 800)
             assert !st.live.scratchpad.float.detached && !st.live.scratchpad.float.visible
             assert !FloatSpyCtl.snap().visible
             assert st.visible && st.mode is ViewMode.Scratchpad && st.query == "first line\nsecond 🦊"
+            assert st.input.query_cursor == 5 && st.input.query_anchor == 1
 
             // Fresh state (simulating reboot) never reopens floating window, but restores geometry/pin on toggle.
             FloatSpyCtl.reset()
@@ -518,8 +520,17 @@ test "floating scratchpad respects IME on Esc, hides on close, quits on UI_QUIT_
             FloatSpyCtl.set_ime("にほ", "")
             app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(ui.EV_PREEDIT, 6, 0, 6), 2_100)
             assert st.live.scratchpad.marked == "にほ"
+            let c = st.live.scratchpad.cursor
+            let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(4, 0, ((r.x + 2.0) * 16.0).to_i32(), ((r.y + 2.0) * 16.0).to_i32()), 2_110)
+            assert st.live.scratchpad.cursor == c
+            app_scratchpad_dock(mut st, mut vs, host, 2_120)
+            app_scratchpad_float_toggle(mut st, mut vs, host, 2_130)
+            assert st.live.scratchpad.float.detached && st.live.scratchpad.float.visible && st.live.scratchpad.marked == "にほ"
             app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_ESCAPE.to_i32(), 0), 2_200)
             assert st.live.scratchpad.float.visible && st.live.scratchpad.marked == ""
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_SHIFT, KEY_ESCAPE.to_i32(), 0), 2_250)
+            assert st.live.scratchpad.float.visible
             app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_ESCAPE.to_i32(), 0), 2_300)
             assert !st.live.scratchpad.float.visible && !st.should_quit
 

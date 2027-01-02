@@ -153,6 +153,7 @@ priv fn app_update_tick(mut st: LauncherState, mut vs: LauncherViewState, host: 
         app_sync_update_cmds(mut st)
         st.dirty = true
     }
+    if st.live.scratchpad.install_locked { return () }
     if st.rt.updater.automatic && !st.rt.updater.status.is_busy() && st.rt.updater.next_check_s > 0 && now_s >= st.rt.updater.next_check_s {
         st.rt.updater.next_check_s = now_s + update_check_interval_s(st.rt.updater.channel)
         let act = update_begin_check(mut st.rt.updater, false, now_s)
@@ -225,8 +226,12 @@ priv fn app_check_updates(mut st: LauncherState, mut vs: LauncherViewState, host
         app_install_update(mut st, mut vs, host, now_ns)
         return ()
     }
-    if st.rt.updater.status.is_busy() {
+    if st.live.scratchpad.install_locked {
         if app_update_retry_drain(mut st, mut vs, host, now_ns) { return () }
+        app_update_surface_failure(mut st, host, "Couldn't update: update install is already in progress", now_ns)
+        return ()
+    }
+    if st.rt.updater.status.is_busy() {
         app_set_toast(mut st, st.rt.updater.summary(), now_ns)
         return ()
     }

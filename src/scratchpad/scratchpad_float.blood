@@ -673,6 +673,7 @@ priv fn app_scratchpad_float_toggle(
         app_set_toast(mut st, st.platform.unavailable(), now_ns)
         return ()
     }
+    if sp_wait_for_composition(mut st, now_ns) { return () }
     if st.live.scratchpad.float.detached && st.live.scratchpad.float.visible {
         app_scratchpad_float_hide(mut st, mut vs)
         if st.visible {
@@ -691,11 +692,13 @@ priv fn app_scratchpad_dock(
     host: HostHandle,
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
-    if !st.live.scratchpad.float.detached { return () }
+    if !st.live.scratchpad.float.detached || sp_wait_for_composition(mut st, now_ns) { return () }
     if st.visible && (st.mode is ViewMode.Onboarding || !(st.overlay.card is PanelCard.None)) {
         sp_float_set_toast(mut st, "Finish the open dialog before docking", now_ns)
         return ()
     }
+    let anchor = st.live.scratchpad.anchor
+    let text = st.live.scratchpad.text.clone()
     app_scratchpad_float_hide(mut st, mut vs)
     st.live.scratchpad.float.detached = false
     if !st.visible {
@@ -705,6 +708,7 @@ priv fn app_scratchpad_dock(
         st.panel.blur_deferred = false
         st.panel.pending_show = true
     }
+    if st.mode is ViewMode.Scratchpad && st.query == text { sp_restore_docked_anchor(mut st, anchor) }
     app_clear_root_back(mut st)
     st.dirty = true
 }

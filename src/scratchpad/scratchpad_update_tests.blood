@@ -201,7 +201,7 @@ priv fn sp_upd_ready_state(home: str, auto: bool) -> LauncherState {
     st
 }
 
-test "automatic update install blocks on floating visible/pending, dirty, or docked editing and preserves geometry" {
+test "automatic update install blocks on floating focus/pending, dirty, or docked editing and preserves geometry" {
     let ready = UpdateStatus.Ready { version: "0.9.0-dev.1" }
     assert update_may_install_unattended(ready, idle_s: 300)
     assert !update_may_install_unattended(ready, idle_s: 300, scratchpad_busy: true)
@@ -222,11 +222,14 @@ test "automatic update install blocks on floating visible/pending, dirty, or doc
             let vs = LauncherViewState.new()
             st.visible = false
 
-            // 1. Floating visible (even when launcher is hidden and note is clean).
+            // 1. A pinned, saved note can remain visible while the user is idle elsewhere.
             st.live.scratchpad.float.detached = true
             st.live.scratchpad.float.visible = true
+            assert !app_scratchpad_blocks_auto_install(st)
+            st.live.scratchpad.float.focused = true
             app_update_tick(mut st, mut vs, host, 2000, 10)
             assert SpUpdSpyCtl.snap().installs == 0 && SpUpdSpyCtl.snap().env_calls == 0
+            st.live.scratchpad.float.focused = false
             st.live.scratchpad.float.visible = false
 
             // 2. Floating pending_show.
@@ -529,7 +532,8 @@ test "async install locks docked and floating Scratchpad edits until INSTALL_ERR
             st.live.scratchpad.float.dirty = false
             SpUpdSpyCtl.push_event("INSTALL_ERR\t$UPD_TEST_SHA1\tswap busy")
             // A manual retry drains the queued error even if its wake event was dropped.
-            app_install_update(mut st, mut vs, host, 200)
+            st.rt.updater.status = UpdateStatus.Failed { message: "update timed out" }
+            app_check_updates(mut st, mut vs, host, 200)
             assert SpUpdSpyCtl.snap().installs == installs_before
             assert !st.live.scratchpad.install_locked && sp_float_editing(st)
             assert st.live.scratchpad.float.dirty
