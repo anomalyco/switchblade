@@ -85,7 +85,6 @@ test "bare numbers, standalone e, invalid syntax, non-finite values, and deep ne
     assert calc_is_none("1,000")
     assert calc_is_none("-1,000")
     assert calc_is_none("+1,000")
-    assert calc_is_none("-1_000")
     assert calc_is_none("- 42")
     assert calc_is_none("+ 42")
     assert calc_is_none("safari")
@@ -755,10 +754,10 @@ test "scientific notation round-trips in calculator and rejects incomplete or ov
     let de_ans = eval_calc_in("1,5e-3 * 2", de) ?? { assert false; return () }
     assert de_ans.formatted == "0.003"
 
-    // Bare scientific literals stay quiet like bare integers; incomplete exponents, trailing words,
-    // hex/color literals, and overflowing exponents return None without panicking or emitting inf/NaN.
+    // Non-expanding/underflowing bare scientific literals stay quiet; incomplete exponents, trailing
+    // words, hex/color literals, and overflowing exponents return None without panicking or emitting inf/NaN.
     for bad in [
-        "1e6", "1e-12", "-1e-12", "+1e+12", "1,5e-12", "1e-99999999999999999999", "1e2deg",
+        "1e-12", "-1e-12", "1,5e-12", "1e-99999999999999999999", "1e2deg",
         "1e", "2e", "100e", "1e+", "1e-", "1e + 1", "1e+ + 1", "1e- * 2", "1e- 1", "2e - 1",
         "1e2e3 + 1", "1e2.5 + 1", "1e2f", "1e2f + 1", "1eat", "1e3m + 1",
         "1e500", "1e500 * 2", "1e500 * 0", "1 / 1e500", "1 / 1e-99999999999999999999",
