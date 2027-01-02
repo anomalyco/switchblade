@@ -56,8 +56,13 @@ priv fn app_summon_into(mut st: LauncherState, mut vs: LauncherViewState, host: 
             let _ = app_clip_prune_expired(mut st, now_epoch_s())
         }
         if resume is ViewMode.MenuItems { app_menu_items_resume(mut st, host, now_epoch_s()) }
-        if resume is ViewMode.Windows && st.is_live() && !st.live.windows.cmd_tab_hold {
-            app_windows_resume(mut st, host, now_epoch_s())
+        if resume is ViewMode.Windows && !st.live.windows.cmd_tab_hold {
+            if st.is_live() {
+                app_windows_resume(mut st, host, now_epoch_s())
+            } else {
+                app_windows_reveal_selected(mut st)
+            }
+            app_windows_reset_layout_pointer(mut vs)
         }
         if resume is ViewMode.Tabs && st.is_live() {
             app_tabs_resume(mut st, host, now_epoch_s())

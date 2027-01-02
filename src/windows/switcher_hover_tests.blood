@@ -35,6 +35,27 @@ priv fn sh_open_held_ready(mut st: LauncherState, mut vs: LauncherViewState, hos
     app_windows_on_ready_seq(mut st, host, seq, 1000)
 }
 
+test "large switcher hover selects the drawn row and resets when the hold ends" {
+    provide { std.sys.Host, WindowsSimStore, AppTest } { provide { Windows.Sim, Clipboard.None, Apps.None } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.Windows
+        st.overrides.cmd_tab_switcher = true
+        st.overrides.cmd_tab_layout = SwitcherLayout.LargeIcons
+        sh_open_held_ready(mut st, mut vs, host, sh_four_windows_tsv(), 100)
+        let lv = windows_state_viewport(st)
+        assert lv.row_h > ROW_H
+        let y = lv.row_y(st.scroll_y, 3) + lv.row_h * 0.5
+        sh_move(mut st, mut vs, host, ROW_TEXT_X, y, 110)
+        assert st.selected == 1
+        sh_move(mut st, mut vs, host, ROW_TEXT_X + 10.0, y, 120)
+        assert st.selected == 3 && st.live.windows.hover is SwitcherHover.Armed
+        assert app_windows_leave_hold(mut st)
+        assert st.live.windows.hover is SwitcherHover.Unanchored
+    } }
+}
+
 test "held switcher ignores parked cursor and jitter under 8 pt, then selects on >= 8 pt move" {
     let host = HostHandle { raw: 0 }
     let tsv = sh_four_windows_tsv()

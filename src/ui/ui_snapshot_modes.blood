@@ -353,7 +353,7 @@ priv fn ui_emit_mode_elements(
         }
         ViewMode.Storage => ui_emit_storage(st, vs, crisp_vp, mut els)
         ViewMode.Windows => if win_layout_editor_open(st) { ui_emit_win_layout_editor(st.live.windows.layout_ed, mut els) } else {
-            let lv = windows_list_viewport(st.live.windows.filtered.len())
+            let lv = windows_state_viewport(st)
             for i: u64 in 0..st.live.windows.filtered.len() {
                 let w = st.live.windows.items[st.live.windows.filtered[i]]
                 let rect = ui_lv_row_rect(lv, st.scroll_y, i, ROW_PILL_W)

@@ -148,6 +148,8 @@ pub struct OverrideStore {
     pub cmd_tab_switcher_set: bool = false
     /// Also intercept Cmd+` / Cmd+Shift+` while `cmd_tab_switcher` is on (macOS; `CG` row only when false).
     pub cmd_grave_switcher: bool = true
+    /// Layout for the held Cmd+Tab / Alt+Tab window switcher (`CL` row only when not `Compact`).
+    pub cmd_tab_layout: SwitcherLayout = SwitcherLayout.Compact
     /// Hyperkey: a key held as ⌃⌥⌘ (`HK` row once changed from the defaults).
     pub hyperkey: HyperkeyConfig = HyperkeyConfig {}
     /// Hide the frontmost app when pressing its global hotkey again (`HV` row only when true).

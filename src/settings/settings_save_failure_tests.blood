@@ -53,6 +53,9 @@ test "settings changes report a failed overrides save (#1254)" {
             app_step_window_cycling(mut st, host, true, 40)
             assert st.overlay.toast == "Couldn't save settings"
 
+            app_step_cmd_tab_layout(mut st, host, true, 45)
+            assert st.overlay.toast == "Couldn't save settings"
+
             app_step_emoji_skin_tone(mut st, host, true, 50)
             assert st.overlay.toast == "Couldn't save settings"
 
@@ -113,6 +116,9 @@ test "settings changes keep their normal confirmations when saving succeeds (#12
 
         app_step_window_cycling(mut st, host, true, 40)
         assert st.overlay.toast.starts_with("Half-window cycling:")
+
+        app_step_cmd_tab_layout(mut st, host, true, 45)
+        assert st.overlay.toast == "Switcher layout: Large Icons"
 
         app_step_emoji_skin_tone(mut st, host, true, 50)
         assert st.overlay.toast.starts_with("Emoji skin tone:")

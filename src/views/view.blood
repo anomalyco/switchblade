@@ -688,7 +688,7 @@ priv fn render_launcher(
             false
         }
         ViewMode.Windows => {
-            render_windows_view(mut vs, st.panel.glass, st.live.windows, st.query, st.input.query_w, sy, options, st.overlay.actions, st.overlay.toast, full_clip)
+            render_windows_view(mut vs, st.panel.glass, st.live.windows, st.overrides.cmd_tab_layout, st.query, st.input.query_w, sy, options, st.overlay.actions, st.overlay.toast, full_clip)
             false
         }
         ViewMode.MenuItems => {

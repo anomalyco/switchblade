@@ -535,7 +535,7 @@ priv fn collect_windows_hold_text(platform: Platform, linux_keys: bool) -> str n
     let w = WindowsState.demo()
     w.cmd_tab_hold = true
     render_windows_view(
-        mut vs, GlassConfig {}, w, "", 0.0, 0.0,
+        mut vs, GlassConfig {}, w, SwitcherLayout.Compact, "", 0.0, 0.0,
         FrameOptions { mode: ViewMode.Windows, platform: platform },
         ActionsMenuState {}, "",
         ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H },

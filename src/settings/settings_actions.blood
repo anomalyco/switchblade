@@ -141,6 +141,13 @@ priv fn app_step_window_cycling(mut st: LauncherState, host: HostHandle, forward
     st.dirty = true
 }
 
+priv fn app_step_cmd_tab_layout(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
+    st.overrides.cmd_tab_layout = st.overrides.cmd_tab_layout.step(forward)
+    host_haptic(host, HapticKind.Alignment)
+    app_save_overrides_toast(mut st, "Switcher layout: ${st.overrides.cmd_tab_layout.label()}", now_ns)
+    st.dirty = true
+}
+
 priv fn app_send_feedback(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !st.is_live() {
         app_set_toast(mut st, "Feedback link disabled in demo", now_ns)
@@ -181,6 +188,8 @@ priv fn app_settings_step(mut st: LauncherState, host: HostHandle, forward: bool
         app_step_almost_maximize_size(mut st, host, forward, now_ns)
     } else if row == SettingRow.WindowCycling {
         app_step_window_cycling(mut st, host, forward, now_ns)
+    } else if row == SettingRow.CmdTabLayout {
+        app_step_cmd_tab_layout(mut st, host, forward, now_ns)
     } else if row == SettingRow.MenuBarMeetingLead {
         app_step_menu_bar_meeting_lead(mut st, host, forward, now_ns)
     } else if row == SettingRow.MenuBarMeetingHideAfter {
@@ -201,7 +210,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         return ()
     }
     match row {
-        SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling => app_settings_step(mut st, host, true, now_ns)
+        SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling | SettingRow.CmdTabLayout => app_settings_step(mut st, host, true, now_ns)
         SettingRow.AppIcon => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.AppIcon, SettingRow.AppIcon)
         SettingRow.Widgets => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.Widgets, SettingRow.Widgets)
         SettingRow.GlassKnobs => if st.platform.is_windows() { app_settings_step_backdrop(mut st, host, true, now_ns) } else { st.panel.knobs_open = host_toggle_knobs(host, 2); st.dirty = true }
