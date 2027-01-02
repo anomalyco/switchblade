@@ -443,6 +443,77 @@ priv fn conv_expr_format_duration(base_s: f64, has_day: bool) -> Option<str> {
     if base_s < 0.0 && abs_s > 0 { .Some("-$body") } else { .Some(body) }
 }
 
+/// Apply one or more trailing `+`/`-` percentage adjustments (`+ 47%`, `- 10%`, `+ 10% - 5%`) to
+/// `base`, rejecting bare scalars and `*`/`/` so `1.5m * 2` and `5 km + 3` stay untouched.
+priv fn conv_expr_apply_pct_tail(base: f64, rest: str, style: NumberStyle) -> Option<f64> {
+    if rest.len() == 0 || rest.contains("$") || !rest.contains("%") { return .None }
+    let tokens = tokenize_in(rest, style) ?? return .None
+    if tokens.len() == 0 { return .None }
+    let p = CalcParser { tokens, pos: 0, depth: 0 }
+    let acc = base
+    while p.pos < p.tokens.len() {
+        let tok = p.tokens[p.pos]
+        if !(tok is CalcTok.Plus || tok is CalcTok.Minus) { return .None }
+        p.pos = p.pos + 1
+        let rv = parse_term(mut p) ?? return .None
+        if !rv.from_pct { return .None }
+        let delta = acc * rv.value
+        acc = if tok is CalcTok.Plus { acc + delta } else { acc - delta }
+        if !is_finite_f64(acc) { return .None }
+    }
+    .Some(acc)
+}
+
+/// True when `trimmed` is `<num>m` (lowercase attached `m`, matching bare `19m` = meters) followed
+/// strictly by `+`/`-` percentage adjustments (e.g. `19m + 47%`). `eval_calc_in` yields these to
+/// `conv_eval_implicit_qty_pct` so Root search shows `27.93 m` alone, while uppercase `10M + 10%`
+/// and `10k`/`1b`/`2t` remain calculator magnitude suffixes.
+priv fn conv_is_attached_meter_pct(trimmed: str, style: NumberStyle) -> bool {
+    if !trimmed.contains("%") { return false }
+    let num = conv_parse_number_in(trimmed, 0, style) ?? return false
+    if num.end >= trimmed.len() || trimmed.byte(num.end) != 'm' { return false }
+    let rest_at = skip_spaces(trimmed, num.end + 1)
+    if rest_at >= trimmed.len() { return false }
+    let b = trimmed.byte(rest_at)
+    if b != '+' && b != '-' { return false }
+    conv_expr_apply_pct_tail(num.value, trimmed[rest_at..trimmed.len()], style) is .Some
+}
+
+/// Evaluate a targetless physical/CSS quantity with `+`/`-` percentage adjustments (`19m + 47%`
+/// -> `27.93 m`, `100 kg - 10%` -> `90 kg`, `50 GB + 20%` -> `60 GB`). Skips temperatures
+/// (avoiding bogus `20 °C + 10%`), currencies (matching `conv_eval_implicit_sum`), and attached
+/// calculator magnitude suffixes `k`/`K`, `M`, `b`/`B`, and `t`/`T` (lowercase attached `m` reads
+/// as meters, matching bare `19m`; spaced `1 B + 10%` and `2 t + 10%` still convert as units).
+priv fn conv_eval_implicit_qty_pct(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    if !lower.contains("%") { return .None }
+    let raw_lhs = if raw.len() == lower.len() { raw } else { "" }
+    let first = conv_expr_parse_qty(raw_lhs, lower, 0, rates, false, false, style) ?? return .None
+    if first.unit.kind is ConvKind.Temp || first.unit.kind is ConvKind.Money || first.unit.kind is ConvKind.Crypto {
+        return .None
+    }
+    if first.attached_mag {
+        if first.src_name != "m" || raw_lhs.len() == 0 || first.end == 0 || raw_lhs.byte(first.end - 1) != 'm' {
+            return .None
+        }
+    }
+    let rest_at = skip_spaces(lower, first.end)
+    if rest_at >= lower.len() { return .None }
+    let b = lower.byte(rest_at)
+    if b != '+' && b != '-' { return .None }
+    let val = conv_expr_apply_pct_tail(first.value, lower[rest_at..lower.len()], style) ?? return .None
+    let exact: Option<str> = if conv_pow10_exp(first.unit) is .Some || conv_bit_pow10_exp(first.unit) is .Some {
+        match conv_dec_eval_qty_tail(raw_lhs, lower, first.unit, rates, style) {
+            .Some(d) => conv_dec_format(d)
+            .None => Option<str>.None
+        }
+    } else {
+        Option<str>.None
+    }
+    let copy_text = exact ?? conv_format(val)
+    let title = "${conv_display_num(copy_text, style)} ${first.unit.label}"
+    .Some(ConvertAnswer { title, subtitle: raw.clone(), copy_text, category: "Convert", note: "" })
+}
+
 /// Evaluate a complete sum or difference of two or more compatible physical/CSS quantities with no
 /// explicit target unit (`5 km + 500 m` -> `5.5 km`, `2h 15m - 50m` -> `1h 25m`). Defaults to the
 /// first unit (or compact `Xd Yh Zm Ws` for mixed whole-second `d`/`hr`/`min`/`s` durations), and
@@ -451,6 +522,7 @@ priv fn conv_expr_format_duration(base_s: f64, has_day: bool) -> Option<str> {
 priv fn conv_eval_implicit_sum(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
     if conv_eval_agg(raw, lower, rates, style) is .Some(ans) { return .Some(ans) }
     if conv_eval_qty_pct(raw, lower, rates, style) is .Some(ans) { return .Some(ans) }
+    if conv_eval_implicit_qty_pct(raw, lower, rates, style) is .Some(ans) { return .Some(ans) }
     let raw_lhs = if raw.len() == lower.len() { raw } else { "" }
     let hit = conv_expr_parse_combined(raw_lhs, lower, rates, "", style) ?? return .None
     if !hit.saw_op || hit.all_attached_mag { return .None }

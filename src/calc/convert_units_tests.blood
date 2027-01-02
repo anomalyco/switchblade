@@ -469,3 +469,32 @@ test "pressure conversions use SI and conventional factors and keep plain bar se
         assert eval_convert(bad) is .None
     }
 }
+
+test "standalone foot and inch marks match ft and in conversions" {
+    let want_in = conv_unit_ans("35 in")
+    let bare_in = conv_unit_ans("35\"")
+    assert bare_in.title == want_in.title && bare_in.title == "88.9 cm"
+    assert bare_in.copy_text == want_in.copy_text && bare_in.subtitle == "35 in"
+    assert conv_unit_ans("35\" in cm").title == "88.9 cm"
+    assert conv_unit_ans("35″ in cm").title == "88.9 cm"
+    assert conv_unit_ans("35” to mm").title == "889 mm"
+    assert conv_unit_ans("35\"->cm").title == "88.9 cm"
+    assert conv_unit_ans("35″").title == "88.9 cm"
+
+    let want_ft = conv_unit_ans("5 ft")
+    let bare_ft = conv_unit_ans("5'")
+    assert bare_ft.title == want_ft.title && bare_ft.title == "1.524 m"
+    assert bare_ft.copy_text == want_ft.copy_text && bare_ft.subtitle == "5 ft"
+    assert conv_unit_ans("5' in cm").title == "152.4 cm"
+    assert conv_unit_ans("5′ in cm").title == "152.4 cm"
+    assert conv_unit_ans("5’ to in").title == "60 in"
+    assert conv_unit_ans("5' to").title == "1.524 m"
+    assert conv_unit_ans("5′").title == "1.524 m"
+
+    // Compound heights still win; possessives, tight letters, and mismatched targets stay rejected.
+    assert conv_unit_ans("5'10\"").title == "177.8 cm"
+    assert conv_unit_ans("5′8″ to cm").title == "172.72 cm"
+    for bad in ["1990's", "5't", "5'a", "5'i", "35\" to kg", "5' to kg", "5' apples", "35\" apples"] {
+        assert eval_convert(bad) is .None
+    }
+}
