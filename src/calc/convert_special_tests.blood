@@ -611,7 +611,7 @@ test "typographic prime and smart-quote height marks match ASCII (#2361)" {
         }
         assert eval_convert("5${fm}11in cm") is .None
         assert eval_convert("5${fm}11 apples") is .None
-        assert eval_convert("6${fm}") is .None
+        assert sp_ans("6${fm}").title == sp_ans("6 ft").title
     }
     assert sp_ans("5 ft 8″ to cm").title == sp_ans("5 ft 8\" to cm").title
     assert eval_convert("5′11″ to kg") is .None
@@ -662,4 +662,83 @@ test "fuzz: 3000 seeded malformed and multi-byte UTF-8 queries stay clean" {
     }
     assert checked == 3000
     assert hits > 0
+}
+
+test "fuel economy converts inversely across US mpg, UK mpg, L/100km, and km/L" {
+    let cases: [(str, str, str); 15] = [
+        ("30 mpg to l/100km", "7.84 L/100km", "7.84"),
+        ("30 mpg to l/100 km", "7.84 L/100km", "7.84"),
+        ("30 mpg", "7.84 L/100km", "7.84"),
+        ("30 mpg (us) to l/100km", "7.84 L/100km", "7.84"),
+        ("8 l/100km to mpg", "29.4 mpg", "29.4"),
+        ("8 l/100 km to mpg", "29.4 mpg", "29.4"),
+        ("8 l/100km", "29.4 mpg", "29.4"),
+        ("30 mpg (uk) to l/100km", "9.42 L/100km", "9.42"),
+        ("30 mpg (uk) to l/100 km", "9.42 L/100km", "9.42"),
+        ("30 uk mpg to l/100km", "9.42 L/100km", "9.42"),
+        ("30 mpg to mpg (uk)", "36.03 mpg (UK)", "36.03"),
+        ("10 km/l to l/100km", "10 L/100km", "10"),
+        ("8 l/100km to km/l", "12.5 km/L", "12.5"),
+        ("15 km/l to mpg", "35.28 mpg", "35.28"),
+        ("30 mpg to mpg", "30 mpg", "30"),
+    ]
+    for (q, want_title, want_copy) in cases {
+        let a = sp_ans(q)
+        assert a.title == want_title && a.copy_text == want_copy
+        assert eval_calc(q) is .None
+    }
+    assert sp_ans("100000 mpg to l/100km").copy_text == "0.002352"
+    let eu = LocaleFormat { numbers: NumberStyle.DotComma }
+    let eu_a = eval_convert_in("30 mpg to l/100km", RateTable.offline(), DEFAULT_CURRENCY, eu) ?? { assert false; return () }
+    assert eu_a.title == "7,84 L/100km" && eu_a.copy_text == "7.84"
+
+    for bad in [
+        "0 mpg to l/100km", "-10 mpg to l/100km", "0 l/100km to mpg", "-5 km/l to mpg",
+        "0 mpg", "30 mpg (foo) to l/100km", "30 mpg (uk to l/100km", "8 l/1000km to mpg",
+        "30 mpg to kg", "30 mpg to l/100km extra", "1e309 mpg to l/100km", "30 mpg to İ",
+    ] {
+        assert eval_convert(bad) is .None
+    }
+}
+
+test "rate and physics math evaluates power, energy, speed, distance, and duration" {
+    let cases: [(str, str, str); 20] = [
+        ("100 W * 5 h in kWh", "0.5 kWh", "0.5"),
+        ("100 W × 5 h in kWh", "0.5 kWh", "0.5"),
+        ("100 W for 5 hours in kWh", "0.5 kWh", "0.5"),
+        ("100 W * 5 h", "500 Wh", "500"),
+        ("5 h * 100 W", "500 Wh", "500"),
+        ("1.5 kW * 2 h", "3 kWh", "3"),
+        ("500 Wh / 100 W", "5h", "5h"),
+        ("500 Wh ÷ 100 W", "5h", "5h"),
+        ("500 Wh/100 W", "5h", "5h"),
+        ("250 Wh / 100 W", "2h 30m", "2h 30m"),
+        ("500 Wh / 100 W in min", "300 min", "300"),
+        ("60 mph for 2.5 hours", "150 mi", "150"),
+        ("60 mph for 2.5 hours in km", "241.4016 km", "241.4016"),
+        ("60 mph * 2.5 h", "150 mi", "150"),
+        ("100 km/h for 30 min", "50 km", "50"),
+        ("10 m/s for 5 s", "50 m", "50"),
+        ("200 km at 80 km/h", "2h 30m", "2h 30m"),
+        ("200 km / 80 km/h", "2h 30m", "2h 30m"),
+        ("200 km at 80 km/h in min", "150 min", "150"),
+        ("120 mi at 60 mph", "2h", "2h"),
+    ]
+    for (q, want_title, want_copy) in cases {
+        let a = sp_ans(q)
+        assert a.title == want_title && a.copy_text == want_copy
+        assert eval_calc(q) is .None
+    }
+    // Data transfer without the `transfer` prefix stays supported.
+    assert sp_ans("10 GB at 100 Mbps").title == "13m 20s"
+
+    for bad in [
+        "0 W * 5 h", "-100 W * 5 h", "100 W * 0 h", "500 Wh / 0 W", "500 mJ / 100 W",
+        "100 W * 5 h in mJ", "200 km at 0 km/h", "-200 km at 80 km/h", "60 mph for -2 h",
+        "5 h for 100 W", "2 h for 60 mph", "100 W * 5 h in kg", "60 mph for 2 h in s",
+        "200 km at 80 km/h in km", "1e308 W * 1e308 h", "1e309 km at 80 km/h",
+        "100 W * 5 h in İ", "100 Wfor 5 h", "200 kmat 80 km/h",
+    ] {
+        assert eval_convert(bad) is .None
+    }
 }

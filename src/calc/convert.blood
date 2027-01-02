@@ -431,12 +431,15 @@ priv fn conv_parse_query(raw: str, lower: str, rates: RateTable, default_currenc
     }
     let num = conv_parse_number_in(lower, 0, style) ?? return Option<ConvQuery>.None
     let src_at = skip_spaces(lower, num.end)
+    if conv_parse_mark_unit(lower, src_at) is .Some((from_unit, mark_end)) {
+        return conv_tail_query(raw, lower, num, from_unit, skip_spaces(lower, mark_end), rates, default_currency, false)
+    }
     if conv_parse_unit_token(lower, src_at) is .Some(src) {
         let raw_src = conv_raw_token_text(raw, lower, src_at)
         let src_name = conv_case_bit_unit(raw_src) ?? src.text
         if conv_lookup_with(src_name, rates) is .Some(from_unit) {
             let need_explicit = conv_fx_source_needs_explicit_target(from_unit, raw_src)
-                || (src_name == "st" && src_at == num.end)
+                || ((src_name == "st" || src_name == "k") && src_at == num.end)
             let after = skip_spaces(lower, src.end)
             if conv_tail_query(raw, lower, num, from_unit, after, rates, default_currency, need_explicit) is .Some(q) {
                 return .Some(q)

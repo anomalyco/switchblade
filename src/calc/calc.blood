@@ -543,9 +543,28 @@ priv fn eval_calc(query: str) -> Option<CalcAnswer> {
     eval_calc_in(query, LocaleFormat {})
 }
 
+/// Expand a standalone attached `k`/`K` shorthand literal (`10k`, `10K`, `1.5k`) while leaving
+/// spaced `10 K` (Kelvin), `50m` (meters), and `$10k` (currency) to `eval_convert_in`.
+priv fn calc_eval_bare_k(query: str, style: NumberStyle) -> Option<CalcAnswer> {
+    let start = skip_spaces(query, 0)
+    if start >= query.len() { return .None }
+    let end = std.text.rskip_bytes(query, query.len(), std.text.is_ascii_space)
+    if end - start < 2 || std.text.ascii_lower(query.byte(end - 1)) != 'k' { return .None }
+    let neg = query.byte(start) == '-'
+    let i: u64 = if neg || query.byte(start) == '+' { start + 1 } else { start }
+    let span = calc_scan_decimal_in(query, i, true, true, style) ?? return .None
+    if span.end + 1 != end { return .None }
+    let mag = calc_parse_span(query, i, span, span.end, 3) ?? return .None
+    let val = if neg { -mag } else { mag }
+    if !is_finite_f64(val) { return .None }
+    let raw = calc_clean_zero(val)
+    .Some(CalcAnswer { expr: query[start..end].clone(), formatted: format_calc_number(raw), raw_value: raw })
+}
+
 /// Evaluate an inline calculator query reading numbers in `fmt.numbers`; returns None for bare
 /// numbers or invalid input.
 priv fn eval_calc_in(query: str, fmt: LocaleFormat) -> Option<CalcAnswer> {
+    if calc_eval_bare_k(query, fmt.numbers) is .Some(ans) { return .Some(ans) }
     if !has_calc_op(query) && !calc_has_bit_op(query) { return .None }
     let trimmed: str = std.text.trim(query)
     if calc_looks_like_date(trimmed) { return .None }
@@ -553,6 +572,7 @@ priv fn eval_calc_in(query: str, fmt: LocaleFormat) -> Option<CalcAnswer> {
         return .Some(CalcAnswer { expr: ans.expr, formatted: ans.formatted, raw_value: calc_clean_zero(ans.raw_value) })
     }
     if parse_f64(trimmed) is .Some(_) { return .None }
+    if conv_is_attached_meter_pct(trimmed, fmt.numbers) { return .None }
     let cv = calc_eval_sub(trimmed, false, fmt.numbers) ?? return .None
     let raw = calc_clean_zero(cv.value)
     .Some(CalcAnswer { expr: trimmed, formatted: format_calc_number(raw), raw_value: raw })

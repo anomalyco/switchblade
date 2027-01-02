@@ -442,6 +442,26 @@ priv fn conv_inch_mark_len(s: str, at: u64) -> u64 {
     0
 }
 
+/// Parse a standalone foot (`'`, `′`, `’`) or inch (`"`, `″`, `”`) mark at `at` when it is not
+/// immediately followed by an ASCII alphanumeric byte (so `5'10"`, `1990's`, and `5't` do not
+/// match here; compound heights are handled earlier by `conv_parse_feet_inches`).
+@budget(max_heap_allocs: 0)
+priv fn conv_parse_mark_unit(lower: str, at: u64) -> Option<(ConvUnit, u64)> {
+    let ft_len = conv_foot_mark_len(lower, at)
+    if ft_len > 0 {
+        let end = at + ft_len
+        if end < lower.len() && std.text.is_ascii_alnum(lower.byte(end)) { return .None }
+        return .Some((conv_scale(ConvKind.Length, 0.3048, "ft"), end))
+    }
+    let in_len = conv_inch_mark_len(lower, at)
+    if in_len > 0 {
+        let end = at + in_len
+        if end < lower.len() && std.text.is_ascii_alnum(lower.byte(end)) { return .None }
+        return .Some((conv_scale(ConvKind.Length, 0.0254, "in"), end))
+    }
+    .None
+}
+
 /// Parse compound imperial height like `"5ft 10in"`, `"5'10\""`, `"5′8″"`, or `"5’8”"`, optionally
 /// followed by a connector and target length unit (e.g. `"5 ft 11 in to cm"`, `"5'11\" -> mm"`).
 /// Bare and half-typed connector tails keep the rounded-centimetre height card; an explicit target

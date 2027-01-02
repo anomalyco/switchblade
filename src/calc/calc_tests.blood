@@ -384,7 +384,14 @@ test "magnitude suffixes (k/m/b/t, words), currency prefix, and word operators e
     assert calc_matches("20% off $1.5m", "1200000", "20% off $1.5m")
     assert calc_matches("$50k plus $25k minus $10k", "65000", "$50k plus $25k minus $10k")
     assert calc_matches("12 times 350k", "4200000", "12 times 350k")
-    assert calc_is_none("350k")
+    assert calc_matches("350k", "350000", "350k")
+    assert calc_matches("10k", "10000", "10k")
+    assert calc_matches("10K", "10000", "10K")
+    assert calc_matches("1.5k", "1500", "1.5k")
+    assert calc_matches("-10k", "-10000", "-10k")
+    for non_k in ["10 K", "10 k", "50m", "10b", "1t", "$10k", "10km", ".k", "0x1k", "1e3k"] {
+        assert calc_is_none(non_k)
+    }
     assert calc_is_none("5km + 2")
     assert calc_is_none("10mb / 2")
     assert calc_is_none("$100 to eur")
