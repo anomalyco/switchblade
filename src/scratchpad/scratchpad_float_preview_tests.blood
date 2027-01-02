@@ -1,0 +1,269 @@
+/// Temporary CI-only headless preview harness for the detached floating Scratchpad (#2335).
+///
+/// Opt-in via `SWITCHBLADE_SP_PREVIEW_DIR`: when unset or empty, the test exits immediately so
+/// normal `scripts/test.sh` runs stay fast and untouched. When set on macOS or Windows, it opens a
+/// fresh offscreen `ui.SurfaceMode.Headless` (standard-kind, 2x backing) shell per UI scale (100%
+/// and 75%), drives the actual `app_scratchpad_float_present` -> `FloatingWindow.Live` ->
+/// `ui.WindowHost.present_frame` path over a strictly synthetic Markdown note, saves PNGs via
+/// `ui.WindowHost.screenshot`, and writes `BOUNDS.txt` recording exact bounds and omissions.
+///
+/// Native frame bounds and omissions (why no native frame is captured):
+/// - Both `libs/ui/mac/shell_mac.m` (`s->headless`) and `libs/ui/win/shell_win.c`
+///   (`UI_WIN_SURFACE_HEADLESS`) skip creating any `NSWindow` or `HWND` in headless mode. Native
+///   window frames, shadows, corner masks, and translucent backdrops are composited by WindowServer
+///   or DWM and cannot be captured without creating/ordering a real window (and on macOS 15+,
+///   ScreenCaptureKit/TCC). No real window is summoned, no screen automation runs, and no fake
+///   native chrome is drawn.
+/// - Captured region: only the offscreen GPU content/client surface `0..w_pt x 0..h_pt` logical pt
+///   at `2.0 * (scale_milli / 1000.0)` pixels per logical point (default `420x360` logical pt ->
+///   `840x720` px at 100%, `630x540` px at 75%).
+/// - macOS omissions: `NSThemeFrame` traffic-light buttons (close/minimize/zoom overlaid at top-left
+///   in fixed screen points; at 75% UI scale their logical-point footprint grows by 1 / 0.75),
+///   any `NSToolbar` chrome, native rounded corners (content draws radius 0), outer frame rim, drop
+///   shadow, and behind-window `NSGlassEffectView` / `NSVisualEffectView` Liquid Glass blur.
+///   `blood_ui_set_glass` is a headless no-op returning 1, so `synced_glass_ok` is kept `false` to
+///   use the renderer's own opaque fallback backing (matching `render_launcher`'s headless path).
+/// - Windows omissions: `WS_OVERLAPPEDWINDOW` DWM non-client titlebar (icon, title,
+///   minimize/maximize/close) above the client rect, resize borders, Windows 11 rounded corners,
+///   drop shadow, and DWM backdrop (Mica/Acrylic/`DWMSBT_TRANSIENTWINDOW`). If `unified_toolbar` is
+///   enabled, `shell_win.c` also skips `win_prepare_caption_frame` while `s->headless` is true, so
+///   host-injected caption buttons are likewise omitted.
+/// - 75% scale note: `scale_milli = 750` (minimum accepted by `blood_ui_set_ui_scale`; Settings
+///   presets currently span 90%..130%). Mirrors initial detach (`sp_float_ensure_open`), calling
+///   `set_ui_scale` then `set_logical_size(w, h)` so `420x360` logical pt maps to `315x270` screen
+///   pt. A live macOS standard window zoomed in place while already open instead keeps its
+///   `420x360` screen-pt frame (`560x480` logical pt); that wider case is not rendered here.
+namespace switchblade
+
+priv const SP_PREVIEW_ENV: str = "SWITCHBLADE_SP_PREVIEW_DIR"
+
+/// Strictly synthetic Markdown note (no personal data, paths, or private URLs).
+/// Kept to 11 short lines so it fits inside the default 420x360 logical-pt viewport.
+priv const SP_PREVIEW_NOTE: str = "# Release checklist
+
+Mix **bold**, *italic*, and `code`.
+- [x] Draft ~~old~~ checklist item
+- [ ] Check [guide](https://example.com)
+- Keep header clear at 100% and 75%
+---
+```sh
+echo \"hello, scratchpad\"
+```
+Ready for review."
+
+/// Measures text directly through the preview shell's own CoreText/DirectWrite atlas at its active
+/// `ui_scale`, matching `switchblade_mac_measure_text_active` without touching `DesktopHost`.
+priv layer SpPreviewTextMeasure(host_raw: u64): TextMeasure needs { ui.WindowHost } {
+    fn width_pt(text: str, size_x16: u64, weight: u64) -> f32 {
+        if host_raw == 0 || text.len() == 0 { return 0.0 }
+        let family: [u8] = []
+        ui.WindowHost.measure_text(host_raw, text, size_x16.to_f32() / 16.0, weight, family)
+    }
+}
+
+priv fn sp_preview_join(platform: Platform, dir: str, name: str) -> str {
+    let flavor = if platform.is_windows() { std.path.PathFlavor.Windows } else { std.path.PathFlavor.Posix }
+    std.path.join_in(flavor, dir, name)
+}
+
+priv fn sp_preview_os_slug(platform: Platform) -> str {
+    match platform {
+        Platform.MacOS => "macos"
+        Platform.Windows => "windows"
+        Platform.Linux => "linux"
+    }
+}
+
+priv fn sp_preview_make_state(platform: Platform, win: HostHandle, geom: ScratchpadWindowGeom) -> LauncherState needs { std.sys.Fs } {
+    let st = test_launcher(ViewMode.Root, true)
+    st.platform = platform
+    st.demo = true
+    st.headless = true
+    st.visible = false
+    st.overrides.appearance = AppearanceMode.Dark
+    let slots = load_glass_slots("", true)
+    slots.theme = Theme.Dark
+    let glass = load_glass_config("", 0, mut slots, true)
+    st.panel.system_dark = true
+    st.panel.glass_slots = slots
+    st.panel.glass = glass
+
+    let note = SP_PREVIEW_NOTE.clone()
+    let end = note.len()
+    st.live.scratchpad.text = note
+    st.live.scratchpad.cursor = end
+    st.live.scratchpad.anchor = end
+    st.live.scratchpad.loaded = true
+    st.live.scratchpad.dirty = false
+
+    st.live.scratchpad.float.handle = win
+    st.live.scratchpad.float.detached = true
+    st.live.scratchpad.float.visible = true
+    st.live.scratchpad.float.focused = true
+    st.live.scratchpad.float.dirty = true
+    // Keep `pending_show` false so `app_scratchpad_float_present` never calls `set_visible(true)`.
+    st.live.scratchpad.float.pending_show = false
+    st.live.scratchpad.float.geom_loaded = true
+    st.live.scratchpad.float.geom = geom
+    st.live.scratchpad.float.view_w = geom.w.to_f32()
+    st.live.scratchpad.float.view_h = geom.h.to_f32()
+    st
+}
+
+priv fn sp_preview_has_visible_content(raw: u64, pw: u64, ph: u64) -> bool needs { ui.WindowHost } {
+    let n_bytes = pw * ph * 4
+    if n_bytes < 4 { return false }
+    let pixels: buf<u8> = std.buf.filled<u8>(n_bytes, 0)
+    let wrote = {
+        let dst = std.buf.slice_u8_mut(mut pixels, 0, n_bytes)
+        ui.WindowHost.read_pixels(raw, mut dst)
+    }
+    if wrote != n_bytes { return false }
+    let b0 = pixels[0]
+    let g0 = pixels[1]
+    let r0 = pixels[2]
+    let a0 = pixels[3]
+    let has_opaque = false
+    let has_contrast = false
+    let i: u64 = 0
+    while i + 3 < n_bytes {
+        let b = pixels[i]
+        let g = pixels[i + 1]
+        let r = pixels[i + 2]
+        let a = pixels[i + 3]
+        if a > 200 { has_opaque = true }
+        if b != b0 || g != g0 || r != r0 || a != a0 { has_contrast = true }
+        if has_opaque && has_contrast { return true }
+        i += 4
+    }
+    false
+}
+
+priv fn sp_preview_render_scale(
+    platform: Platform,
+    out_dir: str,
+    scale_pct: u64,
+    scale_milli: u64,
+) -> str needs { AppServices, ui.WindowHost, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let geom = ScratchpadWindowGeom {}
+    let title = std.bytes.of_str("Scratchpad")
+    let mode = ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
+    let raw = ui.WindowHost.open(geom.w.to_u64(), geom.h.to_u64(), title.view_of(), mode.open_bits())
+    assert raw != 0
+    defer { let _ = ui.WindowHost.close(raw) }
+
+    let win = HostHandle { raw }
+    let st = sp_preview_make_state(platform, win, geom)
+    let vs = LauncherViewState.new()
+    vs.linux_keys = !platform.is_macos()
+
+    let rows: u64 = 0
+    provide { FloatingWindow.Live, SpPreviewTextMeasure(raw) } {
+        // Run the real chrome sync first so min-size, glass knobs, palette, and any newly added
+        // header/chrome fields populate cleanly, then apply the requested UI scale and keep
+        // `synced_glass_ok = false` because no OS glass backdrop exists behind an offscreen target.
+        app_scratchpad_float_sync_chrome(mut st)
+        assert FloatingWindow.set_ui_scale(win, scale_milli)
+        FloatingWindow.set_logical_size(win, geom.w, geom.h)
+        st.live.scratchpad.float.synced_scale_milli = scale_milli
+        st.live.scratchpad.float.synced_glass_ok = false
+        st.live.scratchpad.float.view_w = geom.w.to_f32()
+        st.live.scratchpad.float.view_h = geom.h.to_f32()
+        st.live.scratchpad.float.dirty = true
+        assert app_scratchpad_float_present(mut st, mut vs)
+        rows = st.live.scratchpad.pane.lines.len()
+    }
+
+    let ui_sc = scale_milli.to_f32() / 1000.0
+    assert (ui.WindowHost.ui_scale(raw) - ui_sc).abs() < 0.001
+
+    let slug = sp_preview_os_slug(platform)
+    let file_name = "scratchpad-float-$slug-$scale_pct.png"
+    let png_path = sp_preview_join(platform, out_dir, file_name)
+    let pb = std.bytes.of_str(png_path)
+    assert ui.WindowHost.screenshot(raw, pb.view_of()) != 0
+
+    let png = std.sys.Fs.read(png_path)?
+    let eff_scale = 2.0 * ui_sc
+    let want_pw = (geom.w.to_f32() * eff_scale).round().to_u64()
+    let want_ph = (geom.h.to_f32() * eff_scale).round().to_u64()
+    let dims = ctl_png_dimensions(png)
+    assert dims == .Some((want_pw, want_ph))
+    assert sp_preview_has_visible_content(raw, want_pw, want_ph)
+
+    let screen_w = (geom.w.to_f32() * ui_sc).round().to_u64()
+    let screen_h = (geom.h.to_f32() * ui_sc).round().to_u64()
+    let eff_milli = scale_milli * 2
+    let bytes_len = png.len()
+    let pinned = geom.pinned
+    "- $file_name: ui_scale=${scale_pct}% (${scale_milli} milli), backing=2x, effective_scale_milli=$eff_milli, logical_pt=${geom.w}x${geom.h}, screen_pt=${screen_w}x${screen_h}, png_px=${want_pw}x${want_ph}, bytes=$bytes_len, visual_rows=$rows, pinned=$pinned, focused=true, theme=Dark/Dusk, synced_glass_ok=false\n"
+}
+
+priv fn sp_preview_omissions(platform: Platform) -> str {
+    if platform.is_macos() {
+        "Platform omissions (macOS):
+- No NSWindow / NSThemeFrame is created in headless mode (libs/ui/mac/shell_mac.m).
+- Omitted: native traffic-light buttons (close/minimize/zoom overlaid at top-left in fixed screen
+  points; at 75% UI scale their logical-point footprint grows by 1 / 0.75), any NSToolbar chrome,
+  native rounded window corners (content renders with radius 0), outer frame rim, and drop shadow.
+- Omitted: behind-window NSGlassEffectView / NSVisualEffectView Liquid Glass blur and desktop
+  backdrop. blood_ui_set_glass is a no-op returning 1 when headless, so synced_glass_ok is kept
+  false to use the renderer's own opaque fallback backing (matching headless launcher renders).
+- 75% geometry note: matches initial detach (set_ui_scale then set_logical_size -> 420x360 logical
+  pt = 315x270 screen pt). Zooming an already-open live macOS standard window from 100% to 75%
+  instead keeps its 420x360 screen-pt frame (560x480 logical pt) and is not separately rendered.
+"
+    } else {
+        "Platform omissions (Windows):
+- No HWND, STA COM, DirectComposition, or DWM surface is created in headless mode
+  (libs/ui/win/shell_win.c, UI_WIN_SURFACE_HEADLESS).
+- Omitted: WS_OVERLAPPEDWINDOW DWM non-client titlebar (icon, \"Scratchpad\" title, and
+  minimize/maximize/close buttons) above the client rect, resize borders, Windows 11 rounded
+  corners, drop shadow, and DWM system backdrop (DWMSBT_TRANSIENTWINDOW / Mica / Acrylic).
+- If unified_toolbar is enabled, shell_win.c also skips win_prepare_caption_frame while
+  s->headless is true, so host-injected caption buttons are omitted in headless captures.
+- 75% geometry note: matches initial detach (set_ui_scale then set_logical_size -> 420x360 logical
+  pt = 315x270 screen pt at 2x headless backing = 630x540 px).
+"
+    }
+}
+
+test "floating scratchpad headless CI preview renders 100% and 75% PNGs when SWITCHBLADE_SP_PREVIEW_DIR is set" {
+    provide { std.sys.Host, AppTest } {
+        let out_dir = std.os.env(SP_PREVIEW_ENV) ?? ""
+        if out_dir.len() == 0 { return () }
+
+        let platform = Platform.detect()
+        assert platform.supports_floating_scratchpad()
+        std.sys.Fs.make_dir_all(out_dir)?
+
+        provide { ui.WindowHost } {
+            assert !ui.host_capabilities().is_empty()
+            let line_100 = sp_preview_render_scale(platform, out_dir, 100, 1000)?
+            let line_75 = sp_preview_render_scale(platform, out_dir, 75, 750)?
+            let slug = sp_preview_os_slug(platform)
+            let omissions = sp_preview_omissions(platform)
+            let manifest = "Floating Scratchpad headless preview (#2335) — $slug
+================================================================
+Source: src/scratchpad/scratchpad_float_preview_tests.blood (temporary CI-only harness)
+Renderer: app_scratchpad_float_present -> FloatingWindow.Live -> ui.WindowHost.present_frame
+PNG output: ui.WindowHost.screenshot (Metal offscreen on macOS, D3D12 offscreen on Windows)
+Surface: ui.SurfaceMode.Headless { scale: Retina2x } (standard window kind, no real window)
+Data: demo=true, headless=true, Store.None, strictly synthetic Markdown note (no user data)
+Native frame captured: NO (content/client rect only; no window summon, screen automation, or fake chrome)
+
+Captures:
+${line_100}${line_75}
+Why the native frame is omitted:
+- Headless shells allocate only an offscreen GPU texture and never create an NSWindow or HWND.
+- Native window frames, shadows, corner masks, and behind-window backdrops are composited by
+  WindowServer / DWM and cannot be captured within the repo's headless (no-window) rules.
+- Note: 75% (750 milli) is the minimum accepted by blood_ui_set_ui_scale; Settings UI scale
+  presets currently cover 90%..130%.
+
+$omissions"
+            let bounds_path = sp_preview_join(platform, out_dir, "BOUNDS.txt")
+            std.sys.write_text(bounds_path, manifest)?
+        }
+    }
+}
