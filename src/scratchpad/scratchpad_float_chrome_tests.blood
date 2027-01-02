@@ -266,6 +266,8 @@ test "floating scratchpad native chrome contracts stay isolated from upstream AB
             assert mac_m.contains(needle)
         }
         // Windows keeps a standard WS_OVERLAPPEDWINDOW with its single native caption bar.
+        let win_h = std.sys.Fs.read_text("libs/ui/win/ui_win.h")?
+        assert win_h.contains("#define UI_WIN_WINDOW_FLOATING_NOTE (1uLL << 34)")
         assert win_c.contains(": (DWORD)WS_OVERLAPPEDWINDOW);")
         assert !win_c.contains("UI_MAC_WINDOW_")
     }
