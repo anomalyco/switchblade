@@ -502,3 +502,61 @@ test "app_present syncs Windows text-field a11y nodes and clears them under over
         }
     }
 }
+
+test "ColorPicked honors host clipboard outcome flags and keeps legacy copy for flag 0" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, ClipboardSimStore, AppTest } {
+        provide { Clipboard.Sim, Windows.None, Apps.None } {
+            let vs = LauncherViewState.new()
+            let rgb: i32 = 0x2E3440
+
+            // 0 (legacy/default): Blood writes #2E3440 and reports copied.
+            let legacy = test_launcher(ViewMode.Clipboard, false)
+            legacy.visible = false
+            app_handle_menu(mut legacy, mut vs, host, ui.HostEvent { kind: 9u32, a: MENU_COLOR_PICKED, b: rgb, ..host_event_zero() }, 100)
+            assert legacy.visible && legacy.mode is ViewMode.Root && legacy.query == "#2E3440"
+            assert legacy.overlay.toast == "Picked & copied #2E3440"
+            assert ClipboardSimControl.writes().len() == 1 && ClipboardSimControl.read_text() == "#2E3440"
+
+            // 0 (legacy/default) when write fails: reports error toast.
+            ClipboardSimControl.set_reject_writes(true)
+            let legacy_fail = test_launcher(ViewMode.Root, false)
+            legacy_fail.visible = false
+            app_handle_menu(mut legacy_fail, mut vs, host, ui.HostEvent { kind: 9u32, a: MENU_COLOR_PICKED, b: rgb, ..host_event_zero() }, 150)
+            assert legacy_fail.visible && legacy_fail.query == "#2E3440"
+            assert legacy_fail.overlay.toast == "Couldn’t copy to clipboard"
+            ClipboardSimControl.set_reject_writes(false)
+
+            // Seed a sentinel so host-handled flags prove zero duplicate writes.
+            assert host_write_clipboard(host, "newer-item")
+            let before = ClipboardSimControl.writes().len()
+
+            // COPIED: host already wrote after checking changeCount; skip duplicate write.
+            let copied = test_launcher(ViewMode.Root, false)
+            copied.visible = false
+            let b_copied = rgb | COLOR_PICK_COPIED.to_i32()
+            app_handle_menu(mut copied, mut vs, host, ui.HostEvent { kind: 9u32, a: MENU_COLOR_PICKED, b: b_copied, ..host_event_zero() }, 200)
+            assert copied.visible && copied.query == "#2E3440"
+            assert copied.overlay.toast == "Picked & copied #2E3440"
+            assert ClipboardSimControl.writes().len() == before && ClipboardSimControl.read_text() == "newer-item"
+
+            // CLIP_CHANGED: skip write, preserve newer item, show #2E3440 in Root search, toast notice.
+            let changed = test_launcher(ViewMode.Settings, false)
+            changed.visible = false
+            let b_changed = rgb | COLOR_PICK_CLIP_CHANGED.to_i32()
+            app_handle_menu(mut changed, mut vs, host, ui.HostEvent { kind: 9u32, a: MENU_COLOR_PICKED, b: b_changed, ..host_event_zero() }, 300)
+            assert changed.visible && changed.mode is ViewMode.Root && changed.query == "#2E3440"
+            assert changed.overlay.toast == "Picked #2E3440 · Clipboard changed"
+            assert ClipboardSimControl.writes().len() == before && ClipboardSimControl.read_text() == "newer-item"
+
+            // COPY_FAILED: skip write, show #2E3440 in Root search, toast error.
+            let failed = test_launcher(ViewMode.Root, false)
+            failed.visible = false
+            let b_failed = rgb | COLOR_PICK_COPY_FAILED.to_i32()
+            app_handle_menu(mut failed, mut vs, host, ui.HostEvent { kind: 9u32, a: MENU_COLOR_PICKED, b: b_failed, ..host_event_zero() }, 400)
+            assert failed.visible && failed.query == "#2E3440"
+            assert failed.overlay.toast == "Couldn’t copy to clipboard"
+            assert ClipboardSimControl.writes().len() == before && ClipboardSimControl.read_text() == "newer-item"
+        }
+    }
+}

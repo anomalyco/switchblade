@@ -51,8 +51,12 @@ uint64_t gui2_scripts_run_async(void *ctx, void (*cb)(void *, int32_t), bool h,
 uint64_t gui2_ctl_read_active_browser_tab(pid_t pid, uint8_t *buf, uint64_t cap) {
     (void)pid; (void)buf; (void)cap; return 0;
 }
-uint64_t gui2_sys_pick_color(void *ctx, void (*cb)(void *, bool, uint8_t, uint8_t, uint8_t), bool h) {
-    (void)ctx; (void)cb; (void)h; return 0;
+uint64_t gui2_sys_pick_color(void *ctx, void (*cb)(void *, bool, uint8_t, uint8_t, uint8_t, NSInteger), bool h, NSInteger start_cc) {
+    (void)ctx; (void)cb; (void)h; (void)start_cc; return 0;
+}
+NSInteger desktop_clip_change_count(void) { return 0; }
+int32_t desktop_clip_write_if_unchanged(SwitchbladeDesktop *d, const char *utf8, NSInteger start_cc) {
+    (void)d; (void)utf8; (void)start_cc; return SWITCHBLADE_COLOR_PICK_COPY_FAILED;
 }
 void gui2_sys_running_apps_refresh(void) {}
 uint64_t gui2_watch_start(void *ctx, void (*cb)(void *, int32_t),

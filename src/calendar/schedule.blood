@@ -135,12 +135,12 @@ priv fn sched_local_day(epoch_s: i64, tz_offset_s: i64) -> i64 {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn ScheduleEvent.start_tz(ev: ScheduleEvent, fallback_tz_s: i64) -> i64 {
+pub fn ScheduleEvent.start_tz(ev: ScheduleEvent, fallback_tz_s: i64) -> i64 {
     if ev.has_tz_offset { ev.tz_offset_s } else { fallback_tz_s }
 }
 
 @budget(max_heap_allocs: 0)
-priv fn ScheduleEvent.end_tz(ev: ScheduleEvent, fallback_tz_s: i64) -> i64 {
+pub fn ScheduleEvent.end_tz(ev: ScheduleEvent, fallback_tz_s: i64) -> i64 {
     if ev.has_tz_offset { ev.end_tz_offset_s } else { fallback_tz_s }
 }
 
@@ -156,16 +156,6 @@ priv fn schedule_late_message_in(ev: ScheduleEvent, tz_offset_s: i64, fmt: Local
 
 priv fn schedule_late_message(ev: ScheduleEvent, tz_offset_s: i64) -> str {
     schedule_late_message_in(ev, tz_offset_s, LocaleFormat {})
-}
-
-priv fn schedule_time_range_in(ev: ScheduleEvent, tz_offset_s: i64, fmt: LocaleFormat) -> str {
-    if ev.all_day {
-        "All Day"
-    } else {
-        let s_tz = ev.start_tz(tz_offset_s)
-        let e_tz = ev.end_tz(tz_offset_s)
-        "${sched_fmt_clock(ev.start_s, s_tz, fmt)} – ${sched_fmt_clock(ev.end_s, e_tz, fmt)}"
-    }
 }
 
 priv fn schedule_time_range(ev: ScheduleEvent, tz_offset_s: i64) -> str {
@@ -487,7 +477,7 @@ pub fn ScheduleState.root_preview(sc: ScheduleState, now_s: i64, tz_offset_s: i6
         let found = Option<ScheduleEvent>.None
         for ev in sc.events {
             if !ev.all_day && ev.end_s <= now_s { continue }
-            if ev.all_day && sched_local_day(ev.end_s - 1, ev.end_tz(tz_offset_s)) < today_z { continue }
+            if ev.all_day && sched_all_day_span(ev, tz_offset_s).1 < today_z { continue }
             found = Option<ScheduleEvent>.Some(ev.clone())
             break ()
         }
@@ -497,8 +487,16 @@ pub fn ScheduleState.root_preview(sc: ScheduleState, now_s: i64, tz_offset_s: i6
                 let ev_tz = ev.start_tz(tz_offset_s)
                 let rel = schedule_relative_badge(ev, now_s)
                 if ev.all_day {
-                    let dh = sched_day_header(sched_local_day(ev.start_s, ev_tz), today_z, sc.locale)
-                    "$dh · ${ev.title}"
+                    let (start_z, last_z) = sched_all_day_span(ev, tz_offset_s)
+                    if last_z > start_z {
+                        let (ty, _, _) = civil_from_days(today_z)
+                        let (sy, _, _) = civil_from_days(start_z)
+                        let range = sched_fmt_date_range(start_z, last_z, sc.locale, sy != ty)
+                        if start_z <= today_z { "Today · $range · ${ev.title}" } else { "$range · ${ev.title}" }
+                    } else {
+                        let dh = sched_day_header(start_z, today_z, sc.locale)
+                        "$dh · ${ev.title}"
+                    }
                 } else if rel.len() > 0 {
                     let clk = sched_fmt_clock(ev.start_s, ev_tz, sc.locale)
                     "${ev.title} · $rel ($clk)"
@@ -516,13 +514,11 @@ pub fn ScheduleState.root_preview(sc: ScheduleState, now_s: i64, tz_offset_s: i6
 pub fn ScheduleState.rebuild_rows(mut sc: ScheduleState, query: str, now_s: i64, tz_offset_s: i64) {
     let terms = split_query_terms(query)
     let today_z = sched_local_day(now_s, tz_offset_s)
-    let out: Vec<ScheduleRow> = []
-    let days: Vec<ListSection> = []
-    let last_day: i64 = -999999
+    let matched: Vec<(i64, u64)> = []
     for i: u64 in 0..sc.events.len() {
         let ev = sc.events[i]
         if !ev.all_day && ev.end_s < now_s - 600 { continue }
-        if ev.all_day && sched_local_day(ev.end_s - 1, ev.end_tz(tz_offset_s)) < today_z { continue }
+        if ev.all_day && sched_all_day_span(ev, tz_offset_s).1 < today_z { continue }
         let ok = if terms.len() == 0 {
             true
         } else {
@@ -534,13 +530,28 @@ pub fn ScheduleState.rebuild_rows(mut sc: ScheduleState, query: str, now_s: i64,
             }
         }
         if ok {
-            let dz = sched_local_day(ev.start_s, ev.start_tz(tz_offset_s))
-            if dz != last_day {
-                last_day = dz
-                days.push(ListSection { start_row: out.len(), title: sched_day_header(dz, today_z, sc.locale) })
-            }
-            out.push(ScheduleRow { event_idx: i })
+            let start_z = sched_local_day(ev.start_s, ev.start_tz(tz_offset_s))
+            // Group active multi-day all-day spans once under Today while keeping original dates.
+            let dz = if ev.all_day && start_z < today_z { today_z } else { start_z }
+            matched.push((dz, i))
         }
+    }
+    matched.sort_by(|a: (i64, u64), b: (i64, u64)| -> std.Ordering {
+        if a.0 < b.0 { return std.Ordering.Less }
+        if a.0 > b.0 { return std.Ordering.Greater }
+        if a.1 < b.1 { return std.Ordering.Less }
+        if a.1 > b.1 { return std.Ordering.Greater }
+        std.Ordering.Equal
+    })
+    let out: Vec<ScheduleRow> = []
+    let days: Vec<ListSection> = []
+    let last_day: i64 = -999999
+    for (dz, i) in matched {
+        if dz != last_day {
+            last_day = dz
+            days.push(ListSection { start_row: out.len(), title: sched_day_header(dz, today_z, sc.locale) })
+        }
+        out.push(ScheduleRow { event_idx: i })
     }
     sc.rows = out
     sc.days = days
