@@ -214,7 +214,7 @@ test "control_config screenshots.folder supports get, set, tilde, clear, reset, 
         provide { switchblade_host.DesktopHost, Store.Live } {
             let tmp = std.os.temp_dir("/tmp", "sb_ss_cfg")?
             defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
-            let shots = "$tmp/My Shots"
+            let shots = path_join_child(tmp, "My Shots")
             let file_path = "$tmp/not-a-dir.png"
             idxt_write_files(["$shots/a.png", file_path.clone()])
             let home = resolve_store_home("/Users/demo", tmp)
@@ -374,18 +374,20 @@ test "Screenshot Folder Settings page audits clean, saves/resets live, and never
             live.visible = true
             live.platform = Platform.MacOS
             live.home = home.clone()
+            // The simulated Mac editor accepts ~/ paths even on a Windows test host.
+            live.rt.user_home = tmp.clone()
             app_open_screenshot_folder_page(mut live)
-            sft_type(mut live, "$tmp/plain.txt")
+            sft_type(mut live, "~/plain.txt")
             assert app_settings_page_key(mut live, host, KEY_RETURN, 0, 30)
             assert live.panel.settings.page is SettingsPage.ScreenshotFolder { editor } && editor.note == "Path is not a folder"
             assert live.overrides.screenshots_folder == ""
 
             app_open_screenshot_folder_page(mut live)
-            sft_type(mut live, shots)
+            sft_type(mut live, "~/Captures")
             assert app_settings_page_key(mut live, host, KEY_RETURN, 0, 40)
-            assert live.overrides.screenshots_folder == shots
-            assert load_override_store(home).screenshots_folder == shots
-            assert settings_snapshot(live).screenshot_folder == shots
+            assert live.overrides.screenshots_folder == "~/Captures"
+            assert load_override_store(home).screenshots_folder == "~/Captures"
+            assert settings_snapshot(live).screenshot_folder == "~/Captures"
 
             app_open_screenshot_folder_page(mut live)
             assert app_settings_page_key(mut live, host, 'r', MOD_CMD, 50)
