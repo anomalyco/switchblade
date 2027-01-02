@@ -65,6 +65,7 @@ priv fn bang_row(links: Vec<Quicklink>, overrides: OverrideStore, query: str) ->
     let i = m.id.raw.to_u64()
     if i >= links.len() || quicklink_key(links[i]) != m.key { return .None }
     let row = row_from_quicklink_match(m, 7)
+    if !m.custom_label { row.subtitle = "" }
     row.bang_host = quicklink_host(links[i].url)
     .Some(move row)
 }

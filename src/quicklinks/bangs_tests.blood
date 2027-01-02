@@ -65,7 +65,7 @@ test "bang searches use one configured web Quicklink and encode only the argumen
         app_set_query_plain(mut st, "! coffee")
         app_rebuild_rows(mut st, host)
         assert st.rows.len() == 1 && st.rows[0].bang_host == "google.com"
-        assert st.rows[0].url == "https://www.google.com/search?q=coffee"
+        assert st.rows[0].url == "https://www.google.com/search?q=coffee" && st.rows[0].subtitle == ""
         assert st.live.plugin_root.inline_due_ns == 0 && st.live.plugin_root.inline_pending_query == ""
         assert !st.live.plugin_root.inline_providers[0].loading && st.live.plugin_root.inline_providers[0].last_query == ""
         app_set_query_plain(mut st, " !GH   blood & 🦀 ")
@@ -92,7 +92,7 @@ test "bang defaults follow fallback order and skip hidden, missing, static, app 
     OverrideStore.set_fallback_keys(mut ov, ["cmd:chat", "ql:missing", "ql:static", "ql:app", "ql:dynamic", "ql:docs"])
     if bang_row(links, ov, "! a/b") is .Some(row) {
         assert row.title == "Find a/b" && row.url == "https://docs.example.org/q/a%2Fb"
-        assert row.bang_host == "docs.example.org" && row.quicklink_id.raw == 3
+        assert row.bang_host == "docs.example.org" && row.quicklink_id.raw == 3 && row.subtitle == "Docs"
     } else { assert false }
     OverrideStore.set_fallback_keys(mut ov, [])
     assert bang_row(links, ov, "! a/b") is .None

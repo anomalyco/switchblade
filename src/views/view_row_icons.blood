@@ -264,24 +264,9 @@ priv fn bang_symbol_is_usable(sym: str) -> bool {
 
 /// Pick a configured Quicklink symbol for a bang row's cold-cache fallback, or `""` to draw
 /// the site's initial instead of a generic globe.
-priv fn bang_fallback_symbol(row: DisplayRow, host: str, quicklinks: Vec<Quicklink>) -> str {
-    if row.quicklink_key.len() > 0 {
-        for ql in quicklinks {
-            if quicklink_key(ql) == row.quicklink_key {
-                if bang_symbol_is_usable(ql.symbol) { return ql.symbol.clone() }
-                break ()
-            }
-        }
-    }
-    if bang_symbol_is_usable(row.sf_symbol) && row.sf_symbol != "magnifyingglass" {
-        return row.sf_symbol.clone()
-    }
-    for ql in quicklinks {
-        if quicklink_host(ql.url) == host && bang_symbol_is_usable(ql.symbol) {
-            return ql.symbol.clone()
-        }
-    }
-    ""
+priv fn bang_fallback_symbol(row: DisplayRow) -> str {
+    // The match already carries the selected Quicklink's symbol. Other links can share its host.
+    if bang_symbol_is_usable(row.sf_symbol) && row.sf_symbol != "magnifyingglass" { row.sf_symbol.clone() } else { "" }
 }
 
 @budget(max_heap_allocs: 0)
@@ -349,14 +334,14 @@ priv fn bang_fallback_rgb(th: Palette, host: str, is_sel: bool) -> (u8, u8, u8) 
 }
 
 /// Render a bang search row's icon using only the existing Quicklink favicon cache (no network).
-priv fn view_emit_bang_icon(mut vs: LauncherViewState, row: DisplayRow, st: LauncherState, rect: ui.Rect, is_sel: bool, clip: ui.Rect, layer: u32) {
+priv fn view_emit_bang_icon(mut vs: LauncherViewState, row: DisplayRow, rect: ui.Rect, is_sel: bool, clip: ui.Rect, layer: u32) {
     let host = bang_favicon_host(row.bang_host)
     if host.len() == 0 {
         let sym = if bang_symbol_is_usable(row.sf_symbol) { row.sf_symbol } else { "magnifyingglass" }
         view_emit_jewel_tile(mut vs, rect, clip, row_jewel_ink(row), sym, is_sel, layer)
         return ()
     }
-    let sym = bang_fallback_symbol(row, host, st.catalog.quicklinks)
+    let sym = bang_fallback_symbol(row)
     let initial = bang_host_initial(host)
     let rgb = bang_fallback_rgb(vs.th, host, is_sel)
     view_emit_cached_favicon_tile(mut vs, cmd_icon_tile_rect(rect), clip, host, sym, initial, rgb, is_sel, layer)
@@ -365,7 +350,7 @@ priv fn view_emit_bang_icon(mut vs: LauncherViewState, row: DisplayRow, st: Laun
 /// Row icon on the base layer (`LAYER_BASE`) or the overlay layer (`LAYER_OV`, footer chrome).
 priv fn view_emit_row_icon(mut vs: LauncherViewState, row: DisplayRow, st: LauncherState, rect: ui.Rect, is_sel: bool, clip: ui.Rect, layer: u32) {
     if row.bang_host.len() > 0 {
-        view_emit_bang_icon(mut vs, row, st, rect, is_sel, clip, layer)
+        view_emit_bang_icon(mut vs, row, rect, is_sel, clip, layer)
         return ()
     }
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
