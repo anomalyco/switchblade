@@ -110,6 +110,11 @@ static size_t sb_loc_format_status(uint64_t seq, const char *status, char *out, 
 
 @class SBLocationDelegate;
 
+#ifdef SB_LOCATION_MAC_TEST
+static CLLocationManager *sb_loc_test_new_manager(void);
+static bool sb_loc_test_reverse_geocode(uint64_t seq, double rlat, double rlon);
+#endif
+
 static pthread_mutex_t    g_loc_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t           g_loc_next_seq = 1;
 static uint64_t           g_loc_active_seq = 0;
@@ -120,6 +125,10 @@ static _Atomic uint64_t   g_loc_last_auth = SWITCHBLADE_LOC_AUTH_UNAVAILABLE;
 static _Atomic bool       g_loc_perm_prompt_active = false;
 
 // Main-thread-only Core Location and reverse-geocoding state.
+// Each active request owns a fresh `g_loc_mgr` + `g_loc_delegate` bound to its immutable `seq` so a
+// late callback from a cancelled or replaced request can never be tagged as a newer request.
+// `g_loc_auth_mgr` is kept strictly separate (no delegate, never prompts) for `auth_status`.
+static CLLocationManager  *g_loc_auth_mgr = nil;
 static CLLocationManager  *g_loc_mgr = nil;
 static SBLocationDelegate *g_loc_delegate = nil;
 static dispatch_source_t   g_loc_timer = nil;
@@ -132,6 +141,24 @@ static CLGeocoder         *g_loc_cl_geo = nil;
 
 bool gui2_location_perm_prompt_active(void) {
     return atomic_load(&g_loc_perm_prompt_active);
+}
+
+static CLLocationManager *sb_loc_new_manager_main(void) {
+#ifdef SB_LOCATION_MAC_TEST
+    return sb_loc_test_new_manager();
+#else
+    return [[CLLocationManager alloc] init];
+#endif
+}
+
+static void sb_loc_release_request_manager_main(bool stop_updates) {
+    CLLocationManager *old_mgr = g_loc_mgr;
+    g_loc_mgr = nil;
+    g_loc_delegate = nil;
+    if (old_mgr) {
+        old_mgr.delegate = nil;
+        if (stop_updates) [old_mgr stopUpdatingLocation];
+    }
 }
 
 static void sb_loc_cancel_timer_main(void) {
@@ -197,6 +224,7 @@ static void sb_loc_publish_main(uint64_t seq, const char *rec, size_t len) {
     atomic_store(&g_loc_perm_prompt_active, false);
     sb_loc_cancel_timer_main();
     sb_loc_cancel_geocode_main();
+    sb_loc_release_request_manager_main(false);
 
     SwitchbladeDesktop *d = desktop_for(host);
     if (d && d == desktop_current() && !d->headless) {
@@ -232,6 +260,9 @@ static void sb_loc_reassert_after_prompt_main(void) {
 
 static void sb_loc_reverse_geocode_main(uint64_t seq, double rlat, double rlon) {
     sb_loc_cancel_geocode_main();
+#ifdef SB_LOCATION_MAC_TEST
+    if (sb_loc_test_reverse_geocode(seq, rlat, rlon)) return;
+#endif
     NSString *fallback_tz = NSTimeZone.localTimeZone.name ?: @"";
     // Fall back to "Current Location" with the rounded fix if reverse geocoding is slow.
     sb_loc_arm_timer_main(SB_LOC_GEO_TIMEOUT_NS, ^{
@@ -251,7 +282,7 @@ static void sb_loc_reverse_geocode_main(uint64_t seq, double rlat, double rlon) 
         g_loc_mk_req = req;
         [req getMapItemsWithCompletionHandler:^(NSArray<MKMapItem *> * _Nullable items, NSError * _Nullable error) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (sb_loc_current_seq() != seq) return;
+                if (sb_loc_current_seq() != seq || g_loc_mk_req != req) return;
                 NSString *label = @"Current Location";
                 NSString *tz = fallback_tz;
                 MKMapItem *item = (!error && items.count > 0) ? items.firstObject : nil;
@@ -274,7 +305,7 @@ static void sb_loc_reverse_geocode_main(uint64_t seq, double rlat, double rlon) 
     g_loc_cl_geo = geo;
     [geo reverseGeocodeLocation:rounded completionHandler:^(NSArray<CLPlacemark *> * _Nullable placemarks, NSError * _Nullable error) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (sb_loc_current_seq() != seq) return;
+            if (sb_loc_current_seq() != seq || g_loc_cl_geo != geo) return;
             NSString *label = @"Current Location";
             NSString *tz = fallback_tz;
             CLPlacemark *pm = (!error && placemarks.count > 0) ? placemarks.firstObject : nil;
@@ -307,23 +338,39 @@ static void sb_loc_begin_fix_main(uint64_t seq, CLLocationManager *mgr) {
     g_loc_awaiting_fix = true;
     atomic_store(&g_loc_perm_prompt_active, false);
     sb_loc_arm_timer_main(SB_LOC_FIX_TIMEOUT_NS, ^{
-        if (sb_loc_current_seq() != seq) return;
-        [g_loc_mgr stopUpdatingLocation];
+        if (sb_loc_current_seq() != seq || g_loc_mgr != mgr) return;
+        sb_loc_release_request_manager_main(true);
         sb_loc_finish_status_main(seq, "TIMEOUT");
     });
     [mgr requestLocation];
 }
 
 @interface SBLocationDelegate : NSObject <CLLocationManagerDelegate>
+@property (nonatomic, readonly) uint64_t seq;
+- (instancetype)initWithSeq:(uint64_t)seq NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
 @end
+
+static bool sb_loc_is_active_callback_main(SBLocationDelegate *delegate, CLLocationManager *manager) {
+    if (!delegate || !manager || delegate.seq == 0) return false;
+    if (delegate != g_loc_delegate || manager != g_loc_mgr) return false;
+    return sb_loc_current_seq() == delegate.seq;
+}
 
 @implementation SBLocationDelegate
 
+- (instancetype)initWithSeq:(uint64_t)seq {
+    self = [super init];
+    if (self) _seq = seq;
+    return self;
+}
+
 - (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
+    if (!sb_loc_is_active_callback_main(self, manager)) return;
+    uint64_t seq = self.seq;
     uint64_t mapped = sb_loc_map_auth(manager.authorizationStatus);
     atomic_store(&g_loc_last_auth, mapped);
-    uint64_t seq = sb_loc_current_seq();
-    if (seq == 0 || !g_loc_awaiting_auth) return;
+    if (!g_loc_awaiting_auth) return;
     if (mapped == SWITCHBLADE_LOC_AUTH_NOT_DETERMINED) return;
     bool was_prompting = atomic_exchange(&g_loc_perm_prompt_active, false);
     if (was_prompting) sb_loc_reassert_after_prompt_main();
@@ -337,9 +384,8 @@ static void sb_loc_begin_fix_main(uint64_t seq, CLLocationManager *mgr) {
 }
 
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
-    (void)manager;
-    uint64_t seq = sb_loc_current_seq();
-    if (seq == 0 || !g_loc_awaiting_fix) return;
+    if (!sb_loc_is_active_callback_main(self, manager) || !g_loc_awaiting_fix) return;
+    uint64_t seq = self.seq;
     double rlat = 0.0;
     double rlon = 0.0;
     bool found = false;
@@ -356,13 +402,13 @@ static void sb_loc_begin_fix_main(uint64_t seq, CLLocationManager *mgr) {
         return;
     }
     g_loc_awaiting_fix = false;
+    sb_loc_release_request_manager_main(false);
     sb_loc_reverse_geocode_main(seq, rlat, rlon);
 }
 
 - (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
-    (void)manager;
-    uint64_t seq = sb_loc_current_seq();
-    if (seq == 0 || !g_loc_awaiting_fix) return;
+    if (!sb_loc_is_active_callback_main(self, manager) || !g_loc_awaiting_fix) return;
+    uint64_t seq = self.seq;
     if ([error.domain isEqualToString:kCLErrorDomain] && error.code == kCLErrorDenied) {
         atomic_store(&g_loc_last_auth, SWITCHBLADE_LOC_AUTH_DENIED);
         sb_loc_finish_status_main(seq, "DENIED");
@@ -373,14 +419,13 @@ static void sb_loc_begin_fix_main(uint64_t seq, CLLocationManager *mgr) {
 
 @end
 
-static CLLocationManager *sb_loc_ensure_manager_main(void) {
-    if (!g_loc_mgr) {
-        g_loc_delegate = [[SBLocationDelegate alloc] init];
-        g_loc_mgr = [[CLLocationManager alloc] init];
-        g_loc_mgr.desiredAccuracy = kCLLocationAccuracyKilometer;
-        g_loc_mgr.delegate = g_loc_delegate;
-    }
-    return g_loc_mgr;
+static void sb_loc_cancel_main(void) {
+    g_loc_awaiting_auth = false;
+    g_loc_awaiting_fix = false;
+    atomic_store(&g_loc_perm_prompt_active, false);
+    sb_loc_cancel_timer_main();
+    sb_loc_cancel_geocode_main();
+    sb_loc_release_request_manager_main(true);
 }
 
 static void sb_loc_start_main(uint64_t host, uint64_t seq, bool allow_prompt) {
@@ -390,13 +435,19 @@ static void sb_loc_start_main(uint64_t host, uint64_t seq, bool allow_prompt) {
         sb_loc_finish_status_main(seq, "UNAVAILABLE");
         return;
     }
-    sb_loc_cancel_timer_main();
-    sb_loc_cancel_geocode_main();
-    g_loc_awaiting_auth = false;
-    g_loc_awaiting_fix = false;
-    atomic_store(&g_loc_perm_prompt_active, false);
+    sb_loc_cancel_main();
 
-    CLLocationManager *mgr = sb_loc_ensure_manager_main();
+    SBLocationDelegate *delegate = [[SBLocationDelegate alloc] initWithSeq:seq];
+    CLLocationManager *mgr = sb_loc_new_manager_main();
+    if (!mgr) {
+        sb_loc_finish_status_main(seq, "UNAVAILABLE");
+        return;
+    }
+    mgr.desiredAccuracy = kCLLocationAccuracyKilometer;
+    g_loc_delegate = delegate;
+    g_loc_mgr = mgr;
+    mgr.delegate = delegate;
+
     uint64_t auth = sb_loc_map_auth(mgr.authorizationStatus);
     atomic_store(&g_loc_last_auth, auth);
     if (auth == SWITCHBLADE_LOC_AUTH_AUTHORIZED) {
@@ -409,7 +460,7 @@ static void sb_loc_start_main(uint64_t host, uint64_t seq, bool allow_prompt) {
         g_loc_awaiting_auth = true;
         atomic_store(&g_loc_perm_prompt_active, true);
         sb_loc_arm_timer_main(SB_LOC_AUTH_TIMEOUT_NS, ^{
-            if (sb_loc_current_seq() != seq) return;
+            if (sb_loc_current_seq() != seq || g_loc_mgr != mgr) return;
             sb_loc_finish_status_main(seq, "TIMEOUT");
         });
         [mgr requestWhenInUseAuthorization];
@@ -418,15 +469,6 @@ static void sb_loc_start_main(uint64_t host, uint64_t seq, bool allow_prompt) {
     } else {
         sb_loc_finish_status_main(seq, "UNAVAILABLE");
     }
-}
-
-static void sb_loc_cancel_main(void) {
-    g_loc_awaiting_auth = false;
-    g_loc_awaiting_fix = false;
-    atomic_store(&g_loc_perm_prompt_active, false);
-    sb_loc_cancel_timer_main();
-    sb_loc_cancel_geocode_main();
-    if (g_loc_mgr) [g_loc_mgr stopUpdatingLocation];
 }
 
 void switchblade_location_shutdown(void) {
@@ -438,16 +480,12 @@ void switchblade_location_shutdown(void) {
     atomic_store(&g_loc_perm_prompt_active, false);
     if ([NSThread isMainThread]) {
         sb_loc_cancel_main();
-        if (g_loc_mgr) g_loc_mgr.delegate = nil;
-        g_loc_mgr = nil;
-        g_loc_delegate = nil;
+        g_loc_auth_mgr = nil;
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (sb_loc_current_seq() != 0) return;
             sb_loc_cancel_main();
-            if (g_loc_mgr) g_loc_mgr.delegate = nil;
-            g_loc_mgr = nil;
-            g_loc_delegate = nil;
+            g_loc_auth_mgr = nil;
         });
     }
 }
@@ -458,8 +496,9 @@ uint64_t switchblade_mac_location_auth_status(uint64_t host) {
     if (!d || d->headless) return SWITCHBLADE_LOC_AUTH_UNAVAILABLE;
     if (![NSThread isMainThread]) return atomic_load(&g_loc_last_auth);
     @autoreleasepool {
-        CLLocationManager *mgr = sb_loc_ensure_manager_main();
-        uint64_t auth = sb_loc_map_auth(mgr.authorizationStatus);
+        if (!g_loc_auth_mgr) g_loc_auth_mgr = sb_loc_new_manager_main();
+        if (!g_loc_auth_mgr) return SWITCHBLADE_LOC_AUTH_UNAVAILABLE;
+        uint64_t auth = sb_loc_map_auth(g_loc_auth_mgr.authorizationStatus);
         atomic_store(&g_loc_last_auth, auth);
         return auth;
     }
