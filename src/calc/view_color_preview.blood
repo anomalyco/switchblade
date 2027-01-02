@@ -135,8 +135,8 @@ priv fn view_emit_color_swatch_card(
     let title_w = view_text_w(row.title, COLOR_HEX_TYPE, face)
     let title_size = COLOR_HEX_TYPE
     if title_w > room {
-        title_size = std.num.max(TYPE_HERO, (COLOR_HEX_TYPE * room / title_w).floor())
-        while title_size > TYPE_HERO && view_text_w(row.title, title_size, face) > room { title_size = title_size - 1.0 }
+        title_size = std.num.max(TYPE_ROW, (COLOR_HEX_TYPE * room / title_w).floor())
+        while title_size > TYPE_ROW && view_text_w(row.title, title_size, face) > room { title_size = title_size - 1.0 }
     }
     let title_text = view_fit_text(row.title, room, title_size, face)
     view_ink_text(mut vs, ui.Rect.new(mid_x, y + 26.0, mid_w, 30.0), clip, title_text, title_size, WEIGHT_TABULAR_MEDIUM, ov, Ink.Title, state)
@@ -158,7 +158,7 @@ priv fn view_emit_color_swatch_card(
         ColorFormat.Hex => [("RGB", rgb), ("HSL", hsl), ("OKLCH", oklch)],
         ColorFormat.Rgb | ColorFormat.Rgba => [("HEX", hex), ("HSL", hsl), ("OKLCH", oklch)],
         ColorFormat.Hsl | ColorFormat.Hsla => [("HEX", hex), ("RGB", rgb), ("OKLCH", oklch)],
-        ColorFormat.Oklch => [("HEX", hex), ("RGB", rgb), ("HSL", hsl)],
+        ColorFormat.Oklch | ColorFormat.Cmyk => [("HEX", hex), ("RGB", rgb), ("HSL", hsl)],
     }
     for i: u64 in 0..3 {
         let (lbl, val) = rows[i]

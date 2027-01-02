@@ -124,6 +124,12 @@ priv fn calc_is_sqrt_sym(s: str, at: u64, end: u64) -> bool {
     at + 2 < end && s.byte(at) == 0xE2 && s.byte(at + 1) == 0x88 && s.byte(at + 2) == 0x9A
 }
 
+/// True when `s[at..end]` begins with UTF-8 `−` (U+2212: `0xE2 0x88 0x92`).
+@budget(max_heap_allocs: 0)
+priv fn calc_is_minus_sym(s: str, at: u64, end: u64) -> bool {
+    at + 2 < end && s.byte(at) == 0xE2 && s.byte(at + 1) == 0x88 && s.byte(at + 2) == 0x92
+}
+
 priv fn has_calc_op(s: str) -> bool {
     let start = skip_spaces(s, 0)
     if start >= s.len() { return false }
@@ -138,7 +144,7 @@ priv fn has_calc_op(s: str) -> bool {
         let ascii_op = b == '+' || b == '-' || b == '*' || b == '/' || b == '%'
             || b == '^' || b == '(' || b == ')' || b == '!' || b == 'x'
         let utf8_op = (b == 195 && i + 1 < end && (s.byte(i + 1) == 151 || s.byte(i + 1) == 183))
-            || calc_is_sqrt_sym(s, i, end)
+            || calc_is_sqrt_sym(s, i, end) || calc_is_minus_sym(s, i, end)
         let utf8_const = b == 207 && i + 1 < end && (s.byte(i + 1) == 128 || s.byte(i + 1) == 132)
         if ascii_op || utf8_op || utf8_const { return true }
         if std.text.is_ascii_space(b) { has_space = true }
@@ -621,9 +627,7 @@ priv fn tokenize_in(input: str, style: NumberStyle) -> Option<Vec<CalcTok>> {
     let ok = true
     while i < n {
         let b = input.byte(i)
-        if b == '$' && i + 1 < n && (std.text.is_ascii_digit(input.byte(i + 1)) || input.byte(i + 1) == '.') {
-            i = i + 1
-        } else if b == '0' && i + 1 < n && (std.text.ascii_lower(input.byte(i + 1)) == 'x' || std.text.ascii_lower(input.byte(i + 1)) == 'b' || std.text.ascii_lower(input.byte(i + 1)) == 'o') {
+        if b == '0' && i + 1 < n && (std.text.ascii_lower(input.byte(i + 1)) == 'x' || std.text.ascii_lower(input.byte(i + 1)) == 'b' || std.text.ascii_lower(input.byte(i + 1)) == 'o') {
             let p = std.text.ascii_lower(input.byte(i + 1))
             let rad: u64 = if p == 'x' { 16 } else if p == 'b' { 2 } else { 8 }
             if calc_scan_radix_num(input, i, rad) is .Some((v, next_i)) {
@@ -706,6 +710,7 @@ priv fn tokenize_in(input: str, style: NumberStyle) -> Option<Vec<CalcTok>> {
                         CalcTok.Func { kind } => calc_fn_uses_arg_commas(kind),
                         _ => false,
                     }
+                    if i > 0 && input.byte(i - 1) != ' ' && calc_tok_ends_val(tokens) { tokens.push(CalcTok.Mul) }
                     arg_list_stack.push(uses_arg_commas)
                     tokens.push(CalcTok.Open)
                     i = i + 1
@@ -722,6 +727,9 @@ priv fn tokenize_in(input: str, style: NumberStyle) -> Option<Vec<CalcTok>> {
                 0xE2 => {
                     if calc_is_sqrt_sym(input, i, n) {
                         tokens.push(CalcTok.Func { kind: CalcFn.Sqrt })
+                        i = i + 3
+                    } else if calc_is_minus_sym(input, i, n) {
+                        tokens.push(CalcTok.Minus)
                         i = i + 3
                     } else {
                         ok = false

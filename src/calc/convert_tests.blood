@@ -556,7 +556,7 @@ test "currency symbols work as prefix, suffix, and target without breaking casht
     let btc = "${dollar}BTC"
     assert conv_rejects(aapl) && stock_parse_query(aapl) == Option<str>.Some("AAPL")
     assert conv_rejects(btc) && rates_cashtag(btc) is .Some
-    for bad in ["$50 + $20", "$50 - $20", "50€ + 20€", "50%", "50", "$", "€", "₹", "₩", "€50€", "50 km to $"] {
+    for bad in ["50%", "50", "$", "€", "₹", "₩", "€50€", "50 km to $"] {
         assert conv_rejects(bad)
     }
     assert conv_rejects("50€ in ${dollar}${dollar}")
@@ -744,7 +744,7 @@ test "currency and crypto conversions accept calculator magnitude suffixes and u
     assert fx_title("10btc to usd", t, "USD") == "$1,000,000.00"
     assert fx_title("10 thb to usd", t, "USD") != "none"
     assert fx_title("35 try to usd", t, "USD") == "$1.00"
-    for bad in ["10 k usd", "10kusd", "10_ usd", "10k + $20", "$10k + $20", "$10k€", "10k km to m", "10 kwh to usd", "10 kr"] {
+    for bad in ["10 k usd", "10kusd", "10_ usd", "10k + $20", "$10k€", "10k km to m", "10 kwh to usd", "10 kr"] {
         assert fx_title(bad, t, "USD") == "none"
     }
 }

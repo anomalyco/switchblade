@@ -417,7 +417,11 @@ test "time difference: issue 2352 examples, phrasings, fractional offsets, and '
     assert ts.copy_text == "Tokyo is 1h ahead of Singapore"
     assert ts.subtitle == "Tokyo 9:00 PM (UTC+9)  ·  Singapore 8:00 PM (UTC+8)"
     assert ts.category == "Time Zone"
-    assert ts.card is .None
+    if ts.card is .Some(c) {
+        assert c.left == "9:00 PM" && c.left_caption == "Tokyo · UTC+9"
+        assert c.right == "-1h" && c.right_badge == "1h behind"
+        assert c.right_caption == "Singapore · 8:00 PM · UTC+8"
+    } else { assert false }
 
     let st = dtr_at("time difference between Singapore and Tokyo", DTR_JAN_2026, 0)
     assert st.title == "Singapore is 1h behind Tokyo"
@@ -479,7 +483,7 @@ test "time difference: issue 2352 examples, phrasings, fractional offsets, and '
         "time difference between mars and tokyo",
         "time difference between 2026-01-01 and 2026-02-01",
         "time difference from tokyo",
-        "time difference tokyo",
+        "time difference mars",
     ]
     for q in bad {
         assert dtr_rejects(q)
@@ -607,7 +611,7 @@ test "local time world clock: issue 2356 exact equivalence to 'time in <place>' 
 
 test "normal search non-matches stay quiet" {
     let quiet = [
-        "", "   ", "\t\n", "?", "??", "week", "local", "local time", "time",
+        "", "   ", "\t\n", "?", "??", "week", "local", "local time",
         "time difference", "to", "from", "and", "between", "9:10", "w", "w2",
         "w4", "w9", "wk", "iso", "safari", "terminal", "–", "->", "to to",
     ]

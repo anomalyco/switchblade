@@ -422,9 +422,8 @@ priv fn conv_counterpart(u: ConvUnit, value: f64, rates: RateTable, default_curr
 
 
 priv fn conv_parse_query(raw: str, lower: str, rates: RateTable, default_currency: str, style: NumberStyle) -> Option<ConvQuery> {
-    if conv_parse_prefix_money(lower, 0, style) is .Some((code, num)) {
-        let from_unit = conv_match_with(code, rates) ?? return Option<ConvQuery>.None
-        return conv_tail_query(raw, lower, num, from_unit, skip_spaces(lower, num.end), rates, default_currency, false)
+    if conv_parse_leading_money(raw, lower, 0, rates, style) is .Some((from_unit, num, need_explicit)) {
+        return conv_tail_query(raw, lower, num, from_unit, skip_spaces(lower, num.end), rates, default_currency, need_explicit)
     }
     if conv_parse_shorthand_money(raw, lower, 0, rates, style) is .Some((num, from_unit, after, need_explicit)) {
         return conv_tail_query(raw, lower, num, from_unit, after, rates, default_currency, need_explicit)
@@ -511,6 +510,8 @@ priv fn conv_money_symbol(code: str) -> str {
         "EUR" => "€"
         "GBP" => "£"
         "JPY" => "¥"
+        "INR" => "₹"
+        "KRW" => "₩"
         "IDR" => "Rp"
         "BRL" => "R$"
         "NGN" => "₦"
@@ -633,7 +634,7 @@ priv fn eval_convert_with(query: str, rates: RateTable, default_currency: str) -
 priv fn eval_convert_in(query: str, rates: RateTable, default_currency: str, fmt: LocaleFormat) -> Option<ConvertAnswer> {
     let lead = skip_spaces(query, 0)
     if lead >= query.len() { return .None }
-    if !conv_number_start(query, lead) && !conv_agg_start(query, lead) {
+    if !conv_number_start(query, lead) && !conv_agg_start(query, lead) && !conv_money_start(query, lead, rates) {
         return conv_eval_special_word(query, lead, rates, fmt.numbers)
     }
     let text: str = std.text.trim(query)
@@ -747,7 +748,7 @@ priv fn eval_convert_crypto_status(query: str, rates: RateTable, loading: bool, 
 
 priv fn eval_convert_crypto_status_in(query: str, rates: RateTable, loading: bool, default_currency: str, fmt: LocaleFormat) -> Option<(ConvertAnswer, str)> {
     let lead = skip_spaces(query, 0)
-    if lead >= query.len() || !conv_number_start(query, lead) { return .None }
+    if lead >= query.len() || (!conv_number_start(query, lead) && !conv_code_prefix_start(query, lead, rates)) { return .None }
     let text: str = std.text.trim(query)
     let lower: str = std.text.lower(text)
     let probe = RateTable { fiat_usd_per: rates.fiat_usd_per, extra_fiat: rates.extra_fiat.clone(), crypto_usd_per: [1.0; 14] }

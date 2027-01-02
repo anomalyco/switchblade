@@ -222,9 +222,6 @@ test "days until dec 25 counts whole local days" {
 }
 
 test "plain words, bare months, short numbers and near misses are not date answers" {
-    assert dtt_rejects("time")
-    assert dtt_rejects("now")
-    assert dtt_rejects("today")
     assert dtt_rejects("safari")
     assert dtt_rejects("ghostty")
     assert dtt_rejects("slack")

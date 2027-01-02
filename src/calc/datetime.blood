@@ -318,8 +318,19 @@ priv fn dt_parse_timestamp_raw(q: str) -> Option<(i64, bool)> {
     .Some((num.value, num.value >= 100000000000))
 }
 
+@budget(max_heap_allocs: 0)
+priv fn dt_is_epoch_now_query(q: str) -> bool {
+    match q {
+        "epoch" | "unix" | "timestamp"
+        | "now in unix" | "now to unix" | "now as unix"
+        | "now in epoch" | "now to epoch" | "now as epoch"
+        | "now in timestamp" | "now to timestamp" | "now as timestamp" => true
+        _ => false
+    }
+}
+
 priv fn dt_eval_timestamp(q: str, now_s: i64, local_offset_s: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
-    if q == "epoch" || q == "unix" || q == "timestamp" {
+    if dt_is_epoch_now_query(q) {
         return .Some(DateTimeAnswer { title: "$now_s", subtitle: "${dt_utc_text(now_s)}  ·  Unix timestamp", copy_text: "$now_s", category: "Timestamp", card: .Some(dt_epoch_now_card(now_s, fmt)) })
     }
     let (raw, millis) = dt_parse_timestamp_raw(q) ?? return .None
@@ -406,7 +417,7 @@ priv fn dt_eval_shift(q: str, now_s: i64, local_offset_s: i64, target_offset_s: 
     let result: i64 = match shift.unit {
         DtUnit.Minute => now_s + n * 60 + target_offset_s,
         DtUnit.Hour => now_s + n * 3600 + target_offset_s,
-        DtUnit.Day => base + n * DT_DAY_S,
+        DtUnit.Day => if shift.from_today { base + n * DT_DAY_S } else { now_s + n * DT_DAY_S + target_offset_s },
         DtUnit.BusinessDay => dt_add_business_days(base_day, n) * DT_DAY_S + tod,
         DtUnit.Week => base + n * 7 * DT_DAY_S,
         DtUnit.Month => dt_add_months(base_day, n) * DT_DAY_S + tod,
@@ -559,7 +570,7 @@ priv fn dt_may_start(query: str) -> bool {
         'a' => if dt_starts_ci(query, i, "apr") || dt_starts_ci(query, i, "aug") { return true },
         'b' => if dt_starts_ci(query, i, "bus") || dt_starts_ci(query, i, "beg") { return true },
         'c' => if dt_starts_ci(query, i, "cu") || dt_starts_ci(query, i, "chri") { return true },
-        'f' => if dt_starts_ci(query, i, "feb") || dt_starts_ci(query, i, "fro") { return true },
+        'f' => if dt_starts_ci(query, i, "feb") || dt_starts_ci(query, i, "fri") || dt_starts_ci(query, i, "fro") { return true },
         'h' => if dt_starts_ci(query, i, "hal") || dt_starts_ci(query, i, "hou") || dt_starts_ci(query, i, "how") { return true },
         'i' => if dt_starts_ci(query, i, "in ") || dt_starts_ci(query, i, "is ") || dt_starts_ci(query, i, "iso") { return true },
         'j' => if dt_starts_ci(query, i, "jan") || dt_starts_ci(query, i, "jun") || dt_starts_ci(query, i, "jul") { return true },
@@ -567,10 +578,10 @@ priv fn dt_may_start(query: str) -> bool {
         'm' => if dt_starts_ci(query, i, "mar") || dt_starts_ci(query, i, "may") || dt_starts_ci(query, i, "mon") || dt_starts_ci(query, i, "mo ") { return true },
         'o' => if dt_starts_ci(query, i, "oct") { return true },
         'p' => if dt_starts_ci(query, i, "pre") { return true },
-        's' => if dt_starts_ci(query, i, "sep") || dt_starts_ci(query, i, "sta") { return true },
-        't' => if dt_starts_ci(query, i, "ti") || dt_starts_ci(query, i, "to") || dt_starts_ci(query, i, "ts") || dt_starts_ci(query, i, "th") || dt_starts_ci(query, i, "tm") { return true },
+        's' => if dt_starts_ci(query, i, "sat") || dt_starts_ci(query, i, "sep") || dt_starts_ci(query, i, "sta") || dt_starts_ci(query, i, "sun") { return true },
+        't' => if dt_starts_ci(query, i, "ti") || dt_starts_ci(query, i, "to") || dt_starts_ci(query, i, "ts") || dt_starts_ci(query, i, "th") || dt_starts_ci(query, i, "tm") || dt_starts_ci(query, i, "tu") { return true },
         'v' => if dt_starts_ci(query, i, "val") { return true },
-        'w' => if dt_starts_ci(query, i, "wh") || dt_starts_ci(query, i, "wee") || dt_starts_ci(query, i, "wk") || (i + 1 < query.len() && dt_digit(query.byte(i + 1))) { return true },
+        'w' => if dt_starts_ci(query, i, "wh") || dt_starts_ci(query, i, "wed") || dt_starts_ci(query, i, "wee") || dt_starts_ci(query, i, "wk") || (i + 1 < query.len() && dt_digit(query.byte(i + 1))) { return true },
         'x' => if dt_starts_ci(query, i, "xma") { return true },
         'y' => if dt_starts_ci(query, i, "yes") || dt_starts_ci(query, i, "yea") || dt_starts_ci(query, i, "yr") { return true },
         _ => (),
@@ -600,6 +611,7 @@ priv fn dt_target_epoch_s(query: str, now_s: i64, local_offset_s: i64) -> Option
         }
         return .None
     }
+    if dt_time_in_duration_epoch_s(q, now_s) is .Some(t) { return .Some(t) }
     if dt_parse_timestamp_raw(q) is .Some((raw, millis)) {
         return .Some(if millis { dt_floor_div(raw, 1000) } else { raw })
     }
@@ -617,6 +629,7 @@ priv fn dt_local_offset_at(epoch_s: i64, fallback_s: i64) -> i64 needs { std.sys
 /// Resolve the local UTC offset for `query`'s target instant when the active `Clock` matches
 /// `fallback_s` at `now_s` (so callers/tests supplying a synthetic `tz_offset_s` stay honored).
 priv fn dt_query_target_offset_s(query: str, now_s: i64, fallback_s: i64) -> Option<i64> needs { std.sys.Clock } {
+    if dt_mixed_duration_offset_s(query, now_s, fallback_s) is .Some(eff) { return .Some(eff) }
     let target_s = dt_target_epoch_s(query, now_s, fallback_s) ?? return .None
     if dt_local_offset_at(now_s, fallback_s) != fallback_s { return .None }
     .Some(dt_local_offset_at(target_s, fallback_s))
@@ -643,13 +656,17 @@ priv fn eval_datetime_in(query: str, now_s: i64, local_offset_s: i64, target_off
         if dt_eval_timestamp(q, now_s, target_off, fmt) is .Some(a) { return .Some(a) }
         if dt_eval_convert_zone(q, now_s, local_offset_s, target_off, fmt) is .Some(a) { return .Some(a) }
         if dt_eval_clock_span(q, fmt) is .Some(a) { return .Some(a) }
+        if dt_eval_clock_math(q, fmt) is .Some(a) { return .Some(a) }
         if dt_eval_iso_week_range(q, fmt) is .Some(a) { return .Some(a) }
         return dt_eval_natural(q, now_s, local_offset_s, fmt)
     }
+    if dt_eval_bare_keyword(q, now_s, local_offset_s, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_world_clock(q, now_s, local_offset_s, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_local_world_clock(q, now_s, local_offset_s, fmt) is .Some(a) { return .Some(a) }
-    if dt_eval_time_diff(q, now_s, fmt) is .Some(a) { return .Some(a) }
+    if dt_eval_time_in_duration(q, now_s, local_offset_s, target_off, fmt) is .Some(a) { return .Some(a) }
+    if dt_eval_time_diff(q, now_s, local_offset_s, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_shift(q, now_s, local_offset_s, target_off, fmt) is .Some(a) { return .Some(a) }
+    if dt_eval_now_compound_shift(q, now_s, local_offset_s, target_off, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_timestamp(q, now_s, target_off, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_clock_span(q, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_iso_week_range(q, fmt) is .Some(a) { return .Some(a) }

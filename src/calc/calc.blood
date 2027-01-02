@@ -380,19 +380,53 @@ priv fn calc_strip_pct_suffix(sq: str, end: u64) -> Option<u64> {
     .None
 }
 
-/// Match a full squashed reverse-percentage query `<part> is <rate><pct> of what[?]`,
-/// returning `(part_end, rate_end)` where `rate` begins at `part_end + 4`.
-priv fn calc_find_rev_pct(sq: str) -> Option<(u64, u64)> {
-    let end = if sq.len() > 0 && sq.byte(sq.len() - 1) == '?' {
+@derive(Copy)
+priv enum CalcRevPct { Of, Off, On }
+
+priv fn calc_reverse_whole(part: f64, rate: f64, mode: CalcRevPct) -> Option<f64> {
+    let denom = match mode {
+        CalcRevPct.Of => rate,
+        CalcRevPct.Off => 100.0 - rate,
+        CalcRevPct.On => 100.0 + rate,
+    }
+    if !is_finite_f64(denom) || denom == 0.0 { return .None }
+    let whole = (part / denom) * 100.0
+    if !is_finite_f64(whole) { return .None }
+    .Some(calc_clean_zero(whole))
+}
+
+/// Return `sq.len()` with a single optional trailing `?` (and any ASCII spaces before it) removed.
+@budget(max_heap_allocs: 0)
+priv fn calc_strip_trailing_q(sq: str) -> u64 {
+    if sq.len() > 0 && sq.byte(sq.len() - 1) == '?' {
         std.text.rskip_bytes(sq, sq.len() - 1, std.text.is_ascii_space)
     } else {
         sq.len()
     }
-    if end < 8 || !sq[0..end].ends_with(" of what") { return .None }
-    let rate_end = calc_strip_pct_suffix(sq, end - 8) ?? return .None
+}
+
+/// Match a full squashed reverse-percentage query `<part> is <rate><pct> (of|off|on) what[?]`,
+/// returning `(part_end, rate_end, mode)` where `rate` begins at `part_end + 4`.
+priv fn calc_find_rev_pct(sq: str) -> Option<(u64, u64, CalcRevPct)> {
+    let end = calc_strip_trailing_q(sq)
+    let head = sq[0..end]
+    let (sfx_len, mode): (u64, CalcRevPct) = if end >= 8 && head.ends_with(" of what") { (8, CalcRevPct.Of) }
+        else if end >= 9 && head.ends_with(" off what") { (9, CalcRevPct.Off) }
+        else if end >= 8 && head.ends_with(" on what") { (8, CalcRevPct.On) }
+        else { return .None }
+    let rate_end = calc_strip_pct_suffix(sq, end - sfx_len) ?? return .None
     let is_pos = std.text.find_sub_in(sq, 0, rate_end, " is ") ?? return .None
     if is_pos == 0 || is_pos + 4 >= rate_end { return .None }
-    .Some((is_pos, rate_end))
+    .Some((is_pos, rate_end, mode))
+}
+
+priv fn calc_pct_change_answer(trimmed: str, a: CalcVal, b: CalcVal) -> Option<CalcAnswer> {
+    if a.from_angle || b.from_angle || a.value == 0.0 { return .None }
+    let pct = ((b.value - a.value) / a.value.abs()) * 100.0
+    if !is_finite_f64(pct) { return .None }
+    let clean = calc_clean_zero(pct)
+    let sign = if clean > 0.0 { "+" } else { "" }
+    .Some(CalcAnswer { expr: trimmed.clone(), formatted: "$sign${format_calc_number(clean)}%", raw_value: clean })
 }
 
 priv fn calc_chg_pct_pfx_len(sq: str) -> u64 {
@@ -436,13 +470,11 @@ priv fn calc_eval_special(trimmed: str, style: NumberStyle) -> Option<CalcAnswer
         if !is_finite_f64(pct) { return .None }
         return .Some(CalcAnswer { expr: trimmed.clone(), formatted: "${format_calc_number(pct)}%", raw_value: pct })
     }
-    if calc_find_rev_pct(sq) is .Some((part_end, rate_end)) {
+    if calc_find_rev_pct(sq) is .Some((part_end, rate_end, mode)) {
         let part = calc_eval_sub(sq[0..part_end], true, style) ?? return .None
         let rate = calc_eval_sub(sq[(part_end + 4)..rate_end], true, style) ?? return .None
-        if part.from_angle || rate.from_angle || rate.from_pct || rate.value == 0.0 { return .None }
-        let whole = (part.value / rate.value) * 100.0
-        if !is_finite_f64(whole) { return .None }
-        let out = if whole == 0.0 { 0.0 } else { whole }
+        if part.from_angle || rate.from_angle || rate.from_pct { return .None }
+        let out = calc_reverse_whole(part.value, rate.value, mode) ?? return .None
         return .Some(CalcAnswer { expr: trimmed.clone(), formatted: format_calc_number(out), raw_value: out })
     }
     let chg_len = calc_chg_pct_pfx_len(sq)
@@ -451,11 +483,7 @@ priv fn calc_eval_special(trimmed: str, style: NumberStyle) -> Option<CalcAnswer
         if std.text.find_sub_in(rest, 0, rest.len(), " to ") is .Some(pos) {
             let a = calc_eval_sub(rest[0..pos], true, style) ?? return .None
             let b = calc_eval_sub(rest[(pos + 4)..rest.len()], true, style) ?? return .None
-            if a.from_angle || b.from_angle || a.value == 0.0 { return .None }
-            let pct = ((b.value - a.value) / a.value.abs()) * 100.0
-            if !is_finite_f64(pct) { return .None }
-            let sign = if pct > 0.0 { "+" } else { "" }
-            return .Some(CalcAnswer { expr: trimmed.clone(), formatted: "$sign${format_calc_number(pct)}%", raw_value: pct })
+            return calc_pct_change_answer(trimmed, a, b)
         }
     }
     let is_inc = std.text.starts_with(sq, "increase ")
@@ -561,16 +589,65 @@ priv fn calc_eval_bare_k(query: str, style: NumberStyle) -> Option<CalcAnswer> {
     .Some(CalcAnswer { expr: query[start..end].clone(), formatted: format_calc_number(raw), raw_value: raw })
 }
 
-/// Evaluate an inline calculator query reading numbers in `fmt.numbers`; returns None for bare
-/// numbers or invalid input.
+/// Evaluate a standalone 3-digit underscore-grouped (`1_000`, `-1_000`) or expandable
+/// scientific-notation (`2e5`, `1.5e-3`) decimal literal. Plain numbers, comma-grouped literals,
+/// radix literals, magnitude suffixes, underflowing non-zero exponents, and values that remain in
+/// scientific notation (`1e-12`, `1e308`) return `None` so ordinary searches stay quiet.
+priv fn calc_eval_standalone_literal(s: str, from: u64, style: NumberStyle) -> Option<CalcAnswer> {
+    let lo = std.text.skip_bytes(s, from, std.text.is_ascii_space)
+    if lo >= s.len() { return .None }
+    let b0 = s.byte(lo)
+    let is_uminus = calc_is_minus_sym(s, lo, s.len())
+    if !std.text.is_ascii_digit(b0) && b0 != '.' && b0 != '+' && b0 != '-' && !is_uminus { return .None }
+    let hi = std.text.rskip_bytes(s, s.len(), std.text.is_ascii_space)
+    let trimmed = s[lo..hi]
+    let n = trimmed.len()
+    let (neg, start): (bool, u64) = if is_uminus { (true, 3) }
+        else if b0 == '-' { (true, 1) }
+        else if b0 == '+' { (false, 1) }
+        else { (false, 0) }
+    if start >= n { return .None }
+    let span = calc_scan_decimal_in(trimmed, start, true, true, style) ?? return .None
+    let exp_end = calc_scan_exp(trimmed, span.end)
+    if exp_end != n { return .None }
+    let has_exp = exp_end > span.end
+    if !has_exp && !span.has_under { return .None }
+    if span.has_under {
+        // Require 3-digit underscore grouping so date-like tokens (`2026_01_02`) stay quiet.
+        let ok_dot = if calc_scan_grouped(trimmed, start, false, '_', '.', false, false) is .Some(g) { g.end == span.end } else { false }
+        let ok_comma = if calc_scan_grouped(trimmed, start, false, '_', ',', true, true) is .Some(g) { g.end == span.end } else { false }
+        if !ok_dot && !ok_comma { return .None }
+    }
+    let v = calc_parse_span(trimmed, start, span, exp_end, 0) ?? return .None
+    let raw = calc_clean_zero(if neg { -v } else { v })
+    if has_exp && raw == 0.0 {
+        for k: u64 in start..span.end {
+            let c = trimmed.byte(k)
+            if c >= '1' && c <= '9' { return .None }
+        }
+    }
+    let formatted = format_calc_number(raw)
+    if has_exp && !span.has_under && !calc_is_plain_decimal(formatted) { return .None }
+    .Some(CalcAnswer { expr: trimmed.clone(), formatted, raw_value: raw })
+}
+
+/// Evaluate an inline calculator query reading numbers in `fmt.numbers`; accepts a single optional
+/// leading `=` prefix and returns None for bare plain numbers or invalid input.
 priv fn eval_calc_in(query: str, fmt: LocaleFormat) -> Option<CalcAnswer> {
-    if calc_eval_bare_k(query, fmt.numbers) is .Some(ans) { return .Some(ans) }
-    if !has_calc_op(query) && !calc_has_bit_op(query) { return .None }
-    let trimmed: str = std.text.trim(query)
+    let start = std.text.skip_bytes(query, 0, std.text.is_ascii_space)
+    if start >= query.len() { return .None }
+    let body_start: u64 = if query.byte(start) == '=' { start + 1 } else { start }
+    let body = query[body_start..query.len()]
+    if calc_eval_bare_k(body, fmt.numbers) is .Some(ans) { return .Some(ans) }
+    if !has_calc_op(body) && !calc_has_bit_op(body) {
+        return calc_eval_standalone_literal(query, body_start, fmt.numbers)
+    }
+    let trimmed: str = std.text.trim(body)
     if calc_looks_like_date(trimmed) { return .None }
     if calc_eval_special(trimmed, fmt.numbers) is .Some(ans) {
         return .Some(CalcAnswer { expr: ans.expr, formatted: ans.formatted, raw_value: calc_clean_zero(ans.raw_value) })
     }
+    if calc_eval_standalone_literal(trimmed, 0, fmt.numbers) is .Some(ans) { return .Some(ans) }
     if parse_f64(trimmed) is .Some(_) { return .None }
     if conv_owns_implicit_qty_pct(trimmed, fmt.numbers) { return .None }
     let cv = calc_eval_sub(trimmed, false, fmt.numbers) ?? return .None

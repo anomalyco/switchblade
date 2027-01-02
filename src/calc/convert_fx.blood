@@ -169,6 +169,122 @@ priv fn conv_parse_prefix_money(lower: str, at: u64, style: NumberStyle) -> Opti
     .Some((code, ConvNumber { value, end: num.end }))
 }
 
+/// True when `s[at..]` starts with an unsigned decimal literal (digit, or `.` followed by digit).
+@budget(max_heap_allocs: 0)
+priv fn conv_starts_unsigned_digit(s: str, at: u64) -> bool {
+    if at >= s.len() { return false }
+    let b = s.byte(at)
+    std.text.is_ascii_digit(b) || (b == '.' && at + 1 < s.len() && std.text.is_ascii_digit(s.byte(at + 1)))
+}
+
+/// Match a 3-letter ASCII ISO fiat code at `s[at..at + 3]` (case-insensitive), returning
+/// `(unit, is_core)` without allocating. Does not match non-ISO aliases like `yen` or `rmb`.
+@budget(max_heap_allocs: 0)
+priv fn conv_match_fiat_code_ci(s: str, at: u64, rates: RateTable) -> Option<(ConvUnit, bool)> {
+    if at + 3 > s.len() { return .None }
+    if !std.text.is_ascii_alpha(s.byte(at))
+        || !std.text.is_ascii_alpha(s.byte(at + 1))
+        || !std.text.is_ascii_alpha(s.byte(at + 2)) {
+        return .None
+    }
+    let slice = s[at..at + 3]
+    for i: u64 in 0..RATES_FIAT_CODES.len() {
+        if std.text.eq_ignore_ascii_case(slice, RATES_FIAT_CODES[i]) {
+            return .Some((conv_scale(ConvKind.Money, rates.fiat_usd_per[i], rates_fiat_code(i)), true))
+        }
+    }
+    if conv_match_extra_fiat(slice, rates) is .Some(u) {
+        return .Some((u, false))
+    }
+    .None
+}
+
+/// Fast zero-allocation check for a code-prefixed currency amount at `lead` (`USD1K`, `EUR500`,
+/// `USD1,728`, `CHF 100`). Tight code+digit works for any loaded fiat code; spaced code+digit is
+/// restricted to uppercase core ISO codes so everyday words like `top 10` or `try 2` stay out.
+@budget(max_heap_allocs: 0)
+priv fn conv_code_prefix_start(query: str, lead: u64, rates: RateTable) -> bool {
+    if lead + 3 >= query.len() { return false }
+    let tight = conv_starts_unsigned_digit(query, lead + 3)
+    let spaced = !tight
+        && std.text.is_ascii_space(query.byte(lead + 3))
+        && conv_fx_is_upper_code(query[lead..lead + 3])
+    if !tight && !spaced { return false }
+    if spaced {
+        let na = lead + 4
+        while na < query.len() && std.text.is_ascii_space(query.byte(na)) { na = na + 1 }
+        if !conv_starts_unsigned_digit(query, na) { return false }
+    }
+    match conv_match_fiat_code_ci(query, lead, rates) {
+        .Some((_, is_core)) => tight || is_core
+        .None => false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn conv_starts_word_ci(s: str, at: u64, kw: str) -> bool {
+    let end = at + kw.len()
+    if end >= s.len() || !std.text.is_ascii_space(s.byte(end)) { return false }
+    for i: u64 in 0..kw.len() {
+        if std.text.ascii_lower(s.byte(at + i)) != kw.byte(i) { return false }
+    }
+    true
+}
+
+/// Fast zero-allocation entry guard for `eval_convert_in` covering ISO code-prefixed amounts
+/// (`USD1K`, `CHF 100`) and currency percentage phrases (`% change from $80 to $100`,
+/// `percent change from ...`, `increase $100 by 20%`, `decrease $100 by 15%`).
+@budget(max_heap_allocs: 0)
+priv fn conv_money_start(query: str, lead: u64, rates: RateTable) -> bool {
+    if conv_code_prefix_start(query, lead, rates) { return true }
+    let b = std.text.ascii_lower(query.byte(lead))
+    if b == '%' { return lead + 1 < query.len() && std.text.is_ascii_space(query.byte(lead + 1)) }
+    if b == 'p' { return conv_starts_word_ci(query, lead, "percent") || conv_starts_word_ci(query, lead, "percentage") }
+    if b == 'i' { return conv_starts_word_ci(query, lead, "increase") }
+    if b == 'd' { return conv_starts_word_ci(query, lead, "decrease") }
+    false
+}
+
+/// Parse a 3-letter ISO code-prefixed currency amount at `at` (`USD1K`, `USD1,728`, `EUR500`,
+/// `-USD50`, `CHF 100`). Lowercase extra fiat codes require an explicit currency target so words
+/// like `top10` or `all2` do not trigger bare conversions.
+priv fn conv_parse_code_prefix_money(raw: str, lower: str, at: u64, rates: RateTable, style: NumberStyle) -> Option<(ConvUnit, ConvNumber, bool)> {
+    let i = at
+    let negative = false
+    if i < lower.len() && (lower.byte(i) == '-' || lower.byte(i) == '+') {
+        negative = lower.byte(i) == '-'
+        i = i + 1
+    }
+    if i > 0 && std.text.is_ascii_alnum(lower.byte(i - 1)) { return .None }
+    if i + 3 >= lower.len() { return .None }
+    let (unit, is_core) = conv_match_fiat_code_ci(lower, i, rates) ?? return .None
+    let raw_upper = raw.len() == lower.len() && std.text.is_ascii_upper(raw.byte(i)) && std.text.is_ascii_upper(raw.byte(i + 1)) && std.text.is_ascii_upper(raw.byte(i + 2))
+    let after = i + 3
+    let num_at = if conv_starts_unsigned_digit(lower, after) {
+        after
+    } else if is_core && raw_upper && std.text.is_ascii_space(lower.byte(after)) {
+        let na = skip_spaces(lower, after)
+        if !conv_starts_unsigned_digit(lower, na) { return .None }
+        na
+    } else {
+        return .None
+    }
+    let num = conv_parse_money_number(lower, num_at, false, style) ?? return .None
+    let value = if negative { -num.value } else { num.value }
+    let need_explicit = !is_core && !raw_upper
+    .Some((unit, ConvNumber { value, end: num.end }, need_explicit))
+}
+
+/// Parse either a symbol-prefixed (`$100`, `€50`, `R$20`) or ISO-code-prefixed (`USD1K`, `EUR500`,
+/// `CHF 100`) currency amount at `at`.
+priv fn conv_parse_leading_money(raw: str, lower: str, at: u64, rates: RateTable, style: NumberStyle) -> Option<(ConvUnit, ConvNumber, bool)> {
+    if conv_parse_prefix_money(lower, at, style) is .Some((code, num)) {
+        let unit = conv_match_with(code, rates) ?? return .None
+        return .Some((unit, num, false))
+    }
+    conv_parse_code_prefix_money(raw, lower, at, rates, style)
+}
+
 /// Parse a shorthand amount (`10k`, `2 million`, `10_000`) at `at` only when immediately followed
 /// by an explicit fiat or crypto unit (spaced code/name or suffix symbol like `10k€`, `10kR$`),
 /// leaving physical units like `10k`, `10k to c`, `10kg`, and `2m to ft` untouched.

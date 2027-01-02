@@ -136,5 +136,18 @@ test "converted color preview card shows requested format and keeps HEX in the t
         assert ui_warnings_json(snap_ok.audit_warnings) == "[]"
         assert vt_find_run(vs_ok, "HEX") is .Some && vt_find_run(vs_ok, "#0099FF80") is .Some
         assert vt_find_run(vs_ok, "OKLCH") is .None
+
+        let (st_cmyk, vs_cmyk, snap_cmyk) = vcp_render_query("#12F999 as cmyk", false)
+        assert st_cmyk.rows[0].copy_text == "cmyk(93%, 0%, 39%, 2%)"
+        assert ui_warnings_json(snap_cmyk.audit_warnings) == "[]"
+        assert vt_find_run(vs_cmyk, "cmyk(93%, 0%, 39%, 2%)") is .Some
+        assert vt_find_run(vs_cmyk, "HEX") is .Some && vt_find_run(vs_cmyk, "#12F999") is .Some
+        assert vt_find_run(vs_cmyk, "RGB") is .Some && vt_find_run(vs_cmyk, "HSL") is .Some
+
+        let (st_con, vs_con, snap_con) = vcp_render_query("contrast #fff on #12F999", false)
+        assert st_con.rows[0].color_contrast
+        assert ui_warnings_json(snap_con.audit_warnings) == "[]"
+        assert vt_find_run(vs_con, "Aa") is .Some
+        assert vt_find_run(vs_con, "#FFFFFF") is .Some && vt_find_run(vs_con, "#12F999") is .Some
     }
 }

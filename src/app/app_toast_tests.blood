@@ -1,0 +1,77 @@
+/// Unit tests for paste-back fallback toast copy across platforms (#2449).
+namespace switchblade
+
+test "app_paste_fallback_toast hints switchblade --doctor only on Linux" {
+    assert app_paste_fallback_toast(Platform.Linux, "clip") == "Copied clip · run switchblade --doctor for paste"
+    assert app_paste_fallback_toast(Platform.MacOS, "clip") == "Copied clip"
+    assert app_paste_fallback_toast(Platform.Windows, "clip") == "Copied clip"
+}
+
+test "paste-back fallback toasts guide Linux users, keep macOS/Windows unchanged, and never leak secrets" {
+    let host = HostHandle { raw: 1 }
+    let secret = "s3cr3t-pw-9482"
+    let rich = ClipEntry {
+        id: ClipId { raw: 1 },
+        text: "rich",
+        preview: "rich",
+        lower: "rich",
+        copied_at_s: 10,
+        char_count: 4,
+        line_count: 1,
+        rtf: "{\\rtf1 rich}",
+        html: "<b>rich</b>",
+    }
+    let exp = SnippetExpanded { text: "hello world", cursor_back: 0 }
+
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        for platform in [Platform.Linux, Platform.MacOS, Platform.Windows] {
+            let suffix = if platform.is_linux() { " · run switchblade --doctor for paste" } else { "" }
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = platform
+            st.visible = true
+            ClipboardSimControl.set_reject_writes(false)
+            ClipboardSimControl.set_reject_pastes(true)
+
+            assert app_paste_back_text_hide(mut st, host, "😀", "😀 grinning face", true, true, 100)
+            assert st.visible && st.overlay.toast == "Copied 😀 grinning face$suffix"
+
+            app_paste_back_rich(mut st, host, rich, "clip", 200)
+            assert st.visible && st.overlay.toast == "Copied clip$suffix"
+
+            assert app_paste_back_image(mut st, host, "/tmp/demo.png", true, 300)
+            assert st.visible && st.overlay.toast == "Copied image$suffix"
+
+            assert app_paste_back_file(mut st, host, "/tmp/report.pdf", "report.pdf", true, 400)
+            assert st.visible && st.overlay.toast == "Copied report.pdf$suffix"
+
+            app_paste_back_snippet(mut st, host, exp, "Greet", false, 500)
+            assert st.visible && st.overlay.toast == "Copied Greet$suffix"
+
+            app_paste_back_snippet(mut st, host, exp, "Quote", true, 600)
+            assert st.visible && st.overlay.toast == "Copied Quote (clipboard trimmed to 256 KB)$suffix"
+
+            let before = ClipboardSimControl.writes().len()
+            app_paste_back_secret(mut st, host, secret, "password", 700)
+            let ws = ClipboardSimControl.writes()
+            assert ws.len() == before + 1 && ws[before].secret && ws[before].value == secret
+            assert st.visible && st.overlay.toast == "Copied password$suffix"
+            assert !std.text.contains(st.overlay.toast, secret)
+
+            // Refused clipboard writes keep their existing failure toasts and never leak secrets.
+            ClipboardSimControl.set_reject_writes(true)
+            let before_fail = ClipboardSimControl.writes().len()
+            app_paste_back_secret(mut st, host, secret, "password", 800)
+            assert ClipboardSimControl.writes().len() == before_fail
+            assert std.text.starts_with(st.overlay.toast, "Couldn't copy password safely")
+            assert !std.text.contains(st.overlay.toast, secret)
+
+            assert !app_paste_back_text_hide(mut st, host, "hi", "clip", false, true, 900)
+            assert st.overlay.toast == "Couldn’t copy to clipboard"
+
+            app_paste_back_rich(mut st, host, rich, "clip", 1000)
+            assert st.overlay.toast == "Couldn’t copy to clipboard"
+        }
+        ClipboardSimControl.set_reject_writes(false)
+        ClipboardSimControl.set_reject_pastes(false)
+    } }
+}

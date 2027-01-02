@@ -575,6 +575,7 @@ priv fn conv_eval_implicit_sum(raw: str, lower: str, rates: RateTable, style: Nu
     if conv_eval_agg(raw, lower, rates, style) is .Some(ans) { return .Some(ans) }
     if conv_eval_qty_pct(raw, lower, rates, style) is .Some(ans) { return .Some(ans) }
     if conv_eval_implicit_qty_pct(raw, lower, rates, style) is .Some(ans) { return .Some(ans) }
+    if conv_eval_money(raw, lower, rates, style) is .Some(ans) { return .Some(ans) }
     let raw_lhs = if raw.len() == lower.len() { raw } else { "" }
     let hit = conv_expr_parse_combined(raw_lhs, lower, rates, "", style) ?? return .None
     if !hit.saw_op || hit.all_attached_mag { return .None }

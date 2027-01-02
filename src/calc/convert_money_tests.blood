@@ -1,0 +1,467 @@
+/// Tests for currency arithmetic (#2387), mixed-currency FX expressions, ISO code-prefix shorthand,
+/// `₹`/`₩` output symbols, and currency/time + currency/unit rate conversions.
+namespace switchblade
+
+priv fn cm_ans(q: str) -> ConvertAnswer {
+    eval_convert(q) ?? ConvertAnswer { title: "none", subtitle: "none", copy_text: "none", category: "none" }
+}
+
+priv fn cm_ans_with(q: str, rates: RateTable) -> ConvertAnswer {
+    eval_convert_with(q, rates, DEFAULT_CURRENCY)
+        ?? ConvertAnswer { title: "none", subtitle: "none", copy_text: "none", category: "none" }
+}
+
+priv fn cm_fx_table() -> RateTable {
+    let rs = RatesState {}
+    let wire = "FIAT\t2026-12-11\tEUR=0.8\tGBP=0.5\tPLN=4\tXOF=600\tTOP=2.5\tTON=0.25\n"
+    let _ = rates_apply_wire_record(mut rs, wire, 1_000_000)
+    rs.table
+}
+
+test "same-currency arithmetic preserves currency across symbols and ISO codes (#2387)" {
+    let cases: [(str, str, str); 24] = [
+        // Previously dropped `$` in eval_calc.
+        ("3% of $123", "$3.69", "3.69"),
+        ("$123 * 3%", "$3.69", "3.69"),
+        ("$100 / 4", "$25.00", "25"),
+        ("$100 + $50", "$150.00", "150"),
+        ("$100 - 15%", "$85.00", "85"),
+        ("$50 + $20", "$70.00", "70"),
+        ("$50 - $20", "$30.00", "30"),
+        ("$10k + $20", "$10,020.00", "10020"),
+        ("$8,245,045.98 + $1", "$8,245,046.98", "8245046.98"),
+        ("20% off $1.5m", "$1,200,000.00", "1200000"),
+        ("$50k plus $25k minus $10k", "$65,000.00", "65000"),
+        ("$10,50 + $2,25", "$12.75", "12.75"),
+        // Issue #2387 suffix and prefix euro examples.
+        ("35€ * 5", "€175.00", "175"),
+        ("35€ + 5€", "€40.00", "40"),
+        ("100€ / 4", "€25.00", "25"),
+        ("€100 - 15%", "€85.00", "85"),
+        ("35 EUR * 5", "€175.00", "175"),
+        ("5 * 35€", "€175.00", "175"),
+        // ISO codes, other symbols, whole-unit currencies, and unicode operators.
+        ("100 usd + 20%", "$120.00", "120"),
+        ("100 eur * 3", "€300.00", "300"),
+        ("100 usd / 2", "$50.00", "50"),
+        ("£80 × 2", "£160.00", "160"),
+        ("¥500 * 3", "¥1,500", "1500"),
+        ("CHF 100 * 2", "200.00 CHF", "200"),
+    ]
+    for (q, want_title, want_copy) in cases {
+        let a = cm_ans(q)
+        assert a.title == want_title
+        assert a.copy_text == want_copy
+        assert a.category == "Currency"
+        assert a.note == ""
+        // Plain calculator must stay silent so no duplicate `$`-dropped row appears.
+        assert eval_calc(q) is .None
+    }
+
+    // INR and KRW preserve their symbols; KRW stays whole-unit.
+    assert cm_ans("₹250 * 4").title == "₹1,000.00"
+    assert cm_ans("250₹ + 50₹").title == "₹300.00"
+    assert cm_ans("₩1,000 * 3").title == "₩3,000"
+    assert cm_ans("R$40 + R$10").title == "R$50.00"
+    assert cm_ans("100 chf + 50 chf").title == "150.00 CHF"
+    assert cm_ans("($10 + $20) * 3").title == "$90.00"
+    assert cm_ans("-$50 + $20").title == "-$30.00"
+    assert cm_ans("100€ ÷ 4").title == "€25.00"
+    assert cm_ans("100€ − 25€").title == "€75.00"
+    assert cm_ans("$100 divided by 4").title == "$25.00"
+    assert cm_ans("10 percent of €200").title == "€20.00"
+    assert cm_ans("15% on $80").title == "$92.00"
+    assert cm_ans("100 usd/4").title == "$25.00"
+    assert cm_ans("$0.01 / 10").title == "$0.001"
+    assert cm_ans("$50 - $50").title == "$0.00"
+    assert cm_ans("-$0 * 5").title == "$0.00"
+
+    // Extra fiat same-currency arithmetic (XOF is whole-unit).
+    let t = cm_fx_table()
+    let xof = cm_ans_with("100 XOF + 50 XOF", t)
+    assert xof.title == "150 XOF" && xof.copy_text == "150" && xof.note == ""
+
+    // Dimensionless money / money ratio.
+    let ratio = cm_ans("$100 / $20")
+    assert ratio.title == "5" && ratio.copy_text == "5" && ratio.category == "Currency" && ratio.note == ""
+    assert eval_calc("$100 / $20") is .None
+
+    // Locale-aware formatting.
+    let de = LocaleFormat { numbers: NumberStyle.DotComma }
+    let de_ans = eval_convert_in("35,50€ * 2", RateTable.offline(), "EUR", de) ?? { assert false; return }
+    assert de_ans.title == "€71,00" && de_ans.copy_text == "71"
+}
+
+test "mixed-currency arithmetic, percent with target currency, and missing FX rates" {
+    let t = cm_fx_table()
+    // EUR=0.8 (1 EUR = 1.25 USD), GBP=0.5 (1 GBP = 2.00 USD).
+    let a = cm_ans_with("$50 + €20 in usd", t)
+    assert a.title == "$75.00" && a.copy_text == "75" && a.subtitle == "$50 + €20"
+    assert a.category == "Currency" && a.note == "Rate · 2026-12-11"
+
+    let b = cm_ans_with("€50 - $10 to eur", t)
+    assert b.title == "€42.00" && b.copy_text == "42" && b.note == "Rate · 2026-12-11"
+
+    // Targetless mixed currency converts into the first currency.
+    let c = cm_ans_with("$50 + €20", t)
+    assert c.title == "$75.00" && c.note == "Rate · 2026-12-11"
+    let d = cm_ans_with("€50 + $10", t)
+    assert d.title == "€58.00" && d.note == "Rate · 2026-12-11"
+
+    // Three-currency expression.
+    let gbp = cm_ans_with("100 USD + 50 EUR to GBP", t)
+    assert gbp.title == "£81.25" && gbp.copy_text == "81.25" && gbp.note == "Rate · 2026-12-11"
+    assert cm_ans_with("$100 + 50 EUR to GBP", t).title == "£81.25"
+
+    // Percent and scalar math with explicit target currency.
+    let pct_gbp = cm_ans_with("3% of $123 in £", t)
+    assert pct_gbp.title == cm_ans_with("$3.69 in £", t).title && pct_gbp.subtitle == "3% of $123" && pct_gbp.note == "Rate · 2026-12-11"
+    assert cm_ans_with("4% of $125 in £", t).title == "£2.50"
+    assert cm_ans_with("35€ * 5 in usd", t).title == "$218.75"
+    assert cm_ans_with("100 usd + 20% in eur", t).title == "€96.00"
+
+    // Offline table uses "Reference rate" note.
+    let off = cm_ans("$50 + €20 in usd")
+    assert off.title == "$71.60" && off.copy_text == "71.6" && off.note == "Reference rate"
+    let off_pct = cm_ans("3% of $123 in £")
+    assert off_pct.title == "£2.91" && off_pct.note == "Reference rate"
+
+    // Oldest quote day wins when one leg is still on the static fallback (day 0).
+    let mixed_day = cm_fx_table()
+    let stale = cm_ans_with("$50 + 100 CAD in eur", mixed_day)
+    assert stale.category == "Currency" && stale.note == "Reference rate"
+
+    // Missing/unloaded FX rates return None cleanly (never invent a rate).
+    assert eval_convert("$50 + 20 PLN in usd") is .None
+    assert eval_convert("$50 + €20 in pln") is .None
+    assert eval_convert("3% of $123 in aed") is .None
+    let zero_eur = RateTable.offline()
+    zero_eur.fiat_usd_per[1] = 0.0
+    assert eval_convert_with("$50 + €20 in usd", zero_eur, "USD") is .None
+    assert eval_convert_with("35€ * 5", zero_eur, "USD") is .None
+}
+
+test "ISO code-prefix shorthand, INR/KRW output symbols, and zl alias" {
+    let off = RateTable.offline()
+    assert cm_ans("USD1K").title == cm_ans("$1000").title
+    assert cm_ans("USD1,728").title == "€1,600.00"
+    assert cm_ans("USD1K to eur").title == cm_ans("1000 usd to eur").title
+    assert cm_ans("EUR500 to usd").title == "$540.00"
+    assert cm_ans("usd1.5m to eur").title == cm_ans("1500000 usd to eur").title
+    assert cm_ans("USD2b to eur").title == cm_ans("2000000000 usd to eur").title
+    assert cm_ans("-USD50 to eur").title == cm_ans("-$50 to eur").title
+    assert cm_ans("USD1K * 2").title == "$2,000.00"
+    assert cm_ans("CHF100 + CHF50").title == "150.00 CHF"
+    assert eval_convert_crypto_status("USD1K to btc", off, true, "USD") is .Some
+
+    // Extra fiat: uppercase works bare; lowercase requires an explicit currency target.
+    let t = cm_fx_table()
+    assert cm_ans_with("PLN400", t).title == "$100.00"
+    assert cm_ans_with("pln400 to usd", t).title == "$100.00"
+    assert eval_convert_with("top10", t, "USD") is .None
+    assert cm_ans_with("TOP10", t).title == "$4.00"
+    assert cm_ans_with("top10 to usd", t).title == "$4.00"
+    assert eval_convert_with("top 10", t, "USD") is .None
+    assert eval_convert_with("USD10kg", t, "USD") is .None
+    assert eval_convert_with("sha256", t, "USD") is .None
+    assert eval_convert_with("XUSD100", t, "USD") is .None
+
+    // INR and KRW output symbols.
+    assert cm_ans("1 usd to inr").title.starts_with("₹")
+    assert cm_ans("1 usd to krw").title == "₩1,389"
+
+    // `zl` / `zł` resolve to PLN when loaded; bare `won` stays ambiguous per #2425.
+    assert cm_ans_with("100 zl to usd", t).title == "$25.00"
+    assert cm_ans_with("100 zł to usd", t).title == "$25.00"
+    assert eval_convert("100 zl to usd") is .None
+    assert eval_convert("1000 won to usd") is .None
+    assert cm_ans("1000 South Korean won to usd").title == "$0.72"
+    assert rates_query_wants_fiat("usd1k to eur")
+}
+
+test "currency/time and currency/unit rate conversions" {
+    let t = cm_fx_table()
+    // Currency/time with FX (GBP=0.5 => 1 GBP = 2 USD; EUR=0.8 => 1 EUR = 1.25 USD).
+    let hr_gbp = cm_ans_with("8 dollars/hour in gbp", t)
+    assert hr_gbp.title == "£4.00/hr" && hr_gbp.subtitle == "$8/hr" && hr_gbp.copy_text == "4"
+    assert hr_gbp.category == "Currency" && hr_gbp.note == "Rate · 2026-12-11"
+    assert cm_ans_with("$8/hr in gbp", t).title == "£4.00/hr"
+    assert cm_ans_with("8 $/hr in gbp", t).title == "£4.00/hr"
+    assert cm_ans_with("8 dollars per hour in £", t).title == "£4.00/hr"
+    assert cm_ans_with("8 eur/h in usd", t).title == "$10.00/hr"
+
+    // Work-year period conversions with explicit basis notes.
+    let yr = cm_ans("$50/hr to yearly")
+    assert yr.title == "$104,000.00/yr" && yr.subtitle == "$50/hr" && yr.copy_text == "104000"
+    assert yr.note == "40 hr/wk · 52 wk/yr"
+    assert cm_ans("$50/hr to annual").title == "$104,000.00/yr"
+    assert cm_ans("$50/hr to per year").title == "$104,000.00/yr"
+    assert cm_ans("$50 per hour in $/yr").title == "$104,000.00/yr"
+    assert cm_ans("$104,000/yr to hourly").title == "$50.00/hr"
+    let mo = cm_ans("$50/hr to monthly")
+    assert mo.title == "$8,666.67/mo" && mo.note == "40 hr/wk · 52 wk/yr · 12 mo/yr"
+    let wk = cm_ans("$50/hr to weekly")
+    assert wk.title == "$2,000.00/wk" && wk.note == "40 hr/wk"
+    let dy = cm_ans("$50/hr to daily")
+    assert dy.title == "$400.00/day" && dy.note == "8 hr/day"
+
+    // Combined FX + period conversion.
+    let mo_yr = cm_ans_with("100 usd/month in eur/year", t)
+    assert mo_yr.title == "€960.00/yr" && mo_yr.subtitle == "$100/mo" && mo_yr.copy_text == "960"
+    assert mo_yr.note == "12 mo/yr · Rate · 2026-12-11"
+    assert cm_ans_with("100 usd per month in eur/yr", t).title == "€960.00/yr"
+    assert cm_ans_with("100 usd/mo to eur per year", t).title == "€960.00/yr"
+    assert cm_ans("100 usd/month in eur/year").note == "12 mo/yr · Reference rate"
+    assert cm_ans("$100/week to yearly").title == "$5,200.00/yr"
+    assert cm_ans("$100/day to weekly").title == "$500.00/wk"
+    assert cm_ans("10k usd/mo to yearly").title == "$120,000.00/yr"
+
+    // Currency/unit conversions (reusing physical unit tables).
+    let kg_lb = cm_ans("35€ per kg in $/lb")
+    assert kg_lb.title == "$17.15/lb" && kg_lb.subtitle == "€35/kg" && kg_lb.copy_text == "17.15"
+    assert kg_lb.category == "Currency" && kg_lb.note == "Reference rate"
+    let gal_l = cm_ans("$4/gal in €/L")
+    assert gal_l.title == "€0.98/L" && gal_l.subtitle == "$4/gal" && gal_l.copy_text == "0.98"
+    assert cm_ans("4 $/gal in €/L").title == "€0.98/L"
+    assert cm_ans("$10/kg to per lb").title == "$4.54/lb"
+    assert cm_ans("$10/kg to per lb").note == ""
+}
+
+test "nonsensical currency arithmetic, malformed rates, and non-regressions" {
+    let t = cm_fx_table()
+    for bad in [
+        "$10 * $10",
+        "10€ * 5€",
+        "10 / $2",
+        "100€ / 0",
+        "$100 / $0",
+        "$100 / $20 in eur",
+        "$10 + 5",
+        "5 + $10",
+        "10k + $20",
+        "10% + $100",
+        "$10%",
+        "10%% of $100",
+        "$10 ** 2",
+        "$100 -- $20",
+        "$100 +- $20",
+        "($50)",
+        "($10 + $20",
+        "$10 + $20)",
+        "€50€",
+        "$10k€",
+        "100 ton + 50 ton",
+        "$1e308 * 10",
+        "$1e308 + $1e308",
+        "35€ per kg in $/L",
+        "$50/hr to $/kg",
+        "$50/c to $/f",
+        "$50/hr to",
+        "$50/ to yearly",
+        "100 ton/hr to yearly",
+    ] {
+        assert eval_convert_with(bad, t, "USD") is .None
+    }
+    assert eval_convert("$50/hr in pln") is .None
+    assert eval_calc("$10 * $10") is .None
+
+    // Stock tickers and calculator bill/compound phrases remain untouched.
+    let dollar = "$"
+    let aapl = "${dollar}AAPL"
+    assert eval_convert(aapl) is .None && stock_parse_query(aapl) == .Some("AAPL")
+    assert eval_convert("15% tip on $80") is .None
+    assert eval_calc("15% tip on $80") is .Some(CalcAnswer { formatted: "$92.00", .. })
+    assert eval_convert("25% off $60 split 3") is .None
+    assert eval_calc("25% off $60 split 3") is .Some(CalcAnswer { formatted: "$15.00 each", .. })
+    assert eval_convert("$1000 at 5% for 10 years compounded annually") is .None
+    assert eval_calc("$1000 at 5% for 10 years compounded annually") is .Some(_)
+}
+
+test "floating-point cancellation snaps to zero and prevents bogus division" {
+    let z = cm_ans("$0.10 + $0.20 - $0.30")
+    assert z.title == "$0.00" && z.copy_text == "0"
+    assert cm_ans("($0.10 + $0.20) - $0.30").title == "$0.00"
+    assert cm_ans("$100 + $0.10 - $100 - $0.10").title == "$0.00"
+    assert cm_ans("$100 - 100%").title == "$0.00"
+    assert eval_convert("$10 / ($0.10 + $0.20 - $0.30)") is .None
+    assert eval_convert("$10 / (0.1 + 0.2 - 0.3)") is .None
+    assert eval_convert("$10 / ($100 + $0.10 - $100 - $0.10)") is .None
+    assert eval_convert("$10 / ($100 - 100%)") is .None
+    // Mixed-currency cancellation also snaps to zero.
+    let t = cm_fx_table()
+    assert eval_convert_with("$10 / ($1.25 - €1)", t, "USD") is .None
+    // Genuinely tiny non-zero amounts are preserved.
+    let tiny = cm_ans("$1e-8 + $1e-8")
+    assert tiny.title == "$2e-8" && tiny.copy_text == "2e-8"
+    assert cm_ans("$1e-8 - $0.5e-8").copy_text == "5e-9"
+    // Real sub-cent/cent differences on large amounts stay preserved.
+    assert cm_ans("$1,000,000,000,000.01 - $1,000,000,000,000.00").title == "$0.01"
+}
+
+test "radix literals are rejected instead of reading 0x as 0 * ..." {
+    let t = cm_fx_table()
+    for bad in [
+        "$5 * 0x10",
+        "$5 * 0X10",
+        "$5 * 0xFF",
+        "$5 * 0x 10",
+        "0x10 * $5",
+        "$0x10",
+        "€0x10",
+        "USD0x10",
+        "0x10€",
+        "$5 * 0b10",
+        "$5 * 0B10",
+        "$5 * 0o10",
+        "$5 * 0O10",
+        "0b10 * $5",
+        "0o10 * $5",
+    ] {
+        assert eval_convert_with(bad, t, "USD") is .None
+    }
+    // Valid `x` multiplication and tight zero-valued ISO codes remain intact.
+    assert cm_ans("$5 x 3").title == "$15.00"
+    assert cm_ans("$5x3").title == "$15.00"
+    assert cm_ans("$10x2").title == "$20.00"
+    assert cm_ans("2x3 * $5").title == "$30.00"
+    assert cm_ans("$0 x 3").title == "$0.00"
+    assert cm_ans("0brl + 5brl").title == "R$5.00"
+    assert cm_ans_with("0xof + 50xof", t).title == "50 XOF"
+}
+
+test "rate denominator /W stays reserved for watts, not weeks" {
+    assert eval_convert("$3/W to yearly") is .None
+    assert eval_convert("$3/w to yearly") is .None
+    assert eval_convert("$50/hr to w") is .None
+    assert eval_convert("$50/hr to W") is .None
+    let kw = cm_ans("$3/W to $/kW")
+    assert kw.title == "$3,000.00/kW" && kw.subtitle == "$3/W" && kw.copy_text == "3000"
+    assert cm_ans("$3/w to $/kw").title == "$3,000.00/kW"
+    assert cm_ans("$100/wk to yearly").title == "$5,200.00/yr"
+    assert cm_ans("$100/wks to yearly").title == "$5,200.00/yr"
+    assert cm_ans("$100/week to yearly").title == "$5,200.00/yr"
+    // `/m` stays meters (not months), `/d` stays days, `/h` stays hours.
+    assert cm_ans("$10/m to $/ft").title == "$3.05/ft"
+    assert cm_ans("$100/d to weekly").title == "$500.00/wk"
+    assert cm_ans("$10/h to daily").title == "$80.00/day"
+}
+
+test "fiat aggregates and percentage phrases stay supported without dropping currency" {
+    let t = cm_fx_table()
+    // Percentage comparisons (`as % of`, `is what % of`).
+    let p1 = cm_ans("$50 as % of $200")
+    assert p1.title == "25%" && p1.copy_text == "25%" && p1.category == "Currency" && p1.note == ""
+    assert cm_ans("$50 is what % of $200").title == "25%"
+    assert cm_ans("$50 is what percent of $200?").title == "25%"
+    assert cm_ans("50 USD as % of 200 USD").title == "25%"
+    assert cm_ans("50€ as a percentage of 200€").title == "25%"
+    // EUR=0.8 => 200 EUR = 250 USD; 50 / 250 = 20%.
+    let pm = cm_ans_with("50 USD as % of 200 EUR", t)
+    assert pm.title == "20%" && pm.note == "Rate · 2026-12-11"
+    assert eval_calc("$50 as % of $200") is .None
+    assert eval_convert("$50 as % of $0") is .None
+    assert eval_convert("$50 as % of 200") is .None
+    assert eval_convert("50 as % of 200") is .None
+
+    // Reverse percentage, percent change, and increase/decrease phrases.
+    let rev = cm_ans("$14 is 7% of what")
+    assert rev.title == "$200.00" && rev.copy_text == "200" && rev.category == "Currency"
+    assert cm_ans("€14 is 7% of what?").title == "€200.00"
+    assert cm_ans("$30 is 20% off what").title == "$37.50"
+    assert cm_ans("$30 is 20% on what").title == "$25.00"
+    assert cm_ans("$30 is 0% off what").title == "$30.00"
+    for bad in ["$30 is 100% off what", "$30 is -100% on what", "$30 is 0% of what"] {
+        assert eval_convert_with(bad, cm_fx_table(), DEFAULT_CURRENCY) is .None
+    }
+    let chg = cm_ans("% change from $80 to $100")
+    assert chg.title == "+25%" && chg.copy_text == "+25%" && chg.category == "Currency"
+    assert cm_ans("percent change from $100 to $80").title == "-20%"
+    assert cm_ans("percentage change from $100 to $100").title == "0%"
+    assert cm_ans_with("% change from $100 to €100", t).title == "+25%"
+    assert eval_convert("% change from $0 to $100") is .None
+    assert eval_convert("% change from 80 to 100") is .None
+    assert eval_calc("% change from 80 to 100") is .Some(CalcAnswer { formatted: "+25%", .. })
+    assert cm_ans("increase $100 by 20%").title == "$120.00"
+    assert cm_ans("decrease $100 by 15%").title == "$85.00"
+    assert cm_ans("increase $100 by $25").title == "$125.00"
+    assert eval_convert("increase $100 by 20") is .None
+    assert eval_convert("increase 100 by 20%") is .None
+
+    // Variadic aggregates (`sum`, `avg`, `median`, `min`, `max`).
+    let av = cm_ans("avg($10, $20)")
+    assert av.title == "$15.00" && av.copy_text == "15" && av.category == "Currency" && av.note == ""
+    assert cm_ans("avg($10,$20)").title == "$15.00"
+    assert cm_ans("avg($1,000, $2,000)").title == "$1,500.00"
+    assert cm_ans("avg($10 + $5, $25)").title == "$20.00"
+    assert cm_ans("sum($10, $20, $30)").title == "$60.00"
+    assert cm_ans("sum(10 USD, 20 USD)").title == "$30.00"
+    assert cm_ans("min($10, $20)").title == "$10.00"
+    assert cm_ans("max($10, $20)").title == "$20.00"
+    assert cm_ans("max(10€, 20€)").title == "€20.00"
+    assert cm_ans("median($10, $50, $20)").title == "$20.00"
+    assert cm_ans("sum(min($10, $20), max($30, $40))").title == "$50.00"
+    assert cm_ans("sum($0.10, $0.20, -$0.30)").title == "$0.00"
+    // Mixed-currency and explicit-target aggregates (EUR=0.8 => 20 EUR = 25 USD).
+    let am = cm_ans_with("sum($10, €20) in usd", t)
+    assert am.title == "$35.00" && am.note == "Rate · 2026-12-11"
+    assert cm_ans_with("avg($10, $30) to eur", t).title == "€16.00"
+    // Decimal-comma locale inside aggregate args.
+    let de = LocaleFormat { numbers: NumberStyle.DotComma }
+    let de_avg = eval_convert_in("avg(€10,50, €20,50)", RateTable.offline(), "EUR", de) ?? { assert false; return }
+    assert de_avg.title == "€15,50" && de_avg.copy_text == "15.5"
+    // Rejections and non-overlap with eval_calc.
+    assert eval_calc("avg($10, $20)") is .None
+    for bad in [
+        "avg($10, 20)", "sum(10, $20)", "min($10)", "max($10)",
+        "sum($10,)", "sum(, $10)", "sum($10,, $20)", "sum($10, $20",
+        "avg(10, 20)", "sum(1 BTC, 2 BTC)",
+    ] {
+        assert eval_convert_with(bad, t, "USD") is .None
+    }
+}
+
+test "nested cancellation scale, en_US aggregate commas, and uppercase ISO phrases" {
+    let t = cm_fx_table()
+    // Cancellation scale propagates through parens, +/-, *, /, and %.
+    assert cm_ans("($100 + $0.10 - $100) - $0.10").title == "$0.00"
+    assert eval_convert("$10 / (($100 + $0.10 - $100) - $0.10)") is .None
+    assert eval_convert("$10 / ((($100 + $0.10 - $100) * 2) - $0.20)") is .None
+    assert eval_convert("$10 / ((($100 + $0.10 - $100) / 2) - $0.05)") is .None
+    assert eval_convert("$10 / (10% of ($100 + $0.10 - $100) - $0.01)") is .None
+    assert eval_convert("$10 / ((100 + 0.1 - 100) - 0.1)") is .None
+    assert eval_convert("$10 / ((10% + 20% + 70%) off $50)") is .None
+    assert eval_convert("$10 / (-($100 + $0.10 - $100) + $0.10)") is .None
+
+    // In en_US (dot-decimal), `avg($10,20)` splits on `,` and rejects the unitless second arg,
+    // while thousands grouping and tight currency pairs still work.
+    let us = LocaleFormat { numbers: NumberStyle.CommaDot }
+    assert eval_convert_in("avg($10,20)", RateTable.offline(), "USD", us) is .None
+    assert eval_convert_in("sum($10,20)", RateTable.offline(), "USD", us) is .None
+    assert eval_convert_in("sum($10,20,30)", RateTable.offline(), "USD", us) is .None
+    assert eval_convert_in("avg($10,$20)", RateTable.offline(), "USD", us) is .Some(ConvertAnswer { title: "$15.00", .. })
+    assert eval_convert_in("avg($1,000, $2,000)", RateTable.offline(), "USD", us) is .Some(ConvertAnswer { title: "$1,500.00", .. })
+    assert eval_convert_in("avg($1,000.50, $2,000.50)", RateTable.offline(), "USD", us) is .Some(ConvertAnswer { title: "$1,500.50", .. })
+    assert eval_convert_in("avg($1,000,$2,000)", RateTable.offline(), "USD", us) is .Some(ConvertAnswer { title: "$1,500.00", .. })
+    // In de_DE (comma-decimal), decimal commas inside aggregate args remain intact.
+    let de = LocaleFormat { numbers: NumberStyle.DotComma }
+    assert eval_convert_in("avg(10,50€, 20,50€)", RateTable.offline(), "EUR", de) is .Some(ConvertAnswer { title: "€15,50", .. })
+    assert eval_convert_in("avg(10,50€,20,50€)", RateTable.offline(), "EUR", de) is .Some(ConvertAnswer { title: "€15,50", .. })
+    assert eval_convert_in("avg(€1.000,50, €2.000,50)", RateTable.offline(), "EUR", de) is .Some(ConvertAnswer { title: "€1.500,50", .. })
+    // In en_IN, Indian grouping stays intact while `₹10,20` splits and rejects.
+    let ind = LocaleFormat { numbers: NumberStyle.IndianCommaDot }
+    assert eval_convert_in("avg(₹1,50,000, ₹2,50,000)", RateTable.offline(), "INR", ind) is .Some(ConvertAnswer { title: "₹2,00,000.00", .. })
+    assert eval_convert_in("avg(₹10,20)", RateTable.offline(), "INR", ind) is .None
+
+    // Original-case `raw` is preserved in fiat percentage phrases (uppercase spaced/extra ISO codes).
+    assert cm_ans("increase CHF 100 by 20%").title == "120.00 CHF"
+    assert cm_ans("decrease CHF 100 by 20%").title == "80.00 CHF"
+    assert cm_ans("increase   CHF   100   by   20%").title == "120.00 CHF"
+    assert cm_ans("increase CHF 100 by CHF 25").title == "125.00 CHF"
+    assert cm_ans("CHF 14 is 7% of what").title == "200.00 CHF"
+    assert cm_ans("% change from CHF 80 to CHF 100").title == "+25%"
+    assert cm_ans("CHF 50 as % of CHF 200").title == "25%"
+    assert cm_ans_with("increase PLN100 by 20%", t).title == "120.00 PLN"
+    assert cm_ans_with("increase 100 TON by 20%", t).title == "120.00 TON"
+    assert eval_convert_with("increase top10 by 20%", t, "USD") is .None
+    assert eval_convert_with("increase 100 ton by 20%", t, "USD") is .None
+}
