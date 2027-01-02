@@ -631,7 +631,7 @@ priv fn eval_convert_with(query: str, rates: RateTable, default_currency: str) -
 /// amounts with `fmt.numbers` while keeping `copy_text` as a plain ungrouped dot-decimal value.
 priv fn eval_convert_in(query: str, rates: RateTable, default_currency: str, fmt: LocaleFormat) -> Option<ConvertAnswer> {
     let lead = skip_spaces(query, 0)
-    if lead >= query.len() || !conv_number_start(query, lead) { return .None }
+    if lead >= query.len() || (!conv_number_start(query, lead) && !conv_agg_start(query, lead)) { return .None }
     let text: str = std.text.trim(query)
     let lower: str = std.text.lower(text)
     if conv_parse_feet_inches(text, lower, rates, default_currency, fmt.numbers) is .Some(fi) {
