@@ -297,7 +297,7 @@ priv fn currency_short_name_code(norm: str) -> Option<str> {
         "cordoba" => .Some("NIO")
         "balboa" => .Some("PAB")
         "kina" => .Some("PGK")
-        "zloty" => .Some("PLN")
+        "zloty" | "zl" => .Some("PLN")
         "guarani" => .Some("PYG")
         "dobra" => .Some("STN")
         "lilangeni" => .Some("SZL")

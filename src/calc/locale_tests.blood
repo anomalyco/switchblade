@@ -480,7 +480,7 @@ test "Indian digit grouping is parsed and formatted for en_IN (#1441)" {
     assert calc_display_in("1234567.89", ind) == "12,34,567.89"
     assert calc_display_in("1234", ind) == "1,234"
     assert calc_display_in("123", ind) == "123"
-    assert lt_conv("2000 usd to inr", currency, ind).title == "1,69,491.53 INR"
+    assert lt_conv("2000 usd to inr", currency, ind).title == "₹1,69,491.53"
 }
 
 test "unlisted and West/Central African or Cuban regions keep day-first dates and CLDR clocks (#1715)" {
