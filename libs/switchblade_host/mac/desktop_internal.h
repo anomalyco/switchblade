@@ -248,6 +248,8 @@ DESKTOP_INTERNAL bool pasteboard_items_have_lazy_promises(NSArray<NSPasteboardIt
 DESKTOP_INTERNAL bool pasteboard_has_lazy_promises(NSPasteboard *pb);
 DESKTOP_INTERNAL void switchblade_clip_mark_seen(SwitchbladeDesktop *d, NSInteger cc);
 DESKTOP_INTERNAL void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d);
+DESKTOP_INTERNAL NSInteger desktop_clip_change_count(void);
+DESKTOP_INTERNAL int32_t desktop_clip_write_if_unchanged(SwitchbladeDesktop *d, const char *utf8, NSInteger start_cc);
 
 // desktop_chrome_mac.m
 DESKTOP_INTERNAL void     desktop_cancel_summon_motion(NSWindow *win, bool reset_alpha);

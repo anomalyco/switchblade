@@ -137,6 +137,11 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_MENU_GLASS_DELETE       114
 #define SWITCHBLADE_MENU_COLOR_PICKED       200
 #define SWITCHBLADE_MENU_COLOR_CANCELLED    201
+// Upper-bit outcome flags OR'd into HostEvent.b (bits 0..23 hold 0xRRGGBB) on SWITCHBLADE_MENU_COLOR_PICKED.
+// 0 means the caller copies the hex string; otherwise the host already checked changeCount before clearing.
+#define SWITCHBLADE_COLOR_PICK_COPIED       16777216 // 1 << 24
+#define SWITCHBLADE_COLOR_PICK_CLIP_CHANGED 33554432 // 1 << 25
+#define SWITCHBLADE_COLOR_PICK_COPY_FAILED  67108864 // 1 << 26
 #define SWITCHBLADE_MENU_SCHEDULE_READY     302
 #define SWITCHBLADE_MENU_CLIP_OCR_READY     303
 #define SWITCHBLADE_MENU_SCREEN_OCR_READY   304

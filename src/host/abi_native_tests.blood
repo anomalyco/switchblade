@@ -201,3 +201,11 @@ test "Core Location ABI codes and symbols match across macOS, Linux, and Windows
         assert mac.contains("if (!d || d->headless) return 0;")
     }
 }
+
+priv fn color_pick_abi_codes() -> Vec<AbiCode> {
+    [
+        AbiCode { name: "SWITCHBLADE_COLOR_PICK_COPIED", code: switchblade_host.COLOR_PICK_COPIED.to_i32() },
+        AbiCode { name: "SWITCHBLADE_COLOR_PICK_CLIP_CHANGED", code: switchblade_host.COLOR_PICK_CLIP_CHANGED.to_i32() },
+        AbiCode { name: "SWITCHBLADE_COLOR_PICK_COPY_FAILED", code: switchblade_host.COLOR_PICK_COPY_FAILED.to_i32() },
+    ]
+}

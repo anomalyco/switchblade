@@ -4,16 +4,22 @@
 #include <errno.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <crt_externs.h>
 #include <unistd.h>
 #include <unicode/utf8.h>
 
-static void on_color_picked(void *ctx, bool picked, uint8_t r, uint8_t g, uint8_t b) {
+static void on_color_picked(void *ctx, bool picked, uint8_t r, uint8_t g, uint8_t b, NSInteger start_cc) {
     SwitchbladeDesktop *d = (SwitchbladeDesktop *)ctx;
     if (!d || desktop_current() != d) return;
     int32_t packed = ((int32_t)r << 16) | ((int32_t)g << 8) | (int32_t)b;
+    if (picked && !d->headless) {
+        char hex[8];
+        snprintf(hex, sizeof(hex), "#%02X%02X%02X", (unsigned)r, (unsigned)g, (unsigned)b);
+        packed |= desktop_clip_write_if_unchanged(d, hex, start_cc);
+    }
     desktop_post_menu(d, picked ? SWITCHBLADE_MENU_COLOR_PICKED : SWITCHBLADE_MENU_COLOR_CANCELLED, packed);
 }
 
@@ -49,7 +55,9 @@ uint64_t switchblade_mac_read_active_browser_tab(uint64_t host, uint8_t *buf, ui
 
 uint64_t switchblade_mac_pick_color(uint64_t host) {
     SwitchbladeDesktop *d = desktop_for(host);
-    return d ? gui2_sys_pick_color(d, on_color_picked, d->headless) : 0;
+    if (!d) return 0;
+    NSInteger start_cc = d->headless ? 0 : desktop_clip_change_count();
+    return gui2_sys_pick_color(d, on_color_picked, d->headless, start_cc);
 }
 
 static void on_watch_evict_icon(void *ctx, const uint8_t *path, uint32_t len) {
