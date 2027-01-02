@@ -419,3 +419,49 @@ test "fiat aggregates and percentage phrases stay supported without dropping cur
         assert eval_convert_with(bad, t, "USD") is .None
     }
 }
+
+test "nested cancellation scale, en_US aggregate commas, and uppercase ISO phrases" {
+    let t = cm_fx_table()
+    // Cancellation scale propagates through parens, +/-, *, /, and %.
+    assert cm_ans("($100 + $0.10 - $100) - $0.10").title == "$0.00"
+    assert eval_convert("$10 / (($100 + $0.10 - $100) - $0.10)") is .None
+    assert eval_convert("$10 / ((($100 + $0.10 - $100) * 2) - $0.20)") is .None
+    assert eval_convert("$10 / ((($100 + $0.10 - $100) / 2) - $0.05)") is .None
+    assert eval_convert("$10 / (10% of ($100 + $0.10 - $100) - $0.01)") is .None
+    assert eval_convert("$10 / ((100 + 0.1 - 100) - 0.1)") is .None
+    assert eval_convert("$10 / ((10% + 20% + 70%) off $50)") is .None
+    assert eval_convert("$10 / (-($100 + $0.10 - $100) + $0.10)") is .None
+
+    // In en_US (dot-decimal), `avg($10,20)` splits on `,` and rejects the unitless second arg,
+    // while thousands grouping and tight currency pairs still work.
+    let us = LocaleFormat { numbers: NumberStyle.CommaDot }
+    assert eval_convert_in("avg($10,20)", RateTable.offline(), "USD", us) is .None
+    assert eval_convert_in("sum($10,20)", RateTable.offline(), "USD", us) is .None
+    assert eval_convert_in("sum($10,20,30)", RateTable.offline(), "USD", us) is .None
+    assert eval_convert_in("avg($10,$20)", RateTable.offline(), "USD", us) is .Some(ConvertAnswer { title: "$15.00", .. })
+    assert eval_convert_in("avg($1,000, $2,000)", RateTable.offline(), "USD", us) is .Some(ConvertAnswer { title: "$1,500.00", .. })
+    assert eval_convert_in("avg($1,000.50, $2,000.50)", RateTable.offline(), "USD", us) is .Some(ConvertAnswer { title: "$1,500.50", .. })
+    assert eval_convert_in("avg($1,000,$2,000)", RateTable.offline(), "USD", us) is .Some(ConvertAnswer { title: "$1,500.00", .. })
+    // In de_DE (comma-decimal), decimal commas inside aggregate args remain intact.
+    let de = LocaleFormat { numbers: NumberStyle.DotComma }
+    assert eval_convert_in("avg(10,50€, 20,50€)", RateTable.offline(), "EUR", de) is .Some(ConvertAnswer { title: "€15,50", .. })
+    assert eval_convert_in("avg(10,50€,20,50€)", RateTable.offline(), "EUR", de) is .Some(ConvertAnswer { title: "€15,50", .. })
+    assert eval_convert_in("avg(€1.000,50, €2.000,50)", RateTable.offline(), "EUR", de) is .Some(ConvertAnswer { title: "€1.500,50", .. })
+    // In en_IN, Indian grouping stays intact while `₹10,20` splits and rejects.
+    let ind = LocaleFormat { numbers: NumberStyle.IndianCommaDot }
+    assert eval_convert_in("avg(₹1,50,000, ₹2,50,000)", RateTable.offline(), "INR", ind) is .Some(ConvertAnswer { title: "₹2,00,000.00", .. })
+    assert eval_convert_in("avg(₹10,20)", RateTable.offline(), "INR", ind) is .None
+
+    // Original-case `raw` is preserved in fiat percentage phrases (uppercase spaced/extra ISO codes).
+    assert cm_ans("increase CHF 100 by 20%").title == "120.00 CHF"
+    assert cm_ans("decrease CHF 100 by 20%").title == "80.00 CHF"
+    assert cm_ans("increase   CHF   100   by   20%").title == "120.00 CHF"
+    assert cm_ans("increase CHF 100 by CHF 25").title == "125.00 CHF"
+    assert cm_ans("CHF 14 is 7% of what").title == "200.00 CHF"
+    assert cm_ans("% change from CHF 80 to CHF 100").title == "+25%"
+    assert cm_ans("CHF 50 as % of CHF 200").title == "25%"
+    assert cm_ans_with("increase PLN100 by 20%", t).title == "120.00 PLN"
+    assert cm_ans_with("increase 100 TON by 20%", t).title == "120.00 TON"
+    assert eval_convert_with("increase top10 by 20%", t, "USD") is .None
+    assert eval_convert_with("increase 100 ton by 20%", t, "USD") is .None
+}

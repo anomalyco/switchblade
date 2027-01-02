@@ -234,6 +234,7 @@ priv fn conv_money_eval_rate(raw: str, lower: str, rates: RateTable, style: Numb
 /// splitting both spaced (`$10, $20`) and tight (`$10,$20`, `10€,20€`) argument lists.
 priv fn conv_money_scan_arg_end(lower: str, start: u64, style: NumberStyle) -> Option<u64> {
     let n = lower.len()
+    let (_, dec) = locale_number_seps(style)
     let depth: u64 = 0
     let i = start
     while i < n {
@@ -251,7 +252,22 @@ priv fn conv_money_scan_arg_end(lower: str, start: u64, style: NumberStyle) -> O
         }
         if b == ',' && depth == 0 { return .Some(i) }
         if std.text.is_ascii_digit(b) || b == '.' {
-            if calc_scan_decimal_in(lower, i, true, true, style) is .Some(span) {
+            // Stop the scan slice before any `,` not followed by a digit (an unambiguous argument
+            // delimiter like `, ` or `,$`) so grouped literals (`1.000,50`, `1,50,000`) don't reject
+            // the trailing delimiter comma.
+            let lim = i
+            while lim < n {
+                if lower.byte(lim) == ',' && (lim + 1 >= n || !std.text.is_ascii_digit(lower.byte(lim + 1))) {
+                    break ()
+                }
+                lim = lim + 1
+            }
+            if calc_scan_decimal_in(lower[0..lim], i, true, true, style) is .Some(span) {
+                // In dot-decimal locales, treat a comma scanned as a decimal point (e.g. `avg($10,20)`)
+                // as an argument separator while keeping thousands grouping (`$1,000`) intact.
+                if depth == 0 && dec != ',' && span.dec_at >= i && span.dec_at < span.end && lower.byte(span.dec_at) == ',' {
+                    return .Some(span.dec_at)
+                }
                 i = span.end
                 continue
             }
@@ -390,6 +406,25 @@ priv fn conv_money_eval_pct_of(raw: str, lower: str, rates: RateTable, style: Nu
     .Some(ConvertAnswer { title, subtitle: raw.clone(), copy_text, category: "Currency", note })
 }
 
+/// Collapse runs of ASCII whitespace in `s` to a single `' '` while preserving original case and
+/// every non-ASCII UTF-8 byte verbatim, so uppercase ISO codes (`CHF 100`, `PLN100`, `100 TON`)
+/// stay aligned with the squashed lowercase string.
+priv fn conv_money_squash_spaces(s: str) -> str {
+    let t = std.text.trim(s)
+    let buf = std.bytes.Bytes.with_capacity(t.len())
+    let gap = false
+    for i: u64 in 0..t.len() {
+        let b = t.byte(i)
+        if std.text.is_ascii_space(b) {
+            gap = true
+        } else {
+            if gap { buf.push_byte(' '); gap = false }
+            buf.push_byte(b)
+        }
+    }
+    bytes_into_str(buf)
+}
+
 /// Evaluate fiat percentage phrases that previously relied on `tokenize_in` stripping `$`:
 /// `as % of` / `is what % of`, `is <r>% of what`, `% change/increase/decrease from <a> to <b>`,
 /// and `increase/decrease <a> by <b%|money>`.
@@ -398,9 +433,11 @@ priv fn conv_money_eval_phrase(raw: str, lower: str, rates: RateTable, style: Nu
     if !lower.contains("what") && !lower.contains("from") && !lower.starts_with("increase") && !lower.starts_with("decrease") {
         return .None
     }
-    let sq = dt_squash(lower)
+    let sq = conv_money_squash_spaces(lower)
+    let sq_raw = if raw.len() == lower.len() { conv_money_squash_spaces(raw) } else { "" }
     if calc_find_rev_pct(sq) is .Some((part_end, rate_end, mode)) {
-        let part = conv_money_eval_value("", sq[0..part_end], rates, style, 0) ?? return .None
+        let part_raw = conv_money_raw_case(sq_raw, sq, 0, part_end)
+        let part = conv_money_eval_value(part_raw, sq[0..part_end], rates, style, 0) ?? return .None
         if part.need_explicit { return .None }
         let rate = calc_eval_sub(sq[(part_end + 4)..rate_end], true, style) ?? return .None
         if rate.from_angle || rate.from_pct { return .None }
@@ -412,9 +449,10 @@ priv fn conv_money_eval_phrase(raw: str, lower: str, rates: RateTable, style: Nu
     let chg_len = calc_chg_pct_pfx_len(sq)
     if chg_len > 0 {
         let rest = sq[chg_len..sq.len()]
+        let rest_raw = conv_money_raw_case(sq_raw, sq, chg_len, sq.len())
         let pos = std.text.find_sub_in(rest, 0, rest.len(), " to ") ?? return .None
-        let a = conv_money_eval_value("", rest[0..pos], rates, style, 0) ?? return .None
-        let b = conv_money_eval_value("", rest[(pos + 4)..rest.len()], rates, style, 0) ?? return .None
+        let a = conv_money_eval_value(conv_money_raw_case(rest_raw, rest, 0, pos), rest[0..pos], rates, style, 0) ?? return .None
+        let b = conv_money_eval_value(conv_money_raw_case(rest_raw, rest, pos + 4, rest.len()), rest[(pos + 4)..rest.len()], rates, style, 0) ?? return .None
         if a.need_explicit || b.need_explicit || a.value == 0.0 { return .None }
         let used_fx = a.used_fx || b.used_fx
         let min_day = conv_money_combine_days(a.min_day, b.min_day)
@@ -441,13 +479,15 @@ priv fn conv_money_eval_phrase(raw: str, lower: str, rates: RateTable, style: Nu
     let is_dec = !is_inc && std.text.starts_with(sq, "decrease ")
     if is_inc || is_dec {
         let rest = sq[9..sq.len()]
+        let rest_raw = conv_money_raw_case(sq_raw, sq, 9, sq.len())
         let pos = std.text.find_sub_in(rest, 0, rest.len(), " by ") ?? return .None
-        let a = conv_money_eval_value("", rest[0..pos], rates, style, 0) ?? return .None
+        let a = conv_money_eval_value(conv_money_raw_case(rest_raw, rest, 0, pos), rest[0..pos], rates, style, 0) ?? return .None
         if a.need_explicit { return .None }
         let rhs = rest[(pos + 4)..rest.len()]
+        let rhs_raw = conv_money_raw_case(rest_raw, rest, pos + 4, rest.len())
         let used_fx = a.used_fx
         let min_day = a.min_day
-        let delta = if conv_money_eval_value("", rhs, rates, style, 0) is .Some(bm) {
+        let delta = if conv_money_eval_value(rhs_raw, rhs, rates, style, 0) is .Some(bm) {
             if bm.need_explicit { return .None }
             used_fx = used_fx || bm.used_fx
             min_day = conv_money_combine_days(min_day, bm.min_day)
