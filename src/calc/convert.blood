@@ -431,23 +431,25 @@ priv fn conv_parse_query(raw: str, lower: str, rates: RateTable, default_currenc
     }
     let num = conv_parse_number_in(lower, 0, style) ?? return Option<ConvQuery>.None
     let src_at = skip_spaces(lower, num.end)
-    let src = conv_parse_unit_token(lower, src_at) ?? return Option<ConvQuery>.None
-    let raw_src = conv_raw_token_text(raw, lower, src_at)
-    let src_name = conv_case_bit_unit(raw_src) ?? src.text
-    let from_unit = conv_lookup_with(src_name, rates) ?? return Option<ConvQuery>.None
-    let need_explicit = conv_fx_source_needs_explicit_target(from_unit, raw_src)
-        || (src_name == "st" && src_at == num.end)
-    let after = skip_spaces(lower, src.end)
-    if conv_tail_query(raw, lower, num, from_unit, after, rates, default_currency, need_explicit) is .Some(q) {
-        return .Some(q)
-    }
-    // `pt` defaults to pints; retry as CSS points when paired with a CSS target (e.g. `12 pt to px`).
-    if src_name == "pt" {
-        if conv_match("csspt") is .Some(css_pt) {
-            return conv_tail_query(raw, lower, num, css_pt, after, rates, default_currency, false)
+    if conv_parse_unit_token(lower, src_at) is .Some(src) {
+        let raw_src = conv_raw_token_text(raw, lower, src_at)
+        let src_name = conv_case_bit_unit(raw_src) ?? src.text
+        if conv_lookup_with(src_name, rates) is .Some(from_unit) {
+            let need_explicit = conv_fx_source_needs_explicit_target(from_unit, raw_src)
+                || (src_name == "st" && src_at == num.end)
+            let after = skip_spaces(lower, src.end)
+            if conv_tail_query(raw, lower, num, from_unit, after, rates, default_currency, need_explicit) is .Some(q) {
+                return .Some(q)
+            }
+            // `pt` defaults to pints; retry as CSS points when paired with a CSS target (e.g. `12 pt to px`).
+            if src_name == "pt" {
+                if conv_match("csspt") is .Some(css_pt) {
+                    return conv_tail_query(raw, lower, num, css_pt, after, rates, default_currency, false)
+                }
+            }
         }
     }
-    .None
+    conv_parse_currency_name_query(raw, lower, num, src_at, rates, default_currency)
 }
 
 /// The rest of the query after `<number> <unit>`: a bare or half-typed tail takes the natural
@@ -467,12 +469,7 @@ priv fn conv_tail_query(raw: str, lower: str, num: ConvNumber, from_unit: ConvUn
         let to_unit = conv_counterpart(from_unit, num.value, rates, default_currency) ?? return Option<ConvQuery>.None
         return conv_query(num.value, from_unit, to_unit, true)
     }
-    let dst = conv_parse_unit_token(lower, after_sep_sp) ?? return Option<ConvQuery>.None
-    if skip_spaces(lower, dst.end) != lower.len() {
-        return Option<ConvQuery>.None
-    }
-    let dst_name = conv_case_target_name(from_unit.kind, conv_raw_token_text(raw, lower, after_sep_sp), dst.text)
-    let to_unit = conv_resolve_target(from_unit, dst_name, rates, !need_explicit) ?? return Option<ConvQuery>.None
+    let to_unit = conv_parse_target_unit(raw, lower, after_sep_sp, from_unit, rates, need_explicit) ?? return Option<ConvQuery>.None
     conv_query(num.value, from_unit, to_unit, false)
 }
 
