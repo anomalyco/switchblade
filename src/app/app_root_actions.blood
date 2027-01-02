@@ -68,7 +68,8 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         let row = st.rows[row_idx]
         let i = row.quicklink_id.raw.to_u64()
         let key = if row.quicklink_key.len() > 0 { row.quicklink_key.clone() } else { row.uri_key.clone() }
-        if i >= st.catalog.quicklinks.len() || (key.len() > 0 && key != quicklink_key(st.catalog.quicklinks[i])) {
+        let stale = i >= st.catalog.quicklinks.len() || (key.len() > 0 && key != quicklink_key(st.catalog.quicklinks[i]))
+        if stale || !bang_action_still_valid(st, row) {
             app_refresh_results(mut st, mut vs, host)
             return app_set_toast(mut st, "Quicklinks changed. Choose a link again.", now_ns)
         }
@@ -261,10 +262,10 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                     open_url(rurl)
                     app_record_and_hide(mut st, host, ruri, false)
                 }
-            } else if qtakes && !root_has_staged_ql(st) {
+            } else if qtakes && !root_has_staged_ql(st) && !root_has_staged_bang(st) {
                 let ql = quicklink_at(st.catalog.quicklinks, qid)
                 app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Quicklink { ql })
-            } else if root_has_staged_ql(st) && std.text.trim(st.query).len() == 0 {
+            } else if (root_has_staged_ql(st) || root_has_staged_bang(st)) && std.text.trim(st.query).len() == 0 {
                 app_set_toast(mut st, "Type a search query first", now_ns)
             } else if rkind is DisplayRowKind.Quicklink && app_try_open_root_quicklink_template(mut st, row_idx, false, now_ns) {
                 ()

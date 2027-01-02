@@ -44,6 +44,7 @@ priv fn app_reload_extensions(mut st: LauncherState, host: HostHandle) needs { A
 /// Mutually exclusive inline argument chip staged in Root's query box.
 pub enum StagedRootArg {
     Quicklink { ql: Quicklink },
+    Bang { ql: Quicklink, prefix: str },
     Script { sc: ScriptCmd },
     Ext { cmd: ExtCmd },
     CreateEvent { origin: Option<SchedulePosition>, preview: CalendarPreview },
@@ -53,6 +54,14 @@ pub enum StagedRootArg {
 priv fn root_has_staged_ql(st: LauncherState) -> bool {
     match st.input.active_arg {
         .Some(StagedRootArg.Quicklink { .. }) => true
+        _ => false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn root_has_staged_bang(st: LauncherState) -> bool {
+    match st.input.active_arg {
+        .Some(StagedRootArg.Bang { .. }) => true
         _ => false
     }
 }

@@ -204,7 +204,7 @@ priv fn app_root_path_completion(st: LauncherState) -> Option<str> {
 
 /// Single shared Tab-target decision for both Root footer hint and app_handle_tab.
 priv fn app_root_tab_target(st: LauncherState) -> RootTabTarget {
-    if st.scope is SearchScope.Root && st.input.active_arg is .None && std.text.trim(st.query).starts_with("!") {
+    if root_has_staged_bang(st) || (st.scope is SearchScope.Root && st.input.active_arg is .None && std.text.trim(st.query).starts_with("!")) {
         return RootTabTarget.None
     }
     let in_files_scope: bool = st.scope is SearchScope.Files
