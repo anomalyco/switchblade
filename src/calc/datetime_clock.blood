@@ -280,10 +280,28 @@ priv fn dt_eval_clock_math(q: str, fmt: LocaleFormat) -> Option<DateTimeAnswer> 
     })
 }
 
+/// Resolve a shifted wall-clock second `wall` in `z` to a UTC instant, using `guess_off` to pick
+/// the matching side of a fall-back fold. When `wall` falls inside a nonexistent spring-forward
+/// gap (round-trip `off2 != off1`), shifts forward across the gap via `wall - min(off1, off2)`.
+priv fn dt_resolve_zone_wall_utc(z: DtZone, wall: i64, guess_off: i64) -> i64 {
+    let off1 = dt_offset_at(z, wall - guess_off)
+    let cand = wall - off1
+    let off2 = dt_offset_at(z, cand)
+    if off2 != off1 { wall - std.num.min(off1, off2) } else { cand }
+}
+
+/// Local-`Clock` counterpart of `dt_resolve_zone_wall_utc`.
+priv fn dt_resolve_local_wall_utc(wall: i64, guess_off: i64) -> i64 needs { std.sys.Clock } {
+    let off1 = dt_local_offset_at(wall - guess_off, guess_off)
+    let cand = wall - off1
+    let off2 = dt_local_offset_at(cand, guess_off)
+    if off2 != off1 { wall - std.num.min(off1, off2) } else { cand }
+}
+
 /// Format `now +/- dur` in the local zone: `dur.days` shifts calendar days (matching `now + 1d`),
 /// and `dur.sub_min` shifts elapsed minutes honoring `target_offset_s` across DST changes.
-/// When both `days` and `sub_min` are non-zero, `dt_query_target_offset_s` supplies
-/// `local_offset_s + (to_off - anchor_off)` so only a DST change inside the sub-day leg shifts wall time.
+/// When `dur.days != 0`, `dt_query_target_offset_s` supplies the effective offset from
+/// `dt_mixed_duration_offset_s` (resolving nonexistent spring-forward gaps forward).
 priv fn dt_now_plus_duration_answer(
     dur: DtDuration,
     now_s: i64,
@@ -294,11 +312,7 @@ priv fn dt_now_plus_duration_answer(
     let local_now = now_s + local_offset_s
     let base_day = dt_floor_div(local_now, DT_DAY_S)
     let base_tod = dt_floor_mod(local_now, DT_DAY_S)
-    let result = if dur.sub_min == 0 {
-        local_now + dur.days * DT_DAY_S
-    } else {
-        now_s + dur.days * DT_DAY_S + dur.sub_min * 60 + target_offset_s
-    }
+    let result = now_s + dur.days * DT_DAY_S + dur.sub_min * 60 + target_offset_s
     let day = dt_floor_div(result, DT_DAY_S)
     if day < dt_min_day() || day > dt_max_day() { return .None }
     let tod_s = dt_floor_mod(result, DT_DAY_S)
@@ -331,14 +345,10 @@ priv fn dt_shifted_zone_answer(z: DtZone, dur: DtDuration, now_s: i64, fmt: Loca
         (target_utc + off, off)
     } else {
         let anchor_wall = from_local + dur.days * DT_DAY_S
-        let anchor_off = dt_offset_at(z, anchor_wall - from_off)
-        if dur.sub_min == 0 {
-            (anchor_wall, anchor_off)
-        } else {
-            let target_utc = anchor_wall - anchor_off + dur.sub_min * 60
-            let off = dt_offset_at(z, target_utc)
-            (target_utc + off, off)
-        }
+        let anchor_utc = dt_resolve_zone_wall_utc(z, anchor_wall, from_off)
+        let target_utc = anchor_utc + dur.sub_min * 60
+        let off = dt_offset_at(z, target_utc)
+        (target_utc + off, off)
     }
     let to_day = dt_floor_div(to_local, DT_DAY_S)
     if to_day < dt_min_day() || to_day > dt_max_day() { return .None }
@@ -403,20 +413,22 @@ priv fn dt_time_in_duration_epoch_s(q: str, now_s: i64) -> Option<i64> {
     .Some(now_s + dur.sub_min * 60)
 }
 
-/// Effective `target_offset_s` for local `days + sub_min` queries (both non-zero): advances `days`
-/// as calendar days first, then applies `sub_min` as elapsed minutes across any DST transition.
+/// Effective `target_offset_s` for local queries with `dur.days != 0`: advances `days` as calendar
+/// days (shifting nonexistent spring-forward gaps forward), then applies `sub_min` as elapsed
+/// minutes across any DST transition.
 priv fn dt_mixed_duration_offset_s(query: str, now_s: i64, fallback_s: i64) -> Option<i64> needs { std.sys.Clock } {
     if !dt_may_start(query) { return .None }
     let q = dt_squash(query)
     if q.len() == 0 || dt_digit(q.byte(0)) { return .None }
     let dur = dt_parse_local_duration_query(q) ?? return .None
-    if dur.days == 0 || dur.sub_min == 0 { return .None }
+    if dur.days == 0 { return .None }
     if dt_local_offset_at(now_s, fallback_s) != fallback_s { return .None }
     let anchor_wall = now_s + fallback_s + dur.days * DT_DAY_S
-    let anchor_off = dt_local_offset_at(anchor_wall - fallback_s, fallback_s)
-    let target_utc = anchor_wall - anchor_off + dur.sub_min * 60
+    let anchor_utc = dt_resolve_local_wall_utc(anchor_wall, fallback_s)
+    let target_utc = anchor_utc + dur.sub_min * 60
     let to_off = dt_local_offset_at(target_utc, fallback_s)
-    .Some(fallback_s + (to_off - anchor_off))
+    let to_local = target_utc + to_off
+    .Some(to_local - (now_s + dur.days * DT_DAY_S + dur.sub_min * 60))
 }
 
 /// Split `"<place> +/- <dur>"`, checking every `+`/`-` so hyphenated place names still resolve.
