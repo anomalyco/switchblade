@@ -226,7 +226,8 @@ priv fn app_template_form_submit(mut st: LauncherState, mut vs: LauncherViewStat
                 UsageStore.record_launch(mut st.catalog.usage, quicklink_key(ql), learn_q, now_epoch_s())
                 app_clear_staged_root_args(mut st)
                 if st.is_live() {
-                    if was_bang { app_set_query_plain(mut st, "") }
+                    // A ctl form can overlay another editor whose document lives in st.query.
+                    if was_bang && st.mode is ViewMode.Root { app_set_query_plain(mut st, "") }
                     save_usage_store(st.home, st.catalog.usage)
                     app_hide(mut st, host)
                     app_open_quicklink_url(mut st, mut vs, host, url, ql, now_ns)
