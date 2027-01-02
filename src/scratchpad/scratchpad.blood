@@ -537,12 +537,7 @@ priv fn build_scratchpad_actions(sp: ScratchpadState, query: str, can_open_edito
 /// Returns `(path, created)` where `created` is true only when a `ConfigRead.Missing` slot was
 /// newly written. Scans past missing gaps before writing, skips `ConfigRead.Failed` slots without
 /// touching them, and falls back to content-hashed names when numbered slots 1..100 are full.
-priv fn sp_recovery_find_or_write(home: str, draft: str, owned_path: str) -> Option<(str, bool)> needs { Store } {
-    if owned_path.len() > 0 {
-        if Store.read_private_checked(owned_path) is ConfigRead.Text { text } && text == draft {
-            return .Some((owned_path.clone(), false))
-        }
-    }
+priv fn sp_recovery_find_or_write(home: str, draft: str) -> Option<(str, bool)> needs { Store } {
     let first_missing: Option<str> = .None
     for i: u64 in 1..(SP_RECOVERY_SLOTS + 1) {
         let path = host_data_path(home, "scratchpad-recovery-$i.md")
@@ -583,7 +578,7 @@ priv fn sp_save_recovery_copy(mut st: LauncherState) -> Option<str> needs { Stor
                         st.live.scratchpad.recovery_text = draft
                         return .Some(owned)
                     }
-                    return .None
+                    // An external editor may allow reads but block replacement. Try another slot.
                 }
                 st.live.scratchpad.recovery_path = ""
                 st.live.scratchpad.recovery_text = ""
@@ -594,7 +589,7 @@ priv fn sp_save_recovery_copy(mut st: LauncherState) -> Option<str> needs { Stor
             }
         }
     }
-    let (path, created) = sp_recovery_find_or_write(st.home, draft, "") ?? return .None
+    let (path, created) = sp_recovery_find_or_write(st.home, draft) ?? return .None
     if created {
         st.live.scratchpad.recovery_path = path.clone()
         st.live.scratchpad.recovery_text = draft

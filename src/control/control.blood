@@ -536,15 +536,16 @@ priv fn ctl_dispatch_live(
                 if rows.len() == 0 { .None } else { .Some((rows[0].clone(), q_target.clone())) }
             }
             let (top, aff_q) = resolved ?? return ctl_err_json("no matching command, app, or quicklink for: $q_target")
-            // Running a command temporarily borrows the editor query and clears preedit.
-            if st.mode is ViewMode.Scratchpad && st.live.scratchpad.marked.len() > 0
-                && (top.uri_key == "cmd:update_install" || top.uri_key == "cmd:update_check") {
+            // Reject before reveal can take focus from the floating editor and discard preedit.
+            let updating = top.uri_key == "cmd:update_install" || top.uri_key == "cmd:update_check"
+            if updating && !st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() > 0 {
                 return ctl_err_json("Finish typing in Scratchpad first")
             }
             if json_bool(req, "reveal", false) && !st.visible { app_summon(mut st, mut vs, host, now_ns) }
             let snap = top.clone()
             let prev_toast_gen = st.overlay.feedback.generation
             app_exec_ctl_root_row(mut st, mut vs, host, top, aff_q, now_ns)
+            if updating && st.should_quit { return ctl_err_json("Switchblade is quitting") }
             if (snap.uri_key == "cmd:lock_screen" || snap.uri_key == "cmd:update_install" || snap.uri_key == "cmd:update_check")
                 && st.overlay.feedback.generation != prev_toast_gen
                 && st.overlay.feedback.phase is ToastPhase.Failure {

@@ -633,6 +633,9 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     weather_tick(mut st, latest_t)
     app_sysmon_tick(mut st, host, latest_t)
     app_update_tick(mut st, mut vs, host, now_epoch_s(), latest_t)
+    if !st.should_quit && st.live.scratchpad.float.visible && st.live.scratchpad.float.dirty {
+        let _ = app_scratchpad_float_present(mut st, mut vs)
+    }
     app_usage_save_tick(mut st, latest_t)
     app_dev_session_tick(mut st, vs, host, latest_t)
     app_settings_perm_refresh_tick(mut st, host, latest_t)

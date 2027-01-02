@@ -21,6 +21,7 @@ pub struct SpUpdSpyState {
     recovery_at_install: str = ""
     hud_toasts: Vec<str> = []
     fail_all_writes: bool = false
+    blocked_path: str = ""
     fail_all_reads: bool = false
     store_writes: u64 = 0
 }
@@ -30,6 +31,7 @@ pub shareable service SpUpdSpyCtl {
     fn set_dispatch_ok(ok: bool)
     fn set_watch(note: str, geom: str, recovery: str)
     fn set_store_fail(fail_reads: bool, fail_writes: bool)
+    fn block_path(path: str)
     fn push_event(rec: str)
     fn snap() -> SpUpdSpyState
     fn on_env() -> UpdateEnv
@@ -54,6 +56,10 @@ pub layer SpUpdSpyStore(): SpUpdSpyCtl {
         std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState =>
             s.watch_note = n.clone(); s.watch_geom = g.clone(); s.watch_recovery = r.clone()
         })
+    }
+    fn block_path(path: str) {
+        let p = path.clone()
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState => s.blocked_path = p.clone() })
     }
     fn set_store_fail(fail_reads: bool, fail_writes: bool) {
         std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState =>
@@ -168,7 +174,8 @@ priv layer SpUpdFaultStore: Store needs { SpUpdSpyCtl, std.sys.Fs, switchblade_h
     }
     fn write_private(path: str, text: str) -> bool {
         SpUpdSpyCtl.on_store_write()
-        if SpUpdSpyCtl.snap().fail_all_writes { false } else { store_write_private_live(path, text) }
+        let spy = SpUpdSpyCtl.snap()
+        if spy.fail_all_writes || spy.blocked_path == path { false } else { store_write_private_live(path, text) }
     }
     fn write_private_bytes(path: str, data: [u8]) -> bool {
         SpUpdSpyCtl.on_store_write()
@@ -392,6 +399,9 @@ test "manual and post-stage installs drain queued float events, flush edits, sav
             assert SpUpdSpyCtl.snap().hud_toasts.len() == 1
 
             // 4. Queued app-wide quit during drain cancels install without dispatching.
+            let reveal_req = ctl_req_json("run", CtlRunArgs { command: "cmd:update_install", reveal: true })
+            assert ctl_dispatch_live(mut st3, mut vs3, host, reveal_req, 325).contains("Finish typing in Scratchpad first")
+            assert !st3.visible && !st3.panel.pending_show && st3.live.scratchpad.marked == "にほん"
             st3.live.scratchpad.marked = ""
             FloatSpyCtl.push_ev(fl_ev(10, SP_FLOAT_QUIT_APP, 0, 0))
             app_install_update(mut st3, mut vs3, host, 330)
@@ -444,6 +454,8 @@ test "async install locks docked and floating Scratchpad edits until INSTALL_ERR
             let inact_before = FloatHostSpyCtl.snap().ime_inactive_calls
             app_install_update(mut st, mut vs, host, 120)
             assert st.live.scratchpad.install_locked && !app_scratchpad_editing(st)
+            let edit = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"dev.set\",\"query\":\"lost\"}", 121)
+            assert edit.contains("Scratchpad is read-only") && st.query == "base"
             assert !st.live.scratchpad.ime_active && FloatHostSpyCtl.snap().ime_inactive_calls > inact_before
             assert sp_status_caption(st.live.scratchpad, "4 chars").0 == "Installing update · Read-only"
 
@@ -512,7 +524,9 @@ test "async install locks docked and floating Scratchpad edits until INSTALL_ERR
             st.rt.updater.asked = true
             st.live.scratchpad.float.dirty = false
             SpUpdSpyCtl.push_event("INSTALL_ERR\t$UPD_TEST_SHA1\tswap busy")
-            app_update_drain(mut st, mut vs, host, 200)
+            // A manual retry drains the queued error even if its wake event was dropped.
+            app_install_update(mut st, mut vs, host, 200)
+            assert SpUpdSpyCtl.snap().installs == installs_before
             assert !st.live.scratchpad.install_locked && sp_float_editing(st)
             assert st.live.scratchpad.float.dirty
             assert st.overlay.toast == "Couldn't update: swap busy"
@@ -639,6 +653,28 @@ test "manual install saves recovery on conflict or read failure and blocks with 
             assert SpUpdSpyCtl.snap().installs == 1 && st_clean_rf.live.scratchpad.marked == ""
             assert SpUpdSpyCtl.snap().store_writes == 0
             assert std.sys.Fs.read(note_path)? == bad
+        }
+    }
+}
+
+test "scratchpad recovery preserves the latest draft when an editor locks the prior copy" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, SpUpdSpyStore, SpUpdFaultStore } {
+            let td = std.r#test.TempDir.with_prefix("sb-sp-locked-copy")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let st = sp_test_live_state(home)
+            let first = host_data_path(home, "scratchpad-recovery-1.md")
+            let second = host_data_path(home, "scratchpad-recovery-2.md")
+            st.live.scratchpad.dirty = true
+            st.live.scratchpad.text = "original"
+            assert sp_save_recovery_copy(mut st) == .Some(first.clone())
+            SpUpdSpyCtl.block_path(first)
+            st.live.scratchpad.text = "latest"
+            assert sp_save_recovery_copy(mut st) == .Some(second.clone())
+            assert st.live.scratchpad.recovery_path == second
+            assert std.sys.Fs.read_text(first)? == "original"
+            assert std.sys.Fs.read_text(second)? == "latest"
         }
     }
 }
