@@ -214,7 +214,7 @@ test "control_config screenshots.folder supports get, set, tilde, clear, reset, 
         provide { switchblade_host.DesktopHost, Store.Live } {
             let tmp = std.os.temp_dir("/tmp", "sb_ss_cfg")?
             defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
-            let shots = path_join_child(tmp, "My Shots")
+            let shots = "$tmp/My Shots"
             let file_path = "$tmp/not-a-dir.png"
             idxt_write_files(["$shots/a.png", file_path.clone()])
             let home = resolve_store_home("/Users/demo", tmp)
