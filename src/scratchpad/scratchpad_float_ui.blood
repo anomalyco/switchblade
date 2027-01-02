@@ -203,8 +203,9 @@ priv fn sp_float_handle_key(
     }
     // Keep application quit and window close available while composing.
     let close_chord = m.only_cmd() && (key == 'q' || key == 'w')
+    let escape = key == KEY_ESCAPE && !m.cmd && !m.ctrl && !m.alt && !m.shift
     if st.live.scratchpad.marked.len() > 0 && !close_chord {
-        if key == KEY_ESCAPE && !m.cmd && !m.ctrl && !m.alt {
+        if escape {
             sp_float_ime_off(mut st)
             st.live.scratchpad.float.dirty = true
         }
@@ -218,7 +219,7 @@ priv fn sp_float_handle_key(
 
     if m.only_cmd() && key == 'q' {
         st.should_quit = true
-    } else if key == KEY_ESCAPE || (m.only_cmd() && key == 'w') || (emacs_ctrl && key == 'c') {
+    } else if escape || (m.only_cmd() && key == 'w') || (emacs_ctrl && key == 'c') {
         if !st.should_quit { app_scratchpad_float_hide(mut st, mut vs) }
     } else if m.cmd && m.shift && !m.alt && !m.ctrl && key == 'p' {
         if !is_repeat && !st.should_quit { app_scratchpad_float_toggle_pin(mut st, now_ns) }
@@ -375,7 +376,7 @@ priv fn sp_float_handle_down(
                 st.live.scratchpad.float.dirty = true
             }
         }
-    } else if hit_test_rect(r, 0.0, px, py) && !st.live.scratchpad.read_failed {
+    } else if hit_test_rect(r, 0.0, px, py) && !st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() == 0 {
         let text = st.live.scratchpad.text.clone()
         if text.len() == 0 {
             fvs.text_click = .None
@@ -408,7 +409,7 @@ priv fn sp_float_handle_move(mut st: LauncherState, mut vs: LauncherViewState, p
         if sp_scroll_thumb_in(mut st.live.scratchpad, text, c, a, r, drag.track_top, drag.track_h, drag.thumb_h, py - drag.grab_offset) {
             st.live.scratchpad.float.dirty = true
         }
-    } else if fvs.text_drag is .Some(drag) && !st.live.scratchpad.read_failed && st.live.scratchpad.text.len() > 0 {
+    } else if fvs.text_drag is .Some(drag) && !st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() == 0 && st.live.scratchpad.text.len() > 0 {
         let text = st.live.scratchpad.text.clone()
         let (target, upstream) = sp_pointer_pos_in(mut st.live.scratchpad, text, r, px, py)
         let (nc, na) = ti_drag_selection(text, drag, target, px, py)
