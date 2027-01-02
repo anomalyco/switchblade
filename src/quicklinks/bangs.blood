@@ -99,6 +99,7 @@ priv fn bang_staged_rows(ql: Quicklink, query: str) -> Vec<DisplayRow> {
         title: "Search ${ql.name}...",
         subtitle: "",
         kind_label: "Quicklink",
+        copy_text: "",
         rank_key: pack_rank_key(7, 10000, 10000, 0, 0),
         quicklink_key: quicklink_key(ql),
         bang_host: quicklink_host(ql.url),
