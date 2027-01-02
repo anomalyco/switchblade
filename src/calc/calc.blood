@@ -278,13 +278,14 @@ priv fn calc_eval_sub(s: str, allow_bare: bool, style: NumberStyle) -> Option<Ca
 priv const CALC_MAX_SAFE_INT_F64: f64 = 9007199254740991.0
 
 priv fn calc_format_radix_u64(neg: bool, mag: u64, radix: u8) -> str {
+    if radix < CALC_MIN_RADIX || radix > CALC_MAX_RADIX { return "" }
     let sign: str = if neg && mag > 0 { "-" } else { "" }
     if radix == 10 {
         let out: str = sign.clone()
         std.text.push_u64(mut out, mag)
         return out
     }
-    let pfx: str = if radix == 16 { "0x" } else if radix == 2 { "0b" } else { "0o" }
+    let pfx: str = if radix == 16 { "0x" } else if radix == 2 { "0b" } else if radix == 8 { "0o" } else { "" }
     if mag == 0 { return "${pfx}0" }
     let rev: Vec<u8> = []
     let r: u64 = radix.to_u64()
@@ -305,8 +306,9 @@ priv fn calc_format_radix_u64(neg: bool, mag: u64, radix: u8) -> str {
     bytes_into_str(out)
 }
 
-priv fn calc_format_radix(v: f64, radix: u8) -> Option<str> {
-    if radix == 10 { return .Some(format_calc_number(v)) }
+priv fn calc_format_radix(v: f64, radix: u8, int_only: bool) -> Option<str> {
+    if radix < CALC_MIN_RADIX || radix > CALC_MAX_RADIX { return .None }
+    if radix == 10 && !int_only { return .Some(format_calc_number(v)) }
     if !is_finite_f64(v) || v != trunc_f64(v) || v.abs() > CALC_MAX_SAFE_INT_F64 { return .None }
     .Some(calc_format_radix_u64(v < 0.0, v.abs().to_u64(), radix))
 }
@@ -323,7 +325,9 @@ priv fn calc_radix_hit(s: str, word: str, radix: u8) -> Option<(u64, u8)> {
 
 priv fn calc_match_radix_tail(s: str) -> Option<(u64, u8)> {
     if s.len() < 8 { return .None }
-    match std.text.ascii_lower(s.byte(s.len() - 1)) {
+    let last = std.text.ascii_lower(s.byte(s.len() - 1))
+    if std.text.is_ascii_digit(last) { return calc_match_base_n_tail(s) }
+    match last {
         'x' => calc_radix_hit(s, "hex", 16), 'n' => calc_radix_hit(s, "bin", 2),
         't' => calc_radix_hit(s, "oct", 8), 'c' => calc_radix_hit(s, "dec", 10),
         'y' => calc_radix_hit(s, "binary", 2),
@@ -407,13 +411,20 @@ priv fn calc_eval_special(trimmed: str, style: NumberStyle) -> Option<CalcAnswer
         let lhs = trimmed[0..lhs_end]
         if calc_parse_exact_int(lhs, style) is .Some((neg, mag)) {
             let fmt = calc_format_radix_u64(neg, mag, radix)
-            let raw = if neg { -mag.to_f64() } else { mag.to_f64() }
+            let raw = if neg && mag > 0 { -mag.to_f64() } else { mag.to_f64() }
             return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: raw })
         }
+        if calc_eval_bits_u64(lhs, style) is .Some(val) {
+            let fmt = calc_format_radix_u64(false, val, radix)
+            return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: val.to_f64() })
+        }
+        let int_only = radix != 10 || std.text.is_ascii_digit(trimmed.byte(trimmed.len() - 1))
         let cv = calc_eval_sub(lhs, true, style) ?? return .None
-        let fmt = calc_format_radix(cv.value, radix) ?? return .None
-        return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: cv.value })
+        let fmt = calc_format_radix(cv.value, radix, int_only) ?? return .None
+        let raw = if cv.value == 0.0 { 0.0 } else { cv.value }
+        return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: raw })
     }
+    if calc_eval_bits(trimmed, style) is .Some(ans) { return .Some(ans) }
     let sq = dt_squash(trimmed)
     if calc_find_what_pct_sep(sq) is .Some((pos, rhs_start)) {
         let a = calc_eval_sub(sq[0..pos], true, style) ?? return .None
@@ -515,6 +526,15 @@ priv fn calc_display_in(formatted: str, fmt: LocaleFormat) -> str {
     calc_display_money_in(formatted, fmt.numbers)
 }
 
+/// Format a `CalcAnswer` for display in `fmt`, leaving non-decimal radix results (including
+/// unprefixed bases such as `360 to base 7` -> `1023`) ungrouped while keeping `formatted` plain.
+priv fn calc_display_answer_in(ans: CalcAnswer, fmt: LocaleFormat) -> str {
+    if calc_match_radix_tail(ans.expr) is .Some((_, radix)) && radix != 10 {
+        return ans.formatted.clone()
+    }
+    calc_display_in(ans.formatted, fmt)
+}
+
 /// Evaluate an inline calculator query using default US number conventions.
 priv fn eval_calc(query: str) -> Option<CalcAnswer> {
     eval_calc_in(query, LocaleFormat {})
@@ -523,7 +543,7 @@ priv fn eval_calc(query: str) -> Option<CalcAnswer> {
 /// Evaluate an inline calculator query reading numbers in `fmt.numbers`; returns None for bare
 /// numbers or invalid input.
 priv fn eval_calc_in(query: str, fmt: LocaleFormat) -> Option<CalcAnswer> {
-    if !has_calc_op(query) { return .None }
+    if !has_calc_op(query) && !calc_has_bit_op(query) { return .None }
     let trimmed: str = std.text.trim(query)
     if calc_looks_like_date(trimmed) { return .None }
     if calc_eval_special(trimmed, fmt.numbers) is .Some(ans) { return .Some(ans) }
