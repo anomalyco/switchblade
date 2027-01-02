@@ -11,6 +11,13 @@ pub struct FloatingWorkArea {
     pub top_left: bool = false
 }
 
+/// Present only while maximized or minimized. Zero size means restore bounds are unavailable.
+@derive(Eq, Copy)
+pub struct FloatingRestore {
+    pub minimized: bool
+    pub bounds: ui.Rect
+}
+
 /// Secondary window lifecycle, placement, stacking, privacy, IME, and frame presentation.
 pub service FloatingWindow {
     fn open(title: str, w_pt: u64, h_pt: u64, min_w_pt: f32, min_h_pt: f32) -> Option<HostHandle>
@@ -20,6 +27,7 @@ pub service FloatingWindow {
     fn set_logical_size(win: HostHandle, w_pt: u32, h_pt: u32)
     fn set_min_size(win: HostHandle, min_w_pt: f32, min_h_pt: f32) -> bool
     fn origin(win: HostHandle) -> Option<(f32, f32)>
+    fn restore_placement(win: HostHandle) -> Option<FloatingRestore>
     fn set_origin(win: HostHandle, x: f32, y: f32) -> bool
     fn display_visible(win: HostHandle) -> Option<FloatingWorkArea>
     fn set_glass(win: HostHandle, knobs: ui.GlassKnobs) -> bool
@@ -36,6 +44,8 @@ pub service FloatingWindow {
 /// from upstream 32-bit `UI_WINDOW_*` flags). Never passed on Windows or Linux.
 priv const FLOATING_MAC_NATIVE_TITLEBAR: u64 = 0x1_0000_0000
 priv const FLOATING_MAC_PIN_ALL_SPACES: u64 = 0x2_0000_0000
+/// Windows standard window with native frame fitting, restore bounds and no F11 fullscreen.
+priv const FLOATING_WIN_NOTE: u64 = 0x4_0000_0000
 
 /// Compute `ui.WindowHost.open` `kind` bits for the detached floating Scratchpad window.
 /// On macOS, requests a native titlebar (content strictly below traffic lights and drag chrome at
@@ -48,7 +58,7 @@ priv fn floating_window_open_bits(min_w_pt: f32, min_h_pt: f32, is_macos: bool) 
     if is_macos {
         base | FLOATING_MAC_NATIVE_TITLEBAR | FLOATING_MAC_PIN_ALL_SPACES
     } else {
-        base
+        base | FLOATING_WIN_NOTE
     }
 }
 
@@ -91,6 +101,19 @@ pub layer FloatingWindow.Live: FloatingWindow needs { ui.WindowHost } {
         provide { Arena } {
             let xy: [f32] = std.slice.new<f32>(2, 0.0)
             if ui.WindowHost.panel_origin(win.raw, mut xy) != 0 { .Some((xy[0], xy[1])) } else { .None }
+        }
+    }
+
+    fn restore_placement(win: HostHandle) -> Option<FloatingRestore> {
+        if win.raw == 0 || !std.os.windows() { return .None }
+        provide { Arena } {
+            // The extended panel_origin query returns normal outer origin, client size and state.
+            let p: [f32] = std.slice.new<f32>(5, 0.0)
+            if ui.WindowHost.panel_origin(win.raw, mut p) == 0 || p[4] == 0.0 { return .None }
+            .Some(FloatingRestore {
+                minimized: p[4] == 2.0,
+                bounds: ui.Rect { x: p[0], y: p[1], w: p[2], h: p[3] },
+            })
         }
     }
 
@@ -172,6 +195,7 @@ pub layer FloatingWindow.None: FloatingWindow {
     fn set_logical_size(_win: HostHandle, _w_pt: u32, _h_pt: u32) {}
     fn set_min_size(_win: HostHandle, _min_w_pt: f32, _min_h_pt: f32) -> bool { false }
     fn origin(_win: HostHandle) -> Option<(f32, f32)> { .None }
+    fn restore_placement(_win: HostHandle) -> Option<FloatingRestore> { .None }
     fn set_origin(_win: HostHandle, _x: f32, _y: f32) -> bool { false }
     fn display_visible(_win: HostHandle) -> Option<FloatingWorkArea> { .None }
     fn set_glass(_win: HostHandle, _knobs: ui.GlassKnobs) -> bool { false }

@@ -403,7 +403,10 @@ priv fn app_scratchpad_detach(
     }
     // Re-showing a hidden window must reclamp/center in case its monitor was unplugged while hidden.
     // Skip a duplicate call when `sync_chrome` already reclamped for a `ui_scale` change.
-    let recheck_origin = if was_open && !was_visible {
+    let minimized = was_open && sp_float_minimized(win)
+    let recheck_origin = if minimized {
+        true
+    } else if was_open && !was_visible {
         let scale = sp_float_active_scale(st)
         let scale_reclamped = was_synced && prev_scale > 0 && st.live.scratchpad.float.synced_scale_milli != prev_scale
         if scale_reclamped {
@@ -477,7 +480,7 @@ priv fn app_scratchpad_detach(
         return false
     }
     // Windows omits `origin` while minimized (`IsIconic`); recheck once `set_visible(true)` restores it.
-    if recheck_origin {
+    if recheck_origin && FloatingWindow.restore_placement(win) is .None {
         if FloatingWindow.display_visible(win) is .Some(wa) {
             let _ = sp_float_reclamp_origin(
                 st.platform, win,
@@ -535,6 +538,11 @@ priv fn app_scratchpad_float_hide(mut st: LauncherState, mut vs: LauncherViewSta
     }
 }
 
+priv fn sp_float_minimized(win: HostHandle) -> bool needs { FloatingWindow } {
+    let .Some(r) = FloatingWindow.restore_placement(win) else { return false }
+    r.minimized
+}
+
 /// Toggle visibility of the floating Scratchpad window (bound via `cmd:toggle_floating_scratchpad`).
 priv fn app_scratchpad_float_toggle(
     mut st: LauncherState,
@@ -547,7 +555,7 @@ priv fn app_scratchpad_float_toggle(
         return ()
     }
     if sp_wait_for_composition(mut st, now_ns) { return () }
-    if st.live.scratchpad.float.detached && st.live.scratchpad.float.visible {
+    if st.live.scratchpad.float.detached && st.live.scratchpad.float.visible && !sp_float_minimized(st.live.scratchpad.float.handle) {
         app_scratchpad_float_hide(mut st, mut vs)
         if st.visible {
             st.panel.reset_to_root_on_show = true
