@@ -82,7 +82,7 @@ priv fn app_handle_ime_event(
         app_tr_ime(mut st, mut vs, host, commit, text)
         return ()
     }
-    if app_scratchpad_editing(st) {
+    if st.visible && st.mode is ViewMode.Scratchpad && !st.overlay.actions.open && st.overlay.card is PanelCard.None {
         app_clear_query_preedit(mut st)
         app_scratchpad_ime(mut st, mut vs, host, commit, text)
         return ()

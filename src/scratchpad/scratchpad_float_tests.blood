@@ -1,0 +1,669 @@
+/// Regression tests for the detached floating Scratchpad window (#1188):
+/// command/hotkey/deep-link wiring, TSV geometry/pin persistence, single-editor ownership,
+/// IME-safe Esc/close hiding, privacy/chrome mirroring, safe failure, zero idle polling,
+/// and Linux unchanged gating.
+namespace switchblade
+
+pub struct FloatSpyState {
+    next_id: u64 = 77
+    fail_open: bool = false
+    fail_show: bool = false
+    fail_level: bool = false
+    fail_present: bool = false
+    fail_private: bool = false
+    fail_scale: bool = false
+    opens: u64 = 0
+    closes: u64 = 0
+    polls: u64 = 0
+    presents: u64 = 0
+    last_present_flags: u64 = 0
+    visible: bool = false
+    show_calls: u64 = 0
+    hide_calls: u64 = 0
+    last_level: ui.WindowLevel = ui.WindowLevel.Normal
+    level_calls: u64 = 0
+    last_w: u32 = 0
+    last_h: u32 = 0
+    last_min_w: f32 = 0.0
+    last_min_h: f32 = 0.0
+    origin_val: Option<(f32, f32)> = .None
+    set_origins: Vec<(f32, f32)> = []
+    work_area: Option<FloatingWorkArea> = .Some(FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }, top_left: false })
+    private_on: bool = false
+    private_calls: u64 = 0
+    scale_milli: u64 = 0
+    glass_calls: u64 = 0
+    glass_ok: bool = true
+    last_glass_radius: f32 = -1.0
+    a11y_calls: u64 = 0
+    last_a11y_text: str = ""
+    ime_active: bool = false
+    last_ime: ui.ImeCursor = ui.ImeCursor.inactive()
+    ime_inactive_calls: u64 = 0
+    ime_preedit: str = ""
+    ime_commit: str = ""
+    ops: Vec<str> = []
+    queue: Vec<ui.HostEvent> = []
+}
+
+pub shareable service FloatSpyCtl {
+    fn reset()
+    fn set_fail(open: bool, show: bool, level: bool)
+    fn set_fail_extra(present: bool, priv_fail: bool, scale_fail: bool)
+    fn set_origin_val(xy: Option<(f32, f32)>)
+    fn set_work_area(r: Option<FloatingWorkArea>)
+    fn set_ime(preedit: str, commit: str)
+    fn record_op(op: str)
+    fn clear_ops()
+    fn push_ev(ev: ui.HostEvent)
+    fn snap() -> FloatSpyState
+    fn on_open(w: u64, h: u64, min_w: f32, min_h: f32) -> Option<HostHandle>
+    fn on_close()
+    fn on_visible(v: bool) -> bool
+    fn on_level(l: ui.WindowLevel) -> bool
+    fn on_size(w: u32, h: u32)
+    fn on_min_size(w: f32, h: f32)
+    fn on_set_origin(x: f32, y: f32) -> bool
+    fn on_glass(k: ui.GlassKnobs) -> bool
+    fn on_scale(m: u64) -> bool
+    fn on_private(h: bool) -> bool
+    fn on_poll(mut out: [ui.HostEvent]) -> u64
+    fn on_present(flags: u64) -> bool
+    fn on_a11y(text: str)
+    fn on_ime_cursor(cursor: ui.ImeCursor)
+    fn take_ime(commit: bool) -> str
+}
+
+pub layer FloatSpyStore(): FloatSpyCtl {
+    let state: std.sync.Shared<std.sync.Mutex<FloatSpyState>> = std.sync.Shared.new_mutex<FloatSpyState>(FloatSpyState {})
+
+    fn reset() {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s = FloatSpyState {} })
+    }
+    fn set_fail(open: bool, show: bool, level: bool) {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.fail_open = open; s.fail_show = show; s.fail_level = level
+        })
+    }
+    fn set_fail_extra(present: bool, priv_fail: bool, scale_fail: bool) {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.fail_present = present; s.fail_private = priv_fail; s.fail_scale = scale_fail
+        })
+    }
+    fn set_origin_val(xy: Option<(f32, f32)>) {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.origin_val = xy })
+    }
+    fn set_work_area(r: Option<FloatingWorkArea>) {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.work_area = r })
+    }
+    fn set_ime(preedit: str, commit: str) {
+        let p = preedit.clone()
+        let c = commit.clone()
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.ime_preedit = p.clone(); s.ime_commit = c.clone()
+        })
+    }
+    fn record_op(op: str) {
+        let o = op.clone()
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.ops.push(o.clone()) })
+    }
+    fn clear_ops() {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.ops.clear() })
+    }
+    fn push_ev(ev: ui.HostEvent) {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.queue.push(ev) })
+    }
+    fn snap() -> FloatSpyState {
+        let out = FloatSpyState {}
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => out = s.clone() })
+        out
+    }
+    fn on_open(w: u64, h: u64, min_w: f32, min_h: f32) -> Option<HostHandle> {
+        let res: Option<HostHandle> = .None
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.opens = s.opens + 1
+            if !s.fail_open {
+                let id = s.next_id
+                s.next_id = s.next_id + 1
+                s.last_w = w.to_u32()
+                s.last_h = h.to_u32()
+                s.last_min_w = min_w
+                s.last_min_h = min_h
+                res = .Some(HostHandle { raw: id })
+            }
+        })
+        res
+    }
+    fn on_close() {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.closes = s.closes + 1; s.visible = false
+        })
+    }
+    fn on_visible(v: bool) -> bool {
+        let ok = true
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            if v {
+                s.show_calls = s.show_calls + 1
+                s.ops.push("float_show")
+                if s.fail_show { ok = false } else { s.visible = true }
+            } else {
+                s.hide_calls = s.hide_calls + 1
+                s.ops.push("float_hide")
+                s.visible = false
+            }
+        })
+        ok
+    }
+    fn on_level(l: ui.WindowLevel) -> bool {
+        let ok = true
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.level_calls = s.level_calls + 1
+            if s.fail_level { ok = false } else { s.last_level = l }
+        })
+        ok
+    }
+    fn on_size(w: u32, h: u32) {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.last_w = w; s.last_h = h })
+    }
+    fn on_min_size(w: f32, h: f32) {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState => s.last_min_w = w; s.last_min_h = h })
+    }
+    fn on_set_origin(x: f32, y: f32) -> bool {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.set_origins.push((x, y))
+            s.origin_val = .Some((x, y))
+        })
+        true
+    }
+    fn on_glass(k: ui.GlassKnobs) -> bool {
+        let ok = true
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.glass_calls = s.glass_calls + 1
+            s.last_glass_radius = k.corner_radius
+            ok = s.glass_ok
+        })
+        ok
+    }
+    fn on_scale(m: u64) -> bool {
+        let ok = true
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            if s.fail_scale { ok = false } else { s.scale_milli = m }
+        })
+        ok
+    }
+    fn on_private(h: bool) -> bool {
+        let ok = true
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.private_calls = s.private_calls + 1
+            if s.fail_private { ok = false } else { s.private_on = h }
+        })
+        ok
+    }
+    fn on_poll(mut out: [ui.HostEvent]) -> u64 {
+        let taken: Vec<ui.HostEvent> = []
+        let cap = out.len()
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.polls = s.polls + 1
+            while taken.len() < cap && s.queue.len() > 0 {
+                if (try s.queue.remove(0)).ok() is .Some(ev) {
+                    taken.push(ev)
+                }
+            }
+        })
+        for i: u64 in 0..taken.len() { out[i] = taken[i] }
+        taken.len()
+    }
+    fn on_present(flags: u64) -> bool {
+        let ok = true
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.presents = s.presents + 1
+            s.last_present_flags = flags
+            s.ops.push("float_present")
+            if s.fail_present { ok = false }
+        })
+        ok
+    }
+    fn on_a11y(text: str) {
+        let t = text.clone()
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.a11y_calls = s.a11y_calls + 1; s.last_a11y_text = t.clone()
+        })
+    }
+    fn on_ime_cursor(cursor: ui.ImeCursor) {
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            s.ime_active = cursor.active != 0
+            s.last_ime = cursor
+            if cursor.active == 0 { s.ime_inactive_calls = s.ime_inactive_calls + 1 }
+        })
+    }
+    fn take_ime(commit: bool) -> str {
+        let out = ""
+        std.sync.Shared.with_mutex<FloatSpyState, ()>(state, { mut s: FloatSpyState =>
+            if commit { out = s.ime_commit.clone(); s.ime_commit = "" }
+            else { out = s.ime_preedit.clone() }
+        })
+        out
+    }
+}
+
+priv layer FloatSpyWindow: FloatingWindow needs { FloatSpyCtl } {
+    fn open(_title: str, w_pt: u64, h_pt: u64, min_w_pt: f32, min_h_pt: f32) -> Option<HostHandle> {
+        FloatSpyCtl.on_open(w_pt, h_pt, min_w_pt, min_h_pt)
+    }
+    fn close(_win: HostHandle) { FloatSpyCtl.on_close() }
+    fn set_visible(_win: HostHandle, visible: bool) -> bool { FloatSpyCtl.on_visible(visible) }
+    fn set_window_level(_win: HostHandle, level: ui.WindowLevel) -> bool { FloatSpyCtl.on_level(level) }
+    fn set_logical_size(_win: HostHandle, w_pt: u32, h_pt: u32) { FloatSpyCtl.on_size(w_pt, h_pt) }
+    fn set_min_size(_win: HostHandle, min_w_pt: f32, min_h_pt: f32) -> bool { FloatSpyCtl.on_min_size(min_w_pt, min_h_pt); true }
+    fn origin(_win: HostHandle) -> Option<(f32, f32)> { FloatSpyCtl.snap().origin_val }
+    fn restore_placement(_win: HostHandle) -> Option<FloatingRestore> { .None }
+    fn set_origin(_win: HostHandle, x: f32, y: f32) -> bool { FloatSpyCtl.on_set_origin(x, y) }
+    fn display_visible(_win: HostHandle) -> Option<FloatingWorkArea> { FloatSpyCtl.snap().work_area }
+    fn set_glass(_win: HostHandle, knobs: ui.GlassKnobs) -> bool { FloatSpyCtl.on_glass(knobs) }
+    fn set_ui_scale(_win: HostHandle, scale_milli: u64) -> bool { FloatSpyCtl.on_scale(scale_milli) }
+    fn set_screen_share_private(_win: HostHandle, hidden: bool) -> bool { FloatSpyCtl.on_private(hidden) }
+    fn poll(_win: HostHandle, mut ev_buf: [ui.HostEvent]) -> u64 { FloatSpyCtl.on_poll(mut ev_buf) }
+    fn present(_win: HostHandle, _fb: ui.FrameBuffers, _icons: Vec<ui.IconRun>, _text: std.bytes.Bytes, flags: u64) -> bool {
+        FloatSpyCtl.on_present(flags)
+    }
+    fn a11y_update(_win: HostHandle, _nodes: [ui.slab.A11yNode], _removed: [u64], text_bytes: [u8]) -> bool {
+        let s = match (try std.bytes.to_str(text_bytes)).ok() { .Some(v) => v.clone(), .None => "" }
+        FloatSpyCtl.on_a11y(s)
+        true
+    }
+    fn ime_cursor(_win: HostHandle, cursor: ui.ImeCursor) { FloatSpyCtl.on_ime_cursor(cursor) }
+    fn ime_text(_win: HostHandle, commit: bool, marked_len: u32) -> str {
+        if !commit && marked_len == 0 { "" } else { FloatSpyCtl.take_ime(commit) }
+    }
+}
+
+priv fn fl_ev(kind: u32, mods: u32, a: i32, b: i32) -> ui.HostEvent {
+    ui.HostEvent { kind, mods, a, b, t_ns: 0 }
+}
+
+priv fn fl_type(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, text: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    for ch: u32 in text.chars() {
+        if ch == '\n' {
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_RETURN.to_i32(), 0), now_ns)
+        } else if ch == ' ' {
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, ' ', 0), now_ns)
+        } else {
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(8, 0, 0, ch.to_i32()), now_ns)
+        }
+    }
+}
+
+test "floating scratchpad geometry TSV round-trips strictly and clamps origins/sizes" {
+    let g = ScratchpadWindowGeom { has_origin: true, x: -120, y: 340, w: 510, h: 420, pinned: false }
+    let enc = ScratchpadWindowGeom.encode_tsv(g)
+    assert enc == "v1\t1\t-120\t340\t510\t420\t0\n"
+    assert ScratchpadWindowGeom.decode_tsv(enc) == .Some(g)
+    assert ScratchpadWindowGeom.decode_tsv("v1\t0\t99\t99\t420\t360\t1\r\n") == .Some(ScratchpadWindowGeom {})
+
+    for bad in [
+        "", "v2\t1\t0\t0\t420\t360\t1\n", "v1\t1\t0\t0\t420\t360\n",
+        "v1\t2\t0\t0\t420\t360\t1\n", "v1\t1\tNaN\t0\t420\t360\t1\n",
+        "v1\t1\t0\t0\t100\t360\t1\n", "v1\t1\t0\t0\t420\t99999\t1\n",
+        "v1\t1\t0\t0\t420\t360\t2\n", "v1\t1\t0\t0\t420\t360\t1\nextra\n",
+        "v1\t1\t999999\t0\t420\t360\t1\n", "v1\t1\t-\t0\t420\t360\t1\n",
+    ] {
+        assert ScratchpadWindowGeom.decode_tsv(bad) is .None
+    }
+
+    // Windows minimized sentinel (-32000, -32000) is rejected; normal negative multi-monitor coords pass.
+    assert sp_float_origin_usable(Platform.Windows, -32000.0, -32000.0) is .None
+    assert sp_float_origin_usable(Platform.Windows, -1920.0, 40.0) == .Some((-1920, 40))
+    assert sp_float_origin_usable(Platform.MacOS, -1440.0, 120.0) == .Some((-1440, 120))
+
+    let work = ui.Rect { x: 0.0, y: 25.0, w: 1280.0, h: 720.0 }
+    assert sp_float_clamp_size(2000, 1000, .Some(work), 1000) == (1280, 720)
+    assert sp_float_clamp_size(100, 100, .Some(work), 1000) == (280, 200)
+    let (cx, cy) = sp_float_clamp_origin(5000.0, -5000.0, 420.0, 360.0, work, 1000, false)
+    assert cx == 1280.0 - SP_FLOAT_MIN_VIS_W
+    assert cy == 25.0 + SP_FLOAT_HEADER_H - 360.0
+}
+
+test "toggle floating scratchpad command is MacAndWindows, background-bindable, and leaves Linux unchanged" {
+    assert cmd_slug(SystemAction.ToggleFloatingScratchpad) == "cmd:toggle_floating_scratchpad"
+    assert cmd_support(SystemAction.ToggleFloatingScratchpad) is PlatformSupport.MacAndWindows
+    assert system_action_view(SystemAction.ToggleFloatingScratchpad) is .None
+    assert deep_link_action_policy(SystemAction.ToggleFloatingScratchpad) == DeepLinkPolicy.Stage
+    assert Platform.MacOS.supports_floating_scratchpad()
+    assert Platform.Windows.supports_floating_scratchpad()
+    assert !Platform.Linux.supports_floating_scratchpad()
+
+    let mac_cmds = builtin_commands_for(Platform.MacOS)
+    let win_cmds = builtin_commands_for(Platform.Windows)
+    let lin_cmds = builtin_commands_for(Platform.Linux)
+    assert has_cmd_action(mac_cmds, SystemAction.ToggleFloatingScratchpad)
+    assert has_cmd_action(win_cmds, SystemAction.ToggleFloatingScratchpad)
+    assert !has_cmd_action(lin_cmds, SystemAction.ToggleFloatingScratchpad)
+    assert cmd_test_top_action(mac_cmds, "floating scratchpad") is .Some(SystemAction.ToggleFloatingScratchpad)
+    assert cmd_test_top_action(win_cmds, "floating scratchpad") is .Some(SystemAction.ToggleFloatingScratchpad)
+    assert cmd_test_top_action(lin_cmds, "floating notes") is .Some(SystemAction.OpenScratchpad)
+    // Existing Scratchpad queries still rank OpenScratchpad first.
+    assert cmd_test_top_action(mac_cmds, "scratchpad") is .Some(SystemAction.OpenScratchpad)
+    assert cmd_test_top_action(mac_cmds, "quick note") is .Some(SystemAction.OpenScratchpad)
+    assert cmd_test_top_action(mac_cmds, "jot") is .Some(SystemAction.OpenScratchpad)
+
+    // Linux never opens a secondary window and never lists Detach in ⌘K.
+    provide { std.sys.Host, AppTest } {
+        provide { FloatSpyStore, FloatSpyWindow } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.Linux
+            st.headless = false
+            st.visible = true
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            app_open_actions(mut st, host)
+            for a in st.overlay.actions.all_items {
+                assert !(a.kind is RowActionKind.ScratchpadDetach)
+            }
+            app_run_system_action(mut st, mut vs, host, SystemAction.ToggleFloatingScratchpad, 100)
+            assert FloatSpyCtl.snap().opens == 0
+            assert !st.live.scratchpad.float.detached
+            assert st.overlay.toast == "Unavailable on Linux"
+        }
+    }
+}
+
+test "floating scratchpad detaches cleanly, stays independent of launcher, persists geometry/pin, and docks without data loss" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy } {
+            let host = HostHandle { raw: 0 }
+            let tmp = "${std.sys.temp_dir()}/sb-sp-float-${std.sys.Process.pid()}-${std.perf.now_ns()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            std.sys.Fs.make_dir_all(tmp)?
+            let home = resolve_store_home("/Users/demo", tmp)
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+            let geom_path = host_data_path(home, SCRATCHPAD_WINDOW_FILE)
+
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            st.overrides.screen_share_private = true
+            st.overrides.ui_scale = "large"
+
+            // Zero polling overhead before first open.
+            provide { Arena } {
+                let buf: [ui.HostEvent] = std.slice.new<ui.HostEvent>(16, host_event_zero())
+                app_scratchpad_float_pump(mut st, mut vs, host, mut buf, 100)
+            }
+            assert FloatSpyCtl.snap().polls == 0
+
+            // Type in docked Scratchpad, then detach via ⌘D.
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            sp_test_type(mut st, mut vs, host, "first line", 200)
+            app_handle_key(mut st, mut vs, host, 'd', MOD_CMD, 300)
+
+            let s1 = FloatSpyCtl.snap()
+            assert s1.opens == 1 && s1.visible && s1.presents == 1
+            assert (s1.last_present_flags & PRESENT_FLAG_ACTIVE) == 0
+            assert s1.last_level == ui.WindowLevel.Floating
+            assert s1.last_min_w == SP_FLOAT_MIN_W && s1.last_min_h == SP_FLOAT_MIN_H
+            assert s1.private_on && s1.scale_milli == ui_scale_milli("large")
+            assert s1.last_glass_radius == 0.0
+            // Accessibility label never leaks note text.
+            assert s1.last_a11y_text == "Scratchpad"
+            assert st.live.scratchpad.float.detached && st.live.scratchpad.float.visible && !st.live.scratchpad.float.focused
+            assert !st.visible && st.mode is ViewMode.Root && st.query == ""
+
+            // Launcher can be summoned and typed into without touching the floating note.
+            app_summon(mut st, mut vs, host, 400)
+            app_handle_text(mut st, mut vs, host, 's', 410)
+            app_handle_text(mut st, mut vs, host, 'a', 420)
+            assert st.query == "sa" && st.live.scratchpad.text == "first line"
+
+            // Focusing the floating note dismisses the open launcher panel after draining the batch.
+            st.panel.pending_show = false
+            FloatHostSpyCtl.set_focus(false, false)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            provide { Arena } {
+                let buf: [ui.HostEvent] = std.slice.new<ui.HostEvent>(16, host_event_zero())
+                app_scratchpad_float_pump(mut st, mut vs, host, mut buf, 430)
+            }
+            assert !st.visible && st.live.scratchpad.float.focused
+
+            // Edit in floating window; autosaves 0600 and leaves st.query untouched.
+            fl_type(mut st, mut vs, host, "\nsecond 🦊", 500)
+            assert st.live.scratchpad.text == "first line\nsecond 🦊"
+            assert st.query == "sa"
+            assert (std.sys.Fs.read_text(note_path) ?? "") == "first line\nsecond 🦊"
+
+            // Undo / redo work in the floating window.
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD, 'z', 0), 510)
+            assert st.live.scratchpad.text == "first line\nsecond "
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD | MOD_SHIFT, 'z', 0), 520)
+            assert st.live.scratchpad.text == "first line\nsecond 🦊"
+
+            // Opening Scratchpad while detached focuses the floating window without docking.
+            let shows_before = FloatSpyCtl.snap().show_calls
+            app_summon(mut st, mut vs, host, 600)
+            app_run_system_action(mut st, mut vs, host, SystemAction.OpenScratchpad, 610)
+            assert !st.visible && !(st.mode is ViewMode.Scratchpad)
+            assert st.live.scratchpad.float.detached && st.live.scratchpad.float.visible
+            assert FloatSpyCtl.snap().show_calls == shows_before + 1
+
+            // Pin toggle switches Floating -> Normal and ignores held-key repeat.
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD | MOD_SHIFT | MOD_REPEAT, 'p', 0), 700)
+            assert st.live.scratchpad.float.geom.pinned
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD | MOD_SHIFT, 'p', 0), 710)
+            assert !st.live.scratchpad.float.geom.pinned
+            assert FloatSpyCtl.snap().last_level == ui.WindowLevel.Normal
+
+            // Resize + move coalesces and persists geometry & pin as 0600 TSV once the debounce settles.
+            FloatSpyCtl.set_origin_val(.Some((220.0, 180.0)))
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 560 * 16, 480 * 16), 720)
+            assert st.live.scratchpad.float.geom.w == 560 && st.live.scratchpad.float.geom.h == 480
+            assert st.live.scratchpad.float.geom_save_due_ns == 720 + SP_FLOAT_GEOM_SAVE_DEBOUNCE_NS
+            provide { Arena } {
+                let buf: [ui.HostEvent] = std.slice.new<ui.HostEvent>(16, host_event_zero())
+                app_scratchpad_float_pump(mut st, mut vs, host, mut buf, 720 + SP_FLOAT_GEOM_SAVE_DEBOUNCE_NS)
+            }
+            assert st.live.scratchpad.float.geom == ScratchpadWindowGeom { has_origin: true, x: 220, y: 180, w: 560, h: 480, pinned: false }
+            assert (std.sys.Fs.read_text(geom_path) ?? "") == "v1\t1\t220\t180\t560\t480\t0\n"
+            if !std.os.windows() {
+                assert (std.sys.Fs.lstat(geom_path)?.mode & 511u16) == 384u16
+            }
+
+            // Screen-share privacy toggle mirrors immediately.
+            app_toggle_screen_share(mut st, host, 730)
+            assert !FloatSpyCtl.snap().private_on
+
+            // Explicit Dock returns to docked Scratchpad with the exact note and hides floating window.
+            let (_, dock_r) = sp_float_header_pills(st.live.scratchpad.float.view_w, st.live.scratchpad.float.geom.pinned)
+            let dx = ((dock_r.x + dock_r.w * 0.5) * 16.0).to_i32()
+            let dy = ((dock_r.y + dock_r.h * 0.5) * 16.0).to_i32()
+            sp_float_apply_sel(mut st, 5, 1, false)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(4, 0, dx, dy), 800)
+            assert !st.live.scratchpad.float.detached && !st.live.scratchpad.float.visible
+            assert !FloatSpyCtl.snap().visible
+            assert st.visible && st.mode is ViewMode.Scratchpad && st.query == "first line\nsecond 🦊"
+            assert st.input.query_cursor == 5 && st.input.query_anchor == 1
+
+            // Fresh state (simulating reboot) never reopens floating window, but restores geometry/pin on toggle.
+            FloatSpyCtl.reset()
+            let vs2 = LauncherViewState.new()
+            let st2 = sp_test_live_state(home)
+            st2.visible = false
+            assert !st2.live.scratchpad.float.detached && !st2.live.scratchpad.float.visible
+            assert FloatSpyCtl.snap().opens == 0
+
+            OverrideStore.set_hotkey(mut st2.overrides, "cmd:toggle_floating_scratchpad", 45, MOD_CTRL | MOD_ALT | MOD_CMD, "⌃⌥⌘N")
+            app_run_custom_hotkey(mut st2, mut vs2, host, 0, 900)
+            let s2 = FloatSpyCtl.snap()
+            assert !st2.visible && st2.live.scratchpad.float.visible && st2.live.scratchpad.float.detached
+            assert s2.last_w == 560 && s2.last_h == 480 && s2.last_level == ui.WindowLevel.Normal
+            assert s2.origin_val == .Some((220.0, 180.0))
+            assert st2.live.scratchpad.text == "first line\nsecond 🦊"
+
+            // Second toggle hotkey hides without summoning launcher.
+            app_run_custom_hotkey(mut st2, mut vs2, host, 0, 950)
+            assert !st2.visible && !st2.live.scratchpad.float.visible && st2.live.scratchpad.float.detached
+
+            // Shutdown closes the handle cleanly.
+            app_scratchpad_float_shutdown(mut st2)
+            assert FloatSpyCtl.snap().closes == 1 && st2.live.scratchpad.float.handle.raw == 0
+        }
+    }
+}
+
+test "floating scratchpad respects IME on Esc, hides on close, quits on UI_QUIT_APP, and avoids idle wakeups" {
+    provide { std.sys.Host, AppTest } {
+        provide { FloatSpyStore, FloatSpyWindow } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.demo = true
+            st.headless = false
+            st.visible = false
+            assert app_scratchpad_detach(mut st, mut vs, host, 1_000)
+
+            // Idle wait is unchanged when no toast is shown.
+            assert sp_float_wait_ms(st, 60_000, 2_000) == 60_000
+
+            // Active IME composition consumes Esc without hiding; second Esc hides.
+            FloatSpyCtl.set_ime("にほ", "")
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(ui.EV_PREEDIT, 6, 0, 6), 2_100)
+            assert st.live.scratchpad.marked == "にほ"
+            let c = st.live.scratchpad.cursor
+            let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(4, 0, ((r.x + 2.0) * 16.0).to_i32(), ((r.y + 2.0) * 16.0).to_i32()), 2_110)
+            assert st.live.scratchpad.cursor == c
+            app_scratchpad_dock(mut st, mut vs, host, 2_120)
+            app_scratchpad_float_toggle(mut st, mut vs, host, 2_130)
+            assert st.live.scratchpad.float.detached && st.live.scratchpad.float.visible && st.live.scratchpad.marked == "にほ"
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_ESCAPE.to_i32(), 0), 2_200)
+            assert st.live.scratchpad.float.visible && st.live.scratchpad.marked == ""
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_SHIFT, KEY_ESCAPE.to_i32(), 0), 2_250)
+            assert st.live.scratchpad.float.visible
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_ESCAPE.to_i32(), 0), 2_300)
+            assert !st.live.scratchpad.float.visible && !st.should_quit
+
+            // Re-open via cmd:scratchpad hotkey while detached (hidden) focuses floating without summoning launcher.
+            st.catalog.cmds = builtin_commands()
+            OverrideStore.set_hotkey(mut st.overrides, "cmd:scratchpad", 45, MOD_CTRL | MOD_CMD, "⌃⌘N")
+            app_run_custom_hotkey(mut st, mut vs, host, 0, 2_400)
+            assert st.live.scratchpad.float.visible && !st.visible
+
+            // Window close (Quit with mods == 0) hides; Quit with UI_QUIT_APP quits.
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(10, 0, 0, 0), 2_500)
+            assert !st.live.scratchpad.float.visible && !st.should_quit
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(10, SP_FLOAT_QUIT_APP, 0, 0), 2_600)
+            assert st.should_quit
+        }
+    }
+}
+
+test "floating scratchpad fails safely on open/show/level errors, read-only files, and demo isolation" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow } {
+            let host = HostHandle { raw: 0 }
+            let tmp = "${std.sys.temp_dir()}/sb-sp-float-err-${std.sys.Process.pid()}-${std.perf.now_ns()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            std.sys.Fs.make_dir_all(tmp)?
+            let home = resolve_store_home("/Users/demo", tmp)
+            let geom_path = host_data_path(home, SCRATCHPAD_WINDOW_FILE)
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+
+            // Open failure keeps docked editor and note intact.
+            FloatSpyCtl.set_fail(true, false, false)
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            sp_test_type(mut st, mut vs, host, "precious", 100)
+            assert !app_scratchpad_detach(mut st, mut vs, host, 200)
+            assert st.visible && st.mode is ViewMode.Scratchpad && st.query == "precious"
+            assert !st.live.scratchpad.float.detached
+            assert st.overlay.toast == "Couldn't open floating Scratchpad"
+
+            // Show failure restores docked editor and note intact.
+            FloatSpyCtl.set_fail(false, true, false)
+            assert !app_scratchpad_detach(mut st, mut vs, host, 300)
+            assert st.visible && st.mode is ViewMode.Scratchpad && st.query == "precious"
+            assert !st.live.scratchpad.float.detached
+
+            // Pin-level failure leaves pinned state unchanged and surfaces a toast.
+            FloatSpyCtl.set_fail(false, false, false)
+            assert app_scratchpad_detach(mut st, mut vs, host, 400)
+            FloatSpyCtl.set_fail(false, false, true)
+            app_scratchpad_float_toggle_pin(mut st, 410)
+            assert st.live.scratchpad.float.geom.pinned
+            assert st.live.scratchpad.float.toast == "Couldn't change pin state"
+            assert sp_float_wait_ms(st, 60_000, 410) == 3_000
+
+            // Demo mode never writes scratchpad-window.tsv or scratchpad.md.
+            let _ = std.sys.Fs.remove(geom_path) ?? ()
+            let _ = std.sys.Fs.remove(note_path) ?? ()
+            FloatSpyCtl.reset()
+            let dvs = LauncherViewState.new()
+            let dst = test_launcher(ViewMode.Root, true)
+            dst.demo = true
+            dst.headless = false
+            dst.home = home.clone()
+            assert app_scratchpad_detach(mut dst, mut dvs, host, 500)
+            fl_type(mut dst, mut dvs, host, "!", 510)
+            app_scratchpad_float_toggle_pin(mut dst, 520)
+            app_scratchpad_float_hide(mut dst, mut dvs)
+            assert (try std.sys.Fs.stat(geom_path)).ok() is .None
+            assert (try std.sys.Fs.stat(note_path)).ok() is .None
+
+            // Unreadable note stays read-only in floating window and is never overwritten.
+            std.sys.Fs.make_dir_all(host_data_dir(home))?
+            let bad: Vec<u8> = [0xff, 0xfe, 0x00, 0x41]
+            std.sys.Fs.write(note_path, bad)?
+            FloatSpyCtl.reset()
+            let rvs = LauncherViewState.new()
+            let rst = sp_test_live_state(home)
+            rst.visible = false
+            assert app_scratchpad_detach(mut rst, mut rvs, host, 600)
+            assert rst.live.scratchpad.read_failed && !sp_float_editing(rst)
+            fl_type(mut rst, mut rvs, host, "clobber", 610)
+            app_scratchpad_float_hide(mut rst, mut rvs)
+            assert std.sys.Fs.read(note_path)? == bad
+        }
+    }
+}
+
+test "floating scratchpad renders across min and wide sizes and keeps native host guards" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        st.live.scratchpad.text = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12"
+        st.live.scratchpad.float.detached = true
+        st.live.scratchpad.float.visible = true
+        st.live.scratchpad.float.focused = true
+        for p in [Platform.MacOS, Platform.Windows] {
+            st.platform = p
+            for (w, h) in [(280.0f32, 200.0f32), (420.0f32, 360.0f32), (960.0f32, 220.0f32)] {
+                let fvs = LauncherViewState.new()
+                render_scratchpad_float_view(mut fvs, st, w, h)
+                assert fvs.buffers.quads.len() > 0 && fvs.buffers.runs.len() > 0
+                let (pin_r, dock_r) = sp_float_header_pills(w, true)
+                assert pin_r.right() < dock_r.x && dock_r.right() <= w
+                if w > PANEL_W {
+                    // Scrollbar grab rect must not be clamped to PANEL_W (750) on wider windows.
+                    assert fvs.scrollbar_hits.len() == 1
+                    assert fvs.scrollbar_hits[0].rect.right() > PANEL_W
+                }
+            }
+        }
+
+        // Native host sibling-window contracts (macOS/Windows).
+        let mac: str = std.sys.Fs.read_text("libs/ui/mac/shell_mac.m")?
+        assert mac.contains("static bool any_other_visible_standard_shell(const MacShell *self)")
+        assert mac.contains("if (!any_other_visible_standard_shell(s)) {")
+        assert mac.contains("} else if (s->is_panel && NSApp.isActive && !any_other_visible_standard_shell(s)) {")
+        assert mac.contains("MacShell *kw_shell = borrow_shell_for_nswindow(kw, &kw_handle);")
+
+        let win_panel: str = std.sys.Fs.read_text("libs/switchblade_host/win/panel_win.c")?
+        assert win_panel.contains("static bool window_is_detached_sibling(HWND hwnd, HWND panel_hwnd)")
+        assert win_panel.contains("window_is_ours(fg) && !window_is_detached_sibling(fg, panel_hwnd)")
+        assert win_panel.contains("window_is_ours(prev) && !prev_is_sibling")
+        assert win_panel.contains("window_is_ours(cur_fg) && !cur_is_sibling")
+
+        let win_shell: str = std.sys.Fs.read_text("libs/ui/win/shell_win.c")?
+        assert win_shell.contains("if (IsIconic(s->hwnd)) return 0uLL;")
+    }
+}

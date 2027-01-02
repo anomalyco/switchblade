@@ -124,6 +124,7 @@ priv fn app_encode_frame(mut st: LauncherState, mut vs: LauncherViewState, t_ns:
         now_subsec_ms: wall_subsec_ms(wall_ns),
     }
     if st.mode is ViewMode.Root && st.overlay.dev_inspect.open { let _ = app_dev_inspect_ensure(mut st, now_s) }
+    if st.mode is ViewMode.Scratchpad { sp_ensure_render_layout(mut st) }
     render_launcher(mut vs, st, opts, now_s, t_ns)
 }
 
@@ -476,6 +477,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             }
             app_contacts_on_focus(mut st, host)
             app_menu_items_on_focus(mut st, host, now_epoch_s())
+            app_scratchpad_on_focus(mut st, host, latest_t)
         }
         HostEventKind.Mods => {
             let held = (ev.mods & MOD_CMD) != 0 && (ev.mods & (MOD_SHIFT | MOD_ALT | MOD_CTRL)) == 0
@@ -547,6 +549,7 @@ priv fn app_run(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewSta
             let wait_ms = app_next_wait_ms(st, vs)
             app_step_frame(host, mut st, mut vs, wait_ms, mut ev_buf, mut clip_buf)
         }
+        app_scratchpad_float_pump(mut st, mut vs, host, mut ev_buf, std.sys.Clock.now())
     }
     app_shutdown(host, mut st, vs, true)
 }
@@ -602,6 +605,7 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
         if st.headless && !st.rt.headless_daemon && ev.t_ns > 0 { latest_t = ev.t_ns }
         app_dispatch_event(mut st, mut vs, host, ev, latest_t)
     }
+    app_scratchpad_float_pump(mut st, mut vs, host, mut ev_buf, latest_t)
     if st.mode is ViewMode.Onboarding {
         if st.visible { app_onboarding_tick(mut st, host, latest_t) }
     } else if app_wants_ax_watch(st) && app_sync_ax_trust(mut st, host, latest_t) && st.panel.ax_trusted {
@@ -633,7 +637,10 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     weather_suggest_tick(mut st, host, latest_t)
     weather_tick(mut st, latest_t)
     app_sysmon_tick(mut st, host, latest_t)
-    app_update_tick(mut st, host, now_epoch_s(), latest_t)
+    app_update_tick(mut st, mut vs, host, now_epoch_s(), latest_t)
+    if !st.should_quit && st.live.scratchpad.float.visible && st.live.scratchpad.float.dirty {
+        let _ = app_scratchpad_float_present(mut st, mut vs)
+    }
     app_usage_save_tick(mut st, latest_t)
     app_dev_session_tick(mut st, vs, host, latest_t)
     app_settings_perm_refresh_tick(mut st, host, latest_t)
@@ -661,6 +668,10 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
 pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewState, close_host: bool) needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc } {
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
     if st.mode is ViewMode.Scratchpad || st.live.scratchpad.dirty { app_scratchpad_leave(mut st, host) }
+    app_scratchpad_float_shutdown(mut st)
+    if st.live.scratchpad.dirty && sp_save_recovery_copy(mut st) is .None {
+        host_log(mut st.logs, "switchblade: could not save Scratchpad recovery copy")
+    }
     app_plugin_hooks_close_all(mut st, host)
     app_gif_leave(mut st, host)
     if !st.storage.cleanup.moving { app_storage_stop(mut st, host) }

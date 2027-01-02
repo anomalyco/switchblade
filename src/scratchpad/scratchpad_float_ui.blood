@@ -1,0 +1,779 @@
+/// Input dispatch, IME, layout, and rendering for the detached floating Scratchpad window.
+/// Edits `st.live.scratchpad` directly so `st.query` and the main launcher remain independent.
+/// Reuses `sp_emit_editor_body` from `view_scratchpad.blood` so docked and floating share one editor.
+namespace switchblade
+
+priv const SP_FLOAT_PILL_H: f32 = 24.0
+priv const SP_FLOAT_PILL_GAP: f32 = 6.0
+priv const SP_FLOAT_PILL_Y: f32 = (SP_FLOAT_TOOLBAR_H - SP_FLOAT_PILL_H) * 0.5
+priv const SP_FLOAT_PILL_HIT_PAD: f32 = 2.0
+priv const SP_FLOAT_A11Y_ID: u64 = 0x5342_0101
+priv const SP_FLOAT_DRAIN_ROUNDS: u64 = 64
+
+/// In-client action strip sitting immediately below the native OS titlebar on macOS and Windows.
+@budget(max_heap_allocs: 0)
+priv fn sp_float_toolbar_rect(w: f32) -> ui.Rect {
+    ui.Rect { x: 0.0, y: 0.0, w: std.num.max(0.0, w), h: SP_FLOAT_TOOLBAR_H }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_text_rect(w: f32, h: f32) -> ui.Rect {
+    sp_text_rect_in(w, h, SP_FLOAT_HEADER_H, SP_FLOAT_FOOTER_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_pin_label(pinned: bool) -> str {
+    if pinned { "Pinned" } else { "Pin" }
+}
+
+/// Leading-anchored `Pin`/`Pinned` and trailing-anchored `Dock` rects inside the in-client action
+/// strip below the native titlebar; shared by draw and hit-test.
+priv fn sp_float_header_pills(w: f32, pinned: bool) -> (ui.Rect, ui.Rect) needs { TextMeasure } {
+    let inner = sp_float_toolbar_rect(w).inset_xy(INSET_OUTER, SP_FLOAT_PILL_Y)
+    let dock_w = std.num.min(header_pill_width("Dock", false), inner.w)
+    let max_pin_w = std.num.max(0.0, inner.w - dock_w - SP_FLOAT_PILL_GAP)
+    let pin_w = std.num.min(header_pill_lead_w(sp_float_pin_label(pinned)), max_pin_w)
+    let (pin_r, _) = inner.split_left(pin_w, SP_FLOAT_PILL_GAP)
+    let dock_r = inner.offset(inner.w - dock_w, 0.0).with_w(dock_w)
+    (pin_r, dock_r)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_float_editing(st: LauncherState) -> bool {
+    st.live.scratchpad.float.detached
+        && st.live.scratchpad.float.visible
+        && st.live.scratchpad.float.focused
+        && !sp_is_read_only(st.live.scratchpad)
+}
+
+priv fn sp_float_snapshot(sp: ScratchpadState) -> TrEdit {
+    TrEdit { text: sp.text.clone(), cursor: sp.cursor, anchor: sp.anchor }
+}
+
+priv fn sp_float_push_undo(mut sp: ScratchpadState) {
+    if sp.undo.len() >= SCRATCHPAD_UNDO_MAX {
+        let _ = (try sp.undo.remove(0)).ok()
+    }
+    sp.undo.push(sp_float_snapshot(sp))
+    sp.redo.clear()
+}
+
+priv fn sp_float_ensure_layout(mut st: LauncherState) needs { TextMeasure } {
+    let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+    let text = st.live.scratchpad.text.clone()
+    sp_ensure_layout_for(mut st.live.scratchpad, text, r)
+}
+
+priv fn sp_float_ensure_render_layout(mut st: LauncherState) needs { TextMeasure } {
+    let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+    let text = st.live.scratchpad.text.clone()
+    let c = st.live.scratchpad.cursor
+    let a = st.live.scratchpad.anchor
+    sp_ensure_render_layout_for(mut st.live.scratchpad, text, c, a, r)
+}
+
+priv fn sp_float_apply_sel(mut st: LauncherState, cursor: u64, anchor: u64, upstream: bool) needs { TextMeasure } {
+    let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+    let c = ti_clamp(st.live.scratchpad.text, cursor)
+    let a = ti_clamp(st.live.scratchpad.text, anchor)
+    st.live.scratchpad.cursor = c
+    st.live.scratchpad.anchor = a
+    sp_float_ensure_layout(mut st)
+    sp_reveal_in(mut st.live.scratchpad, c, upstream, r)
+    st.live.scratchpad.float.dirty = true
+}
+
+priv fn sp_float_place(mut st: LauncherState, target: u64, extend: bool, upstream: bool) needs { TextMeasure } {
+    let (c, a) = ti_move(st.live.scratchpad.text, st.live.scratchpad.cursor, st.live.scratchpad.anchor, target, extend)
+    sp_float_apply_sel(mut st, c, a, upstream)
+}
+
+/// Commit a `(text, cursor, anchor)` edit directly to `st.live.scratchpad` and autosave (`0600`).
+priv fn sp_float_commit_edit(mut st: LauncherState, move edit: (str, u64, u64)) needs { Store, TextMeasure } {
+    if sp_is_read_only(st.live.scratchpad) { return () }
+    let (ns, nc, na) = edit
+    let changed = ns != st.live.scratchpad.text
+    if changed {
+        sp_float_push_undo(mut st.live.scratchpad)
+        st.live.scratchpad.text = ns
+        st.live.scratchpad.loaded = true
+    }
+    st.live.scratchpad.cursor = ti_clamp(st.live.scratchpad.text, nc)
+    st.live.scratchpad.anchor = ti_clamp(st.live.scratchpad.text, na)
+    sp_clear_preedit(mut st.live.scratchpad)
+    let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+    sp_float_ensure_layout(mut st)
+    sp_reveal_in(mut st.live.scratchpad, st.live.scratchpad.cursor, false, r)
+    sp_float_clear_toast(mut st)
+    if changed && st.is_live() {
+        st.live.scratchpad.dirty = true
+        let _ = app_scratchpad_flush(mut st)
+    }
+    st.live.scratchpad.float.dirty = true
+}
+
+priv fn sp_float_history(mut st: LauncherState, redo: bool) needs { Store, TextMeasure } {
+    if sp_is_read_only(st.live.scratchpad) { return () }
+    let current = sp_float_snapshot(st.live.scratchpad)
+    let edit = if redo {
+        let next = st.live.scratchpad.redo.pop() ?? return ()
+        st.live.scratchpad.undo.push(current)
+        next
+    } else {
+        let prev = st.live.scratchpad.undo.pop() ?? return ()
+        st.live.scratchpad.redo.push(current)
+        prev
+    }
+    let changed = edit.text != st.live.scratchpad.text
+    st.live.scratchpad.text = edit.text
+    st.live.scratchpad.cursor = ti_clamp(st.live.scratchpad.text, edit.cursor)
+    st.live.scratchpad.anchor = ti_clamp(st.live.scratchpad.text, edit.anchor)
+    sp_clear_preedit(mut st.live.scratchpad)
+    let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+    sp_float_ensure_layout(mut st)
+    sp_reveal_in(mut st.live.scratchpad, st.live.scratchpad.cursor, false, r)
+    sp_float_clear_toast(mut st)
+    if changed && st.is_live() {
+        st.live.scratchpad.dirty = true
+        let _ = app_scratchpad_flush(mut st)
+    }
+    st.live.scratchpad.float.dirty = true
+}
+
+priv fn sp_float_move_vertical(mut st: LauncherState, key: u32, m: KeyMods) needs { TextMeasure } {
+    let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+    let text = st.live.scratchpad.text.clone()
+    let cur = st.live.scratchpad.cursor
+    let (pos, upstream, goal_x) = sp_vertical_step_in(mut st.live.scratchpad, text, cur, key, m, r)
+    sp_float_place(mut st, pos, m.shift, upstream)
+    st.live.scratchpad.goal_x = goal_x
+}
+
+priv fn sp_float_copy(mut st: LauncherState, host: HostHandle, text: str, ok_msg: str, now_ns: u64) -> bool needs { Clipboard } {
+    if text.len() == 0 { return false }
+    if !host_write_clipboard(host, text) {
+        sp_float_set_toast(mut st, "Couldn't copy to clipboard", now_ns)
+        return false
+    }
+    sp_float_set_toast(mut st, ok_msg, now_ns)
+    true
+}
+
+priv fn sp_float_handle_text(mut st: LauncherState, ch: i32) needs { Store, TextMeasure } {
+    if ch < ' ' || sp_is_read_only(st.live.scratchpad) { return () }
+    let ins = std.text.from_scalar(ch.to_u32())
+    let edit = ti_replace_sel(st.live.scratchpad.text, st.live.scratchpad.cursor, st.live.scratchpad.anchor, ins)
+    sp_float_commit_edit(mut st, move edit)
+}
+
+priv fn sp_float_handle_ime(mut st: LauncherState, commit: bool, text: str) needs { Store, TextMeasure, FloatingWindow } {
+    if sp_is_read_only(st.live.scratchpad) {
+        let had = st.live.scratchpad.marked.len() > 0
+        let was_active = st.live.scratchpad.float.ime_active
+        sp_float_ime_off(mut st)
+        let win = st.live.scratchpad.float.handle
+        if !was_active && !commit && text.len() > 0 && win.raw != 0 {
+            FloatingWindow.ime_cursor(win, ui.ImeCursor.inactive())
+        }
+        if had { st.live.scratchpad.float.dirty = true }
+        return ()
+    }
+    let norm = if text.contains("\r") { tr_normalize(text) } else { text.clone() }
+    st.live.scratchpad.float.dirty = true
+    if commit {
+        sp_clear_preedit(mut st.live.scratchpad)
+        if norm.len() > 0 {
+            let edit = ti_replace_sel(st.live.scratchpad.text, st.live.scratchpad.cursor, st.live.scratchpad.anchor, norm)
+            sp_float_commit_edit(mut st, move edit)
+        }
+    } else if norm.len() == 0 {
+        sp_clear_preedit(mut st.live.scratchpad)
+    } else {
+        st.live.scratchpad.marked = norm
+        sp_float_ensure_render_layout(mut st)
+    }
+}
+
+priv fn sp_float_handle_key(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    key: u32,
+    mods: u32,
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock } {
+    let m = KeyMods.from_bits(mods)
+    let is_repeat = (mods & MOD_REPEAT) != 0
+    let win = st.platform.is_windows()
+    // On Windows MOD_CTRL is the physical Windows key; never fire macOS/Emacs ctrl bindings for it.
+    if win && m.ctrl && !m.cmd { return () }
+    if sp_is_read_only(st.live.scratchpad) && st.live.scratchpad.marked.len() > 0 {
+        sp_float_ime_off(mut st)
+        st.live.scratchpad.float.dirty = true
+    }
+    // Keep application quit and window close available while composing.
+    let close_chord = m.only_cmd() && (key == 'q' || key == 'w')
+    let escape = key == KEY_ESCAPE && !m.cmd && !m.ctrl && !m.alt && !m.shift
+    if st.live.scratchpad.marked.len() > 0 && !close_chord {
+        if escape {
+            sp_float_ime_off(mut st)
+            st.live.scratchpad.float.dirty = true
+        }
+        return ()
+    }
+    let emacs_ctrl = !win && m.ctrl && !m.cmd && !m.alt
+    let n = st.live.scratchpad.text.len()
+    let c = ti_clamp(st.live.scratchpad.text, st.live.scratchpad.cursor)
+    let a = ti_clamp(st.live.scratchpad.text, st.live.scratchpad.anchor)
+    let has_sel = ti_has_sel(st.live.scratchpad.text, c, a)
+
+    if m.only_cmd() && key == 'q' {
+        st.should_quit = true
+    } else if escape || (m.only_cmd() && key == 'w') || (emacs_ctrl && key == 'c') {
+        if !st.should_quit { app_scratchpad_float_hide(mut st, mut vs) }
+    } else if m.cmd && m.shift && !m.alt && !m.ctrl && key == 'p' {
+        if !is_repeat && !st.should_quit { app_scratchpad_float_toggle_pin(mut st, now_ns) }
+    } else if m.only_cmd() && key == 'd' {
+        if !is_repeat && !st.should_quit { app_scratchpad_dock(mut st, mut vs, host, now_ns) }
+    } else if m.only_cmd() && key == 'e' {
+        if !is_repeat && !st.should_quit {
+            let err = app_scratchpad_open_in_editor(mut st)
+            if err.len() > 0 { sp_float_set_toast(mut st, err, now_ns) }
+        }
+    } else if m.cmd && m.shift && !m.alt && !m.ctrl && key == 'c' {
+        if n > 0 {
+            let all = st.live.scratchpad.text.clone()
+            let _ = sp_float_copy(mut st, host, all, "Copied note", now_ns)
+        }
+    } else if m.cmd && !m.alt && !m.ctrl && key == 'z' {
+        sp_float_history(mut st, m.shift)
+    } else if win && m.only_cmd() && key == 'y' {
+        sp_float_history(mut st, true)
+    } else if m.only_cmd() && key == 'a' {
+        if n > 0 { sp_float_apply_sel(mut st, n, 0, false) }
+    } else if m.only_cmd() && (key == 'c' || key == 'x') {
+        if has_sel {
+            let picked = ti_selected_text(st.live.scratchpad.text, c, a)
+            if key == 'x' && !sp_is_read_only(st.live.scratchpad) {
+                if sp_float_copy(mut st, host, picked, "Cut", now_ns) {
+                    let edit = ti_replace_sel(st.live.scratchpad.text, c, a, "")
+                    sp_float_commit_edit(mut st, move edit)
+                    sp_float_set_toast(mut st, "Cut", now_ns)
+                }
+            } else {
+                let _ = sp_float_copy(mut st, host, picked, "Copied", now_ns)
+            }
+        }
+    } else if m.only_cmd() && key == 'v' {
+        if !sp_is_read_only(st.live.scratchpad) {
+            let pasted = if !st.is_live() { app_demo_clip_text(st) } else { host_read_paste_text(host) }
+            if pasted.len() > 0 {
+                let edit = ti_replace_sel(st.live.scratchpad.text, c, a, tr_normalize(pasted))
+                sp_float_commit_edit(mut st, move edit)
+            }
+        }
+    } else if key == KEY_UP || key == KEY_DOWN || key == KEY_PAGEUP || key == KEY_PAGEDOWN {
+        sp_float_move_vertical(mut st, key, m)
+    } else if (key == KEY_HOME || key == KEY_END) && m.cmd && !m.alt && !m.ctrl && !st.platform.is_macos() {
+        sp_float_place(mut st, if key == KEY_END { n } else { 0 }, m.shift, false)
+    } else if key == KEY_HOME || key == KEY_END || (emacs_ctrl && (key == 'a' || key == 'e' || key == 'u'))
+        || (m.cmd && !win && (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_BACKSPACE)) {
+        sp_float_ensure_layout(mut st)
+        let row = st.live.scratchpad.pane.row(c, st.live.scratchpad.upstream)
+        let line = st.live.scratchpad.pane.lines[row]
+        if key == KEY_BACKSPACE || key == 'u' {
+            if has_sel {
+                sp_float_commit_edit(mut st, ti_replace_sel(st.live.scratchpad.text, c, a, ""))
+            } else if line.start < c {
+                sp_float_commit_edit(mut st, ti_delete_range(st.live.scratchpad.text, line.start, c))
+            }
+        } else {
+            let end = key == KEY_END || key == KEY_RIGHT || key == 'e'
+            sp_float_place(mut st, if end { line.end } else { line.start }, m.shift, end)
+        }
+    } else if key == KEY_LEFT || key == KEY_RIGHT {
+        if n > 0 && !(win && m.alt && !m.cmd) {
+            sp_float_ensure_layout(mut st)
+            let row = st.live.scratchpad.pane.row(c, st.live.scratchpad.upstream)
+            let line = st.live.scratchpad.pane.lines[row]
+            let (nc, na) = ti_move_horiz(st.live.scratchpad.text, c, a, line.start, line.end, key == KEY_RIGHT, m, win)
+            sp_float_apply_sel(mut st, nc, na, false)
+        }
+    } else if emacs_ctrl && n > 0 && (key == 'b' || key == 'f') {
+        let target = if key == 'b' { ti_prev_char(st.live.scratchpad.text, c) } else { ti_next_char(st.live.scratchpad.text, c) }
+        sp_float_place(mut st, target, m.shift, false)
+    } else if key == KEY_BACKSPACE {
+        if n > 0 {
+            sp_float_ensure_layout(mut st)
+            let row = st.live.scratchpad.pane.row(c, st.live.scratchpad.upstream)
+            let line = st.live.scratchpad.pane.lines[row]
+            sp_float_commit_edit(mut st, ti_backspace_at(st.live.scratchpad.text, c, a, line.start, m, win))
+        }
+    } else if emacs_ctrl && n > 0 && (key == 'w' || key == 'h') {
+        let edit = if has_sel {
+            ti_replace_sel(st.live.scratchpad.text, c, a, "")
+        } else if key == 'w' {
+            ti_delete_range(st.live.scratchpad.text, ti_prev_word(st.live.scratchpad.text, c), c)
+        } else {
+            ti_delete_range(st.live.scratchpad.text, ti_prev_char(st.live.scratchpad.text, c), c)
+        }
+        sp_float_commit_edit(mut st, move edit)
+    } else if (key == KEY_DELETE || (emacs_ctrl && key == 'd')) && n > 0 {
+        sp_float_commit_edit(mut st, ti_delete_forward_at(st.live.scratchpad.text, c, a, m, win))
+    } else if key == KEY_RETURN && !m.cmd && !m.ctrl {
+        sp_float_commit_edit(mut st, ti_replace_sel(st.live.scratchpad.text, c, a, "\n"))
+    } else if key == KEY_TAB && !m.cmd && !m.ctrl && !m.alt && !m.shift {
+        sp_float_commit_edit(mut st, ti_replace_sel(st.live.scratchpad.text, c, a, "  "))
+    }
+}
+
+priv fn sp_float_take_vs(mut vs: LauncherViewState, platform: Platform) -> LauncherViewState {
+    let fbox = std.mem.replace(mut vs.scratchpad_float_vs, .None)
+    let fvs = match fbox {
+        .Some(b) => b.take()
+        .None => LauncherViewState.new()
+    }
+    fvs.linux_keys = !platform.is_macos()
+    fvs
+}
+
+priv fn sp_float_put_vs(mut vs: LauncherViewState, move fvs: LauncherViewState) {
+    vs.scratchpad_float_vs = .Some(Box.new(move fvs))
+}
+
+priv fn sp_float_handle_down(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    px: f32,
+    py: f32,
+    mods: u32,
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock } {
+    if (mods & MOD_RIGHT_BUTTON) != 0 { return () }
+    let w = st.live.scratchpad.float.view_w
+    let h = st.live.scratchpad.float.view_h
+    let (pin_r, dock_r) = sp_float_header_pills(w, st.live.scratchpad.float.geom.pinned)
+    if pin_r.w > 0.0 && hit_test_rect(pin_r, SP_FLOAT_PILL_HIT_PAD, px, py) {
+        if !st.should_quit { app_scratchpad_float_toggle_pin(mut st, now_ns) }
+        return ()
+    }
+    if dock_r.w > 0.0 && hit_test_rect(dock_r, SP_FLOAT_PILL_HIT_PAD, px, py) {
+        if !st.should_quit { app_scratchpad_dock(mut st, mut vs, host, now_ns) }
+        return ()
+    }
+    let fvs = sp_float_take_vs(mut vs, st.platform)
+    fvs.sb_drag = .None
+    fvs.text_drag = .None
+    let r = sp_float_text_rect(w, h)
+    if scrollbar_hit_test(fvs, px, py) is .Some(hit) {
+        let on_thumb = py >= hit.thumb_y && py <= hit.thumb_y + hit.thumb_h
+        let grab = if on_thumb { py - hit.thumb_y } else { hit.thumb_h * 0.5 }
+        fvs.sb_drag = .Some(ScrollbarDrag {
+            target: ScrollbarTarget.Scratchpad,
+            mode: ViewMode.Scratchpad,
+            settings_tab: st.panel.settings.tab,
+            track_top: hit.track_top,
+            track_h: hit.track_h,
+            thumb_h: hit.thumb_h,
+            grab_offset: grab,
+        })
+        if !on_thumb {
+            let text = if st.live.scratchpad.marked.len() > 0 { st.live.scratchpad.text.clone() } else { "" }
+            let c = st.live.scratchpad.cursor
+            let a = st.live.scratchpad.anchor
+            if sp_scroll_thumb_in(mut st.live.scratchpad, text, c, a, r, hit.track_top, hit.track_h, hit.thumb_h, py - grab) {
+                st.live.scratchpad.float.dirty = true
+            }
+        }
+    } else if hit_test_rect(r, 0.0, px, py) && !st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() == 0 {
+        let text = st.live.scratchpad.text.clone()
+        if text.len() == 0 {
+            fvs.text_click = .None
+            sp_float_place(mut st, 0, false, false)
+        } else {
+            let (pos, upstream) = sp_pointer_pos_in(mut st.live.scratchpad, text, r, px, py)
+            let word_pos = sp_word_pos_in(st.live.scratchpad, r, text, pos, px, py)
+            let (nc, na) = app_text_click_at(
+                st, mut fvs, TextDragTarget.Scratchpad, text,
+                st.live.scratchpad.cursor, st.live.scratchpad.anchor,
+                pos, word_pos, px, py, mods, now_ns,
+            )
+            sp_float_apply_sel(mut st, nc, na, nc == pos && upstream)
+        }
+    } else {
+        fvs.text_click = .None
+    }
+    sp_float_put_vs(mut vs, move fvs)
+}
+
+priv fn sp_float_handle_move(mut st: LauncherState, mut vs: LauncherViewState, px: f32, py: f32) needs { TextMeasure } {
+    let w = st.live.scratchpad.float.view_w
+    let h = st.live.scratchpad.float.view_h
+    let r = sp_float_text_rect(w, h)
+    let fvs = sp_float_take_vs(mut vs, st.platform)
+    if fvs.sb_drag is .Some(drag) {
+        let text = if st.live.scratchpad.marked.len() > 0 { st.live.scratchpad.text.clone() } else { "" }
+        let c = st.live.scratchpad.cursor
+        let a = st.live.scratchpad.anchor
+        if sp_scroll_thumb_in(mut st.live.scratchpad, text, c, a, r, drag.track_top, drag.track_h, drag.thumb_h, py - drag.grab_offset) {
+            st.live.scratchpad.float.dirty = true
+        }
+    } else if fvs.text_drag is .Some(drag) && !st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() == 0 && st.live.scratchpad.text.len() > 0 {
+        let text = st.live.scratchpad.text.clone()
+        let (target, upstream) = sp_pointer_pos_in(mut st.live.scratchpad, text, r, px, py)
+        let (nc, na) = ti_drag_selection(text, drag, target, px, py)
+        if nc != st.live.scratchpad.cursor || na != st.live.scratchpad.anchor {
+            sp_float_apply_sel(mut st, nc, na, nc == target && upstream)
+        }
+    } else {
+        let inside = px >= 0.0 && px <= w && py >= 0.0 && py <= h
+        if !inside {
+            let had = fvs.ptr_in || fvs.hover_sig != 0
+            LauncherViewState.clear_pointer(mut fvs)
+            if had { st.live.scratchpad.float.dirty = true }
+        } else {
+            fvs.ptr_x = px
+            fvs.ptr_y = py
+            fvs.ptr_in = true
+            let sig = view_hover_sig(fvs, px, py, true)
+            if sig != fvs.hover_sig {
+                fvs.hover_sig = sig
+                st.live.scratchpad.float.dirty = true
+            }
+        }
+    }
+    sp_float_put_vs(mut vs, move fvs)
+}
+
+priv fn sp_float_cancel_drags(mut vs: LauncherViewState, clear_click: bool) -> bool {
+    if vs.scratchpad_float_vs is .None { return false }
+    let fbox = std.mem.replace(mut vs.scratchpad_float_vs, .None)
+    let cancelled = false
+    if fbox is .Some(b) {
+        let fvs = b.take()
+        if fvs.sb_drag is .Some || fvs.text_drag is .Some { cancelled = true }
+        fvs.sb_drag = .None
+        fvs.text_drag = .None
+        if clear_click { fvs.text_click = .None }
+        vs.scratchpad_float_vs = .Some(Box.new(move fvs))
+    }
+    cancelled
+}
+
+/// Dispatch one `ui.HostEvent` received from the floating Scratchpad window.
+priv fn app_scratchpad_float_dispatch(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    ev: ui.HostEvent,
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock } {
+    let win = st.live.scratchpad.float.handle
+    let kind = host_event_kind(ev)
+    match kind {
+        HostEventKind.Quit => {
+            // App-wide quit (`UI_QUIT_APP` on Windows; on macOS `fan_out_quit` also posts Quit to
+            // the primary launcher shell, which sets `st.should_quit`). While already quitting,
+            // keep `visible` intact so any remaining queued edits in the inbox still drain.
+            if (ev.mods & SP_FLOAT_QUIT_APP) != 0 {
+                st.should_quit = true
+            } else if !st.should_quit {
+                app_scratchpad_float_hide(mut st, mut vs)
+            }
+        }
+        HostEventKind.Resize => if sp_float_apply_resize(mut st, ev.a, ev.b, now_ns) {
+            sp_float_ensure_render_layout(mut st)
+            st.live.scratchpad.float.dirty = true
+        }
+        HostEventKind.Focus => {
+            if st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
+                st.live.scratchpad.float.focused = true
+                st.live.scratchpad.float.dirty = true
+                sp_float_on_focus_reload(mut st, now_ns)
+            }
+        }
+        HostEventKind.Blur => {
+            let _ = sp_float_cancel_drags(mut vs, true)
+            if st.live.scratchpad.float.focused {
+                st.live.scratchpad.float.focused = false
+                st.live.scratchpad.float.dirty = true
+            }
+            sp_float_ime_off(mut st)
+            if st.live.scratchpad.float.visible {
+                let _ = app_scratchpad_flush(mut st)
+                sp_float_save_geom(mut st, true)
+            }
+        }
+        HostEventKind.Preedit | HostEventKind.Commit => {
+            // Always drain the host IME buffer so its commit FIFO stays aligned.
+            let commit = kind is HostEventKind.Commit
+            let text = FloatingWindow.ime_text(win, commit, ev.mods)
+            if st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
+                let _ = sp_float_cancel_drags(mut vs, true)
+                sp_float_handle_ime(mut st, commit, text)
+            }
+        }
+        HostEventKind.Text => if st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
+            let _ = sp_float_cancel_drags(mut vs, true)
+            sp_float_handle_text(mut st, ev.b)
+        }
+        HostEventKind.Key => if st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
+            let cancelled = sp_float_cancel_drags(mut vs, true)
+            if cancelled && ev.a == KEY_ESCAPE.to_i32() { return () }
+            if ev.a == ' ' && (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) == 0 && st.live.scratchpad.marked.len() == 0 {
+                sp_float_handle_text(mut st, ev.a)
+            } else if st.platform.is_windows() || !hotkey_is_alt_dead_key_event(ev.a, ev.mods) {
+                sp_float_handle_key(mut st, mut vs, host, ev.a.to_u32(), ev.mods, now_ns)
+            }
+        }
+        HostEventKind.Down => if st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
+            sp_float_handle_down(mut st, mut vs, host, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, ev.mods, now_ns)
+        }
+        HostEventKind.Move => if st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
+            sp_float_handle_move(mut st, mut vs, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+        }
+        HostEventKind.Up => {
+            let _ = sp_float_cancel_drags(mut vs, false)
+        }
+        HostEventKind.Scroll => if st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
+            let r = sp_float_text_rect(st.live.scratchpad.float.view_w, st.live.scratchpad.float.view_h)
+            let text = if st.live.scratchpad.marked.len() > 0 { st.live.scratchpad.text.clone() } else { "" }
+            let c = st.live.scratchpad.cursor
+            let a = st.live.scratchpad.anchor
+            let (changed, _) = sp_scroll_in(mut st.live.scratchpad, text, c, a, r, ev.b.to_f32() / 16.0)
+            if changed { st.live.scratchpad.float.dirty = true }
+        }
+        HostEventKind.Tick => if st.live.scratchpad.float.visible {
+            st.live.scratchpad.float.dirty = true
+        }
+        HostEventKind.Menu | HostEventKind.Hotkey | HostEventKind.Mods | HostEventKind.Unknown => ()
+    }
+}
+
+/// Non-blocking drain of the floating window's inbox, plus toast expiry, chrome sync, and guarded
+/// launcher dismissal. Zero cost when the floating window has never been opened (`handle.raw == 0`).
+priv fn app_scratchpad_float_pump(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    mut ev_buf: [ui.HostEvent],
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock } {
+    let win = st.live.scratchpad.float.handle
+    if win.raw == 0 { return () }
+    // Drain the full inbox even while hidden or quitting so queued edits flush before shutdown
+    // and stale events never leave `any_live_inbox_pending()` spinning the primary poll loop.
+    let cap = ev_buf.len()
+    let saw_focus = false
+    let rounds: u64 = 0
+    while cap > 0 && rounds < SP_FLOAT_DRAIN_ROUNDS {
+        let n = FloatingWindow.poll(win, mut ev_buf)
+        if n == 0 { break () }
+        let count = std.num.min(n, cap)
+        for i: u64 in 0..count {
+            let ev = ev_buf[i]
+            let kind = host_event_kind(ev)
+            if kind is HostEventKind.Focus && st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
+                saw_focus = true
+            } else if kind is HostEventKind.Blur {
+                saw_focus = false
+            }
+            app_scratchpad_float_dispatch(mut st, mut vs, host, ev, now_ns)
+        }
+        rounds = rounds + 1
+        if n < cap { break () }
+    }
+    if st.should_quit {
+        let _ = app_scratchpad_flush(mut st)
+        sp_float_flush_geom_save(mut st)
+        return ()
+    }
+    if st.live.scratchpad.float.toast_until_ns > 0 && now_ns >= st.live.scratchpad.float.toast_until_ns {
+        sp_float_clear_toast(mut st)
+    }
+    app_scratchpad_float_sync_chrome(mut st)
+    sp_float_geom_save_tick(mut st, now_ns)
+    if !st.live.scratchpad.float.visible {
+        let _ = sp_float_cancel_drags(mut vs, true)
+    }
+    // Dismiss an open launcher only after draining the full batch, through the normal guarded blur
+    // path, ignoring stale Focus events superseded by Blur/hide/dock or a still-key launcher.
+    if saw_focus
+        && st.live.scratchpad.float.detached
+        && st.live.scratchpad.float.visible
+        && st.live.scratchpad.float.focused
+        && st.visible
+        && !st.panel.pending_show {
+        if host_panel_has_key_focus(host) {
+            st.live.scratchpad.float.focused = false
+            sp_float_ime_off(mut st)
+            st.live.scratchpad.float.dirty = true
+        } else {
+            if st.overlay.actions.recording() { RecorderDoubleTap.reset(mut st.overlay.actions.rec.dt) }
+            app_pin_drag_cancel(mut st, mut vs, now_ns)
+            app_apply_blur(mut st, host, host_should_suppress_blur(host))
+            if !st.visible {
+                st.scenery.drag = .None
+                vs.pop_scroll_acc = 0.0
+                LauncherViewState.clear_pointer(mut vs)
+            }
+        }
+    }
+    if !st.should_quit && st.live.scratchpad.float.visible && (st.live.scratchpad.float.dirty || st.live.scratchpad.float.pending_show) {
+        let _ = app_scratchpad_float_present(mut st, mut vs)
+    }
+}
+
+priv fn sp_float_sync_a11y(mut st: LauncherState, win: HostHandle, r: ui.Rect) needs { FloatingWindow } {
+    if st.live.scratchpad.float.a11y_rect is .Some(prev) && prev == r { return () }
+    // Push label only (never the note text) so macOS/Windows show the I-beam cursor without
+    // copying private note contents into accessibility notifications on every keystroke.
+    let label = "Scratchpad"
+    let bytes = std.bytes.of_str(label)
+    let nodes: Vec<ui.slab.A11yNode> = [ui.slab.A11yNode {
+        id: SP_FLOAT_A11Y_ID,
+        parent: 0,
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+        label_at: 0,
+        label_len: label.len().to_u32(),
+        value_at: 0,
+        value_len: 0,
+        pos_in_set: 0,
+        set_size: 0,
+        role: ui.slab.Role.TextField.raw(),
+        flags: 0,
+        reserved: 0,
+        pad: 0,
+    }]
+    let removed: [u64; 0] = []
+    if FloatingWindow.a11y_update(win, nodes.view_of(), removed, bytes.view_of()) {
+        st.live.scratchpad.float.a11y_rect = .Some(r)
+    }
+}
+
+priv fn sp_float_sync_ime(mut st: LauncherState, win: HostHandle, r: ui.Rect) needs { FloatingWindow, TextMeasure } {
+    if !sp_float_editing(st) {
+        sp_float_ime_off(mut st)
+        return ()
+    }
+    let text = st.live.scratchpad.text.clone()
+    let cur = sp_ime_cursor_in(mut st.live.scratchpad, text, st.live.scratchpad.cursor, st.live.scratchpad.anchor, r)
+    FloatingWindow.ime_cursor(win, cur)
+    st.live.scratchpad.float.ime_active = true
+}
+
+/// Encode the detached floating Scratchpad window frame at `(w, h)`.
+priv fn render_scratchpad_float_view(
+    mut fvs: LauncherViewState,
+    st: LauncherState,
+    w: f32,
+    h: f32,
+) needs { TextMeasure } {
+    ui.FrameBuffers.clear(mut fvs.buffers)
+    fvs.icons.clear()
+    fvs.text.clear()
+    fvs.hover_rects.clear()
+    fvs.footer_hits.clear()
+    fvs.scrollbar_hits.clear()
+    fvs.actions_open = false
+    fvs.card_open = false
+    fvs.any_active = false
+    fvs.fade = 1.0
+    fvs.hint_alpha = 1.0
+    fvs.linux_keys = !st.platform.is_macos()
+    fvs.th = app_effective_palette(st)
+
+    let full_clip = ui.Rect { x: 0.0, y: 0.0, w, h }
+    let eff_glass = st.panel.custom_theme.apply_glass(st.panel.glass)
+    // Standard windows own their native frame/corners (radius 0). Back with an opaque surface when
+    // the OS did not apply a translucent glass backdrop (e.g. Windows 10/Auto or headless).
+    let backed = !st.live.scratchpad.float.synced_glass_ok || st.platform.is_windows()
+    view_emit_glass_card(mut fvs, eff_glass, backed, 0.0, full_clip)
+
+    // The OS owns the native "Scratchpad" titlebar above the client area on macOS and Windows;
+    // draw only the compact Pin/Dock action strip so the caption is never repeated or overlapped.
+    let bar_r = sp_float_toolbar_rect(w)
+    view_fill(mut fvs, bar_r.with_h(bar_r.h - RULE_W), full_clip, 0.0, view_glass_themed(fvs.th, GlassTone.Tile))
+    let pinned = st.live.scratchpad.float.geom.pinned
+    let (pin_r, dock_r) = sp_float_header_pills(w, pinned)
+    view_emit_header_pill(mut fvs, pin_r, HeaderPill {
+        label: sp_float_pin_label(pinned),
+        lead: PillLead.Symbol { name: if pinned { "pin.fill" } else { "pin" } },
+        shortcut: "⌘⇧P",
+        fill: if pinned { GlassTone.AccentFill } else { GlassTone.Control },
+        rim: if pinned { GlassTone.AccentRim } else { GlassTone.ControlRim },
+        ink: if pinned { Ink.AccentSoft } else { Ink.Quiet },
+    }, full_clip)
+    view_emit_header_pill(mut fvs, dock_r, HeaderPill {
+        label: "Dock",
+        shortcut: "⌘D",
+    }, full_clip)
+    view_rule(mut fvs, ui.Rect { x: 0.0, y: bar_r.bottom() - RULE_W, w, h: RULE_W }, full_clip, view_glass_themed(fvs.th, GlassTone.Hairline))
+
+    let r = sp_float_text_rect(w, h)
+    let show_caret = st.live.scratchpad.float.focused && !sp_is_read_only(st.live.scratchpad)
+    let counts = sp_emit_editor_body(mut fvs, st.live.scratchpad, r, w, st.live.scratchpad.text, st.live.scratchpad.cursor, st.live.scratchpad.anchor, show_caret, full_clip)
+
+    let foot_y = h - SP_FLOAT_FOOTER_H
+    view_rule(mut fvs, ui.Rect { x: 0.0, y: foot_y, w, h: RULE_W }, full_clip, view_glass_themed(fvs.th, GlassTone.Hairline))
+    let (status, status_ink) = if st.live.scratchpad.float.toast.len() > 0 {
+        (st.live.scratchpad.float.toast.clone(), Ink.Text)
+    } else {
+        sp_status_caption(st.live.scratchpad, counts)
+    }
+    let foot_w = std.num.max(0.0, w - SPINE_X * 2.0)
+    view_text(mut fvs, ui.Rect { x: SPINE_X, y: foot_y + (SP_FLOAT_FOOTER_H - 18.0) * 0.5, w: foot_w, h: 18.0 }, full_clip, view_fit_text(status, foot_w, TYPE_CHIP, 0), size: TYPE_CHIP, ink: status_ink)
+}
+
+/// Present the floating Scratchpad window frame (never sets `PRESENT_FLAG_ACTIVE` — zero idle ticks).
+/// Fails closed while quitting, when screen-share privacy is unsynced, or when a pending-show
+/// present or `set_visible(true)` fails.
+priv fn app_scratchpad_float_present(mut st: LauncherState, mut vs: LauncherViewState) -> bool needs { Store, FloatingWindow, TextMeasure, std.sys.Clock } {
+    if st.should_quit { return false }
+    let win = st.live.scratchpad.float.handle
+    if win.raw == 0 || !st.live.scratchpad.float.visible { return false }
+    if !sp_float_privacy_ok(st) {
+        sp_float_hide_for_privacy(mut st, win)
+        return false
+    }
+    let r0 = std.sys.Clock.now()
+    let w = st.live.scratchpad.float.view_w
+    let h = st.live.scratchpad.float.view_h
+    let r = sp_float_text_rect(w, h)
+    sp_float_ensure_render_layout(mut st)
+    let fvs = sp_float_take_vs(mut vs, st.platform)
+    render_scratchpad_float_view(mut fvs, st, w, h)
+    let p0 = std.sys.Clock.now()
+    let r_us = if p0 > r0 { (p0 - r0) / 1000 } else { 0 }
+    let ok = FloatingWindow.present(win, fvs.buffers, fvs.icons, fvs.text, pack_present_flags(false, r_us))
+    sp_float_put_vs(mut vs, move fvs)
+    if !ok {
+        if st.live.scratchpad.float.pending_show {
+            st.live.scratchpad.float.pending_show = false
+            st.live.scratchpad.float.visible = false
+            st.live.scratchpad.float.focused = false
+            st.live.scratchpad.float.dirty = false
+            sp_float_ime_off(mut st)
+        } else {
+            st.live.scratchpad.float.dirty = true
+        }
+        return false
+    }
+    st.live.scratchpad.float.dirty = false
+    if st.live.scratchpad.float.pending_show {
+        st.live.scratchpad.float.pending_show = false
+        if !FloatingWindow.set_visible(win, true) {
+            st.live.scratchpad.float.visible = false
+            st.live.scratchpad.float.focused = false
+            sp_float_ime_off(mut st)
+            return false
+        }
+    }
+    sp_float_sync_a11y(mut st, win, r)
+    sp_float_sync_ime(mut st, win, r)
+    true
+}

@@ -322,6 +322,19 @@ uint64_t ui_gpu_debug_error_count(const UiGpu *g);
     UI_CAP_IME                  \
 )
 
+// Windows-only blood_ui_open `kind` extension bit for non-unified UI_WINDOW_STANDARD windows
+// (bit 34, disjoint from upstream 32-bit UI_WINDOW_* flags in ../ui_host_abi.h and macOS bits
+// 32..33). Ignored on floating panels, overlay HUDs, and UI_WINDOW_UNIFIED_TOOLBAR windows.
+// Disables bare F11 fullscreen toggling, preserves maximized state across hide/show, guards
+// programmatic origin/size updates while maximized/minimized, fits oversized normal outer frames
+// to the monitor work area on show/resize (preserving deliberate partial placement), and extends
+// blood_ui_panel_origin when xy_cap >= 5 to write [normal_x, normal_y, normal_client_w_pt,
+// normal_client_h_pt, state] (0 = normal, 1 = maximized, 2 = minimized; zero sizes when restore
+// bounds are inaccessible) and return 1 on success.
+#ifndef UI_WIN_WINDOW_FLOATING_NOTE
+#define UI_WIN_WINDOW_FLOATING_NOTE (1uLL << 34)
+#endif
+
 typedef enum UiWinCursor {
     UI_WIN_CURSOR_ARROW       = 0,
     UI_WIN_CURSOR_IBEAM       = 1,
@@ -492,6 +505,9 @@ const uint8_t  *blood_win_icon_atlas_take_dirty_rect(
 void            blood_win_icon_atlas_evict(UiWinIconAtlas *a, const uint8_t *key, uint32_t key_len);
 // Optional notification invoked when Windows broadcasts WM_SETTINGCHANGE (ImmersiveColorSet).
 void            blood_win_on_appearance_change(uint64_t host);
+// Optional notification invoked when an activating standard (non-panel, non-overlay) window is
+// shown via blood_ui_set_visible(1), so a host panel can preserve focus during sibling handoff.
+void            blood_win_on_standard_window_shown(uint64_t host);
 // Optional WH_KEYBOARD_LL fallback for user-confirmed overrides of Windows-owned hotkeys (vk == 0 unbinds).
 uint64_t        blood_win_set_override_hotkey(uint64_t host, uint32_t id, uint32_t vk, uint32_t mods);
 

@@ -504,6 +504,9 @@ priv fn ctl_apply_dev_set(
         }
     }
     if json_has(req, "query") {
+        if st.mode is ViewMode.Scratchpad && sp_is_read_only(st.live.scratchpad) {
+            return ctl_err_json("Scratchpad is read-only")
+        }
         st.query = json_str(req, "query")
         st.input.query_cursor = st.query.len()
         st.input.query_anchor = st.input.query_cursor

@@ -488,7 +488,7 @@ priv fn app_commit_query_edit(
     host: HostHandle,
     move edit: (str, u64, u64),
 ) needs { AppServices, std.sys.Clock, std.sys.Random } {
-    if st.mode is ViewMode.Scratchpad && st.live.scratchpad.read_failed { return () }
+    if st.mode is ViewMode.Scratchpad && sp_is_read_only(st.live.scratchpad) { return () }
     let (ns, nc, na) = edit
     if st.mode is ViewMode.Translate && ns != st.query {
         if st.live.translator.undo.len() >= 64 { let _ = (try st.live.translator.undo.remove(0)).ok() }
@@ -617,7 +617,7 @@ priv fn app_try_query_edit_key(
             app_set_toast(mut st, "Couldn’t copy to clipboard", now_ns)
             return true
         }
-        if key == 'x' && !(st.mode is ViewMode.Scratchpad && st.live.scratchpad.read_failed) {
+        if key == 'x' && !(st.mode is ViewMode.Scratchpad && sp_is_read_only(st.live.scratchpad)) {
             app_commit_query_edit(mut st, mut vs, host, ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, ""))
             app_set_toast(mut st, "Cut", now_ns)
         } else {

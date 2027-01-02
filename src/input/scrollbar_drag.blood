@@ -79,11 +79,11 @@ priv fn scrollbar_scroll_for_thumb_y(track_top: f32, track_h: f32, thumb_h: f32,
     frac * max_scroll
 }
 
-/// Expanded horizontal grab rect for a scrollbar track, clamped to `clip` and the panel.
+/// Expanded horizontal grab rect for a scrollbar track, clamped to `clip` (the active window/pane).
 @budget(max_heap_allocs: 0)
 priv fn scrollbar_hit_rect(track_x: f32, track_top: f32, track_h: f32, clip: ui.Rect) -> ui.Rect {
     let min_x = std.num.max(0.0, clip.x)
-    let max_x = std.num.min(PANEL_W, clip.right())
+    let max_x = std.num.max(min_x, clip.right())
     let x0 = std.num.max(min_x, track_x - SCROLLBAR_HIT_PAD_X)
     let x1 = std.num.min(max_x, track_x + SCROLLBAR_W + SCROLLBAR_HIT_PAD_X)
     let y0 = std.num.max(track_top, clip.y)
@@ -215,9 +215,8 @@ priv fn app_scrollbar_apply(mut st: LauncherState, mut vs: LauncherViewState, dr
             st.dirty = true
         }
         ScrollbarTarget.Scratchpad => {
-            let max_s = sp_max_scroll(st.live.scratchpad.pane)
-            if max_s <= 0.0 { return false }
-            st.live.scratchpad.pane.scroll = scrollbar_scroll_for_thumb_y(drag.track_top, drag.track_h, drag.thumb_h, max_s, thumb_y)
+            if !sp_scroll_thumb_in(mut st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor,
+                sp_text_rect(), drag.track_top, drag.track_h, drag.thumb_h, thumb_y) { return false }
             st.input.scroll_last_ns = now_ns
             st.dirty = true
         }

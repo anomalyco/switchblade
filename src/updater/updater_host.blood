@@ -10,10 +10,63 @@ priv fn host_update_dispatch(host: HostHandle, act: UpdateAction) -> bool needs 
     Updater.dispatch(host, act)
 }
 
-priv fn host_update_exec(mut st: LauncherState, host: HostHandle, act: UpdateAction, now_s: i64, now_ns: u64) needs { Updater } {
+priv const UPDATE_FAILURE_HUD_MS: u64 = 3500
+
+priv fn app_update_surface_failure(mut st: LauncherState, host: HostHandle, msg: str, now_ns: u64) needs { Notify } {
+    if msg.len() == 0 { return () }
+    app_notify_hud(mut st, host, msg, UPDATE_FAILURE_HUD_MS, now_ns)
+    st.overlay.feedback.phase = ToastPhase.Failure
+    if st.live.scratchpad.float.visible {
+        sp_float_set_toast(mut st, msg, now_ns)
+    }
+}
+
+/// Dispatch one `UpdateAction`. Every `Install` passes through here so queued floating Scratchpad
+/// events are drained, edits and geometry are persisted, and both editors stay read-only while the
+/// native worker runs (since it exits via `_exit`/`ExitProcess` without calling `app_shutdown`).
+priv fn host_update_exec(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    act: UpdateAction,
+    now_s: i64,
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock } {
+    if act is UpdateAction.Install {
+        let manual = st.rt.updater.asked
+        if !st.live.scratchpad.install_locked {
+            app_scratchpad_drain_float_for_install(mut st, mut vs, host, now_ns)
+        }
+        let recovery_copy = match app_scratchpad_prepare_install(mut st, manual) {
+            ScratchpadInstallPrep.Ready { recovery_copy } => recovery_copy
+            ScratchpadInstallPrep.Blocked { reason } => {
+                let res = update_cancel_install(mut st.rt.updater, reason)
+                if res.toast.len() > 0 { app_update_surface_failure(mut st, host, res.toast, now_ns) }
+                app_sync_update_cmds(mut st)
+                st.dirty = true
+                return ()
+            }
+        }
+        app_scratchpad_set_install_locked(mut st, host, true)
+        if !host_update_dispatch(host, act) {
+            app_scratchpad_set_install_locked(mut st, host, false)
+            let res = update_on_dispatch_failed(mut st.rt.updater, "could not start update request", now_s)
+            if res.toast.len() > 0 { app_update_surface_failure(mut st, host, res.toast, now_ns) }
+            app_sync_update_cmds(mut st)
+            st.dirty = true
+            return ()
+        }
+        if manual && recovery_copy.len() > 0 {
+            let leaf = path_basename(recovery_copy, st.platform)
+            let note = "Updating · saved Scratchpad copy to $leaf"
+            app_set_toast(mut st, note, now_ns)
+            if st.live.scratchpad.float.visible { sp_float_set_toast(mut st, note, now_ns) }
+        }
+        return ()
+    }
     if !host_update_dispatch(host, act) {
         let res = update_on_dispatch_failed(mut st.rt.updater, "could not start update request", now_s)
-        if res.toast.len() > 0 { app_set_toast(mut st, res.toast, now_ns) }
+        if res.toast.len() > 0 { app_update_surface_failure(mut st, host, res.toast, now_ns) }
         app_sync_update_cmds(mut st)
         st.dirty = true
     }
@@ -75,7 +128,10 @@ priv fn app_sync_update_cmds(mut st: LauncherState) {
     }
 }
 
-priv fn app_update_tick(mut st: LauncherState, host: HostHandle, now_s: i64, now_ns: u64) needs { Updater } {
+priv fn app_update_tick(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_s: i64, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if st.live.scratchpad.install_locked && st.live.scratchpad.float.visible && st.live.scratchpad.float.handle.raw != 0 {
+        sp_float_save_geom(mut st, true)
+    }
     if st.rt.updater.signing_pending {
         let env = host_update_env()
         if env.signing_pending { return () }
@@ -84,30 +140,43 @@ priv fn app_update_tick(mut st: LauncherState, host: HostHandle, now_s: i64, now
         st.dirty = true
     }
     if !st.rt.updater.enabled { return () }
+    // The native FIFO can outlive a dropped UpdateReady event. Drain once at timeout.
+    if st.live.scratchpad.install_locked && st.rt.updater.status.is_busy()
+        && st.rt.updater.busy_since_s > 0 && now_s >= st.rt.updater.busy_since_s + UPDATE_BUSY_TIMEOUT_S {
+        app_update_drain(mut st, mut vs, host, now_ns)
+        if !st.live.scratchpad.install_locked { return () }
+    }
+    let was_busy = st.rt.updater.status.is_busy()
     let wd = update_check_busy_timeout(mut st.rt.updater, now_s)
-    if wd.toast.len() > 0 {
-        app_set_toast(mut st, wd.toast, now_ns)
+    if was_busy && !st.rt.updater.status.is_busy() {
+        if wd.toast.len() > 0 { app_update_surface_failure(mut st, host, wd.toast, now_ns) }
         app_sync_update_cmds(mut st)
         st.dirty = true
     }
+    if st.live.scratchpad.install_locked { return () }
     if st.rt.updater.automatic && !st.rt.updater.status.is_busy() && st.rt.updater.next_check_s > 0 && now_s >= st.rt.updater.next_check_s {
         st.rt.updater.next_check_s = now_s + update_check_interval_s(st.rt.updater.channel)
         let act = update_begin_check(mut st.rt.updater, false, now_s)
-        host_update_exec(mut st, host, act, now_s, now_ns)
+        host_update_exec(mut st, mut vs, host, act, now_s, now_ns)
         return ()
     }
-    if (st.rt.updater.status is UpdateStatus.Ready) && st.rt.updater.automatic && !st.visible {
+    let panel_vis = st.visible || st.panel.pending_show
+    let sp_busy = app_scratchpad_blocks_auto_install(st)
+    if (st.rt.updater.status is UpdateStatus.Ready) && st.rt.updater.automatic && !panel_vis && !sp_busy {
         if st.rt.updater.last_idle_poll_s == 0 || now_s >= st.rt.updater.last_idle_poll_s + UPDATE_IDLE_POLL_S {
             st.rt.updater.last_idle_poll_s = now_s
             let env = host_update_env()
             if update_may_install_unattended(st.rt.updater.status, UnattendedInstallCheck {
                 automatic: st.rt.updater.automatic,
-                panel_visible: st.visible,
+                panel_visible: panel_vis,
+                scratchpad_busy: sp_busy,
                 idle_s: env.idle_secs,
                 display_sleep_prevented: env.display_sleep_prevented,
             }) {
+                st.rt.updater.asked = false
                 let act = update_begin_install(mut st.rt.updater, now_s)
-                host_update_exec(mut st, host, act, now_s, now_ns)
+                app_sync_update_cmds(mut st)
+                host_update_exec(mut st, mut vs, host, act, now_s, now_ns)
             }
         }
     }
@@ -119,23 +188,47 @@ priv fn app_update_drain(mut st: LauncherState, mut vs: LauncherViewState, host:
     let now_s = now_epoch_s()
     for rec in recs {
         let res = update_apply_wire_event(mut st.rt.updater, rec, now_s)
+        if res.install_ended {
+            app_scratchpad_set_install_locked(mut st, host, false)
+        }
         if res.discard_dir.len() > 0 { host_update_remove_dir(res.discard_dir) }
-        if res.toast.len() > 0 { app_set_toast(mut st, res.toast, now_ns) }
-        host_update_exec(mut st, host, res.action, now_s, now_ns)
+        if res.toast.len() > 0 {
+            if res.failed {
+                app_update_surface_failure(mut st, host, res.toast, now_ns)
+            } else {
+                app_set_toast(mut st, res.toast, now_ns)
+            }
+        }
+        host_update_exec(mut st, mut vs, host, res.action, now_s, now_ns)
     }
-    let _ = vs
     app_sync_update_cmds(mut st)
     if st.mode is ViewMode.Root { app_rebuild_root_keeping_selection(mut st, host) }
     st.dirty = true
 }
 
-priv fn app_check_updates(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Updater, std.sys.Clock } {
+/// A timeout clears `asked`, but a manual retry still needs the late install error.
+priv fn app_update_retry_drain(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
+    if !st.live.scratchpad.install_locked { return false }
+    let asked = st.rt.updater.asked
+    st.rt.updater.asked = true
+    app_update_drain(mut st, mut vs, host, now_ns)
+    if !st.live.scratchpad.install_locked { return true }
+    st.rt.updater.asked = asked
+    false
+}
+
+priv fn app_check_updates(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !st.rt.updater.enabled {
         app_set_toast(mut st, st.rt.updater.off_message(), now_ns)
         return ()
     }
     if st.rt.updater.status.installable() is .Some {
-        app_install_update(mut st, host, now_ns)
+        app_install_update(mut st, mut vs, host, now_ns)
+        return ()
+    }
+    if st.live.scratchpad.install_locked {
+        if app_update_retry_drain(mut st, mut vs, host, now_ns) { return () }
+        app_update_surface_failure(mut st, host, "Couldn't update: update install is already in progress", now_ns)
         return ()
     }
     if st.rt.updater.status.is_busy() {
@@ -146,10 +239,11 @@ priv fn app_check_updates(mut st: LauncherState, host: HostHandle, now_ns: u64) 
     let act = update_begin_check(mut st.rt.updater, true, now_s)
     app_sync_update_cmds(mut st)
     app_set_toast(mut st, "Checking for updates…", now_ns)
-    host_update_exec(mut st, host, act, now_s, now_ns)
+    host_update_exec(mut st, mut vs, host, act, now_s, now_ns)
 }
 
-priv fn app_install_update(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Updater, std.sys.Clock } {
+priv fn app_install_update(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if app_update_retry_drain(mut st, mut vs, host, now_ns) { return () }
     if !st.rt.updater.enabled {
         app_set_toast(mut st, st.rt.updater.off_message(), now_ns)
         return ()
@@ -160,10 +254,20 @@ priv fn app_install_update(mut st: LauncherState, host: HostHandle, now_ns: u64)
             st.rt.updater.asked = true
             let act = update_begin_install(mut st.rt.updater, now_s)
             app_sync_update_cmds(mut st)
+            if act is UpdateAction.None {
+                let msg = if st.rt.updater.status is UpdateStatus.Failed { .. } {
+                    st.rt.updater.status.summary()
+                } else {
+                    "Couldn't update: could not start update request"
+                }
+                st.rt.updater.asked = false
+                app_update_surface_failure(mut st, host, msg, now_ns)
+                return ()
+            }
             app_set_toast(mut st, "Updating to Switchblade $ver…", now_ns)
-            host_update_exec(mut st, host, act, now_s, now_ns)
+            host_update_exec(mut st, mut vs, host, act, now_s, now_ns)
         }
-        .None => app_check_updates(mut st, host, now_ns)
+        .None => app_check_updates(mut st, mut vs, host, now_ns)
     }
 }
 

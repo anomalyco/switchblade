@@ -10,6 +10,13 @@ extern "C" {
 // Capability mask returned by macOS blood_ui_capabilities() (all 15 UI_CAP_* bits).
 #define UI_CAP_MAC_ALL           0x7FFFuLL
 
+// macOS-only blood_ui_open `kind` extension bits for UI_WINDOW_STANDARD windows (bits 32+,
+// disjoint from upstream 32-bit UI_WINDOW_* flags in ../ui_host_abi.h and win/compat).
+// Ignored on floating panels and overlay HUDs; UI_MAC_WINDOW_NATIVE_TITLEBAR is also ignored
+// when UI_WINDOW_UNIFIED_TOOLBAR is set.
+#define UI_MAC_WINDOW_NATIVE_TITLEBAR (1uLL << 32)
+#define UI_MAC_WINDOW_PIN_ALL_SPACES  (1uLL << 33)
+
 // blood_mac_set_external_texture's flags: the texels are premultiplied already; an IOSurface or
 // CVPixelBuffer holds linear values rather than sRGB-encoded ones.
 #define UI_EXT_PREMULTIPLIED 1u
@@ -23,6 +30,12 @@ extern "C" {
 // HostEvent.mods bit set on secondary (right-button) EV_DOWN (matches Linux and Windows).
 #ifndef UI_MOD_RIGHT_BUTTON
 #define UI_MOD_RIGHT_BUTTON  32u
+#endif
+
+// HostEvent.mods bit set on app-wide EV_QUIT (matches libs/ui/win/compat/ui_host_abi.h).
+// Per-window close (windowWillClose:) leaves mods == 0 so secondary windows can hide instead.
+#ifndef UI_QUIT_APP
+#define UI_QUIT_APP          1u
 #endif
 
 // TextRun.align backdrop polarity bits (bits 4..5; 0 = auto).
@@ -41,6 +54,28 @@ uint64_t blood_mac_set_external_texture(uint64_t host, uint64_t slot, uint64_t k
 // C-only native window handle & optional Metal post-pass hook.
 typedef void (*UiMetalPostPassFn)(void *ctx, void *mtl_device, void *mtl_cmd_buf, void *mtl_target_tex, uint32_t w_pt, uint32_t h_pt, float scale);
 void *blood_mac_nswindow(uint64_t host);
+// Returns 1 when `nswindow` belongs to a live, non-headless, non-panel, non-overlay Blood UI
+// standard shell (such as a detached floating document window), else 0.
+uint64_t blood_mac_is_standard_window(void *nswindow);
+
+// Lifecycle of a key panel's orderOut-and-yield handoff to an external PID while NSApp is active
+// and a detached standard sibling window is visible (so AppKit's synchronous key promotion of
+// that sibling inside orderOut:nil can be tracked until the target app actually takes focus).
+typedef enum {
+    UI_MAC_YIELD_NONE        = 0, // Idle, failed, cancelled, or superseded.
+    UI_MAC_YIELD_ORDER_OUT   = 1, // Synchronously inside [panel orderOut:nil] before yielding.
+    UI_MAC_YIELD_DISPATCHING = 2, // orderOut returned; activation request not yet completed.
+    UI_MAC_YIELD_IN_FLIGHT   = 3, // Activation request accepted; awaiting target app focus.
+} UiMacYieldPhase;
+
+typedef struct {
+    uint64_t token;      // Monotonic non-zero ID while phase != UI_MAC_YIELD_NONE, else 0.
+    int32_t  target_pid; // External PID being yielded to (> 0, != self), else 0.
+    uint32_t phase;      // UiMacYieldPhase.
+} UiMacPanelYield;
+
+// Thread-safe snapshot of `host`'s current panel hide-to-external-app yield state.
+UiMacPanelYield blood_mac_panel_yield_state(uint64_t host);
 void  blood_mac_set_post_pass(uint64_t host, UiMetalPostPassFn fn, void *ctx);
 
 // Optional file-URL drag-and-drop hook on the native window (main thread only).

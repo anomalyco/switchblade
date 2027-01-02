@@ -25,6 +25,7 @@
 #include <wchar.h>
 
 #include "switchblade_abi.h"
+#include "sibling_win.h"
 #include "windows_win_core.h"
 #include "windows_win_seq.h"
 
@@ -1023,6 +1024,7 @@ typedef struct {
 static SRWLOCK g_wm_target_lock = SRWLOCK_INIT;
 static HWND wm_panel;
 static WmWindowId wm_previous;
+static int wm_previous_is_sibling = 0;
 // The window the last metrics read planned for: the frame command that follows reuses this exact
 // identity instead of trusting a handle that may have been recycled in the meantime.
 static WmWindowId wm_last_target;
@@ -1063,10 +1065,18 @@ void switchblade_win_capture_target(HWND panel) {
     }
     WmWindowId captured;
     memset(&captured, 0, sizeof(captured));
-    if (panel) (void)wm_ident_capture(fg, &captured);
+    int is_sibling = 0;
+    if (panel) {
+        if (sb_win_is_detached_sibling(fg, panel)) {
+            is_sibling = 1;
+        } else {
+            (void)wm_ident_capture(fg, &captured);
+        }
+    }
     AcquireSRWLockExclusive(&g_wm_target_lock);
     wm_panel = panel;
     wm_previous = captured;
+    wm_previous_is_sibling = is_sibling;
     ReleaseSRWLockExclusive(&g_wm_target_lock);
     if (!panel) memset(&wm_last_target, 0, sizeof(wm_last_target));
 }
@@ -1078,8 +1088,10 @@ int switchblade_win_menu_target(uint64_t *out_pid, uint64_t *out_hwnd) {
     AcquireSRWLockShared(&g_wm_target_lock);
     HWND panel = wm_panel;
     WmWindowId prev = wm_previous;
+    int prev_is_sibling = wm_previous_is_sibling;
     ReleaseSRWLockShared(&g_wm_target_lock);
     HWND fg = GetForegroundWindow();
+    if (sb_win_is_detached_sibling(fg, panel)) return 0;
     if (fg && fg != panel) {
         WmWindowId id;
         if (wm_ident_capture(fg, &id)) {
@@ -1088,7 +1100,7 @@ int switchblade_win_menu_target(uint64_t *out_pid, uint64_t *out_hwnd) {
             return 1;
         }
     }
-    if (!wm_ident_alive(&prev)) return 0;
+    if (prev_is_sibling || !wm_ident_alive(&prev)) return 0;
     if (out_pid) *out_pid = (uint64_t)prev.pid;
     if (out_hwnd) *out_hwnd = (uint64_t)(uintptr_t)prev.hwnd;
     return 1;
@@ -1100,8 +1112,10 @@ static HWND wm_resolve_target(WmWindowId *out) {
     AcquireSRWLockShared(&g_wm_target_lock);
     HWND panel = wm_panel;
     WmWindowId prev = wm_previous;
+    int prev_is_sibling = wm_previous_is_sibling;
     ReleaseSRWLockShared(&g_wm_target_lock);
     HWND fg = GetForegroundWindow();
+    if (sb_win_is_detached_sibling(fg, panel)) return NULL;
     DWORD fg_pid = 0u;
     if (fg) (void)GetWindowThreadProcessId(fg, &fg_pid);
     int panel_visible = (panel && IsWindowVisible(panel)) ? 1 : 0;
@@ -1111,7 +1125,7 @@ static HWND wm_resolve_target(WmWindowId *out) {
             (uint32_t)GetCurrentProcessId())) {
         return (fg && wm_ident_capture(fg, out)) ? fg : NULL;
     }
-    if (!wm_ident_alive(&prev)) return NULL;
+    if (prev_is_sibling || !wm_ident_alive(&prev)) return NULL;
     *out = prev;
     return out->hwnd;
 }
@@ -1718,12 +1732,21 @@ HWND switchblade_win_previous_window(void) {
     return wm_resolve_target(&target);
 }
 
-// True when a summon target was captured before showing the panel, even if it has since closed
-// or had its HWND recycled. Lets paste-back distinguish an unrecorded target (e.g. a tool window)
-// from a recorded target that disappeared while the panel stayed open.
+// True when a summon target was captured before showing the panel, even if it has since closed,
+// had its HWND recycled, or was a detached standard sibling window (such as floating Scratchpad).
+// Lets paste-back distinguish an unrecorded target (e.g. a tool window) from a target that must
+// fail closed (copy-only) instead of pasting into whichever foreign window gets focus next.
 int switchblade_win_has_previous_window(void) {
     AcquireSRWLockShared(&g_wm_target_lock);
-    int had = wm_previous.hwnd != NULL && wm_previous.pid != 0u;
+    int had = wm_previous_is_sibling || (wm_previous.hwnd != NULL && wm_previous.pid != 0u);
     ReleaseSRWLockShared(&g_wm_target_lock);
     return had;
+}
+
+// True when the panel was most recently summoned over a detached standard sibling window.
+int switchblade_win_previous_is_sibling(void) {
+    AcquireSRWLockShared(&g_wm_target_lock);
+    int is_sib = wm_previous_is_sibling;
+    ReleaseSRWLockShared(&g_wm_target_lock);
+    return is_sib;
 }

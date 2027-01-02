@@ -31,6 +31,7 @@ pub enum UpdateRunMode {
 pub struct UnattendedInstallCheck {
     pub automatic: bool = true
     pub panel_visible: bool = false
+    pub scratchpad_busy: bool = false
     pub idle_s: u64 = 0
     pub display_sleep_prevented: bool = false
 }
@@ -105,6 +106,7 @@ priv fn update_may_install_unattended(status: UpdateStatus, check: UnattendedIns
     (status is UpdateStatus.Ready)
         && check.automatic
         && !check.panel_visible
+        && !check.scratchpad_busy
         && !check.display_sleep_prevented
         && check.idle_s >= UPDATE_IDLE_BEFORE_INSTALL_S
 }
@@ -492,6 +494,22 @@ pub struct UpdateEventResult {
     pub action: UpdateAction = UpdateAction.None
     pub discard_dir: str = ""
     pub toast: str = ""
+    pub failed: bool = false
+    pub install_ended: bool = false
+}
+
+/// Abort a not-yet-dispatched install without penalizing retry backoff or discarding the staged update.
+priv fn update_cancel_install(mut st: UpdateState, reason: str) -> UpdateEventResult {
+    let msg = if reason.len() > 0 { "Couldn't update: $reason" } else { "" }
+    let toast = update_settle(mut st, msg)
+    st.status = update_held_status(st) ?? {
+        if reason.len() > 0 {
+            UpdateStatus.Failed { message: reason.clone() }
+        } else {
+            UpdateStatus.Idle
+        }
+    }
+    UpdateEventResult { toast, failed: reason.len() > 0 }
 }
 
 /// Recover immediately if the native shim refused to start an async task or timed out.
@@ -627,7 +645,7 @@ priv fn update_apply_wire_event(mut st: UpdateState, rec: str, now_s: i64) -> Up
             st.refused = Option<RefusedUpdate>.Some(RefusedUpdate { sha256: sha, reason: msg.clone() })
         }
         let failed = update_fail(mut st, msg, now_s)
-        UpdateEventResult { discard_dir, toast: failed.toast }
+        UpdateEventResult { discard_dir, toast: failed.toast, failed: true, install_ended: true }
     } else if st.status.is_busy() {
         update_fail(mut st, "unexpected updater event", now_s)
     } else {
@@ -663,5 +681,5 @@ priv fn update_fail(mut st: UpdateState, msg: str, now_s: i64) -> UpdateEventRes
     st.next_check_s = now_s + update_next_check_after_s(st.channel, st.failures)
     let toast = update_settle(mut st, "Couldn't update: $msg")
     st.status = update_held_status(st) ?? UpdateStatus.Failed { message: msg.clone() }
-    UpdateEventResult { toast }
+    UpdateEventResult { toast, failed: true }
 }

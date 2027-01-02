@@ -1,0 +1,783 @@
+/// Focused regression tests for guarding Scratchpad edits, recovery copies, and floating-window
+/// geometry across automatic and manual updater installs (whose native workers exit via
+/// `_exit`/`ExitProcess` bypassing `app_shutdown`).
+namespace switchblade
+
+pub struct SpUpdSpyState {
+    idle_secs: u64 = 600
+    display_sleep_prevented: bool = false
+    dispatch_ok: bool = true
+    env_calls: u64 = 0
+    installs: u64 = 0
+    stages: u64 = 0
+    fetches: u64 = 0
+    removed_dirs: Vec<str> = []
+    drain_queue: Vec<str> = []
+    watch_note: str = ""
+    watch_geom: str = ""
+    watch_recovery: str = ""
+    note_at_install: str = ""
+    geom_at_install: str = ""
+    recovery_at_install: str = ""
+    hud_toasts: Vec<str> = []
+    fail_all_writes: bool = false
+    blocked_path: str = ""
+    fail_all_reads: bool = false
+    store_writes: u64 = 0
+}
+
+pub shareable service SpUpdSpyCtl {
+    fn reset()
+    fn set_dispatch_ok(ok: bool)
+    fn set_watch(note: str, geom: str, recovery: str)
+    fn set_store_fail(fail_reads: bool, fail_writes: bool)
+    fn block_path(path: str)
+    fn push_event(rec: str)
+    fn snap() -> SpUpdSpyState
+    fn on_env() -> UpdateEnv
+    fn on_dispatch(act: UpdateAction, note_txt: str, geom_txt: str, rec_txt: str) -> bool
+    fn on_remove(path: str)
+    fn on_drain() -> Vec<str>
+    fn on_hud(msg: str)
+    fn on_store_write()
+}
+
+pub layer SpUpdSpyStore(): SpUpdSpyCtl {
+    let state: std.sync.Shared<std.sync.Mutex<SpUpdSpyState>> = std.sync.Shared.new_mutex<SpUpdSpyState>(SpUpdSpyState {})
+
+    fn reset() {
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState => s = SpUpdSpyState {} })
+    }
+    fn set_dispatch_ok(ok: bool) {
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState => s.dispatch_ok = ok })
+    }
+    fn set_watch(note: str, geom: str, recovery: str) {
+        let n = note.clone(); let g = geom.clone(); let r = recovery.clone()
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState =>
+            s.watch_note = n.clone(); s.watch_geom = g.clone(); s.watch_recovery = r.clone()
+        })
+    }
+    fn block_path(path: str) {
+        let p = path.clone()
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState => s.blocked_path = p.clone() })
+    }
+    fn set_store_fail(fail_reads: bool, fail_writes: bool) {
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState =>
+            s.fail_all_reads = fail_reads; s.fail_all_writes = fail_writes
+        })
+    }
+    fn push_event(rec: str) {
+        let r = rec.clone()
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState => s.drain_queue.push(r.clone()) })
+    }
+    fn snap() -> SpUpdSpyState {
+        let out = SpUpdSpyState {}
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState => out = s.clone() })
+        out
+    }
+    fn on_env() -> UpdateEnv {
+        let out = UpdateEnv {}
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState =>
+            s.env_calls = s.env_calls + 1
+            out = UpdateEnv {
+                running_team: SWITCHBLADE_RELEASE_TEAM,
+                bundle_path: "/Applications/Switchblade.app",
+                idle_secs: s.idle_secs,
+                replaceable_ok: true,
+                display_sleep_prevented: s.display_sleep_prevented,
+            }
+        })
+        out
+    }
+    fn on_dispatch(act: UpdateAction, note_txt: str, geom_txt: str, rec_txt: str) -> bool {
+        let ok = true
+        let is_inst = act is UpdateAction.Install
+        let is_stage = act is UpdateAction.Stage
+        let is_fetch = act is UpdateAction.Fetch
+        let is_none = act is UpdateAction.None
+        let nt = note_txt.clone(); let gt = geom_txt.clone(); let rt = rec_txt.clone()
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState =>
+            if is_inst {
+                s.installs = s.installs + 1
+                s.note_at_install = nt.clone()
+                s.geom_at_install = gt.clone()
+                s.recovery_at_install = rt.clone()
+            } else if is_stage {
+                s.stages = s.stages + 1
+            } else if is_fetch {
+                s.fetches = s.fetches + 1
+            }
+            ok = if is_none { true } else { s.dispatch_ok }
+        })
+        ok
+    }
+    fn on_remove(path: str) {
+        let p = path.clone()
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState => s.removed_dirs.push(p.clone()) })
+    }
+    fn on_drain() -> Vec<str> {
+        let out: Vec<str> = []
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState =>
+            out = s.drain_queue.clone()
+            s.drain_queue.clear()
+        })
+        out
+    }
+    fn on_hud(msg: str) {
+        let m = msg.clone()
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState => s.hud_toasts.push(m.clone()) })
+    }
+    fn on_store_write() {
+        std.sync.Shared.with_mutex<SpUpdSpyState, ()>(state, { mut s: SpUpdSpyState => s.store_writes = s.store_writes + 1 })
+    }
+}
+
+priv layer SpUpdSpy: Updater needs { SpUpdSpyCtl, std.sys.Fs } {
+    fn env() -> UpdateEnv { SpUpdSpyCtl.on_env() }
+    fn dispatch(_host: HostHandle, act: UpdateAction) -> bool {
+        let snap = SpUpdSpyCtl.snap()
+        let nt = if act is UpdateAction.Install && snap.watch_note.len() > 0 { std.sys.Fs.read_text(snap.watch_note) ?? "" } else { "" }
+        let gt = if act is UpdateAction.Install && snap.watch_geom.len() > 0 { std.sys.Fs.read_text(snap.watch_geom) ?? "" } else { "" }
+        let rt = if act is UpdateAction.Install && snap.watch_recovery.len() > 0 { std.sys.Fs.read_text(snap.watch_recovery) ?? "" } else { "" }
+        SpUpdSpyCtl.on_dispatch(act, nt, gt, rt)
+    }
+    fn remove_dir(path: str) { SpUpdSpyCtl.on_remove(path) }
+    fn drain(_host: HostHandle) -> Vec<str> { SpUpdSpyCtl.on_drain() }
+}
+
+priv layer SpUpdNotifySpy: Notify needs { SpUpdSpyCtl } {
+    fn ask(_host: HostHandle) {}
+    fn timer(_host: HostHandle, _title: str, _body: str) -> bool { false }
+    fn meetings_sync(_host: HostHandle, _tsv: str) -> bool { true }
+    fn hud_toast(_host: HostHandle, msg: str, _ttl_ms: u64) { SpUpdSpyCtl.on_hud(msg) }
+    fn haptic(_host: HostHandle, _kind: HapticKind) {}
+    fn announce(_host: HostHandle, _msg: str) {}
+    fn set_menu_bar_title(_host: HostHandle, _title: str) {}
+    fn set_menu_bar_meeting(_host: HostHandle, _line: str) {}
+    fn set_floating_timer(_host: HostHandle, _snap: FloatingTimerSnapshot) {}
+}
+
+priv layer SpUpdFaultStore: Store needs { SpUpdSpyCtl, std.sys.Fs, switchblade_host.DesktopHost } {
+    fn write_config(_home: str, _name: str, _text: str) -> bool { false }
+    fn read_private(path: str) -> str {
+        if SpUpdSpyCtl.snap().fail_all_reads { return "" }
+        match store_read_private_checked(path) {
+            ConfigRead.Text { text } => text
+            ConfigRead.Missing | ConfigRead.Failed => ""
+        }
+    }
+    fn read_private_checked(path: str) -> ConfigRead {
+        if SpUpdSpyCtl.snap().fail_all_reads { ConfigRead.Failed } else { store_read_private_checked(path) }
+    }
+    fn read_private_bytes(path: str) -> BytesRead {
+        if SpUpdSpyCtl.snap().fail_all_reads { BytesRead.Failed } else { store_read_private_bytes_checked(path) }
+    }
+    fn write_private(path: str, text: str) -> bool {
+        SpUpdSpyCtl.on_store_write()
+        let spy = SpUpdSpyCtl.snap()
+        if spy.fail_all_writes || spy.blocked_path == path { false } else { store_write_private_live(path, text) }
+    }
+    fn write_private_bytes(path: str, data: [u8]) -> bool {
+        SpUpdSpyCtl.on_store_write()
+        if SpUpdSpyCtl.snap().fail_all_writes { false } else { store_write_private_bytes_live(path, data) }
+    }
+    fn unlink(_path: str) {}
+}
+
+priv fn sp_upd_ready_state(home: str, auto: bool) -> LauncherState {
+    let st = sp_test_live_state(home)
+    st.platform = Platform.MacOS
+    st.catalog.cmds = builtin_commands_for(Platform.MacOS)
+    st.rt.updater = upd_test_release_state(auto)
+    st.rt.updater.next_check_s = 99_999
+    st.rt.updater.staged = .Some(StagedUpdate {
+        version: "0.9.0-dev.1",
+        sha256: UPD_TEST_SHA1,
+        dir: "/tmp/sb-stage-1",
+        app: "/tmp/sb-stage-1/Switchblade.app",
+    })
+    st.rt.updater.status = UpdateStatus.Ready { version: "0.9.0-dev.1" }
+    app_sync_update_cmds(mut st)
+    st
+}
+
+test "automatic update install blocks on floating focus/pending, dirty, or docked editing and preserves geometry" {
+    let ready = UpdateStatus.Ready { version: "0.9.0-dev.1" }
+    assert update_may_install_unattended(ready, idle_s: 300)
+    assert !update_may_install_unattended(ready, idle_s: 300, scratchpad_busy: true)
+
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow, SpUpdSpyStore, SpUpdSpy, SpUpdNotifySpy } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-upd-auto")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let geom_path = host_data_path(home, SCRATCHPAD_WINDOW_FILE)
+            let saved_tsv = ScratchpadWindowGeom.encode_tsv(ScratchpadWindowGeom {
+                has_origin: true, x: 512, y: 256, w: 600, h: 480, pinned: false,
+            })
+            assert host_write_private_data(home, SCRATCHPAD_WINDOW_FILE, saved_tsv)
+
+            let st = sp_upd_ready_state(home, true)
+            let vs = LauncherViewState.new()
+            st.visible = false
+
+            // 1. A pinned, saved note can remain visible while the user is idle elsewhere.
+            st.live.scratchpad.float.detached = true
+            st.live.scratchpad.float.visible = true
+            assert !app_scratchpad_blocks_auto_install(st)
+            st.live.scratchpad.float.focused = true
+            app_update_tick(mut st, mut vs, host, 2000, 10)
+            assert SpUpdSpyCtl.snap().installs == 0 && SpUpdSpyCtl.snap().env_calls == 0
+            st.live.scratchpad.float.focused = false
+            st.live.scratchpad.float.visible = false
+
+            // 2. Floating pending_show.
+            st.live.scratchpad.float.pending_show = true
+            app_update_tick(mut st, mut vs, host, 2100, 20)
+            assert SpUpdSpyCtl.snap().installs == 0 && SpUpdSpyCtl.snap().env_calls == 0
+            st.live.scratchpad.float.pending_show = false
+            st.live.scratchpad.float.detached = false
+
+            // 3. Dirty buffer while completely hidden.
+            st.live.scratchpad.dirty = true
+            app_update_tick(mut st, mut vs, host, 2200, 30)
+            assert SpUpdSpyCtl.snap().installs == 0 && SpUpdSpyCtl.snap().env_calls == 0
+            st.live.scratchpad.dirty = false
+
+            // 4. Docked editing (visible, pending_show, unsynced query, IME preedit/active, query_detached).
+            st.mode = ViewMode.Scratchpad
+            st.visible = true
+            assert app_scratchpad_blocks_auto_install(st)
+            app_update_tick(mut st, mut vs, host, 2300, 40)
+            st.visible = false
+            st.panel.pending_show = true
+            assert app_scratchpad_blocks_auto_install(st)
+            app_update_tick(mut st, mut vs, host, 2400, 50)
+            st.panel.pending_show = false
+
+            st.live.scratchpad.text = "saved"
+            st.query = "unsynced"
+            app_update_tick(mut st, mut vs, host, 2500, 60)
+            st.query = "saved"
+
+            st.live.scratchpad.marked = "か"
+            app_update_tick(mut st, mut vs, host, 2600, 70)
+            st.live.scratchpad.marked = ""
+
+            st.live.scratchpad.ime_active = true
+            app_update_tick(mut st, mut vs, host, 2700, 80)
+            st.live.scratchpad.ime_active = false
+
+            st.live.scratchpad.float.ime_active = true
+            app_update_tick(mut st, mut vs, host, 2800, 90)
+            st.live.scratchpad.float.ime_active = false
+
+            st.live.scratchpad.query_detached = true
+            app_update_tick(mut st, mut vs, host, 2900, 100)
+            st.live.scratchpad.query_detached = false
+
+            assert SpUpdSpyCtl.snap().installs == 0 && SpUpdSpyCtl.snap().env_calls == 0
+            assert st.rt.updater.last_idle_poll_s == 0
+            assert st.rt.updater.status == ready && st.rt.updater.failures == 0
+
+            // 5. Defense-in-depth: an un-asked STAGED install_after_stage is also blocked when busy.
+            st.live.scratchpad.dirty = true
+            st.rt.updater.asked = false
+            st.rt.updater.install_after_stage = true
+            SpUpdSpyCtl.push_event("STAGED\t0.9.0-dev.1\t$UPD_TEST_SHA1\t/tmp/sb-stage-2\t/tmp/sb-stage-2/Switchblade.app")
+            app_update_drain(mut st, mut vs, host, 110)
+            assert SpUpdSpyCtl.snap().installs == 0
+            assert st.rt.updater.status == ready && st.rt.updater.staged is .Some && st.rt.updater.failures == 0
+            assert !st.live.scratchpad.install_locked && st.overlay.toast == ""
+            st.live.scratchpad.dirty = false
+
+            // 6. Hidden, clean docked Scratchpad with never-opened floating window installs and
+            // does NOT overwrite existing scratchpad-window.tsv with default geometry.
+            SpUpdSpyCtl.set_watch("", geom_path, "")
+            app_update_tick(mut st, mut vs, host, 3000, 120)
+            assert SpUpdSpyCtl.snap().installs == 1
+            assert SpUpdSpyCtl.snap().geom_at_install == saved_tsv
+            assert st.live.scratchpad.install_locked
+
+            // 7. Hidden, clean detached floating window installs and persists queued resize
+            // without overwriting its saved origin with the hidden window's live origin.
+            SpUpdSpyCtl.reset()
+            FloatSpyCtl.reset()
+            let st2 = sp_upd_ready_state(home, true)
+            let vs2 = LauncherViewState.new()
+            assert app_scratchpad_detach(mut st2, mut vs2, host, 200)
+            FloatSpyCtl.set_origin_val(.Some((310.0, 220.0)))
+            app_scratchpad_float_hide(mut st2, mut vs2)
+            assert !st2.visible && !st2.live.scratchpad.float.visible && st2.live.scratchpad.float.detached
+            FloatSpyCtl.set_origin_val(.Some((12.0, 34.0)))
+            FloatSpyCtl.push_ev(fl_ev(2, 0, 640 * 16, 440 * 16))
+            SpUpdSpyCtl.set_watch("", geom_path, "")
+            app_update_tick(mut st2, mut vs2, host, 4000, 210)
+            assert SpUpdSpyCtl.snap().installs == 1
+            let decoded = ScratchpadWindowGeom.decode_tsv(SpUpdSpyCtl.snap().geom_at_install)
+            assert decoded == .Some(ScratchpadWindowGeom { has_origin: true, x: 310, y: 220, w: 640, h: 440, pinned: false })
+        }
+    }
+}
+
+test "manual and post-stage installs drain queued float events, flush edits, save geometry, and guard IME and quit" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy, SpUpdSpyStore, SpUpdSpy, SpUpdNotifySpy } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-upd-man")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+            let geom_path = host_data_path(home, SCRATCHPAD_WINDOW_FILE)
+
+            // 1. Docked unsynced st.query is flushed before Updater.dispatch(Install) runs (via CheckUpdates).
+            let st = sp_upd_ready_state(home, false)
+            let vs = LauncherViewState.new()
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            app_set_query_plain(mut st, "unsynced docked draft")
+            SpUpdSpyCtl.set_watch(note_path, geom_path, "")
+            app_run_system_action(mut st, mut vs, host, SystemAction.CheckUpdates, 100)
+            assert SpUpdSpyCtl.snap().installs == 1
+            assert SpUpdSpyCtl.snap().note_at_install == "unsynced docked draft"
+            assert !st.live.scratchpad.dirty && st.live.scratchpad.install_locked
+
+            // 2. Floating window: queued Text + Resize + live origin are drained and saved BEFORE
+            // dispatch, and the floating window stays open in case the async swap fails.
+            SpUpdSpyCtl.reset()
+            FloatSpyCtl.reset()
+            let st2 = sp_upd_ready_state(home, false)
+            let vs2 = LauncherViewState.new()
+            assert app_scratchpad_detach(mut st2, mut vs2, host, 200)
+            FloatSpyCtl.set_origin_val(.Some((180.0, 140.0)))
+            FloatSpyCtl.push_ev(fl_ev(8, 0, 0, '!'))
+            FloatSpyCtl.push_ev(fl_ev(2, 0, 520 * 16, 400 * 16))
+            SpUpdSpyCtl.set_watch(note_path, geom_path, "")
+            st2.visible = true
+            app_run_system_action(mut st2, mut vs2, host, SystemAction.InstallUpdate, 210)
+            assert SpUpdSpyCtl.snap().installs == 1
+            assert SpUpdSpyCtl.snap().note_at_install == "unsynced docked draft!"
+            assert ScratchpadWindowGeom.decode_tsv(SpUpdSpyCtl.snap().geom_at_install)
+                == .Some(ScratchpadWindowGeom { has_origin: true, x: 180, y: 140, w: 520, h: 400, pinned: true })
+            assert FloatSpyCtl.snap().closes == 0 && st2.live.scratchpad.float.visible
+            assert st2.live.scratchpad.install_locked
+
+            // Titlebar move while install is in flight is flushed on app_update_tick.
+            FloatSpyCtl.set_origin_val(.Some((240.0, 190.0)))
+            app_update_tick(mut st2, mut vs2, host, 3000, 220)
+            assert ScratchpadWindowGeom.decode_tsv(std.sys.Fs.read_text(geom_path)?)
+                == .Some(ScratchpadWindowGeom { has_origin: true, x: 240, y: 190, w: 520, h: 400, pinned: true })
+
+            // 3. Manual Available -> Stage -> STAGED blocks on queued IME preedit while launcher is
+            // hidden, keeping preedit and staged bundle intact and surfacing HUD + float toast.
+            SpUpdSpyCtl.reset()
+            FloatSpyCtl.reset()
+            let st3 = sp_test_live_state(home)
+            let vs3 = LauncherViewState.new()
+            st3.platform = Platform.MacOS
+            st3.catalog.cmds = builtin_commands_for(Platform.MacOS)
+            st3.rt.updater = upd_test_release_state(false)
+            let _ = update_begin_check(mut st3.rt.updater, true, 1000)
+            let m = upd_sample_manifest("0.9.0-dev.2", UPD_TEST_SHA1, 100)
+            let _ = update_apply_wire_event(mut st3.rt.updater, "MANIFEST\t\"e\"\t$m", 1005)
+            assert st3.rt.updater.status == UpdateStatus.Available { version: "0.9.0-dev.2" }
+            app_install_update(mut st3, mut vs3, host, 300)
+            assert SpUpdSpyCtl.snap().stages == 1 && st3.rt.updater.install_after_stage
+
+            assert app_scratchpad_detach(mut st3, mut vs3, host, 310)
+            assert !st3.visible && st3.live.scratchpad.float.visible
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            FloatSpyCtl.set_ime("にほん", "")
+            FloatSpyCtl.push_ev(fl_ev(ui.EV_PREEDIT, 9, 0, 9))
+            SpUpdSpyCtl.push_event("STAGED\t0.9.0-dev.2\t$UPD_TEST_SHA1\t/tmp/sb-s3\t/tmp/sb-s3/Switchblade.app")
+            app_update_drain(mut st3, mut vs3, host, 320)
+            assert SpUpdSpyCtl.snap().installs == 0
+            assert st3.live.scratchpad.marked == "にほん"
+            assert !st3.live.scratchpad.install_locked
+            assert st3.rt.updater.status == UpdateStatus.Ready { version: "0.9.0-dev.2" }
+            assert st3.rt.updater.staged is .Some && st3.rt.updater.failures == 0 && !st3.rt.updater.asked
+            assert st3.overlay.feedback.phase is ToastPhase.Failure
+            assert st3.overlay.toast == "Couldn't update: finish typing in Scratchpad first"
+            assert st3.live.scratchpad.float.toast == st3.overlay.toast
+            assert SpUpdSpyCtl.snap().hud_toasts.len() == 1
+
+            // Reveal must see a new preedit queued before the next floating window pump.
+            FloatSpyCtl.set_ime("に", "")
+            FloatSpyCtl.push_ev(fl_ev(ui.EV_PREEDIT, 3, 0, 3))
+            let reveal_req = ctl_req_json("run", CtlRunArgs { command: "cmd:update_install", reveal: true })
+            assert ctl_dispatch_live(mut st3, mut vs3, host, reveal_req, 325).contains("Finish typing in Scratchpad first")
+            assert !st3.visible && !st3.panel.pending_show && st3.live.scratchpad.marked == "に"
+
+            // 4. Queued app-wide quit during drain cancels install without dispatching.
+            st3.live.scratchpad.marked = ""
+            FloatSpyCtl.push_ev(fl_ev(10, SP_FLOAT_QUIT_APP, 0, 0))
+            app_install_update(mut st3, mut vs3, host, 330)
+            assert st3.should_quit && SpUpdSpyCtl.snap().installs == 0 && !st3.live.scratchpad.install_locked
+
+            // 5. Available update with empty work_root surfaces failure instead of "Updating…".
+            let st4 = sp_test_live_state(home)
+            let vs4 = LauncherViewState.new()
+            st4.rt.updater = upd_test_release_state(false)
+            let _ = update_begin_check(mut st4.rt.updater, true, 1000)
+            let _ = update_apply_wire_event(mut st4.rt.updater, "MANIFEST\t\"e\"\t$m", 1005)
+            st4.rt.updater.work_root = ""
+            app_install_update(mut st4, mut vs4, host, 400)
+            assert st4.overlay.feedback.phase is ToastPhase.Failure
+            assert st4.overlay.toast == "Couldn't update: staging folder unavailable"
+            assert !st4.rt.updater.asked
+        }
+    }
+}
+
+test "async install locks docked and floating Scratchpad edits until INSTALL_ERR or failed dispatch" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy, FloatClipSpy, SpUpdSpyStore, SpUpdSpy, SpUpdNotifySpy } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-upd-lock")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+
+            // 1. Synchronous dispatch refusal immediately unlocks and surfaces failure.
+            let st = sp_upd_ready_state(home, false)
+            let vs = LauncherViewState.new()
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            sp_test_type(mut st, mut vs, host, "base", 100)
+            st.live.scratchpad.marked = "に"
+            let req = ctl_req_json("run", CtlRunArgs { command: "cmd:update_install", reveal: false })
+            assert ctl_dispatch_live(mut st, mut vs, host, req, 105).contains("Finish typing in Scratchpad first")
+            assert st.live.scratchpad.marked == "に" && !st.live.scratchpad.install_locked
+            st.live.scratchpad.marked = ""
+            SpUpdSpyCtl.set_dispatch_ok(false)
+            app_install_update(mut st, mut vs, host, 110)
+            assert !st.live.scratchpad.install_locked && app_scratchpad_editing(st)
+            assert st.rt.updater.status == UpdateStatus.Ready { version: "0.9.0-dev.1" }
+            assert st.overlay.feedback.phase is ToastPhase.Failure
+            assert st.overlay.toast == "Couldn't update: could not start update request"
+
+            // 2. Accepted dispatch locks docked edits across text, keys, paste, cut, undo, clear, and IME.
+            SpUpdSpyCtl.set_dispatch_ok(true)
+            st.live.scratchpad.ime_active = true
+            let inact_before = FloatHostSpyCtl.snap().ime_inactive_calls
+            app_install_update(mut st, mut vs, host, 120)
+            assert st.live.scratchpad.install_locked && !app_scratchpad_editing(st)
+            let edit = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"dev.set\",\"query\":\"lost\"}", 121)
+            assert edit.contains("Scratchpad is read-only") && st.query == "base"
+            assert !st.live.scratchpad.ime_active && FloatHostSpyCtl.snap().ime_inactive_calls > inact_before
+            assert sp_status_caption(st.live.scratchpad, "4 chars").0 == "Installing update · Read-only"
+
+            let acts = build_scratchpad_actions(st.live.scratchpad, st.query, true, true)
+            for a in acts {
+                assert !(a.kind is RowActionKind.ScratchpadUndo | RowActionKind.ScratchpadClear)
+            }
+            sp_test_type(mut st, mut vs, host, "XYZ\n", 130)
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 131)
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 132)
+            app_handle_key(mut st, mut vs, host, KEY_DELETE, 0, 133)
+            app_handle_key(mut st, mut vs, host, 'z', MOD_CMD, 134)
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 135)
+            assert FloatHostSpyCtl.snap().clip_reads == 0
+            app_exec_scratchpad_action(mut st, mut vs, host, RowActionKind.ScratchpadUndo, 136)
+            app_exec_scratchpad_action(mut st, mut vs, host, RowActionKind.ScratchpadClear, 137)
+            FloatHostSpyCtl.set_ime("に", "日")
+            app_handle_ime_event(mut st, mut vs, host, false, fl_ev(ui.EV_PREEDIT, 3, 0, 3), 138)
+            app_handle_ime_event(mut st, mut vs, host, true, fl_ev(ui.EV_COMMIT, 0, 0, 3), 139)
+            st.input.query_anchor = 0
+            st.input.query_cursor = st.query.len()
+            app_handle_key(mut st, mut vs, host, 'x', MOD_CMD, 140)
+            assert st.overlay.toast == "Copied"
+            assert st.query == "base" && st.live.scratchpad.text == "base"
+            assert st.live.scratchpad.marked == "" && !st.live.scratchpad.dirty
+            assert std.sys.Fs.read_text(note_path)? == "base"
+
+            // 3. Detaching preserves the lock and blocks all floating edits as well.
+            assert app_scratchpad_detach(mut st, mut vs, host, 150)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 155)
+            assert st.live.scratchpad.float.focused && !sp_float_editing(st) && !FloatSpyCtl.snap().ime_active
+            fl_type(mut st, mut vs, host, "nope\n", 160)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_BACKSPACE.to_i32(), 0), 161)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD, 'z', 0), 162)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD, 'v', 0), 163)
+            assert FloatHostSpyCtl.snap().clip_reads == 0
+            st.live.scratchpad.anchor = 0
+            st.live.scratchpad.cursor = 4
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD, 'x', 0), 164)
+            assert st.live.scratchpad.float.toast == "Copied"
+            FloatSpyCtl.set_ime("に", "日")
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(ui.EV_PREEDIT, 3, 0, 3), 165)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(ui.EV_COMMIT, 0, 0, 3), 166)
+            assert st.live.scratchpad.text == "base" && st.live.scratchpad.marked == "" && !st.live.scratchpad.dirty
+
+            // 4. Busy timeout and unrelated wire events do NOT unlock (native worker is uncancellable),
+            // and a second concurrent install is blocked and surfaced.
+            SpUpdSpyCtl.push_event("FETCH_ERR\tstale")
+            app_update_drain(mut st, mut vs, host, 170)
+            assert st.live.scratchpad.install_locked
+            st.rt.updater.status = UpdateStatus.Installing { version: "0.9.0-dev.1" }
+            st.rt.updater.asked = true
+            st.rt.updater.busy_since_s = 5000
+            app_update_tick(mut st, mut vs, host, 5000 + UPDATE_BUSY_TIMEOUT_S, 180)
+            assert st.live.scratchpad.install_locked
+            assert st.rt.updater.status == UpdateStatus.Ready { version: "0.9.0-dev.1" }
+            let installs_before = SpUpdSpyCtl.snap().installs
+            app_install_update(mut st, mut vs, host, 190)
+            assert SpUpdSpyCtl.snap().installs == installs_before
+            assert st.live.scratchpad.install_locked
+            assert st.overlay.toast == "Couldn't update: update install is already in progress"
+            assert st.overlay.feedback.phase is ToastPhase.Failure
+
+            // 5. INSTALL_ERR unlocks (even after timeout), surfaces failure, and resumes editing.
+            assert !st.rt.updater.asked
+            st.live.scratchpad.float.dirty = false
+            SpUpdSpyCtl.push_event("INSTALL_ERR\t$UPD_TEST_SHA1\tswap busy")
+            // A manual retry drains the queued error even if its wake event was dropped.
+            st.rt.updater.status = UpdateStatus.Failed { message: "update timed out" }
+            app_check_updates(mut st, mut vs, host, 200)
+            assert SpUpdSpyCtl.snap().installs == installs_before
+            assert !st.live.scratchpad.install_locked && sp_float_editing(st)
+            assert st.live.scratchpad.float.dirty
+            assert st.overlay.toast == "Couldn't update: swap busy"
+            assert st.live.scratchpad.float.toast == "Couldn't update: swap busy"
+            assert st.overlay.feedback.phase is ToastPhase.Failure
+            st.live.scratchpad.anchor = 4
+            st.live.scratchpad.cursor = 4
+            fl_type(mut st, mut vs, host, "!", 210)
+            assert st.live.scratchpad.text == "base!" && std.sys.Fs.read_text(note_path)? == "base!"
+        }
+    }
+}
+
+test "manual install saves recovery on conflict or read failure and blocks with surfaced error when unsaveable" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, SpUpdSpyStore, SpUpdFaultStore, FloatSpyStore, FloatSpyWindow, SpUpdSpy, SpUpdNotifySpy } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-upd-rec")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+            let rec1 = host_data_path(home, "scratchpad-recovery-1.md")
+            let bad: Vec<u8> = [0xff, 0xfe, 0x00, 0x41]
+
+            // 1. Conflict: writes recovery copy BEFORE dispatch without clobbering scratchpad.md.
+            let st = sp_upd_ready_state(home, false)
+            let vs = LauncherViewState.new()
+            assert host_write_private_data(home, SCRATCHPAD_FILE, "v1")
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            std.sys.Fs.write(note_path, std.bytes.of_str("external"))?
+            sp_test_type(mut st, mut vs, host, " local", 100)
+            assert st.live.scratchpad.dirty && st.live.scratchpad.disk_conflict
+            SpUpdSpyCtl.set_watch(note_path, "", rec1)
+            app_install_update(mut st, mut vs, host, 110)
+            assert SpUpdSpyCtl.snap().installs == 1
+            assert SpUpdSpyCtl.snap().note_at_install == "external"
+            assert SpUpdSpyCtl.snap().recovery_at_install == "v1 local"
+            assert st.overlay.toast == "Updating · saved Scratchpad copy to scratchpad-recovery-1.md"
+            assert st.live.scratchpad.dirty && st.live.scratchpad.install_locked
+
+            // 2. If that install fails and the user edits further, retrying reuses slot 1 (no slot burn).
+            SpUpdSpyCtl.push_event("INSTALL_ERR\t$UPD_TEST_SHA1\tswap busy")
+            app_update_drain(mut st, mut vs, host, 120)
+            sp_test_type(mut st, mut vs, host, "!", 130)
+            assert sp_save_recovery_copy(mut st) == .Some(rec1.clone())
+            assert std.sys.Fs.read_text(rec1)? == "v1 local!"
+            assert (try std.sys.Fs.lstat(host_data_path(home, "scratchpad-recovery-2.md"))).ok() is .None
+
+            // 3. Unsaveable conflict (writes fail): blocks app_install_update, ctl run, and STAGED install.
+            SpUpdSpyCtl.reset()
+            SpUpdSpyCtl.set_store_fail(false, true)
+            let st_fail = sp_upd_ready_state(home, false)
+            let vs_fail = LauncherViewState.new()
+            st_fail.live.scratchpad.text = "precious draft"
+            st_fail.live.scratchpad.dirty = true
+            st_fail.live.scratchpad.disk_conflict = true
+            st_fail.live.scratchpad.disk = ScratchpadDiskState.Text { text: "v1" }
+            st_fail.visible = false
+            let resp = ctl_dispatch_live(mut st_fail, mut vs_fail, host, ctl_req_json("run", CtlRunArgs { command: "cmd:update_install", reveal: false }), 200)
+            assert !ctl_response_is_ok(resp)
+            assert SpUpdSpyCtl.snap().installs == 0
+            assert !st_fail.live.scratchpad.install_locked
+            assert st_fail.rt.updater.status == UpdateStatus.Ready { version: "0.9.0-dev.1" }
+            assert st_fail.rt.updater.staged is .Some && st_fail.rt.updater.failures == 0
+            assert st_fail.overlay.feedback.phase is ToastPhase.Failure
+            assert st_fail.overlay.toast == "Couldn't update: Scratchpad changed on disk and couldn't save a recovery copy"
+            assert SpUpdSpyCtl.snap().hud_toasts.len() == 1
+            assert st_fail.live.scratchpad.text == "precious draft" && st_fail.live.scratchpad.dirty
+
+            // Post-stage manual install (install_after_stage) also blocks and surfaces failure.
+            st_fail.overlay.toast = ""
+            st_fail.rt.updater.asked = true
+            st_fail.rt.updater.install_after_stage = true
+            SpUpdSpyCtl.push_event("STAGED\t0.9.0-dev.1\t$UPD_TEST_SHA1\t/tmp/sb-stage-f\t/tmp/sb-stage-f/Switchblade.app")
+            app_update_drain(mut st_fail, mut vs_fail, host, 205)
+            assert SpUpdSpyCtl.snap().installs == 0 && !st_fail.live.scratchpad.install_locked
+            assert st_fail.rt.updater.status == UpdateStatus.Ready { version: "0.9.0-dev.1" }
+            assert st_fail.overlay.feedback.phase is ToastPhase.Failure
+            assert st_fail.overlay.toast == "Couldn't update: Scratchpad changed on disk and couldn't save a recovery copy"
+
+            // Dirty + read_failed when writes fail also blocks with clear error.
+            st_fail.live.scratchpad.disk_conflict = false
+            st_fail.live.scratchpad.read_failed = true
+            app_install_update(mut st_fail, mut vs_fail, host, 210)
+            assert SpUpdSpyCtl.snap().installs == 0
+            assert st_fail.overlay.toast == "Couldn't update: Scratchpad is unreadable and couldn't save a recovery copy"
+
+            // 4. Read failure during flush (invalid UTF-8, disk_conflict == false): both Open in Editor
+            // and manual install save a recovery copy without clobbering scratchpad.md.
+            SpUpdSpyCtl.reset()
+            let st_rf = sp_upd_ready_state(home, false)
+            let vs_rf = LauncherViewState.new()
+            std.sys.Fs.write(note_path, std.bytes.of_str("ok"))?
+            app_enter_mode(mut st_rf, mut vs_rf, host, ViewMode.Scratchpad)
+            std.sys.Fs.write(note_path, bad)?
+            sp_test_type(mut st_rf, mut vs_rf, host, " +edit", 300)
+            assert st_rf.live.scratchpad.dirty && st_rf.live.scratchpad.save_failed && !st_rf.live.scratchpad.disk_conflict
+            let acts = build_scratchpad_actions(st_rf.live.scratchpad, st_rf.query, true, false)
+            let saw_rec_label = false
+            for a in acts {
+                if a.kind is RowActionKind.OpenInEditor && a.title == "Open Recovery Copy in Editor" { saw_rec_label = true }
+            }
+            assert saw_rec_label
+            let rec2 = host_data_path(home, "scratchpad-recovery-2.md")
+            assert app_scratchpad_open_in_editor(mut st_rf) == ""
+            assert std.sys.Fs.read_text(rec2)? == "ok +edit"
+            assert std.sys.Fs.read(note_path)? == bad
+            assert std.sys.Fs.read_text(rec1)? == "v1 local!"
+
+            SpUpdSpyCtl.set_watch("", "", rec2)
+            app_install_update(mut st_rf, mut vs_rf, host, 310)
+            assert SpUpdSpyCtl.snap().installs == 1
+            assert SpUpdSpyCtl.snap().recovery_at_install == "ok +edit"
+            assert std.sys.Fs.read(note_path)? == bad
+
+            // 5. Clean read_failed (no unsaved edits) does not block install or create a recovery copy.
+            SpUpdSpyCtl.reset()
+            let st_clean_rf = sp_upd_ready_state(home, true)
+            let vs_clean_rf = LauncherViewState.new()
+            app_enter_mode(mut st_clean_rf, mut vs_clean_rf, host, ViewMode.Scratchpad)
+            assert st_clean_rf.live.scratchpad.read_failed && !st_clean_rf.live.scratchpad.dirty
+            st_clean_rf.live.scratchpad.marked = "stale"
+            app_install_update(mut st_clean_rf, mut vs_clean_rf, host, 400)
+            assert SpUpdSpyCtl.snap().installs == 1 && st_clean_rf.live.scratchpad.marked == ""
+            assert SpUpdSpyCtl.snap().store_writes == 0
+            assert std.sys.Fs.read(note_path)? == bad
+        }
+    }
+}
+
+test "scratchpad recovery preserves the latest draft when an editor locks the prior copy" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, SpUpdSpyStore, SpUpdFaultStore } {
+            let td = std.r#test.TempDir.with_prefix("sb-sp-locked-copy")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let st = sp_test_live_state(home)
+            let first = host_data_path(home, "scratchpad-recovery-1.md")
+            let second = host_data_path(home, "scratchpad-recovery-2.md")
+            st.live.scratchpad.dirty = true
+            st.live.scratchpad.text = "original"
+            assert sp_save_recovery_copy(mut st) == .Some(first.clone())
+            SpUpdSpyCtl.block_path(first)
+            st.live.scratchpad.text = "latest"
+            assert sp_save_recovery_copy(mut st) == .Some(second.clone())
+            assert st.live.scratchpad.recovery_path == second
+            assert std.sys.Fs.read_text(first)? == "original"
+            assert std.sys.Fs.read_text(second)? == "latest"
+        }
+    }
+}
+
+test "scratchpad recovery avoids clobbering, reuses across gaps and owned slot, and overflows past 100 slots" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, SpUpdSpyStore, SpUpdFaultStore } {
+            let td = std.r#test.TempDir.with_prefix("sb-sp-rec-slots")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let bad: Vec<u8> = [0xff, 0xfe, 0x00, 0x41]
+            let s1 = host_data_path(home, "scratchpad-recovery-1.md")
+            let s2 = host_data_path(home, "scratchpad-recovery-2.md")
+            let s3 = host_data_path(home, "scratchpad-recovery-3.md")
+            let s4 = host_data_path(home, "scratchpad-recovery-4.md")
+
+            // 1. Gap before identical copy: reuses slot 2 instead of writing slot 1, and does NOT
+            // adopt pre-existing slot 2 for later edits.
+            assert host_write_private_data(home, "scratchpad-recovery-2.md", "prior same")
+            let st = sp_test_live_state(home)
+            st.live.scratchpad.dirty = true
+            st.live.scratchpad.text = "prior same"
+            assert sp_save_recovery_copy(mut st) == .Some(s2.clone())
+            assert (try std.sys.Fs.lstat(s1)).ok() is .None
+            assert st.live.scratchpad.recovery_path == ""
+
+            // Editing after matching a pre-existing copy allocates slot 1 and leaves slot 2 intact.
+            st.live.scratchpad.text = "evolved-0"
+            assert sp_save_recovery_copy(mut st) == .Some(s1.clone())
+            assert std.sys.Fs.read_text(s2)? == "prior same"
+
+            // 2. 120 sequential updates in one session stay in the single owned slot 1.
+            for i: u64 in 1..121 {
+                st.live.scratchpad.text = "evolved-$i"
+                assert sp_save_recovery_copy(mut st) == .Some(s1.clone())
+            }
+            assert std.sys.Fs.read_text(s1)? == "evolved-120"
+            assert (try std.sys.Fs.lstat(s3)).ok() is .None
+
+            // 3. External edit to owned slot 1 is preserved; next save moves to slot 3.
+            std.sys.Fs.write(s1, std.bytes.of_str("user edited s1"))?
+            st.live.scratchpad.text = "after user edit"
+            assert sp_save_recovery_copy(mut st) == .Some(s3.clone())
+            assert std.sys.Fs.read_text(s1)? == "user edited s1"
+
+            // 4. Corrupting owned slot 3 (ConfigRead.Failed) is preserved; next save moves to slot 4.
+            std.sys.Fs.write(s3, bad)?
+            st.live.scratchpad.text = "after corrupt"
+            assert sp_save_recovery_copy(mut st) == .Some(s4.clone())
+            assert std.sys.Fs.read(s3)? == bad
+
+            // 5. Clean flush clears session ownership so a later conflict will not overwrite slot 4.
+            st.live.scratchpad.disk = ScratchpadDiskState.Missing
+            assert app_scratchpad_flush(mut st)
+            assert st.live.scratchpad.recovery_path == "" && st.live.scratchpad.recovery_text == ""
+
+            // 6. All 1..100 slots occupied -> content-hashed overflow without clobbering any slot.
+            for i: u64 in 5..101 {
+                assert host_write_private_data(home, "scratchpad-recovery-$i.md", "occupied-$i")
+            }
+            let st2 = sp_test_live_state(home)
+            st2.live.scratchpad.dirty = true
+            st2.live.scratchpad.text = "overflow draft"
+            let ov_opt = sp_save_recovery_copy(mut st2)
+            assert ov_opt is .Some
+            let ov = ov_opt ?? ""
+            assert ov != s1 && ov != s2 && ov != s3 && ov != s4
+            assert std.sys.Fs.read_text(ov)? == "overflow draft"
+            assert std.sys.Fs.read_text(host_data_path(home, "scratchpad-recovery-100.md"))? == "occupied-100"
+
+            // Deleting a numbered slot still reuses the existing identical overflow copy.
+            let _ = std.sys.Fs.remove(host_data_path(home, "scratchpad-recovery-50.md")) ?? ()
+            let st3 = sp_test_live_state(home)
+            st3.live.scratchpad.dirty = true
+            st3.live.scratchpad.text = "overflow draft"
+            assert sp_save_recovery_copy(mut st3) == .Some(ov.clone())
+            assert (try std.sys.Fs.lstat(host_data_path(home, "scratchpad-recovery-50.md"))).ok() is .None
+
+            // Collision/unreadable primary hash slot probes -1 without clobbering.
+            assert host_write_private_data(home, "scratchpad-recovery-50.md", "occupied-50")
+            std.sys.Fs.write(ov, bad)?
+            let ov2_opt = sp_save_recovery_copy(mut st3)
+            assert ov2_opt is .Some
+            let ov2 = ov2_opt ?? ""
+            assert ov2 != ov && ov2.ends_with("-1.md")
+            assert std.sys.Fs.read(ov)? == bad && std.sys.Fs.read_text(ov2)? == "overflow draft"
+
+            // 7. Total read failure returns .None in bounded probes with zero writes.
+            SpUpdSpyCtl.reset()
+            SpUpdSpyCtl.set_store_fail(true, false)
+            let st4 = sp_test_live_state(home)
+            st4.live.scratchpad.dirty = true
+            st4.live.scratchpad.text = "cannot probe"
+            assert sp_save_recovery_copy(mut st4) is .None
+            assert SpUpdSpyCtl.snap().store_writes == 0
+        }
+    }
+}

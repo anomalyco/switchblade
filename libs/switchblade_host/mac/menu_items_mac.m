@@ -470,6 +470,9 @@ uint64_t switchblade_mac_menu_items_request(uint64_t host, uint64_t reuse, uint6
         return menu_items_copy_single_line(@"NO_AX\t0\t\t\t", buf, cap);
     }
     SwitchbladeDesktop *d = desktop_for(host);
+    if (desktop_targets_sibling(d)) {
+        return menu_items_copy_single_line(@"NONE\t0\t\t\t", buf, cap);
+    }
     NSRunningApplication *target = nil;
 
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;

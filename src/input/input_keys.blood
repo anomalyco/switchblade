@@ -580,7 +580,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         if key == KEY_ESCAPE { app_escape_to_root(mut st, mut vs, host) } else if !(is_repeat && key == KEY_RETURN) { app_handle_mode_nav(mut st, mut vs, host, key, m, is_repeat, now_ns) }
     } else if st.mode is ViewMode.Translate && app_tr_editor_key(mut st, mut vs, host, key, m) {
         ()
-    } else if st.mode is ViewMode.Scratchpad && app_scratchpad_editor_key(mut st, mut vs, host, key, m, now_ns) {
+    } else if st.mode is ViewMode.Scratchpad && app_scratchpad_editor_key(mut st, mut vs, host, key, m, is_repeat, now_ns) {
         ()
     } else if st.input.preedit.marked.len() > 0 && !m.cmd {
         // Active IME composition owns editing, navigation, and Control keys; clear only if bare Escape fell through.

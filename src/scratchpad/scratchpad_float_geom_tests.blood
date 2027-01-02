@@ -1,0 +1,758 @@
+/// Regression tests for floating Scratchpad disconnected-monitor placement and coalesced
+/// live-resize geometry persistence (#2335).
+namespace switchblade
+
+@derive(Eq, Copy)
+pub enum FloatOriginMode {
+    /// Accept any origin (delegates straight to `FloatSpyCtl`).
+    AcceptAll,
+    /// Windows-like: accept if intersecting any monitor by > 0 pt; else return `false` without moving.
+    Windows,
+    /// macOS-like: accept if intersecting any monitor by >= 32x24 pt; else return `true` without moving.
+    MacOS,
+}
+
+pub struct FloatGeomSpyState {
+    mode: FloatOriginMode = FloatOriginMode.AcceptAll
+    monitors: Vec<FloatingWorkArea> = []
+    attempts: Vec<(f32, f32)> = []
+    restore_on_show: Option<(f32, f32)> = .None
+    placement: Option<FloatingRestore> = .None
+    on_show: Option<FloatingRestore> = .None
+    fail_geom_write: bool = false
+    geom_writes: u64 = 0
+}
+
+pub shareable service FloatGeomSpyCtl {
+    fn reset()
+    fn set_monitors(mode: FloatOriginMode, mons: Vec<FloatingWorkArea>)
+    fn set_restore_on_show(xy: Option<(f32, f32)>)
+    fn set_placement(p: Option<FloatingRestore>)
+    fn set_on_show(p: FloatingRestore)
+    fn set_fail_geom_write(fail: bool)
+    fn clear_attempts()
+    fn record_attempt(x: f32, y: f32)
+    fn take_restore_on_show() -> Option<(f32, f32)>
+    fn on_geom_write() -> bool
+    fn snap() -> FloatGeomSpyState
+}
+
+pub layer FloatGeomSpyStore(): FloatGeomSpyCtl {
+    let state: std.sync.Shared<std.sync.Mutex<FloatGeomSpyState>> = std.sync.Shared.new_mutex<FloatGeomSpyState>(FloatGeomSpyState {})
+
+    fn reset() {
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => s = FloatGeomSpyState {} })
+    }
+    fn set_monitors(mode: FloatOriginMode, mons: Vec<FloatingWorkArea>) {
+        let copy = mons.clone()
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState =>
+            s.mode = mode
+            s.monitors = copy.clone()
+        })
+    }
+    fn set_restore_on_show(xy: Option<(f32, f32)>) {
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => s.restore_on_show = xy })
+    }
+    fn set_placement(p: Option<FloatingRestore>) {
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => s.placement = p })
+    }
+    fn set_on_show(p: FloatingRestore) {
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => s.on_show = .Some(p) })
+    }
+    fn set_fail_geom_write(fail: bool) {
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => s.fail_geom_write = fail })
+    }
+    fn clear_attempts() {
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => s.attempts.clear() })
+    }
+    fn record_attempt(x: f32, y: f32) {
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => s.attempts.push((x, y)) })
+    }
+    fn take_restore_on_show() -> Option<(f32, f32)> {
+        let out: Option<(f32, f32)> = .None
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState =>
+            out = s.restore_on_show
+            s.restore_on_show = .None
+        })
+        out
+    }
+    fn on_geom_write() -> bool {
+        let ok = true
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState =>
+            if s.fail_geom_write {
+                ok = false
+            } else {
+                s.geom_writes = s.geom_writes + 1
+            }
+        })
+        ok
+    }
+    fn snap() -> FloatGeomSpyState {
+        let out = FloatGeomSpyState {}
+        std.sync.Shared.with_mutex<FloatGeomSpyState, ()>(state, { mut s: FloatGeomSpyState => out = s.clone() })
+        out
+    }
+}
+
+priv fn fg_pick_monitor(mons: Vec<FloatingWorkArea>, origin: Option<(f32, f32)>, w: f32, h: f32) -> Option<FloatingWorkArea> {
+    if mons.len() == 0 { return .None }
+    let best = mons[0]
+    let best_area: f32 = 0.0
+    if origin is .Some((ox, oy)) {
+        for m in mons {
+            let ix = std.num.min(ox + w, m.rect.right()) - std.num.max(ox, m.rect.x)
+            let iy = std.num.min(oy + h, m.rect.bottom()) - std.num.max(oy, m.rect.y)
+            if ix > 0.0 && iy > 0.0 && ix * iy > best_area {
+                best_area = ix * iy
+                best = m
+            }
+        }
+    }
+    .Some(best)
+}
+
+priv fn fg_accepts(mode: FloatOriginMode, mons: Vec<FloatingWorkArea>, x: f32, y: f32, w: f32, h: f32) -> bool {
+    if mode is FloatOriginMode.AcceptAll { return true }
+    let min_w: f32 = if mode is FloatOriginMode.MacOS { 32.0 } else { 0.0 }
+    let min_h: f32 = if mode is FloatOriginMode.MacOS { 24.0 } else { 0.0 }
+    for m in mons {
+        let ix = std.num.min(x + w, m.rect.right()) - std.num.max(x, m.rect.x)
+        let iy = std.num.min(y + h, m.rect.bottom()) - std.num.max(y, m.rect.y)
+        if mode is FloatOriginMode.MacOS {
+            if ix >= min_w && iy >= min_h { return true }
+        } else if ix > 0.0 && iy > 0.0 {
+            return true
+        }
+    }
+    false
+}
+
+/// `FloatingWindow` spy modeling macOS silent `set_origin` rejection, Windows `false` rejection,
+/// multi-monitor `display_visible` lookup, and Windows `SW_RESTORE` origin recovery on show.
+priv layer FloatGeomSpyWindow: FloatingWindow needs { FloatSpyCtl, FloatGeomSpyCtl } {
+    fn open(_title: str, w_pt: u64, h_pt: u64, min_w_pt: f32, min_h_pt: f32) -> Option<HostHandle> {
+        FloatSpyCtl.on_open(w_pt, h_pt, min_w_pt, min_h_pt)
+    }
+    fn close(_win: HostHandle) { FloatSpyCtl.on_close() }
+    fn set_visible(_win: HostHandle, visible: bool) -> bool {
+        let ok = FloatSpyCtl.on_visible(visible)
+        if ok && visible {
+            if FloatGeomSpyCtl.snap().on_show is .Some(p) {
+                FloatGeomSpyCtl.set_placement(.Some(p))
+            }
+            if FloatGeomSpyCtl.take_restore_on_show() is .Some(xy) {
+                FloatSpyCtl.set_origin_val(.Some(xy))
+            }
+        }
+        ok
+    }
+    fn set_window_level(_win: HostHandle, level: ui.WindowLevel) -> bool { FloatSpyCtl.on_level(level) }
+    fn set_logical_size(_win: HostHandle, w_pt: u32, h_pt: u32) { FloatSpyCtl.on_size(w_pt, h_pt) }
+    fn set_min_size(_win: HostHandle, min_w_pt: f32, min_h_pt: f32) -> bool { FloatSpyCtl.on_min_size(min_w_pt, min_h_pt); true }
+    fn origin(_win: HostHandle) -> Option<(f32, f32)> { FloatSpyCtl.snap().origin_val }
+    fn restore_placement(_win: HostHandle) -> Option<FloatingRestore> { FloatGeomSpyCtl.snap().placement }
+    fn set_origin(_win: HostHandle, x: f32, y: f32) -> bool {
+        FloatGeomSpyCtl.record_attempt(x, y)
+        let gs = FloatGeomSpyCtl.snap()
+        let fs = FloatSpyCtl.snap()
+        let sc = if fs.scale_milli > 0 && !(gs.mode is FloatOriginMode.MacOS) { sp_float_scale_factor(fs.scale_milli) } else { 1.0 }
+        let pw = (fs.last_w.to_f32() * sc).round()
+        let ph = (fs.last_h.to_f32() * sc).round()
+        if fg_accepts(gs.mode, gs.monitors, x, y, pw, ph) {
+            FloatSpyCtl.on_set_origin(x, y)
+        } else {
+            gs.mode is FloatOriginMode.MacOS
+        }
+    }
+    fn display_visible(_win: HostHandle) -> Option<FloatingWorkArea> {
+        let gs = FloatGeomSpyCtl.snap()
+        let fs = FloatSpyCtl.snap()
+        if gs.monitors.len() == 0 { return fs.work_area }
+        let sc = if fs.scale_milli > 0 { sp_float_scale_factor(fs.scale_milli) } else { 1.0 }
+        fg_pick_monitor(gs.monitors, fs.origin_val, (fs.last_w.to_f32() * sc).round(), (fs.last_h.to_f32() * sc).round())
+    }
+    fn set_glass(_win: HostHandle, knobs: ui.GlassKnobs) -> bool { FloatSpyCtl.on_glass(knobs) }
+    fn set_ui_scale(_win: HostHandle, scale_milli: u64) -> bool { FloatSpyCtl.on_scale(scale_milli) }
+    fn set_screen_share_private(_win: HostHandle, hidden: bool) -> bool { FloatSpyCtl.on_private(hidden) }
+    fn poll(_win: HostHandle, mut ev_buf: [ui.HostEvent]) -> u64 { FloatSpyCtl.on_poll(mut ev_buf) }
+    fn present(_win: HostHandle, _fb: ui.FrameBuffers, _icons: Vec<ui.IconRun>, _text: std.bytes.Bytes, flags: u64) -> bool {
+        FloatSpyCtl.on_present(flags)
+    }
+    fn a11y_update(_win: HostHandle, _nodes: [ui.slab.A11yNode], _removed: [u64], text_bytes: [u8]) -> bool {
+        let s = match (try std.bytes.to_str(text_bytes)).ok() { .Some(v) => v.clone(), .None => "" }
+        FloatSpyCtl.on_a11y(s)
+        true
+    }
+    fn ime_cursor(_win: HostHandle, cursor: ui.ImeCursor) { FloatSpyCtl.on_ime_cursor(cursor) }
+    fn ime_text(_win: HostHandle, commit: bool, marked_len: u32) -> str {
+        if !commit && marked_len == 0 { "" } else { FloatSpyCtl.take_ime(commit) }
+    }
+}
+
+/// Test `Store` layer counting writes to `scratchpad-window.tsv` and allowing simulated failures.
+priv layer Store.CountFloatGeomWrites: Store needs { std.sys.Fs, FloatGeomSpyCtl } {
+    fn write_config(_home: str, _name: str, _text: str) -> bool { false }
+    fn read_private(path: str) -> str { std.sys.Fs.read_text(path) ?? "" }
+    fn read_private_checked(path: str) -> ConfigRead { store_read_private_checked(path) }
+    fn read_private_bytes(path: str) -> BytesRead { store_read_private_bytes_checked(path) }
+    fn write_private(path: str, text: str) -> bool {
+        if path.ends_with(SCRATCHPAD_WINDOW_FILE) && !FloatGeomSpyCtl.on_geom_write() {
+            return false
+        }
+        (try std.sys.Fs.write(path, std.bytes.of_str(text))).is_ok()
+    }
+    fn write_private_bytes(_path: str, _data: [u8]) -> bool { false }
+    fn unlink(_path: str) {}
+}
+
+priv fn fg_write_saved(home: str, g: ScratchpadWindowGeom) needs { Store } {
+    assert host_write_private_data(home, SCRATCHPAD_WINDOW_FILE, ScratchpadWindowGeom.encode_tsv(g))
+}
+
+test "floating scratchpad initial open retains centered position on rejected set_origin (macOS and Windows)" {
+    // Pure acceptance detection covers Windows false, macOS silent no-op, DPI rounding, and AppKit constraint.
+    assert !sp_float_origin_applied(false, 200.0, 200.0, .Some((510.0, 270.0)), .Some((510.0, 270.0)))
+    assert !sp_float_origin_applied(true, 5000.0, 200.0, .Some((510.0, 340.0)), .Some((510.0, 340.0)))
+    assert sp_float_origin_applied(true, 510.0, 340.0, .Some((510.0, 340.0)), .Some((510.0, 340.0)))
+    assert sp_float_origin_applied(true, 220.0, 180.0, .Some((510.0, 270.0)), .Some((220.5, 179.5)))
+    assert sp_float_origin_applied(true, 100.0, 800.0, .Some((510.0, 340.0)), .Some((100.0, 540.0)))
+    assert !sp_float_origin_applied(true, 5000.0, 200.0, .None, .Some((510.0, 270.0)))
+
+    // Tiny display centering still keeps the titlebar inside the work area for both origins.
+    let tiny = ui.Rect { x: 0.0, y: 10.0, w: 600.0, h: 180.0 }
+    assert sp_float_center_origin(420.0, 360.0, tiny, 1000, true) == (90.0, 10.0)
+    assert sp_float_center_origin(420.0, 360.0, tiny, 1000, false) == (90.0, 190.0 - 360.0)
+
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatGeomSpyStore, FloatGeomSpyWindow } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-geom-open")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+
+            // 1. Windows returns false for off-screen saved origin -> retains host-centered (510, 270),
+            // never pins 356pt off-screen at (1376, 200).
+            let win_primary = FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }, top_left: true }
+            fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: 5000, y: 200, w: 420, h: 360, pinned: true })
+            FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.Windows, [win_primary])
+            FloatSpyCtl.set_origin_val(.Some((510.0, 270.0)))
+            let vs1 = LauncherViewState.new()
+            let st1 = sp_test_live_state(home)
+            st1.platform = Platform.Windows
+            assert app_scratchpad_detach(mut st1, mut vs1, host, 100)
+            assert FloatSpyCtl.snap().origin_val == .Some((510.0, 270.0))
+            assert FloatGeomSpyCtl.snap().attempts.len() == 1
+
+            // 2. macOS silently ignores off-screen saved origin (returns true without moving) ->
+            // retains AppKit's centered (510, 340) for both right and negative-left unplugged displays.
+            let mac_primary = FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 25.0, w: 1440.0, h: 875.0 }, top_left: false }
+            for bad_x: i64 in [5000i64, -2000] {
+                fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: bad_x, y: 200, w: 420, h: 360, pinned: true })
+                FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+                FloatGeomSpyCtl.set_monitors(FloatOriginMode.MacOS, [mac_primary])
+                FloatSpyCtl.set_origin_val(.Some((510.0, 340.0)))
+                let vs = LauncherViewState.new()
+                let st = sp_test_live_state(home)
+                st.platform = Platform.MacOS
+                assert app_scratchpad_detach(mut st, mut vs, host, 100)
+                assert FloatSpyCtl.snap().origin_val == .Some((510.0, 340.0))
+                assert FloatGeomSpyCtl.snap().attempts.len() == 1
+            }
+
+            // 3. Oversized saved window from an unplugged 4K display whose initial origin overflows
+            // after clamping is shrunk and centered inside the remaining work area.
+            let small_mac = FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 25.0, w: 1280.0, h: 720.0 }, top_left: false }
+            fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: 4000, y: 100, w: 2000, h: 1200, pinned: true })
+            FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.MacOS, [small_mac])
+            FloatSpyCtl.set_origin_val(.Some((-280.0, 0.0)))
+            let vs3 = LauncherViewState.new()
+            let st3 = sp_test_live_state(home)
+            st3.platform = Platform.MacOS
+            assert app_scratchpad_detach(mut st3, mut vs3, host, 100)
+            assert FloatSpyCtl.snap().last_w == 1280 && FloatSpyCtl.snap().last_h == 720
+            assert FloatSpyCtl.snap().origin_val == .Some((0.0, 25.0))
+
+            // 4. Scaled window whose initial centered origin overflows once scaled to 130% is recentered.
+            fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: 5000, y: 200, w: 1200, h: 800, pinned: true })
+            FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.MacOS, [FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }, top_left: false }])
+            FloatSpyCtl.set_origin_val(.Some((120.0, -50.0)))
+            let vs4 = LauncherViewState.new()
+            let st4 = sp_test_live_state(home)
+            st4.platform = Platform.MacOS
+            st4.overrides.ui_scale = "xlarge"
+            assert app_scratchpad_detach(mut st4, mut vs4, host, 100)
+            assert FloatSpyCtl.snap().last_w == 1107 && FloatSpyCtl.snap().last_h == 692
+            assert FloatSpyCtl.snap().origin_val == .Some((0.0, 0.0))
+
+            // 5. Rejected set_origin when host reports no live origin still centers explicitly.
+            fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: 5000, y: 200, w: 420, h: 360, pinned: true })
+            FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.Windows, [win_primary])
+            let vs5 = LauncherViewState.new()
+            let st5 = sp_test_live_state(home)
+            st5.platform = Platform.Windows
+            assert app_scratchpad_detach(mut st5, mut vs5, host, 100)
+            assert FloatSpyCtl.snap().origin_val == .Some((510.0, 270.0))
+
+            // 6. Windows 7pt invisible resize-border sliver (x=1433 on 0..1440) from an unplugged
+            // right monitor is centered rather than pinned 356pt off-screen at x=1376.
+            fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: 1433, y: 200, w: 420, h: 360, pinned: true })
+            FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.Windows, [win_primary])
+            FloatSpyCtl.set_origin_val(.Some((510.0, 270.0)))
+            let vs6 = LauncherViewState.new()
+            let st6 = sp_test_live_state(home)
+            st6.platform = Platform.Windows
+            assert app_scratchpad_detach(mut st6, mut vs6, host, 100)
+            assert FloatSpyCtl.snap().origin_val == .Some((510.0, 270.0))
+
+            // 7. Windows iconic sentinel in saved TSV is never sent to set_origin.
+            fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: -32000, y: -32000, w: 420, h: 360, pinned: true })
+            FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.Windows, [win_primary])
+            FloatSpyCtl.set_origin_val(.Some((510.0, 270.0)))
+            let vs7 = LauncherViewState.new()
+            let st7 = sp_test_live_state(home)
+            st7.platform = Platform.Windows
+            assert app_scratchpad_detach(mut st7, mut vs7, host, 100)
+            assert FloatGeomSpyCtl.snap().attempts.len() == 0
+            assert FloatSpyCtl.snap().origin_val == .Some((510.0, 270.0))
+
+            // 8. Connected secondary monitor (including negative coordinates) is restored verbatim.
+            let mac_left = FloatingWorkArea { rect: ui.Rect { x: -1920.0, y: 0.0, w: 1920.0, h: 1055.0 }, top_left: false }
+            fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: -1500, y: 240, w: 420, h: 360, pinned: true })
+            FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.MacOS, [mac_primary, mac_left])
+            FloatSpyCtl.set_origin_val(.Some((510.0, 340.0)))
+            let vs8 = LauncherViewState.new()
+            let st8 = sp_test_live_state(home)
+            st8.platform = Platform.MacOS
+            assert app_scratchpad_detach(mut st8, mut vs8, host, 100)
+            assert FloatSpyCtl.snap().origin_val == .Some((-1500.0, 240.0))
+        }
+    }
+}
+
+test "floating scratchpad respects deliberate partial positioning on open and hidden re-show" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatGeomSpyStore, FloatGeomSpyWindow } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-geom-partial")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let rect = ui.Rect { x: 0.0, y: 25.0, w: 1440.0, h: 875.0 }
+
+            for (plat, mode, top_left) in [
+                (Platform.MacOS, FloatOriginMode.MacOS, false),
+                (Platform.Windows, FloatOriginMode.Windows, true),
+            ] {
+                let wa = FloatingWorkArea { rect, top_left }
+                let bottom_partial_y: i64 = if top_left { 820 } else { -250 }
+                for (sx, sy, want_x, want_y) in [
+                    (1300i64, 200i64, 1300.0f32, 200.0f32),
+                    (1376i64, 200i64, 1376.0f32, 200.0f32),
+                    (-300i64, 200i64, -300.0f32, 200.0f32),
+                    (-356i64, 200i64, -356.0f32, 200.0f32),
+                    // 40pt overlap (>= 32pt) clamps gently to 64pt reachable instead of recentering.
+                    (1400i64, 200i64, 1376.0f32, 200.0f32),
+                    (100i64, bottom_partial_y, 100.0f32, bottom_partial_y.to_f32()),
+                ] {
+                    fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: sx, y: sy, w: 420, h: 360, pinned: true })
+                    FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+                    FloatGeomSpyCtl.set_monitors(mode, [wa])
+                    FloatSpyCtl.set_origin_val(.Some((510.0, 280.0)))
+                    let vs = LauncherViewState.new()
+                    let st = sp_test_live_state(home)
+                    st.platform = plat
+                    assert app_scratchpad_detach(mut st, mut vs, host, 100)
+                    assert FloatSpyCtl.snap().origin_val == .Some((want_x, want_y))
+
+                    // Hide and re-show without unplugging leaves the partial position untouched.
+                    app_scratchpad_float_hide(mut st, mut vs)
+                    FloatGeomSpyCtl.clear_attempts()
+                    assert app_scratchpad_detach(mut st, mut vs, host, 200)
+                    assert FloatSpyCtl.snap().origin_val == .Some((want_x, want_y))
+                    assert FloatGeomSpyCtl.snap().attempts.len() == 0
+                }
+            }
+        }
+    }
+}
+
+test "floating scratchpad hidden re-show reclamps and centers after monitor unplug (macOS and Windows)" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatGeomSpyStore, FloatGeomSpyWindow } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-geom-unplug")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+
+            for (plat, mode, top_left) in [
+                (Platform.MacOS, FloatOriginMode.MacOS, false),
+                (Platform.Windows, FloatOriginMode.Windows, true),
+            ] {
+                let primary = FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 25.0, w: 1280.0, h: 720.0 }, top_left }
+                let secondary = FloatingWorkArea { rect: ui.Rect { x: 1280.0, y: 0.0, w: 1920.0, h: 1080.0 }, top_left }
+                let left_mon = FloatingWorkArea { rect: ui.Rect { x: -1920.0, y: 0.0, w: 1920.0, h: 1080.0 }, top_left }
+
+                // 1. Oversized window hidden on secondary monitor, then secondary unplugged.
+                fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: 1500, y: 40, w: 1600, h: 1000, pinned: true })
+                FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+                FloatGeomSpyCtl.set_monitors(mode, [primary, secondary])
+                FloatSpyCtl.set_origin_val(.Some((430.0, 205.0)))
+                let vs = LauncherViewState.new()
+                let st = sp_test_live_state(home)
+                st.platform = plat
+                assert app_scratchpad_detach(mut st, mut vs, host, 100)
+                assert FloatSpyCtl.snap().origin_val == .Some((1500.0, 40.0))
+                assert FloatSpyCtl.snap().last_w == 1600 && FloatSpyCtl.snap().last_h == 1000
+
+                app_scratchpad_float_toggle(mut st, mut vs, host, 200)
+                assert !st.live.scratchpad.float.visible
+                FloatGeomSpyCtl.set_monitors(mode, [primary])
+                app_scratchpad_float_toggle(mut st, mut vs, host, 300)
+                assert st.live.scratchpad.float.visible
+                assert FloatSpyCtl.snap().last_w == 1280 && FloatSpyCtl.snap().last_h == 720
+                assert st.live.scratchpad.float.view_w == 1280.0 && st.live.scratchpad.float.view_h == 720.0
+                assert FloatSpyCtl.snap().origin_val == .Some((0.0, 25.0))
+
+                // 2. Default-sized window moved to left monitor, hidden, unplugged -> centered on primary.
+                FloatGeomSpyCtl.set_monitors(mode, [primary, left_mon])
+                app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 420 * 16, 360 * 16), 350)
+                FloatSpyCtl.on_size(420, 360)
+                FloatSpyCtl.set_origin_val(.Some((-1500.0, 200.0)))
+                app_scratchpad_float_hide(mut st, mut vs)
+                FloatGeomSpyCtl.set_monitors(mode, [primary])
+                assert app_scratchpad_detach(mut st, mut vs, host, 400)
+                assert FloatSpyCtl.snap().origin_val == .Some((430.0, 205.0))
+
+                // 3. Dock (keeps handle open/hidden), unplug, re-detach -> centered on primary.
+                FloatGeomSpyCtl.set_monitors(mode, [primary, secondary])
+                FloatSpyCtl.set_origin_val(.Some((2000.0, 300.0)))
+                app_scratchpad_dock(mut st, mut vs, host, 450)
+                assert !st.live.scratchpad.float.detached && st.live.scratchpad.float.handle.raw != 0
+                FloatGeomSpyCtl.set_monitors(mode, [primary])
+                assert app_scratchpad_detach(mut st, mut vs, host, 500)
+                assert FloatSpyCtl.snap().origin_val == .Some((430.0, 205.0))
+
+                // 4. Resolution shrink while hidden keeping partial overlap clamps titlebar without recentering x.
+                let wide = FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 25.0, w: 1600.0, h: 1000.0 }, top_left }
+                FloatGeomSpyCtl.set_monitors(mode, [wide])
+                let edge_y: f32 = if top_left { 715.0 } else { 500.0 }
+                FloatSpyCtl.set_origin_val(.Some((1200.0, edge_y)))
+                app_scratchpad_float_hide(mut st, mut vs)
+                FloatGeomSpyCtl.set_monitors(mode, [primary])
+                assert app_scratchpad_detach(mut st, mut vs, host, 550)
+                let want_y: f32 = if top_left { 745.0 - SP_FLOAT_HEADER_H } else { 745.0 - 360.0 }
+                assert FloatSpyCtl.snap().origin_val == .Some((1200.0, want_y))
+
+                // 5. Privacy failure on hidden re-show refuses to show and does not reposition.
+                FloatGeomSpyCtl.set_monitors(mode, [primary, secondary])
+                FloatSpyCtl.set_origin_val(.Some((2000.0, 300.0)))
+                app_scratchpad_float_hide(mut st, mut vs)
+                FloatGeomSpyCtl.set_monitors(mode, [primary])
+                FloatGeomSpyCtl.clear_attempts()
+                st.overrides.screen_share_private = true
+                FloatSpyCtl.set_fail_extra(false, true, false)
+                assert !app_scratchpad_detach(mut st, mut vs, host, 600)
+                assert FloatGeomSpyCtl.snap().attempts.len() == 0
+                assert FloatSpyCtl.snap().origin_val == .Some((2000.0, 300.0))
+            }
+
+            // 6. Unplug + ui_scale change while hidden on macOS reclamps once without clobbering
+            // zoom-in-place logical dimensions that still fit in the primary work area.
+            let mac_p = FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }, top_left: false }
+            let mac_s = FloatingWorkArea { rect: ui.Rect { x: 1440.0, y: 0.0, w: 1920.0, h: 1080.0 }, top_left: false }
+            fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: 1800, y: 100, w: 1200, h: 700, pinned: true })
+            FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.MacOS, [mac_p, mac_s])
+            FloatSpyCtl.set_origin_val(.Some((120.0, 100.0)))
+            let mvs = LauncherViewState.new()
+            let mst = sp_test_live_state(home)
+            mst.platform = Platform.MacOS
+            assert app_scratchpad_detach(mut mst, mut mvs, host, 100)
+            app_scratchpad_float_hide(mut mst, mut mvs)
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.MacOS, [mac_p])
+            FloatGeomSpyCtl.clear_attempts()
+            mst.overrides.ui_scale = "xlarge"
+            assert app_scratchpad_detach(mut mst, mut mvs, host, 200)
+            // 1200 / 1.3 = 923, 700 / 1.3 = 538 -> phys 1200x699 fits in 1440x900, centered at (120, 100).
+            assert FloatGeomSpyCtl.snap().attempts.len() == 1
+            assert FloatSpyCtl.snap().origin_val == .Some((120.0, 100.0))
+            assert mst.live.scratchpad.float.geom.w == 1200 && mst.live.scratchpad.float.geom.h == 700
+
+            // 7. Windows minimized (iconic) hidden window returns .None origin before SW_RESTORE,
+            // then restores onto the unplugged monitor; post-show recheck centers it on primary.
+            let win_p = FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }, top_left: true }
+            let win_s = FloatingWorkArea { rect: ui.Rect { x: 1440.0, y: 0.0, w: 1920.0, h: 1080.0 }, top_left: true }
+            fg_write_saved(home, ScratchpadWindowGeom { has_origin: true, x: 2000, y: 200, w: 420, h: 360, pinned: true })
+            FloatSpyCtl.reset(); FloatGeomSpyCtl.reset()
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.Windows, [win_p, win_s])
+            FloatSpyCtl.set_origin_val(.Some((510.0, 270.0)))
+            let wvs = LauncherViewState.new()
+            let wst = sp_test_live_state(home)
+            wst.platform = Platform.Windows
+            assert app_scratchpad_detach(mut wst, mut wvs, host, 100)
+            app_scratchpad_float_hide(mut wst, mut wvs)
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.Windows, [win_p])
+            FloatSpyCtl.set_origin_val(.None)
+            FloatGeomSpyCtl.set_restore_on_show(.Some((2000.0, 200.0)))
+            assert app_scratchpad_detach(mut wst, mut wvs, host, 200)
+            assert FloatSpyCtl.snap().origin_val == .Some((510.0, 270.0))
+        }
+    }
+}
+
+test "Windows floating Scratchpad keeps normal bounds across maximize and restores on the first toggle" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatGeomSpyStore, FloatGeomSpyWindow } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-restore")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            std.sys.Fs.make_dir_all(host_data_dir(home))?
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            st.platform = Platform.Windows
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.Windows, [
+                FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 }, top_left: true },
+            ])
+            assert app_scratchpad_detach(mut st, mut vs, host, 100)
+            FloatGeomSpyCtl.clear_attempts()
+            FloatSpyCtl.set_origin_val(.Some((-8.0, -8.0)))
+            let bounds = ui.Rect { x: 140.0, y: 120.0, w: 510.0, h: 430.0 }
+            FloatGeomSpyCtl.set_placement(.Some(FloatingRestore { minimized: false, bounds }))
+            assert sp_float_apply_resize(mut st, 1920 * 16, 1009 * 16, 200)
+            assert st.live.scratchpad.float.view_w == 1920.0 && st.live.scratchpad.float.view_h == 1009.0
+            assert st.live.scratchpad.float.geom.w == 420 && st.live.scratchpad.float.geom.h == 360
+            let due = 200 + SP_FLOAT_GEOM_SAVE_DEBOUNCE_NS
+            assert st.live.scratchpad.float.geom_save_due_ns == due
+            sp_float_geom_save_tick(mut st, due)
+            let normal = st.live.scratchpad.float.geom
+            assert normal.has_origin && normal.x == 140 && normal.y == 120
+            assert normal.w == 510 && normal.h == 430
+            assert st.live.scratchpad.float.saved_geom == .Some(normal)
+            app_scratchpad_float_hide(mut st, mut vs)
+            FloatGeomSpyCtl.set_monitors(FloatOriginMode.Windows, [
+                FloatingWorkArea { rect: ui.Rect { x: 0.0, y: 0.0, w: 480.0, h: 400.0 }, top_left: true },
+            ])
+            assert app_scratchpad_detach(mut st, mut vs, host, 300)
+            assert FloatGeomSpyCtl.snap().attempts.len() == 0
+            assert st.live.scratchpad.float.view_w == 1920.0 && st.live.scratchpad.float.geom == normal
+            let minimized = FloatingRestore {
+                minimized: true, bounds: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+            }
+            FloatGeomSpyCtl.set_placement(.Some(minimized))
+            assert sp_float_apply_resize(mut st, 1920 * 16, 1009 * 16, 350)
+            sp_float_save_geom(mut st, true)
+            assert st.live.scratchpad.float.geom == normal
+            FloatGeomSpyCtl.set_on_show(FloatingRestore { minimized: false, bounds })
+            let shows = FloatSpyCtl.snap().show_calls
+            app_scratchpad_float_toggle(mut st, mut vs, host, 400)
+            assert st.live.scratchpad.float.visible && FloatSpyCtl.snap().show_calls == shows + 1
+            assert FloatGeomSpyCtl.snap().attempts.len() == 0
+            let restarted = sp_test_live_state(home)
+            restarted.platform = Platform.Windows
+            sp_float_load_geom(mut restarted)
+            assert restarted.live.scratchpad.float.geom == normal
+
+            // The native frame fit shrank the client before Resize arrived. The old width would
+            // falsely overlap the work area and leave the whole restored window off-screen.
+            let fitted = ui.Rect { x: -440.0, y: 40.0, w: 400.0, h: 320.0 }
+            FloatGeomSpyCtl.set_placement(.Some(minimized))
+            FloatGeomSpyCtl.set_on_show(FloatingRestore { normal: true, minimized: false, bounds: fitted })
+            FloatGeomSpyCtl.set_restore_on_show(.Some((fitted.x, fitted.y)))
+            app_scratchpad_float_toggle(mut st, mut vs, host, 500)
+            assert st.live.scratchpad.float.visible
+            assert FloatSpyCtl.snap().origin_val == .Some((40.0, 40.0))
+            app_scratchpad_float_toggle(mut st, mut vs, host, 600)
+            assert !st.live.scratchpad.float.visible
+            FloatGeomSpyCtl.set_placement(.Some(minimized))
+            FloatGeomSpyCtl.set_restore_on_show(.Some((600.0, 20.0)))
+            assert app_scratchpad_detach(mut st, mut vs, host, 700)
+            assert FloatSpyCtl.snap().origin_val == .Some((40.0, 40.0))
+
+            // On restart the requested client alone fills the work area. Native frame fitting
+            // has already moved both axes to zero and reserved 16x39 for the frame.
+            let fit = ui.Rect { x: 0.0, y: 0.0, w: 464.0, h: 361.0 }
+            FloatGeomSpyCtl.set_placement(.Some(FloatingRestore { normal: true, minimized: false, bounds: fit }))
+            let saved = ScratchpadWindowGeom { has_origin: true, x: 100, y: 100, w: 480, h: 400 }
+            sp_float_apply_initial_geom(mut restarted, st.live.scratchpad.float.handle, saved, 480, 400)
+            assert restarted.live.scratchpad.float.view_w == 464.0 && restarted.live.scratchpad.float.view_h == 361.0
+            assert FloatSpyCtl.snap().origin_val == .Some((0.0, 0.0))
+            let win = st.live.scratchpad.float.handle
+            FloatGeomSpyCtl.set_placement(.Some(FloatingRestore {
+                normal: true, minimized: false, bounds: fit, outer_w: 480.0, outer_h: 400.0,
+            }))
+            FloatSpyCtl.set_origin_val(.Some((650.0, 20.0)))
+            sp_float_recheck_shown(st, win)
+            assert FloatSpyCtl.snap().origin_val == .Some((0.0, 0.0))
+            FloatGeomSpyCtl.set_placement(.Some(FloatingRestore {
+                normal: true, minimized: false, bounds: fit, outer_w: 416.0, outer_h: 400.0,
+            }))
+            FloatSpyCtl.set_origin_val(.Some((650.0, 20.0)))
+            sp_float_recheck_shown(st, win)
+            assert FloatSpyCtl.snap().origin_val == .Some((32.0, 0.0))
+        }
+    }
+}
+
+test "floating scratchpad coalesces live-resize geometry writes and persists latest on close and shutdown" {
+    // Overflow-safe deadline helper.
+    let max_ns: u64 = 0xffff_ffff_ffff_ffff
+    assert sp_float_deadline_ms(60_000, max_ns, 0) == 60_000
+    assert sp_float_deadline_ms(60_000, 1_000_000, 0) == 1
+    assert sp_float_deadline_ms(60_000, 1_000_001, 0) == 2
+    assert sp_float_deadline_ms(60_000, 100, 100) == 1
+
+    provide { std.sys.Host, AppTest } {
+        provide { FloatSpyStore, FloatGeomSpyStore, FloatGeomSpyWindow, Store.CountFloatGeomWrites } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-geom-coalesce")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            std.sys.Fs.make_dir_all(host_data_dir(home))?
+            let geom_path = host_data_path(home, SCRATCHPAD_WINDOW_FILE)
+
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            assert app_scratchpad_detach(mut st, mut vs, host, 100)
+            assert FloatGeomSpyCtl.snap().geom_writes == 0
+            assert sp_float_wait_ms(st, 60_000, 100) == 60_000
+
+            // 1. 10 rapid live-resize events (20ms apart) write 0 times until the trailing debounce settles.
+            let t0: u64 = 1_000_000_000
+            let step: u64 = 20_000_000
+            for i: u64 in 0..10 {
+                let w = (430 + i * 10).to_i32()
+                let h = (370 + i * 8).to_i32()
+                FloatSpyCtl.set_origin_val(.Some((100.0 + i.to_f32(), 80.0)))
+                FloatSpyCtl.push_ev(fl_ev(2, 0, w * 16, h * 16))
+                fl_pump(mut st, mut vs, host, 8, t0 + i * step)
+            }
+            let t_last = t0 + 9 * step
+            let due = t_last + SP_FLOAT_GEOM_SAVE_DEBOUNCE_NS
+            assert st.live.scratchpad.float.geom.w == 520 && st.live.scratchpad.float.geom.h == 442
+            assert st.live.scratchpad.float.view_w == 520.0 && st.live.scratchpad.float.view_h == 442.0
+            assert st.live.scratchpad.float.geom_save_due_ns == due
+            assert FloatGeomSpyCtl.snap().geom_writes == 0
+
+            // Duplicate same-size resize does not push the deadline out.
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 520 * 16, 442 * 16), t_last + 50_000_000)
+            assert st.live.scratchpad.float.geom_save_due_ns == due
+
+            // Sleep ladder wakes for the pending flush, picking the earlier of geom save vs toast.
+            sp_float_set_toast(mut st, "Saved", t_last)
+            assert sp_float_wait_ms(st, 60_000, t_last + 50_000_000) == 200
+            assert app_wait_ms_for(st, WaitActivity {}, 0, t_last + 50_000_000) <= 200
+            sp_float_clear_toast(mut st)
+
+            // Just before deadline: still 0 writes. At deadline: 1 write with latest size & origin.
+            fl_pump(mut st, mut vs, host, 8, due - 1)
+            assert FloatGeomSpyCtl.snap().geom_writes == 0
+            fl_pump(mut st, mut vs, host, 8, due)
+            assert FloatGeomSpyCtl.snap().geom_writes == 1
+            assert st.live.scratchpad.float.geom_save_due_ns == 0
+            assert sp_float_wait_ms(st, 60_000, due) == 60_000
+            assert ScratchpadWindowGeom.decode_tsv(std.sys.Fs.read_text(geom_path)?)
+                == .Some(ScratchpadWindowGeom { has_origin: true, x: 109, y: 80, w: 520, h: 442, pinned: true })
+
+            // Later pump and resize-then-revert within debounce add 0 writes.
+            fl_pump(mut st, mut vs, host, 8, due + 1_000_000_000)
+            let t_rev = due + 2_000_000_000
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 600 * 16, 442 * 16), t_rev)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 520 * 16, 442 * 16), t_rev + step)
+            fl_pump(mut st, mut vs, host, 8, t_rev + step + SP_FLOAT_GEOM_SAVE_DEBOUNCE_NS)
+            assert FloatGeomSpyCtl.snap().geom_writes == 1
+
+            // 2. Window close (Quit mods=0) flushes pending resize immediately.
+            let t2 = t_rev + 1_000_000_000
+            FloatSpyCtl.set_origin_val(.Some((150.0, 90.0)))
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 580 * 16, 460 * 16), t2)
+            assert FloatGeomSpyCtl.snap().geom_writes == 1
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(10, 0, 0, 0), t2 + 1_000)
+            assert FloatGeomSpyCtl.snap().geom_writes == 2 && st.live.scratchpad.float.geom_save_due_ns == 0
+            assert ScratchpadWindowGeom.decode_tsv(std.sys.Fs.read_text(geom_path)?)
+                == .Some(ScratchpadWindowGeom { has_origin: true, x: 150, y: 90, w: 580, h: 460, pinned: true })
+
+            // 3. Cmd+W, Blur, and Dock each flush pending resize immediately.
+            assert app_scratchpad_detach(mut st, mut vs, host, t2 + 10_000)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 600 * 16, 470 * 16), t2 + 20_000)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD, 'w', 0), t2 + 21_000)
+            assert FloatGeomSpyCtl.snap().geom_writes == 3 && st.live.scratchpad.float.geom_save_due_ns == 0
+
+            assert app_scratchpad_detach(mut st, mut vs, host, t2 + 30_000)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 610 * 16, 475 * 16), t2 + 40_000)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(12, 0, 0, 0), t2 + 41_000)
+            assert FloatGeomSpyCtl.snap().geom_writes == 4 && st.live.scratchpad.float.geom_save_due_ns == 0
+
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 620 * 16, 480 * 16), t2 + 50_000)
+            app_scratchpad_dock(mut st, mut vs, host, t2 + 51_000)
+            assert FloatGeomSpyCtl.snap().geom_writes == 5 && st.live.scratchpad.float.geom_save_due_ns == 0
+            assert ScratchpadWindowGeom.decode_tsv(std.sys.Fs.read_text(geom_path)?)
+                == .Some(ScratchpadWindowGeom { has_origin: true, x: 150, y: 90, w: 620, h: 480, pinned: true })
+
+            // 4. Multiple queued resizes + UI_QUIT_APP flush once on pump; shutdown adds no duplicate write.
+            assert app_scratchpad_detach(mut st, mut vs, host, t2 + 60_000)
+            FloatSpyCtl.set_origin_val(.Some((200.0, 120.0)))
+            FloatSpyCtl.push_ev(fl_ev(2, 0, 640 * 16, 490 * 16))
+            FloatSpyCtl.push_ev(fl_ev(2, 0, 680 * 16, 510 * 16))
+            FloatSpyCtl.push_ev(fl_ev(10, SP_FLOAT_QUIT_APP, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, t2 + 70_000)
+            assert st.should_quit && st.live.scratchpad.float.geom_save_due_ns == 0
+            assert FloatGeomSpyCtl.snap().geom_writes == 6
+            assert ScratchpadWindowGeom.decode_tsv(std.sys.Fs.read_text(geom_path)?)
+                == .Some(ScratchpadWindowGeom { has_origin: true, x: 200, y: 120, w: 680, h: 510, pinned: true })
+            app_scratchpad_float_shutdown(mut st)
+            assert FloatGeomSpyCtl.snap().geom_writes == 6
+
+            // 5. Direct shutdown (without pump) flushes pending resize; transient write failure clears
+            // the deadline (no 1ms spin) and still retries on shutdown.
+            FloatSpyCtl.reset()
+            let vs2 = LauncherViewState.new()
+            let st2 = sp_test_live_state(home)
+            assert app_scratchpad_detach(mut st2, mut vs2, host, 100)
+            FloatSpyCtl.set_origin_val(.Some((210.0, 130.0)))
+            app_scratchpad_float_dispatch(mut st2, mut vs2, host, fl_ev(2, 0, 700 * 16, 520 * 16), 200)
+            FloatGeomSpyCtl.set_fail_geom_write(true)
+            fl_pump(mut st2, mut vs2, host, 8, 200 + SP_FLOAT_GEOM_SAVE_DEBOUNCE_NS)
+            assert FloatGeomSpyCtl.snap().geom_writes == 6
+            assert st2.live.scratchpad.float.geom_save_due_ns == 0
+            assert sp_float_wait_ms(st2, 60_000, 300 + SP_FLOAT_GEOM_SAVE_DEBOUNCE_NS) == 60_000
+            FloatGeomSpyCtl.set_fail_geom_write(false)
+            app_scratchpad_float_shutdown(mut st2)
+            assert FloatGeomSpyCtl.snap().geom_writes == 7
+            assert ScratchpadWindowGeom.decode_tsv(std.sys.Fs.read_text(geom_path)?)
+                == .Some(ScratchpadWindowGeom { has_origin: true, x: 210, y: 130, w: 700, h: 520, pinned: true })
+
+            FloatSpyCtl.reset()
+            let vs3 = LauncherViewState.new()
+            let st3 = sp_test_live_state(home)
+            assert app_scratchpad_detach(mut st3, mut vs3, host, 100)
+            FloatSpyCtl.set_origin_val(.Some((220.0, 140.0)))
+            app_scratchpad_float_dispatch(mut st3, mut vs3, host, fl_ev(2, 0, 720 * 16, 530 * 16), 200)
+            assert FloatGeomSpyCtl.snap().geom_writes == 7
+            app_scratchpad_float_shutdown(mut st3)
+            assert FloatGeomSpyCtl.snap().geom_writes == 8 && st3.live.scratchpad.float.geom_save_due_ns == 0
+            assert ScratchpadWindowGeom.decode_tsv(std.sys.Fs.read_text(geom_path)?)
+                == .Some(ScratchpadWindowGeom { has_origin: true, x: 220, y: 140, w: 720, h: 530, pinned: true })
+
+            // 6. Demo mode never arms a geometry-save timer or writes to disk.
+            FloatSpyCtl.reset()
+            let dvs = LauncherViewState.new()
+            let dst = test_launcher(ViewMode.Root, true)
+            dst.demo = true
+            dst.headless = false
+            dst.home = home.clone()
+            assert app_scratchpad_detach(mut dst, mut dvs, host, 100)
+            app_scratchpad_float_dispatch(mut dst, mut dvs, host, fl_ev(2, 0, 500 * 16, 400 * 16), 200)
+            assert dst.live.scratchpad.float.geom_save_due_ns == 0
+            assert sp_float_wait_ms(dst, 60_000, 200) == 60_000
+            app_scratchpad_float_shutdown(mut dst)
+            assert FloatGeomSpyCtl.snap().geom_writes == 8
+        }
+    }
+}

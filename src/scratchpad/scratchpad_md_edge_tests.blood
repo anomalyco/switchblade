@@ -1,0 +1,433 @@
+/// Regression tests for Scratchpad Markdown work budgets, grapheme/UTF-8/CRLF safety,
+/// IME preedit normalization/preview metrics/reveal, and measurement caching (#1524).
+namespace switchblade
+
+priv struct SpMeasureStats {
+    calls: u64 = 0
+}
+
+pub shareable service SpMeasureControl {
+    fn record()
+    fn calls() -> u64
+    fn clear()
+}
+
+pub layer SpMeasureStore(): SpMeasureControl {
+    let state: std.sync.Shared<std.sync.Mutex<SpMeasureStats>> = std.sync.Shared.new_mutex<SpMeasureStats>(SpMeasureStats {})
+
+    fn record() {
+        std.sync.Shared.with_mutex<SpMeasureStats, ()>(state, { mut st: SpMeasureStats => st.calls += 1 })
+    }
+    fn calls() -> u64 {
+        let out: u64 = 0
+        std.sync.Shared.with_mutex<SpMeasureStats, ()>(state, { mut st: SpMeasureStats => out = st.calls })
+        out
+    }
+    fn clear() {
+        std.sync.Shared.with_mutex<SpMeasureStats, ()>(state, { mut st: SpMeasureStats => st.calls = 0 })
+    }
+}
+
+pub layer TextMeasure.SpCounting: TextMeasure needs { SpMeasureControl } {
+    fn width_pt(text: str, size_x16: u64, weight: u64) -> f32 {
+        SpMeasureControl.record()
+        sp_weighted_width(text, size_x16, weight)
+    }
+}
+
+test "scratchpad markdown bounds total work for large and pathological notes (#1524)" {
+    provide { TextMeasure.Fixed } {
+        // Notes larger than SP_MAX_MD_BYTES skip Markdown parsing and allocate no spans or row kinds.
+        let big_tail = std.text.repeat("a", SP_MAX_MD_BYTES)
+        let big = "# hi\n$big_tail"
+        let (bp, bm) = sp_layout(big)
+        assert bp.lines.len() > 1 && bm.spans.len() == 0 && bm.rows.len() == 0
+        assert sp_row_kind(bm, 0) == SpRowKind.Plain
+        let bvs = LauncherViewState.new()
+        sp_emit_rows(mut bvs, bp, bm, big, 0, 0, .None, vt_full())
+        assert vt_find_run(bvs, "# hi") is .Some(hr) && hr.face == 0 && vt_size(hr) == TYPE_HEADLINE
+
+        // Logical lines past SP_MAX_MD_LINES stay plain, even after an unclosed code fence.
+        let head_lines = std.text.repeat("a\n", SP_MAX_MD_LINES - 1)
+        let many_lines = "${head_lines}```\n# after\n"
+        let (lp, lm) = sp_layout(many_lines)
+        assert lp.lines.len() == SP_MAX_MD_LINES + 2
+        assert lm.rows.len() == SP_MAX_MD_LINES && lm.spans.len() == SP_MAX_MD_LINES
+        assert sp_row_kind(lm, SP_MAX_MD_LINES - 1) == SpRowKind.Code
+        assert sp_row_kind(lm, SP_MAX_MD_LINES) == SpRowKind.Plain
+        assert sp_md_find_span(many_lines, lm.spans, "after") is .None
+        assert sp_md_find_span(many_lines, lm.spans, "# after") is .None
+
+        // Span count never exceeds SP_MAX_MD_SPANS and drops the overflowing line atomically.
+        let many_spans = std.text.repeat("*a* *b* *c* *d* *e*\n", 500)
+        let (sp_p, sp_m) = sp_layout(many_spans)
+        assert sp_p.lines.len() == 501
+        assert sp_m.spans.len() == 8189 && sp_m.spans.len() <= SP_MAX_MD_SPANS
+        assert sp_m.rows.len() == 431
+        let unstyled = sp_p.lines[431]
+        assert sp_width_to(unstyled, many_spans, sp_m.spans, unstyled.end) == 19.0 * 7.0
+
+        // Pathological single lines within SP_MAX_INLINE_BYTES fall back to a single body span.
+        let brackets = std.text.repeat("[", 1000)
+        let opens = std.text.repeat("*a", 600)
+        let closes = std.text.repeat("*", 600)
+        let ticks = std.text.repeat("`a ", 300)
+        for bad in ["${brackets}](https://example.org) **bold**", "${opens}${closes}", ticks] {
+            let (_, m) = sp_layout(bad)
+            sp_md_assert_partition(bad, m.spans)
+            assert m.spans.len() == 1 && m.spans[0].style == sp_style_body()
+        }
+        // Unpaired brackets without any link candidate still style emphasis without link scanning.
+        let no_link = "${brackets} **bold**"
+        let (_, nlm) = sp_layout(no_link)
+        sp_md_assert_partition(no_link, nlm.spans)
+        assert sp_md_find_span(no_link, nlm.spans, "bold") is .Some(nb) && nb.style.weight == ui.FACE_MEDIUM
+
+        // Total inline work across lines is capped by SP_MAX_INLINE_WORK (411-byte line: 164,819 work; 6 fit, 7th skipped).
+        let b400 = std.text.repeat("[", 400)
+        let heavy = std.text.repeat("${b400}](x) **ok**\n", 8)
+        let (_, hm) = sp_layout(heavy)
+        sp_md_assert_partition(heavy, hm.spans)
+        let bold_oks: u64 = 0
+        for sp in hm.spans {
+            if heavy[sp.start..sp.end] == "ok" && sp.style.weight == ui.FACE_MEDIUM { bold_oks += 1 }
+        }
+        assert bold_oks == 6
+    }
+}
+
+test "scratchpad markdown preserves graphemes, clamps UTF-8 offsets, and handles CRLF (#1524)" {
+    provide { TextMeasure.SpWeighted } {
+        // Keycaps and combining marks attached to delimiters, backticks, or link syntax stay intact and unsplit.
+        let intact: Vec<str> = [
+            "*\u{FE0F}\u{20E3}hi*",
+            "*hi*\u{FE0F}\u{20E3}",
+            "*\u{FE0F}\u{20E3} hi *\u{FE0F}\u{20E3}",
+            "*\u{20E3}hi*",
+            "*\u{0301}hi*",
+            "*hi*\u{0301}",
+            "_\u{0301}hi_",
+            "~~hi~~\u{0301}",
+            "`\u{0301}code`",
+            "`code`\u{0301}",
+            "[\u{0301}a](https://example.org)",
+            "[a](https://example.org)\u{0301}",
+            "<https://example.org>\u{0301}",
+            "#\u{FE0F}\u{20E3} not heading",
+            "1\u{FE0F}\u{20E3}. not ordered",
+        ]
+        for s in intact {
+            let (p, m) = sp_layout(s)
+            sp_md_assert_partition(s, m.spans)
+            assert m.spans.len() == 1 && m.spans[0].style == sp_style_body()
+            let vs = LauncherViewState.new()
+            sp_emit_rows(mut vs, p, m, s, 0, 0, .None, vt_full())
+            assert vs.buffers.runs.len() == 1 && sp_md_concat_runs(vs) == s
+        }
+
+        // Valid emphasis, links, and headings containing or bordering keycaps/combining marks still style cleanly.
+        let mixed = "**bold** *\u{FE0F}\u{20E3} *e\u{0301}m* [cafe\u{0301}](https://example.org) **1\u{FE0F}\u{20E3}** \\*\u{FE0F}\u{20E3}"
+        let (_, mm) = sp_layout(mixed)
+        sp_md_assert_partition(mixed, mm.spans)
+        assert sp_md_find_span(mixed, mm.spans, "bold") is .Some(mb) && mb.style.weight == ui.FACE_MEDIUM
+        assert sp_md_find_span(mixed, mm.spans, " *\u{FE0F}\u{20E3} ") is .Some(mk) && mk.style == sp_style_body()
+        assert sp_md_find_span(mixed, mm.spans, "e\u{0301}m") is .Some(me) && me.style.weight == WEIGHT_ITALIC
+        assert sp_md_find_span(mixed, mm.spans, "cafe\u{0301}") is .Some(ml) && ml.style.ink == Ink.Link && ml.style.underline
+        assert sp_md_find_span(mixed, mm.spans, "1\u{FE0F}\u{20E3}") is .Some(m1) && m1.style.weight == ui.FACE_MEDIUM
+        assert sp_md_find_span(mixed, mm.spans, "*\u{FE0F}\u{20E3}") is .Some(mesc) && mesc.style == sp_style_body()
+
+        let hkey = "## Title #\u{FE0F}\u{20E3}"
+        let (_, hkm) = sp_layout(hkey)
+        sp_md_assert_partition(hkey, hkm.spans)
+        assert sp_md_find_span(hkey, hkm.spans, "Title #\u{FE0F}\u{20E3}") is .Some(hk) && hk.style.weight == ui.FACE_SEMIBOLD
+
+        // Combining marks attached to block-prefix markers or their trailing space are absorbed into the marker span.
+        let pfx = "# \u{0301}Title\n# \u{0301}*em*\n- \u{0301}item\n1. \u{0301}step\n>\u{0301}quote\n> \u{0301}q2"
+        let (_, pm) = sp_layout(pfx)
+        sp_md_assert_partition(pfx, pm.spans)
+        assert sp_md_find_span(pfx, pm.spans, "# \u{0301}") is .Some(ph) && ph.style.ink == Ink.Faint
+        assert sp_md_find_span(pfx, pm.spans, "Title") is .Some(pt) && pt.style.weight == ui.FACE_SEMIBOLD
+        assert sp_md_find_span(pfx, pm.spans, "# \u{0301}*") is .Some(phm) && phm.style.ink == Ink.Faint
+        assert sp_md_find_span(pfx, pm.spans, "em") is .Some(pe) && pe.style.weight == WEIGHT_ITALIC_MEDIUM
+        assert sp_md_find_span(pfx, pm.spans, "- \u{0301}") is .Some(pb) && pb.style.ink == Ink.Quiet
+        assert sp_md_find_span(pfx, pm.spans, "1. \u{0301}") is .Some(po) && po.style.ink == Ink.Quiet
+        assert sp_md_find_span(pfx, pm.spans, ">\u{0301}") is .Some(pq) && pq.style.ink == Ink.Faint
+        assert sp_md_find_span(pfx, pm.spans, "quote") is .Some(pqb) && pqb.style.ink == Ink.Quiet
+
+        // Soft-wrapping never splits a space from a following combining mark.
+        let a80 = std.text.repeat("a", 80)
+        let wc1 = "${a80} \u{0301}bbbbbbbbbbbb"
+        let (wp1, _) = sp_layout(wc1)
+        assert wp1.lines == [TrLine { start: 0, end: 90 }, TrLine { start: 90, end: 95 }]
+        assert sp_is_grapheme_boundary(wc1, wp1.lines[0].end)
+        let a70 = std.text.repeat("a", 70)
+        let wc2 = "${a70} xxxxxxxxx \u{0301}bbbbbbbbbbbb"
+        let (wp2, _) = sp_layout(wc2)
+        assert wp2.lines == [TrLine { start: 0, end: 71 }, TrLine { start: 71, end: 95 }]
+        assert sp_is_grapheme_boundary(wc2, wp2.lines[0].end)
+
+        // Mid-UTF-8, out-of-bounds, and inverted positions clamp cleanly without slicing mid-scalar.
+        let u = "a**é🦊**b"
+        let (up, um) = sp_layout(u)
+        let ul = up.lines[0]
+        assert sp_width_to(ul, u, um.spans, 4) == 24.0
+        assert sp_width_to(ul, u, um.spans, 6) == 34.0
+        assert sp_width_to(ul, u, um.spans, 7) == 34.0
+        assert sp_width_to(ul, u, um.spans, 8) == 34.0
+        assert sp_width_to(ul, u, um.spans, 9) == 54.0
+        assert sp_width_to(ul, u, um.spans, 999) == 78.0
+        assert sp_width_to(TrLine { start: 4, end: 7 }, u, um.spans, 999) == 10.0
+        assert sp_width_to(TrLine { start: 10, end: 2 }, u, um.spans, 5) == 0.0
+        assert sp_nearest(TrLine { start: 4, end: 7 }, u, um.spans, 100.0) == 5
+        let uvs = LauncherViewState.new()
+        sp_emit_rows(mut uvs, up, um, u, 6, 4, .Some(0), vt_full())
+        assert sp_md_concat_runs(uvs) == u
+        let r = sp_text_rect()
+        let usp = ScratchpadState { pane: up, md: um }
+        assert u.is_char_boundary(sp_pane_word_pos(usp, u, 6, r.x + 100.0, r.y + 5.0))
+        assert sp_pane_word_pos(usp, u, 6, r.x + 100.0, r.y + 5.0) == 5
+
+        // CRLF terminators are excluded from line ranges (closing fences/headings cleanly) and never overstepped.
+        let crlf = "# Hi ##\r\n```blood\r\nx\r\n```\r\nplain\r\n"
+        let (cp, cm) = sp_layout(crlf)
+        assert cp.lines.len() == 6 && cm.rows.len() == 6
+        sp_md_assert_partition(crlf, cm.spans)
+        for ln in cp.lines {
+            assert sp_is_grapheme_boundary(crlf, ln.start) && sp_is_grapheme_boundary(crlf, ln.end)
+        }
+        assert cm.rows[0] == SpRowKind.Plain && cm.rows[1] == SpRowKind.Code && cm.rows[2] == SpRowKind.Code
+        assert cm.rows[3] == SpRowKind.Code && cm.rows[4] == SpRowKind.Plain && cm.rows[5] == SpRowKind.Plain
+        assert sp_md_find_span(crlf, cm.spans, "Hi ") is .Some(chi) && chi.style.weight == ui.FACE_SEMIBOLD
+        assert sp_md_find_span(crlf, cm.spans, "##") is .Some(chc) && chc.style.ink == Ink.Faint
+        let (ep, _) = sp_layout("\r\n")
+        assert ep.lines == [TrLine { start: 0, end: 0 }, TrLine { start: 2, end: 2 }]
+        let a88 = std.text.repeat("a", 88)
+        let (lp, _) = sp_layout("${a88}\r\nb")
+        assert lp.lines == [TrLine { start: 0, end: 88 }, TrLine { start: 90, end: 91 }]
+        // Even an unstripped TrLine ending between '\r' and '\n' never steps to byte 3.
+        assert sp_fit(TrLine { start: 0, end: 2 }, "a\r\nb", [], 12.0) == 1
+        assert sp_nearest(TrLine { start: 0, end: 2 }, "a\r\nb", [], 15.0) == 2
+        assert sp_nearest(TrLine { start: 0, end: 2 }, "a\r\nb", [], 100.0) == 2
+        assert sp_fit(TrLine { start: 1, end: 2 }, "a\r\nb", [], 1.0) == 1
+        assert sp_nearest(TrLine { start: 1, end: 2 }, "a\r\nb", [], 7.0) == 2
+    }
+}
+
+test "scratchpad IME preedit normalizes CRLF and uses preview metrics for selection, wrap, and reveal (#1524)" {
+    provide { std.sys.Host, OnbPanelSpyStore, AppTest } {
+        provide { OnbPanelSpy, TextMeasure.SpWeighted } {
+            let host = HostHandle { raw: 1 }
+            let r = sp_text_rect()
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.MacOS
+            st.visible = true
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+
+            // Replacing a styled selection with preedit anchors selection, caret, and IME rect on the preview.
+            app_set_query_plain(mut st, "aa **bbbb** cc")
+            app_scratchpad_sync(mut st)
+            st.input.query_anchor = 3
+            st.input.query_cursor = 11
+            app_scratchpad_ime(mut st, mut vs, host, false, "x")
+            assert st.query == "aa **bbbb** cc"
+            let sr = sp_ime_cursor_rect(st.live.scratchpad, st.query, 11, 3)
+            assert sr.x == r.x + 32.0 && sr.y == r.y
+            let svs = LauncherViewState.new()
+            render_scratchpad_view(mut svs, st.live.scratchpad, st.query, 11, 3, false, "", vt_full())
+            if sp_md_find_quad(svs, TR_LINE_H, view_glass_themed(svs.th, GlassTone.TextSelection)) is .Some((_, sel_r))
+                && sp_md_find_quad(svs, TR_LINE_H - 2.0, view_glass_themed(svs.th, GlassTone.Caret)) is .Some((_, car_r))
+            {
+                assert sel_r.x == r.x + 23.0 && sel_r.w == 10.0
+                assert car_r.x == snap_half_pt(r.x + 32.0) - 1.0
+            } else { assert false }
+
+            // Preedit that promotes a line to H1 measures the IME rect at TYPE_HERO (14 pt/char marker).
+            app_scratchpad_ime(mut st, mut vs, host, false, "")
+            app_set_query_plain(mut st, "hi")
+            app_scratchpad_sync(mut st)
+            st.input.query_cursor = 0
+            st.input.query_anchor = 0
+            app_scratchpad_ime(mut st, mut vs, host, false, "# ")
+            assert sp_ime_cursor_rect(st.live.scratchpad, st.query, 0, 0).x == r.x + 28.0
+
+            // CRLF and bare CR in preedit are normalized both via app_scratchpad_ime and direct fallback.
+            app_scratchpad_ime(mut st, mut vs, host, false, "")
+            app_set_query_plain(mut st, "")
+            app_scratchpad_sync(mut st)
+            app_scratchpad_ime(mut st, mut vs, host, false, "p\r\nq\rr")
+            assert st.live.scratchpad.marked == "p\nq\nr"
+            assert st.live.scratchpad.preedit.pane.lines.len() == 3
+            assert !st.live.scratchpad.preedit.pane.key_text.contains("\r")
+            let nr = sp_ime_cursor_rect(st.live.scratchpad, st.query, 0, 0)
+            assert nr.x == r.x + 8.0 && nr.y == r.y + 2.0 * TR_LINE_H
+            st.live.scratchpad.marked = "u\r\nv"
+            let fr = sp_ime_cursor_rect(st.live.scratchpad, st.query, 0, 0)
+            assert fr.x == r.x + 8.0 && fr.y == r.y + TR_LINE_H
+            let fvs = LauncherViewState.new()
+            render_scratchpad_view(mut fvs, st.live.scratchpad, st.query, 0, 0, false, "", vt_full())
+            assert !sp_md_concat_runs(fvs).contains("\r")
+
+            // Preedit wrapping onto row 1 moves both the drawn caret and the host IME cursor to row 1.
+            app_scratchpad_ime(mut st, mut vs, host, false, "")
+            let a86 = std.text.repeat("a", 86)
+            app_set_query_plain(mut st, a86)
+            app_scratchpad_sync(mut st)
+            app_scratchpad_ime(mut st, mut vs, host, false, "bbbb")
+            assert st.live.scratchpad.pane.lines.len() == 1
+            assert st.live.scratchpad.preedit.pane.lines.len() == 2
+            let wr = sp_ime_cursor_rect(st.live.scratchpad, st.query, 86, 86)
+            assert wr.x == r.x + 16.0 && wr.y == r.y + TR_LINE_H
+            app_scratchpad_ime_cursor(mut st, host)
+            assert OnbPanelSpyControl.last_ime_y() == r.y + TR_LINE_H
+            let wvs = LauncherViewState.new()
+            render_scratchpad_view(mut wvs, st.live.scratchpad, st.query, 86, 86, false, "", vt_full())
+            if sp_md_find_quad(wvs, TR_LINE_H - 2.0, view_glass_themed(wvs.th, GlassTone.Caret)) is .Some((_, car_r)) {
+                assert car_r.x == snap_half_pt(r.x + 16.0) - 1.0 && car_r.y == r.y + TR_LINE_H + 1.0
+            } else { assert false }
+
+            // Preedit wrapping past the 16-row viewport scrolls the preview down without mutating committed scroll.
+            app_scratchpad_ime(mut st, mut vs, host, false, "")
+            let top15 = std.text.repeat("line\n", 15)
+            let full16 = "${top15}${a86}"
+            app_set_query_plain(mut st, full16)
+            app_scratchpad_sync(mut st)
+            assert st.live.scratchpad.pane.lines.len() == 16 && st.live.scratchpad.pane.scroll == 0.0
+            let end16 = st.query.len()
+            app_scratchpad_ime(mut st, mut vs, host, false, "bbbb")
+            assert st.live.scratchpad.preedit.pane.lines.len() == 17
+            assert st.live.scratchpad.preedit.pane.scroll == TR_LINE_H
+            assert st.live.scratchpad.preedit.pane.first_line() == 1
+            assert st.live.scratchpad.pane.scroll == 0.0
+            let dr = sp_ime_cursor_rect(st.live.scratchpad, st.query, end16, end16)
+            assert dr.x == r.x + 16.0 && dr.y == r.y + 15.0 * TR_LINE_H
+            let dvs = LauncherViewState.new()
+            render_scratchpad_view(mut dvs, st.live.scratchpad, st.query, end16, end16, false, "", vt_full())
+            if sp_md_find_quad(dvs, TR_LINE_H - 2.0, view_glass_themed(dvs.th, GlassTone.Caret)) is .Some((_, car_r)) {
+                assert car_r.x == snap_half_pt(r.x + 16.0) - 1.0 && car_r.y == r.y + 15.0 * TR_LINE_H + 1.0
+            } else { assert false }
+            // Only the composition preview overflows. Dragging its thumb must still work.
+            let drag = ScrollbarDrag { target: .Scratchpad, mode: .Scratchpad, settings_tab: st.panel.settings.tab, track_top: 0.0, track_h: 100.0, thumb_h: 80.0, grab_offset: 0.0 }
+            vs.sb_drag = .Some(drag)
+            assert app_scrollbar_apply(mut st, mut vs, drag, 0.0, 100)
+            assert st.live.scratchpad.preedit.pane.scroll == 0.0
+            assert app_scrollbar_apply(mut st, mut vs, drag, 20.0, 200)
+            assert st.live.scratchpad.preedit.pane.scroll == sp_max_scroll(st.live.scratchpad.preedit.pane)
+            assert st.live.scratchpad.pane.scroll == 0.0
+            vs.sb_drag = .None
+            app_scratchpad_ime(mut st, mut vs, host, false, "")
+            assert st.live.scratchpad.marked == "" && st.live.scratchpad.preedit.pane.key_width < 0.0
+            assert st.live.scratchpad.pane.scroll == 0.0
+
+            // Replacing a multiline selection anchored above the viewport reveals the start row (not just max_scroll).
+            let rows49 = std.text.repeat("row\n", 49)
+            app_set_query_plain(mut st, "${rows49}end")
+            app_scratchpad_sync(mut st)
+            st.input.query_anchor = 4
+            st.input.query_cursor = 100
+            st.live.scratchpad.pane.scroll = 20.0 * TR_LINE_H
+            app_scratchpad_ime(mut st, mut vs, host, false, "Z")
+            assert st.live.scratchpad.preedit.pane.lines.len() == 26
+            assert sp_max_scroll(st.live.scratchpad.preedit.pane) == 10.0 * TR_LINE_H
+            assert st.live.scratchpad.preedit.pane.scroll == TR_LINE_H
+            assert st.live.scratchpad.preedit.pane.first_line() == 1
+            let ur = sp_ime_cursor_rect(st.live.scratchpad, st.query, 100, 4)
+            assert ur.x == r.x + 8.0 && ur.y == r.y
+            app_scratchpad_ime(mut st, mut vs, host, false, "")
+            assert st.live.scratchpad.pane.scroll == 20.0 * TR_LINE_H
+        }
+    }
+}
+
+test "scratchpad skips redundant final-span, chip-tail, sp_fit prefix, and cached preedit measures (#1524)" {
+    provide { std.sys.Host, SpMeasureStore, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+        provide { TextMeasure.SpCounting } {
+            let r = sp_text_rect()
+            // Plain unselected rows without a caret require zero TextMeasure calls to emit.
+            let plain10 = std.text.repeat("plain line\n", 10)
+            let (pp, pm) = sp_layout(plain10)
+            let pvs = LauncherViewState.new()
+            SpMeasureControl.clear()
+            sp_emit_rows(mut pvs, pp, pm, plain10, 0, 0, .None, vt_full())
+            assert SpMeasureControl.calls() == 0
+
+            // Multi-span row skips measuring its undecorated final span; rule and link rows still measure it.
+            let (hp, hm) = sp_layout("## Heading")
+            let hvs = LauncherViewState.new()
+            SpMeasureControl.clear()
+            sp_emit_rows(mut hvs, hp, hm, "## Heading", 0, 0, .None, vt_full())
+            assert SpMeasureControl.calls() == 1
+
+            let (rp, rm) = sp_layout("---")
+            let rvs = LauncherViewState.new()
+            SpMeasureControl.clear()
+            sp_emit_rows(mut rvs, rp, rm, "---", 0, 0, .None, vt_full())
+            assert SpMeasureControl.calls() == 1
+
+            let (lp, lm) = sp_layout("https://example.org")
+            let lvs = LauncherViewState.new()
+            SpMeasureControl.clear()
+            sp_emit_rows(mut lvs, lp, lm, "https://example.org", 0, 0, .None, vt_full())
+            assert SpMeasureControl.calls() == 1
+
+            // Chip pre-pass stops right after the last inline code chip on the row.
+            let chip_line = "`a` *b* *c* tail"
+            let (cp, cm) = sp_layout(chip_line)
+            let cvs = LauncherViewState.new()
+            SpMeasureControl.clear()
+            sp_emit_row_chips(mut cvs, cp.lines[0], chip_line, cm.spans, r.x, r.y, vt_full())
+            assert SpMeasureControl.calls() == 2
+
+            // sp_fit measures each of the 39 completed prefix spans once; sp_nearest adds zero extra measures.
+            let pfx = std.text.repeat("*a* ", 10)
+            let tail = std.text.repeat("x", 40)
+            let multi = "${pfx}${tail}"
+            let (mp, mm) = sp_layout(multi)
+            assert mp.lines.len() == 1 && mm.spans.len() == 40
+            SpMeasureControl.clear()
+            assert sp_fit(mp.lines[0], multi, mm.spans, 482.0) == 59
+            let fit_calls = SpMeasureControl.calls()
+            assert fit_calls <= 48
+            SpMeasureControl.clear()
+            assert sp_nearest(mp.lines[0], multi, mm.spans, 482.0) == 59
+            assert SpMeasureControl.calls() == fit_calls
+            assert sp_nearest(mp.lines[0], multi, mm.spans, 485.0) == 59
+            assert sp_nearest(mp.lines[0], multi, mm.spans, 487.0) == 60
+            assert sp_fit(mp.lines[0], multi, mm.spans, 322.0) == 39
+            assert sp_nearest(mp.lines[0], multi, mm.spans, 327.0) == 40
+
+            // Repeated frames with active preedit reuse the cached preview instead of relayouting all 60 lines.
+            let note60 = std.text.repeat("alpha beta gamma\n", 60)
+            app_set_query_plain(mut st, note60)
+            app_scratchpad_sync(mut st)
+            st.input.query_cursor = 0
+            st.input.query_anchor = 0
+            app_scratchpad_ime(mut st, mut vs, host, false, "か")
+            SpMeasureControl.clear()
+            sp_ensure_render_layout(mut st)
+            assert SpMeasureControl.calls() == 0
+
+            let c_vs = LauncherViewState.new()
+            SpMeasureControl.clear()
+            render_scratchpad_view(mut c_vs, st.live.scratchpad, st.query, 0, 0, false, "", vt_full())
+            let cached_calls = SpMeasureControl.calls()
+
+            st.live.scratchpad.preedit = SpPreedit {}
+            let u_vs = LauncherViewState.new()
+            SpMeasureControl.clear()
+            render_scratchpad_view(mut u_vs, st.live.scratchpad, st.query, 0, 0, false, "", vt_full())
+            let uncached_calls = SpMeasureControl.calls()
+            assert cached_calls < 25 && uncached_calls >= 60 && cached_calls + 40 < uncached_calls
+
+        }
+        // Only instrument Scratchpad measurements. Full-frame encoding also renders unrelated views.
+        let e_vs = LauncherViewState.new()
+        app_encode_frame(mut st, mut e_vs, 1_000_000_000)
+        assert sp_preedit_matches(st.live.scratchpad.preedit, st.query, 0, 0, "か")
+    }
+}

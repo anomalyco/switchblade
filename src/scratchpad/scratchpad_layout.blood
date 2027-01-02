@@ -1,0 +1,338 @@
+/// Shared viewport-parameterized layout, whole-row scrolling, cached IME preedit preview,
+/// styled pointer hit-testing, vertical navigation, and IME cursor geometry for docked and
+/// detached floating Scratchpad editors.
+namespace switchblade
+
+/// Cached layout and Markdown spans for an active IME preedit preview.
+/// `pane.key_text` stores the normalized spliced preview string.
+pub struct SpPreedit {
+    pub key_query: str = ""
+    pub key_lo: u64 = 0
+    pub key_hi: u64 = 0
+    pub key_marked: str = ""
+    /// Whole visible row count `pane.scroll` was last revealed/clamped against.
+    pub key_vis_rows: u64 = 0
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub pane: TrPane = TrPane {}
+    pub md: SpMd = SpMd {}
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_text_rect_in(w: f32, h: f32, top_h: f32, bot_h: f32) -> ui.Rect {
+    let y = top_h + SP_TOP_PAD
+    ui.Rect {
+        x: SPINE_X,
+        y,
+        w: std.num.max(40.0, w - SPINE_X * 2.0),
+        h: std.num.max(TR_LINE_H, h - bot_h - y - SP_BOT_PAD),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_text_rect() -> ui.Rect {
+    sp_text_rect_in(PANEL_W, PANEL_H, HEADER_H, FOOTER_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_wrap_width_in(r: ui.Rect) -> f32 {
+    std.num.max(16.0, r.w - 2.0)
+}
+
+priv fn sp_pane_matches_in(p: TrPane, text: str, r: ui.Rect) -> bool {
+    p.key_width == sp_wrap_width_in(r) && p.key_text == text
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_visible_rows_in(r: ui.Rect) -> u64 {
+    if r.h <= 0.0 { 1 } else { std.num.max(1, (r.h / TR_LINE_H).floor().to_u64()) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_visible_h_in(r: ui.Rect) -> f32 {
+    sp_visible_rows_in(r).to_f32() * TR_LINE_H
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_max_scroll_in(p: TrPane, r: ui.Rect) -> f32 {
+    let vis = sp_visible_rows_in(r)
+    if p.lines.len() <= vis { 0.0 } else { (p.lines.len() - vis).to_f32() * TR_LINE_H }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_max_scroll(p: TrPane) -> f32 {
+    sp_max_scroll_in(p, sp_text_rect())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sp_first_line_for(scroll: f32, line_count: u64) -> u64 {
+    std.num.min((scroll / TR_LINE_H).round().to_u64(), line_count)
+}
+
+priv fn sp_reveal_scroll_in(p: TrPane, scroll: f32, cursor: u64, upstream: bool, r: ui.Rect) -> f32 {
+    let max_y = sp_max_scroll_in(p, r)
+    let clamped = std.num.clamp(scroll, 0.0, max_y)
+    let row = p.row(cursor, upstream)
+    let vis = sp_visible_rows_in(r)
+    let top = row.to_f32() * TR_LINE_H
+    let min_row = if row + 1 > vis { row + 1 - vis } else { 0 }
+    let min_y = min_row.to_f32() * TR_LINE_H
+    std.num.clamp(clamped, std.num.min(min_y, max_y), std.num.min(top, max_y))
+}
+
+priv fn sp_reveal_in(mut sp: ScratchpadState, cursor: u64, upstream: bool, r: ui.Rect) {
+    sp.upstream = upstream
+    sp.goal_x = -1.0
+    sp.pane.scroll = sp_reveal_scroll_in(sp.pane, sp.pane.scroll, cursor, upstream, r)
+}
+
+priv fn sp_reveal(mut sp: ScratchpadState, cursor: u64, upstream: bool) {
+    sp_reveal_in(mut sp, cursor, upstream, sp_text_rect())
+}
+
+priv fn sp_ensure_layout_for(mut sp: ScratchpadState, text: str, r: ui.Rect) needs { TextMeasure } {
+    if !sp_pane_matches_in(sp.pane, text, r) {
+        let scroll = sp.pane.scroll
+        let (pane, md) = sp_layout_in(text, r)
+        sp.pane = pane
+        sp.md = md
+        sp.pane.scroll = std.num.clamp(scroll, 0.0, sp_max_scroll_in(sp.pane, r))
+    } else {
+        sp.pane.scroll = std.num.clamp(sp.pane.scroll, 0.0, sp_max_scroll_in(sp.pane, r))
+    }
+}
+
+priv fn sp_ensure_layout(mut st: LauncherState) needs { TextMeasure } {
+    sp_ensure_layout_for(mut st.live.scratchpad, st.query, sp_text_rect())
+}
+
+/// True when `pre`'s wrapped lines and Markdown spans match `(text, cursor, anchor, marked)` at
+/// `r`'s wrap width (independent of `r`'s height, so vertical resizes avoid re-measuring).
+priv fn sp_preedit_layout_matches_in(pre: SpPreedit, text: str, cursor: u64, anchor: u64, marked: str, r: ui.Rect) -> bool {
+    let (lo, hi) = ti_sel_range(text, cursor, anchor)
+    pre.pane.key_width == sp_wrap_width_in(r)
+        && pre.key_lo == lo
+        && pre.key_hi == hi
+        && pre.key_marked == marked
+        && pre.key_query == text
+}
+
+/// True when `pre` matches both `r`'s wrap width and its whole visible row count.
+priv fn sp_preedit_matches_in(pre: SpPreedit, text: str, cursor: u64, anchor: u64, marked: str, r: ui.Rect) -> bool {
+    pre.key_vis_rows == sp_visible_rows_in(r)
+        && sp_preedit_layout_matches_in(pre, text, cursor, anchor, marked, r)
+}
+
+priv fn sp_build_preedit_in(text: str, cursor: u64, anchor: u64, marked: str, base_scroll: f32, r: ui.Rect) -> SpPreedit needs { TextMeasure } {
+    let (lo, hi) = ti_sel_range(text, cursor, anchor)
+    let norm = if marked.contains("\r") { tr_normalize(marked) } else { marked.clone() }
+    let (preview, end, _) = ti_replace_sel(text, lo, hi, norm)
+    let start = end - norm.len()
+    let (pane, md) = sp_layout_preview_in(preview, r)
+    pane.scroll = sp_reveal_scroll_in(pane, base_scroll, end, false, r)
+    SpPreedit {
+        key_query: text.clone(),
+        key_lo: lo,
+        key_hi: hi,
+        key_marked: marked.clone(),
+        key_vis_rows: sp_visible_rows_in(r),
+        start,
+        end,
+        pane,
+        md,
+    }
+}
+
+priv fn sp_clear_preedit(mut sp: ScratchpadState) {
+    sp.marked = ""
+    if sp.preedit.pane.key_width >= 0.0 || sp.preedit.key_marked.len() > 0 || sp.preedit.key_query.len() > 0 {
+        sp.preedit = SpPreedit {}
+    }
+}
+
+/// Ensure both the committed Markdown layout and (when composing) the cached IME preedit layout
+/// are fresh for `r`. Height-only changes re-reveal/clamp `preedit.pane.scroll` without re-measuring.
+priv fn sp_ensure_render_layout_for(mut sp: ScratchpadState, text: str, cursor: u64, anchor: u64, r: ui.Rect) needs { TextMeasure } {
+    sp_ensure_layout_for(mut sp, text, r)
+    if sp.marked.len() == 0 {
+        sp_clear_preedit(mut sp)
+        return ()
+    }
+    let vis = sp_visible_rows_in(r)
+    if !sp_preedit_layout_matches_in(sp.preedit, text, cursor, anchor, sp.marked, r) {
+        let base_scroll = sp.pane.scroll
+        let marked = sp.marked.clone()
+        sp.preedit = sp_build_preedit_in(text, cursor, anchor, marked, base_scroll, r)
+    } else if sp.preedit.key_vis_rows != vis {
+        sp.preedit.pane.scroll = sp_reveal_scroll_in(sp.preedit.pane, sp.preedit.pane.scroll, sp.preedit.end, false, r)
+        sp.preedit.key_vis_rows = vis
+    } else {
+        sp.preedit.pane.scroll = std.num.clamp(sp.preedit.pane.scroll, 0.0, sp_max_scroll_in(sp.preedit.pane, r))
+    }
+}
+
+/// Ensure both the committed layout and (when composing) the cached IME preedit layout are fresh
+/// for the docked Scratchpad viewport.
+priv fn sp_ensure_render_layout(mut st: LauncherState) needs { TextMeasure } {
+    sp_ensure_render_layout_for(mut st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor, sp_text_rect())
+}
+
+/// Apply a wheel delta `dy` (positive scrolls up) to the active pane (cached preedit while
+/// composing, else the committed pane) inside `r`. Returns `(changed, scrollable)`.
+priv fn sp_scroll_in(mut sp: ScratchpadState, text: str, cursor: u64, anchor: u64, r: ui.Rect, dy: f32) -> (bool, bool) {
+    if sp.marked.len() > 0 && sp_preedit_layout_matches_in(sp.preedit, text, cursor, anchor, sp.marked, r) {
+        let max_p = sp_max_scroll_in(sp.preedit.pane, r)
+        let prev = sp.preedit.pane.scroll
+        let next_p = std.num.clamp(prev - dy, 0.0, max_p)
+        sp.preedit.pane.scroll = next_p
+        sp.preedit.key_vis_rows = sp_visible_rows_in(r)
+        sp.pane.scroll = std.num.min(next_p, sp_max_scroll_in(sp.pane, r))
+        return ((next_p - prev).abs() > 0.01, max_p > 0.0)
+    }
+    let max_s = sp_max_scroll_in(sp.pane, r)
+    let prev = sp.pane.scroll
+    let next = std.num.clamp(prev - dy, 0.0, max_s)
+    sp.pane.scroll = next
+    ((next - prev).abs() > 0.01, max_s > 0.0)
+}
+
+/// Position the active pane's scroll offset from a scrollbar thumb `y` inside `r`. Returns `changed`.
+priv fn sp_scroll_thumb_in(
+    mut sp: ScratchpadState,
+    text: str,
+    cursor: u64,
+    anchor: u64,
+    r: ui.Rect,
+    track_top: f32,
+    track_h: f32,
+    thumb_h: f32,
+    thumb_y: f32,
+) -> bool {
+    if sp.marked.len() > 0 && sp_preedit_layout_matches_in(sp.preedit, text, cursor, anchor, sp.marked, r) {
+        let max_p = sp_max_scroll_in(sp.preedit.pane, r)
+        if max_p <= 0.0 { return false }
+        let prev = sp.preedit.pane.scroll
+        let next_p = scrollbar_scroll_for_thumb_y(track_top, track_h, thumb_h, max_p, thumb_y)
+        sp.preedit.pane.scroll = next_p
+        sp.preedit.key_vis_rows = sp_visible_rows_in(r)
+        sp.pane.scroll = std.num.min(next_p, sp_max_scroll_in(sp.pane, r))
+        return (next_p - prev).abs() > 0.01
+    }
+    let max_s = sp_max_scroll_in(sp.pane, r)
+    if max_s <= 0.0 { return false }
+    let prev = sp.pane.scroll
+    let next = scrollbar_scroll_for_thumb_y(track_top, track_h, thumb_h, max_s, thumb_y)
+    sp.pane.scroll = next
+    (next - prev).abs() > 0.01
+}
+
+priv fn sp_pointer_pos_in(mut sp: ScratchpadState, text: str, r: ui.Rect, px: f32, py: f32) -> (u64, bool) needs { TextMeasure } {
+    sp_ensure_layout_for(mut sp, text, r)
+    if sp.pane.lines.len() == 0 { return (0, false) }
+    let last = sp.pane.lines.len() - 1
+    let vis = sp_visible_rows_in(r)
+    let first = std.num.min(sp.pane.first_line(), last)
+    let vis_last = std.num.min(last, first + vis - 1)
+    let rel_y = std.num.max(0.0, py - r.y)
+    let raw_row = first + (rel_y / TR_LINE_H).floor().to_u64()
+    if raw_row > vis_last {
+        let line = sp.pane.lines[vis_last]
+        let pos = if vis_last == last { text.len() } else { sp_nearest(line, text, sp.md.spans, px - r.x) }
+        return (pos, pos == line.end)
+    }
+    let line = sp.pane.lines[raw_row]
+    let pos = sp_nearest(line, text, sp.md.spans, px - r.x)
+    (pos, pos == line.end)
+}
+
+priv fn sp_pointer_pos(mut st: LauncherState, px: f32, py: f32) -> (u64, bool) needs { TextMeasure } {
+    sp_pointer_pos_in(mut st.live.scratchpad, st.query, sp_text_rect(), px, py)
+}
+
+/// Step `pos` back one grapheme when the pointer lies left of `pos`'s styled edge (for double-click),
+/// clamped to whole visible rows inside `r` to match `sp_pointer_pos_in` and `sp_emit_rows_in`.
+priv fn sp_word_pos_in(sp: ScratchpadState, r: ui.Rect, s: str, pos: u64, px: f32, py: f32) -> u64 needs { TextMeasure } {
+    let p = ti_clamp(s, pos)
+    if sp.pane.lines.len() == 0 { return p }
+    let last = sp.pane.lines.len() - 1
+    let vis = sp_visible_rows_in(r)
+    let first = std.num.min(sp.pane.first_line(), last)
+    let vis_last = std.num.min(last, first + vis - 1)
+    let rel_y = std.num.max(0.0, py - r.y)
+    let raw_row = first + (rel_y / TR_LINE_H).floor().to_u64()
+    let i = if raw_row > vis_last {
+        if vis_last == last { return p }
+        vis_last
+    } else {
+        raw_row
+    }
+    let line = sp.pane.lines[i]
+    let line_start = ti_clamp(s, line.start)
+    if p > line_start && px - r.x < sp_width_to(line, s, sp.md.spans, p) { std.num.max(line_start, ti_prev_char(s, p)) } else { p }
+}
+
+/// Docked `sp_word_pos_in` helper for `text_drag.blood`.
+priv fn sp_pane_word_pos(sp: ScratchpadState, s: str, pos: u64, px: f32, py: f32) -> u64 needs { TextMeasure } {
+    sp_word_pos_in(sp, sp_text_rect(), s, pos, px, py)
+}
+
+/// Compute `(target, upstream, goal_x)` for Up/Down/PageUp/PageDown using styled Markdown widths.
+priv fn sp_vertical_step_in(mut sp: ScratchpadState, text: str, cursor: u64, key: u32, m: KeyMods, r: ui.Rect) -> (u64, bool, f32) needs { TextMeasure } {
+    sp_ensure_layout_for(mut sp, text, r)
+    if sp.pane.lines.len() == 0 { return (0, false, -1.0) }
+    let down = key == KEY_DOWN || key == KEY_PAGEDOWN
+    let cur = ti_clamp(text, cursor)
+    let row = sp.pane.row(cur, sp.upstream)
+    let last = sp.pane.lines.len() - 1
+    if m.cmd || (down && row == last) || (!down && row == 0) {
+        return (if down { text.len() } else { 0 }, false, -1.0)
+    }
+    let step: u64 = if key == KEY_PAGEUP || key == KEY_PAGEDOWN { sp_visible_rows_in(r) } else { 1 }
+    let next = if down { std.num.min(last, row + step) } else { row - std.num.min(row, step) }
+    let x = if sp.goal_x < 0.0 { sp_width_to(sp.pane.lines[row], text, sp.md.spans, cur) } else { sp.goal_x }
+    let line = sp.pane.lines[next]
+    let pos = sp_nearest(line, text, sp.md.spans, x)
+    (pos, pos == line.end, x)
+}
+
+priv fn sp_caret_rect_in(pane: TrPane, md: SpMd, text: str, pos: u64, upstream: bool, r: ui.Rect) -> ui.Rect needs { TextMeasure } {
+    if pane.lines.len() == 0 {
+        return ui.Rect { x: r.x, y: r.y, w: 1.5, h: TR_LINE_H }
+    }
+    let p = ti_clamp(text, pos)
+    let i = pane.row(p, upstream)
+    let x = sp_width_to(pane.lines[i], text, md.spans, p)
+    let scroll = std.num.clamp(pane.scroll, 0.0, sp_max_scroll_in(pane, r))
+    let first = sp_first_line_for(scroll, pane.lines.len() - 1)
+    let y = (i.to_f32() - first.to_f32()) * TR_LINE_H
+    let vis_h = sp_visible_h_in(r)
+    ui.Rect { x: r.x + x, y: r.y + std.num.clamp(y, 0.0, std.num.max(0.0, vis_h - TR_LINE_H)), w: 1.5, h: TR_LINE_H }
+}
+
+/// Caret rect reported to the native IME inside `r`, measured with the same styled spans and scroll
+/// offset (including the active preedit preview when composing) as `sp_emit_rows_in`.
+priv fn sp_ime_cursor_rect_in(sp: ScratchpadState, text: str, cursor: u64, anchor: u64, r: ui.Rect) -> ui.Rect needs { TextMeasure } {
+    if sp.marked.len() > 0 {
+        if sp_preedit_matches_in(sp.preedit, text, cursor, anchor, sp.marked, r) {
+            return sp_caret_rect_in(sp.preedit.pane, sp.preedit.md, sp.preedit.pane.key_text, sp.preedit.end, false, r)
+        }
+        let pre = sp_build_preedit_in(text, cursor, anchor, sp.marked, sp.pane.scroll, r)
+        return sp_caret_rect_in(pre.pane, pre.md, pre.pane.key_text, pre.end, false, r)
+    }
+    if sp_pane_matches_in(sp.pane, text, r) {
+        return sp_caret_rect_in(sp.pane, sp.md, text, cursor, sp.upstream, r)
+    }
+    let (pane, md) = sp_layout_preview_in(text, r)
+    pane.scroll = std.num.clamp(sp.pane.scroll, 0.0, sp_max_scroll_in(pane, r))
+    sp_caret_rect_in(pane, md, text, cursor, sp.upstream, r)
+}
+
+/// Compute the native IME cursor snapshot at `(cursor, anchor)` inside `r`.
+priv fn sp_ime_cursor_in(mut sp: ScratchpadState, text: str, cursor: u64, anchor: u64, r: ui.Rect) -> ui.ImeCursor needs { TextMeasure } {
+    sp_ensure_render_layout_for(mut sp, text, cursor, anchor, r)
+    let rect = sp_ime_cursor_rect_in(sp, text, cursor, anchor, r)
+    let (lo, hi) = ti_sel_range(text, cursor, anchor)
+    let start = tr_utf16_len(text[0..lo])
+    let end = start + tr_utf16_len(text[lo..hi])
+    ui.ImeCursor.at(rect, start, end)
+}

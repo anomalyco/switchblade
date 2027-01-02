@@ -164,3 +164,46 @@ static inline size_t sb_win_clip_format_cf_html(
     out[pos] = 0u;
     return pos;
 }
+
+// ----------------------------------------------------------------------------
+// Paste-back target resolution (fail closed over detached sibling windows)
+// ----------------------------------------------------------------------------
+
+typedef enum {
+    SB_WIN_PASTE_REFUSE = 0,       // Fail closed (copy-only; no thread, no SendInput).
+    SB_WIN_PASTE_TARGET = 1,       // Paste into the resolved foreign HWND.
+    SB_WIN_PASTE_WAIT_RESTORE = 2, // Unrecorded non-sibling target (e.g. WS_EX_TOOLWINDOW).
+} SbWinPastePlanKind;
+
+typedef struct {
+    uintptr_t fg_hwnd;
+    bool fg_is_foreign;
+    bool fg_is_sibling;
+    uintptr_t prev_hwnd;
+    bool prev_is_foreign;
+    bool has_recorded_prev; // Includes a closed/recycled foreign target or a detached sibling.
+} SbWinPasteTargetInput;
+
+typedef struct {
+    SbWinPastePlanKind kind;
+    uintptr_t target_hwnd;
+} SbWinPastePlan;
+
+// Decide whether paste-back may target a foreign window, wait briefly for an unrecorded
+// tool-window restore, or refuse (copy-only). Never falls back to a stale previous window or
+// a NULL-target wait when a detached sibling is foreground or was the recorded summon target.
+static inline SbWinPastePlan sb_win_clip_plan_paste_target(SbWinPasteTargetInput in) {
+    if (in.fg_is_sibling) {
+        return (SbWinPastePlan){ .kind = SB_WIN_PASTE_REFUSE, .target_hwnd = 0u };
+    }
+    if (in.fg_hwnd != 0u && in.fg_is_foreign) {
+        return (SbWinPastePlan){ .kind = SB_WIN_PASTE_TARGET, .target_hwnd = in.fg_hwnd };
+    }
+    if (in.prev_hwnd != 0u && in.prev_is_foreign) {
+        return (SbWinPastePlan){ .kind = SB_WIN_PASTE_TARGET, .target_hwnd = in.prev_hwnd };
+    }
+    if (in.has_recorded_prev) {
+        return (SbWinPastePlan){ .kind = SB_WIN_PASTE_REFUSE, .target_hwnd = 0u };
+    }
+    return (SbWinPastePlan){ .kind = SB_WIN_PASTE_WAIT_RESTORE, .target_hwnd = 0u };
+}
