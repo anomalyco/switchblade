@@ -23,6 +23,16 @@ static void assert_state_only(const float out[6], UiWinNoteState state, float ta
     assert(out[5] == tail_guard);
 }
 
+static void test_pending_dpi_resize(void) {
+    // A move from a smaller work area queues the previous fitted client (972x499).
+    // Setting the requested 1000x600 on the destination fits without a further clamp.
+    assert(ui_win_should_queue_resize(true, false, false, false));
+    assert(!ui_win_should_queue_resize(true, true, false, false));
+    assert(!ui_win_should_queue_resize(false, false, false, false));
+    assert(ui_win_should_queue_resize(false, false, false, true));
+    assert(ui_win_should_queue_resize(false, false, true, false));
+}
+
 static void test_opt_in_bit_and_f11_gating(void) {
     const uint64_t bit = UI_WIN_WINDOW_FLOATING_NOTE;
     assert(bit == (1uLL << 34));
@@ -444,6 +454,7 @@ static void test_fit_floating_note_rect(void) {
 
 int main(void) {
     test_opt_in_bit_and_f11_gating();
+    test_pending_dpi_resize();
     test_state_guards_scale_and_show_cmd();
     test_client_px_to_pt_and_scale();
     test_decode_restore_bounds();

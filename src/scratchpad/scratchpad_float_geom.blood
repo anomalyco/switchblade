@@ -98,15 +98,14 @@ priv fn sp_float_center_origin(w: f32, h: f32, work: ui.Rect, scale_milli: u64, 
     sp_float_clamp_origin(cx, cy, w, h, work, scale_milli, top_left)
 }
 
-/// Preserve/clamp `(x, y)` when the window still meaningfully overlaps `work` (respecting
-/// deliberate partial positioning); otherwise center it in `work` instead of pinning it off-screen.
-@budget(max_heap_allocs: 0)
-priv fn sp_float_resolve_origin(x: f32, y: f32, w: f32, h: f32, work: ui.Rect, scale_milli: u64, top_left: bool) -> (f32, f32) {
-    if sp_float_overlaps_work(x, y, w, h, work, scale_milli) {
-        sp_float_clamp_origin(x, y, w, h, work, scale_milli, top_left)
-    } else {
-        sp_float_center_origin(w, h, work, scale_milli, top_left)
+/// Center the entire native frame. The Windows caption and borders do not scale with UI zoom.
+priv fn sp_float_center_window(win: HostHandle, w: f32, h: f32, wa: FloatingWorkArea, scale: u64) -> (f32, f32) needs { FloatingWindow } {
+    if FloatingWindow.restore_placement(win) is .Some(r) {
+        if r.normal && r.outer_w > 0.0 && r.outer_h > 0.0 && r.outer_w <= 100_000.0 && r.outer_h <= 100_000.0 {
+            return sp_float_center_origin(r.outer_w, r.outer_h, wa.rect, 1000, wa.top_left)
+        }
     }
+    sp_float_center_origin(w, h, wa.rect, scale, wa.top_left)
 }
 
 /// Detect whether `FloatingWindow.set_origin` actually accepted `(want_x, want_y)`.
@@ -323,14 +322,14 @@ priv fn sp_float_apply_initial_geom(
             let _ = FloatingWindow.set_origin(win, cx, cy)
         } else if FloatingWindow.origin(win) is .Some((ox, oy)) {
             if !sp_float_fits_in_work(ox, oy, fw, fh, a.rect, scale) {
-                let (cx, cy) = sp_float_center_origin(fw, fh, a.rect, scale, a.top_left)
+                let (cx, cy) = sp_float_center_window(win, fw, fh, a, scale)
                 let bad = !std.f64.is_finite(ox.to_f64()) || !std.f64.is_finite(oy.to_f64())
                 if bad || (cx - ox).abs() >= 0.5 || (cy - oy).abs() >= 0.5 {
                     let _ = FloatingWindow.set_origin(win, cx, cy)
                 }
             }
         } else if g.has_origin {
-            let (cx, cy) = sp_float_center_origin(fw, fh, a.rect, scale, a.top_left)
+            let (cx, cy) = sp_float_center_window(win, fw, fh, a, scale)
             let _ = FloatingWindow.set_origin(win, cx, cy)
         }
     }
@@ -352,7 +351,11 @@ priv fn sp_float_reclamp_origin(
 ) -> bool needs { FloatingWindow } {
     let .Some((ox, oy)) = FloatingWindow.origin(win) else { return false }
     if sp_float_origin_usable(platform, ox, oy) is .None { return false }
-    let (cx, cy) = sp_float_resolve_origin(ox, oy, w.to_f32(), h.to_f32(), wa.rect, scale_milli, wa.top_left)
+    let (cx, cy) = if sp_float_overlaps_work(ox, oy, w.to_f32(), h.to_f32(), wa.rect, scale_milli) {
+        sp_float_clamp_origin(ox, oy, w.to_f32(), h.to_f32(), wa.rect, scale_milli, wa.top_left)
+    } else {
+        sp_float_center_window(win, w.to_f32(), h.to_f32(), wa, scale_milli)
+    }
     if (cx - ox).abs() >= 0.5 || (cy - oy).abs() >= 0.5 {
         let _ = FloatingWindow.set_origin(win, cx, cy)
     }

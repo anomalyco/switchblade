@@ -2057,7 +2057,7 @@ static void win_fullscreen_toggle_cleanup(WinShell **sp) {
 }
 
 static uint64_t toggle_fullscreen_shell(WinShell *s) {
-    if (!s || s->headless || s->is_panel || !s->hwnd || s->in_fullscreen_toggle ||
+    if (!s || s->headless || s->is_panel || s->floating_note || !s->hwnd || s->in_fullscreen_toggle ||
         ui_shell_core_is_closing(&s->core)) return 0uLL;
     s->in_fullscreen_toggle = true;
     WinShell *fs_guard __attribute__((cleanup(win_fullscreen_toggle_cleanup))) = s;
@@ -3534,8 +3534,8 @@ static void win_queue_clamped_resize(
             last_matches = (s->inbox[idx].a == want_a && s->inbox[idx].b == want_b);
         }
     }
-    if ((had_resize && !last_matches) ||
-        (!had_resize && (force || s->w_pt != expected_w || s->h_pt != expected_h))) {
+    if (ui_win_should_queue_resize(had_resize, last_matches, force,
+                                   s->w_pt != expected_w || s->h_pt != expected_h)) {
         if (had_resize) inbox_drop_resize_locked(s);
         bool resize_queued = push_locked(s, (HostEvent){
             .kind = EV_RESIZE,
@@ -4820,7 +4820,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
         note_zoomed = IsZoomed(s->hwnd) != FALSE;
         note_restore_max = was_hidden && s->restore_maximized;
         s->restore_maximized = false;
-        if (!note_iconic && !note_zoomed && !note_restore_max) {
+        if (was_hidden && !note_iconic && !note_zoomed && !note_restore_max) {
             if (!win_fit_floating_note_on_show(s)) return 0uLL;
         }
     }
@@ -4938,6 +4938,12 @@ void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
         if (!win_shell_alive(s)) return;
     }
     resize_gpu_for_shell(s);
+    if (s->floating_note) {
+        // A cross-DPI move may have queued a genuine resize at the old monitor's fitted size.
+        // Reconcile it even when the requested size fits the destination without clamping.
+        win_queue_clamped_resize(s, s->w_pt, s->h_pt, false);
+        return;
+    }
     AcquireSRWLockExclusive(&s->mu);
     win_patch_synthetic_resize_locked(s);
     ReleaseSRWLockExclusive(&s->mu);
@@ -6679,7 +6685,7 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
             return 1uLL;
         }
         if (act == UI_WIN_NOTE_SCALE_KEEP_HWND) {
-            resize_gpu_for_shell(s);
+            // WM_SIZE will resize the swapchain at the restored client's actual dimensions.
             win_refresh_client_cursor(s);
             return 1uLL;
         }
@@ -6908,8 +6914,9 @@ uint64_t blood_ui_panel_has_key_focus(uint64_t host) {
 // writes [normal_outer_x, normal_outer_y, normal_client_w_pt, normal_client_h_pt, state] where
 // state is 0 (normal), 1 (maximized), or 2 (minimized). Uses GetWindowPlacement::rcNormalPosition
 // for maximized/minimized windows and writes [0, 0, 0, 0, state] when restore bounds are
-// inaccessible so Blood retains its last known normal geometry.
-static uint64_t win_floating_note_panel_origin(const WinShell *s, float *xy_out) {
+// inaccessible so Blood retains its last known normal geometry. With 7 slots, a live normal
+// window also reports the outer size in screen points for disconnected-monitor recovery.
+static uint64_t win_floating_note_panel_origin(const WinShell *s, float *xy_out, uint64_t cap) {
     if (s->headless || !s->hwnd) {
         if (!s->has_origin) return 0uLL;
         xy_out[0] = s->win_x;
@@ -6960,6 +6967,11 @@ static uint64_t win_floating_note_panel_origin(const WinShell *s, float *xy_out)
         xy_out[2] = (float)cw_pt;
         xy_out[3] = (float)ch_pt;
         xy_out[4] = (float)UI_WIN_NOTE_STATE_NORMAL;
+        if (cap >= 7u && dpi_sc > 0.0f) {
+            // Outer dimensions in screen points, including caption and invisible resize borders.
+            xy_out[5] = (float)((int64_t)wr.right - wr.left) / dpi_sc;
+            xy_out[6] = (float)((int64_t)wr.bottom - wr.top) / dpi_sc;
+        }
         return 1uLL;
     }
 
@@ -7022,7 +7034,7 @@ uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
     BORROW_SHELL(s, host);
     if (!s || !xy_out || xy_cap < 2uLL) return 0uLL;
     if (ui_win_note_uses_extended_origin(s->floating_note, xy_cap)) {
-        return win_floating_note_panel_origin(s, xy_out);
+        return win_floating_note_panel_origin(s, xy_out, xy_cap);
     }
     if (!s->headless && s->hwnd) {
         if (IsIconic(s->hwnd)) return 0uLL;

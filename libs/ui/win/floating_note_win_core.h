@@ -70,6 +70,11 @@ static inline bool ui_win_allows_f11_fullscreen(
     return has_thickframe;
 }
 
+// A queued DPI resize can be stale even when the final requested size needed no clamping.
+static inline bool ui_win_should_queue_resize(bool queued, bool matches, bool force, bool changed) {
+    return queued ? !matches : (force || changed);
+}
+
 // True when blood_ui_panel_origin should use the extended 5-slot floating-note layout.
 static inline bool ui_win_note_uses_extended_origin(bool floating_note, uint64_t xy_cap) {
     return floating_note && xy_cap >= 5uLL;
