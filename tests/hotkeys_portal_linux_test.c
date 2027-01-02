@@ -42,6 +42,9 @@ typedef struct {
     int             probe_delay_ms;
     bool            probe_reject_iface;
     int             probe_calls;
+    bool            reg_reject;
+    int             reg_calls, reg_before_probe, reg_before_create, reg_opts_empty;
+    char            reg_app_id[64], reg_sig[16];
     uint32_t        create_code;
     uint32_t        bind_code;
     bool            bind_empty_shortcuts;
@@ -179,6 +182,7 @@ static int count_bound_shortcuts(DBusMessage *m, char *ses_out, size_t ses_cap) 
     return n;
 }
 
+static void handle_mock_register(PortalMock *pm, DBusConnection *c, DBusMessage *m);
 static void *portal_thread(void *arg) {
     PortalMock *pm = (PortalMock *)arg;
     DBusError err;
@@ -206,7 +210,9 @@ static void *portal_thread(void *arg) {
         dbus_connection_read_write(c, 20);
         DBusMessage *m = NULL;
         while ((m = dbus_connection_pop_message(c)) != NULL) {
-            if (dbus_message_is_method_call(m, SB_DBUS_PROPS_IFACE, "Get")) {
+            if (dbus_message_is_method_call(m, SB_PORTAL_REG_IFACE, "Register")) {
+                handle_mock_register(pm, c, m);
+            } else if (dbus_message_is_method_call(m, SB_DBUS_PROPS_IFACE, "Get")) {
                 pthread_mutex_lock(&pm->mu);
                 int delay_ms = pm->probe_delay_ms;
                 pm->probe_delay_ms = 0;
@@ -783,6 +789,7 @@ int main(void) {
     test_hyprland_portal_bind();
     test_custom_hotkey_assigned_triggers();
     test_portal_slow_start_and_late_owner();
+    test_portal_registry_app_id();
     printf("hotkeys_portal_linux_test: PASS\n");
     return 0;
 }

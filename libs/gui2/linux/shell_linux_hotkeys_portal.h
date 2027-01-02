@@ -28,6 +28,8 @@
 #define SB_PORTAL_GS_IFACE   "org.freedesktop.portal.GlobalShortcuts"
 #define SB_PORTAL_REQ_IFACE  "org.freedesktop.portal.Request"
 #define SB_PORTAL_SES_IFACE  "org.freedesktop.portal.Session"
+#define SB_PORTAL_REG_IFACE  "org.freedesktop.host.portal.Registry"
+#define SB_PORTAL_APP_ID     "switchblade"
 #define SB_DBUS_IFACE        "org.freedesktop.DBus"
 #define SB_DBUS_OBJ_PATH     "/org/freedesktop/DBus"
 #define SB_DBUS_PROPS_IFACE  "org.freedesktop.DBus.Properties"

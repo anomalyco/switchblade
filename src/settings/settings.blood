@@ -349,6 +349,7 @@ pub struct SettingsSnapshot {
     pub summon_hotkey: str = "⌘ Space"
     pub summon_registered: bool = true
     pub summon_hyprland: bool = false
+    pub summon_gnome: bool = false
     pub login_item: bool = false
     pub dock_icon: bool
     pub menu_bar_icon: bool = false
@@ -457,6 +458,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         summon_hotkey: summon_hotkey_settings_label(st),
         summon_registered: st.panel.active_hotkey_registered,
         summon_hyprland: st.panel.summon_hyprland,
+        summon_gnome: st.panel.summon_gnome,
         login_item: st.panel.login_item_enabled,
         dock_icon: st.overrides.show_dock_icon,
         menu_bar_icon: st.overrides.show_menu_bar_icon,

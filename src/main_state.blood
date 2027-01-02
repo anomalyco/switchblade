@@ -65,6 +65,8 @@ pub struct PanelSessionState {
     pub assigned_custom_triggers: Vec<AssignedHotkeyTrigger> = []
     /// True on a live Hyprland Wayland session, where GlobalShortcuts registers shortcuts without assigning a key (#917).
     pub summon_hyprland: bool = false
+    /// True on a live GNOME Wayland session, where GlobalShortcuts requires a `.desktop` app ID (#2385).
+    pub summon_gnome: bool = false
     pub spotlight_owns_cmd_space: bool = false
     /// Accessibility trust and packed Camera/Calendar TCC bits as Settings last read them.
     pub ax_trusted: bool = false
