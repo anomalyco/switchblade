@@ -3,9 +3,8 @@
 #pragma once
 
 #include "os_linux_internal.h"
+#include "os_linux_paste_tool.h"
 #include "os_linux_wm_cosmic.h"
-#include <sys/socket.h>
-#include <sys/un.h>
 
 #define OS_LIN_LEFT_KEYS_MAX        1024uLL
 #define OS_LIN_LEFT_KEY_CHUNK       64u
@@ -25,13 +24,6 @@
 #ifndef SWITCHBLADE_MENU_PASTE_DISPATCHED
 #define SWITCHBLADE_MENU_PASTE_DISPATCHED 412
 #endif
-
-typedef enum {
-    PASTE_TOOL_NONE    = 0,
-    PASTE_TOOL_WTYPE   = 1,
-    PASTE_TOOL_YDOTOOL = 2,
-    PASTE_TOOL_XDOTOOL = 3,
-} PasteTool;
 
 typedef enum {
     PASTE_CHORD_CTRL_V       = 0,
@@ -356,7 +348,7 @@ static inline bool os_lin_wait_cosmic_focus_target(uint64_t host, uint64_t start
 // CLIPBOARD rather than PRIMARY), or Shift+Insert (XTerm and rxvt/urxvt, which ignore
 // Ctrl+Shift+V and receive a mirrored PRIMARY selection first). Returns argc, or 0 on error.
 // wtype pauses briefly after pressing modifiers so Wayland compositors register them before the
-// key press on a newly focused window (COSMIC skips wtype in pick_paste_tool; see #1127).
+// key press on a newly focused window (COSMIC, GNOME, and KDE skip wtype in pick_paste_tool; see #1127, #2449).
 // ydotool keycodes match <linux/input-event-codes.h>:
 // KEY_LEFTCTRL=29, KEY_LEFTSHIFT=42, KEY_V=47, KEY_INSERT=110.
 static inline size_t os_lin_build_paste_chord_argv(PasteTool tool, PasteChord chord, char **out, size_t cap) {
@@ -450,66 +442,6 @@ static inline bool os_lin_run_paste_cmd(char *const argv[]) {
 }
 
 
-// Resolve the daemon socket path using ydotool 1.x's precedence (YDOTOOL_SOCKET, then
-// $XDG_RUNTIME_DIR/.ydotool_socket, then /tmp/.ydotool_socket). A set-but-empty variable
-// returns false because ydotool itself does not fall back past a set variable.
-static inline bool os_lin_ydotool_socket_path(char *out, size_t cap) {
-    if (!out || cap < 2u) return false;
-    const char *ys = getenv("YDOTOOL_SOCKET");
-    const char *xrd = getenv("XDG_RUNTIME_DIR");
-    int n = 0;
-    if (ys != NULL) {
-        if (ys[0] == '\0') return false;
-        n = snprintf(out, cap, "%s", ys);
-    } else if (xrd != NULL) {
-        if (xrd[0] == '\0') return false;
-        n = snprintf(out, cap, "%s/.ydotool_socket", xrd);
-    } else {
-        n = snprintf(out, cap, "%s", "/tmp/.ydotool_socket");
-    }
-    return n > 0 && (size_t)n < cap;
-}
-
-// Probe whether ydotoold is bound and writable at the resolved AF_UNIX SOCK_DGRAM socket.
-// connect() on a Unix datagram socket checks for a live receiver and permissions without
-// sending any bytes to the daemon.
-static inline bool os_lin_ydotoold_reachable(void) {
-    struct sockaddr_un sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sun_family = AF_UNIX;
-    // ydotool 1.x passes sizeof(sa.sun_path) - 1 to snprintf; reject paths it would truncate.
-    if (!os_lin_ydotool_socket_path(sa.sun_path, sizeof(sa.sun_path) - 1u)) return false;
-    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) return false;
-    bool ok = connect(fd, (const struct sockaddr *)&sa, sizeof(sa)) == 0;
-    close(fd);
-    return ok;
-}
-
-// Returns PASTE_TOOL_NONE when no paste can be synthesized: under Wayland only wtype or ydotool
-// can inject into a native client, so a missing tool means the paste-back must fail immediately
-// and let callers fall back to copying. On COSMIC, wtype is skipped because its
-// zwp_virtual_keyboard_v1 path drops Ctrl after a key from another keyboard (typing a bare "v")
-// and sends mods_locked without Num Lock, turning Num Lock off (#1127); use ydotool only when
-// ydotoold is reachable.
-static inline PasteTool pick_paste_tool(void) {
-    const char *wl = getenv("WAYLAND_DISPLAY");
-    bool is_wl = wl != NULL && wl[0] != '\0';
-    if (is_wl) {
-        if (os_lin_is_cosmic_desktop()) {
-            if (os_lin_has_cmd("ydotool") && os_lin_ydotoold_reachable()) {
-                return PASTE_TOOL_YDOTOOL;
-            }
-            return PASTE_TOOL_NONE;
-        }
-        if (os_lin_has_cmd("wtype")) return PASTE_TOOL_WTYPE;
-        if (os_lin_has_cmd("ydotool")) return PASTE_TOOL_YDOTOOL;
-        return PASTE_TOOL_NONE;
-    }
-    // xdotool only reaches X11 clients; under Wayland it cannot deliver the paste.
-    if (os_lin_has_cmd("xdotool")) return PASTE_TOOL_XDOTOOL;
-    return PASTE_TOOL_NONE;
-}
 
 // Inject `n` Left presses in chunks of OS_LIN_LEFT_KEY_CHUNK through the already-selected injector.
 // Bounded direct fork + execvp via gui2_linux_run_child: no /bin/sh, and one argv array stays on the stack.

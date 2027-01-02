@@ -253,7 +253,7 @@ priv fn app_paste_back_snippet(mut st: LauncherState, host: HostHandle, exp: Sni
             app_post_hud_toast(mut st, host, snippet_clip_toast("Pasted $label", true), SNIPPET_HUD_TOAST_MS)
         }
     } else {
-        app_copy_to_clipboard(mut st, host, exp.text, snippet_clip_toast("Copied $label", clip_truncated), now_ns)
+        app_copy_to_clipboard(mut st, host, exp.text, app_paste_fallback_toast(st.platform, snippet_clip_toast(label, clip_truncated)), now_ns)
     }
 }
 

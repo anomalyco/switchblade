@@ -83,7 +83,7 @@ priv fn app_paste_back_text_hide(mut st: LauncherState, host: HostHandle, text: 
         if hide { app_hide(mut st, host) }
         true
     } else {
-        app_copy_to_clipboard_ok(mut st, host, text, "Copied $label", now_ns)
+        app_copy_to_clipboard_ok(mut st, host, text, app_paste_fallback_toast(st.platform, label), now_ns)
     }
 }
 
@@ -105,7 +105,7 @@ priv fn app_paste_back_secret(mut st: LauncherState, host: HostHandle, text: str
         host_haptic(host, HapticKind.Alignment)
         app_hide(mut st, host)
     } else {
-        root_copy_secret_haptic(mut st, host, text, "Copied $label", now_ns)
+        root_copy_secret_haptic(mut st, host, text, app_paste_fallback_toast(st.platform, label), now_ns)
     }
 }
 
@@ -122,7 +122,7 @@ priv fn app_paste_back_image(mut st: LauncherState, host: HostHandle, path: str,
         if hide { app_hide(mut st, host) }
         true
     } else if host_write_clipboard_image(host, path) {
-        app_set_toast(mut st, "Copied image", now_ns)
+        app_set_toast(mut st, app_paste_fallback_toast(st.platform, "image"), now_ns)
         true
     } else {
         false
@@ -150,7 +150,7 @@ priv fn app_paste_back_file(mut st: LauncherState, host: HostHandle, path: str, 
         true
     } else if host_write_clipboard_file(host, path) {
         host_haptic(host, HapticKind.Alignment)
-        app_set_toast(mut st, "Copied $label", now_ns)
+        app_set_toast(mut st, app_paste_fallback_toast(st.platform, label), now_ns)
         true
     } else {
         false

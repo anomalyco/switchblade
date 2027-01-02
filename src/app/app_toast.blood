@@ -38,6 +38,16 @@ priv fn app_set_copy_toast(mut st: LauncherState, msg: str, now_ns: u64) {
     st.overlay.copy_seq = st.overlay.copy_seq + 1
 }
 
+/// Toast shown when paste-back is unavailable and the item was copied instead.
+/// On Linux, point to `switchblade --doctor` for the session's missing paste tool or daemon.
+priv fn app_paste_fallback_toast(platform: Platform, label: str) -> str {
+    if platform.is_linux() {
+        "Copied $label · run switchblade --doctor for paste"
+    } else {
+        "Copied $label"
+    }
+}
+
 /// Post a non-empty timed floating HUD toast and clear AI's persistent-HUD ownership flag because
 /// the new pill replaces it on screen.
 priv fn app_post_hud_toast(mut st: LauncherState, host: HostHandle, msg: str, ttl_ms: u64) needs { Notify } {

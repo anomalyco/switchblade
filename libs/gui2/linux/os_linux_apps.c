@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
 #include "os_linux_desktop.h"
+#include "os_linux_paste_tool.h"
 #include "os_linux_scope.h"
 
 // ============================================================================
@@ -733,10 +734,7 @@ void gui2_linux_run_doctor(void) {
     printf("  XDG_RUNTIME_DIR : %s\n", (rt && rt[0]) ? rt : "(unset)");
     printf("  XDG_DATA_DIRS   : %s\n", (xdg && xdg[0]) ? xdg : "(default /usr/local/share:/usr/share)");
     printf("  TERMINAL        : %s\n", (term && term[0]) ? term : "(unset)");
-    printf("  tools           : gio=%d xdg-open=%d wl-copy=%d wtype=%d xclip=%d xdotool=%d\n",
-           os_lin_has_cmd("gio") ? 1 : 0, os_lin_has_cmd("xdg-open") ? 1 : 0,
-           os_lin_has_cmd("wl-copy") ? 1 : 0, os_lin_has_cmd("wtype") ? 1 : 0,
-           os_lin_has_cmd("xclip") ? 1 : 0, os_lin_has_cmd("xdotool") ? 1 : 0);
+    os_lin_print_doctor_clip_paste(stdout);
     uint8_t *buf = (uint8_t *)malloc(131072u);
     if (!buf) return;
     uint64_t n = gui2_linux_scan_apps_buf(buf, 131072u);

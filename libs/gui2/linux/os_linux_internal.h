@@ -65,8 +65,9 @@ typedef struct {
 bool     os_lin_active_app(char *id_out, size_t id_sz, char *name_out, size_t name_sz);
 bool     os_lin_active_target(OsLinActiveTarget *out);
 
-static inline bool os_lin_desktop_has_cosmic(const char *list) {
-    if (!list || !list[0]) return false;
+static inline bool os_lin_desktop_has_token(const char *list, const char *token) {
+    if (!list || !list[0] || !token || !token[0]) return false;
+    size_t tlen = strlen(token);
     const char *p = list;
     for (;;) {
         const char *colon = strchr(p, ':');
@@ -74,19 +75,36 @@ static inline bool os_lin_desktop_has_cosmic(const char *list) {
         const char *e = colon ? colon : p + strlen(p);
         while (s < e && (*s == ' ' || *s == '\t')) s++;
         while (e > s && (e[-1] == ' ' || e[-1] == '\t')) e--;
-        if ((size_t)(e - s) == 6u && strncasecmp(s, "cosmic", 6u) == 0) return true;
+        if ((size_t)(e - s) == tlen && strncasecmp(s, token, tlen) == 0) return true;
         if (!colon) break;
         p = colon + 1;
     }
     return false;
 }
 
-// Match COSMIC from XDG_CURRENT_DESKTOP, falling back to XDG_SESSION_DESKTOP only when
+static inline bool os_lin_desktop_has_cosmic(const char *list) {
+    return os_lin_desktop_has_token(list, "cosmic");
+}
+
+// Read XDG_CURRENT_DESKTOP, falling back to XDG_SESSION_DESKTOP only when
 // XDG_CURRENT_DESKTOP is unset or empty so a nested compositor keeps its own identity.
-static inline bool os_lin_is_cosmic_desktop(void) {
+static inline const char *os_lin_current_desktop(void) {
     const char *cur = getenv("XDG_CURRENT_DESKTOP");
-    if (cur && cur[0] != '\0') return os_lin_desktop_has_cosmic(cur);
-    return os_lin_desktop_has_cosmic(getenv("XDG_SESSION_DESKTOP"));
+    if (cur && cur[0] != '\0') return cur;
+    return getenv("XDG_SESSION_DESKTOP");
+}
+
+static inline bool os_lin_is_cosmic_desktop(void) {
+    return os_lin_desktop_has_cosmic(os_lin_current_desktop());
+}
+
+static inline bool os_lin_is_gnome_desktop(void) {
+    return os_lin_desktop_has_token(os_lin_current_desktop(), "gnome");
+}
+
+static inline bool os_lin_is_kde_desktop(void) {
+    const char *cur = os_lin_current_desktop();
+    return os_lin_desktop_has_token(cur, "kde") || os_lin_desktop_has_token(cur, "plasma");
 }
 int      os_lin_clip_watch_prepare(int *io_timeout_ms);
 bool     os_lin_clip_watch_finish(short revents);
