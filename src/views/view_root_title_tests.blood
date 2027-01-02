@@ -470,15 +470,15 @@ test "Root bang row shifts title, alias badge and subtitle 3 pt left and keeps i
 
         // Icon slot is centered at x = 32 pt; a 19 pt mark spans 22.5..41.5 pt.
         // Shifting the text-run origin 3 pt left (54 -> 51 pt) leaves 9.5 pt to the run box;
-        // with SF Pro's ~1 pt left sidebearing on 'S' (55 -> 52 pt visible ink in tighter.png),
+        // with SF Pro's ~1 pt left sidebearing on 'S' (55 -> 52 pt visible ink),
         // the visible gap is 10.5 pt, matching the 10.5 pt left pill inset (22.5 - 12.0).
         let slot = root_row_icon_rect(ry_b)
         let icon_cx = slot.x + slot.w * 0.5
         assert icon_cx == 32.0
         let .Some(ic) = vrt_row_lead_icon(vs_b, ry_b) else { assert false; return () }
         assert ic.x + ic.w * 0.5 == 32.0
-        let mark_w: f32 = 19.0
-        let mark_right = icon_cx + mark_w * 0.5
+        assert ic.w == 19.0 && ic.h == 19.0
+        let mark_right = ic.right()
         assert mark_right == 41.5
 
         let .Some(pt_run) = vrt_row_run_at_size(vs_p, ry_p, TYPE_ROW) else { assert false; return () }
