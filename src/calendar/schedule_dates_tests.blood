@@ -1,0 +1,269 @@
+/// Regression tests for multi-day all-day grouping and ranges (#2407), overnight and multi-day
+/// timed labels across Schedule and Create Event (#2411), and Copy Event Details dates (#2412).
+namespace switchblade
+
+priv fn sdt_all_day(start_z: i64, end_excl_z: i64, start_tz: i64, end_tz: i64, move title: str) -> ScheduleEvent {
+    ScheduleEvent {
+        start_s: start_z * DT_DAY_S - start_tz,
+        end_s: end_excl_z * DT_DAY_S - end_tz,
+        all_day: true,
+        has_tz_offset: true,
+        tz_offset_s: start_tz,
+        end_tz_offset_s: end_tz,
+        cal_name: "Work",
+        title,
+        location: "Room 4B",
+        url: "https://example.com/invite",
+        notes: "Private agenda notes",
+        video_provider: VideoProvider.None,
+        video_url: "",
+    }
+}
+
+priv fn sdt_timed(start_s: i64, end_s: i64, start_tz: i64, end_tz: i64, move title: str) -> ScheduleEvent {
+    ScheduleEvent {
+        start_s,
+        end_s,
+        all_day: false,
+        has_tz_offset: true,
+        tz_offset_s: start_tz,
+        end_tz_offset_s: end_tz,
+        cal_name: "Work",
+        title,
+        location: "Room 4B",
+        url: "https://meet.google.com/abc-defg-hij",
+        notes: "Attendees: Alex, Sam",
+        video_provider: VideoProvider.GoogleMeet,
+        video_url: "https://meet.google.com/abc-defg-hij",
+    }
+}
+
+test "ongoing multi-day all-day events group once under Today with full occupied range" {
+    let tz: i64 = -14400
+    let may5 = days_from_civil(2027, 5, 5)
+    let may7 = days_from_civil(2027, 5, 7)
+    let may10 = days_from_civil(2027, 5, 10)
+    let may12 = days_from_civil(2027, 5, 12)
+    let may15 = days_from_civil(2027, 5, 15)
+    let may30 = days_from_civil(2027, 5, 30)
+    let jun3 = days_from_civil(2027, 6, 3)
+    let now_s = may7 * DT_DAY_S + 9 * 3600 - tz
+
+    let ongoing = sdt_all_day(may5, may10, tz, tz, "Summit")
+    let orig_start = ongoing.start_s
+    let orig_end = ongoing.end_s
+    let single = sdt_all_day(may7, may7 + 1, tz, tz, "Holiday")
+    let future = sdt_all_day(may12, may15, tz, tz, "Retreat")
+    let cross_mo = sdt_all_day(may30, jun3, tz, tz, "Sprint")
+
+    let sc = sched_test_sc([ongoing, single, future, cross_mo])
+    ScheduleState.rebuild_rows(mut sc, "", now_s, tz)
+    assert sc.rows.len() == 4
+    assert sc.days.len() == 3
+    assert sc.days[0].start_row == 0 && sc.days[0].title == "Today"
+    assert sc.days[1].start_row == 2 && sc.days[1].title == "Wed, May 12"
+    assert sc.days[2].start_row == 3 && sc.days[2].title == "Sun, May 30"
+
+    // Original endpoints stay intact for copy/detail consumers.
+    assert sc.events[0].start_s == orig_start && sc.events[0].end_s == orig_end
+    assert schedule_time_range(sc.events[0], tz) == "May 5–9 · All day"
+    assert schedule_time_range(sc.events[1], tz) == "All Day"
+    assert schedule_time_range(sc.events[2], tz) == "May 12–14 · All day"
+    assert schedule_time_range(sc.events[3], tz) == "May 30 – Jun 2 · All day"
+    assert sc.root_preview(now_s, tz) == "Today · May 5–9 · Summit"
+
+    // Future multi-day Root preview uses the range (and adds the year when in another year).
+    let sc_fut = sched_test_sc([sdt_all_day(may12, may15, tz, tz, "Retreat")])
+    assert sc_fut.root_preview(now_s, tz) == "May 12–14 · Retreat"
+    let feb2 = days_from_civil(2028, 2, 2)
+    let sc_next_yr = sched_test_sc([sdt_all_day(feb2, feb2 + 3, tz, tz, "Kickoff")])
+    assert sc_next_yr.root_preview(now_s, tz) == "Feb 2–4, 2028 · Kickoff"
+
+    // Inclusive 23:59:59 end from EventKit also displays May 5–9, and expires at May 10 00:00.
+    let incl = sdt_all_day(may5, may10, tz, tz, "Summit")
+    incl.end_s = incl.end_s - 1
+    assert schedule_time_range(incl, tz) == "May 5–9 · All day"
+    let sc_exp = sched_test_sc([sdt_all_day(may5, may10, tz, tz, "Summit")])
+    ScheduleState.rebuild_rows(mut sc_exp, "", may10 * DT_DAY_S - tz - 1, tz)
+    assert sc_exp.rows.len() == 1 && sc_exp.days[0].title == "Today"
+    ScheduleState.rebuild_rows(mut sc_exp, "", may10 * DT_DAY_S - tz, tz)
+    assert sc_exp.rows.len() == 0 && sc_exp.days.len() == 0
+    assert sc_exp.root_preview(may10 * DT_DAY_S - tz, tz) == "No upcoming events"
+
+    // An active overnight timed event from yesterday does not split Today into two sections.
+    let may6 = days_from_civil(2027, 5, 6)
+    let late_s = may6 * DT_DAY_S + 23 * 3600 - tz
+    let sc_mix = sched_test_sc([
+        sdt_all_day(may5, may10, tz, tz, "Summit"),
+        sdt_timed(late_s, late_s + 7200, tz, tz, "Deploy"),
+        sdt_all_day(may7, may7 + 1, tz, tz, "Holiday"),
+    ])
+    ScheduleState.rebuild_rows(mut sc_mix, "", may7 * DT_DAY_S + 1800 - tz, tz)
+    assert sc_mix.days.len() == 2
+    assert sc_mix.days[0].title == "Thu, May 6" && sc_mix.days[0].start_row == 0
+    assert sc_mix.days[1].title == "Today" && sc_mix.days[1].start_row == 1
+}
+
+test "multi-day all-day ranges handle 71h and 73h DST spans, New Year, and locale date order" {
+    let est: i64 = -18000
+    let edt: i64 = -14400
+    // Spring forward (America/New_York, 2027-03-14): Mar 13 00:00 EST -> Mar 16 00:00 EDT = 71h.
+    let mar13 = days_from_civil(2027, 3, 13)
+    let mar16 = days_from_civil(2027, 3, 16)
+    let spring = sdt_all_day(mar13, mar16, est, edt, "Spring Trip")
+    assert spring.end_s - spring.start_s == 71 * 3600
+    assert schedule_time_range(spring, est) == "Mar 13–15 · All day"
+    assert schedule_time_range(spring, edt) == "Mar 13–15 · All day"
+
+    // Fall back (America/New_York, 2027-11-07): Nov 6 00:00 EDT -> Nov 9 00:00 EST = 73h.
+    let nov6 = days_from_civil(2027, 11, 6)
+    let nov9 = days_from_civil(2027, 11, 9)
+    let fall = sdt_all_day(nov6, nov9, edt, est, "Autumn Trip")
+    assert fall.end_s - fall.start_s == 73 * 3600
+    assert schedule_time_range(fall, edt) == "Nov 6–8 · All day"
+    assert schedule_time_range(fall, est) == "Nov 6–8 · All day"
+
+    // Cross-New-Year span viewed on Jan 1, 2027.
+    let dec30 = days_from_civil(2026, 12, 30)
+    let jan1 = days_from_civil(2027, 1, 1)
+    let jan3 = days_from_civil(2027, 1, 3)
+    let ny = sdt_all_day(dec30, jan3, 0, 0, "Winter Break")
+    let dmy = LocaleFormat { date_order: DateOrder.Dmy, hour24: true }
+    let ymd = LocaleFormat { date_order: DateOrder.Ymd, hour24: true }
+    assert schedule_time_range(ny, 0) == "Dec 30, 2026 – Jan 2, 2027 · All day"
+    assert schedule_time_range_in(ny, 0, dmy) == "30 Dec 2026 – 2 Jan 2027 · All day"
+    assert schedule_time_range_in(ny, 0, ymd) == "2026 Dec 30 – 2027 Jan 2 · All day"
+    assert schedule_time_range_in(spring, edt, dmy) == "13–15 Mar · All day"
+
+    let sc = sched_test_sc([ny])
+    let now_ny = jan1 * DT_DAY_S + 12 * 3600
+    ScheduleState.rebuild_rows(mut sc, "", now_ny, 0)
+    assert sc.days.len() == 1 && sc.days[0].title == "Today"
+    assert sc.root_preview(now_ny, 0) == "Today · Dec 30, 2026 – Jan 2, 2027 · Winter Break"
+}
+
+test "overnight and multi-day timed events show day offset in agenda, draft summary, and Root card" {
+    let us = LocaleFormat {}
+    let h24 = LocaleFormat { hour24: true }
+    let may1 = days_from_civil(2027, 5, 1)
+    let may5 = days_from_civil(2027, 5, 5)
+    let now_s = may1 * DT_DAY_S + 10 * 3600
+
+    // Agenda: same-day, midnight end, 2-hour overnight, and 2-day timed span in 12h and 24h.
+    let same = sdt_timed(may5 * DT_DAY_S + 10 * 3600, may5 * DT_DAY_S + 11 * 3600, 0, 0, "Sync")
+    let mid = sdt_timed(may5 * DT_DAY_S + 23 * 3600, (may5 + 1) * DT_DAY_S, 0, 0, "Close")
+    let over = sdt_timed(may5 * DT_DAY_S + 23 * 3600, (may5 + 1) * DT_DAY_S + 3600, 0, 0, "Workshop")
+    let multi = sdt_timed(may5 * DT_DAY_S + 10 * 3600, (may5 + 2) * DT_DAY_S + 12 * 3600, 0, 0, "Hackathon")
+    assert schedule_time_range_in(same, 0, h24) == "10:00 – 11:00"
+    assert schedule_time_range_in(same, 0, us) == "10:00 AM – 11:00 AM"
+    assert schedule_time_range_in(mid, 0, h24) == "23:00 – 00:00 (+1 day)"
+    assert schedule_time_range_in(mid, 0, us) == "11:00 PM – 12:00 AM (+1 day)"
+    assert schedule_time_range_in(over, 0, h24) == "23:00 – 01:00 (+1 day)"
+    assert schedule_time_range_in(over, 0, us) == "11:00 PM – 1:00 AM (+1 day)"
+    assert schedule_time_range_in(multi, 0, h24) == "10:00 – 12:00 (+2 days)"
+    assert schedule_time_range_in(multi, 0, us) == "10:00 AM – 12:00 PM (+2 days)"
+
+    // Agenda DST: 24h elapsed on a 25h fall-back day stays on the same local calendar date;
+    // overnight across spring forward uses each endpoint's local offset.
+    let est: i64 = -18000
+    let edt: i64 = -14400
+    let nov7 = days_from_civil(2027, 11, 7)
+    let fall_s = nov7 * DT_DAY_S + 1800 - edt
+    let fall_24h = sdt_timed(fall_s, fall_s + 24 * 3600, edt, est, "On-call")
+    assert schedule_time_range_in(fall_24h, edt, h24) == "00:30 – 23:30"
+    let mar13 = days_from_civil(2027, 3, 13)
+    let spr_s = mar13 * DT_DAY_S + 23 * 3600 + 1800 - est
+    let spr_over = sdt_timed(spr_s, spr_s + 3 * 3600, est, edt, "Maintenance")
+    assert schedule_time_range_in(spr_over, est, h24) == "23:30 – 03:30 (+1 day)"
+    assert schedule_time_range_in(spr_over, est, us) == "11:30 PM – 3:30 AM (+1 day)"
+
+    // Create Event draft summary, Root preview card, and review field.
+    if parse_calendar_root_query("cal Workshop 2027-05-05 23:00 for 2h", now_s, 0) is .Some(d) {
+        assert d.title == "Workshop" && d.duration_min == 120
+        assert CalendarDraft.summary(d, may1, h24, 0) == "Wed, May 5 · 23:00 – 01:00 (+1 day) (2h)"
+        assert CalendarDraft.summary(d, may1, us, 0) == "Wed, May 5 · 11:00 PM – 1:00 AM (+1 day) (2h)"
+        assert calendar_card_from_draft(d, may1, h24, 0).when == "Wed, May 5, 2027 · 23:00 – 01:00 (+1 day)"
+        assert calendar_card_from_draft(d, may1, us, 0).when == "Wed, May 5, 2027 · 11:00 PM – 1:00 AM (+1 day)"
+        assert calendar_time_label(d, 0) == "23:00–01:00 (+1 day)"
+    } else {
+        assert false
+    }
+
+    if parse_calendar_draft("Close 2027-05-05 23:00-00:00", now_s, 0) is .Some(dm) {
+        assert CalendarDraft.summary(dm, may1, h24, 0) == "Wed, May 5 · 23:00 – 00:00 (+1 day) (1h)"
+        assert calendar_card_from_draft(dm, may1, us, 0).when == "Wed, May 5, 2027 · 11:00 PM – 12:00 AM (+1 day)"
+    } else {
+        assert false
+    }
+
+    // Draft DST shift across Berlin spring-forward (23:30 + 24h + 60m -> +2 days) and fall-back (00:30 + 24h - 60m -> same day).
+    let mar15 = days_from_civil(2027, 3, 15)
+    let cet: i64 = 3600
+    provide { CalTestBerlinClock } {
+        let now_b = mar15 * DT_DAY_S + 10 * 3600
+        if parse_calendar_draft("Shift 2027-03-27 23:30 for 24h", now_b, cet) is .Some(ds) {
+            let sh_s = calendar_end_dst_shift_min(ds, now_b, cet)
+            assert sh_s == 60
+            assert calendar_time_label(ds, sh_s) == "23:30–00:30 (+2 days)"
+            assert CalendarDraft.summary(ds, mar15, h24, sh_s) == "Sat, Mar 27 · 23:30 – 00:30 (+2 days) (24h)"
+            assert calendar_card_from_draft(ds, mar15, h24, sh_s).when == "Sat, Mar 27, 2027 · 23:30 – 00:30 (+2 days)"
+        } else {
+            assert false
+        }
+
+        if parse_calendar_draft("Shift 2027-10-31 00:30 for 24h", now_b, cet) is .Some(df) {
+            let sh_f = calendar_end_dst_shift_min(df, now_b, cet)
+            assert sh_f == -60
+            assert calendar_time_label(df, sh_f) == "00:30–23:30"
+            assert CalendarDraft.summary(df, mar15, h24, sh_f) == "Sun, Oct 31 · 00:30 – 23:30 (24h)"
+        } else {
+            assert false
+        }
+    }
+}
+
+test "Copy Event Details includes absolute date with year and excludes private fields" {
+    let us = LocaleFormat {}
+    let h24 = LocaleFormat { hour24: true }
+    let dmy = LocaleFormat { date_order: DateOrder.Dmy, hour24: true }
+    let ymd = LocaleFormat { date_order: DateOrder.Ymd, hour24: true }
+
+    // Two weekly occurrences a week apart copy distinctly and omit location, notes, and URLs.
+    let may7 = days_from_civil(2027, 5, 7)
+    let may14 = days_from_civil(2027, 5, 14)
+    let w1 = sdt_timed(may7 * DT_DAY_S + 10 * 3600, may7 * DT_DAY_S + 11 * 3600, 0, 0, "Workshop")
+    let w2 = sdt_timed(may14 * DT_DAY_S + 10 * 3600, may14 * DT_DAY_S + 11 * 3600, 0, 0, "Workshop")
+    let c1 = schedule_event_details_in(w1, 0, h24)
+    let c2 = schedule_event_details_in(w2, 0, h24)
+    assert c1 == "Workshop · May 7, 2027 · 10:00 – 11:00"
+    assert c2 == "Workshop · May 14, 2027 · 10:00 – 11:00"
+    assert c1 != c2
+    assert schedule_event_details_in(w1, 0, us) == "Workshop · May 7, 2027 · 10:00 AM – 11:00 AM"
+    assert !c1.contains("Room 4B") && !c1.contains("Attendees") && !c1.contains("meet.google.com")
+
+    // Single-day and multi-day all-day (exclusive midnight end -> previous occupied date).
+    let single = sdt_all_day(may7, may7 + 1, 0, 0, "Workshop")
+    let may5 = days_from_civil(2027, 5, 5)
+    let may10 = days_from_civil(2027, 5, 10)
+    let span = sdt_all_day(may5, may10, 0, 0, "Workshop")
+    let may30 = days_from_civil(2027, 5, 30)
+    let jun3 = days_from_civil(2027, 6, 3)
+    let cross_mo = sdt_all_day(may30, jun3, 0, 0, "Workshop")
+    assert schedule_event_details_in(single, 0, us) == "Workshop · May 7, 2027 · All day"
+    assert schedule_event_details_in(span, 0, us) == "Workshop · May 5–9, 2027 · All day"
+    assert schedule_event_details_in(span, 0, dmy) == "Workshop · 5–9 May 2027 · All day"
+    assert schedule_event_details_in(span, 0, ymd) == "Workshop · 2027 May 5–9 · All day"
+    assert schedule_event_details_in(cross_mo, 0, us) == "Workshop · May 30 – Jun 2, 2027 · All day"
+    assert !schedule_event_details_in(span, 0, us).contains("Private agenda")
+
+    // Overnight timed event and cross-New-Year spans.
+    let over = sdt_timed(may5 * DT_DAY_S + 23 * 3600, (may5 + 1) * DT_DAY_S + 3600, 0, 0, "Workshop")
+    assert schedule_event_details_in(over, 0, h24) == "Workshop · May 5, 2027 · 23:00 – 01:00 (+1 day)"
+    let dec30 = days_from_civil(2026, 12, 30)
+    let jan3 = days_from_civil(2027, 1, 3)
+    let ny = sdt_all_day(dec30, jan3, 0, 0, "Winter Break")
+    assert schedule_event_details_in(ny, 0, us) == "Winter Break · Dec 30, 2026 – Jan 2, 2027 · All day"
+    let dec31 = days_from_civil(2026, 12, 31)
+    let nye = sdt_timed(dec31 * DT_DAY_S + 23 * 3600, (dec31 + 1) * DT_DAY_S + 3600, 0, 0, "Countdown")
+    assert schedule_event_details_in(nye, 0, h24) == "Countdown · Dec 31, 2026 · 23:00 – 01:00 (+1 day)"
+}
