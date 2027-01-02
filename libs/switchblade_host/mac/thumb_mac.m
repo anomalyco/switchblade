@@ -5,6 +5,7 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -311,6 +312,59 @@ static uint8_t *raster_favicon_straight_rgba(NSData *data, uint16_t pw, uint16_t
     return rgba;
 }
 
+static bool favicon_has_explicit_home(void) {
+    const char *sb_home = getenv("SWITCHBLADE_HOME");
+    return sb_home && sb_home[0] != '\0';
+}
+
+static NSString *favicon_cache_dir(bool require_explicit_home) {
+    const char *sb_home = getenv("SWITCHBLADE_HOME");
+    if (sb_home && sb_home[0] != '\0') {
+        NSString *base = [NSString stringWithUTF8String:sb_home];
+        return base.length > 0 ? [base stringByAppendingPathComponent:@"cache/favicons-v2"] : nil;
+    }
+    if (require_explicit_home) return nil;
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".cache/switchblade/favicons-v2"];
+}
+
+// Distinct negative-cache key for cache-only favicon misses so they never suppress
+// a subsequent network-enabled Quicklink favicon fetch for the same host.
+static uint64_t favicon_cache_only_fail_key(uint64_t key) {
+    uint64_t h = (key ^ UINT64_C(0x517CC1B727220A95)) * G2_FNV1A64_PRIME;
+    h &= ~(CONTACT_KEY | SB_TCACHE_HIDE_MASK);
+    return (h != 0uLL && h != key) ? h : ((key ^ 1uLL) ? (key ^ 1uLL) : 2uLL);
+}
+
+static uint8_t *favicon_read_cached_rgba(NSString *dir, NSString *host, uint16_t pw, uint16_t ph) {
+    if (!dir || !host) return NULL;
+    const char *dp = dir.fileSystemRepresentation;
+    const char *np = [host stringByAppendingString:@".img"].fileSystemRepresentation;
+    if (!dp || !np) return NULL;
+    int dfd = open(dp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return NULL;
+    int fd = openat(dfd, np, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    close(dfd);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 32 || st.st_size > 262144) {
+        close(fd);
+        return NULL;
+    }
+    size_t len = (size_t)st.st_size;
+    uint8_t *buf = malloc(len);
+    if (!buf) { close(fd); return NULL; }
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, buf + got, len - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { free(buf); close(fd); return NULL; }
+        got += (size_t)n;
+    }
+    close(fd);
+    NSData *cached = [NSData dataWithBytesNoCopy:buf length:len freeWhenDone:YES];
+    return raster_favicon_straight_rgba(cached, pw, ph);
+}
+
 static bool thumb_is_demo_process(void) {
     const char *env = getenv("SWITCHBLADE_DEMO");
     if (env && env[0] != '\0' && strcmp(env, "0") != 0) return true;
@@ -381,7 +435,13 @@ uint64_t switchblade_thumbs_resolve(
 ) {
     if (!tc || tc->host == 0 || !spec || spec_len == 0 || spec_len > 2048) return 0;
     bool peek = (kind & SWITCHBLADE_THUMB_PEEK) != 0u;
-    kind &= ~(uint64_t)SWITCHBLADE_THUMB_PEEK;
+    bool cache_only = (kind & SWITCHBLADE_THUMB_CACHE_ONLY) != 0u;
+    kind &= ~((uint64_t)SWITCHBLADE_THUMB_PEEK | (uint64_t)SWITCHBLADE_THUMB_CACHE_ONLY);
+    if (cache_only && kind != SWITCHBLADE_THUMB_FAVICON) return 0;
+    if (kind == SWITCHBLADE_THUMB_FAVICON && tc->no_network &&
+        (!cache_only || !favicon_has_explicit_home())) {
+        return 0;
+    }
     // sync_frame drains uploads before resolving any icons. Draining here
     // could recycle a slot already referenced by an earlier icon this frame.
     uint64_t token = 0;
@@ -433,16 +493,23 @@ uint64_t switchblade_thumbs_resolve(
         return held ? THUMB_PEEK_INFLIGHT_BLOB : 0;
     }
 
-    if (kind == SWITCHBLADE_THUMB_FAVICON && tc->no_network) {
-        return 0;
-    }
-
     uint64_t phash = (kind != SWITCHBLADE_THUMB_FAVICON) ? g2_fnv1a64_nonzero(spec, (size_t)spec_len) : 0uLL;
 
     if (tc->headless) {
         ThumbDims d = { 0 };
-        uint64_t fsig = thumb_file_sig(kind, spec, (size_t)spec_len);
-        uint8_t *rgba = decode_thumb_dims(kind, spec, (size_t)spec_len, pw, ph, rad_key, sc, &d);
+        uint64_t fsig = 0uLL;
+        uint8_t *rgba = NULL;
+        if (kind == SWITCHBLADE_THUMB_FAVICON) {
+            @autoreleasepool {
+                NSString *raw_host = [[NSString alloc] initWithBytes:spec length:(NSUInteger)spec_len encoding:NSUTF8StringEncoding];
+                NSString *host = favicon_sanitize_host(raw_host);
+                rgba = favicon_read_cached_rgba(favicon_cache_dir(true), host, pw, ph);
+                d = (ThumbDims){ .w = pw, .h = ph, .logical_w = pw, .logical_h = ph };
+            }
+        } else {
+            fsig = thumb_file_sig(kind, spec, (size_t)spec_len);
+            rgba = decode_thumb_dims(kind, spec, (size_t)spec_len, pw, ph, rad_key, sc, &d);
+        }
         if (!rgba) return 0;
         uint32_t slot = upload_into_cache(tc, key, phash, fsig, d, rgba);
         free(rgba);
@@ -459,11 +526,12 @@ uint64_t switchblade_thumbs_resolve(
     SbClipBlobRef *blob_ref = can_use_blob
         ? sb_clip_blob_retain((const char *)spec, (size_t)spec_len, &blob_bytes, &blob_len, &blob_seq)
         : NULL;
+    uint64_t fail_key = cache_only ? favicon_cache_only_fail_key(key) : key;
     pthread_mutex_lock(&tc->mu);
     bool over_blob_budget = (blob_len > 0u &&
                              (blob_len > THUMB_PENDING_BLOB_MAX_BYTES ||
                               tc->pending_blob_bytes > THUMB_PENDING_BLOB_MAX_BYTES - blob_len));
-    if (is_failed_for_blob_locked(tc, key, blob_seq)) {
+    if (is_failed_for_blob_locked(tc, fail_key, blob_seq)) {
         pthread_mutex_unlock(&tc->mu);
         sb_clip_blob_release(blob_ref);
         return 0;
@@ -495,29 +563,39 @@ uint64_t switchblade_thumbs_resolve(
 
     NSData *spec_copy = [NSData dataWithBytes:spec length:(NSUInteger)spec_len];
     if (kind == SWITCHBLADE_THUMB_FAVICON) {
+        bool require_explicit_home = tc->no_network;
         dispatch_async(tc->q, ^{
             @autoreleasepool {
-                NSURLSession *sess = tc->favicon_sess;
-                dispatch_group_t grp = tc->favicon_grp;
-                if (atomic_load(&tc->shutdown) || !sess || !grp) return;
+                if (atomic_load(&tc->shutdown)) return;
                 NSString *raw_host = [[NSString alloc] initWithData:spec_copy encoding:NSUTF8StringEncoding];
                 NSString *host = favicon_sanitize_host(raw_host);
-                if (!host) {
+                NSString *dir = host ? favicon_cache_dir(require_explicit_home) : nil;
+                if (cache_only) {
+                    uint8_t *rgba = favicon_read_cached_rgba(dir, host, pw, ph);
+                    if (rgba) {
+                        commit_ready_thumb(tc, key, 0, 0, pw, ph, rgba);
+                    } else {
+                        pthread_mutex_lock(&tc->mu);
+                        if (!atomic_load(&tc->shutdown) && is_inflight_locked(tc, key)) {
+                            clear_inflight_locked(tc, key);
+                            mark_failed_ex_locked(tc, fail_key, 0, THUMB_FAVICON_RETRY_NS, 0);
+                        }
+                        pthread_mutex_unlock(&tc->mu);
+                    }
+                    return;
+                }
+                NSURLSession *sess = tc->favicon_sess;
+                dispatch_group_t grp = tc->favicon_grp;
+                if (!sess || !grp) return;
+                if (!host || !dir) {
                     commit_ready_thumb(tc, key, 0, 0, 0, 0, NULL);
                     return;
                 }
-                const char *sb_home = getenv("SWITCHBLADE_HOME");
-                NSString *dir = (sb_home && sb_home[0])
-                    ? [[NSString stringWithUTF8String:sb_home] stringByAppendingPathComponent:@"cache/favicons-v2"]
-                    : [NSHomeDirectory() stringByAppendingPathComponent:@".cache/switchblade/favicons-v2"];
                 NSString *file = [dir stringByAppendingPathComponent:[host stringByAppendingString:@".img"]];
-                NSData *cached = [NSData dataWithContentsOfFile:file];
-                if (cached.length >= 32) {
-                    uint8_t *rgba = raster_favicon_straight_rgba(cached, pw, ph);
-                    if (rgba) {
-                        commit_ready_thumb(tc, key, 0, 0, pw, ph, rgba);
-                        return;
-                    }
+                uint8_t *cached_rgba = favicon_read_cached_rgba(dir, host, pw, ph);
+                if (cached_rgba) {
+                    commit_ready_thumb(tc, key, 0, 0, pw, ph, cached_rgba);
+                    return;
                 }
                 NSURL *ddgUrl = [NSURL URLWithString:[NSString stringWithFormat:@"https://icons.duckduckgo.com/ip3/%@.ico", host]];
                 NSURL *gUrl = [NSURL URLWithString:[NSString stringWithFormat:@"https://www.google.com/s2/favicons?domain=%@&sz=64", host]];
