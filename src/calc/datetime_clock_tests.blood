@@ -1,0 +1,355 @@
+/// Tests for bare `now`/`today`/`time`, clock and city-clock arithmetic, city shorthands and IATA
+/// aliases, single-place `time diff`, `now in unix`, relative weekday shifts, remaining-period day
+/// counts, and bare-month countdowns.
+namespace switchblade
+
+/// 2026-11-25 12:00:00 UTC (Wed Nov 25). At UTC-8 (-28800): Wed Nov 25, 04:00.
+priv const DTC_NOW: i64 = 1795608000
+priv const DTC_PST: i64 = -28800
+
+priv fn dtc_in(q: str, now_s: i64, tz_s: i64, fmt: LocaleFormat) -> DateTimeAnswer {
+    eval_datetime_in(q, now_s, tz_s, .None, fmt) ?? {
+        assert false
+        DateTimeAnswer { title: "", subtitle: "", copy_text: "", category: "" }
+    }
+}
+
+priv fn dtc(q: str) -> DateTimeAnswer {
+    dtc_in(q, DTC_NOW, DTC_PST, LocaleFormat {})
+}
+
+priv fn dtc_rejects(q: str) -> bool {
+    eval_datetime(q, DTC_NOW, DTC_PST) is .None
+}
+
+test "bare today, now, and time return compact standalone answers matching tomorrow" {
+    let td = dtc("today")
+    assert td.title == "Wed Nov 25, 2026"
+    assert td.subtitle == "2026-11-25  ·  Today"
+    assert td.copy_text == "Wed Nov 25, 2026"
+    assert td.category == "Date"
+    assert td.card is .None
+    assert dtc("TODAY?").title == "Wed Nov 25, 2026"
+
+    let tm = dtc("time")
+    assert tm.title == "4:00 AM"
+    assert tm.subtitle == "Wed Nov 25, 2026  ·  Local (UTC-8)"
+    assert tm.copy_text == "4:00 AM"
+    assert tm.category == "Time"
+    assert tm.card is .None
+    assert dtc_in("time", DTC_NOW, DTC_PST, LocaleFormat { hour24: true }).title == "04:00"
+
+    let nw = dtc("now")
+    assert nw.title == "Wed Nov 25, 2026 4:00 AM"
+    assert nw.subtitle == "2026-11-25 04:00  ·  Local (UTC-8)"
+    assert nw.copy_text == "2026-11-25 04:00"
+    assert nw.category == "Date"
+    assert nw.card is .None
+    assert dtc_in("now", DTC_NOW, 0, LocaleFormat { hour24: true, date_order: DateOrder.Dmy }).title == "Wed 25 Nov 2026 12:00"
+
+    // Prefixes for apps/commands like Timers and Time Machine stay unintercepted.
+    assert dtc_rejects("timer")
+    assert dtc_rejects("timers")
+    assert dtc_rejects("time machine")
+    assert dtc_rejects("timezone")
+    assert dtc_rejects("nowhere")
+    assert dtc_rejects("todays")
+}
+
+test "wall-clock arithmetic honors input AM/PM, explicit 24h, LocaleFormat, and day wrap" {
+    let f12 = LocaleFormat {}
+    let f24 = LocaleFormat { hour24: true }
+
+    let a12 = dtc_in("9:30 + 1h 45m", DTC_NOW, 0, f12)
+    assert a12.title == "11:15 AM"
+    assert a12.copy_text == "11:15 AM"
+    assert a12.subtitle == "9:30 AM + 1h 45m"
+    assert a12.category == "Time"
+    if a12.card is .Some(c) {
+        assert c.left == "9:30 AM" && c.left_caption == "+1h 45m"
+        assert c.right == "11:15 AM" && c.right_caption == "Same day" && c.right_badge == ""
+        assert c.day_bar is .Some(DateTimeDayBar { at_min: 675, from_min: .Some(570) })
+    } else { assert false }
+
+    let a24 = dtc_in("9:30 + 1h 45m", DTC_NOW, 0, f24)
+    assert a24.title == "11:15" && a24.copy_text == "11:15"
+    assert dtc_in("9:30 - 45m", DTC_NOW, 0, f12).title == "8:45 AM"
+    assert dtc_in("9:30 - 45m", DTC_NOW, 0, f24).title == "08:45"
+    assert dtc_in("9:30+1h45m", DTC_NOW, 0, f24).title == "11:15"
+    assert dtc_in("9:30 + 1h 45m?", DTC_NOW, 0, f24).title == "11:15"
+
+    // Explicit AM/PM forces 12-hour output even in a 24-hour locale.
+    let am = dtc_in("9:30am + 1h 45m", DTC_NOW, 0, f24)
+    assert am.title == "11:15 AM" && am.copy_text == "11:15 AM"
+    let pm_wrap = dtc_in("11:30 pm + 2 hours", DTC_NOW, 0, f24)
+    assert pm_wrap.title == "1:30 AM +1d" && pm_wrap.copy_text == "1:30 AM"
+    let am_back = dtc_in("12:15am - 30m", DTC_NOW, 0, f12)
+    assert am_back.title == "11:45 PM -1d" && am_back.copy_text == "11:45 PM"
+    assert dtc_in("5pm - 30 mins", DTC_NOW, 0, f12).title == "4:30 PM"
+
+    // Explicit 24-hour input forces 24-hour output even in a 12-hour locale.
+    let wrap = dtc_in("23:30 + 1h", DTC_NOW, 0, f12)
+    assert wrap.title == "00:30 +1d"
+    assert wrap.copy_text == "00:30"
+    assert wrap.subtitle == "23:30 + 1h  ·  next day"
+    if wrap.card is .Some(c) {
+        assert c.left == "23:30" && c.right == "00:30" && c.right_badge == "+1d"
+    } else { assert false }
+
+    let back = dtc_in("00:15 - 30m", DTC_NOW, 0, f12)
+    assert back.title == "23:45 -1d" && back.copy_text == "23:45"
+    assert back.subtitle == "00:15 - 30m  ·  previous day"
+    assert dtc_in("09:30 - 45m", DTC_NOW, 0, f12).title == "08:45"
+    assert dtc_in("14:00 + 2d 3h", DTC_NOW, 0, f12).title == "17:00 +2d"
+    assert dtc_in("14:00 + 0m", DTC_NOW, 0, f12).title == "14:00"
+
+    // Rejections and UTF-8 safety.
+    for bad in [
+        "9:30 +", "9:30 + 5", "9:30 + 1h 2h", "9:30 + 5 parsecs", "9:30 + 10s",
+        "25:00 + 1h", "9:30 + 999999h", "10 + 1h", "9:30 + 1h 東京", "9:30 + 🕐",
+    ] {
+        assert dtc_rejects(bad)
+    }
+}
+
+test "time in duration, compound now shifts, and city-clock arithmetic honor DST and day shifts" {
+    let t4 = dtc("time in 4 hours")
+    assert t4.title == "Wed Nov 25, 2026 8:00 AM"
+    assert t4.copy_text == "2026-11-25 08:00"
+    assert t4.subtitle == "now + 4h  ·  2026-11-25 08:00"
+    if t4.card is .Some(c) {
+        assert c.left == "4:00 AM" && c.left_caption == "Now · +4h"
+        assert c.right == "8:00 AM" && c.right_badge == ""
+    } else { assert false }
+
+    assert dtc("time in 30 minutes").copy_text == "2026-11-25 04:30"
+    assert dtc("time in 2h 15m").copy_text == "2026-11-25 06:15"
+    assert dtc("what time in 2h15m?").copy_text == "2026-11-25 06:15"
+    assert dtc("now + 1h 45m").copy_text == "2026-11-25 05:45"
+    assert dtc("now - 5h 30m").copy_text == "2026-11-24 22:30"
+
+    // Local day-wrap badge on `time in <dur>`.
+    let t22 = dtc("time in 22 hours")
+    assert t22.copy_text == "2026-11-26 02:00"
+    if t22.card is .Some(c) { assert c.right_badge == "+1d" } else { assert false }
+
+    // Local DST target epoch resolution and application (spring-forward: -8h -> -7h).
+    // 2026-03-08 09:00:00 UTC = 01:00 PST; +2h = 11:00 UTC = 04:00 PDT.
+    let pre_dst: i64 = 1772960400
+    assert dt_target_epoch_s("time in 2 hours", pre_dst, -28800) == Option<i64>.Some(pre_dst + 7200)
+    assert dt_target_epoch_s("now + 1h 30m", pre_dst, -28800) == Option<i64>.Some(pre_dst + 5400)
+    let dst_ans = eval_datetime_in("time in 2 hours", pre_dst, -28800, .Some(-25200), LocaleFormat {}) ?? {
+        assert false; return ()
+    }
+    assert dst_ans.copy_text == "2026-03-08 04:00"
+
+    // `time in <dur> in <place>` and `time in <place> +/- <dur>`.
+    // At DTC_NOW (12:00 UTC): SF is 04:00 PST (UTC-8), Brisbane is 22:00 AEST (UTC+10, no DST).
+    let sf = dtc("time in 4 hours in San Francisco")
+    assert sf.title == "8:00 AM  ·  Wed Nov 25"
+    assert sf.subtitle == "San Francisco (UTC-8)  ·  +4h from now"
+    assert sf.category == "World Clock"
+    if sf.card is .Some(c) {
+        assert c.left == "4:00 AM" && c.right == "8:00 AM" && c.right_badge == "+4h"
+        assert c.day_bar is .Some
+    } else { assert false }
+
+    let bne_plus = dtc("time in brisbane + 4 hours")
+    assert bne_plus.title == "2:00 AM  ·  Thu Nov 26 +1d"
+    assert bne_plus.subtitle == "Brisbane (UTC+10)  ·  +4h from now"
+    assert bne_plus.copy_text == "2:00 AM, Thu Nov 26, 2026"
+    if bne_plus.card is .Some(c) {
+        assert c.left == "10:00 PM" && c.right == "2:00 AM" && c.right_badge == "+1d · +4h"
+    } else { assert false }
+
+    let bne_minus = dtc("time in brisbane - 2 hours")
+    assert bne_minus.title == "8:00 PM  ·  Wed Nov 25"
+    assert bne_minus.subtitle == "Brisbane (UTC+10)  ·  -2h from now"
+
+    // Target-city DST spring-forward: SF jumps 01:00 PST + 2h -> 04:00 PDT.
+    let sf_dst = dtc_in("time in 2 hours in San Francisco", pre_dst, 0, LocaleFormat {})
+    assert sf_dst.title == "4:00 AM  ·  Sun Mar 8"
+    assert sf_dst.subtitle == "San Francisco (UTC-7)  ·  +2h from now"
+
+    // Hyphenated city name with `- <dur>`.
+    let pap = dtc("time in port-au-prince - 1h 30m")
+    assert pap.subtitle.contains("-1h 30m from now")
+
+    assert dtc_rejects("time in 4 hours in narnia")
+    assert dtc_rejects("time in narnia + 4 hours")
+    assert dtc_rejects("time in brisbane + 4 parsecs")
+}
+
+test "city shorthands and IATA airport codes resolve without shadowing TZ abbreviations" {
+    // 5pm London (UTC+0 in Nov) -> 9am San Francisco (UTC-8 in Nov).
+    let ldn_sf = dtc("5pm ldn in sf")
+    assert ldn_sf.title == "9:00 AM San Francisco"
+    assert ldn_sf.card is .Some
+
+    // 5pm JFK (UTC-5 in Nov) -> 10pm LHR (UTC+0 in Nov).
+    assert dtc("5pm jfk to lhr").title == "10:00 PM London"
+    assert dtc("time in JFK").subtitle == "New York (UTC-5)  ·  3h ahead"
+    assert dtc("time in lax").subtitle == "Los Angeles (UTC-8)  ·  same as local"
+    assert dtc("time in sfo").subtitle == "San Francisco (UTC-8)  ·  same as local"
+    assert dtc("time in ewr").subtitle == "Newark (UTC-5)  ·  3h ahead"
+    assert dtc("time in yvr").subtitle == "Vancouver (UTC-7)  ·  1h ahead"
+    assert dtc("time in yyz").subtitle == "Toronto (UTC-5)  ·  3h ahead"
+    assert dtc("time in sg").subtitle == "Singapore (UTC+8)  ·  16h ahead"
+    assert dtc("time in sin").subtitle == "Singapore (UTC+8)  ·  16h ahead"
+    assert dtc("time in hkg").subtitle == "Hong Kong (UTC+8)  ·  16h ahead"
+    assert dtc("time in tyo").subtitle == "Tokyo (UTC+9)  ·  17h ahead"
+    assert dtc("time in nrt").subtitle == "Tokyo (UTC+9)  ·  17h ahead"
+    assert dtc("time in hnd").subtitle == "Tokyo (UTC+9)  ·  17h ahead"
+    assert dtc("time in cdg").subtitle == "Paris (UTC+1)  ·  9h ahead"
+    assert dtc("time in bcn").subtitle == "Barcelona (UTC+1)  ·  9h ahead"
+    assert dtc("time in mad").subtitle == "Madrid (UTC+1)  ·  9h ahead"
+    assert dtc("time in dxb").subtitle == "Dubai (UTC+4)  ·  12h ahead"
+    assert dtc("time in syd").subtitle == "Sydney (UTC+11)  ·  19h ahead"
+    assert dtc("time in akl").subtitle == "Auckland (UTC+13)  ·  21h ahead"
+    assert dtc("time in gru").subtitle == "São Paulo (UTC-3)  ·  5h ahead"
+    assert dtc("time in eze").subtitle == "Buenos Aires (UTC-3)  ·  5h ahead"
+    assert dtc("time in jnb").subtitle == "Johannesburg (UTC+2)  ·  10h ahead"
+    assert dtc("time in tlv").subtitle == "Israel (UTC+2)  ·  10h ahead"
+    assert dtc("time in cai").subtitle == "Egypt (UTC+2)  ·  10h ahead"
+
+    // Every remaining added alias resolves to a zone.
+    for code in [
+        "lga", "ord", "sea", "bos", "mia", "atl", "dfw", "den", "iad", "tor", "mex",
+        "lgw", "ams", "ber", "par", "fra", "muc", "zrh", "fco", "rom", "mxp", "mil",
+        "dub", "lis", "cph", "arn", "osl", "hel", "vie", "bru", "waw", "prg", "ath",
+        "doh", "icn", "sel", "tpe", "bkk", "kul", "del", "bom", "blr", "mel",
+    ] {
+        assert dt_zone(code) is .Some
+    }
+
+    // IST stays India Standard Time (UTC+5:30), never shadowed by Istanbul.
+    assert dtc("time in ist").subtitle == "IST (UTC+5:30)  ·  13h 30m ahead"
+    // `van` stays rejected bare (Van, Turkey is qualified-only; Vancouver uses `yvr`).
+    assert dtc_rejects("time in van")
+    // `aus` stays rejected bare (ambiguous between Austin, TX and Australia).
+    assert dtc_rejects("time in aus")
+    // Bare IATA codes never trigger outside timezone queries.
+    assert dtc_rejects("jfk")
+    assert dtc_rejects("ldn")
+    assert dtc_rejects("sin")
+}
+
+test "single-place time diff, two-place time diff card, and now-to-unix phrasings" {
+    // At DTC_NOW (12:00 UTC), Local is UTC-8 (4:00 AM), Paris is UTC+1 (1:00 PM) -> +9h.
+    for q in ["time diff Paris", "time difference Paris", "diff Paris", "diff paris?"] {
+        let a = dtc(q)
+        assert a.title == "Paris is 9h ahead"
+        assert a.copy_text == "+9h"
+        assert a.subtitle == "+9h  ·  Local 4:00 AM (UTC-8)  ·  Paris 1:00 PM (UTC+1)"
+        assert a.category == "Time Zone"
+        if a.card is .Some(c) {
+            assert c.left == "4:00 AM" && c.left_caption == "Local · UTC-8"
+            assert c.right == "+9h" && c.right_badge == "9h ahead"
+            assert c.right_caption == "Paris · 1:00 PM · UTC+1"
+        } else { assert false }
+    }
+
+    // Same as local and behind local.
+    let same = dtc("time diff sf")
+    assert same.title == "Same as local" && same.copy_text == "0h"
+    if same.card is .Some(c) { assert c.right == "Same time" && c.right_badge == "" } else { assert false }
+
+    let behind = dtc("time diff hawaii")
+    assert behind.title == "Hawaii is 2h behind" && behind.copy_text == "-2h"
+
+    // Two-place concise phrasings.
+    let lt = dtc("time diff london and tokyo")
+    assert lt.title == "London is 9h behind Tokyo"
+    if lt.card is .Some(c) { assert c.right == "-9h" && c.right_badge == "9h behind" } else { assert false }
+    assert dtc("time diff nyc to sf").title == "New York is 3h ahead of San Francisco"
+
+    assert dtc_rejects("diff")
+    assert dtc_rejects("diff mars")
+    assert dtc_rejects("diff between paris")
+    assert dtc_rejects("time diff mars")
+
+    // `now in/to/as unix/epoch/timestamp` matches `unix`.
+    let base = dtc("unix")
+    for q in [
+        "now in unix", "now to unix", "now as unix",
+        "now in epoch", "now to epoch", "now as epoch",
+        "now in timestamp", "now to timestamp", "now as timestamp",
+    ] {
+        let a = dtc(q)
+        assert a.title == base.title && a.copy_text == "$DTC_NOW"
+        assert a.category == "Timestamp" && a.card is .Some
+    }
+}
+
+test "weekday shifts, days left in month/year, and bare-month countdowns" {
+    // DTC_NOW at UTC-8 is Wed Nov 25, 2026 (ISO week: Mon Nov 23 .. Sun Nov 29).
+    let m3 = dtc("monday in 3 weeks")
+    assert m3.title == "Mon Dec 14, 2026"
+    assert m3.copy_text == "2026-12-14"
+    assert m3.subtitle == "Monday in 3 weeks  ·  2026-12-14"
+    if m3.card is .Some(c) {
+        assert c.left == "Mon, Nov 23" && c.left_caption == "This Monday · +3 weeks"
+        assert c.right == "Mon, Dec 14"
+    } else { assert false }
+
+    // Cover every weekday initial in `dt_may_start` (Tue, Wed, Thu, Fri, Sat, Sun).
+    assert dtc("tuesday in 1 week").copy_text == "2026-12-01"
+    assert dtc("wednesday in 2 weeks").copy_text == "2026-12-09"
+    assert dtc("thursday in 1 week").copy_text == "2026-12-03"
+    assert dtc("friday in 3 weeks").copy_text == "2026-12-18"
+    assert dtc("saturday in 1 week").copy_text == "2026-12-05"
+    assert dtc("sunday in 1 week").copy_text == "2026-12-06"
+    assert dtc("monday in 10 days").copy_text == "2026-12-03"
+    assert dtc("monday 2 weeks ago").copy_text == "2026-11-09"
+    assert dtc("friday 3 days ago").copy_text == "2026-11-24"
+    assert dtc_rejects("monday")
+    assert dtc_rejects("monday in 3 months")
+
+    // Days left in month (Nov has 30 days -> 5 left on Nov 25).
+    for q in ["days left in this month", "days left in month", "days left this month", "days left in the month", "how many days left in this month?"] {
+        let a = dtc(q)
+        assert a.title == "5 days" && a.copy_text == "5"
+        assert a.subtitle == "remaining in November 2026  ·  ends 2026-11-30"
+        assert a.card is .Some
+    }
+    // Days left in year (Nov 25 -> Dec 31 = 36 days).
+    for q in ["days left in year", "days left in this year", "days left this year", "days left in the year"] {
+        let a = dtc(q)
+        assert a.title == "36 days" && a.copy_text == "36"
+        assert a.subtitle == "remaining in 2026  ·  ends 2026-12-31"
+        assert a.card is .Some
+    }
+    // Leap-year February and year-boundary edge cases.
+    let feb1_2024: i64 = days_from_civil(2024, 2, 1) * DT_DAY_S + 43200
+    let feb1_2026: i64 = days_from_civil(2026, 2, 1) * DT_DAY_S + 43200
+    let jan1_2024: i64 = days_from_civil(2024, 1, 1) * DT_DAY_S + 43200
+    let dec31_2026: i64 = days_from_civil(2026, 12, 31) * DT_DAY_S + 43200
+    assert dtc_in("days left in month", feb1_2024, 0, LocaleFormat {}).copy_text == "28"
+    assert dtc_in("days left in month", feb1_2026, 0, LocaleFormat {}).copy_text == "27"
+    assert dtc_in("days left in year", jan1_2024, 0, LocaleFormat {}).copy_text == "365"
+    assert dtc_in("days left in month", dec31_2026, 0, LocaleFormat {}).title == "0 days"
+    assert dtc_in("days left in year", dec31_2026, 0, LocaleFormat {}).title == "0 days"
+
+    // Bare-month countdowns (1st of next / most-recent occurrence).
+    let dec = dtc("days until december")
+    assert dec.title == "6 days" && dec.copy_text == "6"
+    assert dec.subtitle == "until Tue Dec 1, 2026  ·  2026-12-01"
+    assert dec.card is .Some
+
+    let mar = dtc("days since march")
+    assert mar.title == "269 days" && mar.copy_text == "269"
+    assert mar.subtitle == "since Sun Mar 1, 2026  ·  2026-03-01"
+    assert mar.card is .Some
+
+    // On Dec 1 -> Today; on Dec 2 -> next year's Dec 1; on Feb 1, 2026 `days since march` -> 2025-03-01.
+    let dec1_2026: i64 = days_from_civil(2026, 12, 1) * DT_DAY_S + 43200
+    let dec2_2026: i64 = days_from_civil(2026, 12, 2) * DT_DAY_S + 43200
+    assert dtc_in("days until december", dec1_2026, 0, LocaleFormat {}).title == "Today"
+    assert dtc_in("days until december", dec2_2026, 0, LocaleFormat {}).copy_text == "364"
+    assert dtc_in("days since march", feb1_2026, 0, LocaleFormat {}).subtitle == "since Sat Mar 1, 2025  ·  2025-03-01"
+
+    // Standalone bare months remain rejected.
+    assert dtc_rejects("december")
+    assert dtc_rejects("march")
+    assert dtc_rejects("may")
+}
