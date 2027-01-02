@@ -20,10 +20,13 @@ static bool eval_formats(const char *const *names, size_t count, bool history_al
         if (sb_win_clip_format_blocks_paste(names[i])) sig.has_paste_block_format = true;
         if (sb_win_clip_format_excludes_monitor(names[i])) sig.has_monitor_exclude_format = true;
     }
-    return sb_win_clip_should_block(sig, for_paste);
+    return sb_win_clip_block_reason(sig, for_paste) != NULL;
 }
 
 static void test_clip_win_core_format_classifiers(void) {
+    const char *chromium[] = { "Chromium internal source RFH token", "Chromium internal source URL" };
+    assert(!eval_formats(chromium, 2, true, false, false, false));
+
     // Null, empty, and ordinary formats.
     assert(!sb_win_clip_format_blocks_paste(NULL));
     assert(!sb_win_clip_format_blocks_paste(""));

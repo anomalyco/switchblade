@@ -42,6 +42,9 @@ static size_t g_slot_count = 0u;
 
 static DWORD g_fake_seq = 1u;
 static DWORD g_fake_seq_bump_on_get = 0u;
+static bool g_fake_lock_failure = false;
+static bool g_fake_debug = false;
+static char g_fake_trace[256];
 static int g_fake_open_fail_remaining = 0;
 static int g_fake_open_calls = 0;
 static HWND g_fake_last_open_owner = NULL;
@@ -153,6 +156,24 @@ static DWORD fake_GetClipboardSequenceNumber(void) { return g_fake_seq; }
 static HWND fake_GetClipboardOwner(void) { return g_fake_clip_owner; }
 static HWND fake_GetForegroundWindow(void) { return NULL; }
 static BOOL fake_IsWindow(HWND w) { return w == g_fake_panel_hwnd; }
+
+static void *fake_GlobalLock(HGLOBAL h) {
+    if (g_fake_lock_failure) {
+        SetLastError(ERROR_LOCK_FAILED);
+        return NULL;
+    }
+    return GlobalLock(h);
+}
+
+static DWORD fake_GetEnvironmentVariableA(const char *name, char *out, DWORD cap) {
+    if (!g_fake_debug || strcmp(name, "SWITCHBLADE_DEBUG") != 0 || cap < 2u) return 0u;
+    memcpy(out, "1", 2u);
+    return 1u;
+}
+
+static void fake_OutputDebugStringA(const char *line) {
+    snprintf(g_fake_trace, sizeof(g_fake_trace), "%s", line);
+}
 
 static VOID fake_Sleep(DWORD ms) {
     g_fake_slept_ms += ms;
@@ -290,6 +311,9 @@ uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_l
 #define EnumClipboardFormats       fake_EnumClipboardFormats
 #define GetClipboardFormatNameW    fake_GetClipboardFormatNameW
 #define GetClipboardData           fake_GetClipboardData
+#define GlobalLock                 fake_GlobalLock
+#define GetEnvironmentVariableA    fake_GetEnvironmentVariableA
+#define OutputDebugStringA         fake_OutputDebugStringA
 #define SetClipboardData           fake_SetClipboardData
 #define RegisterClipboardFormatW   fake_RegisterClipboardFormatW
 #define GetClipboardSequenceNumber fake_GetClipboardSequenceNumber
@@ -322,6 +346,9 @@ static void reset_all(void) {
     fake_clear_slots();
     g_fake_seq = 10u;
     g_fake_seq_bump_on_get = 0u;
+    g_fake_lock_failure = false;
+    g_fake_debug = false;
+    g_fake_trace[0] = 0;
     g_fake_open_fail_remaining = 0;
     g_fake_open_calls = 0;
     g_fake_last_open_owner = NULL;
@@ -764,6 +791,74 @@ static void test_busy_text_not_swallowed_by_image_poll(void) {
     CHECK(clip_seen_seq() == 11u);
 }
 
+static void test_advertised_text_retry(void) {
+    uint8_t buf[128] = { 0 };
+    const uint8_t dir[] = "C:/tmp/clip-images";
+    reset_all();
+    g_listener_hwnd = g_fake_listener_hwnd;
+    fake_SetClipboardData(CF_UNICODETEXT, NULL);
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(g_fake_post_msg_calls == 1 && clip_seen_seq() == 0u);
+    CHECK(g_fake_trace[0] == 0);
+    CHECK(switchblade_mac_clipboard_poll_image(42u, dir, sizeof(dir) - 1u, buf, sizeof(buf)) == 0u);
+    CHECK(g_fake_open_calls == 1);
+
+    // The handle appears, but is unreadable for one more poll. Neither failure changes the sequence.
+    fake_put_text(L"synthetic");
+    g_fake_lock_failure = true;
+    g_fake_debug = true;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(g_fake_post_msg_calls == 2 && clip_seen_seq() == 0u);
+    CHECK(strstr(g_fake_trace, "status=retry") != NULL);
+    g_fake_lock_failure = false;
+    memcpy(g_src_bundle, "old.exe", 8u);
+    memcpy(g_src_name, "old", 4u);
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 9u);
+    CHECK(clip_seen_seq() == 10u && strcmp((char *)buf, "synthetic") == 0);
+    CHECK(switchblade_mac_clipboard_source(42u, buf, sizeof(buf)) == 0u);
+    CHECK(strcmp(g_fake_trace, "switchblade: clip seq=10 seen=0 status=ok has_image=0 "
+                 "has_unicode=1 n=9 self_owned=0 fresh=1 error=0 blocked_reason=none\n") == 0);
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+
+    // Recheck policy on every attempt. A newly visible exclusion wins over delayed text.
+    g_fake_seq++;
+    fake_SetClipboardData(CF_UNICODETEXT, NULL);
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    fake_put_text(L"synthetic");
+    fake_put_bytes(fake_RegisterClipboardFormatW(L"Clipboard Viewer Ignore"), NULL, 0u);
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(clip_seen_seq() == 11u && strstr(g_fake_trace, "blocked_reason=monitor") != NULL);
+}
+
+static void test_advertised_text_exhaustion(void) {
+    const uint8_t dir[] = "C:/tmp/clip-images";
+    uint8_t buf[128] = { 0 };
+    for (int image = 0; image <= 1; image++) {
+        reset_all();
+        g_listener_host = 42u;
+        g_listener_hwnd = g_fake_listener_hwnd;
+        fake_SetClipboardData(CF_UNICODETEXT, NULL);
+        if (image) fake_put_bytes(fake_RegisterClipboardFormatW(L"PNG"), kTinyPng, sizeof(kTinyPng));
+        for (unsigned i = 0; i < CLIP_RETRY_MAX; i++) {
+            (void)clip_listener_wndproc(g_fake_listener_hwnd, WM_CLIPBOARDUPDATE, 0u, 0);
+            CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+            CHECK(switchblade_mac_clipboard_poll_image(42u, dir, sizeof(dir) - 1u, buf, sizeof(buf)) == 0u);
+            CHECK(clip_seen_seq() == 0u);
+        }
+        CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+        CHECK(g_fake_post_msg_calls == (int)CLIP_RETRY_MAX);
+        CHECK(clip_seen_seq() == (image ? 0u : 10u));
+        if (image) CHECK(switchblade_mac_clipboard_poll_image(42u, dir, sizeof(dir) - 1u, buf, sizeof(buf)) > 0u);
+        CHECK(clip_seen_seq() == 10u);
+    }
+
+    reset_all();
+    g_listener_hwnd = g_fake_listener_hwnd;
+    fake_put_text(L"");
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(g_fake_post_msg_calls == 0 && clip_seen_seq() == 10u);
+}
+
 static bool fake_text_equals(const wchar_t *expected) {
     HANDLE h = fake_GetClipboardData(CF_UNICODETEXT);
     if (!h) return false;
@@ -1178,6 +1273,8 @@ int main(void) {
     test_tall_png_copies_back_without_oversized_dib();
     test_listener_wake_retry_and_teardown();
     test_busy_text_not_swallowed_by_image_poll();
+    test_advertised_text_retry();
+    test_advertised_text_exhaustion();
     test_integrity_helper();
     test_paste_back_skips_closed_recorded_target();
     CHECK(g_fake_send_input_calls == 0);
