@@ -221,6 +221,31 @@ static uint32_t        g_quit_ae_count = 0u;
 static pthread_mutex_t g_sig_mu = PTHREAD_MUTEX_INITIALIZER;
 static MacShell       *g_sig_shell = NULL;
 
+// Cached com.apple.symbolichotkeys entries 60/61 (main thread only), refreshed
+// at most once per interval on window show/focus so keyDown never hits cfprefsd.
+#define UI_INPUT_SOURCE_HOTKEYS_REFRESH_NS (2ULL * (uint64_t)NSEC_PER_SEC)
+static UiInputSourceHotkeys g_input_source_hotkeys;
+static bool                 g_input_source_hotkeys_loaded = false;
+static uint64_t             g_input_source_hotkeys_at_ns = 0u;
+
+static void refresh_input_source_hotkeys(uint64_t now_ns) {
+    if (g_input_source_hotkeys_loaded &&
+        now_ns >= g_input_source_hotkeys_at_ns &&
+        (now_ns - g_input_source_hotkeys_at_ns) < UI_INPUT_SOURCE_HOTKEYS_REFRESH_NS) {
+        return;
+    }
+    g_input_source_hotkeys = ui_load_input_source_hotkeys();
+    g_input_source_hotkeys_loaded = true;
+    g_input_source_hotkeys_at_ns = now_ns;
+}
+
+static bool should_forward_key_to_appkit(unsigned short key_code, uint32_t mods,
+                                         bool shortcut_capture, uint64_t now_ns) {
+    if (!g_input_source_hotkeys_loaded) refresh_input_source_hotkeys(now_ns);
+    return ui_should_forward_key_to_appkit_with_hotkeys(
+        key_code, mods, shortcut_capture, &g_input_source_hotkeys);
+}
+
 static _Thread_local uint32_t tl_shell_borrows[UI_MAX_WINDOWS] = { 0 };
 
 static void finish_close_shell(MacShell *s);
@@ -2956,6 +2981,8 @@ static bool ui_drag_has_file_url(id<NSDraggingInfo> sender) {
     NSTextInputContext *ic = nil;
     NSWindow *win = nil;
     NSView *mv = nil;
+    bool refresh_hotkeys = false;
+    uint64_t now_ns = 0u;
     {
         BORROW_SHELL(s, self.shellHandle);
         if (s) {
@@ -2971,10 +2998,13 @@ static bool ui_drag_has_file_url(id<NSDraggingInfo> sender) {
             }
             win = s->window;
             mv = s->metal_view;
-            inbox_push(s, (HostEvent){ .kind = UI_EV_FOCUS, .t_ns = shell_now_ns(s) });
+            now_ns = shell_now_ns(s);
+            refresh_hotkeys = !s->headless && !s->no_key;
+            inbox_push(s, (HostEvent){ .kind = UI_EV_FOCUS, .t_ns = now_ns });
             post_wakeup_event();
         }
     }
+    if (refresh_hotkeys) refresh_input_source_hotkeys(now_ns);
     if (ic) [ic activate];
     if (win && mv) [win invalidateCursorRectsForView:mv];
 }
@@ -3590,15 +3620,18 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
             schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS, true);
         } else if (s->no_key) {
             [s->window orderFrontRegardless];
-        } else if (s->is_panel && !s->activating) {
-            if (!was_visible) s->shown_origin_valid = false;
-            focus_nonactivating_panel(s);
         } else {
-            if (!s->is_panel && !s->is_overlay) {
-                (void)atomic_fetch_add_explicit(&g_std_show_gen, 1uLL, memory_order_acq_rel);
+            if (!was_visible) refresh_input_source_hotkeys(shell_now_ns(s));
+            if (s->is_panel && !s->activating) {
+                if (!was_visible) s->shown_origin_valid = false;
+                focus_nonactivating_panel(s);
+            } else {
+                if (!s->is_panel && !s->is_overlay) {
+                    (void)atomic_fetch_add_explicit(&g_std_show_gen, 1uLL, memory_order_acq_rel);
+                }
+                if (s->native_titlebar) fit_native_titlebar_on_show(s, panel_screen_visible_frame(s->window));
+                focus_window(s);
             }
-            if (s->native_titlebar) fit_native_titlebar_on_show(s, panel_screen_visible_frame(s->window));
-            focus_window(s);
         }
         if (visible) {
             install_global_mouse_mon(s);
@@ -4467,7 +4500,7 @@ static uint64_t blood_ui_poll_impl(
                         [NSApp sendEvent:e];
                         tl_live_poll.in_appkit_send = false;
                     } else if (t == NSEventTypeKeyDown &&
-                        ui_should_forward_key_to_appkit(e.keyCode, translate_mods(e.modifierFlags), dst->shortcut_capture)) {
+                        should_forward_key_to_appkit(e.keyCode, translate_mods(e.modifierFlags), dst->shortcut_capture, ts)) {
                         end_shell_borrow(dst);
                         dst = NULL;
                         tl_live_poll.in_appkit_send = true;

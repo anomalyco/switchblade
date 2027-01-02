@@ -774,6 +774,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
                 st.overlay.reset_all_armed_ns = 0
                 UsageStore.reset_all(mut st.catalog.usage)
                 save_usage_store(st.home, st.catalog.usage)
+                app_clear_all_arg_history(mut st)
                 app_refresh_results(mut st, mut vs, host)
                 app_set_toast(mut st, "Reset all learned ranking", now_ns)
             } else {

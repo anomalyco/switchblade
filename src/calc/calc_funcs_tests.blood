@@ -59,8 +59,11 @@ test "round(value, places) rounds with bounded precision and preserves decimal c
         "round(, 2)",
         "round(1, 2",
         "round(1.5, 1.5)",
-        "round(1.5, -1)",
+        "round(1.5, -1.5)",
+        "round(1.5, -0.5)",
+        "round(1.5, -11)",
         "round(1.5, -999)",
+        "round(1.5, -1e308)",
         "round(1.5, 11)",
         "round(1.5, 999)",
         "round(1.5, 1e308)",
@@ -205,4 +208,105 @@ test "reverse percentage queries solve for the whole and reject invalid forms (#
     assert calc_matches("60 is what percent of 80", "75%", "60 is what percent of 80")
     assert calc_matches("percent change from 80 to 100", "+25%", "percent change from 80 to 100")
     assert calc_matches("increase 80 by 25%", "100", "increase 80 by 25%")
+}
+
+test "round(value, places) supports negative places in -10..=-1 (#2344)" {
+    let cases: [(str, str); 24] = [
+        ("round(467, -1)", "470"),
+        ("round(467,-1)", "470"),
+        ("round(125, -1)", "130"),
+        ("round(-125, -1)", "-130"),
+        ("round(124, -1)", "120"),
+        ("round(-124, -1)", "-120"),
+        ("round(5, -1)", "10"),
+        ("round(-5, -1)", "-10"),
+        ("round(4.99, -1)", "0"),
+        ("round(-4.99, -1)", "0"),
+        ("round(1.5, -1)", "0"),
+        ("round(0, -3)", "0"),
+        ("round(467, -2)", "500"),
+        ("round(450, -2)", "500"),
+        ("round(-450, -2)", "-500"),
+        ("round(1499, -3)", "1000"),
+        ("round(1500, -3)", "2000"),
+        ("round(-1500, -3)", "-2000"),
+        ("round(12345678901, -10)", "10000000000"),
+        ("round(15000000000, -10)", "20000000000"),
+        ("round(-15000000000, -10)", "-20000000000"),
+        ("round(1.5, -0)", "2"),
+        ("round(467, 1 - 2)", "470"),
+        ("round(1e308, -10)", "1e308"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+
+    // Negative zero normalizes to +0.0 and decimal-comma single-arg input stays intact.
+    for expr in ["round(-4, -1)", "round(-0.0, -5)", "round(-4999999999, -10)"] {
+        let nz = eval_calc(expr) ?? { assert false; return () }
+        assert nz.formatted == "0" && nz.raw_value.to_bits() == 0
+    }
+    assert calc_matches("round(12,5)", "13", "round(12,5)")
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    assert eval_calc_in("round(12,5)", de) is .Some(CalcAnswer { formatted: "13", .. })
+    assert eval_calc_in("round((1.467), -1)", de) is .Some(CalcAnswer { formatted: "1470", .. })
+    assert eval_calc_in("round((1.467,5), -1)", de) is .Some(CalcAnswer { formatted: "1470", .. })
+    assert eval_calc_in("round(1467,5, -1)", de) is .Some(CalcAnswer { formatted: "1470", .. })
+    assert eval_calc_in("round(1467, -1)", de) is .Some(CalcAnswer { formatted: "1470", .. })
+    assert eval_calc_in("round(125, -1)", de) is .Some(CalcAnswer { formatted: "130", .. })
+
+    // Near the binary64 ceiling, negative places never overflow to inf.
+    let fmax = std.f64.from_bits(0x7fef_ffff_ffff_ffff)
+    for k: i64 in -10..11 {
+        let r = calc_round_places(fmax, k.to_f64()) ?? { assert false; return () }
+        let rn = calc_round_places(-fmax, k.to_f64()) ?? { assert false; return () }
+        assert is_finite_f64(r) && r == fmax && rn == -fmax
+    }
+
+    // Overflowing/non-finite arguments and out-of-range/fractional negative places stay rejected.
+    for bad in [
+        "round(1e308 * 10, -1)",
+        "round(10^309, -2)",
+        "round(1 / 0, -1)",
+        "round(100, -11)",
+        "round(100, -100)",
+        "round(100, -1.1)",
+        "round(100, -2.5)",
+    ] {
+        assert calc_is_none(bad)
+    }
+
+    // Seeded property checks across k in -10..=10: symmetry, idempotence, exact ties, no -0/NaN/inf.
+    let seed: u64 = 0x2344_cafe_babe_0001
+    for i: u64 in 0..400 {
+        let h = std.rand.splitmix_mix(seed ^ i)
+        let mag = (h % 1_000_000_000_000).to_f64()
+        let x = match i % 4 {
+            0 => mag,
+            1 => mag / 1000.0,
+            2 => mag * 1e18,
+            _ => (h % 10000).to_f64() * 0.5,
+        }
+        for k: i64 in -10..11 {
+            let kf = k.to_f64()
+            let pos = calc_round_places(x, kf) ?? { assert false; return () }
+            let neg = calc_round_places(-x, kf) ?? { assert false; return () }
+            let again = calc_round_places(pos, kf) ?? { assert false; return () }
+            assert is_finite_f64(pos) && is_finite_f64(neg)
+            assert pos == -neg
+            assert again == pos
+            if pos == 0.0 { assert pos.to_bits() == 0 && neg.to_bits() == 0 }
+        }
+    }
+    // Exact half-way ties for every negative place k in -10..=-1.
+    for ku: u64 in 1..11 {
+        let factor = pow_u64(10.0, ku)
+        let kf = -(ku.to_f64())
+        for m: u64 in 0..25 {
+            let tie = (m.to_f64() + 0.5) * factor
+            let want = (m + 1).to_f64() * factor
+            assert calc_round_places(tie, kf) is .Some(v) && v == want
+            assert calc_round_places(-tie, kf) is .Some(v) && v == -want
+        }
+    }
 }

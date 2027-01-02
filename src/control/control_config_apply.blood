@@ -150,6 +150,7 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
                 app_ignored_page_set(mut st, d, "")
             }
         }
+        ConfigKey.ScreenshotsFolder => app_on_screenshots_folder_changed(mut st, host)
         ConfigKey.SearchClipboard => if !st.overrides.clip_in_search {
             st.rows.retain(|r: DisplayRow| -> bool { !(r.kind is DisplayRowKind.Clipboard) })
             app_clamp_root_selection(mut st)
@@ -330,6 +331,7 @@ priv fn ctl_config_mutate_one_live(mut st: LauncherState, host: HostHandle, idx:
                     }
                 }
             }
+            if id is ConfigKey.ScreenshotsFolder && st.is_live() && cfg_check_screenshots_folder(next_ov.screenshots_folder, st_user_home(st), st.platform) is .Err(e) { return ctl_err_json(e) }
             let next_tsv = OverrideStore.encode_tsv(next_ov)
             let after_snap = ConfigSnapshot { ov: next_ov.clone(), ..before }
             let next_json = config_value_json(id, after_snap)
@@ -576,6 +578,7 @@ priv fn ctl_config_mutate_overrides_offline(home: str, idx: u64, val: Option<std
             }
         }
     }
+    if id is ConfigKey.ScreenshotsFolder && cfg_check_screenshots_folder(ov.screenshots_folder, home, platform) is .Err(e) { return ctl_err_json(e) }
     let next_tsv = OverrideStore.encode_tsv(ov)
     let after = ConfigSnapshot { ov: ov.clone(), ..before }
     let next_json = config_value_json(id, after)

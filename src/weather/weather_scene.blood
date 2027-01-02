@@ -413,6 +413,7 @@ priv fn app_weather_select_place(mut st: LauncherState, host: HostHandle, place:
     }
     let now_s = now_epoch_s()
     if WeatherState.begin_request(mut st.weather, city, now_s) {
+        app_weather_cancel_location(mut st, host)
         st.weather.saved_lat = lat
         st.weather.saved_lon = lon
         st.weather.saved_label = ""

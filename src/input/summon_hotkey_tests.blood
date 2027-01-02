@@ -777,3 +777,19 @@ test "Wayland portal assigned custom hotkey trigger updates Settings row and con
         }
     }
 }
+
+test "GNOME Wayland detection and Linux hotkey fallback note (#2385)" {
+    assert summon_is_gnome_wayland(Platform.Linux, "wayland-0", "ubuntu:GNOME")
+    assert summon_is_gnome_wayland(Platform.Linux, "wayland-0", "GNOME")
+    assert summon_is_gnome_wayland(Platform.Linux, "wayland-0", "GNOME-Classic: gnome")
+    assert !summon_is_gnome_wayland(Platform.Linux, "wayland-0", "KDE")
+    assert !summon_is_gnome_wayland(Platform.Linux, "wayland-0", "Hyprland")
+    assert !summon_is_gnome_wayland(Platform.Linux, "wayland-0", "GNOME2")
+    assert !summon_is_gnome_wayland(Platform.Linux, "", "ubuntu:GNOME")
+    assert !summon_is_gnome_wayland(Platform.MacOS, "wayland-0", "GNOME")
+    assert !summon_is_gnome_wayland(Platform.Windows, "wayland-0", "GNOME")
+    assert summon_hotkey_linux_note(true, false, true).contains("Uses X11")
+    assert summon_hotkey_linux_note(false, true, false).contains("Hyprland")
+    assert summon_hotkey_linux_note(false, false, true) == "Not bound. On GNOME Wayland, start from a .desktop entry or bind switchblade --toggle."
+    assert summon_hotkey_linux_note(false, false, false).contains("without GlobalShortcuts")
+}

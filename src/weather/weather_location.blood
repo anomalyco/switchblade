@@ -1,0 +1,160 @@
+/// macOS Core Location helpers for automatic Weather: coordinate rounding, `LOC_V1` parsing,
+/// permission-gated one-shot initiation, cancellation, and stale-callback-safe completion.
+namespace switchblade
+
+priv const WX_MSG_LOC_DENIED: str = "Location access is off — allow Switchblade in System Settings or search a city"
+priv const WX_ERR_LOC_DENIED: str = "ERR\tLocation access is off — allow Switchblade in System Settings or search a city\n"
+priv const WX_ERR_LOC_TIMEOUT: str = "ERR\tLocation lookup timed out — search a city or press ⌘R to refresh\n"
+priv const WX_ERR_LOC_UNAVAILABLE: str = "ERR\tCurrent location is unavailable — search a city above\n"
+
+/// Parsed `LOC_V1` record returned by `Location.read`.
+pub enum WxLocReply {
+    Ok { seq: u64, lat: f64, lon: f64, label: str, tz_name: str },
+    Denied { seq: u64 },
+    Timeout { seq: u64 },
+    Unavailable { seq: u64 },
+}
+
+/// True on platforms where automatic Weather uses Core Location instead of IP geolocation.
+@budget(max_heap_allocs: 0)
+priv fn wx_uses_core_location(platform: Platform) -> bool {
+    platform.is_macos()
+}
+
+/// Round a finite coordinate to 2 decimal places (roughly 1.1 km) and normalize `-0.0` to `0.0`.
+@budget(max_heap_allocs: 0)
+priv fn wx_round_coord2(v: f64) -> f64 {
+    if !wx_is_finite(v) { return 0.0 }
+    let r = std.f64.round(v * 100.0) / 100.0
+    if r == 0.0 { 0.0 } else { r }
+}
+
+/// Validate `(lat, lon)` and round both to 2 decimal places, rejecting non-finite, out-of-range,
+/// and `(0, 0)` sentinel fixes.
+@budget(max_heap_allocs: 0)
+priv fn wx_round_location2(lat: f64, lon: f64) -> Option<(f64, f64)> {
+    if !wx_is_finite(lat) || !wx_is_finite(lon) { return .None }
+    if lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0 { return .None }
+    let rlat = wx_round_coord2(lat)
+    let rlon = wx_round_coord2(lon)
+    if !wx_valid_location(rlat, rlon) { return .None }
+    .Some((rlat, rlon))
+}
+
+/// Parse one `LOC_V1` TSV line from `location_mac.m`, re-applying 2-decimal rounding as defense in depth.
+priv fn wx_parse_location_reply(raw: str) -> Option<WxLocReply> {
+    let line = std.text.trim(raw)
+    if !line.starts_with("LOC_V1\t") { return .None }
+    let cols: Vec<str> = std.text.split(line, "\t")
+    if cols.len() < 3 || cols[0] != "LOC_V1" { return .None }
+    let seq = (try std.num.parse_u64(std.text.trim(cols[1]))).ok() ?? return .None
+    if seq == 0 { return .None }
+    let status = std.text.trim(cols[2])
+    if status == "DENIED" { return .Some(WxLocReply.Denied { seq }) }
+    if status == "TIMEOUT" { return .Some(WxLocReply.Timeout { seq }) }
+    if status == "UNAVAILABLE" { return .Some(WxLocReply.Unavailable { seq }) }
+    if status != "OK" || cols.len() < 5 { return .None }
+    let raw_lat = (try std.num.parse_f64(std.text.trim(cols[3]))).ok() ?? return .Some(WxLocReply.Unavailable { seq })
+    let raw_lon = (try std.num.parse_f64(std.text.trim(cols[4]))).ok() ?? return .Some(WxLocReply.Unavailable { seq })
+    let (lat, lon) = wx_round_location2(raw_lat, raw_lon) ?? return .Some(WxLocReply.Unavailable { seq })
+    let raw_lbl = if cols.len() >= 6 { std.text.trim(cols[5]) } else { "" }
+    let clean_lbl = wx_tsv_field(raw_lbl, WX_AUTO_LABEL_MAX_BYTES)
+    let label = if clean_lbl.len() > 0 { clean_lbl } else { "Current Location" }
+    let raw_tz = if cols.len() >= 7 { std.text.trim(cols[6]) } else { "" }
+    let tz_name = wx_tsv_field(raw_tz, 64)
+    .Some(WxLocReply.Ok { seq, lat, lon, label, tz_name })
+}
+
+/// Clear cached automatic-location coordinates from both `WeatherState` and `WeatherNetState`.
+priv fn app_weather_clear_auto_all(mut st: LauncherState) {
+    st.weather.auto_resolved = false
+    weather_clear_auto(mut st.weather)
+    weather_net_clear_auto(mut st.live.http.wx)
+}
+
+/// Cancel any in-flight Core Location fix and invalidate `loc_seq` so late callbacks are dropped.
+priv fn app_weather_cancel_location(mut st: LauncherState, host: HostHandle) needs { Location } {
+    if st.live.http.wx.loc_seq == 0 { return () }
+    st.live.http.wx.loc_seq = 0
+    if st.live.http.wx.phase is WxPhase.Locating {
+        st.live.http.wx.active = false
+        st.live.http.wx.phase = WxPhase.Idle
+        st.live.http.wx.seq = st.live.http.wx.seq + 1
+    }
+    Location.cancel(host)
+}
+
+/// Start a user-initiated foreground Core Location request for automatic Weather on macOS.
+/// Returns `.None` once queued (waiting for `MENU_LOCATION_READY`), or `.Some(err_tsv)` on immediate
+/// denial or unavailability — never falling back to IP geolocation.
+priv fn app_weather_start_location(mut st: LauncherState, host: HostHandle, flags: u64) -> Option<str> needs { Http, Location } {
+    wx_net_cancel_active(mut st.live.http, host)
+    st.live.http.wx.active = false
+    st.live.http.wx.phase = WxPhase.Idle
+    st.live.http.wx.loc_seq = 0
+    st.live.http.wx.seq = st.live.http.wx.seq + 1
+    let auth = Location.auth_status(host)
+    match auth {
+        LocationAuth.Denied => {
+            app_weather_clear_auto_all(mut st)
+            .Some(WX_ERR_LOC_DENIED)
+        }
+        LocationAuth.Unavailable => .Some(WX_ERR_LOC_UNAVAILABLE)
+        LocationAuth.NotDetermined | LocationAuth.Authorized => {
+            let loc_seq = Location.request(host, true)
+            if loc_seq == 0 { return .Some(WX_ERR_LOC_UNAVAILABLE) }
+            weather_net_begin_location(mut st.live.http.wx, flags, loc_seq)
+            .None
+        }
+    }
+}
+
+/// Apply a `LOC_V1` reply if and only if it matches the currently pending automatic-location `loc_seq`.
+priv fn app_weather_apply_location_reply(mut st: LauncherState, host: HostHandle, raw: str, now_s: i64, now_ns: u64) needs { Http, Store } {
+    let reply = wx_parse_location_reply(raw) ?? return ()
+    let reply_seq = match reply {
+        WxLocReply.Ok { seq, .. } => seq
+        WxLocReply.Denied { seq } => seq
+        WxLocReply.Timeout { seq } => seq
+        WxLocReply.Unavailable { seq } => seq
+    }
+    if !st.weather.pending || st.weather.query_city.len() > 0 { return () }
+    if !st.live.http.wx.active || !(st.live.http.wx.phase is WxPhase.Locating) { return () }
+    if st.live.http.wx.loc_seq == 0 || reply_seq != st.live.http.wx.loc_seq { return () }
+
+    st.live.http.wx.loc_seq = 0
+    match reply {
+        WxLocReply.Ok { lat, lon, label, tz_name, .. } => {
+            let loc = WxLocation { lat, lon, label, tz_name, tz_offset_s: .None }
+            if weather_net_on_location_fix(mut st.live.http, host, loc, now_s) is .Some(err_rec) {
+                app_weather_apply_record(mut st, err_rec, now_s, now_ns)
+            }
+        }
+        WxLocReply.Denied { .. } => {
+            st.live.http.wx.active = false
+            st.live.http.wx.phase = WxPhase.Idle
+            app_weather_clear_auto_all(mut st)
+            app_weather_apply_record(mut st, WX_ERR_LOC_DENIED, now_s, now_ns)
+        }
+        WxLocReply.Timeout { .. } => {
+            st.live.http.wx.active = false
+            st.live.http.wx.phase = WxPhase.Idle
+            app_weather_apply_record(mut st, WX_ERR_LOC_TIMEOUT, now_s, now_ns)
+        }
+        WxLocReply.Unavailable { .. } => {
+            st.live.http.wx.active = false
+            st.live.http.wx.phase = WxPhase.Idle
+            app_weather_apply_record(mut st, WX_ERR_LOC_UNAVAILABLE, now_s, now_ns)
+        }
+    }
+}
+
+/// Handle `HostMenuEvent.LocationReady` posted by `location_mac.m`.
+/// The full `u64` sequence number inside `LOC_V1` is authoritative over the 31-bit `ev_seq`.
+priv fn app_weather_on_location_ready(mut st: LauncherState, host: HostHandle, ev_seq: i32, now_ns: u64) needs { Http, Location, Store, std.sys.Clock } {
+    let _ = ev_seq
+    if !st.is_live() || !wx_uses_core_location(st.platform) { return () }
+    let raw = Location.read(host)
+    if raw.len() == 0 { return () }
+    app_weather_apply_location_reply(mut st, host, raw, now_epoch_s(), now_ns)
+}

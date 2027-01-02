@@ -196,9 +196,32 @@ priv fn app_weather_apply_record(mut st: LauncherState, raw: str, now_s: i64, no
     st.dirty = true
 }
 
-priv fn app_start_weather(mut st: LauncherState, host: HostHandle, city: str, now_s: i64, background: bool) needs { Http } {
+priv fn app_start_weather(mut st: LauncherState, host: HostHandle, city: str, now_s: i64, background: bool) needs { Http, Location } {
+    let use_cl = wx_uses_core_location(st.platform) && city.len() == 0 && st.live.http.wx.env_location.len() == 0
+    if background && use_cl {
+        // Background refresh in automatic mode on macOS never prompts and only reuses cached
+        // coordinates while Core Location access is still authorized.
+        let auth = Location.auth_status(host)
+        if !(auth is LocationAuth.Authorized) {
+            if auth is LocationAuth.Denied {
+                app_weather_clear_auto_all(mut st)
+            } else {
+                st.weather.attempt_s = now_s
+            }
+            return ()
+        }
+    }
     if !WeatherState.begin_request(mut st.weather, city, now_s) { return () }
-    let flags = st.weather.request_flags(background)
+    app_weather_cancel_location(mut st, host)
+    let base_flags = st.weather.request_flags(background)
+    let flags = if wx_uses_core_location(st.platform) { base_flags | WX_NO_IP_GEO } else { base_flags }
+    if !background && use_cl {
+        if app_weather_start_location(mut st, host, flags) is .Some(err_rec) {
+            let _ = WeatherState.complete(mut st.weather, err_rec)
+        }
+        st.dirty = true
+        return ()
+    }
     let tz_s = st.rt.tz_offset_s
     let saved_lat = st.weather.saved_lat
     let saved_lon = st.weather.saved_lon
@@ -230,7 +253,7 @@ priv fn app_start_weather(mut st: LauncherState, host: HostHandle, city: str, no
     if !background || st.mode is ViewMode.Weather { st.dirty = true }
 }
 
-priv fn app_request_weather(mut st: LauncherState, host: HostHandle, city: str) needs { Http, std.sys.Clock } {
+priv fn app_request_weather(mut st: LauncherState, host: HostHandle, city: str) needs { Http, Location, std.sys.Clock } {
     if !st.is_live() {
         st.weather = WeatherState.demo_in(st.weather.units)
         let trimmed = std.text.trim(city)
@@ -242,6 +265,10 @@ priv fn app_request_weather(mut st: LauncherState, host: HostHandle, city: str) 
         st.dirty = true
     } else {
         app_start_weather(mut st, host, city, now_epoch_s(), false)
+        if !st.weather.pending && st.mode is ViewMode.Weather && st.weather.status is WeatherStatus.Ready && st.weather.error_msg.len() > 0 {
+            let msg = st.weather.error_msg.clone()
+            app_set_toast(mut st, msg, std.sys.Clock.now())
+        }
     }
 }
 

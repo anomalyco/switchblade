@@ -85,9 +85,7 @@ void desktop_reassert_key(SwitchbladeDesktop *d, bool restore_status_level) {
 static id desktop_observe_sibling_key(SwitchbladeDesktop *d, NSNotificationCenter *nc) {
     return [nc addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
                        usingBlock:^(NSNotification *note) {
-        if ([NSThread isMainThread] && desktop_current() == d) {
-            (void)desktop_note_sibling_key(d, (__bridge void *)note.object);
-        }
+        if ([NSThread isMainThread] && desktop_current() == d) (void)desktop_note_sibling_key(d, (__bridge void *)note.object);
     }];
 }
 
@@ -433,6 +431,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     switchblade_snippets_shutdown();
     if (!d->headless) switchblade_summon_keys_shutdown();
     switchblade_contacts_shutdown();
+    switchblade_location_shutdown();
     switchblade_confetti_shutdown(d->host);
     switchblade_http_shutdown(d->host);
     if (d->thumbs) {

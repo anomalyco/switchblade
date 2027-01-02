@@ -94,6 +94,7 @@ settings to follow you, but read the diff before you commit, and know which rows
 | `W` | Onboarding completed | Machine-specific (a fresh Mac should see the tour) |
 | `CO` | Contacts view opened once (no contact data is stored) | Machine-specific |
 | `SG` | Search Screenshots grid view (`1` for grid, omitted for list) | Yes between Macs (macOS only) |
+| `SF` | Custom folder scanned directly for Search Screenshots without Spotlight (`~/` or absolute, not `/`; omitted when using Spotlight) | Partly — `~/` paths are portable between Macs; absolute paths differ per machine (macOS only) |
 | `P` | Pinned items (`app:`, `cmd:`, `file:`, …) | Partly — paths differ per machine |
 | `A` | Aliases (1..16 lowercase bytes) | Partly — `app:` and `file:` keys hold paths |
 | `X` | Hidden apps and excluded file/folder paths (folders exclude descendants recursively) | Partly |
@@ -139,6 +140,7 @@ directory — and all of it is off-limits:
 | `clipboard.tsv` | Full clipboard history: copied text, rich text, OCR text, link-preview metadata, tokens, links, code. Password-manager app identifiers are skipped by default, but plenty of secrets are copied outside one. When **Encrypt Clipboard History** (`clipboard.encrypt`) is on, stored as an AES-256-GCM `SBCE1` envelope using a 32-byte key in the local OS secret store |
 | `clip-images/` | Screenshots and images captured from the clipboard (also stored as AES-256-GCM `SBCE1` envelopes when `clipboard.encrypt` is on) |
 | `usage.tsv` | Launch frecency **and the search queries you typed** (query affinity) |
+| `arg-history.tsv` | Per-command argument history for extension and script commands (local-only, `0600`; excludes `sensitive = true` packs and password script arguments) |
 | `weather-cache.tsv` | Cached forecast payload and coordinates |
 | `calc-history.tsv` | Calculator history: what you computed |
 | `rates-cache.tsv` | Cached currency and crypto rates |
