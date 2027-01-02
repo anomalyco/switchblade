@@ -278,6 +278,13 @@ priv fn dt_parse_date_expr_anchored(raw: str, today: i64, year_anchor: i64, bias
 
     let words = dt_split_words(s)
     let nw = words.len()
+    if nw == 1 {
+        if dt_month_from_name(words[0]) is .Some(m) {
+            let z = dt_resolve_md(m, 1, year_anchor, bias) ?? return .None
+            return .Some((z, false))
+        }
+        return .None
+    }
     if nw < 2 { return .None }
 
     if dt_parse_year4(words[nw - 1]) is .Some(hy) {
@@ -701,7 +708,9 @@ priv fn dt_eval_natural(raw_q: str, now_s: i64, local_offset_s: i64, fmt: Locale
     }
     if q.len() == 0 { return .None }
     let today: i64 = dt_floor_div(now_s + local_offset_s, DT_DAY_S)
+    if dt_eval_days_left(q, today, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_info_queries(q, today, fmt) is .Some(a) { return .Some(a) }
+    if dt_eval_weekday_shift(q, today, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_relative_shifts(q, today, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_between_and_until(q, today, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_operators(q, today, fmt) is .Some(a) { return .Some(a) }

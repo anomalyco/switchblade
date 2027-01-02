@@ -266,29 +266,94 @@ priv fn dt_parse_time_diff_zones(q: str) -> Option<(DtZone, DtZone)> {
     .None
 }
 
-/// Current signed time difference between two places at `now_s`, honoring each zone's DST rule.
-priv fn dt_eval_time_diff(q: str, now_s: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
-    let (a, b) = dt_parse_time_diff_zones(q) ?? return .None
-    let a_off = dt_offset_at(a, now_s)
-    let b_off = dt_offset_at(b, now_s)
-    let gap = a_off - b_off
-    let title = if gap > 0 {
-        "${a.name} is ${dt_duration_hm(gap)} ahead of ${b.name}"
-    } else if gap < 0 {
-        "${a.name} is ${dt_duration_hm(gap)} behind ${b.name}"
-    } else if a.name == b.name {
-        "Same time in ${a.name}"
-    } else {
-        "${a.name} and ${b.name} are on the same time"
+/// Parse single-place `"time diff <place>"`, `"time difference <place>"`, or `"diff <place>"` (vs Local).
+priv fn dt_parse_single_time_diff_zone(q: str) -> Option<DtZone> {
+    let clean = dt_strip_question(q)
+    let pfxs: [str; 3] = ["time difference ", "time diff ", "diff "]
+    for pfx in pfxs {
+        if dt_suffix(clean, pfx) is .Some(rest) {
+            let p = std.text.trim(rest)
+            if p.len() == 0 || p.starts_with("between ") || p.starts_with("from ") { return .None }
+            return dt_zone(p)
+        }
     }
-    let a_clock = dt_clock_in(dt_floor_mod(now_s + a_off, DT_DAY_S) / 60, fmt)
-    let b_clock = dt_clock_in(dt_floor_mod(now_s + b_off, DT_DAY_S) / 60, fmt)
-    let subtitle = "${a.name} $a_clock (${dt_utc_label(a_off)})  ·  ${b.name} $b_clock (${dt_utc_label(b_off)})"
+    .None
+}
+
+priv fn dt_time_diff_card(
+    left_clock: str,
+    left_name: str,
+    left_off: i64,
+    right_caption: str,
+    gap: i64,
+) -> DateTimeCard {
+    let right = if gap == 0 { "Same time" } else { dt_signed_hm(gap) }
+    let badge = if gap > 0 { "${dt_duration_hm(gap)} ahead" }
+        else if gap < 0 { "${dt_duration_hm(gap)} behind" }
+        else { "" }
+    DateTimeCard {
+        left: left_clock.clone(),
+        left_caption: "$left_name · ${dt_zone_offset_short(left_off)}",
+        right,
+        right_caption: right_caption.clone(),
+        right_badge: badge,
+    }
+}
+
+/// Current signed time difference between two places (or one place and Local) at `now_s`, honoring DST.
+priv fn dt_eval_time_diff(q: str, now_s: i64, local_offset_s: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
+    if dt_parse_time_diff_zones(q) is .Some((a, b)) {
+        let a_off = dt_offset_at(a, now_s)
+        let b_off = dt_offset_at(b, now_s)
+        let gap = a_off - b_off
+        let title = if gap > 0 {
+            "${a.name} is ${dt_duration_hm(gap)} ahead of ${b.name}"
+        } else if gap < 0 {
+            "${a.name} is ${dt_duration_hm(gap)} behind ${b.name}"
+        } else if a.name == b.name {
+            "Same time in ${a.name}"
+        } else {
+            "${a.name} and ${b.name} are on the same time"
+        }
+        let a_clock = dt_clock_in(dt_floor_mod(now_s + a_off, DT_DAY_S) / 60, fmt)
+        let b_clock = dt_clock_in(dt_floor_mod(now_s + b_off, DT_DAY_S) / 60, fmt)
+        let subtitle = "${a.name} $a_clock (${dt_utc_label(a_off)})  ·  ${b.name} $b_clock (${dt_utc_label(b_off)})"
+        let rcap = "vs ${b.name} · $b_clock · ${dt_zone_offset_short(b_off)}"
+        let card = dt_time_diff_card(a_clock, a.name, a_off, rcap, gap)
+        return .Some(DateTimeAnswer {
+            title: title.clone(),
+            subtitle,
+            copy_text: title,
+            category: "Time Zone",
+            card: .Some(card),
+        })
+    }
+    let z = dt_parse_single_time_diff_zone(q) ?? return .None
+    let z_off = dt_offset_at(z, now_s)
+    let gap = z_off - local_offset_s
+    let loc_clock = dt_clock_in(dt_floor_mod(now_s + local_offset_s, DT_DAY_S) / 60, fmt)
+    let z_clock = dt_clock_in(dt_floor_mod(now_s + z_off, DT_DAY_S) / 60, fmt)
+    let signed = if gap == 0 { "0h" } else { dt_signed_hm(gap) }
+    let title = if gap > 0 {
+        "${z.name} is ${dt_duration_hm(gap)} ahead"
+    } else if gap < 0 {
+        "${z.name} is ${dt_duration_hm(gap)} behind"
+    } else {
+        "Same as local"
+    }
+    let subtitle = if gap == 0 {
+        "${z.name} $z_clock (${dt_utc_label(z_off)})  ·  same as local"
+    } else {
+        "$signed  ·  Local $loc_clock (${dt_utc_label(local_offset_s)})  ·  ${z.name} $z_clock (${dt_utc_label(z_off)})"
+    }
+    let rcap = "${z.name} · $z_clock · ${dt_zone_offset_short(z_off)}"
+    let card = dt_time_diff_card(loc_clock, "Local", local_offset_s, rcap, gap)
     .Some(DateTimeAnswer {
-        title: title.clone(),
+        title,
         subtitle,
-        copy_text: title,
+        copy_text: signed,
         category: "Time Zone",
+        card: .Some(card),
     })
 }
 
