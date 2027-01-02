@@ -32,7 +32,8 @@ priv fn bang_match(links: Vec<Quicklink>, overrides: OverrideStore, query: str) 
         return .None
     }
     // A literal keyword such as "!gh" belongs to its owner before the shorthand "gh".
-    let i = literal ?? quicklink_find_folded_idx(links, q[1..sep]) ?? return .None
+    let target = if bang_literal_takes_query(links, literal) { literal } else { quicklink_find_folded_idx(links, q[1..sep]) }
+    let i = target ?? return .None
     if bang_web_host(links[i], overrides).len() == 0 { return .None }
     .Some(quicklink_match_query(links[i], arg, false))
 }
@@ -42,8 +43,17 @@ priv fn bang_literal_takes_query(links: Vec<Quicklink>, literal: Option<u64>) ->
     false
 }
 
-priv fn bang_missing_alias(links: Vec<Quicklink>, owner: str) -> bool {
-    owner.starts_with("ql:") && quicklink_find_idx(links, owner[3..owner.len()]) is .None
+priv fn bang_finalize_local_rows(mut rows: Vec<DisplayRow>, links: Vec<Quicklink>, overrides: OverrideStore, query: str, owner: str) {
+    // Only a visible alias target can take precedence over a web search.
+    if owner.len() > 0 && !rows.any(|r: DisplayRow| -> bool { r.uri_key == owner }) {
+        if bang_row(links, overrides, query) is .Some(row) {
+            rows = [row]
+            return ()
+        }
+    }
+    for i: u64 in 0..rows.len() {
+        if rows[i].kind is DisplayRowKind.Quicklink { rows[i].local_quicklink = true }
+    }
 }
 
 priv fn bang_selected(rows: Vec<DisplayRow>) -> bool {
