@@ -14,6 +14,7 @@
 #include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
 
+#include "bundled_favicons.h"
 #include "clip_blob_mem_mac.h"
 #include "thumb_cache.h"
 
@@ -369,6 +370,12 @@ done:
     return raster_favicon_straight_rgba(cached, pw, ph);
 }
 
+static uint8_t *favicon_raster_bundled(const SbBundledFavicon *b, uint16_t pw, uint16_t ph) {
+    @autoreleasepool {
+        return raster_favicon_straight_rgba([NSData dataWithBytes:b->data length:b->len], pw, ph);
+    }
+}
+
 static bool thumb_is_demo_process(void) {
     const char *env = getenv("SWITCHBLADE_DEMO");
     if (env && env[0] != '\0' && strcmp(env, "0") != 0) return true;
@@ -442,7 +449,13 @@ uint64_t switchblade_thumbs_resolve(
     bool cache_only = (kind & SWITCHBLADE_THUMB_CACHE_ONLY) != 0u;
     kind &= ~((uint64_t)SWITCHBLADE_THUMB_PEEK | (uint64_t)SWITCHBLADE_THUMB_CACHE_ONLY);
     if (cache_only && kind != SWITCHBLADE_THUMB_FAVICON) return 0;
-    if (kind == SWITCHBLADE_THUMB_FAVICON && tc->no_network) return 0;
+    const SbBundledFavicon *bundled = (kind == SWITCHBLADE_THUMB_FAVICON)
+        ? sb_bundled_favicon_lookup(spec, (size_t)spec_len) : NULL;
+    if (kind == SWITCHBLADE_THUMB_FAVICON && tc->no_network && !bundled) return 0;
+    if (bundled) {
+        spec = (const uint8_t *)bundled->host;
+        spec_len = strlen(bundled->host);
+    }
     // sync_frame drains uploads before resolving any icons. Draining here
     // could recycle a slot already referenced by an earlier icon this frame.
     uint64_t token = 0;
@@ -496,10 +509,17 @@ uint64_t switchblade_thumbs_resolve(
 
     uint64_t phash = (kind != SWITCHBLADE_THUMB_FAVICON) ? g2_fnv1a64_nonzero(spec, (size_t)spec_len) : 0uLL;
 
-    if (tc->headless) {
-        ThumbDims d = { 0 };
-        uint64_t fsig = thumb_file_sig(kind, spec, (size_t)spec_len);
-        uint8_t *rgba = decode_thumb_dims(kind, spec, (size_t)spec_len, pw, ph, rad_key, sc, &d);
+    // Upload bundled favicons synchronously when headless or when no slot must be evicted
+    // (avoiding recycling a slot already referenced by an earlier icon in the same frame).
+    bool sync_bundled = bundled && (tc->headless ||
+        sb_tcache_victim(&tc->slots[0].use, sizeof(ThumbSlot), THUMB_SLOT_CAP,
+                         sb_tcache_bytes(pw, ph), SB_TCACHE_BUDGET_BYTES) >= THUMB_SLOT_CAP);
+    if (tc->headless || sync_bundled) {
+        ThumbDims d = bundled ? (ThumbDims){ .w = pw, .h = ph, .logical_w = pw, .logical_h = ph }
+                              : (ThumbDims){ 0 };
+        uint64_t fsig = bundled ? 0uLL : thumb_file_sig(kind, spec, (size_t)spec_len);
+        uint8_t *rgba = bundled ? favicon_raster_bundled(bundled, pw, ph)
+            : decode_thumb_dims(kind, spec, (size_t)spec_len, pw, ph, rad_key, sc, &d);
         if (!rgba) return 0;
         uint32_t slot = upload_into_cache(tc, key, phash, fsig, d, rgba);
         free(rgba);
@@ -558,6 +578,12 @@ uint64_t switchblade_thumbs_resolve(
         dispatch_async(tc->q, ^{
             @autoreleasepool {
                 if (atomic_load(&tc->shutdown)) return;
+                if (bundled) {
+                    ThumbDims d = { .w = pw, .h = ph, .logical_w = pw, .logical_h = ph };
+                    commit_ready_dims_ex(tc, key, track_key, 0, 0, d,
+                                         favicon_raster_bundled(bundled, pw, ph), false, 0uLL);
+                    return;
+                }
                 NSString *raw_host = [[NSString alloc] initWithData:spec_copy encoding:NSUTF8StringEncoding];
                 NSString *host = favicon_sanitize_host(raw_host);
                 NSString *dir = host ? favicon_cache_dir() : nil;
