@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "desktop_internal.h"
+#include "running_app_pid_mac.h"
 #define SB_WIN_ACTIONS_MAC_IMPL
 #include "window_actions.h"
 #define SB_WIN_AX_SCAN_MAC_IMPL
@@ -107,17 +108,17 @@ static void wins_init_once(void) {
         if (g_mru_obs) return;
         NSNotificationCenter *nc = NSWorkspace.sharedWorkspace.notificationCenter;
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-        if (front && front.activationPolicy == NSApplicationActivationPolicyRegular
-            && front.processIdentifier != getpid()) {
-            wins_watch_front_app(front.processIdentifier);
+        if (front && front.activationPolicy == NSApplicationActivationPolicyRegular) {
+            pid_t fpid = sb_running_app_resolve_pid(front, getpid());
+            if (fpid > 0) wins_watch_front_app(fpid);
         }
         g_mru_deact_obs = [nc addObserverForName:NSWorkspaceDidDeactivateApplicationNotification
                                           object:nil queue:nil
                                       usingBlock:^(NSNotification *note) {
             NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
             if (!app || app.activationPolicy != NSApplicationActivationPolicyRegular) return;
-            pid_t pid = app.processIdentifier;
-            if (pid <= 0 || pid == getpid()) return;
+            pid_t pid = sb_running_app_resolve_pid(app, getpid());
+            if (pid <= 0) return;
             dispatch_async(g_wins_enum_q, ^{
                 uint32_t wid = sb_win_mac_focused_wid_for_pid(pid, 0.05f, _AXUIElementGetWindow,
                                                               wins_is_listed_ax_window);
@@ -128,9 +129,9 @@ static void wins_init_once(void) {
                                     object:nil queue:nil
                                 usingBlock:^(NSNotification *note) {
             NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
-            if (app && app.activationPolicy == NSApplicationActivationPolicyRegular
-                && app.processIdentifier != getpid()) {
-                wins_watch_front_app(app.processIdentifier);
+            if (app && app.activationPolicy == NSApplicationActivationPolicyRegular) {
+                pid_t pid = sb_running_app_resolve_pid(app, getpid());
+                if (pid > 0) wins_watch_front_app(pid);
             }
         }];
     });
@@ -174,20 +175,12 @@ static bool wins_enumerate_into_slot(uint64_t seq) {
     @autoreleasepool {
         pid_t self_pid = getpid();
         NSRunningApplication *front_app = NSWorkspace.sharedWorkspace.frontmostApplication;
-        pid_t front_pid = (front_app && front_app.processIdentifier != self_pid) ? front_app.processIdentifier : 0;
-        uint32_t front_wid = (front_pid > 0)
-            ? sb_win_mac_focused_wid_for_pid(front_pid, 0.025f, _AXUIElementGetWindow, wins_is_listed_ax_window)
-            : 0u;
-        if (front_pid > 0) wins_mru_observe_focused(front_wid, front_pid);
 
-        // Map regular running applications by PID for O(1) lookup.
+        // Map regular running applications by PID for O(1) lookup; collect pid <= 0 apps
+        // (e.g. script-wrapped CFBundleExecutable) so the common path skips fallback lookups.
         NSMutableDictionary<NSNumber *, NSRunningApplication *> *appsByPid = [NSMutableDictionary dictionary];
-        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-            if (app.terminated) continue;
-            if (app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
-            if (app.processIdentifier <= 0 || app.processIdentifier == self_pid) continue;
-            appsByPid[@(app.processIdentifier)] = app;
-        }
+        NSMutableArray<NSRunningApplication *> *pidlessApps = [NSMutableArray array];
+        sb_running_apps_seed(NSWorkspace.sharedWorkspace.runningApplications, self_pid, appsByPid, pidlessApps);
 
         // 1. On-screen front-to-back window order from WindowServer (< 1 ms, zero AX IPC).
         NSMutableDictionary<NSNumber *, SwitchbladeWinRec *> *byWid = [NSMutableDictionary dictionary];
@@ -198,6 +191,18 @@ static bool wins_enumerate_into_slot(uint64_t seq) {
         CFArrayRef cgWins = CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
             kCGNullWindowID);
+        if (pidlessApps.count > 0) {
+            sb_running_apps_resolve_pidless(appsByPid, pidlessApps, (__bridge NSArray *)cgWins, self_pid);
+        }
+        pid_t front_pid = sb_running_app_pid_in_map(appsByPid, front_app, self_pid);
+        if (front_pid == 0 && front_app && front_app.processIdentifier <= 0
+            && ![pidlessApps containsObject:front_app]) {
+            front_pid = sb_running_app_resolve_pid(front_app, self_pid);
+        }
+        uint32_t front_wid = (front_pid > 0)
+            ? sb_win_mac_focused_wid_for_pid(front_pid, 0.025f, _AXUIElementGetWindow, wins_is_listed_ax_window)
+            : 0u;
+        if (front_pid > 0) wins_mru_observe_focused(front_wid, front_pid);
         if (cgWins) {
             CFIndex cnt = CFArrayGetCount(cgWins);
             for (CFIndex i = 0; i < cnt && recs.count < WINS_MAX_ROWS; i++) {
@@ -525,9 +530,9 @@ static pid_t wins_resolve_prev_target_pid(SwitchbladeDesktop *d) {
     pid_t target = 0;
     if (!atomic_load(&d->visible)) {
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-        if (front && !front.terminated && front.processIdentifier != self_pid
+        if (front && !front.terminated
             && ![front.bundleIdentifier isEqualToString:@"com.apple.loginwindow"]) {
-            target = front.processIdentifier;
+            target = sb_running_app_resolve_pid(front, self_pid);
         }
     } else {
         pthread_mutex_lock(&d->ax_mu);
