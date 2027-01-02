@@ -103,7 +103,7 @@ test "Compact and footer icons retain the 21 pt jewel and overlay layer" {
     }
 }
 
-test "view_emit_favicon_tile frames ICON_FAVICON inside a 21x21 Tahoe superellipse glass container" {
+test "Quicklinks draw site artwork alone while link previews retain their glass container" {
     let st = test_launcher(ViewMode.Root, true)
     let ql = rit_row(DisplayRowKind.Quicklink, "globe", "ql:gh", "https://github.com/search?q=switchblade")
     let slot = ui.Rect { x: SPINE_X - 2.0, y: LIST_TOP + 5.0, w: 26.0, h: 26.0 }
@@ -111,9 +111,7 @@ test "view_emit_favicon_tile frames ICON_FAVICON inside a 21x21 Tahoe superellip
 
     let vs = LauncherViewState.new()
     view_emit_row_icon(mut vs, ql, st, slot, true, rit_full(), LAYER_BASE)
-    assert vs.buffers.quads.len() == 1 && vs.icons.len() == 1
-    assert vs.buffers.quads[0].kind == 2 && vs.buffers.quads[0].flags == LAYER_BASE
-    assert rit_rect(vs.buffers.quads[0].rect) == want_tile
+    assert vs.buffers.quads.len() == 0 && vs.icons.len() == 1
     assert rit_rect(vs.icons[0].rect) == want_tile
     assert vs.icons[0].kind == ICON_FAVICON
 
@@ -531,8 +529,12 @@ test "bang rows emit cache-only favicon tiles and leave ordinary rows unchanged"
     }
     let vs = LauncherViewState.new()
     view_emit_row_icon(mut vs, gh_bang, st, slot, true, rit_full(), LAYER_BASE)
-    assert vs.buffers.quads.len() == 1 && vs.icons.len() == 1
-    assert rit_rect(vs.buffers.quads[0].rect) == want_tile && rit_rect(vs.icons[0].rect) == want_tile
+    assert vs.buffers.quads.len() == 0 && vs.icons.len() == 1
+    assert rit_rect(vs.icons[0].rect) == want_tile
+    let pill = LauncherViewState.new()
+    view_emit_bang_icon(mut pill, "github.com", "", slot.with_w(18.0).with_h(18.0), false, rit_full(), LAYER_OV)
+    assert pill.buffers.quads.len() == 0 && pill.icons.len() == 1
+    assert pill.icons[0].kind == (ICON_FAVICON_CACHED | RUN_OV)
     assert vs.icons[0].kind == ICON_FAVICON_CACHED
     assert vs.icons[0].rgba[3] == 255
     assert vs.icons[0].weight == 'G'
