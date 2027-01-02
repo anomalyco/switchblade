@@ -222,12 +222,31 @@ priv fn view_emit_favicon_tile(
     view_emit_quicklink_favicon(mut vs, tile, clip, host, is_sel, layer)
 }
 
+/// These hosts resolve to white alpha masks on every native host. Custom
+/// favicon images retain their own colors. Keep in sync with bundled_favicons.h.
+priv fn favicon_is_mask(host: str) -> bool {
+    let key = if host.starts_with("www.") { host[4..host.len()] } else { host }
+    match key {
+        "google.com" | "github.com" | "youtube.com" | "maps.apple.com" | "en.wikipedia.org"
+        | "developer.mozilla.org" | "npmjs.com" | "docs.rs" | "stackoverflow.com" | "x.com" => true
+        _ => false
+    }
+}
+
+/// The artwork fills its longest side. Center it within the existing row slot.
+@budget(max_heap_allocs: 0)
+priv fn favicon_mark_rect(tile: ui.Rect) -> ui.Rect {
+    if tile.w > 19.0 && tile.w <= 24.0 { tile.inset((tile.w - 19.0) * 0.5) } else { tile }
+}
+
 /// Site icons already have their own silhouette. A circular rim behind a rounded
 /// square shows through as four disconnected arcs, especially on GitHub.
 priv fn view_emit_quicklink_favicon(mut vs: LauncherViewState, tile: ui.Rect, clip: ui.Rect, host: str, is_sel: bool, layer: u32) {
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
-    let tint = IconTint.Role { ink: Ink.Quiet, state: if is_sel { State.Selected } else { State.Rest } }
-    view_emit_icon(mut vs, tile, clip, host, ICON_FAVICON | ov, 0, tile.w * 0.24, tint)
+    let mask = favicon_is_mask(host)
+    let tint = IconTint.Role { ink: if mask { Ink.Title } else { Ink.Quiet }, state: if is_sel { State.Selected } else { State.Rest } }
+    let r = if mask { favicon_mark_rect(tile) } else { tile }
+    view_emit_icon(mut vs, r, clip, host, ICON_FAVICON | ov, if mask { FAVICON_MASK } else { 0 }, r.w * 0.24, tint)
 }
 
 /// Render a cache-only favicon tile (never triggers a network fetch). On a cold cache,
@@ -251,7 +270,7 @@ priv fn view_emit_cached_favicon_tile(
     }
     let len = vs.text.len().to_u32() - off
     let (r, g, b) = rgb
-    // Keep alpha opaque at full fade so resolved favicon images are never dimmed.
+    // The high bit of initial requests palette tinting for a bundled mask.
     encode_icon_run(mut vs.icons, tile, clip, off, len, ICON_FAVICON_CACHED | ov, initial, tile.w * 0.24, r, g, b, view_fade_a8(255, vs.fade))
 }
 
@@ -310,7 +329,7 @@ priv fn view_emit_scope_pill(mut vs: LauncherViewState, symbol: str, name: str, 
     view_control_pill(mut vs, pill, clip, RADIUS_HEADER, LAYER_OV_ROUND, w)
     let icon = ui.Rect { x: pill.x + 9.0, y: pill.y + 7.0, w: 14.0, h: 14.0 }
     if bang_host.len() > 0 {
-        view_emit_bang_icon(mut vs, bang_host, symbol, icon.inset(-2.0), false, clip, LAYER_OV)
+        view_emit_bang_icon(mut vs, bang_host, symbol, icon.offset(-1.5, 0.0), false, clip, LAYER_OV, w.ink())
     } else {
         view_emit_icon(mut vs, icon, clip, symbol, ICON_SF_SYMBOL | RUN_OV, 1, 12.0, IconTint.Role { ink: w.ink(), state: State.Rest })
     }

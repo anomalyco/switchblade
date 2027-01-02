@@ -1,5 +1,34 @@
 namespace switchblade
 
+test "built-in search marks share a centered 14 pt pill and 19 pt result with theme ink" {
+    for mode in [Theme.Light, Theme.Dark] {
+        let st = test_launcher(ViewMode.Root, true)
+        for ql in builtin_quicklinks() {
+            let host = quicklink_host(ql.url)
+            assert favicon_is_mask(host)
+            let vs = LauncherViewState.new()
+            vs.th = Palette { mode }
+            let _ = provide { TextMeasure.Fixed } { view_emit_scope_pill(mut vs, ql.symbol, "Search", host, vt_full()) }
+            assert vs.icons.len() == 1
+            let mark = vs.icons[0]
+            assert mark.kind == (ICON_FAVICON_CACHED | RUN_OV) && (mark.weight & FAVICON_MASK) != 0
+            assert rit_rect(mark.rect) == ui.Rect.new(21.5, 21.0, 14.0, 14.0)
+            let (r, g, b, _) = vs.th.glyph_rgba(Ink.AccentSoft, State.Rest)
+            assert mark.rgba[0] == r && mark.rgba[1] == g && mark.rgba[2] == b
+            let slot = root_row_icon_rect(LIST_TOP)
+            for selected in [false, true] {
+                let row = bang_staged_rows(ql, "example")
+                view_emit_row_icon(mut vs, row[0], st, slot, selected, vt_full(), LAYER_BASE)
+                let ic = vs.icons[vs.icons.len() - 1]
+                assert rit_rect(ic.rect) == slot.inset(5.5)
+                let (rr, gg, bb, _) = vs.th.glyph_rgba(Ink.Title, if selected { State.Selected } else { State.Rest })
+                assert ic.rgba[0] == rr && ic.rgba[1] == gg && ic.rgba[2] == bb
+            }
+        }
+    }
+    assert !favicon_is_mask("github.com.example.org") && !favicon_is_mask("gist.github.com")
+}
+
 test "bang scope uses Files pill geometry for typing, hit testing and IME" {
     provide { std.sys.Host, AppTest } {
         provide { TextMeasure.Fixed } {

@@ -1,0 +1,189 @@
+/// Tests for the shared offline ISO 4217 currency name table (#2423) and explicit currency-name
+/// conversions in the unit converter (#2425).
+namespace switchblade
+
+priv fn cn_test_table() -> RateTable {
+    let rs = RatesState {}
+    let wire = "FIAT\t2026-12-11\tEUR=0.8\tGBP=0.75\tSEK=10\tBRL=5\tCNY=7\tAED=3.67\tMAD=10\tPLN=4\tZAR=18\tTHB=35\tVND=25000\tILS=3.6\tMYR=4.5\tCZK=24\tDKK=6.8\tNOK=11\tISK=140\tFOK=6.8\tRON=4.6\tMDL=18\tBGN=1.8\tPEN=3.75\tVES=50\tCRC=500\tTOP=2.4\tCUP=24\tCUC=1\tTRY=35\tTWD=32\tCNH=7.1\tBAM=1.8\tSHP=0.75\tAMD=390\tALL=90\tLAK=22000\tBAR=0.5\tTON=0.3333333333\tCOP=4000\tZWG=25\tSLE=22\tSLL=22000\tKPW=900\tPYG=7800\tNIO=36.6\tSTN=22.5\tXDR=0.75\n"
+    let _ = rates_apply_wire_record(mut rs, wire, 1_000_000)
+    rs.table
+}
+
+test "currency name table is sorted, disjoint from core, and every entry ranks first for its code (#2423)" {
+    let extra: Vec<str> = []
+    for i: u64 in 0..CURRENCY_EXTRA_NAMES.len() {
+        let code = CURRENCY_EXTRA_NAMES[i].0
+        let name = CURRENCY_EXTRA_NAMES[i].1
+        assert rates_is_fiat_code(code)
+        assert rates_core_fiat_index(code) is .None
+        assert name.len() > 0
+        if i > 0 {
+            assert std.Ord.cmp(CURRENCY_EXTRA_NAMES[i - 1].0, code) is std.Ordering.Less
+        }
+        assert currency_display_name(code) == name
+        extra.push(code)
+    }
+    // Core 18 display names remain exact and unchanged.
+    for i: u64 in 0..RATES_FIAT_CODES.len() {
+        let code = RATES_FIAT_CODES[i]
+        let name = RATES_FIAT_NAMES[i]
+        assert currency_display_name(code) == name
+        let by_code = currency_matches(code, extra)
+        assert by_code.len() > 0 && currency_entry_code(by_code[0], extra) == code
+        let by_name = currency_matches(name, extra)
+        assert by_name.contains(i)
+    }
+    // Every extra entry ranks first for its exact code and matches by its full display name.
+    let core = RATES_FIAT_CODES.len()
+    for j: u64 in 0..extra.len() {
+        let code = extra[j].clone()
+        let name = currency_display_name(code)
+        let by_code = currency_matches(code, extra)
+        assert by_code.len() > 0 && currency_entry_code(by_code[0], extra) == code
+        let by_name = currency_matches(name, extra)
+        assert by_name.contains(core + j)
+    }
+}
+
+test "explicit currency conversions match complete names, aliases, diacritics, and plurals (#2425)" {
+    let t = cn_test_table()
+    let pairs: [(str, str); 36] = [
+        ("1 Polish zloty to USD", "1 PLN to USD"),
+        ("1 USD to Polish zloty", "1 USD to PLN"),
+        ("1 AED to USD", "1 UAE dirham to USD"),
+        ("1 United Arab Emirates dirham to USD", "1 AED to USD"),
+        ("1 Moroccan dirham to USD", "1 MAD to USD"),
+        ("1 rand to USD", "1 ZAR to USD"),
+        ("1 USD to South African rand", "1 USD to ZAR"),
+        ("100 Polish zlotys to EUR", "100 PLN to EUR"),
+        ("100 Polish zloties to EUR", "100 PLN to EUR"),
+        ("1 złoty to USD", "1 PLN to USD"),
+        ("1 USD to ZŁOTY", "1 USD to PLN"),
+        ("100 rands to USD", "100 ZAR to USD"),
+        ("50 Thai baht in USD", "50 THB in USD"),
+        ("50 baht to USD", "50 THB to USD"),
+        ("100000 đồng to USD", "100000 VND to USD"),
+        ("100000 Vietnamese dong to USD", "100000 VND to USD"),
+        ("10 Israeli shekels to USD", "10 ILS to USD"),
+        ("10 shekels to USD", "10 ILS to USD"),
+        ("20 ringgit to USD", "20 MYR to USD"),
+        ("100 Swedish kronor to USD", "100 SEK to USD"),
+        ("100 Danish kroner to USD", "100 DKK to USD"),
+        ("100 Norwegian kroner to USD", "100 NOK to USD"),
+        ("1000 Icelandic krónur to USD", "1000 ISK to USD"),
+        ("100 Romanian lei to USD", "100 RON to USD"),
+        ("100 Bulgarian leva to USD", "100 BGN to USD"),
+        ("10 Peruvian soles to USD", "10 PEN to USD"),
+        ("10 Brazilian reais to USD", "10 BRL to USD"),
+        ("100 Venezuelan bolivares to USD", "100 VES to USD"),
+        ("500 Costa Rican colones to USD", "500 CRC to USD"),
+        ("10 Tongan paʻanga to USD", "10 TOP to USD"),
+        ("10 paanga to USD", "10 TOP to USD"),
+        ("10 pound sterling to USD", "10 GBP to USD"),
+        ("10 pounds sterling to USD", "10 GBP to USD"),
+        ("10 st helena pounds to USD", "10 SHP to USD"),
+        ("10 US dollars to EUR", "10 USD to EUR"),
+        ("100 Polish zlotys to South African rand", "100 PLN to ZAR"),
+    ]
+    for (a, b) in pairs {
+        assert_same_fx(a, b, t, "USD")
+    }
+
+    // Additional aliases, separators, prefix symbols, shorthand, and longest-name match.
+    assert_same_fx("100 UAE dirhams -> Moroccan dirhams", "100 AED to MAD", t, "USD")
+    assert_same_fx("100 Polish zloty→USD", "100 PLN to USD", t, "USD")
+    assert_same_fx("100 Polish zloty = USD", "100 PLN to USD", t, "USD")
+    assert_same_fx("100 Polish zloty as EUR", "100 PLN to EUR", t, "USD")
+    assert_same_fx("100 Polish zloty into EUR", "100 PLN to EUR", t, "USD")
+    assert_same_fx("$10 to Polish zloty", "10 USD to PLN", t, "USD")
+    assert_same_fx("10 Polish zloty to $", "10 PLN to USD", t, "USD")
+    assert_same_fx("10k Polish zloty to USD", "10000 PLN to USD", t, "USD")
+    assert fx_title("24 Cuban peso to USD", t, "USD") == "$1.00"
+    assert_same_fx("1 USD to Cuban peso", "1 USD to CUP", t, "USD")
+    assert_same_fx("10 Cuban convertible peso to USD", "10 CUC to USD", t, "USD")
+    assert_same_fx("100 Turkish lira to USD", "100 TRY to USD", t, "USD")
+    assert_same_fx("100 Taiwan dollars to USD", "100 TWD to USD", t, "USD")
+    assert_same_fx("100 offshore yuan to USD", "100 CNH to USD", t, "USD")
+    assert_same_fx("100 renminbi to USD", "100 CNY to USD", t, "USD")
+    assert_same_fx("100 Bosnian marks to USD", "100 BAM to USD", t, "USD")
+    assert_same_fx("100 Armenian drams to USD", "100 AMD to USD", t, "USD")
+    assert_same_fx("100 Albanian lek to USD", "100 ALL to USD", t, "USD")
+    assert_same_fx("10000 Lao kip to USD", "10000 LAK to USD", t, "USD")
+    assert_same_fx("100 Sao Tome and Principe dobra to USD", "100 STN to USD", t, "USD")
+    assert_same_fx("100 Paraguayan guaranies to USD", "100 PYG to USD", t, "USD")
+    assert_same_fx("100 Nicaraguan cordobas to USD", "100 NIO to USD", t, "USD")
+    assert_same_fx("10 Special Drawing Rights to USD", "10 XDR to USD", t, "USD")
+    assert_same_fx("100 Zimbabwe gold to USD", "100 ZWG to USD", t, "USD")
+    assert_same_fx("100 Sierra Leonean leone to USD", "100 SLE to USD", t, "USD")
+    assert_same_fx("1000 South Korean won to USD", "1000 KRW to USD", t, "USD")
+    assert_same_fx("1000 North Korean won to USD", "1000 KPW to USD", t, "USD")
+    assert_same_fx("100 Czech koruny to USD", "100 CZK to USD", t, "USD")
+    assert_same_fx("100 Faroese krona to USD", "100 FOK to USD", t, "USD")
+    assert_same_fx("100 Moldovan lei to USD", "100 MDL to USD", t, "USD")
+}
+
+test "ambiguous bare currency names, partial names, bare queries, and unloaded rates stay unresolved (#2425)" {
+    let t = cn_test_table()
+    let ambig: [str; 33] = [
+        "dirham", "dirhams", "peso", "franc", "rupee", "dinar", "krone", "krona",
+        "kroner", "kronor", "shilling", "rial", "riyal", "pound", "lira", "real",
+        "reals", "sol", "soles", "leu", "lei", "manat", "som", "mark", "colon",
+        "won", "ruble", "guilder", "kwacha", "leone", "bolivar", "dram", "gold",
+    ]
+    for w in ambig {
+        assert fx_title("1 $w to USD", t, "USD") == "none"
+        assert fx_title("1 USD to $w", t, "USD") == "none"
+    }
+
+    // Bare `dirham` stays ambiguous even when only MAD (not AED) is loaded.
+    let mad_only = fx_test_table()
+    assert fx_title("1 dirham to USD", mad_only, "USD") == "none"
+    assert fx_title("1 USD to dirham", mad_only, "USD") == "none"
+    assert fx_title("10 Moroccan dirham to USD", mad_only, "USD") == "$1.00"
+    assert fx_title("10 UAE dirham to USD", mad_only, "USD") == "none"
+
+    // Partial names and bare (targetless) currency names do not convert.
+    for bad in [
+        "1 Polish to USD", "1 USD to Polish", "1 South African to USD",
+        "1 zlot to USD", "1 USD to zlot", "1 Polish zloty extra to USD",
+        "1 USD to Polish zloty extra", "1 Polish zloty", "100 rand",
+        "1 Polish zloty to", "1 Polish zloty to u", "100 real",
+        "100 pens to USD", "100 tops to USD", "100 cops to USD",
+    ] {
+        assert fx_title(bad, t, "USD") == "none"
+    }
+
+    // Unloaded extra currencies do not resolve offline, while built-in aliases remain intact.
+    let off = RateTable.offline()
+    assert fx_title("1 Polish zloty to USD", off, "USD") == "none"
+    assert fx_title("1 USD to Polish zloty", off, "USD") == "none"
+    assert fx_title("1 rand to USD", off, "USD") == "none"
+    assert_same_fx("1 dollar to EUR", "1 USD to EUR", off, "USD")
+    assert_same_fx("2 dollars to EUR", "2 USD to EUR", off, "USD")
+    assert_same_fx("1 euro to USD", "1 EUR to USD", off, "USD")
+    assert_same_fx("1 sterling to USD", "1 GBP to USD", off, "USD")
+    assert_same_fx("100 yen to USD", "100 JPY to USD", off, "USD")
+    assert_same_fx("100 rmb to USD", "100 CNY to USD", off, "USD")
+    assert_same_fx("10000 rupiah to USD", "10000 IDR to USD", off, "USD")
+    assert_same_fx("1000 forints to USD", "1000 HUF to USD", off, "USD")
+    assert_same_fx("100 reais to USD", "100 BRL to USD", off, "USD")
+    assert_same_fx("1000 naira to USD", "1000 NGN to USD", off, "USD")
+}
+
+test "unit and crypto controls stay preserved alongside currency names (#2425)" {
+    let t = cn_test_table()
+    assert fx_title("1 cup to ml", t, "USD") == "236.5882 mL"
+    assert fx_title("1 USD to CUP", t, "USD") == "24.00 CUP"
+    assert fx_title("12 pounds in oz", t, "USD") == "192 oz"
+    assert fx_title("1 us ton to kg", t, "USD") == "907.1847 kg"
+    assert fx_title("100 bar to kpa", t, "USD") == "10000 kPa"
+    assert fx_title("100 ton", t, "USD") == "none"
+    assert fx_title("100 ton to usd", t, "USD") == "$300.00"
+    assert fx_title("1 usd to i", t, "USD").contains("INR")
+
+    // Priced Solana (`SOL`) still wins over Peruvian Sol for bare `sol`.
+    let demo = RateTable.demo()
+    demo.extra_fiat.push(ExtraFiatRate { code: "PEN", usd_per: 0.25 })
+    assert fx_title("1 sol to usd", demo, "USD") == "$215.00"
+    assert fx_title("1 Peruvian sol to usd", demo, "USD") == "$0.25"
+}
