@@ -119,7 +119,13 @@ test "Quicklinks draw site artwork alone while link previews retain their glass 
     let hero = ui.Rect { x: 400.0, y: 100.0, w: 30.0, h: 30.0 }
     let vs2 = LauncherViewState.new()
     view_emit_favicon_tile(mut vs2, hero, rit_full(), "github.com", true, LAYER_BASE)
-    assert rit_rect(vs2.buffers.quads[0].rect) == hero && rit_rect(vs2.icons[0].rect) == hero
+    assert rit_rect(vs2.buffers.quads[0].rect) == hero && rit_rect(vs2.icons[0].rect) == hero.inset(hero.w * 0.18)
+    for size in [14.0f32, 16.0, 18.0, 21.0] {
+        let tile = hero.with_w(size).with_h(size)
+        let frame = LauncherViewState.new()
+        view_emit_favicon_tile(mut frame, tile, rit_full(), "WWW.NPMJS.COM", false, LAYER_BASE)
+        assert rit_rect(frame.icons[0].rect) == tile.inset(tile.w * 0.18)
+    }
 }
 
 test "app-badged extension sub-icon badge emits a centred, pixel-snapped 12 pt disc on the overlay pass above the base app icon" {
