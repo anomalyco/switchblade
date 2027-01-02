@@ -88,3 +88,27 @@ jobs:
         env:
           SWITCHBLADE_RUN_TESTS: "0"
         run: bash scripts/build.sh --release --unsigned
+
+      - name: Render headless floating Scratchpad previews (100% and 75%)
+        env:
+          SWITCHBLADE_HOME: ${{ runner.temp }}/sb-preview-home
+          SWITCHBLADE_HEADLESS: "1"
+          SWITCHBLADE_SP_PREVIEW_DIR: ${{ runner.temp }}/sp-preview-macos
+          BLOOD_NO_VERDICT_CACHE: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p "$SWITCHBLADE_HOME" "$SWITCHBLADE_SP_PREVIEW_DIR"
+          bash scripts/test.sh --show-output src/scratchpad/scratchpad_float_preview_tests.blood
+          test -s "$SWITCHBLADE_SP_PREVIEW_DIR/scratchpad-float-macos-100.png"
+          test -s "$SWITCHBLADE_SP_PREVIEW_DIR/scratchpad-float-macos-75.png"
+          test -s "$SWITCHBLADE_SP_PREVIEW_DIR/BOUNDS.txt"
+          ls -lh "$SWITCHBLADE_SP_PREVIEW_DIR"
+          cat "$SWITCHBLADE_SP_PREVIEW_DIR/BOUNDS.txt"
+
+      - name: Upload floating Scratchpad previews
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: scratchpad-float-preview-macos
+          path: ${{ runner.temp }}/sp-preview-macos
+          retention-days: 14
+          if-no-files-found: error
