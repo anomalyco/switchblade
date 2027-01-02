@@ -1,5 +1,33 @@
 namespace switchblade
 
+test "submitting a ctl bang form over Scratchpad preserves the edited note on disk" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, Shell.BangBrowserExpect } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-bang-note")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            st.catalog.quicklinks = [quicklink_make(0, QuicklinkInput {
+                keyword: "tr", name: "Translate", url: "https://example.org/{argument name=\"Language\"}?q={query}",
+            })]
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            let note = "first line\nunsaved edit"
+            app_set_query_plain(mut st, note)
+            let req = "{\"op\":\"run\",\"command\":\"!tr hello\"}"
+            assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, req, 100))
+            assert st.mode is ViewMode.Scratchpad && st.query == note && st.overlay.tpl_form.from_bang
+            assert st.overlay.tpl_form.target is TemplateTarget.Quicklink { query: "hello", .. }
+            st.overlay.tpl_form.inputs[0] = SnipEdField { text: "fr", cursor: 2, anchor: 2 }
+            app_template_form_submit(mut st, mut vs, host, 200)
+            assert !st.visible && !template_form_open(st)
+            assert st.live.scratchpad.text == note && st.catalog.usage.affs.len() == 0
+            assert std.sys.Fs.read_text(host_data_path(home, SCRATCHPAD_FILE))? == note
+        }
+    }
+}
+
 test "a Quicklink form keeps its own origin across hotkeys and staged bang pruning" {
     provide { std.sys.Host, AppTest } {
         let host = HostHandle { raw: 0 }
