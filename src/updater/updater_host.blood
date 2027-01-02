@@ -140,6 +140,12 @@ priv fn app_update_tick(mut st: LauncherState, mut vs: LauncherViewState, host: 
         st.dirty = true
     }
     if !st.rt.updater.enabled { return () }
+    // The native FIFO can outlive a dropped UpdateReady event. Drain once at timeout.
+    if st.live.scratchpad.install_locked && st.rt.updater.status.is_busy()
+        && st.rt.updater.busy_since_s > 0 && now_s >= st.rt.updater.busy_since_s + UPDATE_BUSY_TIMEOUT_S {
+        app_update_drain(mut st, mut vs, host, now_ns)
+        if !st.live.scratchpad.install_locked { return () }
+    }
     let was_busy = st.rt.updater.status.is_busy()
     let wd = update_check_busy_timeout(mut st.rt.updater, now_s)
     if was_busy && !st.rt.updater.status.is_busy() {
@@ -220,6 +226,10 @@ priv fn app_check_updates(mut st: LauncherState, mut vs: LauncherViewState, host
 }
 
 priv fn app_install_update(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if st.live.scratchpad.install_locked {
+        app_update_drain(mut st, mut vs, host, now_ns)
+        if !st.live.scratchpad.install_locked { return () }
+    }
     if !st.rt.updater.enabled {
         app_set_toast(mut st, st.rt.updater.off_message(), now_ns)
         return ()
