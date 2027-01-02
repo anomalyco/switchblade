@@ -237,8 +237,137 @@ priv fn app_row_symbol_override(row: DisplayRow, cat: CatalogIndex, platform: Pl
     if app.bundle_id == FINDER_ICLOUD_DRIVE_ID { "icloud" } else { "" }
 }
 
+/// Normalize and validate a bang row's fixed hostname to match `quicklink_host`'s cache key
+/// (lowercase, no leading `www.`). Rejects paths, IPs, private suffixes, and malformed hosts.
+priv fn bang_favicon_host(raw: str) -> str {
+    if raw.len() == 0 || raw.len() > 184 { return "" }
+    let low = std.text.lower(raw)
+    let host = if std.text.starts_with(low, "www.") && low.len() > 4 {
+        low[4..low.len()].clone()
+    } else {
+        low
+    }
+    if host.len() > 180 || !preview_host_is_public(host) { return "" }
+    host
+}
+
+/// True for a non-empty, non-globe SF Symbol name safe to pack after `'\t'` in `ICON_FAVICON_CACHED`.
+@budget(max_heap_allocs: 0)
+priv fn bang_symbol_is_usable(sym: str) -> bool {
+    if sym.len() == 0 || sym.len() > 64 || sym == QUICKLINK_DEFAULT_SYMBOL { return false }
+    for i in 0..sym.len() {
+        let b = sym.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+/// Pick a configured Quicklink symbol for a bang row's cold-cache fallback, or `""` to draw
+/// the site's initial instead of a generic globe.
+priv fn bang_fallback_symbol(row: DisplayRow, host: str, quicklinks: Vec<Quicklink>) -> str {
+    if row.quicklink_key.len() > 0 {
+        for ql in quicklinks {
+            if quicklink_key(ql) == row.quicklink_key {
+                if bang_symbol_is_usable(ql.symbol) { return ql.symbol.clone() }
+                break ()
+            }
+        }
+    }
+    if bang_symbol_is_usable(row.sf_symbol) && row.sf_symbol != "magnifyingglass" {
+        return row.sf_symbol.clone()
+    }
+    for ql in quicklinks {
+        if quicklink_host(ql.url) == host && bang_symbol_is_usable(ql.symbol) {
+            return ql.symbol.clone()
+        }
+    }
+    ""
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bang_is_common_sld(label: str) -> bool {
+    match label {
+        "co" | "com" | "org" | "net" | "gov" | "edu" | "ac" => true
+        _ => false
+    }
+}
+
+/// Uppercase ASCII initial for a validated lowercase hostname's registrable label
+/// (`en.wikipedia.org` -> `'W'`, `bbc.co.uk` -> `'B'`, `github.com` -> `'G'`).
+@budget(max_heap_allocs: 0)
+priv fn bang_host_initial(host: str) -> u8 {
+    let n = host.len()
+    if n == 0 { return '?' }
+    let d1: u64 = n
+    let d2: u64 = n
+    let d3: u64 = n
+    for i in 0..n {
+        if host.byte(i) == '.' {
+            d3 = d2
+            d2 = d1
+            d1 = i
+        }
+    }
+    let start: u64 = 0
+    let end: u64 = n
+    if d1 < n {
+        let sld_start = if d2 < n { d2 + 1 } else { 0 }
+        let tld_len = n - (d1 + 1)
+        if d2 < n && tld_len == 2 && bang_is_common_sld(host[sld_start..d1]) {
+            start = if d3 < n { d3 + 1 } else { 0 }
+            end = d2
+        } else {
+            start = sld_start
+            end = d1
+        }
+    }
+    if end - start > 4 && host[start..(start + 4)] == "xn--" {
+        start = start + 4
+    }
+    let b = host.byte(start)
+    if std.text.is_ascii_lower(b) { b - ('a' - 'A') } else { b }
+}
+
+/// Deterministic, theme-aware sRGB tint for a bang row's cold-cache fallback glyph.
+@budget(max_heap_allocs: 0)
+priv fn bang_fallback_rgb(th: Palette, host: str, is_sel: bool) -> (u8, u8, u8) {
+    let st = if is_sel { State.Selected } else { State.Rest }
+    if th.accent == AccentPreset.Monochrome {
+        let (r, g, b, _) = th.glyph_rgba(if is_sel { Ink.Title } else { Ink.Text }, st)
+        return (r, g, b)
+    }
+    let (preset, ink) = match std.hash.fnv1a(host) % 6 {
+        0 => (AccentPreset.Sapphire, Ink.Accent)
+        1 => (AccentPreset.Teal, Ink.Accent)
+        2 => (AccentPreset.Copper, Ink.Accent)
+        3 => (AccentPreset.Sapphire, Ink.Link)
+        4 => (AccentPreset.Sapphire, Ink.Ok)
+        _ => (AccentPreset.Sapphire, Ink.Warn)
+    }
+    let row = th.mode.accent_ink_row(preset, ink, st)
+    (row.r8(), row.g8(), row.b8())
+}
+
+/// Render a bang search row's icon using only the existing Quicklink favicon cache (no network).
+priv fn view_emit_bang_icon(mut vs: LauncherViewState, row: DisplayRow, st: LauncherState, rect: ui.Rect, is_sel: bool, clip: ui.Rect, layer: u32) {
+    let host = bang_favicon_host(row.bang_host)
+    if host.len() == 0 {
+        let sym = if bang_symbol_is_usable(row.sf_symbol) { row.sf_symbol } else { "magnifyingglass" }
+        view_emit_jewel_tile(mut vs, rect, clip, row_jewel_ink(row), sym, is_sel, layer)
+        return ()
+    }
+    let sym = bang_fallback_symbol(row, host, st.catalog.quicklinks)
+    let initial = bang_host_initial(host)
+    let rgb = bang_fallback_rgb(vs.th, host, is_sel)
+    view_emit_cached_favicon_tile(mut vs, cmd_icon_tile_rect(rect), clip, host, sym, initial, rgb, is_sel, layer)
+}
+
 /// Row icon on the base layer (`LAYER_BASE`) or the overlay layer (`LAYER_OV`, footer chrome).
 priv fn view_emit_row_icon(mut vs: LauncherViewState, row: DisplayRow, st: LauncherState, rect: ui.Rect, is_sel: bool, clip: ui.Rect, layer: u32) {
+    if row.bang_host.len() > 0 {
+        view_emit_bang_icon(mut vs, row, st, rect, is_sel, clip, layer)
+        return ()
+    }
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
     let custom = if (st.platform is Platform.MacOS || st.platform is Platform.Windows) && rect.w == ROOT_ICON_SIZE { sb_custom_icon_for_row(row) } else { "" }
     let glyph = if custom.len() > 0 { custom } else { row.sf_symbol }

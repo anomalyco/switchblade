@@ -219,7 +219,11 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 // Flag bit OR'd into kind: probe without decoding, queuing, or marking failed.
 // Returns the cached packed handle on a fresh hit, (1uLL << 63) (slot 0) when an
 // in-flight or pending-upload decode already retains a staged blob, or 0 on a miss.
-#define SWITCHBLADE_THUMB_PEEK    256u
+#define SWITCHBLADE_THUMB_PEEK       256u
+// Flag bit OR'd into SWITCHBLADE_THUMB_FAVICON: serve only from the existing
+// in-memory or disk favicon cache and never issue a network request. In demo or
+// headless mode, reads only when SWITCHBLADE_HOME is explicitly set.
+#define SWITCHBLADE_THUMB_CACHE_ONLY 512u
 
 // Application lifecycle operations for switchblade_mac_app_lifecycle.
 #define SWITCHBLADE_APP_OP_QUIT       1u

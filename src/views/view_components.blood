@@ -197,6 +197,17 @@ priv fn view_emit_jewel_tile(
     view_emit_jewel_tile_with(mut vs, rect, clip, symbol, JewelTile { preset: vs.th.accent, ink: accent, selected: is_sel, layer })
 }
 
+/// Neutral Tahoe superellipse glass container shared by live and cache-only favicon tiles.
+priv fn view_emit_favicon_frame(mut vs: LauncherViewState, tile: ui.Rect, clip: ui.Rect, is_sel: bool, layer: u32) {
+    let fill = view_glass_themed(vs.th, if is_sel { GlassTone.ControlLit } else { GlassTone.CardActive })
+    let rim = view_glass_themed(vs.th, if is_sel { GlassTone.PopoverRim } else { GlassTone.ChipRim })
+    view_glass_quad(
+        mut vs, tile, clip, 2, layer, tile.w * 0.5, RULE_W, 4.5, 0.022, 0.0,
+        view_faded(vs, fill), view_faded(vs, rim),
+        sheen: 0.30, corner: 0.22, gradient: 0.06,
+    )
+}
+
 /// Render the favicon in the supplied tile. A link-card preview keeps its full
 /// size; row callers remove the slot's transparent margin first.
 priv fn view_emit_favicon_tile(
@@ -207,16 +218,37 @@ priv fn view_emit_favicon_tile(
     is_sel: bool,
     layer: u32,
 ) {
-    let fill = view_glass_themed(vs.th, if is_sel { GlassTone.ControlLit } else { GlassTone.CardActive })
-    let rim = view_glass_themed(vs.th, if is_sel { GlassTone.PopoverRim } else { GlassTone.ChipRim })
-    view_glass_quad(
-        mut vs, tile, clip, 2, layer, tile.w * 0.5, RULE_W, 4.5, 0.022, 0.0,
-        view_faded(vs, fill), view_faded(vs, rim),
-        sheen: 0.30, corner: 0.22, gradient: 0.06,
-    )
+    view_emit_favicon_frame(mut vs, tile, clip, is_sel, layer)
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
     let tint = IconTint.Role { ink: Ink.Quiet, state: if is_sel { State.Selected } else { State.Rest } }
     view_emit_icon(mut vs, tile, clip, host, ICON_FAVICON | ov, 0, tile.w * 0.24, tint)
+}
+
+/// Render a cache-only favicon tile (never triggers a network fetch). On a cold cache,
+/// `materialize_host_media` draws `fallback_symbol` when non-empty, else the `initial` glyph.
+priv fn view_emit_cached_favicon_tile(
+    mut vs: LauncherViewState,
+    tile: ui.Rect,
+    clip: ui.Rect,
+    host: str,
+    fallback_symbol: str,
+    initial: u8,
+    rgb: (u8, u8, u8),
+    is_sel: bool,
+    layer: u32,
+) {
+    view_emit_favicon_frame(mut vs, tile, clip, is_sel, layer)
+    let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
+    let off = vs.text.len().to_u32()
+    vs.text.push_str(host)
+    if fallback_symbol.len() > 0 {
+        vs.text.push_byte('\t')
+        vs.text.push_str(fallback_symbol)
+    }
+    let len = vs.text.len().to_u32() - off
+    let (r, g, b) = rgb
+    // Keep alpha opaque at full fade so resolved favicon images are never dimmed.
+    encode_icon_run(mut vs.icons, tile, clip, off, len, ICON_FAVICON_CACHED | ov, initial, tile.w * 0.24, r, g, b, view_fade_a8(255, vs.fade))
 }
 
 /// The symbol's tint: crisp accent when accented, bright Title when selected or lit, crisp Text at rest.

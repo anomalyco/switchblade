@@ -1807,7 +1807,14 @@ static void sbw_fav_commit(void *ctx, uint64_t host, uint64_t key,
     SbwThumbCache *tc = (SbwThumbCache *)ctx;
     bool wake = false;
     AcquireSRWLockExclusive(&tc->lock);
-    if (!tc->shutdown && tc->host == host && rgba && tc->ready_count < SBW_READY_CAP) {
+    bool dup = false;
+    for (uint32_t i = 0u; i < SBW_SLOT_CAP; i++) {
+        if (tc->slots[i].used && tc->slots[i].key == key) { dup = true; break; }
+    }
+    for (uint32_t i = 0u; !dup && i < tc->ready_count; i++) {
+        if (tc->ready[i].key == key && tc->ready[i].host == host) { dup = true; break; }
+    }
+    if (!tc->shutdown && !dup && tc->host == host && rgba && tc->ready_count < SBW_READY_CAP) {
         tc->ready[tc->ready_count].key = key;
         tc->ready[tc->ready_count].path_hash = 0uLL;
         tc->ready[tc->ready_count].host = host;
@@ -2181,8 +2188,13 @@ uint64_t switchblade_mac_resolve_thumb(
     uint64_t w_pt_milli, uint64_t h_pt_milli, uint64_t radius_milli
 ) {
     if (host == 0u || !spec || spec_len == 0u || spec_len > SBW_MAX_SPEC) return 0u;
+    bool cache_only = (kind & SWITCHBLADE_THUMB_CACHE_ONLY) != 0u;
+    kind &= ~(uint64_t)SWITCHBLADE_THUMB_CACHE_ONLY;
+    if (cache_only && kind != SWITCHBLADE_THUMB_FAVICON) return 0u;
     if (kind != SWITCHBLADE_THUMB_MINI && kind != SWITCHBLADE_THUMB_FAVICON &&
         kind != SWITCHBLADE_THUMB_CARD && kind != SWITCHBLADE_THUMB_PREVIEW) return 0u;
+    bool fav_no_net = (kind == SWITCHBLADE_THUMB_FAVICON) && sbw_fav_no_network(host);
+    if (fav_no_net && (!cache_only || !sbw_fav_has_explicit_home())) return 0u;
     SbwThumbCache *tc = sbw_thumbs();
     sbw_thumbs_make_host(tc, host);
     sbw_thumbs_drain(tc);
@@ -2227,8 +2239,9 @@ uint64_t switchblade_mac_resolve_thumb(
             if (tc->ready[i].key == key && tc->ready[i].host == host) { in_ready = true; break; }
         }
         ReleaseSRWLockExclusive(&tc->lock);
-        if (!in_ready && !sbw_fav_no_network(host)) {
-            sbw_fav_request(&g_fav, host, key, pw, ph, spec, (uint32_t)spec_len);
+        if (!in_ready) {
+            sbw_fav_request(&g_fav, host, key, pw, ph, spec, (uint32_t)spec_len,
+                            cache_only, fav_no_net);
         }
         return 0u;
     }

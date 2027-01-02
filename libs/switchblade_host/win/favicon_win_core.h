@@ -323,6 +323,14 @@ typedef struct {
     uint32_t     failed_next;
 } SbwFavTracker;
 
+// Distinct tracker key for cache-only favicon lookups so a cold-cache miss
+// never suppresses a subsequent network-enabled Quicklink fetch for `key`.
+static inline uint64_t sbw_fav_cache_only_key(uint64_t key) {
+    uint64_t h = (key ^ UINT64_C(0x517CC1B727220A95)) * UINT64_C(1099511628211);
+    if (h == 0u || h == key) h = (key ^ 1uLL) ? (key ^ 1uLL) : 2uLL;
+    return h;
+}
+
 static inline void sbw_fav_tracker_clear(SbwFavTracker *t) {
     if (!t) return;
     t->inflight_count = 0u;
