@@ -222,7 +222,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_THUMB_PEEK       256u
 // Flag bit OR'd into SWITCHBLADE_THUMB_FAVICON: serve only from the existing
 // in-memory or disk favicon cache and never issue a network request. In demo or
-// headless mode, reads only when SWITCHBLADE_HOME is explicitly set.
+// headless mode, do not read the disk cache.
 #define SWITCHBLADE_THUMB_CACHE_ONLY 512u
 
 // Application lifecycle operations for switchblade_mac_app_lifecycle.
