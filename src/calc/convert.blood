@@ -150,7 +150,7 @@ priv fn conv_lookup_with(word: str, rates: RateTable) -> Option<ConvUnit> {
     if conv_match_core_with(word, rates) is .Some(unit) {
         return Option<ConvUnit>.Some(unit)
     }
-    if word.len() > 1 && word.byte(word.len() - 1) == 's' && word != "ts" && word != "ws" && !std.text.contains(word, "/") {
+    if word.len() > 1 && word.byte(word.len() - 1) == 's' && word != "ts" && word != "ws" && word != "sts" && !std.text.contains(word, "/") {
         if conv_match_core_with(word[0..word.len() - 1].clone(), rates) is .Some(unit) {
             return Option<ConvUnit>.Some(unit)
         }

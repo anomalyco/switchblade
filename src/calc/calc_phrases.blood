@@ -69,7 +69,7 @@ priv fn calc_parse_money(raw: str, style: NumberStyle) -> Option<(str, f64)> {
     let rest = std.text.trim(s[start..s.len()])
     if rest.len() == 0 || calc_match_currency_prefix(rest) is .Some { return .None }
     let cv = calc_eval_sub(rest, true, style) ?? return .None
-    if cv.from_pct || !is_finite_f64(cv.value) || cv.value < 0.0 { return .None }
+    if cv.from_pct || cv.from_angle || !is_finite_f64(cv.value) || cv.value < 0.0 { return .None }
     .Some((sym, calc_clean_zero(cv.value)))
 }
 
@@ -78,7 +78,7 @@ priv fn calc_parse_pct_rate(raw: str, style: NumberStyle) -> Option<f64> {
     let s = std.text.trim(raw)
     let end = calc_strip_pct_suffix(s, s.len()) ?? return .None
     let cv = calc_eval_sub(s[0..end], true, style) ?? return .None
-    if cv.from_pct || !is_finite_f64(cv.value) || cv.value < 0.0 { return .None }
+    if cv.from_pct || cv.from_angle || !is_finite_f64(cv.value) || cv.value < 0.0 { return .None }
     .Some(calc_clean_zero(cv.value))
 }
 
@@ -281,7 +281,7 @@ priv fn calc_eval_nearest(trimmed: str, sq: str, style: NumberStyle) -> Option<C
     }
     if !is_finite_f64(step) || step <= 0.0 { return .None }
     let x_cv = calc_eval_sub(lhs, true, style) ?? return .None
-    if x_cv.from_pct { return .None }
+    if x_cv.from_pct || x_cv.from_angle { return .None }
     let x = x_cv.value
     let q = x / step
     if !is_finite_f64(q) { return .None }
@@ -392,7 +392,7 @@ priv fn calc_eval_compound(trimmed: str, sq: str, style: NumberStyle) -> Option<
     let term_raw = before_comp[(for_pos + 5)..before_comp.len()]
     let term_end = calc_strip_year_unit(term_raw) ?? return .None
     let years_cv = calc_eval_sub(term_raw[0..term_end], true, style) ?? return .None
-    if years_cv.from_pct || !is_finite_f64(years_cv.value) || years_cv.value < 0.0 { return .None }
+    if years_cv.from_pct || years_cv.from_angle || !is_finite_f64(years_cv.value) || years_cv.value < 0.0 { return .None }
 
     let nf = n.to_f64()
     let periods = nf * years_cv.value

@@ -105,9 +105,9 @@ test "quantity percentage comparisons across phrasings and dimensions (#2340)" {
         assert eval_calc(q) is .None
     }
 
-    // Short `deg`/`rad` angle tokens also match in `eval_calc` (same 25% answer).
+    // Short `deg`/`rad` angle tokens belong to `eval_convert` so Root search shows one row.
     assert agg_ans("90 deg as % of 360 deg").title == "25%"
-    assert eval_calc("90 deg as % of 360 deg") is .Some(deg_c) && deg_c.formatted == "25%"
+    assert eval_calc("90 deg as % of 360 deg") is .None
 
     // Trimmed whitespace and trailing-precision parity with `eval_calc`.
     let padded = agg_ans("  400 m as % of 1.6 km  ")

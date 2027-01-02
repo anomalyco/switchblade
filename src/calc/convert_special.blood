@@ -99,7 +99,7 @@ priv fn conv_format_duration_compact(base_s: f64, has_day: bool, frac_digits: u8
     if !is_finite_f64(base_s) { return .None }
     let abs_f = base_s.abs()
     if abs_f > CONV_MAX_DURATION_S { return .None }
-    if conv_expr_format_duration(base_s, has_day) is .Some(whole) {
+    if (base_s == 0.0 || abs_f >= 0.5) && conv_expr_format_duration(base_s, has_day) is .Some(whole) {
         return .Some((whole.clone(), whole))
     }
     let neg = base_s < 0.0
@@ -119,6 +119,7 @@ priv fn conv_format_duration_compact(base_s: f64, has_day: bool, frac_digits: u8
             return .Some((carried.clone(), carried))
         }
         let tiny = conv_format(abs_f)
+        if tiny == "0" { return .Some(("0s", "0s")) }
         let tiny_s = if neg { "-${tiny}s" } else { "${tiny}s" }
         let tiny_d = conv_display_num(tiny, style)
         let disp_s = if neg { "-${tiny_d}s" } else { "${tiny_d}s" }

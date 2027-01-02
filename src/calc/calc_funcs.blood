@@ -224,7 +224,8 @@ priv fn calc_round_places(x: f64, places: f64) -> Option<f64> {
     let factor = pow_u64(10.0, k)
     let scaled = x * factor
     if !is_finite_f64(scaled) { return .None }
-    let out = std.f64.round(scaled) / factor
+    let rounded = calc_round_half_up_nonneg(scaled.abs())
+    let out = (if scaled < 0.0 { -rounded } else { rounded }) / factor
     if !is_finite_f64(out) { return .None }
     .Some(if out == 0.0 { 0.0 } else { out })
 }
