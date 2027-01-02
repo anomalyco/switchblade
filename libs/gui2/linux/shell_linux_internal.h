@@ -177,6 +177,7 @@ typedef struct LinuxShell {
     SbImeState          ime;
     struct SbHotkeyMgr *hk;
     bool                hk_recording;
+    bool                hk_polled;
 
     HostEvent inbox[INBOX_CAP];
     uint32_t  head, tail;

@@ -391,3 +391,161 @@ static void test_portal_registry_app_id(void) {
     unlink(ddir_file); rmdir(ddir_apps); rmdir(ddir);
     rmdir(empty_dir); rmdir(root);
 }
+
+// Regression tests for #2389:
+// 1. Holding initial BindShortcuts until the first poll coalesces sb-1 and sb-100 across a slow
+//    startup gap (> SB_HK_PORTAL_DEBOUNCE_NS) into one BindShortcuts call.
+// 2. Summon-only startup (no custom hotkeys) still binds sb-1 cleanly once released.
+// 3. Runtime unregister/re-register bursts and hotkey-recorder suspension coalesce without
+//    sending a partial BindShortcuts([sb-1]) that would drop sb-100 from GNOME dconf.
+// 4. Declining/cancelling a rebind that adds a new shortcut restores the previously approved
+//    subset once (and stops without looping if the restore itself is also declined).
+static void test_portal_startup_hold_and_rebind_restore(void) {
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *sender = dbus_bus_get_private(DBUS_BUS_SESSION, &err);
+    assert(sender && !dbus_error_is_set(&err));
+    dbus_connection_set_exit_on_disconnect(sender, FALSE);
+
+    // 1. Slow gap between sb-1 and sb-100 while held -> single BindShortcuts with both.
+    {
+        ClientLog cl = { 0 };
+        pthread_mutex_init(&cl.mu, NULL);
+        pthread_cond_init(&cl.cv, NULL);
+        PortalMock pm;
+        start_mock(&pm, 230, false, 0u, 0u, false);
+        pthread_mutex_lock(&pm.mu);
+        snprintf(pm.bind_trigger, sizeof(pm.bind_trigger), "Alt+Space");
+        pm.bind_include_custom = true;
+        snprintf(pm.custom_trigger, sizeof(pm.custom_trigger), "Ctrl+Alt+E");
+        pthread_mutex_unlock(&pm.mu);
+
+        SbHotkeyMgr mgr = { 0 };
+        sb_hk_portal_set_hold(&mgr, true);
+        assert(sb_hk_portal_register_ex(&mgr, NULL, on_fire, &cl, on_status, &cl, 1u, 49u, UI_MOD_OPT));
+        sleep_ms(90); // Well past 25 ms SB_HK_PORTAL_DEBOUNCE_NS.
+        pthread_mutex_lock(&pm.mu);
+        assert(pm.create_calls == 0 && pm.bind_calls == 0);
+        pthread_mutex_unlock(&pm.mu);
+
+        assert(sb_hk_portal_register_ex(&mgr, NULL, on_fire, &cl, on_status, &cl, 100u, 14u, UI_MOD_CTRL | UI_MOD_OPT));
+        sleep_ms(60);
+        pthread_mutex_lock(&pm.mu);
+        assert(pm.create_calls == 0 && pm.bind_calls == 0);
+        pthread_mutex_unlock(&pm.mu);
+
+        sb_hk_portal_set_hold(&mgr, false);
+        assert(wait_mock(&pm, 1, 1, 0, 2000));
+        assert(wait_status_for(&cl, 0u, 1u, true, 2000));
+        assert(wait_status_for(&cl, 0u, 100u, true, 2000));
+        sleep_ms(60);
+        pthread_mutex_lock(&pm.mu);
+        assert(pm.create_calls == 1 && pm.bind_calls == 1);
+        assert(pm.bind_counts[0] == 2 && pm.last_bound_count == 2);
+        pthread_mutex_unlock(&pm.mu);
+
+        // 3a. Runtime burst (app_sync_custom_hotkeys: unregister then re-register) coalesces to one bind of 2.
+        size_t base = cl.n_evs;
+        assert(sb_hk_portal_unregister(&mgr, 100u));
+        assert(sb_hk_portal_register_ex(&mgr, NULL, on_fire, &cl, on_status, &cl, 100u, 14u, UI_MOD_CTRL | UI_MOD_OPT));
+        assert(wait_mock(&pm, 2, 2, 1, 2000));
+        assert(wait_status_for(&cl, base, 1u, true, 2000));
+        sleep_ms(60);
+        pthread_mutex_lock(&pm.mu);
+        assert(pm.bind_calls == 2 && pm.bind_counts[1] == 2);
+        pthread_mutex_unlock(&pm.mu);
+
+        // 3b. Recorder suspension: unregister sb-100 + set_recording(true) must not send BindShortcuts([sb-1]).
+        assert(sb_hk_portal_unregister(&mgr, 100u));
+        sb_hk_portal_set_recording(&mgr, true);
+        sleep_ms(80);
+        pthread_mutex_lock(&pm.mu);
+        assert(pm.bind_calls == 2);
+        pthread_mutex_unlock(&pm.mu);
+
+        // Closing the recorder (set_recording(false) then re-register sb-100) coalesces into one bind of 2.
+        sb_hk_portal_set_recording(&mgr, false);
+        assert(sb_hk_portal_register_ex(&mgr, NULL, on_fire, &cl, on_status, &cl, 100u, 14u, UI_MOD_CTRL | UI_MOD_OPT));
+        assert(wait_mock(&pm, 3, 3, 2, 2000));
+        sleep_ms(60);
+        pthread_mutex_lock(&pm.mu);
+        assert(pm.bind_calls == 3 && pm.bind_counts[2] == 2);
+        pthread_mutex_unlock(&pm.mu);
+
+        sb_hk_portal_destroy(mgr.portal);
+        stop_mock(&pm);
+        pthread_cond_destroy(&cl.cv);
+        pthread_mutex_destroy(&cl.mu);
+    }
+
+    // 2. Summon-only startup with hold_bind binds sb-1 once when released.
+    {
+        ClientLog cl = { 0 };
+        pthread_mutex_init(&cl.mu, NULL);
+        pthread_cond_init(&cl.cv, NULL);
+        PortalMock pm;
+        start_mock(&pm, 231, false, 0u, 0u, false);
+
+        SbHotkeyMgr mgr = { 0 };
+        sb_hk_portal_set_hold(&mgr, true);
+        assert(sb_hk_portal_register_ex(&mgr, NULL, on_fire, &cl, on_status, &cl, 1u, 49u, UI_MOD_OPT));
+        sleep_ms(60);
+        pthread_mutex_lock(&pm.mu);
+        assert(pm.bind_calls == 0);
+        pthread_mutex_unlock(&pm.mu);
+
+        sb_hk_portal_set_hold(&mgr, false);
+        assert(wait_status_for(&cl, 0u, 1u, true, 2000));
+        pthread_mutex_lock(&pm.mu);
+        assert(pm.bind_calls == 1 && pm.bind_counts[0] == 1);
+        pthread_mutex_unlock(&pm.mu);
+
+        // 4a. Adding sb-100 when user cancels (code 1) restores previously approved sb-1 once.
+        pthread_mutex_lock(&pm.mu);
+        pm.bind_fail_min_count = 2;
+        pm.bind_fail_code = 1u;
+        snprintf(pm.bind_trigger, sizeof(pm.bind_trigger), "Alt+Space");
+        pthread_mutex_unlock(&pm.mu);
+
+        size_t base = cl.n_evs;
+        assert(sb_hk_portal_register_ex(&mgr, NULL, on_fire, &cl, on_status, &cl, 100u, 14u, UI_MOD_CTRL | UI_MOD_OPT));
+        assert(wait_mock(&pm, 3, 3, 2, 2000));
+        assert(wait_status_for(&cl, base, 1u, false, 2000));
+        assert(wait_status_for(&cl, base + 1u, 1u, true, 2000));
+        sleep_ms(80);
+        char ses[256];
+        pthread_mutex_lock(&pm.mu);
+        assert(pm.bind_calls == 3 && pm.bind_counts[1] == 2 && pm.bind_counts[2] == 1);
+        snprintf(ses, sizeof(ses), "%s", pm.last_session);
+        pthread_mutex_unlock(&pm.mu);
+        assert_id_trigger_eq(&mgr, 1u, "Alt+Space");
+        assert_id_trigger_eq(&mgr, 100u, "");
+        emit_activated(sender, ses, "sb-1");
+        assert(wait_fired(&cl, 1u, 2000) && cl.fired[0] == 1u);
+
+        // 4b. If both the rebind (code 2) and the restore itself fail, stop without looping.
+        pthread_mutex_lock(&pm.mu);
+        pm.bind_fail_min_count = 0;
+        pm.bind_code = 2u;
+        pthread_mutex_unlock(&pm.mu);
+
+        base = cl.n_evs;
+        assert(sb_hk_portal_register_ex(&mgr, NULL, on_fire, &cl, on_status, &cl, 101u, 3u, UI_MOD_CTRL | UI_MOD_OPT));
+        assert(wait_mock(&pm, 5, 5, 5, 2000));
+        assert(wait_status_for(&cl, base, 1u, false, 2000));
+        sleep_ms(100);
+        pthread_mutex_lock(&pm.mu);
+        assert(pm.create_calls == 5 && pm.bind_calls == 5 && pm.close_calls == 5);
+        assert(pm.bind_counts[3] == 3 && pm.bind_counts[4] == 1);
+        pthread_mutex_unlock(&pm.mu);
+        assert_id_trigger_eq(&mgr, 1u, "");
+
+        sb_hk_portal_destroy(mgr.portal);
+        stop_mock(&pm);
+        pthread_cond_destroy(&cl.cv);
+        pthread_mutex_destroy(&cl.mu);
+    }
+
+    dbus_connection_close(sender);
+    dbus_connection_unref(sender);
+}
