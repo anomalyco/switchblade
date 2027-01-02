@@ -482,23 +482,9 @@ priv fn app_scratchpad_float_dispatch(
                 app_scratchpad_float_hide(mut st, mut vs)
             }
         }
-        HostEventKind.Resize => {
-            let ew = if ev.a > 0 { ev.a.to_f32() / 16.0 } else { 0.0 }
-            let eh = if ev.b > 0 { ev.b.to_f32() / 16.0 } else { 0.0 }
-            if ew >= 10.0 && eh >= 10.0 {
-                let nw = sp_float_clamp_dim(ew.round().to_u32(), SP_FLOAT_MIN_W, SP_FLOAT_MAX_W)
-                let nh = sp_float_clamp_dim(eh.round().to_u32(), SP_FLOAT_MIN_H, SP_FLOAT_MAX_H)
-                let changed = nw != st.live.scratchpad.float.geom.w || nh != st.live.scratchpad.float.geom.h
-                st.live.scratchpad.float.view_w = std.num.max(SP_FLOAT_MIN_W, ew)
-                st.live.scratchpad.float.view_h = std.num.max(SP_FLOAT_MIN_H, eh)
-                st.live.scratchpad.float.geom.w = nw
-                st.live.scratchpad.float.geom.h = nh
-                if st.live.scratchpad.float.visible {
-                    sp_float_ensure_render_layout(mut st)
-                    st.live.scratchpad.float.dirty = true
-                    if changed { sp_float_save_geom(mut st, true) }
-                }
-            }
+        HostEventKind.Resize => if sp_float_apply_resize(mut st, ev.a, ev.b, now_ns) {
+            sp_float_ensure_render_layout(mut st)
+            st.live.scratchpad.float.dirty = true
         }
         HostEventKind.Focus => {
             if st.live.scratchpad.float.visible && st.live.scratchpad.float.detached {
@@ -600,12 +586,14 @@ priv fn app_scratchpad_float_pump(
     }
     if st.should_quit {
         let _ = app_scratchpad_flush(mut st)
+        sp_float_flush_geom_save(mut st)
         return ()
     }
     if st.live.scratchpad.float.toast_until_ns > 0 && now_ns >= st.live.scratchpad.float.toast_until_ns {
         sp_float_clear_toast(mut st)
     }
     app_scratchpad_float_sync_chrome(mut st)
+    sp_float_geom_save_tick(mut st, now_ns)
     if !st.live.scratchpad.float.visible {
         let _ = sp_float_cancel_drags(mut vs, true)
     }
