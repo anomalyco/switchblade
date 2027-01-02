@@ -406,6 +406,7 @@ priv fn alias_space_cmd_eligible(st: LauncherState, cmd: SystemCmd) -> bool {
 
 /// Resolve the selected Root row when a single typed Space should enter it instead of inserting `' '`.
 priv fn app_alias_space_target(st: LauncherState) -> Option<AliasSpaceTarget> {
+    if std.text.trim(st.query).starts_with("!") { return .None }
     if !(st.mode is ViewMode.Root) || !(st.scope is SearchScope.Root) || (st.input.active_arg is .Some) {
         return .None
     }
