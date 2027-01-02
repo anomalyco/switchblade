@@ -12,6 +12,7 @@ pub enum ColorFormat {
     Hsl,
     Hsla,
     Oklch,
+    Cmyk,
 }
 
 /// A parsed colour in every notation, or a contrast check between two colours when
@@ -371,7 +372,7 @@ priv fn color_parse(text: str) -> Option<ColorRgba> {
     color_parse_named(text)
 }
 
-/// The first space outside any parentheses, or None when every space is inside one.
+/// The first ASCII whitespace byte outside any parentheses, or None when every space is inside one.
 priv fn color_top_space(text: str) -> Option<u64> {
     let depth: u64 = 0
     for i: u64 in 0..text.len() {
@@ -380,7 +381,7 @@ priv fn color_top_space(text: str) -> Option<u64> {
             depth = depth + 1
         } else if c == ')' {
             if depth > 0 { depth = depth - 1 }
-        } else if c == ' ' && depth == 0 {
+        } else if std.text.is_ascii_space(c) && depth == 0 {
             break Option<u64>.Some(i)
         }
     } else {
@@ -388,19 +389,43 @@ priv fn color_top_space(text: str) -> Option<u64> {
     }
 }
 
-/// Two colours split at a top-level space, with an optional "on" or "vs" between them.
-priv fn color_parse_pair(text: str) -> Option<ColorPair> {
+/// Strip a leading ASCII keyword followed by ASCII whitespace, returning the trimmed remainder.
+/// Every slice boundary is a verified ASCII byte, so UTF-8 boundaries hold.
+priv fn color_strip_word(text: str, word: str) -> Option<str> {
+    let n = word.len()
+    if text.len() <= n || !text.starts_with(word) || !std.text.is_ascii_space(text.byte(n)) {
+        return .None
+    }
+    .Some(std.text.trim(text[(n + 1)..text.len()]))
+}
+
+/// Two colours split at a top-level ASCII space, with an optional "on" or "vs" (plus "and" when
+/// `allow_and` is set after a leading `contrast` keyword) between them.
+priv fn color_parse_pair_sep(text: str, allow_and: bool) -> Option<ColorPair> {
     let at = color_top_space(text) ?? return .None
     let left = std.text.trim(text[0..at])
     let rest = std.text.trim(text[at..text.len()])
-    let right = if rest.starts_with("on ") || rest.starts_with("vs ") {
-        std.text.trim(rest[3..rest.len()])
+    let right = if color_strip_word(rest, "on") is .Some(r) {
+        r
+    } else if color_strip_word(rest, "vs") is .Some(r) {
+        r
+    } else if allow_and && color_strip_word(rest, "and") is .Some(r) {
+        r
     } else {
         rest
     }
     let first = color_parse(left) ?? return .None
     let second = color_parse(right) ?? return .None
     Option<ColorPair>.Some(ColorPair { first, second })
+}
+
+/// Two colours as `<c1> [on|vs] <c2>`, or `contrast [of] <c1> [on|vs|and] <c2>`.
+priv fn color_parse_pair(text: str) -> Option<ColorPair> {
+    if color_strip_word(text, "contrast") is .Some(after) {
+        let body = if color_strip_word(after, "of") is .Some(inner) { inner } else { after }
+        return color_parse_pair_sep(body, true)
+    }
+    color_parse_pair_sep(text, false)
 }
 
 /// Zero-allocation first-byte pre-check rejecting numbers, paths, and short inputs before trim/lower.
@@ -430,6 +455,7 @@ priv fn color_parse_format(word: str) -> Option<ColorFormat> {
         "hsl" => .Some(ColorFormat.Hsl),
         "hsla" => .Some(ColorFormat.Hsla),
         "oklch" => .Some(ColorFormat.Oklch),
+        "cmyk" => .Some(ColorFormat.Cmyk),
         _ => .None,
     }
 }

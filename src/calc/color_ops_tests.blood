@@ -127,6 +127,55 @@ test "color ops: mix supports phrase, comma, functional, weighted and transparen
     assert cop_hex_is("mix #ff000080 and #0000ff80", "#80008080")
     assert cop_hex_is("mix #00000000 and #ffffffff 25%", "#40404040")
     assert cop_hex_is("MIX\t#ff0000\tand\t#0000ff", "#800080")
+    // Leading weight: `mix <p%> <a> [and|with] <b>` means `<p%>` of `a` and `100% - <p%>` of `b`.
+    assert cop_hex_is("mix 30% red and blue", "#4D00B3")
+    assert cop_hex_is("mix 30% red with blue", "#4D00B3")
+    assert cop_hex_is("mix 30% red blue", "#4D00B3")
+    assert cop_hex_is("mix 0% red and blue", "#0000FF")
+    assert cop_hex_is("mix 100% red and blue", "#FF0000")
+    assert cop_hex_is("mix 25% #ffffff and #000000", "#404040")
+    // Trailing weight semantics remain unchanged (0% = first, 100% = second).
+    assert cop_hex_is("mix red and blue 30%", "#B3004D")
+    assert color_answer("mix 30% red and blue as rgb").copy_text == "rgb(77, 0, 179)"
+}
+
+test "color ops: complement and complementary rotate HSL hue 180 degrees and preserve alpha" {
+    assert cop_hex_is("complementary rebeccapurple", "#669933")
+    assert cop_hex_is("complement of #12F999", "#F91272")
+    assert cop_hex_is("complement #12F999", "#F91272")
+    assert cop_hex_is("complementary of #12F999", "#F91272")
+    assert cop_hex_is("complement(#12F999)", "#F91272")
+    assert cop_hex_is("complementary(rebeccapurple)", "#669933")
+    assert cop_hex_is("complement of #12F99980", "#F9127280")
+    assert cop_hex_is("complement red", "#00FFFF")
+    assert cop_hex_is("complement #808080", "#808080")
+    assert cop_hex_is("complement #000000", "#000000")
+    assert cop_hex_is("complement #ffffff", "#FFFFFF")
+    assert color_answer("complement of #12F999 as rgb").copy_text == "rgb(249, 18, 114)"
+    // Exact involution across seeded RGBA values.
+    let seed: u64 = 777
+    for _: u64 in 0..200 {
+        let c = cop_rand_rgba(mut seed)
+        let comp = color_complement(c)
+        assert comp.a == c.a
+        assert cop_rgba_eq(color_complement(comp), c)
+    }
+    for bad in [
+        "complement",
+        "complementary",
+        "complement of",
+        "complementary colors",
+        "complement of of #fff",
+        "complement #fff #000",
+        "complement()",
+        "mix 30% red",
+        "mix 30% red and",
+        "mix 30% red and blue 50%",
+        "mix 150% red and blue",
+        "mix -10% red and blue",
+    ] {
+        assert color_rejects(bad)
+    }
 }
 
 test "color ops: explicit opacity replaces existing alpha" {
