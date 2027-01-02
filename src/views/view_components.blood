@@ -219,7 +219,7 @@ priv fn view_emit_favicon_tile(
     layer: u32,
 ) {
     view_emit_favicon_frame(mut vs, tile, clip, is_sel, layer)
-    view_emit_quicklink_favicon(mut vs, tile, clip, host, is_sel, layer)
+    view_emit_quicklink_favicon(mut vs, tile, clip, std.text.lower(host), is_sel, layer)
 }
 
 /// These hosts resolve to white alpha masks on every native host. Custom

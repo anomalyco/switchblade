@@ -32,11 +32,29 @@ static uint64_t g_thumb_w = 0u, g_thumb_h = 0u, g_thumb_released = 0u;
 static uint64_t g_thumb_released_ids[4] = { 0u, 0u, 0u, 0u };
 static uint32_t g_thumb_releases = 0u;
 static uint32_t g_thumb_uploads = 0u;
+static bool g_thumb_all_white_rgb = false;
+static uint8_t g_thumb_corner_a = 0u;
+static size_t g_thumb_opaque = 0u;
 uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h) {
-    (void)host; (void)rgba;
+    (void)host;
     assert(rgba_len == w * h * 4u);
     g_thumb_w = w;
     g_thumb_h = h;
+    bool all_white = (rgba != NULL && w > 0u && h > 0u);
+    size_t opaque = 0u;
+    if (all_white) {
+        size_t n = (size_t)(w * h);
+        for (size_t i = 0u; i < n; i++) {
+            const uint8_t *p = rgba + i * 4u;
+            if (p[0] != 255u || p[1] != 255u || p[2] != 255u) all_white = false;
+            if (p[3] >= 200u) opaque++;
+        }
+        g_thumb_corner_a = rgba[3];
+    } else {
+        g_thumb_corner_a = 0u;
+    }
+    g_thumb_all_white_rgb = all_white;
+    g_thumb_opaque = opaque;
     g_thumb_uploads++;
     return image ? image : 1u;
 }
@@ -329,9 +347,12 @@ static void test_favicon_cache_only(void) {
             for (size_t i = 0u; i < n_bundled; i++) {
                 const char *bh = bundled_hosts[i];
                 uint64_t blen = (uint64_t)strlen(bh);
+                g_thumb_all_white_rgb = false;
+                g_thumb_opaque = 0u;
                 uint64_t bs = switchblade_mac_resolve_thumb(modes[m].h, co_kind, (const uint8_t *)bh, blen, 320u, 320u, 0u);
                 assert((bs & 0xFFFFFFFFuLL) != 0u);
                 assert(((bs >> 32) & 0xFFFFu) == 64u && ((bs >> 48) & 0xFFFFu) == 64u);
+                assert(g_thumb_all_white_rgb && g_thumb_opaque >= 200u);
                 assert(switchblade_mac_resolve_thumb(modes[m].h, SWITCHBLADE_THUMB_FAVICON,
                                                      (const uint8_t *)bh, blen, 320u, 320u, 0u) == bs);
             }
@@ -432,6 +453,7 @@ static void test_favicon_cache_only(void) {
     uint64_t slot = switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u);
     assert((slot & 0xFFFFFFFFuLL) != 0u && g_thumb_uploads == uploads_before + 1u);
     assert(((slot >> 32) & 0xFFFFu) == 64u && ((slot >> 48) & 0xFFFFu) == 64u);
+    assert(!g_thumb_all_white_rgb && g_thumb_corner_a == 0u);
     assert(switchblade_mac_resolve_thumb(live_host, SWITCHBLADE_THUMB_FAVICON,
                                          (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == slot);
     assert(switchblade_mac_resolve_thumb(live_host, co_kind,

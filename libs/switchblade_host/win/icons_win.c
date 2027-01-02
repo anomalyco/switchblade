@@ -2189,7 +2189,7 @@ static uint64_t sbw_upload_bundled_favicon(SbwThumbCache *tc, uint64_t host, uin
     uint8_t *copy = (uint8_t *)malloc(b->len);
     if (!copy) return 0u;
     memcpy(copy, b->data, b->len);
-    uint8_t *rgba = sbw_fav_decode_and_raster(copy, b->len, pw, ph);
+    uint8_t *rgba = sbw_fav_decode_mask(copy, b->len, pw, ph);
     free(copy);
     if (!rgba) return 0u;
     uint32_t need = sb_tcache_bytes(pw, ph);
