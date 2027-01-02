@@ -322,6 +322,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         RowActionKind.MoveToTrash => if rkind is DisplayRowKind.Entry {
             app_trash_screenshot(mut st, host, row_idx, now_ns)
         }
+        RowActionKind.CopyHex => { let v = color_hex_text(st.rows[row_idx].color_r, st.rows[row_idx].color_g, st.rows[row_idx].color_b, st.rows[row_idx].color_a); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
         RowActionKind.CopyRgb => { let v = st.rows[row_idx].color_rgb.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
         RowActionKind.CopyHsl => { let v = st.rows[row_idx].color_hsl.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
         RowActionKind.CopyOklch => { let v = st.rows[row_idx].color_oklch.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }

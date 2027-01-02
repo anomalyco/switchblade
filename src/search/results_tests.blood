@@ -478,3 +478,39 @@ test "Root preserves bare-domain Open in Browser and fallback rows when matching
     let one = build_root_rows(cat, full, cmds, [], qls, [], [], [], usage, ov, "example.org", SearchScope.Root, RootQueryContext { now_s: 1795608000, limit: 1 })
     assert one.len() == 1 && one[0].kind is DisplayRowKind.Entry
 }
+
+test "root color format conversions copy requested notation on Return and keep Copy HEX" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.home = ""
+            let cases: [(str, str, str); 6] = [
+                ("#09f to rgb", "rgb(0, 153, 255)", "Copy RGB"),
+                ("#09f as rgb", "rgb(0, 153, 255)", "Copy RGB"),
+                ("#09f in rgb", "rgb(0, 153, 255)", "Copy RGB"),
+                ("rgb(0, 153, 255) to hex", "#0099FF", "Copy HEX"),
+                ("hsl(204 100% 50%) as rgb", "rgb(0, 153, 255)", "Copy RGB"),
+                ("#0099ff80 as rgba", "rgba(0, 153, 255, 0.5)", "Copy RGBA"),
+            ]
+            for i: u64 in 0..6 {
+                let (q, want_copy, want_label) = cases[i]
+                st.visible = true
+                app_commit_query_edit(mut st, mut vs, host, (q.clone(), q.len(), q.len()))
+                assert st.rows.len() >= 1 && st.rows[0].kind is DisplayRowKind.Color
+                assert st.rows[0].title == want_copy && st.rows[0].copy_text == want_copy
+                let acts = build_actions_for_row(st.rows[0], st.idx, st.catalog.usage, st.overrides, q, 1000, Platform.MacOS)
+                assert acts.len() == 4 && acts[0].kind is RowActionKind.CopyResult && acts[0].title == want_label
+                app_exec_root_action(mut st, mut vs, host, 0, primary_action_for_row(st.rows[0], false), 1000 + i)
+                assert st.overlay.toast == "Copied $want_copy"
+            }
+            // Secondary Copy HEX on a translucent converted row preserves alpha digits.
+            st.visible = true
+            let q_half = "#0099ff80 as rgba"
+            app_commit_query_edit(mut st, mut vs, host, (q_half.clone(), q_half.len(), q_half.len()))
+            app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.CopyHex, 2000)
+            assert st.overlay.toast == "Copied #0099FF80"
+        }
+    }
+}

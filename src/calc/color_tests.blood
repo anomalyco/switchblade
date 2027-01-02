@@ -307,3 +307,119 @@ test "hsl, hsla, and oklch accept CSS angle units on the hue only" {
         assert color_rejects(bad)
     }
 }
+
+test "color target format suffix converts issue #2430 examples and all six notations" {
+    let base = color_answer("#09f")
+    assert base.format == ColorFormat.Hex
+    assert base.title == "#0099FF" && base.copy_text == "#0099FF"
+
+    // Issue #2430 examples.
+    for q in ["#09f to rgb", "#09f as rgb", "#09f in rgb", "hsl(204 100% 50%) as rgb"] {
+        let ans = color_answer(q)
+        assert !ans.is_contrast && ans.format == ColorFormat.Rgb
+        assert ans.title == "rgb(0, 153, 255)" && ans.copy_text == "rgb(0, 153, 255)"
+        assert ans.hex == "#0099FF" && ans.r == 0 && ans.g == 153 && ans.b == 255 && ans.a == 255
+        assert ans.subtitle == "${base.hex}  ·  ${base.hsl_str}  ·  ${base.oklch_str}"
+    }
+    let to_hex = color_answer("rgb(0, 153, 255) to hex")
+    assert to_hex.format == ColorFormat.Hex && to_hex.title == "#0099FF" && to_hex.copy_text == "#0099FF"
+    assert to_hex.subtitle == base.subtitle
+
+    let half_rgba = color_answer("#0099ff80 as rgba")
+    assert half_rgba.format == ColorFormat.Rgba
+    assert half_rgba.title == "rgba(0, 153, 255, 0.5)" && half_rgba.copy_text == "rgba(0, 153, 255, 0.5)"
+    assert half_rgba.hex == "#0099FF80" && half_rgba.a == 128
+
+    // Opaque rgba/hsla emit explicit alpha 1; translucent rgb/hsl keep alpha so it is not dropped.
+    let op_rgba = color_answer("#09f as rgba")
+    assert op_rgba.format == ColorFormat.Rgba && op_rgba.copy_text == "rgba(0, 153, 255, 1)"
+    let op_hsl = color_answer("#09f as HSL")
+    assert op_hsl.format == ColorFormat.Hsl && op_hsl.copy_text == "hsl(204, 100%, 50%)"
+    assert op_hsl.subtitle == "${base.hex}  ·  ${base.rgb_str}  ·  ${base.oklch_str}"
+    let op_hsla = color_answer("#09f TO HSLA")
+    assert op_hsla.format == ColorFormat.Hsla && op_hsla.copy_text == "hsla(204, 100%, 50%, 1)"
+    let op_oklch = color_answer("#09f in OKLCH")
+    assert op_oklch.format == ColorFormat.Oklch && op_oklch.copy_text == base.oklch_str
+    assert op_oklch.subtitle == "${base.hex}  ·  ${base.rgb_str}  ·  ${base.hsl_str}"
+
+    let half_rgb = color_answer("#0099ff80 to rgb")
+    assert half_rgb.format == ColorFormat.Rgb && half_rgb.copy_text == "rgba(0, 153, 255, 0.5)"
+    let half_hsl = color_answer("#0099ff80 to hsl")
+    assert half_hsl.format == ColorFormat.Hsl && half_hsl.copy_text == "hsla(204, 100%, 50%, 0.5)"
+    let half_hsla = color_answer("#0099ff80 in hsla")
+    assert half_hsla.format == ColorFormat.Hsla && half_hsla.copy_text == "hsla(204, 100%, 50%, 0.5)"
+    let half_hex = color_answer("rgba(0, 153, 255, 0.5) to HEX")
+    assert half_hex.format == ColorFormat.Hex && half_hex.copy_text == "#0099FF80"
+    let half_oklch = color_answer("#0099ff80 to oklch")
+    assert half_oklch.format == ColorFormat.Oklch && half_oklch.copy_text == half_rgba.oklch_str
+
+    // Case, extra whitespace, tabs, named colours, and single colour operations.
+    assert color_answer("  #09F   To\tRGB  ").copy_text == "rgb(0, 153, 255)"
+    assert color_answer("red to hex").copy_text == "#FF0000"
+    assert color_answer("coral in rgb").copy_text == "rgb(255, 127, 80)"
+    assert color_answer("mix #ff0000 and #0000ff to rgb").copy_text == "rgb(128, 0, 128)"
+    assert color_answer("invert #09f as hsl").copy_text == color_answer("invert #09f").hsl_str
+    assert color_answer("#09f at 50% as rgba").copy_text == "rgba(0, 153, 255, 0.5)"
+
+    // Plain colours, mixes, and contrast checks remain unchanged.
+    assert color_answer("mix #ff0000 and #0000ff").copy_text == "#800080"
+    assert color_answer("#ffffff on #000000").copy_text == "21:1 (AAA)"
+    assert color_answer("lighten #09f 0%").copy_text == "#0099FF"
+}
+
+test "color target format suffix rejects partial, unknown, parenthesized, and invalid inputs" {
+    for bad in [
+        "#09f to",
+        "#09f to ",
+        "#09f as",
+        "#09f in",
+        "#09f to foo",
+        "#09f to rg",
+        "#09f to cmyk",
+        "to rgb",
+        "as hex",
+        "in oklch",
+        "rgb(0, 153, 255 to hex)",
+        "rgb(0, 153, 255 to hex",
+        "rgb(0, 153, 255)to hex",
+        "rgb(0, 153, 255) tohex",
+        "(#09f) to rgb",
+        "#09f to (rgb)",
+        "#09f to rgb to hex",
+        "#fff on #000 to rgb",
+        "#ggg to rgb",
+        "hello to rgb",
+        "rgb(300, 0, 0) to hex",
+        "🎨 to rgb",
+        "#09f to 🎨",
+        "#09f into rgb",
+    ] {
+        assert color_rejects(bad)
+    }
+}
+
+test "color actions match requested primary format without duplicating formats" {
+    let cases: [(ColorFormat, str, [str; 3]); 6] = [
+        (ColorFormat.Hex, "Copy HEX", ["Copy RGB", "Copy HSL", "Copy OKLCH"]),
+        (ColorFormat.Rgb, "Copy RGB", ["Copy HEX", "Copy HSL", "Copy OKLCH"]),
+        (ColorFormat.Rgba, "Copy RGBA", ["Copy HEX", "Copy HSL", "Copy OKLCH"]),
+        (ColorFormat.Hsl, "Copy HSL", ["Copy HEX", "Copy RGB", "Copy OKLCH"]),
+        (ColorFormat.Hsla, "Copy HSLA", ["Copy HEX", "Copy RGB", "Copy OKLCH"]),
+        (ColorFormat.Oklch, "Copy OKLCH", ["Copy HEX", "Copy RGB", "Copy HSL"]),
+    ]
+    for i: u64 in 0..6 {
+        let (fmt, primary, rest) = cases[i]
+        let acts = build_color_actions(false, fmt)
+        assert acts.len() == 4
+        assert acts[0].kind is RowActionKind.CopyResult
+        assert acts[0].title == primary && acts[0].shortcut == "↵"
+        for j: u64 in 0..3 {
+            assert acts[j + 1].title == rest[j] && acts[j + 1].shortcut == ""
+        }
+        if !(fmt is ColorFormat.Hex) {
+            assert acts[1].kind is RowActionKind.CopyHex
+        }
+    }
+    let contrast = build_color_actions(true, ColorFormat.Rgb)
+    assert contrast.len() == 1 && contrast[0].title == "Copy Contrast Ratio"
+}

@@ -29,8 +29,8 @@ test "entry actions specialize cleanly for apps, folders, and files" {
 test "copy, color, quicklink, process, command, camera, and clipboard rows offer contextual actions" {
     assert build_copy_actions()[0].kind is RowActionKind.CopyResult
     assert build_command_actions("")[0].kind is RowActionKind.RunCommand
-    assert build_color_actions(false).len() == 4
-    assert build_color_actions(true).len() == 1
+    assert build_color_actions(false, ColorFormat.Hex).len() == 4
+    assert build_color_actions(true, ColorFormat.Hex).len() == 1
     assert build_quicklink_actions(false).len() == 4
     assert build_quicklink_actions(false)[0].kind is RowActionKind.OpenUrl
     assert build_quicklink_actions(false)[1].kind is RowActionKind.EditQuicklink

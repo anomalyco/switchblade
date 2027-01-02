@@ -130,8 +130,16 @@ priv fn view_emit_color_swatch_card(
 
     let mid_x = tile.right() + COLOR_ZONE_GAP
     let mid_w = COLOR_FORMAT_TABLE_X - mid_x - COLOR_ZONE_GAP
-    let hex_text = view_fit_text(row.title, mid_w - 2.0, COLOR_HEX_TYPE, WEIGHT_TABULAR_MEDIUM.to_u64())
-    view_ink_text(mut vs, ui.Rect.new(mid_x, y + 26.0, mid_w, 30.0), clip, hex_text, COLOR_HEX_TYPE, WEIGHT_TABULAR_MEDIUM, ov, Ink.Title, state)
+    let room = mid_w - 2.0
+    let face = WEIGHT_TABULAR_MEDIUM.to_u64()
+    let title_w = view_text_w(row.title, COLOR_HEX_TYPE, face)
+    let title_size = COLOR_HEX_TYPE
+    if title_w > room {
+        title_size = std.num.max(TYPE_HERO, (COLOR_HEX_TYPE * room / title_w).floor())
+        while title_size > TYPE_HERO && view_text_w(row.title, title_size, face) > room { title_size = title_size - 1.0 }
+    }
+    let title_text = view_fit_text(row.title, room, title_size, face)
+    view_ink_text(mut vs, ui.Rect.new(mid_x, y + 26.0, mid_w, 30.0), clip, title_text, title_size, WEIGHT_TABULAR_MEDIUM, ov, Ink.Title, state)
 
     let ramp_mid = y + 72.0
     view_emit_color_card_ramp(mut vs, row, mid_x, ramp_mid, clip, layer)
@@ -142,12 +150,20 @@ priv fn view_emit_color_swatch_card(
         view_ink_text(mut vs, ui.Rect.new(hint_x, ramp_mid - 9.0, hint_w, 18.0), clip, hint, TYPE_MICRO, 0, ov, Ink.Faint, state)
     }
 
+    let hex = color_hex_text(row.color_r, row.color_g, row.color_b, row.color_a)
     let rgb = color_fn_inner(row.color_rgb)
     let hsl = color_hsl_display(row.color_hsl)
     let oklch = color_fn_inner(row.color_oklch)
-    view_emit_color_format_row(mut vs, color_table_row_y(y, 0), "RGB", rgb, state, ov, clip)
-    view_emit_color_format_row(mut vs, color_table_row_y(y, 1), "HSL", hsl, state, ov, clip)
-    view_emit_color_format_row(mut vs, color_table_row_y(y, 2), "OKLCH", oklch, state, ov, clip)
+    let rows: [(str, str); 3] = match row.color_format {
+        ColorFormat.Hex => [("RGB", rgb), ("HSL", hsl), ("OKLCH", oklch)],
+        ColorFormat.Rgb | ColorFormat.Rgba => [("HEX", hex), ("HSL", hsl), ("OKLCH", oklch)],
+        ColorFormat.Hsl | ColorFormat.Hsla => [("HEX", hex), ("RGB", rgb), ("OKLCH", oklch)],
+        ColorFormat.Oklch => [("HEX", hex), ("RGB", rgb), ("HSL", hsl)],
+    }
+    for i: u64 in 0..3 {
+        let (lbl, val) = rows[i]
+        view_emit_color_format_row(mut vs, color_table_row_y(y, i), lbl, val, state, ov, clip)
+    }
 }
 
 /// One borderless, unboxed WCAG threshold row: semantic ink sits strictly on the glyph and word.

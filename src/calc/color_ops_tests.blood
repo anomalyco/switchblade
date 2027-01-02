@@ -207,7 +207,7 @@ test "color ops: answer populates full DisplayRow and copy actions" {
     assert row.kind_label == "Color"
     assert row.copy_text == "#800080"
     assert row.color_r == 128 && row.color_g == 0 && row.color_b == 128 && row.color_a == 255
-    let actions = build_color_actions(row.color_contrast)
+    let actions = build_color_actions(row.color_contrast, row.color_format)
     assert actions.len() == 4
 }
 

@@ -90,6 +90,7 @@ pub struct DisplayRow {
     pub color_b: u8 = 0
     pub color_a: u8 = 255
     pub color_contrast: bool = false
+    pub color_format: ColorFormat = ColorFormat.Hex
     pub color_r2: u8 = 0
     pub color_g2: u8 = 0
     pub color_b2: u8 = 0
@@ -689,7 +690,7 @@ priv fn build_actions_for_row(
             out
         }
         DisplayRowKind.Stock => build_stock_root_actions(row.copy_text.len() == 0)
-        DisplayRowKind.Color => build_color_actions(row.color_contrast)
+        DisplayRowKind.Color => build_color_actions(row.color_contrast, row.color_format)
         DisplayRowKind.DateTime => build_copy_actions()
         DisplayRowKind.Dictionary => build_dict_root_actions(row.copy_text.len() > 0)
         DisplayRowKind.Timer => build_timer_root_actions(row.answer_from)
