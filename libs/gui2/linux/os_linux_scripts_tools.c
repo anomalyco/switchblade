@@ -185,7 +185,10 @@ typedef enum {
     SOCR_TOOL_SCROT,
     SOCR_TOOL_XFCE,
     SOCR_TOOL_IMPORT,
+    SOCR_TOOL_PORTAL,
 } SocrTool;
+
+#include "os_linux_screenshot_portal.h"
 
 static void socr_finish(uint64_t host, const char *prefix, const char *msg) {
     pthread_mutex_lock(&g_socr_mu);
@@ -215,6 +218,7 @@ static bool socr_tool_available(SocrTool t) {
         case SOCR_TOOL_SCROT:     return os_lin_has_cmd("scrot");
         case SOCR_TOOL_XFCE:      return os_lin_has_cmd("xfce4-screenshooter");
         case SOCR_TOOL_IMPORT:    return os_lin_has_cmd("import");
+        case SOCR_TOOL_PORTAL:    return os_lin_ss_portal_has_bus_env();
     }
     return false;
 }
@@ -303,26 +307,36 @@ static SocrCapStatus socr_capture_region_for(const char *png_path, const char *l
     bool is_gnome = de && (strcasestr(de, "GNOME") != NULL || strcasestr(de, "Unity") != NULL ||
                            strcasestr(de, "Pantheon") != NULL || strcasestr(de, "Budgie") != NULL);
 
-    static const SocrTool kWlKde[]   = { SOCR_TOOL_SPECTACLE, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_GRIM, SOCR_TOOL_GNOME };
-    static const SocrTool kWlGnome[] = { SOCR_TOOL_GNOME, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_SPECTACLE, SOCR_TOOL_GRIM };
-    static const SocrTool kWlOther[] = { SOCR_TOOL_GRIM, SOCR_TOOL_SPECTACLE, SOCR_TOOL_GNOME, SOCR_TOOL_FLAMESHOT };
+    static const SocrTool kWlKde[]   = { SOCR_TOOL_SPECTACLE, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_GRIM, SOCR_TOOL_GNOME, SOCR_TOOL_PORTAL };
+    static const SocrTool kWlGnome[] = { SOCR_TOOL_GNOME, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_SPECTACLE, SOCR_TOOL_GRIM, SOCR_TOOL_PORTAL };
+    static const SocrTool kWlOther[] = { SOCR_TOOL_GRIM, SOCR_TOOL_SPECTACLE, SOCR_TOOL_GNOME, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_PORTAL };
     static const SocrTool kX11[]     = { SOCR_TOOL_MAIM, SOCR_TOOL_SCROT, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_SPECTACLE,
                                          SOCR_TOOL_GNOME, SOCR_TOOL_XFCE, SOCR_TOOL_IMPORT };
     const SocrTool *order = is_x11 ? kX11 : (is_kde ? kWlKde : (is_gnome ? kWlGnome : kWlOther));
-    size_t count = is_x11 ? (sizeof(kX11) / sizeof(kX11[0])) : 4u;
+    size_t count = is_x11 ? (sizeof(kX11) / sizeof(kX11[0])) : (sizeof(kWlOther) / sizeof(kWlOther[0]));
 
     bool tried = false;
     for (size_t i = 0; i < count; i++) {
         if (!socr_tool_available(order[i])) continue;
+        if (order[i] == SOCR_TOOL_PORTAL) {
+            char perr[256] = { 0 };
+            OsLinSsPortalStatus prc = os_lin_ss_portal_capture(png_path, perr, sizeof(perr));
+            if (prc == OS_LIN_SS_PORTAL_OK) return SOCR_OK;
+            if (prc == OS_LIN_SS_PORTAL_CANCEL) return SOCR_CANCEL;
+            if (prc == OS_LIN_SS_PORTAL_UNAVAILABLE) continue;
+            tried = true;
+            snprintf(err, err_sz, "%s", perr[0] ? perr : "Screenshot portal capture failed");
+            continue;
+        }
         tried = true;
         SocrCapStatus rc = socr_run_tool(order[i], png_path, err, err_sz);
         if (rc != SOCR_ERR) return rc;
     }
     if (!tried) {
         if (is_x11) snprintf(err, err_sz, "Install maim, scrot, or flameshot for %s", label);
-        else if (is_kde) snprintf(err, err_sz, "Install spectacle or flameshot for %s", label);
-        else if (is_gnome) snprintf(err, err_sz, "Install gnome-screenshot or flameshot for %s", label);
-        else snprintf(err, err_sz, "Install grim and slurp (or spectacle/gnome-screenshot) for %s", label);
+        else if (is_kde) snprintf(err, err_sz, "Install spectacle or flameshot (or xdg-desktop-portal) for %s", label);
+        else if (is_gnome) snprintf(err, err_sz, "Install gnome-screenshot or flameshot (or xdg-desktop-portal) for %s", label);
+        else snprintf(err, err_sz, "Install grim and slurp (or spectacle/gnome-screenshot/xdg-desktop-portal) for %s", label);
     }
     return SOCR_ERR;
 }

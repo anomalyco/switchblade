@@ -364,6 +364,7 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
             },
             toast, full_clip,
         )
+        SettingsPage.ScreenshotFolder { editor } => render_settings_screenshot_folder_page(mut vs, editor, toast, full_clip)
         SettingsPage.OpenCodeUrl { editor } => render_settings_oc_url_page(mut vs, editor, toast, full_clip)
         SettingsPage.AiModel { editor } => render_settings_ai_model_page(mut vs, editor, toast, full_clip)
         SettingsPage.OpenCodePassword { draft, has_existing, note } => render_settings_password_page(mut vs, draft, has_existing, note, toast, full_clip)

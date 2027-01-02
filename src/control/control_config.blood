@@ -76,7 +76,7 @@ priv enum ConfigKey {
     MenuBarMeeting, MenuBarMeetingLead, MenuBarMeetingHideAfter, MenuBarMeetingHideTitles, MenuBarMeetingLinksOnly,
     CalcHistory, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenSharePrivate, AutoUpdates,
     Appearance, Accent, UiScale, DefaultPanel, AppIcon, AppIconThread, GlassPreset, GlassBackdrop,
-    SearchFiles, SearchFileIncludeFolders, SearchFileIgnorePatterns, SearchClipboard, SearchHideRowTypes, SearchInlineAutocomplete, SearchFallbacks,
+    SearchFiles, SearchFileIncludeFolders, SearchFileIgnorePatterns, ScreenshotsFolder, SearchClipboard, SearchHideRowTypes, SearchInlineAutocomplete, SearchFallbacks,
     SummonHotkey, CmdTabSwitcher, CmdGraveSwitcher, CmdTabLayout, HyperkeyEnabled, HyperkeyKey, HyperkeyShift, HyperkeyQuickPress, HotkeyToggleVisibility,
     SnippetsAutoExpand,
     ScriptsScanPath,
@@ -97,9 +97,9 @@ priv struct ConfigSpec {
     desc: str
 }
 
-priv const CONFIG_SPEC_COUNT: u64 = 62
+priv const CONFIG_SPEC_COUNT: u64 = 63
 
-priv const CONFIG_SPECS: [ConfigSpec; 62] = [
+priv const CONFIG_SPECS: [ConfigSpec; 63] = [
     ConfigSpec { id: ConfigKey.LaunchAtLogin, key: "launch_at_login", kind: ConfigType.Bool, store: ConfigStoreKind.LoginItem, platform: "macos,windows", desc: "Start Switchblade automatically when you sign in." },
     ConfigSpec { id: ConfigKey.MenuBarIcon, key: "menu_bar_icon", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "macos,windows", desc: "Show the menu bar or system tray icon." },
     ConfigSpec { id: ConfigKey.DockIcon, key: "dock_icon", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "macos", desc: "Show Switchblade in the macOS Dock." },
@@ -130,6 +130,7 @@ priv const CONFIG_SPECS: [ConfigSpec; 62] = [
     ConfigSpec { id: ConfigKey.SearchFiles, key: "search.files", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "", desc: "Include files and folders in Root search." },
     ConfigSpec { id: ConfigKey.SearchFileIncludeFolders, key: "search.file_include_folders", kind: ConfigType.List, store: ConfigStoreKind.Overrides, platform: "", desc: "Extra folders indexed for file search alongside home (absolute or ~/ paths, not / or the system drive root like C:\\; max 64)." },
     ConfigSpec { id: ConfigKey.SearchFileIgnorePatterns, key: "search.file_ignore_patterns", kind: ConfigType.List, store: ConfigStoreKind.Overrides, platform: "", desc: "Glob patterns excluded from file search, separate from clipboard.ignored_patterns (max 64)." },
+    ConfigSpec { id: ConfigKey.ScreenshotsFolder, key: "screenshots.folder", kind: ConfigType.String, store: ConfigStoreKind.Overrides, platform: "macos", desc: "Custom folder scanned directly for Search Screenshots without Spotlight (absolute or ~/ path; empty uses Spotlight)." },
     ConfigSpec { id: ConfigKey.SearchClipboard, key: "search.clipboard", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "", desc: "Include retained clipboard items in Root search." },
     ConfigSpec { id: ConfigKey.SearchHideRowTypes, key: "search.hide_row_types", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "", desc: "Hide trailing row type labels in Root search." },
     ConfigSpec { id: ConfigKey.SearchInlineAutocomplete, key: "search.inline_autocomplete", kind: ConfigType.Bool, store: ConfigStoreKind.Overrides, platform: "", desc: "Show inline ghost autocomplete in the search bar." },
@@ -349,6 +350,7 @@ priv fn config_value_json(id: ConfigKey, snap: ConfigSnapshot) -> str {
         ConfigKey.SearchFiles => jbool(ov.files_in_search)
         ConfigKey.SearchFileIncludeFolders => std.json.encode<Vec<str>>(ov.file_include_folders)
         ConfigKey.SearchFileIgnorePatterns => std.json.encode<Vec<str>>(ov.file_ignore_patterns)
+        ConfigKey.ScreenshotsFolder => jstr(ov.screenshots_folder)
         ConfigKey.SearchClipboard => jbool(ov.clip_in_search)
         ConfigKey.SearchHideRowTypes => jbool(ov.labs_hide_row_types)
         ConfigKey.SearchInlineAutocomplete => jbool(ov.labs_inline_ghost)
@@ -422,7 +424,7 @@ priv fn config_default_json(id: ConfigKey, platform: Platform) -> str {
         ConfigKey.ClipMaxBytes => "\"512mb\""
         ConfigKey.ClipIgnoredApps => std.json.encode<Vec<str>>(cfg_default_ignored_apps())
         ConfigKey.SearchFileIncludeFolders | ConfigKey.SearchFileIgnorePatterns | ConfigKey.ClipIgnoredPatterns | ConfigKey.ExtensionsDisabled => "[]"
-        ConfigKey.OpenCodeUrl | ConfigKey.OpenCodeAiModel => "\"\""
+        ConfigKey.ScreenshotsFolder | ConfigKey.OpenCodeUrl | ConfigKey.OpenCodeAiModel => "\"\""
         ConfigKey.GifProvider => "\"off\""
         ConfigKey.GifKlipyKey | ConfigKey.GifGiphyKey => "\"unset\""
         ConfigKey.LabsExpandMotion => "\"instant\""

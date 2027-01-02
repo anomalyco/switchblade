@@ -53,6 +53,16 @@ pub struct ScreenshotsState {
     pub remote_query: str = ""
     pub recent: Vec<ScreenshotItem> = []
     pub remote: Vec<ScreenshotItem> = []
+    /// Configured custom folder (`OverrideStore.screenshots_folder`) for this session, or empty for Spotlight.
+    pub custom_folder: str = ""
+    /// Non-empty headline when a custom folder scan failed (missing, not a folder, or unreadable).
+    pub folder_error: str = ""
+    /// True when the last custom folder scan stopped early at the entry or directory budget.
+    pub truncated: bool = false
+    /// True when an off-thread custom folder scan is queued for `app_step_frame`.
+    pub folder_scan_due: bool = false
+    /// True while `app_run_screenshot_folder_scan` is executing its worker task.
+    pub folder_scanning: bool = false
 }
 
 @derive(Copy)
@@ -340,13 +350,36 @@ priv fn screenshots_build_rows(s: ScreenshotsState, query: str, home: str, now_s
     out
 }
 
-/// Honest empty-state copy for loading, unavailable Spotlight, empty query, or no matches.
+/// Honest empty-state copy for loading, unavailable Spotlight, missing custom folder, empty query, or no matches.
 priv fn screenshots_empty_state(s: ScreenshotsState, query: str) -> EmptyState {
     let q_trim = std.text.trim(query)
+    if s.custom_folder.len() > 0 {
+        if s.in_flight && s.recent.len() == 0 && !s.loaded_recent {
+            return EmptyState { symbol: SCREENSHOTS_PILL_SYMBOL, headline: "Scanning screenshots…", message: "Reading images from ${s.custom_folder}" }
+        }
+        if s.folder_error.len() > 0 && s.recent.len() == 0 {
+            return EmptyState { symbol: "folder.badge.questionmark", headline: s.folder_error.clone(), message: "Check ${s.custom_folder} or change it in Settings › Search › Indexing & Results" }
+        }
+        if q_trim.len() > 0 {
+            let q_disp = if q_trim.len() <= 36 { q_trim } else { "${q_trim[0..utf8_floor(q_trim, 35)]}…" }
+            let msg = if s.truncated {
+                "Partial scan of ${s.custom_folder}; matches filenames only (⌘R to refresh)"
+            } else {
+                "Matches filenames in ${s.custom_folder} (⌘R to refresh)"
+            }
+            return EmptyState { symbol: "magnifyingglass", headline: "No screenshots for “$q_disp”", message: msg }
+        }
+        let empty_msg = if s.truncated {
+            "No images in the first $SCREENSHOT_FOLDER_MAX_VISITED entries of ${s.custom_folder}"
+        } else {
+            "Images in ${s.custom_folder} appear here (⌘R to refresh)"
+        }
+        return EmptyState { symbol: SCREENSHOTS_PILL_SYMBOL, headline: "No screenshots found", message: empty_msg }
+    }
     if s.in_flight && s.recent.len() == 0 && !s.loaded_recent {
         EmptyState { symbol: SCREENSHOTS_PILL_SYMBOL, headline: "Searching screenshots…", message: "Reading recent captures from Spotlight" }
     } else if s.unavailable && s.recent.len() == 0 {
-        EmptyState { symbol: "exclamationmark.magnifyingglass", headline: "Spotlight unavailable", message: "Enable Spotlight indexing to search screenshots on disk" }
+        EmptyState { symbol: "exclamationmark.magnifyingglass", headline: "Spotlight unavailable", message: "Enable Spotlight indexing or set a Screenshot Folder in Settings" }
     } else if q_trim.len() > 0 {
         let q_disp = if q_trim.len() <= 36 { q_trim } else { "${q_trim[0..utf8_floor(q_trim, 35)]}…" }
         let msg = if s.in_flight || s.due_ns > 0 { "Searching Spotlight text and filenames…" } else { "Try another filename or visible word (⌘R to refresh)" }

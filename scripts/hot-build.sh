@@ -56,6 +56,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSCalendarsFullAccessUsageDescription</key><string>Switchblade displays and creates calendar events and opens meeting links locally.</string>
   <key>NSCalendarsUsageDescription</key><string>Switchblade displays and creates calendar events and opens meeting links locally.</string>
   <key>NSContactsUsageDescription</key><string>Switchblade searches your contacts and shows upcoming birthdays locally in memory.</string>
+  <key>NSLocationUsageDescription</key><string>Switchblade uses your approximate location to show local weather when you choose Current Location.</string>
   <key>NSCameraUsageDescription</key><string>Switchblade previews your camera locally.</string>
   <key>NSAppleEventsUsageDescription</key><string>Switchblade uses Automation to show Now Playing info from music apps and browsers, list or switch open browser tabs, save the current page, and run system or media commands you trigger.</string>
 </dict>

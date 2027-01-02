@@ -196,6 +196,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSBluetoothAlwaysUsageDescription</key><string>Switchblade lists your paired Bluetooth devices and connects or disconnects them locally.</string>
   <key>NSBluetoothPeripheralUsageDescription</key><string>Switchblade lists your paired Bluetooth devices and connects or disconnects them locally.</string>
   <key>NSContactsUsageDescription</key><string>Switchblade searches your contacts and shows upcoming birthdays locally in memory.</string>
+  <key>NSLocationUsageDescription</key><string>Switchblade uses your approximate location to show local weather when you choose Current Location.</string>
 </dict>
 </plist>
 PLIST

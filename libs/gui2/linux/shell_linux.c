@@ -283,6 +283,7 @@ uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint6
     BORROW_SHELL(s, host);
     if (in_live_callback || !s || !ev_buf || ev_cap == 0) return 0;
     if (s->headless && !s->headless_daemon) return headless_next_panel_event(s, ev_buf, ev_cap);
+    if (!s->hk_polled) { s->hk_polled = true; sb_hk_portal_set_hold(s->hk, false); }
 
     sb_sh_display_pump(s);
     sb_sh_handle_daemon_clients(s);
@@ -693,7 +694,7 @@ static void on_portal_hotkey_status(void *ctx, uint32_t id, bool bound) {
 static SbHotkeyMgr *ensure_hotkey_mgr(LinuxShell *s) {
     if (!s->hk) {
         s->hk = (SbHotkeyMgr *)calloc(1, sizeof(SbHotkeyMgr));
-        if (s->hk) s->hk->recording = s->hk_recording;
+        if (s->hk) { s->hk->recording = s->hk_recording; s->hk->hold_bind = !s->hk_polled; }
     }
     return s->hk;
 }

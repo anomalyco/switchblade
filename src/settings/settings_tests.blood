@@ -38,7 +38,7 @@ priv fn st_snapshot(query: str, accent: AccentPreset, ax: bool) -> SettingsSnaps
 
 test "settings list seven nested tabs at rest and search every tab while a query filters them" {
     let rows = st_rows("")
-    assert rows.len() == 75 && SETTING_ROW_COUNT == 76
+    assert rows.len() == 76 && SETTING_ROW_COUNT == 77
     assert SettingRow.ClipRetention.title() == "Retention"
     let secs = settings_sections_for(Platform.MacOS)
     assert secs.len() == 7
@@ -70,7 +70,9 @@ test "settings list seven nested tabs at rest and search every tab while a query
     assert st_rows("default panel")[0] == SettingRow.LabsFocusedSearch
     assert st_rows("summon hotkey")[0] == SettingRow.SummonHotkey
     let sp = st_rows("spotlight")
-    assert sp.len() == 2 && sp[0] == SettingRow.LabsFocusedSearch && sp[1] == SettingRow.SummonHotkey
+    assert sp.len() == 3 && sp[0] == SettingRow.ScreenshotFolder && sp[1] == SettingRow.LabsFocusedSearch && sp[2] == SettingRow.SummonHotkey
+    assert st_rows("screenshot folder")[0] == SettingRow.ScreenshotFolder
+    assert settings_enter_label(SettingRow.ScreenshotFolder) == "Edit"
     assert st_rows("dock icon")[0] == SettingRow.DockIcon
     assert st_rows("menu bar")[0] == SettingRow.MenuBarIcon
     assert st_rows("auto-expand")[0] == SettingRow.SnippetsAutoExpand

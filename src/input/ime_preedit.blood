@@ -248,6 +248,9 @@ priv fn app_ime_cursor_for(st: LauncherState) -> ui.ImeCursor needs { TextMeasur
             | SettingsPage.FileIgnorePatterns { draft, caret, anchor, .. } => {
                 return ime_field_cursor(settings_page_input_rect(), SETTINGS_FIELD_PAD_X, draft, caret, anchor, TYPE_LABEL)
             }
+            SettingsPage.ScreenshotFolder { editor } => {
+                return ime_field_cursor(settings_page_input_rect(), SETTINGS_FIELD_PAD_X, editor.draft, editor.cursor, editor.anchor, TYPE_LABEL)
+            }
             SettingsPage.OpenCodeUrl { editor } => {
                 return ime_field_cursor(settings_page_input_rect(), SETTINGS_FIELD_PAD_X, editor.draft, editor.cursor, editor.anchor, TYPE_LABEL)
             }

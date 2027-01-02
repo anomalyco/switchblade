@@ -28,6 +28,8 @@
 #define SB_PORTAL_GS_IFACE   "org.freedesktop.portal.GlobalShortcuts"
 #define SB_PORTAL_REQ_IFACE  "org.freedesktop.portal.Request"
 #define SB_PORTAL_SES_IFACE  "org.freedesktop.portal.Session"
+#define SB_PORTAL_REG_IFACE  "org.freedesktop.host.portal.Registry"
+#define SB_PORTAL_APP_ID     "switchblade"
 #define SB_DBUS_IFACE        "org.freedesktop.DBus"
 #define SB_DBUS_OBJ_PATH     "/org/freedesktop/DBus"
 #define SB_DBUS_PROPS_IFACE  "org.freedesktop.DBus.Properties"
@@ -127,11 +129,14 @@ typedef struct SbHkPortal {
     bool             reprobe;
     bool             dead;
     bool             recording;
+    bool             hold_bind;
     uint64_t         next_probe_ns;
     uint64_t         gen;
     uint64_t         dirty_at_ns;
     uint32_t         n_desired;
     SbHkPortalEntry    desired[SB_HK_MAX_SLOTS];
+    uint32_t           n_approved; // portal-thread-only: last code==0 bound entries
+    SbHkPortalEntry    approved[SB_HK_MAX_SLOTS];
     uint32_t           n_assigned;
     SbHkPortalAssigned assigned[SB_HK_MAX_SLOTS];
     char               summon_trigger[256];
@@ -449,6 +454,7 @@ static inline void *sb_hk_portal_thread(void *arg) {
 
     char session_path[256] = { 0 };
     SbHkPortalPending pend = { 0 };
+    SbHkPortalRestore rst = { 0 };
     bool session_bound = false;
     bool portal_owned = ps.avail;
     uint64_t bound_gen = 0u;
@@ -486,6 +492,7 @@ static inline void *sb_hk_portal_thread(void *arg) {
             goto poll_wait;
         }
         if (ev.bind_failed) sb_hk_portal_close_session(a, conn, session_path, &session_bound);
+        if (ev.owner_changed || ev.lost_active) { rst.pending = false; p->n_approved = 0u; }
         if (ev.owner_changed) {
             portal_owned = ev.has_owner;
             if (portal_owned) {
@@ -496,15 +503,15 @@ static inline void *sb_hk_portal_thread(void *arg) {
 
         SbHkPortalEntry snap[SB_HK_MAX_SLOTS];
         uint32_t snap_n = 0u;
-        uint64_t snap_gen = 0u;
-        uint64_t dirty_at = 0u;
-        bool stop = false, lost_summon = false;
+        uint64_t snap_gen = 0u, dirty_at = 0u;
+        bool stop = false, lost_summon = false, held = false;
         pthread_mutex_lock(&p->mu);
         stop = p->stop;
+        held = p->hold_bind || p->recording;
         snap_gen = p->gen;
         dirty_at = p->dirty_at_ns;
         if (ev.lost_active) lost_summon = sb_hk_portal_has_summon(p->desired, p->n_desired);
-        if (snap_gen != bound_gen) {
+        if (snap_gen != bound_gen || ev.bind_failed) {
             snap_n = p->n_desired;
             if (snap_n > 0u) memcpy(snap, p->desired, snap_n * sizeof(snap[0]));
         }
@@ -512,6 +519,8 @@ static inline void *sb_hk_portal_thread(void *arg) {
         if (stop) break;
         if (lost_summon) sb_hk_portal_emit_status(p, snap_gen, 1u, false);
         if (ev.lost_active) sb_hk_portal_clear_custom_assigned(p, snap_gen);
+        if (snap_gen != bound_gen) rst.pending = false;
+        else if (ev.bind_failed && portal_owned) (void)sb_hk_portal_plan_restore(p, &pend, snap_gen, snap, snap_n, &rst);
 
         uint64_t now = sb_hk_portal_mono_ns();
         if (pend.create_req[0] && pend.create_deadline > 0u && now >= pend.create_deadline) {
@@ -521,27 +530,34 @@ static inline void *sb_hk_portal_thread(void *arg) {
         }
         if (ev.create_failed && pend.create_gen == snap_gen) {
             bound_gen = snap_gen;
+            rst.pending = false;
             if (pend.create_has_summon) sb_hk_portal_emit_status(p, snap_gen, 1u, false);
             sb_hk_portal_clear_custom_assigned(p, snap_gen);
         }
 
-        if (snap_gen != bound_gen && !pend.create_req[0]) {
-            uint64_t ready_at = dirty_at + SB_HK_PORTAL_DEBOUNCE_NS;
+        if ((snap_gen != bound_gen || rst.pending) && !pend.create_req[0] && !held) {
+            bool is_restore = (snap_gen == bound_gen && rst.pending);
+            const SbHkPortalEntry *bsrc = is_restore ? rst.entries : snap;
+            uint32_t bn = is_restore ? rst.n : snap_n;
+            uint64_t ready_at = is_restore ? rebind_at_ns : dirty_at + SB_HK_PORTAL_DEBOUNCE_NS;
             if (rebind_at_ns > ready_at) ready_at = rebind_at_ns;
             if (!portal_owned) {
-                if (!lost_summon && sb_hk_portal_has_summon(snap, snap_n)) {
+                if (!is_restore && !lost_summon && sb_hk_portal_has_summon(bsrc, bn)) {
                     sb_hk_portal_emit_status(p, snap_gen, 1u, false);
                 }
                 sb_hk_portal_clear_custom_assigned(p, snap_gen);
+                rst.pending = false;
                 bound_gen = snap_gen;
             } else if (now < ready_at) {
                 timeout_ms = (int)((ready_at - now + 999999uLL) / 1000000uLL);
-            } else if (snap_n == 0u) {
+            } else if (bn == 0u) {
                 pend.bind_req[0] = '\0';
                 sb_hk_portal_close_session(a, conn, session_path, &session_bound);
+                p->n_approved = 0u;
+                rst.pending = false;
                 bound_gen = snap_gen;
             } else {
-                bool has_summon = sb_hk_portal_has_summon(snap, snap_n);
+                bool has_summon = sb_hk_portal_has_summon(bsrc, bn);
                 // Several portal backends allow BindShortcuts once per session; recreate on rebind.
                 if (session_bound) {
                     pend.bind_req[0] = '\0';
@@ -554,21 +570,22 @@ static inline void *sb_hk_portal_thread(void *arg) {
                         pend.create_has_summon = has_summon;
                         continue; // Drain any Response queued during the blocking call.
                     }
+                    rst.pending = false;
                     bound_gen = snap_gen;
                     if (has_summon) sb_hk_portal_emit_status(p, snap_gen, 1u, false);
                     sb_hk_portal_clear_custom_assigned(p, snap_gen);
                     continue; // Drain any NameOwnerChanged queued during the blocking call.
                 } else {
-                    if (sb_hk_portal_bind_shortcuts(a, conn, session_path, seq++, snap, snap_n,
+                    if (sb_hk_portal_bind_shortcuts(a, conn, session_path, seq++, bsrc, bn,
                                                     pend.bind_req, sizeof(pend.bind_req))) {
                         session_bound = true;
-                        pend.bind_gen = snap_gen;
-                        pend.bind_has_summon = has_summon;
+                        sb_hk_portal_note_bind(&pend, snap_gen, has_summon, is_restore, bsrc, bn);
                     } else {
                         sb_hk_portal_close_session(a, conn, session_path, &session_bound);
                         if (has_summon) sb_hk_portal_emit_status(p, snap_gen, 1u, false);
                         sb_hk_portal_clear_custom_assigned(p, snap_gen);
                     }
+                    rst.pending = false;
                     bound_gen = snap_gen;
                     continue;
                 }
@@ -654,6 +671,7 @@ static inline bool sb_hk_portal_ensure(SbHotkeyMgr *mgr, const char *soname,
         p->on_status = on_status;
         p->on_status_ctx = on_status_ctx;
         p->recording = mgr->recording;
+        p->hold_bind = mgr->hold_bind;
         pthread_mutex_init(&p->mu, NULL);
         pthread_condattr_t ca;
         pthread_condattr_init(&ca);
@@ -768,8 +786,12 @@ static inline bool sb_hk_portal_unregister(SbHotkeyMgr *mgr, uint64_t id) {
 static inline void sb_hk_portal_set_recording(SbHotkeyMgr *mgr, bool recording) {
     if (!mgr) return;
     mgr->recording = recording;
-    if (!mgr->portal) return;
-    pthread_mutex_lock(&mgr->portal->mu);
-    mgr->portal->recording = recording;
-    pthread_mutex_unlock(&mgr->portal->mu);
+    SbHkPortal *p = mgr->portal;
+    if (!p) return;
+    pthread_mutex_lock(&p->mu);
+    bool released = p->recording && !recording;
+    p->recording = recording;
+    if (released) p->dirty_at_ns = sb_hk_portal_mono_ns();
+    pthread_mutex_unlock(&p->mu);
+    if (released) sb_hk_portal_wake(p);
 }

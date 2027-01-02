@@ -166,3 +166,38 @@ test "floating timer ABI codes and symbol match across macOS, Linux, and Windows
         assert mac.contains("if (!d || d->headless) return 0;")
     }
 }
+
+priv fn location_abi_codes() -> Vec<AbiCode> {
+    [
+        AbiCode { name: "SWITCHBLADE_MENU_LOCATION_READY", code: MENU_LOCATION_READY },
+        AbiCode { name: "SWITCHBLADE_LOC_AUTH_UNAVAILABLE", code: switchblade_host.LOC_AUTH_UNAVAILABLE.to_i32() },
+        AbiCode { name: "SWITCHBLADE_LOC_AUTH_NOT_DETERMINED", code: switchblade_host.LOC_AUTH_NOT_DETERMINED.to_i32() },
+        AbiCode { name: "SWITCHBLADE_LOC_AUTH_DENIED", code: switchblade_host.LOC_AUTH_DENIED.to_i32() },
+        AbiCode { name: "SWITCHBLADE_LOC_AUTH_AUTHORIZED", code: switchblade_host.LOC_AUTH_AUTHORIZED.to_i32() },
+    ]
+}
+
+test "Core Location ABI codes and symbols match across macOS, Linux, and Windows" {
+    provide { std.sys.Host } {
+        let abi = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
+        let mac = std.sys.Fs.read_text("libs/switchblade_host/mac/location_mac.m")?
+        let lin = std.sys.Fs.read_text("libs/gui2/linux/os_linux.c")?
+        let win = std.sys.Fs.read_text("libs/switchblade_host/win/stubs_win.c")?
+        assert MENU_LOCATION_READY == 420
+        let ev = host_event_zero()
+        assert host_menu_event(ui.HostEvent { a: MENU_LOCATION_READY, ..ev }) == HostMenuEvent.LocationReady
+        for sym in [
+            " switchblade_mac_location_auth_status(",
+            " switchblade_mac_location_request(",
+            " switchblade_mac_location_read(",
+            " switchblade_mac_location_cancel(",
+        ] {
+            assert abi.contains(sym) && mac.contains(sym) && lin.contains(sym) && win.contains(sym)
+        }
+        assert mac.contains("kCLLocationAccuracyKilometer")
+        assert mac.contains("[mgr requestLocation];")
+        assert !mac.contains("startUpdatingLocation]")
+        assert mac.contains("if (!d || d->headless) return SWITCHBLADE_LOC_AUTH_UNAVAILABLE;")
+        assert mac.contains("if (!d || d->headless) return 0;")
+    }
+}

@@ -123,7 +123,7 @@ priv fn view_emit_ask_hint(mut vs: LauncherViewState, full_clip: ui.Rect) needs 
 /// The Root footer's quiet left label: empty at rest (showing only the Switchblade mark), else what the list holds.
 priv fn root_footer_label(query: str, options: FrameOptions, row_count: u64) -> str {
     if query.len() == 0 && options.scope is SearchScope.Root && options.active_ql_name.len() == 0 { "" }
-    else if options.scope is SearchScope.Files && options.active_ql_name == SCREENSHOTS_PILL_TITLE { if row_count == 0 { "Screenshots" } else { "Screenshots · $row_count" } }
+    else if options.scope is SearchScope.Files && options.active_ql_name == SCREENSHOTS_PILL_TITLE { screenshots_footer_label(row_count, options.screenshots_partial) }
     else if options.scope is SearchScope.Files { if row_count == 0 { "Files" } else { "Files · $row_count" } }
     else if row_count == 1 { "1 result" }
     else { "$row_count results" }
@@ -449,7 +449,8 @@ priv fn view_emit_root_body(
         let ph = if opts.active_arg_placeholder.len() > 0 { opts.active_arg_placeholder.clone() } else { "Search ${opts.active_ql_name}…" }
         let ss_on = screenshots_is_active(st)
         let right = if ss_on { screenshots_search_right() } else { PANEL_W - SPINE_X }
-        view_emit_search_input(mut vs, query, query_w_pt, ph, in_x, std.num.max(right - in_x, 40.0), sopts, full_clip)
+        let ghost = root_inline_ghost_suffix(st, query, rows, opts.inline_ghost, opts.cursor_at_end, opts.query_sel_all, vs.query_preedit.marked.len() > 0)
+        view_emit_search_input(mut vs, query, query_w_pt, ph, in_x, std.num.max(right - in_x, 40.0), SearchInputOptions { sel_all: sopts.sel_all, hide_caret: sopts.hide_caret, ghost }, full_clip)
         if ss_on { view_emit_screenshots_view_toggle(mut vs, st.overrides.screenshots_grid, full_clip) }
     } else if opts.scope is SearchScope.Files {
         let in_x = view_emit_scope_pill(mut vs, "folder.fill", "Files", full_clip)

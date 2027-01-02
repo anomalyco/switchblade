@@ -1,14 +1,74 @@
 // Response-tracking helpers for the Wayland GlobalShortcuts portal (included by shell_linux_hotkeys_portal.h).
 #pragma once
 typedef struct {
-    char     create_req[256];
-    uint64_t create_deadline;
-    uint64_t create_gen;
-    bool     create_has_summon;
-    char     bind_req[256];
-    uint64_t bind_gen;
-    bool     bind_has_summon;
+    char            create_req[256];
+    uint64_t        create_deadline;
+    uint64_t        create_gen;
+    bool            create_has_summon;
+    char            bind_req[256];
+    uint64_t        bind_gen;
+    bool            bind_has_summon;
+    bool            bind_is_restore;
+    uint32_t        bind_n;
+    SbHkPortalEntry bind_entries[SB_HK_MAX_SLOTS];
 } SbHkPortalPending;
+
+typedef struct {
+    bool            pending;
+    uint32_t        n;
+    SbHkPortalEntry entries[SB_HK_MAX_SLOTS];
+} SbHkPortalRestore;
+
+static inline void sb_hk_portal_wake(SbHkPortal *p);
+
+// Hold or release initial/batched BindShortcuts calls (used by shell_linux.c until the first
+// blood_ui_poll so startup registrations from boot coalesce into one BindShortcuts, #2389).
+static inline void sb_hk_portal_set_hold(SbHotkeyMgr *mgr, bool hold) {
+    if (!mgr) return;
+    mgr->hold_bind = hold;
+    SbHkPortal *p = mgr->portal;
+    if (!p) return;
+    pthread_mutex_lock(&p->mu);
+    bool released = p->hold_bind && !hold;
+    p->hold_bind = hold;
+    pthread_mutex_unlock(&p->mu);
+    if (released) sb_hk_portal_wake(p);
+}
+
+static inline void sb_hk_portal_note_bind(SbHkPortalPending *pend, uint64_t gen, bool has_summon,
+                                          bool is_restore, const SbHkPortalEntry *entries, uint32_t n) {
+    pend->bind_gen = gen;
+    pend->bind_has_summon = has_summon;
+    pend->bind_is_restore = is_restore;
+    pend->bind_n = n <= SB_HK_MAX_SLOTS ? n : SB_HK_MAX_SLOTS;
+    if (pend->bind_n > 0u) memcpy(pend->bind_entries, entries, pend->bind_n * sizeof(entries[0]));
+}
+
+// After a declined/cancelled BindShortcuts, plan one fallback bind of the previously approved
+// entries that are still requested unchanged, strictly smaller than the failed set so a declined
+// shortcut never triggers a re-prompt loop (#2389).
+static inline bool sb_hk_portal_plan_restore(const SbHkPortal *p, const SbHkPortalPending *pend,
+                                             uint64_t snap_gen, const SbHkPortalEntry *desired,
+                                             uint32_t n_desired, SbHkPortalRestore *rst) {
+    rst->pending = false;
+    rst->n = 0u;
+    if (pend->bind_is_restore || pend->bind_gen != snap_gen || p->n_approved == 0u) return false;
+    for (uint32_t i = 0u; i < p->n_approved && rst->n < SB_HK_MAX_SLOTS; i++) {
+        for (uint32_t j = 0u; j < n_desired; j++) {
+            if (desired[j].id == p->approved[i].id &&
+                strcmp(desired[j].trigger, p->approved[i].trigger) == 0) {
+                rst->entries[rst->n++] = p->approved[i];
+                break;
+            }
+        }
+    }
+    if (rst->n == 0u || rst->n >= pend->bind_n) {
+        rst->n = 0u;
+        return false;
+    }
+    rst->pending = true;
+    return true;
+}
 
 typedef struct {
     bool create_failed;
@@ -90,6 +150,7 @@ static inline bool sb_hk_portal_has_summon(const SbHkPortalEntry *entries, uint3
 typedef struct {
     bool     avail;
     bool     retrying;
+    bool     reg_attempted;
     uint32_t retries;
     uint64_t retry_at_ns;
 } SbHkPortalProbeState;
@@ -98,6 +159,165 @@ static inline bool sb_hk_portal_is_timeout_err(const SbDBusError *err) {
     if (!err || !err->name) return false;
     return strcmp(err->name, "org.freedesktop.DBus.Error.NoReply") == 0 ||
            strcmp(err->name, "org.freedesktop.DBus.Error.TimedOut") == 0;
+}
+
+static inline bool sb_hk_portal_is_sandboxed(const char *flatpak_info_path, const char *snap_env) {
+    if (snap_env && snap_env[0] != '\0') return true;
+    return flatpak_info_path && flatpak_info_path[0] != '\0' && access(flatpak_info_path, F_OK) == 0;
+}
+
+static inline bool sb_hk_portal_ascii_icontains(const char *s, size_t n, const char *needle) {
+    size_t m = strlen(needle);
+    if (m == 0u || n < m) return false;
+    for (size_t i = 0u; i + m <= n; i++) {
+        size_t j = 0u;
+        for (; j < m; j++) {
+            unsigned char c = (unsigned char)s[i + j];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+            if (c != (unsigned char)needle[j]) break;
+        }
+        if (j == m) return true;
+    }
+    return false;
+}
+
+// True when /proc/self/cgroup already places this process in a systemd app-*
+// unit belonging to switchblade (e.g. app-switchblade@autostart.service or
+// app-com.anomaly.switchblade@autostart.service), so Registry.Register does
+// not clobber an existing app ID. Terminal scopes like app-gnome-ptyxis-*.scope
+// are intentionally not treated as switchblade.
+static inline bool sb_hk_portal_cgroup_has_switchblade_app(const char *cgroup_text) {
+    if (!cgroup_text) return false;
+    const char *p = cgroup_text;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        while (len > 0u && p[len - 1u] == '\r') len--;
+        const char *c1 = (const char *)memchr(p, ':', len);
+        const char *c2 = c1 ? (const char *)memchr(c1 + 1, ':', len - (size_t)(c1 + 1 - p)) : NULL;
+        if (c2) {
+            const char *path = c2 + 1;
+            size_t plen = len - (size_t)(path - p);
+            const char *leaf = path;
+            size_t llen = plen;
+            for (size_t i = plen; i > 0u; i--) {
+                if (path[i - 1u] == '/') {
+                    leaf = path + i;
+                    llen = plen - i;
+                    break;
+                }
+            }
+            bool is_app = llen > 4u && memcmp(leaf, "app-", 4u) == 0;
+            bool is_unit = (llen > 8u && memcmp(leaf + llen - 8u, ".service", 8u) == 0) ||
+                           (llen > 6u && memcmp(leaf + llen - 6u, ".scope", 6u) == 0);
+            if (is_app && is_unit && sb_hk_portal_ascii_icontains(leaf, llen, SB_PORTAL_APP_ID)) {
+                return true;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return false;
+}
+
+static inline bool sb_hk_portal_dir_has_desktop(const char *dir, size_t dlen) {
+    if (!dir || dlen == 0u || dlen >= 1000u || dir[0] != '/') return false;
+    while (dlen > 1u && dir[dlen - 1u] == '/') dlen--;
+    char path[1024];
+    int n = snprintf(path, sizeof(path), "%.*s/applications/" SB_PORTAL_APP_ID ".desktop",
+                     (int)dlen, dir);
+    return n > 0 && (size_t)n < sizeof(path) && access(path, R_OK) == 0;
+}
+
+static inline bool sb_hk_portal_has_desktop_entry(const char *xdg_data_home, const char *home,
+                                                  const char *xdg_data_dirs) {
+    if (xdg_data_home && xdg_data_home[0] == '/') {
+        if (sb_hk_portal_dir_has_desktop(xdg_data_home, strlen(xdg_data_home))) return true;
+    } else if (home && home[0] == '/') {
+        char def_home[1024];
+        int n = snprintf(def_home, sizeof(def_home), "%s/.local/share", home);
+        if (n > 0 && (size_t)n < sizeof(def_home) &&
+            sb_hk_portal_dir_has_desktop(def_home, (size_t)n)) {
+            return true;
+        }
+    }
+    const char *dirs = (xdg_data_dirs && xdg_data_dirs[0]) ? xdg_data_dirs : "/usr/local/share:/usr/share";
+    const char *p = dirs;
+    for (;;) {
+        const char *colon = strchr(p, ':');
+        size_t len = colon ? (size_t)(colon - p) : strlen(p);
+        if (len > 0u && len < 1000u && sb_hk_portal_dir_has_desktop(p, len)) return true;
+        if (!colon) break;
+        p = colon + 1;
+    }
+    return false;
+}
+
+static inline bool sb_hk_portal_should_register_app_id(const char *flatpak_info_path,
+                                                       const char *snap_env,
+                                                       const char *cgroup_text,
+                                                       const char *xdg_data_home,
+                                                       const char *home,
+                                                       const char *xdg_data_dirs) {
+    return !sb_hk_portal_is_sandboxed(flatpak_info_path, snap_env) &&
+           !sb_hk_portal_cgroup_has_switchblade_app(cgroup_text) &&
+           sb_hk_portal_has_desktop_entry(xdg_data_home, home, xdg_data_dirs);
+}
+
+static inline SbDBusMsg *sb_hk_portal_build_register_msg(const SbDBusApi *a, const char *app_id) {
+    SbDBusMsg *m = a->msg_new_method_call(
+        SB_PORTAL_BUS_NAME, SB_PORTAL_OBJ_PATH, SB_PORTAL_REG_IFACE, "Register");
+    if (!m) return NULL;
+    SbDBusMessageIter it, opts;
+    a->iter_init_append(m, &it);
+    bool ok = a->iter_append_basic(&it, SB_DBUS_TYPE_STRING, &app_id) &&
+              a->iter_open_container(&it, SB_DBUS_TYPE_ARRAY, "{sv}", &opts) &&
+              a->iter_close_container(&it, &opts);
+    if (!ok) {
+        a->msg_unref(m);
+        return NULL;
+    }
+    return m;
+}
+
+// Best-effort org.freedesktop.host.portal.Registry.Register("switchblade", {}) for
+// unsandboxed host processes before the first portal call caches XdpAppInfo (#2385).
+// Any D-Bus error is ignored so missing or stricter Registry backends never block probing.
+static inline void sb_hk_portal_maybe_register_app_id(const SbDBusApi *a, SbDBusConn *conn,
+                                                      bool *timed_out) {
+    if (timed_out) *timed_out = false;
+    char cg[4096];
+    size_t cg_len = 0u;
+    int fd = open("/proc/self/cgroup", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        while (cg_len + 1u < sizeof(cg)) {
+            ssize_t r = read(fd, cg + cg_len, sizeof(cg) - 1u - cg_len);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (r == 0) break;
+            cg_len += (size_t)r;
+        }
+        close(fd);
+    }
+    cg[cg_len] = '\0';
+    if (!sb_hk_portal_should_register_app_id("/.flatpak-info", getenv("SNAP"), cg,
+                                             getenv("XDG_DATA_HOME"), getenv("HOME"),
+                                             getenv("XDG_DATA_DIRS"))) {
+        return;
+    }
+    SbDBusMsg *m = sb_hk_portal_build_register_msg(a, SB_PORTAL_APP_ID);
+    if (!m) return;
+    SbDBusError err;
+    a->error_init(&err);
+    SbDBusMsg *rep = a->conn_send_with_reply_and_block(conn, m, SB_HK_PORTAL_PROBE_TIMEOUT_MS, &err);
+    a->msg_unref(m);
+    if (timed_out && a->error_is_set(&err)) {
+        *timed_out = sb_hk_portal_is_timeout_err(&err);
+    }
+    if (rep) a->msg_unref(rep);
+    a->error_free(&err);
 }
 
 static inline bool sb_hk_portal_probe_version(const SbDBusApi *a, SbDBusConn *conn, bool *timed_out) {
@@ -146,7 +366,13 @@ static inline void sb_hk_portal_emit_status(SbHkPortal *p, uint64_t gen, uint32_
 static inline bool sb_hk_portal_run_probe(SbHkPortal *p, SbDBusConn *conn,
                                           SbHkPortalProbeState *ps, bool has_summon, uint64_t gen) {
     bool timed_out = false;
-    bool ok = sb_hk_portal_probe_version(&p->api, conn, &timed_out);
+    if (!ps->reg_attempted) {
+        ps->reg_attempted = true;
+        sb_hk_portal_maybe_register_app_id(&p->api, conn, &timed_out);
+    }
+    // If Register itself timed out, defer Properties.Get to the backoff retry so the
+    // initial probe stays inside SB_HK_PORTAL_WAIT_MS while the portal activates.
+    bool ok = !timed_out && sb_hk_portal_probe_version(&p->api, conn, &timed_out);
     bool was_retrying = ps->retrying;
     bool failed_retry = false;
     uint64_t now = sb_hk_portal_mono_ns();
@@ -472,17 +698,26 @@ static inline void sb_hk_portal_handle_bind_resp(SbHkPortal *p, SbDBusMsg *msg,
     if (code != 0u) ev->bind_failed = true;
     if (pend->bind_has_summon) sb_hk_portal_emit_status_ex(p, pend->bind_gen, 1u, summon_ok, trig);
     if (code != 0u) {
+        if (pend->bind_is_restore) p->n_approved = 0u;
         sb_hk_portal_clear_custom_assigned(p, pend->bind_gen);
         return;
     }
-    uint32_t ids[SB_HK_MAX_SLOTS];
-    uint32_t n = sb_hk_portal_snap_custom_ids(p, pend->bind_gen, ids, SB_HK_MAX_SLOTS);
-    for (uint32_t i = 0u; i < n; i++) {
+    uint32_t n_app = 0u;
+    for (uint32_t i = 0u; i < pend->bind_n; i++) {
+        uint32_t id = pend->bind_entries[i].id;
+        if (id == 1u) {
+            if (pend->bind_has_summon && summon_ok && n_app < SB_HK_MAX_SLOTS) {
+                p->approved[n_app++] = pend->bind_entries[i];
+            }
+            continue;
+        }
         uint32_t ccode = 2u;
         char ctrig[256] = { 0 };
-        bool ok = sb_hk_portal_bind_resp_ok(a, msg, ids[i], &ccode, ctrig, sizeof(ctrig));
-        sb_hk_portal_emit_custom_status(p, pend->bind_gen, ids[i], ok, ctrig);
+        bool ok = sb_hk_portal_bind_resp_ok(a, msg, id, &ccode, ctrig, sizeof(ctrig));
+        if (ok && n_app < SB_HK_MAX_SLOTS) p->approved[n_app++] = pend->bind_entries[i];
+        sb_hk_portal_emit_custom_status(p, pend->bind_gen, id, ok, ctrig);
     }
+    p->n_approved = n_app;
 }
 
 // Handle GlobalShortcuts.ShortcutsChanged(o session_handle, a(sa{sv}) shortcuts).

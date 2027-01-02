@@ -260,6 +260,11 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
     ov_put_flag(mut buf, "W", o.onboarding_done, o.onboarding_done_set, false)
     ov_put_flag(mut buf, "CO", o.contacts_opened, o.contacts_opened_set, false)
     ov_put_flag(mut buf, "SG", o.screenshots_grid, false, false)
+    if o.screenshots_folder.len() > 0 {
+        buf.push_str("SF\t")
+        tsv_push_escaped(mut buf, o.screenshots_folder)
+        buf.push_byte('\n')
+    }
     ext_off_encode(mut buf, o.ext_off)
     fallbacks_encode(mut buf, o)
     bytes_into_str(buf)
@@ -351,6 +356,7 @@ pub fn OverrideStore.decode_tsv_on(raw: str, platform: Platform, sys_drive: u8) 
             "J" => { let _ = OverrideStore.ignore_clip_pattern(mut o, ov_field(c1, escaped)) }
             "FI" => { let _ = OverrideStore.add_include_folder_with_sys(mut o, ov_field(c1, escaped), platform, sys_drive) }
             "FG" => { let _ = OverrideStore.ignore_file_pattern(mut o, ov_field(c1, escaped)) }
+            "SF" => if normalize_include_folder_with_sys(ov_field(c1, escaped), platform, sys_drive) is .Some(p) { o.screenshots_folder = p }
             "XE" => { let _ = OverrideStore.set_ext_on(mut o, ov_field(c1, escaped), false) }
             "FB" => OverrideStore.add_fallback_row(mut o, ov_field(c1, escaped))
             _ => ()
