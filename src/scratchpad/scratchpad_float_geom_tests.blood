@@ -583,6 +583,19 @@ test "Windows floating Scratchpad keeps normal bounds across maximize and restor
             sp_float_apply_initial_geom(mut restarted, st.live.scratchpad.float.handle, saved, 480, 400)
             assert restarted.live.scratchpad.float.view_w == 464.0 && restarted.live.scratchpad.float.view_h == 361.0
             assert FloatSpyCtl.snap().origin_val == .Some((0.0, 0.0))
+            let win = st.live.scratchpad.float.handle
+            FloatGeomSpyCtl.set_placement(.Some(FloatingRestore {
+                normal: true, minimized: false, bounds: fit, outer_w: 480.0, outer_h: 400.0,
+            }))
+            FloatSpyCtl.set_origin_val(.Some((650.0, 20.0)))
+            sp_float_recheck_shown(st, win)
+            assert FloatSpyCtl.snap().origin_val == .Some((0.0, 0.0))
+            FloatGeomSpyCtl.set_placement(.Some(FloatingRestore {
+                normal: true, minimized: false, bounds: fit, outer_w: 416.0, outer_h: 400.0,
+            }))
+            FloatSpyCtl.set_origin_val(.Some((650.0, 20.0)))
+            sp_float_recheck_shown(st, win)
+            assert FloatSpyCtl.snap().origin_val == .Some((32.0, 0.0))
         }
     }
 }
