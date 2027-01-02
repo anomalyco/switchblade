@@ -729,6 +729,11 @@ test "rate and physics math evaluates power, energy, speed, distance, and durati
         assert a.title == want_title && a.copy_text == want_copy
         assert eval_calc(q) is .None
     }
+    // Exact knots factor (1852 / 3600 m/s) avoids truncated-decimal drift at large scales.
+    assert sp_ans("1 kt * 1 h in mm").title == "1852000 mm"
+    assert sp_ans("1 kt * 1 h in mm").copy_text == "1852000"
+    assert sp_ans("1 kt for 1 h").title == "1 nmi"
+    assert sp_ans("100 kt * 1 h in mm").copy_text == "185200000"
     // Data transfer without the `transfer` prefix stays supported.
     assert sp_ans("10 GB at 100 Mbps").title == "13m 20s"
 

@@ -572,7 +572,7 @@ priv fn eval_calc_in(query: str, fmt: LocaleFormat) -> Option<CalcAnswer> {
         return .Some(CalcAnswer { expr: ans.expr, formatted: ans.formatted, raw_value: calc_clean_zero(ans.raw_value) })
     }
     if parse_f64(trimmed) is .Some(_) { return .None }
-    if conv_is_attached_meter_pct(trimmed, fmt.numbers) { return .None }
+    if conv_owns_implicit_qty_pct(trimmed, fmt.numbers) { return .None }
     let cv = calc_eval_sub(trimmed, false, fmt.numbers) ?? return .None
     let raw = calc_clean_zero(cv.value)
     .Some(CalcAnswer { expr: trimmed, formatted: format_calc_number(raw), raw_value: raw })
