@@ -238,7 +238,7 @@ priv fn app_toggle_mode(mut st: LauncherState, mut vs: LauncherViewState, host: 
 priv fn app_pop_root_pill(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle) -> bool needs { AppServices, std.sys.Clock } {
     if app_return_to_schedule(mut st, mut vs, host) { return true }
     if st.input.active_arg is .Some {
-        app_clear_staged_root_args(mut st)
+        if root_has_staged_bang(st) { app_clear_staged_bang(mut st, host) } else { app_clear_staged_root_args(mut st) }
         app_refresh_results(mut st, mut vs, host)
         true
     } else if st.mode is ViewMode.Root && st.scope is SearchScope.Files {
@@ -309,7 +309,7 @@ priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, h
         if st.screenshots.active { app_leave_screenshots(mut st, host) }
         st.scope = if (st.scope is SearchScope.Files) && !was_ss { SearchScope.Root } else { SearchScope.Files }
         st.panel.opened_via_hotkey = false
-        app_clear_staged_root_args(mut st)
+        if root_has_staged_bang(st) { app_clear_staged_bang(mut st, host) } else { app_clear_staged_root_args(mut st) }
         app_refresh_results(mut st, mut vs, host)
     } else if !m.shift && key == 'k' {
         if st.overlay.actions.open {
@@ -458,6 +458,7 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
         ()
     } else if st.query.len() > 0 && (!(st.mode is ViewMode.Plugin) || plugin_has_search(st.live.plugin)) {
         if st.mode is ViewMode.Weather { weather_suggest_reset(mut st, host) }
+        if root_has_staged_bang(st) { app_discard_query_preedit(mut st, host) }
         app_commit_query_edit(mut st, mut vs, host, ("", 0, 0))
     } else if st.panel.opened_via_hotkey && st.mode is ViewMode.Root && st.scope is SearchScope.Files && (st.input.active_arg is .None) {
         app_dismiss_hotkey_view(mut st, mut vs, host)
@@ -523,6 +524,7 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
         } else {
             ti_delete_range(st.query, ti_prev_char(st.query, st.input.query_cursor), st.input.query_cursor)
         }
+        if root_has_staged_bang(st) { app_discard_query_preedit(mut st, host) }
         app_commit_query_edit(mut st, mut vs, host, edit)
     }
 }

@@ -190,7 +190,7 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
                     sf_symbol: ql.symbol.clone(),
                     url,
                 }]
-            } else if app_rebuild_staged_bang(mut st) {
+            } else if app_rebuild_staged_bang(mut st, host) {
                 ()
             } else if st.input.active_arg is .Some(StagedRootArg.Script { sc }) {
                 st.rows = [script_staged_row(sc, st.query, app_script_selection(st).len() > 0)]
@@ -449,7 +449,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     app_script_output_reset(mut st)
     app_whats_new_reset(mut st)
     app_win_layout_editor_reset(mut st)
-    app_clear_query_preedit(mut st)
+    if !st.visible && root_has_staged_bang(st) { app_discard_query_preedit(mut st, host) } else { app_clear_query_preedit(mut st) }
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
     else if st.mode is ViewMode.Scratchpad { app_scratchpad_leave(mut st, host) }
     else if st.visible && !st.headless { host_tr_ime_cursor(host, ui.ImeCursor.inactive()) }

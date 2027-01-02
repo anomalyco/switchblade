@@ -272,9 +272,23 @@ test "bang terms never start a Root HTTP request while typing, staging, pruning,
                 st_t.headless = false
                 as2030_type(mut st_t, mut vs, host, q, 100)
                 assert root_has_staged_bang(st_t)
-                // Switching to Files via Cmd+F clears the chip without triggering prefetches.
+                // Switching to Files via Cmd+F clears chip and bare query so Cmd+F twice cannot leak or prefetch.
                 app_handle_key(mut st_t, mut vs, host, 'f', MOD_CMD, 200)
-                assert st_t.scope is SearchScope.Files && st_t.input.active_arg is .None
+                assert st_t.scope is SearchScope.Files && st_t.input.active_arg is .None && st_t.query == ""
+                app_handle_key(mut st_t, mut vs, host, 'f', MOD_CMD, 210)
+                assert st_t.scope is SearchScope.Root && st_t.input.active_arg is .None && st_t.query == ""
+            }
+            // Direct non-Root scope rebuild also clears chip and bare query before returning to Root.
+            for q in ["! 100 usd", "! $$AAPL"] {
+                let st_s = as2030_state(false)
+                st_s.headless = false
+                as2030_type(mut st_s, mut vs, host, q, 250)
+                st_s.scope = SearchScope.Files
+                app_rebuild_rows(mut st_s, host)
+                assert st_s.input.active_arg is .None && st_s.query == ""
+                st_s.scope = SearchScope.Root
+                app_rebuild_rows(mut st_s, host)
+                assert st_s.query == ""
             }
             // Hiding a staged bang with rate/stock terms clears the query before rebuilding Root.
             let st_h = as2030_state(false)
@@ -645,5 +659,132 @@ test "staged bang enforces hide, delete, edit, and chord guards" {
         as2030_type(mut st_hide, mut vs, host, "!gh secret", 140)
         app_hide(mut st_hide, host)
         assert !st_hide.visible && st_hide.input.active_arg is .None && st_hide.query == ""
+    }
+}
+
+priv fn assert_bang_ime_discarded(st: LauncherState, before_n: u64) needs { OnbPanelSpyControl } {
+    assert st.input.preedit.marked == ""
+    let seq = OnbPanelSpyControl.ime_active()
+    assert seq.len() == before_n + 1 && !seq[before_n]
+}
+
+priv fn bang_ime_staged(
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    typed: str,
+    t0: u64,
+) -> LauncherState needs { AppServices, OnbPanelSpyControl, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let st = as2030_state(true)
+    st.headless = false
+    as2030_type(mut st, mut vs, host, typed, t0)
+    assert root_has_staged_bang(st)
+    ime_preedit_at(mut st, mut vs, host, "ni", 2, 2, t0 + 20)
+    assert st.input.preedit.marked == "ni"
+    st
+}
+
+test "staged bang exits discard native IME preedit and clear bare terms" {
+    provide { std.sys.Host, OnbPanelSpyStore, AppTest } {
+        provide { OnbPanelSpy } {
+            let host = HostHandle { raw: 1 }
+            let vs = LauncherViewState.new()
+
+            // Cmd+F to Files discards native preedit and clears bare terms; Cmd+F twice stays empty.
+            let st_f = bang_ime_staged(mut vs, host, "!gh 100 usd", 10)
+            let b_f = OnbPanelSpyControl.ime_active().len()
+            app_handle_key(mut st_f, mut vs, host, 'f', MOD_CMD, 40)
+            assert st_f.scope is SearchScope.Files && st_f.input.active_arg is .None && st_f.query == ""
+            assert_bang_ime_discarded(st_f, b_f)
+            app_handle_key(mut st_f, mut vs, host, 'f', MOD_CMD, 50)
+            assert st_f.scope is SearchScope.Root && st_f.query == "" && st_f.input.preedit.marked == ""
+
+            // Hiding after Cmd+F does not retain bare bang terms or preedit.
+            let st_fh = bang_ime_staged(mut vs, host, "!gh secret", 60)
+            app_handle_key(mut st_fh, mut vs, host, 'f', MOD_CMD, 90)
+            app_hide(mut st_fh, host)
+            assert !st_fh.visible && st_fh.scope is SearchScope.Root && st_fh.query == "" && st_fh.input.preedit.marked == ""
+
+            // Hiding directly while staged discards native preedit (visible or already hidden) and clears terms.
+            for vis in [true, false] {
+                let st_hd = bang_ime_staged(mut vs, host, "!gh secret", 100)
+                st_hd.visible = vis
+                let b_hd = OnbPanelSpyControl.ime_active().len()
+                app_hide(mut st_hd, host)
+                assert !st_hd.visible && st_hd.input.active_arg is .None && st_hd.query == ""
+                assert_bang_ime_discarded(st_hd, b_hd)
+            }
+
+            // app_rebuild_staged_bang with a non-Root scope discards native preedit and clears bare terms.
+            let st_sc = bang_ime_staged(mut vs, host, "!gh 100 usd", 140)
+            st_sc.scope = SearchScope.Files
+            let b_sc = OnbPanelSpyControl.ime_active().len()
+            app_rebuild_rows(mut st_sc, host)
+            assert st_sc.scope is SearchScope.Files && st_sc.input.active_arg is .None && st_sc.query == ""
+            assert_bang_ime_discarded(st_sc, b_sc)
+
+            // Clicking the scope pill discards native preedit before clearing the query and chip.
+            let st_cl = bang_ime_staged(mut vs, host, "!gh blood", 180)
+            provide { TextMeasure.Fixed } {
+                render_launcher(mut vs, st_cl, FrameOptions { mode: ViewMode.Root, headless: true, active_ql_name: "GitHub", active_ql_symbol: "globe" }, 1000, 3000)
+            }
+            assert vs.scope_pill_w > 0.0
+            let chip = SCOPE_PILL_RECT.with_w(vs.scope_pill_w)
+            let b_cl = OnbPanelSpyControl.ime_active().len()
+            app_handle_mouse_down(mut st_cl, mut vs, host, chip.x + chip.w * 0.5, chip.y + chip.h * 0.5, 0, 210)
+            assert st_cl.input.active_arg is .None && st_cl.query == "" && st_cl.visible
+            assert_bang_ime_discarded(st_cl, b_cl)
+
+            // Cmd+Backspace bypasses the preedit guard: empty pops chip and discards native preedit.
+            let st_cb = bang_ime_staged(mut vs, host, "!gh ", 220)
+            let b_cb = OnbPanelSpyControl.ime_active().len()
+            app_handle_key(mut st_cb, mut vs, host, KEY_BACKSPACE, MOD_CMD, 250)
+            assert st_cb.input.active_arg is .None && st_cb.query == ""
+            assert quicklink_find_idx(st_cb.catalog.quicklinks, "gh") is .Some
+            assert_bang_ime_discarded(st_cb, b_cb)
+
+            // Cmd+Backspace on a non-empty staged bang also discards native preedit before clearing text.
+            let st_cb2 = bang_ime_staged(mut vs, host, "!gh blood", 260)
+            let b_cb2 = OnbPanelSpyControl.ime_active().len()
+            app_handle_key(mut st_cb2, mut vs, host, KEY_BACKSPACE, MOD_CMD, 290)
+            assert_staged_bang(st_cb2, "gh", "!gh")
+            assert st_cb2.query == ""
+            assert_bang_ime_discarded(st_cb2, b_cb2)
+
+            // Alt/Ctrl+Backspace stay with IME via app_handle_key, and discard native preedit if dispatched directly.
+            for mod_bits in [MOD_ALT, MOD_CTRL] {
+                let st_mb = bang_ime_staged(mut vs, host, "!gh ", 300)
+                let b_mb = OnbPanelSpyControl.ime_active().len()
+                app_handle_key(mut st_mb, mut vs, host, KEY_BACKSPACE, mod_bits, 330)
+                assert root_has_staged_bang(st_mb) && st_mb.input.preedit.marked == "ni"
+                assert OnbPanelSpyControl.ime_active().len() == b_mb
+                app_handle_backspace(mut st_mb, mut vs, host, KeyMods.from_bits(mod_bits), false, 340)
+                assert st_mb.input.active_arg is .None && st_mb.query == ""
+                assert quicklink_find_idx(st_mb.catalog.quicklinks, "gh") is .Some
+                assert !OverrideStore.is_hidden(st_mb.overrides, "ql:gh")
+                assert_bang_ime_discarded(st_mb, b_mb)
+            }
+
+            // Stale pruning (hide, edit, delete) discards native preedit before clearing bare terms.
+            let st_ph = bang_ime_staged(mut vs, host, "!gh 100 usd", 360)
+            assert OverrideStore.hide(mut st_ph.overrides, "ql:gh")
+            let b_ph = OnbPanelSpyControl.ime_active().len()
+            app_rebuild_rows(mut st_ph, host)
+            assert st_ph.input.active_arg is .None && st_ph.query == ""
+            assert_bang_ime_discarded(st_ph, b_ph)
+
+            let st_pe = bang_ime_staged(mut vs, host, "!gh widgets", 400)
+            let gi = quicklink_find_idx(st_pe.catalog.quicklinks, "gh") ?? 0
+            st_pe.catalog.quicklinks[gi].url = "https://other.example.org/?q={query}"
+            let b_pe = OnbPanelSpyControl.ime_active().len()
+            app_refresh_catalog_targets(mut st_pe, host, 430)
+            assert st_pe.input.active_arg is .None && st_pe.query == ""
+            assert_bang_ime_discarded(st_pe, b_pe)
+
+            let st_pd = bang_ime_staged(mut vs, host, "!gh widgets", 440)
+            let b_pd = OnbPanelSpyControl.ime_active().len()
+            app_exec_root_action(mut st_pd, mut vs, host, 0, RowActionKind.DeleteQuicklink, 470)
+            assert st_pd.input.active_arg is .None && st_pd.query == ""
+            assert_bang_ime_discarded(st_pd, b_pd)
+        }
     }
 }
