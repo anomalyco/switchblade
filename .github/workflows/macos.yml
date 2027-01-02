@@ -100,3 +100,23 @@ jobs:
           "$bin" --demo --headless-mode camera --headless-render "$RUNNER_TEMP/cam.png"
           test -s "$RUNNER_TEMP/cam.png"
           "$bin" --bench-json
+
+      - name: Render Root search examples with a separate demo cache
+        run: |
+          set -euo pipefail
+          bin=".build/Switchblade.app/Contents/MacOS/switchblade"
+          export SWITCHBLADE_HOME="$RUNNER_TEMP/bang-demo"
+          icons="$SWITCHBLADE_HOME/cache/favicons-v2"
+          out="$RUNNER_TEMP/bang-previews"
+          mkdir -p "$icons" "$out"
+          "$bin" --demo --headless-query '!gh blood' --headless-render "$out/github-cold.png"
+          curl -fsSL --max-time 20 --retry 2 https://github.com/favicon.ico -o "$icons/github.com.img"
+          curl -fsSL --max-time 20 --retry 2 https://www.google.com/favicon.ico -o "$icons/google.com.img"
+          "$bin" --demo --headless-query '!gh blood' --headless-render "$out/github.png"
+          "$bin" --demo --headless-query '! coffee' --headless-render "$out/coffee.png"
+          "$bin" --demo --headless-query '!unknown coffee' --headless-render "$out/unknown.png"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bang-previews
+          path: ${{ runner.temp }}/bang-previews/*.png
+          if-no-files-found: error
