@@ -1,0 +1,129 @@
+/// Shared date-range, overnight-offset, and clipboard-detail formatting for Schedule and Create Event.
+namespace switchblade
+
+/// Inclusive `(start_z, last_z)` local civil-day span for an all-day event.
+/// Uses each endpoint's local UTC offset and steps back one second from `end_s` so both
+/// exclusive midnight ends (e.g. May 10 00:00 -> May 9) and inclusive 23:59:59 ends resolve
+/// to the last occupied calendar day, including across 71-hour and 73-hour DST spans.
+@budget(max_heap_allocs: 0)
+priv fn sched_all_day_span(ev: ScheduleEvent, tz_offset_s: i64) -> (i64, i64) {
+    let s_tz = ev.start_tz(tz_offset_s)
+    let start_z = sched_local_day(ev.start_s, s_tz)
+    if ev.end_s <= ev.start_s {
+        return (start_z, start_z)
+    }
+    let last_z = std.num.max(start_z, sched_local_day(ev.end_s - 1, ev.end_tz(tz_offset_s)))
+    (start_z, last_z)
+}
+
+/// Short civil date without weekday, honoring `fmt.date_order` (e.g. `May 7` or `May 7, 2027`).
+priv fn sched_fmt_short_date(y: i64, m: u64, d: u64, fmt: LocaleFormat, with_year: bool) -> str {
+    let mn = month_name(m)
+    if with_year {
+        match fmt.date_order {
+            DateOrder.Mdy => "$mn $d, $y"
+            DateOrder.Dmy => "$d $mn $y"
+            DateOrder.Ymd => "$y $mn $d"
+        }
+    } else {
+        match fmt.date_order {
+            DateOrder.Dmy => "$d $mn"
+            DateOrder.Mdy | DateOrder.Ymd => "$mn $d"
+        }
+    }
+}
+
+/// Inclusive local date span `start_z..=last_z`. Cross-year spans always include both years;
+/// same-year spans include the year when `with_year` is true.
+priv fn sched_fmt_date_range(start_z: i64, last_z: i64, fmt: LocaleFormat, with_year: bool) -> str {
+    let (sy, sm, sd) = civil_from_days(start_z)
+    if last_z <= start_z {
+        return sched_fmt_short_date(sy, sm, sd, fmt, with_year)
+    }
+    let (ey, em, ed) = civil_from_days(last_z)
+    if sy != ey {
+        return "${sched_fmt_short_date(sy, sm, sd, fmt, true)} – ${sched_fmt_short_date(ey, em, ed, fmt, true)}"
+    }
+    let smn = month_name(sm)
+    if sm == em {
+        return if with_year {
+            match fmt.date_order {
+                DateOrder.Mdy => "$smn $sd–$ed, $sy"
+                DateOrder.Dmy => "$sd–$ed $smn $sy"
+                DateOrder.Ymd => "$sy $smn $sd–$ed"
+            }
+        } else {
+            match fmt.date_order {
+                DateOrder.Dmy => "$sd–$ed $smn"
+                DateOrder.Mdy | DateOrder.Ymd => "$smn $sd–$ed"
+            }
+        }
+    }
+    let emn = month_name(em)
+    if with_year {
+        match fmt.date_order {
+            DateOrder.Mdy => "$smn $sd – $emn $ed, $sy"
+            DateOrder.Dmy => "$sd $smn – $ed $emn $sy"
+            DateOrder.Ymd => "$sy $smn $sd – $emn $ed"
+        }
+    } else {
+        match fmt.date_order {
+            DateOrder.Dmy => "$sd $smn – $ed $emn"
+            DateOrder.Mdy | DateOrder.Ymd => "$smn $sd – $emn $ed"
+        }
+    }
+}
+
+/// Trailing day-offset tag for timed ranges whose local end date falls after their start date.
+priv fn sched_day_offset_suffix(day_delta: i64) -> str {
+    if day_delta == 1 {
+        " (+1 day)"
+    } else if day_delta > 1 {
+        " (+$day_delta days)"
+    } else {
+        ""
+    }
+}
+
+/// Spaced en-dash clock range with `(+1 day)` / `(+N days)` when crossing local midnight.
+priv fn sched_fmt_clock_range(start_min: i64, end_min: i64, day_delta: i64, fmt: LocaleFormat) -> str {
+    "${dt_clock_in(start_min, fmt)} – ${dt_clock_in(end_min, fmt)}${sched_day_offset_suffix(day_delta)}"
+}
+
+/// Agenda subtitle time label: compact `All Day` for single-day all-day events, the occupied
+/// date range for multi-day all-day events, and a local clock range (with day offset when
+/// ending on a later local date) for timed events.
+priv fn schedule_time_range_in(ev: ScheduleEvent, tz_offset_s: i64, fmt: LocaleFormat) -> str {
+    if ev.all_day {
+        let (start_z, last_z) = sched_all_day_span(ev, tz_offset_s)
+        if last_z > start_z {
+            "${sched_fmt_date_range(start_z, last_z, fmt, false)} · All day"
+        } else {
+            "All Day"
+        }
+    } else {
+        let s_tz = ev.start_tz(tz_offset_s)
+        let e_tz = ev.end_tz(tz_offset_s)
+        let start_z = sched_local_day(ev.start_s, s_tz)
+        let end_z = sched_local_day(ev.end_s, e_tz)
+        let start_min = dt_floor_div(ev.start_s + s_tz, 60)
+        let end_min = dt_floor_div(ev.end_s + e_tz, 60)
+        sched_fmt_clock_range(start_min, end_min, end_z - start_z, fmt)
+    }
+}
+
+/// Standalone text for Schedule's Copy Event Details action. Always includes the occurrence's
+/// absolute local date with year, independent of the agenda heading or copy day, and omits
+/// notes, attendees, location, and meeting URLs.
+priv fn schedule_event_details_in(ev: ScheduleEvent, tz_offset_s: i64, fmt: LocaleFormat) -> str {
+    if ev.all_day {
+        let (start_z, last_z) = sched_all_day_span(ev, tz_offset_s)
+        let date = sched_fmt_date_range(start_z, last_z, fmt, true)
+        "${ev.title} · $date · All day"
+    } else {
+        let start_z = sched_local_day(ev.start_s, ev.start_tz(tz_offset_s))
+        let (sy, sm, sd) = civil_from_days(start_z)
+        let date = sched_fmt_short_date(sy, sm, sd, fmt, true)
+        "${ev.title} · $date · ${schedule_time_range_in(ev, tz_offset_s, fmt)}"
+    }
+}
