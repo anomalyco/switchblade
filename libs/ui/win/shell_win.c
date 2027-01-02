@@ -41,6 +41,7 @@
 #include "compat/ui_inbox.h"
 #include "compat/ui_clips.h"
 #include "ui_win.h"
+#include "floating_note_win_core.h"
 #include "focus_win_core.h"
 #include "shortcut_win_core.h"
 #include "frame_pacing_win.h"
@@ -636,6 +637,9 @@ typedef struct WinShell {
     bool              is_panel;
     bool              is_overlay;
     bool              unified_toolbar;
+    // Opt-in UI_WIN_WINDOW_FLOATING_NOTE extension for non-unified UI_WINDOW_STANDARD windows.
+    bool              floating_note;
+    bool              restore_maximized;
     bool              no_key;
     bool              activating;
     bool              ignores_mouse;
@@ -2180,12 +2184,64 @@ static uint32_t win_query_wheel_units(UINT spi) {
     return (uint32_t)units;
 }
 
+static_assert(UI_WIN_WINDOW_FLOATING_NOTE == (1uLL << 34)
+              && (UI_WIN_WINDOW_FLOATING_NOTE & 0xFFFFFFFFuLL) == 0uLL
+              && (UI_WIN_WINDOW_FLOATING_NOTE & (uint64_t)UI_WINDOW_KIND_MASK) == 0uLL
+              && (uint64_t)UI_WINDOW_STANDARD == UI_WIN_NOTE_KIND_STANDARD,
+              "UI_WIN_WINDOW_FLOATING_NOTE must stay disjoint from 32-bit UI_WINDOW_* flags");
+static_assert(SW_SHOWMINIMIZED == UI_WIN_SW_SHOWMINIMIZED
+              && SW_SHOWMAXIMIZED == UI_WIN_SW_SHOWMAXIMIZED
+              && SW_SHOWNOACTIVATE == UI_WIN_SW_SHOWNOACTIVATE
+              && SW_SHOW == UI_WIN_SW_SHOW
+              && SW_SHOWNA == UI_WIN_SW_SHOWNA
+              && SW_RESTORE == UI_WIN_SW_RESTORE
+              && (uint32_t)WPF_RESTORETOMAXIMIZED == UI_WIN_WPF_RESTORETOMAX,
+              "Win32 SW_*/WPF_* values must match floating_note_win_core.h");
+
+static bool win_floating_note_is_non_normal(const WinShell *s) {
+    if (!s || !s->floating_note || s->headless || !s->hwnd) return false;
+    return ui_win_note_blocks_geom_mutation(
+        true, IsIconic(s->hwnd) != FALSE, IsZoomed(s->hwnd) != FALSE,
+        s->hidden && s->restore_maximized
+    );
+}
+
+static bool win_floating_note_capture_maximized(HWND hwnd) {
+    if (!hwnd) return false;
+    bool is_iconic = IsIconic(hwnd) != FALSE;
+    bool is_zoomed = IsZoomed(hwnd) != FALSE;
+    bool wpf_restore_max = false;
+    if (is_iconic) {
+        WINDOWPLACEMENT wp;
+        memset(&wp, 0, sizeof(wp));
+        wp.length = (UINT)sizeof(wp);
+        if (GetWindowPlacement(hwnd, &wp)) {
+            wpf_restore_max = (wp.flags & (UINT)WPF_RESTORETOMAXIMIZED) != 0u;
+        }
+    }
+    return ui_win_note_should_latch_maximized(is_iconic, is_zoomed, wpf_restore_max);
+}
+
+static bool win_read_client_size_pt(HWND hwnd, float eff_scale, uint32_t *w_out, uint32_t *h_out) {
+    RECT cr = { 0 };
+    if (!hwnd || !GetClientRect(hwnd, &cr) || cr.right <= cr.left || cr.bottom <= cr.top) {
+        return false;
+    }
+    return ui_win_note_client_px_to_pt(
+        (int64_t)cr.right - (int64_t)cr.left,
+        (int64_t)cr.bottom - (int64_t)cr.top,
+        eff_scale, w_out, h_out
+    );
+}
+
 static bool win_shell_allows_f11_fullscreen(const WinShell *s, HWND hwnd) {
-    if (!s || !hwnd || s->is_panel || s->is_overlay || s->no_key) return false;
-    if ((s->titlebar_flags & BLOOD_WIN_TITLEBAR_NO_F11) != 0u) return false;
-    // Entering fullscreen strips WS_OVERLAPPEDWINDOW (including WS_THICKFRAME), so still allow exit.
-    if (s->fullscreen) return true;
-    return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME) != 0;
+    if (!s || !hwnd) return false;
+    bool has_thickframe = (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME) != 0;
+    return ui_win_allows_f11_fullscreen(
+        s->is_panel, s->is_overlay, s->no_key, s->floating_note,
+        (s->titlebar_flags & BLOOD_WIN_TITLEBAR_NO_F11) != 0u,
+        s->fullscreen, has_thickframe
+    );
 }
 
 static void dispatch_live_resize(WinShell *s, HostEvent ev) {
@@ -2333,6 +2389,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 if (now_hidden != s->hidden) {
                     s->hidden = now_hidden;
                     if (now_hidden) {
+                        if (s->floating_note) {
+                            s->restore_maximized = win_floating_note_capture_maximized(hwnd);
+                        }
                         s->animating = false;
                         s->frame_fallback_ns = 0uLL;
                         s->pending_activate = false;
@@ -2340,6 +2399,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                         s->nc_pressed = 0;
                         s->nc_mouse_tracked = false;
                     } else {
+                        if (s->floating_note) s->restore_maximized = false;
                         s->hidden_trim_pending = false;
                         if (s->cloaked && s->has_presented) {
                             set_shell_cloaked(s, false);
@@ -2654,6 +2714,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         }
 
         case WM_SIZE: {
+            if (s->floating_note && wp == SIZE_RESTORED) {
+                s->restore_maximized = false;
+            }
             if (s->unified_toolbar && (wp == SIZE_MINIMIZED || wp == SIZE_MAXIMIZED || wp == SIZE_RESTORED)) {
                 s->nc_pressed = 0;
                 s->nc_hover = 0;
@@ -3423,11 +3486,79 @@ bool ui_win_clamp_rect_to_work(
     return true;
 }
 
+static void win_floating_note_frame_limits(
+    const WinShell *s, HWND hwnd, int32_t *title_h_out, int32_t *min_ow_out, int32_t *min_oh_out
+) {
+    int32_t title_h = 0, min_ow = 0, min_oh = 0;
+    DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE) & ~(DWORD)(WS_MAXIMIZE | WS_MINIMIZE);
+    DWORD ex_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    UINT dpi = GetDpiForWindow(hwnd);
+    if (dpi < 48u) dpi = 96u;
+    RECT frame = { 0, 0, 0, 0 };
+    if (AdjustWindowRectExForDpi(&frame, style, FALSE, ex_style, dpi)) {
+        int64_t top_px = -(int64_t)frame.top;
+        if (top_px > 0 && top_px <= INT32_MAX) title_h = (int32_t)top_px;
+        int64_t fw = (int64_t)frame.right - (int64_t)frame.left;
+        int64_t fh = (int64_t)frame.bottom - (int64_t)frame.top;
+        float es = effective_scale(s);
+        if (isfinite(es) && es <= 128.0f) {
+            if (fw >= 0 && s->min_w_pt > 0.0f) {
+                int64_t mw = (int64_t)llround((double)s->min_w_pt * (double)es) + fw;
+                if (mw > 0 && mw <= INT32_MAX) min_ow = (int32_t)mw;
+            }
+            if (fh >= 0 && s->min_h_pt > 0.0f) {
+                int64_t mh = (int64_t)llround((double)s->min_h_pt * (double)es) + fh;
+                if (mh > 0 && mh <= INT32_MAX) min_oh = (int32_t)mh;
+            }
+        }
+    }
+    *title_h_out = title_h;
+    *min_ow_out = min_ow;
+    *min_oh_out = min_oh;
+}
+
+static void win_queue_clamped_resize(
+    WinShell *s, uint32_t expected_w, uint32_t expected_h, bool force
+) {
+    // Notify callers when clamping or scale remeasurement altered the size, without flipping a
+    // genuine WM_DPICHANGED EV_RESIZE to synthetic or leaving a stale size queued.
+    AcquireSRWLockExclusive(&s->mu);
+    bool was_synthetic = s->queued_resize_synthetic;
+    int32_t want_a = (int32_t)(s->w_pt * 16u);
+    int32_t want_b = (int32_t)(s->h_pt * 16u);
+    bool had_resize = false;
+    bool last_matches = false;
+    for (uint32_t idx = s->head; idx != s->tail; idx = (idx + 1u) % INBOX_CAP) {
+        if (s->inbox[idx].kind == EV_RESIZE && s->inbox[idx].mods == 0u) {
+            had_resize = true;
+            last_matches = (s->inbox[idx].a == want_a && s->inbox[idx].b == want_b);
+        }
+    }
+    if ((had_resize && !last_matches) ||
+        (!had_resize && (force || s->w_pt != expected_w || s->h_pt != expected_h))) {
+        if (had_resize) inbox_drop_resize_locked(s);
+        bool resize_queued = push_locked(s, (HostEvent){
+            .kind = EV_RESIZE,
+            .mods = 0u,
+            .a = want_a,
+            .b = want_b,
+            .t_ns = mono_ns(),
+        });
+        s->queued_resize_synthetic = resize_queued && (!had_resize || was_synthetic);
+        if (resize_queued && s->floating_note && s->wake_event) {
+            (void)SetEvent(s->wake_event);
+        }
+    }
+    ReleaseSRWLockExclusive(&s->mu);
+}
+
 static void clamp_window_to_work(
     WinShell *s, HWND hwnd, uint32_t expected_w, uint32_t expected_h, bool notify_on_shrink
 ) {
-    if (!s || !hwnd || s->is_panel || s->is_overlay || s->has_origin ||
-        s->fullscreen || IsIconic(hwnd) || IsZoomed(hwnd)) return;
+    if (!s || !hwnd || s->is_panel || s->is_overlay ||
+        (s->has_origin && !s->floating_note) ||
+        s->fullscreen || IsIconic(hwnd) || IsZoomed(hwnd) ||
+        (s->floating_note && s->restore_maximized)) return;
     bool clamped_size = false;
     for (int pass = 0; pass < 2; pass++) {
         RECT cur = { 0 };
@@ -3442,9 +3573,22 @@ static void clamp_window_to_work(
         if (!mon || !GetMonitorInfoW(mon, &mi)) break;
         int32_t x = (int32_t)cur.left, y = (int32_t)cur.top;
         int32_t w = (int32_t)cw, h = (int32_t)ch;
-        if (!ui_win_clamp_rect_to_work(&x, &y, &w, &h,
+        bool fit_ok = false;
+        if (s->floating_note && (s->has_origin || s->has_presented)) {
+            int32_t title_h = 0, min_ow = 0, min_oh = 0;
+            win_floating_note_frame_limits(s, hwnd, &title_h, &min_ow, &min_oh);
+            fit_ok = ui_win_fit_floating_note_rect(
+                &x, &y, &w, &h,
                 (int32_t)mi.rcWork.left, (int32_t)mi.rcWork.top,
-                (int32_t)mi.rcWork.right, (int32_t)mi.rcWork.bottom)) break;
+                (int32_t)mi.rcWork.right, (int32_t)mi.rcWork.bottom,
+                title_h, min_ow, min_oh, true
+            );
+        } else {
+            fit_ok = ui_win_clamp_rect_to_work(&x, &y, &w, &h,
+                (int32_t)mi.rcWork.left, (int32_t)mi.rcWork.top,
+                (int32_t)mi.rcWork.right, (int32_t)mi.rcWork.bottom);
+        }
+        if (!fit_ok) break;
         if (x == (int32_t)cur.left && y == (int32_t)cur.top &&
             w == (int32_t)cw && h == (int32_t)ch) break;
         UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
@@ -3470,37 +3614,39 @@ static void clamp_window_to_work(
                 s->h_pt = (uint32_t)nh;
             }
         }
+        if (moved && (flags & SWP_NOMOVE) == 0u && s->floating_note && s->has_origin) {
+            RECT actual = { 0 };
+            if (GetWindowRect(hwnd, &actual)) {
+                win_phys_to_logical_origin(hwnd, s->scale, actual.left, actual.top, &s->win_x, &s->win_y);
+            }
+        }
         if (!moved || GetDpiForWindow(hwnd) == dpi_before) break;
+    }
+    if (s->floating_note && !clamped_size && win_shell_alive(s)) {
+        // Catch OS max-track clamping during a prior programmatic SetWindowPos that skipped WM_SIZE
+        // (or a cross-DPI set_panel_origin that restored orig_w/orig_h).
+        uint32_t aw = 0u, ah = 0u;
+        if (win_read_client_size_pt(hwnd, effective_scale(s), &aw, &ah) &&
+            (aw + 1u < s->w_pt || ah + 1u < s->h_pt)) {
+            s->w_pt = aw;
+            s->h_pt = ah;
+        }
     }
     bool shrank = notify_on_shrink && (s->w_pt + 1u < expected_w || s->h_pt + 1u < expected_h);
     if (win_shell_alive(s) && (clamped_size || shrank)) {
-        // Notify callers when clamping altered the size, without flipping a genuine
-        // WM_DPICHANGED EV_RESIZE to synthetic or leaving a stale size queued.
-        AcquireSRWLockExclusive(&s->mu);
-        bool was_synthetic = s->queued_resize_synthetic;
-        int32_t want_a = (int32_t)(s->w_pt * 16u);
-        int32_t want_b = (int32_t)(s->h_pt * 16u);
-        bool had_resize = false;
-        bool last_matches = false;
-        for (uint32_t idx = s->head; idx != s->tail; idx = (idx + 1u) % INBOX_CAP) {
-            if (s->inbox[idx].kind == EV_RESIZE && s->inbox[idx].mods == 0u) {
-                had_resize = true;
-                last_matches = (s->inbox[idx].a == want_a && s->inbox[idx].b == want_b);
-            }
-        }
-        if ((had_resize && !last_matches) || (!had_resize && (s->w_pt != expected_w || s->h_pt != expected_h))) {
-            if (had_resize) inbox_drop_resize_locked(s);
-            bool resize_queued = push_locked(s, (HostEvent){
-                .kind = EV_RESIZE,
-                .mods = 0u,
-                .a = want_a,
-                .b = want_b,
-                .t_ns = mono_ns(),
-            });
-            s->queued_resize_synthetic = resize_queued && (!had_resize || was_synthetic);
-        }
-        ReleaseSRWLockExclusive(&s->mu);
+        win_queue_clamped_resize(s, expected_w, expected_h, false);
     }
+}
+
+static bool win_fit_floating_note_on_show(WinShell *s) {
+    if (!win_shell_alive(s) || !s->floating_note || s->headless || !s->hwnd) return false;
+    if (IsIconic(s->hwnd) || IsZoomed(s->hwnd) || s->fullscreen) return true;
+    uint32_t pre_w = s->w_pt;
+    uint32_t pre_h = s->h_pt;
+    clamp_window_to_work(s, s->hwnd, pre_w, pre_h, true);
+    if (!win_shell_alive(s)) return false;
+    if (s->w_pt != pre_w || s->h_pt != pre_h) resize_gpu_for_shell(s);
+    return win_shell_alive(s);
 }
 
 // Copies up to UI_WIN_TITLE_CAP - 1 valid UTF-8 bytes (stopping at the first NUL) into dst.
@@ -3570,6 +3716,8 @@ static bool init_windowed_surface(WinShell *s) {
         try_dcomp = SUCCEEDED(DCompositionCreateDevice(NULL, &DCOMP_IID_Device, (void **)&dcomp_dev)) && dcomp_dev != NULL;
     }
 
+    uint32_t init_req_w = s->w_pt;
+    uint32_t init_req_h = s->h_pt;
     for (int attempt = 0; attempt < 2; attempt++) {
         bool use_dcomp = (attempt == 0) && try_dcomp;
         DWORD ex_style = ex_base | (use_dcomp ? (DWORD)WS_EX_NOREDIRECTIONBITMAP : 0u);
@@ -3641,7 +3789,11 @@ static bool init_windowed_surface(WinShell *s) {
                 if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
             }
         }
-        clamp_window_to_work(s, hwnd, s->w_pt, s->h_pt, false);
+        if (s->floating_note) {
+            clamp_window_to_work(s, hwnd, init_req_w, init_req_h, true);
+        } else {
+            clamp_window_to_work(s, hwnd, s->w_pt, s->h_pt, false);
+        }
         if (!win_shell_alive(s)) {
             tl_win_creating_hwnd = NULL;
             break;
@@ -4330,6 +4482,9 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
     s->is_overlay = (base_kind == UI_WINDOW_OVERLAY_HUD);
     s->is_panel = (base_kind == UI_WINDOW_FLOATING_PANEL) || s->is_overlay;
     s->unified_toolbar = ((kind & UI_WINDOW_UNIFIED_TOOLBAR) != 0uLL) && !s->is_panel && !s->is_overlay;
+    s->floating_note = ui_win_floating_note_enabled(
+        kind, base_kind, s->is_panel, s->is_overlay, s->unified_toolbar
+    );
     s->titlebar_h_pt = BLOOD_WIN_TITLEBAR_DEFAULT_HEIGHT_PT;
     s->no_key = ((kind & UI_WINDOW_NO_KEY) != 0uLL) || s->is_overlay;
     s->activating = ((kind & UI_WINDOW_ACTIVATING) != 0uLL) && !s->no_key;
@@ -4628,6 +4783,9 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
         HWND hide_hwnd = s->hwnd;
         if (GetCapture() == hide_hwnd) ReleaseCapture();
         if (!win_shell_alive(s)) return 0uLL;
+        if (s->floating_note) {
+            s->restore_maximized = win_floating_note_capture_maximized(s->hwnd);
+        }
         ShowWindow(s->hwnd, SW_HIDE);
         if (!win_shell_alive(s)) return 0uLL;
         // Require a fresh frame before revealing a re-summoned panel so stale pixels never flash.
@@ -4654,22 +4812,42 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
 
     bool was_hidden = s->hidden;
     bool non_act = win_shell_non_activating(s);
+    bool note_iconic = false;
+    bool note_zoomed = false;
+    bool note_restore_max = false;
+    if (s->floating_note) {
+        note_iconic = IsIconic(s->hwnd) != FALSE;
+        note_zoomed = IsZoomed(s->hwnd) != FALSE;
+        note_restore_max = was_hidden && s->restore_maximized;
+        s->restore_maximized = false;
+        if (!note_iconic && !note_zoomed && !note_restore_max) {
+            if (!win_fit_floating_note_on_show(s)) return 0uLL;
+        }
+    }
     s->hidden = false;
     s->hidden_trim_pending = false;
     if (was_hidden && !s->has_presented) set_shell_cloaked(s, true);
     else if (s->cloaked && s->has_presented) set_shell_cloaked(s, false);
     HWND show_hwnd = s->hwnd;
     if (non_act) {
-        ShowWindow(show_hwnd, SW_SHOWNOACTIVATE);
+        int show_cmd = s->floating_note
+            ? ui_win_floating_note_show_cmd(true, was_hidden, note_iconic, note_zoomed, note_restore_max)
+            : SW_SHOWNOACTIVATE;
+        ShowWindow(show_hwnd, show_cmd);
         if (!win_shell_alive(s)) return 0uLL;
+        if (s->floating_note && note_iconic && !win_fit_floating_note_on_show(s)) return 0uLL;
         if ((s->is_panel || s->is_overlay) && (GetWindowLongPtrW(s->hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
             (void)SetWindowPos(s->hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             if (!win_shell_alive(s)) return 0uLL;
         }
         if (was_hidden) UpdateWindow(s->hwnd);
     } else {
-        ShowWindow(show_hwnd, IsIconic(show_hwnd) ? SW_RESTORE : SW_SHOW);
+        int show_cmd = s->floating_note
+            ? ui_win_floating_note_show_cmd(false, was_hidden, note_iconic, note_zoomed, note_restore_max)
+            : (IsIconic(show_hwnd) ? SW_RESTORE : SW_SHOW);
+        ShowWindow(show_hwnd, show_cmd);
         if (!win_shell_alive(s)) return 0uLL;
+        if (s->floating_note && note_iconic && !win_fit_floating_note_on_show(s)) return 0uLL;
         if ((s->is_panel || s->is_overlay) && (GetWindowLongPtrW(s->hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
             (void)SetWindowPos(s->hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             if (!win_shell_alive(s)) return 0uLL;
@@ -4738,6 +4916,7 @@ uint64_t blood_ui_set_window_level(uint64_t host, uint64_t level) {
 void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
     BORROW_SHELL(s, host);
     if (!s || w_pt < 10u || h_pt < 10u) return;
+    if (win_floating_note_is_non_normal(s)) return;
     if (w_pt > 16384u) w_pt = 16384u;
     if (h_pt > 16384u) h_pt = 16384u;
     uint32_t min_w_u = s->min_w_pt > 0.0f ? (uint32_t)ceilf(s->min_w_pt) : 0u;
@@ -4770,6 +4949,7 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
     if (!s || !isfinite(min_w_pt) || !isfinite(min_h_pt)) return 0uLL;
     s->min_w_pt = clamp_min_dim_pt(min_w_pt);
     s->min_h_pt = clamp_min_dim_pt(min_h_pt);
+    if (win_floating_note_is_non_normal(s)) return 1uLL;
     uint32_t min_w_u = s->min_w_pt > 0.0f ? (uint32_t)ceilf(s->min_w_pt) : 0u;
     uint32_t min_h_u = s->min_h_pt > 0.0f ? (uint32_t)ceilf(s->min_h_pt) : 0u;
     if (min_w_u > s->w_pt || min_h_u > s->h_pt) {
@@ -6480,6 +6660,38 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
     AcquireSRWLockShared(&s->a11y_mu);
     if (s->a11y) ui_win_a11y_set_scale(s->a11y, s->scale, next_ui);
     ReleaseSRWLockShared(&s->a11y_mu);
+    if (s->floating_note && !s->headless && s->hwnd) {
+        UiWinNoteScaleAction act = ui_win_note_scale_action(
+            true, IsIconic(s->hwnd) != FALSE, IsZoomed(s->hwnd) != FALSE,
+            s->hidden && s->restore_maximized
+        );
+        if (act == UI_WIN_NOTE_SCALE_REMEASURE_MAXIMIZED) {
+            uint32_t prev_w = s->w_pt, prev_h = s->h_pt;
+            uint32_t nw = 0u, nh = 0u;
+            bool measured = win_read_client_size_pt(s->hwnd, effective_scale(s), &nw, &nh);
+            if (measured) {
+                s->w_pt = nw;
+                s->h_pt = nh;
+            }
+            resize_gpu_for_shell(s);
+            if (measured) win_queue_clamped_resize(s, prev_w, prev_h, true);
+            win_refresh_client_cursor(s);
+            return 1uLL;
+        }
+        if (act == UI_WIN_NOTE_SCALE_KEEP_HWND) {
+            resize_gpu_for_shell(s);
+            win_refresh_client_cursor(s);
+            return 1uLL;
+        }
+        uint32_t req_w = s->w_pt, req_h = s->h_pt;
+        resize_hwnd_for_shell(s);
+        if (!win_shell_alive(s)) return 0uLL;
+        clamp_window_to_work(s, s->hwnd, req_w, req_h, true);
+        if (!win_shell_alive(s)) return 0uLL;
+        resize_gpu_for_shell(s);
+        win_refresh_client_cursor(s);
+        return 1uLL;
+    }
     resize_hwnd_for_shell(s);
     if (!win_shell_alive(s)) return 0uLL;
     resize_gpu_for_shell(s);
@@ -6692,10 +6904,126 @@ uint64_t blood_ui_panel_has_key_focus(uint64_t host) {
     return ui_win_has_key_focus((uintptr_t)s->hwnd, (uintptr_t)fg, (uintptr_t)focus) ? 1uLL : 0uLL;
 }
 
+// Extended 5-slot blood_ui_panel_origin for UI_WIN_WINDOW_FLOATING_NOTE windows (xy_cap >= 5):
+// writes [normal_outer_x, normal_outer_y, normal_client_w_pt, normal_client_h_pt, state] where
+// state is 0 (normal), 1 (maximized), or 2 (minimized). Uses GetWindowPlacement::rcNormalPosition
+// for maximized/minimized windows and writes [0, 0, 0, 0, state] when restore bounds are
+// inaccessible so Blood retains its last known normal geometry.
+static uint64_t win_floating_note_panel_origin(const WinShell *s, float *xy_out) {
+    if (s->headless || !s->hwnd) {
+        if (!s->has_origin) return 0uLL;
+        xy_out[0] = s->win_x;
+        xy_out[1] = s->win_y;
+        xy_out[2] = (float)s->w_pt;
+        xy_out[3] = (float)s->h_pt;
+        xy_out[4] = (float)UI_WIN_NOTE_STATE_NORMAL;
+        return 1uLL;
+    }
+
+    HWND hwnd = s->hwnd;
+    bool is_iconic = IsIconic(hwnd) != FALSE;
+    bool is_zoomed = IsZoomed(hwnd) != FALSE;
+    WINDOWPLACEMENT wp;
+    memset(&wp, 0, sizeof(wp));
+    wp.length = (UINT)sizeof(wp);
+    bool have_wp = GetWindowPlacement(hwnd, &wp) != FALSE;
+    UiWinNoteState state = ui_win_classify_note_state(
+        is_iconic, is_zoomed, s->hidden && s->restore_maximized,
+        have_wp, have_wp ? (uint32_t)wp.showCmd : 0u
+    );
+
+    if (state == UI_WIN_NOTE_STATE_NORMAL) {
+        RECT wr = { 0 };
+        if (!GetWindowRect(hwnd, &wr)) {
+            if (s->has_origin) {
+                xy_out[0] = s->win_x;
+                xy_out[1] = s->win_y;
+                xy_out[2] = (float)s->w_pt;
+                xy_out[3] = (float)s->h_pt;
+                xy_out[4] = (float)UI_WIN_NOTE_STATE_NORMAL;
+                return 1uLL;
+            }
+            return 0uLL;
+        }
+        UINT dpi = GetDpiForWindow(hwnd);
+        float dpi_sc = dpi >= 48u ? (float)dpi / 96.0f : s->scale;
+        float lx = 0.0f, ly = 0.0f;
+        win_phys_to_logical_origin(hwnd, dpi_sc, wr.left, wr.top, &lx, &ly);
+        float es = ui_win_note_effective_scale(dpi_sc, ui_scale_of(s));
+        uint32_t cw_pt = 0u, ch_pt = 0u;
+        if (!win_read_client_size_pt(hwnd, es, &cw_pt, &ch_pt) || !isfinite(lx) || !isfinite(ly)) {
+            ui_win_write_note_state_only(xy_out, state);
+            return 1uLL;
+        }
+        xy_out[0] = lx;
+        xy_out[1] = ly;
+        xy_out[2] = (float)cw_pt;
+        xy_out[3] = (float)ch_pt;
+        xy_out[4] = (float)UI_WIN_NOTE_STATE_NORMAL;
+        return 1uLL;
+    }
+
+    if (!have_wp ||
+        wp.rcNormalPosition.right <= wp.rcNormalPosition.left ||
+        wp.rcNormalPosition.bottom <= wp.rcNormalPosition.top) {
+        ui_win_write_note_state_only(xy_out, state);
+        return 1uLL;
+    }
+
+    HMONITOR mon = MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONULL);
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = (DWORD)sizeof(mi);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) {
+        ui_win_write_note_state_only(xy_out, state);
+        return 1uLL;
+    }
+
+    float mon_scale = monitor_dpi_scale(mon, hwnd);
+    if (!(isfinite(mon_scale) && mon_scale > 0.0f && mon_scale <= 64.0f)) {
+        mon_scale = (isfinite(s->scale) && s->scale > 0.0f && s->scale <= 64.0f) ? s->scale : 1.0f;
+    }
+    long dpi_l = lroundf(mon_scale * 96.0f);
+    UINT dpi = dpi_l >= 48L ? (UINT)dpi_l : 96u;
+
+    DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+    DWORD ex_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    DWORD normal_style = style & ~(DWORD)(WS_MAXIMIZE | WS_MINIMIZE);
+    RECT frame = { 0, 0, 0, 0 };
+    if (!AdjustWindowRectExForDpi(&frame, normal_style, FALSE, ex_style, dpi)) {
+        ui_win_write_note_state_only(xy_out, state);
+        return 1uLL;
+    }
+
+    UiWinRectI32 rc_norm = {
+        (int32_t)wp.rcNormalPosition.left, (int32_t)wp.rcNormalPosition.top,
+        (int32_t)wp.rcNormalPosition.right, (int32_t)wp.rcNormalPosition.bottom,
+    };
+    UiWinRectI32 rc_mon = {
+        (int32_t)mi.rcMonitor.left, (int32_t)mi.rcMonitor.top,
+        (int32_t)mi.rcMonitor.right, (int32_t)mi.rcMonitor.bottom,
+    };
+    UiWinRectI32 rc_work = {
+        (int32_t)mi.rcWork.left, (int32_t)mi.rcWork.top,
+        (int32_t)mi.rcWork.right, (int32_t)mi.rcWork.bottom,
+    };
+    int64_t frame_w = (int64_t)frame.right - (int64_t)frame.left;
+    int64_t frame_h = (int64_t)frame.bottom - (int64_t)frame.top;
+    bool is_toolwindow = (ex_style & (DWORD)WS_EX_TOOLWINDOW) != 0u;
+    (void)ui_win_decode_note_restore_bounds(
+        rc_norm, rc_mon, rc_work, is_toolwindow,
+        frame_w, frame_h, mon_scale, ui_scale_of(s), state, xy_out
+    );
+    return 1uLL;
+}
+
 // 33. blood_ui_panel_origin
 uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
     BORROW_SHELL(s, host);
     if (!s || !xy_out || xy_cap < 2uLL) return 0uLL;
+    if (ui_win_note_uses_extended_origin(s->floating_note, xy_cap)) {
+        return win_floating_note_panel_origin(s, xy_out);
+    }
     if (!s->headless && s->hwnd) {
         if (IsIconic(s->hwnd)) return 0uLL;
         RECT r = { 0 };
@@ -6722,6 +7050,7 @@ uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) {
         s->win_y = y;
         return 1uLL;
     }
+    if (win_floating_note_is_non_normal(s)) return 0uLL;
     RECT cur = { 0 };
     if (!GetWindowRect(s->hwnd, &cur)) return 0uLL;
     float cur_sc = s->scale > 0.0f ? s->scale : 1.0f;
