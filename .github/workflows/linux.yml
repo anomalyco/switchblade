@@ -79,7 +79,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev \
             libxcb1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             libcairo2-dev libpng-dev libvulkan-dev
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libgdk-pixbuf-2.0-0 webp-pixbuf-loader
           mkdir -p "$RUNNER_TEMP/wgpu"
           curl -fsSL --retry 3 --retry-delay 2 \
             https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip \
@@ -113,3 +113,18 @@ jobs:
 
       - name: Run Blood test suite
         run: bash scripts/test.sh
+
+      - name: Build release binary and smoke test
+        env:
+          SWITCHBLADE_RUN_TESTS: "0"
+        run: |
+          set -euo pipefail
+          bash scripts/build-linux.sh --release -o "$RUNNER_TEMP/switchblade"
+          "$RUNNER_TEMP/switchblade" --demo --motion-trace
+          "$RUNNER_TEMP/switchblade" --demo --headless-render "$RUNNER_TEMP/root.png"
+          test -s "$RUNNER_TEMP/root.png"
+
+      - name: Build and exercise the web launcher
+        run: |
+          bash tools/web/build.sh
+          node tools/web/check.mjs
