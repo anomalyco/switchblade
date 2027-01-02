@@ -329,6 +329,12 @@ priv fn app_scratchpad_on_enter(mut st: LauncherState, now_ns: u64) needs { Stor
     sp_reveal(mut st.live.scratchpad, c, false)
 }
 
+priv fn sp_restore_docked_anchor(mut st: LauncherState, anchor: u64) {
+    let a = ti_clamp(st.query, anchor)
+    st.input.query_anchor = a
+    st.live.scratchpad.anchor = a
+}
+
 priv fn sp_ime_off(mut st: LauncherState, host: HostHandle) needs { Panel } {
     if st.live.scratchpad.ime_active { host_tr_ime_cursor(host, ui.ImeCursor.inactive()) }
     st.live.scratchpad.ime_active = false
@@ -363,14 +369,13 @@ priv fn sp_has_unsynced_docked_query(st: LauncherState) -> bool {
         && st.query != st.live.scratchpad.text
 }
 
-/// True when an unattended update install must wait so it neither closes a visible/pending
-/// Scratchpad nor interrupts active editing or unsaved edits.
+/// An unfocused, saved floating note may follow the normal idle update policy.
 @budget(max_heap_allocs: 0)
 priv fn app_scratchpad_blocks_auto_install(st: LauncherState) -> bool {
     let docked_open = st.mode is ViewMode.Scratchpad
         && !st.live.scratchpad.float.detached
         && (st.visible || st.panel.pending_show || st.live.scratchpad.query_detached)
-    st.live.scratchpad.float.visible
+    st.live.scratchpad.float.focused
         || st.live.scratchpad.float.pending_show
         || st.live.scratchpad.dirty
         || st.live.scratchpad.install_locked
@@ -385,6 +390,17 @@ priv fn app_scratchpad_blocks_auto_install(st: LauncherState) -> bool {
 @budget(max_heap_allocs: 0)
 priv fn app_scratchpad_editing(st: LauncherState) -> bool {
     st.visible && st.mode is ViewMode.Scratchpad && !sp_is_read_only(st.live.scratchpad) && !st.overlay.actions.open && st.overlay.card is PanelCard.None
+}
+
+/// Keep the input method attached to the editor until the user finishes composing.
+priv fn sp_wait_for_composition(mut st: LauncherState, now_ns: u64) -> bool {
+    if st.live.scratchpad.marked.len() == 0 || sp_is_read_only(st.live.scratchpad) { return false }
+    if st.live.scratchpad.float.visible {
+        sp_float_set_toast(mut st, "Finish typing first", now_ns)
+    } else {
+        app_set_toast(mut st, "Finish typing first", now_ns)
+    }
+    true
 }
 
 priv fn app_scratchpad_ime(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, commit: bool, text: str) needs { AppServices, std.sys.Clock, std.sys.Random } {
@@ -643,7 +659,7 @@ priv fn app_scratchpad_drain_float_for_install(
 }
 
 /// Flush/recover Scratchpad edits and save floating geometry before dispatching `UpdateAction.Install`.
-/// Automatic installs fail closed whenever Scratchpad is visible/pending, editing, or dirty.
+/// Automatic installs wait while Scratchpad is focused, pending, editing, or dirty.
 /// Manual installs block on active IME composition, an already-running install, or an unsaveable
 /// dirty draft (when neither `scratchpad.md` nor a recovery copy can be written).
 priv fn app_scratchpad_prepare_install(mut st: LauncherState, manual: bool) -> ScratchpadInstallPrep needs { Store, FloatingWindow } {
@@ -743,6 +759,7 @@ priv fn app_exec_scratchpad_action(
             host_haptic(host, HapticKind.Alignment)
         }
         RowActionKind.ScratchpadDetach => {
+            if sp_wait_for_composition(mut st, now_ns) { return () }
             let _ = app_scratchpad_detach(mut st, mut vs, host, now_ns)
         }
         RowActionKind.ScratchpadUndo => sp_history(mut st, mut vs, host, false)
