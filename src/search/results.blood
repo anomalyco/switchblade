@@ -365,7 +365,7 @@ priv fn build_root_rows_borrowed(
     let alias_owner = if scope is SearchScope.Root && overrides.aliases.len() > 0 { OverrideStore.alias_owner(overrides, q_low) } else { "" }
     let has_alias = alias_owner.len() > 0 && !OverrideStore.is_key_hidden_on(overrides, alias_owner, ctx.platform)
     let bang = scope is SearchScope.Root && q_trim.starts_with("!")
-    if bang && (!has_alias || bang_missing_alias(quicklinks, alias_owner)) {
+    if bang && !has_alias {
         if bang_row(quicklinks, overrides, query) is .Some(row) { return [row] }
     }
     if scope is SearchScope.Root {
@@ -622,11 +622,7 @@ priv fn build_root_rows_borrowed(
     out.append_move(move pinned_inline)
     let want_fallbacks = scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2 && !bang
     res_append_root_tail(mut out, move ranked, limit, want_fallbacks, typed_url, quicklinks, cmds, overrides, emitted_qls, query)
-    if bang {
-        for i: u64 in 0..out.len() {
-            if out[i].kind is DisplayRowKind.Quicklink { out[i].local_quicklink = true }
-        }
-    }
+    if bang { bang_finalize_local_rows(mut out, quicklinks, overrides, query, alias_owner) }
     out
 }
 
