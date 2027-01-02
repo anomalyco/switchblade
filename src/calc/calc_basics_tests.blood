@@ -102,8 +102,9 @@ test "standalone scientific and underscore-grouped literals expand cleanly witho
     let de_big = eval_calc_in("2e5", de) ?? { assert false; return () }
     assert calc_display_answer_in(de_big, de) == "200.000"
 
+    assert calc_matches("350k", "350000", "350k")
     for bad in [
-        "42", "2026", "0", "3.14", "e", "E", "1,000", "-1,000", "350k",
+        "42", "2026", "0", "3.14", "e", "E", "1,000", "-1,000",
         "1e-12", "-1e-12", "1e308", "1e-400", "1e500", "0x1e2", "1e2deg",
         "2026_01", "2026_01_02", "1_2", "0_000", "1_", "_1000", "1__000", "1_000_00",
     ] {
