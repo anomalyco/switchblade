@@ -205,6 +205,17 @@ priv fn app_update_drain(mut st: LauncherState, mut vs: LauncherViewState, host:
     st.dirty = true
 }
 
+/// A timeout clears `asked`, but a manual retry still needs the late install error.
+priv fn app_update_retry_drain(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
+    if !st.live.scratchpad.install_locked { return false }
+    let asked = st.rt.updater.asked
+    st.rt.updater.asked = true
+    app_update_drain(mut st, mut vs, host, now_ns)
+    if !st.live.scratchpad.install_locked { return true }
+    st.rt.updater.asked = asked
+    false
+}
+
 priv fn app_check_updates(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !st.rt.updater.enabled {
         app_set_toast(mut st, st.rt.updater.off_message(), now_ns)
@@ -215,6 +226,7 @@ priv fn app_check_updates(mut st: LauncherState, mut vs: LauncherViewState, host
         return ()
     }
     if st.rt.updater.status.is_busy() {
+        if app_update_retry_drain(mut st, mut vs, host, now_ns) { return () }
         app_set_toast(mut st, st.rt.updater.summary(), now_ns)
         return ()
     }
@@ -226,10 +238,7 @@ priv fn app_check_updates(mut st: LauncherState, mut vs: LauncherViewState, host
 }
 
 priv fn app_install_update(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
-    if st.live.scratchpad.install_locked {
-        app_update_drain(mut st, mut vs, host, now_ns)
-        if !st.live.scratchpad.install_locked { return () }
-    }
+    if app_update_retry_drain(mut st, mut vs, host, now_ns) { return () }
     if !st.rt.updater.enabled {
         app_set_toast(mut st, st.rt.updater.off_message(), now_ns)
         return ()
