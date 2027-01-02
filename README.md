@@ -62,6 +62,7 @@ Both previews use sample data. Select either preview for the MP4.
 - **Windows:** snap windows into place and switch between them.
 - **Storage and Uninstall** (macOS): see what fills your disk, and remove apps with the files they leave behind.
 - **Everyday tools:** emoji, snippets, Quicklinks, translation, weather and timers.
+- **Web search:** type `! coffee` to use the first web search in Fallback Commands, or `!gh blood` to search GitHub. Press Return to open the result. Custom web Quicklinks with `{query}` work too.
 - **Extensions:** add commands with a text file, or write sandboxed WebAssembly plugins in Blood.
 - **Command line:** script the launcher with `switchblade <command>`, or connect an agent with `switchblade mcp`.
 

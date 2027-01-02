@@ -219,7 +219,8 @@ priv fn plugin_root_close_widget_entry(mut st: LauncherState, host: HostHandle, 
 
 /// Schedule or clear the 120 ms debounced inline Root query (called from `app_rebuild_rows`).
 priv fn app_plugin_inline_prepare(mut st: LauncherState, now_ns: u64) {
-    if std.text.trim(st.query).len() == 0 {
+    let q = std.text.trim(st.query)
+    if q.len() == 0 || q.starts_with("!") {
         st.live.plugin_root.inline_pending_query = ""
         st.live.plugin_root.inline_due_ns = 0
         for i: u64 in 0..st.live.plugin_root.inline_providers.len() {

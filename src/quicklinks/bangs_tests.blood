@@ -1,0 +1,59 @@
+namespace switchblade
+
+test "bang searches use one configured web Quicklink and encode only the argument" {
+    provide { std.sys.Host, AppTest } {
+        let st = fb_launcher()
+        let host = HostHandle { raw: 0 }
+        st.live.plugin_root.inline_pending_query = "old"
+        st.live.plugin_root.inline_due_ns = 10
+        app_set_query_plain(mut st, "! coffee")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() == 1 && st.rows[0].bang_host == "google.com"
+        assert st.rows[0].url == "https://www.google.com/search?q=coffee"
+        assert st.live.plugin_root.inline_due_ns == 0 && st.live.plugin_root.inline_pending_query == ""
+        app_set_query_plain(mut st, " !GH   blood & 🦀 ")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() == 1 && st.rows[0].kind is DisplayRowKind.Quicklink
+        assert st.rows[0].url == "https://github.com/search?q=blood%20%26%20%F0%9F%A6%80"
+        assert st.rows[0].bang_host == "github.com" && st.rows[0].quicklink_key == "ql:gh"
+        assert !st.rows[0].quicklink_takes_arg && row_primary_label(st.rows[0]) == "Open"
+        assert st.rows[0].copy_text == st.rows[0].url && st.rows[0].title == "Search GitHub for \"blood & 🦀\""
+        st.scope = SearchScope.Files
+        app_rebuild_rows(mut st, host)
+        for row in st.rows { assert row.bang_host.len() == 0 }
+    }
+}
+
+test "bang defaults follow fallback order and skip hidden, missing, static, app and dynamic-host links" {
+    let links = [
+        quicklink_make(0, QuicklinkInput { keyword: "static", name: "Static", url: "https://example.com/" }),
+        quicklink_make(1, QuicklinkInput { keyword: "app", name: "App", url: "app://open/{query}" }),
+        quicklink_make(2, QuicklinkInput { keyword: "dynamic", name: "Dynamic", url: "https://{query}.example.com" }),
+        quicklink_make(3, QuicklinkInput { keyword: "docs", name: "Docs", label: "Find {query}", url: "https://docs.example.org/q/{query}", app: "Browser" }),
+    ]
+    let ov = OverrideStore.new()
+    OverrideStore.set_fallback_keys(mut ov, ["cmd:chat", "ql:missing", "ql:static", "ql:app", "ql:dynamic", "ql:docs"])
+    if bang_row(links, ov, "! a/b") is .Some(row) {
+        assert row.title == "Find a/b" && row.url == "https://docs.example.org/q/a%2Fb"
+        assert row.bang_host == "docs.example.org" && row.quicklink_id.raw == 3
+    } else { assert false }
+    OverrideStore.set_fallback_keys(mut ov, [])
+    assert bang_row(links, ov, "! a/b") is .None
+    assert bang_row(links, ov, "!docs a/b") is .Some
+    let _ = OverrideStore.hide(mut ov, "ql:docs")
+    assert bang_row(links, ov, "!docs a/b") is .None
+}
+
+test "unknown and incomplete bangs stay local without web or AI fallback rows" {
+    provide { std.sys.Host, AppTest } {
+        let st = fb_launcher()
+        OverrideStore.set_fallback_keys(mut st.overrides, ["cmd:chat", "ql:gh"])
+        for q in ["!", "! ", "!gh", "!gh  ", "!unknown coffee", "!gh a\nb"] {
+            app_set_query_plain(mut st, q)
+            app_rebuild_rows(mut st, HostHandle { raw: 0 })
+            for row in st.rows {
+                assert row.bang_host.len() == 0 && !row_is_quicklink_fallback(row) && row.ask_prompt.len() == 0
+            }
+        }
+    }
+}

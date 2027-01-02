@@ -63,6 +63,7 @@ pub struct DisplayRow {
     pub run_label: str = ""
     /// Expanded search URLs have no uri_key. Keep their owner even if the catalog reorders.
     pub quicklink_key: str = ""
+    pub bang_host: str = ""
     pub quicklink_id: QuicklinkId = QuicklinkId { raw: 0 }
     pub quicklink_takes_arg: bool = false
     pub snippet_id: SnippetId = SnippetId { raw: 0 }
@@ -359,6 +360,9 @@ priv fn build_root_rows_borrowed(
     if q_trim.len() == 0 {
         return res_build_empty_suggestions(cat, idx, cmds, quicklinks, snippets, scripts, panes, exts, usage, overrides, scope, ctx)
     }
+    if scope is SearchScope.Root && q_trim.starts_with("!") {
+        if bang_row(quicklinks, overrides, query) is .Some(row) { return [row] }
+    }
     let q_low = idx_lower(q_trim)
     let alias_owner = if scope is SearchScope.Root && overrides.aliases.len() > 0 { OverrideStore.alias_owner(overrides, q_low) } else { "" }
     let has_alias = alias_owner.len() > 0 && !OverrideStore.is_key_hidden_on(overrides, alias_owner, ctx.platform)
@@ -614,7 +618,7 @@ priv fn build_root_rows_borrowed(
     }
     pinned_inline.truncate(limit - out.len())
     out.append_move(move pinned_inline)
-    let want_fallbacks = scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2
+    let want_fallbacks = scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2 && !q_trim.starts_with("!")
     res_append_root_tail(mut out, move ranked, limit, want_fallbacks, typed_url, quicklinks, cmds, overrides, emitted_qls, query)
     out
 }

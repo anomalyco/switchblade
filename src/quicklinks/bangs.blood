@@ -1,0 +1,47 @@
+/// Root-only shortcuts for web searches. Resolve against the current Quicklinks so edits,
+/// deletions, hidden entries and the configured order of Fallback Commands take effect immediately.
+namespace switchblade
+
+priv fn bang_web_host(link: Quicklink, overrides: OverrideStore) -> str {
+    if !quicklink_is_http_url(link.url) || !quicklink_takes_query(link) ||
+        OverrideStore.is_hidden(overrides, quicklink_key(link)) { return "" }
+    // Never derive an icon cache key from the user's argument, even for a custom template.
+    let host = quicklink_host(link.url)
+    if host.len() == 0 || host.len() > 253 || host.starts_with(".") || host.contains("..") { return "" }
+    for i: u64 in 0..host.len() {
+        let b = host.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '-' || b == '.') { return "" }
+    }
+    host
+}
+
+priv fn bang_match(links: Vec<Quicklink>, overrides: OverrideStore, query: str) -> Option<QuicklinkMatch> {
+    let q = std.text.trim(query)
+    if !q.starts_with("!") || quicklink_has_ctrl(query) { return .None }
+    let sep = std.text.find_byte_from(q, 1, |b: u8| -> bool { b == ' ' }) ?? return .None
+    let arg = std.text.trim(q[sep..q.len()])
+    if arg.len() == 0 { return .None }
+    if sep == 1 {
+        for key in OverrideStore.fallback_keys(overrides) {
+            if !key.starts_with("ql:") { continue }
+            let .Some(i) = quicklink_find_idx(links, key[3..key.len()]) else { continue }
+            if bang_web_host(links[i], overrides).len() > 0 {
+                return .Some(quicklink_match_query(links[i], arg, false))
+            }
+        }
+        return .None
+    }
+    // A literal keyword such as "!gh" belongs to its owner before the shorthand "gh".
+    let i = quicklink_find_folded_idx(links, q[0..sep]) ?? quicklink_find_folded_idx(links, q[1..sep]) ?? return .None
+    if bang_web_host(links[i], overrides).len() == 0 { return .None }
+    .Some(quicklink_match_query(links[i], arg, false))
+}
+
+priv fn bang_row(links: Vec<Quicklink>, overrides: OverrideStore, query: str) -> Option<DisplayRow> {
+    let m = bang_match(links, overrides, query) ?? return .None
+    let i = m.id.raw.to_u64()
+    if i >= links.len() || quicklink_key(links[i]) != m.key { return .None }
+    let row = row_from_quicklink_match(m, 7)
+    row.bang_host = quicklink_host(links[i].url)
+    .Some(move row)
+}
