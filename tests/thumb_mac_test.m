@@ -686,7 +686,7 @@ static void test_favicon_cache_only(NSString *home) {
 
     atomic_store(&g_online, true);
     atomic_store(&g_requests, 0);
-    const char *host = "github.com";
+    const char *host = "cold-miss.example";
     assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI | SWITCHBLADE_THUMB_CACHE_ONLY,
                                       (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f) == 0);
     assert(switchblade_thumbs_resolve(tc, co_kind, (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f) == 0);
@@ -753,7 +753,7 @@ static void test_favicon_cache_only(NSString *home) {
     assert(atomic_load(&g_requests) == 1 && atomic_load(&g_uploads) == 1);
     switchblade_thumbs_destroy(tc);
 
-    NSString *seeded = [fav_dir stringByAppendingPathComponent:@"google.com.img"];
+    NSString *seeded = [fav_dir stringByAppendingPathComponent:@"seeded.example.img"];
     write_solid_png(seeded, 30, 120, 220, YES);
     NSString *dedup_file = [fav_dir stringByAppendingPathComponent:@"dedup.example.img"];
     write_solid_png(dedup_file, 40, 180, 90, YES);
@@ -775,14 +775,14 @@ static void test_favicon_cache_only(NSString *home) {
     atomic_store(&g_open_policy, -1);
     atomic_store(&g_openat_policy, -1);
     atomic_store(&g_read_policy, -1);
-    const char *gh = "google.com";
+    const char *gh = "seeded.example";
     assert(switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
     wait_thumbs_idle(tc_hit);
     assert((switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) & 0xFFFFFFFFuLL) != 0);
     assert(atomic_load(&g_open_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
     assert(atomic_load(&g_openat_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
     assert(atomic_load(&g_read_policy) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
-    const char *rejected[] = { "symlink.com", "../google.com", "missing.org" };
+    const char *rejected[] = { "symlink.com", "../seeded.example", "../google.com", "missing.org" };
     for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
         assert(switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)rejected[i], strlen(rejected[i]), 320, 320, 0, 2.0f) == 0);
         wait_thumbs_idle(tc_hit);
@@ -843,7 +843,7 @@ static void test_favicon_cache_only(NSString *home) {
         atomic_store(&g_open_policy, -1);
         atomic_store(&g_openat_policy, -1);
         atomic_store(&g_read_policy, -1);
-        uint8_t *rgba = favicon_read_cached_rgba(fav_dir, @"google.com", 64, 64);
+        uint8_t *rgba = favicon_read_cached_rgba(fav_dir, @"seeded.example", 64, 64);
         assert(rgba != NULL);
         free(rgba);
         assert(atomic_load(&g_open_calls) == 1 && atomic_load(&g_openat_calls) == 1 && atomic_load(&g_read_calls) >= 1);
@@ -855,7 +855,7 @@ static void test_favicon_cache_only(NSString *home) {
 
         atomic_store(&g_open_calls, 0);
         atomic_store(&g_fake_dir_dataless, true);
-        assert(favicon_read_cached_rgba(fav_dir, @"google.com", 64, 64) == NULL);
+        assert(favicon_read_cached_rgba(fav_dir, @"seeded.example", 64, 64) == NULL);
         atomic_store(&g_fake_dir_dataless, false);
         assert(atomic_load(&g_open_calls) == 0);
         assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) ==
@@ -864,7 +864,7 @@ static void test_favicon_cache_only(NSString *home) {
         atomic_store(&g_openat_calls, 0);
         atomic_store(&g_read_calls, 0);
         atomic_store(&g_fake_fstatat_dataless, true);
-        assert(favicon_read_cached_rgba(fav_dir, @"google.com", 64, 64) == NULL);
+        assert(favicon_read_cached_rgba(fav_dir, @"seeded.example", 64, 64) == NULL);
         atomic_store(&g_fake_fstatat_dataless, false);
         assert(atomic_load(&g_openat_calls) == 0 && atomic_load(&g_read_calls) == 0);
         assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) ==
@@ -873,7 +873,7 @@ static void test_favicon_cache_only(NSString *home) {
         atomic_store(&g_openat_calls, 0);
         atomic_store(&g_read_calls, 0);
         atomic_store(&g_fake_fstat_dataless, true);
-        assert(favicon_read_cached_rgba(fav_dir, @"google.com", 64, 64) == NULL);
+        assert(favicon_read_cached_rgba(fav_dir, @"seeded.example", 64, 64) == NULL);
         atomic_store(&g_fake_fstat_dataless, false);
         assert(atomic_load(&g_openat_calls) == 1 && atomic_load(&g_read_calls) == 0);
         assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) ==
@@ -909,7 +909,52 @@ static void test_favicon_cache_only(NSString *home) {
         pthread_mutex_unlock(&dc->mu);
         assert(atomic_load(&g_requests) == 0 && atomic_load(&g_uploads) == 0);
         assert(atomic_load(&g_open_calls) == 0 && atomic_load(&g_openat_calls) == 0 && atomic_load(&g_read_calls) == 0);
+
+        // Bundled built-in Quicklink favicons still resolve in demo/headless with zero disk/network.
+        assert(switchblade_thumbs_resolve(dc, co_kind | SWITCHBLADE_THUMB_PEEK,
+                                          (const uint8_t *)"google.com", 10, 320, 320, 0, 2.0f) == 0);
+        for (size_t b = 0; b < SB_BUNDLED_FAVICON_COUNT; b++) {
+            const char *bh = k_sb_bundled_favicons[b].host;
+            uint64_t bs = switchblade_thumbs_resolve(dc, co_kind, (const uint8_t *)bh, strlen(bh), 320, 320, 0, 2.0f);
+            assert((bs & 0xFFFFFFFFuLL) != 0 && ((bs >> 32) & 0xFFFFu) == 64u && ((bs >> 48) & 0xFFFFu) == 64u);
+            assert(switchblade_thumbs_resolve(dc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)bh, strlen(bh), 320, 320, 0, 2.0f) == bs);
+        }
+        uint64_t g0 = switchblade_thumbs_resolve(dc, co_kind | SWITCHBLADE_THUMB_PEEK,
+                                                 (const uint8_t *)"google.com", 10, 320, 320, 0, 2.0f);
+        assert(g0 != 0 && switchblade_thumbs_resolve(dc, co_kind, (const uint8_t *)"WWW.Google.COM", 14, 320, 320, 0, 2.0f) == g0);
+        assert(atomic_load(&g_uploads) == (int)SB_BUNDLED_FAVICON_COUNT);
+        assert(atomic_load(&g_requests) == 0 && atomic_load(&g_open_calls) == 0 &&
+               atomic_load(&g_openat_calls) == 0 && atomic_load(&g_read_calls) == 0);
         switchblade_thumbs_destroy(dc);
+    }
+    // Live fresh install also serves all 10 bundled favicons with zero disk reads and zero HTTP.
+    unsetenv("SWITCHBLADE_DEMO");
+    {
+        atomic_store(&g_requests, 0);
+        atomic_store(&g_uploads, 0);
+        atomic_store(&g_open_calls, 0);
+        atomic_store(&g_openat_calls, 0);
+        atomic_store(&g_read_calls, 0);
+        SwitchbladeThumbCache *lc = switchblade_thumbs_create(1, false);
+        assert(lc != NULL && !lc->no_network);
+        [lc->favicon_sess invalidateAndCancel];
+        NSOperationQueue *oq3 = [NSOperationQueue new];
+        oq3.maxConcurrentOperationCount = 1;
+        oq3.underlyingQueue = lc->q;
+        NSURLSessionConfiguration *cfg3 = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg3.protocolClasses = @[ FakeFaviconProtocol.class ];
+        lc->favicon_sess = [NSURLSession sessionWithConfiguration:cfg3 delegate:nil delegateQueue:oq3];
+        for (size_t b = 0; b < SB_BUNDLED_FAVICON_COUNT; b++) {
+            const char *bh = k_sb_bundled_favicons[b].host;
+            uint64_t bs = switchblade_thumbs_resolve(lc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)bh, strlen(bh), 320, 320, 0, 2.0f);
+            assert((bs & 0xFFFFFFFFuLL) != 0);
+            assert(switchblade_thumbs_resolve(lc, co_kind, (const uint8_t *)bh, strlen(bh), 320, 320, 0, 2.0f) == bs);
+        }
+        wait_thumbs_idle(lc);
+        assert(atomic_load(&g_uploads) == (int)SB_BUNDLED_FAVICON_COUNT);
+        assert(atomic_load(&g_requests) == 0 && atomic_load(&g_open_calls) == 0 &&
+               atomic_load(&g_openat_calls) == 0 && atomic_load(&g_read_calls) == 0);
+        switchblade_thumbs_destroy(lc);
     }
     unsetenv("SWITCHBLADE_HOME");
     unsetenv("SWITCHBLADE_DEMO");

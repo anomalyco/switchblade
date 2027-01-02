@@ -53,6 +53,7 @@
 #include "icons_win_dwrite.h"
 #include "icons_win_art.h"
 #include "app_icons_embed_win.h"
+#include "bundled_favicons.h"
 #include "clip_blob_mem.h"
 #include "thumb_budget_core.h"
 
@@ -2183,6 +2184,53 @@ static bool sbw_enqueue(SbwThumbCache *tc, const SbwJob *job) {
     return ok;
 }
 
+static uint64_t sbw_upload_bundled_favicon(SbwThumbCache *tc, uint64_t host, uint64_t key,
+                                           const SbBundledFavicon *b, uint16_t pw, uint16_t ph) {
+    uint8_t *copy = (uint8_t *)malloc(b->len);
+    if (!copy) return 0u;
+    memcpy(copy, b->data, b->len);
+    uint8_t *rgba = sbw_fav_decode_and_raster(copy, b->len, pw, ph);
+    free(copy);
+    if (!rgba) return 0u;
+    uint32_t need = sb_tcache_bytes(pw, ph);
+    uint64_t released[SBW_SLOT_CAP];
+    uint32_t released_n = 0u;
+    AcquireSRWLockExclusive(&tc->lock);
+    if (tc->host != host) {
+        ReleaseSRWLockExclusive(&tc->lock);
+        free(rgba);
+        return 0u;
+    }
+    for (uint32_t i = 0u; i < SBW_SLOT_CAP; i++) {
+        if (tc->slots[i].used && tc->slots[i].key == key) {
+            uint64_t packed = (uint64_t)(i + 1u) | ((uint64_t)tc->slots[i].w << 32) | ((uint64_t)tc->slots[i].h << 48);
+            tc->slots[i].use.lru = ++tc->lru_clock;
+            ReleaseSRWLockExclusive(&tc->lock);
+            free(rgba);
+            return packed;
+        }
+    }
+    uint32_t ix = sbw_alloc_slot_locked(tc, key, need, released, &released_n);
+    ReleaseSRWLockExclusive(&tc->lock);
+    for (uint32_t i = 0u; i < released_n; i++) (void)blood_ui_image_release(host, released[i]);
+    bool uploaded = false;
+    if (ix < SBW_SLOT_CAP) {
+        uploaded = blood_ui_image(host, (uint64_t)(ix + 1u), rgba, (uint64_t)need, pw, ph) != 0u;
+    }
+    free(rgba);
+    if (!uploaded) return 0u;
+    AcquireSRWLockExclusive(&tc->lock);
+    tc->slots[ix].used = true;
+    tc->slots[ix].key = key;
+    tc->slots[ix].path_hash = 0uLL;
+    tc->slots[ix].use.lru = ++tc->lru_clock;
+    tc->slots[ix].use.bytes = need;
+    tc->slots[ix].w = pw;
+    tc->slots[ix].h = ph;
+    ReleaseSRWLockExclusive(&tc->lock);
+    return (uint64_t)(ix + 1u) | ((uint64_t)pw << 32) | ((uint64_t)ph << 48);
+}
+
 uint64_t switchblade_mac_resolve_thumb(
     uint64_t host, uint64_t kind, const uint8_t *spec, uint64_t spec_len,
     uint64_t w_pt_milli, uint64_t h_pt_milli, uint64_t radius_milli
@@ -2193,7 +2241,13 @@ uint64_t switchblade_mac_resolve_thumb(
     if (cache_only && kind != SWITCHBLADE_THUMB_FAVICON) return 0u;
     if (kind != SWITCHBLADE_THUMB_MINI && kind != SWITCHBLADE_THUMB_FAVICON &&
         kind != SWITCHBLADE_THUMB_CARD && kind != SWITCHBLADE_THUMB_PREVIEW) return 0u;
-    if (kind == SWITCHBLADE_THUMB_FAVICON && sbw_fav_no_network(host)) return 0u;
+    const SbBundledFavicon *bundled = (kind == SWITCHBLADE_THUMB_FAVICON)
+        ? sb_bundled_favicon_lookup(spec, (size_t)spec_len) : NULL;
+    if (kind == SWITCHBLADE_THUMB_FAVICON && sbw_fav_no_network(host) && !bundled) return 0u;
+    if (bundled) {
+        spec = (const uint8_t *)bundled->host;
+        spec_len = (uint64_t)strlen(bundled->host);
+    }
     SbwThumbCache *tc = sbw_thumbs();
     sbw_thumbs_make_host(tc, host);
     sbw_thumbs_drain(tc);
@@ -2233,6 +2287,10 @@ uint64_t switchblade_mac_resolve_thumb(
         }
     }
     if (kind == SWITCHBLADE_THUMB_FAVICON) {
+        if (bundled) {
+            ReleaseSRWLockExclusive(&tc->lock);
+            return sbw_upload_bundled_favicon(tc, host, key, bundled, pw, ph);
+        }
         bool in_ready = false;
         for (uint32_t i = 0u; i < tc->ready_count; i++) {
             if (tc->ready[i].key == key && tc->ready[i].host == host) { in_ready = true; break; }
