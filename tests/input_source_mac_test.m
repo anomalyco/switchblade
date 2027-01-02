@@ -76,9 +76,17 @@ static void fake_activate_ic(NSWindow *win) {
     if (g_fake_on_ic_switch) g_fake_current = g_fake_on_ic_switch;
 }
 
+static int32_t g_resolved_pid = 0;
+static pid_t fake_resolve_pid(NSRunningApplication *front, pid_t self) {
+    (void)front;
+    (void)self;
+    return g_resolved_pid;
+}
+
+static int32_t is_front_identity(NSRunningApplication *front, int32_t raw);
 static int32_t fake_front_pid(bool *out_loginwindow) {
     if (out_loginwindow) *out_loginwindow = g_fake_loginwindow;
-    return g_fake_front_pid;
+    return g_fake_front_pid ? is_front_identity(nil, g_fake_front_pid) : 0;
 }
 
 static int32_t fake_self_pid(void) {
@@ -164,6 +172,7 @@ static OSStatus fake_uc_translate(
 #define SB_IS_PANEL_KEY     fake_panel_key
 #define SB_IS_ACTIVATE_IC   fake_activate_ic
 #define SB_IS_FRONT_PID     fake_front_pid
+#define SB_IS_RESOLVE_PID   fake_resolve_pid
 #define SB_IS_SELF_PID      fake_self_pid
 
 #include "input_source_mac.m"
@@ -393,6 +402,18 @@ int main(void) {
         // Even if frontmostApplication still lags at app A (100), displacement blocks restore.
         assert(switchblade_mac_input_source_restore(42) == 0 && g_fake_current == abc && g_fake_select_calls == 1u);
         g_fake_current = ru;
+
+        // A script-launched app can report -1 even when the observer resolved its PID.
+        reset_trace();
+        atomic_store(&d->last_external_pid, 200);
+        g_fake_front_pid = -1;
+        assert(prep_str(42, "latin") == 0);
+        g_resolved_pid = 100;
+        assert(prep_str(42, "latin") == 1);
+        assert(switchblade_mac_input_source_commit(42) == SWITCHBLADE_INPUT_SOURCE_ACTIVE);
+        switchblade_input_source_on_app_activated(100);
+        assert(switchblade_mac_input_source_restore(42) == 1 && g_fake_current == ru);
+        g_resolved_pid = 0;
 
         // Preparing while Switchblade is frontmost falls back to last_external_pid; self still restores,
         // app B and loginwindow and unreadable frontmost (0) do not.
