@@ -175,11 +175,16 @@ priv fn conv_parse_prefix_money(lower: str, at: u64, style: NumberStyle) -> Opti
 priv fn conv_parse_shorthand_money(raw: str, lower: str, at: u64, rates: RateTable, style: NumberStyle) -> Option<(ConvNumber, ConvUnit, u64, bool)> {
     let num = conv_parse_money_number(lower, at, true, style) ?? return .None
     let src_at = skip_spaces(lower, num.end)
-    let src = conv_parse_unit_token(lower, src_at) ?? return .None
-    let from_unit = conv_lookup_with(src.text, rates) ?? return .None
-    if !(from_unit.kind is ConvKind.Money) && !(from_unit.kind is ConvKind.Crypto) { return .None }
-    let need_explicit = conv_fx_source_needs_explicit_target(from_unit, conv_raw_token_text(raw, lower, src_at))
-    .Some((num, from_unit, skip_spaces(lower, src.end), need_explicit))
+    if conv_parse_unit_token(lower, src_at) is .Some(src) {
+        if conv_lookup_with(src.text, rates) is .Some(from_unit) {
+            if from_unit.kind is ConvKind.Money || from_unit.kind is ConvKind.Crypto {
+                let need_explicit = conv_fx_source_needs_explicit_target(from_unit, conv_raw_token_text(raw, lower, src_at))
+                return .Some((num, from_unit, skip_spaces(lower, src.end), need_explicit))
+            }
+        }
+    }
+    let (from_unit, sep_at) = conv_find_currency_name_source(lower, src_at, rates) ?? return .None
+    .Some((num, from_unit, sep_at, true))
 }
 
 /// Look up an extra fiat currency by exact 3-letter code (ASCII case-insensitive).
@@ -197,6 +202,108 @@ priv fn conv_match_fiat(name: str, rates: RateTable) -> Option<ConvUnit> {
         return .Some(conv_scale(ConvKind.Money, rates.fiat_usd_per[i], rates_fiat_code(i)))
     }
     conv_match_extra_fiat(name, rates)
+}
+
+/// Look up a core or extra fiat currency by exact uppercase 3-letter ISO code.
+@budget(max_heap_allocs: 0)
+priv fn conv_match_fiat_code(code: str, rates: RateTable) -> Option<ConvUnit> {
+    if rates_core_fiat_index(code) is .Some(i) {
+        return .Some(conv_scale(ConvKind.Money, rates.fiat_usd_per[i], rates_fiat_code(i)))
+    }
+    conv_match_extra_fiat(code, rates)
+}
+
+/// Resolve a complete, unambiguous currency name to an available fiat unit in `rates`.
+priv fn conv_match_currency_name(raw_name: str, rates: RateTable) -> Option<ConvUnit> {
+    let code = currency_code_for_name(raw_name) ?? return .None
+    conv_match_fiat_code(code, rates)
+}
+
+/// Collect byte offsets of conversion separators after `src_at` that are followed by non-empty
+/// target text. Word separators (`to`, `in`, `as`, `into`) must be bounded by ASCII spaces.
+priv fn conv_currency_name_seps(lower: str, src_at: u64) -> Vec<u64> {
+    let n = lower.len()
+    let seps: Vec<u64> = []
+    let i = src_at + 1
+    while i < n {
+        let b = lower.byte(i)
+        let is_sym = b == '='
+            || (b == '-' && i + 1 < n && lower.byte(i + 1) == '>')
+            || (b == 0xE2 && i + 2 < n && lower.byte(i + 1) == 0x86 && lower.byte(i + 2) == 0x92)
+        let is_word = (b == 't' || b == 'i' || b == 'a') && std.text.is_ascii_space(lower.byte(i - 1))
+        if is_sym || is_word {
+            if conv_sep_end(lower, i) is .Some(after_sep) {
+                let word_ok = is_sym || (after_sep < n && std.text.is_ascii_space(lower.byte(after_sep)))
+                if word_ok && skip_spaces(lower, after_sep) < n {
+                    seps.push(i)
+                }
+            }
+        }
+        i += 1
+    }
+    seps
+}
+
+/// Find the longest complete, available currency name starting at `src_at` right before a
+/// conversion separator, returning `(unit, sep_offset)`.
+priv fn conv_find_currency_name_source(lower: str, src_at: u64, rates: RateTable) -> Option<(ConvUnit, u64)> {
+    if src_at >= lower.len() { return .None }
+    let seps = conv_currency_name_seps(lower, src_at)
+    let k = seps.len()
+    while k > 0 {
+        k -= 1
+        let sep_at = seps[k]
+        let src_end = std.text.rskip_bytes(lower, sep_at, std.text.is_ascii_space)
+        if src_end <= src_at { continue }
+        if conv_match_currency_name(lower[src_at..src_end], rates) is .Some(unit) {
+            return .Some((unit, sep_at))
+        }
+    }
+    .None
+}
+
+/// Try the longest complete currency name starting at `src_at` in an explicit conversion
+/// (`<num> <currency name> <sep> <target>`), requiring an exact compatible target.
+priv fn conv_parse_currency_name_query(raw: str, lower: str, num: ConvNumber, src_at: u64, rates: RateTable, default_currency: str) -> Option<ConvQuery> {
+    if src_at >= lower.len() { return .None }
+    let seps = conv_currency_name_seps(lower, src_at)
+    let k = seps.len()
+    while k > 0 {
+        k -= 1
+        let sep_at = seps[k]
+        let src_end = std.text.rskip_bytes(lower, sep_at, std.text.is_ascii_space)
+        if src_end <= src_at { continue }
+        if conv_match_currency_name(lower[src_at..src_end], rates) is .Some(from_unit) {
+            if conv_tail_query(raw, lower, num, from_unit, sep_at, rates, default_currency, true) is .Some(q) {
+                return .Some(q)
+            }
+        }
+    }
+    .None
+}
+
+/// Parse the target unit spanning `lower[at..]` against `from_unit`. Exact unit/code/symbol
+/// matches run first; for money and crypto sources, a complete unambiguous currency name runs
+/// before partial-prefix previews (and handles multi-word or diacritic names like `Polish złoty`).
+priv fn conv_parse_target_unit(raw: str, lower: str, at: u64, from_unit: ConvUnit, rates: RateTable, need_explicit: bool) -> Option<ConvUnit> {
+    let moneyy = from_unit.kind is ConvKind.Money || from_unit.kind is ConvKind.Crypto
+    if conv_parse_unit_token(lower, at) is .Some(dst) {
+        if skip_spaces(lower, dst.end) == lower.len() {
+            let dst_name = conv_case_target_name(from_unit.kind, conv_raw_token_text(raw, lower, at), dst.text)
+            if conv_resolve_target(from_unit, dst_name, rates, false) is .Some(u) { return .Some(u) }
+            if moneyy {
+                if conv_match_currency_name(lower[at..lower.len()], rates) is .Some(u) { return .Some(u) }
+            }
+            if !need_explicit {
+                return conv_lookup_prefix_with(from_unit.kind, dst_name, rates)
+            }
+            return .None
+        }
+    }
+    if moneyy {
+        return conv_match_currency_name(lower[at..lower.len()], rates)
+    }
+    .None
 }
 
 /// True when a 3-letter uppercase currency code collides with a physical or data unit name,

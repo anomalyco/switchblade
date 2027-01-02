@@ -29,37 +29,50 @@ priv fn currency_entry_code(idx: u64, extra: Vec<str>) -> str {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn currency_entry_name(idx: u64) -> str {
-    if idx < RATES_FIAT_NAMES.len() { RATES_FIAT_NAMES[idx] } else { "" }
+priv fn currency_entry_name(idx: u64, extra: Vec<str>) -> str {
+    let core = RATES_FIAT_NAMES.len()
+    if idx < core { RATES_FIAT_NAMES[idx] } else { currency_display_name(extra[idx - core]) }
 }
 
-/// The currencies whose code or name holds every word of `query`, those starting with it first.
-/// Indices below `RATES_FIAT_CODES.len()` name built-in currencies; higher indices index `extra`.
+/// The currencies whose code, display name, or alias holds every word of `query` (case- and
+/// diacritic-folded). Exact code matches rank first, then prefix matches, then inner matches,
+/// preserving core-then-extra ordering within each tier.
 priv fn currency_matches(query: str, extra: Vec<str>) -> Vec<u64> {
-    let q = std.text.lower(std.text.trim(query))
+    let total = RATES_FIAT_CODES.len() + extra.len()
+    let trimmed = std.text.trim(query)
+    if trimmed.len() == 0 {
+        let all = Vec.with_capacity<u64>(total)
+        for i: u64 in 0..total { all.push(i) }
+        return all
+    }
+    let q = dt_norm_place(trimmed)
+    if q.len() == 0 { return [] }
     let terms = split_query_terms(q)
-    let out: Vec<u64> = []
+    let exact: Vec<u64> = []
+    let prefix: Vec<u64> = []
     let inner: Vec<u64> = []
-    let core = RATES_FIAT_CODES.len()
-    for i: u64 in 0..core {
-        let code = std.text.lower(RATES_FIAT_CODES[i])
-        let name = std.text.lower(RATES_FIAT_NAMES[i])
+    for i: u64 in 0..total {
+        let raw_code = currency_entry_code(i, extra)
+        let code = std.text.lower(raw_code)
+        let raw_name = currency_entry_name(i, extra)
+        let name = if raw_name.len() > 0 { dt_norm_place(raw_name) } else { "" }
         let keep = for t in terms {
-            if !code.contains(t) && !name.contains(t) { break false }
+            if !code.contains(t) && !name.contains(t) && !currency_alias_contains(raw_code, t) {
+                break false
+            }
         } else { true }
         if !keep { continue }
-        if code.starts_with(q) || name.starts_with(q) { out.push(i) } else { inner.push(i) }
+        if code == q {
+            exact.push(i)
+        } else if code.starts_with(q) || name.starts_with(q) || currency_alias_starts_with(raw_code, q) {
+            prefix.push(i)
+        } else {
+            inner.push(i)
+        }
     }
-    for j: u64 in 0..extra.len() {
-        let code = std.text.lower(extra[j])
-        let keep = for t in terms {
-            if !code.contains(t) { break false }
-        } else { true }
-        if !keep { continue }
-        if code.starts_with(q) { out.push(core + j) } else { inner.push(core + j) }
-    }
-    out.append_move(move inner)
-    out
+    exact.append_move(move prefix)
+    exact.append_move(move inner)
+    exact
 }
 
 @budget(max_heap_allocs: 0)
@@ -115,7 +128,7 @@ priv fn app_currency_page_choose(mut st: LauncherState, query: str, row: u64, no
     if row >= found.len() { return () }
     let idx = found[row]
     let code = currency_entry_code(idx, extra)
-    let name = currency_entry_name(idx)
+    let name = currency_entry_name(idx, extra)
     let label = if name.len() > 0 { name } else { code.clone() }
     st.overrides.default_currency = code
     st.overrides.default_currency_set = true
@@ -173,7 +186,7 @@ priv fn render_settings_currency_page(mut vs: LauncherViewState, glass: GlassCon
             let ry = lv.row_y(scroll, i)
             let code = currency_entry_code(found[i], extra)
             view_emit_row_frame(mut vs, glass, ry, list_clip, row: i, selected: i == sel)
-            view_emit_currency_row(mut vs, code, currency_entry_name(found[i]), ry, i == sel, code == saved, list_clip)
+            view_emit_currency_row(mut vs, code, currency_entry_name(found[i], extra), ry, i == sel, code == saved, list_clip)
         }
         view_emit_list_scrollbar(mut vs, lv, mode_scrollbar_x(ViewMode.Settings), scroll, vs.sb_alpha, clip)
         hints.push(FooterHint { label: "Choose", keys: ["↵"], primary: true })
@@ -187,7 +200,7 @@ priv fn ui_emit_currency_page(query: str, sel: u64, scroll: f32, saved: str, ext
     let lv = currency_page_viewport(found.len())
     for i: u64 in lv.first_row(scroll)..lv.end_row(scroll) {
         let code = currency_entry_code(found[i], extra)
-        let name = currency_entry_name(found[i])
+        let name = currency_entry_name(found[i], extra)
         let label = if name.len() > 0 { name } else { code.clone() }
         els.push(UiElement { ref_id: "settings:currency:${std.text.lower(code)}", role: UiRole.Row, label, value: code.clone(), checked: Option<bool>.Some(code == saved), rect: ui.Rect { x: ROW_PILL_X, y: lv.row_y(scroll, i), w: ROW_PILL_W, h: lv.row_h }, selected: i == sel, hovered: hover == Option<u64>.Some(i), scrollable: true })
     }

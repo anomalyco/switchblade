@@ -1,0 +1,415 @@
+/// Offline ISO 4217 (plus common FX-feed territory) currency display names, search aliases, and
+/// unambiguous complete-name lookup shared by Settings -> Default Currency and the unit converter.
+/// The 18 built-in currencies stay owned by `RATES_FIAT_CODES` / `RATES_FIAT_NAMES` in `rates.blood`.
+namespace switchblade
+
+/// Non-core 3-letter currency codes (strictly sorted by ASCII code) paired with their standard
+/// English display name. Covers circulating ISO 4217 currencies plus common FX-provider territory
+/// and transitional codes (`FOK`, `GGP`, `IMP`, `JEP`, `KID`, `TVD`, `CNH`, `XCG`/`ANG`, `SLE`/`SLL`,
+/// `ZWG`/`ZWL`, `XDR`).
+priv const CURRENCY_EXTRA_NAMES: [(str, str); 152] = [
+    ("AED", "United Arab Emirates Dirham"),
+    ("AFN", "Afghan Afghani"),
+    ("ALL", "Albanian Lek"),
+    ("AMD", "Armenian Dram"),
+    ("ANG", "Netherlands Antillean Guilder"),
+    ("AOA", "Angolan Kwanza"),
+    ("ARS", "Argentine Peso"),
+    ("AWG", "Aruban Florin"),
+    ("AZN", "Azerbaijani Manat"),
+    ("BAM", "Bosnia-Herzegovina Convertible Mark"),
+    ("BBD", "Barbadian Dollar"),
+    ("BDT", "Bangladeshi Taka"),
+    ("BGN", "Bulgarian Lev"),
+    ("BHD", "Bahraini Dinar"),
+    ("BIF", "Burundian Franc"),
+    ("BMD", "Bermudian Dollar"),
+    ("BND", "Brunei Dollar"),
+    ("BOB", "Bolivian Boliviano"),
+    ("BSD", "Bahamian Dollar"),
+    ("BTN", "Bhutanese Ngultrum"),
+    ("BWP", "Botswanan Pula"),
+    ("BYN", "Belarusian Ruble"),
+    ("BZD", "Belize Dollar"),
+    ("CDF", "Congolese Franc"),
+    ("CLF", "Chilean Unit of Account (UF)"),
+    ("CLP", "Chilean Peso"),
+    ("CNH", "Chinese Yuan (Offshore)"),
+    ("COP", "Colombian Peso"),
+    ("CRC", "Costa Rican Colón"),
+    ("CUC", "Cuban Convertible Peso"),
+    ("CUP", "Cuban Peso"),
+    ("CVE", "Cape Verdean Escudo"),
+    ("CZK", "Czech Koruna"),
+    ("DJF", "Djiboutian Franc"),
+    ("DKK", "Danish Krone"),
+    ("DOP", "Dominican Peso"),
+    ("DZD", "Algerian Dinar"),
+    ("EGP", "Egyptian Pound"),
+    ("ERN", "Eritrean Nakfa"),
+    ("ETB", "Ethiopian Birr"),
+    ("FJD", "Fijian Dollar"),
+    ("FKP", "Falkland Islands Pound"),
+    ("FOK", "Faroese Króna"),
+    ("GEL", "Georgian Lari"),
+    ("GGP", "Guernsey Pound"),
+    ("GHS", "Ghanaian Cedi"),
+    ("GIP", "Gibraltar Pound"),
+    ("GMD", "Gambian Dalasi"),
+    ("GNF", "Guinean Franc"),
+    ("GTQ", "Guatemalan Quetzal"),
+    ("GYD", "Guyanese Dollar"),
+    ("HNL", "Honduran Lempira"),
+    ("HRK", "Croatian Kuna"),
+    ("HTG", "Haitian Gourde"),
+    ("ILS", "Israeli New Shekel"),
+    ("IMP", "Manx Pound"),
+    ("IQD", "Iraqi Dinar"),
+    ("IRR", "Iranian Rial"),
+    ("ISK", "Icelandic Króna"),
+    ("JEP", "Jersey Pound"),
+    ("JMD", "Jamaican Dollar"),
+    ("JOD", "Jordanian Dinar"),
+    ("KES", "Kenyan Shilling"),
+    ("KGS", "Kyrgyzstani Som"),
+    ("KHR", "Cambodian Riel"),
+    ("KID", "Kiribati Dollar"),
+    ("KMF", "Comorian Franc"),
+    ("KPW", "North Korean Won"),
+    ("KWD", "Kuwaiti Dinar"),
+    ("KYD", "Cayman Islands Dollar"),
+    ("KZT", "Kazakhstani Tenge"),
+    ("LAK", "Laotian Kip"),
+    ("LBP", "Lebanese Pound"),
+    ("LKR", "Sri Lankan Rupee"),
+    ("LRD", "Liberian Dollar"),
+    ("LSL", "Lesotho Loti"),
+    ("LYD", "Libyan Dinar"),
+    ("MAD", "Moroccan Dirham"),
+    ("MDL", "Moldovan Leu"),
+    ("MGA", "Malagasy Ariary"),
+    ("MKD", "Macedonian Denar"),
+    ("MMK", "Myanmar Kyat"),
+    ("MNT", "Mongolian Tugrik"),
+    ("MOP", "Macanese Pataca"),
+    ("MRU", "Mauritanian Ouguiya"),
+    ("MUR", "Mauritian Rupee"),
+    ("MVR", "Maldivian Rufiyaa"),
+    ("MWK", "Malawian Kwacha"),
+    ("MYR", "Malaysian Ringgit"),
+    ("MZN", "Mozambican Metical"),
+    ("NAD", "Namibian Dollar"),
+    ("NIO", "Nicaraguan Córdoba"),
+    ("NOK", "Norwegian Krone"),
+    ("NPR", "Nepalese Rupee"),
+    ("NZD", "New Zealand Dollar"),
+    ("OMR", "Omani Rial"),
+    ("PAB", "Panamanian Balboa"),
+    ("PEN", "Peruvian Sol"),
+    ("PGK", "Papua New Guinean Kina"),
+    ("PHP", "Philippine Peso"),
+    ("PKR", "Pakistani Rupee"),
+    ("PLN", "Polish Złoty"),
+    ("PYG", "Paraguayan Guaraní"),
+    ("QAR", "Qatari Riyal"),
+    ("RON", "Romanian Leu"),
+    ("RSD", "Serbian Dinar"),
+    ("RUB", "Russian Ruble"),
+    ("RWF", "Rwandan Franc"),
+    ("SAR", "Saudi Riyal"),
+    ("SBD", "Solomon Islands Dollar"),
+    ("SCR", "Seychellois Rupee"),
+    ("SDG", "Sudanese Pound"),
+    ("SHP", "Saint Helena Pound"),
+    ("SLE", "Sierra Leonean Leone"),
+    ("SLL", "Sierra Leonean Leone (1964-2022)"),
+    ("SOS", "Somali Shilling"),
+    ("SRD", "Surinamese Dollar"),
+    ("SSP", "South Sudanese Pound"),
+    ("STN", "São Tomé and Príncipe Dobra"),
+    ("SVC", "Salvadoran Colón"),
+    ("SYP", "Syrian Pound"),
+    ("SZL", "Swazi Lilangeni"),
+    ("THB", "Thai Baht"),
+    ("TJS", "Tajikistani Somoni"),
+    ("TMT", "Turkmenistani Manat"),
+    ("TND", "Tunisian Dinar"),
+    ("TOP", "Tongan Paʻanga"),
+    ("TRY", "Turkish Lira"),
+    ("TTD", "Trinidad and Tobago Dollar"),
+    ("TVD", "Tuvaluan Dollar"),
+    ("TWD", "New Taiwan Dollar"),
+    ("TZS", "Tanzanian Shilling"),
+    ("UAH", "Ukrainian Hryvnia"),
+    ("UGX", "Ugandan Shilling"),
+    ("UYU", "Uruguayan Peso"),
+    ("UZS", "Uzbekistani Som"),
+    ("VED", "Venezuelan Bolívar Digital"),
+    ("VES", "Venezuelan Bolívar"),
+    ("VND", "Vietnamese Dong"),
+    ("VUV", "Vanuatu Vatu"),
+    ("WST", "Samoan Tala"),
+    ("XAF", "Central African CFA Franc"),
+    ("XCD", "East Caribbean Dollar"),
+    ("XCG", "Caribbean Guilder"),
+    ("XDR", "Special Drawing Rights"),
+    ("XOF", "West African CFA Franc"),
+    ("XPF", "CFP Franc"),
+    ("YER", "Yemeni Rial"),
+    ("ZAR", "South African Rand"),
+    ("ZMW", "Zambian Kwacha"),
+    ("ZWG", "Zimbabwe Gold"),
+    ("ZWL", "Zimbabwean Dollar"),
+]
+
+/// Pre-normalized (lowercase ASCII, single-spaced, matching `dt_norm_place`) alternate names used
+/// for both Default Currency picker search and exact converter name lookup.
+priv const CURRENCY_ALIASES: [(str, str); 42] = [
+    ("AED", "uae dirham"),
+    ("AED", "emirati dirham"),
+    ("BAM", "bosnian mark"),
+    ("BAM", "convertible mark"),
+    ("BAM", "bosnia and herzegovina convertible mark"),
+    ("BBD", "bajan dollar"),
+    ("BMD", "bermudan dollar"),
+    ("BWP", "botswana pula"),
+    ("CLF", "chilean unit of account"),
+    ("CNH", "offshore yuan"),
+    ("CNH", "offshore chinese yuan"),
+    ("CNH", "offshore renminbi"),
+    ("CNY", "chinese renminbi"),
+    ("CNY", "renminbi"),
+    ("CNY", "rmb"),
+    ("CVE", "cabo verde escudo"),
+    ("CZK", "czech crown"),
+    ("GBP", "pound sterling"),
+    ("GBP", "pounds sterling"),
+    ("GBP", "uk pound"),
+    ("GYD", "guyanaese dollar"),
+    ("ILS", "israeli shekel"),
+    ("ILS", "new shekel"),
+    ("IMP", "isle of man pound"),
+    ("KGS", "kyrgyz som"),
+    ("KZT", "kazakh tenge"),
+    ("LAK", "lao kip"),
+    ("MMK", "burmese kyat"),
+    ("MNT", "mongolian togrog"),
+    ("SHP", "st helena pound"),
+    ("STN", "sao tome & principe dobra"),
+    ("SZL", "eswatini lilangeni"),
+    ("TJS", "tajik somoni"),
+    ("TMT", "turkmen manat"),
+    ("TTD", "trinidad & tobago dollar"),
+    ("TWD", "taiwan dollar"),
+    ("TWD", "taiwanese dollar"),
+    ("USD", "united states dollar"),
+    ("UZS", "uzbek som"),
+    ("XCD", "eastern caribbean dollar"),
+    ("XDR", "special drawing right"),
+    ("ZWG", "zimbabwean gold"),
+]
+
+/// Display name for a non-core uppercase 3-letter currency code, or `""` when unknown.
+@budget(max_heap_allocs: 0)
+priv fn currency_extra_name(code: str) -> str {
+    if code.len() != 3 { return "" }
+    let lo: u64 = 0
+    let hi: u64 = CURRENCY_EXTRA_NAMES.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let cur = CURRENCY_EXTRA_NAMES[mid].0
+        match std.Ord.cmp(code, cur) {
+            std.Ordering.Less => hi = mid
+            std.Ordering.Greater => lo = mid + 1
+            std.Ordering.Equal => return CURRENCY_EXTRA_NAMES[mid].1
+        }
+    }
+    ""
+}
+
+/// Display name for any uppercase 3-letter currency code (core or extra), or `""` when unknown.
+@budget(max_heap_allocs: 0)
+priv fn currency_display_name(code: str) -> str {
+    if rates_core_fiat_index(code) is .Some(i) { return RATES_FIAT_NAMES[i] }
+    currency_extra_name(code)
+}
+
+/// True when any normalized alias for `code` contains `term`.
+@budget(max_heap_allocs: 0)
+priv fn currency_alias_contains(code: str, term: str) -> bool {
+    for i: u64 in 0..CURRENCY_ALIASES.len() {
+        if CURRENCY_ALIASES[i].0 == code && CURRENCY_ALIASES[i].1.contains(term) { return true }
+    }
+    false
+}
+
+/// True when any normalized alias for `code` starts with `q`.
+@budget(max_heap_allocs: 0)
+priv fn currency_alias_starts_with(code: str, q: str) -> bool {
+    for i: u64 in 0..CURRENCY_ALIASES.len() {
+        if CURRENCY_ALIASES[i].0 == code && CURRENCY_ALIASES[i].1.starts_with(q) { return true }
+    }
+    false
+}
+
+/// Unambiguous single-word currency nouns (normalized via `dt_norm_place`, singular) mapped to
+/// their uppercase ISO code. Shared or colliding bare nouns (`dirham`, `dollar`, `pound`, `peso`,
+/// `franc`, `rupee`, `dinar`, `krone`, `krona`, `shilling`, `rial`, `riyal`, `ruble`, `guilder`,
+/// `kwacha`, `manat`, `som`, `leu`, `colon`, `won`, `lira`, `real`, `sol`, `mark`, `dram`, `gold`,
+/// `leone`, `bolivar`, `florin`, `escudo`) are intentionally omitted; existing built-in aliases
+/// such as `dollar`, `euro`, `yen`, and `sterling` stay handled by `rates_fiat_index`.
+@budget(max_heap_allocs: 0)
+priv fn currency_short_name_code(norm: str) -> Option<str> {
+    match norm {
+        "afghani" => .Some("AFN")
+        "lek" => .Some("ALL")
+        "kwanza" => .Some("AOA")
+        "taka" => .Some("BDT")
+        "lev" => .Some("BGN")
+        "boliviano" => .Some("BOB")
+        "ngultrum" => .Some("BTN")
+        "pula" => .Some("BWP")
+        "yuan" | "renminbi" => .Some("CNY")
+        "koruna" => .Some("CZK")
+        "nakfa" => .Some("ERN")
+        "birr" => .Some("ETB")
+        "lari" => .Some("GEL")
+        "cedi" => .Some("GHS")
+        "dalasi" => .Some("GMD")
+        "quetzal" => .Some("GTQ")
+        "lempira" => .Some("HNL")
+        "kuna" => .Some("HRK")
+        "gourde" => .Some("HTG")
+        "shekel" => .Some("ILS")
+        "riel" => .Some("KHR")
+        "tenge" => .Some("KZT")
+        "kip" => .Some("LAK")
+        "loti" => .Some("LSL")
+        "ariary" => .Some("MGA")
+        "denar" => .Some("MKD")
+        "kyat" => .Some("MMK")
+        "tugrik" | "togrog" => .Some("MNT")
+        "pataca" => .Some("MOP")
+        "ouguiya" => .Some("MRU")
+        "rufiyaa" => .Some("MVR")
+        "ringgit" => .Some("MYR")
+        "metical" => .Some("MZN")
+        "cordoba" => .Some("NIO")
+        "balboa" => .Some("PAB")
+        "kina" => .Some("PGK")
+        "zloty" => .Some("PLN")
+        "guarani" => .Some("PYG")
+        "dobra" => .Some("STN")
+        "lilangeni" => .Some("SZL")
+        "baht" => .Some("THB")
+        "somoni" => .Some("TJS")
+        "paanga" => .Some("TOP")
+        "hryvnia" => .Some("UAH")
+        "dong" => .Some("VND")
+        "vatu" => .Some("VUV")
+        "tala" => .Some("WST")
+        "rand" => .Some("ZAR")
+        _ => .None
+    }
+}
+
+/// True when `name` is plain ASCII without punctuation that `dt_norm_place` folds (`-`, `_`, `.`, `'`).
+@budget(max_heap_allocs: 0)
+priv fn currency_is_plain_ascii(name: str) -> bool {
+    for i: u64 in 0..name.len() {
+        let b = name.byte(i)
+        if b >= 0x80 || b == '-' || b == '_' || b == '.' || b == '\'' { return false }
+    }
+    true
+}
+
+/// Compare a display name against an already `dt_norm_place`-normalized query without allocating
+/// for plain ASCII display names.
+priv fn currency_name_eq_norm(display: str, norm: str) -> bool {
+    if currency_is_plain_ascii(display) {
+        return std.text.eq_ignore_ascii_case(display, norm)
+    }
+    dt_norm_place(display) == norm
+}
+
+/// Exact lookup of an already normalized, singular currency name (short name, alias, or full
+/// display name) across all core and extra currencies. Never matches 3-letter codes or substrings.
+priv fn currency_code_for_exact_norm(norm: str) -> Option<str> {
+    if !norm.contains(" ") {
+        if currency_short_name_code(norm) is .Some(code) { return .Some(code) }
+    }
+    for i: u64 in 0..CURRENCY_ALIASES.len() {
+        if CURRENCY_ALIASES[i].1 == norm { return .Some(CURRENCY_ALIASES[i].0) }
+    }
+    for i: u64 in 0..RATES_FIAT_NAMES.len() {
+        if currency_name_eq_norm(RATES_FIAT_NAMES[i], norm) { return .Some(RATES_FIAT_CODES[i]) }
+    }
+    for i: u64 in 0..CURRENCY_EXTRA_NAMES.len() {
+        if currency_name_eq_norm(CURRENCY_EXTRA_NAMES[i].1, norm) { return .Some(CURRENCY_EXTRA_NAMES[i].0) }
+    }
+    .None
+}
+
+/// Irregular plural-to-singular mapping for the final noun of a normalized currency name.
+@budget(max_heap_allocs: 0)
+priv fn currency_irregular_singular(word: str) -> str {
+    match word {
+        "zloties" | "zlote" | "zlotych" => "zloty"
+        "kronor" | "kronur" => "krona"
+        "kroner" => "krone"
+        "koruny" => "koruna"
+        "lei" => "leu"
+        "leva" => "lev"
+        "reais" => "real"
+        "soles" => "sol"
+        "bolivares" => "bolivar"
+        "colones" => "colon"
+        "quetzales" => "quetzal"
+        "meticais" => "metical"
+        "guaranies" => "guarani"
+        "sheqalim" => "shekel"
+        "hryvni" => "hryvnia"
+        "maloti" => "loti"
+        "emalangeni" => "lilangeni"
+        "leke" => "lek"
+        "lire" => "lira"
+        _ => ""
+    }
+}
+
+/// Singularize the final word of a normalized currency phrase, or `.None` when unchanged.
+priv fn currency_singularize_norm(norm: str) -> Option<str> {
+    let n = norm.len()
+    if n == 0 { return .None }
+    let split: u64 = 0
+    let i = n
+    while i > 0 {
+        i -= 1
+        if norm.byte(i) == ' ' {
+            split = i + 1
+            break
+        }
+    }
+    let last = norm[split..n]
+    let irr = currency_irregular_singular(last)
+    let stem: str = if irr.len() > 0 {
+        irr
+    } else if last.len() > 2 && last.byte(last.len() - 1) == 's' {
+        last[0..last.len() - 1].clone()
+    } else {
+        return .None
+    }
+    if split == 0 { .Some(stem) } else { .Some("${norm[0..split]}$stem") }
+}
+
+/// Resolve a complete, unambiguous currency name (case- and diacritic-insensitive, including
+/// common plurals and aliases) to its uppercase 3-letter ISO code. Ambiguity is judged against
+/// the full offline table so bare shared nouns like `dirham` stay `.None` even when only one of
+/// their currencies is loaded in `RateTable`.
+priv fn currency_code_for_name(raw: str) -> Option<str> {
+    let norm = dt_norm_place(raw)
+    if norm.len() == 0 { return .None }
+    if currency_code_for_exact_norm(norm) is .Some(code) { return .Some(code) }
+    let sing = currency_singularize_norm(norm) ?? return .None
+    currency_code_for_exact_norm(sing)
+}
