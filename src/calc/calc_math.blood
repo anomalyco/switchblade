@@ -344,6 +344,18 @@ priv fn calc_scan_decimal_in(s: str, start: u64, allow_under: bool, allow_comma:
     .Some(CalcNumSpan { end: i, dec_at: i, needs_norm, has_under })
 }
 
+/// Scan an optional ASCII scientific-notation exponent (`[eE][+-]?[0-9]+`) immediately at `at`.
+/// Returns the end offset, or `at` when no complete exponent follows.
+@budget(max_heap_allocs: 0)
+priv fn calc_scan_exp(s: str, at: u64) -> u64 {
+    let n = s.len()
+    if at >= n || std.text.ascii_lower(s.byte(at)) != 'e' { return at }
+    let i = at + 1
+    if i < n && (s.byte(i) == '+' || s.byte(i) == '-') { i = i + 1 }
+    let end = std.text.skip_bytes(s, i, std.text.is_ascii_digit)
+    if end == i { at } else { end }
+}
+
 /// Normalize a `CalcNumSpan` into plain `[0-9.]` digits with `.` as the decimal point.
 priv fn calc_norm_decimal(s: str, start: u64, span: CalcNumSpan) -> str {
     if !span.needs_norm { return s[start..span.end].clone() }
@@ -385,11 +397,14 @@ priv fn calc_shift_pow10(raw: str, exp10: u64) -> str {
     bytes_into_str(out)
 }
 
-priv fn calc_parse_span(input: str, start: u64, span: CalcNumSpan, exp10: u64) -> Option<f64> {
+priv fn calc_parse_span(input: str, start: u64, span: CalcNumSpan, exp_end: u64, exp10: u64) -> Option<f64> {
     let raw = calc_norm_decimal(input, start, span)
-    if exp10 == 0 { return parse_f64(raw) }
-    if parse_f64(raw) is .None { return .None }
-    parse_f64(calc_shift_pow10(raw, exp10))
+    let parsed: Option<f64> = if exp_end > span.end { parse_f64("$raw${input[span.end..exp_end]}") }
+        else if exp10 == 0 { parse_f64(raw) }
+        else if parse_f64(raw) is .Some(_) { parse_f64(calc_shift_pow10(raw, exp10)) }
+        else { .None }
+    let v = parsed ?? return .None
+    if is_finite_f64(v) { .Some(v) } else { .None }
 }
 
 /// Match a single trimmed ISO date token accepted by `eval_datetime_in`: `YYYY-MM` (year
@@ -661,8 +676,9 @@ priv fn tokenize_in(input: str, style: NumberStyle) -> Option<Vec<CalcTok>> {
         } else if std.text.is_ascii_digit(b) || b == '.' {
             let in_args = arg_list_stack.len() > 0 && arg_list_stack[arg_list_stack.len() - 1]
             if calc_scan_decimal_in(input, i, true, !in_args, style) is .Some(span) {
-                let (exp10, next_i) = calc_scan_mag_suffix(input, span.end)
-                if calc_parse_span(input, i, span, exp10) is .Some(v) {
+                let exp_end = calc_scan_exp(input, span.end)
+                let (exp10, next_i): (u64, u64) = if exp_end > span.end { (0, exp_end) } else { calc_scan_mag_suffix(input, span.end) }
+                if calc_parse_span(input, i, span, exp_end, exp10) is .Some(v) {
                     i = next_i
                     tokens.push(CalcTok.Num { value: v })
                 } else {

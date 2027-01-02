@@ -422,7 +422,6 @@ static AXUIElementRef wins_find_ax_window_mode(pid_t pid, uint32_t wid, bool exa
     if (matched) { if (first_std) CFRelease(first_std); return matched; }
     return exact ? NULL : first_std;
 }
-static AXUIElementRef wins_find_ax_window(pid_t pid, uint32_t wid) { return wins_find_ax_window_mode(pid, wid, false); }
 static AXUIElementRef wins_find_ax_window_exact(pid_t pid, uint32_t wid32) { return wins_find_ax_window_mode(pid, wid32, true); }
 
 static int32_t wins_seq_tag(uint64_t seq) {
@@ -544,57 +543,6 @@ static pid_t wins_resolve_prev_target_pid(SwitchbladeDesktop *d) {
     return target;
 }
 
-// Copies a retained AX window element for the focused/main/first-standard window of pid, and
-// resolves its CGWindowID via the weak _AXUIElementGetWindow when available.
-static AXUIElementRef wins_copy_focused_ax_window(pid_t pid, uint32_t *out_wid) {
-    if (out_wid) *out_wid = 0u;
-    if (pid <= 0 || !AXIsProcessTrusted()) return NULL;
-    AXUIElementRef app_el = AXUIElementCreateApplication(pid);
-    if (!app_el) return NULL;
-    AXUIElementSetMessagingTimeout(app_el, 0.05f);
-    AXUIElementRef result = NULL;
-
-    CFTypeRef v = NULL;
-    if (AXUIElementCopyAttributeValue(app_el, kAXFocusedWindowAttribute, &v) == kAXErrorSuccess && v) {
-        if (CFGetTypeID(v) == AXUIElementGetTypeID() && wins_is_standard_ax_window((AXUIElementRef)v)) {
-            result = (AXUIElementRef)CFRetain(v);
-        }
-        CFRelease(v);
-    }
-    if (!result) {
-        CFTypeRef m = NULL;
-        if (AXUIElementCopyAttributeValue(app_el, kAXMainWindowAttribute, &m) == kAXErrorSuccess && m) {
-            if (CFGetTypeID(m) == AXUIElementGetTypeID() && wins_is_standard_ax_window((AXUIElementRef)m)) {
-                result = (AXUIElementRef)CFRetain(m);
-            }
-            CFRelease(m);
-        }
-    }
-    if (!result) {
-        CFTypeRef arr = NULL;
-        if (AXUIElementCopyAttributeValue(app_el, kAXWindowsAttribute, &arr) == kAXErrorSuccess && arr) {
-            if (CFGetTypeID(arr) == CFArrayGetTypeID()) {
-                CFArrayRef a = (CFArrayRef)arr;
-                CFIndex n = CFArrayGetCount(a);
-                for (CFIndex i = 0; i < n; i++) {
-                    AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(a, i);
-                    if (wins_is_standard_ax_window(w)) {
-                        result = (AXUIElementRef)CFRetain(w);
-                        break;
-                    }
-                }
-            }
-            CFRelease(arr);
-        }
-    }
-    CFRelease(app_el);
-    if (result && out_wid && _AXUIElementGetWindow) {
-        CGWindowID cwid = 0u;
-        if (_AXUIElementGetWindow(result, &cwid) == kAXErrorSuccess) *out_wid = (uint32_t)cwid;
-    }
-    return result;
-}
-
 static bool wins_ax_copy_value(AXUIElementRef win, CFStringRef attr, AXValueType type, void *out) {
     CFTypeRef v = NULL;
     bool ok = false;
@@ -617,6 +565,9 @@ static bool wins_ax_is_settable(AXUIElementRef el, CFStringRef attr) {
     Boolean ok = false;
     return AXUIElementIsAttributeSettable(el, attr, &ok) == kAXErrorSuccess && ok;
 }
+
+#define SB_WIN_TARGET_MAC_IMPL
+#include "window_target_mac.h"
 
 static uint32_t wins_ax_caps_flags(AXUIElementRef w, bool on_screen, bool hidden) {
     return (on_screen ? 1u : 0u) | (wins_ax_is_bool_true(w, kAXMinimizedAttribute) ? 2u : 0u)
@@ -672,6 +623,7 @@ uint64_t switchblade_mac_window_metrics_read(uint64_t host, uint64_t scan, uint8
     if (!switchblade_desktop_live_host(host) || !d || !buf || cap == 0) return 0uLL;
     uint32_t req_flags = (uint32_t)(scan & (SB_WM_REQ_WIN | SB_WM_REQ_WFRAME));
     bool want_win = (req_flags & SB_WM_REQ_WIN) != 0u;
+    SbWinTargetMode target_mode = sb_win_target_mode_for_scan(scan);
     @autoreleasepool {
         NSMutableString *resp = [NSMutableString stringWithCapacity:(req_flags != 0u) ? 4096u : 1024u];
         [resp appendString:@"WINFRAME_V1\n"];
@@ -695,7 +647,7 @@ uint64_t switchblade_mac_window_metrics_read(uint64_t host, uint64_t scan, uint8
                     @autoreleasepool {
                         NSMutableString *out = [NSMutableString stringWithCapacity:(req_flags != 0u) ? 4096u : 512u];
                         SbWinTargetHint target_hint = {0};
-                        wins_append_target_frame(out, target_pid, want_win, &target_hint);
+                        wins_append_target_frame(out, target_pid, want_win, target_mode, &target_hint);
                         if (req_flags == SB_WM_REQ_WFRAME) {
                             wins_append_layout_frames(out);
                         } else if (req_flags != 0u) {
@@ -723,7 +675,7 @@ uint64_t switchblade_mac_window_metrics_read(uint64_t host, uint64_t scan, uint8
 }
 
 uint64_t switchblade_mac_window_set_frame(uint64_t host, uint64_t wid, uint64_t pid_u, float x, float y, float w, float h, uint64_t op) {
-    if (!switchblade_desktop_live_host(host) || pid_u == 0uLL || pid_u > 0x7FFFFFFFuLL || (pid_t)pid_u == getpid() || op > 4uLL) return 0uLL;
+    if (!switchblade_desktop_live_host(host) || pid_u == 0uLL || pid_u > 0x7FFFFFFFuLL || (pid_t)pid_u == getpid() || op > 5uLL) return 0uLL;
     wins_ensure_init();
     pid_t pid = (pid_t)pid_u;
     uint32_t wid32 = (uint32_t)wid;
@@ -754,30 +706,15 @@ uint64_t switchblade_mac_window_set_frame(uint64_t host, uint64_t wid, uint64_t 
             NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
             if (!app || app.terminated) return;
 
-            AXUIElementRef win = NULL, app_el = AXUIElementCreateApplication(pid);
-            if (app_el) {
-                AXUIElementSetMessagingTimeout(app_el, 0.15f);
-                CFTypeRef f = NULL;
-                if (AXUIElementCopyAttributeValue(app_el, kAXFocusedWindowAttribute, &f) == kAXErrorSuccess && f) {
-                    if (CFGetTypeID(f) == AXUIElementGetTypeID()) {
-                        AXUIElementRef focused = (AXUIElementRef)f;
-                        AXUIElementSetMessagingTimeout(focused, 0.15f);
-                        CGWindowID cwid = 0u;
-                        bool match = (wid32 > 0u && wid32 < 0x80000000u && _AXUIElementGetWindow)
-                            ? (_AXUIElementGetWindow(focused, &cwid) == kAXErrorSuccess && (uint32_t)cwid == wid32)
-                            : (wid32 == 0u && wins_is_standard_ax_window(focused));
-                        if (match) win = (AXUIElementRef)CFRetain(focused);
-                    }
-                    CFRelease(f);
-                }
-                CFRelease(app_el);
-            }
-            if (!win) win = wins_find_ax_window(pid, wid32);
+            SbWinTargetMode mode = sb_win_target_mode_for_op(op);
+            AXUIElementRef win = wins_resolve_set_frame_ax_window(pid, wid32, mode);
             if (!win) return;
             AXUIElementSetMessagingTimeout(win, 0.15f);
-            if (op == 0uLL) {
-                if (wins_ax_is_bool_true(win, kAXFullScreenAttribute)) (void)AXUIElementSetAttributeValue(win, kAXFullScreenAttribute, kCFBooleanFalse);
-                if (wins_ax_is_bool_true(win, kAXMinimizedAttribute)) (void)AXUIElementSetAttributeValue(win, kAXMinimizedAttribute, kCFBooleanFalse);
+            if (op == 0uLL || op == 5uLL) {
+                if (wins_is_standard_ax_window(win)) {
+                    if (wins_ax_is_bool_true(win, kAXFullScreenAttribute)) (void)AXUIElementSetAttributeValue(win, kAXFullScreenAttribute, kCFBooleanFalse);
+                    if (wins_ax_is_bool_true(win, kAXMinimizedAttribute)) (void)AXUIElementSetAttributeValue(win, kAXMinimizedAttribute, kCFBooleanFalse);
+                }
                 (void)wins_ax_write_frame_mode(pid, win, x, y, w, h, false);
             } else {
                 bool want = (op == 3uLL) ? !wins_ax_is_bool_true(win, kAXFullScreenAttribute) : (op == 2uLL);
