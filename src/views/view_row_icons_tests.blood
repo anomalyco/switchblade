@@ -608,7 +608,7 @@ test "bang cold-cache fallback prefers configured Quicklink symbol, else centere
         bang_host: "google.com",
         ..rit_row(DisplayRowKind.Command, "map", "", "https://www.google.com/maps/search/x")
     }
-    assert bang_fallback_symbol(gmap) == "map"
+    assert bang_fallback_symbol(gmap.sf_symbol) == "map"
     let custom = DisplayRow { bang_host: "google.com", quicklink_key: "ql:custom", ..rit_row(DisplayRowKind.Quicklink, "globe", "", "https://google.com/") }
     let vs_custom = LauncherViewState.new()
     view_emit_row_icon(mut vs_custom, custom, st, slot, false, rit_full(), LAYER_BASE)
