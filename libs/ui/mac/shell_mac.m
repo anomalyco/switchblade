@@ -3493,6 +3493,8 @@ static void schedule_hide_trim_ns(MacShell *s, int64_t delay_ns, bool allow_retr
     dispatch_resume(timer);
 }
 
+static void fit_native_titlebar_on_show(MacShell *s, NSRect vf);
+
 uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     // Before the first show (if blood_ui_poll has not run yet), peek once without dequeuing so a
     // launch-queued kAEQuitApplication is delivered before the window is ever ordered front.
@@ -3595,6 +3597,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
             if (!s->is_panel && !s->is_overlay) {
                 (void)atomic_fetch_add_explicit(&g_std_show_gen, 1uLL, memory_order_acq_rel);
             }
+            if (s->native_titlebar) fit_native_titlebar_on_show(s, panel_screen_visible_frame(s->window));
             focus_window(s);
         }
         if (visible) {
@@ -5398,6 +5401,8 @@ float blood_ui_ui_scale(uint64_t host) {
     return s->ui_scale;
 }
 
+static void apply_sized_frame(MacShell *s, NSRect next_f, CGFloat phys_w, CGFloat phys_h, float ui_sc);
+
 void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
     BORROW_SHELL(s, host);
     if (!s || w_pt < 10u || h_pt < 10u) return;
@@ -5438,6 +5443,33 @@ void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
             inbox_patch_resize(s);
             return;
         }
+        apply_sized_frame(s, next_f, phys_w, phys_h, ui_sc);
+    }
+}
+
+// A newly visible menu bar may cover only the titlebar, leaving the content bounds unchanged.
+static void fit_native_titlebar_on_show(MacShell *s, NSRect vf) {
+    NSWindow *win = s->window;
+    if (!win || NSIsEmptyRect(vf) || (win.styleMask & NSWindowStyleMaskFullScreen)) return;
+    NSRect frame = win.frame;
+    NSSize content = [win contentRectForFrameRect:frame].size;
+    CGFloat title_h = fmax(0.0, frame.size.height - content.height);
+    CGFloat limit = fmax(vf.size.height, title_h + fmax(10.0, win.contentMinSize.height));
+    if (frame.size.height - limit >= 0.5) {
+        frame.size.height = limit;
+        frame.origin.y = NSMaxY(vf) - limit;
+        float scale = s->ui_scale > 0.0f ? s->ui_scale : 1.0f;
+        apply_sized_frame(s, frame, content.width, content.height, scale);
+        return;
+    }
+    NSPoint pt = clamp_native_titlebar_origin(frame, title_h, vf);
+    if (fabs(pt.y - frame.origin.y) < 0.5) return;
+    [win setFrameOrigin:pt];
+    if (s->has_origin) s->win_y = (float)win.frame.origin.y;
+}
+
+static void apply_sized_frame(MacShell *s, NSRect next_f, CGFloat phys_w, CGFloat phys_h, float ui_sc) {
+    @autoreleasepool {
         if (s->has_origin) s->win_y = (float)next_f.origin.y;
         // Keep the resize inside the thread's open implicit CATransaction (no premature commit)
         // so the following sync_next_present Metal drawable commits atomically on one vsync.

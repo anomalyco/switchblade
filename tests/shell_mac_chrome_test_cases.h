@@ -237,6 +237,26 @@ static void test_chrome_native_titlebar_geometry_and_input(void) {
     assert(rn == 1u && ev[0].kind == 2u && ev[0].a == 420 * 16 && ev[0].b == 500 * 16);
     win.maxFrameHeight = 0.0;
 
+    // Returning from a fullscreen Space: the content fits exactly, but the titlebar is hidden.
+    NSRect desktop = NSMakeRect(0.0, 25.0, 1280.0, 720.0);
+    blood_ui_set_logical_size(h, 420u, 360u);
+    [win setFrameOrigin:NSMakePoint(100.0, 385.0)];
+    (void)test_drain_inbox(s, ev, 16u);
+    fit_native_titlebar_on_show(s, desktop);
+    assert(fabs(NSMaxY(win.frame) - NSMaxY(desktop)) < 0.5);
+    assert(s->h_pt == 360u && fabs((CGFloat)s->win_y - win.frame.origin.y) < 0.5);
+    assert(test_drain_inbox(s, ev, 16u) == 0u);
+    // A smaller work area must accommodate both the titlebar and the entire editor.
+    NSRect shorter = NSMakeRect(0.0, 25.0, 1280.0, 360.0);
+    fit_native_titlebar_on_show(s, shorter);
+    assert(fabs(win.frame.size.height - shorter.size.height) < 0.5);
+    assert(fabs(win.frame.origin.y - shorter.origin.y) < 0.5);
+    assert(s->h_pt == (uint32_t)lround(360.0 - tb_h));
+    rn = test_drain_inbox(s, ev, 16u);
+    assert(rn == 1u && ev[0].kind == 2u && ev[0].b == (int32_t)(s->h_pt * 16u));
+    fit_native_titlebar_on_show(s, shorter);
+    assert(test_drain_inbox(s, ev, 16u) == 0u);
+
     // Opaque (zero glass/frost) Light/Dark knobs still sync the visible native titlebar appearance.
     s->glass = (GlassKnobs){ .glass_opacity = 0.0f, .frost_opacity = 0.0f, .appearance = GlassAppearance_Light };
     apply_glass_to_root(s, root);
