@@ -69,12 +69,64 @@ static inline bool sb_win_ax_role_is_listed(const char *role, const char *subrol
 #import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
 
+// AXWindows can be scoped to the active Space even when AXFocusedWindow or
+// AXMainWindow still identifies the app's window on another Space. Read all
+// three in one round trip. Neither extra reference is evidence of visibility.
+static inline NSArray *sb_win_ax_candidates(NSArray *values, id __autoreleasing *focused,
+                                            id __autoreleasing *mainWindow, NSUInteger *listedCount) {
+    *focused = nil;
+    *mainWindow = nil;
+    *listedCount = 0;
+    if (values.count != 3) return nil;
+    NSArray *windows = [values[0] isKindOfClass:NSArray.class] ? values[0] : nil;
+    *listedCount = windows.count;
+    NSMutableArray *result = nil;
+    for (NSUInteger i = 1; i <= 2; i++) {
+        id w = values[i];
+        if (CFGetTypeID((__bridge CFTypeRef)w) != AXUIElementGetTypeID()) continue;
+        if (i == 1) *focused = w;
+        else *mainWindow = w;
+        if ([(result ?: windows) containsObject:w]) continue;
+        if (!result) result = [windows mutableCopy] ?: [NSMutableArray array];
+        [result addObject:w];
+    }
+    return result ?: windows;
+}
+
+static inline NSArray *sb_win_mac_app_windows(AXUIElementRef app, id __autoreleasing *focused,
+                                             id __autoreleasing *mainWindow, NSUInteger *listedCount,
+                                             bool *timed_out) {
+    static NSArray *attrs;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        attrs = @[(__bridge id)kAXWindowsAttribute, (__bridge id)kAXFocusedWindowAttribute,
+                  (__bridge id)kAXMainWindowAttribute];
+    });
+    CFArrayRef batch = NULL;
+    AXError err = AXUIElementCopyMultipleAttributeValues(app, (__bridge CFArrayRef)attrs, 0, &batch);
+    NSArray *values = CFBridgingRelease(batch);
+    if (err == kAXErrorCannotComplete) { *timed_out = true; return nil; }
+    if (err != kAXErrorSuccess || values.count != 3) values = nil;
+    if ([values.firstObject isKindOfClass:NSArray.class])
+        return sb_win_ax_candidates(values, focused, mainWindow, listedCount);
+    // Preserve compatibility with apps that only implement single reads.
+    CFTypeRef single = NULL;
+    err = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &single);
+    id result = CFBridgingRelease(single);
+    *timed_out = err == kAXErrorCannotComplete;
+    if (err != kAXErrorSuccess || ![result isKindOfClass:NSArray.class]) result = @[];
+    if (values) return sb_win_ax_candidates(@[result, values[1], values[2]], focused, mainWindow, listedCount);
+    *listedCount = [result count];
+    return result;
+}
+
 enum {
     SB_WIN_AX_ATTR_ROLE      = 0,
     SB_WIN_AX_ATTR_SUBROLE   = 1,
     SB_WIN_AX_ATTR_TITLE     = 2,
     SB_WIN_AX_ATTR_MINIMIZED = 3,
-    SB_WIN_AX_ATTR_COUNT     = 4,
+    SB_WIN_AX_ATTR_FULLSCREEN = 4,
+    SB_WIN_AX_ATTR_COUNT     = 5,
 };
 
 static inline CFArrayRef sb_win_mac_ax_window_attr_names(void) {
@@ -86,6 +138,7 @@ static inline CFArrayRef sb_win_mac_ax_window_attr_names(void) {
             kAXSubroleAttribute,
             kAXTitleAttribute,
             kAXMinimizedAttribute,
+            CFSTR("AXFullScreen"),
         };
         attrs = CFArrayCreate(kCFAllocatorDefault, names, SB_WIN_AX_ATTR_COUNT,
                               &kCFTypeArrayCallBacks);
@@ -109,14 +162,14 @@ static inline bool sb_win_mac_ax_value_bool(CFArrayRef values, CFIndex idx) {
     return CFBooleanGetValue((CFBooleanRef)v) != false;
 }
 
-// Decode a 4-element [role, subrole, title, minimized] array returned by
+// Decode [role, subrole, title, minimized, fullscreen] returned by
 // AXUIElementCopyMultipleAttributeValues(..., 0, &values). Returns true when the window is listed.
 static inline bool sb_win_mac_decode_ax_window_attrs(CFArrayRef values,
                                                      NSString * __autoreleasing *out_title,
                                                      bool *out_minimized) {
     if (out_title) *out_title = @"";
     if (out_minimized) *out_minimized = false;
-    if (!values || CFArrayGetCount(values) < SB_WIN_AX_ATTR_COUNT) return false;
+    if (!values || CFArrayGetCount(values) <= SB_WIN_AX_ATTR_MINIMIZED) return false;
     NSString *role = sb_win_mac_ax_value_string(values, SB_WIN_AX_ATTR_ROLE);
     NSString *sub = sb_win_mac_ax_value_string(values, SB_WIN_AX_ATTR_SUBROLE);
     if (!sb_win_ax_role_is_listed(role.UTF8String, sub.UTF8String)) return false;
@@ -125,16 +178,27 @@ static inline bool sb_win_mac_decode_ax_window_attrs(CFArrayRef values,
     return true;
 }
 
-// Fetch role, subrole, title, and minimized in one AX IPC after setting the per-element messaging
+// Some apps also expose untitled standard windows for background helpers.
+// Require an explicit window role and a focused, main or fullscreen window.
+static inline bool sb_win_ax_identified_window(CFArrayRef values, bool focused_or_main) {
+    NSString *role = sb_win_mac_ax_value_string(values, SB_WIN_AX_ATTR_ROLE);
+    if (![role isEqualToString:@"AXWindow"]) return false;
+    NSString *sub = sb_win_mac_ax_value_string(values, SB_WIN_AX_ATTR_SUBROLE);
+    return sb_win_ax_role_is_listed(role.UTF8String, sub.UTF8String)
+        && (focused_or_main || sb_win_mac_ax_value_bool(values, SB_WIN_AX_ATTR_FULLSCREEN));
+}
+
+// Fetch window attributes in one AX IPC after setting the per-element messaging
 // timeout on `w` (HIServices does not inherit timeouts from the parent app element). Returns true
 // when `w` is a listed window; sets `*out_timed_out` on kAXErrorCannotComplete.
-static inline bool sb_win_mac_copy_ax_window_attrs(AXUIElementRef w,
+static inline bool sb_win_mac_read_ax_window(AXUIElementRef w, bool focused_or_main, bool *identified,
                                                    NSString * __autoreleasing *out_title,
                                                    bool *out_minimized,
                                                    bool *out_timed_out) {
     if (out_title) *out_title = @"";
     if (out_minimized) *out_minimized = false;
     if (out_timed_out) *out_timed_out = false;
+    if (identified) *identified = false;
     if (!w || CFGetTypeID(w) != AXUIElementGetTypeID()) return false;
     CFArrayRef names = sb_win_mac_ax_window_attr_names();
     if (!names) return false;
@@ -147,7 +211,13 @@ static inline bool sb_win_mac_copy_ax_window_attrs(AXUIElementRef w,
         return false;
     }
     bool listed = sb_win_mac_decode_ax_window_attrs(values, out_title, out_minimized);
+    if (listed && identified) *identified = sb_win_ax_identified_window(values, focused_or_main);
     CFRelease(values);
     return listed;
+}
+
+static inline bool sb_win_mac_copy_ax_window_attrs(AXUIElementRef w, NSString * __autoreleasing *title,
+                                                    bool *minimized, bool *timed_out) {
+    return sb_win_mac_read_ax_window(w, false, NULL, title, minimized, timed_out);
 }
 #endif

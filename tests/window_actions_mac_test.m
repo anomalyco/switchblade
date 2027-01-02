@@ -609,6 +609,37 @@ static void test_needs_focused_wid(void) {
     assert(!sb_win_needs_focused_wid(20, 10, 3u, true));
 }
 
+static void test_other_space_candidates(void) {
+    @autoreleasepool {
+        // Opaque local AX references only; never query these processes.
+        id desktop = CFBridgingRelease(AXUIElementCreateApplication(101));
+        id video = CFBridgingRelease(AXUIElementCreateApplication(102));
+        id focused = nil, mainWindow = nil;
+        NSUInteger listed = 0;
+        NSArray *rows = sb_win_ax_candidates(@[@[], desktop, desktop], &focused, &mainWindow, &listed);
+        assert(listed == 0 && rows.count == 1 && rows[0] == desktop);
+        assert(focused == desktop && mainWindow == desktop);
+        rows = sb_win_ax_candidates(@[@[video], video, desktop], &focused, &mainWindow, &listed);
+        assert(listed == 1 && rows.count == 2 && rows[0] == video && rows[1] == desktop);
+        rows = sb_win_ax_candidates(@[NSNull.null, NSNull.null, video], &focused, &mainWindow, &listed);
+        assert(listed == 0 && rows.count == 1 && !focused && mainWindow == video);
+        rows = sb_win_ax_candidates(@[@[desktop], NSNull.null, @42], &focused, &mainWindow, &listed);
+        assert(listed == 1 && rows.count == 1 && !focused && !mainWindow);
+        assert(!sb_win_ax_candidates(@[], &focused, &mainWindow, &listed));
+
+        NSArray *attrs = @[@"AXWindow", @"AXStandardWindow", @"", @NO, @NO];
+        assert(!sb_win_ax_identified_window((__bridge CFArrayRef)attrs, false));
+        assert(sb_win_ax_identified_window((__bridge CFArrayRef)attrs, true));
+        attrs = @[@"AXWindow", @"AXStandardWindow", @"", @NO, @YES];
+        assert(sb_win_ax_identified_window((__bridge CFArrayRef)attrs, false));
+        attrs = @[@"AXWindow", @"AXFloatingWindow", @"", @NO, @YES];
+        assert(!sb_win_ax_identified_window((__bridge CFArrayRef)attrs, true));
+        attrs = @[NSNull.null, NSNull.null, @"", @NO, NSNull.null];
+        assert(!sb_win_ax_identified_window((__bridge CFArrayRef)attrs, true));
+        assert(CFArrayGetCount(sb_win_mac_ax_window_attr_names()) == 5);
+    }
+}
+
 static void test_ax_role_and_batched_decode(void) {
     assert(sb_win_ax_role_is_listed("AXWindow", "AXStandardWindow"));
     assert(sb_win_ax_role_is_listed("AXWindow", "AXDialog"));
@@ -734,6 +765,7 @@ int main(void) {
     test_rank_multi_window_same_pid_and_bounce();
     test_dispatch_focus_sequence();
     test_ax_scan_order();
+    test_other_space_candidates();
     test_needs_focused_wid();
     test_ax_role_and_batched_decode();
     test_tsv_slot_clear_if_current();
