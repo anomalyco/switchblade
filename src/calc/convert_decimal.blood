@@ -22,6 +22,10 @@ priv fn conv_pow10_exp(u: ConvUnit) -> Option<i64> {
             "B" => .Some(0), "KB" => .Some(3), "MB" => .Some(6), "GB" => .Some(9), "TB" => .Some(12),
             _ => .None,
         }
+        ConvKind.DataRate => match u.label {
+            "B/s" => .Some(0), "KB/s" => .Some(3), "MB/s" => .Some(6), "GB/s" => .Some(9), "TB/s" => .Some(12),
+            _ => .None,
+        }
         ConvKind.Length => match u.label {
             "mm" => .Some(-3), "cm" => .Some(-2), "m" => .Some(0), "km" => .Some(3),
             _ => .None,
@@ -39,7 +43,15 @@ priv fn conv_pow10_exp(u: ConvUnit) -> Option<i64> {
             _ => .None,
         }
         ConvKind.Energy => match u.label {
-            "J" => .Some(0), "kJ" => .Some(3),
+            "J" => .Some(0), "kJ" => .Some(3), "MJ" => .Some(6),
+            _ => .None,
+        }
+        ConvKind.Power => match u.label {
+            "W" => .Some(0), "kW" => .Some(3),
+            _ => .None,
+        }
+        ConvKind.Pressure => match u.label {
+            "Pa" => .Some(0), "hPa" | "mbar" => .Some(2), "kPa" => .Some(3), "bar" => .Some(5),
             _ => .None,
         }
         ConvKind.Area => match u.label {
@@ -50,11 +62,24 @@ priv fn conv_pow10_exp(u: ConvUnit) -> Option<i64> {
     }
 }
 
-/// Base-10 exponent for decimal bit units (kept separate from bytes because 1 byte = 8 bits).
+/// Base-10 exponent for secondary decimal ladders (kept separate from the primary base unit:
+/// 1 byte = 8 bits for data sizes and rates, and 1 Wh = 3600 J for watt-hours).
 priv fn conv_bit_pow10_exp(u: ConvUnit) -> Option<i64> {
-    if !(u.kind is ConvKind.Data) || u.shift != 0.0 { return .None }
-    match u.label {
-        "bit" => .Some(0), "kbit" => .Some(3), "Mbit" => .Some(6), "Gbit" => .Some(9), "Tbit" => .Some(12),
+    if u.shift != 0.0 { return .None }
+    match u.kind {
+        ConvKind.Data => match u.label {
+            "bit" => .Some(0), "kbit" => .Some(3), "Mbit" => .Some(6), "Gbit" => .Some(9), "Tbit" => .Some(12),
+            _ => .None,
+        }
+        ConvKind.DataRate => match u.label {
+            "bps" | "bit/s" => .Some(0), "kbps" | "kbit/s" => .Some(3), "Mbps" | "Mbit/s" => .Some(6),
+            "Gbps" | "Gbit/s" => .Some(9), "Tbps" | "Tbit/s" => .Some(12),
+            _ => .None,
+        }
+        ConvKind.Energy => match u.label {
+            "Wh" => .Some(0), "kWh" => .Some(3),
+            _ => .None,
+        }
         _ => .None,
     }
 }
