@@ -393,8 +393,8 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         let row_i = st.selected
         app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.EditSnippet, now_ns)
     } else if !m.shift && key == 'e' && root_selected_kind(st) is .Some(DisplayRowKind.Quicklink) {
-        let qid = st.rows[st.selected].quicklink_id
-        app_edit_quicklink_from_root(mut st, mut vs, host, qid, now_ns)
+        let row_i = st.selected
+        app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.EditQuicklink, now_ns)
     } else if !m.shift && key == 'e' && root_selected_kind(st) is .Some(rk) && (rk is DisplayRowKind.Script || rk is DisplayRowKind.Extension) {
         let row_i = st.selected
         app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.OpenInEditor, now_ns)
@@ -500,6 +500,8 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
         app_reset_adopted_chat(mut st)
     } else if st.mode is ViewMode.Chat && st.query.len() == 0 && st.chat.ctx.attached {
         app_dismiss_chat_ctx(mut st)
+    } else if st.query.len() == 0 && app_backspace_staged_bang(mut st, mut vs, host, m) {
+        ()
     } else if st.query.len() == 0 && app_pop_root_pill(mut st, mut vs, host) {
         ()
     } else if st.query.len() == 0 && app_emoji_draft_backspace(mut st, m.cmd) {
@@ -640,6 +642,11 @@ priv fn app_try_alias_space(mut st: LauncherState, mut vs: LauncherViewState, ho
         AliasSpaceTarget.Quicklink { id } => {
             let ql = quicklink_at(st.catalog.quicklinks, id)
             app_stage_or_prompt_quicklink(mut st, mut vs, host, ql)
+        }
+        AliasSpaceTarget.Bang { id } => {
+            let ql = quicklink_at(st.catalog.quicklinks, id)
+            let prefix = st.query.clone()
+            app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Bang { ql, prefix })
         }
         AliasSpaceTarget.Script { id } => {
             let sc = script_at(st.catalog.scripts, id)

@@ -217,17 +217,22 @@ priv fn plugin_root_close_widget_entry(mut st: LauncherState, host: HostHandle, 
     }
 }
 
+/// Clear any pending or cached inline Root plugin query state.
+priv fn app_plugin_inline_clear(mut st: LauncherState) {
+    st.live.plugin_root.inline_pending_query = ""
+    st.live.plugin_root.inline_due_ns = 0
+    for i: u64 in 0..st.live.plugin_root.inline_providers.len() {
+        st.live.plugin_root.inline_providers[i].items.clear()
+        st.live.plugin_root.inline_providers[i].loading = false
+        st.live.plugin_root.inline_providers[i].last_query = ""
+    }
+}
+
 /// Schedule or clear the 120 ms debounced inline Root query (called from `app_rebuild_rows`).
 priv fn app_plugin_inline_prepare(mut st: LauncherState, now_ns: u64) {
     let q = std.text.trim(st.query)
-    if q.len() == 0 || q.starts_with("!") {
-        st.live.plugin_root.inline_pending_query = ""
-        st.live.plugin_root.inline_due_ns = 0
-        for i: u64 in 0..st.live.plugin_root.inline_providers.len() {
-            st.live.plugin_root.inline_providers[i].items.clear()
-            st.live.plugin_root.inline_providers[i].loading = false
-            st.live.plugin_root.inline_providers[i].last_query = ""
-        }
+    if q.len() == 0 || q.starts_with("!") || root_has_staged_bang(st) {
+        app_plugin_inline_clear(mut st)
         return ()
     }
     if st.query != st.live.plugin_root.inline_pending_query {

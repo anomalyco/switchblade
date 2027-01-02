@@ -190,6 +190,8 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
                     sf_symbol: ql.symbol.clone(),
                     url,
                 }]
+            } else if app_rebuild_staged_bang(mut st) {
+                ()
             } else if st.input.active_arg is .Some(StagedRootArg.Script { sc }) {
                 st.rows = [script_staged_row(sc, st.query, app_script_selection(st).len() > 0)]
             } else if st.input.active_arg is .Some(StagedRootArg.Ext { cmd: ec }) {
@@ -207,7 +209,7 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
                 }
                 app_dict_prepare_root(mut st, host)
                 app_stock_prepare_root(mut st, host, now_s)
-                if !bang { app_rates_prepare_root(mut st, host, now_s) }
+                if st.scope is SearchScope.Root && !bang { app_rates_prepare_root(mut st, host, now_s) }
                 let ctx = app_build_root_query_ctx(st, st.query, st.scope, MAX_RESULTS, now_s, st.input.dt_memo)
                 st.rows = build_root_rows_borrowed(st.catalog.cat, st.idx, st.catalog.cmds, st.catalog.emojis, st.catalog.quicklinks, st.catalog.snippets.items, st.catalog.scripts.items, st.live.procs, st.catalog.panes, st.live.oc_sessions, st.catalog.exts.items, st.live.rates.table, st.catalog.usage, st.overrides, st.query, st.scope, ctx)
                 if st.scope is SearchScope.Root {
@@ -484,6 +486,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     if st.screenshots.active { app_leave_screenshots(mut st, host) }
     st.scope = SearchScope.Root
     st.live.strip_sel = Option<u64>.None
+    if root_has_staged_bang(st) { app_set_query_plain(mut st, "") }
     app_clear_staged_root_args(mut st)
     app_paste_deck_on_hide(mut st)
     st.input.dt_memo = DevToolMemo {}
