@@ -571,6 +571,24 @@ priv fn eval_calc(query: str) -> Option<CalcAnswer> {
     eval_calc_in(query, LocaleFormat {})
 }
 
+/// Expand a standalone attached `k`/`K` shorthand literal (`10k`, `10K`, `1.5k`) while leaving
+/// spaced `10 K` (Kelvin), `50m` (meters), and `$10k` (currency) to `eval_convert_in`.
+priv fn calc_eval_bare_k(query: str, style: NumberStyle) -> Option<CalcAnswer> {
+    let start = skip_spaces(query, 0)
+    if start >= query.len() { return .None }
+    let end = std.text.rskip_bytes(query, query.len(), std.text.is_ascii_space)
+    if end - start < 2 || std.text.ascii_lower(query.byte(end - 1)) != 'k' { return .None }
+    let neg = query.byte(start) == '-'
+    let i: u64 = if neg || query.byte(start) == '+' { start + 1 } else { start }
+    let span = calc_scan_decimal_in(query, i, true, true, style) ?? return .None
+    if span.end + 1 != end { return .None }
+    let mag = calc_parse_span(query, i, span, span.end, 3) ?? return .None
+    let val = if neg { -mag } else { mag }
+    if !is_finite_f64(val) { return .None }
+    let raw = calc_clean_zero(val)
+    .Some(CalcAnswer { expr: query[start..end].clone(), formatted: format_calc_number(raw), raw_value: raw })
+}
+
 /// Evaluate a standalone 3-digit underscore-grouped (`1_000`, `-1_000`) or expandable
 /// scientific-notation (`2e5`, `1.5e-3`) decimal literal. Plain numbers, comma-grouped literals,
 /// radix literals, magnitude suffixes, underflowing non-zero exponents, and values that remain in
@@ -620,6 +638,7 @@ priv fn eval_calc_in(query: str, fmt: LocaleFormat) -> Option<CalcAnswer> {
     if start >= query.len() { return .None }
     let body_start: u64 = if query.byte(start) == '=' { start + 1 } else { start }
     let body = query[body_start..query.len()]
+    if calc_eval_bare_k(body, fmt.numbers) is .Some(ans) { return .Some(ans) }
     if !has_calc_op(body) && !calc_has_bit_op(body) {
         return calc_eval_standalone_literal(query, body_start, fmt.numbers)
     }
@@ -630,6 +649,7 @@ priv fn eval_calc_in(query: str, fmt: LocaleFormat) -> Option<CalcAnswer> {
     }
     if calc_eval_standalone_literal(trimmed, 0, fmt.numbers) is .Some(ans) { return .Some(ans) }
     if parse_f64(trimmed) is .Some(_) { return .None }
+    if conv_owns_implicit_qty_pct(trimmed, fmt.numbers) { return .None }
     let cv = calc_eval_sub(trimmed, false, fmt.numbers) ?? return .None
     let raw = calc_clean_zero(cv.value)
     .Some(CalcAnswer { expr: trimmed, formatted: format_calc_number(raw), raw_value: raw })

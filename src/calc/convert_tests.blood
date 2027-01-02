@@ -711,8 +711,15 @@ test "currency and crypto conversions accept calculator magnitude suffixes and u
     assert eval_convert_crypto_status("$10k to btc", offline, true, "USD") is .Some
     assert fx_title("10k xof", offline, "USD") == "none"
 
-    // Non-regression: physical units, k/m/b/t-leading currency codes, spaced `10 k`, and malformed input.
-    assert conv_answer("10k").subtitle == "10 K"
+    // Non-regression: bare attached `10k`/`10K` belongs to calc (10,000), not Kelvin; spaced/explicit stays Kelvin.
+    assert conv_rejects("10k") && conv_rejects("10K") && conv_rejects("300K") && conv_rejects("10k to")
+    assert conv_answer("300°K").title == "26.85 °C" && conv_answer("300°k").title == "26.85 °C"
+    assert conv_answer("300 °K").title == "26.85 °C" && conv_answer("300°K to F").title == "80.33 °F"
+    assert conv_answer("1 kt to km/h").copy_text == "1.852"
+    assert conv_answer("10 K").subtitle == "10 K"
+    assert conv_answer("0 kelvin").title == "-273.15 °C" && conv_answer("300 kelvin").title == "26.85 °C"
+    assert conv_answer("300K to C").title == "26.85 °C" && conv_answer("10K in C").title == "-263.15 °C"
+    assert conv_answer("300 K in F").title == "80.33 °F"
     assert conv_answer("10 k to c").subtitle == "10 K"
     assert conv_answer("10k to c").subtitle == "10 K"
     assert conv_answer("10 K to C").subtitle == "10 K"

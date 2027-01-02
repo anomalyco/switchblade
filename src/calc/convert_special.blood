@@ -36,8 +36,10 @@ priv fn conv_eval_special_word(query: str, lead: u64, rates: RateTable, style: N
 /// `.None` so ordinary single-unit conversions pay zero extra work.
 priv fn conv_eval_special_num(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
     if conv_eval_pace(lower, rates, style) is .Some(a) { return .Some(a) }
+    if conv_eval_fuel(lower, style) is .Some(a) { return .Some(a) }
     if conv_eval_duration_mixed(lower, rates, style) is .Some(a) { return .Some(a) }
     if conv_eval_transfer(raw, lower, 0, rates, style) is .Some(a) { return .Some(a) }
+    if conv_eval_rate_math(raw, lower, rates, style) is .Some(a) { return .Some(a) }
     conv_eval_ppi(lower, rates, style)
 }
 
@@ -453,4 +455,273 @@ priv fn conv_eval_note_hz(raw: str, lower: str, style: NumberStyle) -> Option<Co
         category: "Convert",
         note: "A4 = 440 Hz",
     })
+}
+
+/// Exact `L/100km * mpg` factors from 1 US gal = 3.785411784 L, 1 UK gal = 4.54609 L, 1 mi = 1.609344 km.
+priv const CONV_FUEL_US_MPG_L100KM: f64 = 100.0 * 3.785411784 / 1.609344
+priv const CONV_FUEL_UK_MPG_L100KM: f64 = 100.0 * 4.54609 / 1.609344
+
+@derive(Eq, Copy)
+priv enum ConvFuelUnit {
+    LPer100Km,
+    KmPerL,
+    MpgUs,
+    MpgUk,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn conv_fuel_label(u: ConvFuelUnit) -> str {
+    match u {
+        ConvFuelUnit.LPer100Km => "L/100km"
+        ConvFuelUnit.KmPerL => "km/L"
+        ConvFuelUnit.MpgUs => "mpg"
+        ConvFuelUnit.MpgUk => "mpg (UK)"
+    }
+}
+
+/// Convert between `u` and `L/100km` (each inverse mapping is its own inverse).
+@budget(max_heap_allocs: 0)
+priv fn conv_fuel_flip_l100(u: ConvFuelUnit, v: f64) -> f64 {
+    match u {
+        ConvFuelUnit.LPer100Km => v
+        ConvFuelUnit.KmPerL => 100.0 / v
+        ConvFuelUnit.MpgUs => CONV_FUEL_US_MPG_L100KM / v
+        ConvFuelUnit.MpgUk => CONV_FUEL_UK_MPG_L100KM / v
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn conv_at_word_end(s: str, end: u64) -> bool {
+    end == s.len() || !std.text.is_ascii_alnum(s.byte(end))
+}
+
+/// Parse a lowercase fuel-economy unit at `at`: `l/100km` (optional spaces around `/` and `100`),
+/// `km/l` (`kml`, `kmpl`), `mpg` (optional `(us)`/`(uk)`/`(imp)`/`(imperial)` or spaced qualifier),
+/// and `us mpg` / `uk mpg` / `imperial mpg`.
+priv fn conv_parse_fuel_unit(lower: str, at: u64) -> Option<(ConvFuelUnit, u64)> {
+    let w = conv_parse_alpha_word(lower, at) ?? return .None
+    if w.text == "l" || w.text == "liter" || w.text == "litre" || w.text == "liters" || w.text == "litres" {
+        let sl = skip_spaces(lower, w.end)
+        if sl >= lower.len() || lower.byte(sl) != '/' { return .None }
+        let d = skip_spaces(lower, sl + 1)
+        if d + 3 > lower.len() || lower.byte(d) != '1' || lower.byte(d + 1) != '0' || lower.byte(d + 2) != '0' {
+            return .None
+        }
+        let km = conv_parse_alpha_word(lower, skip_spaces(lower, d + 3)) ?? return .None
+        if km.text != "km" || !conv_at_word_end(lower, km.end) { return .None }
+        return .Some((ConvFuelUnit.LPer100Km, km.end))
+    }
+    if w.text == "km" {
+        let sl = skip_spaces(lower, w.end)
+        if sl >= lower.len() || lower.byte(sl) != '/' { return .None }
+        let den = conv_parse_alpha_word(lower, skip_spaces(lower, sl + 1)) ?? return .None
+        if den.text != "l" && den.text != "liter" && den.text != "litre" { return .None }
+        if !conv_at_word_end(lower, den.end) { return .None }
+        return .Some((ConvFuelUnit.KmPerL, den.end))
+    }
+    if (w.text == "kml" || w.text == "kmpl") && conv_at_word_end(lower, w.end) {
+        return .Some((ConvFuelUnit.KmPerL, w.end))
+    }
+    if w.text == "uk" || w.text == "imperial" || w.text == "us" {
+        let next = skip_spaces(lower, w.end)
+        if next == w.end { return .None }
+        let w2 = conv_parse_alpha_word(lower, next) ?? return .None
+        if w2.text != "mpg" || !conv_at_word_end(lower, w2.end) { return .None }
+        let unit = if w.text == "us" { ConvFuelUnit.MpgUs } else { ConvFuelUnit.MpgUk }
+        return .Some((unit, w2.end))
+    }
+    if w.text == "mpg" && conv_at_word_end(lower, w.end) {
+        let next = skip_spaces(lower, w.end)
+        if next < lower.len() && lower.byte(next) == '(' {
+            let tag = conv_parse_alpha_word(lower, skip_spaces(lower, next + 1)) ?? return .None
+            let close = skip_spaces(lower, tag.end)
+            if close >= lower.len() || lower.byte(close) != ')' { return .None }
+            if tag.text == "uk" || tag.text == "imp" || tag.text == "imperial" {
+                return .Some((ConvFuelUnit.MpgUk, close + 1))
+            }
+            if tag.text == "us" { return .Some((ConvFuelUnit.MpgUs, close + 1)) }
+            return .None
+        }
+        if next > w.end && conv_parse_alpha_word(lower, next) is .Some(tag) && conv_at_word_end(lower, tag.end) {
+            if tag.text == "uk" || tag.text == "imp" || tag.text == "imperial" {
+                return .Some((ConvFuelUnit.MpgUk, tag.end))
+            }
+            if tag.text == "us" { return .Some((ConvFuelUnit.MpgUs, tag.end)) }
+        }
+        return .Some((ConvFuelUnit.MpgUs, w.end))
+    }
+    .None
+}
+
+/// Convert positive fuel-economy quantities across `mpg` (US), `mpg (UK)`, `L/100km`, and `km/L`,
+/// supporting both explicit targets (`30 mpg to l/100km`) and bare inputs (`30 mpg` -> `7.84 L/100km`).
+priv fn conv_eval_fuel(lower: str, style: NumberStyle) -> Option<ConvertAnswer> {
+    let num = conv_parse_number_in(lower, 0, style) ?? return .None
+    let (src, src_end) = conv_parse_fuel_unit(lower, skip_spaces(lower, num.end)) ?? return .None
+    let after = skip_spaces(lower, src_end)
+    let dst = if after == lower.len() {
+        match src {
+            ConvFuelUnit.MpgUs | ConvFuelUnit.MpgUk => ConvFuelUnit.LPer100Km
+            ConvFuelUnit.LPer100Km | ConvFuelUnit.KmPerL => ConvFuelUnit.MpgUs
+        }
+    } else {
+        let dst_at = conv_parse_sep_spaced(lower, src_end) ?? return .None
+        let (u, dst_end) = conv_parse_fuel_unit(lower, dst_at) ?? return .None
+        if skip_spaces(lower, dst_end) != lower.len() { return .None }
+        u
+    }
+    if !is_finite_f64(num.value) || !(num.value > 0.0) { return .None }
+    let out = if src == dst {
+        num.value
+    } else {
+        let l100 = conv_fuel_flip_l100(src, num.value)
+        if !is_finite_f64(l100) || !(l100 > 0.0) { return .None }
+        conv_fuel_flip_l100(dst, l100)
+    }
+    if !is_finite_f64(out) || !(out > 0.0) { return .None }
+    let copy_text = if out >= 0.1 { fmt_decimal_trimmed(out, 2) } else { conv_format(out) }
+    let subtitle = "${conv_display_num(conv_format(num.value), style)} ${conv_fuel_label(src)}"
+    .Some(ConvertAnswer {
+        title: "${conv_display_num(copy_text, style)} ${conv_fuel_label(dst)}",
+        subtitle,
+        copy_text,
+        category: "Convert",
+        note: "",
+    })
+}
+
+@derive(Eq, Copy)
+priv enum ConvRateOp {
+    Mul,
+    For,
+    Div,
+    At,
+}
+
+/// Parse `*`, `×`, `/`, `÷`, or spaced `for` / `at` after `prev_end`, returning `(op, rhs_start)`.
+priv fn conv_parse_rate_op(lower: str, prev_end: u64) -> Option<(ConvRateOp, u64)> {
+    let at = skip_spaces(lower, prev_end)
+    if at >= lower.len() { return .None }
+    let b = lower.byte(at)
+    if b == '*' { return .Some((ConvRateOp.Mul, skip_spaces(lower, at + 1))) }
+    if b == '/' { return .Some((ConvRateOp.Div, skip_spaces(lower, at + 1))) }
+    if b == 0xC3 && at + 1 < lower.len() {
+        if lower.byte(at + 1) == 0x97 { return .Some((ConvRateOp.Mul, skip_spaces(lower, at + 2))) }
+        if lower.byte(at + 1) == 0xB7 { return .Some((ConvRateOp.Div, skip_spaces(lower, at + 2))) }
+    }
+    if at == prev_end { return .None }
+    let kw = conv_parse_alpha_word(lower, at) ?? return .None
+    let after = skip_spaces(lower, kw.end)
+    if after == kw.end { return .None }
+    match kw.text {
+        "for" => .Some((ConvRateOp.For, after))
+        "at" => .Some((ConvRateOp.At, after))
+        _ => .None
+    }
+}
+
+/// Overflow-safe quotient `(a * a_scale) / (b * b_scale)` for positive finite quantities.
+@budget(max_heap_allocs: 0)
+priv fn conv_rate_div(a: f64, a_scale: f64, b: f64, b_scale: f64) -> Option<f64> {
+    let num = a * a_scale
+    let den = b * b_scale
+    let q = if is_finite_f64(num) && is_finite_f64(den) && den > 0.0 {
+        num / den
+    } else {
+        (a / b) * (a_scale / b_scale)
+    }
+    if is_finite_f64(q) && q > 0.0 { .Some(q) } else { .None }
+}
+
+priv fn conv_rate_finish_unit(base: f64, to: ConvUnit, move subtitle: str, style: NumberStyle) -> Option<ConvertAnswer> {
+    if !is_finite_f64(base) || !(base > 0.0) { return .None }
+    let out = base / to.scale
+    if !is_finite_f64(out) || !(out > 0.0) { return .None }
+    let copy_text = conv_format(out)
+    .Some(ConvertAnswer {
+        title: "${conv_display_num(copy_text, style)} ${to.label}",
+        subtitle,
+        copy_text,
+        category: "Convert",
+        note: "",
+    })
+}
+
+priv fn conv_rate_finish_time(secs: f64, dst: Option<ConvUnit>, move subtitle: str, style: NumberStyle) -> Option<ConvertAnswer> {
+    if dst is .Some(to) {
+        if !(to.kind is ConvKind.Time) { return .None }
+        return conv_rate_finish_unit(secs, to, subtitle, style)
+    }
+    let (title, copy_text) = conv_format_duration_compact(secs, true, 2, style) ?? return .None
+    .Some(ConvertAnswer { title, subtitle, copy_text, category: "Convert", note: "" })
+}
+
+/// Evaluate simple positive rate and physics expressions with an optional explicit target unit:
+/// - `Power (* | for) Time` (and `Time * Power`) -> `Energy` (`100 W * 5 h in kWh`, `1.5 kW * 2 h`)
+/// - `Energy (/ | at) Power` -> `Time` (`500 Wh / 100 W`)
+/// - `Speed (* | for) Time` (and `Time * Speed`) -> `Length` (`60 mph for 2.5 hours`, `100 km/h for 30 min`)
+/// - `Length (at | /) Speed` -> `Time` (`200 km at 80 km/h`, `120 mi at 60 mph`)
+priv fn conv_eval_rate_math(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    let n1 = conv_parse_number_in(lower, 0, style) ?? return .None
+    let (u1, u1_end) = conv_parse_case_unit(raw, lower, skip_spaces(lower, n1.end), rates) ?? return .None
+    let (op, rhs_at) = conv_parse_rate_op(lower, u1_end) ?? return .None
+    let n2 = conv_parse_number_in(lower, rhs_at, style) ?? return .None
+    let (u2, u2_end) = conv_parse_case_unit(raw, lower, skip_spaces(lower, n2.end), rates) ?? return .None
+    let dst: Option<ConvUnit> = if skip_spaces(lower, u2_end) == lower.len() {
+        .None
+    } else {
+        let dst_at = conv_parse_sep_spaced(lower, u2_end) ?? return .None
+        let (du, dst_end) = conv_parse_case_unit(raw, lower, dst_at, rates) ?? return .None
+        if skip_spaces(lower, dst_end) != lower.len() { return .None }
+        .Some(du)
+    }
+    if !is_finite_f64(n1.value) || !is_finite_f64(n2.value) || !(n1.value > 0.0) || !(n2.value > 0.0) {
+        return .None
+    }
+    let op_s = match op {
+        ConvRateOp.Mul => "*"
+        ConvRateOp.For => "for"
+        ConvRateOp.Div => "/"
+        ConvRateOp.At => "at"
+    }
+    let d1 = conv_display_num(conv_format(n1.value), style)
+    let d2 = conv_display_num(conv_format(n2.value), style)
+    let subtitle = "$d1 ${u1.label} $op_s $d2 ${u2.label}"
+    let is_mul = op is ConvRateOp.Mul || op is ConvRateOp.For
+    let is_div = op is ConvRateOp.Div || op is ConvRateOp.At
+    if (is_mul && u1.kind is ConvKind.Power && u2.kind is ConvKind.Time)
+        || (op is ConvRateOp.Mul && u1.kind is ConvKind.Time && u2.kind is ConvKind.Power) {
+        let joules = (n1.value * u1.scale) * (n2.value * u2.scale)
+        let p_lbl = if u1.kind is ConvKind.Power { u1.label } else { u2.label }
+        let to = match dst {
+            .Some(u) => if u.kind is ConvKind.Energy { u } else { return .None }
+            .None => conv_match_extra(if p_lbl == "kW" || joules >= 3_600_000.0 { "kwh" } else { "wh" }) ?? return .None
+        }
+        return conv_rate_finish_unit(joules, to, subtitle, style)
+    }
+    if is_div && u1.kind is ConvKind.Energy && u2.kind is ConvKind.Power {
+        let secs = conv_rate_div(n1.value, u1.scale, n2.value, u2.scale) ?? return .None
+        return conv_rate_finish_time(secs, dst, subtitle, style)
+    }
+    if (is_mul && u1.kind is ConvKind.Speed && u2.kind is ConvKind.Time)
+        || (op is ConvRateOp.Mul && u1.kind is ConvKind.Time && u2.kind is ConvKind.Speed) {
+        let meters = (n1.value * u1.scale) * (n2.value * u2.scale)
+        let s_lbl = if u1.kind is ConvKind.Speed { u1.label } else { u2.label }
+        let def_key = match s_lbl {
+            "mph" => "mi"
+            "kt" => "nmi"
+            "m/s" => "m"
+            _ => "km"
+        }
+        let to = match dst {
+            .Some(u) => if u.kind is ConvKind.Length { u } else { return .None }
+            .None => conv_match(def_key) ?? return .None
+        }
+        return conv_rate_finish_unit(meters, to, subtitle, style)
+    }
+    if is_div && u1.kind is ConvKind.Length && u2.kind is ConvKind.Speed {
+        let secs = conv_rate_div(n1.value, u1.scale, n2.value, u2.scale) ?? return .None
+        return conv_rate_finish_time(secs, dst, subtitle, style)
+    }
+    .None
 }

@@ -322,6 +322,14 @@ test "scientific notation round-trips in converter and preserves units, currenci
     assert_same_fx("1e-3 btc to usd", "0.001 btc to usd", rates, "USD")
     assert_same_fx("1e-3 btc", "0.001 btc", rates, "USD")
 
+    // Scientific notation never takes a `k` magnitude suffix in `eval_calc`, so attached `K`/`k` stays Kelvin.
+    assert conv_answer("1e3K").title == "726.85 °C" && conv_answer("1e3K").subtitle == "1000 K"
+    assert conv_answer("1e3k").title == "726.85 °C"
+    assert conv_answer("1E3K").title == "726.85 °C"
+    assert conv_answer("3e2K").title == "26.85 °C"
+    assert conv_answer("1e3K to C").title == "726.85 °C"
+    assert eval_calc("1e3K") is .None && eval_calc("1e3k") is .None && eval_calc("1e3K + 1") is .None
+
     // Overflowing, incomplete, and non-conversion literals stay rejected.
     for bad in [
         "1e308 km to mm", "1e500 km to m", "1e99999999999999999999 km to m",
