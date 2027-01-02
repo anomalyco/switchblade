@@ -1,11 +1,11 @@
 // Binds the launcher's Wasm module. Frame memory belongs to the module and can move whenever its
 // heap grows, so nothing here keeps a typed array between calls.
 
-/** The desktop window host's entry points. They come with the shared UI library and are never called. */
+/** Desktop window and filesystem imports linked into the shared code. Never invoked on the page. */
 const unused = [
   'blood_ui_a11y_update', 'blood_ui_font_metrics', 'blood_ui_gpu_fence', 'blood_ui_measure_text', 'blood_ui_poll',
   'blood_ui_poll_live', 'blood_ui_post_event', 'blood_ui_present_frame', 'blood_ui_set_ime_cursor',
-  'blood_ui_toggle_fullscreen', 'close', 'fstat', 'lstat', 'open', 'read',
+  'blood_ui_toggle_fullscreen', 'close', 'fstat', 'fstatat', 'lstat', 'open', 'read',
 ]
 
 const KIND = { tick: 1, move: 3, down: 4, up: 5, scroll: 6, key: 7, text: 8, menu: 9, mods: 14 }
