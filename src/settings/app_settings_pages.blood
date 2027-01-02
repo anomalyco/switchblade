@@ -164,6 +164,7 @@ priv fn settings_ignored_edit(st: LauncherState) -> Option<(str, u64, u64)> {
 /// or None when the open page has no editable `settings_page_input_rect()` field.
 priv fn settings_page_input_edit(st: LauncherState) -> Option<(str, u64, u64)> {
     match st.panel.settings.page {
+        SettingsPage.ScreenshotFolder { editor } => .Some((editor.draft.clone(), editor.cursor, editor.anchor))
         SettingsPage.OpenCodeUrl { editor } => .Some((editor.draft.clone(), editor.cursor, editor.anchor))
         SettingsPage.AiModel { editor } => .Some((editor.draft.clone(), editor.cursor, editor.anchor))
         _ => settings_ignored_edit(st)
@@ -246,9 +247,15 @@ priv fn app_ignored_page_set_caret(mut st: LauncherState, caret: u64, anchor: u6
 }
 
 priv fn app_settings_page_input_set_caret(mut st: LauncherState, caret: u64, anchor: u64) {
-    if st.panel.settings.page is SettingsPage.OpenCodeUrl { .. } | SettingsPage.AiModel { .. } {
+    if st.panel.settings.page is SettingsPage.ScreenshotFolder { .. } | SettingsPage.OpenCodeUrl { .. } | SettingsPage.AiModel { .. } {
         let page = std.mem.replace(mut st.panel.settings.page, SettingsPage.None)
         st.panel.settings.page = match move page {
+            SettingsPage.ScreenshotFolder { editor } => {
+                let ed = editor
+                ed.cursor = ti_clamp(ed.draft, caret)
+                ed.anchor = ti_clamp(ed.draft, anchor)
+                SettingsPage.ScreenshotFolder { editor: ed }
+            }
             SettingsPage.OpenCodeUrl { editor } => {
                 let ed = editor
                 ed.cursor = ti_clamp(ed.draft, caret)
@@ -499,6 +506,7 @@ priv fn app_settings_page_key(mut st: LauncherState, host: HostHandle, key: u32,
     match st.panel.settings.page {
         SettingsPage.None => ()
         SettingsPage.IgnoredApps { .. } | SettingsPage.IgnoredPatterns { .. } | SettingsPage.FileIncludeFolders { .. } | SettingsPage.FileIgnorePatterns { .. } => app_ignored_page_key(mut st, host, key, mods, now_ns)
+        SettingsPage.ScreenshotFolder { editor } => app_screenshot_folder_key(mut st, host, editor.clone(), key, KeyMods.from_bits(mods), now_ns)
         SettingsPage.OpenCodeUrl { editor } => app_oc_url_key(mut st, host, editor.clone(), key, KeyMods.from_bits(mods), now_ns)
         SettingsPage.AiModel { editor } => app_ai_model_key(mut st, host, editor.clone(), key, KeyMods.from_bits(mods), now_ns)
         SettingsPage.OpenCodePassword { .. } => app_oc_password_key(mut st, host, key, (mods & MOD_CMD) != 0, now_ns)
@@ -518,7 +526,9 @@ priv fn app_settings_page_key(mut st: LauncherState, host: HostHandle, key: u32,
 /// written). False when no sub-view shows.
 priv fn app_settings_page_text(mut st: LauncherState, ch: i32) -> bool {
     if !settings_has_page(st) { return false }
-    if st.panel.settings.page is SettingsPage.OpenCodeUrl { editor } {
+    if st.panel.settings.page is SettingsPage.ScreenshotFolder { editor } {
+        if ch >= ' ' && ch != 0x7f { app_screenshot_folder_insert(mut st, editor.clone(), std.text.from_scalar(ch.to_u32())) }
+    } else if st.panel.settings.page is SettingsPage.OpenCodeUrl { editor } {
         if ch >= ' ' && ch != 0x7f { app_oc_url_insert(mut st, editor.clone(), std.text.from_scalar(ch.to_u32())) }
     } else if st.panel.settings.page is SettingsPage.AiModel { editor } {
         if ch >= ' ' { app_ai_model_insert(mut st, editor.clone(), std.text.from_scalar(ch.to_u32())) }
@@ -554,6 +564,7 @@ priv fn app_settings_page_click(mut st: LauncherState, host: HostHandle, px: f32
                 if hit_test_settings_ignored_remove(px, py, total) is .Some(vi) { app_ignored_page_remove(mut st, host, start + vi, now_ns) }
             }
         }
+        SettingsPage.ScreenshotFolder { editor } => app_screenshot_folder_click(mut st, editor.clone(), px, py)
         SettingsPage.OpenCodeUrl { editor } => app_oc_url_click(mut st, host, editor.clone(), px, py, now_ns)
         SettingsPage.AiModel { editor } => app_ai_model_click(mut st, editor.clone(), px, py, now_ns)
         SettingsPage.OpenCodePassword { has_existing, .. } => {

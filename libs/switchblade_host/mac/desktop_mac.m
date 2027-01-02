@@ -406,6 +406,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     switchblade_snippets_shutdown();
     if (!d->headless) switchblade_summon_keys_shutdown();
     switchblade_contacts_shutdown();
+    switchblade_location_shutdown();
     switchblade_confetti_shutdown(d->host);
     switchblade_http_shutdown(d->host);
     if (d->thumbs) {

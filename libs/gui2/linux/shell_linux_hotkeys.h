@@ -36,6 +36,7 @@ typedef struct {
 typedef struct SbHotkeyMgr {
     SbHotkeySlot       slots[SB_HK_MAX_SLOTS];
     bool               recording;
+    bool               hold_bind;
     struct SbHkPortal *portal;
 } SbHotkeyMgr;
 

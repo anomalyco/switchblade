@@ -315,6 +315,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.FilesInSearch => view_emit_widget_switch(mut vs, cy, s.files_in_search, clip)
         SettingRow.FileIncludeFolders => view_emit_settings_drill(mut vs, cy, settings_included_folders_label(s.file_include_folders_n), is_sel, clip)
         SettingRow.FileIgnorePatterns => view_emit_settings_drill(mut vs, cy, settings_ignored_patterns_label(s.file_ignore_patterns_n), is_sel, clip)
+        SettingRow.ScreenshotFolder => view_emit_settings_drill(mut vs, cy, view_fit_text_middle(settings_screenshot_folder_label(s.screenshot_folder), 280.0, TYPE_LABEL, 0), is_sel, clip)
         SettingRow.ScriptsScanPath => view_emit_widget_switch(mut vs, cy, s.scripts_scan_path, clip)
         SettingRow.RecordCalcHistory => view_emit_widget_switch(mut vs, cy, s.record_calc_history, clip)
         SettingRow.DefaultCurrency => view_emit_settings_drill(mut vs, cy, s.default_currency, is_sel, clip)
@@ -366,7 +367,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
 priv fn settings_enter_label(row: SettingRow) -> str {
     match row {
         SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling | SettingRow.MenuBarMeetingLead | SettingRow.MenuBarMeetingHideAfter => "Next"
-        SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns | SettingRow.FileIncludeFolders | SettingRow.FileIgnorePatterns => "Edit"
+        SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns | SettingRow.FileIncludeFolders | SettingRow.FileIgnorePatterns | SettingRow.ScreenshotFolder => "Edit"
         SettingRow.OpenCodeUrl => "Edit"
         SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Applications | SettingRow.Commands | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
         SettingRow.DefaultCurrency => "Choose"

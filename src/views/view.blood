@@ -123,7 +123,7 @@ priv fn view_emit_ask_hint(mut vs: LauncherViewState, full_clip: ui.Rect) needs 
 /// The Root footer's quiet left label: empty at rest (showing only the Switchblade mark), else what the list holds.
 priv fn root_footer_label(query: str, options: FrameOptions, row_count: u64) -> str {
     if query.len() == 0 && options.scope is SearchScope.Root && options.active_ql_name.len() == 0 { "" }
-    else if options.scope is SearchScope.Files && options.active_ql_name == SCREENSHOTS_PILL_TITLE { if row_count == 0 { "Screenshots" } else { "Screenshots · $row_count" } }
+    else if options.scope is SearchScope.Files && options.active_ql_name == SCREENSHOTS_PILL_TITLE { screenshots_footer_label(row_count, options.screenshots_partial) }
     else if options.scope is SearchScope.Files { if row_count == 0 { "Files" } else { "Files · $row_count" } }
     else if row_count == 1 { "1 result" }
     else { "$row_count results" }

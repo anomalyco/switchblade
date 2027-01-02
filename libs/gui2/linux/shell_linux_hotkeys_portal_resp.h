@@ -1,14 +1,74 @@
 // Response-tracking helpers for the Wayland GlobalShortcuts portal (included by shell_linux_hotkeys_portal.h).
 #pragma once
 typedef struct {
-    char     create_req[256];
-    uint64_t create_deadline;
-    uint64_t create_gen;
-    bool     create_has_summon;
-    char     bind_req[256];
-    uint64_t bind_gen;
-    bool     bind_has_summon;
+    char            create_req[256];
+    uint64_t        create_deadline;
+    uint64_t        create_gen;
+    bool            create_has_summon;
+    char            bind_req[256];
+    uint64_t        bind_gen;
+    bool            bind_has_summon;
+    bool            bind_is_restore;
+    uint32_t        bind_n;
+    SbHkPortalEntry bind_entries[SB_HK_MAX_SLOTS];
 } SbHkPortalPending;
+
+typedef struct {
+    bool            pending;
+    uint32_t        n;
+    SbHkPortalEntry entries[SB_HK_MAX_SLOTS];
+} SbHkPortalRestore;
+
+static inline void sb_hk_portal_wake(SbHkPortal *p);
+
+// Hold or release initial/batched BindShortcuts calls (used by shell_linux.c until the first
+// blood_ui_poll so startup registrations from boot coalesce into one BindShortcuts, #2389).
+static inline void sb_hk_portal_set_hold(SbHotkeyMgr *mgr, bool hold) {
+    if (!mgr) return;
+    mgr->hold_bind = hold;
+    SbHkPortal *p = mgr->portal;
+    if (!p) return;
+    pthread_mutex_lock(&p->mu);
+    bool released = p->hold_bind && !hold;
+    p->hold_bind = hold;
+    pthread_mutex_unlock(&p->mu);
+    if (released) sb_hk_portal_wake(p);
+}
+
+static inline void sb_hk_portal_note_bind(SbHkPortalPending *pend, uint64_t gen, bool has_summon,
+                                          bool is_restore, const SbHkPortalEntry *entries, uint32_t n) {
+    pend->bind_gen = gen;
+    pend->bind_has_summon = has_summon;
+    pend->bind_is_restore = is_restore;
+    pend->bind_n = n <= SB_HK_MAX_SLOTS ? n : SB_HK_MAX_SLOTS;
+    if (pend->bind_n > 0u) memcpy(pend->bind_entries, entries, pend->bind_n * sizeof(entries[0]));
+}
+
+// After a declined/cancelled BindShortcuts, plan one fallback bind of the previously approved
+// entries that are still requested unchanged, strictly smaller than the failed set so a declined
+// shortcut never triggers a re-prompt loop (#2389).
+static inline bool sb_hk_portal_plan_restore(const SbHkPortal *p, const SbHkPortalPending *pend,
+                                             uint64_t snap_gen, const SbHkPortalEntry *desired,
+                                             uint32_t n_desired, SbHkPortalRestore *rst) {
+    rst->pending = false;
+    rst->n = 0u;
+    if (pend->bind_is_restore || pend->bind_gen != snap_gen || p->n_approved == 0u) return false;
+    for (uint32_t i = 0u; i < p->n_approved && rst->n < SB_HK_MAX_SLOTS; i++) {
+        for (uint32_t j = 0u; j < n_desired; j++) {
+            if (desired[j].id == p->approved[i].id &&
+                strcmp(desired[j].trigger, p->approved[i].trigger) == 0) {
+                rst->entries[rst->n++] = p->approved[i];
+                break;
+            }
+        }
+    }
+    if (rst->n == 0u || rst->n >= pend->bind_n) {
+        rst->n = 0u;
+        return false;
+    }
+    rst->pending = true;
+    return true;
+}
 
 typedef struct {
     bool create_failed;
@@ -638,17 +698,26 @@ static inline void sb_hk_portal_handle_bind_resp(SbHkPortal *p, SbDBusMsg *msg,
     if (code != 0u) ev->bind_failed = true;
     if (pend->bind_has_summon) sb_hk_portal_emit_status_ex(p, pend->bind_gen, 1u, summon_ok, trig);
     if (code != 0u) {
+        if (pend->bind_is_restore) p->n_approved = 0u;
         sb_hk_portal_clear_custom_assigned(p, pend->bind_gen);
         return;
     }
-    uint32_t ids[SB_HK_MAX_SLOTS];
-    uint32_t n = sb_hk_portal_snap_custom_ids(p, pend->bind_gen, ids, SB_HK_MAX_SLOTS);
-    for (uint32_t i = 0u; i < n; i++) {
+    uint32_t n_app = 0u;
+    for (uint32_t i = 0u; i < pend->bind_n; i++) {
+        uint32_t id = pend->bind_entries[i].id;
+        if (id == 1u) {
+            if (pend->bind_has_summon && summon_ok && n_app < SB_HK_MAX_SLOTS) {
+                p->approved[n_app++] = pend->bind_entries[i];
+            }
+            continue;
+        }
         uint32_t ccode = 2u;
         char ctrig[256] = { 0 };
-        bool ok = sb_hk_portal_bind_resp_ok(a, msg, ids[i], &ccode, ctrig, sizeof(ctrig));
-        sb_hk_portal_emit_custom_status(p, pend->bind_gen, ids[i], ok, ctrig);
+        bool ok = sb_hk_portal_bind_resp_ok(a, msg, id, &ccode, ctrig, sizeof(ctrig));
+        if (ok && n_app < SB_HK_MAX_SLOTS) p->approved[n_app++] = pend->bind_entries[i];
+        sb_hk_portal_emit_custom_status(p, pend->bind_gen, id, ok, ctrig);
     }
+    p->n_approved = n_app;
 }
 
 // Handle GlobalShortcuts.ShortcutsChanged(o session_handle, a(sa{sv}) shortcuts).
