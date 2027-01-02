@@ -574,6 +574,15 @@ test "Windows floating Scratchpad keeps normal bounds across maximize and restor
             FloatGeomSpyCtl.set_restore_on_show(.Some((600.0, 20.0)))
             assert app_scratchpad_detach(mut st, mut vs, host, 700)
             assert FloatSpyCtl.snap().origin_val == .Some((40.0, 40.0))
+
+            // On restart the requested client alone fills the work area. Native frame fitting
+            // has already moved both axes to zero and reserved 16x39 for the frame.
+            let fit = ui.Rect { x: 0.0, y: 0.0, w: 464.0, h: 361.0 }
+            FloatGeomSpyCtl.set_placement(.Some(FloatingRestore { normal: true, minimized: false, bounds: fit }))
+            let saved = ScratchpadWindowGeom { has_origin: true, x: 100, y: 100, w: 480, h: 400 }
+            sp_float_apply_initial_geom(mut restarted, st.live.scratchpad.float.handle, saved, 480, 400)
+            assert restarted.live.scratchpad.float.view_w == 464.0 && restarted.live.scratchpad.float.view_h == 361.0
+            assert FloatSpyCtl.snap().origin_val == .Some((0.0, 0.0))
         }
     }
 }

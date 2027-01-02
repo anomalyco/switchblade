@@ -268,6 +268,16 @@ priv fn sp_float_apply_resize(mut st: LauncherState, raw_w: i32, raw_h: i32, now
     true
 }
 
+/// Windows fits the outer frame synchronously, before its Resize event reaches the editor.
+priv fn sp_float_normal_bounds(win: HostHandle) -> Option<ui.Rect> needs { FloatingWindow } {
+    let .Some(r) = FloatingWindow.restore_placement(win) else { return .None }
+    if r.normal && sp_float_valid_size(r.bounds) && sp_float_origin_usable(Platform.Windows, r.bounds.x, r.bounds.y) is .Some {
+        .Some(r.bounds)
+    } else {
+        .None
+    }
+}
+
 /// Apply saved size and origin to a freshly opened (hidden) floating window after chrome/scale sync.
 /// Keeps a saved origin when the host accepts it and it still overlaps the target work area
 /// (respecting deliberate partial positioning); otherwise retains the host's centered position
@@ -298,6 +308,13 @@ priv fn sp_float_apply_initial_geom(
     // Re-apply logical size after `set_ui_scale` so macOS (which zooms standard windows in place)
     // and clamped dimensions both start at `(cw, ch)` logical points.
     FloatingWindow.set_logical_size(win, cw, ch)
+    if sp_float_normal_bounds(win) is .Some(b) {
+        // Keep the work-area anchor on axes that the native frame fit had to shrink.
+        if b.w + 1.0 < cw.to_f32() { gx = b.x }
+        if b.h + 1.0 < ch.to_f32() { gy = b.y }
+        cw = b.w.round().to_u32()
+        ch = b.h.round().to_u32()
+    }
     if wa is .Some(a) {
         let fw = cw.to_f32()
         let fh = ch.to_f32()
@@ -380,6 +397,10 @@ priv fn sp_float_reclamp_to_work(mut st: LauncherState, win: HostHandle, prev_sc
     let (cw, ch) = sp_float_clamp_size(cur_w, cur_h, .Some(wa.rect), scale_milli)
     if cw != cur_w || ch != cur_h {
         FloatingWindow.set_logical_size(win, cw, ch)
+        if sp_float_normal_bounds(win) is .Some(b) {
+            cw = b.w.round().to_u32()
+            ch = b.h.round().to_u32()
+        }
         st.live.scratchpad.float.geom.w = cw
         st.live.scratchpad.float.geom.h = ch
         st.live.scratchpad.float.view_w = cw.to_f32()
