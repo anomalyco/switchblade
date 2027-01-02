@@ -168,7 +168,17 @@ _Atomic bool g_ax_perm_prompt_active = false;
 bool switchblade_desktop_is_headless(void) { return false; }
 uint64_t switchblade_desktop_live_host(uint64_t host) { return host; }
 void switchblade_desktop_notify_host(uint64_t host, int32_t menu) { (void)host; (void)menu; abort(); }
-void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
+@interface FakeSkWindow : NSObject
+@property (nonatomic, getter=isVisible) BOOL visible;
+@property (nonatomic, getter=isKeyWindow) BOOL keyWindow;
+@property (nonatomic) NSWindowStyleMask styleMask;
+@property (nonatomic) NSInteger windowNumber;
+@end
+@implementation FakeSkWindow
+@end
+
+static void *g_fake_nswindow = NULL;
+void *blood_mac_nswindow(uint64_t host) { (void)host; return g_fake_nswindow; }
 uint64_t blood_mac_set_shortcut_capture(uint64_t host, uint64_t enabled) { (void)host; return enabled; }
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     assert(pthread_main_np() && host == 1);
@@ -197,6 +207,11 @@ void switchblade_clip_on_console(bool active) {
 bool switchblade_hyperkey_consuming(void) { return atomic_load(&hk_consuming); }
 void switchblade_hyperkey_toggle_caps_lock(void) { abort(); }
 void switchblade_hyperkey_shutdown(void) {}
+static bool g_is_ready = true;
+static int g_is_finish_calls = 0;
+bool switchblade_input_source_ready_for_replay(NSWindow *win) { (void)win; return g_is_ready; }
+void switchblade_input_source_translate_replay(NSEvent *raw, NSString *__autoreleasing *chars, NSString *__autoreleasing *ign) { (void)raw; (void)chars; (void)ign; }
+void switchblade_input_source_finish_replay(void) { g_is_finish_calls++; }
 
 static void refresh(bool value) {
     atomic_store(&granted, value);
@@ -668,6 +683,58 @@ int main(void) {
         dispatch_sync(ax_access_queue(), ^{});
         drain_main();
         assert(switchblade_mac_ax_is_trusted() == 0 && wakes == wakes_before);
+
+        // 8. sk_pump_main returns early while a shown key panel is waiting on input-source commit,
+        // so a queued click or tap loss does not trigger raw HID repost before commit runs.
+        FakeSkWindow *fake_win = [[FakeSkWindow alloc] init];
+        fake_win.visible = YES;
+        fake_win.keyWindow = YES;
+        fake_win.styleMask = NSWindowStyleMaskNonactivatingPanel;
+        fake_win.windowNumber = 7;
+        atomic_store(&desktop.visible, true);
+        g_fake_nswindow = (__bridge void *)fake_win;
+        assert(switchblade_session_on_console());
+        pthread_mutex_lock(&g_sk_mu);
+        g_sk.capturing = true;
+        g_sk.click = true;
+        g_sk.tap_lost = false;
+        g_sk.head = 0u;
+        g_sk.len = 0u;
+        g_sk.first_delivery_ns = 0uLL;
+        g_sk.start_ns = sk_now_ns();
+        pthread_mutex_unlock(&g_sk_mu);
+        g_is_ready = false;
+        g_is_finish_calls = 0;
+        sk_pump_main();
+        pthread_mutex_lock(&g_sk_mu);
+        assert(g_sk.capturing && g_sk.first_delivery_ns == 0uLL);
+        pthread_mutex_unlock(&g_sk_mu);
+        assert(g_is_finish_calls == 0);
+        g_is_ready = true;
+        sk_pump_main();
+        pthread_mutex_lock(&g_sk_mu);
+        assert(!g_sk.capturing && g_sk.first_delivery_ns != 0uLL);
+        g_sk.capturing = true;
+        g_sk.click = false;
+        g_sk.tap_lost = true;
+        g_sk.head = 0u;
+        g_sk.len = 0u;
+        g_sk.start_ns = sk_now_ns();
+        pthread_mutex_unlock(&g_sk_mu);
+        assert(g_is_finish_calls == 1);
+        g_is_ready = false;
+        sk_pump_main();
+        pthread_mutex_lock(&g_sk_mu);
+        assert(g_sk.capturing);
+        pthread_mutex_unlock(&g_sk_mu);
+        assert(g_is_finish_calls == 1);
+        g_is_ready = true;
+        sk_pump_main();
+        pthread_mutex_lock(&g_sk_mu);
+        assert(!g_sk.capturing);
+        pthread_mutex_unlock(&g_sk_mu);
+        assert(g_is_finish_calls == 2);
+        g_fake_nswindow = NULL;
 
         // Unwatch also releases any still-active wait activity and cancels the Darwin observer.
         ax_begin_wait_activity();

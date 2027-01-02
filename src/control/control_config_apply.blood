@@ -179,6 +179,7 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
             let _ = app_oc_set_url(mut st, host, url, now_ns)
         }
         ConfigKey.OpenCodeAiModel => app_sync_ai_model_page(mut st)
+        ConfigKey.InputSource => app_apply_input_source_config(mut st, host)
         ConfigKey.EmojiSkinTone => if st.mode is ViewMode.Root && is_emoji_shortcode_query(st.query) { app_rebuild_rows(mut st, host) }
         ConfigKey.DefaultCurrency => {
             if !st.overrides.default_currency_set { locale_apply_default_currency(mut st.overrides, st.rt.locale_currency) }

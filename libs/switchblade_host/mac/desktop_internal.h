@@ -239,6 +239,7 @@ DESKTOP_INTERNAL dispatch_queue_t ax_serial_queue(void);
 DESKTOP_INTERNAL bool             ax_selection_matches(SwitchbladeDesktop *d, pid_t pid, uint64_t seq);
 DESKTOP_INTERNAL uint64_t         ax_capture_metadata(SwitchbladeDesktop *d);
 DESKTOP_INTERNAL void             ax_capture_after_show(SwitchbladeDesktop *d, uint64_t seq);
+DESKTOP_INTERNAL void             layout_keycode_cache_invalidate(void);
 DESKTOP_INTERNAL CGKeyCode        layout_cmd_keycode_for_char(unichar target, CGKeyCode fallback);
 DESKTOP_INTERNAL bool             desktop_target_still_focused(pid_t target_pid);
 DESKTOP_INTERNAL bool             desktop_post_left_arrows(CGEventSourceRef src, pid_t target_pid, uint64_t cursor_back);

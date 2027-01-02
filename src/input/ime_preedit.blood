@@ -188,7 +188,7 @@ priv fn app_ime_cursor_for(st: LauncherState) -> ui.ImeCursor needs { TextMeasur
         (st.mode is ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall)
         || (st.mode is ViewMode.Onboarding && !(st.onb_step() is OnbStep.TryIt))
         || (st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open)
-        || (st.mode is ViewMode.Settings && (st.panel.settings.page is SettingsPage.Hyperkey { .. } | SettingsPage.Aliases { .. } | SettingsPage.Fallbacks { .. } | SettingsPage.Group { .. }))
+        || (st.mode is ViewMode.Settings && (st.panel.settings.page is SettingsPage.Hyperkey { .. } | SettingsPage.Aliases { .. } | SettingsPage.Fallbacks { .. } | SettingsPage.InputSource { .. } | SettingsPage.Group { .. }))
     )
     if !st.visible || st.overlay.actions.recording() || !(st.overlay.card is PanelCard.None) || no_text {
         return ui.ImeCursor.inactive()

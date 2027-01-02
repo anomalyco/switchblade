@@ -719,7 +719,7 @@ priv fn app_text_fields(st: LauncherState, vs: LauncherViewState) -> Vec<TextFie
             SettingsPage.Applications { .. } => push_opt_text_field(mut out, vs.mode_search, "Search applications")
             SettingsPage.Commands { .. } => push_opt_text_field(mut out, vs.mode_search, "Search commands and settings")
             SettingsPage.Currency { .. } => push_opt_text_field(mut out, vs.mode_search, "Search currencies")
-            SettingsPage.Aliases { .. } | SettingsPage.Fallbacks { .. } | SettingsPage.Hyperkey { .. } | SettingsPage.Group { .. } => ()
+            SettingsPage.Aliases { .. } | SettingsPage.Fallbacks { .. } | SettingsPage.InputSource { .. } | SettingsPage.Hyperkey { .. } | SettingsPage.Group { .. } => ()
         }
         ViewMode.Quicklinks => {
             if ql_picker_open(st) {

@@ -149,7 +149,7 @@ proofs (synthetic data only):
   --settings-page NAME         open a Settings sub-view: ignored-apps, ignored-apps-empty,
                                ignored-patterns, opencode-password, ai-model, ai-model-set, hyperkey,
                                hyperkey-shift, hyperkey-ax, hyperkey-input, hyperkey-waiting, aliases, aliases-empty,
-                               aliases-edit, applications, fallbacks, currency, hotkey (the Cmd-K hotkey recorder over
+                               aliases-edit, applications, fallbacks, currency, input-source, hotkey (the Cmd-K hotkey recorder over
                                Settings), personal-ai (sample prompt and bindings), extensions-off or extensions-pack-off (Extensions
                                scrolled to a switched-off command or pack), or hotkeys,
                                hotkeys-empty, hotkeys-conflict, hotkeys-actions,
@@ -414,6 +414,7 @@ priv fn proof_settings_page(name: str) -> SettingsPage {
         "ai-model" => SettingsPage.AiModel { editor: AiModelEditor {} },
         "ai-model-set" => SettingsPage.AiModel { editor: AiModelEditor.open("provider/model#variant") },
         "opencode-password" => SettingsPage.OpenCodePassword { draft: "demo-secret", has_existing: true, note: "" },
+        "input-source" => SettingsPage.InputSource { items: input_source_options(input_sources_demo(), INPUT_SOURCE_KEEP), sel: 0, scroll: 0.0, saved: INPUT_SOURCE_KEEP },
         "hyperkey" => SettingsPage.Hyperkey { config: HyperkeyConfig { enabled: true, quick: HyperkeyQuick.Escape }, sel: 0, status: HyperkeyStatus.Active },
         "hyperkey-keys" => SettingsPage.Hyperkey { config: HyperkeyConfig { enabled: true, key: HyperkeyKey.LeftCtrl, quick: HyperkeyQuick.Escape }, sel: 1, status: HyperkeyStatus.Active, picking_key: true, key_sel: 1 },
         "hyperkey-shift" => SettingsPage.Hyperkey { config: HyperkeyConfig { enabled: true, key: HyperkeyKey.RightCmd, shift: true, quick: HyperkeyQuick.CapsLock }, sel: 3, status: HyperkeyStatus.Active },

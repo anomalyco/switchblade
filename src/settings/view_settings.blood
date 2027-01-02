@@ -293,6 +293,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.ImportLauncher => view_emit_settings_drill(mut vs, cy, "", is_sel, clip)
         SettingRow.LoginItem => view_emit_widget_switch(mut vs, cy, s.login_item, clip)
         SettingRow.DockIcon => view_emit_widget_switch(mut vs, cy, s.dock_icon, clip)
+        SettingRow.InputSource => view_emit_settings_drill(mut vs, cy, view_fit_text(s.input_source_label, 300.0, TYPE_LABEL, 0), is_sel, clip)
         SettingRow.MenuBarIcon => view_emit_widget_switch(mut vs, cy, s.menu_bar_icon, clip)
         SettingRow.MeetingNotifications => view_emit_widget_switch(mut vs, cy, s.meeting_notifications, clip)
         SettingRow.MenuBarMeeting => view_emit_widget_switch(mut vs, cy, s.menu_bar_meeting, clip)
@@ -370,7 +371,7 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns | SettingRow.FileIncludeFolders | SettingRow.FileIgnorePatterns | SettingRow.ScreenshotFolder => "Edit"
         SettingRow.OpenCodeUrl => "Edit"
         SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Applications | SettingRow.Commands | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
-        SettingRow.DefaultCurrency => "Choose"
+        SettingRow.DefaultCurrency | SettingRow.InputSource => "Choose"
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.AiCommandsModel => "Edit"
         SettingRow.SummonHotkey => "Change"

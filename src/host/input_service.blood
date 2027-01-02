@@ -16,6 +16,11 @@ pub service Input {
     fn spotlight_cmd_space_active() -> bool
     fn set_spotlight_cmd_space(enabled: bool) -> bool
     fn open_keyboard_shortcuts()
+    fn input_sources_list(host: HostHandle) -> str
+    fn input_source_prepare(host: HostHandle, pref: str) -> bool
+    fn input_source_commit(host: HostHandle) -> InputSourceCommit
+    fn input_source_cancel_pending(host: HostHandle) -> InputSourceCommit
+    fn input_source_restore(host: HostHandle) -> bool
     fn ax_is_trusted() -> bool
     fn open_accessibility_settings()
     fn ax_read_context(host: HostHandle) -> str
@@ -122,6 +127,42 @@ pub layer Input.Live: Input needs { ui.WindowHost, switchblade_host.DesktopHost 
         let _ = switchblade_host.DesktopHost.open_keyboard_shortcuts()
     }
 
+    fn input_sources_list(host: HostHandle) -> str {
+        if host.raw == 0 { return "" }
+        HostReadOp.InputSourcesList.read(host.raw)
+    }
+
+    fn input_source_prepare(host: HostHandle, pref: str) -> bool {
+        if host.raw == 0 || pref.len() == 0 { return false }
+        let b = std.bytes.of_str(pref)
+        switchblade_host.DesktopHost.input_source_prepare(host.raw, b.view_of()) != 0
+    }
+
+    fn input_source_commit(host: HostHandle) -> InputSourceCommit {
+        if host.raw == 0 { return InputSourceCommit.Idle }
+        let raw = switchblade_host.DesktopHost.input_source_commit(host.raw)
+        if raw == switchblade_host.INPUT_SOURCE_ACTIVE {
+            InputSourceCommit.Active
+        } else if raw == switchblade_host.INPUT_SOURCE_PENDING {
+            InputSourceCommit.Pending
+        } else {
+            InputSourceCommit.Idle
+        }
+    }
+
+    fn input_source_cancel_pending(host: HostHandle) -> InputSourceCommit {
+        if host.raw == 0 { return InputSourceCommit.Idle }
+        if switchblade_host.DesktopHost.input_source_cancel_pending(host.raw) == switchblade_host.INPUT_SOURCE_ACTIVE {
+            InputSourceCommit.Active
+        } else {
+            InputSourceCommit.Idle
+        }
+    }
+
+    fn input_source_restore(host: HostHandle) -> bool {
+        host.raw != 0 && switchblade_host.DesktopHost.input_source_restore(host.raw) != 0
+    }
+
     fn ax_is_trusted() -> bool {
         switchblade_host.DesktopHost.ax_is_trusted() != 0
     }
@@ -215,6 +256,11 @@ pub layer Input.Demo: Input {
     fn spotlight_cmd_space_active() -> bool { false }
     fn set_spotlight_cmd_space(enabled: bool) -> bool { let _ = enabled; true }
     fn open_keyboard_shortcuts() { () }
+    fn input_sources_list(host: HostHandle) -> str { let _ = host; "" }
+    fn input_source_prepare(host: HostHandle, pref: str) -> bool { let _ = host; let _ = pref; false }
+    fn input_source_commit(host: HostHandle) -> InputSourceCommit { let _ = host; InputSourceCommit.Idle }
+    fn input_source_cancel_pending(host: HostHandle) -> InputSourceCommit { let _ = host; InputSourceCommit.Idle }
+    fn input_source_restore(host: HostHandle) -> bool { let _ = host; false }
     fn ax_is_trusted() -> bool { true }
     fn open_accessibility_settings() { () }
     fn ax_read_context(host: HostHandle) -> str { let _ = host; "" }

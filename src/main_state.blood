@@ -103,6 +103,16 @@ pub struct PanelSessionState {
     pub settings: SettingsNavState = SettingsNavState {}
     /// In-memory parent Root position to restore on Back within the current summon.
     pub root_back: Option<RootBackState> = Option<RootBackState>.None
+    /// Cached enabled macOS keyboard input sources for Settings › Keyboard Layout on Open.
+    pub input_sources: Vec<InputSourceInfo> = []
+    /// Whether `input_sources` has been loaded during the current Settings visit.
+    pub input_sources_loaded: bool = false
+    /// Whether the current open panel session already evaluated the preferred input source (#430).
+    pub input_source_checked: bool = false
+    /// Whether the host holds a prepared input-source switch awaiting key focus / inputContext activation.
+    pub input_source_pending: bool = false
+    /// Whether the current open panel session switched the macOS input source and owes a restore.
+    pub input_source_applied: bool = false
     /// Next-turn key-focus check for the current show (#74).
     pub focus_retry: FocusRetry = FocusRetry {}
     /// Windows native file preview: whether it is open and the path it shows, so Space/Esc close it.

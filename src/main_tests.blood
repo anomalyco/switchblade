@@ -633,7 +633,7 @@ priv layer ClipTickPanel: Panel {
         ev_buf[0] = ui.HostEvent { kind: 1, a: TICK_CLIPBOARD, ..host_event_zero() }
         1
     }
-    fn should_suppress_blur(host: HostHandle) -> bool { let _ = host; false }
+    fn should_suppress_blur(host: HostHandle) -> BlurSuppress { let _ = host; BlurSuppress.None }
     fn has_key_focus(host: HostHandle) -> bool { let _ = host; true }
     fn reassert_key(host: HostHandle) -> bool { let _ = host; true }
     fn start_drag(host: HostHandle) -> bool { let _ = host; false }

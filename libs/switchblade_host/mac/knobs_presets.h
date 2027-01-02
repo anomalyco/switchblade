@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "switchblade_internal.h"
 #include "knobs_tables.h"
 
 #define KNOB_SAVED_ROW_H       21.0
@@ -114,6 +115,7 @@ static inline NSModalResponse knobs_run_modal_alert(NSAlert *alert, NSWindow *kn
     if (!atomic_compare_exchange_strong(promptFlag, &expected, true)) {
         return NSModalResponseCancel;
     }
+    switchblade_input_source_restore();
     NSMutableArray<NSWindow *> *lowered = [NSMutableArray array];
     NSMutableArray<NSNumber *> *levels = [NSMutableArray array];
     NSWindow *launcherWin = nil;

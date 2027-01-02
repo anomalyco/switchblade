@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, MenuBarMeeting, MenuBarMeetingLead, MenuBarMeetingHideAfter, MenuBarMeetingHideTitles, MenuBarMeetingLinksOnly, SnippetsAutoExpand, RecordCalcHistory, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScreenshotFolder, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Commands, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, CmdGraveSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, OpenCodeEnabled, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupMeetings, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, InputSource, MeetingNotifications, MenuBarMeeting, MenuBarMeetingLead, MenuBarMeetingHideAfter, MenuBarMeetingHideTitles, MenuBarMeetingLinksOnly, SnippetsAutoExpand, RecordCalcHistory, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScreenshotFolder, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Commands, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, CmdGraveSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, OpenCodeEnabled, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupMeetings, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
 
-priv const SETTING_ROW_COUNT: u64 = 76
+priv const SETTING_ROW_COUNT: u64 = 77
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -32,6 +32,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .Widgets => SettingMeta { row: SettingRow.Widgets, support: PlatformSupport.All, slug: "widgets", title: "Widgets", symbol: "square.grid.2x2", section: SettingsSection.Appearance, keywords: "widgets root strip cards customize reorder stock crypto price symbol weather schedule timer clipboard now playing opencode appearance", linux_keywords: "", cycles: false }
         .LoginItem => SettingMeta { row: SettingRow.LoginItem, support: PlatformSupport.MacAndWindows, slug: "login_item", title: "Launch at Login", symbol: "arrow.up.forward.app", section: SettingsSection.General, keywords: "launch at login start startup boot open automatically general", linux_keywords: "", cycles: false }
         .DockIcon => SettingMeta { row: SettingRow.DockIcon, support: PlatformSupport.MacOnly, slug: "dock_icon", title: "Show Dock Icon", symbol: "dock.rectangle", section: SettingsSection.General, keywords: "dock icon app switcher general", linux_keywords: "", cycles: false }
+        .InputSource => SettingMeta { row: SettingRow.InputSource, support: PlatformSupport.MacOnly, slug: "input_source", title: "Keyboard Layout on Open", symbol: "keyboard", section: SettingsSection.General, keywords: "keyboard layout input source latin ascii english cyrillic language abc restore open summon general", linux_keywords: "", cycles: false }
         .MenuBarIcon => SettingMeta { row: SettingRow.MenuBarIcon, support: PlatformSupport.MacAndWindows, slug: "menu_bar_icon", title: "Show Menu Bar Icon", symbol: "menubar.rectangle", section: SettingsSection.General, keywords: "menu bar menubar status item tray icon general", linux_keywords: "", cycles: false }
         .MeetingNotifications => SettingMeta { row: SettingRow.MeetingNotifications, support: PlatformSupport.MacAndWindows, slug: "meeting_notifications", title: "Meeting Reminders", symbol: "bell.badge", section: SettingsSection.General, keywords: "notifications reminders meetings calendar schedule banners alerts general", linux_keywords: "", cycles: false }
         .MenuBarMeeting => SettingMeta { row: SettingRow.MenuBarMeeting, support: PlatformSupport.MacOnly, slug: "menu_bar_meeting", title: "Show Next Meeting", symbol: "menubar.rectangle", section: SettingsSection.General, keywords: "menu bar menubar next meeting event countdown agenda calendar schedule status item general", linux_keywords: "", cycles: false }
@@ -102,14 +103,14 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
 }
 
 /// Every row in list order: grouped by tab, and within a tab the everyday choices first.
-priv const SETTING_ROWS: [SettingRow; 76] = [
+priv const SETTING_ROWS: [SettingRow; 77] = [
     SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.GroupMeetings, SettingRow.MeetingNotifications,
     SettingRow.MenuBarMeeting, SettingRow.MenuBarMeetingLead, SettingRow.MenuBarMeetingHideAfter,
     SettingRow.MenuBarMeetingHideTitles, SettingRow.MenuBarMeetingLinksOnly, SettingRow.SnippetsAutoExpand,
     SettingRow.ScreenShare, SettingRow.GroupWindowManagement, SettingRow.GroupPermissions, SettingRow.GroupUpdates,
     SettingRow.GroupMore, SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling,
     SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts, SettingRow.NowPlaying,
-    SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback, SettingRow.DockIcon,
+    SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback, SettingRow.DockIcon, SettingRow.InputSource,
     SettingRow.RecordCalcHistory, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.ImportLauncher,
     SettingRow.FilesInSearch, SettingRow.ClipInSearch, SettingRow.Applications, SettingRow.Commands, SettingRow.Aliases,
     SettingRow.FallbackCommands, SettingRow.GroupIndexing, SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.ScreenshotFolder,
@@ -353,6 +354,7 @@ pub struct SettingsSnapshot {
     pub summon_gnome: bool = false
     pub login_item: bool = false
     pub dock_icon: bool
+    pub input_source_label: str = "Keep current"
     pub menu_bar_icon: bool = false
     pub meeting_notifications: bool = false
     pub menu_bar_meeting: bool = false
@@ -463,6 +465,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         summon_gnome: st.panel.summon_gnome,
         login_item: st.panel.login_item_enabled,
         dock_icon: st.overrides.show_dock_icon,
+        input_source_label: input_source_display_label(st.overrides.input_source, st.panel.input_sources),
         menu_bar_icon: st.overrides.show_menu_bar_icon,
         meeting_notifications: st.overrides.meeting_notifications_on(st.platform),
         menu_bar_meeting: st.overrides.menu_bar_meeting.enabled,

@@ -133,6 +133,7 @@ priv fn settings_page_kind(page: SettingsPage) -> u8 {
         SettingsPage.Group { .. } => 13
         SettingsPage.Commands { .. } => 14
         SettingsPage.ScreenshotFolder { .. } => 15
+        SettingsPage.InputSource { .. } => 16
     }
 }
 

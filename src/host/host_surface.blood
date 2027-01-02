@@ -96,6 +96,7 @@ pub enum HostReadOp {
     MenuItemsRequest { reuse: u64, prefetch: bool }
     MenuItemsRead
     HyperkeyMapping
+    InputSourcesList
     SummonHotkeyTrigger
     HotkeyTrigger { id: u64 }
     StorageRead
@@ -112,7 +113,7 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
         HostReadOp.CameraDevices => 2048
         HostReadOp.CameraScanRead | HostReadOp.MediaRead | HostReadOp.UpdateEnv | HostReadOp.ScreenCaptureRead => 4096
         HostReadOp.ReadActiveBrowserTab | HostReadOp.WindowMetricsRead { .. } => WINDOW_METRICS_BUF_CAP
-        HostReadOp.AppsForFile | HostReadOp.AudioRead | HostReadOp.AudioReadPassive | HostReadOp.DropRead => 16384
+        HostReadOp.AppsForFile | HostReadOp.AudioRead | HostReadOp.AudioReadPassive | HostReadOp.DropRead | HostReadOp.InputSourcesList => 16384
         HostReadOp.AxReadContext => 20480
         HostReadOp.RunningApps => 32768
         HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.TranslateRead | HostReadOp.ScanScripts | HostReadOp.ScreenOcrRead => 65536
@@ -146,7 +147,7 @@ priv fn HostReadOp.is_single_line(op: HostReadOp) -> bool {
         | HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.TranslateRead
         | HostReadOp.ScheduleRead | HostReadOp.ScanScripts | HostReadOp.ScriptRead | HostReadOp.ScreenOcrRead | HostReadOp.ScreenCaptureRead
         | HostReadOp.StorageRead | HostReadOp.AudioRead | HostReadOp.AudioReadPassive | HostReadOp.CameraDevices | HostReadOp.MediaRead | HostReadOp.TabsRead | HostReadOp.WindowsRead | HostReadOp.UninstallRead | HostReadOp.BluetoothRead
-        | HostReadOp.MenuItemsRead | HostReadOp.HyperkeyMapping
+        | HostReadOp.MenuItemsRead | HostReadOp.HyperkeyMapping | HostReadOp.InputSourcesList
         | HostReadOp.UpdateEnv | HostReadOp.CtlTake | HostReadOp.CtlCall | HostReadOp.WindowMetricsRead { .. } | HostReadOp.ContactsRead | HostReadOp.SysmonRead => false
     }
 }
@@ -222,6 +223,7 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
         HostReadOp.MenuItemsRequest { reuse, prefetch } => switchblade_host.DesktopHost.menu_items_request(host, reuse, if prefetch { 1 } else { 0 }, mut buf)
         HostReadOp.MenuItemsRead => switchblade_host.DesktopHost.menu_items_read(host, mut buf)
         HostReadOp.HyperkeyMapping => switchblade_host.DesktopHost.hyperkey_read_mapping(host, mut buf)
+        HostReadOp.InputSourcesList => switchblade_host.DesktopHost.input_sources_list(host, mut buf)
         HostReadOp.SummonHotkeyTrigger => switchblade_host.DesktopHost.read_summon_hotkey(host, mut buf)
         HostReadOp.HotkeyTrigger { id } => switchblade_host.DesktopHost.read_hotkey_trigger(host, id, mut buf)
         HostReadOp.UpdateEnv => {
@@ -429,9 +431,9 @@ priv fn host_poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) ->
     Panel.poll(host, wait_ms, mut ev_buf)
 }
 
-/// True while a TCC prompt, Quick Look, the color panel or the summon grace period must keep the
-/// panel from blur-hiding.
-priv fn host_should_suppress_blur(host: HostHandle) -> bool needs { Panel } {
+/// Current blur-suppression reason: an external/auxiliary UI guard (TCC prompt, Quick Look, modal,
+/// color panel, unfocused file drag), the 180 ms show/reassert grace (or still-key file drag), or `None`.
+priv fn host_should_suppress_blur(host: HostHandle) -> BlurSuppress needs { Panel } {
     Panel.should_suppress_blur(host)
 }
 

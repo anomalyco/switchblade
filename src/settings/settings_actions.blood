@@ -197,6 +197,8 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         app_open_settings_group(mut st, group, 0)
         if group is SettingsGroup.Permissions && st.platform.is_macos() {
             media_request_refresh(host, st.home, st.run_mode())
+        } else if group is SettingsGroup.More {
+            app_refresh_input_sources_if_needed(mut st, host)
         }
         return ()
     }
@@ -217,6 +219,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.ImportLauncher => if !st.is_live() { app_set_toast(mut st, "Import disabled in demo", now_ns) } else { app_import(mut st, mut vs, host, false, now_ns) }
         SettingRow.LoginItem => app_toggle_login_item(mut st, host, now_ns)
         SettingRow.DockIcon => app_toggle_dock_icon(mut st, host, now_ns)
+        SettingRow.InputSource => app_open_input_source_page(mut st, host)
         SettingRow.MenuBarIcon => app_toggle_menu_bar_icon(mut st, host, now_ns)
         SettingRow.MeetingNotifications => app_toggle_meeting_notifications(mut st, host, now_ns)
         SettingRow.MenuBarMeeting => app_toggle_menu_bar_meeting(mut st, host, now_ns)

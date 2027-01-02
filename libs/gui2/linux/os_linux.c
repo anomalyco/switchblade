@@ -712,6 +712,11 @@ uint64_t switchblade_mac_open_accessibility_settings(void) { return 0; }
 uint64_t switchblade_mac_spotlight_cmd_space_active(void) { return 0; }
 uint64_t switchblade_mac_set_spotlight_cmd_space(uint64_t enabled) { (void)enabled; return 0; }
 uint64_t switchblade_mac_open_keyboard_shortcuts(void) { return 0; }
+uint64_t switchblade_mac_input_sources_list(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
+uint64_t switchblade_mac_input_source_prepare(uint64_t h, const uint8_t *p, uint64_t l) { (void)h;(void)p;(void)l; return 0; }
+uint64_t switchblade_mac_input_source_commit(uint64_t h) { (void)h; return 0; }
+uint64_t switchblade_mac_input_source_cancel_pending(uint64_t h) { (void)h; return 0; }
+uint64_t switchblade_mac_input_source_restore(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_set_panel_height(uint64_t host, uint64_t h_pt, uint64_t sync_tx) { return gui2_linux_shell_set_panel_height(host, h_pt, sync_tx != 0uLL); }
 uint64_t switchblade_mac_set_panel_resizable(uint64_t host, uint64_t enabled) { (void)host; (void)enabled; return 0uLL; }
 uint64_t switchblade_mac_set_app_icon(const uint8_t *slug, uint64_t len) { (void)slug; (void)len; return 0; }
@@ -748,11 +753,7 @@ uint64_t switchblade_mac_windows_request(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_windows_read(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
 uint64_t switchblade_mac_windows_action(uint64_t h, uint64_t w, uint64_t p, uint64_t o) { (void)h;(void)w;(void)p;(void)o; return 0; }
 uint64_t switchblade_mac_storage_scan(uint64_t h, const uint8_t *p, uint64_t l, uint64_t r) { (void)h;(void)p;(void)l;(void)r; return 0; }
-uint64_t switchblade_mac_import_review(uint64_t h, const uint8_t *p, uint64_t n, uint64_t r, uint64_t s, uint64_t e) {
-    (void)h; (void)p; (void)n; (void)r; (void)s; (void)e;
-    return 0;
-}
-
+uint64_t switchblade_mac_import_review(uint64_t h, const uint8_t *p, uint64_t n, uint64_t r, uint64_t s, uint64_t e) { (void)h;(void)p;(void)n;(void)r;(void)s;(void)e; return 0; }
 uint64_t switchblade_mac_storage_trash(uint64_t h, const uint8_t *p, uint64_t l) { (void)h;(void)p;(void)l; return 0; }
 uint64_t switchblade_mac_system_is_dark(void) { return os_lin_theme_at_launch() ? 1u : 0u; }
 uint64_t switchblade_mac_storage_read(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }

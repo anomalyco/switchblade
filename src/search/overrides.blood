@@ -117,6 +117,8 @@ pub struct OverrideStore {
     pub summon_hotkey: SummonHotkey = SummonHotkey.Auto
     /// Explicit user opt-in on Windows to override a taken summon hotkey (`KO\t1` row when true).
     pub summon_hotkey_override: bool = false
+    /// Preferred macOS keyboard input source on Root search open: `keep`, `latin`, or a TIS ID (`KL` row when not `keep`).
+    pub input_source: str = INPUT_SOURCE_KEEP
     pub show_dock_icon: bool = false
     pub show_dock_icon_set: bool = false
     pub show_menu_bar_icon: bool = false

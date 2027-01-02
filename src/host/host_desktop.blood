@@ -256,6 +256,31 @@ priv fn host_open_keyboard_shortcuts() needs { Input } {
     Input.open_keyboard_shortcuts()
 }
 
+/// Enabled, selectable macOS keyboard input sources as `<id>\t<name>\n` TSV rows.
+priv fn host_input_sources_list(host: HostHandle) -> str needs { Input } {
+    Input.input_sources_list(host)
+}
+
+/// Capture the pre-show macOS input source and arm `pref` before showing the panel; true when armed.
+priv fn host_input_source_prepare(host: HostHandle, pref: str) -> bool needs { Input } {
+    Input.input_source_prepare(host, pref)
+}
+
+/// Apply a prepared macOS input source once the panel is key and its inputContext is active.
+priv fn host_input_source_commit(host: HostHandle) -> InputSourceCommit needs { Input } {
+    Input.input_source_commit(host)
+}
+
+/// Cancel a still-pending macOS input-source switch without reverting an already-active one.
+priv fn host_input_source_cancel_pending(host: HostHandle) -> InputSourceCommit needs { Input } {
+    Input.input_source_cancel_pending(host)
+}
+
+/// Restore the pre-summon macOS keyboard input source if the applied source is still active.
+priv fn host_input_source_restore(host: HostHandle) -> bool needs { Input } {
+    Input.input_source_restore(host)
+}
+
 /// Update NSApp's live Dock and ⌘Tab icon to `slug` without mutating the signed app bundle.
 priv fn host_set_app_icon(slug: str) -> bool needs { System } {
     System.set_app_icon(slug)

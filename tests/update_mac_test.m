@@ -23,6 +23,7 @@
 
 bool switchblade_desktop_is_headless(void) { return true; }
 uint64_t switchblade_mac_ctl_stop(uint64_t host) { (void)host; return 1uLL; }
+void switchblade_input_source_restore(void) {}
 uint64_t switchblade_desktop_live_host(uint64_t host) { (void)host; return 0uLL; }
 void switchblade_desktop_notify_host(uint64_t host, int32_t menu_a) { (void)host; (void)menu_a; }
 

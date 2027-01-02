@@ -88,7 +88,7 @@ pub fn SettingRow.parent_group(r: SettingRow) -> Option<SettingsGroup> {
         .WindowGaps | .AlmostMaximizeSize | .WindowCycling => .Some(.WindowManagement)
         .Accessibility | .Camera | .Calendar | .Contacts | .NowPlaying => .Some(.Permissions)
         .AutoUpdates | .CheckUpdates | .SendFeedback => .Some(.Updates)
-        .DockIcon | .RecordCalcHistory | .DefaultCurrency | .EmojiSkinTone | .ImportLauncher => .Some(.More)
+        .DockIcon | .InputSource | .RecordCalcHistory | .DefaultCurrency | .EmojiSkinTone | .ImportLauncher => .Some(.More)
         .FileIncludeFolders | .FileIgnorePatterns | .ScreenshotFolder | .ScriptsScanPath | .LabsHideRowTypes | .LabsInlineGhost => .Some(.Indexing)
         .ClipMaxItems | .ClipMaxBytes | .ClipIgnoredPatterns | .ClipEncrypt => .Some(.Limits)
         .GlassKnobs | .LabsExpandMotion => .Some(.GlassMotion)
@@ -119,7 +119,7 @@ priv fn settings_group_rows(group: SettingsGroup, platform: Platform) -> Vec<Set
         .WindowManagement => [SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling]
         .Permissions => [SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts, SettingRow.NowPlaying]
         .Updates => [SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback]
-        .More => [SettingRow.DockIcon, SettingRow.RecordCalcHistory, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.ImportLauncher]
+        .More => [SettingRow.DockIcon, SettingRow.InputSource, SettingRow.RecordCalcHistory, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.ImportLauncher]
         .Indexing => [SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.ScreenshotFolder, SettingRow.ScriptsScanPath, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost]
         .Limits => [SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipIgnoredPatterns, SettingRow.ClipEncrypt]
         .GlassMotion => [SettingRow.GlassKnobs, SettingRow.LabsExpandMotion]
@@ -162,7 +162,7 @@ priv fn settings_group_summary(group: SettingsGroup, s: SettingsSnapshot) -> str
             "$granted of $total granted"
         }
         .Updates => if s.update_pill.len() > 0 { s.update_pill.clone() } else { "v$SWITCHBLADE_VERSION · Local" }
-        .More => if s.platform.is_macos() { "Dock, calculator, emoji, import" } else { "Calculator, currency, emoji" }
+        .More => if s.platform.is_macos() { "Dock, layout, calculator, emoji, import" } else { "Calculator, currency, emoji" }
         .Indexing => "Folders, patterns, labels"
         .Limits => "${s.clip_max_items} items, ${s.clip_max_bytes}"
         .GlassMotion => if s.labs_expand_spring { "Spring" } else { "Instant" }

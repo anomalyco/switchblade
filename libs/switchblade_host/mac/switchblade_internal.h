@@ -160,6 +160,21 @@ static inline bool desktop_perm_prompt_suppresses(DesktopPermGuard *g, uint32_t 
     return true;
 }
 
+#define DESKTOP_SHOW_GRACE_NS 180000000uLL
+
+// Classify blur suppression so callers distinguish external/unfocused UI guards (which may restore
+// a summon-switched input source) from the 180 ms post-show/reassert grace window and still-key file drags.
+static inline uint64_t desktop_blur_suppress_reason(
+    bool external_guard, bool file_drag, bool panel_key, uint64_t now_ns, uint64_t last_show_ns
+) {
+    if (external_guard) return SWITCHBLADE_BLUR_SUPPRESS_GUARD;
+    if (file_drag) return panel_key ? SWITCHBLADE_BLUR_SUPPRESS_GRACE : SWITCHBLADE_BLUR_SUPPRESS_GUARD;
+    if (last_show_ns != 0uLL && now_ns >= last_show_ns && (now_ns - last_show_ns) < DESKTOP_SHOW_GRACE_NS) {
+        return SWITCHBLADE_BLUR_SUPPRESS_GRACE;
+    }
+    return SWITCHBLADE_BLUR_ALLOW;
+}
+
 // Script Commands & Tier 0 Extensions (scripts_mac.m, ext_mac.m).
 #define GUI2_SUBTASK_STDIN_MAX      (256u * 1024u)
 #define GUI2_SUBTASK_ENV_MAX        (64u * 1024u)
@@ -212,6 +227,14 @@ void switchblade_summon_keys_on_visible(bool visible);
 void switchblade_summon_keys_on_trust(bool trusted);
 void switchblade_summon_keys_on_console(bool on_console);
 void switchblade_summon_keys_shutdown(void);
+void switchblade_summon_keys_pump(void);
+// Preferred keyboard layout on summon (input_source_mac.m): main-thread replay coordination and restore.
+bool switchblade_input_source_ready_for_replay(NSWindow *win);
+void switchblade_input_source_on_key(void);
+void switchblade_input_source_on_app_activated(int32_t pid);
+void switchblade_input_source_translate_replay(NSEvent *raw, NSString *__autoreleasing *chars, NSString *__autoreleasing *ign);
+void switchblade_input_source_finish_replay(void);
+void switchblade_input_source_restore(void);
 // HID worker: request the tap separately from consuming F18. No waiting under the core lock.
 void switchblade_summon_keys_request_hyper(bool on);
 bool switchblade_summon_keys_set_hyper(bool on, bool shift, uint32_t quick);

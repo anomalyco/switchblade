@@ -329,7 +329,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         HostEventKind.Blur => {
             if st.overlay.actions.recording() { RecorderDoubleTap.reset(mut st.overlay.actions.rec.dt) }
             app_pin_drag_cancel(mut st, mut vs, latest_t)
-            app_apply_blur(mut st, host, host_should_suppress_blur(host))
+            app_apply_blur_with(mut st, host, host_should_suppress_blur(host), host_panel_has_key_focus(host))
         }
         HostEventKind.Move => {
             if st.visible {
@@ -466,8 +466,12 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if st.overlay.actions.recording() { RecorderDoubleTap.reset(mut st.overlay.actions.rec.dt) }
             app_refresh_reduced_motion(mut st)
             st.panel.blur_deferred = false
+            app_input_source_commit(mut st, host)
             app_check_ax_primer(mut st, host, latest_t)
-            if st.mode is ViewMode.Settings { app_on_settings_focus(mut st, host, latest_t) }
+            if st.mode is ViewMode.Settings {
+                app_on_settings_focus(mut st, host, latest_t)
+                app_refresh_input_sources_if_needed(mut st, host)
+            }
             if st.mode is ViewMode.Onboarding {
                 // macOS restores NSStatusWindowLevel on NSWindowDidBecomeKeyNotification.
                 app_sync_window_level(st, host)
@@ -520,6 +524,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     if was_translate && !(st.mode is ViewMode.Translate) { app_tr_leave(mut st, host) }
     if was_scratchpad && !(st.mode is ViewMode.Scratchpad) { app_scratchpad_leave(mut st, host) }
     if !app_query_ime_target(st) { app_discard_query_preedit(mut st, host) }
+    if st.panel.input_source_pending && !app_input_source_eligible(st) { app_input_source_cancel_pending(mut st, host) }
     if was_onboarding != (st.mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
     if was_camera != (st.mode is ViewMode.Camera) {
         if was_camera {
@@ -610,7 +615,8 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     app_poll_snippet_candidate(mut st, host)
     app_sync_cmd_badges(mut st, latest_t)
     if !st.should_quit && st.visible && !st.panel.pending_show {
-        app_recheck_focus(mut st, host, suppressed: host_should_suppress_blur(host), has_key_focus: host_panel_has_key_focus(host))
+        let sup = host_should_suppress_blur(host)
+        app_recheck_focus(mut st, host, suppressed: sup.is_suppressed(), has_key_focus: host_panel_has_key_focus(host), grace: sup is BlurSuppress.Grace)
     }
     // Drain the whole batch first: a commit or hide at the deadline wins over the wake.
     if st.live.translator.due_ns > 0 { app_tr_tick(mut st, host, latest_t) }
@@ -676,6 +682,7 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
     app_flush_import_undo_unlinks(mut st)
     app_clip_crypto_clear(mut st)
     app_system_shutdown(mut st)
+    app_input_source_on_hide(mut st, host)
     if close_host { host_close(host) }
 }
 

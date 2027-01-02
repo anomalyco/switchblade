@@ -44,6 +44,7 @@ priv fn settings_page_list(page: SettingsPage) -> Option<(ListViewport, f32)> {
         SettingsPage.Applications { items, scroll, .. } => .Some((apps_page_viewport(items.len()), scroll))
         SettingsPage.Commands { items, scroll, .. } => .Some((apps_page_viewport(items.len()), scroll))
         SettingsPage.Currency { query, scroll, extra, .. } => .Some((currency_page_viewport(currency_matches(query, extra).len()), scroll))
+        SettingsPage.InputSource { items, scroll, .. } => .Some((input_source_page_viewport(items.len()), scroll))
         SettingsPage.Group { group, scroll, platform, .. } => .Some((settings_group_viewport(settings_group_rows(group, platform).len()), scroll))
         SettingsPage.None | SettingsPage.ScreenshotFolder { .. } | SettingsPage.OpenCodeUrl { .. } | SettingsPage.OpenCodePassword { .. } | SettingsPage.Hyperkey { .. } => .None
     }
@@ -73,6 +74,7 @@ priv fn settings_page_scrolled(move page: SettingsPage, y: f32) -> SettingsPage 
         SettingsPage.Applications { query, items, sel, scroll: _, hidden_n, caret, anchor } => SettingsPage.Applications { query, items, sel, scroll: y, hidden_n, caret, anchor }
         SettingsPage.Commands { query, items, sel, scroll: _, hidden_n, caret, anchor } => SettingsPage.Commands { query, items, sel, scroll: y, hidden_n, caret, anchor }
         SettingsPage.Currency { query, sel, scroll: _, saved, extra, caret, anchor } => SettingsPage.Currency { query, sel, scroll: y, saved, extra, caret, anchor }
+        SettingsPage.InputSource { items, sel, scroll: _, saved } => SettingsPage.InputSource { items, sel, scroll: y, saved }
         SettingsPage.Group { group, sel, scroll: _, platform } => SettingsPage.Group { group, sel, scroll: y, platform }
         other => other
     }
