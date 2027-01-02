@@ -527,7 +527,7 @@ test "bang rows emit cache-only favicon tiles and leave ordinary rows unchanged"
     // Bang row (even with DisplayRowKind.Quicklink and a URL) emits ICON_FAVICON_CACHED, never ICON_FAVICON.
     let gh_bang = DisplayRow {
         bang_host: "www.GitHub.com",
-        ..rit_row(DisplayRowKind.Quicklink, "globe", "", "https://github.com/search?q=blood")
+        ..rit_row(DisplayRowKind.Quicklink, "chevron.left.forwardslash.chevron.right", "", "https://github.com/search?q=blood")
     }
     let vs = LauncherViewState.new()
     view_emit_row_icon(mut vs, gh_bang, st, slot, true, rit_full(), LAYER_BASE)
@@ -587,12 +587,12 @@ test "bang cold-cache fallback prefers configured Quicklink symbol, else centere
     let slot = root_row_icon_rect(LIST_TOP)
     let want_tile = cmd_icon_tile_rect(slot)
 
-    // Configured Quicklink symbol wins on miss (and quicklink_key beats generic row symbol).
+    // The matched Quicklink carries its configured symbol through a cache miss.
     let vs_sym = LauncherViewState.new()
     let gh = DisplayRow {
         bang_host: "github.com",
         quicklink_key: "ql:gh",
-        ..rit_row(DisplayRowKind.Quicklink, "globe", "", "https://github.com/search?q=x")
+        ..rit_row(DisplayRowKind.Quicklink, "chevron.left.forwardslash.chevron.right", "", "https://github.com/search?q=x")
     }
     view_emit_row_icon(mut vs_sym, gh, st, slot, false, rit_full(), LAYER_BASE)
     provide { switchblade_host.DesktopHost } {
@@ -603,12 +603,16 @@ test "bang cold-cache fallback prefers configured Quicklink symbol, else centere
     assert rit_payload(vs_sym, vs_sym.icons[0]) == "chevron.left.forwardslash.chevron.right"
     assert rit_rect(vs_sym.icons[0].rect) == want_tile.inset(4.0)
 
-    // Explicit non-generic row symbol beats host-matched Quicklink symbol (e.g. Google Maps vs Google).
+    // A custom Google search must never borrow the symbol of a different link on the same host.
     let gmap = DisplayRow {
         bang_host: "google.com",
         ..rit_row(DisplayRowKind.Command, "map", "", "https://www.google.com/maps/search/x")
     }
-    assert bang_fallback_symbol(gmap, "google.com", st.catalog.quicklinks) == "map"
+    assert bang_fallback_symbol(gmap) == "map"
+    let custom = DisplayRow { bang_host: "google.com", quicklink_key: "ql:custom", ..rit_row(DisplayRowKind.Quicklink, "globe", "", "https://google.com/") }
+    let vs_custom = LauncherViewState.new()
+    view_emit_row_icon(mut vs_custom, custom, st, slot, false, rit_full(), LAYER_BASE)
+    assert rit_payload(vs_custom, vs_custom.icons[0]) == "google.com"
 
     // Quicklink configured with default "globe" and unconfigured sites (even with "magnifyingglass")
     // fall back to a centered semibold site initial instead of a generic globe.
