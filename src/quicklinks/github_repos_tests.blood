@@ -63,11 +63,15 @@ test "GitHub repository search requests only live GitHub queries and drops expir
         assert app_wait_ms_for(st, WaitActivity {}, 0, 100) == 1
         st.rt.idx_scanning = true
         assert !app_github_fetch_due(st)
+        assert app_wait_ms_for(st, WaitActivity {}, 0, 100) > 1
         st.rt.idx_scanning = false
+        st.panel.pending_summon_refresh = true
+        assert !app_github_fetch_due(st)
+        st.panel.pending_summon_refresh = false
         assert app_github_fetch_due(st)
         st.rt.idx_stale = true
         st.rt.github.loading = true
-        assert !app_file_scan_due(st)
+        assert !app_file_scan_due(st) && !app_github_fetch_due(st)
         st.rt.idx_stale = false
         st.rt.github = github_cache(["org/blood"], 100)
         app_github_rows(mut st, 101)
@@ -83,6 +87,27 @@ test "GitHub repository search requests only live GitHub queries and drops expir
         app_set_query_plain(mut st, "blood")
         app_rebuild_rows(mut st, host)
         assert !st.rt.github.pending && !st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.GithubRepo })
+    }
+}
+
+test "GitHub fetch survives edits but yields to Search Screenshots, hide and quit" {
+    provide { std.sys.Host, AppTest } {
+        let st = as2030_state(false)
+        let host = HostHandle { raw: 0 }
+        for q in ["gh b", "gh blood"] {
+            app_set_query_plain(mut st, q)
+            app_rebuild_rows(mut st, host)
+            assert github_fetch_wanted(st)
+        }
+        st.visible = false
+        assert !github_fetch_wanted(st)
+        st.visible = true
+        st.should_quit = true
+        assert !github_fetch_wanted(st)
+        st.should_quit = false
+        st.scope = SearchScope.Files
+        st.screenshots = ScreenshotsState { active: true, folder_scan_due: true }
+        assert !github_fetch_wanted(st)
     }
 }
 

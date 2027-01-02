@@ -528,6 +528,15 @@ test "screenshot folder scan pump handles unnotified/failed tasks, quit cancella
         assert app_wait_ms_for(st, WaitActivity {}, 1000, 1_000_000) > 1
         st.rt.github.loading = false
         st.rt.idx_stale = false
+        st.rt.idx_scanning = true
+        assert !app_screenshot_scan_due(st) && app_wait_ms_for(st, WaitActivity {}, 1000, 1_000_000) > 1
+        st.rt.idx_scanning = false
+        st.should_quit = true
+        assert !app_screenshot_scan_due(st)
+        st.should_quit = false
+        st.overlay.actions.open = true
+        assert screenshots_wait_ms(st, 1000, 1_000_000) == 1
+        st.overlay.actions.open = false
         assert app_screenshot_scan_due(st)
         assert app_wait_ms_for(st, WaitActivity {}, 1000, 1_000_000) == 1
 
