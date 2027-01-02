@@ -13,6 +13,7 @@
 
 #include "desktop_internal.h"
 #include "input_source_core.h"
+#include "running_app_pid_mac.h"
 #include "../../ui/mac/shortcut_mac.h"
 
 _Static_assert(sizeof(UniChar) == sizeof(uint16_t), "UniChar must be 16-bit UTF-16");
@@ -62,13 +63,25 @@ static void is_activate_input_context(NSWindow *win) {
 }
 #define SB_IS_ACTIVATE_IC is_activate_input_context
 #endif
+#ifndef SB_IS_RESOLVE_PID
+#define SB_IS_RESOLVE_PID sb_running_app_resolve_pid
+#endif
+
+// Keep self intact for activating panels. Use the activation observer's identity for
+// script-launched apps reporting -1, and decline a switch if lookup fails.
+static int32_t is_front_identity(NSRunningApplication *front, int32_t raw) {
+    if (raw > 0) return raw;
+    int32_t resolved = SB_IS_RESOLVE_PID(front, getpid());
+    return resolved > 0 ? resolved : -1;
+}
+
 #ifndef SB_IS_FRONT_PID
 static int32_t is_front_pid(bool *out_loginwindow) {
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (out_loginwindow) {
         *out_loginwindow = front && [front.bundleIdentifier isEqualToString:@"com.apple.loginwindow"];
     }
-    return front ? (int32_t)front.processIdentifier : 0;
+    return front ? is_front_identity(front, front.processIdentifier) : 0;
 }
 #define SB_IS_FRONT_PID is_front_pid
 #endif
@@ -301,11 +314,10 @@ static uint64_t is_list_on_main(uint8_t *buf, uint64_t cap) {
     return (uint64_t)pos;
 }
 
-static int32_t is_origin_pid_on_main(SwitchbladeDesktop *d, bool *out_loginwindow) {
+static int32_t is_origin_pid_on_main(SwitchbladeDesktop *d) {
     bool loginwindow = false;
     int32_t front = SB_IS_FRONT_PID(&loginwindow);
-    if (out_loginwindow) *out_loginwindow = loginwindow;
-    if (loginwindow) return 0;
+    if (loginwindow || front < 0) return -1;
     int32_t self_pid = SB_IS_SELF_PID();
     if (front > 0 && front != self_pid) return front;
     if (d) {
@@ -318,9 +330,8 @@ static int32_t is_origin_pid_on_main(SwitchbladeDesktop *d, bool *out_loginwindo
 static uint64_t is_prepare_on_main(SwitchbladeDesktop *d, const char *pref) {
     if (sb_input_source_pref_is_keep(pref) || g_is_session.phase != SB_IS_IDLE) return 0uLL;
     if (SB_IS_SECURE_INPUT()) return 0uLL;
-    bool loginwindow = false;
-    int32_t origin_pid = is_origin_pid_on_main(d, &loginwindow);
-    if (loginwindow) return 0uLL;
+    int32_t origin_pid = is_origin_pid_on_main(d);
+    if (origin_pid < 0) return 0uLL;
     is_clear_replay_ref();
     TISInputSourceRef cur = SB_TIS_COPY_CURRENT();
     if (!cur) {
