@@ -384,3 +384,33 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
         }
     }
 }
+
+/// Show a picked sRGB color in Root search and honor any host-side pasteboard outcome flag.
+priv fn app_handle_color_picked(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, packed: u32, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let r = ((packed >> 16) & 255).to_u8()
+    let g = ((packed >> 8) & 255).to_u8()
+    let b = (packed & 255).to_u8()
+    let col = color_from_rgba(r, g, b, 255)
+    let toast = if (packed & COLOR_PICK_CLIP_CHANGED) != 0 {
+        "Picked ${col.hex} · Clipboard changed"
+    } else if (packed & COLOR_PICK_COPIED) != 0 {
+        "Picked & copied ${col.hex}"
+    } else if (packed & COLOR_PICK_COPY_FAILED) != 0 {
+        "Couldn’t copy to clipboard"
+    } else if host_write_clipboard(host, col.hex) {
+        "Picked & copied ${col.hex}"
+    } else {
+        "Couldn’t copy to clipboard"
+    }
+    st.visible = true
+    app_show_panel(mut st, host)
+    app_ai_dismiss_result(mut st, host, AiRunEnd.Dismissed)
+    app_clear_root_back(mut st)
+    st.mode = ViewMode.Root
+    st.scope = SearchScope.Root
+    app_clear_staged_root_args(mut st)
+    app_set_query_plain(mut st, col.hex)
+    LauncherViewState.snap_selection(mut vs)
+    app_refresh_results(mut st, mut vs, host)
+    app_set_toast(mut st, toast, now_ns)
+}

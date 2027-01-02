@@ -88,6 +88,12 @@ pub const MENU_FLOATING_TIMER_DISMISS: i32 = 419
 /// One-shot Core Location fix finished (`SWITCHBLADE_MENU_LOCATION_READY`).
 pub const MENU_LOCATION_READY: i32 = 420
 
+/// Upper-bit outcome flags OR'd into `HostEvent.b` on `SWITCHBLADE_MENU_COLOR_PICKED` (`SWITCHBLADE_COLOR_PICK_*`).
+/// `0` means the caller copies the hex string; otherwise the host already checked the pasteboard before clearing.
+pub const COLOR_PICK_COPIED: u32 = 1 << 24
+pub const COLOR_PICK_CLIP_CHANGED: u32 = 1 << 25
+pub const COLOR_PICK_COPY_FAILED: u32 = 1 << 26
+
 /// Authorization status codes for `DesktopHost.location_auth_status` (`SWITCHBLADE_LOC_AUTH_*`).
 pub const LOC_AUTH_UNAVAILABLE: u64 = 0
 pub const LOC_AUTH_NOT_DETERMINED: u64 = 1
