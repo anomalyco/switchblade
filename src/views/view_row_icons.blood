@@ -333,8 +333,8 @@ priv fn bang_fallback_rgb(th: Palette, host: str, is_sel: bool) -> (u8, u8, u8) 
     (row.r8(), row.g8(), row.b8())
 }
 
-/// Render a bang search row's icon using only the existing Quicklink favicon cache (no network).
-priv fn view_emit_bang_icon(mut vs: LauncherViewState, site: str, symbol: str, rect: ui.Rect, is_sel: bool, clip: ui.Rect, layer: u32) {
+/// Render a bundled mark or cache-only favicon without requesting the site.
+priv fn view_emit_bang_icon(mut vs: LauncherViewState, site: str, symbol: str, rect: ui.Rect, is_sel: bool, clip: ui.Rect, layer: u32, ink: Ink) {
     let host = bang_favicon_host(site)
     if host.len() == 0 {
         let sym = if bang_symbol_is_usable(symbol) { symbol } else { "magnifyingglass" }
@@ -343,14 +343,19 @@ priv fn view_emit_bang_icon(mut vs: LauncherViewState, site: str, symbol: str, r
     }
     let sym = bang_fallback_symbol(symbol)
     let initial = bang_host_initial(host)
-    let rgb = bang_fallback_rgb(vs.th, host, is_sel)
-    view_emit_cached_favicon_tile(mut vs, cmd_icon_tile_rect(rect), clip, host, sym, initial, rgb, layer)
+    let tile = cmd_icon_tile_rect(rect)
+    if favicon_is_mask(host) {
+        let (r, g, b, _) = vs.th.glyph_rgba(ink, if is_sel { State.Selected } else { State.Rest })
+        view_emit_cached_favicon_tile(mut vs, favicon_mark_rect(tile), clip, host, sym, initial | FAVICON_MASK, (r, g, b), layer)
+    } else {
+        view_emit_cached_favicon_tile(mut vs, tile, clip, host, sym, initial, bang_fallback_rgb(vs.th, host, is_sel), layer)
+    }
 }
 
 /// Row icon on the base layer (`LAYER_BASE`) or the overlay layer (`LAYER_OV`, footer chrome).
 priv fn view_emit_row_icon(mut vs: LauncherViewState, row: DisplayRow, st: LauncherState, rect: ui.Rect, is_sel: bool, clip: ui.Rect, layer: u32) {
     if row.bang_host.len() > 0 {
-        view_emit_bang_icon(mut vs, row.bang_host, row.sf_symbol, rect, is_sel, clip, layer)
+        view_emit_bang_icon(mut vs, row.bang_host, row.sf_symbol, rect, is_sel, clip, layer, Ink.Title)
         return ()
     }
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }

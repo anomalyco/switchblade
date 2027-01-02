@@ -287,6 +287,8 @@ priv const ICON_CONTACT: u8 = 11
 priv const ICON_GIF_THUMB: u8 = 12
 /// Cache-only favicon for bang search rows (`<host>` or `<host>\t<symbol>`, fallback initial in `weight`).
 priv const ICON_FAVICON_CACHED: u8 = 13
+/// Favicon runs use the low seven weight bits for an ASCII fallback initial.
+priv const FAVICON_MASK: u8 = 128
 priv const ICON_OVERLAY: u8 = 128
 
 /// Push one `ui.ImageInst` with explicit normalized `(u0, v0, u1, v1)` UVs and opacity `alpha`.
@@ -296,11 +298,19 @@ priv fn encode_image_uv(
     u0: f32, v0: f32, u1: f32, v1: f32, flags: u32, alpha: f32,
 ) {
     let k = std.num.clamp(alpha, 0.0, 1.0)
+    encode_tinted_image(mut fb, rect, clip, image, u0, v0, u1, v1, flags, uh_half4(k, k, k, k))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn encode_tinted_image(
+    mut fb: ui.FrameBuffers, rect: ui.Rect, clip: ui.Rect, image: ui.ImageId,
+    u0: f32, v0: f32, u1: f32, v1: f32, flags: u32, tint: simd<f16, 4>,
+) {
     fb.images.push(ui.ImageInst {
         rect: uh_rect4(rect),
         clip: uh_rect4(clip),
         uv: std.simd.f32x4.from_array([u0, v0, u1, v1]),
-        tint: uh_half4(k, k, k, k),
+        tint,
         image: image.raw,
         flags,
     })
@@ -455,7 +465,13 @@ priv fn materialize_host_media(
                     ui.Rect { x: (rect.x + (rect.w - fw) * 0.5).floor(), y: (rect.y + (rect.h - fh) * 0.5).floor(), w: fw, h: fh }
                 } else { rect }
                 let img_a: f32 = if base == ICON_GIF_THUMB { 1.0 } else { alpha_f }
-                encode_image_uv(mut fb, draw_r, clip, img_id, 0.0, 0.0, 1.0, 1.0, ov_flag, img_a)
+                if (base == ICON_FAVICON || base == ICON_FAVICON_CACHED) && (ic.weight & FAVICON_MASK) != 0 {
+                    let a = a8.to_f32() / 255.0
+                    let tint = uh_half4(srgb_u8_to_linear(ic.rgba[0]) * a, srgb_u8_to_linear(ic.rgba[1]) * a, srgb_u8_to_linear(ic.rgba[2]) * a, a)
+                    encode_tinted_image(mut fb, draw_r, clip, img_id, 0.0, 0.0, 1.0, 1.0, ov_flag, tint)
+                } else {
+                    encode_image_uv(mut fb, draw_r, clip, img_id, 0.0, 0.0, 1.0, 1.0, ov_flag, img_a)
+                }
             } else if base == ICON_CONTACT {
                 let (off, len) = uh_push_lit(mut text, "person.crop.circle")
                 let glyph = rect.inset(if rect.w > 20.0 { 4.0 } else { 2.5 })
@@ -480,7 +496,8 @@ priv fn materialize_host_media(
                         icons[w_ix] = ui.icon_run(g_r, clip, (spec_end + 1).to_u32(), (b1 - spec_end - 1).to_u32(), g_pt, ui.ICON_SYMBOL | ov, 2, ic.rgba[0], ic.rgba[1], ic.rgba[2], a8)
                         w_ix = w_ix + 1
                     } else {
-                        let ch: u8 = if std.text.is_ascii_alnum(ic.weight) { ic.weight } else { '?' }
+                        let initial = ic.weight & 127
+                        let ch: u8 = if std.text.is_ascii_alnum(initial) { initial } else { '?' }
                         let off = text.len().to_u32()
                         text.push_byte(ch)
                         let pt: f32 = if rect.w > 20.0 { TYPE_UI } else { 9.5 }
