@@ -460,4 +460,41 @@ test "compound day durations match now + 1d calendar-day semantics across DST tr
     assert ny_sf.title == "00:30  ·  Mon Mar 9 +1d" && ny_sf.subtitle == "New York (UTC-4)  ·  +1d from now"
     let ny_sf_cross = dtc_in("time in nyc + 1d 2h", mar7_0030_est, 0, LocaleFormat { hour24: true })
     assert ny_sf_cross.title == "03:30  ·  Sun Mar 8 +1d" && ny_sf_cross.subtitle == "New York (UTC-4)  ·  +1d 2h from now"
+
+    // Nonexistent spring-forward gap: 2026-03-08 02:30 does not exist in NY; shift forward to 03:30 EDT,
+    // then apply `sub_min` (both forward from 2026-03-07 02:30 EST and backward from 2026-03-09 02:30 EDT).
+    let mar7_0230_est: i64 = days_from_civil(2026, 3, 7) * DT_DAY_S + 7 * 3600 + 1800
+    let mar9_0230_edt: i64 = days_from_civil(2026, 3, 9) * DT_DAY_S + 6 * 3600 + 1800
+    let ny_gap_0m = dtc_in("time in nyc + 1d 0m", mar7_0230_est, 0, LocaleFormat { hour24: true })
+    assert ny_gap_0m.title == "03:30  ·  Sun Mar 8 +1d" && ny_gap_0m.subtitle == "New York (UTC-4)  ·  +1d from now"
+    let ny_gap_1m = dtc_in("time in nyc + 1d 1m", mar7_0230_est, 0, LocaleFormat { hour24: true })
+    assert ny_gap_1m.title == "03:31  ·  Sun Mar 8 +1d" && ny_gap_1m.subtitle == "New York (UTC-4)  ·  +1d 1m from now"
+    let ny_gap_back = dtc_in("time in nyc - 1d 1m", mar9_0230_edt, 0, LocaleFormat { hour24: true })
+    assert ny_gap_back.title == "03:29  ·  Sun Mar 8 -1d" && ny_gap_back.subtitle == "New York (UTC-4)  ·  -1d 1m from now"
+
+    // Fall-back fold: 2026-11-01 01:30 occurs twice (EDT and EST); preserve the starting offset.
+    let oct31_0130_edt: i64 = days_from_civil(2026, 10, 31) * DT_DAY_S + 5 * 3600 + 1800
+    let nov2_0130_est: i64 = days_from_civil(2026, 11, 2) * DT_DAY_S + 6 * 3600 + 1800
+    let ny_fold_fwd = dtc_in("time in nyc + 1d 1m", oct31_0130_edt, 0, LocaleFormat { hour24: true })
+    assert ny_fold_fwd.title == "01:31  ·  Sun Nov 1 +1d" && ny_fold_fwd.subtitle == "New York (UTC-4)  ·  +1d 1m from now"
+    let ny_fold_back = dtc_in("time in nyc - 1d 1m", nov2_0130_est, 0, LocaleFormat { hour24: true })
+    assert ny_fold_back.title == "01:29  ·  Sun Nov 1 -1d" && ny_fold_back.subtitle == "New York (UTC-5)  ·  -1d 1m from now"
+
+    provide { DttNewYorkClock } {
+        let g_1d = eval_datetime_with_target("now + 1d", mar7_0230_est, est, dt_query_target_offset_s("now + 1d", mar7_0230_est, est)) ?? { assert false; return () }
+        let g_1d0m = eval_datetime_with_target("now + 1d 0m", mar7_0230_est, est, dt_query_target_offset_s("now + 1d 0m", mar7_0230_est, est)) ?? { assert false; return () }
+        let g_1d1m = eval_datetime_with_target("now + 1d 1m", mar7_0230_est, est, dt_query_target_offset_s("now + 1d 1m", mar7_0230_est, est)) ?? { assert false; return () }
+        let g_back_0m = eval_datetime_with_target("now - 1d 0m", mar9_0230_edt, edt, dt_query_target_offset_s("now - 1d 0m", mar9_0230_edt, edt)) ?? { assert false; return () }
+        let g_back_1m = eval_datetime_with_target("now - 1d 1m", mar9_0230_edt, edt, dt_query_target_offset_s("now - 1d 1m", mar9_0230_edt, edt)) ?? { assert false; return () }
+        assert g_1d.copy_text == "2026-03-08 03:30"
+        assert g_1d0m.copy_text == "2026-03-08 03:30"
+        assert g_1d1m.copy_text == "2026-03-08 03:31"
+        assert g_back_0m.copy_text == "2026-03-08 03:30"
+        assert g_back_1m.copy_text == "2026-03-08 03:29"
+
+        let f_fwd = eval_datetime_with_target("now + 1d 1h", oct31_0130_edt, edt, dt_query_target_offset_s("now + 1d 1h", oct31_0130_edt, edt)) ?? { assert false; return () }
+        let f_back = eval_datetime_with_target("now - 1d 1m", nov2_0130_est, est, dt_query_target_offset_s("now - 1d 1m", nov2_0130_est, est)) ?? { assert false; return () }
+        assert f_fwd.copy_text == "2026-11-01 01:30"
+        assert f_back.copy_text == "2026-11-01 01:29"
+    }
 }

@@ -417,7 +417,7 @@ priv fn dt_eval_shift(q: str, now_s: i64, local_offset_s: i64, target_offset_s: 
     let result: i64 = match shift.unit {
         DtUnit.Minute => now_s + n * 60 + target_offset_s,
         DtUnit.Hour => now_s + n * 3600 + target_offset_s,
-        DtUnit.Day => base + n * DT_DAY_S,
+        DtUnit.Day => if shift.from_today { base + n * DT_DAY_S } else { now_s + n * DT_DAY_S + target_offset_s },
         DtUnit.BusinessDay => dt_add_business_days(base_day, n) * DT_DAY_S + tod,
         DtUnit.Week => base + n * 7 * DT_DAY_S,
         DtUnit.Month => dt_add_months(base_day, n) * DT_DAY_S + tod,
