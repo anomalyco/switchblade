@@ -276,10 +276,12 @@ test "lowercase non-unit ISO currency codes convert while unit collisions stay g
     assert fx_title("2 cup to ml", rates, "USD") == "473.1765 mL"
     assert fx_title("8 bit", rates, "USD") == "1 B"
     assert fx_title("100 bar", rates, "USD") == "none"
-    assert fx_title("100 BAR", rates, "USD") == "$200.00"
-    assert fx_title("100 bar to usd", rates, "USD") == "$200.00"
+    assert fx_title("100 BAR", rates, "USD") == "none"
+    assert fx_title("100 bar to kpa", rates, "USD") == "10000 kPa"
+    assert fx_title("10 usd to bar", rates, "USD") == "5.00 BAR"
     assert fx_title("100 ton", rates, "USD") == "none"
     assert fx_title("100 TON", rates, "USD") == "$300.00"
+    assert fx_title("100 ton to usd", rates, "USD") == "$300.00"
 }
 
 test "scientific notation round-trips in converter and preserves units, currencies, and overflow checks (#2308)" {
