@@ -732,6 +732,7 @@ static void test_cosmic_paste_tool_selection(const char *root) {
 #include "clip_paste_xterm_test_cases.h"
 #include "clip_paste_cosmic_test_cases.h"
 #include "clip_paste_ai_pin_test_cases.h"
+#include "clip_paste_doctor_test_cases.h"
 
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
@@ -776,6 +777,7 @@ int main(void) {
     test_cosmic_paste_tool_selection(root);
     test_cosmic_focus_wait_and_chords(root);
     test_ai_pin_target_and_paste_back(root);
+    test_gnome_kde_paste_and_doctor_status(root);
 
     char cmd[128];
     snprintf(cmd, sizeof(cmd), "/bin/rm -rf '%s'", root);

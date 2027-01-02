@@ -42,7 +42,7 @@ priv fn app_paste_back_rich_text(mut st: LauncherState, host: HostHandle, rich: 
         if hide { app_hide(mut st, host) }
         true
     } else if host_write_clipboard_rich(host, rich.text, rich.rtf, rich.html) || host_write_clipboard_as(host, rich.text, ClipboardWriteKind.Standard) {
-        app_set_toast(mut st, "Copied $label", now_ns)
+        app_set_toast(mut st, app_paste_fallback_toast(st.platform, label), now_ns)
         true
     } else {
         app_set_toast(mut st, "Couldn’t copy to clipboard", now_ns)
