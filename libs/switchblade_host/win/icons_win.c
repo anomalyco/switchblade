@@ -2193,8 +2193,7 @@ uint64_t switchblade_mac_resolve_thumb(
     if (cache_only && kind != SWITCHBLADE_THUMB_FAVICON) return 0u;
     if (kind != SWITCHBLADE_THUMB_MINI && kind != SWITCHBLADE_THUMB_FAVICON &&
         kind != SWITCHBLADE_THUMB_CARD && kind != SWITCHBLADE_THUMB_PREVIEW) return 0u;
-    bool fav_no_net = (kind == SWITCHBLADE_THUMB_FAVICON) && sbw_fav_no_network(host);
-    if (fav_no_net && (!cache_only || !sbw_fav_has_explicit_home())) return 0u;
+    if (kind == SWITCHBLADE_THUMB_FAVICON && sbw_fav_no_network(host)) return 0u;
     SbwThumbCache *tc = sbw_thumbs();
     sbw_thumbs_make_host(tc, host);
     sbw_thumbs_drain(tc);
@@ -2240,8 +2239,7 @@ uint64_t switchblade_mac_resolve_thumb(
         }
         ReleaseSRWLockExclusive(&tc->lock);
         if (!in_ready) {
-            sbw_fav_request(&g_fav, host, key, pw, ph, spec, (uint32_t)spec_len,
-                            cache_only, fav_no_net);
+            sbw_fav_request(&g_fav, host, key, pw, ph, spec, (uint32_t)spec_len, cache_only);
         }
         return 0u;
     }
@@ -2537,6 +2535,75 @@ bool sbw_test_thumb_is_failed(uint64_t kind, uint32_t pw, uint32_t ph, uint32_t 
     bool failed = sbw_icon_failed_contains(&tc->failed, key);
     ReleaseSRWLockExclusive(&tc->lock);
     return failed;
+}
+void sbw_test_fav_reset_counts(void) {
+    InterlockedExchange(&g_sbw_fav_test_enqueued, 0);
+    InterlockedExchange(&g_sbw_fav_test_disk_reads, 0);
+    InterlockedExchange(&g_sbw_fav_test_net_attempts, 0);
+}
+void sbw_test_fav_get_counts(uint32_t *enqueued, uint32_t *disk_reads, uint32_t *net_attempts) {
+    if (enqueued) *enqueued = (uint32_t)InterlockedCompareExchange(&g_sbw_fav_test_enqueued, 0, 0);
+    if (disk_reads) *disk_reads = (uint32_t)InterlockedCompareExchange(&g_sbw_fav_test_disk_reads, 0, 0);
+    if (net_attempts) *net_attempts = (uint32_t)InterlockedCompareExchange(&g_sbw_fav_test_net_attempts, 0, 0);
+}
+void sbw_test_fav_set_block_net(bool block) {
+    InterlockedExchange(&g_sbw_fav_test_block_net, block ? 1 : 0);
+}
+void sbw_test_fav_set_hold(bool hold) {
+    InterlockedExchange(&g_sbw_fav_test_hold, hold ? 1 : 0);
+}
+bool sbw_test_fav_wait_held(uint32_t min_held, uint32_t timeout_ms) {
+    uint64_t deadline = GetTickCount64() + (uint64_t)timeout_ms;
+    for (;;) {
+        LONG held = InterlockedCompareExchange(&g_sbw_fav_test_held, 0, 0);
+        if (held >= 0 && (uint32_t)held >= min_held) return true;
+        if (GetTickCount64() >= deadline) return false;
+        Sleep(1u);
+    }
+}
+bool sbw_test_fav_wait_idle(uint32_t timeout_ms) {
+    (void)sbw_thumbs();
+    uint64_t deadline = GetTickCount64() + (uint64_t)timeout_ms;
+    for (;;) {
+        AcquireSRWLockExclusive(&g_fav.lock);
+        bool idle = (g_fav.count == 0u &&
+                     g_fav.tracker.inflight_count == 0u &&
+                     InterlockedCompareExchange(&g_sbw_fav_test_active, 0, 0) == 0);
+        ReleaseSRWLockExclusive(&g_fav.lock);
+        if (idle) return true;
+        if (GetTickCount64() >= deadline) return false;
+        Sleep(2u);
+    }
+}
+uint32_t sbw_test_fav_started_workers(void) {
+    (void)sbw_thumbs();
+    AcquireSRWLockExclusive(&g_fav.lock);
+    uint32_t n = g_fav.started;
+    ReleaseSRWLockExclusive(&g_fav.lock);
+    return n;
+}
+uint32_t sbw_test_thumb_ready_count(void) {
+    SbwThumbCache *tc = sbw_thumbs();
+    AcquireSRWLockExclusive(&tc->lock);
+    uint32_t n = tc->ready_count;
+    ReleaseSRWLockExclusive(&tc->lock);
+    return n;
+}
+uint32_t sbw_test_thumb_inflight_count(void) {
+    SbwThumbCache *tc = sbw_thumbs();
+    AcquireSRWLockExclusive(&tc->lock);
+    uint32_t n = tc->inflight_count;
+    ReleaseSRWLockExclusive(&tc->lock);
+    return n;
+}
+void sbw_test_fav_commit_dummy(uint64_t host, const uint8_t *spec, uint64_t spec_len) {
+    SbwThumbCache *tc = sbw_thumbs();
+    uint64_t key = sb_tcache_tag_key(
+        sbw_thumb_key(SWITCHBLADE_THUMB_FAVICON, 64u, 64u, 0u, spec, spec_len),
+        SWITCHBLADE_THUMB_FAVICON, 1.0f);
+    uint8_t *rgba = (uint8_t *)calloc(64u * 64u, 4u);
+    if (!rgba) return;
+    sbw_fav_commit(tc, host, key, 64u, 64u, rgba);
 }
 #endif
 
