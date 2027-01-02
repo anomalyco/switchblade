@@ -2,7 +2,7 @@ namespace switchblade
 
 test "submitting a ctl bang form over Scratchpad preserves the edited note on disk" {
     provide { std.sys.Host, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, Shell.BangBrowserExpect } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
             let host = HostHandle { raw: 0 }
             let td = std.r#test.TempDir.with_prefix("sb-bang-note")?
             defer { let _ = std.r#test.TempDir.close(move td) ?? () }
