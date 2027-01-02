@@ -197,7 +197,7 @@ priv fn view_emit_jewel_tile(
     view_emit_jewel_tile_with(mut vs, rect, clip, symbol, JewelTile { preset: vs.th.accent, ink: accent, selected: is_sel, layer })
 }
 
-/// Neutral Tahoe superellipse glass container shared by live and cache-only favicon tiles.
+/// Glass container for link previews.
 priv fn view_emit_favicon_frame(mut vs: LauncherViewState, tile: ui.Rect, clip: ui.Rect, is_sel: bool, layer: u32) {
     let fill = view_glass_themed(vs.th, if is_sel { GlassTone.ControlLit } else { GlassTone.CardActive })
     let rim = view_glass_themed(vs.th, if is_sel { GlassTone.PopoverRim } else { GlassTone.ChipRim })
@@ -219,6 +219,12 @@ priv fn view_emit_favicon_tile(
     layer: u32,
 ) {
     view_emit_favicon_frame(mut vs, tile, clip, is_sel, layer)
+    view_emit_quicklink_favicon(mut vs, tile, clip, host, is_sel, layer)
+}
+
+/// Site icons already have their own silhouette. A circular rim behind a rounded
+/// square shows through as four disconnected arcs, especially on GitHub.
+priv fn view_emit_quicklink_favicon(mut vs: LauncherViewState, tile: ui.Rect, clip: ui.Rect, host: str, is_sel: bool, layer: u32) {
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
     let tint = IconTint.Role { ink: Ink.Quiet, state: if is_sel { State.Selected } else { State.Rest } }
     view_emit_icon(mut vs, tile, clip, host, ICON_FAVICON | ov, 0, tile.w * 0.24, tint)
@@ -234,10 +240,8 @@ priv fn view_emit_cached_favicon_tile(
     fallback_symbol: str,
     initial: u8,
     rgb: (u8, u8, u8),
-    is_sel: bool,
     layer: u32,
 ) {
-    view_emit_favicon_frame(mut vs, tile, clip, is_sel, layer)
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
     let off = vs.text.len().to_u32()
     vs.text.push_str(host)
