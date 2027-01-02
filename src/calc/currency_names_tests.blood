@@ -179,7 +179,7 @@ test "unit and crypto controls stay preserved alongside currency names (#2425)" 
     assert fx_title("100 bar to kpa", t, "USD") == "10000 kPa"
     assert fx_title("100 ton", t, "USD") == "none"
     assert fx_title("100 ton to usd", t, "USD") == "$300.00"
-    assert fx_title("1 usd to i", t, "USD").contains("INR")
+    assert fx_title("1 usd to i", t, "USD").starts_with("₹")
 
     // Priced Solana (`SOL`) still wins over Peruvian Sol for bare `sol`.
     let demo = RateTable.demo()
