@@ -134,6 +134,7 @@ priv fn root_row_same(a: DisplayRow, b: DisplayRow) -> bool {
                 && a.answer_from == b.answer_from
                 && a.copy_text == b.copy_text
                 && a.color_contrast == b.color_contrast
+                && a.color_format == b.color_format
                 && a.url == b.url
                 && a.is_quote_status() == b.is_quote_status()
         }

@@ -3,6 +3,17 @@
 /// answer shows and WCAG contrast are `color_format.blood`.
 namespace switchblade
 
+/// Requested primary output notation for a single-colour answer.
+@derive(Copy, Eq)
+pub enum ColorFormat {
+    Hex,
+    Rgb,
+    Rgba,
+    Hsl,
+    Hsla,
+    Oklch,
+}
+
 /// A parsed colour in every notation, or a contrast check between two colours when
 /// `is_contrast` is set (then r/g/b is the foreground and r2/g2/b2 the background).
 pub struct ColorAnswer {
@@ -17,6 +28,7 @@ pub struct ColorAnswer {
     pub title: str,
     pub subtitle: str,
     pub copy_text: str,
+    pub format: ColorFormat,
     pub is_contrast: bool,
     pub r2: u8,
     pub g2: u8,
@@ -409,22 +421,78 @@ priv fn parse_color_rgba_u32(query: str) -> Option<u32> {
     Option<u32>.Some((c.r.to_u32() << 24) | (c.g.to_u32() << 16) | (c.b.to_u32() << 8) | c.a.to_u32())
 }
 
-/// A colour, a two-colour contrast check, or a single colour operation, or None for anything else
-/// (words, paths, bare numbers, "#12", out-of-range channels).
+@budget(max_heap_allocs: 0)
+priv fn color_parse_format(word: str) -> Option<ColorFormat> {
+    match word {
+        "hex" => .Some(ColorFormat.Hex),
+        "rgb" => .Some(ColorFormat.Rgb),
+        "rgba" => .Some(ColorFormat.Rgba),
+        "hsl" => .Some(ColorFormat.Hsl),
+        "hsla" => .Some(ColorFormat.Hsla),
+        "oklch" => .Some(ColorFormat.Oklch),
+        _ => .None,
+    }
+}
+
+/// Split a trailing `to|as|in <format>` suffix outside balanced parentheses from trimmed,
+/// lowercased text. Every slice boundary is 0, `text.len()`, or ASCII whitespace.
+priv fn color_split_target_format(text: str) -> Option<(str, ColorFormat)> {
+    let n = text.len()
+    let i = n
+    while i > 0 && !std.text.is_ascii_space(text.byte(i - 1)) {
+        let b = text.byte(i - 1)
+        if b == '(' || b == ')' { return .None }
+        i = i - 1
+    }
+    if i == 0 || i == n { return .None }
+    let format = color_parse_format(text[i..n]) ?? return .None
+    while i > 0 && std.text.is_ascii_space(text.byte(i - 1)) { i = i - 1 }
+    let prep_end = i
+    while i > 0 && !std.text.is_ascii_space(text.byte(i - 1)) { i = i - 1 }
+    if i == 0 || i == prep_end { return .None }
+    let prep = text[i..prep_end]
+    if prep != "to" && prep != "as" && prep != "in" { return .None }
+    while i > 0 && std.text.is_ascii_space(text.byte(i - 1)) { i = i - 1 }
+    if i == 0 { return .None }
+    let lhs = text[0..i]
+    let depth: u64 = 0
+    for k: u64 in 0..lhs.len() {
+        let b = lhs.byte(k)
+        if b == '(' {
+            depth = depth + 1
+        } else if b == ')' {
+            if depth == 0 { return .None }
+            depth = depth - 1
+        }
+    }
+    if depth != 0 { return .None }
+    .Some((lhs.clone(), format))
+}
+
+/// A colour, a two-colour contrast check, a single colour operation, or a colour/operation with a
+/// trailing `to|as|in <format>` target, or None for anything else.
 priv fn eval_color(query: str) -> Option<ColorAnswer> {
     if !color_may_start(query) { return .None }
     let text = std.text.lower(std.text.trim(query))
     if text.len() < 3 || text.len() > 160 { return .None }
     if color_parse(text) is .Some(c) {
-        return Option<ColorAnswer>.Some(color_from_rgba(c.r, c.g, c.b, c.a))
+        return .Some(color_from_rgba(c.r, c.g, c.b, c.a))
     }
     if color_parse_pair(text) is .Some(pair) {
-        return Option<ColorAnswer>.Some(color_contrast(pair.first, pair.second))
+        return .Some(color_contrast(pair.first, pair.second))
     }
     if color_eval_op(text) is .Some(c) {
-        return Option<ColorAnswer>.Some(color_from_rgba(c.r, c.g, c.b, c.a))
+        return .Some(color_from_rgba(c.r, c.g, c.b, c.a))
     }
-    Option<ColorAnswer>.None
+    if color_split_target_format(text) is .Some((lhs, format)) {
+        if color_parse(lhs) is .Some(c) {
+            return .Some(color_from_rgba_as(c.r, c.g, c.b, c.a, format))
+        }
+        if color_eval_op(lhs) is .Some(c) {
+            return .Some(color_from_rgba_as(c.r, c.g, c.b, c.a, format))
+        }
+    }
+    .None
 }
 
 /// How far one ramp step moves OKLab lightness, and how much chroma each step away from the

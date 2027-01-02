@@ -293,19 +293,24 @@ priv fn color_hex_text(r: u8, g: u8, b: u8, a: u8) -> str {
     bytes_into_str(buf)
 }
 
-priv fn color_rgb_text(r: u8, g: u8, b: u8, a: u8) -> str {
-    let out: str = if a < 255 { "rgba(" } else { "rgb(" }
+priv fn color_rgb_text_fmt(r: u8, g: u8, b: u8, a: u8, force_alpha: bool) -> str {
+    let with_alpha = force_alpha || a < 255
+    let out: str = if with_alpha { "rgba(" } else { "rgb(" }
     std.text.push_u64(mut out, r.to_u64())
     out.push(", ")
     std.text.push_u64(mut out, g.to_u64())
     out.push(", ")
     std.text.push_u64(mut out, b.to_u64())
-    if a < 255 {
+    if with_alpha {
         out.push(", ")
-        out.push(color_alpha_text(a))
+        out.push(if a == 255 { "1" } else { color_alpha_text(a) })
     }
     out.push(")")
     out
+}
+
+priv fn color_rgb_text(r: u8, g: u8, b: u8, a: u8) -> str {
+    color_rgb_text_fmt(r, g, b, a, false)
 }
 
 /// sRGB bytes to HSL: hue in [0, 360), saturation and lightness in 0..=100.
@@ -333,24 +338,30 @@ priv fn color_to_hsl(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
     (color_wrap_hue(h), s * 100.0, l * 100.0)
 }
 
-/// hsl(H, S%, L%) with whole-number components, or hsla(...) when translucent.
-priv fn color_hsl_text(r: u8, g: u8, b: u8, a: u8) -> str {
+/// hsl(H, S%, L%) with whole-number components, or hsla(...) when translucent or `force_alpha`.
+priv fn color_hsl_text_fmt(r: u8, g: u8, b: u8, a: u8, force_alpha: bool) -> str {
     let (h, s, l) = color_to_hsl(r, g, b)
     let hr: i64 = (h + 0.5).to_i64()
     if hr >= 360 { hr = 0 }
-    let out: str = if a < 255 { "hsla(" } else { "hsl(" }
+    let with_alpha = force_alpha || a < 255
+    let out: str = if with_alpha { "hsla(" } else { "hsl(" }
     std.text.push_i64(mut out, hr)
     out.push(", ")
     std.text.push_i64(mut out, (s + 0.5).to_i64())
     out.push("%, ")
     std.text.push_i64(mut out, (l + 0.5).to_i64())
     out.push("%")
-    if a < 255 {
+    if with_alpha {
         out.push(", ")
-        out.push(color_alpha_text(a))
+        out.push(if a == 255 { "1" } else { color_alpha_text(a) })
     }
     out.push(")")
     out
+}
+
+/// hsl(H, S%, L%) with whole-number components, or hsla(...) when translucent.
+priv fn color_hsl_text(r: u8, g: u8, b: u8, a: u8) -> str {
+    color_hsl_text_fmt(r, g, b, a, false)
 }
 
 /// oklch(L% C H): L to 2 decimals, chroma to 4, hue to 2 (0 when achromatic).
@@ -375,15 +386,22 @@ priv fn color_oklch_text(r: u8, g: u8, b: u8, a: u8) -> str {
     out
 }
 
-/// Every notation for one colour; title and copy text are the hex form.
-priv fn color_from_rgba(r: u8, g: u8, b: u8, a: u8) -> ColorAnswer {
+/// Every notation for one colour; title and copy text use `format`, and subtitle shows the other three.
+priv fn color_from_rgba_as(r: u8, g: u8, b: u8, a: u8, format: ColorFormat) -> ColorAnswer {
     let hex: str = color_hex_text(r, g, b, a)
     let rgb_str: str = color_rgb_text(r, g, b, a)
     let hsl_str: str = color_hsl_text(r, g, b, a)
     let oklch_str: str = color_oklch_text(r, g, b, a)
-    let subtitle: str = "${rgb_str}  ·  ${hsl_str}  ·  ${oklch_str}"
-    let title: str = hex.clone()
-    let copy_text: str = hex.clone()
+    let (primary, subtitle): (str, str) = match format {
+        ColorFormat.Hex => (hex.clone(), "${rgb_str}  ·  ${hsl_str}  ·  ${oklch_str}"),
+        ColorFormat.Rgb => (rgb_str.clone(), "${hex}  ·  ${hsl_str}  ·  ${oklch_str}"),
+        ColorFormat.Rgba => (color_rgb_text_fmt(r, g, b, a, true), "${hex}  ·  ${hsl_str}  ·  ${oklch_str}"),
+        ColorFormat.Hsl => (hsl_str.clone(), "${hex}  ·  ${rgb_str}  ·  ${oklch_str}"),
+        ColorFormat.Hsla => (color_hsl_text_fmt(r, g, b, a, true), "${hex}  ·  ${rgb_str}  ·  ${oklch_str}"),
+        ColorFormat.Oklch => (oklch_str.clone(), "${hex}  ·  ${rgb_str}  ·  ${hsl_str}"),
+    }
+    let title: str = primary.clone()
+    let copy_text: str = primary
     ColorAnswer {
         r,
         g,
@@ -396,11 +414,17 @@ priv fn color_from_rgba(r: u8, g: u8, b: u8, a: u8) -> ColorAnswer {
         title,
         subtitle,
         copy_text,
+        format,
         is_contrast: false,
         r2: r,
         g2: g,
         b2: b,
     }
+}
+
+/// Every notation for one colour; title and copy text are the hex form.
+priv fn color_from_rgba(r: u8, g: u8, b: u8, a: u8) -> ColorAnswer {
+    color_from_rgba_as(r, g, b, a, ColorFormat.Hex)
 }
 
 /// WCAG 2.1 relative luminance of an sRGB colour.
@@ -464,6 +488,7 @@ priv fn color_contrast(fg: ColorRgba, bg: ColorRgba) -> ColorAnswer {
         title,
         subtitle,
         copy_text,
+        format: ColorFormat.Hex,
         is_contrast: true,
         r2: bg_solid.r,
         g2: bg_solid.g,

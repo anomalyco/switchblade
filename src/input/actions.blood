@@ -23,6 +23,7 @@ pub enum RowActionKind {
     OpenInTerminal,
     CopyResult,
     RefreshQuote,
+    CopyHex,
     CopyRgb,
     CopyHsl,
     CopyOklch,

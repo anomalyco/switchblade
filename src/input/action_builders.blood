@@ -327,17 +327,24 @@ priv fn build_copy_actions() -> Vec<RowAction> {
     [act_make(RowActionKind.CopyResult, "Copy Result", "doc.on.doc", "↵")]
 }
 
-priv fn build_color_actions(is_contrast: bool) -> Vec<RowAction> {
+priv fn build_color_actions(is_contrast: bool, format: ColorFormat) -> Vec<RowAction> {
     if is_contrast {
-        [act_make(RowActionKind.CopyResult, "Copy Contrast Ratio", "doc.on.doc", "↵")]
-    } else {
-        [
-            act_make(RowActionKind.CopyResult, "Copy HEX", "number", "↵"),
-            act_make(RowActionKind.CopyRgb, "Copy RGB", "paintpalette", ""),
-            act_make(RowActionKind.CopyHsl, "Copy HSL", "circle.lefthalf.filled", ""),
-            act_make(RowActionKind.CopyOklch, "Copy OKLCH", "paintpalette", ""),
-        ]
+        return [act_make(RowActionKind.CopyResult, "Copy Contrast Ratio", "doc.on.doc", "↵")]
     }
+    let (label, sym) = match format {
+        ColorFormat.Hex => ("Copy HEX", "number"),
+        ColorFormat.Rgb => ("Copy RGB", "paintpalette"),
+        ColorFormat.Rgba => ("Copy RGBA", "paintpalette"),
+        ColorFormat.Hsl => ("Copy HSL", "circle.lefthalf.filled"),
+        ColorFormat.Hsla => ("Copy HSLA", "circle.lefthalf.filled"),
+        ColorFormat.Oklch => ("Copy OKLCH", "paintpalette"),
+    }
+    let out: Vec<RowAction> = [act_make(RowActionKind.CopyResult, label, sym, "↵")]
+    if !(format is ColorFormat.Hex) { out.push(act_make(RowActionKind.CopyHex, "Copy HEX", "number", "")) }
+    if !(format is ColorFormat.Rgb | ColorFormat.Rgba) { out.push(act_make(RowActionKind.CopyRgb, "Copy RGB", "paintpalette", "")) }
+    if !(format is ColorFormat.Hsl | ColorFormat.Hsla) { out.push(act_make(RowActionKind.CopyHsl, "Copy HSL", "circle.lefthalf.filled", "")) }
+    if !(format is ColorFormat.Oklch) { out.push(act_make(RowActionKind.CopyOklch, "Copy OKLCH", "paintpalette", "")) }
+    out
 }
 
 priv fn build_quicklink_actions(takes_arg: bool) -> Vec<RowAction> {

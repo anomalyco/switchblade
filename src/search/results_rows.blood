@@ -105,6 +105,7 @@ priv fn row_from_color(move col: ColorAnswer) -> DisplayRow {
         color_b: col.b,
         color_a: col.a,
         color_contrast: col.is_contrast,
+        color_format: col.format,
         color_r2: col.r2,
         color_g2: col.g2,
         color_b2: col.b2,

@@ -115,3 +115,26 @@ test "WCAG contrast preview card shows live sample and unboxed Pass/Fail rows fo
         assert bare.buffers.quads.len() == 3
     }
 }
+
+test "converted color preview card shows requested format and keeps HEX in the table" {
+    provide { TextMeasure.Proportional } {
+        let (st_rgb, vs_rgb, snap_rgb) = vcp_render_query("#09f to rgb", false)
+        assert st_rgb.rows[0].copy_text == "rgb(0, 153, 255)"
+        assert ui_warnings_json(snap_rgb.audit_warnings) == "[]"
+        assert vt_find_run(vs_rgb, "rgb(0, 153, 255)") is .Some
+        assert vt_find_run(vs_rgb, "HEX") is .Some && vt_find_run(vs_rgb, "#0099FF") is .Some
+        assert vt_find_run(vs_rgb, "RGB") is .None
+        assert vt_find_run(vs_rgb, "HSL") is .Some && vt_find_run(vs_rgb, "OKLCH") is .Some
+
+        let (_, vs_hsl, snap_hsl) = vcp_render_query("#09f as hsl", false)
+        assert ui_warnings_json(snap_hsl.audit_warnings) == "[]"
+        assert vt_find_run(vs_hsl, "hsl(204, 100%, 50%)") is .Some
+        assert vt_find_run(vs_hsl, "HEX") is .Some && vt_find_run(vs_hsl, "RGB") is .Some && vt_find_run(vs_hsl, "OKLCH") is .Some
+        assert vt_find_run(vs_hsl, "HSL") is .None
+
+        let (_, vs_ok, snap_ok) = vcp_render_query("#0099ff80 in oklch", true)
+        assert ui_warnings_json(snap_ok.audit_warnings) == "[]"
+        assert vt_find_run(vs_ok, "HEX") is .Some && vt_find_run(vs_ok, "#0099FF80") is .Some
+        assert vt_find_run(vs_ok, "OKLCH") is .None
+    }
+}
