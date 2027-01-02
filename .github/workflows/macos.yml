@@ -54,7 +54,7 @@ jobs:
     name: macOS arm64 (host tests, security tests, unsigned build)
     if: ${{ needs.dedup.outputs.run == 'true' && (github.event.action != 'closed') }}
     runs-on: ${{ github.repository == 'anomalyco/switchblade' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-6vcpu-macos-26' || 'macos-26' }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,5 +86,17 @@ jobs:
 
       - name: Build unsigned Switchblade.app
         env:
-          SWITCHBLADE_RUN_TESTS: "0"
+          SWITCHBLADE_RUN_TESTS: "1"
         run: bash scripts/build.sh --release --unsigned
+
+      - name: Smoke test motion trace, headless renders, and bench-json
+        run: |
+          set -euo pipefail
+          bin=".build/Switchblade.app/Contents/MacOS/switchblade"
+          "$bin" --version
+          "$bin" --demo --motion-trace
+          "$bin" --demo --headless-render "$RUNNER_TEMP/root.png"
+          test -s "$RUNNER_TEMP/root.png"
+          "$bin" --demo --headless-mode camera --headless-render "$RUNNER_TEMP/cam.png"
+          test -s "$RUNNER_TEMP/cam.png"
+          "$bin" --bench-json
