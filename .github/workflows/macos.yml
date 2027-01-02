@@ -86,5 +86,5 @@ jobs:
 
       - name: Build unsigned Switchblade.app
         env:
-          SWITCHBLADE_RUN_TESTS: "0"
+          SWITCHBLADE_RUN_TESTS: "1"
         run: bash scripts/build.sh --release --unsigned
