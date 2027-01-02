@@ -308,11 +308,7 @@ priv fn conv_parse_post_tail(raw: str, lower: str, rates: RateTable, default_cur
     }
     if parts.implicit || (parts.to.kind is ConvKind.Temp) { return .None }
     // Require a complete target unit so partial prefixes like `60 mph to km/2` do not misparse.
-    let dst_name = if parts.from.kind is ConvKind.Data {
-        conv_case_bit_unit(conv_raw_token_text(head_raw, head_lower, dst_at)) ?? dst.text
-    } else {
-        dst.text
-    }
+    let dst_name = conv_case_target_name(parts.from.kind, conv_raw_token_text(head_raw, head_lower, dst_at), dst.text)
     if conv_resolve_target(parts.from, dst_name, rates, false) is .None { return .None }
     let tail = if raw.len() == lower.len() { raw[tail_at..raw.len()].clone() } else { lower[tail_at..lower.len()].clone() }
     .Some((parts, tail))
@@ -387,11 +383,7 @@ priv fn conv_expr_parse_trailing_unit(raw_lhs: str, lhs: str, rates: RateTable, 
 
 priv fn conv_expr_resolve(raw: str, lower: str, value: f64, from_unit: ConvUnit, src_name: str, need_explicit: bool, dst_at: u64, dst_text: str, rates: RateTable) -> Option<ConvQuery> {
     if !is_finite_f64(value) { return .None }
-    let dst_name = if from_unit.kind is ConvKind.Data {
-        conv_case_bit_unit(conv_raw_token_text(raw, lower, dst_at)) ?? dst_text
-    } else {
-        dst_text
-    }
+    let dst_name = conv_case_target_name(from_unit.kind, conv_raw_token_text(raw, lower, dst_at), dst_text.clone())
     if conv_resolve_target(from_unit, dst_name, rates, !need_explicit) is .Some(to_unit) {
         return conv_query(value, from_unit, to_unit, false)
     }

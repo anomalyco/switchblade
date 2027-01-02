@@ -433,3 +433,11 @@ test "compatible unit sums and differences default to the first unit without a t
     assert eval_calc("5 km + 500 m") is .None
     assert eval_calc("2h 15m - 50m") is .None
 }
+
+test "expression targets preserve data-rate and energy unit case" {
+    assert eval_convert("(10 + 10) MB/s to Mb/s") is .Some(a) && a.title == "160 Mbit/s"
+    assert eval_convert("10 MB/s + 10 MB/s to Mb/s") is .Some(b) && b.title == "160 Mbit/s"
+    assert eval_convert("10 MB/s to Mb/s * 2") is .Some(c) && c.title == "160 Mbit/s"
+    assert eval_convert("(1 + 1) kJ to mJ") is .None
+    assert eval_convert("(1000 + 1000) kJ to MJ") is .Some(d) && d.title == "2 MJ"
+}
