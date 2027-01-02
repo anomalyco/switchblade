@@ -103,7 +103,7 @@ priv fn conv_match(name: str) -> Option<ConvUnit> {
         "mps" | "m/s" => Option<ConvUnit>.Some(conv_scale(ConvKind.Speed, 1.0, "m/s"))
         "kph" | "kmh" | "km/h" => Option<ConvUnit>.Some(conv_scale(ConvKind.Speed, 1.0 / 3.6, "km/h"))
         "mph" => Option<ConvUnit>.Some(conv_scale(ConvKind.Speed, 0.44704, "mph"))
-        "kt" | "knot" => Option<ConvUnit>.Some(conv_scale(ConvKind.Speed, 0.5144444444, "kt"))
+        "kt" | "knot" => Option<ConvUnit>.Some(conv_scale(ConvKind.Speed, 1_852.0 / 3_600.0, "kt"))
         "ml" | "milliliter" | "millilitre" => Option<ConvUnit>.Some(conv_scale(ConvKind.Volume, 0.001, "mL"))
         "l" | "liter" | "litre" => Option<ConvUnit>.Some(conv_scale(ConvKind.Volume, 1.0, "L"))
         "tsp" | "teaspoon" => Option<ConvUnit>.Some(conv_scale(ConvKind.Volume, 0.00492892159375, "tsp"))
@@ -438,7 +438,7 @@ priv fn conv_parse_query(raw: str, lower: str, rates: RateTable, default_currenc
         let src_name = conv_case_bit_unit(raw_src) ?? src.text
         if conv_lookup_with(src_name, rates) is .Some(from_unit) {
             let need_explicit = conv_fx_source_needs_explicit_target(from_unit, raw_src)
-                || ((src_name == "st" || src_name == "k") && src_at == num.end)
+                || (src_at == num.end && (src_name == "st" || (src_name == "k" && lower.byte(src_at) == 'k')))
             let after = skip_spaces(lower, src.end)
             if conv_tail_query(raw, lower, num, from_unit, after, rates, default_currency, need_explicit) is .Some(q) {
                 return .Some(q)

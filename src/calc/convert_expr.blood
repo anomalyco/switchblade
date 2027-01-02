@@ -292,7 +292,7 @@ priv fn conv_expr_parse_qty_tail(raw_lhs: str, lhs: str, rates: RateTable, style
     if first.unit.kind is ConvKind.Temp { return .None }
     let rest_at = skip_spaces(lhs, first.end)
     if rest_at >= lhs.len() { return .None }
-    let acc = conv_expr_apply_tail(first.value, lhs[rest_at..lhs.len()], style, false) ?? return .None
+    let acc = conv_expr_apply_tail(first.value, lhs[first.end..lhs.len()], style, false) ?? return .None
     .Some((acc, first.unit, first.src_name, first.need_explicit))
 }
 
@@ -443,11 +443,51 @@ priv fn conv_expr_format_duration(base_s: f64, has_day: bool) -> Option<str> {
     if base_s < 0.0 && abs_s > 0 { .Some("-$body") } else { .Some(body) }
 }
 
-/// Apply one or more trailing `+`/`-` percentage adjustments (`+ 47%`, `- 10%`, `+ 10% - 5%`) to
-/// `base`, rejecting bare scalars and `*`/`/` so `1.5m * 2` and `5 km + 3` stay untouched.
+/// True when `s[unit_end..]` starts (after optional ASCII spaces) with `+`, `-`, `−` (U+2212),
+/// or a space-preceded `plus`/`minus` word (ASCII case-insensitive).
+@budget(max_heap_allocs: 0)
+priv fn conv_expr_starts_pct_op(s: str, unit_end: u64) -> bool {
+    let at = skip_spaces(s, unit_end)
+    if at >= s.len() { return false }
+    let b = s.byte(at)
+    if b == '+' || b == '-' { return true }
+    if b == 0xE2 && at + 2 < s.len() && s.byte(at + 1) == 0x88 && s.byte(at + 2) == 0x92 {
+        return true
+    }
+    if at == unit_end { return false }
+    let end = std.text.skip_bytes(s, at, std.text.is_ascii_alnum)
+    let w = s[at..end]
+    w.eq_ignore_ascii_case("plus") || w.eq_ignore_ascii_case("minus")
+}
+
+/// Replace UTF-8 `−` (U+2212) with ASCII `-` so `tokenize_in` accepts typographic minus signs in
+/// unit percentage tails.
+priv fn conv_expr_norm_minus(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 0xE2 && i + 2 < s.len() && s.byte(i + 1) == 0x88 && s.byte(i + 2) == 0x92 {
+            buf.push_byte('-')
+            i = i + 3
+        } else {
+            buf.push_byte(s.byte(i))
+            i = i + 1
+        }
+    }
+    bytes_into_str(buf)
+}
+
+/// Apply one or more trailing `+`/`-`/`−`/`plus`/`minus` percentage adjustments (`+ 47%`,
+/// ` plus 47%`, ` − 10%`, `+ 10% - 5%`) to `base`, rejecting bare scalars and `*`/`/` so `1.5m * 2`
+/// and `5 km + 3` stay untouched. Callers pass the slice starting right at `unit_end` (preserving
+/// any leading space) because `tokenize_in` requires a preceding space for `plus`/`minus`.
 priv fn conv_expr_apply_pct_tail(base: f64, rest: str, style: NumberStyle) -> Option<f64> {
     if rest.len() == 0 || rest.contains("$") || !rest.contains("%") { return .None }
-    let tokens = tokenize_in(rest, style) ?? return .None
+    let tokens = if rest.contains("−") {
+        tokenize_in(conv_expr_norm_minus(rest), style) ?? return .None
+    } else {
+        tokenize_in(rest, style) ?? return .None
+    }
     if tokens.len() == 0 { return .None }
     let p = CalcParser { tokens, pos: 0, depth: 0 }
     let acc = base
@@ -464,26 +504,41 @@ priv fn conv_expr_apply_pct_tail(base: f64, rest: str, style: NumberStyle) -> Op
     .Some(acc)
 }
 
-/// True when `trimmed` is `<num>m` (lowercase attached `m`, matching bare `19m` = meters) followed
-/// strictly by `+`/`-` percentage adjustments (e.g. `19m + 47%`). `eval_calc_in` yields these to
-/// `conv_eval_implicit_qty_pct` so Root search shows `27.93 m` alone, while uppercase `10M + 10%`
-/// and `10k`/`1b`/`2t` remain calculator magnitude suffixes.
-priv fn conv_is_attached_meter_pct(trimmed: str, style: NumberStyle) -> bool {
+/// True when `trimmed` is a targetless `<num><unit> (± <pct>%)+` query owned by
+/// `conv_eval_implicit_qty_pct` that `eval_calc_in` would otherwise also evaluate:
+/// - lowercase attached `m` (`19m + 47%`, `19m plus 47%`), leaving uppercase `10M + 10%` and
+///   attached `k`/`b`/`t` as calculator magnitude suffixes;
+/// - angle units `deg`, `rad` (ASCII case-insensitive), or `°` (`90 deg + 10%`, `90° - 10%`,
+///   `1 rad plus 10%`), avoiding a duplicate bare-radian Calculator row in Root search.
+priv fn conv_owns_implicit_qty_pct(trimmed: str, style: NumberStyle) -> bool {
     if !trimmed.contains("%") { return false }
     let num = conv_parse_number_in(trimmed, 0, style) ?? return false
-    if num.end >= trimmed.len() || trimmed.byte(num.end) != 'm' { return false }
-    let rest_at = skip_spaces(trimmed, num.end + 1)
-    if rest_at >= trimmed.len() { return false }
-    let b = trimmed.byte(rest_at)
-    if b != '+' && b != '-' { return false }
-    conv_expr_apply_pct_tail(num.value, trimmed[rest_at..trimmed.len()], style) is .Some
+    let unit_end: u64 = if num.end < trimmed.len() && trimmed.byte(num.end) == 'm'
+        && (num.end + 1 == trimmed.len() || !std.text.is_ascii_alnum(trimmed.byte(num.end + 1))) {
+        num.end + 1
+    } else {
+        let at = skip_spaces(trimmed, num.end)
+        if at + 1 < trimmed.len() && trimmed.byte(at) == 0xC2 && trimmed.byte(at + 1) == 0xB0
+            && (at + 2 == trimmed.len() || !std.text.is_ascii_alpha(trimmed.byte(at + 2))) {
+            at + 2
+        } else {
+            let end = std.text.skip_bytes(trimmed, at, std.text.is_ascii_alpha)
+            let w = trimmed[at..end]
+            if !(w.eq_ignore_ascii_case("deg") || w.eq_ignore_ascii_case("rad")) { return false }
+            if end < trimmed.len() && std.text.is_ascii_alnum(trimmed.byte(end)) { return false }
+            end
+        }
+    }
+    if !conv_expr_starts_pct_op(trimmed, unit_end) { return false }
+    conv_expr_apply_pct_tail(num.value, trimmed[unit_end..trimmed.len()], style) is .Some
 }
 
-/// Evaluate a targetless physical/CSS quantity with `+`/`-` percentage adjustments (`19m + 47%`
-/// -> `27.93 m`, `100 kg - 10%` -> `90 kg`, `50 GB + 20%` -> `60 GB`). Skips temperatures
-/// (avoiding bogus `20 °C + 10%`), currencies (matching `conv_eval_implicit_sum`), and attached
-/// calculator magnitude suffixes `k`/`K`, `M`, `b`/`B`, and `t`/`T` (lowercase attached `m` reads
-/// as meters, matching bare `19m`; spaced `1 B + 10%` and `2 t + 10%` still convert as units).
+/// Evaluate a targetless physical/CSS quantity with `+`/`-`/`−`/`plus`/`minus` percentage
+/// adjustments (`19m + 47%` -> `27.93 m`, `19m plus 47%` -> `27.93 m`, `100 kg - 10%` -> `90 kg`,
+/// `50 GB + 20%` -> `60 GB`, `90 deg + 10%` -> `99 deg`). Skips temperatures (avoiding bogus
+/// `20 °C + 10%`), currencies (matching `conv_eval_implicit_sum`), and attached calculator
+/// magnitude suffixes `k`/`K`, `M`, `b`/`B`, and `t`/`T` (lowercase attached `m` reads as meters,
+/// matching bare `19m`; spaced `1 B + 10%` and `2 t + 10%` still convert as units).
 priv fn conv_eval_implicit_qty_pct(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
     if !lower.contains("%") { return .None }
     let raw_lhs = if raw.len() == lower.len() { raw } else { "" }
@@ -496,11 +551,8 @@ priv fn conv_eval_implicit_qty_pct(raw: str, lower: str, rates: RateTable, style
             return .None
         }
     }
-    let rest_at = skip_spaces(lower, first.end)
-    if rest_at >= lower.len() { return .None }
-    let b = lower.byte(rest_at)
-    if b != '+' && b != '-' { return .None }
-    let val = conv_expr_apply_pct_tail(first.value, lower[rest_at..lower.len()], style) ?? return .None
+    if !conv_expr_starts_pct_op(lower, first.end) { return .None }
+    let val = conv_expr_apply_pct_tail(first.value, lower[first.end..lower.len()], style) ?? return .None
     let exact: Option<str> = if conv_pow10_exp(first.unit) is .Some || conv_bit_pow10_exp(first.unit) is .Some {
         match conv_dec_eval_qty_tail(raw_lhs, lower, first.unit, rates, style) {
             .Some(d) => conv_dec_format(d)
