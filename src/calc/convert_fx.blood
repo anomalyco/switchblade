@@ -221,6 +221,30 @@ priv fn conv_code_prefix_start(query: str, lead: u64, rates: RateTable) -> bool 
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn conv_starts_word_ci(s: str, at: u64, kw: str) -> bool {
+    let end = at + kw.len()
+    if end >= s.len() || !std.text.is_ascii_space(s.byte(end)) { return false }
+    for i: u64 in 0..kw.len() {
+        if std.text.ascii_lower(s.byte(at + i)) != kw.byte(i) { return false }
+    }
+    true
+}
+
+/// Fast zero-allocation entry guard for `eval_convert_in` covering ISO code-prefixed amounts
+/// (`USD1K`, `CHF 100`) and currency percentage phrases (`% change from $80 to $100`,
+/// `percent change from ...`, `increase $100 by 20%`, `decrease $100 by 15%`).
+@budget(max_heap_allocs: 0)
+priv fn conv_money_start(query: str, lead: u64, rates: RateTable) -> bool {
+    if conv_code_prefix_start(query, lead, rates) { return true }
+    let b = std.text.ascii_lower(query.byte(lead))
+    if b == '%' { return lead + 1 < query.len() && std.text.is_ascii_space(query.byte(lead + 1)) }
+    if b == 'p' { return conv_starts_word_ci(query, lead, "percent") || conv_starts_word_ci(query, lead, "percentage") }
+    if b == 'i' { return conv_starts_word_ci(query, lead, "increase") }
+    if b == 'd' { return conv_starts_word_ci(query, lead, "decrease") }
+    false
+}
+
 /// Parse a 3-letter ISO code-prefixed currency amount at `at` (`USD1K`, `USD1,728`, `EUR500`,
 /// `-USD50`, `CHF 100`). Lowercase extra fiat codes require an explicit currency target so words
 /// like `top10` or `all2` do not trigger bare conversions.
