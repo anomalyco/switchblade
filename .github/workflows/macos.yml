@@ -101,7 +101,7 @@ jobs:
           test -s "$RUNNER_TEMP/cam.png"
           "$bin" --bench-json
 
-      - name: Render Root search examples with a separate demo cache
+      - name: Verify demo renders ignore a populated favicon cache
         run: |
           set -euo pipefail
           bin=".build/Switchblade.app/Contents/MacOS/switchblade"
@@ -110,11 +110,18 @@ jobs:
           out="$RUNNER_TEMP/bang-previews"
           mkdir -p "$icons" "$out"
           "$bin" --demo --headless-query '!gh blood' --headless-render "$out/github-cold.png"
+          "$bin" --demo --headless-query '! coffee' --headless-render "$out/coffee-cold.png"
           curl -fsSL --max-time 20 --retry 2 https://github.com/favicon.ico -o "$icons/github.com.img"
           curl -fsSL --max-time 20 --retry 2 https://www.google.com/favicon.ico -o "$icons/google.com.img"
           "$bin" --demo --headless-query '!gh blood' --headless-render "$out/github.png"
           "$bin" --demo --headless-query '! coffee' --headless-render "$out/coffee.png"
           "$bin" --demo --headless-query '!unknown coffee' --headless-render "$out/unknown.png"
+          for name in github coffee; do
+            for variant in "$name" "$name-cold"; do
+              sips -c 96 96 --cropOffset 152 16 -s format bmp "$out/$variant.png" --out "$RUNNER_TEMP/$variant.bmp"
+            done
+            cmp "$RUNNER_TEMP/$name.bmp" "$RUNNER_TEMP/$name-cold.bmp"
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: bang-previews
