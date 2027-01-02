@@ -128,7 +128,7 @@ test "bang terms never start a Root HTTP request while typing or switching to Fi
         provide { Http.Sim } {
             let st = as2030_state(false)
             st.headless = false
-            for q in ["! 100 usd", "! btc", "! $AAPL", "! define word", "! oc", "!gh blood"] {
+            for q in ["! 100 usd", "! btc", "! $$AAPL", "! define word", "! oc", "!gh blood"] {
                 app_set_query_plain(mut st, q)
                 for scope in [SearchScope.Root, SearchScope.Files] {
                     st.scope = scope
