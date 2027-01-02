@@ -151,71 +151,7 @@ static bool is_ime_window(HWND hwnd) {
            _wcsicmp(cls, L"Microsoft.IME.UIManager.CandidateWindow.Host") == 0;
 }
 
-// Compute the panel's physical placement on `work` at `target_scale`, matching
-// libs/switchblade_host/mac/panel_placement.h: reserve the expanded 460 pt height even for a
-// compact one-line panel so expanding keeps the exact same top edge without jumping.
-static bool panel_compute_placement(RECT work, int cur_w, int cur_h,
-                                    double cur_scale, double target_scale,
-                                    int *out_x, int *out_y, int *out_w, int *out_h) {
-    int mw = (int)(work.right - work.left);
-    int mh = (int)(work.bottom - work.top);
-    if (cur_w <= 0 || cur_h <= 0 || mw <= 0 || mh <= 0) return false;
-    if (!(cur_scale > 0.0)) cur_scale = 1.0;
-    if (!(target_scale > 0.0)) target_scale = cur_scale;
-    double ratio = target_scale / cur_scale;
-    int tw = (int)llround((double)cur_w * ratio);
-    int th = (int)llround((double)cur_h * ratio);
-    if (tw <= 0 || th <= 0) return false;
-    double free_x = fmax(0.0, (double)mw - (double)tw);
-    double free_y = fmax(0.0, (double)mh - round(460.0 * target_scale));
-    double top_gap = round(fmin(free_y * 0.40, (double)mh * 0.22));
-    int x = (int)work.left + (int)llround(free_x / 2.0);
-    int y = (int)work.top + (int)llround(top_gap);
-    if (y + th > (int)work.bottom) y = (int)work.bottom - th;
-    if (y < (int)work.top) y = (int)work.top;
-    if (x + tw > (int)work.right) x = (int)work.right - tw;
-    if (x < (int)work.left) x = (int)work.left;
-    if (out_x) *out_x = x;
-    if (out_y) *out_y = y;
-    if (out_w) *out_w = tw;
-    if (out_h) *out_h = th;
-    return true;
-}
-
-static void center_panel_on_active_monitor(uint64_t host, HWND hwnd, HWND ref_fg) {
-    if (!hwnd) return;
-    HMONITOR mon = NULL;
-    POINT cur = { 0, 0 };
-    if (ref_fg && IsWindow(ref_fg) && !window_is_ours(ref_fg) && !is_shell_desktop_window(ref_fg)) {
-        mon = MonitorFromWindow(ref_fg, MONITOR_DEFAULTTONULL);
-    }
-    if (!mon && GetCursorPos(&cur)) mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
-    if (!mon) mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO mi;
-    memset(&mi, 0, sizeof(mi));
-    mi.cbSize = sizeof(mi);
-    if (!mon || !GetMonitorInfoW(mon, &mi)) return;
-    RECT wr = { 0 };
-    if (!GetWindowRect(hwnd, &wr)) return;
-    UINT cur_dpi = GetDpiForWindow(hwnd);
-    float cur_scale = cur_dpi >= 48u ? (float)cur_dpi / 96.0f : 1.0f;
-    float target_scale = panel_monitor_scale(mon, cur_scale);
-    int x = 0, y = 0, tw = 0, th = 0;
-    if (!panel_compute_placement(mi.rcWork, (int)(wr.right - wr.left), (int)(wr.bottom - wr.top),
-                                 (double)cur_scale, (double)target_scale, &x, &y, &tw, &th)) {
-        return;
-    }
-    // Route through blood_ui_set_panel_origin so cross-DPI moves resize atomically with
-    // WM_DPICHANGED's suggested rect suppressed (preventing double-scaling or drift).
-    if (host != 0u) {
-        float lx = (float)mi.rcMonitor.left + (float)(x - (int)mi.rcMonitor.left) / target_scale;
-        float ly = (float)mi.rcMonitor.top + (float)(y - (int)mi.rcMonitor.top) / target_scale;
-        if (blood_ui_set_panel_origin(host, lx, ly) != 0u) return;
-    }
-    bool dpi_diff = fabsf(target_scale - cur_scale) > 0.001f;
-    UINT flags = (dpi_diff ? 0u : SWP_NOSIZE) | SWP_NOZORDER | SWP_NOACTIVATE;
-    (void)SetWindowPos(hwnd, NULL, x, y, tw, th, flags);
-}
+#include "panel_win_placement.h"
 
 #ifndef DWMWA_SYSTEMBACKDROP_TYPE
 #define DWMWA_SYSTEMBACKDROP_TYPE 38
@@ -265,33 +201,6 @@ static uint64_t apply_glass_backdrop(HWND hwnd, const SwitchbladeGlassKnobs *kno
 // libs/ui/win/shell_win.c resets panel DWM backdrop/corner attributes on WM_SETTINGCHANGE
 // (ImmersiveColorSet / SPI_SETHIGHCONTRAST). Re-apply g_last_knobs right after so an explicit
 // Mica/Acrylic/Tabbed selection survives even when the app's light/dark theme did not change.
-// Re-center a visible panel horizontally in its current monitor's work area when a size-only
-// SetWindowPos (such as blood_ui_set_ui_scale's SWP_NOMOVE resize) changes its width. Keeps the
-// top edge anchored (clamped to rcWork) and avoids a one-frame jump by editing WINDOWPOS in place.
-static void panel_recenter_on_width_change(HWND hwnd, WINDOWPOS *pos) {
-    if (!hwnd || !pos || !IsWindowVisible(hwnd)) return;
-    if ((pos->flags & SWP_NOSIZE) != 0 || (pos->flags & SWP_NOMOVE) == 0) return;
-    if (pos->cx <= 0) return;
-    RECT wr = { 0 };
-    if (!GetWindowRect(hwnd, &wr)) return;
-    if (pos->cx == (int)(wr.right - wr.left)) return;
-    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi;
-    memset(&mi, 0, sizeof(mi));
-    mi.cbSize = sizeof(mi);
-    if (!mon || !GetMonitorInfoW(mon, &mi)) return;
-    int mw = (int)(mi.rcWork.right - mi.rcWork.left);
-    if (mw <= 0) return;
-    int x = (int)mi.rcWork.left + (mw > pos->cx ? (int)llround((double)(mw - pos->cx) / 2.0) : 0);
-    if (x + pos->cx > (int)mi.rcWork.right) x = (int)mi.rcWork.right - pos->cx;
-    if (x < (int)mi.rcWork.left) x = (int)mi.rcWork.left;
-    int y = (int)wr.top;
-    if (pos->cy > 0 && y + pos->cy > (int)mi.rcWork.bottom) y = (int)mi.rcWork.bottom - pos->cy;
-    if (y < (int)mi.rcWork.top) y = (int)mi.rcWork.top;
-    pos->x = x;
-    pos->y = y;
-    pos->flags &= ~SWP_NOMOVE;
-}
 
 #define SB_PANEL_DISMISS_TIMER_ID ((UINT_PTR)0x53420546u)
 static void panel_dismiss_cancel(void);
@@ -308,8 +217,11 @@ static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         wp == VK_ESCAPE && (ULONG_PTR)GetMessageExtraInfo() == (ULONG_PTR)SB_PANEL_ESC_INJECT_TAG) {
         return 0;
     }
-    if (msg == WM_WINDOWPOSCHANGING && lp != 0) {
-        panel_recenter_on_width_change(hwnd, (WINDOWPOS *)lp);
+    if (hwnd == g_panel_hwnd && g_active_host != 0u) {
+        LRESULT handled_res = 0;
+        if (panel_placement_pre_wndproc(hwnd, msg, wp, lp, &handled_res)) {
+            return handled_res;
+        }
     }
     WNDPROC prev = (hwnd == g_panel_hwnd) ? g_prev_wndproc : NULL;
     bool destroying = (msg == WM_NCDESTROY && hwnd == g_panel_hwnd);
@@ -319,9 +231,13 @@ static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     LRESULT res = prev ? CallWindowProcW(prev, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
     if (destroying) {
+        panel_drag_abort();
         g_panel_hwnd = NULL;
         g_prev_wndproc = NULL;
         return res;
+    }
+    if (hwnd == g_panel_hwnd && g_active_host != 0u) {
+        panel_placement_post_wndproc(hwnd, msg, wp);
     }
     if (msg == WM_SETTINGCHANGE &&
         (wp == SPI_SETHIGHCONTRAST || (lp != 0 && wcscmp((const wchar_t *)lp, L"ImmersiveColorSet") == 0))) {
@@ -334,6 +250,7 @@ static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static void panel_detach_wndproc(void) {
     panel_dismiss_cancel();
+    panel_drag_abort();
     if (!g_panel_hwnd) return;
     if (!IsWindow(g_panel_hwnd)) {
         g_panel_hwnd = NULL;
@@ -442,8 +359,11 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
         // A visible launch is already on screen; a hidden one schedules its check from
         // on_set_visible (the Windows show_after_attach path opens the shell hidden first).
         HWND hwnd = ui_win_hwnd_for_host(host);
+        bool headless = ((start_hidden & 2u) != 0u) || (hwnd == NULL);
+        panel_placement_init(headless);
         panel_attach_wndproc(hwnd);
         if ((start_hidden & 1u) == 0u && hwnd && IsWindowVisible(hwnd)) {
+            panel_position_on_active_monitor(host, hwnd, NULL);
             switchblade_win_tray_note_panel_visible(true, false);
             schedule_focus_check(host);
         }
@@ -468,7 +388,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
                 if (was_hidden) {
                     g_show_foreground = GetForegroundWindow();
                     g_show_fg_is_shell_launcher = is_shell_launcher_window(g_show_foreground);
-                    center_panel_on_active_monitor(host, hwnd, g_show_foreground);
+                    panel_position_on_active_monitor(host, hwnd, g_show_foreground);
                 } else if (GetForegroundWindow() != hwnd) {
                     g_show_foreground = NULL;
                     g_show_fg_is_shell_launcher = false;
@@ -484,6 +404,9 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             }
         } else if (g_active_host == host) {
             panel_dismiss_cancel();
+            // Clear drag state and hook on hide so a missing WM_EXITSIZEMOVE cannot
+            // leave g_drag.active stuck across the next summon.
+            panel_drag_abort();
             LONG suppressed = InterlockedExchange(&g_suppress_focus_restore, 0);
             HWND prev = g_show_foreground;
             bool prev_is_shell_launcher = g_show_fg_is_shell_launcher;
@@ -526,6 +449,9 @@ uint64_t switchblade_mac_set_panel_height(uint64_t host, uint64_t h_pt, uint64_t
     (void)sync_tx;
     if (h_pt < 56u) h_pt = 56u;
     if (h_pt > 460u) h_pt = 460u;
+    if (host != 0u && (g_active_host == 0u || host == g_active_host)) {
+        g_panel_h_pt = (uint32_t)h_pt;
+    }
     blood_ui_set_logical_size(host, SB_PANEL_W_PT, (uint32_t)h_pt);
     return 1u;
 }
@@ -545,6 +471,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     switchblade_win_tray_shutdown();
     if (g_active_host == host) {
         panel_detach_wndproc();
+        panel_placement_shutdown();
         capture_reset();
         switchblade_win_capture_target(NULL);
         g_active_host = 0u;
@@ -669,17 +596,10 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
 }
 
 // Client-area drag for the header/footer bands: hand the current left-button press to the
-// DefWindowProc caption move loop, which owns snapping, DPI and the modal mouse handling.
+// DefWindowProc caption move loop, preserving native movement, DPI and Escape cancellation
+// while panel_win_placement.h snaps axes, draws alignment guides and saves committed drops.
 uint64_t switchblade_mac_start_drag(uint64_t host) {
-    if (host == 0u) return 0u;
-    HWND hwnd = ui_win_hwnd_for_host(host);
-    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) return 0u;
-    if ((GetKeyState(VK_LBUTTON) & 0x8000) == 0) return 0u;
-    POINT pt;
-    if (!GetCursorPos(&pt)) return 0u;
-    if (GetCapture() == hwnd) ReleaseCapture();
-    (void)SendMessageW(hwnd, WM_NCLBUTTONDOWN, (WPARAM)HTCAPTION, MAKELPARAM(pt.x, pt.y));
-    return 1u;
+    return panel_start_native_drag(host);
 }
 
 uint64_t switchblade_mac_start_file_drag(uint64_t host, const uint8_t *path, uint64_t path_len) {
@@ -689,13 +609,10 @@ uint64_t switchblade_mac_start_file_drag(uint64_t host, const uint8_t *path, uin
     return 0u;
 }
 
-// Re-center the panel at its default optical anchor on the active monitor (cursor, then window).
+// Clear saved placement and re-center the panel at its default optical anchor on the active
+// monitor (cursor, then window).
 uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
-    if (host == 0u) return 0u;
-    HWND hwnd = ui_win_hwnd_for_host(host);
-    if (!hwnd || !IsWindow(hwnd)) return 0u;
-    center_panel_on_active_monitor(host, hwnd, NULL);
-    return 1u;
+    return panel_reset_position_for_host(host);
 }
 
 uint64_t switchblade_mac_headless_step(uint64_t host) {
