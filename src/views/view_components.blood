@@ -287,6 +287,7 @@ priv fn view_emit_row_symbol_tile(mut vs: LauncherViewState, tile: ui.Rect, t: R
 /// Root's scope pill at the head of the search row (`HEADER_INSET_X`, concentric `RADIUS_HEADER`);
 /// its width follows the name the view records in `vs.scope_pill_w`, so draw and `hit_test_scope_pill` read one rect.
 priv const SCOPE_PILL_RECT: ui.Rect = ui.Rect { x: HEADER_INSET_X, y: HEADER_PILL_Y, w: 0.0, h: HEADER_PILL_H }
+priv const BANG_SCOPE_TITLE: str = "Search"
 
 /// Width of Root's scope pill for `name`, capped so long titles never crush the search input.
 priv fn scope_pill_width(name: str) -> f32 needs { TextMeasure } {
@@ -295,7 +296,7 @@ priv fn scope_pill_width(name: str) -> f32 needs { TextMeasure } {
 
 /// Root's scope pill at the head of the search row (an active Quicklink, the Files scope). Caps width
 /// so a long tab-derived Quicklink name never crushes the search input, and records width for click-to-exit.
-priv fn view_emit_scope_pill(mut vs: LauncherViewState, symbol: str, name: str, clip: ui.Rect) -> f32 needs { TextMeasure } {
+priv fn view_emit_scope_pill(mut vs: LauncherViewState, symbol: str, name: str, bang_host: str, clip: ui.Rect) -> f32 needs { TextMeasure } {
     let pill_w = scope_pill_width(name)
     vs.scope_pill_w = pill_w
     let pill = SCOPE_PILL_RECT.with_w(pill_w)
@@ -303,7 +304,12 @@ priv fn view_emit_scope_pill(mut vs: LauncherViewState, symbol: str, name: str, 
     let w = if hov { ControlWeight.Solid } else { ControlWeight.Tint }
     // Draw on the overlay layer so the top scroll-edge frost veil never hides the scope pill.
     view_control_pill(mut vs, pill, clip, RADIUS_HEADER, LAYER_OV_ROUND, w)
-    view_emit_icon(mut vs, ui.Rect { x: pill.x + 9.0, y: pill.y + 7.0, w: 14.0, h: 14.0 }, clip, symbol, ICON_SF_SYMBOL | RUN_OV, 1, 12.0, IconTint.Role { ink: w.ink(), state: State.Rest })
+    let icon = ui.Rect { x: pill.x + 9.0, y: pill.y + 7.0, w: 14.0, h: 14.0 }
+    if bang_host.len() > 0 {
+        view_emit_bang_icon(mut vs, bang_host, symbol, icon.inset(-2.0), false, clip, LAYER_OV)
+    } else {
+        view_emit_icon(mut vs, icon, clip, symbol, ICON_SF_SYMBOL | RUN_OV, 1, 12.0, IconTint.Role { ink: w.ink(), state: State.Rest })
+    }
     view_text(mut vs, ui.Rect { x: pill.x + 28.0, y: pill.y + 4.0, w: pill.w - 36.0, h: 20.0 }, clip, name, size: TYPE_LABEL, weight: 1, align: RUN_OV, ink: w.ink())
     pill.right() + 10.0
 }
