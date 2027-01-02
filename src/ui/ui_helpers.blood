@@ -467,7 +467,11 @@ priv fn materialize_host_media(
                 let img_a: f32 = if base == ICON_GIF_THUMB { 1.0 } else { alpha_f }
                 if (base == ICON_FAVICON || base == ICON_FAVICON_CACHED) && (ic.weight & FAVICON_MASK) != 0 {
                     let a = a8.to_f32() / 255.0
-                    let tint = uh_half4(srgb_u8_to_linear(ic.rgba[0]) * a, srgb_u8_to_linear(ic.rgba[1]) * a, srgb_u8_to_linear(ic.rgba[2]) * a, a)
+                    let tint = if std.os.macos() {
+                        uh_premul(color_from_srgb_u8(ic.rgba[0], ic.rgba[1], ic.rgba[2], a), 1.0)
+                    } else {
+                        uh_half4(srgb_u8_to_linear(ic.rgba[0]) * a, srgb_u8_to_linear(ic.rgba[1]) * a, srgb_u8_to_linear(ic.rgba[2]) * a, a)
+                    }
                     encode_tinted_image(mut fb, draw_r, clip, img_id, 0.0, 0.0, 1.0, 1.0, ov_flag, tint)
                 } else {
                     encode_image_uv(mut fb, draw_r, clip, img_id, 0.0, 0.0, 1.0, 1.0, ov_flag, img_a)
