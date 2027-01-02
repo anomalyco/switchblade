@@ -86,6 +86,29 @@ uint64_t switchblade_mac_write_clipboard(uint64_t host, const uint8_t *text, uin
     }
 }
 
+NSInteger desktop_clip_change_count(void) {
+    @autoreleasepool {
+        return [NSPasteboard generalPasteboard].changeCount;
+    }
+}
+
+// Writes utf8 only when changeCount still matches start_cc right before clearContents.
+// Reads zero clipboard contents and returns one SWITCHBLADE_COLOR_PICK_* outcome flag.
+int32_t desktop_clip_write_if_unchanged(SwitchbladeDesktop *d, const char *utf8, NSInteger start_cc) {
+    if (!d || !utf8 || utf8[0] == '\0' || d->headless) return SWITCHBLADE_COLOR_PICK_COPY_FAILED;
+    @autoreleasepool {
+        NSString *str = [NSString stringWithUTF8String:utf8];
+        if (!str) return SWITCHBLADE_COLOR_PICK_COPY_FAILED;
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (pb.changeCount != start_cc) return SWITCHBLADE_COLOR_PICK_CLIP_CHANGED;
+        [pb clearContents];
+        BOOL ok = [pb setString:str forType:NSPasteboardTypeString];
+        if (!ok) return SWITCHBLADE_COLOR_PICK_COPY_FAILED;
+        switchblade_clip_mark_seen(d, pb.changeCount);
+        return SWITCHBLADE_COLOR_PICK_COPIED;
+    }
+}
+
 static bool desktop_write_secret_pb(NSPasteboard *pb, NSString *str) {
     [pb clearContents];
     if (![pb setString:str forType:NSPasteboardTypeString]) return false;

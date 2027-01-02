@@ -753,7 +753,7 @@ pub fn CalendarDraft.summary(d: CalendarDraft, today_z: i64, fmt: LocaleFormat, 
     } else {
         let start_min = d.hour.to_i64() * 60 + d.minute.to_i64()
         let end_min = start_min + d.duration_min.to_i64() + end_shift_min
-        "${head} · ${dt_clock_in(start_min, fmt)} – ${dt_clock_in(end_min, fmt)} (${cal_fmt_dur(d.duration_min)})"
+        "${head} · ${sched_fmt_clock_range(start_min, end_min, dt_floor_div(end_min, 1440), fmt)} (${cal_fmt_dur(d.duration_min)})"
     }
 }
 

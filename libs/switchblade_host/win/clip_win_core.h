@@ -63,21 +63,21 @@ typedef struct {
     bool owner_is_password_manager;
 } SbWinClipSignals;
 
-// Returns true when a clipboard read must be refused.
+// Returns a fixed diagnostic label when a read must be refused, NULL otherwise.
 // - Strict reads (for_paste == false) refuse paste-blocking formats, monitor-exclusion formats,
 //   CanIncludeInClipboardHistory == 0 (or malformed/unreadable), and foreign password-manager owners.
 // - Explicit user paste (for_paste == true) allows monitor-exclusion / transient formats and
 //   CanIncludeInClipboardHistory == 0, while still refusing paste-blocking formats (even when owned
 //   by the current process, so Switchblade's own secret writes stay blocked) and foreign
 //   password-manager owners.
-static inline bool sb_win_clip_should_block(SbWinClipSignals s, bool for_paste) {
-    if (s.has_paste_block_format) return true;
+static inline const char *sb_win_clip_block_reason(SbWinClipSignals s, bool for_paste) {
+    if (s.has_paste_block_format) return "concealed";
     if (!for_paste) {
-        if (s.has_monitor_exclude_format) return true;
-        if (!s.history_allows) return true;
+        if (s.has_monitor_exclude_format) return "monitor";
+        if (!s.history_allows) return "history";
     }
-    if (!s.owner_is_self && s.owner_is_password_manager) return true;
-    return false;
+    if (!s.owner_is_self && s.owner_is_password_manager) return "owner";
+    return NULL;
 }
 
 // ----------------------------------------------------------------------------
