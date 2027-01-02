@@ -451,9 +451,15 @@ test "floating scratchpad detaches cleanly, stays independent of launcher, persi
             assert !st.live.scratchpad.float.geom.pinned
             assert FloatSpyCtl.snap().last_level == ui.WindowLevel.Normal
 
-            // Resize + move persists geometry & pin as 0600 TSV.
+            // Resize + move coalesces and persists geometry & pin as 0600 TSV once the debounce settles.
             FloatSpyCtl.set_origin_val(.Some((220.0, 180.0)))
             app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 560 * 16, 480 * 16), 720)
+            assert st.live.scratchpad.float.geom.w == 560 && st.live.scratchpad.float.geom.h == 480
+            assert st.live.scratchpad.float.geom_save_due_ns == 720 + SP_FLOAT_GEOM_SAVE_DEBOUNCE_NS
+            provide { Arena } {
+                let buf: [ui.HostEvent] = std.slice.new<ui.HostEvent>(16, host_event_zero())
+                app_scratchpad_float_pump(mut st, mut vs, host, mut buf, 720 + SP_FLOAT_GEOM_SAVE_DEBOUNCE_NS)
+            }
             assert st.live.scratchpad.float.geom == ScratchpadWindowGeom { has_origin: true, x: 220, y: 180, w: 560, h: 480, pinned: false }
             assert (std.sys.Fs.read_text(geom_path) ?? "") == "v1\t1\t220\t180\t560\t480\t0\n"
             if !std.os.windows() {
