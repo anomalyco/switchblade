@@ -12,13 +12,19 @@ repeat the review on the rendered build before calling the change verified.
 ## Capture a controlled comparison
 
 1. Use the project's private-data-safe screenshot path. In Switchblade, run
-   from the repository root with `--demo` and headless rendering only. See
-   `AGENTS.md` for binary paths and modes. For example:
+   from the repository root with `--demo` and headless rendering only.
+   Use `--help` for modes. In a POSIX shell or Git Bash, set `bin` to the
+   built executable (`.build/win/switchblade.com` for the Windows CLI). For example:
 
    ```sh
-   ./.build/switchblade --demo --headless-query "gh example" --headless-render /tmp/icon-review.png
+   bin=./.build/switchblade
+   review=$(mktemp -d)
+   "$bin" --demo --headless-query "timer" --headless-render "$review/clean.png"
    ```
 
+   Change the query to exercise the target. Verify which artwork appeared:
+   demo renders can show a fallback for sites whose favicons require a fetch.
+   Keep demo isolation intact. Use a bundled asset or label a mockup explicitly.
 2. Include a round mark with a cutout, a dense mark and a wide thin one.
    Show the same marks in each placement, such as a search pill and its
    result row. Include adjacent text, badges and the container edges.
@@ -65,13 +71,14 @@ repeat the review on the rendered build before calling the change verified.
 For example, this produces a sharp/blurred pair from one 2× capture with
 FFmpeg. Substitute the measured top, midpoint and bottom **pixel** coordinates
 of the capital and the target icon box (`x`, `y`, `width`, `height`).
-Run it once per placement and version, keeping the input untouched.
+Use the capture directory from above in the same shell. Make a new directory
+for each version. This command replaces only the derived guide sheet.
 
 ```sh
 rules='drawbox=x=0:y=46:w=iw:h=1:c=orange@0.7:t=fill,drawbox=x=0:y=56:w=iw:h=1:c=pink@0.7:t=fill,drawbox=x=0:y=66:w=iw:h=1:c=orange@0.7:t=fill,drawbox=x=43:y=42:w=28:h=28:c=cyan@0.8:t=1'
-ffmpeg -i /tmp/icon-review.png -filter_complex \
+ffmpeg -nostdin -y -i "$review/clean.png" -filter_complex \
   "[0:v]format=rgba,split[a][b];[a]${rules}[sharp];[b]gblur=sigma=4:steps=3,${rules}[soft];[sharp][soft]hstack" \
-  -frames:v 1 /tmp/icon-review-guides.png
+  -frames:v 1 -update 1 "$review/guides.png"
 ```
 
 ## Deliver the decision
