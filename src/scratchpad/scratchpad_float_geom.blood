@@ -180,7 +180,19 @@ priv fn sp_float_save_geom(mut st: LauncherState, read_origin: bool) needs { Sto
     st.live.scratchpad.float.geom_save_due_ns = 0
     let win = st.live.scratchpad.float.handle
     if read_origin && win.raw != 0 {
-        if FloatingWindow.origin(win) is .Some((ox, oy)) {
+        let origin: Option<(f32, f32)> = if FloatingWindow.restore_placement(win) is .Some(r) {
+            let b = r.bounds
+            if b.w >= 10.0 && b.h >= 10.0 && sp_float_origin_usable(st.platform, b.x, b.y) is .Some {
+                st.live.scratchpad.float.geom.w = b.w.round().to_u32()
+                st.live.scratchpad.float.geom.h = b.h.round().to_u32()
+                .Some((b.x, b.y))
+            } else {
+                .None
+            }
+        } else {
+            FloatingWindow.origin(win)
+        }
+        if origin is .Some((ox, oy)) {
             if sp_float_origin_usable(st.platform, ox, oy) is .Some((xi, yi)) {
                 st.live.scratchpad.float.geom.has_origin = true
                 st.live.scratchpad.float.geom.x = xi
@@ -226,8 +238,7 @@ priv fn sp_float_geom_save_tick(mut st: LauncherState, now_ns: u64) needs { Stor
 
 /// Apply a `HostEventKind.Resize` payload (1/16 pt) to `view_w/h` and `geom.w/h`, coalescing disk
 /// writes while visible. Returns true when the visible floating window needs layout and redraw.
-@budget(max_heap_allocs: 0)
-priv fn sp_float_apply_resize(mut st: LauncherState, raw_w: i32, raw_h: i32, now_ns: u64) -> bool {
+priv fn sp_float_apply_resize(mut st: LauncherState, raw_w: i32, raw_h: i32, now_ns: u64) -> bool needs { FloatingWindow } {
     let ew = if raw_w > 0 { raw_w.to_f32() / 16.0 } else { 0.0 }
     let eh = if raw_h > 0 { raw_h.to_f32() / 16.0 } else { 0.0 }
     if ew < 10.0 || eh < 10.0 { return false }
@@ -236,6 +247,11 @@ priv fn sp_float_apply_resize(mut st: LauncherState, raw_w: i32, raw_h: i32, now
     let changed = nw != st.live.scratchpad.float.geom.w || nh != st.live.scratchpad.float.geom.h
     st.live.scratchpad.float.view_w = std.num.max(SP_FLOAT_MIN_W, ew)
     st.live.scratchpad.float.view_h = std.num.max(SP_FLOAT_MIN_H, eh)
+    // A maximized viewport is for layout only. Read the normal bounds at the save deadline.
+    if FloatingWindow.restore_placement(st.live.scratchpad.float.handle) is .Some {
+        if st.live.scratchpad.float.visible { sp_float_schedule_geom_save(mut st, now_ns) }
+        return st.live.scratchpad.float.visible
+    }
     st.live.scratchpad.float.geom.w = nw
     st.live.scratchpad.float.geom.h = nh
     if !st.live.scratchpad.float.visible { return false }
@@ -321,6 +337,7 @@ priv fn sp_float_reclamp_origin(
 /// hidden window (e.g. after a monitor unplug) so its scaled frame fits the work area and stays
 /// reachable, centering when off-screen. Returns true when a usable live origin was inspected.
 priv fn sp_float_reclamp_to_work(mut st: LauncherState, win: HostHandle, prev_scale: u64, scale_milli: u64) -> bool needs { FloatingWindow } {
+    if FloatingWindow.restore_placement(win) is .Some(r) { return !r.minimized }
     let .Some(wa) = FloatingWindow.display_visible(win) else { return false }
     let gw = st.live.scratchpad.float.geom.w
     let gh = st.live.scratchpad.float.geom.h

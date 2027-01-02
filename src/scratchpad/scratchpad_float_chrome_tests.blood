@@ -49,8 +49,8 @@ test "floating window open bits scope native titlebar and pinned all-Spaces stri
 
     let std_base = ui.SurfaceMode.Standard { start_hidden: true, min_w_pt: SP_FLOAT_MIN_W, min_h_pt: SP_FLOAT_MIN_H }.open_bits()
     let win_bits = floating_window_open_bits(SP_FLOAT_MIN_W, SP_FLOAT_MIN_H, false)
-    assert win_bits == std_base
-    assert win_bits == ui.WINDOW_START_HIDDEN
+    assert FLOATING_WIN_NOTE == (1u64 << 34)
+    assert win_bits == (std_base | FLOATING_WIN_NOTE)
     assert (win_bits & ui.WINDOW_UNIFIED_TOOLBAR) == 0
     assert (win_bits & (FLOATING_MAC_NATIVE_TITLEBAR | FLOATING_MAC_PIN_ALL_SPACES)) == 0
 

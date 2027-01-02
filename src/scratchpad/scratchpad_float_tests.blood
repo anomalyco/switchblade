@@ -256,6 +256,7 @@ priv layer FloatSpyWindow: FloatingWindow needs { FloatSpyCtl } {
     fn set_logical_size(_win: HostHandle, w_pt: u32, h_pt: u32) { FloatSpyCtl.on_size(w_pt, h_pt) }
     fn set_min_size(_win: HostHandle, min_w_pt: f32, min_h_pt: f32) -> bool { FloatSpyCtl.on_min_size(min_w_pt, min_h_pt); true }
     fn origin(_win: HostHandle) -> Option<(f32, f32)> { FloatSpyCtl.snap().origin_val }
+    fn restore_placement(_win: HostHandle) -> Option<FloatingRestore> { .None }
     fn set_origin(_win: HostHandle, x: f32, y: f32) -> bool { FloatSpyCtl.on_set_origin(x, y) }
     fn display_visible(_win: HostHandle) -> Option<FloatingWorkArea> { FloatSpyCtl.snap().work_area }
     fn set_glass(_win: HostHandle, knobs: ui.GlassKnobs) -> bool { FloatSpyCtl.on_glass(knobs) }
