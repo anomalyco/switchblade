@@ -17,7 +17,7 @@ priv const ROOT_BANG_TEXT_X: f32 = ROOT_TEXT_X - 3.0
 
 @budget(max_heap_allocs: 0)
 priv fn root_row_text_x(row: DisplayRow) -> f32 {
-    if row.bang_host.len() > 0 { ROOT_BANG_TEXT_X } else { ROOT_TEXT_X }
+    if row.bang_host.len() > 0 && favicon_is_mask(row.bang_host) { ROOT_BANG_TEXT_X } else { ROOT_TEXT_X }
 }
 
 /// The standard list: 360 pt (10 × 36 pt) directly from `LIST_TOP` down to `LIST_BOTTOM`.
