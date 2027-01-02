@@ -640,7 +640,8 @@ priv fn eval_convert_in(query: str, rates: RateTable, default_currency: str, fmt
         .None => match conv_parse_expr_query(text, lower, rates, fmt.numbers) {
             .Some(q) => (q, false, "")
             .None => {
-                let (q, tail) = conv_parse_post_tail(text, lower, rates, default_currency, fmt.numbers) ?? return .None
+                let (q, tail) = conv_parse_post_tail(text, lower, rates, default_currency, fmt.numbers)
+                    ?? return conv_eval_implicit_sum(text, lower, rates, fmt.numbers)
                 (q, false, tail)
             }
         }
