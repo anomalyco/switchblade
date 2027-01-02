@@ -636,7 +636,21 @@ static void test_other_space_candidates(void) {
         assert(!sb_win_ax_identified_window((__bridge CFArrayRef)attrs, true));
         attrs = @[NSNull.null, NSNull.null, @"", @NO, NSNull.null];
         assert(!sb_win_ax_identified_window((__bridge CFArrayRef)attrs, true));
-        assert(CFArrayGetCount(sb_win_mac_ax_window_attr_names()) == 5);
+        attrs = @[@"AXWindow", @"AXDialog", @"", @NO, @NO];
+        assert(!sb_win_ax_identified_window((__bridge CFArrayRef)attrs, true));
+        attrs = @[@"AXWindow", NSNull.null, @"", @NO, @YES];
+        assert(!sb_win_ax_identified_window((__bridge CFArrayRef)attrs, true));
+        CGSize tiny = {0, 0};
+        id size = CFBridgingRelease(AXValueCreate(kAXValueCGSizeType, &tiny));
+        attrs = @[@"AXWindow", @"AXStandardWindow", @"", @NO, @YES, size];
+        assert(!sb_win_ax_identified_window((__bridge CFArrayRef)attrs, true));
+        assert(CFArrayGetCount(sb_win_mac_ax_window_attr_names()) == 6);
+        AXError timeout = kAXErrorCannotComplete, missing = kAXErrorNoValue;
+        id failed = CFBridgingRelease(AXValueCreate(kAXValueAXErrorType, &timeout));
+        id absent = CFBridgingRelease(AXValueCreate(kAXValueAXErrorType, &missing));
+        assert(sb_win_ax_batch_timed_out(@[failed, desktop, desktop]));
+        assert(sb_win_ax_batch_timed_out(@[@[], absent, failed]));
+        assert(!sb_win_ax_batch_timed_out(@[absent, desktop, absent]));
     }
 }
 

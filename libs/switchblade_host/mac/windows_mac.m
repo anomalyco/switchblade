@@ -184,6 +184,7 @@ static bool wins_enumerate_into_slot(uint64_t seq) {
 
         // 1. On-screen front-to-back window order from WindowServer (< 1 ms, zero AX IPC).
         NSMutableDictionary<NSNumber *, SwitchbladeWinRec *> *byWid = [NSMutableDictionary dictionary];
+        NSMutableSet<NSNumber *> *rejected = [NSMutableSet set];
         NSMutableDictionary<NSNumber *, NSNumber *> *onScreenByPid = [NSMutableDictionary dictionary];
         NSMutableArray<SwitchbladeWinRec *> *recs = [NSMutableArray array];
         uint32_t z_counter = 0u;
@@ -207,19 +208,24 @@ static bool wins_enumerate_into_slot(uint64_t seq) {
             CFIndex cnt = CFArrayGetCount(cgWins);
             for (CFIndex i = 0; i < cnt && recs.count < WINS_MAX_ROWS; i++) {
                 NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(cgWins, i);
-                NSNumber *layer = info[(NSString *)kCGWindowLayer];
-                if (layer && layer.intValue != 0) continue;
-                NSNumber *alpha = info[(NSString *)kCGWindowAlpha];
-                if (alpha && alpha.doubleValue <= 0.0) continue;
                 NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
                 NSNumber *widNum = info[(NSString *)kCGWindowNumber];
                 if (!pidNum || !widNum) continue;
                 NSRunningApplication *app = appsByPid[pidNum];
                 if (!app) continue;
+                NSNumber *layer = info[(NSString *)kCGWindowLayer];
+                NSNumber *alpha = info[(NSString *)kCGWindowAlpha];
+                if (layer.intValue != 0 || (alpha && alpha.doubleValue <= 0.0)) {
+                    [rejected addObject:widNum];
+                    continue;
+                }
                 NSDictionary *boundsDict = info[(NSString *)kCGWindowBounds];
                 CGRect bounds = CGRectZero;
                 if (boundsDict && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &bounds)) {
-                    if (bounds.size.width < 48.0 || bounds.size.height < 36.0) continue;
+                    if (bounds.size.width < 48.0 || bounds.size.height < 36.0) {
+                        [rejected addObject:widNum];
+                        continue;
+                    }
                 }
                 uint32_t wid = (uint32_t)widNum.unsignedIntValue;
                 if (wid == 0u || byWid[@(wid)]) continue;
@@ -276,10 +282,11 @@ static bool wins_enumerate_into_slot(uint64_t seq) {
                     if (!app_el) continue;
                     AXUIElementSetMessagingTimeout(app_el, SB_WIN_AX_TIMEOUT_S);
                     uint32_t app_win_count = scan_keys[ai].on_screen_count;
-                    bool app_timed_out = false;
+                    bool app_timed_out = false, single_read = false;
                     id focused = nil, mainWindow = nil;
                     NSUInteger listedCount = 0;
-                    NSArray *arr = sb_win_mac_app_windows(app_el, &focused, &mainWindow, &listedCount, &app_timed_out);
+                    NSArray *arr = sb_win_mac_app_windows(app_el, &focused, &mainWindow, &listedCount,
+                                                          &app_timed_out, &single_read, ax_deadline);
                     uint32_t focused_id = 0u, main_id = 0u;
                     for (NSUInteger i = 0; i < arr.count && recs.count < WINS_MAX_ROWS; i++) {
                         if (ax_deadline && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= ax_deadline) break;
@@ -297,8 +304,12 @@ static bool wins_enumerate_into_slot(uint64_t seq) {
                             continue;
                         }
                         CGWindowID wid = 0u;
-                        if (!_AXUIElementGetWindow || _AXUIElementGetWindow(w, &wid) != kAXErrorSuccess) wid = 0u;
-                        if (i >= listedCount && !(identified && sb_win_is_real_wid(wid))) continue;
+                        if (ax_deadline && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= ax_deadline) break;
+                        AXError widErr = _AXUIElementGetWindow ? _AXUIElementGetWindow(w, &wid) : kAXErrorNotImplemented;
+                        if (widErr == kAXErrorCannotComplete) { app_timed_out = true; break; }
+                        if (widErr != kAXErrorSuccess) wid = 0u;
+                        bool recovered = identified && sb_win_is_real_wid(wid) && ![rejected containsObject:@(wid)];
+                        if (i >= listedCount && !recovered) continue;
                         if (isFocused) focused_id = wid;
                         if (isMain) main_id = wid;
                         SwitchbladeWinRec *existing = (wid != 0u) ? byWid[@(wid)] : nil;
@@ -307,8 +318,7 @@ static bool wins_enumerate_into_slot(uint64_t seq) {
                             if (axTitle.length > 0) existing.title = axTitle;
                             if (minimized) existing.flags |= WINS_FLAG_MINIMIZED;
                         } else {
-                            if (axTitle.length == 0 && !minimized && !app.isHidden
-                                && !(identified && sb_win_is_real_wid(wid))) continue;
+                            if (axTitle.length == 0 && !minimized && !app.isHidden && !recovered) continue;
                             uint32_t eff_wid = wid != 0u ? (uint32_t)wid : synthetic_wid++;
                             if (byWid[@(eff_wid)]) continue;
                             SwitchbladeWinRec *r = [[SwitchbladeWinRec alloc] init];
@@ -329,7 +339,7 @@ static bool wins_enumerate_into_slot(uint64_t seq) {
                     }
                     uint32_t app_focused_wid = (pid == front_pid) ? front_wid : (focused_id ?: main_id);
                     if (sb_win_needs_focused_wid((int32_t)pid, (int32_t)front_pid, app_win_count, app_timed_out)
-                        && app_focused_wid == 0u && !focused && !mainWindow
+                        && single_read
                         && !(ax_deadline && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= ax_deadline)) {
                         app_focused_wid = sb_win_mac_copy_focused_wid(app_el, _AXUIElementGetWindow, wins_is_listed_ax_window);
                     }
