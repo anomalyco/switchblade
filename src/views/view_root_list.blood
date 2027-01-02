@@ -11,6 +11,14 @@ priv fn root_running_dot_rect(icon: ui.Rect) -> ui.Rect {
 priv const ROOT_ROW_H: f32 = 40.0
 priv const ROOT_ICON_SIZE: f32 = 30.0
 priv const ROOT_TEXT_X: f32 = ROW_PILL_X + 8.0 + 24.0 + 10.0
+/// Bang search rows sit beside a narrower 19 pt mark centered in the same slot, so shift their
+/// title (and trailing alias badges and subtitle) 3 pt left to keep the optical gap balanced.
+priv const ROOT_BANG_TEXT_X: f32 = ROOT_TEXT_X - 3.0
+
+@budget(max_heap_allocs: 0)
+priv fn root_row_text_x(row: DisplayRow) -> f32 {
+    if row.bang_host.len() > 0 { ROOT_BANG_TEXT_X } else { ROOT_TEXT_X }
+}
 
 /// The standard list: 360 pt (10 × 36 pt) directly from `LIST_TOP` down to `LIST_BOTTOM`.
 @budget(max_heap_allocs: 0)
