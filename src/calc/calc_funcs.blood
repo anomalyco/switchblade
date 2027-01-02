@@ -86,17 +86,27 @@ priv fn calc_apply_fn(kind: CalcFn, x: f64) -> Option<f64> {
     if is_finite_f64(out) { .Some(out) } else { .None }
 }
 
-/// Round `x` to an integer number of decimal `places` in `0..=10`, keeping `std.f64.round`'s
-/// half-away-from-zero tie rule and avoiding overflow when `|x| >= 2^52`.
+/// Round `x` to an integer number of decimal `places` in `-10..=10`, keeping `std.f64.round`'s
+/// half-away-from-zero tie rule. Negative `places` round to tens, hundreds, and so on by dividing
+/// by `10^|places|`, rounding, and multiplying back without overflowing near the binary64 ceiling.
 @budget(max_heap_allocs: 0)
 priv fn calc_round_places(x: f64, places: f64) -> Option<f64> {
     if !is_finite_f64(x) || !is_finite_f64(places) { return .None }
-    if places != trunc_f64(places) || places < 0.0 || places > CALC_MAX_ROUND_PLACES { return .None }
-    let k = places.to_u64()
-    if k == 0 {
+    if places != trunc_f64(places) || places < -CALC_MAX_ROUND_PLACES || places > CALC_MAX_ROUND_PLACES { return .None }
+    if places == 0.0 {
         let r = std.f64.round(x)
         return if is_finite_f64(r) { .Some(if r == 0.0 { 0.0 } else { r }) } else { .None }
     }
+    if places < 0.0 {
+        let k = (-places).to_u64()
+        let factor = pow_u64(10.0, k)
+        // Once |x| / 10^k >= 2^52, rounding the quotient is a no-op; returning x avoids 1-ULP drift and overflow.
+        if x.abs() >= CALC_F64_INT_MIN * factor { return .Some(x) }
+        let out = std.f64.round(x / factor) * factor
+        if !is_finite_f64(out) { return .None }
+        return .Some(if out == 0.0 { 0.0 } else { out })
+    }
+    let k = places.to_u64()
     if x.abs() >= CALC_F64_INT_MIN { return .Some(x) }
     let factor = pow_u64(10.0, k)
     let scaled = x * factor

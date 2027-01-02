@@ -458,7 +458,7 @@ priv fn calc_eval_special(trimmed: str, style: NumberStyle) -> Option<CalcAnswer
             return .Some(CalcAnswer { expr: trimmed.clone(), formatted: format_calc_number(v), raw_value: v })
         }
     }
-    .None
+    calc_eval_phrase(trimmed, sq, style)
 }
 
 /// Shortest readable form: exact integers under 1e15 without a decimal point,
@@ -505,15 +505,14 @@ priv fn calc_is_plain_decimal(s: str) -> bool {
     frac_end > frac_start && frac_end == s.len()
 }
 
-/// Format a plain-decimal calculator answer for display with `fmt`'s thousands and decimal
-/// separators. Non-decimal and special answers (hex/bin/oct, scientific notation, percentages,
-/// and non-numeric text) stay untouched, and `CalcAnswer.formatted` remains plain for copying.
+/// Format a plain-decimal or currency-prefixed calculator answer for display with `fmt`'s thousands
+/// and decimal separators. Other special answers (hex/bin/oct, fractions, scientific notation,
+/// percentages, and non-numeric text) stay untouched, and `CalcAnswer.formatted` remains plain for copying.
 priv fn calc_display_in(formatted: str, fmt: LocaleFormat) -> str {
     if calc_is_plain_decimal(formatted) {
-        locale_group_number(formatted, fmt.numbers)
-    } else {
-        formatted.clone()
+        return locale_group_number(formatted, fmt.numbers)
     }
+    calc_display_money_in(formatted, fmt.numbers)
 }
 
 /// Evaluate an inline calculator query using default US number conventions.
