@@ -1,5 +1,30 @@
 namespace switchblade
 
+test "ordinary GitHub searches use the repository worker and bang searches never do" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        for q in ["!gh blood", "! blood", "gh blood"] {
+            let st = as2030_state(false)
+            let vs = LauncherViewState.new()
+            OverrideStore.set_fallback_keys(mut st.overrides, ["ql:gh"])
+            OverrideStore.set_alias(mut st.overrides, "!gh", "ql:gh")
+            as2030_type(mut st, mut vs, host, q, 100)
+            if q.starts_with("!") {
+                assert !st.rt.github.pending && !github_fetch_wanted(st)
+                assert st.rows.len() == 1 && st.rows[0].url == "https://github.com/search?q=blood"
+                st.rt.github = github_cache(["org/blood"], std.sys.Clock.now())
+                app_rebuild_rows(mut st, host)
+                assert st.rows.len() == 1 && bang_selected(st.rows)
+            } else {
+                assert st.rt.github.pending && github_fetch_wanted(st)
+                st.rt.github = github_cache(["org/blood"], std.sys.Clock.now())
+                app_rebuild_rows(mut st, host)
+                assert st.rows[0].kind is DisplayRowKind.GithubRepo
+            }
+        }
+    }
+}
+
 test "bang searches use one configured web Quicklink and encode only the argument" {
     provide { std.sys.Host, AppTest } {
         let st = fb_launcher()
