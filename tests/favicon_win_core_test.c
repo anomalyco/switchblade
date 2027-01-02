@@ -302,6 +302,21 @@ static void test_tracker_state_machine(void) {
     assert(t.failed_count == SBW_FAV_FAILED_CAP);
     assert(!sbw_fav_tracker_is_failed(&t, 1u, 10u));
     assert(sbw_fav_tracker_is_failed(&t, SBW_FAV_FAILED_CAP + 4u, 10u));
+
+    // Cache-only tracker key stays distinct and nonzero so a cold-cache miss
+    // never blocks a subsequent network-enabled Quicklink fetch for the same host.
+    sbw_fav_tracker_clear(&t);
+    for (uint64_t k = 0u; k < 16u; k++) {
+        uint64_t ck = sbw_fav_cache_only_key(k);
+        assert(ck != 0u && ck != k);
+    }
+    uint64_t live_key = 12345u;
+    uint64_t co_key = sbw_fav_cache_only_key(live_key);
+    assert(sbw_fav_tracker_try_begin(&t, co_key, 1000u));
+    sbw_fav_tracker_finish(&t, co_key, false, 1000u, SBW_FAV_RETRY_MS);
+    assert(!sbw_fav_tracker_try_begin(&t, co_key, 1001u));
+    assert(sbw_fav_tracker_try_begin(&t, live_key, 1001u));
+    sbw_fav_tracker_finish(&t, live_key, true, 1002u, SBW_FAV_RETRY_MS);
 }
 
 static void test_raster_rgba(void) {

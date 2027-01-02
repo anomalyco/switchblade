@@ -511,3 +511,154 @@ test "macOS Finder iCloud Drive row uses a themed icloud command tile (#2014)" {
     st.platform = Platform.Linux
     rit_assert_native_app_icon(ic_row, st, slot)
 }
+
+priv fn rit_run_text(vs: LauncherViewState, tr: ui.TextRun) -> str {
+    let txt = bytes_into_str(vs.text)
+    let off = tr.byte_off.to_u64()
+    txt[off..(off + tr.byte_len.to_u64())].clone()
+}
+
+test "bang rows emit cache-only favicon tiles and leave ordinary rows unchanged" {
+    let st = test_launcher(ViewMode.Root, true)
+    st.catalog.quicklinks = builtin_quicklinks()
+    let slot = root_row_icon_rect(LIST_TOP)
+    let want_tile = cmd_icon_tile_rect(slot)
+
+    // Bang row (even with DisplayRowKind.Quicklink and a URL) emits ICON_FAVICON_CACHED, never ICON_FAVICON.
+    let gh_bang = DisplayRow {
+        bang_host: "www.GitHub.com",
+        ..rit_row(DisplayRowKind.Quicklink, "globe", "", "https://github.com/search?q=blood")
+    }
+    let vs = LauncherViewState.new()
+    view_emit_row_icon(mut vs, gh_bang, st, slot, true, rit_full(), LAYER_BASE)
+    assert vs.buffers.quads.len() == 1 && vs.icons.len() == 1
+    assert rit_rect(vs.buffers.quads[0].rect) == want_tile && rit_rect(vs.icons[0].rect) == want_tile
+    assert vs.icons[0].kind == ICON_FAVICON_CACHED
+    assert vs.icons[0].rgba[3] == 255
+    assert vs.icons[0].weight == 'G'
+    assert rit_payload(vs, vs.icons[0]) == "github.com\tchevron.left.forwardslash.chevron.right"
+
+    // Payload split keeps only the hostname for resolve_thumb, with THUMB_CACHE_ONLY set.
+    let b0 = vs.icons[0].byte_off.to_u64()
+    let b1 = b0 + vs.icons[0].byte_len.to_u64()
+    let tv = vs.text.view_of()
+    let hend = uh_cached_favicon_host_end(tv, b0, b1)
+    assert bytes_into_str(vs.text)[b0..hend] == "github.com"
+    let cached_req = thumb_req_for_icon(ICON_FAVICON_CACHED, want_tile, vs.icons[0].size_milli.to_u64())
+    let live_req = thumb_req_for_icon(ICON_FAVICON, want_tile, vs.icons[0].size_milli.to_u64())
+    assert cached_req.kind == (switchblade_host.THUMB_FAVICON | switchblade_host.THUMB_CACHE_ONLY)
+    assert live_req.kind == switchblade_host.THUMB_FAVICON
+    assert cached_req.w_milli == live_req.w_milli && cached_req.h_milli == live_req.h_milli
+
+    // Ordinary Quicklink row (bang_host == "") still emits ICON_FAVICON.
+    let ql = rit_row(DisplayRowKind.Quicklink, "globe", "ql:gh", "https://github.com/search?q=blood")
+    let vs_ql = LauncherViewState.new()
+    view_emit_row_icon(mut vs_ql, ql, st, slot, true, rit_full(), LAYER_BASE)
+    assert vs_ql.icons.len() == 1 && vs_ql.icons[0].kind == ICON_FAVICON
+    assert rit_payload(vs_ql, vs_ql.icons[0]) == "github.com"
+
+    // Command-kind bang row with no matching Quicklink omits the fallback symbol and stores its initial.
+    let rd_bang = DisplayRow {
+        bang_host: "reddit.com",
+        ..rit_row(DisplayRowKind.Command, "globe", "bang:r", "https://www.reddit.com/search?q=blood")
+    }
+    let vs_rd = LauncherViewState.new()
+    view_emit_row_icon(mut vs_rd, rd_bang, st, slot, false, rit_full(), LAYER_BASE)
+    assert vs_rd.icons.len() == 1 && vs_rd.icons[0].kind == ICON_FAVICON_CACHED
+    assert rit_payload(vs_rd, vs_rd.icons[0]) == "reddit.com"
+    assert vs_rd.icons[0].weight == 'R'
+}
+
+test "bang cold-cache fallback prefers configured Quicklink symbol, else centered site initial, never globe" {
+    let st = test_launcher(ViewMode.Root, true)
+    st.catalog.quicklinks = builtin_quicklinks()
+    st.catalog.quicklinks.push(quicklink_make(10, QuicklinkInput {
+        keyword: "custom", name: "Custom", url: "https://example.org/?q={query}", symbol: "globe",
+    }))
+    let slot = root_row_icon_rect(LIST_TOP)
+    let want_tile = cmd_icon_tile_rect(slot)
+
+    // Configured Quicklink symbol wins on miss (and quicklink_key beats generic row symbol).
+    let vs_sym = LauncherViewState.new()
+    let gh = DisplayRow {
+        bang_host: "github.com",
+        quicklink_key: "ql:gh",
+        ..rit_row(DisplayRowKind.Quicklink, "globe", "", "https://github.com/search?q=x")
+    }
+    view_emit_row_icon(mut vs_sym, gh, st, slot, false, rit_full(), LAYER_BASE)
+    provide { switchblade_host.DesktopHost } {
+        materialize_host_media(0, mut vs_sym.buffers, mut vs_sym.icons, mut vs_sym.text)
+    }
+    assert vs_sym.buffers.images.len() == 0 && vs_sym.buffers.runs.len() == 0
+    assert vs_sym.icons.len() == 1 && vs_sym.icons[0].kind == ui.ICON_SYMBOL
+    assert rit_payload(vs_sym, vs_sym.icons[0]) == "chevron.left.forwardslash.chevron.right"
+    assert rit_rect(vs_sym.icons[0].rect) == want_tile.inset(4.0)
+
+    // Explicit non-generic row symbol beats host-matched Quicklink symbol (e.g. Google Maps vs Google).
+    let gmap = DisplayRow {
+        bang_host: "google.com",
+        ..rit_row(DisplayRowKind.Command, "map", "", "https://www.google.com/maps/search/x")
+    }
+    assert bang_fallback_symbol(gmap, "google.com", st.catalog.quicklinks) == "map"
+
+    // Quicklink configured with default "globe" and unconfigured sites (even with "magnifyingglass")
+    // fall back to a centered semibold site initial instead of a generic globe.
+    for (host, sym, want) in [
+        ("example.org", "globe", "E"),
+        ("news.ycombinator.com", "magnifyingglass", "Y"),
+        ("bbc.co.uk", "", "B"),
+        ("1password.com", "globe", "1"),
+    ] {
+        let vs_init = LauncherViewState.new()
+        let row = DisplayRow { bang_host: host.clone(), ..rit_row(DisplayRowKind.Command, sym, "", "") }
+        view_emit_row_icon(mut vs_init, row, st, slot, true, rit_full(), LAYER_BASE)
+        provide { switchblade_host.DesktopHost } {
+            materialize_host_media(0, mut vs_init.buffers, mut vs_init.icons, mut vs_init.text)
+        }
+        assert vs_init.icons.len() == 0 && vs_init.buffers.images.len() == 0
+        assert vs_init.buffers.runs.len() == 1
+        let tr = vs_init.buffers.runs[0]
+        assert rit_run_text(vs_init, tr) == want
+        assert rit_rect(tr.rect) == want_tile && tr.align == 1 && tr.face == 2 && tr.rgba[3] == 255
+    }
+
+    // Overlay layer propagates RUN_OV to the initial run; modal-dimmed zero rect is dropped.
+    let vs_ov = LauncherViewState.new()
+    let lead = slot.with_w(15.0).with_h(15.0)
+    let ddg = DisplayRow { bang_host: "duckduckgo.com", ..rit_row(DisplayRowKind.Command, "globe", "", "") }
+    view_emit_row_icon(mut vs_ov, ddg, st, lead, true, rit_full(), LAYER_OV)
+    provide { switchblade_host.DesktopHost } {
+        materialize_host_media(0, mut vs_ov.buffers, mut vs_ov.icons, mut vs_ov.text)
+    }
+    assert vs_ov.buffers.runs.len() == 1 && vs_ov.buffers.runs[0].align == (1 | RUN_OV)
+
+    let vs_dim = LauncherViewState.new()
+    view_emit_row_icon(mut vs_dim, ddg, st, lead, true, rit_full(), LAYER_OV)
+    view_dim_overlay_runs(mut vs_dim, 0.3)
+    provide { switchblade_host.DesktopHost } {
+        materialize_host_media(0, mut vs_dim.buffers, mut vs_dim.icons, mut vs_dim.text)
+    }
+    assert vs_dim.icons.len() == 0 && vs_dim.buffers.runs.len() == 0
+
+    // Initial helper handles subdomains, ccSLDs, and punycode; invalid/path hosts never emit favicon runs.
+    assert bang_host_initial("en.wikipedia.org") == 'W'
+    assert bang_host_initial("developer.mozilla.org") == 'M'
+    assert bang_host_initial("news.bbc.co.uk") == 'B'
+    assert bang_host_initial("xn--bcher-kva.com") == 'B'
+    assert bang_host_initial("docs.rs") == 'D'
+    for bad in ["../etc/passwd", "/tmp/icon.png", "github.com/path", "github.com\tglobe", "127.0.0.1", "localhost", "foo.local"] {
+        assert bang_favicon_host(bad) == ""
+        let vs_bad = LauncherViewState.new()
+        let row = DisplayRow { bang_host: bad.clone(), ..rit_row(DisplayRowKind.Quicklink, "globe", "", "https://github.com") }
+        view_emit_row_icon(mut vs_bad, row, st, slot, false, rit_full(), LAYER_BASE)
+        assert vs_bad.icons.len() == 1 && vs_bad.icons[0].kind == ICON_SF_SYMBOL
+        assert rit_payload(vs_bad, vs_bad.icons[0]) != "globe"
+    }
+
+    // Monochrome accent uses neutral theme ink; color accents are deterministic and theme-aware.
+    let mono = Palette { mode: Theme.Dark, accent: AccentPreset.Monochrome }
+    let (mr, mg, mb, _) = mono.glyph_rgba(Ink.Text, State.Rest)
+    assert bang_fallback_rgb(mono, "reddit.com", false) == (mr, mg, mb)
+    let dark = Palette { mode: Theme.Dark }
+    assert bang_fallback_rgb(dark, "reddit.com", false) == bang_fallback_rgb(dark, "reddit.com", false)
+}

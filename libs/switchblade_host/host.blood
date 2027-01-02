@@ -16,6 +16,9 @@ pub const THUMB_CONTACT: u64 = 5
 /// marking failed. Returns a fresh cached handle, `1 << 63` (slot 0) when an in-flight or
 /// pending-upload decode already retains a staged blob, or 0 on a miss.
 pub const THUMB_PEEK: u64 = 256
+/// Flag bit OR'd into `THUMB_FAVICON`: serve only from the existing in-memory or disk favicon cache
+/// and never issue a network request. In demo or headless mode, requires explicit `SWITCHBLADE_HOME`.
+pub const THUMB_CACHE_ONLY: u64 = 512
 
 /// `DesktopHost.app_lifecycle` operation codes: Quit, Force Quit, Restart, Hide, and Unhide.
 pub const APP_OP_QUIT: u64 = 1u64

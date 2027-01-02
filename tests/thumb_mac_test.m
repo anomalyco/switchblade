@@ -605,6 +605,98 @@ static void test_favicon_host_sanitization(NSString *home) {
     switchblade_thumbs_destroy(tc);
 }
 
+static void test_favicon_cache_only(NSString *home) {
+    NSString *sub = [home stringByAppendingPathComponent:@"fav-cache-only"];
+    NSString *fav_dir = [sub stringByAppendingPathComponent:@"cache/favicons-v2"];
+    assert([NSFileManager.defaultManager createDirectoryAtPath:fav_dir withIntermediateDirectories:YES attributes:nil error:nil]);
+    const uint64_t co_kind = SWITCHBLADE_THUMB_FAVICON | SWITCHBLADE_THUMB_CACHE_ONLY;
+
+    // Live cache: cold cache-only miss sends zero network requests and does not suppress a
+    // subsequent ordinary Quicklink fetch for the same host inside THUMB_FAVICON_RETRY_NS.
+    setenv("SWITCHBLADE_HOME", sub.fileSystemRepresentation, 1);
+    unsetenv("SWITCHBLADE_DEMO");
+    SwitchbladeThumbCache *tc = switchblade_thumbs_create(1, false);
+    assert(tc != NULL);
+    [tc->favicon_sess invalidateAndCancel];
+    NSOperationQueue *oq = [NSOperationQueue new];
+    oq.maxConcurrentOperationCount = 1;
+    oq.underlyingQueue = tc->q;
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.protocolClasses = @[ FakeFaviconProtocol.class ];
+    tc->favicon_sess = [NSURLSession sessionWithConfiguration:cfg delegate:nil delegateQueue:oq];
+
+    atomic_store(&g_online, true);
+    atomic_store(&g_requests, 0);
+    const char *host = "github.com";
+    assert(switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_MINI | SWITCHBLADE_THUMB_CACHE_ONLY,
+                                      (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f) == 0);
+    assert(switchblade_thumbs_resolve(tc, co_kind, (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f) == 0);
+    wait_thumbs_idle(tc);
+    assert(switchblade_thumbs_resolve(tc, co_kind, (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f) == 0);
+    wait_thumbs_idle(tc);
+    assert(atomic_load(&g_requests) == 0);
+
+    // Ordinary Quicklink fetch still runs immediately and warms the shared slot for cache-only.
+    (void)switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f);
+    wait_thumbs_idle(tc);
+    assert(atomic_load(&g_requests) == 1);
+    uint64_t live_slot = switchblade_thumbs_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f);
+    assert((live_slot & 0xFFFFFFFFuLL) != 0);
+    assert(switchblade_thumbs_resolve(tc, co_kind, (const uint8_t *)host, strlen(host), 320, 320, 0, 2.0f) == live_slot);
+    assert(atomic_load(&g_requests) == 1);
+    switchblade_thumbs_destroy(tc);
+
+    // Headless --demo with explicit SWITCHBLADE_HOME: preseeded cache hits synchronously,
+    // ordinary THUMB_FAVICON stays disabled, and traversal/symlinks are rejected.
+    NSString *seeded = [fav_dir stringByAppendingPathComponent:@"google.com.img"];
+    write_solid_png(seeded, 30, 120, 220, YES);
+    NSString *linked = [fav_dir stringByAppendingPathComponent:@"symlink.com.img"];
+    assert([NSFileManager.defaultManager createSymbolicLinkAtPath:linked withDestinationPath:seeded error:nil]);
+
+    // Non-headless live cache-only also serves a preseeded disk hit with zero network requests.
+    SwitchbladeThumbCache *tc_hit = switchblade_thumbs_create(1, false);
+    assert(tc_hit != NULL);
+    [tc_hit->favicon_sess invalidateAndCancel];
+    NSOperationQueue *oq2 = [NSOperationQueue new];
+    oq2.maxConcurrentOperationCount = 1;
+    oq2.underlyingQueue = tc_hit->q;
+    NSURLSessionConfiguration *cfg2 = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg2.protocolClasses = @[ FakeFaviconProtocol.class ];
+    tc_hit->favicon_sess = [NSURLSession sessionWithConfiguration:cfg2 delegate:nil delegateQueue:oq2];
+    atomic_store(&g_requests, 0);
+    const char *gh = "google.com";
+    assert(switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
+    wait_thumbs_idle(tc_hit);
+    assert((switchblade_thumbs_resolve(tc_hit, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) & 0xFFFFFFFFuLL) != 0);
+    assert(atomic_load(&g_requests) == 0);
+    switchblade_thumbs_destroy(tc_hit);
+
+    setenv("SWITCHBLADE_DEMO", "1", 1);
+    setenv("SWITCHBLADE_HOME", sub.fileSystemRepresentation, 1);
+    atomic_store(&g_requests, 0);
+    SwitchbladeThumbCache *hl = switchblade_thumbs_create(1, true);
+    assert(hl != NULL && hl->favicon_sess == nil);
+    uint64_t hl_slot = switchblade_thumbs_resolve(hl, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f);
+    assert((hl_slot & 0xFFFFFFFFuLL) != 0);
+    assert(switchblade_thumbs_resolve(hl, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
+    const char *sym_host = "symlink.com";
+    assert(switchblade_thumbs_resolve(hl, co_kind, (const uint8_t *)sym_host, strlen(sym_host), 320, 320, 0, 2.0f) == 0);
+    const char *bad = "../google.com";
+    assert(switchblade_thumbs_resolve(hl, co_kind, (const uint8_t *)bad, strlen(bad), 320, 320, 0, 2.0f) == 0);
+    const char *miss = "missing.org";
+    assert(switchblade_thumbs_resolve(hl, co_kind, (const uint8_t *)miss, strlen(miss), 320, 320, 0, 2.0f) == 0);
+    assert(atomic_load(&g_requests) == 0);
+    switchblade_thumbs_destroy(hl);
+
+    // Headless --demo without explicit SWITCHBLADE_HOME never reads the user's real cache.
+    unsetenv("SWITCHBLADE_HOME");
+    SwitchbladeThumbCache *hl_no_home = switchblade_thumbs_create(1, true);
+    assert(hl_no_home != NULL);
+    assert(switchblade_thumbs_resolve(hl_no_home, co_kind, (const uint8_t *)gh, strlen(gh), 320, 320, 0, 2.0f) == 0);
+    switchblade_thumbs_destroy(hl_no_home);
+    unsetenv("SWITCHBLADE_DEMO");
+}
+
 static void test_thumb_peek(NSString *dir) {
     setenv("SWITCHBLADE_DEMO", "1", 1);
     NSString *clip_dir = [dir stringByAppendingPathComponent:@"peek/clip-images"];
@@ -737,6 +829,7 @@ int main(void) {
         NSString *dir = @(base);
         test_favicon_retry(dir);
         test_favicon_host_sanitization(dir);
+        test_favicon_cache_only(dir);
         test_edited_file_refreshes(dir);
         test_preview_sizing_and_hide(dir);
         test_byte_budget();
