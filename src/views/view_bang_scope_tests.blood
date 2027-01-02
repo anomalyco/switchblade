@@ -1,0 +1,68 @@
+namespace switchblade
+
+test "custom bang sites retain room for cached artwork and local fallback symbols" {
+    let vs = LauncherViewState.new()
+    let _ = provide { TextMeasure.Fixed } { view_emit_scope_pill(mut vs, "globe", "Search", "example.com", vt_full()) }
+    assert rit_rect(vs.icons[0].rect) == ui.Rect.new(21.0, 19.0, 18.0, 18.0)
+    assert (vs.icons[0].weight & FAVICON_MASK) == 0
+    for host in ["example.com", "127.0.0.1"] {
+        assert root_row_text_x(vrt_ql_row("Search", "", host)) == ROOT_TEXT_X
+    }
+}
+
+test "built-in search marks share a centered 14 pt pill and 19 pt result with theme ink" {
+    for mode in [Theme.Light, Theme.Dark] {
+        let st = test_launcher(ViewMode.Root, true)
+        for ql in builtin_quicklinks() {
+            let host = quicklink_host(ql.url)
+            assert favicon_is_mask(host)
+            let vs = LauncherViewState.new()
+            vs.th = Palette { mode }
+            let _ = provide { TextMeasure.Fixed } { view_emit_scope_pill(mut vs, ql.symbol, "Search", host, vt_full()) }
+            assert vs.icons.len() == 1
+            let mark = vs.icons[0]
+            assert mark.kind == (ICON_FAVICON_CACHED | RUN_OV) && (mark.weight & FAVICON_MASK) != 0
+            assert rit_rect(mark.rect) == ui.Rect.new(21.5, 21.0, 14.0, 14.0)
+            let (r, g, b, _) = vs.th.glyph_rgba(Ink.AccentSoft, State.Rest)
+            assert mark.rgba[0] == r && mark.rgba[1] == g && mark.rgba[2] == b
+            let slot = root_row_icon_rect(LIST_TOP)
+            for selected in [false, true] {
+                let row = bang_staged_rows(ql, "example")
+                view_emit_row_icon(mut vs, row[0], st, slot, selected, vt_full(), LAYER_BASE)
+                let ic = vs.icons[vs.icons.len() - 1]
+                assert rit_rect(ic.rect) == slot.inset(5.5)
+                let (rr, gg, bb, _) = vs.th.glyph_rgba(Ink.Title, if selected { State.Selected } else { State.Rest })
+                assert ic.rgba[0] == rr && ic.rgba[1] == gg && ic.rgba[2] == bb
+            }
+        }
+    }
+    assert !favicon_is_mask("github.com.example.org") && !favicon_is_mask("gist.github.com")
+}
+
+test "bang scope uses Files pill geometry for typing, hit testing and IME" {
+    provide { std.sys.Host, AppTest } {
+        provide { TextMeasure.Fixed } {
+            let host = HostHandle { raw: 0 }
+            for (prefix, placeholder) in [("! ", "Search Google…"), ("!gh ", "Search GitHub…")] {
+                let st = fb_launcher()
+                let vs = LauncherViewState.new()
+                as2030_type(mut st, mut vs, host, prefix, 100)
+                app_encode_frame(mut st, mut vs, 1_000_000)
+                assert st.query == "" && vs.scope_pill_w == scope_pill_width("Search")
+                assert vt_find_run(vs, "Search") is .Some(label) && label.align == RUN_OV
+                assert vt_find_run(vs, placeholder) is .Some(_)
+                let field = query_search_rect(st, vs) ?? ui.Rect.zero()
+                assert field.x == SCOPE_PILL_RECT.x + vs.scope_pill_w + 10.0
+                assert hit_test_scope_pill(vs, SCOPE_PILL_RECT.x + 12.0, SCOPE_PILL_RECT.y + 12.0)
+                assert !hit_test_scope_pill(vs, field.x, field.y)
+                let ime = app_ime_cursor_for(st)
+                assert ime.active == 1 && ime.x == field.x
+                as2030_type(mut st, mut vs, host, "blood", 2_000_000)
+                app_encode_frame(mut st, mut vs, 3_000_000)
+                assert st.query == "blood" && vt_find_run(vs, "blood") is .Some(_)
+                assert (query_search_rect(st, vs) ?? ui.Rect.zero()).x == field.x
+                assert vt_find_run(vs, placeholder) is .None
+            }
+        }
+    }
+}

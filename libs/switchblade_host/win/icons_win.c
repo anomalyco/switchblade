@@ -53,6 +53,7 @@
 #include "icons_win_dwrite.h"
 #include "icons_win_art.h"
 #include "app_icons_embed_win.h"
+#include "bundled_favicons.h"
 #include "clip_blob_mem.h"
 #include "thumb_budget_core.h"
 
@@ -1807,7 +1808,14 @@ static void sbw_fav_commit(void *ctx, uint64_t host, uint64_t key,
     SbwThumbCache *tc = (SbwThumbCache *)ctx;
     bool wake = false;
     AcquireSRWLockExclusive(&tc->lock);
-    if (!tc->shutdown && tc->host == host && rgba && tc->ready_count < SBW_READY_CAP) {
+    bool dup = false;
+    for (uint32_t i = 0u; i < SBW_SLOT_CAP; i++) {
+        if (tc->slots[i].used && tc->slots[i].key == key) { dup = true; break; }
+    }
+    for (uint32_t i = 0u; !dup && i < tc->ready_count; i++) {
+        if (tc->ready[i].key == key && tc->ready[i].host == host) { dup = true; break; }
+    }
+    if (!tc->shutdown && !dup && tc->host == host && rgba && tc->ready_count < SBW_READY_CAP) {
         tc->ready[tc->ready_count].key = key;
         tc->ready[tc->ready_count].path_hash = 0uLL;
         tc->ready[tc->ready_count].host = host;
@@ -2176,13 +2184,70 @@ static bool sbw_enqueue(SbwThumbCache *tc, const SbwJob *job) {
     return ok;
 }
 
+static uint64_t sbw_upload_bundled_favicon(SbwThumbCache *tc, uint64_t host, uint64_t key,
+                                           const SbBundledFavicon *b, uint16_t pw, uint16_t ph) {
+    uint8_t *copy = (uint8_t *)malloc(b->len);
+    if (!copy) return 0u;
+    memcpy(copy, b->data, b->len);
+    uint8_t *rgba = sbw_fav_decode_mask(copy, b->len, pw, ph);
+    free(copy);
+    if (!rgba) return 0u;
+    uint32_t need = sb_tcache_bytes(pw, ph);
+    uint64_t released[SBW_SLOT_CAP];
+    uint32_t released_n = 0u;
+    AcquireSRWLockExclusive(&tc->lock);
+    if (tc->host != host) {
+        ReleaseSRWLockExclusive(&tc->lock);
+        free(rgba);
+        return 0u;
+    }
+    for (uint32_t i = 0u; i < SBW_SLOT_CAP; i++) {
+        if (tc->slots[i].used && tc->slots[i].key == key) {
+            uint64_t packed = (uint64_t)(i + 1u) | ((uint64_t)tc->slots[i].w << 32) | ((uint64_t)tc->slots[i].h << 48);
+            tc->slots[i].use.lru = ++tc->lru_clock;
+            ReleaseSRWLockExclusive(&tc->lock);
+            free(rgba);
+            return packed;
+        }
+    }
+    uint32_t ix = sbw_alloc_slot_locked(tc, key, need, released, &released_n);
+    ReleaseSRWLockExclusive(&tc->lock);
+    for (uint32_t i = 0u; i < released_n; i++) (void)blood_ui_image_release(host, released[i]);
+    bool uploaded = false;
+    if (ix < SBW_SLOT_CAP) {
+        uploaded = blood_ui_image(host, (uint64_t)(ix + 1u), rgba, (uint64_t)need, pw, ph) != 0u;
+    }
+    free(rgba);
+    if (!uploaded) return 0u;
+    AcquireSRWLockExclusive(&tc->lock);
+    tc->slots[ix].used = true;
+    tc->slots[ix].key = key;
+    tc->slots[ix].path_hash = 0uLL;
+    tc->slots[ix].use.lru = ++tc->lru_clock;
+    tc->slots[ix].use.bytes = need;
+    tc->slots[ix].w = pw;
+    tc->slots[ix].h = ph;
+    ReleaseSRWLockExclusive(&tc->lock);
+    return (uint64_t)(ix + 1u) | ((uint64_t)pw << 32) | ((uint64_t)ph << 48);
+}
+
 uint64_t switchblade_mac_resolve_thumb(
     uint64_t host, uint64_t kind, const uint8_t *spec, uint64_t spec_len,
     uint64_t w_pt_milli, uint64_t h_pt_milli, uint64_t radius_milli
 ) {
     if (host == 0u || !spec || spec_len == 0u || spec_len > SBW_MAX_SPEC) return 0u;
+    bool cache_only = (kind & SWITCHBLADE_THUMB_CACHE_ONLY) != 0u;
+    kind &= ~(uint64_t)SWITCHBLADE_THUMB_CACHE_ONLY;
+    if (cache_only && kind != SWITCHBLADE_THUMB_FAVICON) return 0u;
     if (kind != SWITCHBLADE_THUMB_MINI && kind != SWITCHBLADE_THUMB_FAVICON &&
         kind != SWITCHBLADE_THUMB_CARD && kind != SWITCHBLADE_THUMB_PREVIEW) return 0u;
+    const SbBundledFavicon *bundled = (kind == SWITCHBLADE_THUMB_FAVICON)
+        ? sb_bundled_favicon_lookup(spec, (size_t)spec_len) : NULL;
+    if (kind == SWITCHBLADE_THUMB_FAVICON && sbw_fav_no_network(host) && !bundled) return 0u;
+    if (bundled) {
+        spec = (const uint8_t *)bundled->host;
+        spec_len = (uint64_t)strlen(bundled->host);
+    }
     SbwThumbCache *tc = sbw_thumbs();
     sbw_thumbs_make_host(tc, host);
     sbw_thumbs_drain(tc);
@@ -2222,13 +2287,17 @@ uint64_t switchblade_mac_resolve_thumb(
         }
     }
     if (kind == SWITCHBLADE_THUMB_FAVICON) {
+        if (bundled) {
+            ReleaseSRWLockExclusive(&tc->lock);
+            return sbw_upload_bundled_favicon(tc, host, key, bundled, pw, ph);
+        }
         bool in_ready = false;
         for (uint32_t i = 0u; i < tc->ready_count; i++) {
             if (tc->ready[i].key == key && tc->ready[i].host == host) { in_ready = true; break; }
         }
         ReleaseSRWLockExclusive(&tc->lock);
-        if (!in_ready && !sbw_fav_no_network(host)) {
-            sbw_fav_request(&g_fav, host, key, pw, ph, spec, (uint32_t)spec_len);
+        if (!in_ready) {
+            sbw_fav_request(&g_fav, host, key, pw, ph, spec, (uint32_t)spec_len, cache_only);
         }
         return 0u;
     }
@@ -2524,6 +2593,75 @@ bool sbw_test_thumb_is_failed(uint64_t kind, uint32_t pw, uint32_t ph, uint32_t 
     bool failed = sbw_icon_failed_contains(&tc->failed, key);
     ReleaseSRWLockExclusive(&tc->lock);
     return failed;
+}
+void sbw_test_fav_reset_counts(void) {
+    InterlockedExchange(&g_sbw_fav_test_enqueued, 0);
+    InterlockedExchange(&g_sbw_fav_test_disk_reads, 0);
+    InterlockedExchange(&g_sbw_fav_test_net_attempts, 0);
+}
+void sbw_test_fav_get_counts(uint32_t *enqueued, uint32_t *disk_reads, uint32_t *net_attempts) {
+    if (enqueued) *enqueued = (uint32_t)InterlockedCompareExchange(&g_sbw_fav_test_enqueued, 0, 0);
+    if (disk_reads) *disk_reads = (uint32_t)InterlockedCompareExchange(&g_sbw_fav_test_disk_reads, 0, 0);
+    if (net_attempts) *net_attempts = (uint32_t)InterlockedCompareExchange(&g_sbw_fav_test_net_attempts, 0, 0);
+}
+void sbw_test_fav_set_block_net(bool block) {
+    InterlockedExchange(&g_sbw_fav_test_block_net, block ? 1 : 0);
+}
+void sbw_test_fav_set_hold(bool hold) {
+    InterlockedExchange(&g_sbw_fav_test_hold, hold ? 1 : 0);
+}
+bool sbw_test_fav_wait_held(uint32_t min_held, uint32_t timeout_ms) {
+    uint64_t deadline = GetTickCount64() + (uint64_t)timeout_ms;
+    for (;;) {
+        LONG held = InterlockedCompareExchange(&g_sbw_fav_test_held, 0, 0);
+        if (held >= 0 && (uint32_t)held >= min_held) return true;
+        if (GetTickCount64() >= deadline) return false;
+        Sleep(1u);
+    }
+}
+bool sbw_test_fav_wait_idle(uint32_t timeout_ms) {
+    (void)sbw_thumbs();
+    uint64_t deadline = GetTickCount64() + (uint64_t)timeout_ms;
+    for (;;) {
+        AcquireSRWLockExclusive(&g_fav.lock);
+        bool idle = (g_fav.count == 0u &&
+                     g_fav.tracker.inflight_count == 0u &&
+                     InterlockedCompareExchange(&g_sbw_fav_test_active, 0, 0) == 0);
+        ReleaseSRWLockExclusive(&g_fav.lock);
+        if (idle) return true;
+        if (GetTickCount64() >= deadline) return false;
+        Sleep(2u);
+    }
+}
+uint32_t sbw_test_fav_started_workers(void) {
+    (void)sbw_thumbs();
+    AcquireSRWLockExclusive(&g_fav.lock);
+    uint32_t n = g_fav.started;
+    ReleaseSRWLockExclusive(&g_fav.lock);
+    return n;
+}
+uint32_t sbw_test_thumb_ready_count(void) {
+    SbwThumbCache *tc = sbw_thumbs();
+    AcquireSRWLockExclusive(&tc->lock);
+    uint32_t n = tc->ready_count;
+    ReleaseSRWLockExclusive(&tc->lock);
+    return n;
+}
+uint32_t sbw_test_thumb_inflight_count(void) {
+    SbwThumbCache *tc = sbw_thumbs();
+    AcquireSRWLockExclusive(&tc->lock);
+    uint32_t n = tc->inflight_count;
+    ReleaseSRWLockExclusive(&tc->lock);
+    return n;
+}
+void sbw_test_fav_commit_dummy(uint64_t host, const uint8_t *spec, uint64_t spec_len) {
+    SbwThumbCache *tc = sbw_thumbs();
+    uint64_t key = sb_tcache_tag_key(
+        sbw_thumb_key(SWITCHBLADE_THUMB_FAVICON, 64u, 64u, 0u, spec, spec_len),
+        SWITCHBLADE_THUMB_FAVICON, 1.0f);
+    uint8_t *rgba = (uint8_t *)calloc(64u * 64u, 4u);
+    if (!rgba) return;
+    sbw_fav_commit(tc, host, key, 64u, 64u, rgba);
 }
 #endif
 

@@ -1,0 +1,179 @@
+/// Root-only shortcuts for web searches. Resolve against the current Quicklinks so edits,
+/// deletions, hidden entries and the configured order of Fallback Commands take effect immediately.
+namespace switchblade
+
+priv fn bang_web_host(link: Quicklink, overrides: OverrideStore) -> str {
+    if !quicklink_is_http_url(link.url) || !quicklink_takes_query(link) ||
+        OverrideStore.is_hidden(overrides, quicklink_key(link)) { return "" }
+    // Never derive an icon cache key from the user's argument, even for a custom template.
+    let url = std.text.trim(link.url)
+    let (start, end) = lp_authority_bounds(url)
+    let authority = url[start..end].clone()
+    let .Some((host, _)) = typed_url_split_authority(authority) else { return "" }
+    if !host.starts_with("[") && !typed_url_valid_ipv4(host) && !typed_url_valid_explicit_host(std.text.lower(host)) { return "" }
+    quicklink_host(url)
+}
+
+/// Resolve a single `!` or `!<keyword>` prefix token (without trailing space) to its Quicklink index.
+priv fn bang_resolve_prefix_idx(links: Vec<Quicklink>, overrides: OverrideStore, token: str) -> Option<u64> {
+    if !token.starts_with("!") || quicklink_has_ctrl(token) || token.contains(" ") { return .None }
+    let literal = quicklink_find_folded_idx(links, token)
+    if token.len() == 1 && !bang_literal_takes_query(links, literal) {
+        for key in OverrideStore.fallback_keys(overrides) {
+            if !key.starts_with("ql:") { continue }
+            let .Some(i) = quicklink_find_idx(links, key[3..key.len()]) else { continue }
+            if bang_web_host(links[i], overrides).len() > 0 { return .Some(i) }
+        }
+        return .None
+    }
+    // A literal keyword such as "!gh" belongs to its owner before the shorthand "gh".
+    let target = if bang_literal_takes_query(links, literal) { literal } else { quicklink_find_folded_idx(links, token[1..token.len()]) }
+    let i = target ?? return .None
+    if bang_web_host(links[i], overrides).len() == 0 { return .None }
+    .Some(i)
+}
+
+priv fn bang_match(links: Vec<Quicklink>, overrides: OverrideStore, query: str) -> Option<QuicklinkMatch> {
+    let q = std.text.trim(std.text.replace(query, "\t", " "))
+    if !q.starts_with("!") || quicklink_has_ctrl(q) || query.contains("\n") || query.contains("\r") { return .None }
+    let sep = std.text.find_byte_from(q, 1, |b: u8| -> bool { b == ' ' }) ?? return .None
+    let arg = std.text.trim(q[sep..q.len()])
+    if arg.len() == 0 { return .None }
+    let i = bang_resolve_prefix_idx(links, overrides, q[0..sep]) ?? return .None
+    .Some(quicklink_match_query(links[i], arg, false))
+}
+
+/// Normalize a staged bang's query text the same way `bang_match` normalizes its argument.
+/// Returns `.None` when control characters or line breaks forbid expanding a web search.
+priv fn bang_staged_arg(query: str) -> Option<str> {
+    if query.contains("\n") || query.contains("\r") { return .None }
+    let arg = std.text.trim(std.text.replace(query, "\t", " "))
+    if quicklink_has_ctrl(arg) { return .None }
+    .Some(arg.clone())
+}
+
+priv fn bang_literal_takes_query(links: Vec<Quicklink>, literal: Option<u64>) -> bool {
+    if literal is .Some(i) { return quicklink_takes_query(links[i]) }
+    false
+}
+
+priv fn bang_finalize_local_rows(mut rows: Vec<DisplayRow>, links: Vec<Quicklink>, overrides: OverrideStore, query: str, owner: str) {
+    // Only a visible alias target can take precedence over a web search.
+    if owner.len() > 0 && !rows.any(|r: DisplayRow| -> bool { r.uri_key == owner }) {
+        if bang_row(links, overrides, query) is .Some(row) {
+            rows = [row]
+            return ()
+        }
+    }
+    for i: u64 in 0..rows.len() {
+        if rows[i].kind is DisplayRowKind.Quicklink { rows[i].local_quicklink = true }
+    }
+}
+
+priv fn bang_selected(rows: Vec<DisplayRow>) -> bool {
+    rows.len() > 0 && rows[0].bang_host.len() > 0
+}
+
+priv fn bang_row_for(link: Quicklink, m: QuicklinkMatch) -> DisplayRow {
+    let row = row_from_quicklink_match(m, 7)
+    if !m.custom_label { row.subtitle = "" }
+    row.bang_host = quicklink_host(link.url)
+    row
+}
+
+priv fn bang_row(links: Vec<Quicklink>, overrides: OverrideStore, query: str) -> Option<DisplayRow> {
+    let m = bang_match(links, overrides, query) ?? return .None
+    let i = m.id.raw.to_u64()
+    if i >= links.len() || quicklink_key(links[i]) != m.key { return .None }
+    .Some(bang_row_for(links[i], m))
+}
+
+/// Root rows for an active `StagedRootArg.Bang` chip. Sets `bang_host` so icons stay cache-only.
+priv fn bang_staged_rows(ql: Quicklink, query: str) -> Vec<DisplayRow> {
+    let arg = bang_staged_arg(query) ?? return []
+    if arg.len() > 0 {
+        return [bang_row_for(ql, quicklink_match_query(ql, arg, false))]
+    }
+    [DisplayRow {
+        kind: DisplayRowKind.Quicklink,
+        title: "Search ${ql.name}...",
+        subtitle: "",
+        kind_label: "Quicklink",
+        copy_text: "",
+        rank_key: pack_rank_key(7, 10000, 10000, 0, 0),
+        quicklink_key: quicklink_key(ql),
+        bang_host: quicklink_host(ql.url),
+        quicklink_id: ql.id,
+        quicklink_takes_arg: false,
+        sf_symbol: ql.symbol.clone(),
+    }]
+}
+
+priv fn bang_staged_still_valid(links: Vec<Quicklink>, overrides: OverrideStore, ql: Quicklink) -> bool {
+    let i = ql.id.raw.to_u64()
+    i < links.len() && same_quicklink(links[i], ql) && bang_web_host(links[i], overrides).len() > 0
+}
+
+priv fn bang_action_still_valid(st: LauncherState, row: DisplayRow) -> bool {
+    if st.input.active_arg is .Some(StagedRootArg.Bang { ql, .. }) {
+        return bang_staged_still_valid(st.catalog.quicklinks, st.overrides, ql)
+    }
+    if row.bang_host.len() == 0 { return true }
+    let i = row.quicklink_id.raw.to_u64()
+    i < st.catalog.quicklinks.len() && bang_web_host(st.catalog.quicklinks[i], st.overrides).len() > 0
+}
+
+/// Discard active native IME preedit, clear bare bang search terms, and drop the staged bang chip
+/// so neither uncommitted text nor bare terms leak into Root or Files.
+priv fn app_clear_staged_bang(mut st: LauncherState, host: HostHandle) needs { Panel } {
+    if !root_has_staged_bang(st) { return () }
+    if st.mode is ViewMode.Root {
+        app_discard_query_preedit(mut st, host)
+        app_set_query_plain(mut st, "")
+    }
+    app_clear_staged_root_args(mut st)
+}
+
+/// Clear a staged bang chip (and its bare search terms and active IME preedit, so they never
+/// trigger Root prefetches) once its Quicklink is hidden, deleted, edited, or reordered.
+priv fn app_prune_stale_staged_bang(mut st: LauncherState, host: HostHandle) -> bool needs { Panel } {
+    let stale = match st.input.active_arg {
+        .Some(StagedRootArg.Bang { ql, .. }) => !bang_staged_still_valid(st.catalog.quicklinks, st.overrides, ql)
+        _ => false
+    }
+    if !stale { return false }
+    app_clear_staged_bang(mut st, host)
+    true
+}
+
+/// Rebuild Root rows for a staged bang web search without running any Root prefetches.
+/// Returns false (after clearing a stale or non-Root-scope chip, its query, and active IME preedit)
+/// to fall through to normal Root.
+priv fn app_rebuild_staged_bang(mut st: LauncherState, host: HostHandle) -> bool needs { Panel } {
+    if app_prune_stale_staged_bang(mut st, host) { return false }
+    let ql = match st.input.active_arg {
+        .Some(StagedRootArg.Bang { ql, .. }) => ql.clone()
+        _ => return false
+    }
+    if !(st.scope is SearchScope.Root) {
+        app_clear_staged_bang(mut st, host)
+        return false
+    }
+    app_plugin_inline_clear(mut st)
+    st.rows = bang_staged_rows(ql, st.query)
+    true
+}
+
+/// Restore the exact original `!` / `!<keyword>` prefix on a plain Backspace in an empty staged bang.
+priv fn app_backspace_staged_bang(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, m: KeyMods) -> bool needs { AppServices, std.sys.Clock, std.sys.Random } {
+    if !(st.mode is ViewMode.Root) || m.cmd || m.alt || m.ctrl { return false }
+    let restored = match st.input.active_arg {
+        .Some(StagedRootArg.Bang { prefix, .. }) => prefix.clone()
+        _ => return false
+    }
+    let n = restored.len()
+    app_discard_query_preedit(mut st, host)
+    app_clear_staged_root_args(mut st)
+    app_commit_query_edit(mut st, mut vs, host, (restored, n, n))
+    true
+}

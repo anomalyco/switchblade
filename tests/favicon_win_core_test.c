@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../libs/switchblade_host/mac/bundled_favicons.h"
 #include "../libs/switchblade_host/win/favicon_win_core.h"
 
 static void test_precheck_utf8(void) {
@@ -302,6 +303,21 @@ static void test_tracker_state_machine(void) {
     assert(t.failed_count == SBW_FAV_FAILED_CAP);
     assert(!sbw_fav_tracker_is_failed(&t, 1u, 10u));
     assert(sbw_fav_tracker_is_failed(&t, SBW_FAV_FAILED_CAP + 4u, 10u));
+
+    // Cache-only tracker key stays distinct and nonzero so a cold-cache miss
+    // never blocks a subsequent network-enabled Quicklink fetch for the same host.
+    sbw_fav_tracker_clear(&t);
+    for (uint64_t k = 0u; k < 16u; k++) {
+        uint64_t ck = sbw_fav_cache_only_key(k);
+        assert(ck != 0u && ck != k);
+    }
+    uint64_t live_key = 12345u;
+    uint64_t co_key = sbw_fav_cache_only_key(live_key);
+    assert(sbw_fav_tracker_try_begin(&t, co_key, 1000u));
+    sbw_fav_tracker_finish(&t, co_key, false, 1000u, SBW_FAV_RETRY_MS);
+    assert(!sbw_fav_tracker_try_begin(&t, co_key, 1001u));
+    assert(sbw_fav_tracker_try_begin(&t, live_key, 1001u));
+    sbw_fav_tracker_finish(&t, live_key, true, 1002u, SBW_FAV_RETRY_MS);
 }
 
 static void test_raster_rgba(void) {
@@ -374,6 +390,144 @@ static void test_raster_rgba(void) {
     free(tile);
 }
 
+static void test_raster_mask_rgba(void) {
+    // Bounds and blank/sub-threshold rejection.
+    uint8_t *blank = (uint8_t *)calloc(16u * 16u, 4u);
+    assert(blank != NULL);
+    assert(sbw_fav_raster_mask_rgba(NULL, 16u, 16u, 64u, 64u) == NULL);
+    assert(sbw_fav_raster_mask_rgba(blank, 7u, 16u, 64u, 64u) == NULL);
+    assert(sbw_fav_raster_mask_rgba(blank, 16u, 1025u, 64u, 64u) == NULL);
+    assert(sbw_fav_raster_mask_rgba(blank, 16u, 16u, 4u, 64u) == NULL);
+    assert(sbw_fav_raster_mask_rgba(blank, 16u, 16u, 64u, 64u) == NULL);
+    for (size_t i = 0u; i < 16u * 16u; i++) blank[i * 4u + 3u] = 23u;
+    assert(sbw_fav_raster_mask_rgba(blank, 16u, 16u, 64u, 64u) == NULL);
+    free(blank);
+
+    // Exact 64x64 mask: preserves alpha at corners, edges, and partial-alpha pixels with no
+    // padding, rounding, or dark-on-alpha lift; forces RGB = 255 everywhere (including A = 0).
+    uint8_t *src = (uint8_t *)calloc(64u * 64u, 4u);
+    assert(src != NULL);
+    const uint32_t pts[][2] = { { 0u, 0u }, { 63u, 0u }, { 0u, 63u }, { 63u, 63u },
+                                { 32u, 0u }, { 0u, 32u }, { 63u, 32u }, { 32u, 63u } };
+    for (size_t i = 0u; i < sizeof(pts) / sizeof(pts[0]); i++) {
+        uint8_t *p = src + (pts[i][1] * 64u + pts[i][0]) * 4u;
+        p[0] = 255u; p[1] = 255u; p[2] = 255u; p[3] = 255u;
+    }
+    src[(1u * 64u + 1u) * 4u + 3u] = 128u;
+    src[(2u * 64u + 2u) * 4u + 3u] = 1u;
+    uint8_t *dark = src + (32u * 64u + 32u) * 4u;
+    dark[0] = 10u; dark[1] = 20u; dark[2] = 30u; dark[3] = 255u;
+
+    uint8_t *m = sbw_fav_raster_mask_rgba(src, 64u, 64u, 64u, 64u);
+    assert(m != NULL);
+    for (size_t i = 0u; i < 64u * 64u; i++) {
+        const uint8_t *p = m + i * 4u;
+        assert(p[0] == 255u && p[1] == 255u && p[2] == 255u);
+        assert(p[3] == src[i * 4u + 3u]);
+    }
+    free(m);
+
+    // Full-bleed solid white 64x64 is not inset into a 14%-padded rounded badge.
+    memset(src, 255, 64u * 64u * 4u);
+    m = sbw_fav_raster_mask_rgba(src, 64u, 64u, 64u, 64u);
+    assert(m != NULL && memcmp(m, src, 64u * 64u * 4u) == 0);
+    free(m);
+    free(src);
+
+    // Upscale (32 -> 64) and downscale (128 -> 64) stay edge-to-edge with white RGB everywhere.
+    uint8_t *up_src = (uint8_t *)malloc(32u * 32u * 4u);
+    assert(up_src != NULL);
+    memset(up_src, 255, 32u * 32u * 4u);
+    uint8_t *up = sbw_fav_raster_mask_rgba(up_src, 32u, 32u, 64u, 64u);
+    assert(up != NULL && up[3] == 255u && up[(63u * 64u + 63u) * 4u + 3u] == 255u);
+    for (size_t i = 0u; i < 64u * 64u; i++) {
+        assert(up[i * 4u + 0u] == 255u && up[i * 4u + 1u] == 255u && up[i * 4u + 2u] == 255u);
+    }
+    free(up);
+    free(up_src);
+
+    uint8_t *dn_src = (uint8_t *)calloc(128u * 128u, 4u);
+    assert(dn_src != NULL);
+    for (uint32_t y = 0u; y < 128u; y++) {
+        for (uint32_t x = 0u; x < 64u; x++) dn_src[(y * 128u + x) * 4u + 3u] = 255u;
+    }
+    uint8_t *dn = sbw_fav_raster_mask_rgba(dn_src, 128u, 128u, 64u, 64u);
+    assert(dn != NULL);
+    assert(dn[3] == 255u && dn[(63u * 64u + 0u) * 4u + 3u] == 255u);
+    assert(dn[(0u * 64u + 63u) * 4u + 3u] == 0u);
+    for (size_t i = 0u; i < 64u * 64u; i++) {
+        assert(dn[i * 4u + 0u] == 255u && dn[i * 4u + 1u] == 255u && dn[i * 4u + 2u] == 255u);
+    }
+    free(dn);
+    free(dn_src);
+
+    // Non-square (64x32 -> 64x64) aspect-fits full width with transparent white letterbox rows.
+    uint8_t *wide = (uint8_t *)malloc(64u * 32u * 4u);
+    assert(wide != NULL);
+    memset(wide, 255, 64u * 32u * 4u);
+    uint8_t *wm = sbw_fav_raster_mask_rgba(wide, 64u, 32u, 64u, 64u);
+    assert(wm != NULL);
+    assert(wm[(0u * 64u + 32u) * 4u + 3u] == 0u && wm[(63u * 64u + 32u) * 4u + 3u] == 0u);
+    assert(wm[(32u * 64u + 0u) * 4u + 3u] == 255u && wm[(32u * 64u + 63u) * 4u + 3u] == 255u);
+    for (size_t i = 0u; i < 64u * 64u; i++) {
+        assert(wm[i * 4u + 0u] == 255u && wm[i * 4u + 1u] == 255u && wm[i * 4u + 2u] == 255u);
+    }
+    free(wm);
+    free(wide);
+}
+
+static void test_bundled_favicons(void) {
+    static const char *const hosts[SB_BUNDLED_FAVICON_COUNT] = {
+        "google.com", "github.com", "youtube.com", "maps.apple.com", "en.wikipedia.org",
+        "developer.mozilla.org", "npmjs.com", "docs.rs", "stackoverflow.com", "x.com",
+    };
+    static const uint8_t png_sig[8] = { 0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au };
+    for (size_t i = 0u; i < SB_BUNDLED_FAVICON_COUNT; i++) {
+        const SbBundledFavicon *b = sb_bundled_favicon_lookup((const uint8_t *)hosts[i], strlen(hosts[i]));
+        assert(b != NULL && strcmp(b->host, hosts[i]) == 0);
+        assert(sbw_fav_size_ok((uint64_t)b->len));
+        assert(memcmp(b->data, png_sig, sizeof(png_sig)) == 0);
+
+        char path[128];
+        int n = snprintf(path, sizeof(path), "assets/favicons/%s.png", hosts[i]);
+        assert(n > 0 && (size_t)n < sizeof(path));
+        FILE *fp = fopen(path, "rb");
+        assert(fp != NULL);
+        assert(fseek(fp, 0, SEEK_END) == 0);
+        long sz = ftell(fp);
+        assert(sz > 0 && (size_t)sz == b->len);
+        assert(fseek(fp, 0, SEEK_SET) == 0);
+        uint8_t *disk = (uint8_t *)malloc((size_t)sz);
+        assert(disk != NULL);
+        assert(fread(disk, 1u, (size_t)sz, fp) == (size_t)sz);
+        fclose(fp);
+        assert(memcmp(disk, b->data, b->len) == 0);
+        free(disk);
+    }
+
+    assert(sb_bundled_favicon_lookup((const uint8_t *)"WWW.GitHub.COM", 14u) ==
+           sb_bundled_favicon_lookup((const uint8_t *)"github.com", 10u));
+    assert(sb_bundled_favicon_lookup((const uint8_t *)"www.google.com", 14u) ==
+           sb_bundled_favicon_lookup((const uint8_t *)"google.com", 10u));
+    assert(sb_bundled_favicon_lookup((const uint8_t *)"MAPS.APPLE.COM", 14u) ==
+           sb_bundled_favicon_lookup((const uint8_t *)"maps.apple.com", 14u));
+
+    assert(sb_bundled_favicon_lookup(NULL, 0u) == NULL);
+    assert(sb_bundled_favicon_lookup((const uint8_t *)"", 0u) == NULL);
+    const char *const bad[] = {
+        "example.com", "www.www.google.com", "gist.github.com", "de.wikipedia.org",
+        "github.com.evil.com", "github.com/search", "github.com:443", "../google.com",
+        "github.com\tglobe", "www.", "apple.com", "wikipedia.org", "mozilla.org",
+    };
+    for (size_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        assert(sb_bundled_favicon_lookup((const uint8_t *)bad[i], strlen(bad[i])) == NULL);
+    }
+    assert(sb_bundled_favicon_lookup((const uint8_t *)"github.com", 11u) == NULL);
+    uint8_t too_long[185];
+    memset(too_long, 'a', sizeof(too_long));
+    assert(sb_bundled_favicon_lookup(too_long, sizeof(too_long)) == NULL);
+}
+
 int main(void) {
     test_precheck_utf8();
     test_validate_ascii_host();
@@ -381,6 +535,8 @@ int main(void) {
     test_http_and_redirect_guards();
     test_tracker_state_machine();
     test_raster_rgba();
+    test_raster_mask_rgba();
+    test_bundled_favicons();
     printf("favicon_win_core_test: ok\n");
     return 0;
 }

@@ -197,6 +197,17 @@ priv fn view_emit_jewel_tile(
     view_emit_jewel_tile_with(mut vs, rect, clip, symbol, JewelTile { preset: vs.th.accent, ink: accent, selected: is_sel, layer })
 }
 
+/// Glass container for link previews.
+priv fn view_emit_favicon_frame(mut vs: LauncherViewState, tile: ui.Rect, clip: ui.Rect, is_sel: bool, layer: u32) {
+    let fill = view_glass_themed(vs.th, if is_sel { GlassTone.ControlLit } else { GlassTone.CardActive })
+    let rim = view_glass_themed(vs.th, if is_sel { GlassTone.PopoverRim } else { GlassTone.ChipRim })
+    view_glass_quad(
+        mut vs, tile, clip, 2, layer, tile.w * 0.5, RULE_W, 4.5, 0.022, 0.0,
+        view_faded(vs, fill), view_faded(vs, rim),
+        sheen: 0.30, corner: 0.22, gradient: 0.06,
+    )
+}
+
 /// Render the favicon in the supplied tile. A link-card preview keeps its full
 /// size; row callers remove the slot's transparent margin first.
 priv fn view_emit_favicon_tile(
@@ -207,16 +218,65 @@ priv fn view_emit_favicon_tile(
     is_sel: bool,
     layer: u32,
 ) {
-    let fill = view_glass_themed(vs.th, if is_sel { GlassTone.ControlLit } else { GlassTone.CardActive })
-    let rim = view_glass_themed(vs.th, if is_sel { GlassTone.PopoverRim } else { GlassTone.ChipRim })
-    view_glass_quad(
-        mut vs, tile, clip, 2, layer, tile.w * 0.5, RULE_W, 4.5, 0.022, 0.0,
-        view_faded(vs, fill), view_faded(vs, rim),
-        sheen: 0.30, corner: 0.22, gradient: 0.06,
-    )
+    view_emit_favicon_frame(mut vs, tile, clip, is_sel, layer)
+    view_emit_site_artwork(mut vs, tile, clip, std.text.lower(host), is_sel, layer, true)
+}
+
+/// These hosts resolve to white alpha masks on every native host. Custom
+/// favicon images retain their own colors. Keep in sync with bundled_favicons.h.
+priv fn favicon_is_mask(host: str) -> bool {
+    let key = if host.starts_with("www.") { host[4..host.len()] } else { host }
+    match key {
+        "google.com" | "github.com" | "youtube.com" | "maps.apple.com" | "en.wikipedia.org"
+        | "developer.mozilla.org" | "npmjs.com" | "docs.rs" | "stackoverflow.com" | "x.com" => true
+        _ => false
+    }
+}
+
+/// The artwork fills its longest side. Center it within the existing row slot.
+@budget(max_heap_allocs: 0)
+priv fn favicon_mark_rect(tile: ui.Rect) -> ui.Rect {
+    if tile.w > 19.0 && tile.w <= 24.0 { tile.inset((tile.w - 19.0) * 0.5) } else { tile }
+}
+
+/// Site icons already have their own silhouette. A circular rim behind a rounded
+/// square shows through as four disconnected arcs, especially on GitHub.
+priv fn view_emit_quicklink_favicon(mut vs: LauncherViewState, tile: ui.Rect, clip: ui.Rect, host: str, is_sel: bool, layer: u32) {
+    view_emit_site_artwork(mut vs, tile, clip, host, is_sel, layer, false)
+}
+
+priv fn view_emit_site_artwork(mut vs: LauncherViewState, tile: ui.Rect, clip: ui.Rect, host: str, is_sel: bool, layer: u32, framed: bool) {
     let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
-    let tint = IconTint.Role { ink: Ink.Quiet, state: if is_sel { State.Selected } else { State.Rest } }
-    view_emit_icon(mut vs, tile, clip, host, ICON_FAVICON | ov, 0, tile.w * 0.24, tint)
+    let mask = favicon_is_mask(host)
+    let tint = IconTint.Role { ink: if mask { Ink.Title } else { Ink.Quiet }, state: if is_sel { State.Selected } else { State.Rest } }
+    // Cached images already contain padding. Keep even square masks inside the circular rim.
+    let r = if !mask { tile } else if framed { tile.inset(tile.w * 0.18) } else { favicon_mark_rect(tile) }
+    view_emit_icon(mut vs, r, clip, host, ICON_FAVICON | ov, if mask { FAVICON_MASK } else { 0 }, r.w * 0.24, tint)
+}
+
+/// Render a cache-only favicon tile (never triggers a network fetch). On a cold cache,
+/// `materialize_host_media` draws `fallback_symbol` when non-empty, else the `initial` glyph.
+priv fn view_emit_cached_favicon_tile(
+    mut vs: LauncherViewState,
+    tile: ui.Rect,
+    clip: ui.Rect,
+    host: str,
+    fallback_symbol: str,
+    initial: u8,
+    rgb: (u8, u8, u8),
+    layer: u32,
+) {
+    let ov: u8 = if (layer & 4) != 0 { RUN_OV } else { 0 }
+    let off = vs.text.len().to_u32()
+    vs.text.push_str(host)
+    if fallback_symbol.len() > 0 {
+        vs.text.push_byte('\t')
+        vs.text.push_str(fallback_symbol)
+    }
+    let len = vs.text.len().to_u32() - off
+    let (r, g, b) = rgb
+    // The high bit of initial requests palette tinting for a bundled mask.
+    encode_icon_run(mut vs.icons, tile, clip, off, len, ICON_FAVICON_CACHED | ov, initial, tile.w * 0.24, r, g, b, view_fade_a8(255, vs.fade))
 }
 
 /// The symbol's tint: crisp accent when accented, bright Title when selected or lit, crisp Text at rest.
@@ -255,6 +315,7 @@ priv fn view_emit_row_symbol_tile(mut vs: LauncherViewState, tile: ui.Rect, t: R
 /// Root's scope pill at the head of the search row (`HEADER_INSET_X`, concentric `RADIUS_HEADER`);
 /// its width follows the name the view records in `vs.scope_pill_w`, so draw and `hit_test_scope_pill` read one rect.
 priv const SCOPE_PILL_RECT: ui.Rect = ui.Rect { x: HEADER_INSET_X, y: HEADER_PILL_Y, w: 0.0, h: HEADER_PILL_H }
+priv const BANG_SCOPE_TITLE: str = "Search"
 
 /// Width of Root's scope pill for `name`, capped so long titles never crush the search input.
 priv fn scope_pill_width(name: str) -> f32 needs { TextMeasure } {
@@ -263,7 +324,7 @@ priv fn scope_pill_width(name: str) -> f32 needs { TextMeasure } {
 
 /// Root's scope pill at the head of the search row (an active Quicklink, the Files scope). Caps width
 /// so a long tab-derived Quicklink name never crushes the search input, and records width for click-to-exit.
-priv fn view_emit_scope_pill(mut vs: LauncherViewState, symbol: str, name: str, clip: ui.Rect) -> f32 needs { TextMeasure } {
+priv fn view_emit_scope_pill(mut vs: LauncherViewState, symbol: str, name: str, bang_host: str, clip: ui.Rect) -> f32 needs { TextMeasure } {
     let pill_w = scope_pill_width(name)
     vs.scope_pill_w = pill_w
     let pill = SCOPE_PILL_RECT.with_w(pill_w)
@@ -271,7 +332,13 @@ priv fn view_emit_scope_pill(mut vs: LauncherViewState, symbol: str, name: str, 
     let w = if hov { ControlWeight.Solid } else { ControlWeight.Tint }
     // Draw on the overlay layer so the top scroll-edge frost veil never hides the scope pill.
     view_control_pill(mut vs, pill, clip, RADIUS_HEADER, LAYER_OV_ROUND, w)
-    view_emit_icon(mut vs, ui.Rect { x: pill.x + 9.0, y: pill.y + 7.0, w: 14.0, h: 14.0 }, clip, symbol, ICON_SF_SYMBOL | RUN_OV, 1, 12.0, IconTint.Role { ink: w.ink(), state: State.Rest })
+    let icon = ui.Rect { x: pill.x + 9.0, y: pill.y + 7.0, w: 14.0, h: 14.0 }
+    if bang_host.len() > 0 {
+        let mark = if favicon_is_mask(bang_host) { icon.offset(-1.5, 0.0) } else { icon.inset(-2.0) }
+        view_emit_bang_icon(mut vs, bang_host, symbol, mark, false, clip, LAYER_OV, w.ink())
+    } else {
+        view_emit_icon(mut vs, icon, clip, symbol, ICON_SF_SYMBOL | RUN_OV, 1, 12.0, IconTint.Role { ink: w.ink(), state: State.Rest })
+    }
     view_text(mut vs, ui.Rect { x: pill.x + 28.0, y: pill.y + 4.0, w: pill.w - 36.0, h: 20.0 }, clip, name, size: TYPE_LABEL, weight: 1, align: RUN_OV, ink: w.ink())
     pill.right() + 10.0
 }

@@ -139,6 +139,12 @@ priv fn lock_screen_abi_codes() -> Vec<AbiCode> {
     ]
 }
 
+priv fn thumb_cache_only_abi_codes() -> Vec<AbiCode> {
+    [
+        AbiCode { name: "SWITCHBLADE_THUMB_CACHE_ONLY", code: switchblade_host.THUMB_CACHE_ONLY.to_i32() },
+    ]
+}
+
 priv fn floating_timer_abi_codes() -> Vec<AbiCode> {
     [
         AbiCode { name: "SWITCHBLADE_MENU_FLOATING_TIMER_TOGGLE", code: MENU_FLOATING_TIMER_TOGGLE },

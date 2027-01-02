@@ -62,6 +62,7 @@ Both previews use sample data. Select either preview for the MP4.
 - **Windows:** snap windows into place and switch between them.
 - **Storage and Uninstall** (macOS): see what fills your disk, and remove apps with the files they leave behind.
 - **Everyday tools:** emoji, snippets, Quicklinks, translation, weather and timers.
+- **Web search:** type `!` or a Quicklink keyword like `!gh`, then press Space. The site icon and **Search** appear in the search bar. Type your query and press Return to open it. `!` uses the first web search in Fallback Commands. Backspace in an empty search restores the prefix. You can also paste `!gh blood` or use a custom web Quicklink with `{query}`.
 - **Extensions:** add commands with a text file, or write sandboxed WebAssembly plugins in Blood.
 - **Command line:** script the launcher with `switchblade <command>`, or connect an agent with `switchblade mcp`.
 

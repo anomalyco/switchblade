@@ -31,11 +31,31 @@
 static uint64_t g_thumb_w = 0u, g_thumb_h = 0u, g_thumb_released = 0u;
 static uint64_t g_thumb_released_ids[4] = { 0u, 0u, 0u, 0u };
 static uint32_t g_thumb_releases = 0u;
+static uint32_t g_thumb_uploads = 0u;
+static bool g_thumb_all_white_rgb = false;
+static uint8_t g_thumb_corner_a = 0u;
+static size_t g_thumb_opaque = 0u;
 uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h) {
-    (void)host; (void)rgba;
+    (void)host;
     assert(rgba_len == w * h * 4u);
     g_thumb_w = w;
     g_thumb_h = h;
+    bool all_white = (rgba != NULL && w > 0u && h > 0u);
+    size_t opaque = 0u;
+    if (all_white) {
+        size_t n = (size_t)(w * h);
+        for (size_t i = 0u; i < n; i++) {
+            const uint8_t *p = rgba + i * 4u;
+            if (p[0] != 255u || p[1] != 255u || p[2] != 255u) all_white = false;
+            if (p[3] >= 200u) opaque++;
+        }
+        g_thumb_corner_a = rgba[3];
+    } else {
+        g_thumb_corner_a = 0u;
+    }
+    g_thumb_all_white_rgb = all_white;
+    g_thumb_opaque = opaque;
+    g_thumb_uploads++;
     return image ? image : 1u;
 }
 uint64_t blood_ui_image_release(uint64_t host, uint64_t image) {
@@ -52,7 +72,11 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
     return 1u;
 }
 float blood_ui_ui_scale(uint64_t host) { (void)host; return 1.0f; }
-void *ui_win_hwnd_for_host(uint64_t host) { (void)host; return NULL; }
+static uint64_t g_live_host = 0u;
+static HWND g_live_hwnd = NULL;
+void *ui_win_hwnd_for_host(uint64_t host) {
+    return (g_live_host != 0u && host == g_live_host) ? (void *)g_live_hwnd : NULL;
+}
 
 bool switchblade_win_icon_extract_rgba(const uint8_t *spec, uint64_t spec_len,
                                        uint32_t want_w, uint32_t want_h, bool icon_only,
@@ -86,6 +110,16 @@ bool sbw_test_materialize_embedded_icon(const wchar_t *icons_dir, const wchar_t 
                                         uint8_t *out, uint64_t out_cap);
 void switchblade_win_icons_set_light_theme(bool light);
 bool sbw_test_is_light_theme(void);
+void sbw_test_fav_reset_counts(void);
+void sbw_test_fav_get_counts(uint32_t *enqueued, uint32_t *disk_reads, uint32_t *net_attempts);
+void sbw_test_fav_set_block_net(bool block);
+void sbw_test_fav_set_hold(bool hold);
+bool sbw_test_fav_wait_held(uint32_t min_held, uint32_t timeout_ms);
+bool sbw_test_fav_wait_idle(uint32_t timeout_ms);
+uint32_t sbw_test_fav_started_workers(void);
+uint32_t sbw_test_thumb_ready_count(void);
+uint32_t sbw_test_thumb_inflight_count(void);
+void sbw_test_fav_commit_dummy(uint64_t host, const uint8_t *spec, uint64_t spec_len);
 
 typedef struct UiWinIconAtlas UiWinIconAtlas;
 typedef struct UiWinIconTile {
@@ -184,6 +218,339 @@ static void test_preview_budget(void) {
     assert(g_thumb_releases == 1u && g_thumb_released == 1u);
     (void)switchblade_mac_evict_thumb(7u, NULL, 0u);
     printf("  preview sizing, hide release & byte budget ok\n");
+}
+
+static bool save_env_w(const wchar_t *name, wchar_t *buf, DWORD cap) {
+    SetLastError(0u);
+    DWORD n = GetEnvironmentVariableW(name, buf, cap);
+    if (n == 0u) {
+        buf[0] = L'\0';
+        return GetLastError() != ERROR_ENVVAR_NOT_FOUND;
+    }
+    assert(n < cap);
+    return true;
+}
+
+static void set_env_w(const wchar_t *name, const wchar_t *val) {
+    BOOL ok = SetEnvironmentVariableW(name, val);
+    assert(ok || (val == NULL && GetLastError() == ERROR_ENVVAR_NOT_FOUND));
+    (void)ok;
+}
+
+static void test_favicon_cache_only(void) {
+    wchar_t old_home[2048], old_demo[64], old_headless[64];
+    bool had_home = save_env_w(L"SWITCHBLADE_HOME", old_home, (DWORD)(sizeof(old_home) / sizeof(old_home[0])));
+    bool had_demo = save_env_w(L"SWITCHBLADE_DEMO", old_demo, (DWORD)(sizeof(old_demo) / sizeof(old_demo[0])));
+    bool had_headless = save_env_w(L"SWITCHBLADE_HEADLESS", old_headless,
+                                   (DWORD)(sizeof(old_headless) / sizeof(old_headless[0])));
+
+    wchar_t tmp[MAX_PATH];
+    DWORD tn = GetTempPathW(MAX_PATH, tmp);
+    assert(tn > 0u && tn < MAX_PATH - 64u);
+    unsigned long pid = (unsigned long)GetCurrentProcessId();
+    wchar_t home[MAX_PATH + 64], cache_dir[MAX_PATH + 80], fav_dir[MAX_PATH + 112], seeded[MAX_PATH + 144];
+    int hw = swprintf(home, sizeof(home) / sizeof(home[0]), L"%lssb-fav-co-%lu", tmp, pid);
+    int cw = swprintf(cache_dir, sizeof(cache_dir) / sizeof(cache_dir[0]), L"%ls\\cache", home);
+    int fw = swprintf(fav_dir, sizeof(fav_dir) / sizeof(fav_dir[0]), L"%ls\\favicons-v2", cache_dir);
+    int sw = swprintf(seeded, sizeof(seeded) / sizeof(seeded[0]), L"%ls\\seeded.example.img", fav_dir);
+    assert(hw > 0 && (size_t)hw < sizeof(home) / sizeof(home[0]));
+    assert(cw > 0 && (size_t)cw < sizeof(cache_dir) / sizeof(cache_dir[0]));
+    assert(fw > 0 && (size_t)fw < sizeof(fav_dir) / sizeof(fav_dir[0]));
+    assert(sw > 0 && (size_t)sw < sizeof(seeded) / sizeof(seeded[0]));
+    assert(CreateDirectoryW(home, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
+    assert(CreateDirectoryW(cache_dir, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
+    assert(CreateDirectoryW(fav_dir, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
+
+    // Seed a valid 32x32 solid PNG favicon under the explicit SWITCHBLADE_HOME.
+    {
+        uint8_t px[32u * 32u * 4u];
+        for (size_t i = 0u; i < 32u * 32u; i++) {
+            px[i * 4u + 0u] = 30u;
+            px[i * 4u + 1u] = 120u;
+            px[i * 4u + 2u] = 220u;
+            px[i * 4u + 3u] = 255u;
+        }
+        char seeded_u8[(MAX_PATH + 144) * 4];
+        int sn = WideCharToMultiByte(CP_UTF8, 0u, seeded, -1, seeded_u8, (int)sizeof(seeded_u8), NULL, NULL);
+        assert(sn > 1);
+        assert(switchblade_win_icon_write_png(seeded_u8, px, 32u, 32u));
+        assert(GetFileAttributesW(seeded) != INVALID_FILE_ATTRIBUTES);
+    }
+
+    // Message-only HWND stands in for a live (non-headless) host with zero visible windows.
+    HWND msg = CreateWindowExW(0u, L"STATIC", L"", 0u, 0, 0, 0, 0,
+                               HWND_MESSAGE, NULL, GetModuleHandleW(NULL), NULL);
+    assert(msg != NULL);
+    const uint64_t live_host = 42u;
+    const uint64_t headless_host = 43u;
+    const uint64_t co_kind = SWITCHBLADE_THUMB_FAVICON | SWITCHBLADE_THUMB_CACHE_ONLY;
+    const char *gh = "seeded.example";
+    const uint64_t gh_len = (uint64_t)strlen(gh);
+
+    g_live_host = live_host;
+    g_live_hwnd = msg;
+    sbw_test_fav_set_block_net(true);
+    sbw_test_fav_set_hold(false);
+    sbw_test_fav_reset_counts();
+    set_env_w(L"SWITCHBLADE_HOME", home);
+    assert(sbw_test_fav_started_workers() == 0u);
+
+    uint32_t enq = 0u, disk = 0u, net = 0u;
+
+    // 1. Demo and headless never enqueue, start workers, read disk, or touch the network,
+    //    even when SWITCHBLADE_HOME is explicitly set and contains a valid cached favicon.
+    set_env_w(L"SWITCHBLADE_DEMO", L"1");
+    set_env_w(L"SWITCHBLADE_HEADLESS", NULL);
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    assert(switchblade_mac_resolve_thumb(live_host, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+
+    set_env_w(L"SWITCHBLADE_DEMO", NULL);
+    set_env_w(L"SWITCHBLADE_HEADLESS", L"1");
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    assert(switchblade_mac_resolve_thumb(live_host, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+
+    set_env_w(L"SWITCHBLADE_DEMO", L"1");
+    set_env_w(L"SWITCHBLADE_HEADLESS", L"1");
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+
+    set_env_w(L"SWITCHBLADE_DEMO", NULL);
+    set_env_w(L"SWITCHBLADE_HEADLESS", NULL);
+    assert(switchblade_mac_resolve_thumb(headless_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    assert(switchblade_mac_resolve_thumb(headless_host, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    assert(switchblade_mac_resolve_thumb(0u, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+
+    assert(sbw_test_fav_wait_idle(2000u));
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 0u && disk == 0u && net == 0u);
+    assert(sbw_test_fav_started_workers() == 0u);
+    assert(sbw_test_thumb_ready_count() == 0u);
+
+    // 1b. Bundled built-in Quicklink favicons resolve synchronously in demo, headless, and live
+    //     fresh-install modes with zero worker threads, zero disk reads, and zero network attempts.
+    {
+        static const char *const bundled_hosts[] = {
+            "google.com", "github.com", "youtube.com", "maps.apple.com", "en.wikipedia.org",
+            "developer.mozilla.org", "npmjs.com", "docs.rs", "stackoverflow.com", "x.com",
+        };
+        const size_t n_bundled = sizeof(bundled_hosts) / sizeof(bundled_hosts[0]);
+        const struct { uint64_t h; const wchar_t *demo; const wchar_t *hl; } modes[] = {
+            { live_host, L"1", NULL },
+            { live_host, NULL, L"1" },
+            { headless_host, NULL, NULL },
+            { live_host, NULL, NULL },
+        };
+        for (size_t m = 0u; m < sizeof(modes) / sizeof(modes[0]); m++) {
+            set_env_w(L"SWITCHBLADE_DEMO", modes[m].demo);
+            set_env_w(L"SWITCHBLADE_HEADLESS", modes[m].hl);
+            (void)switchblade_mac_evict_thumb(modes[m].h, NULL, 0u);
+            uint32_t b_before = g_thumb_uploads;
+            for (size_t i = 0u; i < n_bundled; i++) {
+                const char *bh = bundled_hosts[i];
+                uint64_t blen = (uint64_t)strlen(bh);
+                g_thumb_all_white_rgb = false;
+                g_thumb_opaque = 0u;
+                uint64_t bs = switchblade_mac_resolve_thumb(modes[m].h, co_kind, (const uint8_t *)bh, blen, 320u, 320u, 0u);
+                assert((bs & 0xFFFFFFFFuLL) != 0u);
+                assert(((bs >> 32) & 0xFFFFu) == 64u && ((bs >> 48) & 0xFFFFu) == 64u);
+                assert(g_thumb_all_white_rgb && g_thumb_opaque >= 200u);
+                assert(switchblade_mac_resolve_thumb(modes[m].h, SWITCHBLADE_THUMB_FAVICON,
+                                                     (const uint8_t *)bh, blen, 320u, 320u, 0u) == bs);
+            }
+            uint64_t g0 = switchblade_mac_resolve_thumb(modes[m].h, co_kind, (const uint8_t *)"google.com", 10u, 320u, 320u, 0u);
+            assert(switchblade_mac_resolve_thumb(modes[m].h, co_kind, (const uint8_t *)"WWW.Google.COM", 14u, 320u, 320u, 0u) == g0);
+            assert(g_thumb_uploads == b_before + (uint32_t)n_bundled);
+            assert(switchblade_mac_resolve_thumb(0u, co_kind, (const uint8_t *)"github.com", 10u, 320u, 320u, 0u) == 0u);
+            assert(switchblade_mac_resolve_thumb(modes[m].h, co_kind | 1024u, (const uint8_t *)"github.com", 10u, 320u, 320u, 0u) == 0u);
+        }
+        set_env_w(L"SWITCHBLADE_DEMO", NULL);
+        set_env_w(L"SWITCHBLADE_HEADLESS", NULL);
+        (void)switchblade_mac_evict_thumb(live_host, NULL, 0u);
+        sbw_test_fav_get_counts(&enq, &disk, &net);
+        assert(enq == 0u && disk == 0u && net == 0u);
+        assert(sbw_test_fav_started_workers() == 0u);
+        assert(sbw_test_thumb_ready_count() == 0u);
+    }
+
+    // 2. Flag handling: SWITCHBLADE_THUMB_CACHE_ONLY is accepted only with SWITCHBLADE_THUMB_FAVICON.
+    const char *vamp = "assets/icons/vamp.png";
+    const uint64_t vamp_len = (uint64_t)strlen(vamp);
+    const uint64_t bad_kinds[] = {
+        SWITCHBLADE_THUMB_CACHE_ONLY,
+        SWITCHBLADE_THUMB_MINI | SWITCHBLADE_THUMB_CACHE_ONLY,
+        SWITCHBLADE_THUMB_CARD | SWITCHBLADE_THUMB_CACHE_ONLY,
+        SWITCHBLADE_THUMB_PREVIEW | SWITCHBLADE_THUMB_CACHE_ONLY,
+        SWITCHBLADE_THUMB_CONTACT | SWITCHBLADE_THUMB_CACHE_ONLY,
+        SWITCHBLADE_THUMB_FAVICON | SWITCHBLADE_THUMB_CACHE_ONLY | 1024u,
+    };
+    for (size_t i = 0u; i < sizeof(bad_kinds) / sizeof(bad_kinds[0]); i++) {
+        assert(switchblade_mac_resolve_thumb(live_host, bad_kinds[i], (const uint8_t *)vamp, vamp_len, 320u, 320u, 0u) == 0u);
+        assert(switchblade_mac_resolve_thumb(live_host, bad_kinds[i], (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    }
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, NULL, 0u, 320u, 320u, 0u) == 0u);
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)"", 0u, 320u, 320u, 0u) == 0u);
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 0u && disk == 0u && net == 0u);
+    assert(sbw_test_thumb_inflight_count() == 0u && sbw_test_thumb_ready_count() == 0u);
+
+    // Even a warmed MINI slot is rejected when SWITCHBLADE_THUMB_CACHE_ONLY is set.
+    InterlockedExchange(&g_posted_events, 0);
+    uint64_t mini = 0u;
+    for (int tries = 0; tries < 1000 && mini == 0u; tries++) {
+        mini = switchblade_mac_resolve_thumb(live_host, SWITCHBLADE_THUMB_MINI,
+                                             (const uint8_t *)vamp, vamp_len, 320u, 320u, 0u);
+        if (mini == 0u) Sleep(10u);
+    }
+    assert(mini != 0u);
+    for (int tries = 0; tries < 500 && InterlockedCompareExchange(&g_posted_events, 0, 0) == 0; tries++) {
+        Sleep(2u);
+    }
+    assert(InterlockedCompareExchange(&g_posted_events, 0, 0) > 0);
+    assert(switchblade_mac_resolve_thumb(live_host, SWITCHBLADE_THUMB_MINI | SWITCHBLADE_THUMB_CACHE_ONLY,
+                                         (const uint8_t *)vamp, vamp_len, 320u, 320u, 0u) == 0u);
+    (void)switchblade_mac_evict_thumb(live_host, NULL, 0u);
+
+    // 3. Cold cache-only miss makes zero network attempts, negative-caches cache-only retries,
+    //    and does not suppress a subsequent ordinary THUMB_FAVICON fetch for the same host.
+    sbw_test_fav_reset_counts();
+    const char *miss = "missing.example";
+    const uint64_t miss_len = (uint64_t)strlen(miss);
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)miss, miss_len, 320u, 320u, 0u) == 0u);
+    assert(sbw_test_fav_wait_idle(5000u));
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 1u && disk == 1u && net == 0u);
+    assert(sbw_test_thumb_ready_count() == 0u);
+
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)miss, miss_len, 320u, 320u, 0u) == 0u);
+    assert(sbw_test_fav_wait_idle(5000u));
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 1u && disk == 1u && net == 0u);
+
+    assert(switchblade_mac_resolve_thumb(live_host, SWITCHBLADE_THUMB_FAVICON,
+                                         (const uint8_t *)miss, miss_len, 320u, 320u, 0u) == 0u);
+    assert(sbw_test_fav_wait_idle(5000u));
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 2u && disk == 2u && net == 1u);
+
+    // Path-traversal host is rejected before any disk read or network attempt.
+    sbw_test_fav_reset_counts();
+    const char *bad_host = "../google.com";
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind,
+                                         (const uint8_t *)bad_host, (uint64_t)strlen(bad_host),
+                                         320u, 320u, 0u) == 0u);
+    assert(sbw_test_fav_wait_idle(5000u));
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 1u && disk == 0u && net == 0u);
+
+    // 4. Live cache-only disk hit serves the seeded favicon with zero network and shares the slot
+    //    with ordinary THUMB_FAVICON; duplicate commits against an occupied slot are dropped.
+    sbw_test_fav_reset_counts();
+    uint32_t uploads_before = g_thumb_uploads;
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    assert(sbw_test_fav_wait_idle(5000u));
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 1u && disk == 1u && net == 0u);
+
+    uint64_t slot = switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u);
+    assert((slot & 0xFFFFFFFFuLL) != 0u && g_thumb_uploads == uploads_before + 1u);
+    assert(((slot >> 32) & 0xFFFFu) == 64u && ((slot >> 48) & 0xFFFFu) == 64u);
+    assert(!g_thumb_all_white_rgb && g_thumb_corner_a == 0u);
+    assert(switchblade_mac_resolve_thumb(live_host, SWITCHBLADE_THUMB_FAVICON,
+                                         (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == slot);
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind,
+                                         (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == slot);
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 1u && disk == 1u && net == 0u);
+
+    InterlockedExchange(&g_posted_events, 0);
+    sbw_test_fav_commit_dummy(live_host, (const uint8_t *)gh, gh_len);
+    assert(sbw_test_thumb_ready_count() == 0u);
+    assert(InterlockedCompareExchange(&g_posted_events, 0, 0) == 0);
+
+    // Enabling demo or headless also refuses a previously warmed favicon slot on the same host.
+    set_env_w(L"SWITCHBLADE_DEMO", L"1");
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    set_env_w(L"SWITCHBLADE_DEMO", NULL);
+    set_env_w(L"SWITCHBLADE_HEADLESS", L"1");
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    set_env_w(L"SWITCHBLADE_HEADLESS", NULL);
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 1u && disk == 1u && net == 0u);
+
+    // 5. In-flight and ready-queue dedup:
+    //    - repeated cache-only requests for the same host enqueue once;
+    //    - cache-only is skipped while an ordinary THUMB_FAVICON is in flight for that host;
+    //    - ordinary THUMB_FAVICON is not blocked by an in-flight cache-only lookup, and when both
+    //      hit disk their commits coalesce to a single ready entry, wake, and upload.
+    (void)switchblade_mac_evict_thumb(live_host, NULL, 0u);
+    assert(sbw_test_fav_wait_idle(5000u));
+    sbw_test_fav_reset_counts();
+    sbw_test_fav_set_hold(true);
+
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    assert(sbw_test_fav_wait_held(1u, 5000u));
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 1u && disk == 0u && net == 0u);
+
+    const char *live_only = "live-inflight.example";
+    const uint64_t live_only_len = (uint64_t)strlen(live_only);
+    assert(switchblade_mac_resolve_thumb(live_host, SWITCHBLADE_THUMB_FAVICON,
+                                         (const uint8_t *)live_only, live_only_len, 320u, 320u, 0u) == 0u);
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind,
+                                         (const uint8_t *)live_only, live_only_len, 320u, 320u, 0u) == 0u);
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 2u && disk == 0u && net == 0u);
+
+    assert(switchblade_mac_resolve_thumb(live_host, SWITCHBLADE_THUMB_FAVICON,
+                                         (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 3u && disk == 0u && net == 0u);
+
+    InterlockedExchange(&g_posted_events, 0);
+    sbw_test_fav_set_hold(false);
+    assert(sbw_test_fav_wait_idle(5000u));
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 3u && disk == 3u && net == 1u);
+    assert(sbw_test_thumb_ready_count() == 1u);
+    assert(InterlockedCompareExchange(&g_posted_events, 0, 0) == 1);
+
+    uploads_before = g_thumb_uploads;
+    uint64_t dedup_slot = switchblade_mac_resolve_thumb(live_host, co_kind,
+                                                        (const uint8_t *)gh, gh_len, 320u, 320u, 0u);
+    assert((dedup_slot & 0xFFFFFFFFuLL) != 0u && g_thumb_uploads == uploads_before + 1u);
+    assert(sbw_test_thumb_ready_count() == 0u);
+
+    // 6. A job already queued while live still skips disk if demo mode turns on before it runs.
+    (void)switchblade_mac_evict_thumb(live_host, NULL, 0u);
+    sbw_test_fav_reset_counts();
+    sbw_test_fav_set_hold(true);
+    assert(switchblade_mac_resolve_thumb(live_host, co_kind, (const uint8_t *)gh, gh_len, 320u, 320u, 0u) == 0u);
+    assert(sbw_test_fav_wait_held(1u, 5000u));
+    set_env_w(L"SWITCHBLADE_DEMO", L"1");
+    sbw_test_fav_set_hold(false);
+    assert(sbw_test_fav_wait_idle(5000u));
+    sbw_test_fav_get_counts(&enq, &disk, &net);
+    assert(enq == 1u && disk == 0u && net == 0u);
+    assert(sbw_test_thumb_ready_count() == 0u);
+
+    (void)switchblade_mac_evict_thumb(live_host, NULL, 0u);
+    assert(sbw_test_fav_wait_idle(5000u));
+    sbw_test_fav_set_hold(false);
+    sbw_test_fav_set_block_net(false);
+    g_live_host = 0u;
+    g_live_hwnd = NULL;
+    (void)DestroyWindow(msg);
+
+    set_env_w(L"SWITCHBLADE_HOME", had_home ? old_home : NULL);
+    set_env_w(L"SWITCHBLADE_DEMO", had_demo ? old_demo : NULL);
+    set_env_w(L"SWITCHBLADE_HEADLESS", had_headless ? old_headless : NULL);
+
+    (void)DeleteFileW(seeded);
+    (void)RemoveDirectoryW(fav_dir);
+    (void)RemoveDirectoryW(cache_dir);
+    (void)RemoveDirectoryW(home);
+    printf("  favicon cache-only & demo/headless isolation ok\n");
 }
 
 static void write_solid_png_ico_256(const wchar_t *ico_path, const wchar_t *tmp_png_path,
@@ -1262,6 +1629,7 @@ int main(void) {
     }
 
     test_preview_budget();
+    test_favicon_cache_only();
 
     switchblade_win_icons_shutdown();
     printf("icons_win_test: ok\n");

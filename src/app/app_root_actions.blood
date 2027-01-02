@@ -1,8 +1,7 @@
 /// Root row action execution extracted from app_actions.blood.
 namespace switchblade
 
-/// Whether copying a root row's result should dismiss the panel afterward.
-/// Calculator answers copy and dismiss immediately so math flows straight back to the caller.
+/// Calculator answers copy and dismiss immediately.
 priv fn root_copy_result_dismisses(kind: DisplayRowKind) -> bool {
     kind is DisplayRowKind.Calc
 }
@@ -49,7 +48,9 @@ priv fn root_copy_name_value(st: LauncherState, row_idx: u64) -> str {
 }
 
 priv fn app_record_and_hide(mut st: LauncherState, host: HostHandle, uri: str, reset_root: bool) needs { AppServices, std.sys.Clock } {
-    let learn_q = if st.input.active_arg is .Some { "" } else { st.query.clone() }
+    let learn_q = if st.input.active_arg is .Some || (uri.starts_with("ql:") && std.text.trim(st.query).starts_with("!")) {
+        ""
+    } else { st.query.clone() }
     UsageStore.record_launch(mut st.catalog.usage, uri, learn_q, now_epoch_s())
     if reset_root { st.panel.reset_to_root_on_show = true }
     app_hide(mut st, host)
@@ -66,7 +67,8 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         let row = st.rows[row_idx]
         let i = row.quicklink_id.raw.to_u64()
         let key = if row.quicklink_key.len() > 0 { row.quicklink_key.clone() } else { row.uri_key.clone() }
-        if i >= st.catalog.quicklinks.len() || (key.len() > 0 && key != quicklink_key(st.catalog.quicklinks[i])) {
+        let stale = i >= st.catalog.quicklinks.len() || (key.len() > 0 && key != quicklink_key(st.catalog.quicklinks[i]))
+        if stale || !bang_action_still_valid(st, row) {
             app_refresh_results(mut st, mut vs, host)
             return app_set_toast(mut st, "Quicklinks changed. Choose a link again.", now_ns)
         }
@@ -259,10 +261,10 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                     open_url(rurl)
                     app_record_and_hide(mut st, host, ruri, false)
                 }
-            } else if qtakes && !root_has_staged_ql(st) {
+            } else if qtakes && !root_has_staged_ql(st) && !root_has_staged_bang(st) {
                 let ql = quicklink_at(st.catalog.quicklinks, qid)
                 app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Quicklink { ql })
-            } else if root_has_staged_ql(st) && std.text.trim(st.query).len() == 0 {
+            } else if (root_has_staged_ql(st) || root_has_staged_bang(st)) && std.text.trim(st.query).len() == 0 {
                 app_set_toast(mut st, "Type a search query first", now_ns)
             } else if rkind is DisplayRowKind.Quicklink && app_try_open_root_quicklink_template(mut st, row_idx, false, now_ns) {
                 ()
@@ -616,6 +618,16 @@ priv fn app_prepare_root_sources(
     }
 }
 
+/// Explicit web searches have one target. Unrecognized bangs still match local content.
+priv fn app_inject_root_local_hits(mut st: LauncherState, now_s: i64) {
+    if bang_selected(st.rows) { return () }
+    inject_root_clipboard_hits(mut st.rows, st.clipboard, st.overrides.clip_in_search, st.query, now_s, MAX_RESULTS)
+    inject_root_contact_hits(mut st.rows, st.live.contacts, st.overrides.contacts_opened, st.platform, st.query, MAX_RESULTS)
+    inject_root_bookmark_hits(mut st.rows, st.live.bookmarks, st.catalog.usage, st.query, now_s, MAX_RESULTS)
+    inject_root_ssh_hits(mut st.rows, st.live.ssh_hosts, st.catalog.usage, st.query, now_s, MAX_RESULTS)
+    inject_root_project_hits(mut st.rows, st.live.projects, st.catalog.usage, st.query, now_s, MAX_RESULTS)
+}
+
 /// Canonical `RootQueryContext` builder shared by GUI `app_rebuild_rows` and `ctl search` / `ctl run`.
 /// Avoids deep-cloning panes, dictionary previews, stock quotes, and session vectors when `query` / `scope` cannot reach them.
 priv fn app_build_root_query_ctx(
@@ -700,8 +712,7 @@ priv fn app_build_root_query_ctx(
     }
 }
 
-/// Execute `row` through canonical `app_exec_root_action` for `ctl run`, preserving frecency, hide,
-/// and mode-transition semantics without polluting the active search field when staying in place.
+/// Execute `ctl run` without replacing the active search when staying in place.
 priv fn app_exec_ctl_root_row(
     mut st: LauncherState,
     mut vs: LauncherViewState,
@@ -737,11 +748,11 @@ priv fn app_exec_ctl_root_row(
             return ()
         }
     }
-    // `ctl run` resolves `row` from an unstaged Root search, so hide any previously staged
-    // argument chip while running it (otherwise a staged quicklink swallows the new keyword).
+    // `ctl run` resolves its row independently of the current search.
+    let was_bang = root_has_staged_bang(st)
+    if was_bang { app_discard_query_preedit(mut st, host) }
     let prev_active_arg = std.mem.replace(mut st.input.active_arg, Option<StagedRootArg>.None)
-    // Flush and detach Scratchpad before borrowing `st.query`, so leaving, hiding, or rebuilding
-    // inside `app_exec_root_action` never overwrites the note with `exec_q`.
+    // Detach Scratchpad so a rebuild never overwrites the note with `exec_q`.
     if prev_mode is ViewMode.Scratchpad {
         app_scratchpad_leave(mut st, host)
         st.live.scratchpad.query_detached = true
@@ -759,11 +770,15 @@ priv fn app_exec_ctl_root_row(
     if st.input.active_arg is .Some {
         st.mode = ViewMode.Root
     } else if st.mode == prev_mode && st.scope == prev_scope && (st.query == exec_q || sp_detached) {
-        if !template_form_open(st) { st.input.active_arg = prev_active_arg }
-        st.query = prev_query
-        st.input.query_cursor = prev_cursor
-        st.input.query_anchor = prev_anchor
-        st.input.query_sel_all = prev_sel_all
+        if was_bang && (!st.visible || template_form_open(st)) {
+            app_set_query_plain(mut st, "")
+        } else {
+            if !template_form_open(st) { st.input.active_arg = prev_active_arg }
+            st.query = prev_query
+            st.input.query_cursor = prev_cursor
+            st.input.query_anchor = prev_anchor
+            st.input.query_sel_all = prev_sel_all
+        }
         st.selected = prev_selected
         st.scroll_y = prev_scroll_y
         if prev_mode is ViewMode.Root {

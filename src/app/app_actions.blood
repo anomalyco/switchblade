@@ -190,6 +190,8 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
                     sf_symbol: ql.symbol.clone(),
                     url,
                 }]
+            } else if app_rebuild_staged_bang(mut st, host) {
+                ()
             } else if st.input.active_arg is .Some(StagedRootArg.Script { sc }) {
                 st.rows = [script_staged_row(sc, st.query, app_script_selection(st).len() > 0)]
             } else if st.input.active_arg is .Some(StagedRootArg.Ext { cmd: ec }) {
@@ -200,24 +202,23 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
                 app_rebuild_screenshot_rows(mut st, host, now_s, now_ns)
             } else {
                 if st.screenshots.active { app_leave_screenshots(mut st, host) }
-                if st.scope is SearchScope.Root {
+                let bang = std.text.trim(st.query).starts_with("!")
+                if st.scope is SearchScope.Root && !bang {
                     let q_prep = st.query.clone()
                     app_prepare_root_sources(mut st, host, q_prep, now_ns)
                 }
                 app_dict_prepare_root(mut st, host)
                 app_stock_prepare_root(mut st, host, now_s)
-                app_rates_prepare_root(mut st, host, now_s)
+                if st.scope is SearchScope.Root && !bang { app_rates_prepare_root(mut st, host, now_s) }
                 let ctx = app_build_root_query_ctx(st, st.query, st.scope, MAX_RESULTS, now_s, st.input.dt_memo)
                 st.rows = build_root_rows_borrowed(st.catalog.cat, st.idx, st.catalog.cmds, st.catalog.emojis, st.catalog.quicklinks, st.catalog.snippets.items, st.catalog.scripts.items, st.live.procs, st.catalog.panes, st.live.oc_sessions, st.catalog.exts.items, st.live.rates.table, st.catalog.usage, st.overrides, st.query, st.scope, ctx)
                 if st.scope is SearchScope.Root {
-                    inject_root_clipboard_hits(mut st.rows, st.clipboard, st.overrides.clip_in_search, st.query, now_s, MAX_RESULTS)
-                    inject_root_contact_hits(mut st.rows, st.live.contacts, st.overrides.contacts_opened, st.platform, st.query, MAX_RESULTS)
-                    inject_root_bookmark_hits(mut st.rows, st.live.bookmarks, st.catalog.usage, st.query, now_s, MAX_RESULTS)
-                    inject_root_ssh_hits(mut st.rows, st.live.ssh_hosts, st.catalog.usage, st.query, now_s, MAX_RESULTS)
-                    inject_root_project_hits(mut st.rows, st.live.projects, st.catalog.usage, st.query, now_s, MAX_RESULTS)
+                    app_inject_root_local_hits(mut st, now_s)
                     app_plugin_inline_prepare(mut st, now_ns)
-                    app_plugin_merge_inline_rows(mut st)
-                    inject_root_whats_new_row(mut st.rows, st.rt.whats_new_from, st.rt.updater.version, st.query)
+                    if !bang {
+                        app_plugin_merge_inline_rows(mut st)
+                        inject_root_whats_new_row(mut st.rows, st.rt.whats_new_from, st.rt.updater.version, st.query)
+                    }
                 }
             }
             app_sync_live_widgets(mut st, now_s)
@@ -447,7 +448,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     app_script_output_reset(mut st)
     app_whats_new_reset(mut st)
     app_win_layout_editor_reset(mut st)
-    app_clear_query_preedit(mut st)
+    if !st.visible && root_has_staged_bang(st) { app_discard_query_preedit(mut st, host) } else { app_clear_query_preedit(mut st) }
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
     else if st.mode is ViewMode.Scratchpad { app_scratchpad_leave(mut st, host) }
     else if st.visible && !st.headless { host_tr_ime_cursor(host, ui.ImeCursor.inactive()) }
@@ -485,6 +486,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     if st.screenshots.active { app_leave_screenshots(mut st, host) }
     st.scope = SearchScope.Root
     st.live.strip_sel = Option<u64>.None
+    if root_has_staged_bang(st) { app_set_query_plain(mut st, "") }
     app_clear_staged_root_args(mut st)
     app_paste_deck_on_hide(mut st)
     st.input.dt_memo = DevToolMemo {}

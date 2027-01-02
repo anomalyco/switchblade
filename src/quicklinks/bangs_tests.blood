@@ -1,0 +1,765 @@
+namespace switchblade
+
+/// Test-only `Shell` layer accepting only the expected custom-browser launch for `ql:docs`.
+priv layer Shell.BangBrowserExpect: Shell {
+    fn open_url(url: str) -> bool { let _ = url; false }
+    fn open_path(path: str, reveal: bool) -> bool { let _ = path; let _ = reveal; false }
+    fn open_in_editor(path: str) { let _ = path }
+    fn open_in_terminal(path: str) -> bool { let _ = path; false }
+    fn run_process(prog: str, proc_args: Vec<str>) -> bool {
+        prog == "/usr/bin/open" && proc_args == ["-a", "Firefox", "https://docs.example.org/q/a%2Fb"]
+    }
+    fn run_process_timeout(program: str, arguments: Vec<str>, timeout_ms: u64) -> bool { let _ = program; let _ = arguments.len(); let _ = timeout_ms; false }
+    fn quicklook(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
+    fn pick_color(host: HostHandle) -> bool { let _ = host; false }
+    fn pick_import(host: HostHandle) -> str { let _ = host; "" }
+    fn review_import(host: HostHandle, plan: ImportPlan, expanding: bool) -> bool { let _ = host; let _ = plan; let _ = expanding; false }
+    fn open_dialog_target(host: HostHandle) -> OpenDialogTarget { let _ = host; OpenDialogTarget {} }
+    fn open_dialog_use(host: HostHandle, expected_seq: u64, path: str) -> bool { let _ = host; let _ = expected_seq; let _ = path; false }
+    fn image_to_png(host: HostHandle, req_id: u64, data: [u8], max_w: u64, max_h: u64, dest_path: str) -> bool { let _ = host; let _ = req_id; let _ = data.len(); let _ = max_w; let _ = max_h; let _ = dest_path; false }
+}
+
+priv fn assert_staged_bang(st: LauncherState, want_kw: str, want_prefix: str) {
+    assert root_has_staged_bang(st) && !root_has_staged_ql(st)
+    match st.input.active_arg {
+        .Some(StagedRootArg.Bang { ql, prefix }) => {
+            assert ql.keyword_lower == want_kw && prefix == want_prefix
+        }
+        _ => assert false
+    }
+}
+
+test "Return confirms a bang without learning its terms" {
+    provide { std.sys.Host, AppTest } {
+        let st = fb_launcher()
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        st.catalog.usage = UsageStore.new()
+        OverrideStore.set_alias(mut st.overrides, "!gh", "cmd:weather")
+        as2030_type(mut st, mut vs, host, "!gh blood", 10)
+        assert st.mode is ViewMode.Root && st.visible && st.rows.len() == 1
+        assert_staged_bang(st, "gh", "!gh")
+        assert st.query == "blood"
+        assert st.rows[0].url == "https://github.com/search?q=blood"
+        assert st.catalog.usage.stats.len() == 0
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+        assert !st.visible && st.input.active_arg is .None && st.query == ""
+        assert st.catalog.usage.stats.len() == 1
+        assert st.catalog.usage.stats[0].key == "ql:gh" && st.catalog.usage.affs.len() == 0
+    }
+}
+
+test "literal static Quicklinks and exact Quicklink aliases remain available locally" {
+    provide { std.sys.Host, AppTest } {
+        let st = fb_launcher()
+        st.catalog.quicklinks.push(quicklink_make(st.catalog.quicklinks.len().to_u32(), QuicklinkInput {
+            keyword: "!", name: "Home", url: "https://home.example.org/",
+        }))
+        OverrideStore.set_alias(mut st.overrides, "!gh foo", "ql:!")
+        for q in ["!", "!gh foo"] {
+            app_set_query_plain(mut st, q)
+            app_rebuild_rows(mut st, HostHandle { raw: 0 })
+            assert st.rows.len() > 0 && st.rows[0].local_quicklink
+            assert st.rows[0].url == "https://home.example.org/"
+        }
+        app_set_query_plain(mut st, "! coffee")
+        app_rebuild_rows(mut st, HostHandle { raw: 0 })
+        assert bang_selected(st.rows) && st.rows[0].bang_host == "google.com"
+    }
+}
+
+test "a static literal owns its bare keyword and missing alias targets cannot swallow bang searches" {
+    provide { std.sys.Host, AppTest } {
+        let st = fb_launcher()
+        st.catalog.quicklinks.push(quicklink_make(st.catalog.quicklinks.len().to_u32(), QuicklinkInput {
+            keyword: "!gh", name: "Home", url: "https://home.example.org/",
+        }))
+        let host = HostHandle { raw: 0 }
+        app_set_query_plain(mut st, "!gh")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].url == "https://home.example.org/"
+        for key in ["app:missing", "snip:missing", "script:missing", "ext:missing/test", "ql:missing", "cmd:missing"] {
+            OverrideStore.set_alias(mut st.overrides, "!gh blood", key)
+            app_set_query_plain(mut st, "!gh blood")
+            app_rebuild_rows(mut st, host)
+            assert bang_selected(st.rows) && st.rows[0].url == "https://github.com/search?q=blood"
+        }
+    }
+}
+
+test "bang searches use one configured web Quicklink and encode only the argument" {
+    provide { std.sys.Host, AppTest } {
+        let st = fb_launcher()
+        let host = HostHandle { raw: 0 }
+        st.live.plugin_root.inline_pending_query = "old"
+        st.live.plugin_root.inline_due_ns = 10
+        st.live.plugin_root.inline_providers = [InlineProvider { uri_key: "ext:a/inline", slug: "a", last_query: "old", loading: true }]
+        app_set_query_plain(mut st, "! coffee")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() == 1 && st.rows[0].bang_host == "google.com"
+        assert st.rows[0].url == "https://www.google.com/search?q=coffee" && st.rows[0].subtitle == ""
+        assert st.live.plugin_root.inline_due_ns == 0 && st.live.plugin_root.inline_pending_query == ""
+        assert !st.live.plugin_root.inline_providers[0].loading && st.live.plugin_root.inline_providers[0].last_query == ""
+        app_set_query_plain(mut st, " !GH   blood & 🦀 ")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() == 1 && st.rows[0].kind is DisplayRowKind.Quicklink
+        assert st.rows[0].url == "https://github.com/search?q=blood%20%26%20%F0%9F%A6%80"
+        assert st.rows[0].bang_host == "github.com" && st.rows[0].quicklink_key == "ql:gh"
+        assert !st.rows[0].quicklink_takes_arg && row_primary_label(st.rows[0]) == "Open"
+        assert st.rows[0].copy_text == st.rows[0].url && st.rows[0].title == "Search GitHub for \"blood & 🦀\""
+        st.scope = SearchScope.Files
+        app_rebuild_rows(mut st, host)
+        for row in st.rows { assert row.bang_host.len() == 0 }
+    }
+}
+
+test "bang defaults follow fallback order and skip hidden, missing, static, app and dynamic-host links" {
+    let links: Vec<Quicklink> = [
+        quicklink_make(0, QuicklinkInput { keyword: "static", name: "Static", url: "https://example.com/" }),
+        quicklink_make(1, QuicklinkInput { keyword: "app", name: "App", url: "app://open/{query}" }),
+        quicklink_make(2, QuicklinkInput { keyword: "dynamic", name: "Dynamic", url: "https://{query}.example.com" }),
+        quicklink_make(3, QuicklinkInput { keyword: "docs", name: "Docs", label: "Find {query}", url: "https://docs.example.org/q/{query}", app: "Browser" }),
+    ]
+    let ov = OverrideStore.new()
+    OverrideStore.set_fallback_keys(mut ov, ["cmd:chat", "ql:missing", "ql:static", "ql:app", "ql:dynamic", "ql:docs"])
+    if bang_row(links, ov, "! a/b") is .Some(row) {
+        assert row.title == "Find a/b" && row.url == "https://docs.example.org/q/a%2Fb"
+        assert row.bang_host == "docs.example.org" && row.quicklink_id.raw == 3 && row.subtitle == "Docs"
+    } else { assert false }
+    OverrideStore.set_fallback_keys(mut ov, [])
+    assert bang_row(links, ov, "! a/b") is .None
+    assert bang_row(links, ov, "!docs a/b") is .Some
+    let _ = OverrideStore.hide(mut ov, "ql:docs")
+    assert bang_row(links, ov, "!docs a/b") is .None
+}
+
+test "bangs keep named Quicklink fields and prefill only the search terms for open and copy" {
+    provide { std.sys.Host, AppTest } {
+        for q in ["!tr good morning", "! good morning"] {
+            for copy_only in [false, true] {
+                let st = fb_launcher()
+                st.catalog.quicklinks = [quicklink_make(0, QuicklinkInput {
+                    keyword: "tr", name: "Translate", url: "https://example.org/{argument name=\"Language\"}?q={query}",
+                })]
+                OverrideStore.set_fallback_keys(mut st.overrides, ["ql:tr"])
+                app_set_query_plain(mut st, q)
+                app_rebuild_rows(mut st, HostHandle { raw: 0 })
+                assert st.rows.len() == 1 && st.rows[0].bang_host == "example.org"
+                assert app_try_open_root_quicklink_template(mut st, 0, copy_only, 10)
+                assert st.overlay.tpl_form.target is TemplateTarget.Quicklink { query: "good morning", .. }
+                assert st.overlay.tpl_form.fields.len() == 1
+            }
+        }
+    }
+}
+
+test "unknown and incomplete bangs stay local without web or AI fallback rows" {
+    provide { std.sys.Host, AppTest } {
+        let st = fb_launcher()
+        let _ = SnippetStore.add(mut st.catalog.snippets, SnippetInput { keyword: "!sig", name: "Signature", symbol: "", content: "Regards" })
+        app_set_query_plain(mut st, "!sig")
+        app_rebuild_rows(mut st, HostHandle { raw: 0 })
+        assert st.rows.len() > 0 && st.rows[0].kind is DisplayRowKind.Snippet
+        OverrideStore.set_fallback_keys(mut st.overrides, ["cmd:chat", "ql:gh"])
+        for q in ["!", "! ", "!gh", "!gh  ", "!unknown coffee", "!gh a\nb"] {
+            app_set_query_plain(mut st, q)
+            app_rebuild_rows(mut st, HostHandle { raw: 0 })
+            for row in st.rows {
+                assert row.bang_host.len() == 0 && !row_is_quicklink_fallback(row) && row.ask_prompt.len() == 0
+            }
+        }
+    }
+}
+
+test "bang authority is fixed before expanding the search terms" {
+    let ov = OverrideStore.new()
+    for url in [
+        "https://user:pass@{query}.example.com/", "https://user:pass@example.com/?q={query}",
+        "https://example.com:{query}/", "https://example.com:80\\@evil.com/?q={query}",
+        "https://example.com./?q={query}", "https://www./?q={query}",
+    ] {
+        let link = quicklink_make(0, QuicklinkInput { keyword: "docs", name: "Docs", url: url.clone() })
+        assert bang_web_host(link, ov) == ""
+    }
+    let local = quicklink_make(0, QuicklinkInput { keyword: "docs", name: "Docs", url: "http://[::1]:8080/search?q={query}" })
+    assert bang_web_host(local, ov) == "[::1]"
+}
+
+test "literal bangs keep ownership, hidden entries stay hidden and typing stages Bang instead of Quicklink alias" {
+    provide { std.sys.Host, AppTest } {
+        let st = as2030_state(true)
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        OverrideStore.set_alias(mut st.overrides, "!gh", "ql:gh")
+        as2030_type(mut st, mut vs, host, "!gh blood", 100)
+        assert_staged_bang(st, "gh", "!gh")
+        assert st.query == "blood" && st.rows.len() == 1 && st.rows[0].bang_host == "github.com"
+        assert app_root_tab_target(st) is RootTabTarget.None
+        app_clear_staged_root_args(mut st)
+        st.catalog.quicklinks.push(quicklink_make(st.catalog.quicklinks.len().to_u32(), QuicklinkInput {
+            keyword: "!gh", name: "Mirror", url: "https://mirror.example.org/{query}",
+        }))
+        app_set_query_plain(mut st, "!gh\tblood")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() == 1 && st.rows[0].bang_host == "mirror.example.org"
+        app_set_query_plain(mut st, "")
+        app_refresh_results(mut st, mut vs, host)
+        as2030_type(mut st, mut vs, host, "!gh blood", 120)
+        assert_staged_bang(st, "!gh", "!gh")
+        assert st.rows.len() == 1 && st.rows[0].bang_host == "mirror.example.org"
+        app_clear_staged_root_args(mut st)
+        let _ = OverrideStore.hide(mut st.overrides, "ql:!gh")
+        app_set_query_plain(mut st, "!gh\tblood")
+        app_rebuild_rows(mut st, host)
+        for r in st.rows { assert !(r.kind is DisplayRowKind.Quicklink) }
+        app_set_query_plain(mut st, "")
+        app_refresh_results(mut st, mut vs, host)
+        as2030_type(mut st, mut vs, host, "!gh ", 140)
+        assert st.input.active_arg is .None && st.query == "!gh "
+        let _ = OverrideStore.hide(mut st.overrides, "ql:g")
+        app_set_query_plain(mut st, "! coffee")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() == 1 && st.rows[0].bang_host == "github.com"
+        app_set_query_plain(mut st, "")
+        app_refresh_results(mut st, mut vs, host)
+        as2030_type(mut st, mut vs, host, "! coffee", 160)
+        assert_staged_bang(st, "gh", "!")
+        assert st.query == "coffee" && st.rows.len() == 1 && st.rows[0].bang_host == "github.com"
+    }
+}
+
+test "bang terms never start a Root HTTP request while typing, staging, pruning, or switching to Files" {
+    provide { std.sys.Host, HttpSimStore, AppTest } {
+        provide { Http.Sim } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = as2030_state(false)
+            st.headless = false
+            for q in ["! 100 usd", "! btc", "! $$AAPL", "! define word", "! oc", "!gh blood"] {
+                app_set_query_plain(mut st, q)
+                for scope in [SearchScope.Root, SearchScope.Files] {
+                    st.scope = scope
+                    app_rebuild_rows(mut st, host)
+                }
+            }
+            for q in ["! 100 usd", "! btc", "! $$AAPL", "! define word", "! oc", "!gh blood"] {
+                let st_t = as2030_state(false)
+                st_t.headless = false
+                as2030_type(mut st_t, mut vs, host, q, 100)
+                assert root_has_staged_bang(st_t)
+                // Switching to Files via Cmd+F clears chip and bare query so Cmd+F twice cannot leak or prefetch.
+                app_handle_key(mut st_t, mut vs, host, 'f', MOD_CMD, 200)
+                assert st_t.scope is SearchScope.Files && st_t.input.active_arg is .None && st_t.query == ""
+                app_handle_key(mut st_t, mut vs, host, 'f', MOD_CMD, 210)
+                assert st_t.scope is SearchScope.Root && st_t.input.active_arg is .None && st_t.query == ""
+            }
+            // Direct non-Root scope rebuild also clears chip and bare query before returning to Root.
+            for q in ["! 100 usd", "! $$AAPL"] {
+                let st_s = as2030_state(false)
+                st_s.headless = false
+                as2030_type(mut st_s, mut vs, host, q, 250)
+                st_s.scope = SearchScope.Files
+                app_rebuild_rows(mut st_s, host)
+                assert st_s.input.active_arg is .None && st_s.query == ""
+                st_s.scope = SearchScope.Root
+                app_rebuild_rows(mut st_s, host)
+                assert st_s.query == ""
+            }
+            // Hiding a staged bang with rate/stock terms clears the query before rebuilding Root.
+            let st_h = as2030_state(false)
+            st_h.headless = false
+            as2030_type(mut st_h, mut vs, host, "! 100 usd", 300)
+            assert OverrideStore.hide(mut st_h.overrides, "ql:g")
+            app_rebuild_rows(mut st_h, host)
+            assert st_h.input.active_arg is .None && st_h.query == ""
+            assert HttpSimControl.requests().len() == 0
+        }
+    }
+}
+
+test "Space stages recognized bangs distinctly from Quicklink keywords and follows fallback and custom rules" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+
+        // `!gh ` stages Bang; `gh ` stays Quicklink.
+        let st_gh = as2030_state(true)
+        as2030_type(mut st_gh, mut vs, host, "gh ", 10)
+        assert st_gh.input.active_arg is .Some(StagedRootArg.Quicklink { .. }) && !root_has_staged_bang(st_gh)
+
+        let st_b = as2030_state(true)
+        as2030_type(mut st_b, mut vs, host, "!GH ", 20)
+        assert_staged_bang(st_b, "gh", "!GH")
+        st_b.live.plugin_root.inline_pending_query = "old"
+        st_b.live.plugin_root.inline_due_ns = 10
+        st_b.live.plugin_root.inline_providers = [InlineProvider { uri_key: "ext:a/inline", slug: "a", last_query: "old", loading: true }]
+        app_rebuild_rows(mut st_b, host)
+        assert st_b.query == "" && st_b.rows.len() == 1
+        assert st_b.rows[0].bang_host == "github.com" && st_b.rows[0].url == "" && st_b.rows[0].uri_key == ""
+        assert st_b.rows[0].quicklink_key == "ql:gh" && !row_is_quicklink_fallback(st_b.rows[0])
+        assert st_b.live.plugin_root.inline_due_ns == 0 && st_b.live.plugin_root.inline_pending_query == ""
+        assert !st_b.live.plugin_root.inline_providers[0].loading && st_b.live.plugin_root.inline_providers[0].last_query == ""
+        // Typing another `!gh ` while already staged stays literal query text.
+        as2030_type(mut st_b, mut vs, host, "!gh ", 30)
+        assert_staged_bang(st_b, "gh", "!GH")
+        assert st_b.query == "!gh "
+
+        // Custom links and fallback order match `bang_match`; static/app/dynamic/unknown stay literal.
+        let links: Vec<Quicklink> = [
+            quicklink_make(0, QuicklinkInput { keyword: "static", name: "Static", url: "https://example.com/" }),
+            quicklink_make(1, QuicklinkInput { keyword: "app", name: "App", url: "app://open/{query}" }),
+            quicklink_make(2, QuicklinkInput { keyword: "dynamic", name: "Dynamic", url: "https://{query}.example.com" }),
+            quicklink_make(3, QuicklinkInput { keyword: "docs", name: "Docs", label: "Find {query}", url: "https://docs.example.org/q/{query}", app: "Firefox" }),
+            quicklink_make(4, QuicklinkInput { keyword: "!", name: "Home", url: "https://home.example.org/" }),
+        ]
+        let st_fb = as2030_state(true)
+        st_fb.catalog.quicklinks = links.clone()
+        OverrideStore.set_fallback_keys(mut st_fb.overrides, ["cmd:chat", "ql:missing", "ql:static", "ql:app", "ql:dynamic", "ql:docs"])
+        as2030_type(mut st_fb, mut vs, host, "! a/b", 40)
+        assert_staged_bang(st_fb, "docs", "!")
+        assert st_fb.rows.len() == 1 && st_fb.rows[0].title == "Find a/b"
+        assert st_fb.rows[0].subtitle == "Docs" && st_fb.rows[0].url == "https://docs.example.org/q/a%2Fb"
+        assert st_fb.rows[0].bang_host == "docs.example.org"
+
+        for sample in ["!static ", "!app ", "!dynamic ", "!unknown "] {
+            let st_no = as2030_state(true)
+            st_no.catalog.quicklinks = links.clone()
+            OverrideStore.set_alias(mut st_no.overrides, "!unknown", "cmd:weather")
+            as2030_type(mut st_no, mut vs, host, sample, 50)
+            assert st_no.mode is ViewMode.Root && st_no.input.active_arg is .None && st_no.query == sample
+        }
+        let st_empty_fb = as2030_state(true)
+        OverrideStore.set_fallback_keys(mut st_empty_fb.overrides, [])
+        as2030_type(mut st_empty_fb, mut vs, host, "! ", 60)
+        assert st_empty_fb.input.active_arg is .None && st_empty_fb.query == "! "
+
+        // A static literal `!gh` owns bare `!gh`, while `!gh ` still stages GitHub web search.
+        let st_lit = as2030_state(true)
+        st_lit.catalog.quicklinks.push(quicklink_make(st_lit.catalog.quicklinks.len().to_u32(), QuicklinkInput {
+            keyword: "!gh", name: "Home", url: "https://home.example.org/",
+        }))
+        as2030_type(mut st_lit, mut vs, host, "!gh", 70)
+        assert st_lit.rows[0].url == "https://home.example.org/"
+        app_handle_text(mut st_lit, mut vs, host, ' ', 75)
+        assert_staged_bang(st_lit, "gh", "!gh")
+    }
+}
+
+test "staged bang Backspace restores exact prefix while Escape and pill click match Quicklinks" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+
+        for prefix in ["!", "!gh", "!GH"] {
+            let st = as2030_state(true)
+            as2030_type(mut st, mut vs, host, "$prefix ", 10)
+            assert root_has_staged_bang(st) && st.query == ""
+            // Held-key repeat on empty does not pop or restore.
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_REPEAT, 20)
+            assert root_has_staged_bang(st) && st.query == ""
+            // Fresh plain Backspace restores the exact prefix without a trailing space.
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 30)
+            assert st.input.active_arg is .None && st.query == prefix
+            assert st.input.query_cursor == prefix.len() && st.input.query_anchor == prefix.len()
+        }
+
+        // Non-empty Backspace edits the query without popping the chip.
+        let st_ed = as2030_state(true)
+        as2030_type(mut st_ed, mut vs, host, "!gh ab", 40)
+        app_handle_key(mut st_ed, mut vs, host, KEY_BACKSPACE, 0, 50)
+        assert_staged_bang(st_ed, "gh", "!gh")
+        assert st_ed.query == "a"
+
+        // Escape clears a non-empty query first, then pops the chip without restoring the prefix.
+        app_handle_key(mut st_ed, mut vs, host, KEY_ESCAPE, 0, 60)
+        assert_staged_bang(st_ed, "gh", "!gh")
+        assert st_ed.query == "" && st_ed.visible
+        app_handle_key(mut st_ed, mut vs, host, KEY_ESCAPE, 0, 70)
+        assert st_ed.input.active_arg is .None && st_ed.query == "" && st_ed.visible
+
+        // Clicking the scope pill clears the query and pops the chip without restoring the prefix.
+        let st_cl = as2030_state(true)
+        as2030_type(mut st_cl, mut vs, host, "!gh blood", 80)
+        provide { TextMeasure.Fixed } {
+            render_launcher(mut vs, st_cl, FrameOptions { mode: ViewMode.Root, headless: true, active_ql_name: "GitHub", active_ql_symbol: "globe" }, 1000, 3000)
+        }
+        assert vs.scope_pill_w > 0.0
+        let chip = SCOPE_PILL_RECT.with_w(vs.scope_pill_w)
+        app_handle_mouse_down(mut st_cl, mut vs, host, chip.x + chip.w * 0.5, chip.y + chip.h * 0.5, 0, 90)
+        assert st_cl.input.active_arg is .None && st_cl.query == "" && st_cl.visible
+    }
+}
+
+test "bang Space staging preserves paste, IME, caret, overlay, scope, and multi-word alias guards" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } {
+        provide { Clipboard.Sim } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            for pasted in ["!gh blood", "! coffee", "!gh "] {
+                let st = as2030_state(false)
+                assert ClipboardSimControl.record_write("text", pasted, false, "", "")
+                app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 10)
+                assert st.input.active_arg is .None && st.query == pasted
+                if pasted == "!gh blood" {
+                    assert bang_selected(st.rows) && st.rows[0].url == "https://github.com/search?q=blood"
+                } else if pasted == "! coffee" {
+                    assert bang_selected(st.rows) && st.rows[0].url == "https://www.google.com/search?q=coffee"
+                } else {
+                    assert !bang_selected(st.rows)
+                }
+            }
+            let st_sp = as2030_state(false)
+            as2030_type(mut st_sp, mut vs, host, "!gh", 20)
+            assert ClipboardSimControl.record_write("text", " ", false, "", "")
+            app_handle_key(mut st_sp, mut vs, host, 'v', MOD_CMD, 30)
+            assert st_sp.input.active_arg is .None && st_sp.query == "!gh "
+            app_handle_text(mut st_sp, mut vs, host, ' ', 40)
+            assert st_sp.input.active_arg is .None && st_sp.query == "!gh  "
+        }
+    }
+
+    provide { std.sys.Host, OnbPanelSpyStore, AppTest } {
+        provide { OnbPanelSpy } {
+            let host = HostHandle { raw: 1 }
+            let vs = LauncherViewState.new()
+            let st = as2030_state(true)
+            st.headless = false
+            ime_dispatch_commit(mut st, mut vs, host, "!gh blood", false, 100)
+            assert st.input.active_arg is .None && st.query == "!gh blood" && bang_selected(st.rows)
+
+            app_set_query_plain(mut st, "")
+            app_refresh_results(mut st, mut vs, host)
+            as2030_type(mut st, mut vs, host, "!gh", 110)
+            ime_preedit_at(mut st, mut vs, host, " ", 1, 1, 120)
+            assert app_alias_space_target(st) is .None
+            ime_dispatch_commit(mut st, mut vs, host, " ", true, 130)
+            assert st.input.active_arg is .None && st.query == "!gh "
+
+            app_set_query_plain(mut st, "")
+            app_refresh_results(mut st, mut vs, host)
+            as2030_type(mut st, mut vs, host, "!gh", 140)
+            ime_dispatch_commit(mut st, mut vs, host, " ", false, 150)
+            assert_staged_bang(st, "gh", "!gh")
+        }
+    }
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+
+        let st_mid = as2030_state(true)
+        as2030_type(mut st_mid, mut vs, host, "!gh", 200)
+        st_mid.input.query_cursor = 1
+        st_mid.input.query_anchor = 1
+        app_handle_text(mut st_mid, mut vs, host, ' ', 210)
+        assert st_mid.input.active_arg is .None && st_mid.query == "! gh"
+
+        let st_sel = as2030_state(true)
+        as2030_type(mut st_sel, mut vs, host, "!gh", 220)
+        st_sel.input.query_anchor = 0
+        st_sel.input.query_cursor = 3
+        st_sel.input.query_sel_all = true
+        app_handle_text(mut st_sel, mut vs, host, ' ', 230)
+        assert st_sel.input.active_arg is .None && st_sel.query == " "
+
+        let st_dev = as2030_state(true)
+        as2030_type(mut st_dev, mut vs, host, "!gh", 240)
+        st_dev.overlay.dev_inspect.open = true
+        app_handle_text(mut st_dev, mut vs, host, ' ', 250)
+        assert st_dev.input.active_arg is .None && st_dev.query == "!gh "
+
+        let st_files = as2030_state(true)
+        st_files.scope = SearchScope.Files
+        as2030_type(mut st_files, mut vs, host, "!gh ", 260)
+        assert st_files.input.active_arg is .None && st_files.query == "!gh "
+
+        let st_em = as2030_state(true)
+        app_enter_mode(mut st_em, mut vs, host, ViewMode.Emoji)
+        as2030_type(mut st_em, mut vs, host, "!gh ", 270)
+        assert st_em.mode is ViewMode.Emoji && st_em.input.active_arg is .None && st_em.query == "!gh "
+
+        // A visible multi-word `!gh foo` alias stays reachable; a missing one does not block staging.
+        let st_mw = as2030_state(true)
+        st_mw.catalog.quicklinks.push(quicklink_make(st_mw.catalog.quicklinks.len().to_u32(), QuicklinkInput {
+            keyword: "!", name: "Home", url: "https://home.example.org/",
+        }))
+        OverrideStore.set_alias(mut st_mw.overrides, "!gh foo", "ql:!")
+        as2030_type(mut st_mw, mut vs, host, "!gh foo", 280)
+        assert st_mw.input.active_arg is .None && st_mw.rows[0].url == "https://home.example.org/"
+
+        let st_stale = as2030_state(true)
+        OverrideStore.set_alias(mut st_stale.overrides, "!gh foo", "app:missing")
+        as2030_type(mut st_stale, mut vs, host, "!gh ", 290)
+        assert_staged_bang(st_stale, "gh", "!gh")
+    }
+}
+
+test "staged bang preserves empty confirmation, ? queries, templates, usage privacy, and custom browser" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+
+        // Empty staged bang refuses Return and CopyUrl without hiding or recording usage.
+        let st = fb_launcher()
+        st.catalog.usage = UsageStore.new()
+        as2030_type(mut st, mut vs, host, "!gh ", 10)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 20)
+        assert st.visible && root_has_staged_bang(st) && st.overlay.toast == "Type a search query first"
+        assert st.catalog.usage.stats.len() == 0
+        app_clear_toast(mut st)
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.CopyUrl, 30)
+        assert st.overlay.toast == "Type a search query first"
+
+        // Leading `?` inside a staged bang opens the web search instead of OpenCode Chat.
+        as2030_type(mut st, mut vs, host, "?why", 40)
+        assert app_root_tab_target(st) is RootTabTarget.None
+        assert st.rows.len() == 1 && st.rows[0].url == "https://github.com/search?q=%3Fwhy"
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 50)
+        assert st.mode is ViewMode.Root && !st.visible && st.catalog.usage.affs.len() == 0
+
+        // Line breaks inside a staged bang query emit no row.
+        let st_nl = fb_launcher()
+        as2030_type(mut st_nl, mut vs, host, "!gh ", 60)
+        app_set_query_plain(mut st_nl, "a\nb")
+        app_rebuild_rows(mut st_nl, host)
+        assert root_has_staged_bang(st_nl) && st_nl.rows.len() == 0
+
+        // Named template fields open with only the trimmed query and submit without learning terms.
+        for typed in ["!tr   good morning ", "! good morning"] {
+            for copy_only in [false, true] {
+                let st_t = fb_launcher()
+                st_t.catalog.usage = UsageStore.new()
+                st_t.catalog.quicklinks = [quicklink_make(0, QuicklinkInput {
+                    keyword: "tr", name: "Translate", url: "https://example.org/{argument name=\"Language\"}?q={query}",
+                })]
+                OverrideStore.set_fallback_keys(mut st_t.overrides, ["ql:tr"])
+                as2030_type(mut st_t, mut vs, host, typed, 100)
+                assert root_has_staged_bang(st_t)
+                assert app_try_open_root_quicklink_template(mut st_t, 0, copy_only, 120)
+                assert st_t.overlay.tpl_form.target is TemplateTarget.Quicklink { query: "good morning", .. }
+                assert st_t.overlay.tpl_form.fields.len() == 1
+                if !copy_only {
+                    as2030_type(mut st_t, mut vs, host, "fr", 130)
+                    app_handle_key(mut st_t, mut vs, host, KEY_RETURN, 0, 140)
+                    assert !template_form_open(st_t) && st_t.input.active_arg is .None && st_t.query == ""
+                    assert st_t.catalog.usage.stats.len() == 1 && st_t.catalog.usage.stats[0].key == "ql:tr"
+                    assert st_t.catalog.usage.affs.len() == 0
+                }
+            }
+        }
+
+        // Custom browser (`app`) is forwarded when confirming a live staged bang.
+        if !std.os.windows() {
+            let st_app = as2030_state(false)
+            st_app.catalog.cat = CatalogIndex.new()
+            st_app.catalog.usage = UsageStore.new()
+            st_app.catalog.quicklinks = [quicklink_make(0, QuicklinkInput {
+                keyword: "docs", name: "Docs", url: "https://docs.example.org/q/{query}", app: "Firefox",
+            })]
+            as2030_type(mut st_app, mut vs, host, "!docs a/b", 200)
+            assert_staged_bang(st_app, "docs", "!docs")
+            provide { Shell.BangBrowserExpect } {
+                app_handle_key(mut st_app, mut vs, host, KEY_RETURN, 0, 210)
+            }
+            assert !st_app.visible && st_app.overlay.toast == ""
+            assert st_app.catalog.usage.stats.len() == 1 && st_app.catalog.usage.affs.len() == 0
+        }
+    }
+}
+
+test "staged bang enforces hide, delete, edit, and chord guards" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+
+        // Cmd+Backspace and Ctrl+Backspace on an empty staged bang pop the chip without deleting or hiding.
+        for mod_bits in [MOD_CMD, MOD_CTRL, MOD_ALT] {
+            let st_m = as2030_state(true)
+            as2030_type(mut st_m, mut vs, host, "!gh ", 10)
+            app_handle_key(mut st_m, mut vs, host, KEY_BACKSPACE, mod_bits, 20)
+            assert st_m.input.active_arg is .None && st_m.query == ""
+            assert quicklink_find_idx(st_m.catalog.quicklinks, "gh") is .Some
+            assert !OverrideStore.is_hidden(st_m.overrides, "ql:gh")
+        }
+
+        // Deleting via Root action clears chip, query, and actions, and rejects a stale row.
+        let st_del = as2030_state(true)
+        as2030_type(mut st_del, mut vs, host, "!gh widgets", 30)
+        let stale = st_del.rows[0].clone()
+        app_open_actions(mut st_del, host)
+        assert st_del.overlay.actions.open
+        app_exec_root_action(mut st_del, mut vs, host, 0, RowActionKind.DeleteQuicklink, 40)
+        assert quicklink_find_idx(st_del.catalog.quicklinks, "gh") is .None
+        assert st_del.input.active_arg is .None && st_del.query == "" && !st_del.overlay.actions.open
+        assert st_del.overlay.toast == "Deleted quicklink \"gh\""
+        st_del.rows = [stale]
+        app_exec_root_action(mut st_del, mut vs, host, 0, RowActionKind.OpenUrl, 50)
+        assert st_del.overlay.toast == "Quicklinks changed. Choose a link again."
+
+        // Hiding a staged bang blocks direct OpenUrl and clears chip and query.
+        let st_hid = as2030_state(true)
+        st_hid.catalog.usage = UsageStore.new()
+        as2030_type(mut st_hid, mut vs, host, "!gh widgets", 60)
+        assert OverrideStore.hide(mut st_hid.overrides, "ql:gh")
+        app_exec_root_action(mut st_hid, mut vs, host, 0, RowActionKind.OpenUrl, 70)
+        assert st_hid.visible && st_hid.input.active_arg is .None && st_hid.query == ""
+        assert st_hid.catalog.usage.stats.len() == 0
+        assert st_hid.overlay.toast == "Quicklinks changed. Choose a link again."
+
+        // Editing a staged bang in place invalidates it on catalog refresh.
+        let st_edit = as2030_state(true)
+        as2030_type(mut st_edit, mut vs, host, "!gh widgets", 80)
+        let gi = quicklink_find_idx(st_edit.catalog.quicklinks, "gh") ?? 0
+        st_edit.catalog.quicklinks[gi].url = "https://other.example.org/?q={query}"
+        app_refresh_catalog_targets(mut st_edit, host, 90)
+        assert st_edit.input.active_arg is .None && st_edit.query == ""
+
+        // Hiding while a staged bang's template form is open blocks submission and clears the chip.
+        let st_tpl = fb_launcher()
+        st_tpl.catalog.usage = UsageStore.new()
+        st_tpl.catalog.quicklinks = [quicklink_make(0, QuicklinkInput {
+            keyword: "tr", name: "Translate", url: "https://example.org/{argument name=\"Language\"}?q={query}",
+        })]
+        as2030_type(mut st_tpl, mut vs, host, "!tr hello", 100)
+        assert app_try_open_root_quicklink_template(mut st_tpl, 0, false, 110)
+        as2030_type(mut st_tpl, mut vs, host, "fr", 120)
+        assert OverrideStore.hide(mut st_tpl.overrides, "ql:tr")
+        app_handle_key(mut st_tpl, mut vs, host, KEY_RETURN, 0, 130)
+        assert !template_form_open(st_tpl) && st_tpl.input.active_arg is .None && st_tpl.query == ""
+        assert st_tpl.catalog.usage.stats.len() == 0
+        assert st_tpl.overlay.toast == "Template changed. Open it again."
+
+        // Hiding the panel clears both the staged bang chip and its query.
+        let st_hide = as2030_state(true)
+        as2030_type(mut st_hide, mut vs, host, "!gh secret", 140)
+        app_hide(mut st_hide, host)
+        assert !st_hide.visible && st_hide.input.active_arg is .None && st_hide.query == ""
+    }
+}
+
+priv fn assert_bang_ime_discarded(st: LauncherState, before_n: u64) needs { OnbPanelSpyControl } {
+    assert st.input.preedit.marked == ""
+    let seq = OnbPanelSpyControl.ime_active()
+    assert seq.len() == before_n + 1 && !seq[before_n]
+}
+
+priv fn bang_ime_staged(
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    typed: str,
+    t0: u64,
+) -> LauncherState needs { AppServices, OnbPanelSpyControl, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let st = as2030_state(true)
+    st.headless = false
+    as2030_type(mut st, mut vs, host, typed, t0)
+    assert root_has_staged_bang(st)
+    ime_preedit_at(mut st, mut vs, host, "ni", 2, 2, t0 + 20)
+    assert st.input.preedit.marked == "ni"
+    st
+}
+
+test "staged bang exits discard native IME preedit and clear bare terms" {
+    provide { std.sys.Host, OnbPanelSpyStore, AppTest } {
+        provide { OnbPanelSpy } {
+            let host = HostHandle { raw: 1 }
+            let vs = LauncherViewState.new()
+
+            // Cmd+F to Files discards native preedit and clears bare terms; Cmd+F twice stays empty.
+            let st_f = bang_ime_staged(mut vs, host, "!gh 100 usd", 10)
+            let b_f = OnbPanelSpyControl.ime_active().len()
+            app_handle_key(mut st_f, mut vs, host, 'f', MOD_CMD, 40)
+            assert st_f.scope is SearchScope.Files && st_f.input.active_arg is .None && st_f.query == ""
+            assert_bang_ime_discarded(st_f, b_f)
+            app_handle_key(mut st_f, mut vs, host, 'f', MOD_CMD, 50)
+            assert st_f.scope is SearchScope.Root && st_f.query == "" && st_f.input.preedit.marked == ""
+
+            // Hiding after Cmd+F does not retain bare bang terms or preedit.
+            let st_fh = bang_ime_staged(mut vs, host, "!gh secret", 60)
+            app_handle_key(mut st_fh, mut vs, host, 'f', MOD_CMD, 90)
+            app_hide(mut st_fh, host)
+            assert !st_fh.visible && st_fh.scope is SearchScope.Root && st_fh.query == "" && st_fh.input.preedit.marked == ""
+
+            // Hiding directly while staged discards native preedit (visible or already hidden) and clears terms.
+            for vis in [true, false] {
+                let st_hd = bang_ime_staged(mut vs, host, "!gh secret", 100)
+                st_hd.visible = vis
+                let b_hd = OnbPanelSpyControl.ime_active().len()
+                app_hide(mut st_hd, host)
+                assert !st_hd.visible && st_hd.input.active_arg is .None && st_hd.query == ""
+                assert_bang_ime_discarded(st_hd, b_hd)
+            }
+
+            // app_rebuild_staged_bang with a non-Root scope discards native preedit and clears bare terms.
+            let st_sc = bang_ime_staged(mut vs, host, "!gh 100 usd", 140)
+            st_sc.scope = SearchScope.Files
+            let b_sc = OnbPanelSpyControl.ime_active().len()
+            app_rebuild_rows(mut st_sc, host)
+            assert st_sc.scope is SearchScope.Files && st_sc.input.active_arg is .None && st_sc.query == ""
+            assert_bang_ime_discarded(st_sc, b_sc)
+
+            // Clicking the scope pill discards native preedit before clearing the query and chip.
+            let st_cl = bang_ime_staged(mut vs, host, "!gh blood", 180)
+            provide { TextMeasure.Fixed } {
+                render_launcher(mut vs, st_cl, FrameOptions { mode: ViewMode.Root, headless: true, active_ql_name: "GitHub", active_ql_symbol: "globe" }, 1000, 3000)
+            }
+            assert vs.scope_pill_w > 0.0
+            let chip = SCOPE_PILL_RECT.with_w(vs.scope_pill_w)
+            let b_cl = OnbPanelSpyControl.ime_active().len()
+            app_handle_mouse_down(mut st_cl, mut vs, host, chip.x + chip.w * 0.5, chip.y + chip.h * 0.5, 0, 210)
+            assert st_cl.input.active_arg is .None && st_cl.query == "" && st_cl.visible
+            assert_bang_ime_discarded(st_cl, b_cl)
+
+            // Cmd+Backspace bypasses the preedit guard: empty pops chip and discards native preedit.
+            let st_cb = bang_ime_staged(mut vs, host, "!gh ", 220)
+            let b_cb = OnbPanelSpyControl.ime_active().len()
+            app_handle_key(mut st_cb, mut vs, host, KEY_BACKSPACE, MOD_CMD, 250)
+            assert st_cb.input.active_arg is .None && st_cb.query == ""
+            assert quicklink_find_idx(st_cb.catalog.quicklinks, "gh") is .Some
+            assert_bang_ime_discarded(st_cb, b_cb)
+
+            // Cmd+Backspace on a non-empty staged bang also discards native preedit before clearing text.
+            let st_cb2 = bang_ime_staged(mut vs, host, "!gh blood", 260)
+            let b_cb2 = OnbPanelSpyControl.ime_active().len()
+            app_handle_key(mut st_cb2, mut vs, host, KEY_BACKSPACE, MOD_CMD, 290)
+            assert_staged_bang(st_cb2, "gh", "!gh")
+            assert st_cb2.query == ""
+            assert_bang_ime_discarded(st_cb2, b_cb2)
+
+            // Alt/Ctrl+Backspace stay with IME via app_handle_key, and discard native preedit if dispatched directly.
+            for mod_bits in [MOD_ALT, MOD_CTRL] {
+                let st_mb = bang_ime_staged(mut vs, host, "!gh ", 300)
+                let b_mb = OnbPanelSpyControl.ime_active().len()
+                app_handle_key(mut st_mb, mut vs, host, KEY_BACKSPACE, mod_bits, 330)
+                assert root_has_staged_bang(st_mb) && st_mb.input.preedit.marked == "ni"
+                assert OnbPanelSpyControl.ime_active().len() == b_mb
+                app_handle_backspace(mut st_mb, mut vs, host, KeyMods.from_bits(mod_bits), false, 340)
+                assert st_mb.input.active_arg is .None && st_mb.query == ""
+                assert quicklink_find_idx(st_mb.catalog.quicklinks, "gh") is .Some
+                assert !OverrideStore.is_hidden(st_mb.overrides, "ql:gh")
+                assert_bang_ime_discarded(st_mb, b_mb)
+            }
+
+            // Stale pruning (hide, edit, delete) discards native preedit before clearing bare terms.
+            let st_ph = bang_ime_staged(mut vs, host, "!gh 100 usd", 360)
+            assert OverrideStore.hide(mut st_ph.overrides, "ql:gh")
+            let b_ph = OnbPanelSpyControl.ime_active().len()
+            app_rebuild_rows(mut st_ph, host)
+            assert st_ph.input.active_arg is .None && st_ph.query == ""
+            assert_bang_ime_discarded(st_ph, b_ph)
+
+            let st_pe = bang_ime_staged(mut vs, host, "!gh widgets", 400)
+            let gi = quicklink_find_idx(st_pe.catalog.quicklinks, "gh") ?? 0
+            st_pe.catalog.quicklinks[gi].url = "https://other.example.org/?q={query}"
+            let b_pe = OnbPanelSpyControl.ime_active().len()
+            app_refresh_catalog_targets(mut st_pe, host, 430)
+            assert st_pe.input.active_arg is .None && st_pe.query == ""
+            assert_bang_ime_discarded(st_pe, b_pe)
+
+            let st_pd = bang_ime_staged(mut vs, host, "!gh widgets", 440)
+            let b_pd = OnbPanelSpyControl.ime_active().len()
+            app_exec_root_action(mut st_pd, mut vs, host, 0, RowActionKind.DeleteQuicklink, 470)
+            assert st_pd.input.active_arg is .None && st_pd.query == ""
+            assert_bang_ime_discarded(st_pd, b_pd)
+        }
+    }
+}

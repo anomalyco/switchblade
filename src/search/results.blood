@@ -63,6 +63,8 @@ pub struct DisplayRow {
     pub run_label: str = ""
     /// Expanded search URLs have no uri_key. Keep their owner even if the catalog reorders.
     pub quicklink_key: str = ""
+    pub bang_host: str = ""
+    pub local_quicklink: bool = false
     pub quicklink_id: QuicklinkId = QuicklinkId { raw: 0 }
     pub quicklink_takes_arg: bool = false
     pub snippet_id: SnippetId = SnippetId { raw: 0 }
@@ -363,6 +365,10 @@ priv fn build_root_rows_borrowed(
     let q_low = idx_lower(q_trim)
     let alias_owner = if scope is SearchScope.Root && overrides.aliases.len() > 0 { OverrideStore.alias_owner(overrides, q_low) } else { "" }
     let has_alias = alias_owner.len() > 0 && !OverrideStore.is_key_hidden_on(overrides, alias_owner, ctx.platform)
+    let bang = scope is SearchScope.Root && q_trim.starts_with("!")
+    if bang && !has_alias {
+        if bang_row(quicklinks, overrides, query) is .Some(row) { return [row] }
+    }
     if scope is SearchScope.Root {
         let port_only = parse_port_query(query) is .Some
         let colon_port = port_only || (parse_any_colon_port(query) is .Some)
@@ -416,7 +422,7 @@ priv fn build_root_rows_borrowed(
                 subtitle: cv.note, answer_from: cv.subtitle, uri_key: "crypto:${rates_crypto_code(coin)}", sf_symbol: "chart.line.uptrend.xyaxis"))
         }
         if match_quicklink_prefix(quicklinks, query) is .Some(qm) {
-            if !(has_alias && alias_owner == qm.key && qm.arg.len() > 0) {
+            if !(has_alias && alias_owner == qm.key && qm.arg.len() > 0) && !(bang && OverrideStore.is_hidden(overrides, qm.key)) {
                 emitted_qls.push(qm.id.raw)
                 let qr = row_from_quicklink_match(qm, 7)
                 if qr.uri_key.len() > 0 { qr.is_pinned = OverrideStore.is_pinned(overrides, qr.uri_key) }
@@ -615,8 +621,9 @@ priv fn build_root_rows_borrowed(
     }
     pinned_inline.truncate(limit - out.len())
     out.append_move(move pinned_inline)
-    let want_fallbacks = scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2
+    let want_fallbacks = scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2 && !bang
     res_append_root_tail(mut out, move ranked, limit, want_fallbacks, typed_url, quicklinks, cmds, overrides, emitted_qls, query)
+    if bang { bang_finalize_local_rows(mut out, quicklinks, overrides, query, alias_owner) }
     out
 }
 

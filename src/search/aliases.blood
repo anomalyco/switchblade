@@ -317,6 +317,7 @@ priv fn aliases_count_label(n: u64) -> str {
 priv enum AliasSpaceTarget {
     Command { row_i: u64 },
     Quicklink { id: QuicklinkId },
+    Bang { id: QuicklinkId },
     Script { id: ScriptId },
     Ext { id: ExtCmdId, stage_arg: bool },
 }
@@ -404,7 +405,7 @@ priv fn alias_space_cmd_eligible(st: LauncherState, cmd: SystemCmd) -> bool {
     }
 }
 
-/// Resolve the selected Root row when a single typed Space should enter it instead of inserting `' '`.
+/// Resolve the selected Root row (or recognized `!` bang prefix) when a single typed Space should enter it instead of inserting `' '`.
 priv fn app_alias_space_target(st: LauncherState) -> Option<AliasSpaceTarget> {
     if !(st.mode is ViewMode.Root) || !(st.scope is SearchScope.Root) || (st.input.active_arg is .Some) {
         return .None
@@ -423,11 +424,20 @@ priv fn app_alias_space_target(st: LauncherState) -> Option<AliasSpaceTarget> {
     }
     if ti_clamp(st.query, st.input.query_cursor) != qlen { return .None }
     if std.text.trim(st.query).len() != qlen { return .None }
-    if !(st.live.strip_sel is .None) || st.selected >= root_visible_count(st) { return .None }
+    if !(st.live.strip_sel is .None) { return .None }
+    let q_low = idx_lower(st.query)
+    if st.query.starts_with("!") {
+        // Keep visible multi-word `!` aliases reachable; never fall through to normal alias staging.
+        if alias_has_space_continuation(st, q_low) { return .None }
+        let i = bang_resolve_prefix_idx(st.catalog.quicklinks, st.overrides, st.query) ?? return .None
+        let id = st.catalog.quicklinks[i].id
+        if id.raw.to_u64() != i { return .None }
+        return .Some(AliasSpaceTarget.Bang { id })
+    }
+    if st.selected >= root_visible_count(st) { return .None }
     let row = st.rows[st.selected]
     if row.uri_key.len() == 0 { return .None }
 
-    let q_low = idx_lower(st.query)
     if alias_has_space_continuation(st, q_low) { return .None }
     let alias_owner = if st.overrides.aliases.len() > 0 { OverrideStore.alias_owner(st.overrides, q_low) } else { "" }
     let is_alias_hit = alias_owner.len() > 0

@@ -23,8 +23,10 @@ typedef void (*SbwFavCommitFn)(void *ctx, uint64_t host, uint64_t key,
 typedef struct {
     uint64_t host;
     uint64_t key;
+    uint64_t track_key;
     uint16_t pw;
     uint16_t ph;
+    bool     cache_only;
     uint8_t *spec;
     uint32_t spec_len;
 } SbwFavJob;
@@ -55,6 +57,16 @@ struct SbwFavPool {
 
 static INIT_ONCE g_sbw_fav_argv_once = INIT_ONCE_STATIC_INIT;
 static bool g_sbw_fav_argv_no_net = false;
+
+#ifdef ICONS_WIN_TEST_HOOKS
+static volatile LONG g_sbw_fav_test_enqueued = 0;
+static volatile LONG g_sbw_fav_test_disk_reads = 0;
+static volatile LONG g_sbw_fav_test_net_attempts = 0;
+static volatile LONG g_sbw_fav_test_block_net = 0;
+static volatile LONG g_sbw_fav_test_hold = 0;
+static volatile LONG g_sbw_fav_test_held = 0;
+static volatile LONG g_sbw_fav_test_active = 0;
+#endif
 
 static BOOL CALLBACK sbw_fav_check_argv(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     (void)once; (void)param; (void)ctx;
@@ -175,6 +187,9 @@ static bool sbw_fav_read_cache(const wchar_t *dir, const wchar_t *file,
                                uint8_t **out_data, size_t *out_len) {
     *out_data = NULL;
     *out_len = 0u;
+#ifdef ICONS_WIN_TEST_HOOKS
+    InterlockedIncrement(&g_sbw_fav_test_disk_reads);
+#endif
     if (!sbw_fav_dir_safe(dir)) return false;
     HANDLE h = CreateFileW(
         file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -485,6 +500,16 @@ static uint8_t *sbw_fav_decode_and_raster(uint8_t *raw, size_t raw_len, uint16_t
     return rgba;
 }
 
+static uint8_t *sbw_fav_decode_mask(uint8_t *raw, size_t raw_len, uint16_t pw, uint16_t ph) {
+    if (!raw || !sbw_fav_size_ok((uint64_t)raw_len)) return NULL;
+    uint32_t iw = 0u, ih = 0u;
+    uint8_t *src = sbw_wic_decode_source(NULL, raw, raw_len, SBW_FAV_DECODE_MAX_DIM, &iw, &ih);
+    if (!src) return NULL;
+    uint8_t *rgba = sbw_fav_raster_mask_rgba(src, iw, ih, pw, ph);
+    free(src);
+    return rgba;
+}
+
 static HINTERNET sbw_fav_open_session(void) {
     HINTERNET s = WinHttpOpen(L"Switchblade/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0u);
@@ -501,6 +526,17 @@ static HINTERNET sbw_fav_open_session(void) {
 
 static uint8_t *sbw_fav_run_job(SbwFavPool *pool, uint32_t worker_ix, HINTERNET *sess,
                                 const SbwFavJob *job) {
+#ifdef ICONS_WIN_TEST_HOOKS
+    if (InterlockedCompareExchange(&g_sbw_fav_test_hold, 0, 0) != 0) {
+        InterlockedIncrement(&g_sbw_fav_test_held);
+        while (InterlockedCompareExchange(&g_sbw_fav_test_hold, 0, 0) != 0 &&
+               InterlockedCompareExchange(&pool->shutdown, 0, 0) == 0) {
+            Sleep(1u);
+        }
+        InterlockedDecrement(&g_sbw_fav_test_held);
+    }
+#endif
+    if (sbw_fav_no_network(job->host)) return NULL;
     char host[SBW_FAV_HOST_MAX + 1u];
     if (!sbw_fav_sanitize_host(job->spec, (size_t)job->spec_len, host, sizeof(host))) return NULL;
 
@@ -516,8 +552,13 @@ static uint8_t *sbw_fav_run_job(SbwFavPool *pool, uint32_t worker_ix, HINTERNET 
             if (rgba) return rgba;
         }
     }
+    if (job->cache_only) return NULL;
 
     if (InterlockedCompareExchange(&pool->shutdown, 0, 0) != 0) return NULL;
+#ifdef ICONS_WIN_TEST_HOOKS
+    InterlockedIncrement(&g_sbw_fav_test_net_attempts);
+    if (InterlockedCompareExchange(&g_sbw_fav_test_block_net, 0, 0) != 0) return NULL;
+#endif
     if (!*sess) *sess = sbw_fav_open_session();
     if (!*sess) return NULL;
 
@@ -569,6 +610,9 @@ static DWORD WINAPI sbw_fav_worker(LPVOID param) {
         memset(&pool->jobs[pool->head], 0, sizeof(pool->jobs[pool->head]));
         pool->head = (pool->head + 1u) % SBW_FAV_JOB_CAP;
         pool->count--;
+#ifdef ICONS_WIN_TEST_HOOKS
+        InterlockedIncrement(&g_sbw_fav_test_active);
+#endif
         ReleaseSRWLockExclusive(&pool->lock);
 
         uint8_t *rgba = sbw_fav_run_job(pool, ix, &sess, &job);
@@ -583,9 +627,12 @@ static DWORD WINAPI sbw_fav_worker(LPVOID param) {
         }
         AcquireSRWLockExclusive(&pool->lock);
         if (pool->shutdown == 0) {
-            sbw_fav_tracker_finish(&pool->tracker, job.key, ok,
+            sbw_fav_tracker_finish(&pool->tracker, job.track_key, ok,
                                    GetTickCount64(), SBW_FAV_RETRY_MS);
         }
+#ifdef ICONS_WIN_TEST_HOOKS
+        InterlockedDecrement(&g_sbw_fav_test_active);
+#endif
         ReleaseSRWLockExclusive(&pool->lock);
     }
 
@@ -616,24 +663,28 @@ static void sbw_fav_reset(SbwFavPool *pool) {
 }
 
 static void sbw_fav_request(SbwFavPool *pool, uint64_t host, uint64_t key,
-                            uint16_t pw, uint16_t ph, const uint8_t *spec, uint32_t spec_len) {
-    if (!pool || !spec || spec_len == 0u) return;
+                            uint16_t pw, uint16_t ph, const uint8_t *spec, uint32_t spec_len,
+                            bool cache_only) {
+    if (!pool || !spec || spec_len == 0u || key == 0u || sbw_fav_no_network(host)) return;
+    uint64_t track_key = cache_only ? sbw_fav_cache_only_key(key) : key;
     AcquireSRWLockExclusive(&pool->lock);
     if (pool->shutdown != 0 || pool->count >= SBW_FAV_JOB_CAP ||
-        !sbw_fav_tracker_try_begin(&pool->tracker, key, GetTickCount64())) {
+        (cache_only && sbw_fav_tracker_is_inflight(&pool->tracker, key)) ||
+        !sbw_fav_tracker_try_begin(&pool->tracker, track_key, GetTickCount64())) {
         ReleaseSRWLockExclusive(&pool->lock);
         return;
     }
     uint8_t *copy = (uint8_t *)malloc((size_t)spec_len);
     if (!copy) {
-        (void)sbw_fav_tracker_cancel(&pool->tracker, key);
+        (void)sbw_fav_tracker_cancel(&pool->tracker, track_key);
         ReleaseSRWLockExclusive(&pool->lock);
         return;
     }
     memcpy(copy, spec, (size_t)spec_len);
     uint32_t slot = (pool->head + pool->count) % SBW_FAV_JOB_CAP;
     pool->jobs[slot] = (SbwFavJob){
-        .host = host, .key = key, .pw = pw, .ph = ph, .spec = copy, .spec_len = spec_len,
+        .host = host, .key = key, .track_key = track_key, .pw = pw, .ph = ph,
+        .cache_only = cache_only, .spec = copy, .spec_len = spec_len,
     };
     pool->count++;
     if (pool->started < SBW_FAV_WORKERS && (pool->started == 0u || pool->count > 1u)) {
@@ -650,10 +701,13 @@ static void sbw_fav_request(SbwFavPool *pool, uint64_t host, uint64_t key,
         pool->count--;
         free(pool->jobs[slot].spec);
         memset(&pool->jobs[slot], 0, sizeof(pool->jobs[slot]));
-        (void)sbw_fav_tracker_cancel(&pool->tracker, key);
+        (void)sbw_fav_tracker_cancel(&pool->tracker, track_key);
         ReleaseSRWLockExclusive(&pool->lock);
         return;
     }
+#ifdef ICONS_WIN_TEST_HOOKS
+    InterlockedIncrement(&g_sbw_fav_test_enqueued);
+#endif
     ReleaseSRWLockExclusive(&pool->lock);
     WakeConditionVariable(&pool->cv);
 }

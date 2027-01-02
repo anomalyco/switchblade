@@ -250,7 +250,7 @@ priv fn root_row_title_limit_for(room: f32, badge_w: f32, sub_w: f32) -> f32 {
 /// subtitle (capped at `ROOT_SUBTITLE_RESERVE`) without shrinking the title below
 /// `ROOT_TITLE_MIN_LIMIT` when space permits.
 priv fn root_row_title_limit(row: DisplayRow, alias: str, hide_row_types: bool, meta_l: f32) -> f32 needs { TextMeasure } {
-    let room = std.num.max(meta_l - ROOT_TEXT_X - ALIAS_GAP, 0.0)
+    let room = std.num.max(meta_l - root_row_text_x(row) - ALIAS_GAP, 0.0)
     if !root_row_show_subtitle(row, hide_row_types) { return room }
     let (badges, badge_w) = alias_badge_layout(alias, room)
     if badge_w > 0.0 && badges.contains(alias_normalize(row.subtitle)) { return room }
@@ -333,12 +333,13 @@ priv fn view_emit_root_row(
     let (end, tagged, sub_dup, sub_w): (f32, bool, bool, f32) = if row.answer_from.len() > 0 || row_is_answer(row) {
         (view_emit_answer_title(mut vs, row, ROOT_TEXT_X, PANEL_W - 130.0, line_y, is_sel, ov, list_clip) + 2.0, false, false, -1.0)
     } else {
-        let room = std.num.max(meta_l - ROOT_TEXT_X - ALIAS_GAP, 0.0)
+        let text_x = root_row_text_x(row)
+        let room = std.num.max(meta_l - text_x - ALIAS_GAP, 0.0)
         let (badges, badge_w) = alias_badge_layout(root_row_alias(st, row), room)
         let dup = show_sub && badge_w > 0.0 && badges.contains(alias_normalize(row.subtitle))
         let sw: f32 = if show_sub && !dup { view_text_w(row.subtitle, TYPE_BODY, 0) } else { -1.0 }
         let title_limit = if sw >= 0.0 { root_row_title_limit_for(room, badge_w, sw) } else { room }
-        let (e, t) = view_emit_alias_title_with_badges(mut vs, row.title, badges, badge_w, room, row.hl_mask64, line_y, title_limit, is_sel, layer, list_clip, ROOT_TEXT_X, root_row_middle_truncates(row))
+        let (e, t) = view_emit_alias_title_with_badges(mut vs, row.title, badges, badge_w, room, row.hl_mask64, line_y, title_limit, is_sel, layer, list_clip, text_x, root_row_middle_truncates(row))
         (e, t, dup, sw)
     }
     if tagged { vs.alias_rows.push(row_idx) }
@@ -445,7 +446,8 @@ priv fn view_emit_root_body(
     let cur_h = full_clip.h
     let sopts = SearchInputOptions { sel_all: opts.query_sel_all, hide_caret: actions.open || vs.card_open }
     if opts.active_ql_name.len() > 0 {
-        let in_x = view_emit_scope_pill(mut vs, opts.active_ql_symbol, opts.active_ql_name, full_clip)
+        let host = if st.input.active_arg is .Some(StagedRootArg.Bang { ql, .. }) { quicklink_host(ql.url) } else { "" }
+        let in_x = view_emit_scope_pill(mut vs, opts.active_ql_symbol, opts.active_ql_name, host, full_clip)
         let ph = if opts.active_arg_placeholder.len() > 0 { opts.active_arg_placeholder.clone() } else { "Search ${opts.active_ql_name}…" }
         let ss_on = screenshots_is_active(st)
         let right = if ss_on { screenshots_search_right() } else { PANEL_W - SPINE_X }
@@ -453,7 +455,7 @@ priv fn view_emit_root_body(
         view_emit_search_input(mut vs, query, query_w_pt, ph, in_x, std.num.max(right - in_x, 40.0), SearchInputOptions { sel_all: sopts.sel_all, hide_caret: sopts.hide_caret, ghost }, full_clip)
         if ss_on { view_emit_screenshots_view_toggle(mut vs, st.overrides.screenshots_grid, full_clip) }
     } else if opts.scope is SearchScope.Files {
-        let in_x = view_emit_scope_pill(mut vs, "folder.fill", "Files", full_clip)
+        let in_x = view_emit_scope_pill(mut vs, "folder.fill", "Files", "", full_clip)
         view_emit_search_input(mut vs, query, query_w_pt, "Search files…", in_x, PANEL_W - in_x - SPINE_X, sopts, full_clip)
     } else {
         let top_is_ans = rows.len() > 0 && row_is_answer(rows[0])

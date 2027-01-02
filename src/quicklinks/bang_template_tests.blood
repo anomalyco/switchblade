@@ -1,0 +1,73 @@
+namespace switchblade
+
+test "submitting a ctl bang form over Scratchpad preserves the edited note on disk" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-bang-note")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            st.catalog.quicklinks = [quicklink_make(0, QuicklinkInput {
+                keyword: "tr", name: "Translate", url: "https://example.org/{argument name=\"Language\"}?q={query}",
+            })]
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            let note = "first line\nunsaved edit"
+            app_set_query_plain(mut st, note)
+            let req = "{\"op\":\"run\",\"command\":\"!tr hello\"}"
+            assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, req, 100))
+            assert st.mode is ViewMode.Scratchpad && st.query == note && st.overlay.tpl_form.from_bang
+            assert st.overlay.tpl_form.target is TemplateTarget.Quicklink { query: "hello", .. }
+            st.overlay.tpl_form.inputs[0] = SnipEdField { text: "fr", cursor: 2, anchor: 2 }
+            app_template_form_submit(mut st, mut vs, host, 200)
+            assert !st.visible && !template_form_open(st)
+            assert st.live.scratchpad.text == note && st.catalog.usage.affs.len() == 0
+            assert std.sys.Fs.read_text(host_data_path(home, SCRATCHPAD_FILE))? == note
+        }
+    }
+}
+
+test "a Quicklink form keeps its own origin across hotkeys and staged bang pruning" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = fb_launcher()
+        st.catalog.quicklinks = [
+            quicklink_make(0, QuicklinkInput { keyword: "tr", name: "Translate", url: "https://example.org/{argument name=\"Language\"}?q={query}" }),
+            quicklink_make(1, QuicklinkInput { keyword: "doc", name: "Doc", url: "https://example.org/{argument name=\"Page\"}" }),
+        ]
+        as2030_type(mut st, mut vs, host, "!tr hello", 100)
+        let doc = st.catalog.quicklinks[1].clone()
+        app_stage_or_prompt_quicklink(mut st, mut vs, host, doc)
+        assert template_form_open(st) && app_template_still_current(st) && !st.overlay.tpl_form.from_bang
+        app_template_form_close(mut st)
+        assert app_try_open_root_quicklink_template(mut st, 0, false, 200)
+        assert st.overlay.tpl_form.from_bang && app_template_still_current(st)
+        assert OverrideStore.hide(mut st.overrides, "ql:tr")
+        app_rebuild_rows(mut st, host)
+        assert !root_has_staged_bang(st) && !app_template_still_current(st)
+        app_template_form_submit(mut st, mut vs, host, 300)
+        assert !template_form_open(st) && st.overlay.toast == "Template changed. Open it again."
+    }
+}
+
+test "ctl run never restores unscoped bang terms after opening a form or hiding" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        for form in [true, false] {
+            let st = fb_launcher()
+            let url = if form { "https://example.org/{argument name=\"Page\"}" } else { "https://example.org/" }
+            let link = quicklink_make(st.catalog.quicklinks.len().to_u32(), QuicklinkInput { keyword: "doc", name: "Doc", url })
+            st.catalog.quicklinks.push(link.clone())
+            as2030_type(mut st, mut vs, host, "!gh privatecanary", 100)
+            assert root_has_staged_bang(st)
+            let row = row_from_quicklink_match(quicklink_match_static(link), 7)
+            app_exec_ctl_root_row(mut st, mut vs, host, row, "doc", 200)
+            assert template_form_open(st) == form && st.visible == form
+            assert st.input.active_arg is .None && st.query == ""
+            assert st.live.plugin_root.inline_pending_query == ""
+        }
+    }
+}

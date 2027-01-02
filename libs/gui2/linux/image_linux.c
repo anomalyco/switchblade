@@ -9,7 +9,9 @@
 #include "image_linux_pixbuf.h"
 #include "image_linux_png.h"
 #include "switchblade_abi.h"
+#include "bundled_favicons.h"
 #include "clip_blob_mem.h"
+#include "../../switchblade_host/win/favicon_win_core.h"
 
 #include <cairo/cairo.h>
 #include <errno.h>
@@ -159,11 +161,49 @@ typedef struct {
     uint16_t logical_w, logical_h; // size reported in the handle
 } ThumbDims;
 
+static uint8_t *decode_bundled_favicon(const SbBundledFavicon *b, uint16_t pw, uint16_t ph,
+                                       ThumbDims *dims) {
+    if (!b || pw < 8u || ph < 8u) return NULL;
+    cairo_surface_t *src = sb_png_decode_cairo(b->data, b->len);
+    if (!src) return NULL;
+    int sw = cairo_image_surface_get_width(src);
+    int sh = cairo_image_surface_get_height(src);
+    size_t count = (size_t)sw * (size_t)sh;
+    uint8_t *src_rgba = (uint8_t *)calloc(count, 4u);
+    cairo_surface_t *dst = src_rgba ? cairo_image_surface_create_for_data(
+        src_rgba, CAIRO_FORMAT_ARGB32, sw, sh, sw * 4) : NULL;
+    cairo_t *cr = (dst && cairo_surface_status(dst) == CAIRO_STATUS_SUCCESS) ? cairo_create(dst) : NULL;
+    if (!cr || cairo_status(cr) != CAIRO_STATUS_SUCCESS) {
+        if (cr) cairo_destroy(cr);
+        if (dst) cairo_surface_destroy(dst);
+        cairo_surface_destroy(src);
+        free(src_rgba);
+        return NULL;
+    }
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_surface(cr, src, 0.0, 0.0);
+    cairo_paint(cr);
+    bool ok = (cairo_status(cr) == CAIRO_STATUS_SUCCESS);
+    cairo_destroy(cr);
+    cairo_surface_destroy(src);
+    cairo_surface_flush(dst);
+    cairo_surface_destroy(dst);
+    if (!ok) { free(src_rgba); return NULL; }
+    argb_to_straight_rgba(src_rgba, count);
+    uint8_t *rgba = sbw_fav_raster_mask_rgba(src_rgba, (uint32_t)sw, (uint32_t)sh, pw, ph);
+    free(src_rgba);
+    if (rgba) *dims = (ThumbDims){ .w = pw, .h = ph, .logical_w = pw, .logical_h = ph };
+    return rgba;
+}
+
 static uint8_t *decode_thumb(
     uint64_t kind, const uint8_t *spec, size_t spec_len,
     uint16_t req_pw, uint16_t req_ph, uint16_t rad_milli, float scale, ThumbDims *dims
 ) {
     *dims = (ThumbDims){ 0 };
+    if (kind == SWITCHBLADE_THUMB_FAVICON) {
+        return decode_bundled_favicon(sb_bundled_favicon_lookup(spec, spec_len), req_pw, req_ph, dims);
+    }
     if (kind != SWITCHBLADE_THUMB_MINI && kind != SWITCHBLADE_THUMB_CARD &&
         kind != SWITCHBLADE_THUMB_PREVIEW) {
         return NULL;
@@ -461,6 +501,12 @@ static bool evict_lru_one(SbThumbCache *tc) {
 static uint32_t upload_into_cache(SbThumbCache *tc, uint64_t key, uint64_t phash,
                                   ThumbDims d, const uint8_t *rgba) {
     if (!tc->ops.upload || !rgba || d.w == 0u || d.h == 0u) return 0u;
+    for (uint32_t i = 0; i < SB_THUMB_SLOT_CAP; i++) {
+        if (tc->slots[i].used && tc->slots[i].key == key) {
+            tc->slots[i].lru_seq = ++tc->lru_clock;
+            return i + 1u;
+        }
+    }
     size_t need = (size_t)d.w * (size_t)d.h * 4u;
     if (need > tc->max_bytes) return 0u;
     while (tc->used_count >= SB_THUMB_SLOT_CAP || tc->used_bytes > tc->max_bytes - need) {
@@ -555,13 +601,23 @@ uint64_t sb_thumb_resolve(
 ) {
     if (!tc || !spec || spec_len == 0u || spec_len > SB_IMAGE_MAX_SPEC) return 0u;
     if (memchr(spec, '\0', (size_t)spec_len) != NULL) return 0u;
+    bool cache_only = (kind & SWITCHBLADE_THUMB_CACHE_ONLY) != 0u;
+    kind &= ~(uint64_t)SWITCHBLADE_THUMB_CACHE_ONLY;
+    if (cache_only && kind != SWITCHBLADE_THUMB_FAVICON) return 0u;
+    const SbBundledFavicon *bundled = NULL;
+    if (kind == SWITCHBLADE_THUMB_FAVICON) {
+        bundled = sb_bundled_favicon_lookup(spec, (size_t)spec_len);
+        if (!bundled) return 0u;
+        spec = (const uint8_t *)bundled->host;
+        spec_len = (uint64_t)strlen(bundled->host);
+    }
     float sc = (isfinite(scale) && scale >= 1.0f && scale <= 8.0f) ? scale : 1.0f;
     float w_pt = (float)w_pt_milli / 16.0f;
     float h_pt = (float)h_pt_milli / 16.0f;
     uint16_t pw = 64u, ph = 64u;
     uint16_t rad_key = (uint16_t)(radius_milli > 65535u ? 65535u : radius_milli);
 
-    if (kind == SWITCHBLADE_THUMB_MINI) {
+    if (kind == SWITCHBLADE_THUMB_MINI || kind == SWITCHBLADE_THUMB_FAVICON) {
         pw = 64u; ph = 64u; rad_key = 0u;
     } else if (kind == SWITCHBLADE_THUMB_CARD) {
         int rw = (int)roundf(fminf(w_pt * sc, 65535.0f));
@@ -594,13 +650,18 @@ uint64_t sb_thumb_resolve(
         }
     }
 
-    uint64_t phash = fnv1a_nonzero(spec, (size_t)spec_len);
-    if (tc->headless) {
-        if (kp_has(tc->failed, tc->failed_count, key)) return 0u;
-        ThumbDims d;
-        uint8_t *rgba = decode_thumb(kind, spec, (size_t)spec_len, pw, ph, rad_key, sc, &d);
+    uint64_t phash = bundled ? 0uLL : fnv1a_nonzero(spec, (size_t)spec_len);
+    size_t fav_need = (size_t)pw * (size_t)ph * 4u;
+    bool sync_bundled = bundled && (tc->headless ||
+        (tc->used_count < SB_THUMB_SLOT_CAP && fav_need <= tc->max_bytes &&
+         tc->used_bytes <= tc->max_bytes - fav_need));
+    if (tc->headless || sync_bundled) {
+        if (tc->headless && kp_has(tc->failed, tc->failed_count, key)) return 0u;
+        ThumbDims d = { 0 };
+        uint8_t *rgba = bundled ? decode_bundled_favicon(bundled, pw, ph, &d)
+            : decode_thumb(kind, spec, (size_t)spec_len, pw, ph, rad_key, sc, &d);
         if (!rgba) {
-            failed_mark_locked(tc, key, phash);
+            if (tc->headless) failed_mark_locked(tc, key, phash);
             return 0u;
         }
         uint32_t slot = upload_into_cache(tc, key, phash, d, rgba);
