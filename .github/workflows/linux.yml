@@ -94,6 +94,12 @@ jobs:
       - name: Install the pinned Blood Linux toolchain
         run: bash scripts/install-toolchain.sh linux-x86_64
 
+      - name: Inspect and exercise freshly built web launcher
+        run: |
+          bash tools/web/build.sh
+          node -e "console.log(WebAssembly.Module.imports(new WebAssembly.Module(require('fs').readFileSync('site/assets/app/switchblade.wasm'))).map(i=>i.name))"
+          node tools/web/check.mjs
+
       - name: Style lint, Blood check, and dead-code check
         run: |
           set -euo pipefail
