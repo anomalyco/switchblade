@@ -390,6 +390,92 @@ static void test_raster_rgba(void) {
     free(tile);
 }
 
+static void test_raster_mask_rgba(void) {
+    // Bounds and blank/sub-threshold rejection.
+    uint8_t *blank = (uint8_t *)calloc(16u * 16u, 4u);
+    assert(blank != NULL);
+    assert(sbw_fav_raster_mask_rgba(NULL, 16u, 16u, 64u, 64u) == NULL);
+    assert(sbw_fav_raster_mask_rgba(blank, 7u, 16u, 64u, 64u) == NULL);
+    assert(sbw_fav_raster_mask_rgba(blank, 16u, 1025u, 64u, 64u) == NULL);
+    assert(sbw_fav_raster_mask_rgba(blank, 16u, 16u, 4u, 64u) == NULL);
+    assert(sbw_fav_raster_mask_rgba(blank, 16u, 16u, 64u, 64u) == NULL);
+    for (size_t i = 0u; i < 16u * 16u; i++) blank[i * 4u + 3u] = 23u;
+    assert(sbw_fav_raster_mask_rgba(blank, 16u, 16u, 64u, 64u) == NULL);
+    free(blank);
+
+    // Exact 64x64 mask: preserves alpha at corners, edges, and partial-alpha pixels with no
+    // padding, rounding, or dark-on-alpha lift; forces RGB = 255 everywhere (including A = 0).
+    uint8_t *src = (uint8_t *)calloc(64u * 64u, 4u);
+    assert(src != NULL);
+    const uint32_t pts[][2] = { { 0u, 0u }, { 63u, 0u }, { 0u, 63u }, { 63u, 63u },
+                                { 32u, 0u }, { 0u, 32u }, { 63u, 32u }, { 32u, 63u } };
+    for (size_t i = 0u; i < sizeof(pts) / sizeof(pts[0]); i++) {
+        uint8_t *p = src + (pts[i][1] * 64u + pts[i][0]) * 4u;
+        p[0] = 255u; p[1] = 255u; p[2] = 255u; p[3] = 255u;
+    }
+    src[(1u * 64u + 1u) * 4u + 3u] = 128u;
+    src[(2u * 64u + 2u) * 4u + 3u] = 1u;
+    uint8_t *dark = src + (32u * 64u + 32u) * 4u;
+    dark[0] = 10u; dark[1] = 20u; dark[2] = 30u; dark[3] = 255u;
+
+    uint8_t *m = sbw_fav_raster_mask_rgba(src, 64u, 64u, 64u, 64u);
+    assert(m != NULL);
+    for (size_t i = 0u; i < 64u * 64u; i++) {
+        const uint8_t *p = m + i * 4u;
+        assert(p[0] == 255u && p[1] == 255u && p[2] == 255u);
+        assert(p[3] == src[i * 4u + 3u]);
+    }
+    free(m);
+
+    // Full-bleed solid white 64x64 is not inset into a 14%-padded rounded badge.
+    memset(src, 255, 64u * 64u * 4u);
+    m = sbw_fav_raster_mask_rgba(src, 64u, 64u, 64u, 64u);
+    assert(m != NULL && memcmp(m, src, 64u * 64u * 4u) == 0);
+    free(m);
+    free(src);
+
+    // Upscale (32 -> 64) and downscale (128 -> 64) stay edge-to-edge with white RGB everywhere.
+    uint8_t *up_src = (uint8_t *)malloc(32u * 32u * 4u);
+    assert(up_src != NULL);
+    memset(up_src, 255, 32u * 32u * 4u);
+    uint8_t *up = sbw_fav_raster_mask_rgba(up_src, 32u, 32u, 64u, 64u);
+    assert(up != NULL && up[3] == 255u && up[(63u * 64u + 63u) * 4u + 3u] == 255u);
+    for (size_t i = 0u; i < 64u * 64u; i++) {
+        assert(up[i * 4u + 0u] == 255u && up[i * 4u + 1u] == 255u && up[i * 4u + 2u] == 255u);
+    }
+    free(up);
+    free(up_src);
+
+    uint8_t *dn_src = (uint8_t *)calloc(128u * 128u, 4u);
+    assert(dn_src != NULL);
+    for (uint32_t y = 0u; y < 128u; y++) {
+        for (uint32_t x = 0u; x < 64u; x++) dn_src[(y * 128u + x) * 4u + 3u] = 255u;
+    }
+    uint8_t *dn = sbw_fav_raster_mask_rgba(dn_src, 128u, 128u, 64u, 64u);
+    assert(dn != NULL);
+    assert(dn[3] == 255u && dn[(63u * 64u + 0u) * 4u + 3u] == 255u);
+    assert(dn[(0u * 64u + 63u) * 4u + 3u] == 0u);
+    for (size_t i = 0u; i < 64u * 64u; i++) {
+        assert(dn[i * 4u + 0u] == 255u && dn[i * 4u + 1u] == 255u && dn[i * 4u + 2u] == 255u);
+    }
+    free(dn);
+    free(dn_src);
+
+    // Non-square (64x32 -> 64x64) aspect-fits full width with transparent white letterbox rows.
+    uint8_t *wide = (uint8_t *)malloc(64u * 32u * 4u);
+    assert(wide != NULL);
+    memset(wide, 255, 64u * 32u * 4u);
+    uint8_t *wm = sbw_fav_raster_mask_rgba(wide, 64u, 32u, 64u, 64u);
+    assert(wm != NULL);
+    assert(wm[(0u * 64u + 32u) * 4u + 3u] == 0u && wm[(63u * 64u + 32u) * 4u + 3u] == 0u);
+    assert(wm[(32u * 64u + 0u) * 4u + 3u] == 255u && wm[(32u * 64u + 63u) * 4u + 3u] == 255u);
+    for (size_t i = 0u; i < 64u * 64u; i++) {
+        assert(wm[i * 4u + 0u] == 255u && wm[i * 4u + 1u] == 255u && wm[i * 4u + 2u] == 255u);
+    }
+    free(wm);
+    free(wide);
+}
+
 static void test_bundled_favicons(void) {
     static const char *const hosts[SB_BUNDLED_FAVICON_COUNT] = {
         "google.com", "github.com", "youtube.com", "maps.apple.com", "en.wikipedia.org",
@@ -449,6 +535,7 @@ int main(void) {
     test_http_and_redirect_guards();
     test_tracker_state_machine();
     test_raster_rgba();
+    test_raster_mask_rgba();
     test_bundled_favicons();
     printf("favicon_win_core_test: ok\n");
     return 0;

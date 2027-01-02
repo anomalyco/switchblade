@@ -540,6 +540,53 @@ static inline void sbw_fav_draw_rect(const uint8_t *src, uint32_t sw, uint32_t s
     }
 }
 
+// Rasterizes a decoded straight-alpha RGBA8 bundled monochrome favicon mask (iw x ih)
+// into a newly allocated straight-alpha white RGBA8 mask (pw x ph) with no padding,
+// color transforms, or corner rounding. Every pixel keeps RGB = 255 (including A = 0)
+// so bilinear sampling before image_fs's straight-alpha premultiply adds no dark fringe,
+// leaving theme tinting to ImageInst.tint. Caller frees with free().
+static inline uint8_t *sbw_fav_raster_mask_rgba(const uint8_t *src_rgba, uint32_t iw, uint32_t ih,
+                                                uint16_t pw, uint16_t ph) {
+    if (!src_rgba || iw < SBW_FAV_MIN_DIM || ih < SBW_FAV_MIN_DIM ||
+        iw > SBW_FAV_MAX_DIM || ih > SBW_FAV_MAX_DIM || pw < 8u || ph < 8u) {
+        return NULL;
+    }
+    size_t total = (size_t)iw * (size_t)ih;
+    uint64_t a_sum = 0u;
+    for (size_t i = 0u; i < total; i++) {
+        uint8_t a = src_rgba[i * 4u + 3u];
+        if (a >= 24u) a_sum += a;
+    }
+    if (a_sum < 255u) return NULL;
+
+    size_t out_n = (size_t)pw * (size_t)ph;
+    uint8_t *dst = (uint8_t *)calloc(out_n, 4u);
+    if (!dst) return NULL;
+    if (iw == (uint32_t)pw && ih == (uint32_t)ph) {
+        for (size_t i = 0u; i < out_n; i++) {
+            uint8_t *dp = dst + i * 4u;
+            dp[0] = 255u;
+            dp[1] = 255u;
+            dp[2] = 255u;
+            dp[3] = src_rgba[i * 4u + 3u];
+        }
+        return dst;
+    }
+    double w = (double)pw, h = (double)ph;
+    double fit = fmin(w / (double)iw, h / (double)ih);
+    double dw = (double)iw * fit, dh = (double)ih * fit;
+    sbw_fav_draw_rect(src_rgba, iw, ih, dst, pw, ph,
+                      (w - dw) * 0.5, (h - dh) * 0.5, dw, dh,
+                      false, false, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for (size_t i = 0u; i < out_n; i++) {
+        uint8_t *dp = dst + i * 4u;
+        dp[0] = 255u;
+        dp[1] = 255u;
+        dp[2] = 255u;
+    }
+    return dst;
+}
+
 // Rasterizes a decoded straight-alpha RGBA8 favicon (iw x ih) into a newly allocated
 // straight-alpha RGBA8 tile (pw x ph). Caller frees with free(). Returns NULL on
 // invalid bounds, blank/transparent images, or allocation failure.

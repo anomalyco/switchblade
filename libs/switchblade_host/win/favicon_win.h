@@ -500,6 +500,16 @@ static uint8_t *sbw_fav_decode_and_raster(uint8_t *raw, size_t raw_len, uint16_t
     return rgba;
 }
 
+static uint8_t *sbw_fav_decode_mask(uint8_t *raw, size_t raw_len, uint16_t pw, uint16_t ph) {
+    if (!raw || !sbw_fav_size_ok((uint64_t)raw_len)) return NULL;
+    uint32_t iw = 0u, ih = 0u;
+    uint8_t *src = sbw_wic_decode_source(NULL, raw, raw_len, SBW_FAV_DECODE_MAX_DIM, &iw, &ih);
+    if (!src) return NULL;
+    uint8_t *rgba = sbw_fav_raster_mask_rgba(src, iw, ih, pw, ph);
+    free(src);
+    return rgba;
+}
+
 static HINTERNET sbw_fav_open_session(void) {
     HINTERNET s = WinHttpOpen(L"Switchblade/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0u);
