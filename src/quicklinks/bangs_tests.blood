@@ -61,6 +61,25 @@ test "literal static Quicklinks and exact Quicklink aliases remain available loc
     }
 }
 
+test "a static literal owns its bare keyword and missing alias targets cannot swallow bang searches" {
+    provide { std.sys.Host, AppTest } {
+        let st = fb_launcher()
+        st.catalog.quicklinks.push(quicklink_make(st.catalog.quicklinks.len().to_u32(), QuicklinkInput {
+            keyword: "!gh", name: "Home", url: "https://home.example.org/",
+        }))
+        let host = HostHandle { raw: 0 }
+        app_set_query_plain(mut st, "!gh")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].url == "https://home.example.org/"
+        for key in ["app:missing", "snip:missing", "script:missing", "ext:missing/test", "ql:missing", "cmd:missing"] {
+            OverrideStore.set_alias(mut st.overrides, "!gh blood", key)
+            app_set_query_plain(mut st, "!gh blood")
+            app_rebuild_rows(mut st, host)
+            assert bang_selected(st.rows) && st.rows[0].url == "https://github.com/search?q=blood"
+        }
+    }
+}
+
 test "bang searches use one configured web Quicklink and encode only the argument" {
     provide { std.sys.Host, AppTest } {
         let st = fb_launcher()

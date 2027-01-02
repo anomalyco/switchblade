@@ -557,6 +557,15 @@ test "bang rows emit cache-only favicon tiles and leave ordinary rows unchanged"
     assert vs_ql.icons.len() == 1 && vs_ql.icons[0].kind == ICON_FAVICON
     assert rit_payload(vs_ql, vs_ql.icons[0]) == "github.com"
 
+    let literal = DisplayRow {
+        local_quicklink: true,
+        ..rit_row(DisplayRowKind.Quicklink, "globe", "ql:!docs", "https://term.example.com/")
+    }
+    let vs_local = LauncherViewState.new()
+    view_emit_row_icon(mut vs_local, literal, st, slot, true, rit_full(), LAYER_BASE)
+    assert vs_local.icons.len() > 0
+    for icon in vs_local.icons { assert icon.kind != ICON_FAVICON && icon.kind != ICON_FAVICON_CACHED }
+
     // Command-kind bang row with no matching Quicklink omits the fallback symbol and stores its initial.
     let rd_bang = DisplayRow {
         bang_host: "reddit.com",
