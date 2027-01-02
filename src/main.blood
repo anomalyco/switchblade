@@ -90,6 +90,7 @@ pub struct LauncherState {
 priv fn app_encode_frame(mut st: LauncherState, mut vs: LauncherViewState, t_ns: u64) needs { TextMeasure, std.sys.Clock } {
     let (ql_name, ql_sym, arg_ph) = match st.input.active_arg {
         .Some(StagedRootArg.Quicklink { ql }) => (ql.name.clone(), ql.symbol.clone(), "")
+        .Some(StagedRootArg.Bang { ql, .. }) => (BANG_SCOPE_TITLE, ql.symbol.clone(), "Search ${ql.name}…")
         .Some(StagedRootArg.Script { sc }) => (sc.title.clone(), sc.symbol.clone(), if sc.arg_placeholder.len() > 0 { sc.arg_placeholder.clone() } else { "Enter argument…" })
         .Some(StagedRootArg.Ext { cmd }) => (cmd.title.clone(), cmd.symbol.clone(), if cmd.arg_placeholder.len() > 0 { cmd.arg_placeholder.clone() } else { "Enter argument…" })
         .Some(StagedRootArg.CreateEvent { .. }) => ("Create Event", "calendar.badge.plus", "Describe your event")

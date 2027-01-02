@@ -170,6 +170,7 @@ priv fn ime_root_scope_pill_name(st: LauncherState) -> str {
     if screenshots_is_active(st) { return SCREENSHOTS_PILL_TITLE }
     match st.input.active_arg {
         .Some(StagedRootArg.Quicklink { ql }) => ql.name.clone()
+        .Some(StagedRootArg.Bang { .. }) => BANG_SCOPE_TITLE
         .Some(StagedRootArg.Script { sc }) => sc.title.clone()
         .Some(StagedRootArg.Ext { cmd }) => cmd.title.clone()
         .Some(StagedRootArg.CreateEvent { .. }) => "Create Event"

@@ -1,0 +1,29 @@
+namespace switchblade
+
+test "bang scope uses Files pill geometry for typing, hit testing and IME" {
+    provide { std.sys.Host, AppTest } {
+        provide { TextMeasure.Fixed } {
+            let host = HostHandle { raw: 0 }
+            for (prefix, placeholder) in [("! ", "Search Google…"), ("!gh ", "Search GitHub…")] {
+                let st = fb_launcher()
+                let vs = LauncherViewState.new()
+                as2030_type(mut st, mut vs, host, prefix, 100)
+                app_encode_frame(mut st, mut vs, 1_000_000)
+                assert st.query == "" && vs.scope_pill_w == scope_pill_width("Search")
+                assert vt_find_run(vs, "Search") is .Some(label) && label.align == RUN_OV
+                assert vt_find_run(vs, placeholder) is .Some(_)
+                let field = query_search_rect(st, vs) ?? ui.Rect.zero()
+                assert field.x == SCOPE_PILL_RECT.x + vs.scope_pill_w + 10.0
+                assert hit_test_scope_pill(vs, SCOPE_PILL_RECT.x + 12.0, SCOPE_PILL_RECT.y + 12.0)
+                assert !hit_test_scope_pill(vs, field.x, field.y)
+                let ime = app_ime_cursor_for(st)
+                assert ime.active == 1 && ime.x == field.x
+                as2030_type(mut st, mut vs, host, "blood", 2_000_000)
+                app_encode_frame(mut st, mut vs, 3_000_000)
+                assert st.query == "blood" && vt_find_run(vs, "blood") is .Some(_)
+                assert (query_search_rect(st, vs) ?? ui.Rect.zero()).x == field.x
+                assert vt_find_run(vs, placeholder) is .None
+            }
+        }
+    }
+}
