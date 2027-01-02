@@ -163,10 +163,7 @@ test "quantity percentage rejects invalid, affine, currency, and unitless querie
         "20 °C as % of 100 °C",
         "32 F as % of 212 F",
         "100 K as % of 200 K",
-        // Currencies and crypto
-        "50 USD as % of 200 USD",
-        "50 USD as % of 200 EUR",
-        "$50 as % of $200",
+        // Crypto (fiat currency comparisons live in convert_money_rates.blood)
         "1 BTC as % of 2 BTC",
         // Overflow / non-finite
         "1e308 m as % of 1 m",
@@ -349,8 +346,8 @@ test "unit aggregates reject invalid, unitless, mixed, affine, and currency call
         // Affine temperatures
         "avg(20 C, 30 C)", "min(0 C, 32 F)", "max(100 K, 200 K)", "sum(10 C, 20 C)",
         "median(10 °C, 20 °C, 30 °C)",
-        // Currencies and crypto
-        "sum(10 USD, 20 USD)", "avg($10, $20)", "max(10€, 20€)", "sum(1 BTC, 2 BTC)",
+        // Crypto (fiat currency aggregates live in convert_money_rates.blood)
+        "sum(1 BTC, 2 BTC)",
         // Overflow
         "sum(1e308 m, 1e308 m)", "avg(1e308 m, 1e308 m)",
         "sum(1e308 m, 1e308 m, -1e308 m)", "max(1 m, 1e308 km)",

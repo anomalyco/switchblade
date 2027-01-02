@@ -1,0 +1,476 @@
+/// Currency/time and currency/unit rate conversions (`8 dollars/hour in gbp`, `$50/hr to yearly`,
+/// `100 usd/month in eur/year`, `35€ per kg in $/lb`), fiat variadic aggregates (`sum`, `avg`,
+/// `median`, `min`, `max`), and fiat percentage phrases (`$50 as % of $200`, `$50 is what % of $200`,
+/// `$14 is 7% of what`, `% change from $80 to $100`, `increase/decrease $100 by 20%`).
+namespace switchblade
+
+@derive(Eq, Copy)
+priv enum RatePeriod {
+    Hour,
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+priv enum RateDenom {
+    Period { period: RatePeriod },
+    Unit { unit: ConvUnit },
+}
+
+/// Match a rate time period. Bare `w` is intentionally omitted so `/W` and `/w` stay reserved for
+/// watts (`ConvKind.Power` in `convert_units.blood`), and bare `m` stays reserved for meters.
+@budget(max_heap_allocs: 0)
+priv fn conv_rate_period(word: str) -> Option<RatePeriod> {
+    match word {
+        "h" | "hr" | "hrs" | "hour" | "hours" | "hourly" => .Some(RatePeriod.Hour)
+        "d" | "day" | "days" | "daily" => .Some(RatePeriod.Day)
+        "wk" | "wks" | "week" | "weeks" | "weekly" => .Some(RatePeriod.Week)
+        "mo" | "mos" | "month" | "months" | "monthly" => .Some(RatePeriod.Month)
+        "y" | "yr" | "yrs" | "year" | "years" | "yearly" | "annual" | "annually" => .Some(RatePeriod.Year)
+        _ => .None
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn conv_rate_period_label(p: RatePeriod) -> str {
+    match p {
+        RatePeriod.Hour => "hr"
+        RatePeriod.Day => "day"
+        RatePeriod.Week => "wk"
+        RatePeriod.Month => "mo"
+        RatePeriod.Year => "yr"
+    }
+}
+
+/// Number of `p` periods in one standard work year (8 hr/day, 5 day/wk, 40 hr/wk, 52 wk/yr, 12 mo/yr).
+@budget(max_heap_allocs: 0)
+priv fn conv_rate_per_year(p: RatePeriod) -> f64 {
+    match p {
+        RatePeriod.Hour => 2_080.0
+        RatePeriod.Day => 260.0
+        RatePeriod.Week => 52.0
+        RatePeriod.Month => 12.0
+        RatePeriod.Year => 1.0
+    }
+}
+
+/// Explicit basis note for converting a rate between two time periods (empty when identical).
+@budget(max_heap_allocs: 0)
+priv fn conv_rate_period_basis(a: RatePeriod, b: RatePeriod) -> str {
+    if a == b { return "" }
+    let (lo, hi) = if conv_rate_per_year(a) > conv_rate_per_year(b) { (a, b) } else { (b, a) }
+    match (lo, hi) {
+        (RatePeriod.Hour, RatePeriod.Day) => "8 hr/day"
+        (RatePeriod.Hour, RatePeriod.Week) => "40 hr/wk"
+        (RatePeriod.Hour, RatePeriod.Month) => "40 hr/wk · 52 wk/yr · 12 mo/yr"
+        (RatePeriod.Hour, RatePeriod.Year) => "40 hr/wk · 52 wk/yr"
+        (RatePeriod.Day, RatePeriod.Week) => "5 day/wk"
+        (RatePeriod.Day, RatePeriod.Month) => "5 day/wk · 52 wk/yr · 12 mo/yr"
+        (RatePeriod.Day, RatePeriod.Year) => "5 day/wk · 52 wk/yr"
+        (RatePeriod.Week, RatePeriod.Month) => "52 wk/yr · 12 mo/yr"
+        (RatePeriod.Week, RatePeriod.Year) => "52 wk/yr"
+        (RatePeriod.Month, RatePeriod.Year) => "12 mo/yr"
+        _ => ""
+    }
+}
+
+/// Match `/` or the word `per` (followed by whitespace) at `at` in `lower`, returning the byte
+/// offset of the denominator after skipping spaces.
+priv fn conv_rate_per_sep(lower: str, at: u64) -> Option<u64> {
+    if at >= lower.len() { return .None }
+    if lower.byte(at) == '/' {
+        let after = skip_spaces(lower, at + 1)
+        return if after < lower.len() { .Some(after) } else { .None }
+    }
+    if at + 3 < lower.len()
+        && lower.byte(at) == 'p' && lower.byte(at + 1) == 'e' && lower.byte(at + 2) == 'r'
+        && std.text.is_ascii_space(lower.byte(at + 3)) {
+        let after = skip_spaces(lower, at + 4)
+        return if after < lower.len() { .Some(after) } else { .None }
+    }
+    .None
+}
+
+/// Parse a rate denominator spanning `lower[at..]` (either a time period or a non-affine physical/data unit).
+priv fn conv_rate_parse_denom(raw: str, lower: str, at: u64, rates: RateTable) -> Option<RateDenom> {
+    let start = skip_spaces(lower, at)
+    let end = std.text.rskip_bytes(lower, lower.len(), std.text.is_ascii_space)
+    if start >= end { return .None }
+    let sub = lower[start..end]
+    if conv_rate_period(sub) is .Some(p) {
+        return .Some(RateDenom.Period { period: p })
+    }
+    let tk = conv_parse_unit_token(lower, start) ?? return .None
+    if skip_spaces(lower, tk.end) != lower.len() { return .None }
+    let raw_tok = conv_money_raw_case(raw, lower, start, tk.end)
+    let name = conv_case_bit_unit(raw_tok) ?? tk.text
+    let u = conv_lookup_with(name, rates) ?? return .None
+    if u.kind is ConvKind.Temp || u.kind is ConvKind.Money || u.kind is ConvKind.Crypto || u.kind is ConvKind.Time {
+        return .None
+    }
+    if u.shift != 0.0 || !is_finite_f64(u.scale) || u.scale <= 0.0 { return .None }
+    .Some(RateDenom.Unit { unit: u })
+}
+
+priv fn conv_rate_denom_label(d: RateDenom) -> str {
+    match d {
+        RateDenom.Period { period } => conv_rate_period_label(period)
+        RateDenom.Unit { unit } => unit.label.clone()
+    }
+}
+
+/// Parse the leading `<money>` of a rate source (`$50/hr`, `8 dollars/hour`, `10k usd/yr`,
+/// `35€ per kg`, `USD100/mo`, `CHF 50/h`), stopping before `/` or `per`.
+priv fn conv_rate_parse_amount(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<(f64, ConvUnit, u64, bool)> {
+    if conv_parse_leading_money(raw, lower, 0, rates, style) is .Some((u, num, need_exp)) {
+        if !conv_money_rate_ok(u.scale) || !is_finite_f64(num.value) { return .None }
+        return .Some((num.value, u, num.end, need_exp))
+    }
+    if conv_parse_money_number(lower, 0, true, style) is .Some(num) {
+        let ccy_at = skip_spaces(lower, num.end)
+        if conv_money_parse_ccy_token(raw, lower, ccy_at, rates, false) is .Some((u, end, need_exp)) {
+            if is_finite_f64(num.value) { return .Some((num.value, u, end, need_exp)) }
+        }
+    }
+    let num = conv_parse_number_in(lower, 0, style) ?? return .None
+    if !is_finite_f64(num.value) { return .None }
+    let ccy_at = skip_spaces(lower, num.end)
+    let (u, end, need_exp) = conv_money_parse_ccy_token(raw, lower, ccy_at, rates, false) ?? return .None
+    .Some((num.value, u, end, need_exp))
+}
+
+/// Parse a rate target: `per <denom>` / `/<denom>`, `<ccy> (/ | per) <denom>`, a bare time period
+/// (`yearly`, `annual`, `monthly`), or a bare fiat currency (`gbp`, `€`, keeping `from_denom`).
+priv fn conv_rate_parse_target(raw_rhs: str, rhs: str, from_ccy: ConvUnit, from_denom: RateDenom, rates: RateTable) -> Option<(ConvUnit, RateDenom, bool)> {
+    if conv_rate_per_sep(rhs, 0) is .Some(d_at) {
+        let d = conv_rate_parse_denom(raw_rhs, rhs, d_at, rates) ?? return .None
+        return .Some((from_ccy.clone(), d, false))
+    }
+    if conv_money_parse_ccy_token(raw_rhs, rhs, 0, rates, false) is .Some((ccy, c_end, _)) {
+        let after = skip_spaces(rhs, c_end)
+        if after == rhs.len() {
+            let keep = match from_denom {
+                RateDenom.Period { period } => RateDenom.Period { period }
+                RateDenom.Unit { unit } => RateDenom.Unit { unit: unit.clone() }
+            }
+            return .Some((ccy, keep, true))
+        }
+        if conv_rate_per_sep(rhs, after) is .Some(d_at) {
+            let d = conv_rate_parse_denom(raw_rhs, rhs, d_at, rates) ?? return .None
+            return .Some((ccy, d, true))
+        }
+    }
+    if from_denom is RateDenom.Period { period: _ } {
+        if conv_rate_period(std.text.trim(rhs)) is .Some(p) {
+            return .Some((from_ccy.clone(), RateDenom.Period { period: p }, false))
+        }
+    }
+    if conv_money_parse_fiat_exact(rhs, rates) is .Some(ccy) {
+        let keep = match from_denom {
+            RateDenom.Period { period } => RateDenom.Period { period }
+            RateDenom.Unit { unit } => RateDenom.Unit { unit: unit.clone() }
+        }
+        return .Some((ccy, keep, true))
+    }
+    .None
+}
+
+priv fn conv_money_eval_rate(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    if !lower.contains("/") && !lower.contains("per") { return .None }
+    let (lhs_end, rhs_at) = conv_money_find_sep(lower) ?? return .None
+    let lhs = lower[0..lhs_end]
+    let raw_lhs = conv_money_raw_case(raw, lower, 0, lhs_end)
+    let (value, from_ccy, after_amt, need_exp) = conv_rate_parse_amount(raw_lhs, lhs, rates, style) ?? return .None
+    let per_at = skip_spaces(lhs, after_amt)
+    let d_at = conv_rate_per_sep(lhs, per_at) ?? return .None
+    let from_denom = conv_rate_parse_denom(raw_lhs, lhs, d_at, rates) ?? return .None
+
+    let rhs = lower[rhs_at..lower.len()]
+    let raw_rhs = conv_money_raw_case(raw, lower, rhs_at, lower.len())
+    let (to_ccy, to_denom, has_explicit_ccy) = conv_rate_parse_target(raw_rhs, rhs, from_ccy, from_denom, rates) ?? return .None
+    if need_exp && !has_explicit_ccy { return .None }
+
+    let from_lbl = conv_rate_denom_label(from_denom)
+    let to_lbl = conv_rate_denom_label(to_denom)
+    let (denom_factor, basis): (f64, str) = match (from_denom, to_denom) {
+        (RateDenom.Period { period: fp }, RateDenom.Period { period: tp }) => {
+            (conv_rate_per_year(fp) / conv_rate_per_year(tp), conv_rate_period_basis(fp, tp))
+        }
+        (RateDenom.Unit { unit: fu }, RateDenom.Unit { unit: tu }) => {
+            if fu.kind != tu.kind { return .None }
+            (tu.scale / fu.scale, "")
+        }
+        _ => return .None
+    }
+    if !is_finite_f64(denom_factor) { return .None }
+    let in_to = conv_money_convert(value, from_ccy.label, from_ccy.scale, to_ccy.label, to_ccy.scale) ?? return .None
+    let result = in_to * denom_factor
+    if !is_finite_f64(result) { return .None }
+    let (money_title, copy_text) = conv_money_format_pair(result, to_ccy.label, style)
+    let src_clean = if value == 0.0 { 0.0 } else { value }
+    let subtitle = "${conv_money_text_in(conv_money_precise(src_clean), from_ccy.label, style)}/$from_lbl"
+    let fx_note = if from_ccy.label == to_ccy.label {
+        ""
+    } else {
+        let day = rates_fiat_pair_day(rates, from_ccy.label, to_ccy.label)
+        if day > 0 { "Rate · ${dt_ymd(day)}" } else { "Reference rate" }
+    }
+    let note = if basis.len() > 0 && fx_note.len() > 0 {
+        "$basis · $fx_note"
+    } else if basis.len() > 0 {
+        basis
+    } else {
+        fx_note
+    }
+    .Some(ConvertAnswer { title: "$money_title/$to_lbl", subtitle, copy_text, category: "Currency", note })
+}
+
+// --- Fiat variadic aggregates (`sum`, `avg`, `median`, `min`, `max`) ----------------------------
+
+/// Scan one comma-delimited argument inside a fiat aggregate call starting at `start`, returning
+/// the byte offset of the terminating `,` or `)`. Advances past decimal literals with
+/// `calc_scan_decimal_in` so grouping/decimal commas (`$1,000`, `€10,50`) stay intact while
+/// splitting both spaced (`$10, $20`) and tight (`$10,$20`, `10€,20€`) argument lists.
+priv fn conv_money_scan_arg_end(lower: str, start: u64, style: NumberStyle) -> Option<u64> {
+    let n = lower.len()
+    let depth: u64 = 0
+    let i = start
+    while i < n {
+        let b = lower.byte(i)
+        if b == '(' {
+            depth = depth + 1
+            i = i + 1
+            continue
+        }
+        if b == ')' {
+            if depth == 0 { return .Some(i) }
+            depth = depth - 1
+            i = i + 1
+            continue
+        }
+        if b == ',' && depth == 0 { return .Some(i) }
+        if std.text.is_ascii_digit(b) || b == '.' {
+            if calc_scan_decimal_in(lower, i, true, true, style) is .Some(span) {
+                i = span.end
+                continue
+            }
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn conv_money_split_agg_args(lower: str, inner: u64, style: NumberStyle) -> Option<(Vec<(u64, u64)>, u64)> {
+    let n = lower.len()
+    let spans: Vec<(u64, u64)> = []
+    let pos = skip_spaces(lower, inner)
+    while pos < n {
+        let delim = conv_money_scan_arg_end(lower, pos, style) ?? return .None
+        let end = std.text.rskip_bytes(lower, delim, std.text.is_ascii_space)
+        if end <= pos { return .None }
+        spans.push((pos, end))
+        if lower.byte(delim) == ')' { return .Some((spans, delim + 1)) }
+        pos = skip_spaces(lower, delim + 1)
+    }
+    .None
+}
+
+/// Parse and evaluate a complete trimmed fiat aggregate call (`avg($10, $20)`, `sum(10 USD, 20 EUR)`).
+priv fn conv_money_eval_agg_call(
+    raw: str,
+    lower: str,
+    rates: RateTable,
+    style: NumberStyle,
+    depth: u64,
+    pref_code: str,
+    pref_usd_per: f64,
+) -> Option<MoneyEval> {
+    if depth > CONV_AGG_MAX_DEPTH { return .None }
+    let (fk, inner) = conv_agg_head(lower, 0) ?? return .None
+    let (spans, after_close) = conv_money_split_agg_args(lower, inner, style) ?? return .None
+    if skip_spaces(lower, after_close) != lower.len() { return .None }
+    let min_args: u64 = if fk is CalcFn.Min || fk is CalcFn.Max { 2 } else { 1 }
+    if spans.len() < min_args { return .None }
+
+    let (s0, e0) = spans[0]
+    let first = conv_money_eval_value(conv_money_raw_case(raw, lower, s0, e0), lower[s0..e0], rates, style, depth) ?? return .None
+    let (out_code, out_usd) = if pref_code.len() > 0 {
+        (pref_code.clone(), pref_usd_per)
+    } else {
+        (first.code.clone(), first.usd_per)
+    }
+    let used_fx = first.used_fx
+    let need_explicit = first.need_explicit
+    let min_day = first.min_day
+    let v0 = if first.code == out_code {
+        first.value
+    } else {
+        used_fx = true
+        min_day = conv_money_merge_day(min_day, first.code, rates)
+        min_day = conv_money_merge_day(min_day, out_code, rates)
+        conv_money_convert(first.value, first.code, first.usd_per, out_code, out_usd) ?? return .None
+    }
+    let vals: Vec<f64> = [v0]
+    for i in 1..spans.len() {
+        let (s, e) = spans[i]
+        let arg = conv_money_eval_value(conv_money_raw_case(raw, lower, s, e), lower[s..e], rates, style, depth) ?? return .None
+        used_fx = used_fx || arg.used_fx
+        need_explicit = need_explicit || arg.need_explicit
+        min_day = conv_money_combine_days(min_day, arg.min_day)
+        let vi = if arg.code == out_code {
+            arg.value
+        } else {
+            used_fx = true
+            min_day = conv_money_merge_day(min_day, arg.code, rates)
+            min_day = conv_money_merge_day(min_day, out_code, rates)
+            conv_money_convert(arg.value, arg.code, arg.usd_per, out_code, out_usd) ?? return .None
+        }
+        vals.push(vi)
+    }
+    let out = conv_agg_reduce(fk, mut vals) ?? return .None
+    if !is_finite_f64(out) { return .None }
+    .Some(MoneyEval { value: out, code: out_code, usd_per: out_usd, used_fx, need_explicit, min_day })
+}
+
+priv fn conv_money_eval_agg(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    if !(conv_agg_head(lower, 0) is .Some) { return .None }
+    let (lhs_end, target): (u64, Option<ConvUnit>) = match conv_money_find_sep(lower) {
+        .Some((le, rs)) => match conv_money_parse_fiat_exact(lower[rs..lower.len()], rates) {
+            .Some(u) => (le, .Some(u))
+            .None => (lower.len(), .None)
+        }
+        .None => (lower.len(), .None)
+    }
+    let (pref_code, pref_usd): (str, f64) = match target {
+        .Some(t) => (t.label.clone(), t.scale)
+        .None => ("", 0.0)
+    }
+    let lhs_lower = lower[0..lhs_end]
+    let lhs_raw = conv_money_raw_case(raw, lower, 0, lhs_end)
+    let ev = conv_money_eval_agg_call(lhs_raw, lhs_lower, rates, style, 0, pref_code, pref_usd) ?? return .None
+    let subtitle = conv_money_raw_slice(raw, lower, 0, lhs_end)
+    conv_money_finish(ev, target, move subtitle, rates, style)
+}
+
+// --- Fiat percentage phrases --------------------------------------------------------------------
+
+/// Evaluate `<money> as [a] % of <money>` and `<money> is what % of <money>` (optional `?`).
+priv fn conv_money_eval_pct_of(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    if !lower.contains("of") { return .None }
+    let end = if lower.len() > 0 && lower.byte(lower.len() - 1) == '?' {
+        std.text.rskip_bytes(lower, lower.len() - 1, std.text.is_ascii_space)
+    } else {
+        lower.len()
+    }
+    let (lhs_end, rhs_start) = conv_agg_find_pct_sep(lower, end) ?? return .None
+    let a = conv_money_eval_value(conv_money_raw_case(raw, lower, 0, lhs_end), lower[0..lhs_end], rates, style, 0) ?? return .None
+    let b = conv_money_eval_value(conv_money_raw_case(raw, lower, rhs_start, end), lower[rhs_start..end], rates, style, 0) ?? return .None
+    if a.need_explicit || b.need_explicit || b.value == 0.0 { return .None }
+    let used_fx = a.used_fx || b.used_fx
+    let min_day = conv_money_combine_days(a.min_day, b.min_day)
+    let ratio = if a.code == b.code {
+        a.value / b.value
+    } else {
+        used_fx = true
+        min_day = conv_money_merge_day(min_day, a.code, rates)
+        min_day = conv_money_merge_day(min_day, b.code, rates)
+        let num_usd = a.value * a.usd_per
+        let den_usd = b.value * b.usd_per
+        if !is_finite_f64(num_usd) || !is_finite_f64(den_usd) || den_usd == 0.0 { return .None }
+        num_usd / den_usd
+    }
+    let pct = ratio * 100.0
+    if !is_finite_f64(pct) { return .None }
+    let clean = if pct == 0.0 { 0.0 } else { pct }
+    let num = format_calc_number(clean)
+    let copy_text = "${num}%"
+    let title = "${conv_display_num(num, style)}%"
+    let note = if used_fx { conv_money_fx_note(min_day, rates) } else { "" }
+    .Some(ConvertAnswer { title, subtitle: raw.clone(), copy_text, category: "Currency", note })
+}
+
+/// Evaluate fiat percentage phrases that previously relied on `tokenize_in` stripping `$`:
+/// `as % of` / `is what % of`, `is <r>% of what`, `% change/increase/decrease from <a> to <b>`,
+/// and `increase/decrease <a> by <b%|money>`.
+priv fn conv_money_eval_phrase(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    if conv_money_eval_pct_of(raw, lower, rates, style) is .Some(ans) { return .Some(ans) }
+    if !lower.contains("what") && !lower.contains("from") && !lower.starts_with("increase") && !lower.starts_with("decrease") {
+        return .None
+    }
+    let sq = dt_squash(lower)
+    if calc_find_rev_pct(sq) is .Some((part_end, rate_end)) {
+        let part = conv_money_eval_value("", sq[0..part_end], rates, style, 0) ?? return .None
+        if part.need_explicit { return .None }
+        let rate = calc_eval_sub(sq[(part_end + 4)..rate_end], true, style) ?? return .None
+        if rate.from_angle || rate.from_pct || rate.value == 0.0 { return .None }
+        let whole = (part.value / rate.value) * 100.0
+        if !is_finite_f64(whole) { return .None }
+        let (title, copy_text) = conv_money_format_pair(whole, part.code, style)
+        let note = if part.used_fx { conv_money_fx_note(part.min_day, rates) } else { "" }
+        return .Some(ConvertAnswer { title, subtitle: raw.clone(), copy_text, category: "Currency", note })
+    }
+    let chg_len = calc_chg_pct_pfx_len(sq)
+    if chg_len > 0 {
+        let rest = sq[chg_len..sq.len()]
+        let pos = std.text.find_sub_in(rest, 0, rest.len(), " to ") ?? return .None
+        let a = conv_money_eval_value("", rest[0..pos], rates, style, 0) ?? return .None
+        let b = conv_money_eval_value("", rest[(pos + 4)..rest.len()], rates, style, 0) ?? return .None
+        if a.need_explicit || b.need_explicit || a.value == 0.0 { return .None }
+        let used_fx = a.used_fx || b.used_fx
+        let min_day = conv_money_combine_days(a.min_day, b.min_day)
+        let bv = if a.code == b.code {
+            b.value
+        } else {
+            used_fx = true
+            min_day = conv_money_merge_day(min_day, a.code, rates)
+            min_day = conv_money_merge_day(min_day, b.code, rates)
+            conv_money_convert(b.value, b.code, b.usd_per, a.code, a.usd_per) ?? return .None
+        }
+        let diff = conv_money_add_sub(bv, a.value, false, std.num.max(bv.abs(), a.value.abs())) ?? return .None
+        let pct = (diff / a.value.abs()) * 100.0
+        if !is_finite_f64(pct) { return .None }
+        let clean = if pct == 0.0 { 0.0 } else { pct }
+        let sign = if clean > 0.0 { "+" } else { "" }
+        let num = format_calc_number(clean)
+        let copy_text = "$sign${num}%"
+        let title = "$sign${conv_display_num(num, style)}%"
+        let note = if used_fx { conv_money_fx_note(min_day, rates) } else { "" }
+        return .Some(ConvertAnswer { title, subtitle: raw.clone(), copy_text, category: "Currency", note })
+    }
+    let is_inc = std.text.starts_with(sq, "increase ")
+    let is_dec = !is_inc && std.text.starts_with(sq, "decrease ")
+    if is_inc || is_dec {
+        let rest = sq[9..sq.len()]
+        let pos = std.text.find_sub_in(rest, 0, rest.len(), " by ") ?? return .None
+        let a = conv_money_eval_value("", rest[0..pos], rates, style, 0) ?? return .None
+        if a.need_explicit { return .None }
+        let rhs = rest[(pos + 4)..rest.len()]
+        let used_fx = a.used_fx
+        let min_day = a.min_day
+        let delta = if conv_money_eval_value("", rhs, rates, style, 0) is .Some(bm) {
+            if bm.need_explicit { return .None }
+            used_fx = used_fx || bm.used_fx
+            min_day = conv_money_combine_days(min_day, bm.min_day)
+            if bm.code == a.code {
+                bm.value
+            } else {
+                used_fx = true
+                min_day = conv_money_merge_day(min_day, a.code, rates)
+                min_day = conv_money_merge_day(min_day, bm.code, rates)
+                conv_money_convert(bm.value, bm.code, bm.usd_per, a.code, a.usd_per) ?? return .None
+            }
+        } else {
+            let bp = calc_eval_sub(rhs, true, style) ?? return .None
+            if bp.from_angle || !bp.from_pct { return .None }
+            let d = a.value * bp.value
+            if !is_finite_f64(d) { return .None }
+            d
+        }
+        let val = conv_money_add_sub(a.value, delta, is_inc, std.num.max(a.value.abs(), delta.abs())) ?? return .None
+        let (title, copy_text) = conv_money_format_pair(val, a.code, style)
+        let note = if used_fx { conv_money_fx_note(min_day, rates) } else { "" }
+        return .Some(ConvertAnswer { title, subtitle: raw.clone(), copy_text, category: "Currency", note })
+    }
+    .None
+}
