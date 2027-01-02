@@ -33,8 +33,10 @@ typedef struct {
     void     (*wake)(void *ctx);
 } SbThumbOps;
 
-// Decode and rasterize one local image file into a newly malloc'd straight-alpha RGBA8 buffer.
-// Supports SWITCHBLADE_THUMB_MINI (1), SWITCHBLADE_THUMB_CARD (3), and SWITCHBLADE_THUMB_PREVIEW (4).
+// Decode and rasterize one local image file (or a bundled built-in Quicklink favicon host for
+// SWITCHBLADE_THUMB_FAVICON (2), with no disk or network access) into a newly malloc'd
+// straight-alpha RGBA8 buffer. Supports SWITCHBLADE_THUMB_MINI (1), SWITCHBLADE_THUMB_FAVICON (2),
+// SWITCHBLADE_THUMB_CARD (3), and SWITCHBLADE_THUMB_PREVIEW (4).
 // Opens with O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC and enforces regular-file, byte, and dimension caps.
 // For SWITCHBLADE_THUMB_PREVIEW, req_pw/req_ph are the stage box in points and the raster is the
 // size that stage draws the image at, times `scale`. out_w/out_h are always the raster's size.

@@ -182,8 +182,11 @@ uint64_t gui2_linux_gpu_resolve_thumb(
     uint64_t w_pt_milli, uint64_t h_pt_milli, uint64_t radius_milli, float scale
 ) {
     if (!g || host == 0u) return 0u;
-    if (kind != SWITCHBLADE_THUMB_MINI && kind != SWITCHBLADE_THUMB_CARD &&
-        kind != SWITCHBLADE_THUMB_PREVIEW) {
+    bool cache_only = (kind & SWITCHBLADE_THUMB_CACHE_ONLY) != 0u;
+    uint64_t base_kind = kind & ~(uint64_t)SWITCHBLADE_THUMB_CACHE_ONLY;
+    if (cache_only && base_kind != SWITCHBLADE_THUMB_FAVICON) return 0u;
+    if (base_kind != SWITCHBLADE_THUMB_MINI && base_kind != SWITCHBLADE_THUMB_FAVICON &&
+        base_kind != SWITCHBLADE_THUMB_CARD && base_kind != SWITCHBLADE_THUMB_PREVIEW) {
         return 0u;
     }
     if (!g->thumbs) {

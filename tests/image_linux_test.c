@@ -14,6 +14,7 @@
 #include "image_linux.h"
 #include "image_linux_png.h"
 #include "malloc_linux.h"
+#include "bundled_favicons.h"
 #include "switchblade_abi.h"
 
 #ifdef SB_TEST_WGPU
@@ -597,6 +598,18 @@ static void test_wgpu_render(const char *dir) {
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
     CHECK(bgra[(64u * 128u + 64u) * 4u + 1u] >= 250u);
 
+    // Bundled built-in Quicklink favicons resolve and render via wgpu with no disk/network.
+    const uint64_t co_kind = SWITCHBLADE_THUMB_FAVICON | SWITCHBLADE_THUMB_CACHE_ONLY;
+    uint64_t hf = gui2_linux_gpu_resolve_thumb(g, 1u, co_kind, (const uint8_t *)"maps.apple.com", 14u, 320u, 320u, 0u, 2.0f);
+    CHECK(handle_is(hf, 64, 64));
+    CHECK(gui2_linux_gpu_resolve_thumb(g, 1u, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)"maps.apple.com", 14u, 320u, 320u, 0u, 2.0f) == hf);
+    CHECK(gui2_linux_gpu_resolve_thumb(g, 1u, co_kind, (const uint8_t *)"missing.example", 15u, 320u, 320u, 0u, 2.0f) == 0u);
+    CHECK(gui2_linux_gpu_resolve_thumb(g, 1u, SWITCHBLADE_THUMB_MINI | SWITCHBLADE_THUMB_CACHE_ONLY, (const uint8_t *)pg, strlen(pg), 320u, 320u, 0u, 2.0f) == 0u);
+    ti.image = (uint32_t)(hf & 0xFFFFFFFFu);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
+    CHECK(bgra[(64u * 128u + 64u) * 4u + 3u] >= 200u);
+
     unlink(pg);
     free(bgra);
     gui2_linux_gpu_destroy(g);
@@ -781,6 +794,77 @@ static void test_png_stream(const char *dir) {
     unlink(p); unlink(p_bad);
 }
 
+static void test_bundled_favicons(void) {
+    static const char *const hosts[SB_BUNDLED_FAVICON_COUNT] = {
+        "google.com", "github.com", "youtube.com", "maps.apple.com", "en.wikipedia.org",
+        "developer.mozilla.org", "npmjs.com", "docs.rs", "stackoverflow.com", "x.com",
+    };
+    const uint64_t co_kind = SWITCHBLADE_THUMB_FAVICON | SWITCHBLADE_THUMB_CACHE_ONLY;
+    for (size_t i = 0; i < SB_BUNDLED_FAVICON_COUNT; i++) {
+        const SbBundledFavicon *b = sb_bundled_favicon_lookup((const uint8_t *)hosts[i], strlen(hosts[i]));
+        CHECK(b != NULL && strcmp(b->host, hosts[i]) == 0);
+        char path[128];
+        snprintf(path, sizeof(path), "assets/favicons/%s.png", hosts[i]);
+        size_t flen = 0;
+        uint8_t *fbuf = slurp_file(path, &flen);
+        CHECK(fbuf && flen == b->len && memcmp(fbuf, b->data, flen) == 0);
+        free(fbuf);
+
+        uint16_t ow = 0, oh = 0;
+        uint8_t *px = sb_image_decode_thumb_rgba(
+            SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)hosts[i], strlen(hosts[i]), 64, 64, 0, 2.0f, &ow, &oh);
+        CHECK(px && ow == 64 && oh == 64 && px[3] == 0u);
+        size_t opaque = 0;
+        for (size_t k = 0; k < 64u * 64u; k++) if (px[k * 4u + 3u] >= 200u) opaque++;
+        CHECK(opaque >= 200u);
+        free(px);
+    }
+
+    // Both headless and non-headless resolve all 10 synchronously with slot sharing and no eviction.
+    for (int hl = 0; hl <= 1; hl++) {
+        MockGpu mg = { 0 };
+        SbThumbOps ops = { .ctx = &mg, .upload = mock_upload, .release = mock_release, .wake = mock_wake };
+        SbThumbCache *tc = sb_thumb_create(&ops, hl != 0, SB_THUMB_MAX_BYTES);
+        CHECK(tc != NULL);
+        for (size_t i = 0; i < SB_BUNDLED_FAVICON_COUNT; i++) {
+            uint64_t h = sb_thumb_resolve(tc, co_kind, (const uint8_t *)hosts[i], strlen(hosts[i]), 320, 320, 0, 2.0f);
+            CHECK(handle_is(h, 64, 64));
+            CHECK(sb_thumb_resolve(tc, SWITCHBLADE_THUMB_FAVICON, (const uint8_t *)hosts[i], strlen(hosts[i]), 320, 320, 0, 2.0f) == h);
+        }
+        uint64_t g0 = sb_thumb_resolve(tc, co_kind, (const uint8_t *)"google.com", 10u, 320, 320, 0, 2.0f);
+        CHECK(sb_thumb_resolve(tc, co_kind, (const uint8_t *)"WWW.Google.COM", 14u, 320, 320, 0, 2.0f) == g0);
+        CHECK(mg.uploads == SB_BUNDLED_FAVICON_COUNT && sb_thumb_used_slots(tc) == SB_BUNDLED_FAVICON_COUNT);
+
+        // Unbundled hosts, bad flags, paths, and embedded NULs are rejected without uploads.
+        CHECK(sb_thumb_resolve(tc, co_kind, (const uint8_t *)"example.com", 11u, 320, 320, 0, 2.0f) == 0u);
+        CHECK(sb_thumb_resolve(tc, co_kind, (const uint8_t *)"gist.github.com", 15u, 320, 320, 0, 2.0f) == 0u);
+        CHECK(sb_thumb_resolve(tc, co_kind, (const uint8_t *)"../google.com", 13u, 320, 320, 0, 2.0f) == 0u);
+        CHECK(sb_thumb_resolve(tc, co_kind, (const uint8_t *)"github.com", 11u, 320, 320, 0, 2.0f) == 0u);
+        CHECK(sb_thumb_resolve(tc, SWITCHBLADE_THUMB_MINI | SWITCHBLADE_THUMB_CACHE_ONLY, (const uint8_t *)"github.com", 10u, 320, 320, 0, 2.0f) == 0u);
+        CHECK(sb_thumb_resolve(tc, co_kind | 1024u, (const uint8_t *)"github.com", 10u, 320, 320, 0, 2.0f) == 0u);
+        CHECK(mg.uploads == SB_BUNDLED_FAVICON_COUNT);
+
+        sb_thumb_release_hidden(tc);
+        CHECK(sb_thumb_used_slots(tc) == 0u);
+        CHECK(handle_is(sb_thumb_resolve(tc, co_kind, (const uint8_t *)"github.com", 10u, 320, 320, 0, 2.0f), 64, 64));
+        sb_thumb_destroy(tc);
+    }
+
+    // Full-budget non-headless cache defers eviction to sb_thumb_sync instead of recycling mid-frame.
+    MockGpu mg = { 0 };
+    SbThumbOps ops = { .ctx = &mg, .upload = mock_upload, .release = mock_release, .wake = mock_wake };
+    SbThumbCache *tc = sb_thumb_create(&ops, false, 64u * 64u * 4u);
+    CHECK(tc && handle_is(sb_thumb_resolve(tc, co_kind, (const uint8_t *)"google.com", 10u, 320, 320, 0, 2.0f), 64, 64));
+    CHECK(sb_thumb_resolve(tc, co_kind, (const uint8_t *)"github.com", 10u, 320, 320, 0, 2.0f) == 0u);
+    CHECK(mg.releases == 0u);
+    for (int t = 0; t < 500 && atomic_load(&mg.wakes) == 0; t++) usleep(2000);
+    CHECK(atomic_load(&mg.wakes) > 0);
+    sb_thumb_sync(tc);
+    CHECK(mg.releases == 1u);
+    CHECK(handle_is(sb_thumb_resolve(tc, co_kind, (const uint8_t *)"github.com", 10u, 320, 320, 0, 2.0f), 64, 64));
+    sb_thumb_destroy(tc);
+}
+
 int main(void) {
     char tmpl[] = "/tmp/sb-img-test-XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -791,6 +875,7 @@ int main(void) {
     test_preview_sizing(dir);
     test_png_stream(dir);
     test_jpeg_preview(dir);
+    test_bundled_favicons();
 #ifdef SB_TEST_WGPU
     test_wgpu_render(dir);
 #endif
