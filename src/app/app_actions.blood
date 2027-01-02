@@ -219,6 +219,7 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
                     }
                 }
             }
+            app_github_rows(mut st, now_ns)
             app_sync_live_widgets(mut st, now_s)
         }
         ViewMode.Clipboard => {

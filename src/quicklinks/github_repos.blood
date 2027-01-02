@@ -1,0 +1,166 @@
+/// Local repository matches for the built-in GitHub Quicklink. Never send the query to gh.
+namespace switchblade
+
+pub struct GithubRepoCache {
+    pub names: Vec<str> = []
+    pub folded: Vec<str> = []
+    pub expires_ns: u64 = 0
+    pub pending: bool = false
+    pub loading: bool = false
+    pub failed: bool = false
+    pub partial: bool = false
+}
+
+priv fn github_cache(move names: Vec<str>, now_ns: u64) -> GithubRepoCache {
+    let folded: Vec<str> = []
+    for name in names { folded.push(std.text.lower(name)) }
+    GithubRepoCache { names: move names, folded, expires_ns: now_ns + 300_000_000_000 }
+}
+
+/// Respect custom keywords, hidden links, and aliases that won the first row. Typing Space
+/// stages the Quicklink; pasting the whole query leaves the keyword in the text field.
+priv fn github_arg(st: LauncherState) -> Option<str> {
+    if !(st.mode is ViewMode.Root && st.scope is SearchScope.Root) || st.rows.len() == 0 { return .None }
+    let row = st.rows[0]
+    if !(row.kind is DisplayRowKind.Quicklink) || row_is_quicklink_fallback(row) { return .None }
+    let idx = row.quicklink_id.raw.to_u64()
+    if idx >= st.catalog.quicklinks.len() { return .None }
+    let ql = st.catalog.quicklinks[idx]
+    if ql.keyword_lower != "gh" || ql.url != "https://github.com/search?q={query}"
+        || OverrideStore.is_hidden(st.overrides, "ql:gh") { return .None }
+    if st.input.active_arg is .Some(StagedRootArg.Quicklink { ql: staged }) {
+        if same_quicklink(staged, ql) { return .Some(std.text.trim(st.query)) }
+        return .None
+    }
+    let m = match_quicklink_prefix(st.catalog.quicklinks, st.query) ?? return .None
+    if m.id == ql.id && m.url == row.url { .Some(m.arg.clone()) } else { .None }
+}
+
+priv fn github_search_visible(st: LauncherState) -> bool {
+    st.mode is ViewMode.Root && st.rows.len() > 0 && (st.rows[0].kind is DisplayRowKind.GithubRepo || github_arg(st) is .Some)
+}
+
+priv fn app_open_github_repo(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, idx: u64, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let link_idx = quicklink_find_idx(st.catalog.quicklinks, "gh") ?? return ()
+    let link = st.catalog.quicklinks[link_idx].clone()
+    let url = st.rows[idx].url.clone()
+    if !url.starts_with("https://github.com/") || !quicklink_expanded_allowed(link.url, url) { return () }
+    let outcome = if st.is_live() { open_url_with_app(url, st_quicklink_launch_cmd(st, url, link.app)) } else { OpenUrlWithAppOutcome.OpenedDefault }
+    if outcome is OpenUrlWithAppOutcome.Failed {
+        app_set_toast(mut st, "Couldn't open repository", now_ns)
+        return ()
+    }
+    st.panel.reset_to_root_on_show = true
+    app_hide(mut st, host)
+    if st.is_live() { app_handle_quicklink_open_outcome(mut st, mut vs, host, outcome, link, now_ns) }
+}
+
+priv fn github_score(full: str, q: str) -> u64 {
+    if !full.contains(q) { return 0 }
+    if full == q { return 6 }
+    if q.contains("/") && full.starts_with(q) { return 5 }
+    let slash = full.find("/") ?? return 0
+    let repo = full[slash + 1..full.len()]
+    if repo == q { 4 } else if repo.starts_with(q) { 3 } else if repo.contains(q) { 2 } else { 1 }
+}
+
+priv fn app_github_rows(mut st: LauncherState, now_ns: u64) {
+    st.rt.github.pending = false
+    let arg = github_arg(st) ?? return ()
+    if arg.len() > 256 { return () }
+    if now_ns >= st.rt.github.expires_ns {
+        if st.is_live() {
+            st.rt.github.pending = !st.rt.github.loading
+            st.rows[0].subtitle = "Loading repositories…"
+        }
+        return ()
+    }
+    if st.rt.github.failed {
+        st.rows[0].subtitle = "Repositories unavailable · Check gh auth status"
+        return ()
+    }
+    if st.rt.github.partial { st.rows[0].subtitle = "Partial repository list · Search all on GitHub" }
+    if arg.len() == 0 { return () }
+    let q = std.text.lower(arg)
+    let hits: Vec<(u64, u64)> = []
+    for i: u64 in 0..st.rt.github.folded.len() {
+        let score = github_score(st.rt.github.folded[i], q)
+        if score > 0 {
+            hits.insert_top_k((i, score), 8, |a: (u64, u64), b: (u64, u64)| -> bool { a.1 > b.1 })
+        }
+    }
+    for hit_position: u64 in 0..hits.len() {
+        let hit = hits[hit_position]
+        let name = st.rt.github.names[hit.0]
+        let url = "https://github.com/$name"
+        let row = DisplayRow {
+            kind: DisplayRowKind.GithubRepo, title: name.clone(), subtitle: if root_has_staged_ql(st) { "" } else { "GitHub" },
+            kind_label: "Repository", sf_symbol: if st.platform.is_linux() { "chevron.left.forwardslash.chevron.right" } else { "arrow.triangle.branch" },
+            copy_text: url.clone(), url,
+        }
+        let _ = (try st.rows.insert(hit_position, move row)).ok()
+        if st.rows.len() > MAX_RESULTS { let _ = (try st.rows.pop()).ok() }
+    }
+}
+
+priv fn app_github_fetch_due(st: LauncherState) -> bool {
+    st.rt.github.pending && !app_worker_busy(st) && st.visible && !st.should_quit && !st.panel.pending_summon_refresh
+}
+
+/// The worker fetches the same list for every argument. Keep it across edits, but release the
+/// worker slot as soon as the user leaves GitHub so a foreground folder scan need not wait.
+priv fn github_fetch_wanted(st: LauncherState) -> bool {
+    st.visible && !st.should_quit && st.is_live() && github_arg(st) is .Some
+}
+
+priv fn app_finish_github_fetch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, move result: Option<GithubRepoFetch>, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    st.rt.github = match result {
+        .Some(fetch) => {
+            let cache = github_cache(fetch.names, now_ns)
+            cache.partial = fetch.partial
+            cache
+        }
+        .None => GithubRepoCache { failed: true, expires_ns: now_ns + 30_000_000_000 }
+    }
+    if st.should_quit || github_arg(st) is .None { return () }
+    if st.overlay.actions.open || st.selected != 0 || st.live.strip_sel is .Some {
+        app_rebuild_root_keeping_selection(mut st, host)
+    } else {
+        app_refresh_results(mut st, mut vs, host)
+    }
+}
+
+/// Like file indexing, keep pumping events while a bounded worker runs. A completion
+/// can only rebuild the current GitHub search, never restore a previous query.
+priv fn app_fetch_github_repos(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, mut events: [ui.HostEvent], mut clip: [u8]) needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
+    st.rt.github.pending = false
+    if !github_fetch_wanted(st) { return () }
+    st.rt.github = GithubRepoCache { loading: true }
+    let platform = st.platform
+    let vars = std.sys.Env.vars()
+    let abandoned = false
+    let result = scope {
+        let job = fork { GithubRepos.fetch(platform, vars) }
+        while !std.tasks.Task.is_finished(job) {
+            let wait = std.num.min<u64>(app_next_wait_ms(st, vs), 16)
+            app_pump_frame(host, mut st, mut vs, wait, mut events, mut clip)
+            if !github_fetch_wanted(st) {
+                abandoned = true
+                break ()
+            }
+        }
+        if abandoned {
+            std.tasks.Task.cancel(move job)
+            Option<GithubRepoFetch>.None
+        } else {
+            std.tasks.Task.join(move job).ok() ?? Option<GithubRepoFetch>.None
+        }
+    }
+    if abandoned {
+        st.rt.github = GithubRepoCache {}
+        return ()
+    }
+    let now_ns = std.sys.Clock.now()
+    app_finish_github_fetch(mut st, mut vs, host, move result, now_ns)
+    if !st.should_quit && st.visible && st.dirty { app_present(host, mut st, mut vs, now_ns) }
+}

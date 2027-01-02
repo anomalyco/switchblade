@@ -409,6 +409,11 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.ContactMessages, now_ns)
     } else if m.only_cmd() && key == 'h' && root_selected_running_app(st) is .Some(row_i) {
         app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.HideApp, now_ns)
+    } else if m.only_cmd() && key == 'r' && github_search_visible(st) {
+        if !is_repeat && !st.rt.github.loading {
+            st.rt.github = GithubRepoCache {}
+            app_refresh_results(mut st, mut vs, host)
+        }
     } else if m.only_cmd() && key == 'r' && price_focused(st) {
         app_price_refresh(mut st, host, now_ns)
     } else if m.only_cmd() && key == 'r' && root_selected_running_app(st) is .Some(row_i) {

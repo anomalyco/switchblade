@@ -301,7 +301,7 @@ priv fn screenshots_scan_configured_folder(raw_folder: str, home: str, platform:
 
 @budget(max_heap_allocs: 0)
 priv fn app_screenshot_scan_due(st: LauncherState) -> bool {
-    st.is_live() && st.platform.is_macos() && screenshots_is_active(st) && st.screenshots.folder_scan_due && !st.screenshots.folder_scanning
+    st.is_live() && st.platform.is_macos() && screenshots_is_active(st) && st.screenshots.folder_scan_due && !app_worker_busy(st) && !st.should_quit
 }
 
 /// Queue an off-thread scan of `st.overrides.screenshots_folder` without touching Spotlight.

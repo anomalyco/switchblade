@@ -24,13 +24,13 @@ priv fn ui_root_row_redacts(r: DisplayRow) -> bool {
     r.kind is DisplayRowKind.Clipboard || r.kind is DisplayRowKind.Contact
         || r.kind is DisplayRowKind.Bookmark || r.kind is DisplayRowKind.SshHost
         || r.kind is DisplayRowKind.RecentProject || r.kind is DisplayRowKind.Snippet
-        || r.kind is DisplayRowKind.OpenCodeSession
+        || r.kind is DisplayRowKind.OpenCodeSession || r.kind is DisplayRowKind.GithubRepo
         || (r.sensitive && !(r.kind is DisplayRowKind.Extension))
         || row_transform_pastes(r)
 }
 
 priv fn root_has_private_row(st: LauncherState) -> bool {
-    (st.mode is ViewMode.Root) && st.rows.any(|r: DisplayRow| -> bool { ui_root_row_redacts(r) })
+    (st.mode is ViewMode.Root) && (st.rows.any(|r: DisplayRow| -> bool { ui_root_row_redacts(r) }) || github_arg(st) is .Some)
 }
 
 /// True when the active view mode renders private user content.
@@ -60,7 +60,7 @@ priv fn ui_redacted_query(st: LauncherState, redact: bool) -> str {
     if !redact || st.query.len() == 0 { return st.query.clone() }
     if st.mode is ViewMode.Contacts || root_has_contact(st) {
         REDACTED_CONTACT
-    } else if ui_mode_redacts(st)
+    } else if ui_mode_redacts(st) || github_search_visible(st)
         || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st)
         || root_has_staged_create_event(st) || template_form_open(st) || script_output_open(st) || st.overlay.dev_inspect.open {
         REDACTED_CLIP

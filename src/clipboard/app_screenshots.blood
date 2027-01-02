@@ -55,13 +55,13 @@ priv fn screenshots_space_preview(st: LauncherState) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn screenshots_wait_ms(st: LauncherState, base_ms: u64, now_ns: u64) -> u64 {
+    if app_screenshot_scan_due(st) { return 1 }
     if !st.visible || st.overlay.actions.open || !screenshots_is_active(st) { return base_ms }
     let w = if st.screenshots.due_ns > 0 {
         if now_ns >= st.screenshots.due_ns { 1 } else { std.num.min(base_ms, (st.screenshots.due_ns - now_ns + 999_999) / 1_000_000) }
     } else {
         base_ms
     }
-    if st.screenshots.folder_scan_due && !st.screenshots.folder_scanning { return 1 }
     if st.screenshots.in_flight { std.num.min(w, SCREENSHOTS_POLL_WAIT_MS) } else { w }
 }
 

@@ -1,0 +1,787 @@
+/// Unit and isolated fake-`gh` tests for `github_repos_service.blood`: parsing, `owner/name`
+/// validation, output bounds, partial timeout/truncation results, task-scope cancellation,
+/// process-tree cleanup, trusted `gh` binary resolution, and fixed noninteractive commands.
+/// Never invokes a real `gh` binary or accesses a live GitHub account.
+namespace switchblade
+
+priv const GH_TEST_MODE_FILE_EXEC: u16 = 0x81ed // 0o100755
+priv const GH_TEST_MODE_FILE_RO: u16 = 0x81a4 // 0o100644
+priv const GH_TEST_MODE_FILE_WW: u16 = 0x81ff // 0o100777
+priv const GH_TEST_MODE_DIR_OK: u16 = 0x41ed // 0o040755
+priv const GH_TEST_MODE_DIR_WW: u16 = 0x43ff // 0o041777
+priv const GH_TEST_MODE_LINK: u16 = 0xa1ff // 0o120777
+
+priv struct GhTestFsEntry {
+    priv path: str,
+    priv kind: std.sys.FileKind,
+    priv mode: u16,
+    priv target: str = "",
+}
+
+priv fn gh_test_dir(path: str, mode: u16) -> GhTestFsEntry {
+    GhTestFsEntry { path: path.clone(), kind: std.sys.FileKind.Dir, mode }
+}
+
+priv fn gh_test_file(path: str, mode: u16) -> GhTestFsEntry {
+    GhTestFsEntry { path: path.clone(), kind: std.sys.FileKind.File, mode }
+}
+
+priv fn gh_test_link(path: str, target: str) -> GhTestFsEntry {
+    GhTestFsEntry {
+        path: path.clone(),
+        kind: std.sys.FileKind.Symlink,
+        mode: GH_TEST_MODE_LINK,
+        target: target.clone(),
+    }
+}
+
+/// Read-only `std.sys.Fs` overlay answering `stat`, `resolve`, and `exists` from fixed entries
+/// (supporting both POSIX modes and Windows drive-letter paths on any host OS).
+priv layer GhTestFs(move entries: Vec<GhTestFsEntry>): std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        for i in 0..entries.len() {
+            if entries[i].path == path {
+                return std.sys.Stat {
+                    kind: entries[i].kind,
+                    len: 16,
+                    modified: std.time.Timestamp { ns: 0 },
+                    inode: i + 1,
+                    mode: entries[i].mode,
+                }
+            }
+        }
+        fail std.sys.io(std.sys.IoKind.NotFound, path)
+    }
+
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        for entry in entries {
+            if entry.path == path {
+                return if entry.target.is_empty() { entry.path.clone() } else { entry.target.clone() }
+            }
+        }
+        fail std.sys.io(std.sys.IoKind.NotFound, path)
+    }
+
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        for entry in entries {
+            if entry.path == path { return true }
+        }
+        false
+    }
+
+    ..
+}
+
+/// Non-native `std.sys.Process` stub: `std.sys.spawn_io` must refuse it with `IoKind.Denied`.
+priv layer GhTestNoProcess: std.sys.Process {
+    fn run_status(_cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: 1 } }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+priv fn gh_test_parse_str(text: str) -> Option<Vec<str>> {
+    let bytes = std.bytes.of_str(text)
+    let parsed = gh_parse_repos(bytes.view_of()) ?? return .None
+    assert !parsed.partial
+    .Some(parsed.names)
+}
+
+priv fn gh_test_find(platform: Platform, vars: Vec<(str, str)>, move entries: Vec<GhTestFsEntry>) -> Option<str> needs { std.sys.Fs } {
+    provide { GhTestFs(move entries) } {
+        gh_find_binary(platform, vars)
+    }
+}
+
+priv fn gh_test_has_env_prefix(env: Vec<str>, prefix: str) -> bool {
+    for entry in env {
+        if entry.starts_with(prefix) { return true }
+    }
+    false
+}
+
+test "gh_parse_repos parses LF, CRLF, missing trailing newline, and deduplicates case-insensitively" {
+    let raw = "anomalyco/switchblade\r\nanomalyco/blood\n\n\r\nAnomalyCo/Blood\nalice_corp/.github\nmy-org/repo.v2_beta-1"
+    let got = gh_test_parse_str(raw)
+    assert got == .Some([
+        "anomalyco/switchblade",
+        "anomalyco/blood",
+        "alice_corp/.github",
+        "my-org/repo.v2_beta-1",
+    ])
+
+    // Empty output (account with zero repos) succeeds as an empty list.
+    assert gh_test_parse_str("") == .Some([])
+    assert gh_test_parse_str("\n\r\n") == .Some([])
+}
+
+test "gh_full_name_is_safe enforces GitHub length limits and rejects unsafe names" {
+    let max_owner = std.text.repeat("a", GH_MAX_OWNER_LEN)
+    let too_long_owner = std.text.repeat("a", GH_MAX_OWNER_LEN + 1)
+    let max_name = std.text.repeat("b", GH_MAX_NAME_LEN)
+    let too_long_name = std.text.repeat("b", GH_MAX_NAME_LEN + 1)
+
+    let ok_cases: Vec<str> = [
+        "a/b",
+        "0/9",
+        "anomalyco/switchblade",
+        "anomalyco/.github",
+        "alice/.dotfiles",
+        "alice_acme/tool",
+        "org-1/my.repo_2-3",
+        "org/git",
+        "org/mygit",
+        "org/git.repo",
+        "$max_owner/$max_name",
+    ]
+    for s in ok_cases {
+        let b = std.bytes.of_str(s)
+        assert gh_full_name_is_safe(b.view_of())
+    }
+
+    let bad_cases: Vec<str> = [
+        "",
+        "/",
+        "owner",
+        "owner/",
+        "/repo",
+        "owner/repo/extra",
+        "owner//repo",
+        "../repo",
+        "./repo",
+        "owner/.",
+        "owner/..",
+        "owner/.git",
+        "owner/repo.git",
+        "owner/repo.GIT",
+        "owner/repo.Git",
+        "a.b/repo",
+        "-owner/repo",
+        "owner-/repo",
+        "_owner/repo",
+        "owner_/repo",
+        " owner/repo",
+        "owner/repo ",
+        "owner/repo\t",
+        "owner/repo\r",
+        "owner/re po",
+        "owner/repo?x=1",
+        "owner/repo#frag",
+        "owner/repo%2f",
+        "owner\\repo",
+        "owner/re\\po",
+        "https://github.com/owner/repo",
+        "user@evil.com/repo",
+        "owner:443/repo",
+        "\"owner/repo\"",
+        "owner/repo;id",
+        "owner/repo&x=1",
+        "owner/café",
+        "owner/repo\u{0000}",
+        "owner/repo\u{001b}[0m",
+        "null",
+        "{\"message\":\"Bad credentials\"}",
+        "$too_long_owner/repo",
+        "owner/$too_long_name",
+    ]
+    for s in bad_cases {
+        let b = std.bytes.of_str(s)
+        assert !gh_full_name_is_safe(b.view_of())
+    }
+}
+
+test "gh_parse_repos skips unsafe lines, rejects all-invalid and invalid-UTF-8 output" {
+    let mixed = "anomalyco/blood\nowner/..\nowner/repo?a=1\nowner/repo\r\r\n anomalyco/trim\nanomalyco/switchblade\n"
+    assert gh_test_parse_str(mixed) == .Some(["anomalyco/blood", "anomalyco/switchblade"])
+
+    assert gh_test_parse_str("{\"message\":\"Bad credentials\"}\n") is .None
+    assert gh_test_parse_str("null\nowner/..\n") is .None
+
+    let bad_utf8: Vec<u8> = ['a', '/', 0xff, '\n']
+    assert gh_parse_repos(bad_utf8.view_of()) is .None
+
+    let mixed_utf8: Vec<u8> = ['a', '/', 0xff, '\n', 'a', '/', 'b', '\n']
+    assert gh_parse_repos(mixed_utf8.view_of()) == .Some(GithubRepoFetch { names: ["a/b"], partial: false })
+}
+
+test "gh_parse_repos enforces byte and repository count bounds" {
+    assert GH_MAX_OUTPUT_BYTES == 2_097_152
+    assert GH_FETCH_TIMEOUT_NS == 45_000_000_000
+
+    let oversized = Vec.filled<u8>(GH_MAX_OUTPUT_BYTES + 1, '\n')
+    assert gh_parse_repos(oversized.view_of()) is .None
+
+    let exact_cap = Vec.filled<u8>(GH_MAX_OUTPUT_BYTES, '\n')
+    assert gh_parse_repos(exact_cap.view_of()) == .Some(GithubRepoFetch { names: [], partial: false })
+
+    let buf = std.bytes.Bytes.with_capacity((GH_MAX_REPOS + 5) * 8)
+    for i in 0..GH_MAX_REPOS {
+        buf.push_str("o/r")
+        buf.push_u64(i)
+        buf.push_byte('\n')
+    }
+    // Exact cap plus a duplicate stays complete (not partial).
+    buf.push_str("O/R0\n")
+    let exact_repos = gh_parse_repos(buf.view_of())
+    assert exact_repos is .Some
+    if exact_repos is .Some(fetch) {
+        assert !fetch.partial
+        assert fetch.names.len() == GH_MAX_REPOS
+    }
+
+    for i in GH_MAX_REPOS..(GH_MAX_REPOS + 5) {
+        buf.push_str("o/r")
+        buf.push_u64(i)
+        buf.push_byte('\n')
+    }
+    let parsed = gh_parse_repos(buf.view_of())
+    assert parsed is .Some
+    if parsed is .Some(fetch) {
+        assert fetch.partial
+        assert fetch.names.len() == GH_MAX_REPOS
+        assert fetch.names[0] == "o/r0"
+        assert fetch.names[GH_MAX_REPOS - 1] == "o/r${GH_MAX_REPOS - 1}"
+    }
+}
+
+test "gh_parse_output keeps complete lines on timeout/truncation and fails closed on errors" {
+    let ok_bytes = std.bytes.of_str("anomalyco/blood\n")
+    let ok = std.sys.BytesOutput {
+        status: std.sys.Exit.Code { code: 0 },
+        stdout: ok_bytes.clone(),
+    }
+    assert gh_parse_output(ok) == .Some(GithubRepoFetch { names: ["anomalyco/blood"], partial: false })
+
+    let nonzero = std.sys.BytesOutput {
+        status: std.sys.Exit.Code { code: 4 },
+        stdout: ok_bytes.clone(),
+    }
+    assert gh_parse_output(nonzero) is .None
+
+    let signaled = std.sys.BytesOutput {
+        status: std.sys.Exit.Signal { number: 9 },
+        stdout: ok_bytes.clone(),
+    }
+    assert gh_parse_output(signaled) is .None
+
+    let unknown = std.sys.BytesOutput {
+        status: std.sys.Exit.Unknown,
+        stdout: ok_bytes.clone(),
+    }
+    assert gh_parse_output(unknown) is .None
+
+    // Truncation and timeout drop any trailing incomplete line and mark the result partial.
+    let truncated = std.sys.BytesOutput {
+        status: std.sys.Exit.Unknown,
+        stdout: std.bytes.of_str("anomalyco/blood\nanomalyco/switch"),
+        truncated: true,
+    }
+    assert gh_parse_output(truncated) == .Some(GithubRepoFetch { names: ["anomalyco/blood"], partial: true })
+
+    let timed_out = std.sys.BytesOutput {
+        status: std.sys.Exit.Signal { number: 9 },
+        stdout: std.bytes.of_str("anomalyco/blood\r\nowner/..\r\nanomalyco/switch\r"),
+        timed_out: true,
+    }
+    assert gh_parse_output(timed_out) == .Some(GithubRepoFetch { names: ["anomalyco/blood"], partial: true })
+
+    // Partial output with no complete valid line fails closed instead of looking like zero repos.
+    for empty_raw in ["", "anomalyco/blood", "\n\r\n", "{\"message\":\"err\"}\nanomalyco/tail"] {
+        let no_line = std.sys.BytesOutput {
+            status: std.sys.Exit.Unknown,
+            stdout: std.bytes.of_str(empty_raw),
+            timed_out: true,
+        }
+        assert gh_parse_output(no_line) is .None
+    }
+
+    // Spawn errors always fail closed, even if timed_out or truncated is set.
+    let spawned_err = std.sys.BytesOutput {
+        status: std.sys.Exit.Code { code: 0 },
+        stdout: ok_bytes,
+        timed_out: true,
+        spawn: .Some(std.sys.io(std.sys.IoKind.NotFound, "gh")),
+    }
+    assert gh_parse_output(spawned_err) is .None
+}
+
+test "gh_find_binary resolves macOS GUI paths, Linux paths, and rejects unsafe POSIX entries" {
+    provide { std.sys.Fs.Empty } {
+        // Minimal LaunchServices PATH falls back to Homebrew and preserves symlink path for argv[0].
+        let mac_entries: Vec<GhTestFsEntry> = [
+            gh_test_dir("/usr/bin", GH_TEST_MODE_DIR_OK),
+            gh_test_dir("/opt/homebrew/bin", GH_TEST_MODE_DIR_OK),
+            gh_test_link("/opt/homebrew/bin/gh", "/opt/homebrew/Cellar/gh/2.65.0/bin/gh"),
+            gh_test_dir("/opt/homebrew/Cellar/gh/2.65.0/bin", GH_TEST_MODE_DIR_OK),
+            gh_test_file("/opt/homebrew/Cellar/gh/2.65.0/bin/gh", GH_TEST_MODE_FILE_EXEC),
+        ]
+        assert gh_test_find(Platform.MacOS, [("PATH", "/usr/bin:/bin")], move mac_entries) == .Some("/opt/homebrew/bin/gh")
+
+        // Custom HOMEBREW_PREFIX beats stock /opt/homebrew/bin.
+        let brew_entries: Vec<GhTestFsEntry> = [
+            gh_test_dir("/opt/custom/bin", GH_TEST_MODE_DIR_OK),
+            gh_test_file("/opt/custom/bin/gh", GH_TEST_MODE_FILE_EXEC),
+            gh_test_dir("/opt/homebrew/bin", GH_TEST_MODE_DIR_OK),
+            gh_test_file("/opt/homebrew/bin/gh", GH_TEST_MODE_FILE_EXEC),
+        ]
+        assert gh_test_find(Platform.MacOS, [("HOMEBREW_PREFIX", "/opt/custom/")], move brew_entries) == .Some("/opt/custom/bin/gh")
+
+        // Relative PATH, world-writable dir/file, non-executable file, directory named gh, dangling
+        // symlink, and symlink into a world-writable dir are all skipped.
+        let unsafe_entries: Vec<GhTestFsEntry> = [
+            gh_test_dir(".", GH_TEST_MODE_DIR_OK),
+            gh_test_file("./gh", GH_TEST_MODE_FILE_EXEC),
+            gh_test_dir("rel/bin", GH_TEST_MODE_DIR_OK),
+            gh_test_file("rel/bin/gh", GH_TEST_MODE_FILE_EXEC),
+            gh_test_dir("/tmp", GH_TEST_MODE_DIR_WW),
+            gh_test_file("/tmp/gh", GH_TEST_MODE_FILE_EXEC),
+            gh_test_dir("/wwfile", GH_TEST_MODE_DIR_OK),
+            gh_test_file("/wwfile/gh", GH_TEST_MODE_FILE_WW),
+            gh_test_dir("/noexec", GH_TEST_MODE_DIR_OK),
+            gh_test_file("/noexec/gh", GH_TEST_MODE_FILE_RO),
+            gh_test_dir("/isdir", GH_TEST_MODE_DIR_OK),
+            gh_test_dir("/isdir/gh", GH_TEST_MODE_DIR_OK),
+            gh_test_dir("/dangle", GH_TEST_MODE_DIR_OK),
+            gh_test_link("/dangle/gh", "/missing/gh"),
+            gh_test_dir("/linktmp", GH_TEST_MODE_DIR_OK),
+            gh_test_link("/linktmp/gh", "/tmp/gh"),
+            gh_test_dir("/usr/bin", GH_TEST_MODE_DIR_OK),
+            gh_test_file("/usr/bin/gh", GH_TEST_MODE_FILE_EXEC),
+        ]
+        let unsafe_path = ".:rel/bin::/tmp:/wwfile:/noexec:/isdir:/dangle:/linktmp:/usr/bin"
+        assert gh_test_find(Platform.Linux, [("PATH", unsafe_path)], move unsafe_entries) == .Some("/usr/bin/gh")
+
+        // Linux fallback finds /snap/bin/gh (preserving symlink path) and $HOME/.local/bin/gh.
+        let snap_entries: Vec<GhTestFsEntry> = [
+            gh_test_dir("/snap/bin", GH_TEST_MODE_DIR_OK),
+            gh_test_link("/snap/bin/gh", "/usr/bin/snap"),
+            gh_test_dir("/usr/bin", GH_TEST_MODE_DIR_OK),
+            gh_test_file("/usr/bin/snap", GH_TEST_MODE_FILE_EXEC),
+        ]
+        assert gh_test_find(Platform.Linux, [], move snap_entries) == .Some("/snap/bin/gh")
+
+        let home_entries: Vec<GhTestFsEntry> = [
+            gh_test_dir("/home/alex/.local/bin", GH_TEST_MODE_DIR_OK),
+            gh_test_file("/home/alex/.local/bin/gh", GH_TEST_MODE_FILE_EXEC),
+        ]
+        assert gh_test_find(Platform.Linux, [("HOME", "/home/alex"), ("USER", "../evil")], move home_entries) == .Some("/home/alex/.local/bin/gh")
+    }
+
+    // Unsafe USER never traverses outside /etc/profiles/per-user.
+    let dirs = gh_candidate_dirs(Platform.MacOS, [("USER", "../evil")])
+    for d in dirs {
+        assert !d.contains("evil")
+    }
+}
+
+test "gh_find_binary resolves Windows gh.exe and rejects relative, UNC, ADS, and script shims" {
+    provide { std.sys.Fs.Empty } {
+        let entries: Vec<GhTestFsEntry> = [
+            gh_test_file("C:\\Tools\\gh.cmd", 0),
+            gh_test_file("C:\\Tools\\gh.bat", 0),
+            gh_test_file("C:\\Tools\\gh.ps1", 0),
+            gh_test_file("C:\\Tools\\gh.com", 0),
+            gh_test_file("\\\\evil\\share\\bin\\gh.exe", 0),
+            gh_test_file("\\\\?\\UNC\\evil\\share\\gh.exe", 0),
+            gh_test_file("\\\\.\\C:\\Tools\\gh.exe", 0),
+            gh_test_file("C:rel\\gh.exe", 0),
+            gh_test_file("\\rooted\\gh.exe", 0),
+            gh_test_link("C:\\BadLink\\gh.exe", "\\\\evil\\share\\gh.exe"),
+            gh_test_link("C:\\CmdLink\\gh.exe", "C:\\Tools\\gh.cmd"),
+            gh_test_dir("C:\\DirGh\\gh.exe", 0),
+            gh_test_file("D:\\Apps\\GitHub CLI\\gh.exe", 0),
+        ]
+        let vars: Vec<(str, str)> = [
+            ("Path", ".;C:rel;\\rooted;\\\\evil\\share\\bin;\\\\?\\UNC\\evil\\share;\\\\.\\C:\\Tools;C:\\Tools:ads;C:\\Tools;C:\\BadLink;C:\\CmdLink;C:\\DirGh"),
+            ("ProgramFiles", "D:\\Apps"),
+        ]
+        assert gh_test_find(Platform.Windows, vars, move entries) == .Some("D:\\Apps\\GitHub CLI\\gh.exe")
+
+        // WinGet symlink to a local .exe is accepted; UNC ProgramFiles falls back to C:\Program Files.
+        let winget_entries: Vec<GhTestFsEntry> = [
+            gh_test_link("C:\\Users\\Alex\\AppData\\Local\\Microsoft\\WinGet\\Links\\gh.exe", "C:\\Users\\Alex\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GitHub.cli\\bin\\gh.exe"),
+            gh_test_file("C:\\Users\\Alex\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GitHub.cli\\bin\\gh.exe", 0),
+        ]
+        let winget_vars: Vec<(str, str)> = [
+            ("ProgramFiles", "\\\\evil\\share"),
+            ("LOCALAPPDATA", "C:\\Users\\Alex\\AppData\\Local"),
+        ]
+        assert gh_test_find(Platform.Windows, winget_vars, move winget_entries) == .Some("C:\\Users\\Alex\\AppData\\Local\\Microsoft\\WinGet\\Links\\gh.exe")
+
+        // Quoted PATH entry containing a semicolon works.
+        let quoted_entries: Vec<GhTestFsEntry> = [
+            gh_test_file("C:\\Program Files;v2\\gh\\gh.exe", 0),
+        ]
+        assert gh_test_find(Platform.Windows, [("PATH", "\"C:\\Program Files;v2\\gh\"")], move quoted_entries) == .Some("C:\\Program Files;v2\\gh\\gh.exe")
+    }
+}
+
+test "gh_repo_command builds fixed noninteractive command and gh_fetch_repos fails closed without native Process" {
+    let env_map = std.sys.EnvMap.from([
+        ("PATH", "/usr/bin:/bin"),
+        ("HOME", "/Users/alex"),
+        ("GH_TOKEN", "keep-me"),
+        ("GH_PROMPT_DISABLED", "0"),
+        ("GH_FORCE_TTY", "1"),
+        ("GH_DEBUG", "api"),
+        ("DEBUG", "1"),
+        ("GH_HOST", "evil.example"),
+        ("GH_REPO", "evil/repo"),
+        ("GH_PAGER", "less"),
+        ("PAGER", "more"),
+        ("GH_BROWSER", "evil"),
+        ("GH_EDITOR", "evil"),
+        ("CLICOLOR_FORCE", "1"),
+        ("BLOOD_PROFILE_STATS_FD", "9"),
+    ])?
+    let entries: Vec<GhTestFsEntry> = [
+        gh_test_dir("/opt/homebrew/bin", GH_TEST_MODE_DIR_OK),
+        gh_test_file("/opt/homebrew/bin/gh", GH_TEST_MODE_FILE_EXEC),
+    ]
+    let built = provide { std.sys.Env.Fixed(move env_map), std.sys.Fs.Empty } {
+        provide { GhTestFs(move entries) } {
+            gh_repo_command(Platform.MacOS, std.sys.Env.vars())
+        }
+    }
+    assert built is .Some
+    if built is .Some(cmd) {
+        assert cmd.program == "/opt/homebrew/bin/gh"
+        assert cmd.args == [
+            "api",
+            "--hostname",
+            "github.com",
+            "--paginate",
+            "/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&direction=desc&per_page=100",
+            "--jq",
+            ".[].full_name",
+        ]
+        assert cmd.raw_win_args is .None
+        assert cmd.stdout is std.sys.Stream.Capture
+        assert cmd.stderr is std.sys.Stream.Null
+        assert cmd.timeout_ns == GH_FETCH_TIMEOUT_NS
+        assert cmd.env is .Some
+        if cmd.env is .Some(env) {
+            assert env.contains("HOME=/Users/alex")
+            assert env.contains("GH_TOKEN=keep-me")
+            assert env.contains("GH_PROMPT_DISABLED=1")
+            assert env.contains("GH_NO_UPDATE_NOTIFIER=1")
+            assert env.contains("GH_NO_EXTENSION_UPDATE_NOTIFIER=1")
+            assert env.contains("GH_SPINNER_DISABLED=1")
+            assert env.contains("GIT_TERMINAL_PROMPT=0")
+            assert env.contains("NO_COLOR=1")
+            assert env.contains("CLICOLOR=0")
+            assert env.contains("GH_PAGER=")
+            assert !env.contains("GH_PROMPT_DISABLED=0")
+            assert !gh_test_has_env_prefix(env, "GH_FORCE_TTY=")
+            assert !gh_test_has_env_prefix(env, "GH_DEBUG=")
+            assert !gh_test_has_env_prefix(env, "DEBUG=")
+            assert !gh_test_has_env_prefix(env, "GH_HOST=")
+            assert !gh_test_has_env_prefix(env, "GH_REPO=")
+            assert !gh_test_has_env_prefix(env, "PAGER=")
+            assert !gh_test_has_env_prefix(env, "GH_BROWSER=")
+            assert !gh_test_has_env_prefix(env, "GH_EDITOR=")
+            assert !gh_test_has_env_prefix(env, "CLICOLOR_FORCE=")
+            assert !gh_test_has_env_prefix(env, "BLOOD_PROFILE_STATS_FD=")
+        }
+
+        // Under a non-native Process layer, `spawn_io` refuses to spawn and returns None.
+        let fetched = provide { GhTestNoProcess } { gh_fetch_repos(cmd) }
+        assert fetched is .None
+    }
+
+    // Windows env stripping is ASCII case-insensitive.
+    let win_env = gh_build_child_env(Platform.Windows, [
+        ("gh_prompt_disabled", "0"),
+        ("Gh_Force_Tty", "1"),
+        ("SystemRoot", "C:\\Windows"),
+        ("bad=key", "1"),
+        ("", "1"),
+    ])
+    assert win_env.contains("SystemRoot=C:\\Windows")
+    assert win_env.contains("GH_PROMPT_DISABLED=1")
+    assert !win_env.contains("gh_prompt_disabled=0")
+    assert !gh_test_has_env_prefix(win_env, "Gh_Force_Tty=")
+    assert !gh_test_has_env_prefix(win_env, "bad=key=")
+
+    // Missing `gh` returns None.
+    let missing = provide { std.sys.Env.Empty, std.sys.Fs.Empty } {
+        gh_repo_command(Platform.Linux, std.sys.Env.vars())
+    }
+    assert missing is .None
+
+    // Tampered commands are rejected by `gh_command_is_valid`; a valid host command is accepted
+    // and still fails closed under a non-native Process layer.
+    let valid_prog = if std.os.windows() { "C:\\Program Files\\GitHub CLI\\gh.exe" } else { "/usr/bin/gh" }
+    let valid_cmd = gh_build_command(valid_prog, ["GH_PROMPT_DISABLED=1"])
+    assert gh_command_is_valid(valid_cmd)
+    assert (provide { GhTestNoProcess } { gh_fetch_repos(valid_cmd) }) is .None
+
+    let shell_prog = if std.os.windows() { "C:\\Windows\\System32\\cmd.exe" } else { "/bin/sh" }
+    assert !gh_command_is_valid(gh_build_command(shell_prog, ["GH_PROMPT_DISABLED=1"]))
+    assert !gh_command_is_valid(gh_build_command("gh", ["GH_PROMPT_DISABLED=1"]))
+    let extra_arg = gh_build_command(valid_prog, ["GH_PROMPT_DISABLED=1"])
+    std.sys.arg(mut extra_arg, "--include")
+    assert !gh_command_is_valid(extra_arg)
+    let no_timeout = gh_build_command(valid_prog, ["GH_PROMPT_DISABLED=1"])
+    no_timeout.timeout_ns = 0
+    assert !gh_command_is_valid(no_timeout)
+    let over_timeout = gh_build_command(valid_prog, ["GH_PROMPT_DISABLED=1"])
+    over_timeout.timeout_ns = GH_FETCH_TIMEOUT_NS + 1
+    assert !gh_command_is_valid(over_timeout)
+    let raw_args = gh_build_command(valid_prog, ["GH_PROMPT_DISABLED=1"])
+    raw_args.raw_win_args = .Some("/c echo hi")
+    assert !gh_command_is_valid(raw_args)
+    assert !gh_command_is_valid(gh_build_command("", ["GH_PROMPT_DISABLED=1"]))
+    let nul_prog = if std.os.windows() { "C:\\a\u{0000}\\gh.exe" } else { "/usr/\u{0000}/gh" }
+    assert !gh_command_is_valid(gh_build_command(nul_prog, ["GH_PROMPT_DISABLED=1"]))
+}
+
+priv const GH_TEST_EXEC_MODE: u32 = 0x1c0 // 0o700
+
+/// Write an executable POSIX fake `gh` script inside `dir` (never touching any real `gh`).
+priv fn gh_test_write_fake_gh(dir: str, lines: Vec<str>) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let path = "$dir/gh"
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC | std.os.O_CLOEXEC
+    let fd = std.os.open(path, flags, GH_TEST_EXEC_MODE)?
+    let raw = fd.borrow().raw_fd()
+    let script = "#!/bin/sh\n"
+    for line in lines {
+        script.push(line)
+        script.push("\n")
+    }
+    let bytes = std.bytes.of_str(script)
+    let wrote: Result<(), std.os.Errno> = try {
+        std.os.write_raw_all(raw, bytes.view_of())?
+        std.os.fchmod(raw, GH_TEST_EXEC_MODE)?
+        .Ok(())
+    } catch {
+        std.os.Errno { code } => .Err(std.os.Errno { code }),
+    }
+    std.os.close_quiet(move fd)
+    wrote?
+    path
+}
+
+priv fn gh_test_wait_pid_file(path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } {
+    for _turn in 0..300 {
+        if (try std.sys.Fs.read_text(path)).ok() is .Some(text) {
+            let trimmed = std.text.trim(text)
+            if !trimmed.is_empty() && text.contains("\n") {
+                if (try std.text.parse_u64(trimmed)).ok() is .Some(pid) && pid > 0 {
+                    return .Some(pid)
+                }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    .None
+}
+
+priv fn gh_test_pid_gone(pid: u64) -> bool needs { std.sys.Process, std.sys.Clock } {
+    if pid == 0 { return true }
+    for _turn in 0..200 {
+        let alive = try {
+            std.sys.Process.kill(pid, 0)?
+            true
+        } catch {
+            std.os.Errno { code } => code != std.os.ESRCH,
+        }
+        if !alive { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "gh_fetch_repos runs fake gh with fixed argv, null stdin, ignored stderr, and refuses non-native Process" {
+    if std.os.target() is .Windows | .Wasm || std.perf.steps() != 0 { return }
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "sb_gh_ok")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let marker = "$dir/ran"
+        let prog = gh_test_write_fake_gh(dir, [
+            "printf x > '$marker'",
+            "if read -r _line; then exit 9; fi",
+            "test \"$$#\" -eq 7 || exit 10",
+            "test \"$$1\" = api || exit 11",
+            "test \"$$5\" = '/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&direction=desc&per_page=100' || exit 12",
+            "test \"$$GH_PROMPT_DISABLED\" = 1 || exit 13",
+            "printf 'stderr noise\\n' >&2",
+            "printf 'anomalyco/switchblade\\nanomalyco/blood\\n'",
+        ])?
+        let cmd = gh_build_command(prog, gh_build_child_env(Platform.Linux, [("PATH", "/usr/bin:/bin")]))
+
+        // Non-native Process layer never spawns the script.
+        assert (provide { GhTestNoProcess } { gh_fetch_repos(cmd) }) is .None
+        assert !std.sys.Fs.exists(marker)?
+
+        assert gh_fetch_repos(cmd) == .Some(GithubRepoFetch {
+            names: ["anomalyco/switchblade", "anomalyco/blood"],
+            partial: false,
+        })
+        assert std.sys.Fs.exists(marker)?
+
+        // Nonzero exit fails closed even when stdout contains valid repo names.
+        let _ = gh_test_write_fake_gh(dir, ["printf 'anomalyco/blood\\n'", "exit 4"])?
+        assert gh_fetch_repos(cmd) is .None
+    }
+}
+
+test "gh_run_bounded and gh_fetch_repos enforce stdout byte cap and kill child tree on truncation" {
+    if std.os.target() is .Windows | .Wasm || std.perf.steps() != 0 { return }
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "sb_gh_cap")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let line = "anomalyco/blood\n"
+        let prog = gh_test_write_fake_gh(dir, ["printf 'anomalyco/blood\\n'"])?
+        let exact_cmd = gh_build_command(prog, ["PATH=/usr/bin:/bin", "GH_PROMPT_DISABLED=1"])
+        let exact = gh_run_bounded(exact_cmd, line.len())
+        assert exact is .Some
+        if exact is .Some(out) {
+            assert !out.truncated && !out.timed_out
+            assert gh_parse_output(out) == .Some(GithubRepoFetch { names: ["anomalyco/blood"], partial: false })
+        }
+
+        // Exceeding the cap truncates, kills the child and its grandchild, and keeps complete lines.
+        let child_pid_file = "$dir/child.pid"
+        let grand_pid_file = "$dir/grand.pid"
+        let _ = gh_test_write_fake_gh(dir, [
+            "sleep 60 &",
+            "printf '%s\\n' \"$$!\" > '$grand_pid_file'",
+            "printf '%s\\n' \"$$$$\" > '$child_pid_file'",
+            "printf 'anomalyco/blood\\nanomalyco/switchblade\\n'",
+            "wait",
+        ])?
+        let trunc_cmd = gh_build_command(prog, ["PATH=/usr/bin:/bin", "GH_PROMPT_DISABLED=1"])
+        let trunc = gh_run_bounded(trunc_cmd, 24)
+        assert trunc is .Some
+        if trunc is .Some(out) {
+            assert out.truncated && !out.timed_out
+            assert out.stdout.len() == 24
+            assert gh_parse_output(out) == .Some(GithubRepoFetch { names: ["anomalyco/blood"], partial: true })
+        }
+        let cpid = gh_test_wait_pid_file(child_pid_file) ?? 0
+        let gpid = gh_test_wait_pid_file(grand_pid_file) ?? 0
+        assert cpid > 0 && gpid > 0
+        assert gh_test_pid_gone(cpid) && gh_test_pid_gone(gpid)
+
+        // End-to-end 2 MiB cap stops an unbounded `yes` stream and returns partial results.
+        let _ = gh_test_write_fake_gh(dir, ["exec yes anomalyco/blood"])?
+        let yes_cmd = gh_build_command(prog, ["PATH=/usr/bin:/bin", "GH_PROMPT_DISABLED=1"])
+        assert gh_fetch_repos(yes_cmd) == .Some(GithubRepoFetch { names: ["anomalyco/blood"], partial: true })
+    }
+}
+
+test "gh_fetch_repos times out, kills process tree, and preserves complete lines only" {
+    if std.os.target() is .Windows | .Wasm || std.perf.steps() != 0 { return }
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "sb_gh_timeout")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let child_pid_file = "$dir/child.pid"
+        let grand_pid_file = "$dir/grand.pid"
+        let prog = gh_test_write_fake_gh(dir, [
+            "sleep 60 &",
+            "printf '%s\\n' \"$$!\" > '$grand_pid_file'",
+            "printf '%s\\n' \"$$$$\" > '$child_pid_file'",
+            "printf 'anomalyco/blood\\nanomalyco/partial'",
+            "wait",
+        ])?
+        let cmd = gh_build_command(prog, ["PATH=/usr/bin:/bin", "GH_PROMPT_DISABLED=1"])
+        std.sys.timeout(mut cmd, 300_000_000)
+        assert gh_fetch_repos(cmd) == .Some(GithubRepoFetch { names: ["anomalyco/blood"], partial: true })
+        let cpid = gh_test_wait_pid_file(child_pid_file) ?? 0
+        let gpid = gh_test_wait_pid_file(grand_pid_file) ?? 0
+        assert cpid > 0 && gpid > 0
+        assert gh_test_pid_gone(cpid) && gh_test_pid_gone(gpid)
+
+        // No completed newline before timeout fails closed.
+        let _ = gh_test_write_fake_gh(dir, ["printf 'anomalyco/partial'", "sleep 60"])?
+        std.sys.timeout(mut cmd, 150_000_000)
+        assert gh_fetch_repos(cmd) is .None
+
+        // Closing stdout before hanging still times out in IoChild.wait and keeps complete lines.
+        let _ = gh_test_write_fake_gh(dir, ["printf 'anomalyco/blood\\n'", "exec >&-", "sleep 60"])?
+        std.sys.timeout(mut cmd, 200_000_000)
+        assert gh_fetch_repos(cmd) == .Some(GithubRepoFetch { names: ["anomalyco/blood"], partial: true })
+    }
+}
+
+test "gh_fetch_repos observes Task.cancel promptly, kills process tree, and skips pre-cancelled spawn" {
+    if std.os.target() is .Windows | .Wasm || std.perf.steps() != 0 { return }
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "sb_gh_cancel")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+
+        // 1. Cancel while blocked reading stdout (full 45 s command timeout).
+        let c1 = "$dir/c1.pid"
+        let g1 = "$dir/g1.pid"
+        let prog = gh_test_write_fake_gh(dir, [
+            "sleep 60 &",
+            "printf '%s\\n' \"$$!\" > '$g1'",
+            "printf 'anomalyco/blood\\n'",
+            "printf '%s\\n' \"$$$$\" > '$c1'",
+            "wait",
+        ])?
+        let cmd1 = gh_build_command(prog, ["PATH=/usr/bin:/bin", "GH_PROMPT_DISABLED=1"])
+        let got_none1 = std.sync.WaitFlag.new()
+        let t0 = std.sys.Clock.now()
+        let pids1 = scope {
+            let job = fork {
+                let res = gh_fetch_repos(cmd1)
+                if res is .None { got_none1.notify_all() }
+                res
+            }
+            let cp = gh_test_wait_pid_file(c1) ?? 0
+            let gp = gh_test_wait_pid_file(g1) ?? 0
+            std.tasks.Task.cancel(move job)
+            (cp, gp)
+        }
+        let elapsed1 = std.sys.Clock.now() - t0
+        let was_none1 = got_none1.is_set()
+        std.sync.WaitFlag.close(move got_none1)
+        assert was_none1 && pids1.0 > 0 && pids1.1 > 0
+        assert elapsed1 < 5_000_000_000
+        assert gh_test_pid_gone(pids1.0) && gh_test_pid_gone(pids1.1)
+
+        // 2. Cancel while blocked in IoChild.wait after stdout EOF.
+        let c2 = "$dir/c2.pid"
+        let _ = gh_test_write_fake_gh(dir, [
+            "printf 'anomalyco/blood\\n'",
+            "exec >&-",
+            "printf '%s\\n' \"$$$$\" > '$c2'",
+            "sleep 60",
+        ])?
+        let cmd2 = gh_build_command(prog, ["PATH=/usr/bin:/bin", "GH_PROMPT_DISABLED=1"])
+        let got_none2 = std.sync.WaitFlag.new()
+        let t1 = std.sys.Clock.now()
+        let cp2 = scope {
+            let job = fork {
+                let res = gh_fetch_repos(cmd2)
+                if res is .None { got_none2.notify_all() }
+                res
+            }
+            let cp = gh_test_wait_pid_file(c2) ?? 0
+            std.tasks.Task.cancel(move job)
+            cp
+        }
+        let elapsed2 = std.sys.Clock.now() - t1
+        let was_none2 = got_none2.is_set()
+        std.sync.WaitFlag.close(move got_none2)
+        assert was_none2 && cp2 > 0 && elapsed2 < 5_000_000_000
+        assert gh_test_pid_gone(cp2)
+
+        // 3. Already-cancelled scope returns None without spawning.
+        let marker = "$dir/should_not_run"
+        let _ = gh_test_write_fake_gh(dir, ["printf x > '$marker'"])?
+        let cmd3 = gh_build_command(prog, ["PATH=/usr/bin:/bin", "GH_PROMPT_DISABLED=1"])
+        let pre = scope {
+            std.tasks.scope_token().cancel()
+            gh_fetch_repos(cmd3)
+        }
+        assert pre is .None
+        assert !std.sys.Fs.exists(marker)?
+    }
+}
