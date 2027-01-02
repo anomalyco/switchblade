@@ -30,7 +30,11 @@ priv fn app_template_still_current(st: LauncherState) -> bool {
             } else { false }
         }
         TemplateTarget.Quicklink { ql, .. } => {
-            for link in st.catalog.quicklinks { if same_quicklink(link, ql) { break true } } else { false }
+            if root_has_staged_bang(st) {
+                bang_staged_still_valid(st.catalog.quicklinks, st.overrides, ql)
+            } else {
+                for link in st.catalog.quicklinks { if same_quicklink(link, ql) { break true } } else { false }
+            }
         }
         TemplateTarget.Script { sc, .. } => {
             match ScriptCatalog.find_path(st.catalog.scripts, sc.path) {
@@ -51,6 +55,8 @@ priv fn app_refresh_catalog_targets(mut st: LauncherState, host: HostHandle, now
         if i >= st.catalog.quicklinks.len() || !same_quicklink(st.catalog.quicklinks[i], ql) {
             app_clear_staged_root_args(mut st)
         }
+    } else {
+        let _ = app_prune_stale_staged_bang(mut st)
     }
     if st.mode is ViewMode.Root {
         ActionsMenuState.close(mut st.overlay.actions)
@@ -126,6 +132,16 @@ priv fn app_try_open_root_quicklink_template(mut st: LauncherState, row_idx: u64
     let qid = st.rows[row_idx].quicklink_id
     if qid.raw.to_u64() >= st.catalog.quicklinks.len() { return false }
     let ql = quicklink_at(st.catalog.quicklinks, qid)
+    if root_has_staged_bang(st) {
+        let .Some(arg) = bang_staged_arg(st.query) else { return true }
+        if arg.len() == 0 {
+            app_set_toast(mut st, "Type a search query first", now_ns)
+            return true
+        }
+        if !quicklink_has_args(ql) { return false }
+        app_open_quicklink_template(mut st, ql, arg, copy_only)
+        return true
+    }
     if !quicklink_has_args(ql) && !(copy_only && st.rows[row_idx].quicklink_takes_arg) { return false }
     if root_has_staged_ql(st) {
         if std.text.trim(st.query).len() == 0 {
@@ -156,6 +172,9 @@ priv fn app_try_open_root_quicklink_template(mut st: LauncherState, row_idx: u64
 priv fn app_template_form_submit(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !app_template_still_current(st) {
         app_template_form_close(mut st)
+        if app_prune_stale_staged_bang(mut st) && st.mode is ViewMode.Root {
+            app_refresh_results(mut st, mut vs, host)
+        }
         return app_set_toast(mut st, "Template changed. Open it again.", now_ns)
     }
     if TemplateFormState.first_missing(st.overlay.tpl_form) is .Some(idx) {
@@ -198,11 +217,13 @@ priv fn app_template_form_submit(mut st: LauncherState, mut vs: LauncherViewStat
                 app_copy_to_clipboard(mut st, host, url, "Copied URL", now_ns)
                 host_haptic(host, HapticKind.Alignment)
             } else {
-                let was_staged = root_has_staged_ql(st)
+                let was_bang = root_has_staged_bang(st)
+                let was_staged = root_has_staged_ql(st) || was_bang
                 let learn_q = if was_staged || std.text.trim(st.query).starts_with("!") { "" } else { st.query.clone() }
                 UsageStore.record_launch(mut st.catalog.usage, quicklink_key(ql), learn_q, now_epoch_s())
                 app_clear_staged_root_args(mut st)
                 if st.is_live() {
+                    if was_bang { app_set_query_plain(mut st, "") }
                     save_usage_store(st.home, st.catalog.usage)
                     app_hide(mut st, host)
                     app_open_quicklink_url(mut st, mut vs, host, url, ql, now_ns)
