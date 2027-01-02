@@ -448,6 +448,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     app_whats_new_reset(mut st)
     app_win_layout_editor_reset(mut st)
     app_clear_query_preedit(mut st)
+    QueryUndo.clear(mut st.input.query_undo)
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
     else if st.mode is ViewMode.Scratchpad { app_scratchpad_leave(mut st, host) }
     else if st.visible && !st.headless { host_tr_ime_cursor(host, ui.ImeCursor.inactive()) }

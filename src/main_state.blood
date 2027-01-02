@@ -175,6 +175,7 @@ pub struct SearchInputState {
     pub query_sel_x0: f32 = 0.0
     pub query_sel_x1: f32 = 0.0
     pub preedit: QueryPreedit = QueryPreedit {}
+    pub query_undo: QueryUndo = QueryUndo {}
     /// When the last scroll event arrived, 0 before any; drives the auto-hide scrollbar.
     pub scroll_last_ns: u64 = 0
     pub active_arg: Option<StagedRootArg> = Option<StagedRootArg>.None

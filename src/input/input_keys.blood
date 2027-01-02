@@ -239,12 +239,14 @@ priv fn app_pop_root_pill(mut st: LauncherState, mut vs: LauncherViewState, host
     if app_return_to_schedule(mut st, mut vs, host) { return true }
     if st.input.active_arg is .Some {
         app_clear_staged_root_args(mut st)
+        QueryUndo.clear(mut st.input.query_undo)
         app_refresh_results(mut st, mut vs, host)
         true
     } else if st.mode is ViewMode.Root && st.scope is SearchScope.Files {
         if st.screenshots.active { app_leave_screenshots(mut st, host) }
         st.scope = SearchScope.Root
         st.panel.opened_via_hotkey = false
+        QueryUndo.clear(mut st.input.query_undo)
         app_refresh_results(mut st, mut vs, host)
         true
     } else {
@@ -374,6 +376,7 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         }
     } else if m.only_cmd() && key == 'a' && st.query.len() > 0 {
         st.input.query_sel_all = true
+        QueryUndo.break_group(mut st.input.query_undo)
         app_sync_query_metrics(mut st, host)
         st.dirty = true
     } else if m.only_cmd() && key == 'v' && !st.demo && !(st.mode is ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall) {
@@ -454,6 +457,7 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
     } else if st.query.len() > 0 && (!(st.mode is ViewMode.Plugin) || plugin_has_search(st.live.plugin)) {
         if st.mode is ViewMode.Weather { weather_suggest_reset(mut st, host) }
         app_commit_query_edit(mut st, mut vs, host, ("", 0, 0))
+        QueryUndo.clear(mut st.input.query_undo)
     } else if st.panel.opened_via_hotkey && st.mode is ViewMode.Root && st.scope is SearchScope.Files && (st.input.active_arg is .None) {
         app_dismiss_hotkey_view(mut st, mut vs, host)
     } else if app_pop_root_pill(mut st, mut vs, host) {
@@ -507,16 +511,16 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
     } else if st.query.len() == 0 && app_try_empty_backspace_back(mut st, mut vs, host, m) {
         ()
     } else if st.query.len() > 0 && (!(st.mode is ViewMode.Plugin) || plugin_has_search(st.live.plugin)) {
-        let edit = if ti_has_sel(st.query, st.input.query_cursor, st.input.query_anchor) {
-            ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, "")
+        let (edit, kind) = if ti_has_sel(st.query, st.input.query_cursor, st.input.query_anchor) {
+            (ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, ""), QueryEditKind.Atomic)
         } else if m.cmd && !win {
-            ti_delete_range(st.query, 0, st.input.query_cursor)
+            (ti_delete_range(st.query, 0, st.input.query_cursor), QueryEditKind.Atomic)
         } else if (m.cmd && win) || m.alt || (m.ctrl && !win) {
-            ti_delete_range(st.query, ti_prev_word(st.query, st.input.query_cursor), st.input.query_cursor)
+            (ti_delete_range(st.query, ti_prev_word(st.query, st.input.query_cursor), st.input.query_cursor), QueryEditKind.Atomic)
         } else {
-            ti_delete_range(st.query, ti_prev_char(st.query, st.input.query_cursor), st.input.query_cursor)
+            (ti_delete_range(st.query, ti_prev_char(st.query, st.input.query_cursor), st.input.query_cursor), QueryEditKind.DeleteBack)
         }
-        app_commit_query_edit(mut st, mut vs, host, edit)
+        app_commit_query_edit_kind(mut st, mut vs, host, edit, kind, now_ns)
     }
 }
 
@@ -690,6 +694,7 @@ priv fn app_handle_text_input(mut st: LauncherState, mut vs: LauncherViewState, 
         } else if ch == ' ' && st.mode is ViewMode.Root && st.scope is SearchScope.Root && (st.input.active_arg is .None) && st.query.len() == 0 {
             st.live.strip_sel = .None
             st.scope = SearchScope.Files
+            QueryUndo.clear(mut st.input.query_undo)
             app_refresh_results(mut st, mut vs, host)
         } else if allow_alias_space && ch == ' ' && app_try_alias_space(mut st, mut vs, host, now_ns) {
             ()
@@ -720,7 +725,8 @@ priv fn app_handle_text_input(mut st: LauncherState, mut vs: LauncherViewState, 
             app_exec_clip_action(mut st, host, RowActionKind.QuickLook, now_ns)
         } else {
             st.live.strip_sel = .None
-            app_commit_query_edit(mut st, mut vs, host, ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, std.text.from_scalar(ch.to_u32())))
+            let kind = if std.text.is_whitespace(std.text.Char(ch.to_u32())) { QueryEditKind.InsertSpace } else { QueryEditKind.InsertWord }
+            app_commit_query_edit_kind(mut st, mut vs, host, ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, std.text.from_scalar(ch.to_u32())), kind, now_ns)
         }
     }
 }

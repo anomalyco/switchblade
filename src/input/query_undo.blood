@@ -1,0 +1,221 @@
+/// Bounded, coalesced undo and redo history for the shared `st.query` search textbox.
+/// Translate and Scratchpad keep their own multiline stacks in `st.live`.
+namespace switchblade
+
+priv const QUERY_UNDO_MAX: u64 = 64
+/// Break a typing or single-character deletion burst after 1 second of idle time.
+priv const QUERY_UNDO_GAP_NS: u64 = 1_000_000_000
+
+/// Grouping class for a single `st.query` mutation.
+@derive(Eq, Copy)
+pub enum QueryEditKind {
+    /// Standalone edit: paste, cut, selection replace, word/line delete, or completion.
+    Atomic,
+    /// Single non-whitespace scalar typed at the caret.
+    InsertWord,
+    /// Single whitespace scalar typed at the caret.
+    InsertSpace,
+    /// Single-character backward delete (Backspace or Ctrl+H) with no selection.
+    DeleteBack,
+    /// Single-character forward delete (Delete or Ctrl+D) with no selection.
+    DeleteForward,
+}
+
+/// Per-session, per-mode undo/redo stacks for the shared search textbox.
+pub struct QueryUndo {
+    pub undo: Vec<TrEdit> = []
+    pub redo: Vec<TrEdit> = []
+    pub mode: ViewMode = ViewMode.Root
+    pub last_kind: QueryEditKind = QueryEditKind.Atomic
+    pub last_cursor: u64 = 0
+    pub last_ns: u64 = 0
+}
+
+/// Drop all recorded undo/redo snapshots and end any active coalescing group.
+pub fn QueryUndo.clear(mut h: QueryUndo) {
+    h.undo.clear()
+    h.redo.clear()
+    h.last_kind = QueryEditKind.Atomic
+    h.last_cursor = 0
+    h.last_ns = 0
+}
+
+/// End the active coalescing group so the next edit pushes a fresh snapshot.
+pub fn QueryUndo.break_group(mut h: QueryUndo) {
+    h.last_kind = QueryEditKind.Atomic
+    h.last_ns = 0
+}
+
+/// True when `st.mode` edits the shared `st.query` search textbox rather than a dedicated
+/// editor (Translate, Scratchpad), a plugin form, or a non-search view.
+priv fn app_query_uses_shared_undo(st: LauncherState) -> bool {
+    if st.mode is ViewMode.Translate | ViewMode.Scratchpad | ViewMode.Onboarding | ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall {
+        return false
+    }
+    if st.mode is ViewMode.Plugin && (plugin_is_form(st.live.plugin) || !plugin_has_search(st.live.plugin)) {
+        return false
+    }
+    true
+}
+
+priv fn query_undo_snapshot(st: LauncherState) -> TrEdit {
+    let n = st.query.len()
+    if st.input.query_sel_all && n > 0 && !ti_has_sel(st.query, st.input.query_cursor, st.input.query_anchor) {
+        return TrEdit { text: st.query.clone(), cursor: n, anchor: 0 }
+    }
+    TrEdit {
+        text: st.query.clone(),
+        cursor: ti_clamp(st.query, st.input.query_cursor),
+        anchor: ti_clamp(st.query, st.input.query_anchor),
+    }
+}
+
+priv fn query_undo_push(mut stack: Vec<TrEdit>, move entry: TrEdit) {
+    if stack.len() >= QUERY_UNDO_MAX {
+        let _ = (try stack.remove(0)).ok()
+    }
+    stack.push(entry)
+}
+
+/// Trailing whitespace joins the preceding word, so typing `hello world` breaks before `world`
+/// and undoes in two steps (`hello `, then empty).
+priv fn query_undo_can_coalesce(h: QueryUndo, kind: QueryEditKind, had_sel: bool, prev_cursor: u64, now_ns: u64) -> bool {
+    if h.undo.len() == 0 || had_sel || prev_cursor != h.last_cursor { return false }
+    if now_ns > 0 && h.last_ns > 0 && now_ns > h.last_ns && now_ns - h.last_ns > QUERY_UNDO_GAP_NS {
+        return false
+    }
+    match (h.last_kind, kind) {
+        (QueryEditKind.InsertWord, QueryEditKind.InsertWord) => true
+        (QueryEditKind.InsertWord, QueryEditKind.InsertSpace) => true
+        (QueryEditKind.InsertSpace, QueryEditKind.InsertSpace) => true
+        (QueryEditKind.DeleteBack, QueryEditKind.DeleteBack) => true
+        (QueryEditKind.DeleteForward, QueryEditKind.DeleteForward) => true
+        _ => false
+    }
+}
+
+priv fn app_record_query_undo(mut st: LauncherState, kind: QueryEditKind, next_cursor: u64, now_ns: u64) {
+    if !app_query_uses_shared_undo(st) { return () }
+    if st.input.query_undo.mode != st.mode {
+        QueryUndo.clear(mut st.input.query_undo)
+        st.input.query_undo.mode = st.mode
+    }
+    let had_sel = st.input.query_sel_all || ti_has_sel(st.query, st.input.query_cursor, st.input.query_anchor)
+    let prev_cursor = ti_clamp(st.query, st.input.query_cursor)
+    if !query_undo_can_coalesce(st.input.query_undo, kind, had_sel, prev_cursor, now_ns) {
+        let snap = query_undo_snapshot(st)
+        query_undo_push(mut st.input.query_undo.undo, snap)
+    }
+    st.input.query_undo.redo.clear()
+    st.input.query_undo.last_kind = kind
+    st.input.query_undo.last_cursor = next_cursor
+    st.input.query_undo.last_ns = now_ns
+}
+
+/// Write a `(query, cursor, anchor)` state into `st` without recording history, clearing
+/// preedit and transient feedback, syncing Root's memo, and refreshing results.
+priv fn app_apply_query_edit(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    move edit: (str, u64, u64),
+) needs { AppServices, std.sys.Clock, std.sys.Random } {
+    let (ns, nc, na) = edit
+    let cur = ti_clamp(ns, nc)
+    let anc = ti_clamp(ns, na)
+    app_clear_query_preedit(mut st)
+    ArgRecallState.reset(mut st.input.arg_recall)
+    st.query = ns
+    st.input.query_cursor = cur
+    st.input.query_anchor = anc
+    st.input.query_sel_all = false
+    if st.mode is ViewMode.Root { dt_sync_memo(mut st.input.dt_memo, st.query) }
+    if st.query.len() == 0 { st.panel.labs_root_expanded = false }
+    let _ = app_clear_system_confirm(mut st)
+    app_clear_toast(mut st)
+    app_refresh_results(mut st, mut vs, host)
+}
+
+/// Apply a `(query, cursor, anchor)` edit to `st`, recording it as an atomic undo step.
+priv fn app_commit_query_edit(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    move edit: (str, u64, u64),
+) needs { AppServices, std.sys.Clock, std.sys.Random } {
+    app_commit_query_edit_kind(mut st, mut vs, host, edit, QueryEditKind.Atomic, 0)
+}
+
+/// Apply a `(query, cursor, anchor)` edit to `st` with explicit undo grouping and timestamp.
+priv fn app_commit_query_edit_kind(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    move edit: (str, u64, u64),
+    kind: QueryEditKind,
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock, std.sys.Random } {
+    if st.mode is ViewMode.Scratchpad && st.live.scratchpad.read_failed { return () }
+    let (ns, nc, na) = edit
+    let cur = ti_clamp(ns, nc)
+    if ns != st.query {
+        if st.mode is ViewMode.Translate {
+            if st.live.translator.undo.len() >= 64 { let _ = (try st.live.translator.undo.remove(0)).ok() }
+            st.live.translator.undo.push(tr_snapshot(st))
+            st.live.translator.redo.clear()
+        } else if st.mode is ViewMode.Scratchpad {
+            sp_push_undo(mut st)
+        } else {
+            app_record_query_undo(mut st, kind, cur, now_ns)
+        }
+    }
+    app_apply_query_edit(mut st, mut vs, host, (ns, cur, na))
+}
+
+/// Pop one undo or redo snapshot for the shared search textbox. Returns false without
+/// mutating state when the target stack is empty or belongs to a different mode.
+priv fn app_query_history(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    redo: bool,
+) -> bool needs { AppServices, std.sys.Clock, std.sys.Random } {
+    if !app_query_uses_shared_undo(st) { return false }
+    if st.input.query_undo.mode != st.mode {
+        QueryUndo.clear(mut st.input.query_undo)
+        return false
+    }
+    let current = query_undo_snapshot(st)
+    let edit = if redo {
+        let next = st.input.query_undo.redo.pop() ?? return false
+        query_undo_push(mut st.input.query_undo.undo, current)
+        next
+    } else {
+        let previous = st.input.query_undo.undo.pop() ?? return false
+        query_undo_push(mut st.input.query_undo.redo, current)
+        previous
+    }
+    QueryUndo.break_group(mut st.input.query_undo)
+    app_apply_query_edit(mut st, mut vs, host, (edit.text, edit.cursor, edit.anchor))
+    true
+}
+
+/// Handle `Cmd+Z` / `Cmd+Shift+Z` (mapped from `Ctrl+Z` / `Ctrl+Shift+Z` on Linux and Windows)
+/// for the shared search textbox. Leaves `Cmd+Y` / `Ctrl+Y` alone because QuickLook binds it.
+priv fn app_try_query_undo_key(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    key: u32,
+    mods: KeyMods,
+) -> bool needs { AppServices, std.sys.Clock, std.sys.Random } {
+    if !mods.cmd || mods.alt || mods.ctrl || key != 'z' { return false }
+    if !app_query_uses_shared_undo(st) { return false }
+    if st.overlay.actions.open || st.overlay.actions.recording() || !(st.overlay.card is PanelCard.None) {
+        return false
+    }
+    // Keep committed text intact while an IME composition is active, matching Translate/Scratchpad.
+    if st.input.preedit.marked.len() > 0 { return true }
+    let applied = app_query_history(mut st, mut vs, host, mods.shift)
+    applied || !(st.mode is ViewMode.Plugin)
+}

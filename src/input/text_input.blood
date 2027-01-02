@@ -448,6 +448,7 @@ priv fn app_sync_query_metrics(mut st: LauncherState, host: HostHandle) needs { 
 
 priv fn app_set_query_plain(mut st: LauncherState, text: str) {
     app_clear_query_preedit(mut st)
+    QueryUndo.clear(mut st.input.query_undo)
     ArgRecallState.reset(mut st.input.arg_recall)
     st.query = text.clone()
     st.input.query_cursor = st.query.len()
@@ -474,40 +475,11 @@ priv fn app_commit_query_move(mut st: LauncherState, host: HostHandle, target: u
     st.input.query_cursor = nc
     st.input.query_anchor = na
     st.input.query_sel_all = ti_spans_all(st.query.len(), nc, na)
+    QueryUndo.break_group(mut st.input.query_undo)
     app_sync_query_metrics(mut st, host)
     if st.mode is ViewMode.Chat { app_chat_file_picker_sync(mut st) }
     st.dirty = true
     true
-}
-
-/// Apply a `(query, cursor, anchor)` edit to `st`, clearing `query_sel_all`, collapsing Root's
-/// expanded focused list when emptied, clearing any transient toast, and refreshing results.
-priv fn app_commit_query_edit(
-    mut st: LauncherState,
-    mut vs: LauncherViewState,
-    host: HostHandle,
-    move edit: (str, u64, u64),
-) needs { AppServices, std.sys.Clock, std.sys.Random } {
-    if st.mode is ViewMode.Scratchpad && st.live.scratchpad.read_failed { return () }
-    let (ns, nc, na) = edit
-    if st.mode is ViewMode.Translate && ns != st.query {
-        if st.live.translator.undo.len() >= 64 { let _ = (try st.live.translator.undo.remove(0)).ok() }
-        st.live.translator.undo.push(tr_snapshot(st))
-        st.live.translator.redo.clear()
-    } else if st.mode is ViewMode.Scratchpad && ns != st.query {
-        sp_push_undo(mut st)
-    }
-    app_clear_query_preedit(mut st)
-    ArgRecallState.reset(mut st.input.arg_recall)
-    st.query = ns
-    st.input.query_cursor = nc
-    st.input.query_anchor = na
-    st.input.query_sel_all = false
-    if st.mode is ViewMode.Root { dt_sync_memo(mut st.input.dt_memo, st.query) }
-    if st.query.len() == 0 { st.panel.labs_root_expanded = false }
-    let _ = app_clear_system_confirm(mut st)
-    app_clear_toast(mut st)
-    app_refresh_results(mut st, mut vs, host)
 }
 
 priv fn app_try_query_edit_key(
@@ -520,6 +492,7 @@ priv fn app_try_query_edit_key(
 ) -> bool needs { AppServices, std.sys.Clock, std.sys.Random } {
     if st.mode is ViewMode.AppIcon || st.mode is ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall { return false }
     if st.mode is ViewMode.Plugin && !plugin_has_search(st.live.plugin) { return false }
+    if app_try_query_undo_key(mut st, mut vs, host, key, mods) { return true }
     let n = st.query.len()
     let win = st.platform.is_windows()
     let has_sel = ti_has_sel(st.query, st.input.query_cursor, st.input.query_anchor)
@@ -583,7 +556,8 @@ priv fn app_try_query_edit_key(
         } else {
             ti_delete_range(st.query, ti_prev_char(st.query, st.input.query_cursor), st.input.query_cursor)
         }
-        app_commit_query_edit(mut st, mut vs, host, edit)
+        let kind = if !has_sel && key == 'h' { QueryEditKind.DeleteBack } else { QueryEditKind.Atomic }
+        app_commit_query_edit_kind(mut st, mut vs, host, edit, kind, now_ns)
         return true
     }
 
@@ -596,7 +570,8 @@ priv fn app_try_query_edit_key(
         } else {
             ti_delete_range(st.query, st.input.query_cursor, ti_next_char(st.query, st.input.query_cursor))
         }
-        app_commit_query_edit(mut st, mut vs, host, edit)
+        let kind = if !has_sel && !del_word { QueryEditKind.DeleteForward } else { QueryEditKind.Atomic }
+        app_commit_query_edit_kind(mut st, mut vs, host, edit, kind, now_ns)
         return true
     }
 

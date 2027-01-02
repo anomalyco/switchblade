@@ -94,10 +94,12 @@ priv fn app_handle_ime_event(
             if st.overlay.card is PanelCard.OpenWith { .. } {
                 app_open_with_append(mut st, text)
             } else if st.overlay.card is PanelCard.None {
+                if had_preedit && app_query_ime_target(st) { QueryUndo.break_group(mut st.input.query_undo) }
                 let allow_alias_space = !had_preedit && text == " "
                 for ch: u32 in text.chars() {
                     app_handle_text_input(mut st, mut vs, host, ch.to_i32(), allow_alias_space, latest_t)
                 }
+                if had_preedit && app_query_ime_target(st) { QueryUndo.break_group(mut st.input.query_undo) }
             }
         }
         return ()
