@@ -1,8 +1,7 @@
 /// Root row action execution extracted from app_actions.blood.
 namespace switchblade
 
-/// Whether copying a root row's result should dismiss the panel afterward.
-/// Calculator answers copy and dismiss immediately so math flows straight back to the caller.
+/// Calculator answers copy and dismiss immediately.
 priv fn root_copy_result_dismisses(kind: DisplayRowKind) -> bool {
     kind is DisplayRowKind.Calc
 }
@@ -714,8 +713,7 @@ priv fn app_build_root_query_ctx(
     }
 }
 
-/// Execute `row` through canonical `app_exec_root_action` for `ctl run`, preserving frecency, hide,
-/// and mode-transition semantics without polluting the active search field when staying in place.
+/// Execute `ctl run` without replacing the active search when staying in place.
 priv fn app_exec_ctl_root_row(
     mut st: LauncherState,
     mut vs: LauncherViewState,
@@ -751,11 +749,11 @@ priv fn app_exec_ctl_root_row(
             return ()
         }
     }
-    // `ctl run` resolves `row` from an unstaged Root search, so hide any previously staged
-    // argument chip while running it (otherwise a staged quicklink swallows the new keyword).
+    // `ctl run` resolves its row independently of the current search.
+    let was_bang = root_has_staged_bang(st)
+    if was_bang { app_discard_query_preedit(mut st, host) }
     let prev_active_arg = std.mem.replace(mut st.input.active_arg, Option<StagedRootArg>.None)
-    // Flush and detach Scratchpad before borrowing `st.query`, so leaving, hiding, or rebuilding
-    // inside `app_exec_root_action` never overwrites the note with `exec_q`.
+    // Detach Scratchpad so a rebuild never overwrites the note with `exec_q`.
     if prev_mode is ViewMode.Scratchpad {
         app_scratchpad_leave(mut st, host)
         st.live.scratchpad.query_detached = true
@@ -773,11 +771,15 @@ priv fn app_exec_ctl_root_row(
     if st.input.active_arg is .Some {
         st.mode = ViewMode.Root
     } else if st.mode == prev_mode && st.scope == prev_scope && (st.query == exec_q || sp_detached) {
-        if !template_form_open(st) { st.input.active_arg = prev_active_arg }
-        st.query = prev_query
-        st.input.query_cursor = prev_cursor
-        st.input.query_anchor = prev_anchor
-        st.input.query_sel_all = prev_sel_all
+        if was_bang && (!st.visible || template_form_open(st)) {
+            app_set_query_plain(mut st, "")
+        } else {
+            if !template_form_open(st) { st.input.active_arg = prev_active_arg }
+            st.query = prev_query
+            st.input.query_cursor = prev_cursor
+            st.input.query_anchor = prev_anchor
+            st.input.query_sel_all = prev_sel_all
+        }
         st.selected = prev_selected
         st.scroll_y = prev_scroll_y
         if prev_mode is ViewMode.Root {

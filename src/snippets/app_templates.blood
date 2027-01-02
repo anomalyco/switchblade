@@ -30,7 +30,7 @@ priv fn app_template_still_current(st: LauncherState) -> bool {
             } else { false }
         }
         TemplateTarget.Quicklink { ql, .. } => {
-            if root_has_staged_bang(st) {
+            if st.overlay.tpl_form.from_bang {
                 bang_staged_still_valid(st.catalog.quicklinks, st.overrides, ql)
             } else {
                 for link in st.catalog.quicklinks { if same_quicklink(link, ql) { break true } } else { false }
@@ -140,6 +140,7 @@ priv fn app_try_open_root_quicklink_template(mut st: LauncherState, row_idx: u64
         }
         if !quicklink_has_args(ql) { return false }
         app_open_quicklink_template(mut st, ql, arg, copy_only)
+        st.overlay.tpl_form.from_bang = true
         return true
     }
     if !quicklink_has_args(ql) && !(copy_only && st.rows[row_idx].quicklink_takes_arg) { return false }
@@ -166,6 +167,7 @@ priv fn app_try_open_root_quicklink_template(mut st: LauncherState, row_idx: u64
         ""
     }
     app_open_quicklink_template(mut st, ql, prefill, copy_only)
+    st.overlay.tpl_form.from_bang = st.rows[row_idx].bang_host.len() > 0
     true
 }
 
@@ -191,6 +193,7 @@ priv fn app_template_form_submit(mut st: LauncherState, mut vs: LauncherViewStat
     }
     let fields = st.overlay.tpl_form.fields.clone()
     let values = TemplateFormState.values(st.overlay.tpl_form)
+    let from_bang = st.overlay.tpl_form.from_bang
     app_template_form_close(mut st)
     match target {
         TemplateTarget.Snippet { usage_key, name, content, copy_only, learn_query, .. } => {
@@ -217,7 +220,7 @@ priv fn app_template_form_submit(mut st: LauncherState, mut vs: LauncherViewStat
                 app_copy_to_clipboard(mut st, host, url, "Copied URL", now_ns)
                 host_haptic(host, HapticKind.Alignment)
             } else {
-                let was_bang = root_has_staged_bang(st)
+                let was_bang = from_bang || root_has_staged_bang(st)
                 let was_staged = root_has_staged_ql(st) || was_bang
                 let learn_q = if was_staged || std.text.trim(st.query).starts_with("!") { "" } else { st.query.clone() }
                 UsageStore.record_launch(mut st.catalog.usage, quicklink_key(ql), learn_q, now_epoch_s())
