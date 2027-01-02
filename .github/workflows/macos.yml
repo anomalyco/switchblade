@@ -120,6 +120,11 @@ jobs:
           "$bin" --demo --headless-query '!gh ' --headless-render "$out/github-empty.png"
           "$bin" --demo --headless-query '!wiki Kyoto' --headless-render "$out/wiki.png"
           "$bin" --demo --headless-query 'gh blood' --headless-render "$out/ordinary-gh.png"
+          for site in gh g wiki npm rs x yt mdn so map; do
+            for theme in light dark; do
+              "$bin" --demo "--$theme" --headless-query "!$site example" --headless-render "$out/$theme-$site.png"
+            done
+          done
           for name in github coffee; do
             for variant in "$name" "$name-cold"; do
               sips -c 80 96 --cropOffset 16 16 -s format bmp "$out/$variant.png" --out "$RUNNER_TEMP/$variant.bmp"
