@@ -13,12 +13,12 @@ priv const SP_FLOAT_MAX_H: u32 = 4096
 priv const SP_FLOAT_COORD_LIMIT: i64 = 100_000
 /// Windows places minimized HWNDs at (-32000, -32000); reject anything near that sentinel.
 priv const SP_FLOAT_WIN_ICONIC_COORD: i64 = -30_000
-/// Top chrome band height for the floating window (leaves room for macOS traffic lights / drag bar).
+/// Top in-client band above the editor (below the native titlebar); also clamps saved origins.
 priv const SP_FLOAT_HEADER_H: f32 = 44.0
 /// Bottom status band height for the floating window.
 priv const SP_FLOAT_FOOTER_H: f32 = 32.0
-/// Leading offset clearing macOS native traffic-light buttons on a `fullSizeContentView` window.
-priv const SP_FLOAT_MAC_TITLE_X: f32 = 78.0
+/// Drawn Pin/Dock action-strip height inside `SP_FLOAT_HEADER_H`, below the native OS titlebar.
+priv const SP_FLOAT_TOOLBAR_H: f32 = 38.0
 /// Matches `UI_QUIT_APP` in `libs/ui/win/compat/ui_host_abi.h` (tray quit, `WM_ENDSESSION`, `WM_QUIT`).
 priv const SP_FLOAT_QUIT_APP: u32 = 1
 /// Minimum visible horizontal overlap (pt) required when clamping a saved origin to a work area.

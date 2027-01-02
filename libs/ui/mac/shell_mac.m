@@ -71,6 +71,9 @@ typedef struct MacShell {
     bool               no_key;
     bool               ignores_mouse;
     bool               activating;
+    // Opt-in UI_WINDOW_STANDARD extensions (UI_MAC_WINDOW_* in ui_abi.h); always false on panels/HUDs.
+    bool               native_titlebar;
+    bool               pin_all_spaces;
     uint32_t           window_level;
     bool               has_saved_panel_behavior;
     NSWindowCollectionBehavior saved_panel_behavior;
@@ -92,7 +95,8 @@ typedef struct MacShell {
     NSView            *metal_view;
     // Lazily created transparent CAMetalLayer above hosted sibling NSViews (captures hits while visible).
     NSView            *overlay_metal_view;
-    // Left-button drag owner latched at LeftMouseDown (main thread only): 0 none, 1 Blood, 2 hosted sibling, 3 panel resize.
+    // Left-button drag owner latched at LeftMouseDown (main thread only):
+    // 0 none, 1 Blood, 2 hosted sibling, 3 panel resize, 4 native titlebar/frame chrome.
     uint8_t            left_drag_owner;
     // Opt-in edge/corner drag resizing for borderless floating panels (main thread only).
     bool               panel_resizable;
@@ -695,19 +699,22 @@ static uint64_t inbox_drain_locked(MacShell *s, HostEvent *ev_buf, uint64_t ev_c
 // Keep any already-queued EV_RESIZE aligned with a subsequent programmatic resize (for example
 // set_ui_scale queueing a zoom-in-place size right before set_logical_size or apply_min_size),
 // while preserving the event itself so callers still repaint after a backing-scale or scale change.
-static void inbox_patch_resize(MacShell *s) {
+static bool inbox_patch_resize(MacShell *s) {
     int32_t a = (int32_t)(s->w_pt * 16u);
     int32_t b = (int32_t)(s->h_pt * 16u);
     uint64_t ts = shell_now_ns(s);
+    bool patched = false;
     pthread_mutex_lock(&s->mu);
     for (uint32_t idx = s->inbox_head; idx != s->inbox_tail; idx = (idx + 1u) % INBOX_CAP) {
         if (s->inbox[idx].kind == 2u && s->inbox[idx].mods == 0u) {
             s->inbox[idx].a = a;
             s->inbox[idx].b = b;
             s->inbox[idx].t_ns = ts;
+            patched = true;
         }
     }
     pthread_mutex_unlock(&s->mu);
+    return patched;
 }
 
 static void inbox_drop_resize_locked(MacShell *s) {
@@ -1082,7 +1089,16 @@ static void apply_glass_to_root(MacShell *s, NSView *root) {
     bool want_frost = fop > 0.002;
     bool want_glass = gop > 0.002;
     bool want = want_glass || want_frost;
-    if (!root || (!want && !s->glass_view && !s->frost_view)) return;
+    bool is_light = k->appearance == GlassAppearance_Light;
+    if (!root) return;
+    if (!want && !s->glass_view && !s->frost_view) {
+        // Keep a visible native titlebar and opaque content backing aligned with Light/Dark even
+        // when a custom preset disables both glass and frost; other windows keep prior appearance.
+        if (s->native_titlebar && apply_appearance(s, is_light)) {
+            [s->window invalidateShadow];
+        }
+        return;
+    }
     NSRect full = root.bounds;
     if (!s->frost_view && want_frost) {
         UiFrostView *fv = [[UiFrostView alloc] initWithFrame:full];
@@ -1109,10 +1125,10 @@ static void apply_glass_to_root(MacShell *s, NSView *root) {
         [root addSubview:tv positioned:NSWindowBelow relativeTo:s->metal_view];
         s->tint_view = tv;
     }
-    bool is_light = k->appearance == GlassAppearance_Light;
     NSAppearanceName prev_frost_ap = s->frost_view.appearance.name;
-    // Only sync appearance while glass/frost is active so GlassKnobs.off() preserves the prior appearance.
-    bool ap_changed = want && apply_appearance(s, is_light);
+    // Only sync appearance while glass/frost is active (or on native-titlebar windows, whose OS
+    // caption must still match opaque Light/Dark themes) so GlassKnobs.off() preserves it elsewhere.
+    bool ap_changed = (want || s->native_titlebar) && apply_appearance(s, is_light);
     if (want && !s->window) {
         NSAppearanceName vib_name = is_light ? NSAppearanceNameVibrantLight : NSAppearanceNameVibrantDark;
         NSAppearance *vib_ap = [NSAppearance appearanceNamed:vib_name];
@@ -1949,6 +1965,13 @@ static void shell_push_pointer_move(MacShell *s, NSPoint win_pt, uint64_t ts) {
 - (BOOL)wantsUpdateLayer { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (BOOL)mouseDownCanMoveWindow {
+    {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s && s->native_titlebar) return NO;
+    }
+    return [super mouseDownCanMoveWindow];
+}
 
 - (void)flagsChanged:(NSEvent *)e {
     if (self.inputContext && [self.inputContext handleEvent:e]) return;
@@ -3141,6 +3164,46 @@ static NSWindowCollectionBehavior panel_collection_behavior(bool is_overlay) {
     return cb;
 }
 
+static NSWindowStyleMask standard_window_style_mask(bool native_titlebar) {
+    NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    if (!native_titlebar) mask |= NSWindowStyleMaskFullSizeContentView;
+    return mask;
+}
+
+// Opt-in collectionBehavior for pinnable standard windows (UI_MAC_WINDOW_PIN_ALL_SPACES).
+// Omits Stationary (see panel_collection_behavior above) and never sets FullScreenPrimary so
+// toggling pin cannot violate AppKit's FullScreenPrimary/FullScreenAuxiliary exclusion or race
+// with a native fullscreen transition; the green button zooms instead.
+static NSWindowCollectionBehavior pinned_standard_collection_behavior(bool pinned) {
+    if (pinned) {
+        return NSWindowCollectionBehaviorCanJoinAllSpaces |
+               NSWindowCollectionBehaviorFullScreenAuxiliary;
+    }
+    return NSWindowCollectionBehaviorManaged |
+           NSWindowCollectionBehaviorParticipatesInCycle |
+           NSWindowCollectionBehaviorFullScreenAuxiliary;
+}
+
+static void configure_standard_window_chrome(NSWindow *win, bool native_titlebar, bool pin_all_spaces) {
+    if (!win) return;
+    if (pin_all_spaces) {
+        win.collectionBehavior = pinned_standard_collection_behavior(false);
+    } else {
+        win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+    }
+    if (native_titlebar) {
+        win.titlebarAppearsTransparent = NO;
+        win.titleVisibility = NSWindowTitleVisible;
+        if (@available(macOS 11.0, *)) {
+            win.titlebarSeparatorStyle = NSTitlebarSeparatorStyleLine;
+        }
+    } else {
+        win.titlebarAppearsTransparent = YES;
+        win.titleVisibility = NSWindowTitleHidden;
+    }
+}
+
 static int cmp_u64(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
     return (x > y) - (x < y);
@@ -3179,6 +3242,10 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
     s->no_key = (kind & UI_WINDOW_NO_KEY) != 0 || s->is_overlay;
     s->ignores_mouse = (kind & UI_WINDOW_IGNORES_MOUSE) != 0;
     s->activating = (kind & UI_WINDOW_ACTIVATING) != 0 && !s->no_key;
+    s->native_titlebar = !s->is_panel && !s->is_overlay && !unified_toolbar &&
+                         (kind & UI_MAC_WINDOW_NATIVE_TITLEBAR) != 0uLL;
+    s->pin_all_spaces = !s->is_panel && !s->is_overlay &&
+                        (kind & UI_MAC_WINDOW_PIN_ALL_SPACES) != 0uLL;
     s->window_level = s->is_overlay ? UI_WINDOW_LEVEL_STATUS
                     : (s->is_panel ? UI_WINDOW_LEVEL_FLOATING : UI_WINDOW_LEVEL_NORMAL);
     s->dock_icon_visible = false;
@@ -3268,13 +3335,9 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
             }
             win = panel;
         } else {
-            NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                     NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
-                                     NSWindowStyleMaskFullSizeContentView;
+            NSWindowStyleMask mask = standard_window_style_mask(s->native_titlebar);
             win = [[NSWindow alloc] initWithContentRect:rect styleMask:mask backing:NSBackingStoreBuffered defer:NO];
-            win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
-            win.titlebarAppearsTransparent = YES;
-            win.titleVisibility = NSWindowTitleHidden;
+            configure_standard_window_chrome(win, s->native_titlebar, s->pin_all_spaces);
             if (unified_toolbar) {
                 NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"blood.unified"];
 #pragma clang diagnostic push
@@ -3565,6 +3628,12 @@ static void apply_window_level(MacShell *s, uint64_t level) {
         } else if (s->has_saved_panel_behavior) {
             s->window.collectionBehavior = s->saved_panel_behavior;
             s->has_saved_panel_behavior = false;
+        }
+    } else if (s->pin_all_spaces && !s->is_overlay) {
+        // Guard defensively against mutating collectionBehavior while in native fullscreen.
+        if ((s->window.styleMask & NSWindowStyleMaskFullScreen) == 0) {
+            s->window.collectionBehavior =
+                pinned_standard_collection_behavior(level != UI_WINDOW_LEVEL_NORMAL);
         }
     }
 }
@@ -3963,6 +4032,14 @@ static MacShell *borrow_shell_for_windowless_event(NSEvent *e, NSWindow *key_win
     return dst;
 }
 
+// True when `win_pt` (in window coordinates) falls outside the content Metal view on a
+// native-titlebar standard window (e.g. traffic lights, titlebar drag band, or outer frame).
+static bool shell_point_in_native_chrome(const MacShell *s, NSPoint win_pt) {
+    if (!s || !s->native_titlebar || !s->metal_view) return false;
+    NSPoint pt = [s->metal_view convertPoint:win_pt fromView:nil];
+    return !NSPointInRect(pt, s->metal_view.bounds);
+}
+
 // Routes a MouseMoved or LeftMouseDragged event for `dst` and returns true when
 // the caller must forward `e` to [NSApp sendEvent:e] after dropping its borrow.
 static bool shell_handle_pointer_move(MacShell *dst, NSEvent *e, uint64_t ts) {
@@ -3974,6 +4051,9 @@ static bool shell_handle_pointer_move(MacShell *dst, NSEvent *e, uint64_t ts) {
         panel_step_resize_drag(dst, [NSEvent mouseLocation], NSZeroRect);
         [panel_resize_cursor(dst->resize_edges) set];
         return false;
+    } else if (t == NSEventTypeLeftMouseDragged && dst->left_drag_owner == 4u) {
+        // Forward non-modal drags that started in native titlebar/frame chrome to AppKit.
+        return true;
     }
     bool has_sibling = shell_has_sibling_above_metal(dst);
     bool overlay_active = dst->overlay_metal_view && !dst->overlay_metal_view.isHidden;
@@ -4282,7 +4362,8 @@ static uint64_t blood_ui_poll_impl(
                             }
                         } else {
                             bool hit_sibling = has_sibling && hosted_sibling_for_view(dst, hit_v);
-                            dst->left_drag_owner = hit_sibling ? 2u : 1u;
+                            bool hit_chrome = !hit_sibling && shell_point_in_native_chrome(dst, e.locationInWindow);
+                            dst->left_drag_owner = hit_sibling ? 2u : (hit_chrome ? 4u : 1u);
                             // Standard windows push EV_DOWN inside -[UiMetalView mouseDown:] so resize-edge
                             // drags and traffic-light clicks (which AppKit tracks modally without calling
                             // mouseDown:) never leave an unmatched phantom EV_DOWN in the inbox.
@@ -4313,8 +4394,8 @@ static uint64_t blood_ui_poll_impl(
                             if (flush_shadow) [win invalidateShadow];
                             if (win && mv) [win invalidateCursorRectsForView:mv];
                             [(hover_edges != 0u ? panel_resize_cursor(hover_edges) : [NSCursor arrowCursor]) set];
-                        } else if (drag_owner == 2u) {
-                            // Always finish a hosted-sibling drag in AppKit so the sibling never stays stuck pressed.
+                        } else if (drag_owner == 2u || drag_owner == 4u) {
+                            // Always finish a hosted-sibling or native-chrome drag in AppKit so it never stays stuck pressed.
                             end_shell_borrow(dst);
                             dst = NULL;
                             tl_live_poll.in_appkit_send = true;
@@ -4739,6 +4820,7 @@ uint64_t blood_ui_present_frame(
 uint64_t blood_ui_toggle_fullscreen(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s || s->headless || !s->window || s->is_panel) return 0;
+    if (s->pin_all_spaces) return 0;
     @autoreleasepool {
         [s->window toggleFullScreen:nil];
     }
@@ -5091,6 +5173,31 @@ uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
     return 0u;
 }
 
+// Keep a native-titlebar window's outer top edge (including the AppKit titlebar, which callers
+// sizing in content points do not know) inside `vf` so the titlebar stays below the menu bar and
+// above the bottom of the visible work area.
+static NSPoint clamp_native_titlebar_origin(NSRect want, CGFloat titlebar_h, NSRect vf) {
+    NSPoint out = want.origin;
+    if (vf.size.width <= 0.0 || vf.size.height <= 0.0) return out;
+    CGFloat tb = titlebar_h > 0.0 ? titlebar_h : 0.0;
+    if (tb > want.size.height) tb = want.size.height;
+    if (tb > vf.size.height) tb = vf.size.height;
+    CGFloat max_y = NSMaxY(vf) - want.size.height;
+    CGFloat min_y = NSMinY(vf) + tb - want.size.height;
+    if (min_y > max_y) min_y = max_y;
+    if (out.y < min_y) out.y = min_y;
+    if (out.y > max_y) out.y = max_y;
+    return out;
+}
+
+// Convert a desired screen-point content size to an outer window frame keeping the top-left pinned.
+static NSRect shell_frame_for_content_size(NSWindow *win, NSRect old_f, CGFloat phys_w, CGFloat phys_h) {
+    NSRect next_f = [win frameRectForContentRect:NSMakeRect(0.0, 0.0, phys_w, phys_h)];
+    next_f.origin.x = old_f.origin.x;
+    next_f.origin.y = (old_f.origin.y + old_f.size.height) - next_f.size.height;
+    return next_f;
+}
+
 uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) {
     BORROW_SHELL(s, host);
     if (!s || !isfinite(x) || !isfinite(y)) return 0u;
@@ -5101,16 +5208,28 @@ uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) {
     @autoreleasepool {
         NSRect cur = s->window.frame;
         NSRect want = NSMakeRect((CGFloat)x, (CGFloat)y, cur.size.width, cur.size.height);
-        bool on_any_screen = false;
+        NSScreen *best_screen = nil;
+        CGFloat best_area = 0.0;
         for (NSScreen *scr in [NSScreen screens]) {
             NSRect inter = NSIntersectionRect(want, scr.visibleFrame);
             if (inter.size.width >= 32.0 && inter.size.height >= 24.0) {
-                on_any_screen = true;
-                break;
+                CGFloat area = inter.size.width * inter.size.height;
+                if (!best_screen || area > best_area) {
+                    best_screen = scr;
+                    best_area = area;
+                }
             }
         }
-        if (on_any_screen) {
-            [s->window setFrameOrigin:NSMakePoint((CGFloat)x, (CGFloat)y)];
+        if (best_screen) {
+            NSPoint pt = NSMakePoint((CGFloat)x, (CGFloat)y);
+            if (s->native_titlebar) {
+                NSRect cur_c = [s->window contentRectForFrameRect:cur];
+                CGFloat titlebar_h = fmax(0.0, cur.size.height - cur_c.size.height);
+                pt = clamp_native_titlebar_origin(want, titlebar_h, best_screen.visibleFrame);
+                s->win_x = (float)pt.x;
+                s->win_y = (float)pt.y;
+            }
+            [s->window setFrameOrigin:pt];
         }
     }
     return 1u;
@@ -5313,27 +5432,56 @@ void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
         CGFloat phys_h = round((CGFloat)s->h_pt * (CGFloat)ui_sc);
         if (phys_w < 16.0) phys_w = 16.0;
         if (phys_h < 16.0) phys_h = 16.0;
-        if (fabs(old_f.size.width - phys_w) < 0.5 && fabs(old_f.size.height - phys_h) < 0.5) {
+        NSRect next_f = shell_frame_for_content_size(s->window, old_f, phys_w, phys_h);
+        if (fabs(old_f.size.width - next_f.size.width) < 0.5 && fabs(old_f.size.height - next_f.size.height) < 0.5) {
             if (logical_changed) sync_metal_scale(s);
             inbox_patch_resize(s);
             return;
         }
-        CGFloat top_y = old_f.origin.y + old_f.size.height;
-        CGFloat next_y = top_y - phys_h;
-        if (s->has_origin) s->win_y = (float)next_y;
+        if (s->has_origin) s->win_y = (float)next_f.origin.y;
         // Keep the resize inside the thread's open implicit CATransaction (no premature commit)
         // so the following sync_next_present Metal drawable commits atomically on one vsync.
         [CATransaction setDisableActions:YES];
         s->resizing_programmatic = true;
         s->sync_next_present = true;
         s->shadow_dirty = true;
-        [s->window setFrame:NSMakeRect(old_f.origin.x, next_y, phys_w, phys_h) display:NO];
+        [s->window setFrame:next_f display:NO];
         s->resizing_programmatic = false;
+        bool clamped_size = false;
+        if (s->native_titlebar) {
+            // AppKit may shrink a tall titled frame to screen.visibleFrame inside setFrame:display:.
+            NSRect af = s->window.frame;
+            NSRect actual_c = [s->window contentRectForFrameRect:af];
+            if (actual_c.size.width >= 10.0 && actual_c.size.height >= 10.0 &&
+                (fabs(actual_c.size.width - phys_w) >= 0.5 || fabs(actual_c.size.height - phys_h) >= 0.5)) {
+                long aw_l = lround(actual_c.size.width / (double)ui_sc);
+                long ah_l = lround(actual_c.size.height / (double)ui_sc);
+                uint32_t aw = aw_l < 10L ? 10u : (aw_l > 16384L ? 16384u : (uint32_t)aw_l);
+                uint32_t ah = ah_l < 10L ? 10u : (ah_l > 16384L ? 16384u : (uint32_t)ah_l);
+                if (aw != s->w_pt || ah != s->h_pt) {
+                    s->w_pt = aw;
+                    s->h_pt = ah;
+                    clamped_size = true;
+                }
+            }
+            if (s->has_origin) {
+                s->win_x = (float)af.origin.x;
+                s->win_y = (float)af.origin.y;
+            }
+        }
         float bs = (float)s->window.backingScaleFactor;
         if (bs >= 1.0f) s->scale = bs;
         if (s->metal_view) layout_backdrop(s, s->metal_view.bounds.size);
         sync_metal_scale(s);
-        inbox_patch_resize(s);
+        bool patched = inbox_patch_resize(s);
+        if (clamped_size && !patched) {
+            inbox_push(s, (HostEvent){
+                .kind = 2u, .mods = 0,
+                .a = (int32_t)(s->w_pt * 16u),
+                .b = (int32_t)(s->h_pt * 16u),
+                .t_ns = shell_now_ns(s),
+            });
+        }
     }
 }
 

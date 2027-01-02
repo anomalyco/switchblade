@@ -32,14 +32,35 @@ pub service FloatingWindow {
     fn ime_text(win: HostHandle, commit: bool, marked_len: u32) -> str
 }
 
-/// `FloatingWindow` backed by `ui.WindowHost` with `SurfaceMode.Standard { start_hidden: true }`.
+/// macOS-only `blood_ui_open` extension bits matching `libs/ui/mac/ui_abi.h` (bits 32+, disjoint
+/// from upstream 32-bit `UI_WINDOW_*` flags). Never passed on Windows or Linux.
+priv const FLOATING_MAC_NATIVE_TITLEBAR: u64 = 0x1_0000_0000
+priv const FLOATING_MAC_PIN_ALL_SPACES: u64 = 0x2_0000_0000
+
+/// Compute `ui.WindowHost.open` `kind` bits for the detached floating Scratchpad window.
+/// On macOS, requests a native titlebar (content strictly below traffic lights and drag chrome at
+/// every UI/backing scale) and opt-in all-Spaces behavior while pinned. On Windows, keeps plain
+/// `SurfaceMode.Standard` (`WS_OVERLAPPEDWINDOW`) so the OS owns the single native caption bar.
+@budget(max_heap_allocs: 0)
+priv fn floating_window_open_bits(min_w_pt: f32, min_h_pt: f32, is_macos: bool) -> u64 {
+    let mode = ui.SurfaceMode.Standard { start_hidden: true, min_w_pt, min_h_pt }
+    let base = mode.open_bits()
+    if is_macos {
+        base | FLOATING_MAC_NATIVE_TITLEBAR | FLOATING_MAC_PIN_ALL_SPACES
+    } else {
+        base
+    }
+}
+
+/// `FloatingWindow` backed by `ui.WindowHost` with `SurfaceMode.Standard { start_hidden: true }`
+/// (plus macOS-only native-titlebar and pinned all-Spaces extension bits on macOS).
 /// Returns `.None` from `open` on Linux, where the single-instance shell does not support a second window.
 pub layer FloatingWindow.Live: FloatingWindow needs { ui.WindowHost } {
     fn open(title: str, w_pt: u64, h_pt: u64, min_w_pt: f32, min_h_pt: f32) -> Option<HostHandle> {
         if std.os.linux() { return .None }
         let tb = std.bytes.of_str(title)
-        let mode = ui.SurfaceMode.Standard { start_hidden: true, min_w_pt, min_h_pt }
-        let raw = ui.WindowHost.open(w_pt, h_pt, tb.view_of(), mode.open_bits())
+        let bits = floating_window_open_bits(min_w_pt, min_h_pt, std.os.macos())
+        let raw = ui.WindowHost.open(w_pt, h_pt, tb.view_of(), bits)
         if raw == 0 { return .None }
         let _ = ui.WindowHost.set_min_size(raw, min_w_pt, min_h_pt)
         .Some(HostHandle { raw })

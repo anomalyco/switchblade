@@ -5,9 +5,16 @@ namespace switchblade
 
 priv const SP_FLOAT_PILL_H: f32 = 24.0
 priv const SP_FLOAT_PILL_GAP: f32 = 6.0
-priv const SP_FLOAT_PILL_Y: f32 = (SP_FLOAT_HEADER_H - SP_FLOAT_PILL_H) * 0.5
+priv const SP_FLOAT_PILL_Y: f32 = (SP_FLOAT_TOOLBAR_H - SP_FLOAT_PILL_H) * 0.5
+priv const SP_FLOAT_PILL_HIT_PAD: f32 = 2.0
 priv const SP_FLOAT_A11Y_ID: u64 = 0x5342_0101
 priv const SP_FLOAT_DRAIN_ROUNDS: u64 = 64
+
+/// In-client action strip sitting immediately below the native OS titlebar on macOS and Windows.
+@budget(max_heap_allocs: 0)
+priv fn sp_float_toolbar_rect(w: f32) -> ui.Rect {
+    ui.Rect { x: 0.0, y: 0.0, w: std.num.max(0.0, w), h: SP_FLOAT_TOOLBAR_H }
+}
 
 @budget(max_heap_allocs: 0)
 priv fn sp_float_text_rect(w: f32, h: f32) -> ui.Rect {
@@ -19,12 +26,15 @@ priv fn sp_float_pin_label(pinned: bool) -> str {
     if pinned { "Pinned" } else { "Pin" }
 }
 
-/// Right-aligned `(pin_rect, dock_rect)` inside the floating window header; shared by draw and hit-test.
+/// Leading-anchored `Pin`/`Pinned` and trailing-anchored `Dock` rects inside the in-client action
+/// strip below the native titlebar; shared by draw and hit-test.
 priv fn sp_float_header_pills(w: f32, pinned: bool) -> (ui.Rect, ui.Rect) needs { TextMeasure } {
-    let dock_w = header_pill_width("Dock", false)
-    let pin_w = header_pill_lead_w(sp_float_pin_label(pinned))
-    let dock_r = ui.Rect { x: w - INSET_OUTER - dock_w, y: SP_FLOAT_PILL_Y, w: dock_w, h: SP_FLOAT_PILL_H }
-    let pin_r = ui.Rect { x: dock_r.x - SP_FLOAT_PILL_GAP - pin_w, y: SP_FLOAT_PILL_Y, w: pin_w, h: SP_FLOAT_PILL_H }
+    let inner = sp_float_toolbar_rect(w).inset_xy(INSET_OUTER, SP_FLOAT_PILL_Y)
+    let dock_w = std.num.min(header_pill_width("Dock", false), inner.w)
+    let max_pin_w = std.num.max(0.0, inner.w - dock_w - SP_FLOAT_PILL_GAP)
+    let pin_w = std.num.min(header_pill_lead_w(sp_float_pin_label(pinned)), max_pin_w)
+    let (pin_r, _) = inner.split_left(pin_w, SP_FLOAT_PILL_GAP)
+    let dock_r = inner.offset(inner.w - dock_w, 0.0).with_w(dock_w)
     (pin_r, dock_r)
 }
 
@@ -344,11 +354,11 @@ priv fn sp_float_handle_down(
     let w = st.live.scratchpad.float.view_w
     let h = st.live.scratchpad.float.view_h
     let (pin_r, dock_r) = sp_float_header_pills(w, st.live.scratchpad.float.geom.pinned)
-    if hit_test_rect(pin_r, 2.0, px, py) {
+    if pin_r.w > 0.0 && hit_test_rect(pin_r, SP_FLOAT_PILL_HIT_PAD, px, py) {
         if !st.should_quit { app_scratchpad_float_toggle_pin(mut st, now_ns) }
         return ()
     }
-    if hit_test_rect(dock_r, 2.0, px, py) {
+    if dock_r.w > 0.0 && hit_test_rect(dock_r, SP_FLOAT_PILL_HIT_PAD, px, py) {
         if !st.should_quit { app_scratchpad_dock(mut st, mut vs, host, now_ns) }
         return ()
     }
@@ -696,14 +706,12 @@ priv fn render_scratchpad_float_view(
     let backed = !st.live.scratchpad.float.synced_glass_ok || st.platform.is_windows()
     view_emit_glass_card(mut fvs, eff_glass, backed, 0.0, full_clip)
 
+    // The OS owns the native "Scratchpad" titlebar above the client area on macOS and Windows;
+    // draw only the compact Pin/Dock action strip so the caption is never repeated or overlapped.
+    let bar_r = sp_float_toolbar_rect(w)
+    view_fill(mut fvs, bar_r.with_h(bar_r.h - RULE_W), full_clip, 0.0, view_glass_themed(fvs.th, GlassTone.Tile))
     let pinned = st.live.scratchpad.float.geom.pinned
     let (pin_r, dock_r) = sp_float_header_pills(w, pinned)
-    let title_x = if st.platform.is_macos() { SP_FLOAT_MAC_TITLE_X } else { SPINE_X }
-    let title_w = std.num.max(0.0, pin_r.x - title_x - 8.0)
-    if title_w >= 24.0 {
-        let title_txt = view_fit_text("Scratchpad", title_w, TYPE_LABEL, 1)
-        view_text(mut fvs, ui.Rect { x: title_x, y: (SP_FLOAT_HEADER_H - 20.0) * 0.5, w: title_w, h: 20.0 }, full_clip, title_txt, size: TYPE_LABEL, weight: 1, ink: Ink.Title, state: State.Selected)
-    }
     view_emit_header_pill(mut fvs, pin_r, HeaderPill {
         label: sp_float_pin_label(pinned),
         lead: PillLead.Symbol { name: if pinned { "pin.fill" } else { "pin" } },
@@ -715,9 +723,8 @@ priv fn render_scratchpad_float_view(
     view_emit_header_pill(mut fvs, dock_r, HeaderPill {
         label: "Dock",
         shortcut: "⌘D",
-        quiet: true,
     }, full_clip)
-    view_rule(mut fvs, ui.Rect { x: 0.0, y: SP_FLOAT_HEADER_H - RULE_W, w, h: RULE_W }, full_clip, view_glass_themed(fvs.th, GlassTone.Hairline))
+    view_rule(mut fvs, ui.Rect { x: 0.0, y: bar_r.bottom() - RULE_W, w, h: RULE_W }, full_clip, view_glass_themed(fvs.th, GlassTone.Hairline))
 
     let r = sp_float_text_rect(w, h)
     let show_caret = st.live.scratchpad.float.focused && !sp_is_read_only(st.live.scratchpad)

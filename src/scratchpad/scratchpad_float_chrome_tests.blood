@@ -1,0 +1,270 @@
+/// Scoped regression tests for detached floating Scratchpad native titlebar chrome (#2335):
+/// macOS-only open extension bits, in-client Pin/Dock toolbar geometry across widths and UI scales,
+/// absence of a duplicated "Scratchpad" caption on macOS and Windows, hit-testing/hover boundaries,
+/// and native host source contracts.
+namespace switchblade
+
+priv fn sp_chrome_toolbar_text(vs: LauncherViewState, bar_bottom: f32) -> str {
+    let buf = bytes_into_str(vs.text)
+    let out = ""
+    for tr in vs.buffers.runs {
+        let rr = vt_rect(tr.rect)
+        if rr.y < bar_bottom {
+            let a = tr.byte_off.to_u64()
+            let b = a + tr.byte_len.to_u64()
+            if out.len() > 0 { out.push("|") }
+            out.push(buf[a..b])
+        }
+    }
+    out
+}
+
+priv fn sp_chrome_has_hover_rect(vs: LauncherViewState, want: ui.Rect) -> bool {
+    for r in vs.hover_rects {
+        if r == want { return true }
+    }
+    false
+}
+
+priv fn sp_chrome_has_rule_at(vs: LauncherViewState, y: f32, w: f32) -> bool {
+    let want = view_glass_themed(vs.th, GlassTone.Hairline)
+    for q in vs.buffers.quads {
+        let qr = vt_rect(q.rect)
+        if (qr.x).abs() < 0.01 && (qr.y - y).abs() < 0.01 && (qr.w - w).abs() < 0.01
+            && (qr.h - RULE_W).abs() < 0.01 && sp_md_color_eq(q.fill, want) {
+            return true
+        }
+    }
+    false
+}
+
+test "floating window open bits scope native titlebar and pinned all-Spaces strictly to macOS" {
+    let low_mask: u64 = 0xFFFF_FFFF
+    let kind_mask: u64 = 0x7F
+    assert FLOATING_MAC_NATIVE_TITLEBAR == (1u64 << 32)
+    assert FLOATING_MAC_PIN_ALL_SPACES == (1u64 << 33)
+    assert (FLOATING_MAC_NATIVE_TITLEBAR & low_mask) == 0
+    assert (FLOATING_MAC_PIN_ALL_SPACES & low_mask) == 0
+    assert (FLOATING_MAC_NATIVE_TITLEBAR & FLOATING_MAC_PIN_ALL_SPACES) == 0
+
+    let std_base = ui.SurfaceMode.Standard { start_hidden: true, min_w_pt: SP_FLOAT_MIN_W, min_h_pt: SP_FLOAT_MIN_H }.open_bits()
+    let win_bits = floating_window_open_bits(SP_FLOAT_MIN_W, SP_FLOAT_MIN_H, false)
+    assert win_bits == std_base
+    assert win_bits == ui.WINDOW_START_HIDDEN
+    assert (win_bits & ui.WINDOW_UNIFIED_TOOLBAR) == 0
+    assert (win_bits & (FLOATING_MAC_NATIVE_TITLEBAR | FLOATING_MAC_PIN_ALL_SPACES)) == 0
+
+    let mac_bits = floating_window_open_bits(SP_FLOAT_MIN_W, SP_FLOAT_MIN_H, true)
+    assert mac_bits == (std_base | FLOATING_MAC_NATIVE_TITLEBAR | FLOATING_MAC_PIN_ALL_SPACES)
+    assert (mac_bits & kind_mask) == 0
+    assert (mac_bits & ui.WINDOW_START_HIDDEN) != 0
+    let forbidden = ui.WINDOW_UNIFIED_TOOLBAR | ui.WINDOW_NO_KEY | ui.WINDOW_IGNORES_MOUSE
+        | ui.WINDOW_ACTIVATING | ui.WINDOW_HEADLESS_DAEMON | ui.WINDOW_SCALE_1X
+    assert (mac_bits & forbidden) == 0
+
+    // Plain SurfaceMode.Standard callers remain unaffected.
+    assert ui.SurfaceMode.Standard {}.open_bits() == 0
+    assert ui.SurfaceMode.Standard { start_hidden: true }.open_bits() == ui.WINDOW_START_HIDDEN
+}
+
+test "floating scratchpad toolbar geometry stays centered, anchored, and disjoint across widths and scales" {
+    provide { TextMeasure.Fixed } {
+        assert SP_FLOAT_TOOLBAR_H <= SP_FLOAT_HEADER_H
+        assert SP_FLOAT_PILL_Y == PAD_INNER
+        assert SP_FLOAT_PILL_HIT_PAD * 2.0 < SP_FLOAT_PILL_GAP
+
+        for w: f32 in [SP_FLOAT_MIN_W, 320.0, 420.0, 750.0, 960.0] {
+            let bar = sp_float_toolbar_rect(w)
+            let body = sp_float_text_rect(w, 360.0)
+            assert bar.x == 0.0 && bar.y == 0.0 && bar.w == w && bar.h == SP_FLOAT_TOOLBAR_H
+            assert (body.y - bar.bottom() - INSET_OUTER).abs() < 0.01
+
+            let (pin_on, dock_on) = sp_float_header_pills(w, true)
+            let (pin_off, dock_off) = sp_float_header_pills(w, false)
+            // Toggling Pin <-> Pinned keeps both outer anchors stationary.
+            assert pin_on.x == INSET_OUTER && pin_off.x == INSET_OUTER
+            assert dock_on == dock_off
+            assert (dock_on.right() - (w - INSET_OUTER)).abs() < 0.01
+            assert pin_on.w >= pin_off.w && pin_off.w > 0.0 && dock_on.w > 0.0
+
+            for (pin_r, dock_r) in [(pin_on, dock_on), (pin_off, dock_off)] {
+                assert pin_r.y == PAD_INNER && dock_r.y == PAD_INNER
+                assert pin_r.h == SP_FLOAT_PILL_H && dock_r.h == SP_FLOAT_PILL_H
+                assert (bar.bottom() - pin_r.bottom() - PAD_INNER).abs() < 0.01
+                // Padded hit targets stay inside the in-client toolbar and never collide.
+                assert pin_r.y - SP_FLOAT_PILL_HIT_PAD >= bar.y
+                assert pin_r.bottom() + SP_FLOAT_PILL_HIT_PAD <= bar.bottom()
+                assert dock_r.y - SP_FLOAT_PILL_HIT_PAD >= bar.y
+                assert dock_r.bottom() + SP_FLOAT_PILL_HIT_PAD <= bar.bottom()
+                assert pin_r.x - SP_FLOAT_PILL_HIT_PAD >= 0.0
+                assert dock_r.right() + SP_FLOAT_PILL_HIT_PAD <= w
+                assert pin_r.right() + SP_FLOAT_PILL_HIT_PAD < dock_r.x - SP_FLOAT_PILL_HIT_PAD
+                assert pin_r.bottom() + SP_FLOAT_PILL_HIT_PAD < body.y
+
+                // At every supported UI scale, content-relative screen-point rects stay strictly
+                // inside [0, bar.h * sc] (below the OS-owned native titlebar) and above the editor.
+                for scale: u64 in [750u64, 900, 1000, 1150, 1300, 1600] {
+                    let sc = sp_float_scale_factor(scale)
+                    assert (pin_r.y - SP_FLOAT_PILL_HIT_PAD) * sc >= 0.0
+                    assert (pin_r.bottom() + SP_FLOAT_PILL_HIT_PAD) * sc <= bar.bottom() * sc
+                    assert (dock_r.bottom() + SP_FLOAT_PILL_HIT_PAD) * sc <= bar.bottom() * sc
+                    assert dock_r.right() * sc <= w * sc
+                    assert bar.bottom() * sc < body.y * sc
+                }
+            }
+        }
+
+        // Sub-minimum widths still clamp cleanly without overlapping Pin and Dock.
+        let (np, nd) = sp_float_header_pills(120.0, true)
+        assert np.right() + SP_FLOAT_PILL_GAP <= nd.x + 0.01
+        assert nd.right() <= 120.0 - INSET_OUTER + 0.01
+        let (zp, zd) = sp_float_header_pills(0.0, true)
+        assert zp.w == 0.0 && zd.w == 0.0
+    }
+}
+
+test "floating scratchpad omits duplicate caption on macOS and Windows while keeping Pin and Dock polished" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        st.live.scratchpad.float.detached = true
+        st.live.scratchpad.float.visible = true
+        st.live.scratchpad.float.focused = true
+
+        for p in [Platform.MacOS, Platform.Windows] {
+            st.platform = p
+            for th in [Theme.Dark, Theme.Light] {
+                st.panel.glass = GlassConfig.for_preset_in(GlassPreset.Dusk, th)
+                for pinned in [true, false] {
+                    st.live.scratchpad.float.geom.pinned = pinned
+                    st.live.scratchpad.text = "buy milk\ncall alex"
+                    for (w, h) in [(280.0f32, 200.0f32), (420.0f32, 360.0f32), (960.0f32, 360.0f32)] {
+                        let fvs = LauncherViewState.new()
+                        render_scratchpad_float_view(mut fvs, st, w, h)
+                        let bar = sp_float_toolbar_rect(w)
+                        let (pin_r, dock_r) = sp_float_header_pills(w, pinned)
+                        let all_text = sp_md_concat_runs(fvs)
+                        assert !all_text.contains("Scratchpad")
+                        let bar_text = sp_chrome_toolbar_text(fvs, bar.bottom())
+                        let want_pin = if pinned { "Pinned" } else { "Pin" }
+                        assert bar_text == "$want_pin|Dock"
+                        assert sp_chrome_has_hover_rect(fvs, pin_r)
+                        assert sp_chrome_has_hover_rect(fvs, dock_r)
+                        assert sp_chrome_has_rule_at(fvs, bar.bottom() - RULE_W, w)
+                        let tile_col = view_glass_themed(fvs.th, GlassTone.Tile)
+                        if sp_md_find_quad(fvs, bar.h - RULE_W, tile_col) is .Some((_, qr)) {
+                            assert qr.x == 0.0 && qr.y == 0.0 && (qr.w - w).abs() < 0.01
+                        } else {
+                            assert false
+                        }
+                    }
+                }
+            }
+
+            // User-authored "Scratchpad" text still renders inside the editor, never in the toolbar.
+            st.live.scratchpad.text = "Scratchpad note body"
+            st.live.scratchpad.float.geom.pinned = true
+            let fvs = LauncherViewState.new()
+            render_scratchpad_float_view(mut fvs, st, 420.0, 360.0)
+            assert sp_md_concat_runs(fvs).contains("Scratchpad note body")
+            assert !sp_chrome_toolbar_text(fvs, SP_FLOAT_TOOLBAR_H).contains("Scratchpad")
+        }
+    }
+}
+
+test "floating scratchpad toolbar hit-testing and hover respect native chrome and pill boundaries" {
+    provide { std.sys.Host, AppTest } {
+        provide { FloatSpyStore, FloatSpyWindow } {
+            let host = HostHandle { raw: 0 }
+            for p in [Platform.MacOS, Platform.Windows] {
+                FloatSpyCtl.reset()
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = p
+                st.headless = false
+                st.live.scratchpad.text = "alpha beta"
+                st.live.scratchpad.loaded = true
+                st.live.scratchpad.cursor = 5
+                st.live.scratchpad.anchor = 5
+                assert app_scratchpad_detach(mut st, mut vs, host, 100)
+                assert st.live.scratchpad.text == "alpha beta"
+                assert st.live.scratchpad.cursor == 5
+                assert st.live.scratchpad.float.geom.pinned
+
+                let w = st.live.scratchpad.float.view_w
+                let (pin_on, dock_r) = sp_float_header_pills(w, true)
+                let (pin_off, _) = sp_float_header_pills(w, false)
+
+                // Clicking above y=0 (native titlebar), in the empty toolbar middle, or in the
+                // margin between the toolbar hairline and editor is a no-op.
+                let mid_x = (pin_on.right() + dock_r.x) * 0.5
+                let mid_y = pin_on.y + pin_on.h * 0.5
+                for (nx, ny) in [
+                    (pin_on.x + 10.0, -8.0f32),
+                    (dock_r.x + 10.0, -1.0f32),
+                    (mid_x, mid_y),
+                    (pin_on.x + 10.0, SP_FLOAT_TOOLBAR_H + 4.0),
+                ] {
+                    sp_joint_click(mut st, mut vs, host, nx, ny, 200)
+                    assert st.live.scratchpad.float.detached && st.live.scratchpad.float.visible
+                    assert st.live.scratchpad.float.geom.pinned
+                    assert st.live.scratchpad.cursor == 5
+                }
+
+                // Hovering over the Pin pill sets hover; moving up into the native titlebar (y < 0) clears it.
+                let lead_x = pin_off.x + 12.0
+                app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(3, 0, (lead_x * 16.0).round().to_i32(), (mid_y * 16.0).round().to_i32()), 250)
+                st.live.scratchpad.float.dirty = false
+                app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(3, 0, (lead_x * 16.0).round().to_i32(), -10 * 16), 260)
+                assert st.live.scratchpad.float.dirty
+
+                // Clicking the stationary leading edge toggles Pinned -> Pin -> Pinned in place.
+                sp_joint_click(mut st, mut vs, host, lead_x, mid_y, 300)
+                assert !st.live.scratchpad.float.geom.pinned
+                assert FloatSpyCtl.snap().last_level == ui.WindowLevel.Normal
+                sp_joint_click(mut st, mut vs, host, lead_x, mid_y, 400)
+                assert st.live.scratchpad.float.geom.pinned
+                assert FloatSpyCtl.snap().last_level == ui.WindowLevel.Floating
+
+                // Clicking Dock returns the note to the launcher panel.
+                sp_joint_click(mut st, mut vs, host, dock_r.x + dock_r.w * 0.5, dock_r.y + dock_r.h * 0.5, 500)
+                assert !st.live.scratchpad.float.detached && !st.live.scratchpad.float.visible
+                assert st.mode is ViewMode.Scratchpad && st.query == "alpha beta"
+            }
+        }
+    }
+}
+
+test "floating scratchpad native chrome contracts stay isolated from upstream ABI and other windows" {
+    provide { std.sys.Host } {
+        let host_h: str = std.sys.Fs.read_text("libs/ui/ui_host_abi.h")?
+        let mac_h: str = std.sys.Fs.read_text("libs/ui/mac/ui_abi.h")?
+        let mac_m: str = std.sys.Fs.read_text("libs/ui/mac/shell_mac.m")?
+        let win_c: str = std.sys.Fs.read_text("libs/ui/win/shell_win.c")?
+
+        assert !host_h.contains("UI_MAC_WINDOW_")
+        assert mac_h.contains("#define UI_MAC_WINDOW_NATIVE_TITLEBAR (1uLL << 32)")
+        assert mac_h.contains("#define UI_MAC_WINDOW_PIN_ALL_SPACES  (1uLL << 33)")
+        assert !mac_h.contains("blood_ui_open(")
+
+        for needle in [
+            "s->native_titlebar = !s->is_panel && !s->is_overlay && !unified_toolbar &&",
+            "s->pin_all_spaces = !s->is_panel && !s->is_overlay &&",
+            "if (!native_titlebar) mask |= NSWindowStyleMaskFullSizeContentView;",
+            "win.titlebarAppearsTransparent = NO;",
+            "win.titleVisibility = NSWindowTitleVisible;",
+            "win.titlebarSeparatorStyle = NSTitlebarSeparatorStyleLine;",
+            "static NSWindowCollectionBehavior pinned_standard_collection_behavior(bool pinned)",
+            "if ((s->window.styleMask & NSWindowStyleMaskFullScreen) == 0)",
+            "if (s->pin_all_spaces) return 0;",
+            "if (s && s->native_titlebar) return NO;",
+            "NSRect next_f = shell_frame_for_content_size(s->window, old_f, phys_w, phys_h);",
+            "pt = clamp_native_titlebar_origin(want, titlebar_h, best_screen.visibleFrame);",
+            "bool hit_chrome = !hit_sibling && shell_point_in_native_chrome(dst, e.locationInWindow);",
+        ] {
+            assert mac_m.contains(needle)
+        }
+        // Windows keeps a standard WS_OVERLAPPEDWINDOW with its single native caption bar.
+        assert win_c.contains(": (DWORD)WS_OVERLAPPEDWINDOW);")
+        assert !win_c.contains("UI_MAC_WINDOW_")
+    }
+}
