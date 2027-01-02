@@ -52,6 +52,8 @@ pub enum TemplateTarget {
 /// copying, or opening a snippet or Quicklink.
 pub struct TemplateFormState {
     pub open: bool = false
+    /// Keep bang validation even when a catalog refresh removes the search pill.
+    pub from_bang: bool = false
     pub target: TemplateTarget = TemplateTarget.None
     pub fields: Vec<TemplateField> = []
     pub inputs: Vec<SnipEdField> = []
