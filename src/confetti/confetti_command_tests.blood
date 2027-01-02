@@ -192,7 +192,10 @@ test "ConfettiParticle (48B) and ConfettiUniforms (80B) derive C/Metal headers a
             std.sys.arg(mut rm_cmd, "-f")
             std.sys.arg(mut rm_cmd, air_path)
             let _ = std.sys.Process.run_status(rm_cmd)?
-            assert mout.status is std.sys.Exit.Code { code: 0 }
+            // Match libs/ui/mac_smoke_tests.blood when Xcode's optional Metal Toolchain is absent.
+            let missing_metal = mout.stderr.contains("missing Metal Toolchain")
+                || mout.stderr.contains("unable to find utility \"metal\"")
+            assert (mout.status is std.sys.Exit.Code { code: 0 }) || missing_metal
 
             let ccmd = std.sys.command("xcrun")
             for a: str in ["clang", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-Ilibs/ui/mac", "-Ilibs/switchblade_host/mac", "-fsyntax-only", "libs/switchblade_host/mac/confetti_mac.m"] {
