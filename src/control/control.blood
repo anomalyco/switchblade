@@ -538,6 +538,10 @@ priv fn ctl_dispatch_live(
             let (top, aff_q) = resolved ?? return ctl_err_json("no matching command, app, or quicklink for: $q_target")
             // Reject before reveal can take focus from the floating editor and discard preedit.
             let updating = top.uri_key == "cmd:update_install" || top.uri_key == "cmd:update_check"
+            if updating && !st.visible && json_bool(req, "reveal", false) {
+                app_scratchpad_drain_float_for_install(mut st, mut vs, host, now_ns)
+                if st.should_quit { return ctl_err_json("Switchblade is quitting") }
+            }
             if updating && !st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() > 0 {
                 return ctl_err_json("Finish typing in Scratchpad first")
             }

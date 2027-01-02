@@ -398,10 +398,14 @@ test "manual and post-stage installs drain queued float events, flush edits, sav
             assert st3.live.scratchpad.float.toast == st3.overlay.toast
             assert SpUpdSpyCtl.snap().hud_toasts.len() == 1
 
-            // 4. Queued app-wide quit during drain cancels install without dispatching.
+            // Reveal must see a new preedit queued before the next floating window pump.
+            FloatSpyCtl.set_ime("に", "")
+            FloatSpyCtl.push_ev(fl_ev(ui.EV_PREEDIT, 3, 0, 3))
             let reveal_req = ctl_req_json("run", CtlRunArgs { command: "cmd:update_install", reveal: true })
             assert ctl_dispatch_live(mut st3, mut vs3, host, reveal_req, 325).contains("Finish typing in Scratchpad first")
-            assert !st3.visible && !st3.panel.pending_show && st3.live.scratchpad.marked == "にほん"
+            assert !st3.visible && !st3.panel.pending_show && st3.live.scratchpad.marked == "に"
+
+            // 4. Queued app-wide quit during drain cancels install without dispatching.
             st3.live.scratchpad.marked = ""
             FloatSpyCtl.push_ev(fl_ev(10, SP_FLOAT_QUIT_APP, 0, 0))
             app_install_update(mut st3, mut vs3, host, 330)
@@ -521,7 +525,7 @@ test "async install locks docked and floating Scratchpad edits until INSTALL_ERR
             assert st.overlay.feedback.phase is ToastPhase.Failure
 
             // 5. INSTALL_ERR unlocks (even after timeout), surfaces failure, and resumes editing.
-            st.rt.updater.asked = true
+            assert !st.rt.updater.asked
             st.live.scratchpad.float.dirty = false
             SpUpdSpyCtl.push_event("INSTALL_ERR\t$UPD_TEST_SHA1\tswap busy")
             // A manual retry drains the queued error even if its wake event was dropped.
