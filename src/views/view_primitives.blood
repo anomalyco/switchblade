@@ -123,6 +123,8 @@ pub struct LauncherViewState {
     pub frame_snap: bool = false
     pub mode_fade_p: f32 = 1.0
     pub mode_fade_dir: f32 = 0.0
+    /// Lazily allocated view/frame-buffer state for the detached floating Scratchpad window.
+    pub scratchpad_float_vs: Option<Box<LauncherViewState>> = .None
 }
 
 /// Per-frame rendering options bundled to keep call sites self-documenting.

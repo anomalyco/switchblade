@@ -106,6 +106,70 @@ int main(void) {
     rs.cur_fg_is_ours = false;
     assert(!sb_panel_should_restore_foreground(rs));
 
+    // Detached-sibling handoff & reassert rules (#1188).
+    {
+        const uintptr_t sib_hwnd = 0x7000u;
+        // Summoned over sibling: retry allowed while no handoff occurred, blocked once handed off
+        // (sibling re-shown or clicked after the panel already gained foreground).
+        assert(sb_panel_may_reassert_foreground((SbPanelReassertState){
+            .hwnd = panel, .fg_hwnd = sib_hwnd, .show_fg_hwnd = sib_hwnd,
+            .fg_is_ours = false, .sibling_handoff = false,
+        }));
+        assert(!sb_panel_may_reassert_foreground((SbPanelReassertState){
+            .hwnd = panel, .fg_hwnd = sib_hwnd, .show_fg_hwnd = sib_hwnd,
+            .fg_is_ours = false, .sibling_handoff = true,
+        }));
+        // Summoned over app, user clicked sibling: never steal focus back.
+        assert(!sb_panel_may_reassert_foreground((SbPanelReassertState){
+            .hwnd = panel, .fg_hwnd = sib_hwnd, .show_fg_hwnd = app_hwnd,
+            .fg_is_ours = false, .sibling_handoff = false,
+        }));
+        // Intentional sibling handoff also blocks reassert over NULL/panel/Start.
+        assert(!sb_panel_may_reassert_foreground((SbPanelReassertState){
+            .hwnd = panel, .fg_hwnd = 0u, .show_fg_hwnd = app_hwnd,
+            .sibling_handoff = true,
+        }));
+
+        // Show-before-hide handoff to sibling: never restore prior app, even if cur_fg is still
+        // the panel (e.g. cloaked pending_activate) or NULL.
+        rs = base_restore;
+        rs.sibling_handoff = true;
+        assert(!sb_panel_should_restore_foreground(rs));
+        rs.cur_fg = sib_hwnd;
+        rs.cur_fg_is_ours = false;
+        rs.cur_fg_is_sibling = true;
+        rs.pre_hide_fg_was_sibling = true;
+        assert(!sb_panel_should_restore_foreground(rs));
+
+        // User clicked sibling before panel hid: keep focus on sibling.
+        rs = base_restore;
+        rs.cur_fg = sib_hwnd;
+        rs.cur_fg_is_ours = false;
+        rs.cur_fg_is_sibling = true;
+        rs.pre_hide_fg_was_sibling = true;
+        assert(!sb_panel_should_restore_foreground(rs));
+
+        // Panel held foreground over app, user pressed Esc, and ShowWindow(SW_HIDE) auto-activated
+        // a visible topmost sibling: restore the original app.
+        rs = base_restore;
+        rs.cur_fg = sib_hwnd;
+        rs.cur_fg_is_ours = false;
+        rs.cur_fg_is_sibling = true;
+        rs.pre_hide_fg_was_panel = true;
+        assert(sb_panel_should_restore_foreground(rs));
+
+        // Same auto-activation when the panel WAS summoned over the sibling: already foreground.
+        rs.prev_hwnd = sib_hwnd;
+        assert(!sb_panel_should_restore_foreground(rs));
+
+        // Panel summoned over sibling and cur_fg is still panel/NULL: restore visible sibling.
+        rs = base_restore;
+        rs.prev_hwnd = sib_hwnd;
+        rs.cur_fg = 0u;
+        rs.cur_fg_is_ours = false;
+        assert(sb_panel_should_restore_foreground(rs));
+    }
+
     // Start/Search dismiss-and-claim state machine (#546).
     {
         const uintptr_t tray_hwnd = 0x5000u;

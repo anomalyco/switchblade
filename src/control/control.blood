@@ -314,6 +314,10 @@ priv fn ctl_enter_named_mode(
         .Some("onboarding")
     } else {
         let m = ViewMode.parse(raw_mode) ?? return .None
+        if m is ViewMode.Scratchpad && app_scratchpad_is_detached(st) && app_scratchpad_can_float(st) {
+            if reveal { let _ = app_scratchpad_float_focus(mut st, mut vs, host, now_ns) }
+            return .Some(ctl_mode_name(st.mode))
+        }
         if reveal && !st.visible { app_summon_mode(mut st, mut vs, host, m, now_ns) }
         else { app_enter_mode(mut st, mut vs, host, m) }
         if dict_tab_for_mode_alias(low) is .Some(tab) { app_dict_select_tab(mut st, tab) }
@@ -532,11 +536,23 @@ priv fn ctl_dispatch_live(
                 if rows.len() == 0 { .None } else { .Some((rows[0].clone(), q_target.clone())) }
             }
             let (top, aff_q) = resolved ?? return ctl_err_json("no matching command, app, or quicklink for: $q_target")
+            // Reject before reveal can take focus from the floating editor and discard preedit.
+            let updating = top.uri_key == "cmd:update_install" || top.uri_key == "cmd:update_check"
+            if updating && !st.visible && json_bool(req, "reveal", false) {
+                app_scratchpad_drain_float_for_install(mut st, mut vs, host, now_ns)
+                if st.should_quit { return ctl_err_json("Switchblade is quitting") }
+            }
+            if updating && !st.live.scratchpad.read_failed && st.live.scratchpad.marked.len() > 0 {
+                return ctl_err_json("Finish typing in Scratchpad first")
+            }
             if json_bool(req, "reveal", false) && !st.visible { app_summon(mut st, mut vs, host, now_ns) }
             let snap = top.clone()
             let prev_toast_gen = st.overlay.feedback.generation
             app_exec_ctl_root_row(mut st, mut vs, host, top, aff_q, now_ns)
-            if snap.uri_key == "cmd:lock_screen" && st.overlay.feedback.generation != prev_toast_gen && st.overlay.feedback.phase is ToastPhase.Failure {
+            if updating && st.should_quit { return ctl_err_json("Switchblade is quitting") }
+            if (snap.uri_key == "cmd:lock_screen" || snap.uri_key == "cmd:update_install" || snap.uri_key == "cmd:update_check")
+                && st.overlay.feedback.generation != prev_toast_gen
+                && st.overlay.feedback.phase is ToastPhase.Failure {
                 return ctl_err_json(st.overlay.toast)
             }
             ctl_run_reply_json(snap, st.visible)

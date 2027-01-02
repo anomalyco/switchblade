@@ -284,6 +284,7 @@ priv fn app_refresh_results(mut st: LauncherState, mut vs: LauncherViewState, ho
 
 priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, next_mode: ViewMode) needs { AppServices, std.sys.Clock } {
     if next_mode is ViewMode.Chat && !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, std.sys.Clock.now()); return () }
+    if next_mode is ViewMode.Scratchpad && app_scratchpad_try_focus_detached(mut st, mut vs, host, std.sys.Clock.now()) { return () }
     app_discard_query_preedit(mut st, host)
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
     if st.mode is ViewMode.Scratchpad { app_scratchpad_leave(mut st, host) }
@@ -581,7 +582,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
         ViewMode.Speedtest => build_speedtest_actions(st.live.speed)
         ViewMode.SystemMonitor => build_sysmon_actions(st.live.sysmon.ready)
         ViewMode.Translate => build_translator_actions(st.live.translator, st.query)
-        ViewMode.Scratchpad => build_scratchpad_actions(st.live.scratchpad, st.query, st.is_live() && st.home.len() > 0)
+        ViewMode.Scratchpad => build_scratchpad_actions(st.live.scratchpad, st.query, st.is_live() && st.home.len() > 0, app_scratchpad_can_float(st))
         ViewMode.Settings => if st.platform.is_linux() && !settings_has_page(st) && settings_selected_row(st) is .Some(SettingRow.SummonHotkey) { build_summon_hotkey_actions(st) } else { build_settings_actions(st) }
         ViewMode.MenuItems => [act_make(RowActionKind.MenuItemsRefresh, "Refresh Menu Items", "arrow.clockwise", "⌘R")]
         ViewMode.Widgets => widget_actions(st)
@@ -641,7 +642,8 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.OpenCalcHistory => app_enter_mode(mut st, mut vs, host, ViewMode.CalcHistory)
         SystemAction.OpenSystemMonitor => app_enter_mode(mut st, mut vs, host, ViewMode.SystemMonitor)
         SystemAction.OpenTranslator => app_enter_mode(mut st, mut vs, host, ViewMode.Translate)
-        SystemAction.OpenScratchpad => app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+        SystemAction.OpenScratchpad => app_scratchpad_open(mut st, mut vs, host, now_ns)
+        SystemAction.ToggleFloatingScratchpad => app_scratchpad_float_toggle(mut st, mut vs, host, now_ns)
         SystemAction.MediaPlayPause | SystemAction.MediaNext | SystemAction.MediaPrev => {
             let cmd = match act {
                 SystemAction.MediaNext => MEDIA_CMD_NEXT
@@ -707,8 +709,8 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.OpenAppIconStudio => app_enter_mode(mut st, mut vs, host, ViewMode.AppIcon)
         SystemAction.OpenOnboarding => app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding)
         SystemAction.OpenWhatsNew => app_whats_new_open(mut st, host)
-        SystemAction.CheckUpdates => app_check_updates(mut st, host, now_ns)
-        SystemAction.InstallUpdate => app_install_update(mut st, host, now_ns)
+        SystemAction.CheckUpdates => app_check_updates(mut st, mut vs, host, now_ns)
+        SystemAction.InstallUpdate => app_install_update(mut st, mut vs, host, now_ns)
         SystemAction.SendFeedback => app_send_feedback(mut st, host, now_ns)
         SystemAction.QuitSwitchblade => st.should_quit = true
         SystemAction.Confetti => app_confetti_fire(mut st, host, now_ns)

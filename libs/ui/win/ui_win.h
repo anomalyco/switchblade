@@ -492,6 +492,9 @@ const uint8_t  *blood_win_icon_atlas_take_dirty_rect(
 void            blood_win_icon_atlas_evict(UiWinIconAtlas *a, const uint8_t *key, uint32_t key_len);
 // Optional notification invoked when Windows broadcasts WM_SETTINGCHANGE (ImmersiveColorSet).
 void            blood_win_on_appearance_change(uint64_t host);
+// Optional notification invoked when an activating standard (non-panel, non-overlay) window is
+// shown via blood_ui_set_visible(1), so a host panel can preserve focus during sibling handoff.
+void            blood_win_on_standard_window_shown(uint64_t host);
 // Optional WH_KEYBOARD_LL fallback for user-confirmed overrides of Windows-owned hotkeys (vk == 0 unbinds).
 uint64_t        blood_win_set_override_hotkey(uint64_t host, uint32_t id, uint32_t vk, uint32_t mods);
 

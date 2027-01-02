@@ -526,6 +526,7 @@ uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pi
 
 // Resolves the process the window commands target: the app frontmost before the panel was summoned.
 static pid_t wins_resolve_prev_target_pid(SwitchbladeDesktop *d) {
+    if (desktop_targets_sibling(d)) return 0;
     pid_t self_pid = getpid();
     pid_t target = 0;
     if (!atomic_load(&d->visible)) {

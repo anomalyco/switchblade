@@ -75,10 +75,20 @@ void desktop_reassert_key(SwitchbladeDesktop *d, bool restore_status_level) {
         NSWindow *win = desktop_window(d);
         if (!win) return;
         if (restore_status_level && !launcher_import_panel_active() && !gui2_knobs_prompt_active()) win.level = NSStatusWindowLevel;
-        if (!atomic_load(&d->visible)) return;
+        if (!atomic_load(&d->visible) || desktop_key_sibling_window(d) != 0u) return;
         atomic_store(&d->last_show_ns, desktop_now_ns(d));
         (void)blood_ui_set_visible(d->host, 1uLL);
     });
+}
+
+// Observe synchronously (queue:nil) so A -> detached sibling -> A latches d->ax.displaced immediately.
+static id desktop_observe_sibling_key(SwitchbladeDesktop *d, NSNotificationCenter *nc) {
+    return [nc addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
+                       usingBlock:^(NSNotification *note) {
+        if ([NSThread isMainThread] && desktop_current() == d) {
+            (void)desktop_note_sibling_key(d, (__bridge void *)note.object);
+        }
+    }];
 }
 
 // Asks the Blood loop, one main-runloop turn after a show, to confirm the panel took key.
@@ -116,6 +126,11 @@ void desktop_position_panel_on_active_screen(SwitchbladeDesktop *d) {
 // ============================================================================
 // Panel Lifecycle, Blur Guards, Drag, Headless Step & Frame Sync
 // ============================================================================
+
+// The external-app resolver excludes self, but the sibling focus guards need to identify it.
+static pid_t desktop_activation_pid(NSRunningApplication *app) {
+    return app.processIdentifier == getpid() ? getpid() : sb_running_app_resolve_pid(app, getpid());
+}
 
 uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, uint64_t start_hidden) {
     if (host == 0) return 0;
@@ -197,11 +212,14 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
             ax_access_on_key();
             atomic_store(&g_ax_perm_prompt_active, false);
             if (desktop_current() == d && !d->headless && atomic_load(&d->visible)) {
+                d->panel_saw_key = true;
                 switchblade_contacts_on_focus(d->host);
                 NSWindow *w = desktop_window(d);
                 if (w && !gui2_sys_quicklook_visible() && !launcher_import_panel_active() && !gui2_knobs_prompt_active()) w.level = NSStatusWindowLevel;
             }
         }];
+        d->sib_key_obs = desktop_observe_sibling_key(d, nc);
+        d->app_resign_obs = desktop_observe_app_resign(d, nc);
         NSNotificationCenter *wsnc = NSWorkspace.sharedWorkspace.notificationCenter;
         d->ws_wake_obs = [wsnc addObserverForName:NSWorkspaceDidWakeNotification
                                            object:nil
@@ -217,11 +235,11 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
             if (desktop_current() != d) return;
             NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
             if (!app) return;
-            pid_t apid = sb_running_app_resolve_pid(app, getpid());
-            if (apid > 0) {
-                pthread_mutex_lock(&d->ax_mu);
-                if (d->ax.pid && d->ax.pid != apid) d->ax.displaced = true;
-                pthread_mutex_unlock(&d->ax_mu);
+            pid_t apid = desktop_activation_pid(app);
+            if (apid == getpid()) {
+                desktop_note_self_app_active(d);
+            } else if (apid > 0) {
+                desktop_note_external_app_active(d, apid);
                 if (![app.bundleIdentifier isEqualToString:@"com.apple.loginwindow"])
                     atomic_store(&d->last_external_pid, (int32_t)apid);
             }
@@ -282,6 +300,10 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
                     desktop_cancel_summon_motion(win, true);
                 }
             }
+            if (!was_vis || !win || !win.isKeyWindow) {
+                d->show_sibling = desktop_key_sibling_window(d);
+                d->panel_saw_key = false;
+            }
             uint64_t ax_seq = ax_capture_metadata(d);
             ax_capture_after_show(d, ax_seq);
             switchblade_snippets_on_panel_visible(true);
@@ -292,6 +314,9 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             desktop_schedule_focus_check(d);
         } else {
             d->focus_check_gen++;
+            d->show_sibling = 0u;
+            d->panel_saw_key = false;
+            desktop_reconcile_pending_yield(d);
             switchblade_summon_keys_on_visible(false);
             uint64_t gen = ++d->summon_gen;
             if (win) {
@@ -390,6 +415,8 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
             NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
             if (d->screen_obs) { [nc removeObserver:d->screen_obs]; d->screen_obs = nil; }
             if (d->key_obs) { [nc removeObserver:d->key_obs]; d->key_obs = nil; }
+            if (d->sib_key_obs) { [nc removeObserver:d->sib_key_obs]; d->sib_key_obs = nil; }
+            if (d->app_resign_obs) { [nc removeObserver:d->app_resign_obs]; d->app_resign_obs = nil; }
             if (d->ws_wake_obs) { [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:d->ws_wake_obs]; d->ws_wake_obs = nil; }
             if (d->ws_app_obs) { [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:d->ws_app_obs]; d->ws_app_obs = nil; }
             if (d->appearance_obs) { [[NSDistributedNotificationCenter defaultCenter] removeObserver:d->appearance_obs]; d->appearance_obs = nil; }
@@ -458,11 +485,8 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     @autoreleasepool {
         NSWindow *win = desktop_window(d);
         if (!win) return 0uLL;
-        pid_t active = sb_running_app_resolve_pid(NSWorkspace.sharedWorkspace.frontmostApplication, getpid());
-        pthread_mutex_lock(&d->ax_mu);
-        bool moved = d->ax.pid && active > 0 && active != getpid() && active != d->ax.pid;
-        pthread_mutex_unlock(&d->ax_mu);
-        if (moved) return 0uLL;
+        pid_t active = desktop_activation_pid(NSWorkspace.sharedWorkspace.frontmostApplication);
+        if (!desktop_may_reassert_panel_key(d, active)) return 0uLL;
         atomic_store(&d->last_show_ns, desktop_now_ns(d));
         win.level = NSStatusWindowLevel;
         (void)blood_ui_set_visible(host, 1uLL);
@@ -621,22 +645,9 @@ bool desktop_prepare_paste_target(
     }
 
     bool panel_visible = atomic_load(&d->visible);
-    pid_t self_pid = getpid();
-    pid_t prev_pid = 0;
-    pthread_mutex_lock(&d->ax_mu);
-    prev_pid = d->ax.pid;
-    uint64_t expected_seq = d->ax.seq;
-    pthread_mutex_unlock(&d->ax_mu);
-
-    if (!panel_visible) {
-        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-        if (front && front.processIdentifier != self_pid) prev_pid = front.processIdentifier;
-    }
-    if (prev_pid <= 0 || prev_pid == self_pid) {
-        pid_t fallback = (pid_t)atomic_load(&d->last_external_pid);
-        if (fallback > 0 && fallback != self_pid) prev_pid = fallback;
-    }
-    if (prev_pid <= 0 || prev_pid == self_pid) {
+    uint64_t expected_seq = 0;
+    pid_t prev_pid = desktop_resolve_paste_pid(d, panel_visible, &expected_seq);
+    if (prev_pid <= 0 || prev_pid == getpid()) {
         fprintf(stderr, "switchblade: paste_back skipped (no external prev_pid)\n");
         return false;
     }
@@ -665,7 +676,7 @@ bool desktop_paste_verified_text(SwitchbladeDesktop *d, pid_t pid, uint64_t seq,
         return [pb setString:answer forType:NSPasteboardTypeString];
     });
     pthread_mutex_lock(&d->ax_mu);
-    ok = ok && d->ax.seq == seq;
+    ok = ok && d->ax.seq == seq && !desktop_ax_blocked_locked(d);
     pthread_mutex_unlock(&d->ax_mu);
     ok = ok && desktop_target_still_focused(pid) && NSPasteboard.generalPasteboard.changeCount == written;
     if (ok) ok = desktop_post_synth_key(src, key, kCGEventFlagMaskCommand, NULL, 0);
@@ -704,9 +715,7 @@ static void desktop_schedule_paste_cmd_v(
     CGKeyCode v_kc = layout_cmd_keycode_for_char((unichar)'v', (CGKeyCode)0x09);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(70 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
         if (desktop_current() != d) return;
-        pthread_mutex_lock(&d->ax_mu);
-        bool same_ctx = (d->ax.seq == expected_seq);
-        pthread_mutex_unlock(&d->ax_mu);
+        bool same_ctx = desktop_paste_ctx_ok(d, expected_seq, panel_visible, prev_pid);
         bool sent = false;
         if (same_ctx && desktop_target_still_focused(prev_pid) &&
             NSPasteboard.generalPasteboard.changeCount == written_cc) {
@@ -728,10 +737,7 @@ static void desktop_schedule_paste_cmd_v(
                 dispatch_get_main_queue(),
                 ^{
                     if (desktop_current() != d || !desktop_target_still_focused(prev_pid)) return;
-                    pthread_mutex_lock(&d->ax_mu);
-                    bool same_ctx_now = (d->ax.seq == expected_seq);
-                    pthread_mutex_unlock(&d->ax_mu);
-                    if (!same_ctx_now) return;
+                    if (!desktop_paste_ctx_ok(d, expected_seq, panel_visible, prev_pid)) return;
                     CGEventSourceRef arrow_src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
                     if (!arrow_src) return;
                     (void)desktop_post_left_arrows(arrow_src, prev_pid, cursor_back);

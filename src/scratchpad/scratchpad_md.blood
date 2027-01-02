@@ -709,8 +709,7 @@ priv fn sp_nearest(line: TrLine, text: str, spans: Vec<SpSpan>, x: f32) -> u64 n
     if x * 2.0 < fit.pos_w + fit.next_w { fit.pos } else { fit.next }
 }
 
-priv fn sp_layout_inner(text: str, with_counts: bool) -> (TrPane, SpMd) needs { TextMeasure } {
-    let width = sp_wrap_width()
+priv fn sp_layout_inner(text: str, width: f32, with_counts: bool) -> (TrPane, SpMd) needs { TextMeasure } {
     let lines: Vec<TrLine> = []
     let rows: Vec<SpRowKind> = []
     let spans: Vec<SpSpan> = []
@@ -772,12 +771,12 @@ priv fn sp_layout_inner(text: str, with_counts: bool) -> (TrPane, SpMd) needs { 
     (pane, SpMd { spans, rows })
 }
 
-/// Parse Markdown spans and soft-wrap `text` to `sp_wrap_width()` in one pass at uniform `TR_LINE_H`.
-priv fn sp_layout(text: str) -> (TrPane, SpMd) needs { TextMeasure } {
-    sp_layout_inner(text, true)
+/// Parse Markdown spans and soft-wrap `text` to `sp_wrap_width_in(r)` in one pass at uniform `TR_LINE_H`.
+priv fn sp_layout_in(text: str, r: ui.Rect) -> (TrPane, SpMd) needs { TextMeasure } {
+    sp_layout_inner(text, sp_wrap_width_in(r), true)
 }
 
-/// Like `sp_layout`, skipping `tr_counts` for transient IME preedit previews.
-priv fn sp_layout_preview(text: str) -> (TrPane, SpMd) needs { TextMeasure } {
-    sp_layout_inner(text, false)
+/// Like `sp_layout_in`, skipping `tr_counts` for transient IME preedit previews.
+priv fn sp_layout_preview_in(text: str, r: ui.Rect) -> (TrPane, SpMd) needs { TextMeasure } {
+    sp_layout_inner(text, sp_wrap_width_in(r), false)
 }

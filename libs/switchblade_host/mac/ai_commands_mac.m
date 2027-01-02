@@ -191,15 +191,21 @@ uint64_t switchblade_mac_ai_pin_target(uint64_t host) {
         }
     }
     if (!d || d->headless) return 0;
+    bool targets_sibling = desktop_targets_sibling(d);
     char bundle[128];
     pthread_mutex_lock(&d->ax_mu);
     pid_t pid = d->ax.pid;
     uint64_t seq = d->ax.seq;
     uint8_t status = d->ax.status;
-    bool displaced = d->ax.displaced;
+    bool displaced = desktop_ax_displaced_or_pending_locked(d);
+    bool over_sibling = d->ax.over_sibling;
     strlcpy(bundle, d->ax.bundle, sizeof(bundle));
     pthread_mutex_unlock(&d->ax_mu);
-    if (displaced || pid <= 0 || pid == getpid() || status == 4u) return 0;
+    if (!sb_mac_may_pin_ai_target((SbMacAiPinInput){
+            .self_pid = (int32_t)getpid(), .ax_pid = (int32_t)pid, .ax_status = status,
+            .ax_displaced = displaced, .ax_over_sibling = over_sibling,
+            .targets_sibling = targets_sibling,
+        })) return 0;
     if (ax_is_password_manager_bundle([NSString stringWithUTF8String:bundle])) return 0;
     pthread_mutex_lock(&g_ai_pin_mu);
     g_ai_pin_pid = pid;
@@ -225,9 +231,9 @@ uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint6
     pthread_mutex_lock(&d->ax_mu);
     uint64_t seq = d->ax.seq;
     bool selection = d->ax.status == 2;
-    bool displaced = d->ax.displaced;
+    bool displaced = desktop_ax_blocked_locked(d);
     pthread_mutex_unlock(&d->ax_mu);
-    if (displaced || seq != pin_seq) return 0;
+    if (displaced || seq != pin_seq || desktop_targets_sibling(d)) return 0;
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!front || front.processIdentifier != pin_pid || ax_is_password_manager_bundle(front.bundleIdentifier)) return 0;
     if (!selection) return switchblade_mac_ax_paste_back(host, text, text_len, 0);
@@ -251,7 +257,7 @@ uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint6
             if (desktop_current() != d) return;
             pthread_mutex_lock(&d->ax_mu);
             bool current = d->ax.seq == pin_seq;
-            bool moved = d->ax.displaced;
+            bool moved = desktop_ax_blocked_locked(d);
             pthread_mutex_unlock(&d->ax_mu);
             pthread_mutex_lock(&g_ai_pin_mu);
             bool same_pin = g_ai_pin_gen == pin_gen;
@@ -260,7 +266,7 @@ uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint6
                 if (same_pin && confirm_text.length > 0) ai_toast_show_on_main(@"", 0);
                 return;
             }
-            if (!moved && valid) {
+            if (!moved && valid && !desktop_targets_sibling(d)) {
                 PasteDispatch result = desktop_paste_verified(d, pin_pid, pin_seq, answer);
                 if (result == PasteSent) {
                     if (confirm_text.length > 0) ai_toast_show_on_main(confirm_text, confirm_ttl);

@@ -443,7 +443,7 @@ priv fn view_emit_pill_shortcut_tooltip(mut vs: LauncherViewState, pill_r: ui.Re
     let caps_w = mini_keycaps_w_for(shortcut, vs.linux_keys)
     let tip_w = snap_half_pt(caps_w + 10.0)
     let tip_h: f32 = 26.0
-    let tip_x = snap_half_pt(std.num.clamp(pill_r.x + (pill_r.w - tip_w) * 0.5, INSET_OUTER, PANEL_W - INSET_OUTER - tip_w))
+    let tip_x = snap_half_pt(std.num.clamp(pill_r.x + (pill_r.w - tip_w) * 0.5, INSET_OUTER, std.num.max(INSET_OUTER, clip.right() - INSET_OUTER - tip_w)))
     let tip_y = snap_half_pt(pill_r.bottom() + 6.0)
     let tip_r = ui.Rect { x: tip_x, y: tip_y, w: tip_w, h: tip_h }
     if tip_r.bottom() <= clip.bottom() {

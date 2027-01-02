@@ -138,6 +138,10 @@ typedef struct MacShell {
     HostEvent      inbox[INBOX_CAP];
     uint32_t           inbox_head;
     uint32_t           inbox_tail;
+    // Sticky overflow latch so EV_QUIT (and UI_QUIT_APP) is never dropped when inbox is full.
+    bool               quit_pending;
+    uint32_t           quit_pending_mods;
+    uint64_t           quit_pending_ns;
 
     mach_timebase_info_data_t tb;
 
@@ -159,6 +163,9 @@ typedef struct MacShell {
     // The app a non-activating panel was last shown over (0 when hidden, or shown while this app
     // was frontmost): only that app activating again is not focus leaving the panel.
     pid_t              shown_over_pid;
+    bool               shown_over_self_active;
+    uint64_t           shown_std_gen;
+    bool               shown_origin_valid;
 
     UiMacA11y         *a11y;
     UiImeCursor        ime_cursor;
@@ -170,6 +177,8 @@ typedef struct MacShell {
     bool               ime_handled_key;
     bool               ime_in_key;
     bool               ime_had_preedit;
+    bool               ime_discarding;
+    bool               ime_needs_discard;
 
     // Headless telemetry: frames by kind, and Metal submit samples (microseconds).
     uint32_t           paint_n;
@@ -200,6 +209,8 @@ static atomic_bool     g_wake_pending = false;
 #define UI_MAX_QUIT_AE 8u
 static atomic_bool     g_quit_requested = false;
 static atomic_bool     g_launch_ae_checked = false;
+static atomic_bool     g_release_activation_pending = false;
+static _Atomic uint64_t g_std_show_gen = 0uLL;
 static pthread_mutex_t g_quit_ae_mu = PTHREAD_MUTEX_INITIALIZER;
 static NSAppleEventManagerSuspensionID g_quit_ae_susp[UI_MAX_QUIT_AE] = { 0 };
 static uint32_t        g_quit_ae_count = 0u;
@@ -339,6 +350,204 @@ static MacShell *release_shell_slot(uint64_t host) {
     return s;
 }
 
+// True when another live, non-overlay, non-panel (standard) shell is currently visible.
+// Used to avoid calling [NSApp hide:nil] when hiding a panel, which would also hide an
+// independent sibling document window (e.g. a detached floating window).
+static bool any_other_visible_standard_shell(const MacShell *self) {
+    bool found = false;
+    pthread_mutex_lock(&g_shells_mu);
+    for (uint32_t i = 0; i < UI_MAX_WINDOWS; i++) {
+        MacShell *cand = g_shells[i];
+        if (!cand || cand == self || g_shell_closing[i] || cand->headless) continue;
+        if (!cand->is_panel && !cand->is_overlay &&
+            atomic_load_explicit(&cand->visible, memory_order_acquire)) {
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_shells_mu);
+    return found;
+}
+
+// True when another live, non-overlay, key-capable shell (panel or standard window) is visible.
+static bool any_other_visible_key_shell(const MacShell *self) {
+    bool found = false;
+    pthread_mutex_lock(&g_shells_mu);
+    for (uint32_t i = 0; i < UI_MAX_WINDOWS; i++) {
+        MacShell *cand = g_shells[i];
+        if (!cand || cand == self || g_shell_closing[i] || cand->headless) continue;
+        if (!cand->is_overlay && !cand->no_key &&
+            atomic_load_explicit(&cand->visible, memory_order_acquire)) {
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_shells_mu);
+    return found;
+}
+
+static bool should_release_app_activation(bool quit_requested, bool app_active,
+                                          bool has_visible_key_shell,
+                                          bool has_modal_or_key_window) {
+    return !quit_requested && app_active &&
+           !has_visible_key_shell && !has_modal_or_key_window;
+}
+
+static bool should_yield_panel_to_prev_app(bool was_panel_key, bool over_self_active,
+                                           pid_t over_pid, uint64_t over_std_gen,
+                                           uint64_t cur_std_gen) {
+    return was_panel_key && !over_self_active && over_pid > 0 && over_std_gen == cur_std_gen;
+}
+
+// True when focus_nonactivating_panel should record a fresh (shown_over_pid,
+// shown_over_self_active, shown_std_gen) snapshot instead of preserving the existing one.
+// Reasserts of an already-visible panel (focus retry, post-modal, Dock reopen, or activation
+// policy change) keep the original origin and std_gen; only a fresh show or an actual focus
+// transition to a detached standard sibling or another regular external app refreshes it.
+static bool should_capture_panel_origin(bool origin_valid, bool changing_policy,
+                                        bool panel_is_key, bool app_active,
+                                        bool sibling_is_key, pid_t prev_over_pid,
+                                        bool prev_self_active, pid_t front_ext_pid,
+                                        bool front_is_regular) {
+    if (!origin_valid) return true;
+    if (changing_policy || panel_is_key) return false;
+    if (sibling_is_key) return true;
+    if (!app_active && front_is_regular && front_ext_pid > 0 &&
+        (prev_self_active || front_ext_pid != prev_over_pid)) {
+        return true;
+    }
+    return false;
+}
+
+// Defer releasing NSApp activation by one main-queue turn after hiding/closing a standard window
+// so a same-turn dock handoff (hide sibling, then show panel) never flashes [NSApp hide:nil].
+static void schedule_release_app_activation(void) {
+    if (atomic_exchange_explicit(&g_release_activation_pending, true, memory_order_acq_rel)) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        atomic_store_explicit(&g_release_activation_pending, false, memory_order_release);
+        @autoreleasepool {
+            if (!NSApp) return;
+            NSWindow *kw = NSApp.keyWindow;
+            bool has_modal_or_key = (NSApp.modalWindow != nil) || (kw != nil && kw.isVisible);
+            if (should_release_app_activation(
+                    atomic_load_explicit(&g_quit_requested, memory_order_acquire),
+                    NSApp.isActive,
+                    any_other_visible_key_shell(NULL),
+                    has_modal_or_key)) {
+                [NSApp hide:nil];
+            }
+        }
+    });
+}
+
+// Tracks a single key panel's synchronous orderOut-and-yield handoff to an external PID.
+// g_yield_mu is a strict leaf lock (never acquires another mutex or calls into AppKit).
+typedef struct {
+    uint64_t        host;
+    UiMacPanelYield state;
+} PanelYieldSlot;
+
+static pthread_mutex_t g_yield_mu = PTHREAD_MUTEX_INITIALIZER;
+static PanelYieldSlot  g_yield = { 0 };
+static uint64_t        g_yield_next_token = 1uLL;
+static atomic_bool     g_yield_active = false;
+
+static void clear_panel_yield_locked(void) {
+    g_yield = (PanelYieldSlot){ 0 };
+    atomic_store_explicit(&g_yield_active, false, memory_order_release);
+}
+
+static uint64_t begin_panel_yield(uint64_t host, pid_t target_pid) {
+    if (host == 0uLL || target_pid <= 0 || target_pid == getpid()) return 0uLL;
+    pthread_mutex_lock(&g_yield_mu);
+    uint64_t tok = g_yield_next_token++;
+    if (tok == 0uLL) tok = g_yield_next_token++;
+    g_yield.host = host;
+    g_yield.state = (UiMacPanelYield){
+        .token = tok,
+        .target_pid = (int32_t)target_pid,
+        .phase = (uint32_t)UI_MAC_YIELD_ORDER_OUT,
+    };
+    atomic_store_explicit(&g_yield_active, true, memory_order_release);
+    pthread_mutex_unlock(&g_yield_mu);
+    return tok;
+}
+
+static void end_panel_yield_order_out(uint64_t host, uint64_t token) {
+    if (token == 0uLL) return;
+    pthread_mutex_lock(&g_yield_mu);
+    if (g_yield.host == host && g_yield.state.token == token &&
+        g_yield.state.phase == (uint32_t)UI_MAC_YIELD_ORDER_OUT) {
+        g_yield.state.phase = (uint32_t)UI_MAC_YIELD_DISPATCHING;
+    }
+    pthread_mutex_unlock(&g_yield_mu);
+}
+
+static void finish_panel_yield_dispatch(uint64_t host, uint64_t token, bool yielded) {
+    if (token == 0uLL) return;
+    pthread_mutex_lock(&g_yield_mu);
+    if (g_yield.host == host && g_yield.state.token == token) {
+        if (yielded && g_yield.state.phase == (uint32_t)UI_MAC_YIELD_DISPATCHING) {
+            g_yield.state.phase = (uint32_t)UI_MAC_YIELD_IN_FLIGHT;
+        } else {
+            clear_panel_yield_locked();
+        }
+    }
+    pthread_mutex_unlock(&g_yield_mu);
+}
+
+static void cancel_panel_yield_all(void) {
+    if (!atomic_load_explicit(&g_yield_active, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_yield_mu);
+    clear_panel_yield_locked();
+    pthread_mutex_unlock(&g_yield_mu);
+}
+
+static void cancel_panel_yield_unless_order_out(void) {
+    if (!atomic_load_explicit(&g_yield_active, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_yield_mu);
+    if (g_yield.state.phase != (uint32_t)UI_MAC_YIELD_ORDER_OUT) {
+        clear_panel_yield_locked();
+    }
+    pthread_mutex_unlock(&g_yield_mu);
+}
+
+static void cancel_panel_yield_for_host(uint64_t host) {
+    if (host == 0uLL || !atomic_load_explicit(&g_yield_active, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_yield_mu);
+    if (g_yield.host == host) clear_panel_yield_locked();
+    pthread_mutex_unlock(&g_yield_mu);
+}
+
+static bool panel_yield_matches_target(uint64_t host, int32_t target_pid) {
+    if (host == 0uLL || target_pid <= 0 ||
+        !atomic_load_explicit(&g_yield_active, memory_order_acquire)) {
+        return false;
+    }
+    pthread_mutex_lock(&g_yield_mu);
+    bool match = g_yield.host == host &&
+                 g_yield.state.phase != (uint32_t)UI_MAC_YIELD_NONE &&
+                 g_yield.state.target_pid == target_pid;
+    pthread_mutex_unlock(&g_yield_mu);
+    return match;
+}
+
+static bool yield_activation_to_pid(pid_t target_pid) {
+    if (target_pid <= 0 || target_pid == getpid()) return false;
+    NSRunningApplication *target = [NSRunningApplication runningApplicationWithProcessIdentifier:target_pid];
+    if (!target || target.terminated || target.isActive) return false;
+    if (NSApp.isActive) {
+        if (@available(macOS 14.0, *)) {
+            if ([NSApp respondsToSelector:@selector(yieldActivationToApplication:)]) {
+                [NSApp yieldActivationToApplication:target];
+            }
+        }
+    }
+    return [target activateWithOptions:0] ? true : false;
+}
+
 static bool any_live_inbox_pending(void) {
     bool pending = false;
     pthread_mutex_lock(&g_shells_mu);
@@ -346,7 +555,7 @@ static bool any_live_inbox_pending(void) {
         MacShell *cand = g_shells[i];
         if (!cand || g_shell_closing[i] || cand->headless) continue;
         pthread_mutex_lock(&cand->mu);
-        pending = (cand->inbox_head != cand->inbox_tail);
+        pending = (cand->inbox_head != cand->inbox_tail) || cand->quit_pending;
         pthread_mutex_unlock(&cand->mu);
         if (pending) break;
     }
@@ -384,7 +593,36 @@ static inline uint64_t shell_now_ns(const MacShell *s) {
     return (t * numer) / denom;
 }
 
+// Materializes a latched overflow EV_QUIT at the ring tail as soon as a slot is free,
+// keeping later pushes strictly behind it in FIFO order and preventing starvation.
+static bool inbox_flush_quit_locked(MacShell *s) {
+    if (!s->quit_pending) return false;
+    uint32_t next = (s->inbox_tail + 1u) % INBOX_CAP;
+    if (next == s->inbox_head) return false;
+    s->inbox[s->inbox_tail] = (HostEvent){
+        .kind = 10u,
+        .mods = s->quit_pending_mods,
+        .t_ns = s->quit_pending_ns,
+    };
+    s->inbox_tail = next;
+    s->quit_pending = false;
+    s->quit_pending_mods = 0u;
+    s->quit_pending_ns = 0uLL;
+    return true;
+}
+
 static bool inbox_push_locked(MacShell *s, HostEvent ev) {
+    if (s->quit_pending) {
+        if (ev.kind == 10u) {
+            s->quit_pending_mods |= ev.mods;
+            if (ev.t_ns > s->quit_pending_ns) s->quit_pending_ns = ev.t_ns;
+            (void)inbox_flush_quit_locked(s);
+            pthread_cond_signal(&s->cv);
+            return true;
+        }
+        // Never let a post-quit event coalesce into or jump ahead of a latched EV_QUIT.
+        if (!inbox_flush_quit_locked(s)) return false;
+    }
     if (s->inbox_head != s->inbox_tail) {
         if (ev.kind == 2u) {
             for (uint32_t idx = s->inbox_head; idx != s->inbox_tail; idx = (idx + 1u) % INBOX_CAP) {
@@ -417,11 +655,59 @@ static bool inbox_push_locked(MacShell *s, HostEvent ev) {
         }
     }
     uint32_t next = (s->inbox_tail + 1u) % INBOX_CAP;
-    if (next == s->inbox_head) return false;
+    if (next == s->inbox_head) {
+        if (ev.kind == 10u) {
+            s->quit_pending = true;
+            s->quit_pending_mods = ev.mods;
+            s->quit_pending_ns = ev.t_ns;
+            pthread_cond_signal(&s->cv);
+            return true;
+        }
+        return false;
+    }
     s->inbox[s->inbox_tail] = ev;
     s->inbox_tail = next;
     pthread_cond_signal(&s->cv);
     return true;
+}
+
+static uint64_t inbox_drain_locked(MacShell *s, HostEvent *ev_buf, uint64_t ev_cap) {
+    uint64_t written = 0;
+    while (s->inbox_head != s->inbox_tail && written < ev_cap) {
+        ev_buf[written++] = s->inbox[s->inbox_head];
+        s->inbox_head = (s->inbox_head + 1u) % INBOX_CAP;
+    }
+    if (s->inbox_head == s->inbox_tail && s->quit_pending && written < ev_cap) {
+        ev_buf[written++] = (HostEvent){
+            .kind = 10u,
+            .mods = s->quit_pending_mods,
+            .t_ns = s->quit_pending_ns,
+        };
+        s->quit_pending = false;
+        s->quit_pending_mods = 0u;
+        s->quit_pending_ns = 0uLL;
+    } else if (s->quit_pending) {
+        (void)inbox_flush_quit_locked(s);
+    }
+    return written;
+}
+
+// Keep any already-queued EV_RESIZE aligned with a subsequent programmatic resize (for example
+// set_ui_scale queueing a zoom-in-place size right before set_logical_size or apply_min_size),
+// while preserving the event itself so callers still repaint after a backing-scale or scale change.
+static void inbox_patch_resize(MacShell *s) {
+    int32_t a = (int32_t)(s->w_pt * 16u);
+    int32_t b = (int32_t)(s->h_pt * 16u);
+    uint64_t ts = shell_now_ns(s);
+    pthread_mutex_lock(&s->mu);
+    for (uint32_t idx = s->inbox_head; idx != s->inbox_tail; idx = (idx + 1u) % INBOX_CAP) {
+        if (s->inbox[idx].kind == 2u && s->inbox[idx].mods == 0u) {
+            s->inbox[idx].a = a;
+            s->inbox[idx].b = b;
+            s->inbox[idx].t_ns = ts;
+        }
+    }
+    pthread_mutex_unlock(&s->mu);
 }
 
 static void inbox_drop_resize_locked(MacShell *s) {
@@ -433,6 +719,7 @@ static void inbox_drop_resize_locked(MacShell *s) {
         }
     }
     s->inbox_tail = dst;
+    if (s->quit_pending) (void)inbox_flush_quit_locked(s);
 }
 
 static void inbox_push(MacShell *s, HostEvent ev) {
@@ -1041,7 +1328,7 @@ static void on_unix_quit_signal(void) {
     if (s) {
         pthread_mutex_lock(&s->mu);
         s->custom_headless = true;
-        (void)inbox_push_locked(s, (HostEvent){ .kind = 10u, .mods = 0, .a = 0, .b = 0, .t_ns = shell_now_ns(s) });
+        (void)inbox_push_locked(s, (HostEvent){ .kind = 10u, .mods = UI_QUIT_APP, .a = 0, .b = 0, .t_ns = shell_now_ns(s) });
         pthread_mutex_unlock(&s->mu);
         if (!s->headless) post_wakeup_event();
     }
@@ -1678,6 +1965,7 @@ static void shell_push_pointer_move(MacShell *s, NSPoint win_pt, uint64_t ts) {
     {
         BORROW_SHELL(s, self.shellHandle);
         if (s && !s->is_panel) {
+            if (!s->is_overlay) cancel_panel_yield_all();
             double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
             NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
             inbox_push(s, (HostEvent){
@@ -1903,6 +2191,74 @@ static void shell_push_pointer_move(MacShell *s, NSPoint win_pt, uint64_t ts) {
 }
 
 // --- NSTextInputClient (CJK / dead-key IME; queries read committed s->ime_cursor snapshot) ---
+// Clears active marked text without touching ime_had_preedit (so unmarkText right before
+// insertText: inside one interpretKeyEvents: still tags UI_COMMIT_COMPOSED) or ime_commits
+// (so already-queued UI_EV_COMMIT events keep their 1:1 payloads).
+static bool ime_clear_preedit_locked(MacShell *s) {
+    bool had = s->ime_preedit_len > 0u;
+    s->ime_preedit_len = 0u;
+    s->ime_preedit_sel_start = 0u;
+    s->ime_preedit_sel_end = 0u;
+    s->ime_preedit[0] = '\0';
+    return had;
+}
+
+static bool ime_accepts_input_locked(MacShell *s) {
+    return !s->closing && !s->ime_discarding &&
+           s->ime_cursor.active != 0u &&
+           atomic_load_explicit(&s->visible, memory_order_acquire);
+}
+
+// Clears local preedit state and any pending discard flag; returns true when the native
+// NSTextInputContext should be told to discardMarkedText.
+static bool ime_reset_for_inactive_locked(MacShell *s, bool include_active) {
+    bool had_preedit = ime_clear_preedit_locked(s);
+    bool had_pending = s->ime_needs_discard;
+    s->ime_needs_discard = false;
+    s->ime_had_preedit = false;
+    return had_preedit || had_pending || (include_active && s->ime_cursor.active != 0u);
+}
+
+static void ime_discard_marked_text(MacShell *s) {
+    if (!s || s->headless || !s->metal_view) return;
+    pthread_mutex_lock(&s->mu);
+    if (s->ime_discarding) {
+        s->ime_needs_discard = false;
+        pthread_mutex_unlock(&s->mu);
+        return;
+    }
+    s->ime_discarding = true;
+    s->ime_needs_discard = false;
+    pthread_mutex_unlock(&s->mu);
+    [s->metal_view.inputContext discardMarkedText];
+    pthread_mutex_lock(&s->mu);
+    s->ime_discarding = false;
+    pthread_mutex_unlock(&s->mu);
+}
+
+// Defer discardMarkedText off the current setMarkedText: stack frame so InputMethodKit is not
+// re-entered synchronously when a late marked-text update is rejected while inactive or hidden.
+static void ime_schedule_discard(uint64_t handle) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            BORROW_SHELL(cur, handle);
+            if (!cur || cur->headless || !cur->metal_view) return;
+            pthread_mutex_lock(&cur->mu);
+            bool need = cur->ime_needs_discard && !cur->closing && !cur->ime_discarding;
+            if (need) {
+                cur->ime_needs_discard = false;
+                cur->ime_discarding = true;
+            }
+            pthread_mutex_unlock(&cur->mu);
+            if (!need) return;
+            [cur->metal_view.inputContext discardMarkedText];
+            pthread_mutex_lock(&cur->mu);
+            cur->ime_discarding = false;
+            pthread_mutex_unlock(&cur->mu);
+        }
+    });
+}
+
 // Press-and-hold accent selection replaces the plain character(s) immediately before a collapsed
 // caret via replacementRange. Emit Backspace events before the new preedit or commit so every
 // text field drops the replaced text without changing the HostEvent ABI.
@@ -1935,14 +2291,19 @@ static void ime_push_replacement_deletes_locked(MacShell *s, NSRange range, uint
     uint64_t ts = shell_now_ns(s);
     uint32_t scalar = first_scalar(str);
     pthread_mutex_lock(&s->mu);
+    if (!ime_accepts_input_locked(s)) {
+        (void)ime_clear_preedit_locked(s);
+        s->ime_had_preedit = false;
+        s->ime_handled_key = true;
+        pthread_mutex_unlock(&s->mu);
+        return;
+    }
+    s->ime_needs_discard = false;
+    if (!s->is_panel && !s->is_overlay) cancel_panel_yield_all();
     ime_push_replacement_deletes_locked(s, replacementRange, ts);
     bool composed = s->ime_preedit_len > 0u || s->ime_had_preedit;
     s->ime_had_preedit = false;
-    if (s->ime_preedit_len > 0u) {
-        s->ime_preedit_len = 0u;
-        s->ime_preedit_sel_start = 0u;
-        s->ime_preedit_sel_end = 0u;
-        s->ime_preedit[0] = '\0';
+    if (ime_clear_preedit_locked(s)) {
         (void)inbox_push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .mods = 0u, .a = 0, .b = 0, .t_ns = ts });
     }
     if (raw_len > 0u) {
@@ -1990,6 +2351,23 @@ static void ime_push_replacement_deletes_locked(MacShell *s, NSRange range, uint
     }
     uint64_t ts = shell_now_ns(s);
     pthread_mutex_lock(&s->mu);
+    if (!ime_accepts_input_locked(s)) {
+        (void)ime_clear_preedit_locked(s);
+        s->ime_had_preedit = false;
+        s->ime_handled_key = true;
+        bool schedule_discard = false;
+        if (copy_len > 0u && !s->closing && !s->ime_discarding &&
+            !s->headless && s->metal_view != nil && !s->ime_needs_discard) {
+            s->ime_needs_discard = true;
+            schedule_discard = true;
+        }
+        uint64_t handle = s->handle;
+        pthread_mutex_unlock(&s->mu);
+        if (schedule_discard) ime_schedule_discard(handle);
+        return;
+    }
+    s->ime_needs_discard = false;
+    if (!s->is_panel && !s->is_overlay) cancel_panel_yield_all();
     ime_push_replacement_deletes_locked(s, replacementRange, ts);
     if (copy_len > 0u) memcpy(s->ime_preedit, utf8, copy_len);
     s->ime_preedit[copy_len] = '\0';
@@ -2013,12 +2391,10 @@ static void ime_push_replacement_deletes_locked(MacShell *s, NSRange range, uint
     if (!s) return;
     uint64_t ts = shell_now_ns(s);
     pthread_mutex_lock(&s->mu);
-    bool had = s->ime_preedit_len > 0u;
-    s->ime_preedit_len = 0u;
-    s->ime_preedit_sel_start = 0u;
-    s->ime_preedit_sel_end = 0u;
-    s->ime_preedit[0] = '\0';
-    if (had) {
+    bool had = ime_clear_preedit_locked(s);
+    if (!ime_accepts_input_locked(s)) {
+        s->ime_had_preedit = false;
+    } else if (had) {
         (void)inbox_push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .mods = 0u, .a = 0, .b = 0, .t_ns = ts });
     }
     s->ime_handled_key = true;
@@ -2122,7 +2498,7 @@ static void ime_push_replacement_deletes_locked(MacShell *s, NSRange range, uint
 static void enqueue_quit_event(MacShell *s) {
     pthread_mutex_lock(&s->mu);
     if (s->headless) s->custom_headless = true;
-    (void)inbox_push_locked(s, (HostEvent){ .kind = 10u, .t_ns = shell_now_ns(s) });
+    (void)inbox_push_locked(s, (HostEvent){ .kind = 10u, .mods = UI_QUIT_APP, .t_ns = shell_now_ns(s) });
     pthread_mutex_unlock(&s->mu);
 }
 
@@ -2175,6 +2551,7 @@ static void suspend_current_quit_event(void) {
 }
 
 static uint32_t fan_out_quit(void) {
+    cancel_panel_yield_all();
     uint32_t count = 0u;
     bool woke = false;
     pthread_mutex_lock(&g_shells_mu);
@@ -2206,14 +2583,39 @@ static void focus_window(MacShell *s) {
     if (s->metal_view) [s->window makeFirstResponder:s->metal_view];
 }
 
+static bool other_standard_shell_is_key(const MacShell *self) {
+    if (!NSApp || !NSApp.isActive) return false;
+    NSWindow *kw = NSApp.keyWindow;
+    if (!kw || !kw.isVisible || (self && kw == self->window)) return false;
+    uint64_t kw_handle = 0uLL;
+    MacShell *kw_shell = borrow_shell_for_nswindow(kw, &kw_handle);
+    if (!kw_shell) return false;
+    bool is_std = kw_shell != self && !kw_shell->headless && !kw_shell->is_panel && !kw_shell->is_overlay;
+    end_shell_borrow(kw_shell);
+    return is_std;
+}
+
 // Shows a non-activating key panel front and key while the app the user came from stays active
 // (NSWindowStyleMaskNonactivatingPanel + canBecomeKeyWindow), so keyboard ownership never waits
 // on app activation; the input context is woken by hand because no activation does it.
 static void focus_nonactivating_panel(MacShell *s) {
     if (!s || s->headless || !s->window) return;
     if (atomic_load_explicit(&g_quit_requested, memory_order_acquire)) return;
-    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-    s->shown_over_pid = (front && front.processIdentifier != getpid()) ? front.processIdentifier : 0;
+    bool app_active = NSApp != nil && NSApp.isActive;
+    bool sibling_key = other_standard_shell_is_key(s);
+    NSRunningApplication *front = sibling_key ? nil : NSWorkspace.sharedWorkspace.frontmostApplication;
+    pid_t front_ext = (front && front.processIdentifier > 0 && front.processIdentifier != getpid())
+        ? front.processIdentifier : 0;
+    bool front_regular = front != nil && front.activationPolicy == NSApplicationActivationPolicyRegular;
+    if (should_capture_panel_origin(s->shown_origin_valid, s->changing_policy,
+                                    s->window.isKeyWindow, app_active, sibling_key,
+                                    s->shown_over_pid, s->shown_over_self_active,
+                                    front_ext, front_regular)) {
+        s->shown_over_pid = (front && front.processIdentifier != getpid()) ? front.processIdentifier : 0;
+        s->shown_over_self_active = app_active;
+        s->shown_std_gen = atomic_load_explicit(&g_std_show_gen, memory_order_acquire);
+        s->shown_origin_valid = true;
+    }
     [NSApp unhideWithoutActivation];
     [s->window orderFrontRegardless];
     [s->window makeKeyAndOrderFront:nil];
@@ -2254,6 +2656,7 @@ static void install_focus_watch(MacShell *s) {
                                          queue:[NSOperationQueue mainQueue]
                                     usingBlock:^(NSNotification *note) {
         (void)note;
+        cancel_panel_yield_unless_order_out();
         if (s->window && s->visible && !s->changing_policy && s->window.isKeyWindow) {
             inbox_push(s, (HostEvent){ .kind = UI_EV_FOCUS, .t_ns = shell_now_ns(s) });
             post_wakeup_event();
@@ -2270,7 +2673,19 @@ static void install_focus_watch(MacShell *s) {
         if (!app || app.processIdentifier == self_pid) return;
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
         if (front && front.processIdentifier == self_pid && NSApp.isActive && s->window.isKeyWindow) return;
-        if (!s->activating && s->window.isKeyWindow && app.processIdentifier == s->shown_over_pid) return;
+        uint64_t cur_std_gen = atomic_load_explicit(&g_std_show_gen, memory_order_acquire);
+        if (!s->shown_over_self_active && s->shown_std_gen == cur_std_gen) {
+            if (!s->activating && s->window.isKeyWindow && app.processIdentifier == s->shown_over_pid) return;
+        }
+        if (!s->activating && !s->window.isKeyWindow && !NSApp.isActive &&
+            front && front.processIdentifier == app.processIdentifier &&
+            app.activationPolicy == NSApplicationActivationPolicyRegular &&
+            app.processIdentifier > 0) {
+            s->shown_over_pid = app.processIdentifier;
+            s->shown_over_self_active = false;
+            s->shown_std_gen = cur_std_gen;
+            s->shown_origin_valid = true;
+        }
         emit_panel_blur(s);
     }];
 }
@@ -2521,6 +2936,12 @@ static bool ui_drag_has_file_url(id<NSDraggingInfo> sender) {
     {
         BORROW_SHELL(s, self.shellHandle);
         if (s) {
+            if (!s->is_panel && !s->is_overlay && !s->no_key) {
+                (void)atomic_fetch_add_explicit(&g_std_show_gen, 1uLL, memory_order_acq_rel);
+                cancel_panel_yield_unless_order_out();
+            } else {
+                cancel_panel_yield_all();
+            }
             if (s->is_panel && !s->activating && !s->no_key && s->metal_view &&
                 s->window && s->window.firstResponder == s->metal_view) {
                 ic = s->metal_view.inputContext;
@@ -2543,11 +2964,60 @@ static bool ui_drag_has_file_url(id<NSDraggingInfo> sender) {
 }
 - (void)windowWillClose:(NSNotification *)n {
     (void)n;
-    BORROW_SHELL(s, self.shellHandle);
-    if (s) {
-        HostEvent ev = { .kind = 10u, .t_ns = shell_now_ns(s) };
-        inbox_push(s, ev);
-        post_wakeup_event();
+    uint64_t handle = self.shellHandle;
+    bool release_activation = false;
+    bool deactivate_ic = false;
+    bool do_discard = false;
+    NSTextInputContext *ic = nil;
+    {
+        BORROW_SHELL(s, handle);
+        if (s) {
+            bool was_visible = atomic_exchange_explicit(&s->visible, false, memory_order_acq_rel);
+            s->left_drag_owner = 0u;
+            s->resize_edges = 0u;
+            s->drag_hovering = false;
+            s->shown_over_self_active = false;
+            s->shown_std_gen = 0uLL;
+            s->shown_origin_valid = false;
+            remove_global_mouse_mon(s);
+            set_display_link_active(s, false);
+            pthread_mutex_lock(&s->mu);
+            bool had_ime = ime_reset_for_inactive_locked(s, true);
+            pthread_mutex_unlock(&s->mu);
+            if (had_ime && s->metal_view) {
+                ic = s->metal_view.inputContext;
+                deactivate_ic = s->is_panel && !s->activating && !s->no_key;
+                if (ic) {
+                    pthread_mutex_lock(&s->mu);
+                    if (!s->ime_discarding) {
+                        s->ime_discarding = true;
+                        do_discard = true;
+                    }
+                    pthread_mutex_unlock(&s->mu);
+                }
+            }
+            if (was_visible && !s->is_panel && !s->is_overlay && !s->no_key) {
+                release_activation = true;
+            }
+            HostEvent ev = { .kind = 10u, .t_ns = shell_now_ns(s) };
+            inbox_push(s, ev);
+            post_wakeup_event();
+        }
+    }
+    if (ic) {
+        if (do_discard) [ic discardMarkedText];
+        if (deactivate_ic) [ic deactivate];
+        if (do_discard) {
+            BORROW_SHELL(s2, handle);
+            if (s2) {
+                pthread_mutex_lock(&s2->mu);
+                s2->ime_discarding = false;
+                pthread_mutex_unlock(&s2->mu);
+            }
+        }
+    }
+    if (release_activation && NSApp && NSApp.isActive) {
+        schedule_release_app_activation();
     }
 }
 - (void)onDisplayLink:(id)link {
@@ -2579,7 +3049,17 @@ static void detach_appkit(MacShell *s) {
     }
     if (s->a11y) ui_mac_a11y_detach(s->a11y);
     if (s->delegate) s->delegate.shellHandle = 0uLL;
-    if ([s->metal_view isKindOfClass:[UiMetalView class]]) ((UiMetalView *)s->metal_view).shellHandle = 0uLL;
+    if ([s->metal_view isKindOfClass:[UiMetalView class]]) {
+        ((UiMetalView *)s->metal_view).shellHandle = 0uLL;
+        pthread_mutex_lock(&s->mu);
+        bool had_ime = ime_reset_for_inactive_locked(s, true);
+        pthread_mutex_unlock(&s->mu);
+        if (had_ime) {
+            NSTextInputContext *ic = s->metal_view.inputContext;
+            [ic discardMarkedText];
+            if (s->is_panel && !s->activating && !s->no_key) [ic deactivate];
+        }
+    }
     if (s->window) {
         s->window.delegate = nil;
         [s->window orderOut:nil];
@@ -2975,30 +3455,83 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     if (!s) return 0;
     if (visible != 0 && atomic_load_explicit(&g_quit_requested, memory_order_acquire)) return 1;
     bool was_visible = atomic_exchange_explicit(&s->visible, visible != 0, memory_order_acq_rel);
-    if (visible != 0) cancel_hide_trim(s);
+    bool had_ime = false;
+    bool flush_ime_discard = false;
+    if (visible != 0) {
+        cancel_hide_trim(s);
+        if (!s->headless && !s->no_key && !s->is_overlay) cancel_panel_yield_all();
+        pthread_mutex_lock(&s->mu);
+        flush_ime_discard = s->ime_needs_discard;
+        s->ime_needs_discard = false;
+        pthread_mutex_unlock(&s->mu);
+    } else {
+        pthread_mutex_lock(&s->mu);
+        had_ime = ime_reset_for_inactive_locked(s, was_visible);
+        pthread_mutex_unlock(&s->mu);
+    }
     if (s->headless || !s->window) return 1;
     @autoreleasepool {
+        if (visible && flush_ime_discard) ime_discard_marked_text(s);
         if (!visible) {
+            pid_t over_pid = s->shown_over_pid;
+            bool over_self_active = s->shown_over_self_active;
+            uint64_t over_std_gen = s->shown_std_gen;
+            // Snapshot g_std_show_gen before orderOut:nil because AppKit can synchronously promote
+            // a visible detached standard sibling to key while NSApp is active and the panel is key.
+            uint64_t pre_hide_std_gen = atomic_load_explicit(&g_std_show_gen, memory_order_acquire);
+            bool was_panel_key = s->window.isKeyWindow;
             s->icon_ready_while_hidden = false;
             s->drag_hovering = false;
             s->shown_over_pid = 0;
+            s->shown_over_self_active = false;
+            s->shown_std_gen = 0uLL;
+            s->shown_origin_valid = false;
             remove_global_mouse_mon(s);
             set_display_link_active(s, false);
+            if (had_ime && s->metal_view) ime_discard_marked_text(s);
+            bool will_yield = was_visible && s->is_panel && !s->no_key &&
+                NSApp != nil && NSApp.isActive &&
+                any_other_visible_standard_shell(s) &&
+                over_pid != getpid() &&
+                should_yield_panel_to_prev_app(was_panel_key, over_self_active, over_pid,
+                                               over_std_gen, pre_hide_std_gen);
+            // A redundant set_visible(0) after blood_ui_hide_to_app (was_visible == false) must
+            // not cancel the yield that hide_to_app just put in flight.
+            if (was_visible && s->is_panel && !s->no_key) cancel_panel_yield_for_host(host);
+            uint64_t yield_tok = will_yield ? begin_panel_yield(host, over_pid) : 0uLL;
             [s->window orderOut:nil];
+            if (yield_tok != 0uLL) end_panel_yield_order_out(host, yield_tok);
             if (s->panel_resizable) {
                 (void)apply_panel_resizable(s, false, s->panel_base_w_pt, s->panel_base_h_pt, NSZeroRect);
             }
             // Hiding a key panel while this app is active hands focus back to the app the user
             // came from; a non-activating panel that never activated it needs no more than orderOut.
+            // Skip [NSApp hide:nil] while a sibling standard window is visible so it stays on screen;
+            // if the panel was summoned over an external app and still held key (no sibling handoff),
+            // yield activation back to that app instead of stranding focus on the sibling.
+            bool yielded = false;
             if (was_visible && s->is_panel && !s->no_key && NSApp.isActive) {
-                [NSApp hide:nil];
+                if (!any_other_visible_standard_shell(s)) {
+                    [NSApp hide:nil];
+                } else if (should_yield_panel_to_prev_app(
+                               was_panel_key, over_self_active, over_pid,
+                               over_std_gen, pre_hide_std_gen)) {
+                    yielded = yield_activation_to_pid(over_pid);
+                }
+            } else if (was_visible && !s->is_panel && !s->is_overlay && !s->no_key && NSApp.isActive) {
+                schedule_release_app_activation();
             }
+            if (yield_tok != 0uLL) finish_panel_yield_dispatch(host, yield_tok, yielded);
             schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS, true);
         } else if (s->no_key) {
             [s->window orderFrontRegardless];
         } else if (s->is_panel && !s->activating) {
+            if (!was_visible) s->shown_origin_valid = false;
             focus_nonactivating_panel(s);
         } else {
+            if (!s->is_panel && !s->is_overlay) {
+                (void)atomic_fetch_add_explicit(&g_std_show_gen, 1uLL, memory_order_acq_rel);
+            }
             focus_window(s);
         }
         if (visible) {
@@ -3288,22 +3821,20 @@ static uint64_t poll_headless_shell(
         end_shell_borrow(s);
         return n;
     }
-    if (!s->closing && s->inbox_head == s->inbox_tail && wait_ms > 0) {
+    if (!s->closing && s->inbox_head == s->inbox_tail && !s->quit_pending && wait_ms > 0) {
         uint64_t cap_ms = wait_ms > 2000u ? 2000u : wait_ms;
         struct timespec rel = { .tv_sec = (time_t)(cap_ms / 1000u), .tv_nsec = (long)((cap_ms % 1000u) * 1000000u) };
         (void)pthread_cond_timedwait_relative_np(&s->cv, &s->mu, &rel);
     }
     if (!on_live) {
-        uint64_t written = 0;
-        while (s->inbox_head != s->inbox_tail && written < ev_cap) {
-            ev_buf[written++] = s->inbox[s->inbox_head];
-            s->inbox_head = (s->inbox_head + 1u) % INBOX_CAP;
-        }
+        uint64_t written = inbox_drain_locked(s, ev_buf, ev_cap);
         pthread_mutex_unlock(&s->mu);
         end_shell_borrow(s);
         return written;
     }
+    if (s->quit_pending) (void)inbox_flush_quit_locked(s);
     uint32_t remaining = (s->inbox_tail + INBOX_CAP - s->inbox_head) % INBOX_CAP;
+    if (s->quit_pending) remaining++;
     pthread_mutex_unlock(&s->mu);
     end_shell_borrow(s);
 
@@ -3323,6 +3854,7 @@ static uint64_t poll_headless_shell(
                 }
                 ev = peek;
                 cur->inbox_head = (cur->inbox_head + 1u) % INBOX_CAP;
+                if (cur->quit_pending) (void)inbox_flush_quit_locked(cur);
                 have_ev = true;
             }
             pthread_mutex_unlock(&cur->mu);
@@ -3358,6 +3890,16 @@ static uint64_t poll_headless_shell(
             }
         }
         ev_buf[written++] = ev;
+    }
+    if (written < ev_cap) {
+        BORROW_SHELL(cur, host);
+        if (cur) {
+            pthread_mutex_lock(&cur->mu);
+            if (cur->inbox_head == cur->inbox_tail && cur->quit_pending) {
+                written += inbox_drain_locked(cur, ev_buf + written, ev_cap - written);
+            }
+            pthread_mutex_unlock(&cur->mu);
+        }
     }
     return written;
 }
@@ -3685,6 +4227,12 @@ static uint64_t blood_ui_poll_impl(
                     [NSApp sendEvent:e];
                     tl_live_poll.in_appkit_send = false;
                 } else {
+                    if (!dst->is_panel && !dst->is_overlay &&
+                        (t == NSEventTypeKeyDown || t == NSEventTypeLeftMouseDown ||
+                         t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown ||
+                         (t == NSEventTypeScrollWheel && e.momentumPhase == NSEventPhaseNone))) {
+                        cancel_panel_yield_all();
+                    }
                     uint64_t ts = shell_now_ns(dst);
                     double inv_ui = (dst->ui_scale > 0.0f) ? (1.0 / (double)dst->ui_scale) : 1.0;
                     bool has_sibling = shell_has_sibling_above_metal(dst);
@@ -3986,12 +4534,8 @@ static uint64_t blood_ui_poll_impl(
 
     BORROW_SHELL(s_out, host);
     if (!s_out) return 0u;
-    uint64_t written = 0;
     pthread_mutex_lock(&s_out->mu);
-    while (s_out->inbox_head != s_out->inbox_tail && written < ev_cap) {
-        ev_buf[written++] = s_out->inbox[s_out->inbox_head];
-        s_out->inbox_head = (s_out->inbox_head + 1u) % INBOX_CAP;
-    }
+    uint64_t written = inbox_drain_locked(s_out, ev_buf, ev_cap);
     pthread_mutex_unlock(&s_out->mu);
     return written;
 }
@@ -4504,9 +5048,22 @@ uint64_t blood_ui_panel_has_key_focus(uint64_t host) {
     bool focused = true;
     @autoreleasepool {
         if (s->window && s->window.isVisible) {
+            NSWindow *kw = NSApp.keyWindow;
+            bool other_key = false;
+            if (NSApp.isActive && kw != nil && kw != s->window) {
+                // Auxiliary panels (e.g. NSColorPanel, Quick Look, alerts) keep the panel focused,
+                // while a separate Blood UI shell (e.g. a detached standard window) does not.
+                uint64_t kw_handle = 0uLL;
+                MacShell *kw_shell = borrow_shell_for_nswindow(kw, &kw_handle);
+                if (kw_shell) {
+                    end_shell_borrow(kw_shell);
+                } else {
+                    other_key = true;
+                }
+            }
             focused = s->activating
-                ? (NSApp.isActive && (s->window.isKeyWindow || NSApp.keyWindow != nil))
-                : (s->window.isKeyWindow || (NSApp.isActive && NSApp.keyWindow != nil));
+                ? (NSApp.isActive && (s->window.isKeyWindow || other_key))
+                : (s->window.isKeyWindow || other_key);
         } else if (s->window && !s->no_key) {
             // Shown but not on screen: the panel never ordered front, so it cannot hold key.
             focused = false;
@@ -4592,6 +5149,7 @@ static void apply_min_size(MacShell *s) {
         if (s->metal_view) layout_backdrop(s, s->metal_view.bounds.size);
         sync_metal_scale(s);
         apply_glass(s);
+        inbox_patch_resize(s);
     }
 }
 
@@ -4608,6 +5166,7 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
             if (min_h_u > s->h_pt) s->h_pt = min_h_u;
             float ui_sc = s->ui_scale > 0.0f ? s->ui_scale : 1.0f;
             if (s->metal) ui_metal_resize(s->metal, s->w_pt, s->h_pt, s->scale * ui_sc);
+            inbox_patch_resize(s);
         }
         return 1u;
     }
@@ -4723,10 +5282,14 @@ float blood_ui_ui_scale(uint64_t host) {
 void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
     BORROW_SHELL(s, host);
     if (!s || w_pt < 10u || h_pt < 10u) return;
+    if (w_pt > 16384u) w_pt = 16384u;
+    if (h_pt > 16384u) h_pt = 16384u;
     uint32_t min_w_u = s->min_w_pt > 0.0f ? (uint32_t)ceilf(s->min_w_pt) : 0u;
     uint32_t min_h_u = s->min_h_pt > 0.0f ? (uint32_t)ceilf(s->min_h_pt) : 0u;
     if (w_pt < min_w_u) w_pt = min_w_u;
     if (h_pt < min_h_u) h_pt = min_h_u;
+    if (w_pt > 16384u) w_pt = 16384u;
+    if (h_pt > 16384u) h_pt = 16384u;
     float ui_sc = s->ui_scale > 0.0f ? s->ui_scale : 1.0f;
     bool logical_changed = (s->w_pt != w_pt || s->h_pt != h_pt);
     if (logical_changed) {
@@ -4737,9 +5300,13 @@ void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
     }
     if (s->headless) {
         if (s->metal) ui_metal_resize(s->metal, s->w_pt, s->h_pt, s->scale * ui_sc);
+        inbox_patch_resize(s);
         return;
     }
-    if (!s->window) return;
+    if (!s->window) {
+        inbox_patch_resize(s);
+        return;
+    }
     @autoreleasepool {
         NSRect old_f = s->window.frame;
         CGFloat phys_w = round((CGFloat)s->w_pt * (CGFloat)ui_sc);
@@ -4748,6 +5315,7 @@ void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
         if (phys_h < 16.0) phys_h = 16.0;
         if (fabs(old_f.size.width - phys_w) < 0.5 && fabs(old_f.size.height - phys_h) < 0.5) {
             if (logical_changed) sync_metal_scale(s);
+            inbox_patch_resize(s);
             return;
         }
         CGFloat top_y = old_f.origin.y + old_f.size.height;
@@ -4765,6 +5333,7 @@ void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
         if (bs >= 1.0f) s->scale = bs;
         if (s->metal_view) layout_backdrop(s, s->metal_view.bounds.size);
         sync_metal_scale(s);
+        inbox_patch_resize(s);
     }
 }
 
@@ -4793,30 +5362,40 @@ int32_t blood_ui_launch_prev_pid(uint64_t host) {
 uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) {
     BORROW_SHELL(s, host);
     if (!s) return 0u;
-    atomic_store_explicit(&s->visible, false, memory_order_release);
+    bool was_visible = atomic_exchange_explicit(&s->visible, false, memory_order_acq_rel);
     s->icon_ready_while_hidden = false;
     s->drag_hovering = false;
     s->shown_over_pid = 0;
+    s->shown_over_self_active = false;
+    s->shown_std_gen = 0uLL;
+    s->shown_origin_valid = false;
+    pthread_mutex_lock(&s->mu);
+    bool had_ime = ime_reset_for_inactive_locked(s, was_visible);
+    pthread_mutex_unlock(&s->mu);
     if (s->headless || !s->window) return 1u;
     @autoreleasepool {
+        bool was_panel_key = s->window.isKeyWindow;
         remove_global_mouse_mon(s);
         set_display_link_active(s, false);
+        if (had_ime && s->metal_view) ime_discard_marked_text(s);
+        bool will_yield = was_visible && s->is_panel && !s->no_key && was_panel_key &&
+            NSApp != nil && NSApp.isActive &&
+            target_pid > 0 && (pid_t)target_pid != getpid() &&
+            any_other_visible_standard_shell(s);
+        if (s->is_panel && !s->no_key &&
+            (was_visible || !panel_yield_matches_target(host, target_pid))) {
+            cancel_panel_yield_for_host(host);
+        }
+        uint64_t yield_tok = will_yield ? begin_panel_yield(host, (pid_t)target_pid) : 0uLL;
         [s->window orderOut:nil];
-        NSRunningApplication *target = target_pid > 0
-            ? [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)target_pid]
-            : nil;
-        if (target && !target.terminated && !target.isActive) {
-            if (NSApp.isActive) {
-                if (@available(macOS 14.0, *)) {
-                    if ([NSApp respondsToSelector:@selector(yieldActivationToApplication:)]) {
-                        [NSApp yieldActivationToApplication:target];
-                    }
-                }
-            }
-            (void)[target activateWithOptions:0];
-        } else if (s->is_panel && NSApp.isActive) {
+        if (yield_tok != 0uLL) end_panel_yield_order_out(host, yield_tok);
+        bool yielded = yield_activation_to_pid((pid_t)target_pid);
+        if (yielded) {
+            // Activation handed to target.
+        } else if (s->is_panel && NSApp.isActive && !any_other_visible_standard_shell(s)) {
             [NSApp hide:nil];
         }
+        if (yield_tok != 0uLL) finish_panel_yield_dispatch(host, yield_tok, yielded);
         schedule_hide_trim_ns(s, UI_HIDE_TRIM_DELAY_NS, true);
     }
     return 1u;
@@ -4847,26 +5426,30 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
     BORROW_SHELL(s, host);
     if (!s || !cursor || count == 0u) return 0u;
     UiImeCursor next = cursor[0];
-    bool deactivated = false;
+    bool discard = false;
     bool moved_while_marked = false;
     pthread_mutex_lock(&s->mu);
-    deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
+    bool deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
     moved_while_marked = (next.active != 0u && s->ime_preedit_len > 0u &&
         (s->ime_cursor.x != next.x || s->ime_cursor.y != next.y ||
          s->ime_cursor.w != next.w || s->ime_cursor.h != next.h));
     s->ime_cursor = next;
     if (next.active == 0u) {
-        s->ime_preedit_len = 0u;
-        s->ime_preedit_sel_start = 0u;
-        s->ime_preedit_sel_end = 0u;
-        s->ime_preedit[0] = '\0';
-        s->ime_had_preedit = false;
+        // Also discard on 0 -> 0 when stale preedit or a rejected late setMarkedText: remains.
+        bool cleared = ime_reset_for_inactive_locked(s, false);
+        discard = deactivated || cleared;
+    } else if (s->ime_needs_discard) {
+        s->ime_needs_discard = false;
+        discard = true;
     }
     pthread_mutex_unlock(&s->mu);
-    if (!s->headless && s->metal_view && (deactivated || moved_while_marked)) {
+    if (!s->headless && s->metal_view && (discard || moved_while_marked)) {
         @autoreleasepool {
-            if (deactivated) [s->metal_view.inputContext discardMarkedText];
-            else [s->metal_view.inputContext invalidateCharacterCoordinates];
+            if (discard) {
+                ime_discard_marked_text(s);
+            } else {
+                [s->metal_view.inputContext invalidateCharacterCoordinates];
+            }
         }
     }
     return 1u;
@@ -4882,6 +5465,8 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
         n = (uint64_t)ui_utf8_clamp((const uint8_t *)s->ime_preedit, s->ime_preedit_len, cap);
         if (n > 0u) memcpy(out, s->ime_preedit, (size_t)n);
         if (n < cap) out[n] = 0u;
+    } else {
+        out[0] = 0u;
     }
     pthread_mutex_unlock(&s->mu);
     return n;
@@ -4904,6 +5489,26 @@ void *blood_mac_nswindow(uint64_t host) {
     // Retain-autorelease while borrowed so the returned pointer stays valid for the
     // caller's enclosing autorelease pool even if host closes concurrently.
     return (void *)CFAutorelease(CFBridgingRetain(s->window));
+}
+
+uint64_t blood_mac_is_standard_window(void *nswindow) {
+    if (!nswindow) return 0u;
+    uint64_t handle = 0uLL;
+    MacShell *s = borrow_shell_for_nswindow((__bridge NSWindow *)nswindow, &handle);
+    if (!s) return 0u;
+    bool is_std = !s->headless && !s->is_panel && !s->is_overlay;
+    end_shell_borrow(s);
+    return is_std ? 1u : 0u;
+}
+
+UiMacPanelYield blood_mac_panel_yield_state(uint64_t host) {
+    if (host == 0uLL || !atomic_load_explicit(&g_yield_active, memory_order_acquire)) {
+        return (UiMacPanelYield){ 0 };
+    }
+    pthread_mutex_lock(&g_yield_mu);
+    UiMacPanelYield out = (g_yield.host == host) ? g_yield.state : (UiMacPanelYield){ 0 };
+    pthread_mutex_unlock(&g_yield_mu);
+    return out;
 }
 
 void blood_mac_set_post_pass(uint64_t host, UiMetalPostPassFn fn, void *ctx) {
@@ -4969,6 +5574,7 @@ static void finish_close_shell(MacShell *s) {
     // Stop every callback that still names s before the memory it points at goes away. AppKit
     // owns these: left attached, the next setFrameSize:/windowWillClose:/display link tick would
     // lock the destroyed mutex and write through freed memory.
+    cancel_panel_yield_for_host(s->handle);
     cancel_hide_trim(s);
     ui_metal_set_icon_ready_cb(s->metal, NULL, NULL);
     ui_metal_set_shader_ready_cb(s->metal, NULL, NULL);
@@ -4995,6 +5601,7 @@ static void finish_close_shell(MacShell *s) {
 }
 
 uint64_t blood_ui_close(uint64_t host) {
+    cancel_panel_yield_for_host(host);
     MacShell *s = release_shell_slot(host);
     if (!s) return 0;
     finish_close_shell(s);

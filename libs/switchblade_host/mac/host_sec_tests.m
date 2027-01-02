@@ -60,19 +60,18 @@ uint64_t switchblade_desktop_live_host(uint64_t host) {
     return (g_test_live_host != 0uLL && host == g_test_live_host) ? host : 0uLL;
 }
 void switchblade_desktop_notify_host(uint64_t host, int32_t menu_a) {
-    (void)host;
-    (void)menu_a;
+    (void)host; (void)menu_a;
 }
 uint64_t switchblade_mac_apps_request_rescan(uint64_t host, uint64_t discard_cache) {
-    (void)host;
-    (void)discard_cache;
+    (void)host; (void)discard_cache;
     return 0uLL;
 }
 void switchblade_desktop_notify_b(uint64_t host, int32_t menu_a, int32_t b) {
-    (void)host;
-    (void)menu_a;
-    (void)b;
+    (void)host; (void)menu_a; (void)b;
 }
+void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
+uint64_t blood_mac_is_standard_window(void *nswindow) { (void)nswindow; return 0u; }
+
 // No UI loop is linked here. A rejected headless screenshot query must never post a tick.
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     (void)host; (void)kind; (void)mods; (void)a; (void)b;

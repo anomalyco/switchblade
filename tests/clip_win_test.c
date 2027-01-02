@@ -1159,7 +1159,10 @@ static void test_write_rich_wraps_bare_cf_html(void) {
 static void test_paste_back_skips_closed_recorded_target(void) {
     reset_all();
     g_fake_has_prev_window = 1;
-    CHECK(clip_start_paste_back(0u) == 0u);
+    CHECK(clip_start_paste_back_for(42u, 0u) == 0u);
+    const uint8_t msg[] = "copy-only";
+    CHECK(switchblade_mac_ax_paste_back(42u, msg, sizeof(msg) - 1u, 0u) == 0u);
+    CHECK(fake_IsClipboardFormatAvailable(CF_UNICODETEXT));
     CHECK(g_fake_send_input_calls == 0);
 }
 

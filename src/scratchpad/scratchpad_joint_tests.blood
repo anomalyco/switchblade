@@ -1,0 +1,451 @@
+/// Combined regression tests for floating Scratchpad (#1188) and in-place Markdown styling (#1524):
+/// shared styled wrapping/chrome across floating widths and heights, styled pointer/word/drag/vertical
+/// navigation, floating IME preedit normalization/caching/resize/scroll/rollback, and disk-conflict
+/// protection across IME commits, detach, and dock.
+namespace switchblade
+
+test "floating refocus, dock and late blur respect composition ownership" {
+    provide { std.sys.Host, AppTest } {
+        provide { FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy } {
+            let st = test_launcher(ViewMode.Root, true)
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: 0 }
+            st.platform = Platform.MacOS
+            st.headless = false
+            assert app_scratchpad_detach(mut st, mut vs, host, 100)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(13, 0, 0, 0), 110)
+            sp_float_handle_ime(mut st, false, "か")
+            assert app_scratchpad_float_focus(mut st, mut vs, host, 120)
+            assert st.live.scratchpad.marked == "か"
+            FloatSpyCtl.set_fail_extra(true, false, false)
+            assert !app_scratchpad_float_focus(mut st, mut vs, host, 130)
+            assert st.live.scratchpad.marked == ""
+            FloatSpyCtl.set_fail_extra(false, false, false)
+            st.visible = true
+            st.panel.blur_deferred = true
+            app_scratchpad_dock(mut st, mut vs, host, 140)
+            assert st.panel.pending_show && !st.panel.blur_deferred && st.mode is ViewMode.Scratchpad
+            app_scratchpad_ime(mut st, mut vs, host, false, "日本")
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(12, 0, 0, 0), 150)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(10, 0, 0, 0), 160)
+            assert st.live.scratchpad.marked == "日本"
+            assert app_scratchpad_detach(mut st, mut vs, host, 170)
+            sp_float_handle_ime(mut st, false, "文")
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD, 'w', 0), 180)
+            assert !st.live.scratchpad.float.visible && !st.should_quit
+            assert app_scratchpad_float_focus(mut st, mut vs, host, 190)
+            sp_float_handle_ime(mut st, false, "文")
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD, 'q', 0), 200)
+            assert st.should_quit
+        }
+    }
+}
+
+priv fn sp_joint_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, x: f32, y: f32, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let ix = (x * 16.0).round().to_i32()
+    let iy = (y * 16.0).round().to_i32()
+    app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(4, 0, ix, iy), now_ns)
+    app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(5, 0, ix, iy), now_ns + 1_000_000)
+}
+
+priv fn sp_joint_assert_preedit_cleared(sp: ScratchpadState) {
+    assert sp.marked == ""
+    assert sp.preedit.pane.key_width < 0.0
+    assert sp.preedit.pane.key_text == ""
+    assert sp.preedit.key_query == ""
+    assert sp.preedit.key_marked == ""
+    assert sp.preedit.key_vis_rows == 0
+    assert sp.preedit.md.spans.len() == 0
+}
+
+priv fn sp_joint_find_rule_quad(vs: LauncherViewState, r: ui.Rect) -> Option<ui.Rect> {
+    let want = vs.th.border(Border.Subtle, State.Rest)
+    for q in vs.buffers.quads {
+        let qr = vt_rect(q.rect)
+        if qr.y > r.y && qr.y < r.bottom() && (qr.h - RULE_W).abs() < 0.01 && sp_md_color_eq(q.fill, want) {
+            return .Some(qr)
+        }
+    }
+    .None
+}
+
+test "floating scratchpad wraps and renders Markdown to its own width and height (#1188, #1524)" {
+    provide { std.sys.Host, AppTest } {
+        provide { FloatSpyStore, FloatSpyWindow, TextMeasure.SpWeighted } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.headless = false
+            st.visible = true
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+
+            // 43 bytes: 344 pt plain (<= 380), 422 pt bold (> 380 at floating 420, <= 710 docked).
+            let w7 = std.text.repeat("word ", 7)
+            let mid_bold = "**${w7}word**"
+            let r420 = sp_float_text_rect(420.0, 360.0)
+            assert sp_wrap_width_in(r420) == 380.0
+            assert tr_wrap(mid_bold, sp_wrap_width_in(r420)).len() == 1
+
+            app_set_query_plain(mut st, mid_bold)
+            app_scratchpad_sync(mut st)
+            assert st.live.scratchpad.pane.lines.len() == 1
+            assert st.live.scratchpad.pane.key_width == sp_wrap_width_in(sp_text_rect())
+
+            // Detaching re-wraps with styled widths at 420 pt; resizing to 960 unwraps; docking restores 710.
+            assert app_scratchpad_detach(mut st, mut vs, host, 100)
+            assert st.live.scratchpad.pane.key_width == 380.0
+            assert st.live.scratchpad.pane.lines.len() == 2
+            assert st.live.scratchpad.md.rows.len() == 2
+            assert sp_width_to(st.live.scratchpad.pane.lines[0], mid_bold, st.live.scratchpad.md.spans, st.live.scratchpad.pane.lines[0].end) <= 380.0
+
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 960 * 16, 360 * 16), 200)
+            assert st.live.scratchpad.pane.key_width == 920.0
+            assert st.live.scratchpad.pane.lines.len() == 1
+
+            // A 772 pt bold line fits on 1 row at floating 960, wraps to 2 docked, and 4 at floating 280.
+            let w14 = std.text.repeat("word ", 14)
+            let wide_bold = "**${w14}word**"
+            st.live.scratchpad.text = wide_bold.clone()
+            st.live.scratchpad.cursor = wide_bold.len()
+            st.live.scratchpad.anchor = wide_bold.len()
+            sp_float_ensure_layout(mut st)
+            assert st.live.scratchpad.pane.lines.len() == 1
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 280 * 16, 200 * 16), 250)
+            assert st.live.scratchpad.pane.key_width == 240.0
+            assert st.live.scratchpad.pane.lines.len() == 4
+            for ln in st.live.scratchpad.pane.lines {
+                assert sp_width_to(ln, wide_bold, st.live.scratchpad.md.spans, ln.end) <= 240.0
+            }
+
+            // Docking re-lays out the same Markdown note at docked width (2 rows).
+            app_scratchpad_dock(mut st, mut vs, host, 300)
+            assert st.mode is ViewMode.Scratchpad
+            assert st.live.scratchpad.pane.key_width == sp_wrap_width_in(sp_text_rect())
+            assert st.live.scratchpad.pane.lines.len() == 2
+
+            // Code-block shading and thematic-break hairlines follow narrow (280) and wide (960) widths.
+            let chrome_note = "```blood\nlet x = 1\n```\n---"
+            let cst = test_launcher(ViewMode.Root, true)
+            cst.live.scratchpad.text = chrome_note
+            cst.live.scratchpad.float.detached = true
+            cst.live.scratchpad.float.visible = true
+            for w: f32 in [280.0f32, 960.0] {
+                let cr = sp_float_text_rect(w, 360.0)
+                let fvs = LauncherViewState.new()
+                render_scratchpad_float_view(mut fvs, cst, w, 360.0)
+                if sp_md_find_quad(fvs, TR_LINE_H, view_glass_themed(fvs.th, GlassTone.Card)) is .Some((_, code_r)) {
+                    assert (code_r.x - (cr.x - 1.0)).abs() < 0.01 && (code_r.w - (cr.w + 2.0)).abs() < 0.01
+                } else { assert false }
+                if sp_joint_find_rule_quad(fvs, cr) is .Some(rule_r) {
+                    assert (rule_r.right() - cr.right()).abs() < 0.01
+                } else { assert false }
+            }
+
+            // 11 plain lines + 1 bold line that wraps only under styled metrics => 13 visual rows at h=360.
+            let top11 = std.text.repeat("row\n", 11)
+            let note13 = "${top11}${mid_bold}"
+            let sp13 = ScratchpadState { text: note13.clone() }
+            sp_ensure_layout_for(mut sp13, note13, r420)
+            assert sp13.pane.lines.len() == 13
+            assert sp_max_scroll_in(sp13.pane, r420) == TR_LINE_H
+            sp_reveal_in(mut sp13, note13.len(), false, r420)
+            assert sp13.pane.scroll == TR_LINE_H && sp13.pane.first_line() == 1
+        }
+    }
+}
+
+test "floating scratchpad uses styled Markdown metrics for click, double-click, drag, bottom strip, and vertical nav (#1188, #1524)" {
+    provide { std.sys.Host, AppTest } {
+        provide { FloatSpyStore, FloatSpyWindow, TextMeasure.SpWeighted } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.MacOS
+            st.headless = false
+            st.visible = false
+            assert app_scratchpad_detach(mut st, mut vs, host, 100)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 110)
+            assert st.live.scratchpad.float.focused
+            let r = sp_float_text_rect(420.0, 360.0)
+
+            // Single-click after wide bold + mono spans lands at byte 19 (plain would be 21).
+            let sample = "aa **bbbb** `cccc` dd"
+            st.live.scratchpad.text = sample
+            st.live.scratchpad.cursor = 0
+            st.live.scratchpad.anchor = 0
+            sp_joint_click(mut st, mut vs, host, r.x + 184.0, r.y + 8.0, 1_000_000_000)
+            assert st.live.scratchpad.cursor == 19 && st.live.scratchpad.anchor == 19
+            assert app_scratchpad_float_present(mut st, mut vs)
+            assert FloatSpyCtl.snap().last_ime.x == r.x + 184.0
+            assert FloatSpyCtl.snap().last_ime.y == r.y
+
+            // Drag across styled spans selects bytes 11..19 (" `cccc` ").
+            let x0 = ((r.x + 96.0) * 16.0).round().to_i32()
+            let x1 = ((r.x + 184.0) * 16.0).round().to_i32()
+            let y0 = ((r.y + 8.0) * 16.0).round().to_i32()
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(4, 0, x0, y0), 1_500_000_000)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(3, 0, x1, y0), 1_550_000_000)
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(5, 0, x1, y0), 1_600_000_000)
+            assert ti_selected_text(st.live.scratchpad.text, st.live.scratchpad.cursor, st.live.scratchpad.anchor) == " `cccc` "
+
+            // Double-click on the right half of "foo"'s final 'o' (150 pt) selects "foo", not " ".
+            st.live.scratchpad.text = "`aaaaaaaa` foo bar"
+            st.live.scratchpad.cursor = 0
+            st.live.scratchpad.anchor = 0
+            sp_joint_click(mut st, mut vs, host, r.x + 150.0, r.y + 8.0, 2_000_000_000)
+            sp_joint_click(mut st, mut vs, host, r.x + 150.0, r.y + 8.0, 2_150_000_000)
+            assert ti_selected_text(st.live.scratchpad.text, st.live.scratchpad.cursor, st.live.scratchpad.anchor) == "foo"
+
+            // Double-click inside the undrawn 18 pt bottom strip stays on styled row 12 (not row 13).
+            let top11 = std.text.repeat("r\n", 11)
+            let strip_note = "${top11}`aaaaaaaa` foo bar\nhidden13"
+            st.live.scratchpad.text = strip_note
+            st.live.scratchpad.cursor = 0
+            st.live.scratchpad.anchor = 0
+            st.live.scratchpad.pane.scroll = 0.0
+            sp_joint_click(mut st, mut vs, host, r.x + 150.0, r.y + 260.0, 3_000_000_000)
+            sp_joint_click(mut st, mut vs, host, r.x + 150.0, r.y + 260.0, 3_150_000_000)
+            assert ti_selected_text(st.live.scratchpad.text, st.live.scratchpad.cursor, st.live.scratchpad.anchor) == "foo"
+
+            // Vertical navigation aligns styled x (6 mono chars = 72 pt = 9 plain chars on row 1).
+            st.live.scratchpad.text = "`aaaa`x\n0123456789abcdef"
+            st.live.scratchpad.cursor = 6
+            st.live.scratchpad.anchor = 6
+            st.live.scratchpad.goal_x = -1.0
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_DOWN.to_i32(), 0), 4_000_000_000)
+            assert st.live.scratchpad.cursor == 17
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_UP.to_i32(), 0), 4_100_000_000)
+            assert st.live.scratchpad.cursor == 6
+
+            // PageDown steps by floating whole visible rows (12 at h=360, 5 at h=200), not docked 16.
+            let lines30 = std.text.repeat("x\n", 30)
+            st.live.scratchpad.text = lines30
+            st.live.scratchpad.cursor = 0
+            st.live.scratchpad.anchor = 0
+            st.live.scratchpad.goal_x = -1.0
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_PAGEDOWN.to_i32(), 0), 4_200_000_000)
+            assert st.live.scratchpad.pane.row(st.live.scratchpad.cursor, false) == 12
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(2, 0, 420 * 16, 200 * 16), 4_250_000_000)
+            st.live.scratchpad.cursor = 0
+            st.live.scratchpad.anchor = 0
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_PAGEDOWN.to_i32(), 0), 4_300_000_000)
+            assert st.live.scratchpad.pane.row(st.live.scratchpad.cursor, false) == 5
+
+            // Pointer click inside a styled flag pair never splits an 8-byte grapheme cluster.
+            st.live.scratchpad.text = "**🇺🇸🇩🇪** ok"
+            st.live.scratchpad.cursor = 0
+            st.live.scratchpad.anchor = 0
+            sp_joint_click(mut st, mut vs, host, r.x + 40.0, r.y + 8.0, 5_000_000_000)
+            assert st.live.scratchpad.cursor == 10
+        }
+    }
+}
+
+test "floating scratchpad IME preedit shares Markdown metrics, CRLF normalization, reveal, scroll, resize cache, and rollback (#1188, #1524)" {
+    provide { std.sys.Host, SpMeasureStore, AppTest } {
+        provide { FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy, TextMeasure.SpWeighted } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.MacOS
+            st.headless = false
+            st.visible = true
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            app_set_query_plain(mut st, "# **hi**")
+            app_scratchpad_sync(mut st)
+            app_scratchpad_ime(mut st, mut vs, host, false, "日本")
+            app_scratchpad_ime_cursor(mut st, host)
+            assert sp_preedit_matches(st.live.scratchpad.preedit, st.query, 8, 8, "日本")
+
+            // Failed detach (privacy, then initial present) restores docked marked text and cached preedit.
+            st.overrides.screen_share_private = true
+            FloatSpyCtl.set_fail_extra(false, true, false)
+            assert !app_scratchpad_detach(mut st, mut vs, host, 100)
+            assert st.live.scratchpad.marked == "日本" && FloatHostSpyCtl.snap().ime_inactive_calls == 0
+            assert sp_preedit_matches(st.live.scratchpad.preedit, st.query, 8, 8, "日本")
+
+            FloatSpyCtl.set_fail_extra(true, false, false)
+            assert !app_scratchpad_detach(mut st, mut vs, host, 150)
+            assert st.live.scratchpad.marked == "日本" && FloatHostSpyCtl.snap().ime_inactive_calls == 0
+            assert sp_preedit_matches(st.live.scratchpad.preedit, st.query, 8, 8, "日本")
+
+            // Successful detach clears docked preedit and opens floating at (420, 360).
+            FloatSpyCtl.set_fail_extra(false, false, false)
+            assert app_scratchpad_detach(mut st, mut vs, host, 200)
+            sp_joint_assert_preedit_cleared(st.live.scratchpad)
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            fl_pump(mut st, mut vs, host, 8, 210)
+            let r = sp_float_text_rect(420.0, 360.0)
+            let counts0 = st.live.scratchpad.pane.counts.clone()
+
+            // Styled floating preedit anchors host IME cursor at preview end (148 pt, not 116 pt).
+            FloatSpyCtl.set_ime("日本", "")
+            FloatSpyCtl.push_ev(fl_ev(ui.EV_PREEDIT, 6, 0, 6))
+            fl_pump(mut st, mut vs, host, 8, 220)
+            assert st.live.scratchpad.text == "# **hi**" && st.live.scratchpad.pane.counts == counts0
+            assert sp_preedit_matches_in(st.live.scratchpad.preedit, "# **hi**", 8, 8, "日本", r)
+            assert FloatSpyCtl.snap().last_ime.x == r.x + 148.0
+            assert FloatSpyCtl.snap().last_ime.y == r.y
+
+            // Bare Escape clears both marked text and cached preedit without hiding.
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, 0, KEY_ESCAPE.to_i32(), 0), 230)
+            assert st.live.scratchpad.float.visible
+            sp_joint_assert_preedit_cleared(st.live.scratchpad)
+
+            // CRLF and bare CR in floating preedit normalize cleanly to LF.
+            st.live.scratchpad.text = ""
+            st.live.scratchpad.cursor = 0
+            st.live.scratchpad.anchor = 0
+            FloatSpyCtl.set_ime("p\r\nq\rr", "")
+            FloatSpyCtl.push_ev(fl_ev(ui.EV_PREEDIT, 6, 0, 6))
+            fl_pump(mut st, mut vs, host, 8, 240)
+            assert st.live.scratchpad.marked == "p\nq\nr"
+            assert st.live.scratchpad.preedit.pane.lines.len() == 3
+            assert !st.live.scratchpad.preedit.pane.key_text.contains("\r")
+            assert FloatSpyCtl.snap().last_ime.x == r.x + 8.0
+            assert FloatSpyCtl.snap().last_ime.y == r.y + 2.0 * TR_LINE_H
+
+            // Preedit wrapping onto the 13th row at h=360 reveals a full row without touching committed scroll.
+            let top11 = std.text.repeat("line\n", 11)
+            let a45 = std.text.repeat("a", 45)
+            let full12 = "${top11}${a45}"
+            st.live.scratchpad.text = full12.clone()
+            st.live.scratchpad.cursor = full12.len()
+            st.live.scratchpad.anchor = full12.len()
+            sp_clear_preedit(mut st.live.scratchpad)
+            sp_float_ensure_layout(mut st)
+            assert st.live.scratchpad.pane.lines.len() == 12 && st.live.scratchpad.pane.scroll == 0.0
+
+            FloatSpyCtl.set_ime("bbbb", "")
+            FloatSpyCtl.push_ev(fl_ev(ui.EV_PREEDIT, 4, 0, 4))
+            fl_pump(mut st, mut vs, host, 8, 250)
+            assert st.live.scratchpad.preedit.pane.lines.len() == 13
+            assert st.live.scratchpad.preedit.pane.scroll == TR_LINE_H
+            assert st.live.scratchpad.pane.scroll == 0.0
+            assert FloatSpyCtl.snap().last_ime.x == r.x + 16.0
+            assert FloatSpyCtl.snap().last_ime.y == r.y + 11.0 * TR_LINE_H
+
+            // Wheel scrolling while composing moves the preedit preview pane.
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(6, 0, 0, 21 * 16), 260)
+            assert st.live.scratchpad.preedit.pane.scroll == 0.0
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(6, 0, 0, -21 * 16), 270)
+            assert st.live.scratchpad.preedit.pane.scroll == TR_LINE_H
+
+            // Scope counting strictly to Scratchpad layout helpers: repeat & height-only resize do 0 measures.
+            provide { TextMeasure.SpCounting } {
+                SpMeasureControl.clear()
+                sp_float_ensure_render_layout(mut st)
+                assert SpMeasureControl.calls() == 0
+
+                st.live.scratchpad.float.view_h = 200.0
+                SpMeasureControl.clear()
+                sp_float_ensure_render_layout(mut st)
+                assert SpMeasureControl.calls() == 0
+                assert st.live.scratchpad.preedit.key_vis_rows == 5
+                assert st.live.scratchpad.preedit.pane.scroll == 8.0 * TR_LINE_H
+
+                st.live.scratchpad.float.view_h = 500.0
+                SpMeasureControl.clear()
+                sp_float_ensure_render_layout(mut st)
+                assert SpMeasureControl.calls() == 0
+                assert st.live.scratchpad.preedit.key_vis_rows == 19
+                assert st.live.scratchpad.preedit.pane.scroll == 0.0
+            }
+
+            // Width resize re-wraps the active preedit to 12 rows at w=600 and updates the host IME rect.
+            FloatSpyCtl.push_ev(fl_ev(2, 0, 600 * 16, 360 * 16))
+            fl_pump(mut st, mut vs, host, 8, 280)
+            assert st.live.scratchpad.preedit.pane.key_width == 560.0
+            assert st.live.scratchpad.preedit.pane.lines.len() == 12
+            assert st.live.scratchpad.preedit.pane.scroll == 0.0
+            assert FloatSpyCtl.snap().last_ime.x == r.x + 49.0 * 8.0
+            assert FloatSpyCtl.snap().last_ime.y == r.y + 11.0 * TR_LINE_H
+
+            // Blur clears cached preedit completely (no retained preview text/spans).
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(12, 0, 0, 0), 290)
+            sp_joint_assert_preedit_cleared(st.live.scratchpad)
+        }
+    }
+}
+
+test "floating scratchpad preserves disk-conflict protection across Markdown IME, dock, and detach (#1188, #1524)" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, FloatSpyStore, FloatSpyWindow, FloatHostSpyStore, FloatPanelSpy, TextMeasure.SpWeighted } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-joint-disk")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+            std.sys.Fs.make_dir_all(host_data_dir(home))?
+
+            // 1. Unchanged CRLF Markdown baseline saves cleanly on floating IME commit and undo.
+            std.sys.Fs.write(note_path, std.bytes.of_str("# Title\r\n"))?
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            st.visible = false
+            assert app_scratchpad_detach(mut st, mut vs, host, 100)
+            assert st.live.scratchpad.text == "# Title\n"
+            FloatSpyCtl.push_ev(fl_ev(13, 0, 0, 0))
+            FloatSpyCtl.set_ime("", "**ok**")
+            FloatSpyCtl.push_ev(fl_ev(ui.EV_COMMIT, 0, 0, 6))
+            fl_pump(mut st, mut vs, host, 8, 110)
+            assert st.live.scratchpad.text == "# Title\n**ok**"
+            assert !st.live.scratchpad.dirty && !st.live.scratchpad.disk_conflict
+            sp_joint_assert_preedit_cleared(st.live.scratchpad)
+            assert std.sys.Fs.read_text(note_path)? == "# Title\n**ok**"
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(7, MOD_CMD, 'z', 0), 120)
+            assert !st.live.scratchpad.dirty && std.sys.Fs.read_text(note_path)? == "# Title\n"
+
+            // 2. Concurrent external edit during active IME preedit: focus keeps preedit, commit blocks clobber.
+            FloatSpyCtl.set_ime("**local**", "**local**")
+            FloatSpyCtl.push_ev(fl_ev(ui.EV_PREEDIT, 9, 0, 9))
+            fl_pump(mut st, mut vs, host, 8, 200)
+            std.sys.Fs.write(note_path, std.bytes.of_str("# External\r\n"))?
+            app_scratchpad_float_dispatch(mut st, mut vs, host, fl_ev(13, 0, 0, 0), 210)
+            assert st.live.scratchpad.text == "# Title\n" && st.live.scratchpad.marked == "**local**"
+            assert sp_preedit_matches_in(st.live.scratchpad.preedit, "# Title\n", 8, 8, "**local**", sp_float_text_rect(420.0, 360.0))
+
+            FloatSpyCtl.push_ev(fl_ev(ui.EV_COMMIT, 0, 0, 9))
+            fl_pump(mut st, mut vs, host, 8, 220)
+            sp_joint_assert_preedit_cleared(st.live.scratchpad)
+            assert st.live.scratchpad.text == "# Title\n**local**"
+            assert sp_md_find_span(st.live.scratchpad.text, st.live.scratchpad.md.spans, "local") is .Some(ls) && ls.style.weight == ui.FACE_MEDIUM
+            assert st.live.scratchpad.dirty && st.live.scratchpad.save_failed && st.live.scratchpad.disk_conflict
+            assert std.sys.Fs.read_text(note_path)? == "# External\r\n"
+
+            let fvs = LauncherViewState.new()
+            render_scratchpad_float_view(mut fvs, st, 420.0, 360.0)
+            assert sp_md_concat_runs(fvs).contains("Changed on disk")
+
+            // 3. Docking and re-detaching while conflicted preserve the dirty buffer, flag, and disk file.
+            app_scratchpad_dock(mut st, mut vs, host, 300)
+            assert st.mode is ViewMode.Scratchpad && st.query == "# Title\n**local**"
+            assert st.live.scratchpad.dirty && st.live.scratchpad.disk_conflict && st.live.scratchpad.save_failed
+            assert st.live.scratchpad.pane.key_width == sp_wrap_width_in(sp_text_rect())
+            assert std.sys.Fs.read_text(note_path)? == "# External\r\n"
+
+            assert app_scratchpad_detach(mut st, mut vs, host, 400)
+            assert st.live.scratchpad.text == "# Title\n**local**"
+            assert st.live.scratchpad.dirty && st.live.scratchpad.disk_conflict && st.live.scratchpad.save_failed
+            assert st.live.scratchpad.pane.key_width == sp_wrap_width_in(sp_float_text_rect(420.0, 360.0))
+            assert std.sys.Fs.read_text(note_path)? == "# External\r\n"
+
+            // 4. Unreadable file rejects floating IME preedit/commit without populating cached SpPreedit.
+            let bad: Vec<u8> = [0xff, 0xfe, 0x00, 0x41]
+            std.sys.Fs.write(note_path, bad)?
+            FloatSpyCtl.reset()
+            let rvs = LauncherViewState.new()
+            let rst = sp_test_live_state(home)
+            rst.visible = false
+            assert app_scratchpad_detach(mut rst, mut rvs, host, 500)
+            assert rst.live.scratchpad.read_failed
+            FloatSpyCtl.set_ime("**no**", "**no**")
+            app_scratchpad_float_dispatch(mut rst, mut rvs, host, fl_ev(ui.EV_PREEDIT, 6, 0, 6), 510)
+            sp_joint_assert_preedit_cleared(rst.live.scratchpad)
+            app_scratchpad_float_dispatch(mut rst, mut rvs, host, fl_ev(ui.EV_COMMIT, 0, 0, 6), 520)
+            sp_joint_assert_preedit_cleared(rst.live.scratchpad)
+            assert rst.live.scratchpad.text == "" && std.sys.Fs.read(note_path)? == bad
+        }
+    }
+}

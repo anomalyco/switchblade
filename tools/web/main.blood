@@ -197,7 +197,7 @@ layer PageApp = {
     switchblade.Http.None, PageClipboard, switchblade.Windows.Demo, switchblade.Apps.Demo, switchblade.Store.None,
     switchblade.Notify.None, PageText, switchblade.Shell.Demo, switchblade.Input.Demo, switchblade.Calendar.Demo,
     switchblade.Contacts.Demo, switchblade.Tabs.Demo, switchblade.Devices.Demo, PageMachine,
-    switchblade.Lookup.Demo, switchblade.Extensions.Demo, switchblade.Updater.Demo, PagePanel, PageControl,
+    switchblade.Lookup.Demo, switchblade.Extensions.Demo, switchblade.Updater.Demo, PagePanel, switchblade.FloatingWindow.None, PageControl,
     switchblade.PluginEntropyLive, switchblade.KeyStore.None, switchblade.CryptoDisabled,
 }
 

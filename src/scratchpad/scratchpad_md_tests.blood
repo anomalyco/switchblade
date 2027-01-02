@@ -35,6 +35,22 @@ pub layer TextMeasure.SpWeighted: TextMeasure {
     }
 }
 
+/// Docked-viewport shims keeping #1524 Markdown tests concise without dead production wrappers.
+priv fn sp_wrap_width() -> f32 { sp_wrap_width_in(sp_text_rect()) }
+priv fn sp_layout(text: str) -> (TrPane, SpMd) needs { TextMeasure } { sp_layout_in(text, sp_text_rect()) }
+priv fn sp_pane_matches(p: TrPane, text: str) -> bool { sp_pane_matches_in(p, text, sp_text_rect()) }
+priv fn sp_preedit_matches(pre: SpPreedit, query: str, cursor: u64, anchor: u64, marked: str) -> bool {
+    sp_preedit_matches_in(pre, query, cursor, anchor, marked, sp_text_rect())
+}
+priv fn sp_ime_cursor_rect(sp: ScratchpadState, query: str, cursor: u64, anchor: u64) -> ui.Rect needs { TextMeasure } {
+    sp_ime_cursor_rect_in(sp, query, cursor, anchor, sp_text_rect())
+}
+priv fn sp_emit_rows(
+    mut vs: LauncherViewState, p: TrPane, md: SpMd, text: str, cursor: u64, anchor: u64, caret: Option<u64>, clip: ui.Rect,
+) needs { TextMeasure } {
+    sp_emit_rows_in(mut vs, p, md, sp_text_rect(), PANEL_W, text, cursor, anchor, caret, clip)
+}
+
 priv fn sp_md_assert_partition(text: str, spans: Vec<SpSpan>) {
     let si: u64 = 0
     let start: u64 = 0

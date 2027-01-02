@@ -1,0 +1,164 @@
+/// Swappable secondary standard-window service for the detached floating Scratchpad.
+/// Talks strictly to `ui.WindowHost` — never `switchblade_host.DesktopHost.attach_panel` or
+/// `on_set_visible`, because the launcher desktop host (`g_desktop` / `g_active_host`) is a singleton.
+/// Linux always refuses `open` so `libs/gui2/linux` is never asked to create a second live window.
+namespace switchblade
+
+/// Usable display work area in OS screen points and its vertical coordinate origin.
+@derive(Eq, Copy)
+pub struct FloatingWorkArea {
+    pub rect: ui.Rect
+    pub top_left: bool = false
+}
+
+/// Secondary window lifecycle, placement, stacking, privacy, IME, and frame presentation.
+pub service FloatingWindow {
+    fn open(title: str, w_pt: u64, h_pt: u64, min_w_pt: f32, min_h_pt: f32) -> Option<HostHandle>
+    fn close(win: HostHandle)
+    fn set_visible(win: HostHandle, visible: bool) -> bool
+    fn set_window_level(win: HostHandle, level: ui.WindowLevel) -> bool
+    fn set_logical_size(win: HostHandle, w_pt: u32, h_pt: u32)
+    fn set_min_size(win: HostHandle, min_w_pt: f32, min_h_pt: f32) -> bool
+    fn origin(win: HostHandle) -> Option<(f32, f32)>
+    fn set_origin(win: HostHandle, x: f32, y: f32) -> bool
+    fn display_visible(win: HostHandle) -> Option<FloatingWorkArea>
+    fn set_glass(win: HostHandle, knobs: ui.GlassKnobs) -> bool
+    fn set_ui_scale(win: HostHandle, scale_milli: u64) -> bool
+    fn set_screen_share_private(win: HostHandle, hidden: bool) -> bool
+    fn poll(win: HostHandle, mut ev_buf: [ui.HostEvent]) -> u64
+    fn present(win: HostHandle, fb: ui.FrameBuffers, icons: Vec<ui.IconRun>, text: std.bytes.Bytes, flags: u64) -> bool
+    fn a11y_update(win: HostHandle, nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) -> bool
+    fn ime_cursor(win: HostHandle, cursor: ui.ImeCursor)
+    fn ime_text(win: HostHandle, commit: bool, marked_len: u32) -> str
+}
+
+/// `FloatingWindow` backed by `ui.WindowHost` with `SurfaceMode.Standard { start_hidden: true }`.
+/// Returns `.None` from `open` on Linux, where the single-instance shell does not support a second window.
+pub layer FloatingWindow.Live: FloatingWindow needs { ui.WindowHost } {
+    fn open(title: str, w_pt: u64, h_pt: u64, min_w_pt: f32, min_h_pt: f32) -> Option<HostHandle> {
+        if std.os.linux() { return .None }
+        let tb = std.bytes.of_str(title)
+        let mode = ui.SurfaceMode.Standard { start_hidden: true, min_w_pt, min_h_pt }
+        let raw = ui.WindowHost.open(w_pt, h_pt, tb.view_of(), mode.open_bits())
+        if raw == 0 { return .None }
+        let _ = ui.WindowHost.set_min_size(raw, min_w_pt, min_h_pt)
+        .Some(HostHandle { raw })
+    }
+
+    fn close(win: HostHandle) {
+        if win.raw != 0 { let _ = ui.WindowHost.close(win.raw) }
+    }
+
+    fn set_visible(win: HostHandle, visible: bool) -> bool {
+        win.raw != 0 && ui.WindowHost.set_visible(win.raw, if visible { 1 } else { 0 }) != 0
+    }
+
+    fn set_window_level(win: HostHandle, level: ui.WindowLevel) -> bool {
+        win.raw != 0 && ui.WindowHost.set_window_level(win.raw, level.bits()) == 1
+    }
+
+    fn set_logical_size(win: HostHandle, w_pt: u32, h_pt: u32) {
+        if win.raw != 0 { ui.WindowHost.set_logical_size(win.raw, w_pt, h_pt) }
+    }
+
+    fn set_min_size(win: HostHandle, min_w_pt: f32, min_h_pt: f32) -> bool {
+        win.raw != 0 && ui.WindowHost.set_min_size(win.raw, min_w_pt, min_h_pt) != 0
+    }
+
+    fn origin(win: HostHandle) -> Option<(f32, f32)> {
+        if win.raw == 0 { return .None }
+        provide { Arena } {
+            let xy: [f32] = std.slice.new<f32>(2, 0.0)
+            if ui.WindowHost.panel_origin(win.raw, mut xy) != 0 { .Some((xy[0], xy[1])) } else { .None }
+        }
+    }
+
+    fn set_origin(win: HostHandle, x: f32, y: f32) -> bool {
+        win.raw != 0 && ui.WindowHost.set_panel_origin(win.raw, x, y) != 0
+    }
+
+    fn display_visible(win: HostHandle) -> Option<FloatingWorkArea> {
+        if win.raw == 0 { return .None }
+        let slot: buf<ui.DisplayMetrics> = std.buf.filled<ui.DisplayMetrics>(1, ui.DisplayMetrics.zero())
+        let ok = {
+            let out: [ui.DisplayMetrics] = std.buf.slice_mut<ui.DisplayMetrics>(mut slot, 0, 1)
+            ui.WindowHost.window_display(win.raw, mut out) == 1 || ui.WindowHost.display_at_pointer(win.raw, mut out) == 1
+        }
+        if !ok { return .None }
+        let dm = slot.get(0)
+        let r = dm.visible_rect()
+        if r.w >= 100.0 && r.h >= 100.0 {
+            .Some(FloatingWorkArea { rect: r, top_left: dm.top_left_origin() })
+        } else {
+            .None
+        }
+    }
+
+    fn set_glass(win: HostHandle, knobs: ui.GlassKnobs) -> bool {
+        if win.raw == 0 { return false }
+        let one: Vec<ui.GlassKnobs> = [knobs]
+        ui.WindowHost.set_glass(win.raw, one.view_of()) != 0
+    }
+
+    fn set_ui_scale(win: HostHandle, scale_milli: u64) -> bool {
+        if win.raw == 0 { return false }
+        ui.WindowHost.set_ui_scale(win.raw, std.num.clamp(scale_milli, 750, 1600)) != 0
+    }
+
+    fn set_screen_share_private(win: HostHandle, hidden: bool) -> bool {
+        win.raw != 0 && ui.WindowHost.set_screen_share_private(win.raw, if hidden { 1 } else { 0 }) != 0
+    }
+
+    fn poll(win: HostHandle, mut ev_buf: [ui.HostEvent]) -> u64 {
+        if win.raw == 0 { 0 } else { ui.WindowHost.poll(win.raw, 0, mut ev_buf) }
+    }
+
+    fn present(win: HostHandle, fb: ui.FrameBuffers, icons: Vec<ui.IconRun>, text: std.bytes.Bytes, flags: u64) -> bool {
+        if win.raw == 0 { return false }
+        ui.WindowHost.present_frame(
+            win.raw,
+            fb.quads.view_of(), fb.tris.view_of(), icons.view_of(), fb.runs.view_of(), text.view_of(),
+            fb.strokes.view_of(), fb.images.view_of(), fb.clips.view_of(), flags, 0,
+        ) != 0
+    }
+
+    fn a11y_update(win: HostHandle, nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) -> bool {
+        win.raw != 0 && ui.WindowHost.a11y_update(win.raw, nodes, removed, text_bytes, 0, 0) != 0
+    }
+
+    fn ime_cursor(win: HostHandle, cursor: ui.ImeCursor) {
+        if win.raw == 0 { return () }
+        let one: Vec<ui.ImeCursor> = [cursor]
+        let _ = ui.WindowHost.set_ime_cursor(win.raw, one.view_of())
+    }
+
+    fn ime_text(win: HostHandle, commit: bool, marked_len: u32) -> str {
+        if win.raw == 0 || (!commit && marked_len == 0) { return "" }
+        provide { Arena } {
+            let buf: [u8] = std.slice.new<u8>(1024, 0)
+            let n = if commit { ui.WindowHost.ime_commit(win.raw, mut buf) } else { ui.WindowHost.ime_preedit(win.raw, mut buf) }
+            host_bytes_to_str(buf, n, false)
+        }
+    }
+}
+
+/// Fail-closed no-op `FloatingWindow` layer for `AppTest` and the browser demo.
+pub layer FloatingWindow.None: FloatingWindow {
+    fn open(_title: str, _w_pt: u64, _h_pt: u64, _min_w_pt: f32, _min_h_pt: f32) -> Option<HostHandle> { .None }
+    fn close(_win: HostHandle) {}
+    fn set_visible(_win: HostHandle, _visible: bool) -> bool { false }
+    fn set_window_level(_win: HostHandle, _level: ui.WindowLevel) -> bool { false }
+    fn set_logical_size(_win: HostHandle, _w_pt: u32, _h_pt: u32) {}
+    fn set_min_size(_win: HostHandle, _min_w_pt: f32, _min_h_pt: f32) -> bool { false }
+    fn origin(_win: HostHandle) -> Option<(f32, f32)> { .None }
+    fn set_origin(_win: HostHandle, _x: f32, _y: f32) -> bool { false }
+    fn display_visible(_win: HostHandle) -> Option<FloatingWorkArea> { .None }
+    fn set_glass(_win: HostHandle, _knobs: ui.GlassKnobs) -> bool { false }
+    fn set_ui_scale(_win: HostHandle, _scale_milli: u64) -> bool { false }
+    fn set_screen_share_private(_win: HostHandle, _hidden: bool) -> bool { false }
+    fn poll(_win: HostHandle, mut _ev_buf: [ui.HostEvent]) -> u64 { 0 }
+    fn present(_win: HostHandle, _fb: ui.FrameBuffers, _icons: Vec<ui.IconRun>, _text: std.bytes.Bytes, _flags: u64) -> bool { false }
+    fn a11y_update(_win: HostHandle, _nodes: [ui.slab.A11yNode], _removed: [u64], _text_bytes: [u8]) -> bool { false }
+    fn ime_cursor(_win: HostHandle, _cursor: ui.ImeCursor) {}
+    fn ime_text(_win: HostHandle, _commit: bool, _marked_len: u32) -> str { "" }
+}
