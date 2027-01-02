@@ -234,7 +234,7 @@ static void test_favicon_cache_only(void) {
     int hw = swprintf(home, sizeof(home) / sizeof(home[0]), L"%lssb-fav-co-%lu", tmp, pid);
     int cw = swprintf(cache_dir, sizeof(cache_dir) / sizeof(cache_dir[0]), L"%ls\\cache", home);
     int fw = swprintf(fav_dir, sizeof(fav_dir) / sizeof(fav_dir[0]), L"%ls\\favicons-v2", cache_dir);
-    int sw = swprintf(seeded, sizeof(seeded) / sizeof(seeded[0]), L"%ls\\google.com.img", fav_dir);
+    int sw = swprintf(seeded, sizeof(seeded) / sizeof(seeded[0]), L"%ls\\seeded.example.img", fav_dir);
     assert(hw > 0 && (size_t)hw < sizeof(home) / sizeof(home[0]));
     assert(cw > 0 && (size_t)cw < sizeof(cache_dir) / sizeof(cache_dir[0]));
     assert(fw > 0 && (size_t)fw < sizeof(fav_dir) / sizeof(fav_dir[0]));
@@ -266,7 +266,7 @@ static void test_favicon_cache_only(void) {
     const uint64_t live_host = 42u;
     const uint64_t headless_host = 43u;
     const uint64_t co_kind = SWITCHBLADE_THUMB_FAVICON | SWITCHBLADE_THUMB_CACHE_ONLY;
-    const char *gh = "google.com";
+    const char *gh = "seeded.example";
     const uint64_t gh_len = (uint64_t)strlen(gh);
 
     g_live_host = live_host;
@@ -306,6 +306,49 @@ static void test_favicon_cache_only(void) {
     assert(enq == 0u && disk == 0u && net == 0u);
     assert(sbw_test_fav_started_workers() == 0u);
     assert(sbw_test_thumb_ready_count() == 0u);
+
+    // 1b. Bundled built-in Quicklink favicons resolve synchronously in demo, headless, and live
+    //     fresh-install modes with zero worker threads, zero disk reads, and zero network attempts.
+    {
+        static const char *const bundled_hosts[] = {
+            "google.com", "github.com", "youtube.com", "maps.apple.com", "en.wikipedia.org",
+            "developer.mozilla.org", "npmjs.com", "docs.rs", "stackoverflow.com", "x.com",
+        };
+        const size_t n_bundled = sizeof(bundled_hosts) / sizeof(bundled_hosts[0]);
+        const struct { uint64_t h; const wchar_t *demo; const wchar_t *hl; } modes[] = {
+            { live_host, L"1", NULL },
+            { live_host, NULL, L"1" },
+            { headless_host, NULL, NULL },
+            { live_host, NULL, NULL },
+        };
+        for (size_t m = 0u; m < sizeof(modes) / sizeof(modes[0]); m++) {
+            set_env_w(L"SWITCHBLADE_DEMO", modes[m].demo);
+            set_env_w(L"SWITCHBLADE_HEADLESS", modes[m].hl);
+            (void)switchblade_mac_evict_thumb(modes[m].h, NULL, 0u);
+            uint32_t b_before = g_thumb_uploads;
+            for (size_t i = 0u; i < n_bundled; i++) {
+                const char *bh = bundled_hosts[i];
+                uint64_t blen = (uint64_t)strlen(bh);
+                uint64_t bs = switchblade_mac_resolve_thumb(modes[m].h, co_kind, (const uint8_t *)bh, blen, 320u, 320u, 0u);
+                assert((bs & 0xFFFFFFFFuLL) != 0u);
+                assert(((bs >> 32) & 0xFFFFu) == 64u && ((bs >> 48) & 0xFFFFu) == 64u);
+                assert(switchblade_mac_resolve_thumb(modes[m].h, SWITCHBLADE_THUMB_FAVICON,
+                                                     (const uint8_t *)bh, blen, 320u, 320u, 0u) == bs);
+            }
+            uint64_t g0 = switchblade_mac_resolve_thumb(modes[m].h, co_kind, (const uint8_t *)"google.com", 10u, 320u, 320u, 0u);
+            assert(switchblade_mac_resolve_thumb(modes[m].h, co_kind, (const uint8_t *)"WWW.Google.COM", 14u, 320u, 320u, 0u) == g0);
+            assert(g_thumb_uploads == b_before + (uint32_t)n_bundled);
+            assert(switchblade_mac_resolve_thumb(0u, co_kind, (const uint8_t *)"github.com", 10u, 320u, 320u, 0u) == 0u);
+            assert(switchblade_mac_resolve_thumb(modes[m].h, co_kind | 1024u, (const uint8_t *)"github.com", 10u, 320u, 320u, 0u) == 0u);
+        }
+        set_env_w(L"SWITCHBLADE_DEMO", NULL);
+        set_env_w(L"SWITCHBLADE_HEADLESS", NULL);
+        (void)switchblade_mac_evict_thumb(live_host, NULL, 0u);
+        sbw_test_fav_get_counts(&enq, &disk, &net);
+        assert(enq == 0u && disk == 0u && net == 0u);
+        assert(sbw_test_fav_started_workers() == 0u);
+        assert(sbw_test_thumb_ready_count() == 0u);
+    }
 
     // 2. Flag handling: SWITCHBLADE_THUMB_CACHE_ONLY is accepted only with SWITCHBLADE_THUMB_FAVICON.
     const char *vamp = "assets/icons/vamp.png";
