@@ -433,6 +433,14 @@ int main(void) {
             assert(out_pid == 99);
             d->ax.over_sibling = false;
             assert(desktop_resolve_paste_pid(d, true, &seq) == fake_ext);
+            // A blur-exempt standalone panel can regain focus without a new AX capture.
+            d->ax.pid = fake_ext;
+            d->ax.displaced = true;
+            assert(desktop_resolve_paste_pid(d, true, &seq) == 0 && seq == 7uLL);
+            assert(!desktop_prepare_paste_target(d, &out_pid, &seq, &out_vis));
+            assert(out_pid == 99 && !out_vis);
+            d->ax.displaced = false;
+            assert(desktop_resolve_paste_pid(d, true, &seq) == fake_ext);
 
             // 13. ai_pin_target rejects desktop_targets_sibling / over_sibling and clears prior pin;
             //     detached sibling becoming key latches d->ax.displaced across A -> sibling -> A.
@@ -536,6 +544,9 @@ int main(void) {
             SbMacYieldStatus ys = SB_MAC_YIELD_STATUS_CLEAR;
             assert(desktop_ax_target_state(d, pin_ext, 20uLL, NULL, &ys) && ys == SB_MAC_YIELD_STATUS_PENDING);
             assert(!desktop_paste_ctx_ok(d, 20uLL, true, pin_ext));
+            assert(desktop_resolve_paste_pid(d, true, &seq) == 0 && seq == 20uLL);
+            assert(desktop_resolve_paste_pid(d, false, &seq) == 0);
+            assert(!desktop_prepare_paste_target(d, &out_pid, &seq, &out_vis));
             assert(desktop_resolve_pending_yield_with(d, pin_ext, pin_ext, false, false) == SB_MAC_YIELD_STATUS_PENDING);
             g_test_yield_state.phase = UI_MAC_YIELD_IN_FLIGHT;
             assert(switchblade_mac_ai_paste_back(d->host, (const uint8_t *)"hi", 2u) == 0uLL && g_stub_paste_back_calls == 0);
@@ -549,6 +560,7 @@ int main(void) {
             }
             assert(!d->ax.displaced && d->ax.pending_yield.token == 0uLL);
             assert(desktop_paste_ctx_ok(d, 20uLL, true, pin_ext));
+            assert(desktop_resolve_paste_pid(d, true, &seq) == pin_ext);
             assert(switchblade_mac_ai_pin_target(d->host) == 1uLL);
             if (has_live_front) {
                 assert(switchblade_mac_ai_paste_back(d->host, (const uint8_t *)"hi", 2u) == 1uLL);

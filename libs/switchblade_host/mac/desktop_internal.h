@@ -400,10 +400,11 @@ static inline pid_t desktop_resolve_paste_pid(SwitchbladeDesktop *d, bool panel_
     pthread_mutex_lock(&d->ax_mu);
     pid_t ax_pid = d->ax.pid;
     bool over_sib = d->ax.over_sibling;
-    if (out_seq) *out_seq = d->ax.seq;
+    uint64_t seq = d->ax.seq;
+    if (out_seq) *out_seq = seq;
     pthread_mutex_unlock(&d->ax_mu);
     NSRunningApplication *front = panel_visible ? nil : NSWorkspace.sharedWorkspace.frontmostApplication;
-    return (pid_t)sb_mac_resolve_paste_target_pid((SbMacPasteTargetInput){
+    pid_t prev = (pid_t)sb_mac_resolve_paste_target_pid((SbMacPasteTargetInput){
         .panel_visible = panel_visible,
         .ax_over_sibling = over_sib,
         .sibling_is_key = desktop_key_sibling_window(d) != 0u,
@@ -412,6 +413,9 @@ static inline pid_t desktop_resolve_paste_pid(SwitchbladeDesktop *d, bool panel_
         .front_pid = front ? (int32_t)front.processIdentifier : 0,
         .last_external_pid = atomic_load(&d->last_external_pid),
     });
+    // Recheck after the AppKit lookups, before accepting a ticket or changing the pasteboard.
+    // A stale target must take the caller's copy-only fallback even after a permission prompt.
+    return prev > 0 && desktop_paste_ctx_ok(d, seq, panel_visible, prev) ? prev : 0;
 }
 
 static inline void desktop_post_menu(SwitchbladeDesktop *d, int32_t a, int32_t b) {
