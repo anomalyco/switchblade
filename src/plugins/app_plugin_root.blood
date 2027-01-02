@@ -475,7 +475,7 @@ priv fn app_plugin_root_tick(mut st: LauncherState, host: HostHandle, now_ns: u6
         return ()
     }
     st.live.plugin_root.inline_due_ns = 0
-    if std.text.trim(st.query).len() == 0 {
+    if std.text.trim(st.query).len() == 0 || std.text.trim(st.query).starts_with("!") {
         st.live.plugin_root.inline_pending_query = ""
         return ()
     }

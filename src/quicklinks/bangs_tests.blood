@@ -6,11 +6,13 @@ test "bang searches use one configured web Quicklink and encode only the argumen
         let host = HostHandle { raw: 0 }
         st.live.plugin_root.inline_pending_query = "old"
         st.live.plugin_root.inline_due_ns = 10
+        st.live.plugin_root.inline_providers = [InlineProvider { uri_key: "ext:a/inline", slug: "a", last_query: "old", loading: true }]
         app_set_query_plain(mut st, "! coffee")
         app_rebuild_rows(mut st, host)
         assert st.rows.len() == 1 && st.rows[0].bang_host == "google.com"
         assert st.rows[0].url == "https://www.google.com/search?q=coffee"
         assert st.live.plugin_root.inline_due_ns == 0 && st.live.plugin_root.inline_pending_query == ""
+        assert !st.live.plugin_root.inline_providers[0].loading && st.live.plugin_root.inline_providers[0].last_query == ""
         app_set_query_plain(mut st, " !GH   blood & 🦀 ")
         app_rebuild_rows(mut st, host)
         assert st.rows.len() == 1 && st.rows[0].kind is DisplayRowKind.Quicklink
@@ -67,6 +69,10 @@ test "bangs keep named Quicklink fields and prefill only the search terms for op
 test "unknown and incomplete bangs stay local without web or AI fallback rows" {
     provide { std.sys.Host, AppTest } {
         let st = fb_launcher()
+        let _ = SnippetStore.add(mut st.catalog.snippets, SnippetInput { keyword: "!sig", name: "Signature", symbol: "", content: "Regards" })
+        app_set_query_plain(mut st, "!sig")
+        app_rebuild_rows(mut st, HostHandle { raw: 0 })
+        assert st.rows.len() > 0 && st.rows[0].kind is DisplayRowKind.Snippet
         OverrideStore.set_fallback_keys(mut st.overrides, ["cmd:chat", "ql:gh"])
         for q in ["!", "! ", "!gh", "!gh  ", "!unknown coffee", "!gh a\nb"] {
             app_set_query_plain(mut st, q)
@@ -74,6 +80,62 @@ test "unknown and incomplete bangs stay local without web or AI fallback rows" {
             for row in st.rows {
                 assert row.bang_host.len() == 0 && !row_is_quicklink_fallback(row) && row.ask_prompt.len() == 0
             }
+        }
+    }
+}
+
+test "bang authority is fixed before expanding the search terms" {
+    let ov = OverrideStore.new()
+    for url in [
+        "https://user:pass@{query}.example.com/", "https://user:pass@example.com/?q={query}",
+        "https://example.com:{query}/", "https://example.com:80\\@evil.com/?q={query}",
+        "https://example.com./?q={query}", "https://www./?q={query}",
+    ] {
+        let link = quicklink_make(0, QuicklinkInput { keyword: "docs", name: "Docs", url: url.clone() })
+        assert bang_web_host(link, ov) == ""
+    }
+    let local = quicklink_make(0, QuicklinkInput { keyword: "docs", name: "Docs", url: "http://[::1]:8080/search?q={query}" })
+    assert bang_web_host(local, ov) == "[::1]"
+}
+
+test "literal bangs keep ownership, hidden entries stay hidden and typing never stages a GitHub alias" {
+    provide { std.sys.Host, AppTest } {
+        let st = as2030_state(true)
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        OverrideStore.set_alias(mut st.overrides, "!gh", "ql:gh")
+        as2030_type(mut st, mut vs, host, "!gh blood", 100)
+        assert st.input.active_arg is .None && st.rows.len() == 1 && st.rows[0].bang_host == "github.com"
+        assert app_root_tab_target(st) is RootTabTarget.None
+        st.catalog.quicklinks.push(quicklink_make(st.catalog.quicklinks.len().to_u32(), QuicklinkInput {
+            keyword: "!gh", name: "Mirror", url: "https://mirror.example.org/{query}",
+        }))
+        app_set_query_plain(mut st, "!gh\tblood")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() == 1 && st.rows[0].bang_host == "mirror.example.org"
+        let _ = OverrideStore.hide(mut st.overrides, "ql:!gh")
+        app_rebuild_rows(mut st, host)
+        for r in st.rows { assert !(r.kind is DisplayRowKind.Quicklink) }
+        let _ = OverrideStore.hide(mut st.overrides, "ql:g")
+        app_set_query_plain(mut st, "! coffee")
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() == 1 && st.rows[0].bang_host == "github.com"
+    }
+}
+
+test "bang terms never start a Root HTTP request while typing or switching to Files" {
+    provide { std.sys.Host, HttpSimStore, AppTest } {
+        provide { Http.Sim } {
+            let st = as2030_state(false)
+            st.headless = false
+            for q in ["! 100 usd", "! btc", "! $AAPL", "! define word", "! oc", "!gh blood"] {
+                app_set_query_plain(mut st, q)
+                for scope in [SearchScope.Root, SearchScope.Files] {
+                    st.scope = scope
+                    app_rebuild_rows(mut st, HostHandle { raw: 0 })
+                }
+            }
+            assert HttpSimControl.requests().len() == 0
         }
     }
 }

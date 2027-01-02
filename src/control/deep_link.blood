@@ -592,11 +592,7 @@ priv fn app_deep_link_rebuild_root_local(mut st: LauncherState, mut vs: Launcher
         st.live.oc_sessions, st.catalog.exts.items, st.live.rates.table, st.catalog.usage,
         st.overrides, st.query, SearchScope.Root, ctx,
     )
-    inject_root_clipboard_hits(mut st.rows, st.clipboard, st.overrides.clip_in_search, st.query, now_s, MAX_RESULTS)
-    inject_root_contact_hits(mut st.rows, st.live.contacts, st.overrides.contacts_opened, st.platform, st.query, MAX_RESULTS)
-    inject_root_bookmark_hits(mut st.rows, st.live.bookmarks, st.catalog.usage, st.query, now_s, MAX_RESULTS)
-    inject_root_ssh_hits(mut st.rows, st.live.ssh_hosts, st.catalog.usage, st.query, now_s, MAX_RESULTS)
-    inject_root_project_hits(mut st.rows, st.live.projects, st.catalog.usage, st.query, now_s, MAX_RESULTS)
+    app_inject_root_local_hits(mut st, now_s)
     st.live.plugin_root.inline_pending_query = ""
     st.live.plugin_root.inline_due_ns = 0
     app_sync_live_widgets(mut st, now_s)
