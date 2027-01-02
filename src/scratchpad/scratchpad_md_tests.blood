@@ -1,0 +1,491 @@
+/// Regression tests for Scratchpad's byte-preserving Markdown styling, metric parity,
+/// editing, selection, caret, IME, wrapping, and layout audit (#1524).
+namespace switchblade
+
+priv fn sp_weighted_width(text: str, size_x16: u64, weight: u64) -> f32 {
+    let cell: f32 = if weight == ui.FACE_MONO.to_u64() {
+        12.0
+    } else if size_x16 == 256 {
+        if weight == ui.FACE_SEMIBOLD.to_u64() { 16.0 } else { 14.0 }
+    } else if weight == ui.FACE_SEMIBOLD.to_u64() {
+        11.0
+    } else if weight == ui.FACE_MEDIUM.to_u64() {
+        10.0
+    } else if weight == WEIGHT_ITALIC.to_u64() || weight == WEIGHT_ITALIC_MEDIUM.to_u64() {
+        9.0
+    } else {
+        8.0
+    }
+    let w: f32 = 0.0
+    let i: u64 = 0
+    while i < text.len() {
+        let next = std.text.next_grapheme(text, i)
+        w = w + (if next - i >= 4 { 20.0 } else { cell })
+        i = next
+    }
+    w
+}
+
+/// Deterministic width layer giving each `(size, weight)` a distinct advance so any caller that
+/// falls back to plain `TrLine.width_to` / `TrLine.nearest` drifts by multiple characters.
+/// Grapheme clusters of 4+ UTF-8 bytes (including 8-byte flag pairs) advance 20 pt.
+pub layer TextMeasure.SpWeighted: TextMeasure {
+    fn width_pt(text: str, size_x16: u64, weight: u64) -> f32 {
+        sp_weighted_width(text, size_x16, weight)
+    }
+}
+
+priv fn sp_md_assert_partition(text: str, spans: Vec<SpSpan>) {
+    let si: u64 = 0
+    let start: u64 = 0
+    loop {
+        let nl = find_byte_at(text, '\n', start) ?? text.len()
+        let end = if nl > start && nl < text.len() && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+        if end > start {
+            let cur = start
+            let has_prev = false
+            let prev_style = sp_style_body()
+            while si < spans.len() && spans[si].start < end {
+                let sp = spans[si]
+                assert sp.start == cur
+                assert sp.end > sp.start && sp.end <= end
+                assert text.is_char_boundary(sp.start) && text.is_char_boundary(sp.end)
+                assert sp_is_grapheme_boundary(text, sp.start) && sp_is_grapheme_boundary(text, sp.end)
+                if has_prev { assert sp.style != prev_style }
+                prev_style = sp.style
+                has_prev = true
+                cur = sp.end
+                si += 1
+            }
+            assert cur == end
+        }
+        if nl == text.len() { break }
+        start = nl + 1
+    }
+    assert si == spans.len()
+}
+
+priv fn sp_md_find_span(text: str, spans: Vec<SpSpan>, want: str) -> Option<SpSpan> {
+    for sp in spans {
+        if text[sp.start..sp.end] == want { return .Some(sp) }
+    }
+    .None
+}
+
+priv fn sp_md_color_eq(fill: simd<f16, 4>, want: ui.Color) -> bool {
+    let c = std.simd.f16x4.to_array(fill)
+    (c[0].to_f32() - want.r * want.a).abs() < 0.005
+        && (c[1].to_f32() - want.g * want.a).abs() < 0.005
+        && (c[2].to_f32() - want.b * want.a).abs() < 0.005
+        && (c[3].to_f32() - want.a).abs() < 0.005
+}
+
+priv fn sp_md_find_quad(vs: LauncherViewState, want_h: f32, want_col: ui.Color) -> Option<(u64, ui.Rect)> {
+    for i: u64 in 0..vs.buffers.quads.len() {
+        let q = vs.buffers.quads[i]
+        let qr = vt_rect(q.rect)
+        if (qr.h - want_h).abs() < 0.01 && sp_md_color_eq(q.fill, want_col) {
+            return .Some((i, qr))
+        }
+    }
+    .None
+}
+
+priv fn sp_md_concat_runs(vs: LauncherViewState) -> str {
+    let buf = bytes_into_str(vs.text)
+    let out = ""
+    for tr in vs.buffers.runs {
+        let a = tr.byte_off.to_u64()
+        let b = a + tr.byte_len.to_u64()
+        out.push(buf[a..b])
+    }
+    out
+}
+
+test "scratchpad markdown partitions raw bytes and styles headings, inline, lists, links, quotes, rules, and fences (#1524)" {
+    provide { TextMeasure.Fixed } {
+        // Headings H1..H6 and CommonMark closing hashes.
+        let heads = "# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6\n## Title ##\n## C#\n## ###\n## Esc \\##"
+        let (hp, hm) = sp_layout(heads)
+        assert hp.lines.len() == hm.rows.len()
+        sp_md_assert_partition(heads, hm.spans)
+        assert sp_md_find_span(heads, hm.spans, "# ") is .Some(m1) && m1.style.ink == Ink.Faint && m1.style.size == TYPE_HERO
+        assert sp_md_find_span(heads, hm.spans, "H1") is .Some(h1) && h1.style.size == TYPE_HERO && h1.style.weight == ui.FACE_SEMIBOLD && h1.style.ink == Ink.Title && h1.style.state == State.Selected
+        assert sp_md_find_span(heads, hm.spans, "H2") is .Some(h2) && h2.style.size == TYPE_HEADLINE && h2.style.weight == ui.FACE_SEMIBOLD && h2.style.ink == Ink.Title && h2.style.state == State.Selected
+        assert sp_md_find_span(heads, hm.spans, "H3") is .Some(h3) && h3.style.weight == ui.FACE_SEMIBOLD && h3.style.ink == Ink.Title && h3.style.state == State.Rest
+        assert sp_md_find_span(heads, hm.spans, "H4") is .Some(h4) && h4.style.weight == ui.FACE_MEDIUM && h4.style.ink == Ink.Title
+        assert sp_md_find_span(heads, hm.spans, "H5") is .Some(h5) && h5.style.weight == ui.FACE_MEDIUM && h5.style.ink == Ink.Text
+        assert sp_md_find_span(heads, hm.spans, "H6") is .Some(h6) && h6.style.weight == ui.FACE_MEDIUM && h6.style.ink == Ink.Quiet
+        assert sp_md_find_span(heads, hm.spans, "Title ") is .Some(ht) && ht.style.weight == ui.FACE_SEMIBOLD
+        assert sp_md_find_span(heads, hm.spans, "C#") is .Some(hc) && hc.style.weight == ui.FACE_SEMIBOLD && hc.style.ink == Ink.Title
+        assert sp_md_find_span(heads, hm.spans, "## ###") is .Some(he) && he.style.ink == Ink.Faint
+        let last_h = hm.spans[hm.spans.len() - 1]
+        assert heads[last_h.start..last_h.end] == "##" && last_h.style.weight == ui.FACE_SEMIBOLD && last_h.style.ink == Ink.Title
+
+        // Inline emphasis, strikethrough, escapes, code spans (keeping padding spaces), and literal non-matches.
+        let inl = "**bold** *em* _uem_ ***both*** ~~gone~~ `code` `` `x` `` \\*lit\\*"
+        let (_, im) = sp_layout(inl)
+        sp_md_assert_partition(inl, im.spans)
+        assert sp_md_find_span(inl, im.spans, "bold") is .Some(sb) && sb.style.weight == ui.FACE_MEDIUM && sb.style.ink == Ink.Title && sb.style.state == State.Selected
+        assert sp_md_find_span(inl, im.spans, "em") is .Some(se) && se.style.weight == WEIGHT_ITALIC && se.style.ink == Ink.Text
+        assert sp_md_find_span(inl, im.spans, "uem") is .Some(su) && su.style.weight == WEIGHT_ITALIC
+        assert sp_md_find_span(inl, im.spans, "both") is .Some(sbe) && sbe.style.weight == WEIGHT_ITALIC_MEDIUM && sbe.style.ink == Ink.Title
+        assert sp_md_find_span(inl, im.spans, "gone") is .Some(ss) && ss.style.strike && ss.style.ink == Ink.Quiet
+        assert sp_md_find_span(inl, im.spans, "code") is .Some(sc) && sc.style.chip && sc.style.weight == ui.FACE_MONO && sc.style.size == SP_CODE_PT && sc.style.ink == Ink.AccentSoft
+        assert sp_md_find_span(inl, im.spans, " `x` ") is .Some(spad) && spad.style.chip && spad.style.weight == ui.FACE_MONO
+        assert sp_md_find_span(inl, im.spans, "\\") is .Some(sesc) && sesc.style.ink == Ink.Faint
+
+        // Partially matched delimiter run keeps the unmatched literal `*` in body style.
+        let partial = "***only bold**"
+        let (_, pm) = sp_layout(partial)
+        sp_md_assert_partition(partial, pm.spans)
+        assert pm.spans.len() == 4
+        assert partial[pm.spans[0].start..pm.spans[0].end] == "*" && pm.spans[0].style == sp_style_body()
+        assert partial[pm.spans[1].start..pm.spans[1].end] == "**" && pm.spans[1].style.ink == Ink.Faint
+        assert partial[pm.spans[2].start..pm.spans[2].end] == "only bold" && pm.spans[2].style.weight == ui.FACE_MEDIUM
+        assert partial[pm.spans[3].start..pm.spans[3].end] == "**" && pm.spans[3].style.ink == Ink.Faint
+
+        // Plain prose, intraword underscores, math, and unclosed markers remain a single body span.
+        for plain in ["just plain text", "foo_bar_baz and a__b__c", "2 * 3 * 4", "**unclosed", "`unclosed", "   "] {
+            let (_, plm) = sp_layout(plain)
+            sp_md_assert_partition(plain, plm.spans)
+            assert plm.spans.len() == 1 && plm.spans[0].style == sp_style_body()
+        }
+
+        // Links: safe schemes styled with Ink.Link + underline; unsafe schemes stay plain.
+        let links = "[docs](https://example.org)\n[](https://empty.example)\n![alt](https://example.org/a.png)\n<https://angle.example>\n<mailto:hi@example.org>\nsee https://bare.example.\n[bad](javascript:alert(1))"
+        let (_, lm) = sp_layout(links)
+        sp_md_assert_partition(links, lm.spans)
+        for label in ["docs", "https://empty.example", "alt", "https://angle.example", "mailto:hi@example.org", "https://bare.example"] {
+            assert sp_md_find_span(links, lm.spans, label) is .Some(lk) && lk.style.ink == Ink.Link && lk.style.underline
+        }
+        assert sp_md_find_span(links, lm.spans, "](https://example.org)") is .Some(lu) && lu.style.ink == Ink.Faint && !lu.style.underline
+        assert sp_md_find_span(links, lm.spans, ".") is .Some(dot) && dot.style == sp_style_body()
+        assert sp_md_find_span(links, lm.spans, "[bad](javascript:alert(1))") is .Some(bad) && bad.style == sp_style_body()
+
+        // Lists, GFM task items (and link-bullet exclusion), blockquotes, and thematic breaks.
+        let blocks = "- item\n  * nested\n1. first\n12. twelfth\n- [ ] todo\n- [x] done\n- [X] DONE\n- [ ]\n- [x](https://example.org)\n> quoted\n>> deep\n>\n---\n***\n_ _ _"
+        let (bp, bm) = sp_layout(blocks)
+        assert bp.lines.len() == 15 && bm.rows.len() == 15
+        sp_md_assert_partition(blocks, bm.spans)
+        assert sp_md_find_span(blocks, bm.spans, "- ") is .Some(bul) && bul.style.ink == Ink.Quiet
+        assert sp_md_find_span(blocks, bm.spans, "12. ") is .Some(ord) && ord.style.ink == Ink.Quiet
+        assert sp_md_find_span(blocks, bm.spans, "- [ ]") is .Some(todo_m) && todo_m.style.ink == Ink.Quiet
+        assert sp_md_find_span(blocks, bm.spans, " todo") is .Some(todo_b) && todo_b.style.ink == Ink.Text
+        assert sp_md_find_span(blocks, bm.spans, "[x]") is .Some(done_m) && done_m.style.ink == Ink.AccentSoft && done_m.style.weight == ui.FACE_MEDIUM
+        assert sp_md_find_span(blocks, bm.spans, " done") is .Some(done_b) && done_b.style.ink == Ink.Quiet
+        assert sp_md_find_span(blocks, bm.spans, "[X]") is .Some(done_u) && done_u.style.ink == Ink.AccentSoft
+        assert sp_md_find_span(blocks, bm.spans, "x") is .Some(lb) && lb.style.ink == Ink.Link && lb.style.underline
+        assert sp_md_find_span(blocks, bm.spans, ">> ") is .Some(qm) && qm.style.ink == Ink.Faint
+        assert sp_md_find_span(blocks, bm.spans, "deep") is .Some(qb) && qb.style.ink == Ink.Quiet
+        assert bm.rows[12] == SpRowKind.Rule && bm.rows[13] == SpRowKind.Rule && bm.rows[14] == SpRowKind.Rule
+
+        // Checked task items keep bold and bold-italic weight while matching the dimmed completed ink.
+        let tasks = "- [x] Ship **bold**, *em*, and ***both***\n- [X] **UPPER** `code` [docs](https://example.org)\n- [ ] Keep **bright** and ***both2***"
+        let (tkp, tkm) = sp_layout(tasks)
+        assert tkp.lines.len() == 3
+        sp_md_assert_partition(tasks, tkm.spans)
+        assert sp_md_find_span(tasks, tkm.spans, " Ship ") is .Some(tk_p) && tk_p.style.weight == 0 && tk_p.style.ink == Ink.Quiet && tk_p.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "bold") is .Some(tk_b) && tk_b.style.weight == ui.FACE_MEDIUM && tk_b.style.ink == Ink.Quiet && tk_b.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "em") is .Some(tk_e) && tk_e.style.weight == WEIGHT_ITALIC && tk_e.style.ink == Ink.Quiet && tk_e.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "both") is .Some(tk_be) && tk_be.style.weight == WEIGHT_ITALIC_MEDIUM && tk_be.style.ink == Ink.Quiet && tk_be.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "UPPER") is .Some(tk_u) && tk_u.style.weight == ui.FACE_MEDIUM && tk_u.style.ink == Ink.Quiet && tk_u.style.state == State.Rest
+        assert sp_md_find_span(tasks, tkm.spans, "code") is .Some(tk_c) && tk_c.style.chip && tk_c.style.ink == Ink.Quiet
+        assert sp_md_find_span(tasks, tkm.spans, "docs") is .Some(tk_l) && tk_l.style.underline && tk_l.style.ink == Ink.Quiet
+        assert sp_md_find_span(tasks, tkm.spans, "bright") is .Some(tk_ub) && tk_ub.style.weight == ui.FACE_MEDIUM && tk_ub.style.ink == Ink.Title && tk_ub.style.state == State.Selected
+        assert sp_md_find_span(tasks, tkm.spans, "both2") is .Some(tk_ube) && tk_ube.style.weight == WEIGHT_ITALIC_MEDIUM && tk_ube.style.ink == Ink.Title && tk_ube.style.state == State.Selected
+        let tkvs = LauncherViewState.new()
+        sp_emit_rows(mut tkvs, tkp, tkm, tasks, 0, 0, .None, vt_full())
+        if vt_find_run(tkvs, " Ship ") is .Some(r_plain)
+            && vt_find_run(tkvs, "bold") is .Some(r_bold)
+            && vt_find_run(tkvs, "bright") is .Some(r_bright)
+        {
+            assert r_bold.face == ui.FACE_MEDIUM && r_bold.rgba == r_plain.rgba && r_bold.rgba != r_bright.rgba
+        } else { assert false }
+
+        // Fenced code blocks suppress inner Markdown, keep empty rows shaded, and ignore mismatched closers.
+        let fenced = "```blood\n# not heading\n**not bold**\n\n~~~\n```\n# real\n~~~\nunclosed"
+        let (fp, fm) = sp_layout(fenced)
+        assert fp.lines.len() == 9 && fm.rows.len() == 9
+        sp_md_assert_partition(fenced, fm.spans)
+        for ri: u64 in 0..6 { assert fm.rows[ri] == SpRowKind.Code }
+        assert fm.rows[6] == SpRowKind.Plain
+        assert fm.rows[7] == SpRowKind.Code && fm.rows[8] == SpRowKind.Code
+        assert sp_md_find_span(fenced, fm.spans, "```blood") is .Some(fo) && fo.style.weight == ui.FACE_MONO && fo.style.ink == Ink.Faint
+        assert sp_md_find_span(fenced, fm.spans, "# not heading") is .Some(fc) && fc.style.weight == ui.FACE_MONO && fc.style.size == SP_CODE_PT
+        assert sp_md_find_span(fenced, fm.spans, "**not bold**") is .Some(fb) && fb.style.weight == ui.FACE_MONO
+        assert sp_md_find_span(fenced, fm.spans, "real") is .Some(fr) && fr.style.size == TYPE_HERO && fr.style.weight == ui.FACE_SEMIBOLD
+        assert sp_md_find_span(fenced, fm.spans, "unclosed") is .Some(fu) && fu.style.weight == ui.FACE_MONO
+
+        // Empty note, trailing newline, UTF-8/emoji, RTL single-span guard, and huge-line guard.
+        let (ep, em) = sp_layout("")
+        assert ep.lines.len() == 1 && em.rows.len() == 1 && em.spans.len() == 0
+        let (tp, tm) = sp_layout("a\n")
+        assert tp.lines.len() == 2 && tm.rows.len() == 2
+        sp_md_assert_partition("a\n", tm.spans)
+
+        let utf8 = "# Café 🦊 **日本語**"
+        let (_, um) = sp_layout(utf8)
+        sp_md_assert_partition(utf8, um.spans)
+        assert sp_md_find_span(utf8, um.spans, "日本語") is .Some(uj) && uj.style.size == TYPE_HERO && uj.style.weight == ui.FACE_SEMIBOLD
+
+        let rtl = "# مرحبا **عالم**"
+        let (_, rm) = sp_layout(rtl)
+        sp_md_assert_partition(rtl, rm.spans)
+        assert rm.spans.len() == 1 && rm.spans[0].style.size == TYPE_HERO && rm.spans[0].style.weight == ui.FACE_SEMIBOLD
+
+        let pad = std.text.repeat("a", SP_MAX_INLINE_BYTES)
+        let huge = "**$pad**"
+        let (_, hgm) = sp_layout(huge)
+        sp_md_assert_partition(huge, hgm.spans)
+        assert hgm.spans.len() == 1 && hgm.spans[0].style == sp_style_body()
+    }
+}
+
+test "scratchpad markdown matches plain wrapping on plain text and aligns runs, caret, selection, clicks, and vertical nav (#1524)" {
+    provide { std.sys.Host, AppTest } { provide { TextMeasure.SpWeighted } {
+        let host = HostHandle { raw: 0 }
+        let r = sp_text_rect()
+
+        // Plain text wrapping matches `tr_wrap` exactly.
+        let plain_long = std.text.repeat("alpha beta gamma ", 12)
+        let (pp, pm) = sp_layout(plain_long)
+        assert pp.lines == tr_wrap(plain_long, sp_wrap_width())
+        assert pm.spans.len() == 1 && pm.spans[0].style.size == TYPE_HEADLINE && pm.spans[0].style.weight == 0
+
+        // Styled line: 0..3 "aa "(24) 3..5 "**"(16) 5..9 "bbbb"(40) 9..11 "**"(16) 11..12 " "(8)
+        // 12..13 "`"(12) 13..17 "cccc"(48) 17..18 "`"(12) 18..21 " dd"(24) => total 200 pt.
+        let sample = "aa **bbbb** `cccc` dd"
+        let (pane, md) = sp_layout(sample)
+        assert pane.lines.len() == 1
+        let line = pane.lines[0]
+        assert sp_width_to(line, sample, md.spans, 19) == 184.0
+        assert line.width_to(sample, 19) == 152.0
+        assert sp_width_to(line, sample, md.spans, sample.len()) == 200.0
+        assert line.nearest(sample, 184.0) == 21
+        assert sp_nearest(line, sample, md.spans, 184.0) == 19
+
+        // Emitted runs reproduce exact raw bytes at exact `r.x + sp_width_to` offsets, and
+        // inline code chip draws beneath selection highlight, which draws beneath the caret.
+        let vs = LauncherViewState.new()
+        sp_emit_rows(mut vs, pane, md, sample, 19, 11, .Some(0), vt_full())
+        assert sp_md_concat_runs(vs) == sample
+        assert vs.buffers.runs.len() == md.spans.len()
+        for i: u64 in 0..md.spans.len() {
+            let rr = vt_rect(vs.buffers.runs[i].rect)
+            assert rr.x == r.x + sp_width_to(line, sample, md.spans, md.spans[i].start)
+        }
+        if sp_md_find_quad(vs, SP_CHIP_H, view_glass_themed(vs.th, GlassTone.ChipActive)) is .Some((chip_i, chip_r))
+            && sp_md_find_quad(vs, TR_LINE_H, view_glass_themed(vs.th, GlassTone.TextSelection)) is .Some((sel_i, sel_r))
+            && sp_md_find_quad(vs, TR_LINE_H - 2.0, view_glass_themed(vs.th, GlassTone.Caret)) is .Some((car_i, car_r))
+        {
+            assert chip_i < sel_i && sel_i < car_i
+            assert chip_r.x == r.x + 116.0 - 1.0 && chip_r.w == 50.0
+            assert sel_r.x == r.x + 96.0 - 1.0 && sel_r.w == 90.0
+            assert car_r.x == snap_half_pt(r.x + 184.0) - 1.0 && car_r.w == 1.5
+        } else { assert false }
+
+        // Single-click after wide styled spans lands on the styled byte offset, not the plain one.
+        let st = test_launcher(ViewMode.Root, true)
+        st.platform = Platform.MacOS
+        st.visible = true
+        let cvs = LauncherViewState.new()
+        app_enter_mode(mut st, mut cvs, host, ViewMode.Scratchpad)
+        app_set_query_plain(mut st, sample)
+        app_refresh_results(mut st, mut cvs, host)
+        td_click(mut st, mut cvs, host, r.x + 184.0, r.y + 8.0, 0, 1_000_000_000)
+        assert st.input.query_cursor == 19 && st.input.query_anchor == 19
+        assert sp_ime_cursor_rect(st.live.scratchpad, st.query, 19, 19).x == r.x + 184.0
+
+        // Double-click on the right half of "foo"'s final 'o' (144..152, click at 150) after a wide
+        // mono span selects "foo" via `sp_pane_word_pos` instead of the following space.
+        let dbl = "`aaaaaaaa` foo bar"
+        app_set_query_plain(mut st, dbl)
+        app_refresh_results(mut st, mut cvs, host)
+        td_click(mut st, mut cvs, host, r.x + 150.0, r.y + 8.0, 0, 2_000_000_000)
+        td_click(mut st, mut cvs, host, r.x + 150.0, r.y + 8.0, 0, 2_150_000_000)
+        assert ti_selected_text(st.query, st.input.query_cursor, st.input.query_anchor) == "foo"
+
+        // Vertical navigation matches styled x (6 mono chars = 72 pt = 9 plain chars on row 1).
+        let two = "`aaaa`x\n0123456789abcdef"
+        app_set_query_plain(mut st, two)
+        app_refresh_results(mut st, mut cvs, host)
+        st.input.query_cursor = 6
+        st.input.query_anchor = 6
+        st.live.scratchpad.goal_x = -1.0
+        app_handle_key(mut st, mut cvs, host, KEY_DOWN, 0, 3_000_000_000)
+        assert st.input.query_cursor == 17
+        app_handle_key(mut st, mut cvs, host, KEY_UP, 0, 3_100_000_000)
+        assert st.input.query_cursor == 6
+
+        // Soft-wrap respects styled width (78 bytes: 624 pt plain <= 710, 772 pt bold > 710) and
+        // preserves bold styling across the wrap boundary.
+        let words = std.text.repeat("word ", 14)
+        let long_bold = "**${words}word**"
+        assert tr_wrap(long_bold, sp_wrap_width()).len() == 1
+        let (wbp, wbm) = sp_layout(long_bold)
+        assert wbp.lines.len() == 2 && wbm.rows.len() == 2
+        assert sp_width_to(wbp.lines[0], long_bold, wbm.spans, wbp.lines[0].end) <= sp_wrap_width()
+        let wvs = LauncherViewState.new()
+        sp_emit_rows(mut wvs, wbp, wbm, long_bold, 0, 0, .None, vt_full())
+        assert sp_md_concat_runs(wvs) == long_bold
+        let row1_y = r.y + TR_LINE_H
+        let saw_row1_bold = false
+        for tr in wvs.buffers.runs {
+            if (vt_rect(tr.rect).y - row1_y).abs() < 0.01 && tr.face == ui.FACE_MEDIUM {
+                saw_row1_bold = true
+            }
+        }
+        assert saw_row1_bold
+
+        // A wrapped thematic break only draws its trailing hairline on the final visual row.
+        let long_rule = std.text.repeat("-", 100)
+        let (lrp, lrm) = sp_layout(long_rule)
+        assert lrp.lines.len() == 2 && lrm.rows.len() == 2
+        assert lrm.rows[0] == SpRowKind.Plain && lrm.rows[1] == SpRowKind.Rule
+
+        // Pointer placement inside a styled span never splits an 8-byte flag grapheme.
+        let flagged = "**🇺🇸🇩🇪** ok"
+        let (flp, flm) = sp_layout(flagged)
+        let fl = flp.lines[0]
+        for step: u64 in 0..100 {
+            let pos = sp_nearest(fl, flagged, flm.spans, step.to_f32())
+            if pos > 2 && pos < 18 { assert pos == 10 }
+        }
+        assert sp_nearest(fl, flagged, flm.spans, 40.0) == 10
+        assert sp_nearest(fl, flagged, flm.spans, 52.0) == 18
+    } }
+}
+
+test "scratchpad markdown preserves IME preedit, commit, and raw persistence (#1524)" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, TextMeasure.SpWeighted } {
+            let host = HostHandle { raw: 0 }
+            let td = std.r#test.TempDir.with_prefix("sb-sp-md")?
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            let home = resolve_store_home("/fixture", td.path().clone())
+            let note_path = host_data_path(home, SCRATCHPAD_FILE)
+            let r = sp_text_rect()
+
+            let vs = LauncherViewState.new()
+            let st = sp_test_live_state(home)
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            let base = "# **hi**"
+            sp_test_type(mut st, mut vs, host, base, 1000)
+            assert st.query == base
+            assert std.sys.Fs.read_text(note_path)? == base
+            let before_counts = st.live.scratchpad.pane.counts.clone()
+
+            // Active IME preedit renders with styled selection and caret without mutating query, counts, or disk.
+            app_scratchpad_ime(mut st, mut vs, host, false, "日本")
+            assert st.query == base && st.live.scratchpad.marked == "日本"
+            assert sp_preedit_matches(st.live.scratchpad.preedit, st.query, st.input.query_cursor, st.input.query_anchor, "日本")
+            assert st.live.scratchpad.pane.counts == before_counts
+            assert std.sys.Fs.read_text(note_path)? == base
+            // IME cursor rect uses preview metrics (end of "日本" at 148 pt, not committed 116 pt).
+            assert sp_ime_cursor_rect(st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor).x == r.x + 148.0
+
+            let pvs = LauncherViewState.new()
+            render_scratchpad_view(mut pvs, st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor, false, "", vt_full())
+            assert vt_find_run(pvs, "日本") is .Some(pre) && vt_rect(pre.rect).x == r.x + 116.0
+            if sp_md_find_quad(pvs, TR_LINE_H, view_glass_themed(pvs.th, GlassTone.TextSelection)) is .Some((_, sel_r))
+                && sp_md_find_quad(pvs, TR_LINE_H - 2.0, view_glass_themed(pvs.th, GlassTone.Caret)) is .Some((_, car_r))
+            {
+                assert sel_r.x == r.x + 116.0 - 1.0 && sel_r.w == 34.0
+                assert car_r.x == snap_half_pt(r.x + 148.0) - 1.0
+            } else { assert false }
+
+            // Commit writes exact raw Markdown bytes, clears cached preedit, and keeps the IME rect at the styled end.
+            app_scratchpad_ime(mut st, mut vs, host, true, "日本")
+            let want = "# **hi**日本"
+            assert st.query == want && st.live.scratchpad.marked == ""
+            assert st.live.scratchpad.preedit.pane.key_width < 0.0
+            assert st.live.scratchpad.preedit.pane.key_text == ""
+            assert st.live.scratchpad.preedit.key_query == "" && st.live.scratchpad.preedit.key_marked == ""
+            assert std.sys.Fs.read_text(note_path)? == want
+            assert sp_ime_cursor_rect(st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor).x == r.x + 148.0
+
+            // Undo restores exact raw Markdown before the IME commit.
+            app_handle_key(mut st, mut vs, host, 'z', MOD_CMD, 1200)
+            assert st.query == base
+            assert std.sys.Fs.read_text(note_path)? == base
+        }
+    }
+}
+
+test "scratchpad markdown UI snapshot audits cleanly in dark and light themes and redacts cached live text (#1524)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let note = "# Release notes\n## Checklist\n- [x] Ship **bold** and *italic*\n- [ ] Check ~~old~~ `code` and [docs](https://example.org)\n1. Bare https://example.org/step\n> Quoted *note*\n---\n```blood\nlet x = 1\n\n```"
+        for th in [Theme.Dark, Theme.Light] {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.panel.glass = GlassConfig.for_preset_in(GlassPreset.Dusk, th)
+            app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+            app_set_query_plain(mut st, note)
+            st.input.query_anchor = 20
+            st.input.query_cursor = 80
+            provide { TextMeasure.Proportional } { app_scratchpad_sync(mut st) }
+            assert sp_pane_matches(st.live.scratchpad.pane, note)
+            let snap = snap_render(mut st, ViewMode.Scratchpad)
+            assert ui_warnings_json(snap.audit_warnings) == "[]"
+            if snap_find(snap, "scratchpad:editor") is .Some(ed) {
+                assert ed.value == note
+                assert ed.rect == sp_text_rect()
+            } else { assert false }
+
+            // Also audit with cached active IME preedit replacing a selection.
+            provide { TextMeasure.Proportional } { app_scratchpad_ime(mut st, mut vs, host, false, "かな") }
+            assert sp_preedit_matches(st.live.scratchpad.preedit, st.query, 80, 20, "かな")
+            let snap_ime = snap_render(mut st, ViewMode.Scratchpad)
+            assert ui_warnings_json(snap_ime.audit_warnings) == "[]"
+        }
+
+        // Redact both cached Markdown layout and cached IME preedit in headless and live (no-home) states.
+        for is_headless: bool in [true, false] {
+            let pvs = LauncherViewState.new()
+            let priv_st = test_launcher(ViewMode.Scratchpad, false)
+            priv_st.demo = false
+            priv_st.headless = is_headless
+            priv_st.home = ""
+            priv_st.rt.allow_private = false
+            let secret_note = "# **topsecret** [privlabel](https://secret.invalid/path)"
+            app_set_query_plain(mut priv_st, secret_note)
+            provide { TextMeasure.Proportional } { app_scratchpad_sync(mut priv_st) }
+            assert sp_pane_matches(priv_st.live.scratchpad.pane, secret_note)
+            assert priv_st.live.scratchpad.md.spans.len() > 1
+            let snap_cached = snap_render(mut priv_st, ViewMode.Scratchpad)
+            assert ui_warnings_json(snap_cached.audit_warnings) == "[]"
+            assert snap_cached.query == REDACTED_CLIP
+            if snap_find(snap_cached, "scratchpad:editor") is .Some(ed) {
+                assert ed.value == REDACTED_CLIP
+            } else { assert false }
+            let raw_cached = ui_snapshot_json(snap_cached)
+            for leak in ["topsecret", "privlabel", "secret.invalid"] {
+                assert !std.text.contains(raw_cached, leak)
+            }
+
+            provide { TextMeasure.Proportional } {
+                app_scratchpad_ime(mut priv_st, mut pvs, host, false, "drafttoken")
+            }
+            assert sp_preedit_matches(priv_st.live.scratchpad.preedit, secret_note, secret_note.len(), secret_note.len(), "drafttoken")
+            let snap_priv = snap_render(mut priv_st, ViewMode.Scratchpad)
+            assert ui_warnings_json(snap_priv.audit_warnings) == "[]"
+            assert snap_priv.query == REDACTED_CLIP
+            if snap_find(snap_priv, "scratchpad:editor") is .Some(ed) {
+                assert ed.value == REDACTED_CLIP
+            } else { assert false }
+            let raw = ui_snapshot_json(snap_priv)
+            for leak in ["topsecret", "privlabel", "secret.invalid", "drafttoken"] {
+                assert !std.text.contains(raw, leak)
+            }
+            app_scratchpad_leave(mut priv_st, host)
+            assert priv_st.live.scratchpad.marked == ""
+            assert priv_st.live.scratchpad.preedit.pane.key_width < 0.0
+            assert priv_st.live.scratchpad.preedit.pane.key_text == ""
+            assert priv_st.live.scratchpad.preedit.key_query == ""
+            assert priv_st.live.scratchpad.preedit.key_marked == ""
+            assert priv_st.live.scratchpad.preedit.md.spans.len() == 0
+        }
+    }
+}
